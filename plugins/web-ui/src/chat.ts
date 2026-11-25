@@ -189,8 +189,9 @@ import { checkedReplyStep, createLiveStepLine, currentStep, preStepWork } from "
 import { appState, renderSidebarTop, switchView, syncUrlFromState } from "./shell";
 import { freshThreadRef, hasWelcomeScreen } from "./shell-state";
 import { contextsState, scopeTitle } from "./contexts";
-import { openProjectPage, scopeToolCount, sessionTopbarTpl, setScopedSession } from "./session-scope";
+import { openProjectPage, sessionTopbarTpl } from "./session-scope";
 import { setPaneHeaderExtra } from "./pane-header-extras";
+import { membersButtonTpl } from "./members";
 import {
   addPendingSession,
   onSessionDragStart,
@@ -1946,7 +1947,6 @@ export function createChatSurface(
         ? chatState.forkSession.forkedFrom
         : undefined;
     return sessionTopbarTpl({
-      sessionId: chatState.sessionId ?? session?.id,
       crumb,
       title,
       parent: parentId
@@ -1961,18 +1961,9 @@ export function createChatSurface(
       persona: sessionPersonaChip(currentSession),
       fireAndForget: Boolean(currentSession?.fireAndForget),
       onCrumb: crumb && scope ? () => openProjectPage(scope) : null,
-      toolCount: scope ? (t) => scopeToolCount(t, scope, () => drawActiveChat()) : null,
-      onTool: (tool) => {
-        setScopedSession({
-          scopeId: scope ?? "",
-          sessionId: chatState.sessionId,
-          threadRef: chatState.threadRef,
-          title: title || "New chat",
-          crumb,
-        });
-        if (scope && (tool === "crons" || tool === "files" || tool === "apps")) contextsState.selected = scope;
-        switchView(tool);
-      },
+      members: membersButtonTpl(scope, { sessionId: chatState.sessionId ?? session?.id ?? null, title }, () =>
+        drawActiveChat(),
+      ),
     });
   }
 
