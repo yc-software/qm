@@ -81,7 +81,7 @@ The native audio track starts only when the user starts a call. Mute stops micro
 
 Unit tests cover the voice protocol and call lifecycle. Native audio, physical-device routing and production SSO need manual checks on a device.
 
-Choose a workspace from the welcome screen or use Change workspace in the account menu. The app remembers the selected HTTPS origin; Debug builds also accept local HTTP addresses. Changing origins signs out and clears local drafts for the previous account. Equivalent origins preserve the existing session.
+Choose a workspace from the welcome screen or use Change workspace in the account menu. The app remembers the selected HTTPS origin; Debug builds also accept local HTTP addresses. Each workspace keeps its own session and drafts, so switching back to one you have signed into needs no new sign-in. Equivalent origins are the same workspace.
 
 Distributed builds carry no workspace address, so each deployment hands out its own link: `https://<workspace>/ios` is a public portal page that opens `qm://workspace?origin=<workspace origin>` using the portal's configured `PUBLIC_WEB_URL`, never the request's Host header. The app validates the origin with the same rules as the picker and asks the person to confirm the switch before signing in; a link to the current workspace does nothing. Set `PORTAL_IOS_INSTALL_URL` on the portal to an HTTPS TestFlight public link or App Store page to add a Get the app button for people who have not installed the app yet.
 
