@@ -131,7 +131,15 @@ export function coreToolOptions(config: Config): CoreToolOptions {
   };
 }
 
-const READ_ONLY_TOOL_NAMES = new Set(["memory", "history", "finish_silently", "runtime", "sessions", "subagents"]);
+const READ_ONLY_TOOL_NAMES = new Set([
+  "memory",
+  "history",
+  "screen",
+  "finish_silently",
+  "runtime",
+  "sessions",
+  "subagents",
+]);
 const SCHEDULING_TOOL_NAMES = new Set(["cron", "webhook", "goal"]);
 
 export function endedOnPurpose(ref: {
@@ -172,7 +180,7 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
   const { retryMarks, resourceTool } = kit;
   const { execute, sandboxManagement, background } = computerTools(kit);
   const { discoverSkills, skill, saveSkill, editSkill, read, write, publish } = workspaceTools(kit);
-  const { memory, history } = recallTools(kit);
+  const { memory, history, screen } = recallTools(kit);
   const { subagentTool, sessionTool } = sessionTools(kit);
   const { cron } = cronTools(kit);
   const { webhook, guidance, sharingTool, admin } = controlPlaneTools(kit);
@@ -202,6 +210,7 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
     ...(ref.current?.appFiles ? [resourceTool("app_files", appFileTools(kit))] : []),
     memory,
     history,
+    ...(ref.current?.screen ? [screen] : []),
     ...(!delegateWork ? [background] : []),
     ...(opts?.sessionTools === false ? [] : [subagentTool, sessionTool]),
     sandboxManagement,

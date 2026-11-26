@@ -12,6 +12,8 @@ mod keys;
 #[cfg(any(target_os = "macos", test))]
 mod outcome;
 mod protocol;
+#[cfg(any(target_os = "macos", test))]
+mod screen_filter;
 mod text;
 #[cfg(any(target_os = "macos", test))]
 mod tree;
@@ -23,6 +25,14 @@ mod pasteboard;
 
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(target_os = "macos")]
+mod screen;
+#[cfg(not(target_os = "macos"))]
+mod screen {
+    pub fn watch(_: Option<u64>, _: Option<&str>) -> Result<(), String> {
+        Err("desk screen only runs on macOS".into())
+    }
+}
 
 #[cfg(not(target_os = "macos"))]
 mod mac {
@@ -46,7 +56,8 @@ const USAGE: &str = "usage:
   desk windows <app>
   desk observe <app> [--png out.png]
   desk act <app> '<actions json>' [--png out.png]
-  desk serve            JSON lines on stdin/stdout (see PROTOCOL.md)";
+  desk serve            JSON lines on stdin/stdout (see PROTOCOL.md)
+  desk screen [--interval-ms N] [--snapshots-dir dir]  JSON lines when screen context changes";
 
 fn main() {
     if let Err(e) = run(&std::env::args().skip(1).collect::<Vec<_>>()) {
@@ -60,8 +71,14 @@ fn run(args: &[String]) -> Result<(), String> {
     let mut desk = mac::Desk::default();
     let arg = |i: usize| args.get(i).cloned().ok_or_else(|| USAGE.to_string());
     let png = args.iter().position(|a| a == "--png").and_then(|i| args.get(i + 1).cloned());
+    let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned());
     let cmd = match args.first().map(String::as_str) {
         Some("serve") => return serve(&mut desk),
+        Some("screen") => {
+            let interval = flag("--interval-ms").and_then(|v| v.parse::<u64>().ok());
+            let snapshots = flag("--snapshots-dir");
+            return screen::watch(interval, snapshots.as_deref());
+        }
         Some("permissions") => Command::Permissions { prompt: args.iter().any(|a| a == "--prompt") },
         Some("apps") => Command::Apps,
         Some("windows") => Command::Windows { app: arg(1)? },

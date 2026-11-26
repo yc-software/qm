@@ -112,6 +112,36 @@ function request(cmd, owner, deadline = Date.now() + 45_000) {
   return result;
 }
 
+export function startScreenRecorder(opts = {}, onFrame, onExit) {
+  const args = ["screen"];
+  if (opts.intervalMs) args.push("--interval-ms", String(opts.intervalMs));
+  if (opts.snapshotsDir) args.push("--snapshots-dir", String(opts.snapshotsDir));
+  const proc = spawn(binary, args, { stdio: ["ignore", "pipe", "inherit"] });
+  let closed = false;
+  const done = (code, signal) => {
+    if (closed) return;
+    closed = true;
+    onExit?.(code, signal);
+  };
+  proc.on("error", () => done(1, null));
+  proc.on("exit", done);
+  createInterface({ input: proc.stdout }).on("line", (line) => {
+    if (!line.trim()) return;
+    try {
+      onFrame?.(JSON.parse(line));
+    } catch (error) {
+      console.error("Invalid desk screen line", error);
+    }
+  });
+  return () => {
+    if (proc.exitCode === null && proc.signalCode === null) {
+      const kill = setTimeout(() => proc.kill("SIGKILL"), 1000);
+      proc.once("exit", () => clearTimeout(kill));
+      proc.kill("SIGTERM");
+    }
+  };
+}
+
 export const desk = {
   request: (cmd, owner, deadline) => request(cmd.type === "act" ? { ...cmd, pace: paced } : cmd, owner, deadline),
   stop,

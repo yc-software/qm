@@ -1753,7 +1753,20 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const liveNote = async () =>
           (await turnSessionSyscalls?.liveSubagents?.().catch(swallowAs("live note", ""))) ?? "";
         const turnMcpTools = appEdit ? undefined : context.mcpTools(personAuthority, mcpToolsReady);
+        const screenToolsEnabled =
+          Boolean(deps.screenEvents) &&
+          input.botActor !== true &&
+          scopeId === personalScope(actor.id) &&
+          (await deps.featureFlags?.enabled("screen_recorder", personalScope(actor.id))) === true;
         const baseTools = createToolContext({
+          ...(screenToolsEnabled && deps.screenEvents
+            ? {
+                screen: {
+                  search: (query) => deps.screenEvents!.search(tenant, personalScope(actor.id), query),
+                  timeline: (query) => deps.screenEvents!.timeline(tenant, personalScope(actor.id), query),
+                },
+              }
+            : {}),
           tenant,
           desktopCall: mayDriveDesktop(input)
             ? desktopCallFor(

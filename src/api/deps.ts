@@ -4,6 +4,7 @@ import type { WebMeConfig } from "./routes/web-me.ts";
 import type { SlackWebClientFactory } from "../slack/web-client.ts";
 import type { TeamStore } from "../teams/teams.ts";
 import type { DecisionStore } from "../decisions/store.ts";
+import type { ScreenEventStore } from "../screen/store.ts";
 import type { ExternalSlackPolicies } from "../resolution/external-slack.ts";
 import type { ModelGatewayTransportConfig, ModelProvider } from "../model/provider-endpoints.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
@@ -145,6 +146,7 @@ export interface ServerDeps {
   featureFlags?: FeatureFlagStore;
   teams?: TeamStore;
   decisions?: DecisionStore;
+  screenEvents?: ScreenEventStore;
   egressAudit?: EgressAuditSink;
   brokerFetch?: BrokerFetch;
   gitHttpFetch?: GitHttpFetch;

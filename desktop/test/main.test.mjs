@@ -59,7 +59,10 @@ test(
           flushes++;
         },
       },
-      fetch: (url, options) => new Promise((resolve) => requests.push({ url, options, resolve })),
+      fetch: (url, options) =>
+        String(url).endsWith("/api/screen")
+          ? Promise.resolve({ ok: true, status: 200, json: async () => ({ enabled: false, user: null }) })
+          : new Promise((resolve) => requests.push({ url, options, resolve })),
     };
     let menu = [];
     class BrowserWindow extends EventEmitter {
@@ -108,6 +111,10 @@ test(
         app,
         autoUpdater: {},
         BrowserWindow,
+        Notification: class {
+          on() {}
+          show() {}
+        },
         ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
         Menu: {
           buildFromTemplate: (template) => template,

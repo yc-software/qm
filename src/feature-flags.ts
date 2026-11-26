@@ -40,6 +40,11 @@ export const FEATURES = {
     personalOnly: true,
     hint: "Lets the agent read the selected people's whole web UI and place live HTML/CSS/JS panels in their conversations. Canvas code runs unsandboxed in their page with their full session: it can do anything they can, including answering approvals. Personal scopes only. Turning it off stops canvases from loading on the next page load.",
   },
+  screen_recorder: {
+    label: "Screen recorder (experimental)",
+    personalOnly: true,
+    hint: "Enables opt-in desktop screen recording (local SQLite by default, optional personal-scope text sync) and the screen search tool in personal conversations.",
+  },
   web_notifications: {
     label: "Reply notifications (experimental)",
     personalOnly: true,

@@ -256,5 +256,69 @@ export function recallTools(kit: ToolKit) {
     },
   });
 
-  return { memory, history };
+  const screen = defineTool({
+    name: "screen",
+    label: "screen",
+    description:
+      "Search or browse the person's synced desktop screen activity timeline (app, window title, browser URL, and captured on-screen text). Use `search` with keywords or `timeline` for recent activity.",
+    parameters: Type.Object({
+      action: Type.Union([Type.Literal("search"), Type.Literal("timeline")]),
+      query: Type.Optional(Type.String({ description: "Keywords to search across app, window, URL and screen text." })),
+      app: Type.Optional(Type.String({ description: "Optional app name or bundle id filter." })),
+      since: Type.Optional(Type.Integer({ description: "Optional start time in epoch milliseconds." })),
+      until: Type.Optional(Type.Integer({ description: "Optional end time in epoch milliseconds." })),
+      limit: Type.Optional(Type.Integer({ description: "Max entries to return (default 25, max 100)." })),
+    }),
+    async execute(callId, params) {
+      const tc = ref.current;
+      if (!tc) return text("[error] no active tool context");
+      if (!tc.screen) return text("[error] screen history is not enabled for this conversation");
+      await recordCall(callId, {
+        tool: "screen",
+        action: params.action,
+        ...(params.query !== undefined ? { query: params.query } : {}),
+        ...(params.app !== undefined ? { app: params.app } : {}),
+        ...(params.since !== undefined ? { since: params.since } : {}),
+        ...(params.until !== undefined ? { until: params.until } : {}),
+        ...(params.limit !== undefined ? { limit: params.limit } : {}),
+      });
+      if (params.action === "search" && !params.query?.trim()) {
+        return recordResult(
+          callId,
+          { tool: "screen", error: "query required" },
+          text("[error] screen search requires `query`."),
+          true,
+        );
+      }
+      const events =
+        params.action === "search"
+          ? await tc.screen.search({
+              query: params.query,
+              app: params.app,
+              since: params.since,
+              until: params.until,
+              limit: params.limit,
+            })
+          : await tc.screen.timeline({
+              app: params.app,
+              since: params.since,
+              until: params.until,
+              limit: params.limit,
+            });
+      const lines = events.map((e) => {
+        const at = new Date(e.capturedAt).toISOString();
+        const win = e.windowTitle ? ` — ${e.windowTitle}` : "";
+        const url = e.browserUrl ? ` (${e.browserUrl})` : "";
+        const snippet = e.textContent.replace(/\s+/g, " ").trim().slice(0, 300);
+        return `- [${at}] ${e.appName}${win}${url}${snippet ? `: ${snippet}` : ""}`;
+      });
+      return recordResult(
+        callId,
+        { tool: "screen", action: params.action, count: events.length },
+        text(lines.length ? lines.join("\n") : "[no matching screen activity]"),
+      );
+    },
+  });
+
+  return { memory, history, screen };
 }

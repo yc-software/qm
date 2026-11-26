@@ -3,6 +3,14 @@ import { readFile, writeFile, rename } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { callComputer, registerComputerRuntime, stopComputer } from "./runtime.mjs";
+import {
+  checkScreenAccess,
+  pauseScreenOnLock,
+  resumeScreenOnUnlock,
+  screenMenu,
+  setupScreen,
+  stopScreen,
+} from "./screen.mjs";
 import { registerComputerPermissions, showComputerPermissions, focusComputerPermissions } from "./permissions.mjs";
 import { createLogin, loginCallback } from "./login.mjs";
 import { startUpdates } from "./updates.mjs";
@@ -255,6 +263,7 @@ async function showInstance(url) {
       loaded = true;
       retryUrl = undefined;
       retryDelay = 1000;
+      void checkScreenAccess();
     });
     page.webContents.on("will-navigate", navigate);
     page.webContents.on("will-redirect", navigate);
@@ -439,6 +448,7 @@ async function start() {
               if (target) openExternal(target);
             },
           },
+          ...screenMenu(),
           { type: "separator" },
           { role: "hide" },
           { role: "hideOthers" },
@@ -505,6 +515,22 @@ async function start() {
     else if (target) void showInstance(target);
     else showSetup();
   });
+  setupScreen({
+    request: async (method, pathname, body) => {
+      if (!target) return { ok: false, status: 0, body: null };
+      const url = new URL(pathname, new URL(target).origin).href;
+      const response = await instanceSession(target).fetch(url, {
+        method,
+        ...(body !== undefined ? { headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : {}),
+      });
+      const parsed = await response.json().catch(() => null);
+      return { ok: response.ok, status: response.status, body: parsed };
+    },
+  });
+  powerMonitor.on("lock-screen", pauseScreenOnLock);
+  powerMonitor.on("suspend", pauseScreenOnLock);
+  powerMonitor.on("unlock-screen", resumeScreenOnUnlock);
+  powerMonitor.on("resume", resumeScreenOnUnlock);
   await showComputerPermissions(true);
   if (quitting) return;
   if (target) await showInstance(target);
@@ -514,6 +540,7 @@ async function start() {
 app.on("before-quit", () => {
   quitting = true;
   stopComputer();
+  stopScreen();
 });
 app.on("window-all-closed", () => {
   stopComputer();

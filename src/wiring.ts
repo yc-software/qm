@@ -9,6 +9,7 @@ import type { DecisionBackend } from "./decisions/decisions.ts";
 import { createDecisionHooks, createReplyCheck, routeTurnRuntime } from "./decisions/hooks.ts";
 import { createDecisionBackend } from "./decisions/providers.ts";
 import { createPostgresDecisionStore, type DecisionStore } from "./decisions/store.ts";
+import { createPostgresScreenEventStore, type ScreenEventStore } from "./screen/store.ts";
 import type { SlackSessionStatusState } from "./slack/session-status.ts";
 import { availableRuntimeError, requestedRuntimeError, type RuntimeDeps } from "./api/runtime-config.ts";
 import { slackApprovalCardRoute } from "./slack/approval-cards.ts";
@@ -574,6 +575,7 @@ export interface BuiltApp {
   featureFlags: FeatureFlagStore;
   teams?: TeamStore;
   decisions?: DecisionStore;
+  screenEvents?: ScreenEventStore;
   replayDedupe: ReplayDedupe;
   selfServe?: SelfServe;
   brokerSessions?: BrokerSessionStore;
@@ -743,6 +745,7 @@ export function buildApp(
   const featureFlags = createFeatureFlagStore(artifactMap<FeatureFlagRecord>("feature_flags"));
   const teams = createPostgresTeamStore(databaseUrl, featureFlags, scopeId("org", config.orgId));
   const decisions = createPostgresDecisionStore(databaseUrl);
+  const screenEvents = createPostgresScreenEventStore(databaseUrl);
   const slackKeyMaterial = config.connectorSecretKey ?? randomBytes(32);
   const slackInstallation = createSlackInstallationStore(
     config.orgId,
@@ -2373,6 +2376,7 @@ export function buildApp(
     runs,
     blobTransfer,
     featureFlags,
+    screenEvents,
     teams,
     credentialUsage,
     resolveConnectorClient: resolveClient,
@@ -3383,6 +3387,7 @@ export function buildApp(
     featureFlags,
     teams,
     ...(decisions ? { decisions } : {}),
+    ...(screenEvents ? { screenEvents } : {}),
     replayDedupe,
     ...(selfServe ? { selfServe } : {}),
     ...(brokerSessions ? { brokerSessions } : {}),
@@ -3487,6 +3492,7 @@ export function serverDeps(
     credentialUsage: built.credentialUsage,
     featureFlags: built.featureFlags,
     ...(built.decisions ? { decisions: built.decisions } : {}),
+    ...(built.screenEvents ? { screenEvents: built.screenEvents } : {}),
     ...(built.teams ? { teams: built.teams } : {}),
     egressAudit: built.egressAudit,
     sessions: built.sessions,

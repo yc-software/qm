@@ -39,6 +39,7 @@ import type { CronStore } from "../../cron/cron-store.ts";
 import type { WebhookStore } from "../../webhooks/webhook-store.ts";
 import type { ConnectorTokenStore, Keychain, ServiceCredentialStore } from "../../credentials/keychain.ts";
 import type { FeatureFlagStore } from "../../feature-flags.ts";
+import type { ScreenEventStore } from "../../screen/store.ts";
 import type { TeamStore } from "../../teams/teams.ts";
 import type { CredentialUsageSink } from "../../admin/credential-usage-sink.ts";
 import type { AuditLog } from "../../audit/audit-log.ts";
@@ -176,6 +177,7 @@ export interface OrchestratorDeps {
   connectorTokens?: ConnectorTokenStore;
   resolveConnectorClient?: OAuthClientResolver;
   featureFlags?: FeatureFlagStore;
+  screenEvents?: ScreenEventStore;
   teams?: TeamStore;
   credentialUsage?: CredentialUsageSink;
   keychain?: Keychain;

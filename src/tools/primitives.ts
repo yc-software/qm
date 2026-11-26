@@ -1,4 +1,5 @@
 import type { Tenant } from "../tenants/context.ts";
+import type { ScreenEvent, ScreenQuery } from "../screen/store.ts";
 import type { AdminToolAccess } from "./admin.ts";
 import type { SelfApiCall } from "./self-api.ts";
 import { parkedOutputKey, TOOL_OUTPUT_RETENTION_DAYS, type ToolOutputStore } from "../sessions/tool-output.ts";
@@ -261,6 +262,10 @@ export interface ToolContext extends SurfaceToolDeps {
   memoryDelete(ids: string[], callId: string): Promise<MemoryForget | null>;
   history(q: string, limit?: number): Promise<string[]>;
   historyOpen(seq: number): Promise<string | null>;
+  screen?: {
+    search(query: ScreenQuery): Promise<ScreenEvent[]>;
+    timeline(query: Omit<ScreenQuery, "query">): Promise<ScreenEvent[]>;
+  };
   callMcpTool(name: string, args: Record<string, unknown>, approval?: string): Promise<string>;
   lookupBrain(brain: string, tool: string, args: Record<string, unknown>): Promise<string>;
   mcpToolNeedsApproval(name: string, args: Record<string, unknown>): Promise<boolean>;
@@ -509,6 +514,7 @@ export interface ToolContextDeps {
   invalidateProvision?: () => void;
   deploy: DeployService;
   editingApp?: string;
+  screen?: ToolContext["screen"];
   acl: AclStore;
   files?: FileArtifactStore;
   auditLog?: AuditLog;
@@ -760,6 +766,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     ...(deps.admin ? { admin: deps.admin } : {}),
     ...(deps.selfApi ? { selfApi: deps.selfApi } : {}),
     ...(deps.toolOutput ? { toolOutput: deps.toolOutput } : {}),
+    ...(deps.screen ? { screen: deps.screen } : {}),
     ...(deps.editingApp
       ? {
           appFiles: createAppFiles({

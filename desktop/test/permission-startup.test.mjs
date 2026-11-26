@@ -45,6 +45,14 @@ test("pending permission setup takes activation and does not open a workspace af
   mock.module("electron", {
     namedExports: {
       app,
+      Notification: class {
+        on() {}
+        show() {}
+      },
+      screen: {
+        getCursorScreenPoint: () => ({ x: 0, y: 0 }),
+        getDisplayNearestPoint: () => ({ bounds: { x: 0, y: 0, width: 1440, height: 900 } }),
+      },
       BrowserWindow: class {
         constructor() {
           created++;
