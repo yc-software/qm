@@ -89,7 +89,7 @@ test("scheduled work lists every title with a readable timing and no ids, owners
   assert.match(text, /^- Task 3 — .*8:00 AM.*Mon.*Wed.*Fri/m);
   assert.doesNotMatch(text, /cron-1|private instructions|private-owner/);
   const fallback = renderStandingObligations(
-    [{ ...crons[0]!, schedule: { cron: "0 8 * * FRI#L", timezone: "America/Los_Angeles" } }],
+    [{ ...crons[0]!, schedule: { cron: "0 8 * * fri#l", timezone: "America/Los_Angeles" } }],
     [],
     [],
   );

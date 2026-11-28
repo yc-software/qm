@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { normalizeSchedule, validateUserSchedule } from "../src/cron/schedule.ts";
+import { advanceNextFireAt, normalizeSchedule, validateUserSchedule } from "../src/cron/schedule.ts";
 
 const now = Date.UTC(2026, 6, 1, 12, 0, 0);
 const DAY = 24 * 60 * 60 * 1000;
@@ -33,6 +33,17 @@ test("a calendar schedule with timezone is unaffected", () => {
   assert.equal(r.schedule.cron, "30 7 * * 1-5");
   assert.equal(r.schedule.timezone, "America/Los_Angeles");
   assert.ok(r.nextFireAt && r.nextFireAt > now);
+});
+
+test("a Quartz ? day field leaves the other day field in charge", () => {
+  const weekly = normalizeSchedule({ cron: "0 9 ? * MON", timezone: "UTC" }, now);
+  const weeklyFires = [weekly.nextFireAt!, advanceNextFireAt(weekly.schedule, weekly.nextFireAt!)!];
+  assert.deepEqual(
+    weeklyFires.map((at) => new Date(at).getUTCDay()),
+    [1, 1],
+  );
+  const monthly = normalizeSchedule({ cron: "0 9 1 * ?", timezone: "UTC" }, now);
+  assert.equal(new Date(monthly.nextFireAt!).getUTCDate(), 1);
 });
 
 test("rejects a one-shot firstFireAt in the past, naming the current clock", () => {
