@@ -201,7 +201,7 @@ export function createMcpMemoryProvider(
     const [facts, pages] = await Promise.allSettled([
       ask(op.tool, maxChars && op.maxCharsArg ? { [op.maxCharsArg]: maxChars } : {}, [op.actorArg ?? ACTING_USER]),
       pagesTool
-        ? withEnvelope(() => ask(pagesTool, {}, [])).then(({ value }) => {
+        ? withEnvelope(() => ask(pagesTool, { return_unit: "chunk" }, [])).then(({ value }) => {
             refuseDenied(value, pagesTool, { quote: false });
             return providerPages(value);
           })

@@ -341,12 +341,12 @@ test("a registry gbrain brain recalls the conversation page that answers a membe
     { result_type: "fact", fact_id: "9", source_id: "default", title: "", chunk_text: "Likes tea", score: 0.9 },
     { ...page, chunk_text: "Pool sizing:\nWe settled on a pool max of 37 for billing-sync." },
   ];
-  const { calls, memory } = await gbrain(
-    t,
-    (name) => ({ content: [], structuredContent: name === "query" ? { results } : { facts: [], truncated: false } }),
-    [],
-    record,
-  );
+  let pages: CallToolResult = { content: [], structuredContent: { results } };
+  const facts = {
+    content: [],
+    structuredContent: { facts: [{ id: "1", text: "Prefers short replies" }], truncated: false },
+  };
+  const { calls, memory } = await gbrain(t, (name) => (name === "query" ? pages : facts), [], record);
   const message = "What pool max did we settle on for billing-sync?";
   const recall = (audienceScopeId: string) =>
     recallAcrossScopes(memory, [JORDAN], {
@@ -356,17 +356,21 @@ test("a registry gbrain brain recalls the conversation page that answers a membe
       audienceScopeId,
       maxChars: 6000,
     });
-  assert.deepEqual(
-    (await recall(JORDAN)).filter(({ source }) => source?.provider === "jordan-brain").map(({ text }) => text),
-    ["- default:conversations/sessions/billing — Pool sizing: We settled on a pool max of 37 for billing-sync."],
-  );
+  const brainRows = async () =>
+    (await recall(JORDAN)).filter(({ source }) => source?.provider === "jordan-brain").map(({ text }) => text);
+  assert.deepEqual(await brainRows(), [
+    "- Prefers short replies",
+    "- default:conversations/sessions/billing — Pool sizing: We settled on a pool max of 37 for billing-sync.",
+  ]);
   await recall("channel:C0ROOM");
   assert.deepEqual(calls.map(({ name, args, actor }) => [name, args.query, actor]).sort(), [
     ["memory_recall", message, "U0JORDAN"],
     ["query", message, "U0JORDAN"],
   ]);
-  assert.deepEqual(calls.find(({ name }) => name === "query")?.args, { query: message });
+  assert.deepEqual(calls.find(({ name }) => name === "query")?.args, { query: message, return_unit: "chunk" });
   assert.deepEqual(calls.flatMap(violations), []);
+  pages = refusal("actor_not_attested");
+  assert.deepEqual(await brainRows(), ["- Prefers short replies"]);
 });
 
 test("an attested gbrain write never speaks for anyone but the turn's member", async (t) => {
