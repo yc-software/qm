@@ -75,6 +75,7 @@ export interface IngestEvent extends SurfaceKey {
   containerName?: string;
   kind?: "channel" | "dm" | "group";
   source?: SurfaceSource;
+  sourceIfUnheld?: boolean;
 }
 
 export interface ContainerSummary extends ContainerState {

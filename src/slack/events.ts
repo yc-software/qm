@@ -316,7 +316,7 @@ export function registerSlackEvents(
         const threadReply = isThreadReply(m);
         const isMention = mentionsBot(m.text ?? "", ids.botUserId);
         const others = deps.siblings?.() ?? [];
-        const notOurs = isMention || deps.personaApp || mentionsAny(others, m.text ?? "") || writtenByAny(others, m);
+        const notOurs = isMention || mentionsAny(others, m.text ?? "") || writtenByAny(others, m);
         const threadTs = m.thread_ts;
         const willDispatch = Boolean(
           threadReply && !notOurs && threadTs && (await botHasStakeInThread(client, m.channel, threadTs, m.ts)),

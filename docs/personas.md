@@ -128,17 +128,26 @@ persona's latest message, or is posted under its name and icon when it stands al
 uploads still show the app's own identity, since Slack doesn't let an app rename those.
 
 A persona with its own Slack app speaks through that app wherever the app can post, and the
-shared bot wearing the persona is the fallback. Replies in the app's own conversations keep the
-app's name and icon, with no name override and no `Persona:` line. Output nobody asked for in
-that conversation (cron and webhook posts, approval cards, credential asks, budget notices) is
-routed when it is delivered, so stored destinations keep their shape: a message addressed to a
-person goes to their DM with the persona's app, a post to a DM belongs to whichever app holds
-that DM (a persona's whole-DM post moves to its own DM with that person), and a channel post
-goes through the persona's app when it is a member there. A destination that names an app, a
-thread reply, and an edit or delete of a message another app wrote stay where they are. The
-persona's app joins a channel without the welcome message or pinned header, answers only DMs
-and @mentions, and leaves threads another of the deployment's bots is answering alone, as the
-shared bot does for it.
+shared bot wearing the persona is the fallback. Posts from the app keep the app's own name and
+icon, with no name override and no `Persona:` line. A reply to a message already names the app
+the message came in on. Everything else (cron and webhook output, approval cards, credential
+asks, budget notices) names no app and is routed when it is delivered, so stored destinations
+keep their shape:
+
+| Destination                             | Posted by                                                                                    |
+| --------------------------------------- | -------------------------------------------------------------------------------------------- |
+| A person                                | The persona's app, in its own DM with them                                                   |
+| A person, in a thread                   | The shared bot, where that thread is                                                         |
+| A DM                                    | The app the DM belongs to. A persona's new message there moves to its own DM with the person |
+| A channel                               | The persona's app when it is a member, otherwise the shared bot wearing the persona          |
+| A thread reply, reaction or pin         | Whichever app the conversation belongs to. It never moves                                    |
+| An edit or delete of an earlier message | The persona's app only when it wrote that message                                            |
+
+The persona's app joins a channel without the welcome message or pinned header. When it shares
+a channel with another of the deployment's bots, each counts the other's posts as the
+deployment's own and leaves a thread reply the other wrote or is @mentioned in to that bot. The
+persona's app does not become the channel's default app or its ambient identity while another
+app holds the channel.
 
 Unlike a project, a persona is not a place conversations live. A conversation with a
 persona stays in the scope it started in (your DM, a channel, a group), so only the

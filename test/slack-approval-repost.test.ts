@@ -58,7 +58,7 @@ function fixture() {
     classifyActor: async (_client: any, userId: string) => ({ externalId: userId, displayName: userId }),
     classifyUserCached: async (_client: any, userId: string) => ({ actor: { externalId: userId } }),
   } as never;
-  const approvals = createApprovals({ core, flow, directory, threads: createThreadTracker() });
+  const approvals = createApprovals({ accountId: "default", core, flow, directory, threads: createThreadTracker() });
   const handlers: Array<{ pattern: RegExp; handler: ActionHandler }> = [];
   approvals.registerActions({ action: (pattern, handler) => void handlers.push({ pattern, handler }) });
   const ephemerals: any[] = [];

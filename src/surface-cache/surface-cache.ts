@@ -183,7 +183,8 @@ export function createPostgresSurfaceCache(
                name = COALESCE(EXCLUDED.name, channel_state.name),
                kind = COALESCE(EXCLUDED.kind, channel_state.kind),
                members = CASE WHEN EXCLUDED.members = '[]'::jsonb THEN channel_state.members ELSE EXCLUDED.members END,
-               source = COALESCE(EXCLUDED.source, channel_state.source),
+               source = CASE WHEN $11 THEN COALESCE(channel_state.source, EXCLUDED.source)
+                             ELSE COALESCE(EXCLUDED.source, channel_state.source) END,
                updated_at = EXCLUDED.updated_at`,
             [
               orgId,
@@ -196,6 +197,7 @@ export function createPostgresSurfaceCache(
               surface,
               account,
               e.source ? JSON.stringify(e.source) : null,
+              e.sourceIfUnheld ?? false,
             ],
           );
         }

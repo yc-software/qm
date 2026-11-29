@@ -46,8 +46,11 @@ function slackEmojiName(icon: WornPersona["icon"]): string | undefined {
   return undefined;
 }
 
+const fromItsOwnApp = (persona: WornPersona | undefined, account: string | undefined): boolean =>
+  Boolean(persona && account === personaSlackAccount(persona.id));
+
 export function botIdentityArgs(persona?: WornPersona, account?: string): BotIdentityOverride {
-  if (persona && account === personaSlackAccount(persona.id)) return {};
+  if (fromItsOwnApp(persona, account)) return {};
   const id = defaultIdentity.identity;
   const username = persona?.name.trim() || id.username;
   if (persona?.icon?.kind === "image") return { ...(username ? { username } : {}), icon_url: persona.icon.url };
@@ -72,7 +75,7 @@ export function originContext(opts: {
     return base ? `<${base}/${path}|${label}>` : label;
   };
   const origin = [
-    ...(opts.persona && opts.account !== personaSlackAccount(opts.persona.id)
+    ...(opts.persona && !fromItsOwnApp(opts.persona, opts.account)
       ? [linked(opts.persona.name.trim() || "Persona", `personas/${encodeURIComponent(opts.persona.id)}`)]
       : []),
     ...(opts.project

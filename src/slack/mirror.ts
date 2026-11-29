@@ -1,6 +1,6 @@
-import { isBotAuthored, isOwnSlackMessage, isOwnStatusCard, mentionsAny, writtenByAny } from "./message-gating.ts";
+import { isBotAuthored, isOwnStatusCard, mentionsAny, writtenByAny } from "./message-gating.ts";
 import { swallow } from "../util/errors.ts";
-import { decodeSlackEntities, mentionsBot } from "./lib.ts";
+import { decodeSlackEntities } from "./lib.ts";
 import { mentionedUserIds } from "./mrkdwn.ts";
 import { slackMessageContent } from "./message-content.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
@@ -34,10 +34,12 @@ export function slackMessageToIngestEvent(
     handled?: boolean;
     containerName?: string;
     kind?: "channel" | "dm" | "group";
+    siblings?: readonly BotIdentity[];
   } = {},
 ): IngestEvent {
   const content = slackMessageContent(m);
-  const self = isOwnSlackMessage(m, ids.botUserId, ids.ownBotId);
+  const ours = [ids, ...(opts.siblings ?? [])];
+  const self = writtenByAny([ids], m);
   const authorName = self ? slackCustomBotName(m, botIdentityArgs().username) : slackBotName(m);
   return {
     container: m.channel!,
@@ -54,7 +56,7 @@ export function slackMessageToIngestEvent(
     ...(authorName ? { authorName } : {}),
     text: decodeSlackEntities(content.text),
     raw: { ...m } as Record<string, unknown>,
-    ...(self ? { self: true, handled: true } : {}),
+    ...(writtenByAny(ours, m) ? { self: true, handled: true } : {}),
     files: content.files
       .filter((file) => file.id)
       .map((file) => ({
@@ -65,7 +67,7 @@ export function slackMessageToIngestEvent(
         mimetype: file.mimetype,
       })),
     ...(isBotAuthored(m) ? { bot: true } : {}),
-    ...(mentionsBot(String(m.text ?? ""), ids.botUserId) ? { mentionsSelf: true } : {}),
+    ...(mentionsAny(ours, String(m.text ?? "")) ? { mentionsSelf: true } : {}),
     ...((opts.editedAt ?? Number(m.edited?.ts) * 1000) > 0
       ? { editedAt: Math.round(opts.editedAt ?? Number(m.edited?.ts) * 1000) }
       : {}),
@@ -91,15 +93,11 @@ export function createMirror(deps: {
     if (!events.length) return;
     const source =
       ids.ownTeamId && ids.botUserId ? { account, workspace: ids.ownTeamId, assistant: ids.botUserId } : undefined;
-    if (!deps.personaApp)
-      return core.ingestSurfaceEvents(source ? events.map((e) => ({ ...e, source })) : events, {
-        name: ids.botHandle,
-        mentionId: ids.botUserId,
-      });
-    const rooms = [...new Set(events.map((e) => e.container))];
-    const holders = await Promise.all(rooms.map((room) => core.conversationAccount?.(room)));
-    const free = new Set(rooms.filter((_, i) => !holders[i] || holders[i] === account));
-    await core.ingestSurfaceEvents(events.map((e) => (source && free.has(e.container) ? { ...e, source } : e)));
+    const claim = deps.personaApp ? { source, sourceIfUnheld: true } : { source };
+    await core.ingestSurfaceEvents(
+      source ? events.map((e) => ({ ...e, ...claim })) : events,
+      deps.personaApp ? undefined : { name: ids.botHandle, mentionId: ids.botUserId },
+    );
   }
 
   async function resolveMentionNames(client: any, text: string): Promise<Record<string, string>> {
@@ -152,12 +150,7 @@ export function createMirror(deps: {
       }
       if (!gate.allowed) return;
     }
-    const siblings = deps.siblings?.() ?? [];
-    const event = {
-      ...slackMessageToIngestEvent(m, ids, { ...opts, kind }),
-      ...(writtenByAny(siblings, m) ? { self: true, handled: true } : {}),
-      ...(mentionsAny(siblings, String(m.text ?? "")) ? { mentionsSelf: true } : {}),
-    };
+    const event = slackMessageToIngestEvent(m, ids, { ...opts, kind, siblings: deps.siblings?.() });
     const mentions = await resolveMentionNames(client, event.text ?? "");
     await pushSurfaceEvents([Object.keys(mentions).length ? { ...event, mentions } : event]);
   }

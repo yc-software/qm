@@ -1,5 +1,5 @@
 import { escapeSlackText } from "./mrkdwn.ts";
-import { isOwnStatusCard, mentionsAny, mentionsBot, writtenByAny } from "./message-gating.ts";
+import { isOwnStatusCard, mentionsBot, writtenByAny } from "./message-gating.ts";
 import { slackMessageToIngestEvent } from "./mirror.ts";
 import { SHARED_SLACK_HISTORY_LIMIT, slackHistoryRateLimitMessage } from "./history-rate-limit.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
@@ -118,7 +118,9 @@ export function createSlackHistoryReader(deps: {
       .rememberSurfaceHistory(
         messages
           .filter((m) => m.ts)
-          .map((m) => slackMessageToIngestEvent({ ...m, channel }, deps.ids, { handled: true })),
+          .map((m) =>
+            slackMessageToIngestEvent({ ...m, channel }, deps.ids, { handled: true, siblings: deps.siblings?.() }),
+          ),
       )
       .catch((error) => swallow("slack: history mirror ingest", error));
   }
@@ -140,17 +142,15 @@ export function createSlackHistoryReader(deps: {
       try {
         const mirrorPage = await mirrorHistory(channel, threadTs, before, expandThreads);
         const rows = mirrorPage.rows;
-        const others = deps.siblings?.() ?? [];
         mirrored = rows
           .filter((m) => !m.deleted && (!before || m.ts < before))
-          .map((m) => ({ m, own: m.self && !writtenByAny(others, { user: m.authorId, bot_id: m.botId }) }))
+          .map((m) => ({ m, by: { user: m.authorId, bot_id: m.botId } }))
+          .map(({ m, by }) => ({ m, own: m.self && (!(by.user || by.bot_id) || writtenByAny([deps.ids], by)) }))
           .map(({ m, own }) => ({
             ts: m.ts,
             ...(m.subtype !== undefined ? { subtype: m.subtype } : {}),
             text: escapeSlackText(m.text),
-            ...(m.mentionsSelf && (mentionsBot(m.text, deps.ids.botUserId) || !mentionsAny(others, m.text))
-              ? { mentionsSelf: true }
-              : {}),
+            ...(m.mentionsSelf && mentionsBot(m.text, deps.ids.botUserId) ? { mentionsSelf: true } : {}),
             ...(m.sub ? { thread_ts: m.sub } : {}),
             ...(own || m.authorId ? { user: own ? deps.ids.botUserId : m.authorId } : {}),
             ...(m.authorName ? { username: m.authorName } : {}),

@@ -6,6 +6,7 @@ import type { TeamStore } from "../teams/teams.ts";
 import type { Keychain } from "../credentials/keychain.ts";
 import { actsAsScope, isSharedScope, parseScopeId, scopeId, wornPersona } from "../types.ts";
 import type { ScopeId, Session, WornPersona } from "../types.ts";
+import { recordErrorInBinding, type ErrorLog } from "../admin/error-log.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { PERSONA_ROLES, activeHolder, atLeast, type PersonaRole } from "./persona-schema.ts";
 import {
@@ -352,12 +353,19 @@ export function createPersonaService(deps: {
 }
 
 export async function personaWornBy(
-  personas: Pick<PersonaService, "forTurn"> | undefined,
+  deps: { personas?: Pick<PersonaService, "forTurn">; errors?: Pick<ErrorLog, "record"> },
   personaId: string | undefined,
   actorId: string,
   contextScope: ScopeId,
 ): Promise<WornPersona | undefined> {
-  const held = personaId ? await personas?.forTurn(personaId, actorId, contextScope) : null;
+  const held = personaId ? await deps.personas?.forTurn(personaId, actorId, contextScope) : null;
+  if (typeof held === "string")
+    recordErrorInBinding(deps.errors, {
+      category: "persona",
+      code: "persona_unavailable",
+      message: `a card for ${actorId} goes out without persona ${personaId}: ${held}`,
+      scopeLabel: contextScope,
+    });
   return held && typeof held === "object" ? wornPersona(held.persona) : undefined;
 }
 

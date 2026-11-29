@@ -28,6 +28,7 @@ async function deliver(
     apps?: string[];
     holder?: string;
     member?: boolean;
+    ownBotId?: string;
   } = {},
 ) {
   const delivery = {
@@ -110,11 +111,14 @@ async function deliver(
     chat: {
       ...client.chat,
       postMessage: async (args: Record<string, unknown>) => (via.push(id), client.chat.postMessage(args)),
+      update: async (args: Record<string, unknown>) => (via.push(id), client.chat.update(args)),
     },
   });
   const accounts = ["default", ...(row.apps ?? [])];
   const deliverer = createSlackDeliverer({
     clientForAccount: (id: string) => (accounts.includes(id) ? as(id) : undefined),
+    forAccount: (id: string) =>
+      id === "default" ? undefined : { ids: { botUserId: "UADA", ownBotId: row.ownBotId! } },
     core: core as never,
     webUiPublicUrl,
     flow: {
@@ -300,31 +304,33 @@ test("a persona post drops its origin when the thread's previous own message wor
   assert.deepEqual(reads[0], { container: "C1", sub: "100.200", self: true });
 });
 
-test("what a persona sends unprompted leaves through its own Slack app wherever that app can post", async () => {
+test("a persona's own Slack app posts what names no app, wherever that app can post", async () => {
+  const ada = { id: "a", name: "Ada" };
   const sent = async (destination: Record<string, unknown>, row: Parameters<typeof deliver>[4] = {}) => {
-    const to = { persona: { id: "a", name: "Ada" }, ...destination };
-    const { posts, via } = await deliver(to, undefined, undefined, "Hi", { apps: ["persona:a"], ...row });
-    return [via[0], posts[0]!.username, (posts[0]!.blocks as unknown[] | undefined)?.length];
+    const to = { persona: ada, ...destination };
+    const out = await deliver(to, undefined, undefined, "Hi", { apps: ["persona:a"], ...row });
+    const [message] = out.posts.length ? out.posts : out.updates;
+    return [out.via[0], message?.channel, message?.username];
   };
-  assert.deepEqual(await sent({ account: { id: "persona:a" } }), ["persona:a", undefined, undefined]);
-  assert.deepEqual(await sent({ type: "principal", target: "U1" }), ["persona:a", undefined, undefined]);
-  assert.deepEqual(await sent({ target: "C1" }, { member: true }), ["persona:a", undefined, undefined]);
-  assert.deepEqual(await sent({ target: "C1" }), ["default", "Ada", 2]);
-  assert.deepEqual(await sent({ type: "principal", target: "U1" }, { apps: [] }), ["default", "Ada", 2]);
-  assert.deepEqual(await sent({ type: "principal", target: "U1", threadTs: "1.2" }), ["default", "Ada", 2]);
-});
-
-test("a delivery into a DM that names no app is posted by the app that DM belongs to", async () => {
-  const into = async (destination: Record<string, unknown>, holder?: string) => {
-    const row = { apps: ["persona:a"], ...(holder ? { holder } : {}) };
-    const { via, posts } = await deliver({ target: "D9", ...destination }, undefined, undefined, "Hi", row);
-    return [via[0], posts[0]!.channel];
-  };
-  const ada = { persona: { id: "a", name: "Ada" } };
-  assert.deepEqual(await into({}, "persona:a"), ["persona:a", "D9"]);
-  assert.deepEqual(await into({}), ["default", "D9"]);
-  assert.deepEqual(await into(ada), ["persona:a", "C1"], "a persona's post to someone's DM moves to its own DM");
-  assert.deepEqual(await into({ ...ada, target: "D9:1.2" }), ["default", "D9"], "a thread stays where it is");
+  const wrote = (botId: string) => ({ member: true, ownBotId: "BADA", readSurfaceMessages: async () => [{ botId }] });
+  const cases: [Record<string, unknown>, Parameters<typeof deliver>[4], unknown[]][] = [
+    [{ account: { id: "persona:a" } }, {}, ["persona:a", "C1", undefined]],
+    [{ type: "principal", target: "U1" }, {}, ["persona:a", "C1", undefined]],
+    [{ type: "principal", target: "U1" }, { apps: [] }, ["default", "C1", "Ada"]],
+    [{ type: "principal", target: "U1", threadTs: "1.2" }, {}, ["default", "C1", "Ada"]],
+    [{ target: "C1" }, { member: true }, ["persona:a", "C1", undefined]],
+    [{ target: "C1" }, {}, ["default", "C1", "Ada"]],
+    [{ target: "C1:1.2" }, { member: true }, ["default", "C1", "Ada"]],
+    [{ target: "C1", edit: { messageTs: "9.1" } }, wrote("BADA"), ["persona:a", "C1", undefined]],
+    [{ target: "C1", edit: { messageTs: "9.1" } }, wrote("BQM"), ["default", "C1", "Ada"]],
+    [{ target: "D9" }, {}, ["persona:a", "C1", undefined]],
+    [{ target: "D9:1.2" }, {}, ["default", "D9", "Ada"]],
+    [{ target: "D9" }, { holder: "persona:a" }, ["persona:a", "D9", undefined]],
+    [{ target: "D9", persona: undefined }, { holder: "persona:a" }, ["persona:a", "D9", undefined]],
+    [{ target: "D9", persona: undefined }, {}, ["default", "D9", undefined]],
+  ];
+  for (const [destination, row, expected] of cases)
+    assert.deepEqual(await sent(destination, row), expected, JSON.stringify(destination));
 });
 
 test("ordinary deliveries omit cron settings even with a configured web UI", async () => {

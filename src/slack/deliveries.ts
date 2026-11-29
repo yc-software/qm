@@ -169,29 +169,29 @@ export function createSlackDeliverer(deps: {
   async function viaItsApp(d: Delivery): Promise<Delivery> {
     const { account, identity, persona, type, target, threadTs, react, pin } = d.destination;
     const clientFor = deps.clientForAccount;
-    if (account || identity || !clientFor) return d;
+    if (account || identity || !clientFor || deliveryTracker.posted(d.id) || deliveryTracker.givenUp(d.id)) return d;
     const via = (id: string | undefined, to = target): Delivery =>
       id && clientFor(id) ? { ...d, destination: { ...d.destination, target: to, account: { id } } } : d;
     const own = persona ? personaSlackAccount(persona.id) : undefined;
-    const app = own ? clientFor(own) : undefined;
     if (type === "principal") return threadTs ? d : via(own);
-    const quiet = swallowUnlessRateLimited("slack: persona app reach");
-    const rewritten = (d.destination.edit ?? d.destination.delete)?.messageTs;
     const { channel } = parseDeliveryTarget(target);
-    if (channel.startsWith("D")) {
-      const holder = await core.conversationAccount?.(channel);
-      if (!app || holder === own || channel !== target || rewritten || react || pin) return via(holder);
-      const held = await clientFor(holder ?? "default")
-        ?.conversations.info({ channel })
-        .catch(quiet);
-      const dm = held?.channel?.user ? await openConversationFor(app, [held.channel.user]).catch(quiet) : undefined;
-      return dm ? via(own, dm) : via(holder);
+    const direct = channel.startsWith("D");
+    const holder = direct ? await core.conversationAccount?.(channel) : undefined;
+    const stays = via(holder);
+    const app = own && own !== holder ? clientFor(own) : undefined;
+    if (!own || !app || channel !== target || react || pin) return stays;
+    const rewritten = (d.destination.edit ?? d.destination.delete)?.messageTs;
+    if (rewritten) {
+      const [was] = (await core.readSurfaceMessages?.(channel, { timestamps: [rewritten], noFallback: true })) ?? [];
+      return was?.botId && was.botId === deps.forAccount?.(own)?.ids?.ownBotId ? via(own) : stays;
     }
-    if (!(await app?.conversations.info({ channel }).catch(quiet))?.channel?.is_member) return d;
-    if (!rewritten) return via(own);
-    const [written] = (await core.readSurfaceMessages?.(channel, { timestamps: [rewritten], noFallback: true })) ?? [];
-    const ownBot = own ? deps.forAccount?.(own)?.ids?.ownBotId : undefined;
-    return written?.botId && written.botId === ownBot ? via(own) : d;
+    const quiet = swallowUnlessRateLimited("slack: persona app reach");
+    if (!direct) return (await app.conversations.info({ channel }).catch(quiet))?.channel?.is_member ? via(own) : stays;
+    const held = await clientFor(holder ?? "default")
+      ?.conversations.info({ channel })
+      .catch(quiet);
+    const dm = held?.channel?.user ? await openConversationFor(app, [held.channel.user]).catch(quiet) : undefined;
+    return dm ? via(own, dm) : stays;
   }
 
   async function deliverToConversation(defaultClient: any, d: Delivery): Promise<void> {

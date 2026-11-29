@@ -379,7 +379,12 @@ const createAsk = keychainRoute(async (ctx, kc, capability) => {
     (dest.ok && dest.destination) || (cron?.ownerScopeId === capability.scopeId ? cron.destination : undefined);
   const originRun = capability.runId ? await deps.runs.get(capability.runId) : null;
   const persona = cron
-    ? await personaWornBy(app.personas, originRun?.request.personaId, actorId, capability.scopeId)
+    ? await personaWornBy(
+        { personas: app.personas, errors: deps.errors },
+        originRun?.request.personaId,
+        actorId,
+        capability.scopeId,
+      )
     : undefined;
   const requesterDestination = home && persona ? { ...home, persona } : home;
   const requesterSeq = originRun && originRun.sessionId === capability.threadRef ? originRun?.turnUserSeq : null;

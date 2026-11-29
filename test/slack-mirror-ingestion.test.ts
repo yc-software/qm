@@ -30,7 +30,6 @@ function fixture(
     stake?: TurnHandler["botHasStakeInThread"];
     siblings?: BotIdentity[];
     personaApp?: boolean;
-    holder?: string;
   } = {},
 ) {
   const events: any[] = [];
@@ -59,7 +58,6 @@ function fixture(
   const mirror = createMirror({
     account: "default",
     core: {
-      conversationAccount: async () => options.holder,
       ingestSurfaceEvents:
         options.ingest ??
         (async (batch: any[]) => {
@@ -826,14 +824,9 @@ test("two of the deployment's bots in one channel each leave the other's convers
     ],
   );
   assert.equal(shared.dispatches.length, 1, "only the plain follow-up is the shared bot's to answer");
+  assert.equal(shared.events[0].sourceIfUnheld, undefined);
 
-  const app = fixture({ personaApp: true, holder: "shared", stake });
+  const app = fixture({ personaApp: true, siblings: [ids], stake });
   await app.fire({ ...reply, ts: "5.0", text: "thanks" });
-  assert.deepEqual(
-    [app.events[0].handled ?? false, app.events[0].source, app.dispatches.length],
-    [false, undefined, 0],
-  );
-  const alone = fixture({ personaApp: true });
-  await alone.fire({ ...reply, ts: "6.0", text: "thanks" });
-  assert.equal(alone.events[0].source.account, "default");
+  assert.deepEqual([app.events[0].handled, app.events[0].sourceIfUnheld, app.dispatches.length], [true, true, 1]);
 });
