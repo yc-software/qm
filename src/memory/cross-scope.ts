@@ -111,20 +111,6 @@ export function renderRecall(facts: readonly RecalledFact[], labels: ReadonlyMap
 export const renderCards = (cards: readonly BrainCard[]): string =>
   cards.length ? `### Brain cards\n${quotedData(cards.map(({ text }) => text).join("\n"))}` : "";
 
-type ShownRef = { scope: string; id?: string | undefined };
-
-export const heldSources = (
-  shown: readonly ShownRef[],
-  held: ReadonlyMap<string, ReadonlyMap<string, Pick<MemoryFact, "sources">>>,
-): ScopeId[] => [
-  ...new Set(
-    shown.flatMap(({ scope, id }) => [
-      scope as ScopeId,
-      ...((id === undefined ? undefined : held.get(scope)?.get(id)?.sources) ?? []),
-    ]),
-  ),
-];
-
 async function searchHits(
   memory: MemoryService,
   scopes: readonly ScopeId[],
@@ -149,7 +135,7 @@ async function searchHits(
       return {
         scopeId: kept!.scope,
         fact: `${address}${kept!.text}${also.length ? ` (also ${also.join(", ")})` : ""}`,
-        shown: [kept!, ...others].map(({ scope, id }) => ({ scope, id })),
+        sources: [kept!, ...others].flatMap(({ scope, sources }) => [scope, ...(sources ?? [])]),
       };
     });
 }
@@ -174,19 +160,9 @@ export async function searchNotebooks(
 ): Promise<{ hits: string[]; sources: ScopeId[] } | null> {
   if (!readable.length || (scope !== undefined && !readable.includes(scope))) return null;
   const hits = await searchHits(memory, scope === undefined ? readable : [scope], query, limit ?? 20, context);
-  const shown = hits.flatMap((hit) => hit.shown);
-  const notebooks = [...new Set(shown.flatMap(({ scope, id }) => (id === undefined ? [] : [scope])))];
-  const held = new Map(
-    await Promise.all(
-      notebooks.map(
-        async (notebook) =>
-          [notebook, new Map((await memory.facts?.(notebook))?.map((fact) => [fact.id, fact]) ?? [])] as const,
-      ),
-    ),
-  );
   return {
     hits: hits.map((hit) => (readable.length > 1 || scope !== undefined ? `[${hit.scopeId}] ${hit.fact}` : hit.fact)),
-    sources: heldSources(shown, held),
+    sources: [...new Set(hits.flatMap((hit) => hit.sources))],
   };
 }
 
@@ -194,7 +170,10 @@ export const notebookSources = (scope: ScopeId, facts: readonly MemoryFact[] = [
   ...new Set([scope, ...facts.flatMap((fact) => fact.sources)]),
 ];
 
-export async function readNotebook(memory: MemoryService, scope: ScopeId): Promise<{ text: string; sources: ScopeId[] }> {
+export async function readNotebook(
+  memory: MemoryService,
+  scope: ScopeId,
+): Promise<{ text: string; sources: ScopeId[] }> {
   const facts = await memory.facts?.(scope);
   return facts
     ? { text: facts.map(factLine).join("\n"), sources: notebookSources(scope, facts) }

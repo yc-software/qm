@@ -71,7 +71,11 @@ function fakeToolContext(sink?: { lastExecOpts?: Parameters<ToolContext["execute
       return { kind: "playground", artifactId: "playground-1", title: input.title };
     },
     async memorySearch(q) {
-      return { hits: q.includes("billing") ? ["(2026-05-31) Owns the billing service"] : [], sources: [], problems: [] };
+      return {
+        hits: q.includes("billing") ? ["(2026-05-31) Owns the billing service"] : [],
+        sources: [],
+        problems: [],
+      };
     },
     async memoryRead() {
       return { text: "# Memory\n- (2026-05-31) Owns the billing service\n", sources: [] };

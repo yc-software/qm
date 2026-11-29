@@ -151,7 +151,7 @@ export function queryFacts(
     .filter((fact) => fromOtherSession(fact, sessionId))
     .filter((fact) => terms.every((term) => fact.text.toLowerCase().includes(term)))
     .slice(0, limit)
-    .map((fact) => ({ ...factCandidate(fact), text: factLine(fact) }));
+    .map((fact) => ({ ...factCandidate(fact), text: factLine(fact), sources: fact.sources }));
 }
 
 function cleanCapturedFact(f: string): string {

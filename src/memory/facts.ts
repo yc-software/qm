@@ -65,10 +65,12 @@ export function captureProvenance(
   context: MemoryCaptureMetadata | undefined,
   index: number,
 ): MemoryProvenance {
-  const source = parseScopeId(scope).kind === "persona" ? scope : (context?.conversationScopeId ?? scope);
   return {
     sensitivity: context?.sensitivities?.[index] ?? "unknown",
-    sources: [...new Set([source, ...(context?.shownSources ?? [])])],
+    sources:
+      parseScopeId(scope).kind === "persona"
+        ? [scope]
+        : [...new Set([context?.conversationScopeId ?? scope, ...(context?.shownSources ?? [])])],
     sourceUnknown: false,
   };
 }
@@ -93,6 +95,7 @@ export interface MemoryCandidate {
   ref?: string;
   claim?: string;
   text: string;
+  sources?: ScopeId[];
   source?: MemorySource;
   sessionId?: string;
 }

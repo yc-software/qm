@@ -1,10 +1,10 @@
 import { retainedSnapshot } from "../agent/context-snapshot.ts";
 import type { Item } from "../sessions/items.ts";
-import { heldSources, recallLabel, renderCards, renderRecall, type BrainCard, type RecalledFact } from "./cross-scope.ts";
+import { recallLabel, renderCards, renderRecall, type BrainCard, type RecalledFact } from "./cross-scope.ts";
 import { factHash, renderFacts, type MemoryFact } from "./facts.ts";
 import type { MemoryProviderOutcome } from "./memory-service.ts";
 import { DENIED_CODES } from "./provider-outcome.ts";
-import { parseScopeId, scopeLabel, type ScopeId } from "../types.ts";
+import { isSharedScope, scopeLabel, type ScopeId } from "../types.ts";
 
 interface Shown {
   scope: string;
@@ -49,7 +49,7 @@ export function contextSources(items: readonly Item[]): ScopeId[] {
     ...((item.body.shownSources as ScopeId[] | undefined) ?? []),
     ...(typeof item.body.sourceScopeId === "string" ? [item.body.sourceScopeId] : []),
   ]);
-  return [...new Set(sources)].filter((source) => parseScopeId(source).kind !== "personal");
+  return [...new Set(sources)].filter(isSharedScope);
 }
 
 export const deliveredCards = (history: readonly Item[]): Card[] =>
@@ -93,8 +93,11 @@ export function memoryRecallDelta(
   }
   if (cards.length) record.cards = cards;
   const sealed = () => {
-    const sources = heldSources(record.shown, held);
-    if (sources.length) record.sources = sources;
+    const sources = record.shown.flatMap(({ scope, id }) => [
+      scope as ScopeId,
+      ...((id === undefined ? undefined : held.get(scope)?.get(id)?.sources) ?? []),
+    ]);
+    if (sources.length) record.sources = [...new Set(sources)];
     return record;
   };
   if (!previous) return { text: withCards(renderRecall(recalled, labels)), record: sealed() };

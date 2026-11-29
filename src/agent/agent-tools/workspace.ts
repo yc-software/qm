@@ -274,7 +274,9 @@ export function workspaceTools(kit: ToolKit) {
           action: "read",
           path: params.path,
           found: content !== null,
-          ...(content !== null ? { bytes: content.length, sourceScopeId, ...(shownSources ? { shownSources } : {}) } : {}),
+          ...(content !== null
+            ? { bytes: content.length, sourceScopeId, ...(shownSources ? { shownSources } : {}) }
+            : {}),
         },
         text(content ?? (outside ? outsideWorkspace(params.path) : `[no such file: ${params.path}]`)),
         content === null,

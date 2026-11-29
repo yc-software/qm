@@ -299,7 +299,12 @@ export function createCompaction(deps: OrchestratorDeps): CompactionContext {
           return;
         const since = await deps.sessions.getItems(input.sessionId, { sinceSeq: snapshotSeq + 1 });
         if (!since.some((item) => item.kind === "ContextCompaction" && item.throughSeq !== null)) {
-          await writeCompaction({ session, writer: { sessionId: input.sessionId }, visibleHistory: history, summarized });
+          await writeCompaction({
+            session,
+            writer: { sessionId: input.sessionId },
+            visibleHistory: history,
+            summarized,
+          });
         }
       } catch (e) {
         recordFailure(e);
