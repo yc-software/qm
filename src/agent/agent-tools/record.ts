@@ -158,7 +158,8 @@ export function createRecorder(ref: ToolContextRef, holdMailWhenTurnEnds = false
     screenAs?: { provenance: ToolResultProvenance; source?: string },
   ): Promise<T> =>
     resultQueue("result", async () => {
-      const { shownSources, ...summary } = reported;
+      const { shownSources: shownRaw, ...summary } = reported;
+      const shownSources = (shownRaw as ScopeId[] | undefined) ?? [];
       const stopped = () => !!ref.stoppedCalls?.has(callId);
       if (stopped()) return ret;
       const originalTool = String(summary.tool ?? "");
@@ -199,6 +200,7 @@ export function createRecorder(ref: ToolContextRef, holdMailWhenTurnEnds = false
             unscreenable: ret.content.some((c) => c.type !== "text"),
             provenance,
             ...(sourceScopeId ? { sourceScopeId } : {}),
+            ...(shownSources.length ? { shownSources } : {}),
             ...(screenAs?.source ? { source: screenAs.source } : {}),
           })
           .catch((): ToolResultScreen => ({ outcome: "unscreened" }));
@@ -287,7 +289,7 @@ export function createRecorder(ref: ToolContextRef, holdMailWhenTurnEnds = false
         result += `\n\n${arrived}`;
       }
       if (stopped()) return ret;
-      const shown = [...(sourceScopeId ? [sourceScopeId] : []), ...((shownSources as ScopeId[] | undefined) ?? [])];
+      const shown = [...(sourceScopeId ? [sourceScopeId] : []), ...shownSources];
       if (shown.length && !quarantined) await ref.current?.recordShown?.(shown);
       await logResult({
         ...(capPayloadStrings(persistedSummary) as Record<string, unknown>),

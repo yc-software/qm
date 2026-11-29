@@ -599,6 +599,7 @@ export function createToolResultScreen(turn: ToolResultScreenTurn) {
     unscreenable,
     provenance,
     sourceScopeId,
+    shownSources,
     source,
   }: ToolResultScreenInput): Promise<ToolResultScreen> => {
     if (provenance !== "external") return { outcome: "allow" };
@@ -673,6 +674,7 @@ export function createToolResultScreen(turn: ToolResultScreenTurn) {
                   tool: toolLabel,
                   text: result,
                   ...(sourceScopeId ? { sourceScopeId } : {}),
+                  ...(shownSources?.length ? { shownSources } : {}),
                 },
               }
             : {}),

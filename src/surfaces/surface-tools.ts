@@ -591,6 +591,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
         return withCoverage({
           ok: true,
           hits: shapeHits(result.messages ?? [], true),
+          ...(result.sources?.length ? { sources: result.sources } : {}),
           source: "slack",
           ...(result.note ? { message: result.note } : {}),
         });

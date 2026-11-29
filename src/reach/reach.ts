@@ -1,4 +1,11 @@
-import type { Delivery, DeliveryProvenance, Destination, IncomingAttachment, OutgoingAttachment } from "../types.ts";
+import type {
+  Delivery,
+  DeliveryProvenance,
+  Destination,
+  IncomingAttachment,
+  OutgoingAttachment,
+  ScopeId,
+} from "../types.ts";
 import { scopeId as makeScopeId } from "../types.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import type { ChannelResolution, GroupResolution, RecipientResolution } from "../directory/directory-store.ts";
@@ -30,6 +37,7 @@ export interface SurfaceContextResult {
   note?: string;
   selfTs?: string[];
   liveSearch?: "unconfigured" | "unconnected";
+  sources?: ScopeId[];
   attachments?: IncomingAttachment[];
   issues?: string[];
   group?: { groupId: string };

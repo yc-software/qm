@@ -35,13 +35,15 @@ export async function sideChatContext(
       promptText(JSON.stringify(discussions)),
       "```",
     ].join("\n");
-  const finish = (omitted: boolean): string => {
+  const finish = async (omitted: boolean): Promise<string> => {
     let text = render(omitted);
     while (countTokens(text) > maxTokens && discussions.length) {
       discussions[0]!.messages.shift();
       if (!discussions[0]!.messages.length) discussions.shift();
       text = render(true);
     }
+    if (discussions.length)
+      await store.addShownSources(parent.id, { fromSessions: discussions.map(({ sessionId }) => sessionId) });
     return text;
   };
   let usedTokens = countTokens(render(true));

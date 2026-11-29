@@ -407,6 +407,7 @@ export function surfaceTool(kit: ToolKit) {
               count: hits.length,
               ...(r.message ? { note: r.message } : {}),
               ...(r.source ? { source: r.source } : {}),
+              ...(r.sources?.length ? { shownSources: r.sources } : {}),
             },
             text([body, r.message].filter(Boolean).join("\n")),
             "surface search",

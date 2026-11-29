@@ -431,6 +431,7 @@ interface SurfaceSearchHit {
 export interface SurfaceSearchResult {
   ok: boolean;
   hits?: SurfaceSearchHit[];
+  sources?: ScopeId[];
   source?: "cache" | "live" | "slack";
   coverageSince?: string;
   message?: string;

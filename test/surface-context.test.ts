@@ -168,7 +168,12 @@ describe("surface-context pulls", async () => {
   });
 
   it("resolves a public channel by name through the directory", async () => {
-    const asking = post("/v1/surface-context", { channel: "#eng" }, { "x-agent-capability": await cap() });
+    const session = await built.sessions.getOrCreateByThread("surface-reader", "channel", scopeId("channel", "C9"));
+    const asking = post(
+      "/v1/surface-context",
+      { channel: "#eng" },
+      { "x-agent-capability": await cap({ sessionId: session.id }) },
+    );
     const query = await fulfillNext(() => ({ messages: [] }));
     assert.equal(query.channelId, "C-ENG");
     assert.equal(query.channelName, "eng");
@@ -176,6 +181,7 @@ describe("surface-context pulls", async () => {
     const res = await asking;
     assert.equal(res.status, 200);
     assert.equal(((await res.json()) as any).channel, "#eng");
+    assert.deepEqual(await built.sessions.shownSources(session.id), [scopeId("channel", "C-ENG")]);
   });
 
   it("passes a raw channel id straight to the plugin (a public channel the actor can see), skipping the (possibly stale) directory", async () => {

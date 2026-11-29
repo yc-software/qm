@@ -6,6 +6,7 @@ import { sendJson } from "../http.ts";
 import { isObj } from "./shared.ts";
 import { type ApiCtx, type Route } from "./route.ts";
 import { sleep } from "../../util/async.ts";
+import { scopeId } from "../../types.ts";
 import { awaitContextOutcome, SURFACE_FILE_WAIT_MS } from "../surface-context-puller.ts";
 
 const SURFACE_CONTEXT_MAX_MESSAGES = 200;
@@ -24,6 +25,10 @@ async function resolveSurfaceTarget(
 } | null> {
   const { res, app, capability } = ctx;
   const cap = capability!;
+  const shown = async (channelId: string) => {
+    if (cap.sessionId)
+      await ctx.deps.sessions.addShownSources(cap.sessionId, { sources: [scopeId("channel", channelId)] });
+  };
   if (typeof b.channel === "string" && b.channel.trim()) {
     const ref = b.channel.trim().replace(/^#/, "");
     if (/^[CG][A-Z0-9]{6,}$/.test(ref)) {
@@ -31,6 +36,7 @@ async function resolveSurfaceTarget(
         await notVisible(ctx, cap.actorId, b.channel);
         return null;
       }
+      await shown(ref);
       return { source: "slack", target: { channelId: ref } };
     }
     const r = await app.resolveChannel(ref);
@@ -50,6 +56,7 @@ async function resolveSurfaceTarget(
       await notVisible(ctx, cap.actorId, `#${r.channel.name}`);
       return null;
     }
+    await shown(r.channel.channelId);
     return { source: "slack", target: { channelId: r.channel.channelId, channelName: r.channel.name } };
   }
   const dest = cap.destination;

@@ -1124,12 +1124,13 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           await currentCaller();
           if (!input.target?.trim()) {
             const summaries: SessionChildSummary[] = [];
+            const saidBy: string[] = [];
             for (const { session: child, activity } of await subagentActivity(
               deps,
               await visibleChildren(deps, binding, await deps.sessions.childrenOf(binding.session.id)),
             )) {
               const said = lastAssistantText((await visibleHistory(child)).slice(-LAST_SAID_SCAN));
-              if (said) await deps.sessions.addShownSources(binding.session.id, { fromSessions: [child.id] });
+              if (said) saidBy.push(child.id);
               summaries.push({
                 sessionId: child.id,
                 title: visibleTitle(child),
@@ -1138,6 +1139,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                 ...(child.spawnMeta?.isolation ? { isolation: child.spawnMeta.isolation } : {}),
               });
             }
+            if (saidBy.length) await deps.sessions.addShownSources(binding.session.id, { fromSessions: saidBy });
             return { ok: true, mode: "children", children: summaries };
           }
           const target = await resolveTarget(input.target);

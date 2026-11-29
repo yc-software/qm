@@ -75,6 +75,7 @@ export interface ToolResultScreenInput {
   unscreenable: boolean;
   provenance: ToolResultProvenance;
   sourceScopeId?: ScopeId;
+  shownSources?: ScopeId[];
   source?: string;
 }
 

@@ -12,7 +12,7 @@ import { buildApp } from "./support/build-app.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { testConfig } from "./support/test-config.ts";
 import type { AgentTurnInput } from "../src/agent/agent.ts";
-import { personalScope } from "../src/types.ts";
+import { personalScope, scopeId } from "../src/types.ts";
 
 function discussions(text: string) {
   const json = text.split("```untrusted-data\n")[1]?.split("\n```")[0];
@@ -48,7 +48,9 @@ test("side-chat context excludes copied history, tools, footers, private memory,
   });
   await store.append(writer, { kind: "AgentMessage", text: "shared answer" });
   await store.append(writer, { kind: "ToolResult", callId: "side-context-tool", tool: "read", text: "tool secret" });
+  await store.addShownSources(child.id, { sources: [scopeId("channel", "C-SIDE")] });
   const text = await sideChatContext(store, parent, ["alice", "bob"], 10000);
+  assert.ok((await store.shownSources(parent.id)).includes(scopeId("channel", "C-SIDE")));
   const [discussion] = discussions(text);
   assert.equal(discussion.passage, "selected passage");
   assert.deepEqual(

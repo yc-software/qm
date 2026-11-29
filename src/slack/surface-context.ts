@@ -17,6 +17,7 @@ import { SLACK_AUTH_ERRORS, type SlackHistoryMessage, parseMessageList, slackErr
 import type { SlackCoreClient, SurfaceContextRequest } from "../api/slack-core-client.ts";
 import type { Directory } from "./directory.ts";
 import { slackMessageContent } from "./message-content.ts";
+import { scopeId } from "../types.ts";
 import {
   type ConversationSerializer,
   type SlackPeople,
@@ -57,6 +58,13 @@ export function createSurfaceContextFulfiller(deps: {
       const userClient = new WebClient(token, { ...clientOptions });
       const res = await userClient.search.messages({ query, count: Math.min(count, 100) });
       const matches = res.messages?.matches ?? [];
+      const sources = [
+        ...new Set(
+          matches.flatMap((m) =>
+            m?.channel?.id && !m.channel.is_im ? [scopeId(m.channel.is_mpim ? "group" : "channel", m.channel.id)] : [],
+          ),
+        ),
+      ];
       const shaped: RecentMessage[] = matches
         .map((m) => ({
           ts: String(m?.ts ?? ""),
@@ -65,7 +73,7 @@ export function createSurfaceContextFulfiller(deps: {
           ...(m?.user ? { authorId: String(m.user) } : {}),
         }))
         .filter((m) => m.ts);
-      await post(buildContextWindow(shaped, { count }));
+      await post({ ...buildContextWindow(shaped, { count }), ...(sources.length ? { sources } : {}) });
     } catch (err) {
       if (viewerToken && SLACK_AUTH_ERRORS.has(slackErrorCode(err) ?? "")) {
         await post({ messages: [], liveSearch: "unconnected" });

@@ -111,6 +111,7 @@ for (const securityPosture of ["auto", "strict"] as const) {
     const approved = await built.app.turn({ ...req, approval: { requestId: release.requestId, approved: true } });
     assert.equal(approved.status, "ok");
     assert.match(observedRelease, /SCREENING_FIXTURE_BLOCK/);
+    assert.deepEqual(await built.sessions.shownSources(blocked.sessionId!), [personalScope("U1")]);
     assert.equal(executions, 1, "release never executes the side effect again");
     const fresh = await built.app.turn(request("second-fixture-thread"));
     assert.equal(fresh.pendingApprovals?.length, 1);

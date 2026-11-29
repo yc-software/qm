@@ -486,7 +486,7 @@ export interface ApprovedToolCallSpec {
 export const APPROVAL_LIFETIME_MS = 60 * 60_000;
 
 export interface PendingApprovalRecord {
-  screenedOutput?: { tool: string; text: string; sourceScopeId?: ScopeId };
+  screenedOutput?: { tool: string; text: string; sourceScopeId?: ScopeId; shownSources?: ScopeId[] };
   sessionId: string;
   command: string;
   createdAt?: number;
