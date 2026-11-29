@@ -16,7 +16,7 @@ import { withAbort, withTimeout } from "../util/async.ts";
 import type { RuntimeRequest, RuntimeResult } from "../agent/runtime-types.ts";
 import { readContextFile } from "../resolution/context-files.ts";
 import { type TurnContext } from "../resolution/turn-context.ts";
-import { canReadNotebook, notebookSources, readNotebook, searchNotebooks } from "../memory/cross-scope.ts";
+import { canReadNotebook, readNotebook, searchNotebooks } from "../memory/cross-scope.ts";
 import { renderFacts } from "../memory/facts.ts";
 import type { SandboxAccessPlan, SandboxResource, SandboxResources } from "../sandbox/sandbox-resources.ts";
 import { posix } from "node:path";
@@ -991,10 +991,8 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         if (!deps.memoryAccess?.read.includes(deps.memoryScopeId)) {
           throw new Error("memory recall is not enabled for this conversation; use the `memory` tool when enabled");
         }
-        const scope = deps.memoryScopeId;
-        const facts = await withAbort(async () => memory.facts?.(scope), signal);
-        const content = facts?.length ? renderFacts(facts) : await withAbort(() => memory.read(scope), signal);
-        return { content, sourceScopeId: scope, shownSources: notebookSources(scope, facts) };
+        const { text, sources } = await withAbort(() => readNotebook(memory, deps.memoryScopeId!, renderFacts), signal);
+        return { content: text, sourceScopeId: deps.memoryScopeId, shownSources: sources };
       }
       if (posix.normalize(`${path}/`) === "shared/") {
         const names = [...new Set(deps.grantedHandles.map((handle) => handle.handlePath))].sort();

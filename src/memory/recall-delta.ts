@@ -4,7 +4,7 @@ import { recallLabel, renderCards, renderRecall, type BrainCard, type RecalledFa
 import { factHash, renderFacts, type MemoryFact } from "./facts.ts";
 import type { MemoryProviderOutcome } from "./memory-service.ts";
 import { DENIED_CODES } from "./provider-outcome.ts";
-import { isSharedScope, scopeLabel, type ScopeId } from "../types.ts";
+import { parseScopeId, scopeLabel, type ScopeId } from "../types.ts";
 
 interface Shown {
   scope: string;
@@ -49,7 +49,7 @@ export function contextSources(items: readonly Item[]): ScopeId[] {
     ...((item.body.shownSources as ScopeId[] | undefined) ?? []),
     ...(typeof item.body.sourceScopeId === "string" ? [item.body.sourceScopeId] : []),
   ]);
-  return [...new Set(sources)].filter(isSharedScope);
+  return [...new Set(sources)].filter((source) => parseScopeId(source).kind !== "personal");
 }
 
 export const deliveredCards = (history: readonly Item[]): Card[] =>

@@ -166,17 +166,14 @@ export async function searchNotebooks(
   };
 }
 
-export const notebookSources = (scope: ScopeId, facts: readonly MemoryFact[] = []): ScopeId[] => [
-  ...new Set([scope, ...facts.flatMap((fact) => fact.sources)]),
-];
-
 export async function readNotebook(
   memory: MemoryService,
   scope: ScopeId,
+  render: (facts: readonly MemoryFact[]) => string = (facts) => facts.map(factLine).join("\n"),
 ): Promise<{ text: string; sources: ScopeId[] }> {
   const facts = await memory.facts?.(scope);
-  return facts
-    ? { text: facts.map(factLine).join("\n"), sources: notebookSources(scope, facts) }
+  return facts?.length
+    ? { text: render(facts), sources: [...new Set([scope, ...facts.flatMap((fact) => fact.sources)])] }
     : { text: await memory.read(scope), sources: [scope] };
 }
 
