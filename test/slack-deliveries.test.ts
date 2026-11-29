@@ -87,7 +87,9 @@ async function deliver(
         history.push({ ts: "101.300", text: args.initial_comment, files: mixedFiles });
         return { files: [{ files: mixedFiles.map((_, index) => ({ id: `F${index + 1}` })) }] };
       },
-      info: async () => ({ file: { shares: { private: { C1: [{ ts: "101.300" }], D9: [{ ts: "101.300" }] } } } }),
+      info: async () => ({
+        file: { shares: { private: { C1: [{ ts: "101.300" }], D9: [{ ts: "101.300" }], G1: [{ ts: "101.300" }] } } },
+      }),
     },
     chat: {
       update: async (args: Record<string, unknown>) => {
@@ -117,8 +119,10 @@ async function deliver(
   const accounts = ["default", ...(row.apps ?? [])];
   const deliverer = createSlackDeliverer({
     clientForAccount: (id: string) => (accounts.includes(id) ? as(id) : undefined),
-    forAccount: (id: string) =>
-      id === "default" ? undefined : { ids: { botUserId: "UADA", ownBotId: row.ownBotId! } },
+    forAccount: (id: string) => ({
+      personaApp: id === "persona:a",
+      ids: { botUserId: "UADA", ownBotId: row.ownBotId! },
+    }),
     core: core as never,
     webUiPublicUrl,
     flow: {
@@ -329,6 +333,8 @@ test("a persona's own Slack app posts what names no app, wherever that app can p
     [{ target: "D9" }, { holder: "persona:a" }, ["persona:a", "D9", undefined]],
     [{ target: "D9", persona: undefined }, { holder: "persona:a" }, ["persona:a", "D9", undefined]],
     [{ target: "D9", persona: undefined }, {}, ["default", "D9", undefined]],
+    [{ target: "D9", persona: undefined }, { apps: ["other"], holder: "other" }, ["default", "D9", undefined]],
+    [{ type: "group", target: "G1" }, { member: true }, ["persona:a", "G1", undefined]],
   ];
   for (const [destination, row, expected] of cases)
     assert.deepEqual(await sent(destination, row), expected, JSON.stringify(destination));

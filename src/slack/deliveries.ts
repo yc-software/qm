@@ -80,6 +80,7 @@ export function createSlackDeliverer(deps: {
         threads?: ReturnType<typeof createThreadTracker>;
         card?: (channel: string, threadTs: string) => SlackStatusCard | undefined;
         ids?: Pick<BotIdentity, "botUserId" | "ownBotId">;
+        personaApp?: boolean;
       }
     | undefined;
   externalNamespace?: (accountId: string) => string | undefined;
@@ -160,7 +161,10 @@ export function createSlackDeliverer(deps: {
     ? createPersonaRoute({
         clientFor: deps.clientForAccount,
         core,
-        ownBotId: (id) => deps.forAccount?.(id)?.ids?.ownBotId,
+        personaApp: (id) => {
+          const app = deps.forAccount?.(id);
+          return app?.personaApp ? app.ids : undefined;
+        },
         settled: (id) => Boolean(deliveryTracker.posted(id)) || deliveryTracker.givenUp(id),
       })
     : async (d: Delivery) => d;
