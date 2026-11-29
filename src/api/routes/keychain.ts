@@ -384,6 +384,7 @@ const createAsk = keychainRoute(async (ctx, kc, capability) => {
         originRun?.request.personaId,
         actorId,
         capability.scopeId,
+        `a credential ask from cron ${cron.id}`,
       )
     : undefined;
   const requesterDestination = home && persona ? { ...home, persona } : home;

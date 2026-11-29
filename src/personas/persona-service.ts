@@ -357,13 +357,14 @@ export async function personaWornBy(
   personaId: string | undefined,
   actorId: string,
   contextScope: ScopeId,
+  what: string,
 ): Promise<WornPersona | undefined> {
   const held = personaId ? await deps.personas?.forTurn(personaId, actorId, contextScope) : null;
   if (typeof held === "string")
     recordErrorInBinding(deps.errors, {
       category: "persona",
       code: "persona_unavailable",
-      message: `a card for ${actorId} goes out without persona ${personaId}: ${held}`,
+      message: `${what} goes out without its persona ${personaId}: ${held}`,
       scopeLabel: contextScope,
     });
   return held && typeof held === "object" ? wornPersona(held.persona) : undefined;

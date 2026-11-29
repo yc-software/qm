@@ -2012,7 +2012,13 @@ export function buildApp(
       const persona =
         card &&
         session &&
-        (await personaWornBy({ personas, errors }, request.personaId, request.actor.externalId, session.scopeId));
+        (await personaWornBy(
+          { personas, errors },
+          request.personaId,
+          request.actor.externalId,
+          session.scopeId,
+          `an approval card for session ${sessionId}`,
+        ));
       return card && persona ? { ...card, persona } : card;
     },
   );

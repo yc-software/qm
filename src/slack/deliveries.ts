@@ -33,7 +33,8 @@ import {
   applyReactions,
 } from "./lib.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
-import { personaSlackAccount, type Delivery } from "../types.ts";
+import type { Delivery } from "../types.ts";
+import { createPersonaRoute } from "./persona-route.ts";
 import { liveRunHoldsDelivery, runDeliveryId, type TurnFlow } from "../surfaces/turn-flow.ts";
 import { cleanAgentReplyForSlack, stripSlackDirectives } from "./messaging.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
@@ -41,7 +42,7 @@ import type { BotIdentity } from "./directory.ts";
 import { slackErrorCode } from "./payloads.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
 import { SLACK_DELIVERY_CLAIM_MS } from "./delivery-jobs.ts";
-import { slackRetryAfterMs } from "./delivery.ts";
+import { swallowUnlessRateLimited, throwIfRateLimited } from "./delivery.ts";
 import type { SlackStatusCard } from "./session-status.ts";
 
 const PERMANENT_POST_ERRORS = new Set([
@@ -69,17 +70,6 @@ function mergeSlackApiMs(body: unknown, slackApiMs: number | undefined): unknown
   if (body == null) return { slackApiMs };
   if (typeof body === "object") return { ...(body as object), slackApiMs };
   return body;
-}
-
-function throwIfRateLimited(err: unknown): void {
-  if (slackRetryAfterMs(err) !== undefined) throw err;
-}
-
-function swallowUnlessRateLimited(label: string): (err: unknown) => undefined {
-  return (err) => {
-    throwIfRateLimited(err);
-    return swallowAs(label, undefined)(err);
-  };
 }
 
 export function createSlackDeliverer(deps: {
@@ -166,33 +156,14 @@ export function createSlackDeliverer(deps: {
     return account ? undefined : defaultClient;
   }
 
-  async function viaItsApp(d: Delivery): Promise<Delivery> {
-    const { account, identity, persona, type, target, threadTs, react, pin } = d.destination;
-    const clientFor = deps.clientForAccount;
-    if (account || identity || !clientFor || deliveryTracker.posted(d.id) || deliveryTracker.givenUp(d.id)) return d;
-    const via = (id: string | undefined, to = target): Delivery =>
-      id && clientFor(id) ? { ...d, destination: { ...d.destination, target: to, account: { id } } } : d;
-    const own = persona ? personaSlackAccount(persona.id) : undefined;
-    if (type === "principal") return threadTs ? d : via(own);
-    const { channel } = parseDeliveryTarget(target);
-    const direct = channel.startsWith("D");
-    const holder = direct ? await core.conversationAccount?.(channel) : undefined;
-    const stays = via(holder);
-    const app = own && own !== holder ? clientFor(own) : undefined;
-    if (!own || !app || channel !== target || react || pin) return stays;
-    const rewritten = (d.destination.edit ?? d.destination.delete)?.messageTs;
-    if (rewritten) {
-      const [was] = (await core.readSurfaceMessages?.(channel, { timestamps: [rewritten], noFallback: true })) ?? [];
-      return was?.botId && was.botId === deps.forAccount?.(own)?.ids?.ownBotId ? via(own) : stays;
-    }
-    const quiet = swallowUnlessRateLimited("slack: persona app reach");
-    if (!direct) return (await app.conversations.info({ channel }).catch(quiet))?.channel?.is_member ? via(own) : stays;
-    const held = await clientFor(holder ?? "default")
-      ?.conversations.info({ channel })
-      .catch(quiet);
-    const dm = held?.channel?.user ? await openConversationFor(app, [held.channel.user]).catch(quiet) : undefined;
-    return dm ? via(own, dm) : stays;
-  }
+  const viaItsApp = deps.clientForAccount
+    ? createPersonaRoute({
+        clientFor: deps.clientForAccount,
+        core,
+        ownBotId: (id) => deps.forAccount?.(id)?.ids?.ownBotId,
+        settled: (id) => Boolean(deliveryTracker.posted(id)) || deliveryTracker.givenUp(id),
+      })
+    : async (d: Delivery) => d;
 
   async function deliverToConversation(defaultClient: any, d: Delivery): Promise<void> {
     const destinationClient = deliveryClient(defaultClient, d.destination);

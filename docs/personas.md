@@ -139,6 +139,7 @@ keep their shape:
 | A person                                | The persona's app, in its own DM with them                                                   |
 | A person, in a thread                   | The shared bot, where that thread is                                                         |
 | A DM                                    | The app the DM belongs to. A persona's new message there moves to its own DM with the person |
+| A DM, continuing its own conversation   | The app the DM belongs to                                                                    |
 | A channel                               | The persona's app when it is a member, otherwise the shared bot wearing the persona          |
 | A thread reply, reaction or pin         | Whichever app the conversation belongs to. It never moves                                    |
 | An edit or delete of an earlier message | The persona's app only when it wrote that message                                            |

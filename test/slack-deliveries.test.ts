@@ -325,6 +325,7 @@ test("a persona's own Slack app posts what names no app, wherever that app can p
     [{ target: "C1", edit: { messageTs: "9.1" } }, wrote("BQM"), ["default", "C1", "Ada"]],
     [{ target: "D9" }, {}, ["persona:a", "C1", undefined]],
     [{ target: "D9:1.2" }, {}, ["default", "D9", "Ada"]],
+    [{ target: "D9" }, { provenance: { trigger: "keychain-ask", sourceThreadRef: "dm:D9" } }, ["default", "D9", "Ada"]],
     [{ target: "D9" }, { holder: "persona:a" }, ["persona:a", "D9", undefined]],
     [{ target: "D9", persona: undefined }, { holder: "persona:a" }, ["persona:a", "D9", undefined]],
     [{ target: "D9", persona: undefined }, {}, ["default", "D9", undefined]],
