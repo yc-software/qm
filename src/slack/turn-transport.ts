@@ -44,13 +44,17 @@ export function createSlackTurnTransport(at: {
   const notices = new Set<string>();
 
   const post: SurfaceTransport["post"] = async (msg, opts = {}) => {
-    const baseOpts = { threadOnly: at.kind === "channel", unfurlLinks: false, persona: opts.persona };
+    const baseOpts = {
+      threadOnly: at.kind === "channel",
+      unfurlLinks: false,
+      persona: opts.persona,
+      account: at.account,
+    };
     const args: PostMessageArgs = opts.notice
       ? { ...slackReplyArgs(channel, msg, threadTs, baseOpts), blocks: noticeBlocks(msg) }
       : slackPersonaReplyArgs(channel, msg, threadTs, {
           ...baseOpts,
           webUiPublicUrl: at.webUiPublicUrl,
-          account: at.account,
           ...(opts.note ? { footer: [plainContext(opts.note)] } : {}),
           hideOrigin: await personaContinues(at.readSurfaceMessages, { channel, threadTs }, opts.persona),
         });

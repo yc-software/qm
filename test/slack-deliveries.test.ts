@@ -25,6 +25,9 @@ async function deliver(
     updateError?: string;
     provenance?: Record<string, unknown>;
     readSurfaceMessages?: (container: string, opts: Record<string, unknown>) => Promise<unknown[]>;
+    apps?: string[];
+    holder?: string;
+    member?: boolean;
   } = {},
 ) {
   const delivery = {
@@ -55,7 +58,9 @@ async function deliver(
     };
   };
   const ackBodies: Array<Record<string, unknown>> = [];
+  const via: string[] = [];
   const core = {
+    conversationAccount: async () => row.holder,
     ...(row.readSurfaceMessages ? { readSurfaceMessages: row.readSurfaceMessages } : {}),
     getApproval: async () => row.approval ?? null,
     readBlob: async (id: string) => Buffer.from(id),
@@ -81,7 +86,7 @@ async function deliver(
         history.push({ ts: "101.300", text: args.initial_comment, files: mixedFiles });
         return { files: [{ files: mixedFiles.map((_, index) => ({ id: `F${index + 1}` })) }] };
       },
-      info: async () => ({ file: { shares: { private: { C1: [{ ts: "101.300" }] } } } }),
+      info: async () => ({ file: { shares: { private: { C1: [{ ts: "101.300" }], D9: [{ ts: "101.300" }] } } } }),
     },
     chat: {
       update: async (args: Record<string, unknown>) => {
@@ -96,8 +101,20 @@ async function deliver(
       },
     },
   };
+  const as = (id: string) => ({
+    ...client,
+    conversations: {
+      ...client.conversations,
+      info: async () => ({ channel: { is_member: row.member ?? false, user: "U1" } }),
+    },
+    chat: {
+      ...client.chat,
+      postMessage: async (args: Record<string, unknown>) => (via.push(id), client.chat.postMessage(args)),
+    },
+  });
+  const accounts = ["default", ...(row.apps ?? [])];
   const deliverer = createSlackDeliverer({
-    clientForAccount: () => client,
+    clientForAccount: (id: string) => (accounts.includes(id) ? as(id) : undefined),
     core: core as never,
     webUiPublicUrl,
     flow: {
@@ -110,7 +127,7 @@ async function deliver(
   });
 
   await deliverer.deliver(client, delivery as never);
-  return { acknowledgements, ackBodies, uploads, posts, updates, failures, marks, probes, conversationsOpened };
+  return { acknowledgements, ackBodies, uploads, posts, updates, failures, marks, probes, conversationsOpened, via };
 }
 
 test("webhook deliveries link their title to the webhook's settings, defaulting to Webhook", async () => {
@@ -283,9 +300,31 @@ test("a persona post drops its origin when the thread's previous own message wor
   assert.deepEqual(reads[0], { container: "C1", sub: "100.200", self: true });
 });
 
-test("a persona's own Slack app posts without naming the persona again", async () => {
-  const destination = { persona: { id: "a", name: "Ada" }, account: { id: "persona:a" } };
-  assert.equal((await deliver(destination, undefined, undefined, "Hi")).posts[0]!.blocks, undefined);
+test("what a persona sends unprompted leaves through its own Slack app wherever that app can post", async () => {
+  const sent = async (destination: Record<string, unknown>, row: Parameters<typeof deliver>[4] = {}) => {
+    const to = { persona: { id: "a", name: "Ada" }, ...destination };
+    const { posts, via } = await deliver(to, undefined, undefined, "Hi", { apps: ["persona:a"], ...row });
+    return [via[0], posts[0]!.username, (posts[0]!.blocks as unknown[] | undefined)?.length];
+  };
+  assert.deepEqual(await sent({ account: { id: "persona:a" } }), ["persona:a", undefined, undefined]);
+  assert.deepEqual(await sent({ type: "principal", target: "U1" }), ["persona:a", undefined, undefined]);
+  assert.deepEqual(await sent({ target: "C1" }, { member: true }), ["persona:a", undefined, undefined]);
+  assert.deepEqual(await sent({ target: "C1" }), ["default", "Ada", 2]);
+  assert.deepEqual(await sent({ type: "principal", target: "U1" }, { apps: [] }), ["default", "Ada", 2]);
+  assert.deepEqual(await sent({ type: "principal", target: "U1", threadTs: "1.2" }), ["default", "Ada", 2]);
+});
+
+test("a delivery into a DM that names no app is posted by the app that DM belongs to", async () => {
+  const into = async (destination: Record<string, unknown>, holder?: string) => {
+    const row = { apps: ["persona:a"], ...(holder ? { holder } : {}) };
+    const { via, posts } = await deliver({ target: "D9", ...destination }, undefined, undefined, "Hi", row);
+    return [via[0], posts[0]!.channel];
+  };
+  const ada = { persona: { id: "a", name: "Ada" } };
+  assert.deepEqual(await into({}, "persona:a"), ["persona:a", "D9"]);
+  assert.deepEqual(await into({}), ["default", "D9"]);
+  assert.deepEqual(await into(ada), ["persona:a", "C1"], "a persona's post to someone's DM moves to its own DM");
+  assert.deepEqual(await into({ ...ada, target: "D9:1.2" }), ["default", "D9"], "a thread stays where it is");
 });
 
 test("ordinary deliveries omit cron settings even with a configured web UI", async () => {

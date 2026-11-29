@@ -1,4 +1,4 @@
-import { isBotAuthored, isOwnSlackMessage, isOwnStatusCard } from "./message-gating.ts";
+import { isBotAuthored, isOwnSlackMessage, isOwnStatusCard, mentionsAny, writtenByAny } from "./message-gating.ts";
 import { swallow } from "../util/errors.ts";
 import { decodeSlackEntities, mentionsBot } from "./lib.ts";
 import { mentionedUserIds } from "./mrkdwn.ts";
@@ -80,6 +80,8 @@ export function createMirror(deps: {
   core: SlackCoreClient;
   ids: BotIdentity;
   directory: Directory;
+  personaApp?: boolean;
+  siblings?(): BotIdentity[];
   externalParticipantsEnabled(): Promise<boolean>;
 }): Mirror {
   const { account, core, ids, directory, externalParticipantsEnabled } = deps;
@@ -89,10 +91,15 @@ export function createMirror(deps: {
     if (!events.length) return;
     const source =
       ids.ownTeamId && ids.botUserId ? { account, workspace: ids.ownTeamId, assistant: ids.botUserId } : undefined;
-    await core.ingestSurfaceEvents(source ? events.map((e) => ({ ...e, source })) : events, {
-      name: ids.botHandle,
-      mentionId: ids.botUserId,
-    });
+    if (!deps.personaApp)
+      return core.ingestSurfaceEvents(source ? events.map((e) => ({ ...e, source })) : events, {
+        name: ids.botHandle,
+        mentionId: ids.botUserId,
+      });
+    const holders = await Promise.all(events.map((e) => core.conversationAccount?.(e.container)));
+    await core.ingestSurfaceEvents(
+      events.map((e, i) => (source && (!holders[i] || holders[i] === account) ? { ...e, source } : e)),
+    );
   }
 
   async function resolveMentionNames(client: any, text: string): Promise<Record<string, string>> {
@@ -145,7 +152,12 @@ export function createMirror(deps: {
       }
       if (!gate.allowed) return;
     }
-    const event = slackMessageToIngestEvent(m, ids, { ...opts, kind });
+    const siblings = deps.siblings?.() ?? [];
+    const event = {
+      ...slackMessageToIngestEvent(m, ids, { ...opts, kind }),
+      ...(writtenByAny(siblings, m) ? { self: true, handled: true } : {}),
+      ...(mentionsAny(siblings, String(m.text ?? "")) ? { mentionsSelf: true } : {}),
+    };
     const mentions = await resolveMentionNames(client, event.text ?? "");
     await pushSurfaceEvents([Object.keys(mentions).length ? { ...event, mentions } : event]);
   }

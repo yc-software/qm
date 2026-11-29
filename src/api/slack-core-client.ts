@@ -94,6 +94,7 @@ export interface SlackCoreClient {
   readFileArtifact(artifactId: string, viewerId: string): Promise<Buffer>;
   rememberSurfaceHistory?(events: IngestEvent[]): Promise<void>;
   noteSurfaceHistoryGap?(container: string, note: string): Promise<void>;
+  conversationAccount?(container: string): Promise<string | undefined>;
   readSurfaceMessages?(container: string, opts?: ReadMessagesOpts): Promise<CachedMessage[]>;
   ingestSurfaceEvents(events: IngestEvent[], self?: { name?: string; mentionId?: string }): Promise<void>;
   submitTurn(body: Omit<TurnRequest, "surface"> & { surface?: string }): Promise<TurnResult>;
@@ -252,6 +253,10 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
 
     async rememberSurfaceHistory(events) {
       await deps.surfaceCache?.ingest(events);
+    },
+
+    async conversationAccount(container) {
+      return (await deps.surfaceCache?.containerState(container))?.source?.account;
     },
 
     async noteSurfaceHistoryGap(container, note) {

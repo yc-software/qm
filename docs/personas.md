@@ -127,6 +127,19 @@ link when there is one. The in-progress task card wears the persona too: it sits
 persona's latest message, or is posted under its name and icon when it stands alone. File
 uploads still show the app's own identity, since Slack doesn't let an app rename those.
 
+A persona with its own Slack app speaks through that app wherever the app can post, and the
+shared bot wearing the persona is the fallback. Replies in the app's own conversations keep the
+app's name and icon, with no name override and no `Persona:` line. Output nobody asked for in
+that conversation (cron and webhook posts, approval cards, credential asks, budget notices) is
+routed when it is delivered, so stored destinations keep their shape: a message addressed to a
+person goes to their DM with the persona's app, a post to a DM belongs to whichever app holds
+that DM (a persona's whole-DM post moves to its own DM with that person), and a channel post
+goes through the persona's app when it is a member there. A destination that names an app, a
+thread reply, and an edit or delete of a message another app wrote stay where they are. The
+persona's app joins a channel without the welcome message or pinned header, answers only DMs
+and @mentions, and leaves threads another of the deployment's bots is answering alone, as the
+shared bot does for it.
+
 Unlike a project, a persona is not a place conversations live. A conversation with a
 persona stays in the scope it started in (your DM, a channel, a group), so only the
 people who could already see that conversation can see it. Holding a role on a persona,

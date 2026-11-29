@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { App, AppDeps, CronCopy, VisibleCron } from "./app-types.ts";
 import type { CronPatch } from "../cron/cron-store.ts";
 import type { Cron, CronOrigin, CronSchedule } from "../triggers/types.ts";
-import { isSharedScope, parseScopeId, scopeId, type Destination, type ScopeId } from "../types.ts";
+import { isSharedScope, parseScopeId, scopeId, wornPersona, type Destination, type ScopeId } from "../types.ts";
 import { principalDestination } from "../reach/reach.ts";
 import { samePerson } from "../directory/person.ts";
 import { projectIdFromGroupRef } from "../projects/project-store.ts";
@@ -139,8 +139,7 @@ export function createCronShareMethods(
           scopeLabel: cron.ownerScopeId,
         });
       if (!held || typeof held === "string") return origin;
-      const { id, name, icon } = held.persona;
-      return { ...origin, persona: { id, name, ...(icon ? { icon } : {}) } };
+      return { ...origin, persona: wornPersona(held.persona) };
     },
     cronCopies: async (id) => (await deps.crons.copiesOf(id)).map(asCopy),
     cronSharing: (cron) => sharingFor(deps.crons, cron),

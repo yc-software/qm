@@ -12,6 +12,7 @@ const URL = "https://qm.example.com";
 const admin1: Principal = { id: "admin1@example.com", type: "internal" };
 const member: Principal = { id: "member@example.com", type: "internal" };
 const guest: Principal = { id: "guest@other.com", type: "guest" };
+const ADA = { id: "p1", name: "Ada" };
 const grants: AdminGrant[] = [
   { principalId: "admin1@example.com", role: "org_admin", scopeId: scopeId("org", "acme") },
   { principalId: "owner1@example.com", role: "owner", scopeId: scopeId("org", "acme") },
@@ -26,15 +27,15 @@ test("cap hit in DM tailors copy for admin vs member, notifies admins once per d
     const deliveries = createDeliveryStore();
     const deps = { admin: fakeAdmin, deliveries, publicWebUrl: URL, userModelCredentials: userCreds };
 
-    const adminMsg = await handleModelBudgetCap(deps, tenant, { kind: "dm" }, admin1, false);
+    const adminMsg = await handleModelBudgetCap(deps, tenant, { kind: "dm" }, admin1, false, ADA);
     assert.match(adminMsg, /https:\/\/qm\.example\.com\/settings\/onboarding/);
     const afterAdmin = await deliveries.claimPending("principal", 60_000);
     assert.deepEqual(
-      afterAdmin.map((d) => d.destination.target),
-      ["owner1@example.com"],
+      afterAdmin.map((d) => [d.destination.target, d.destination.persona]),
+      [["owner1@example.com", ADA]],
     );
 
-    const memberMsg = await handleModelBudgetCap(deps, tenant, { kind: "dm" }, member, false);
+    const memberMsg = await handleModelBudgetCap(deps, tenant, { kind: "dm" }, member, false, undefined);
     assert.match(memberMsg, /https:\/\/qm\.example\.com\/settings\b/);
     assert.match(memberMsg, /Claude or ChatGPT/);
     const afterMember = await deliveries.claimPending("principal", 60_000);
@@ -44,7 +45,7 @@ test("cap hit in DM tailors copy for admin vs member, notifies admins once per d
       "owner1 already notified today; admin1 now gets the DM",
     );
 
-    const extMsg = await handleModelBudgetCap(deps, tenant, { kind: "channel" }, guest, true);
+    const extMsg = await handleModelBudgetCap(deps, tenant, { kind: "channel" }, guest, true, undefined);
     assert.equal(extMsg, MODEL_BUDGET_TEXT);
     assert.doesNotMatch(extMsg, /qm\.example\.com/);
   }));

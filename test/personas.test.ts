@@ -510,6 +510,14 @@ test("what a persona conversation posts carries the persona, so Slack can name i
       .map((d) => d.destination.persona),
     [{ id: ada.id, name: "Ada" }],
   );
+  const request = { surface: "cron", origin: { kind: "automation" as const }, actor: { externalId: ALICE } };
+  await built.approvals.put("A1", {
+    sessionId: opened.sessionId,
+    command: "publish",
+    request: { ...request, conversation: channel, text: "publish", personaId: ada.id },
+  });
+  const [card] = (await built.deliveries.pending("principal")).filter((d) => d.destination.commandApprovalId);
+  assert.deepEqual(card?.destination.persona, { id: ada.id, name: "Ada" }, "its approval card is the persona's too");
 });
 
 test("a persona pinned in a channel is worn by every conversation there until it's unpinned", async () => {

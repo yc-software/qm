@@ -46,7 +46,8 @@ function slackEmojiName(icon: WornPersona["icon"]): string | undefined {
   return undefined;
 }
 
-export function botIdentityArgs(persona?: WornPersona): BotIdentityOverride {
+export function botIdentityArgs(persona?: WornPersona, account?: string): BotIdentityOverride {
+  if (persona && account === personaSlackAccount(persona.id)) return {};
   const id = defaultIdentity.identity;
   const username = persona?.name.trim() || id.username;
   if (persona?.icon?.kind === "image") return { ...(username ? { username } : {}), icon_url: persona.icon.url };
@@ -114,7 +115,9 @@ export function slackReplyArgs(
   channel: string,
   text: string,
   threadTs: string | undefined,
-  opts: { threadOnly?: boolean; unfurlLinks?: boolean; persona?: WornPersona } = {},
+  opts: { threadOnly?: boolean; unfurlLinks?: boolean } & (
+    { persona?: undefined; account?: undefined } | { persona?: WornPersona; account: string | undefined }
+  ) = {},
 ): SlackReplyArgs {
   return {
     channel,
@@ -122,7 +125,7 @@ export function slackReplyArgs(
     ...(threadTs ? { thread_ts: threadTs } : {}),
     ...(threadTs && opts.threadOnly ? { reply_broadcast: false as const } : {}),
     ...(opts.unfurlLinks !== undefined ? { unfurl_links: opts.unfurlLinks, unfurl_media: opts.unfurlLinks } : {}),
-    ...botIdentityArgs(opts.persona),
+    ...botIdentityArgs(opts.persona, opts.account),
   };
 }
 

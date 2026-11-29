@@ -28,6 +28,9 @@ function fixture(
     external?: boolean;
     directory?: any;
     stake?: TurnHandler["botHasStakeInThread"];
+    siblings?: BotIdentity[];
+    personaApp?: boolean;
+    holder?: string;
   } = {},
 ) {
   const events: any[] = [];
@@ -49,9 +52,14 @@ function fixture(
       actor: { externalId: id, displayName: "Teammate" },
     }),
   };
+  const twoBots = {
+    ...(options.siblings ? { siblings: () => options.siblings! } : {}),
+    ...(options.personaApp ? { personaApp: true } : {}),
+  };
   const mirror = createMirror({
     account: "default",
     core: {
+      conversationAccount: async () => options.holder,
       ingestSurfaceEvents:
         options.ingest ??
         (async (batch: any[]) => {
@@ -61,6 +69,7 @@ function fixture(
     ids,
     directory,
     externalParticipantsEnabled: async () => options.external ?? false,
+    ...twoBots,
   });
   const app = new bolt.App({
     receiver: { init() {}, async start() {}, async stop() {} } as any,
@@ -74,6 +83,7 @@ function fixture(
   });
   app.error(async () => {});
   registerSlackEvents(app, {
+    ...twoBots,
     inboxMessage: (...args: any[]) => {
       inbox.push(args);
     },
@@ -797,4 +807,33 @@ test("mention, DM and thread dispatch preserve bot identity and presentation nam
     assert.equal(f.dispatches[0][1].authorName, "Report bot", path);
     assert.equal(f.dispatches[0][1].botAuthored, true, path);
   }
+});
+
+test("two of the deployment's bots in one channel each leave the other's conversations alone", async () => {
+  const ada = { ...ids, botUserId: "UADA", ownBotId: "BADA" };
+  const reply = { type: "message", channel: "C1", channel_type: "channel", user: "U1", thread_ts: "1.0" };
+  const stake = async () => true;
+  const shared = fixture({ siblings: [ada], stake });
+  await shared.fire({ ...reply, ts: "2.0", text: "<@UADA> and this?" });
+  await shared.fire({ ...reply, ts: "3.0", user: "UADA", bot_id: "BADA", text: "on it" });
+  await shared.fire({ ...reply, ts: "4.0", text: "thanks" });
+  assert.deepEqual(
+    shared.events.map((e) => [e.ts, e.mentionsSelf ?? false, e.self ?? false, e.handled ?? false]),
+    [
+      ["2.0", true, false, false],
+      ["3.0", false, true, true],
+      ["4.0", false, false, true],
+    ],
+  );
+  assert.equal(shared.dispatches.length, 1, "only the plain follow-up is the shared bot's to answer");
+
+  const app = fixture({ personaApp: true, holder: "shared", stake });
+  await app.fire({ ...reply, ts: "5.0", text: "thanks" });
+  assert.deepEqual(
+    [app.events[0].handled ?? false, app.events[0].source, app.dispatches.length],
+    [false, undefined, 0],
+  );
+  const alone = fixture({ personaApp: true });
+  await alone.fire({ ...reply, ts: "6.0", text: "thanks" });
+  assert.equal(alone.events[0].source.account, "default");
 });

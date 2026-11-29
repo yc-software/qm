@@ -2871,7 +2871,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           err,
         );
         const failureText = budget
-          ? await handleModelBudgetCap(deps, tenant, conversation, actor, external)
+          ? await handleModelBudgetCap(deps, tenant, conversation, actor, external, wornPersona)
           : turnFailureMessage(err);
         if ((isNonRetryable(err) || input.finalAttempt) && !input.cancel?.aborted) {
           if (failureUserItem) {

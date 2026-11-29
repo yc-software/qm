@@ -79,7 +79,7 @@ test("a post from a persona turn goes out under the persona's name and icon", ()
     icon_url: "https://example.com/ada.png",
   });
   assert.deepEqual(botIdentityArgs(ada), { username: "Ada" }, "no icon keeps the app's own");
-  assert.deepEqual(slackReplyArgs("C1", "hi", "1.2", { persona: ada }), {
+  assert.deepEqual(slackReplyArgs("C1", "hi", "1.2", { persona: ada, account: undefined }), {
     channel: "C1",
     text: "hi",
     thread_ts: "1.2",

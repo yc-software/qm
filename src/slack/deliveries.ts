@@ -33,10 +33,11 @@ import {
   applyReactions,
 } from "./lib.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
-import type { Delivery } from "../types.ts";
+import { personaSlackAccount, type Delivery } from "../types.ts";
 import { liveRunHoldsDelivery, runDeliveryId, type TurnFlow } from "../surfaces/turn-flow.ts";
 import { cleanAgentReplyForSlack, stripSlackDirectives } from "./messaging.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
+import type { BotIdentity } from "./directory.ts";
 import { slackErrorCode } from "./payloads.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
 import { SLACK_DELIVERY_CLAIM_MS } from "./delivery-jobs.ts";
@@ -83,7 +84,14 @@ function swallowUnlessRateLimited(label: string): (err: unknown) => undefined {
 
 export function createSlackDeliverer(deps: {
   clientForAccount?: (accountId: string, teamId?: string) => any;
-  inFlightRunsForAccount?: (accountId: string) => Pick<TurnFlow["inFlightRuns"], "has"> | undefined;
+  forAccount?: (accountId: string) =>
+    | {
+        inFlightRuns?: Pick<TurnFlow["inFlightRuns"], "has">;
+        threads?: ReturnType<typeof createThreadTracker>;
+        card?: (channel: string, threadTs: string) => SlackStatusCard | undefined;
+        ids?: Pick<BotIdentity, "botUserId" | "ownBotId">;
+      }
+    | undefined;
   externalNamespace?: (accountId: string) => string | undefined;
   continuePrivate?: (runId: string, task: string) => Promise<void>;
   core: SlackCoreClient;
@@ -93,7 +101,7 @@ export function createSlackDeliverer(deps: {
   clientForIdentity(identity: string): any;
   card?: (channel: string, threadTs: string) => SlackStatusCard | undefined;
 }): { deliver(client: any, d: Delivery): Promise<void> } {
-  const { core, flow, threads, clientForIdentity } = deps;
+  const { core, flow, clientForIdentity } = deps;
   const recoveredRow = (d: Delivery): boolean =>
     typeof d.createdAt === "number" && Date.now() - d.createdAt > SLACK_DELIVERY_CLAIM_MS;
   const { inFlightRuns } = flow;
@@ -158,6 +166,34 @@ export function createSlackDeliverer(deps: {
     return account ? undefined : defaultClient;
   }
 
+  async function viaItsApp(d: Delivery): Promise<Delivery> {
+    const { account, identity, persona, type, target, threadTs, react, pin } = d.destination;
+    const clientFor = deps.clientForAccount;
+    if (account || identity || !clientFor) return d;
+    const via = (id: string | undefined, to = target): Delivery =>
+      id && clientFor(id) ? { ...d, destination: { ...d.destination, target: to, account: { id } } } : d;
+    const own = persona ? personaSlackAccount(persona.id) : undefined;
+    const app = own ? clientFor(own) : undefined;
+    if (type === "principal") return threadTs ? d : via(own);
+    const quiet = swallowUnlessRateLimited("slack: persona app reach");
+    const rewritten = (d.destination.edit ?? d.destination.delete)?.messageTs;
+    const { channel } = parseDeliveryTarget(target);
+    if (channel.startsWith("D")) {
+      const holder = await core.conversationAccount?.(channel);
+      if (!app || holder === own || channel !== target || rewritten || react || pin) return via(holder);
+      const held = await clientFor(holder ?? "default")
+        ?.conversations.info({ channel })
+        .catch(quiet);
+      const dm = held?.channel?.user ? await openConversationFor(app, [held.channel.user]).catch(quiet) : undefined;
+      return dm ? via(own, dm) : via(holder);
+    }
+    if (!(await app?.conversations.info({ channel }).catch(quiet))?.channel?.is_member) return d;
+    if (!rewritten) return via(own);
+    const [written] = (await core.readSurfaceMessages?.(channel, { timestamps: [rewritten], noFallback: true })) ?? [];
+    const ownBot = own ? deps.forAccount?.(own)?.ids?.ownBotId : undefined;
+    return written?.botId && written.botId === ownBot ? via(own) : d;
+  }
+
   async function deliverToConversation(defaultClient: any, d: Delivery): Promise<void> {
     const destinationClient = deliveryClient(defaultClient, d.destination);
     if (!destinationClient) return;
@@ -174,7 +210,10 @@ export function createSlackDeliverer(deps: {
       await ackDelivery(d.id);
       return;
     }
-    if (liveRunHoldsDelivery(deps.inFlightRunsForAccount?.(account?.id ?? "default") ?? inFlightRuns, d)) return;
+    const posting = deps.forAccount?.(account?.id ?? "default");
+    const threads = posting?.threads ?? deps.threads;
+    const card = posting?.card ?? deps.card;
+    if (liveRunHoldsDelivery(posting?.inFlightRuns ?? inFlightRuns, d)) return;
     let slackApiMs: number | undefined;
     await deliverWithRetry({
       tracker: deliveryTracker,
@@ -247,7 +286,7 @@ export function createSlackDeliverer(deps: {
               ...(d.destination.debugFooter ? [{ type: "mrkdwn", text: d.destination.debugFooter }] : []),
             ];
             const unfurlLinks = d.destination.unfurlLinks;
-            if (threadTs) await deps.card?.(channel, threadTs)?.release(d.destination.edit.messageTs);
+            if (threadTs) await card?.(channel, threadTs)?.release(d.destination.edit.messageTs);
             await client.chat
               .update({
                 channel,
@@ -257,7 +296,7 @@ export function createSlackDeliverer(deps: {
                   ...slackSectionBlocks(text),
                   ...(footer.length ? [{ type: "context", elements: footer }] : []),
                 ],
-                ...botIdentityArgs(d.destination.persona),
+                ...botIdentityArgs(d.destination.persona, account?.id),
                 ...(unfurlLinks !== undefined ? { unfurl_links: unfurlLinks, unfurl_media: unfurlLinks } : {}),
               })
               .catch((err: unknown) => {
@@ -329,13 +368,13 @@ export function createSlackDeliverer(deps: {
             const unfurlLinks = runId ? false : d.destination.unfurlLinks;
             try {
               const alreadyDelivered = d.attachments?.length ? await deliveredMarker() : undefined;
-              if (threadTs) await deps.card?.(channel, threadTs)?.release(editRef);
+              if (threadTs) await card?.(channel, threadTs)?.release(editRef);
               await client.chat.update({
                 channel,
                 ts: editRef,
                 text,
                 ...(footerBlocks ? { blocks: footerBlocks } : {}),
-                ...botIdentityArgs(d.destination.persona),
+                ...botIdentityArgs(d.destination.persona, account?.id),
                 metadata: deliveryMetadata(d.idempotencyKey ?? d.id),
                 ...(unfurlLinks !== undefined ? { unfurl_links: unfurlLinks, unfurl_media: unfurlLinks } : {}),
               });
@@ -353,6 +392,7 @@ export function createSlackDeliverer(deps: {
               ...slackReplyArgs(channel, text, threadTs, {
                 unfurlLinks: runId ? false : d.destination.unfurlLinks,
                 persona: d.destination.persona,
+                account: account?.id,
               }),
               ...(footerBlocks ? { blocks: footerBlocks } : {}),
             },
@@ -363,9 +403,11 @@ export function createSlackDeliverer(deps: {
           if (root) threads.mark(channel, root, true);
           const by = d.provenance?.sourceRunId;
           if (by && threadTs && res.ts && !res.parts)
-            void deps
-              .card?.(channel, threadTs)
-              ?.posted({ text, ...(footerBlocks ? { blocks: footerBlocks } : {}) }, res.ts, by);
+            void card?.(channel, threadTs)?.posted(
+              { text, ...(footerBlocks ? { blocks: footerBlocks } : {}) },
+              res.ts,
+              by,
+            );
           if (!res.reused) await replayAttachments(root);
           return res.ts === undefined ? undefined : { messageTs: String(res.ts) };
         } finally {
@@ -437,7 +479,7 @@ export function createSlackDeliverer(deps: {
               {
                 ...slackReplyArgs(channel, text, threadTs, {
                   unfurlLinks: d.destination.unfurlLinks,
-                  persona: d.destination.persona,
+                  ...(card ? {} : { persona: d.destination.persona, account: d.destination.account?.id }),
                 }),
                 ...(blocks ? { blocks } : {}),
               },
@@ -477,7 +519,10 @@ export function createSlackDeliverer(deps: {
   }
 
   return {
-    deliver: (client, d) =>
-      d.destination.type === "principal" ? deliverToPrincipal(client, d) : deliverToConversation(client, d),
+    deliver: async (client, d) => {
+      const routed = await viaItsApp(d);
+      const send = routed.destination.type === "principal" ? deliverToPrincipal : deliverToConversation;
+      return send(client, routed);
+    },
   };
 }

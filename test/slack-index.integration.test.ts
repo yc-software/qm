@@ -655,6 +655,8 @@ test("a DM becomes one scoped live turn and one Slack reply", async () => {
   }
 });
 
+const ADA_ICON = { kind: "emoji" as const, value: "🎨" };
+
 test("a DM reply wearing a persona posts under its name and icon", async () => {
   const f = await fixture();
   try {
@@ -677,12 +679,18 @@ test("a DM reply wearing a persona posts under its name and icon", async () => {
   }
 });
 
-test("a DM reply from a persona's own Slack app does not name the persona again", async () => {
-  const f = await fixture({ personaApp: "p1" });
+test("a persona's own Slack app replies as itself and joins channels without the workspace welcome", async () => {
+  const f = await fixture({ personaApp: "p1", webUiPublicUrl: "https://claw.example.dev" });
   try {
-    f.core.result = { status: "ok", reply: "on it", persona: { id: "p1", name: "Ada" } };
+    f.core.result = { status: "ok", reply: "on it", persona: { id: "p1", name: "Ada", icon: ADA_ICON } };
     await f.app.emitMessage({ channel: "D1", channel_type: "im", user: "U1", text: "hi", ts: "100.1" });
-    assert.deepEqual([f.client.posts[0]?.username, f.client.posts[0]?.blocks], ["Ada", undefined]);
+    const [reply] = f.client.posts;
+    assert.deepEqual([reply?.username, reply?.icon_emoji, reply?.blocks], [undefined, undefined, undefined]);
+    f.core.headerPinScopes.add("channel:C1");
+    await f.app.emitEvent("member_joined_channel", { user: "UBOT", channel: "C1", event_ts: "400.1" }, "Ev-ada-join");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(f.client.posts.length, 1);
+    assert.equal(f.client.pinnedByChannel.get("C1"), undefined);
   } finally {
     await f.stop();
   }

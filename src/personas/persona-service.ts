@@ -4,7 +4,8 @@ import { validProjectIcon } from "../projects/project-store.ts";
 import type { FeatureFlagStore } from "../feature-flags.ts";
 import type { TeamStore } from "../teams/teams.ts";
 import type { Keychain } from "../credentials/keychain.ts";
-import { actsAsScope, isSharedScope, parseScopeId, scopeId, type ScopeId, type Session } from "../types.ts";
+import { actsAsScope, isSharedScope, parseScopeId, scopeId, wornPersona } from "../types.ts";
+import type { ScopeId, Session, WornPersona } from "../types.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { PERSONA_ROLES, activeHolder, atLeast, type PersonaRole } from "./persona-schema.ts";
 import {
@@ -348,6 +349,16 @@ export function createPersonaService(deps: {
       return { persona, scope: personaScope(personaId), ...(pinned ? { pinned: true } : {}) };
     },
   };
+}
+
+export async function personaWornBy(
+  personas: Pick<PersonaService, "forTurn"> | undefined,
+  personaId: string | undefined,
+  actorId: string,
+  contextScope: ScopeId,
+): Promise<WornPersona | undefined> {
+  const held = personaId ? await personas?.forTurn(personaId, actorId, contextScope) : null;
+  return held && typeof held === "object" ? wornPersona(held.persona) : undefined;
 }
 
 export function personaPrompt({ persona, scope, pinned }: PersonaForTurn, sharesNotebook: boolean): string {

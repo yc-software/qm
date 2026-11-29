@@ -40,6 +40,10 @@ export interface WornPersona {
   icon?: ProjectIcon;
 }
 
+export function wornPersona(persona: WornPersona): WornPersona {
+  return { id: persona.id, name: persona.name, ...(persona.icon ? { icon: persona.icon } : {}) };
+}
+
 export function personaSlackAccount(personaId: string): string {
   return `persona:${personaId}`;
 }

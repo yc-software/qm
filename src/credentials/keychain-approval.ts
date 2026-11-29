@@ -37,7 +37,11 @@ export function approvalCardDestination(ask: KeychainAsk): Destination | null {
       : d && d.type !== "web" && d.audienceScopeId === ask.requesterScopeId
   )
     return { ...d!, keychainAskId: ask.id };
-  return { ...principalDestination(ask.ownerId, ask.requesterId), keychainAskId: ask.id };
+  return {
+    ...principalDestination(ask.ownerId, ask.requesterId),
+    keychainAskId: ask.id,
+    ...(d?.persona ? { persona: d.persona } : {}),
+  };
 }
 
 export function createKeychainApprovals(deps: {

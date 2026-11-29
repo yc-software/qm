@@ -39,6 +39,7 @@ import { createHttpEventsReceiver } from "./http-events.ts";
 import { parseChannelPage, parseLogLevel } from "./payloads.ts";
 import type { SlackCoreClient, SurfaceContextRequest } from "../api/slack-core-client.ts";
 import type { AuthTestResponse } from "@slack/web-api";
+import type { SlackStatusCard } from "./session-status.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
 const { App } = bolt;
 
@@ -56,6 +57,10 @@ const slackAccountClients = perTenant(
         teamId: string;
         policy?: ExternalSlackAccess;
         inFlightRuns?: { add(id: string): void; delete(id: string): void; has(id: string): boolean };
+        threads?: ReturnType<typeof createThreadTracker>;
+        card?: (channel: string, threadTs: string) => SlackStatusCard | undefined;
+        ids?: BotIdentity;
+        personaApp?: boolean;
       }
     >(),
 );
@@ -237,9 +242,21 @@ export async function startSlackPlugin(
     ...(cfg.maxPrivateChannels ? { maxPrivateChannels: cfg.maxPrivateChannels } : {}),
     ...(cfg.userCacheTtlMs ? { userCacheTtlMs: cfg.userCacheTtlMs } : {}),
   });
+  const siblings = (): BotIdentity[] =>
+    [...accounts.values()].flatMap((a) =>
+      a.ids && a.ids !== ids && a.teamId === ids.ownTeamId && (cfg.personaId || a.personaApp) ? [a.ids] : [],
+    );
   const mirror = cfg.externalAccess
     ? { pushSurfaceEvents: async () => {}, mirrorMessageEvent: async () => {} }
-    : createMirror({ account: ACCOUNT_LABEL, core, ids, directory, externalParticipantsEnabled });
+    : createMirror({
+        account: ACCOUNT_LABEL,
+        core,
+        ids,
+        directory,
+        externalParticipantsEnabled,
+        siblings,
+        ...(cfg.personaId ? { personaApp: true } : {}),
+      });
   const historyRateLimitOptions = {
     managed: Boolean(cfg.installationId && cfg.sharedServiceUrl?.trim()),
     ...(cfg.webUiPublicUrl
@@ -436,6 +453,8 @@ export async function startSlackPlugin(
     deduper,
     ...(!cfg.externalAccess ? { inboxMessage } : {}),
     ...(allowActor ? { allowActor } : {}),
+    ...(cfg.personaId ? { personaApp: true } : {}),
+    siblings,
     ...(denyResponder ? { denyResponder } : {}),
     ...(cfg.webUiPublicUrl ? { webUiPublicUrl: cfg.webUiPublicUrl } : {}),
     backfillHistory: (client: unknown, channel: string) => readHistory(client, channel),
@@ -461,7 +480,7 @@ export async function startSlackPlugin(
       if (!account || (teamId && account.teamId !== teamId)) return undefined;
       return account.deliveryClient;
     },
-    inFlightRunsForAccount: (id) => slackAccountClients().get(id)?.inFlightRuns,
+    forAccount: (id) => slackAccountClients().get(id),
     externalNamespace: (id) => {
       const account = slackAccountClients().get(id);
       return account?.policy ? externalSlackNamespace(account.teamId, account.policy) : undefined;
@@ -502,6 +521,10 @@ export async function startSlackPlugin(
       client: app.client,
       deliveryClient,
       inFlightRuns: flow.inFlightRuns,
+      threads,
+      card: statusCard,
+      ids,
+      ...(cfg.personaId ? { personaApp: true } : {}),
       teamId: ids.ownTeamId,
       ...(cfg.externalAccess ? { policy: cfg.externalAccess } : {}),
     });
