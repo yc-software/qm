@@ -154,7 +154,10 @@ test("the documented gbrain recipe keeps the notebook first everywhere and sends
     { mode: "automatic", audienceScopeId: JORDAN },
   );
   assert.deepEqual(notebookWrites, ["Prefers window seats"]);
-  assert.deepEqual(calls.map(({ name }) => name).sort(), ["memory_recall", "query"]);
+  assert.deepEqual(
+    calls.map(({ name }) => name),
+    ["memory_recall"],
+  );
 });
 
 test("QM's gbrain requests satisfy the vendored contract's tools and actor rules", async (t) => {
@@ -178,8 +181,7 @@ test("QM's gbrain requests satisfy the vendored contract's tools and actor rules
   await writeFacts(memory, JORDAN, ["Prefers aisle seats", "Takes notes by hand"], by, context, "run-1");
   await writeFacts(memory, JORDAN, ["Prefers aisle seats", "Takes notes by hand"], by, context, undefined);
 
-  const recall = calls.find(({ name }) => name === "memory_recall");
-  const writes = calls.filter(({ name }) => name === "memory_write");
+  const [recall, ...writes] = calls;
   assert.deepEqual(calls.flatMap(violations), []);
   assert.equal(recall?.name, "memory_recall");
   const maxChars = Number(recall?.args.max_chars);
@@ -188,7 +190,7 @@ test("QM's gbrain requests satisfy the vendored contract's tools and actor rules
 
   assert.deepEqual(
     calls.map(({ actor, args }) => [actor, args[contract.actor.argument]]),
-    Array(5).fill(["U0JORDAN", "U0JORDAN"]),
+    Array(4).fill(["U0JORDAN", "U0JORDAN"]),
   );
   const sent = server.requests.filter(({ rpc }) => rpc).map(({ actor }) => actor);
   assert.deepEqual(new Set(sent), new Set(["U0JORDAN"]));
@@ -346,17 +348,19 @@ test("a registry gbrain brain recalls the conversation page that answers a membe
     record,
   );
   const message = "What pool max did we settle on for billing-sync?";
-  const recalled = await recallAcrossScopes(memory, [JORDAN], {
-    query: message,
-    input: message,
-    actorId: "U0JORDAN",
-    audienceScopeId: JORDAN,
-    maxChars: 6000,
-  });
+  const recall = (audienceScopeId: string) =>
+    recallAcrossScopes(memory, [JORDAN], {
+      query: message,
+      input: message,
+      actorId: "U0JORDAN",
+      audienceScopeId,
+      maxChars: 6000,
+    });
   assert.deepEqual(
-    recalled.filter(({ source }) => source?.provider === "jordan-brain").map(({ text }) => text),
+    (await recall(JORDAN)).filter(({ source }) => source?.provider === "jordan-brain").map(({ text }) => text),
     ["- default:conversations/sessions/billing — Pool sizing: We settled on a pool max of 37 for billing-sync."],
   );
+  await recall("channel:C0ROOM");
   assert.deepEqual(calls.map(({ name, args, actor }) => [name, args.query, actor]).sort(), [
     ["memory_recall", message, "U0JORDAN"],
     ["query", message, "U0JORDAN"],
@@ -503,7 +507,7 @@ test("a long conversation's recall asks gbrain with the member's message, within
 
   assert.deepEqual(
     calls.map(({ args }) => args.query),
-    [message, message],
+    [message],
   );
   assert.ok(recalled.some(({ text }) => text.includes("Plays viola in a string quartet")));
 });

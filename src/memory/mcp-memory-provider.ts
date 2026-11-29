@@ -12,6 +12,7 @@ import {
 import { TimeoutError, withTimeout } from "../util/async.ts";
 import { reportFailureAs } from "../util/errors.ts";
 import { attestedPerson, attestedActorHeaders, OutsideAudience, ownPrivateConversation } from "../directory/person.ts";
+import { isPage } from "./brain-card.ts";
 import { MemoryRecallWithheld } from "./disclosure.ts";
 import type { MemoryRecallContext, MemoryService } from "./memory-service.ts";
 import { factHash, type MemoryCandidate } from "./facts.ts";
@@ -82,14 +83,10 @@ function providerFacts(result: CallToolResult): ProviderFact[] | undefined {
 
 const providerPages = (result: CallToolResult): string[] => {
   const results = (result.structuredContent as { results?: unknown } | undefined)?.results;
-  return (Array.isArray(results) ? results : []).flatMap(
-    (page: { source_id?: unknown; slug?: unknown; chunk_text?: unknown } | null) =>
-      typeof page?.source_id === "string" &&
-      typeof page.slug === "string" &&
-      typeof page.chunk_text === "string" &&
-      flatText(page.chunk_text)
-        ? [flatText(`${page.source_id}:${page.slug} — ${page.chunk_text}`)]
-        : [],
+  return (Array.isArray(results) ? results : []).flatMap((page: unknown) =>
+    isPage(page) && typeof page.chunk_text === "string" && flatText(page.chunk_text)
+      ? [flatText(`${page.source_id}:${page.slug} — ${page.chunk_text}`)]
+      : [],
   );
 };
 

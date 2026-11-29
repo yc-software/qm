@@ -29,7 +29,6 @@ test("MCP provider passes query, actor, and explicit writes through configured t
     read: {
       client: client(calls),
       tool: "search_knowledge",
-      pagesTool: "search_pages",
       timeoutMs: 100,
       scopeArg: "namespace",
       maxCharsArg: "max_chars",
@@ -59,7 +58,6 @@ test("MCP provider passes query, actor, and explicit writes through configured t
   );
   assert.deepEqual(calls, [
     { tool: "search_knowledge", args: { query: "launch", acting_user: "u1", namespace: "org:acme", max_chars: 2000 } },
-    { tool: "search_pages", args: { query: "launch", acting_user: "u1", namespace: "org:acme" } },
     {
       tool: "write_knowledge",
       args: { content: "decision", captured_at: 10, source: "explicit", acting_user: "u1", namespace: "org:acme" },
