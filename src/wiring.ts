@@ -896,12 +896,17 @@ export function buildApp(
       ? createSdkRenderClient({ apiKey: config.renderSandbox.apiKey, workspaceId: config.renderSandbox.workspaceId })
       : undefined;
   const renderBaseStore = processMap<StoredRenderBase>("render_sandbox_bases");
+  const renderImages = [
+    config.renderSandbox.image,
+    ...Object.values(config.sandboxImages).map((refs) => refs.render),
+  ].filter((ref): ref is string => !!ref);
   const renderBaseFor = (client: NonNullable<typeof renderClient>, image: string, chosenImage?: string) =>
     createRenderBase({
       client,
       store: renderBaseStore,
       image,
       ...(chosenImage ? { chosenImage } : {}),
+      keepImages: renderImages,
       hold: (work) => leaderLease.hold(`render:sandbox-base:${image}`, work),
       onError: sandboxOnError,
     });

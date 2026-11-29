@@ -301,3 +301,14 @@ test("a chosen image's base never stands in for the default image", async (t) =>
   assert.deepEqual(await source(chosen), { ref: REF_A, snapshotId: (await store.get(DIGEST_A))!.snapshot!.id });
   assert.equal((await store.get(DIGEST_A))?.retiredAtMs, undefined);
 });
+
+test("Render base keeps a golden another configured image still uses", async (t) => {
+  const { fake, store } = setup(t);
+  const options = { client: fake.client, store, pollMs: 5, prepareMs: 5, retryMs: 5, keepImages: [REF_A, REF_B] };
+  await prepare(createRenderBase({ ...options, image: REF_A }));
+  const chosen = createRenderBase({ ...options, image: REF_A, chosenImage: "toolchain", waitMs: 200 });
+  await new Promise((resolve) => setTimeout(resolve, 2));
+  await prepare(createRenderBase({ ...options, image: REF_B }));
+  assert.deepEqual(await source(chosen), { ref: REF_A, snapshotId: (await store.get(DIGEST_A))!.snapshot!.id });
+  assert.equal((await store.get(DIGEST_A))?.retiredAtMs, undefined);
+});

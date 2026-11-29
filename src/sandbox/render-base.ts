@@ -43,6 +43,7 @@ export interface RenderBaseOptions {
   store: DurableMap<StoredRenderBase>;
   image: string;
   chosenImage?: string;
+  keepImages?: readonly string[];
   hold?: <T>(work: () => Promise<T>) => Promise<T | null>;
   pollMs?: number;
   waitMs?: number;
@@ -63,6 +64,7 @@ const goldenOf = (record: StoredRenderBase): RenderGolden => ({
 export function createRenderBase(opts: RenderBaseOptions): RenderBase {
   const { client, store } = opts;
   const image = parseRenderSandboxImage(opts.image);
+  const kept = new Set([image.digest, ...(opts.keepImages ?? []).map((ref) => parseRenderSandboxImage(ref).digest)]);
   const hold = opts.hold ?? (<T>(work: () => Promise<T>) => work());
   const pollMs = opts.pollMs ?? READY_POLL_MS;
   const waitMs = opts.waitMs ?? READY_WAIT_MS;
@@ -160,7 +162,7 @@ export function createRenderBase(opts: RenderBaseOptions): RenderBase {
     if (readyAtMs === undefined) return;
     for (const [digest, record] of entries) {
       if (
-        digest === image.digest ||
+        kept.has(digest) ||
         record.chosenImage !== opts.chosenImage ||
         record.retiredAtMs ||
         record.readyAtMs === undefined ||
