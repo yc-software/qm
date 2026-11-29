@@ -36,16 +36,12 @@ The API base is `https://verdo.ink/api`.
 ## Create a decision
 
 ```bash
-curl -X POST https://verdo.ink/api/v1/decisions \
+curl -X POST https://verdo.ink/api/zapier/decisions \
   -H "Authorization: Bearer $VERDO_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
     "title": "Ship the redesigned onboarding flow this sprint?",
-    "options": [
-      {"text": "Ship it"},
-      {"text": "One more round of testing"},
-      {"text": "Descope: too risky"}
-    ],
+    "options": ["Ship it", "One more round of testing", "Descope: too risky"],
     "tags": ["engineering", "sprint-planning"],
     "idempotency_key": "onboarding-redesign-sprint-47",
     "source_agent": "sprint-planner"
@@ -55,52 +51,56 @@ curl -X POST https://verdo.ink/api/v1/decisions \
 **Response (201 Created):**
 ```json
 {
-  "decision": {
-    "id": "c4b44598-...",
-    "title": "Ship the redesigned onboarding flow this sprint?",
-    "lifecycle_status": "active",
-    "request_fingerprint": "a1b2c3...",
-    "notification_status": "delivered"
-  },
-  "created": true
+  "id": "c4b44598-...",
+  "url": "https://verdo.ink/dashboard/d/c4b44598-...",
+  "request_fingerprint": "a1b2c3...",
+  "created": true,
+  "replayed": false
 }
 ```
 
-If you send the same `idempotency_key` again, you get the existing decision back with `"created": false`. Nothing is duplicated.
+`url` is the decision's page in the Verdo dashboard (for the workspace's members), not a voting link.
+
+If you send the same `idempotency_key` again, you get the existing decision back (200) with `"created": false, "replayed": true`. Nothing is duplicated.
 
 **Tags** trigger routing rules. If the workspace has a routing rule matching `engineering`, the decision is automatically routed to the designated approver.
 
 ## Check the result
 
 ```bash
-curl https://verdo.ink/api/v1/decisions/DECISION_ID/status \
+curl https://verdo.ink/api/zapier/decisions/DECISION_ID \
   -H "Authorization: Bearer $VERDO_API_KEY"
 ```
 
-`lifecycle_status` values: `active` (voting open), `decided` (settled), `cancelled`, `stalled` (deadline passed without resolution).
+The response is `{"decision": {...}}`. `decision.lifecycle_status` values include `active` (voting open), `decided` (settled), `rejected` (the approver said no), `cancelled`, `stalled` (deadline passed without resolution).
 
 ## Webhooks
 
 Subscribe to get notified when decisions settle, instead of polling:
 
 ```bash
-curl -X POST https://verdo.ink/api/v1/webhooks \
+curl -X POST https://verdo.ink/api/v1/webhooks/subscribe \
   -H "Authorization: Bearer $VERDO_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"url": "https://your-server.com/webhook", "event_type": "decision.settled"}'
 ```
 
-The response includes a `signing_secret` (shown once). Verify deliveries with HMAC-SHA256.
+**Response (201 Created):**
+```json
+{"subscription_id": "...", "signing_secret": "...", "event_type": "decision.settled", "url": "https://your-server.com/webhook"}
+```
 
-**Event types:** `decision.settled`, `decision.escalated`, `decision.cancelled`.
+The `signing_secret` is shown once. Verify deliveries with HMAC-SHA256: the `X-Verdo-Signature` header is `sha256=` plus the hex HMAC of `<X-Verdo-Timestamp>.<body>`.
+
+**Event types:** `decision.settled`, `decision.rejected`, `decision.cancelled`, `decision.expired`, `decision.escalated`.
 
 ## Other tools
 
-- **List:** `GET /api/v1/decisions?source_agent=sprint-planner&lifecycle_status=active`
-- **Cancel:** `POST /api/v1/decisions/DECISION_ID/cancel` (creator only)
+- **List:** `GET /api/zapier/decisions/search?source_agent=sprint-planner&lifecycle_status=active`
+- **Cancel:** `POST /api/v1/decisions/DECISION_ID/cancel` with `{"reason": "..."}` (creator only)
 - **Edit:** `POST /api/v1/decisions/DECISION_ID/edit` (creator only, voids votes)
-- **Search:** `GET /api/v1/decisions/search?q=onboarding`
-- **Precedent:** `GET /api/v1/decisions/precedent?q=onboarding+redesign`
+- **Search:** `GET /api/zapier/decisions/search?query=onboarding`
+- **Precedent:** `GET /api/zapier/decisions/precedent?query=onboarding+redesign` (past decisions on a topic), or `GET /api/zapier/decisions/DECISION_ID/precedent` (precedent for one decision)
 
 ## Routing rules
 
