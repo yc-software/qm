@@ -18,7 +18,7 @@ const RECORD_ID = "org";
 
 const BRAIN_PRESETS = {
   "gbrain-v1": {
-    read: { tool: "memory_recall", queryArg: "query", maxCharsArg: "max_chars" },
+    read: { tool: "memory_recall", queryArg: "query", maxCharsArg: "max_chars", pagesTool: "query" },
     write: { tool: "memory_write", factsArg: "facts", idempotencyArg: "idempotency_key" },
     forget: { tool: "forget_fact", idempotencyArg: "request_id" },
   },

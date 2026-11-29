@@ -17,6 +17,7 @@ interface McpMemoryAuthConfig {
 
 export interface McpMemoryOperationConfig {
   tool: string;
+  pagesTool?: string;
   auth: McpMemoryAuthConfig;
   queryArg?: string;
   contentArg?: string;
@@ -115,6 +116,7 @@ function operation(value: unknown, at: string, env: NodeJS.ProcessEnv): McpMemor
   if (!clientId || !clientSecret) throw new Error(`${at} requires ${clientIdEnv} and ${clientSecretEnv}`);
   const out: McpMemoryOperationConfig = {
     tool: string(raw.tool, `${at}.tool`),
+    ...(raw.pagesTool === undefined ? {} : { pagesTool: string(raw.pagesTool, `${at}.pagesTool`) }),
     auth: { clientId, clientSecret },
   };
   for (const key of [

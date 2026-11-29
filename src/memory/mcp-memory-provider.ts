@@ -22,6 +22,7 @@ import {
   MemoryWriteUnconfirmed,
   reportEnvelope,
   requestKey,
+  withEnvelope,
 } from "./provider-outcome.ts";
 import type { McpMemoryOperationConfig } from "./provider-config.ts";
 import { RECALL_MESSAGE_CHARS } from "./semantic-recall.ts";
@@ -77,6 +78,24 @@ function providerFacts(result: CallToolResult): ProviderFact[] | undefined {
       });
   });
   return (facts as ProviderFact[]).map((fact) => ({ ...fact, text: flatText(fact.text) })).filter((fact) => fact.text);
+}
+
+const providerPages = (result: CallToolResult): string[] => {
+  const results = (result.structuredContent as { results?: unknown } | undefined)?.results;
+  return (Array.isArray(results) ? results : []).flatMap(
+    (page: { source_id?: unknown; slug?: unknown; chunk_text?: unknown } | null) =>
+      typeof page?.source_id === "string" &&
+      typeof page.slug === "string" &&
+      typeof page.chunk_text === "string" &&
+      flatText(page.chunk_text)
+        ? [flatText(`${page.source_id}:${page.slug} — ${page.chunk_text}`)]
+        : [],
+  );
+};
+
+interface ProviderRead {
+  result: CallToolResult;
+  pages: string[];
 }
 
 const stamped = (fact: ProviderFact) => {
@@ -166,45 +185,61 @@ export function createMcpMemoryProvider(
     return result;
   };
 
-  const read = async (scopeId: string, query: string, context?: MemoryRecallContext): Promise<CallToolResult> => {
+  const read = async (scopeId: string, query: string, context?: MemoryRecallContext): Promise<ProviderRead> => {
     const op = opts.read;
     const question = context?.input?.trim().slice(0, RECALL_MESSAGE_CHARS) || query;
-    const args: Record<string, unknown> = { [op.queryArg ?? "query"]: question };
-    if (op.scopeArg) args[op.scopeArg] = scopeId;
+    const deadline = (context?.startedAt ?? Date.now()) + op.timeoutMs;
+    const ask = (tool: string, args: Record<string, unknown>) =>
+      call(
+        { ...op, tool },
+        { [op.queryArg ?? "query"]: question, ...(op.scopeArg ? { [op.scopeArg]: scopeId } : {}), ...args },
+        [op.actorArg ?? ACTING_USER],
+        context?.actorId,
+        scopeId,
+        context?.audienceScopeId,
+        deadline,
+      );
     const maxChars = context?.maxChars;
-    if (maxChars && op.maxCharsArg) args[op.maxCharsArg] = maxChars;
-    const result = await call(
-      op,
-      args,
-      [op.actorArg ?? ACTING_USER],
-      context?.actorId,
-      scopeId,
-      context?.audienceScopeId,
-      (context?.startedAt ?? Date.now()) + op.timeoutMs,
-    ).catch((error: unknown) => {
-      throw error instanceof OutsideAudience ? new MemoryRecallWithheld(scopeId) : error;
-    });
-    if (mcpEnvelope(result).code === "actor_unlinked") return { content: [] };
-    refuseDenied(result, op.tool, { quote: false });
-    return result;
+    const pagesTool = question ? op.pagesTool : undefined;
+    const [facts, pages] = await Promise.allSettled([
+      ask(op.tool, maxChars && op.maxCharsArg ? { [op.maxCharsArg]: maxChars } : {}),
+      pagesTool
+        ? withEnvelope(() => ask(pagesTool, {})).then(({ value }) => {
+            refuseDenied(value, pagesTool, { quote: false });
+            return providerPages(value);
+          })
+        : [],
+    ]);
+    if (facts.status === "rejected")
+      throw facts.reason instanceof OutsideAudience ? new MemoryRecallWithheld(scopeId) : facts.reason;
+    if (mcpEnvelope(facts.value).code === "actor_unlinked") return { result: { content: [] }, pages: [] };
+    refuseDenied(facts.value, op.tool, { quote: false });
+    return {
+      result: facts.value,
+      pages:
+        pages.status === "fulfilled"
+          ? pages.value
+          : reportFailureAs(`memory provider ${opts.label}: ${pagesTool}`, [])(pages.reason),
+    };
   };
 
-  const rows = (result: CallToolResult, maxChars: number | undefined, bullet: string): MemoryCandidate[] => {
+  const rows = ({ result, pages }: ProviderRead, maxChars: number | undefined, bullet: string): MemoryCandidate[] => {
     const facts = providerFacts(result);
-    if (!facts) {
-      const text = mcpResultText(result);
-      return (maxChars && text.length > maxChars ? text.slice(0, maxChars) : text)
-        .split("\n")
-        .filter((line) => line.trim())
-        .map((line) => ({ text: line }));
-    }
+    const text = facts ? "" : mcpResultText(result);
+    const found: MemoryCandidate[] = [
+      ...(facts?.map((fact) => ({ ref: fact.id, claim: fact.text, text: `${bullet}${stamped(fact)}` })) ??
+        (maxChars && text.length > maxChars ? text.slice(0, maxChars) : text)
+          .split("\n")
+          .filter((line) => line.trim())
+          .map((line) => ({ text: line }))),
+      ...pages.map((page) => ({ text: `${bullet}${page}` })),
+    ];
     const fitting: MemoryCandidate[] = [];
     let room = (maxChars || Infinity) + 1;
-    for (const fact of facts) {
-      const text = `${bullet}${stamped(fact)}`;
-      if (text.length + 1 > room) continue;
-      room -= text.length + 1;
-      fitting.push({ ref: fact.id, claim: fact.text, text });
+    for (const row of found) {
+      if (row.text.length + 1 > room) continue;
+      room -= row.text.length + 1;
+      fitting.push(row);
     }
     return fitting;
   };
@@ -249,7 +284,7 @@ export function createMcpMemoryProvider(
       return rows(result, context?.maxChars, "").slice(0, limit);
     },
 
-    read: async (scopeId) => mcpResultText(await read(scopeId, "")),
+    read: async (scopeId) => mcpResultText((await read(scopeId, "")).result),
 
     ...(opts.attestActor
       ? {

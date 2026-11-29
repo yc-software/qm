@@ -154,10 +154,7 @@ test("the documented gbrain recipe keeps the notebook first everywhere and sends
     { mode: "automatic", audienceScopeId: JORDAN },
   );
   assert.deepEqual(notebookWrites, ["Prefers window seats"]);
-  assert.deepEqual(
-    calls.map(({ name }) => name),
-    ["memory_recall"],
-  );
+  assert.deepEqual(calls.map(({ name }) => name).sort(), ["memory_recall", "query"]);
 });
 
 test("QM's gbrain requests satisfy the vendored contract's tools and actor rules", async (t) => {
@@ -181,7 +178,8 @@ test("QM's gbrain requests satisfy the vendored contract's tools and actor rules
   await writeFacts(memory, JORDAN, ["Prefers aisle seats", "Takes notes by hand"], by, context, "run-1");
   await writeFacts(memory, JORDAN, ["Prefers aisle seats", "Takes notes by hand"], by, context, undefined);
 
-  const [recall, ...writes] = calls;
+  const recall = calls.find(({ name }) => name === "memory_recall");
+  const writes = calls.filter(({ name }) => name === "memory_write");
   assert.deepEqual(calls.flatMap(violations), []);
   assert.equal(recall?.name, "memory_recall");
   const maxChars = Number(recall?.args.max_chars);
@@ -190,7 +188,7 @@ test("QM's gbrain requests satisfy the vendored contract's tools and actor rules
 
   assert.deepEqual(
     calls.map(({ actor, args }) => [actor, args[contract.actor.argument]]),
-    Array(4).fill(["U0JORDAN", "U0JORDAN"]),
+    Array(5).fill(["U0JORDAN", "U0JORDAN"]),
   );
   const sent = server.requests.filter(({ rpc }) => rpc).map(({ actor }) => actor);
   assert.deepEqual(new Set(sent), new Set(["U0JORDAN"]));
@@ -325,6 +323,45 @@ test("a registry gbrain brain forgets a member's fact with the contract's forget
   );
   assert.deepEqual(calls.flatMap(violations), []);
   assert.ok(calls.every(({ actor }) => actor === "U0JORDAN"));
+});
+
+test("a registry gbrain brain recalls the conversation page that answers a member when no saved fact does", async (t) => {
+  const change = { actor: "admin", now: 1, overlayIds: new Set<string>(), key: emptyMemoryRegistry.key };
+  const brain = { preset: "gbrain-v1", url: "https://brain.acme.example/mcp", clientId: "rw", clientSecret: "y" };
+  const record = putBinding(
+    putBrain(EMPTY_MEMORY_REGISTRY, "jordan-brain", { ...brain, label: "Jordan's brain" }, change),
+    "jordan",
+    { brain: "jordan-brain", scope: JORDAN, capture: "explicit" },
+    change,
+  );
+  const page = { source_id: "default", slug: "conversations/sessions/billing", title: "Billing outage", score: 0.8 };
+  const results = [
+    { result_type: "fact", fact_id: "9", source_id: "default", title: "", chunk_text: "Likes tea", score: 0.9 },
+    { ...page, chunk_text: "Pool sizing:\nWe settled on a pool max of 37 for billing-sync." },
+  ];
+  const { calls, memory } = await gbrain(
+    t,
+    (name) => ({ content: [], structuredContent: name === "query" ? { results } : { facts: [], truncated: false } }),
+    [],
+    record,
+  );
+  const message = "What pool max did we settle on for billing-sync?";
+  const recalled = await recallAcrossScopes(memory, [JORDAN], {
+    query: message,
+    input: message,
+    actorId: "U0JORDAN",
+    audienceScopeId: JORDAN,
+    maxChars: 6000,
+  });
+  assert.deepEqual(
+    recalled.filter(({ source }) => source?.provider === "jordan-brain").map(({ text }) => text),
+    ["- default:conversations/sessions/billing — Pool sizing: We settled on a pool max of 37 for billing-sync."],
+  );
+  assert.deepEqual(calls.map(({ name, args, actor }) => [name, args.query, actor]).sort(), [
+    ["memory_recall", message, "U0JORDAN"],
+    ["query", message, "U0JORDAN"],
+  ]);
+  assert.deepEqual(calls.flatMap(violations), []);
 });
 
 test("an attested gbrain write never speaks for anyone but the turn's member", async (t) => {
@@ -466,7 +503,7 @@ test("a long conversation's recall asks gbrain with the member's message, within
 
   assert.deepEqual(
     calls.map(({ args }) => args.query),
-    [message],
+    [message, message],
   );
   assert.ok(recalled.some(({ text }) => text.includes("Plays viola in a string quartet")));
 });
