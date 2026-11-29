@@ -348,16 +348,18 @@ test("a registry gbrain brain recalls the conversation page that answers a membe
   };
   const { calls, memory } = await gbrain(t, (name) => (name === "query" ? pages : facts), [], record);
   const message = "What pool max did we settle on for billing-sync?";
-  const recall = (audienceScopeId: string) =>
+  const recall = (audienceScopeId: string, maxChars = 6000) =>
     recallAcrossScopes(memory, [JORDAN], {
       query: message,
       input: message,
       actorId: "U0JORDAN",
       audienceScopeId,
-      maxChars: 6000,
+      maxChars,
     });
-  const brainRows = async () =>
-    (await recall(JORDAN)).filter(({ source }) => source?.provider === "jordan-brain").map(({ text }) => text);
+  const brainRows = async (maxChars?: number) =>
+    (await recall(JORDAN, maxChars))
+      .filter(({ source }) => source?.provider === "jordan-brain")
+      .map(({ text }) => text);
   assert.deepEqual(await brainRows(), [
     "- Prefers short replies",
     "- default:conversations/sessions/billing — Pool sizing: We settled on a pool max of 37 for billing-sync.",
@@ -369,6 +371,7 @@ test("a registry gbrain brain recalls the conversation page that answers a membe
   ]);
   assert.deepEqual(calls.find(({ name }) => name === "query")?.args, { query: message, return_unit: "chunk" });
   assert.deepEqual(calls.flatMap(violations), []);
+  assert.deepEqual(await brainRows(160), ["- Prefers short replies"]);
   pages = refusal("actor_not_attested");
   assert.deepEqual(await brainRows(), ["- Prefers short replies"]);
 });

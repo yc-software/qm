@@ -229,7 +229,7 @@ export function createMcpMemoryProvider(
           .split("\n")
           .filter((line) => line.trim())
           .map((line) => ({ text: line }))),
-      ...pages.map((page) => ({ text: `${bullet}${page}` })),
+      ...pages.map((page) => ({ claim: page, text: `${bullet}${page}` })),
     ];
     const fitting: MemoryCandidate[] = [];
     let room = (maxChars || Infinity) + 1;
