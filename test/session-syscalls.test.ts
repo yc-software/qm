@@ -2502,6 +2502,18 @@ test("mailbox survives recreation and rejects acknowledgements for another recip
   assert.deepEqual(await mail.pending("recipient"), []);
 });
 
+test("a message whose sources can't be recorded is never delivered", async () => {
+  const recipientId = randomUUID();
+  const mail = createSessionMailbox(testMap<SessionMessage>(), {
+    addShownSources: async () => {
+      throw new Error("sources unavailable");
+    },
+  });
+  const message = { id: randomUUID(), senderId: "sender", recipientId, actor, text: "data", createdAt: 1 };
+  await assert.rejects(mail.send(message), /sources unavailable/);
+  assert.deepEqual(await mail.pending(recipientId), []);
+});
+
 test("wait is cancelled and disabled actors cannot open or send", async () => {
   const r = await rig();
   let enabled = true;

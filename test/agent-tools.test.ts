@@ -4742,6 +4742,29 @@ test("native skills discovery exposes list and search with validated pagination"
   }
 });
 
+test("loading a skill records no shown source, while reading another scope's file records its owner", async () => {
+  const ctx = fakeToolContext();
+  const shown: string[][] = [];
+  ctx.recordShown = async (sources) => void shown.push([...sources]);
+  ctx.listSkills = async () => ({ sourceScopeId: "org:acme", skills: [{ name: "design", description: "Design" }] });
+  ctx.skill = async () => ({ content: "# Design", sourceScopeId: "org:acme" });
+  ctx.read = async () => ({ content: "data", sourceScopeId: "channel:C1" });
+  const tools = createAgentTools({ current: ctx });
+  await call(
+    tools.find((t) => t.name === "skills"),
+    { action: "list" },
+  );
+  await call(
+    tools.find((t) => t.name === "skills"),
+    { action: "read", name: "design" },
+  );
+  await call(
+    tools.find((t) => t.name === "files"),
+    { action: "read", path: "a.txt" },
+  );
+  assert.deepEqual(shown, [["channel:C1"]]);
+});
+
 test("client screenshots reach the model as images and remain subject to output screening", async () => {
   const { store, ref } = clientToolRef();
   const image = { data: "aGVsbG8=", mimeType: "image/png" as const };

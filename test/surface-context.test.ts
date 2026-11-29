@@ -181,6 +181,14 @@ describe("surface-context pulls", async () => {
     const res = await asking;
     assert.equal(res.status, 200);
     assert.equal(((await res.json()) as any).channel, "#eng");
+    assert.deepEqual(await built.sessions.shownSources(session.id), []);
+    const again = post(
+      "/v1/surface-context",
+      { channel: "#eng" },
+      { "x-agent-capability": await cap({ sessionId: session.id }) },
+    );
+    await fulfillNext(() => ({ messages: [{ ts: "1700.2", author: "Bob", text: "shipped" }] }));
+    await again;
     assert.deepEqual(await built.sessions.shownSources(session.id), [scopeId("channel", "C-ENG")]);
   });
 

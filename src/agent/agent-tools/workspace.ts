@@ -275,7 +275,11 @@ export function workspaceTools(kit: ToolKit) {
           path: params.path,
           found: content !== null,
           ...(content !== null
-            ? { bytes: content.length, sourceScopeId, ...(shownSources ? { shownSources } : {}) }
+            ? {
+                bytes: content.length,
+                sourceScopeId,
+                shownSources: [...(sourceScopeId ? [sourceScopeId] : []), ...(shownSources ?? [])],
+              }
             : {}),
         },
         text(content ?? (outside ? outsideWorkspace(params.path) : `[no such file: ${params.path}]`)),

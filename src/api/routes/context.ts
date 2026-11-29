@@ -25,10 +25,6 @@ async function resolveSurfaceTarget(
 } | null> {
   const { res, app, capability } = ctx;
   const cap = capability!;
-  const shown = async (channelId: string) => {
-    if (cap.sessionId)
-      await ctx.deps.sessions.addShownSources(cap.sessionId, { sources: [scopeId("channel", channelId)] });
-  };
   if (typeof b.channel === "string" && b.channel.trim()) {
     const ref = b.channel.trim().replace(/^#/, "");
     if (/^[CG][A-Z0-9]{6,}$/.test(ref)) {
@@ -36,7 +32,6 @@ async function resolveSurfaceTarget(
         await notVisible(ctx, cap.actorId, b.channel);
         return null;
       }
-      await shown(ref);
       return { source: "slack", target: { channelId: ref } };
     }
     const r = await app.resolveChannel(ref);
@@ -56,7 +51,6 @@ async function resolveSurfaceTarget(
       await notVisible(ctx, cap.actorId, `#${r.channel.name}`);
       return null;
     }
-    await shown(r.channel.channelId);
     return { source: "slack", target: { channelId: r.channel.channelId, channelName: r.channel.name } };
   }
   const dest = cap.destination;
@@ -105,7 +99,7 @@ async function createSurfaceContextRequest(ctx: ApiCtx): Promise<void> {
     ...(b.live === true ? { live: true } : {}),
   };
   const request = await app.createContextRequest(resolved.source, query);
-  return awaitFulfillment(ctx, request.id, query.channelName);
+  return awaitFulfillment(ctx, request.id, query.channelName, query.channelId);
 }
 
 async function createSurfaceFileRequest(ctx: ApiCtx): Promise<void> {
@@ -133,7 +127,7 @@ async function createSurfaceFileRequest(ctx: ApiCtx): Promise<void> {
     file: { ts, ...(threadTs ? { threadTs } : {}), ...(name ? { name } : {}) },
   };
   const request = await app.createContextRequest(resolved.source, query);
-  return awaitFileFulfillment(ctx, request.id);
+  return awaitFileFulfillment(ctx, request.id, query.channelId);
 }
 
 async function notVisible(ctx: ApiCtx, actorId: string, label: string): Promise<void> {
@@ -161,14 +155,26 @@ async function awaitOutcome(
   return sendJson(res, 504, { error: "surface_timeout", message: "the surface didn't answer in time — try again" });
 }
 
-function awaitFulfillment(ctx: ApiCtx, requestId: string, channelName: string | undefined): Promise<void> {
-  return awaitOutcome(ctx, requestId, FULFILL_WAIT_MS, (result) => {
+async function shownChannel(ctx: ApiCtx, channelId: string | undefined): Promise<void> {
+  const sessionId = ctx.capability?.sessionId;
+  if (channelId && sessionId)
+    await ctx.deps.sessions.addShownSources(sessionId, { sources: [scopeId("channel", channelId)] });
+}
+
+function awaitFulfillment(
+  ctx: ApiCtx,
+  requestId: string,
+  channelName: string | undefined,
+  channelId: string | undefined,
+): Promise<void> {
+  return awaitOutcome(ctx, requestId, FULFILL_WAIT_MS, async (result) => {
+    if (result.messages.length) await shownChannel(ctx, channelId);
     sendJson(ctx.res, 200, { ...(channelName ? { channel: `#${channelName}` } : {}), ...result });
   });
 }
 
 const FILE_DOWNLOAD_TTL_MS = 5 * 60_000;
-function awaitFileFulfillment(ctx: ApiCtx, requestId: string): Promise<void> {
+function awaitFileFulfillment(ctx: ApiCtx, requestId: string, channelId: string | undefined): Promise<void> {
   return awaitOutcome(ctx, requestId, SURFACE_FILE_WAIT_MS, async (result) => {
     const { res, capability, secret } = ctx;
     const file = result.attachments?.[0];
@@ -180,6 +186,7 @@ function awaitFileFulfillment(ctx: ApiCtx, requestId: string): Promise<void> {
           "the surface can't fetch files yet (it may be mid-deploy) — tell the person plainly rather than retrying",
       });
     }
+    await shownChannel(ctx, channelId);
     const cap = capability!;
     const token = await mintCapabilityToken(
       {

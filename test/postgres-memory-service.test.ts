@@ -59,6 +59,22 @@ test("pg memory: add, edit and delete by id; a bad id rolls back the whole call"
   assert.ok(row?.deleted_at, "delete keeps the row, marked deleted");
 });
 
+test("pg memory: saving an identical fact again keeps the stored fact's sources", { skip }, async () => {
+  const memory = createPostgresMemoryService(URL!);
+  const sid = scopeId("personal", "U1");
+  const by = { actorId: "U1", context: "self" } as const;
+  await memory.capture(sid, ["Prefers terse replies"], at, by, { mode: "explicit", conversationScopeId: sid });
+  await memory.capture(sid, ["prefers terse replies"], at, by, {
+    mode: "explicit",
+    conversationScopeId: scopeId("channel", "C2"),
+    shownSources: [scopeId("channel", "C1")],
+  });
+  assert.deepEqual(
+    (await memory.facts!(sid)).map((fact) => fact.sources),
+    [[sid]],
+  );
+});
+
 test("pg memory: the capturing session is stored and that session never gets the fact back", { skip }, async () => {
   const memory = createPostgresMemoryService(URL!);
   const sid = scopeId("personal", "U1");

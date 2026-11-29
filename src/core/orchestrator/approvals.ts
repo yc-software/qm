@@ -627,9 +627,7 @@ async function approveDecision(
     return alreadyDecided(approval.requestId);
   const useKey = p.approvalKey ?? p.command;
   if (p.screenedOutput && quarantineRelease) {
-    await deps.sessions.addShownSources(session.id, {
-      sources: [p.screenedOutput.sourceScopeId ?? scopeId, ...(p.screenedOutput.shownSources ?? [])],
-    });
+    await deps.sessions.addShownSources(session.id, { sources: p.screenedOutput.shownSources ?? [] });
     setReleasedToolOutput(p.screenedOutput);
     audit({
       action: "security_posture.tool_result_release",

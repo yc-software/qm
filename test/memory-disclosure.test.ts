@@ -164,6 +164,25 @@ test("source authorization requires every source, not merely the notebook owner"
   assert.equal(await disclosedMemory(f.raw, f.access).read(personalScope("alice")), "");
 });
 
+test("under isolated sharing a recorded room narrows a fact to that room's members instead of hiding it", async () => {
+  const f = fixture();
+  Object.assign(f.access, {
+    targetScope: personalScope("alice"),
+    nativeScopes: [personalScope("alice")],
+    audience: [actor],
+    open: false,
+  });
+  f.put(personalScope("alice"), "SHOWN_SENTINEL", "ordinary");
+  f.notebooks.get(personalScope("alice"))![0]!.sources.push("group:source");
+  const view = disclosedMemory(f.raw, f.access);
+  assert.match(await view.read(personalScope("alice")), /SHOWN_SENTINEL/);
+  f.access.audience = [actor, bob];
+  assert.equal(await view.read(personalScope("alice")), "");
+  f.access.audience = [actor];
+  f.revoke();
+  assert.equal(await view.read(personalScope("alice")), "");
+});
+
 test("native org memory and private owner legacy memory retain their original visibility", async () => {
   const f = fixture();
   f.put("org:test", "ORG_SENTINEL", "unknown", "org:test", true);

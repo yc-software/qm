@@ -27,8 +27,8 @@ export function createSessionMailbox(
 ) {
   return {
     async send(message: SessionMessage): Promise<void> {
-      await backing.putIfAbsent(message.id, message);
       await sessions?.addShownSources(message.recipientId, { fromSessions: [message.senderId] });
+      await backing.putIfAbsent(message.id, message);
     },
     async pending(...recipientIds: string[]): Promise<SessionMessage[]> {
       const rows = await backing.select({ where: { field: "recipientId", anyOfFold: recipientIds } });

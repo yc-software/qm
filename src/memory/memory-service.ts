@@ -220,7 +220,7 @@ export function createNotebookMemory(store: FactStore): MemoryService {
           const key = normalizeClaim(text);
           const duplicate = existing.get(key);
           if (duplicate) {
-            const merged = mergeProvenance([duplicate, provenance], duplicate.sensitivity);
+            const merged = mergeProvenance([duplicate, { ...provenance, sources: [] }], duplicate.sensitivity);
             if (!sameProvenance(merged, duplicate)) {
               await tx.update(duplicate.id, merged, at);
               existing.set(key, { ...duplicate, ...merged });

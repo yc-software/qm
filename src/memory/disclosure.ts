@@ -56,14 +56,13 @@ function memoryDisclosurePolicy(input: MemoryDisclosure) {
   async function narrow(scope: ScopeId): Promise<boolean> {
     return native(scope) && (await entitled(input.actor, scope)) && (await allEntitled(scope));
   }
+  const ownOrNative = (source: ScopeId) =>
+    source === input.targetScope ||
+    (native(source) && ["org", "team", "persona"].includes(parseScopeId(source).kind ?? ""));
   function sourceAllowed(source: ScopeId, sensitivity: MemoryProvenance["sensitivity"]): Promise<boolean> {
     return once(`source:${source}:${sensitivity}`, async () => {
       if (!(await entitled(input.actor, source))) return false;
-      if (
-        source === input.targetScope ||
-        (native(source) && ["org", "team", "persona"].includes(parseScopeId(source).kind ?? ""))
-      )
-        return allEntitled(source);
+      if (ownOrNative(source)) return allEntitled(source);
       if (!input.open || !input.config) return false;
       const personal = personalScope(input.actor.id);
       if ((await input.config.resolveSharingPostureDurable(personal, input.targetScope)) !== "open") return false;
@@ -93,7 +92,13 @@ function memoryDisclosurePolicy(input: MemoryDisclosure) {
         const homeAllowed = async () => (await narrow(home)) || (await sourceAllowed(home, "unknown"));
         if ((sourceUnknown || sensitivity === "unknown") && !(await homeAllowed())) return false;
         if (!sources.length) return sourceUnknown && (await homeAllowed());
-        return (await Promise.all(sources.map((source) => sourceAllowed(source, sensitivity)))).every(Boolean);
+        const allowed = await Promise.all(sources.map((source) => sourceAllowed(source, sensitivity)));
+        if (allowed.every(Boolean)) return true;
+        if (!allowed.some(Boolean)) return false;
+        const members = [...(await audience())];
+        const restricts = async (source: ScopeId) =>
+          !ownOrNative(source) && (await entitled(input.actor, source)) && (await allEntitled(source, members));
+        return (await Promise.all(sources.map((source, i) => allowed[i] || restricts(source)))).every(Boolean);
       });
     },
   };

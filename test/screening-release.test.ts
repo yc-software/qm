@@ -111,7 +111,6 @@ for (const securityPosture of ["auto", "strict"] as const) {
     const approved = await built.app.turn({ ...req, approval: { requestId: release.requestId, approved: true } });
     assert.equal(approved.status, "ok");
     assert.match(observedRelease, /SCREENING_FIXTURE_BLOCK/);
-    assert.deepEqual(await built.sessions.shownSources(blocked.sessionId!), [personalScope("U1")]);
     assert.equal(executions, 1, "release never executes the side effect again");
     const fresh = await built.app.turn(request("second-fixture-thread"));
     assert.equal(fresh.pendingApprovals?.length, 1);
@@ -121,6 +120,22 @@ for (const securityPosture of ["auto", "strict"] as const) {
     );
   });
 }
+
+test("a quarantined read records where it came from only when it is released", async () => {
+  const built = buildApp(testConfig({ securityPosture: "auto" }), {
+    securityScreener: {
+      provider: "fixture-screen",
+      async classify() {
+        return { verdict: { decision: "strict", reason: "fixture verdict" }, score: 1, threshold: 0.5 };
+      },
+    },
+  });
+  const req = { ...request("shared-thread"), text: "run fixture shared" };
+  const blocked = await built.app.turn(req);
+  assert.deepEqual(await built.sessions.shownSources(blocked.sessionId!), []);
+  await built.app.turn({ ...req, approval: { requestId: blocked.pendingApprovals![0]!.requestId, approved: true } });
+  assert.deepEqual(await built.sessions.shownSources(blocked.sessionId!), [personalScope("U1")]);
+});
 
 for (const failure of ["error", "timeout"] as const) {
   test(`real tool output is marked and audited when the proxy ${failure}s`, async () => {

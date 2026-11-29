@@ -289,8 +289,7 @@ export function createRecorder(ref: ToolContextRef, holdMailWhenTurnEnds = false
         result += `\n\n${arrived}`;
       }
       if (stopped()) return ret;
-      const shown = [...(sourceScopeId ? [sourceScopeId] : []), ...shownSources];
-      if (shown.length && !quarantined) await ref.current?.recordShown?.(shown);
+      if (shownSources.length && !quarantined) await ref.current?.recordShown?.(shownSources);
       await logResult({
         ...(capPayloadStrings(persistedSummary) as Record<string, unknown>),
         callId,
