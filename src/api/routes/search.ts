@@ -3,6 +3,7 @@ import { sendJson } from "../http.ts";
 import { isObj } from "./shared.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 import { isOwnScopeBotWork } from "../../resolution/context-filter.ts";
+import { searchHitSources } from "../../search/core-search.ts";
 function conversationPrincipals(ctx: ApiCtx): Principal[] | null {
   const capability = ctx.capability!;
   const { kind } = parseScopeId(capability.scopeId);
@@ -31,6 +32,8 @@ async function search(ctx: ApiCtx): Promise<void> {
     botActor: ctx.capability.botActor,
     ownScopeBotWork: isOwnScopeBotWork(ctx.capability),
   });
+  if (ctx.capability.sessionId)
+    await ctx.deps.sessions.addShownSources(ctx.capability.sessionId, searchHitSources(result.hits));
   ctx.deps.auditLog.record(tenantOf(ctx), {
     at: Date.now(),
     principalId: ctx.capability.actorId,

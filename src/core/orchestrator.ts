@@ -1154,6 +1154,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         await deps.sessions.addParticipant(session.id, actor.id);
       if (introducesUser(input.origin, input)) await recordUser(deps.users, actor.id, botRequest);
 
+      if (input.sessionSenderId)
+        await deps.sessions.addShownSources(session.id, { fromSessions: [input.sessionSenderId] });
       const delegatedTask = !!input.sessionSenderId && session.parentSessionId === input.sessionSenderId;
       setRunAttribute("qm.started_by", runStarter(input, delegatedTask));
       const wakingChild =
@@ -1868,6 +1870,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ...(personAuthority ? { personAuthority: true } : {}),
           toolOutput: deps.toolOutput,
           sessionId: session.id,
+          recordShown: (sources) => deps.sessions.addShownSources(session.id, { sources }),
           ...(surfaceToolDeps ? { surface: surfaceToolDeps } : {}),
           ...(turnSessionSyscalls ? { sessionSyscalls: turnSessionSyscalls } : {}),
           ...(strictReadOnly ? {} : { attach: attachStaging.attach }),
@@ -2405,6 +2408,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               ),
             );
             const appended = persisted[0]!;
+            if (appended.body.memoryRecall)
+              await deps.sessions.addShownSources(session.id, { sources: recall.sources });
             emittedEntries.push(...persisted);
             for (const post of persisted.slice(1)) if (isAgentReply(post) && post.text) publishPosted(post.text);
             if (mailbox && !continuation && appended.body.environment !== undefined) await mailbox.settle();

@@ -311,6 +311,8 @@ async function getAgentConversation(ctx: ApiCtx): Promise<void> {
   const fireScope = inOwnPrivate ? "accessible" : (roomScope ?? "none");
   const found = await app.getSessionForViewer(ctx.params.id!, { ...capability, fireScope }, window);
   if (!found) return sendJson(res, 404, { error: "not_found", message: "not a conversation you can see" });
+  if (capability.sessionId)
+    await ctx.deps.sessions.addShownSources(capability.sessionId, { fromSessions: [found.session.id] });
   return sendJson(res, 200, {
     session: agentConversation(found.session),
     items: found.items.filter((item) => AGENT_TRANSCRIPT_KINDS.has(item.kind)).map(compactItem),
@@ -761,7 +763,8 @@ const searchMemory = agentMemory(async (ctx, memory, capability) => {
       report,
     }),
   );
-  if (found && capability.sessionId) await ctx.deps.sessions.addShownSources(capability.sessionId, found.sources);
+  if (found && capability.sessionId)
+    await ctx.deps.sessions.addShownSources(capability.sessionId, { sources: found.sources });
   const results = found?.hits;
   audit(ctx, {
     principalId: capability.actorId,
@@ -792,7 +795,7 @@ const readOwnNotebook = agentMemory(async (ctx, memory, capability) => {
   });
   const facts = (await memory.facts?.(target)) ?? [];
   if (capability.sessionId && facts.length)
-    await ctx.deps.sessions.addShownSources(capability.sessionId, notebookSources(target, facts));
+    await ctx.deps.sessions.addShownSources(capability.sessionId, { sources: notebookSources(target, facts) });
   return sendJson(res, 200, { scopeId: target, facts: facts.map(factView) });
 });
 

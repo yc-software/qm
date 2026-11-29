@@ -4,7 +4,7 @@ import { conversationScope } from "../resolution/resolution-service.ts";
 import { createCoreSearch, type BackendSearchHit, type SearchBackend } from "../search/core-search.ts";
 import { createIntersectionBackend } from "../search/backends.ts";
 import { matchesSearchTerms, searchSnippet, searchTerms } from "../sessions/entry-search.ts";
-import type { Principal } from "../types.ts";
+import type { Principal, ScopeId } from "../types.ts";
 import { conversationWebUrl } from "../util/conversation-links.ts";
 import { collectBytes } from "../util/bytes.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
@@ -106,17 +106,21 @@ function fileBackend(deps: AppDeps, app: App, helpers: AppHelpers): SearchBacken
 }
 function slackBackend(deps: AppDeps, app: App): SearchBackend | null {
   if (!deps.surfaceCache) return null;
-  const canSee = async (principal: Principal, container: string, ownScopeBotWork: boolean): Promise<boolean> => {
+  const homeIfVisible = async (
+    principal: Principal,
+    container: string,
+    ownScopeBotWork: boolean,
+  ): Promise<ScopeId | null> => {
     const state = await deps.surfaceCache!.containerState(container);
-    if (!state) return false;
+    if (!state) return null;
     const home = conversationScope({ kind: state.kind ?? "channel", threadRef: container }, principal.id);
-    if (!loadsScopeContext(principal.id, home, ownScopeBotWork)) return false;
-    if (state.kind === "group") return deps.directory.groupMember(container, principal.id);
+    if (!loadsScopeContext(principal.id, home, ownScopeBotWork)) return null;
+    if (state.kind === "group") return (await deps.directory.groupMember(container, principal.id)) ? home : null;
     if (state.kind === "dm") {
       const members = await deps.surfaceCache!.members(container);
-      return members.some((member) => samePerson(member, principal.id));
+      return members.some((member) => samePerson(member, principal.id)) ? home : null;
     }
-    return app.channelVisibleTo(principal.id, container);
+    return (await app.channelVisibleTo(principal.id, container)) ? home : null;
   };
   return {
     name: "slack",
@@ -124,10 +128,10 @@ function slackBackend(deps: AppDeps, app: App): SearchBackend | null {
       const messages = await app.searchSurface(request.query, { limit: Math.min(100, request.limit * 4) });
       const hits: BackendSearchHit[] = [];
       for (const message of messages) {
-        const visible = await Promise.all(
-          request.principals.map((p) => canSee(p, message.container, request.ownScopeBotWork === true)),
+        const homes = await Promise.all(
+          request.principals.map((p) => homeIfVisible(p, message.container, request.ownScopeBotWork === true)),
         );
-        if (!visible.every(Boolean)) continue;
+        if (!homes.every(Boolean)) continue;
         hits.push({
           id: `${message.container}:${message.ts}`,
           type: "message",
@@ -135,6 +139,7 @@ function slackBackend(deps: AppDeps, app: App): SearchBackend | null {
           createdAt: message.createdAt,
           metadata: {
             container: message.container,
+            ...(homes[0] ? { scopeId: homes[0] } : {}),
             ts: message.ts,
             ...(message.sub ? { threadTs: message.sub } : {}),
             ...(message.authorId ? { authorId: message.authorId } : {}),

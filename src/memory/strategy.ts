@@ -1,9 +1,8 @@
-import type { ScopeId } from "../types.ts";
+import { parseScopeId, type ScopeId } from "../types.ts";
 import type { MemoryCaptureMetadata } from "./facts.ts";
 import { classifiedMemory } from "./classification.ts";
 import type { ModelUtilities } from "../agent/agent.ts";
 import type { MemoryService } from "./memory-service.ts";
-import { contextSources } from "./recall-delta.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { createPerTurnStrategy } from "./strategies/per-turn.ts";
 import { createAgentOnlyStrategy } from "./strategies/agent-only.ts";
@@ -40,18 +39,16 @@ export interface MemoryStrategyDeps {
   onCaptureError?: (e: unknown, scopeId: ScopeId) => void;
 }
 
-export function withShownSources(
-  memory: MemoryService,
-  sessions: Pick<SessionStore, "getContextWindow" | "shownSources">,
-): MemoryService {
-  const shown = async <T extends MemoryCaptureMetadata>(context: T | undefined) => {
-    if (!context?.sessionId) return context;
-    const [window, recorded] = await Promise.all([
-      sessions.getContextWindow(context.sessionId),
-      sessions.shownSources(context.sessionId),
-    ]);
-    return { ...context, shownSources: contextSources(window.items, recorded) };
-  };
+export function withShownSources(memory: MemoryService, sessions: Pick<SessionStore, "shownSources">): MemoryService {
+  const shown = async <T extends MemoryCaptureMetadata>(context: T | undefined) =>
+    context?.sessionId
+      ? {
+          ...context,
+          shownSources: (await sessions.shownSources(context.sessionId)).filter(
+            (source) => parseScopeId(source).kind !== "personal",
+          ),
+        }
+      : context;
   return {
     ...memory,
     ...(memory.withDisclosure

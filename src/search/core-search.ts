@@ -1,4 +1,4 @@
-import type { Principal } from "../types.ts";
+import type { Principal, ScopeId } from "../types.ts";
 
 const SEARCH_DEFAULT_LIMIT = 20;
 const SEARCH_MAX_LIMIT = 100;
@@ -35,6 +35,14 @@ export interface CoreSearch {
     botActor?: boolean;
     ownScopeBotWork?: boolean;
   }): Promise<{ hits: SearchHit[]; failedBackends: string[] }>;
+}
+export function searchHitSources(hits: readonly BackendSearchHit[]): { sources: ScopeId[]; fromSessions: string[] } {
+  const strings = (key: string) =>
+    hits.flatMap(({ metadata }) => (typeof metadata?.[key] === "string" ? [metadata[key] as string] : []));
+  return {
+    sources: [...strings("scopeId"), ...strings("ownerScopeId")] as ScopeId[],
+    fromSessions: strings("sessionId"),
+  };
 }
 function canonicalPrincipals(principals: readonly Principal[]): Principal[] {
   const unique = new Map<string, Principal>();

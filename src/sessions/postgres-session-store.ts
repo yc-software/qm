@@ -204,12 +204,17 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       await q("UPDATE sessions SET persona_id = $2 WHERE id = $1", [sessionId, personaId]);
     },
 
-    async addShownSources(sessionId, sources): Promise<void> {
-      if (!sources.length) return;
+    async addShownSources(sessionId, { sources = [], fromSessions = [] }): Promise<void> {
+      if (!sources.length && !fromSessions.length) return;
       await q(
-        `UPDATE sessions SET shown_sources = ARRAY(SELECT DISTINCT unnest(shown_sources || $2::text[]) ORDER BY 1)
-          WHERE id = $1 AND NOT shown_sources @> $2::text[]`,
-        [sessionId, sources],
+        `WITH shown AS (
+           SELECT $2::text[] || ARRAY(
+             SELECT source FROM sessions f, unnest(f.shown_sources || f.scope_id) source WHERE f.id = ANY($3::text[])
+           ) AS sources
+         )
+         UPDATE sessions s SET shown_sources = ARRAY(SELECT DISTINCT unnest(s.shown_sources || shown.sources) ORDER BY 1)
+           FROM shown WHERE s.id = $1 AND NOT s.shown_sources @> shown.sources`,
+        [sessionId, sources, fromSessions],
       );
     },
 

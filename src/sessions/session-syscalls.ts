@@ -9,7 +9,7 @@ import { errMessage } from "../util/errors.ts";
 import { randomUUID } from "node:crypto";
 import { hashId } from "../util/crypto.ts";
 import { canonicalJson } from "../../cli/src/canonical-json.ts";
-import type { CoreSearch } from "../search/core-search.ts";
+import { searchHitSources, type CoreSearch } from "../search/core-search.ts";
 import type {
   ChildIsolation,
   ChildIsolationMode,
@@ -369,6 +369,7 @@ export interface SessionSyscallDeps {
     | "participantsOf"
     | "getForParticipant"
     | "descendantsOf"
+    | "addShownSources"
   > &
     SubagentActivityDeps["sessions"];
   runs: Pick<RunStore, "enqueue" | "inFlightForThread" | "getByDedupKey" | "get" | "withdraw"> &
@@ -1128,6 +1129,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
               await visibleChildren(deps, binding, await deps.sessions.childrenOf(binding.session.id)),
             )) {
               const said = lastAssistantText((await visibleHistory(child)).slice(-LAST_SAID_SCAN));
+              if (said) await deps.sessions.addShownSources(binding.session.id, { fromSessions: [child.id] });
               summaries.push({
                 sessionId: child.id,
                 title: visibleTitle(child),
@@ -1151,6 +1153,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           if (deps.reaches && !(await deps.reaches(target, binding.request, binding.session)))
             return { ok: false, message: AMBIENT_REACH_REFUSAL };
           const items = await visibleHistory(target);
+          if (items.length) await deps.sessions.addShownSources(binding.session.id, { fromSessions: [target.id] });
           const lines: string[] = [];
           for (const item of items.slice(-limit)) {
             const text = itemText(item);
@@ -1186,12 +1189,14 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           if (caller.conversation.kind !== "dm" && !members?.length)
             throw new Error("search requires the complete principal set for a shared conversation");
           if (!input.query.trim()) throw new Error("search requires a query");
-          return search({
+          const found = await search({
             query: input.query,
             principals: [caller.actor, ...(members ?? caller.conversation.audience)],
             ...(input.limit !== undefined ? { limit: input.limit } : {}),
             botActor: caller.botActor,
           });
+          await deps.sessions.addShownSources(binding.session.id, searchHitSources(found.hits));
+          return found;
         },
         async list() {
           await currentCaller();

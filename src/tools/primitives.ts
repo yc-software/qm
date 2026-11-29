@@ -261,6 +261,7 @@ export interface ToolContext extends SurfaceToolDeps {
   memoryAdd(facts: string[]): Promise<MemoryWrite | null>;
   memoryEdit(edits: MemoryEdit[]): Promise<true | null>;
   memoryDelete(ids: string[], callId: string): Promise<MemoryForget | null>;
+  recordShown?(sources: readonly ScopeId[]): Promise<void>;
   history(q: string, limit?: number): Promise<string[]>;
   historyOpen(seq: number): Promise<string | null>;
   callMcpTool(name: string, args: Record<string, unknown>, approval?: string): Promise<string>;
@@ -556,6 +557,7 @@ export interface ToolContextDeps {
   personAuthority?: boolean;
   toolOutput?: ToolOutputStore;
   sessionId?: string;
+  recordShown?: (sources: readonly ScopeId[]) => Promise<void>;
 }
 
 const scratchOnlyHandles = (credentials: readonly CommandCredential[]): string =>
@@ -1207,6 +1209,8 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       const body = quotedData(notebook.text);
       return { text: scope !== undefined ? `### ${target}\n${body}` : body, sources: notebook.sources };
     },
+
+    ...(deps.recordShown ? { recordShown: deps.recordShown } : {}),
 
     async memoryAdd(facts: string[]) {
       const write = deps.memoryAccess?.write;

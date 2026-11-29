@@ -2070,7 +2070,10 @@ export function buildApp(
     modelCredentialFetch: overrides.modelCredentialFetch,
     refreshModels,
   };
-  const sessionMailbox = createSessionMailbox(artifactMap<SessionMessage>("session_mailbox", ["recipientId", "wake"]));
+  const sessionMailbox = createSessionMailbox(
+    artifactMap<SessionMessage>("session_mailbox", ["recipientId", "wake"]),
+    sessions,
+  );
   const sessionSyscalls = createSessionSyscalls({
     mailbox: sessionMailbox,
     sessions,

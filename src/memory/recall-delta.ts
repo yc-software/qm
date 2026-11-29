@@ -4,7 +4,7 @@ import { recallLabel, renderCards, renderRecall, type BrainCard, type RecalledFa
 import { factHash, renderFacts, type MemoryFact } from "./facts.ts";
 import type { MemoryProviderOutcome } from "./memory-service.ts";
 import { DENIED_CODES } from "./provider-outcome.ts";
-import { parseScopeId, scopeLabel, type ScopeId } from "../types.ts";
+import { scopeLabel, type ScopeId } from "../types.ts";
 
 interface Shown {
   scope: string;
@@ -24,7 +24,6 @@ interface RecallRecord {
   shown: Shown[];
   cards?: Card[];
   anchorSeq?: number;
-  sources?: ScopeId[];
 }
 
 const recordHash = (text: string) => factHash(text).slice(0, 16);
@@ -42,15 +41,6 @@ const recordOf = (item: Item) => {
   const record = item.body.memoryRecall as RecallRecord | undefined;
   return record?.shown ? record : undefined;
 };
-
-export function contextSources(items: readonly Item[], recorded: readonly ScopeId[] = []): ScopeId[] {
-  const sources = items.flatMap((item) => [
-    ...(recordOf(item)?.sources ?? []),
-    ...((item.body.shownSources as ScopeId[] | undefined) ?? []),
-    ...(typeof item.body.sourceScopeId === "string" ? [item.body.sourceScopeId] : []),
-  ]);
-  return [...new Set([...recorded, ...sources])].filter((source) => parseScopeId(source).kind !== "personal");
-}
 
 export const deliveredCards = (history: readonly Item[]): Card[] =>
   retainedSnapshot(history, recordOf).previous?.cards ?? [];
@@ -73,7 +63,7 @@ export function memoryRecallDelta(
   labels: ReadonlyMap<string, string> = new Map(),
   outcomes: readonly MemoryProviderOutcome[] = [],
   brainCards: readonly BrainCard[] = [],
-): { text: string; record: RecallRecord } {
+): { text: string; record: RecallRecord; sources: ScopeId[] } {
   const { previous, anchorSeq } = retainedSnapshot(history, recordOf);
   const current = recalled.map(shownOf);
   const cards = brainCards.map(cardOf);
@@ -92,15 +82,16 @@ export function memoryRecallDelta(
     else cards.push(card);
   }
   if (cards.length) record.cards = cards;
-  const sealed = () => {
-    const sources = record.shown.flatMap(({ scope, id }) => [
-      scope as ScopeId,
-      ...((id === undefined ? undefined : held.get(scope)?.get(id)?.sources) ?? []),
-    ]);
-    if (sources.length) record.sources = [...new Set(sources)];
-    return record;
-  };
-  if (!previous) return { text: withCards(renderRecall(recalled, labels)), record: sealed() };
+  const sources = [
+    ...new Set([
+      ...current.flatMap(({ scope, id }) => [
+        scope as ScopeId,
+        ...((id === undefined ? undefined : held.get(scope)?.get(id)?.sources) ?? []),
+      ]),
+      ...cards.map(({ scope }) => scope as ScopeId),
+    ]),
+  ];
+  if (!previous) return { text: withCards(renderRecall(recalled, labels)), record, sources };
   const before = new Map(previous.shown.map((shown) => [keyOf(shown), shown]));
   const now = new Set(current.map(keyOf));
   const added = withCards(
@@ -147,6 +138,7 @@ export function memoryRecallDelta(
     ]
       .filter(Boolean)
       .join("\n\n"),
-    record: sealed(),
+    record,
+    sources,
   };
 }

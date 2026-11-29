@@ -1,6 +1,7 @@
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { ClaimedRow } from "../tenants/claim.ts";
 import type { OrchestratorInput } from "../core/orchestrator/types.ts";
+import type { SessionStore } from "./session-store.ts";
 
 export const PEER_TASK_BANNER =
   "Task handed to you by another conversation (see from/fromSessionId below). Decide whether to do it now, after your current task, or not at all; if you defer or decline it, tell the sender with sessions send_message and wake:false:";
@@ -20,10 +21,14 @@ export interface SessionMessage {
   peerDepth?: number;
 }
 
-export function createSessionMailbox(backing: DurableMap<SessionMessage>) {
+export function createSessionMailbox(
+  backing: DurableMap<SessionMessage>,
+  sessions?: Pick<SessionStore, "addShownSources">,
+) {
   return {
     async send(message: SessionMessage): Promise<void> {
       await backing.putIfAbsent(message.id, message);
+      await sessions?.addShownSources(message.recipientId, { fromSessions: [message.senderId] });
     },
     async pending(...recipientIds: string[]): Promise<SessionMessage[]> {
       const rows = await backing.select({ where: { field: "recipientId", anyOfFold: recipientIds } });
