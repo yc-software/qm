@@ -383,9 +383,11 @@ struct ChatView: View {
       if pinsExpanded {
         ForEach(model.pins) { pin in
           VStack(alignment: .leading, spacing: 6) {
-            Text(pin.text ?? pin.preview ?? "Pinned message").textSelection(.enabled)
+            MessageMarkdown(text: pin.text ?? pin.preview ?? "Pinned message", client: model.client)
             if pin.text != nil, let preview = pin.preview {
-              Text(preview).font(.caption).foregroundStyle(.secondary)
+              MessageMarkdown(
+                text: preview, client: model.client, textScale: 0.8,
+                textColor: QMTheme.ink.opacity(0.6))
             }
             if let sequence = pin.entrySeq {
               Button("Go to message") {
