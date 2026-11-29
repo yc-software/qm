@@ -43,13 +43,13 @@ const recordOf = (item: Item) => {
   return record?.shown ? record : undefined;
 };
 
-export function contextSources(items: readonly Item[]): ScopeId[] {
+export function contextSources(items: readonly Item[], recorded: readonly ScopeId[] = []): ScopeId[] {
   const sources = items.flatMap((item) => [
     ...(recordOf(item)?.sources ?? []),
     ...((item.body.shownSources as ScopeId[] | undefined) ?? []),
     ...(typeof item.body.sourceScopeId === "string" ? [item.body.sourceScopeId] : []),
   ]);
-  return [...new Set(sources)].filter((source) => parseScopeId(source).kind !== "personal");
+  return [...new Set([...recorded, ...sources])].filter((source) => parseScopeId(source).kind !== "personal");
 }
 
 export const deliveredCards = (history: readonly Item[]): Card[] =>

@@ -77,6 +77,6 @@ test("pg memory: the capturing session is stored and that session never gets the
     (await recallAcrossScopes(memory, [sid], { sessionId })).map((fact) => fact.text);
   assert.deepEqual(await recalled("S"), ["- (2026-05-31) Prefers terse replies"]);
   assert.deepEqual(await recalled("T"), ["- (2026-05-31) Prefers terse replies", "- (2026-05-31) Owns billing"]);
-  assert.deepEqual(await searchAcrossScopes(memory, [sid], "billing", 20, { sessionId: "S" }), []);
-  assert.equal((await searchAcrossScopes(memory, [sid], "billing", 20, { sessionId: "T" })).length, 1);
+  assert.deepEqual((await searchAcrossScopes(memory, [sid], "billing", 20, { sessionId: "S" })).hits, []);
+  assert.equal((await searchAcrossScopes(memory, [sid], "billing", 20, { sessionId: "T" })).hits.length, 1);
 });

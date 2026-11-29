@@ -172,7 +172,9 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
 
     async updateForkProvenance(sessionId, provenance): Promise<void> {
       await q(
-        "UPDATE sessions SET forked_from_session_id = $2, forked_from_title = $3, fork_boundary_seq = $4, side_chat = $5 WHERE id = $1",
+        `UPDATE sessions SET forked_from_session_id = $2, forked_from_title = $3, fork_boundary_seq = $4, side_chat = $5,
+           shown_sources = COALESCE((SELECT source.shown_sources FROM sessions source WHERE source.id = $2), '{}')
+         WHERE id = $1`,
         [
           sessionId,
           provenance.forkedFrom.sessionId,
@@ -200,6 +202,20 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
 
     async setPersona(sessionId, personaId): Promise<void> {
       await q("UPDATE sessions SET persona_id = $2 WHERE id = $1", [sessionId, personaId]);
+    },
+
+    async addShownSources(sessionId, sources): Promise<void> {
+      if (!sources.length) return;
+      await q(
+        `UPDATE sessions SET shown_sources = ARRAY(SELECT DISTINCT unnest(shown_sources || $2::text[]) ORDER BY 1)
+          WHERE id = $1 AND NOT shown_sources @> $2::text[]`,
+        [sessionId, sources],
+      );
+    },
+
+    async shownSources(sessionId): Promise<ScopeId[]> {
+      const rows = await q("SELECT shown_sources FROM sessions WHERE id = $1", [sessionId]);
+      return (rows[0]?.shown_sources as ScopeId[] | undefined) ?? [];
     },
 
     async threadsWithPersona(personaId, threadRefs): Promise<Set<string>> {

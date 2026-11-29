@@ -18,7 +18,8 @@ import {
 } from "../../memory/provider-outcome.ts";
 import { suggestedActivityRoutes } from "./suggested-activities.ts";
 import { runtimeConfigBody, userRuntimeConfigBody, withAppEditRuntime } from "../runtime-config.ts";
-import { canReadNotebook, searchAcrossScopes } from "../../memory/cross-scope.ts";
+import { canReadNotebook, notebookSources, searchAcrossScopes } from "../../memory/cross-scope.ts";
+import type { MemoryFact } from "../../memory/facts.ts";
 import { sessionSharingRoutes } from "./session-sharing.ts";
 import { SHARE_ERROR_STATUS } from "./sharing.ts";
 import type { Grant, ScopeId, Session } from "../../types.ts";
@@ -618,13 +619,10 @@ async function putUiState(ctx: ApiCtx): Promise<void> {
   return sendJson(res, 200, result);
 }
 
+const factView = ({ id, text, createdAt, updatedAt }: MemoryFact) => ({ id, text, createdAt, updatedAt });
+
 export async function memoryFacts(memory: MemoryService, scope: ScopeId) {
-  return ((await memory.facts?.(scope)) ?? []).map(({ id, text, createdAt, updatedAt }) => ({
-    id,
-    text,
-    createdAt,
-    updatedAt,
-  }));
+  return ((await memory.facts?.(scope)) ?? []).map(factView);
 }
 
 export function parseEdits(body: unknown): MemoryEdit[] | string {
@@ -755,7 +753,7 @@ const searchMemory = agentMemory(async (ctx, memory, capability) => {
     return sendJson(res, 403, { error: "forbidden", message: "memory recall is not enabled for this conversation" });
   }
   const query = b.query;
-  const { value: results, problems } = await withProviders("search", (report) =>
+  const { value: found, problems } = await withProviders("search", (report) =>
     searchAcrossScopes(memory, scopes, query, typeof b.limit === "number" ? b.limit : 20, {
       actorId: capability.actorId,
       ...(capability.audienceScopeId ? { audienceScopeId: capability.audienceScopeId } : {}),
@@ -763,6 +761,8 @@ const searchMemory = agentMemory(async (ctx, memory, capability) => {
       report,
     }),
   );
+  if (found && capability.sessionId) await ctx.deps.sessions.addShownSources(capability.sessionId, found.sources);
+  const results = found?.hits;
   audit(ctx, {
     principalId: capability.actorId,
     action: "memory.agent.search",
@@ -790,7 +790,10 @@ const readOwnNotebook = agentMemory(async (ctx, memory, capability) => {
     resource: "memory",
     scopeLabel: target,
   });
-  return sendJson(res, 200, { scopeId: target, facts: await memoryFacts(memory, target) });
+  const facts = (await memory.facts?.(target)) ?? [];
+  if (capability.sessionId && facts.length)
+    await ctx.deps.sessions.addShownSources(capability.sessionId, notebookSources(target, facts));
+  return sendJson(res, 200, { scopeId: target, facts: facts.map(factView) });
 });
 
 const writeMemory = (handle: (...args: [...Parameters<AgentMemoryHandler>, write: string]) => Promise<void>) =>

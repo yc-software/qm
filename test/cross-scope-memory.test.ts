@@ -148,11 +148,11 @@ test("grep interleaves notebooks and scope-targeted queries can reach later resu
     AT,
   );
   await base.capture("channel:b", ["match remote"], AT);
-  assert.deepEqual(await searchAcrossScopes(base, [personalScope("a"), "channel:b"], "match", 2), [
+  assert.deepEqual((await searchAcrossScopes(base, [personalScope("a"), "channel:b"], "match", 2)).hits, [
     { scopeId: personalScope("a"), fact: "#1 (2026-10-01) match local 0" },
     { scopeId: "channel:b", fact: "#51 (2026-10-01) match remote" },
   ]);
-  assert.deepEqual(await searchAcrossScopes(base, ["channel:b"], "match", 2), [
+  assert.deepEqual((await searchAcrossScopes(base, ["channel:b"], "match", 2)).hits, [
     { scopeId: "channel:b", fact: "#51 (2026-10-01) match remote" },
   ]);
 });
@@ -254,9 +254,9 @@ test("facts captured in a session are not recalled or searched back into that se
   assert.deepEqual(await recalled("T"), ["- (2026-10-01) 0.9 said in session S", "- (2026-10-01) 0.8 said elsewhere"]);
   assert.deepEqual(await recalled(), await recalled("T"));
   const searched = async (sessionId?: string) =>
-    (await searchAcrossScopes(memory, [personalScope("a")], "said", 20, sessionId ? { sessionId } : undefined)).map(
-      (hit) => hit.fact.replace(/^#\d+ /, ""),
-    );
+    (
+      await searchAcrossScopes(memory, [personalScope("a")], "said", 20, sessionId ? { sessionId } : undefined)
+    ).hits.map((hit) => hit.fact.replace(/^#\d+ /, ""));
   assert.deepEqual(await searched("S"), ["(2026-10-01) 0.8 said elsewhere"]);
   assert.deepEqual(await searched("T"), ["(2026-10-01) 0.9 said in session S", "(2026-10-01) 0.8 said elsewhere"]);
 });

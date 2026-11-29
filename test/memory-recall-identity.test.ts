@@ -55,7 +55,7 @@ test("a full first-provider batch leaves room for a relevant hit from the next p
     AT,
   );
   const memory = routed(notebook, { acme: gbrain(() => [{ id: "4821", text: "The launch moved to Friday" }]) });
-  const hits = await searchAcrossScopes(memory, ["personal:a"], "launch", 20);
+  const { hits } = await searchAcrossScopes(memory, ["personal:a"], "launch", 20);
   assert.equal(hits.length, 20);
   assert.equal(hits[1]?.fact, "acme:4821 (2026-10-30; fact) The launch moved to Friday");
 });
@@ -67,7 +67,7 @@ test("search shows a brain ref only for a provider QM can forget through", async
   });
   const memory = routed(createPostgresMemoryService(testDatabaseUrl()), { acme: gbrain(() => [fact]), recipe });
   assert.deepEqual(
-    (await searchAcrossScopes(memory, ["personal:a"], "aisle", 20)).map(({ fact }) => fact),
+    (await searchAcrossScopes(memory, ["personal:a"], "aisle", 20)).hits.map(({ fact }) => fact),
     ["acme:21 (2026-10-30; fact) Prefers aisle seats"],
   );
 });
@@ -98,7 +98,7 @@ test("equal fact ids from two brains and the notebook stay separate copies, and 
       { id: undefined, provider: "beta" },
     ],
   );
-  const hits = await searchAcrossScopes(memory, ["personal:a"], "copy", 20);
+  const { hits } = await searchAcrossScopes(memory, ["personal:a"], "copy", 20);
   assert.deepEqual(
     hits.map(({ fact }) => fact.split(" ")[0]),
     [`#${own!.id}`, `alpha:${own!.id}`, `beta:${own!.id}`],
@@ -129,7 +129,7 @@ test("one claim in two notebooks prints once, as the first notebook's copy with 
       ["org:acme", offsite!.id, "- (2026-10-01) Offsite is in May"],
     ],
   );
-  const hits = await searchAcrossScopes(notebook, ["personal:a", "org:acme"], "dana", 20);
+  const { hits } = await searchAcrossScopes(notebook, ["personal:a", "org:acme"], "dana", 20);
   assert.deepEqual(hits, [
     { scopeId: "personal:a", fact: `#${mine!.id} (2026-10-01) Dana prefers email (also [org:acme] #${theirs!.id})` },
   ]);
@@ -181,7 +181,7 @@ test("a dual-written duplicate prints once as the notebook copy and gains no ran
     ].join("\n"),
   );
   const [duplicate] = await notebook.facts!("personal:a");
-  const hits = await searchAcrossScopes(memory, ["personal:a"], "alpha", 20);
+  const { hits } = await searchAcrossScopes(memory, ["personal:a"], "alpha", 20);
   assert.equal(hits.filter(({ fact }) => fact.includes("alpha duplicate")).length, 1);
   assert.equal(hits[0]?.fact, `#${duplicate!.id} (2026-10-01) alpha duplicate (also acme:77)`);
 });
@@ -209,7 +209,7 @@ test("a duplicate the brain ranks first keeps the notebook copy's own place, and
     ],
   );
   const [duplicate, one, two] = await notebook.facts!("personal:a");
-  const hits = await searchAcrossScopes(memory, ["personal:a"], "alpha", 20);
+  const { hits } = await searchAcrossScopes(memory, ["personal:a"], "alpha", 20);
   assert.deepEqual(
     hits.map(({ fact }) => fact),
     [
@@ -244,7 +244,7 @@ test("a claim in two notebooks keeps the first notebook copy's own place, and th
 test("a provider serving two scopes prints its fact once in search, without naming its own address twice", async () => {
   const notebook = createPostgresMemoryService(testDatabaseUrl());
   const memory = routed(notebook, { acme: gbrain(() => [{ id: "1", text: "alpha brain one" }]) }, ["personal", "org"]);
-  const hits = await searchAcrossScopes(memory, ["personal:a", "org:acme"], "alpha", 20);
+  const { hits } = await searchAcrossScopes(memory, ["personal:a", "org:acme"], "alpha", 20);
   assert.deepEqual(hits, [{ scopeId: "personal:a", fact: "acme:1 (2026-10-30; fact) alpha brain one" }]);
 });
 

@@ -3195,6 +3195,7 @@ CREATE TABLE public.sessions (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     bot_work boolean GENERATED ALWAYS AS (public.session_bot_work(spawn_meta)) STORED NOT NULL,
     ephemeral boolean DEFAULT false NOT NULL,
+    shown_sources text[] DEFAULT '{}'::text[] NOT NULL,
     CONSTRAINT sessions_fork_provenance_pair CHECK (((forked_from_session_id IS NULL) = (fork_boundary_seq IS NULL)))
 )
 WITH (fillfactor='70');
@@ -5439,3 +5440,4 @@ REVOKE ALL ON FUNCTION public.qm_self_serve_tenant(issuer text, org text, brand 
 
 INSERT INTO public.tenants DEFAULT VALUES;
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0001-mark-earlier-links', 'a6a108bdf7d224393a5fa175ff5416e14e22303e3d76503d8559ac96f145425f');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0002-record-sources-shown-to-a-session', '3bdef09d3767f2e0d4564616f614ab2a26ea77312b679da9b297b2369a06872a');

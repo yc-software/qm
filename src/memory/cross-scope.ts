@@ -111,13 +111,13 @@ export function renderRecall(facts: readonly RecalledFact[], labels: ReadonlyMap
 export const renderCards = (cards: readonly BrainCard[]): string =>
   cards.length ? `### Brain cards\n${quotedData(cards.map(({ text }) => text).join("\n"))}` : "";
 
-async function searchHits(
+export async function searchAcrossScopes(
   memory: MemoryService,
   scopes: readonly ScopeId[],
   query: string,
-  limit: number,
+  limit = 20,
   context?: MemoryRecallContext,
-) {
+): Promise<{ hits: Array<{ scopeId: ScopeId; fact: string }>; sources: ScopeId[] }> {
   const count = Number.isFinite(limit) ? Math.max(1, Math.min(50, Math.floor(limit))) : 20;
   const unique = [...new Set(scopes)];
   const settled = await Promise.allSettled(unique.map((scope) => memory.query(scope, query, count, context)));
@@ -125,9 +125,9 @@ async function searchHits(
     if (result.status === "rejected") throw result.reason;
     return result.value.map((row) => ({ ...row, scope: unique[j]! }));
   });
-  return copiesInTurn(rows)
-    .slice(0, count)
-    .map(([kept, ...others]) => {
+  const found = copiesInTurn(rows).slice(0, count);
+  return {
+    hits: found.map(([kept, ...others]) => {
       const also = [
         ...new Set(others.flatMap(({ ref, id, scope }) => ref ?? (id === undefined ? [] : [`[${scope}] #${id}`]))),
       ].filter((address) => address !== kept!.ref);
@@ -135,19 +135,10 @@ async function searchHits(
       return {
         scopeId: kept!.scope,
         fact: `${address}${kept!.text}${also.length ? ` (also ${also.join(", ")})` : ""}`,
-        sources: [kept!, ...others].flatMap(({ scope, sources }) => [scope, ...(sources ?? [])]),
       };
-    });
-}
-
-export async function searchAcrossScopes(
-  memory: MemoryService,
-  scopes: readonly ScopeId[],
-  query: string,
-  limit = 20,
-  context?: MemoryRecallContext,
-): Promise<Array<{ scopeId: ScopeId; fact: string }>> {
-  return (await searchHits(memory, scopes, query, limit, context)).map(({ scopeId, fact }) => ({ scopeId, fact }));
+    }),
+    sources: [...new Set(found.flat().flatMap(({ scope, sources }) => [scope, ...(sources ?? [])]))],
+  };
 }
 
 export async function searchNotebooks(
@@ -159,10 +150,16 @@ export async function searchNotebooks(
   context: MemoryRecallContext,
 ): Promise<{ hits: string[]; sources: ScopeId[] } | null> {
   if (!readable.length || (scope !== undefined && !readable.includes(scope))) return null;
-  const hits = await searchHits(memory, scope === undefined ? readable : [scope], query, limit ?? 20, context);
+  const { hits, sources } = await searchAcrossScopes(
+    memory,
+    scope === undefined ? readable : [scope],
+    query,
+    limit ?? 20,
+    context,
+  );
   return {
     hits: hits.map((hit) => (readable.length > 1 || scope !== undefined ? `[${hit.scopeId}] ${hit.fact}` : hit.fact)),
-    sources: [...new Set(hits.flatMap((hit) => hit.sources))],
+    sources,
   };
 }
 
@@ -173,9 +170,13 @@ export async function readNotebook(
 ): Promise<{ text: string; sources: ScopeId[] }> {
   const facts = await memory.facts?.(scope);
   return facts?.length
-    ? { text: render(facts), sources: [...new Set([scope, ...facts.flatMap((fact) => fact.sources)])] }
+    ? { text: render(facts), sources: notebookSources(scope, facts) }
     : { text: await memory.read(scope), sources: [scope] };
 }
+
+export const notebookSources = (scope: ScopeId, facts: readonly MemoryFact[]): ScopeId[] => [
+  ...new Set([scope, ...facts.flatMap((fact) => fact.sources)]),
+];
 
 export const canReadNotebook = (
   access: { read: readonly string[]; write?: string; orgWrite?: string },

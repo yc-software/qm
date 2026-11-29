@@ -4,7 +4,7 @@ import { classifiedMemory } from "./classification.ts";
 import type { ModelUtilities } from "../agent/agent.ts";
 import type { MemoryService } from "./memory-service.ts";
 import { contextSources } from "./recall-delta.ts";
-import type { Item } from "../sessions/items.ts";
+import type { SessionStore } from "../sessions/session-store.ts";
 import { createPerTurnStrategy } from "./strategies/per-turn.ts";
 import { createAgentOnlyStrategy } from "./strategies/agent-only.ts";
 
@@ -42,14 +42,20 @@ export interface MemoryStrategyDeps {
 
 export function withShownSources(
   memory: MemoryService,
-  contextItems: (sessionId: string) => Promise<readonly Item[]>,
+  sessions: Pick<SessionStore, "getContextWindow" | "shownSources">,
 ): MemoryService {
-  const shown = async <T extends MemoryCaptureMetadata>(context: T | undefined) =>
-    context?.sessionId ? { ...context, shownSources: contextSources(await contextItems(context.sessionId)) } : context;
+  const shown = async <T extends MemoryCaptureMetadata>(context: T | undefined) => {
+    if (!context?.sessionId) return context;
+    const [window, recorded] = await Promise.all([
+      sessions.getContextWindow(context.sessionId),
+      sessions.shownSources(context.sessionId),
+    ]);
+    return { ...context, shownSources: contextSources(window.items, recorded) };
+  };
   return {
     ...memory,
     ...(memory.withDisclosure
-      ? { withDisclosure: (access) => withShownSources(memory.withDisclosure!(access), contextItems) }
+      ? { withDisclosure: (access) => withShownSources(memory.withDisclosure!(access), sessions) }
       : {}),
     capture: async (scope, facts, at, by, context) => memory.capture(scope, facts, at, by, await shown(context)),
     ...(memory.edit

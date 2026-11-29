@@ -1819,7 +1819,7 @@ export function buildApp(
     : undefined;
   const { strategy: memoryStrategy, memory } = createMemoryStrategy(config.memoryStrategy, {
     agent,
-    memory: withShownSources(baseMemory, async (sessionId) => (await sessions.getContextWindow(sessionId)).items),
+    memory: withShownSources(baseMemory, sessions),
     captureQuietMs: config.memoryCaptureQuietMs,
     ...(config.memoryCaptureMaxTurns !== undefined ? { captureMaxTurns: config.memoryCaptureMaxTurns } : {}),
     onCaptureError: (e, scope) =>

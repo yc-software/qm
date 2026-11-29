@@ -111,6 +111,21 @@ describe("agent memory self-API (/v1/memory/self|search|facts)", () => {
     assert.match(self.facts[0].text, /speaker attribution/);
   });
 
+  it("keeps the sources a sandbox read returned on later saves in that conversation", async () => {
+    const session = await built.sessions.getOrCreateByThread("dm:shown-reader", "dm", U1);
+    await built.memory.capture(ORG, ["read through the sandbox"], Date.parse("2026-10-01T12:00:00Z"));
+    const headers = {
+      "x-agent-capability": await capFor("U1", { write: U1, read: [U1, ORG] }, { sessionId: session.id }),
+    };
+    assert.equal((await get(`/v1/memory/self?scope=${ORG}`, headers)).status, 200);
+    assert.equal(
+      (await post("/v1/memory/facts", { facts: ["a paraphrase of the sandbox read"] }, headers)).status,
+      200,
+    );
+    const saved = (await built.memory.facts!(U1)).find((fact) => fact.text.includes("paraphrase of the sandbox"));
+    assert.deepEqual(saved?.sources, [U1, ORG]);
+  });
+
   it("derives capture provenance from the capability rather than request metadata", async () => {
     const source = scopeId("personal", "provenance-user");
     const cap = await mintCapabilityToken(
