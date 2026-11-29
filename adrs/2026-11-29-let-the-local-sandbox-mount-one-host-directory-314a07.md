@@ -1,0 +1,1 @@
+The local Docker sandbox only bind-mounts its own named volume at the home directory. runContainer has no extra host path and there is no config for one. An admin-chosen read-only host directory would let the computer see a tree that already lives on the machine, instead of proxying every read through a side helper.
