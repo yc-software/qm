@@ -365,6 +365,7 @@ test("a registry gbrain brain recalls the conversation page that answers a membe
     ["memory_recall", message, "U0JORDAN"],
     ["query", message, "U0JORDAN"],
   ]);
+  assert.deepEqual(calls.find(({ name }) => name === "query")?.args, { query: message });
   assert.deepEqual(calls.flatMap(violations), []);
 });
 

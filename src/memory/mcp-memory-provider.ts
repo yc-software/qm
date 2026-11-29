@@ -186,11 +186,11 @@ export function createMcpMemoryProvider(
     const op = opts.read;
     const question = context?.input?.trim().slice(0, RECALL_MESSAGE_CHARS) || query;
     const deadline = (context?.startedAt ?? Date.now()) + op.timeoutMs;
-    const ask = (tool: string, args: Record<string, unknown>) =>
+    const ask = (tool: string, args: Record<string, unknown>, actorArgs: readonly string[]) =>
       call(
         { ...op, tool },
         { [op.queryArg ?? "query"]: question, ...(op.scopeArg ? { [op.scopeArg]: scopeId } : {}), ...args },
-        [op.actorArg ?? ACTING_USER],
+        actorArgs,
         context?.actorId,
         scopeId,
         context?.audienceScopeId,
@@ -199,9 +199,9 @@ export function createMcpMemoryProvider(
     const maxChars = context?.maxChars;
     const pagesTool = question ? op.pagesTool : undefined;
     const [facts, pages] = await Promise.allSettled([
-      ask(op.tool, maxChars && op.maxCharsArg ? { [op.maxCharsArg]: maxChars } : {}),
+      ask(op.tool, maxChars && op.maxCharsArg ? { [op.maxCharsArg]: maxChars } : {}, [op.actorArg ?? ACTING_USER]),
       pagesTool
-        ? withEnvelope(() => ask(pagesTool, {})).then(({ value }) => {
+        ? withEnvelope(() => ask(pagesTool, {}, [])).then(({ value }) => {
             refuseDenied(value, pagesTool, { quote: false });
             return providerPages(value);
           })
