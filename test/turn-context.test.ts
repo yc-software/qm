@@ -82,17 +82,17 @@ test("one context recalls capped, source-labelled memory and shares authority wi
   assert.match(recalled, /### channel:eng[\s\S]*LAST_FACT/);
   assert.ok(recalled.length <= 6000 && !recalled.includes("long fact"), "prompt memory stays capped");
   assert.equal((await context.memorySnapshot()).held.get("channel:eng")!.size, 3);
-  const full = await context.readMemory("channel:eng");
+  const full = (await context.readMemory("channel:eng"))?.text;
   assert.match(full ?? "", /SHARED_FACT[\s\S]*LAST_FACT/);
   assert.ok(full!.length > 12000, "explicit reads still return the whole notebook");
   assert.match(
-    (await context.searchMemory("SHARED_FACT", 20, "channel:eng"))!.join(),
+    (await context.searchMemory("SHARED_FACT", 20, "channel:eng"))!.hits.join(),
     /^\[channel:eng\] #\d+ \(\d{4}-\d\d-\d\d\) SHARED_FACT$/,
   );
   assert.equal(await context.readMemory(personalScope("other")), null);
   assert.equal(await context.searchMemory("SHARED_FACT", 20, personalScope("other")), null);
   assert.match(
-    (await context.searchMemory("LAST_FACT"))!.join(),
+    (await context.searchMemory("LAST_FACT"))!.hits.join(),
     /^\[channel:eng\] #\d+ \(\d{4}-\d\d-\d\d\) LAST_FACT$/,
   );
   assert.deepEqual(context.memoryAccess?.read, [personalScope("alice"), "org:test", "channel:eng"]);
@@ -134,7 +134,7 @@ for (const mode of [
     if (mode === "memory-skip") input.useMemory = false;
     const context = await resolveTurnContext(input);
     assert.doesNotMatch(renderRecall(await context.recallMemory(""), new Map()), /SHARED_FACT|LAST_FACT/);
-    assert.deepEqual((await context.searchMemory("LAST_FACT")) ?? [], []);
+    assert.deepEqual((await context.searchMemory("LAST_FACT"))?.hits ?? [], []);
     assert.equal(await context.readMemory("channel:eng"), null);
     assert.equal(await context.searchMemory("LAST_FACT", 20, "channel:eng"), null);
     if (!mode.startsWith("memory-")) {

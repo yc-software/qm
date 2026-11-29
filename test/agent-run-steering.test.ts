@@ -459,7 +459,7 @@ for (const stopBeforeIntake of [false, true]) {
                   await signals.send("tool-steer", { kind: "abort", reason: "by the parent agent", scope: "run" });
                   await stopped;
                 }
-                return "saved facts";
+                return { text: "saved facts", sources: [] as string[] };
               },
             } as AgentTurnInput["tools"],
             prepareSteer: async (text) => {
@@ -600,7 +600,7 @@ test("a consumed steer is recorded when its acknowledgement fails", { timeout: 6
         memoryRead: async () => {
           await signals.send("steer-failure", { kind: "steer", text: "use the other file", ts: "fail.1" });
           await taken;
-          return "saved facts";
+          return { text: "saved facts", sources: [] as string[] };
         },
       } as AgentTurnInput["tools"],
     });
@@ -663,7 +663,7 @@ for (const abort of ["shutdown", "stop"] as const) {
                 if (abort === "shutdown") shutdown.abort();
                 cancel.abort();
                 await toolFinished.promise;
-                return "[exit 143]";
+                return { text: "[exit 143]", sources: [] as string[] };
               },
             } as AgentTurnInput["tools"],
             emit: async (entry) => {
@@ -780,7 +780,7 @@ test("a park lets the running tool finish, records its real result and stops bef
               parkRequest.abort();
               await new Promise((resolve) => setTimeout(resolve, 100));
               stoppedDuringTool = shutdown.signal.aborted;
-              return "saved facts";
+              return { text: "saved facts", sources: [] as string[] };
             },
           } as AgentTurnInput["tools"],
           emit: async (entry) => {

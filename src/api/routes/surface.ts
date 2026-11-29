@@ -860,6 +860,7 @@ const editFacts = writeMemory(async ({ res, deps, tenant, body }, memory, capabi
   if (typeof edits === "string") return sendJson(res, 400, { error: "bad_request", message: edits });
   await memory.edit?.(write, edits, turnAuthority(capability.actorId, capability.memory), {
     conversationScopeId: capability.scopeId,
+    ...(capability.sessionId ? { sessionId: capability.sessionId } : {}),
   });
   audit(
     { deps, tenant },

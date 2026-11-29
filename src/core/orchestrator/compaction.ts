@@ -22,6 +22,7 @@ import { waitForNoRunningRun } from "../../runs/run-store.ts";
 import type { OrchestratorDeps } from "./types.ts";
 import type { CompactionSettings } from "../../resolution/config-store.ts";
 import type { Item } from "../../sessions/items.ts";
+import { contextSources } from "../../memory/recall-delta.ts";
 import { countTokens } from "../../util/tokens.ts";
 import type { SessionRoute } from "../../agent/agent.ts";
 import type { Tenant } from "../../tenants/context.ts";
@@ -152,14 +153,20 @@ export function createCompaction(deps: OrchestratorDeps): CompactionContext {
   async function writeCompaction(input: {
     session: Session;
     writer: SessionWriter;
+    visibleHistory: readonly Item[];
     summarized: Summarized;
   }): Promise<Item> {
     const { text, throughSeq, mode, savedSummary } = input.summarized;
+    const shownSources = contextSources(input.visibleHistory);
     const summary = await deps.sessions.append(input.writer, {
       kind: "ContextCompaction",
       text,
       throughSeq,
-      body: { ...(mode ? { mode } : {}), ...(savedSummary ? { savedSummary } : {}) },
+      body: {
+        ...(mode ? { mode } : {}),
+        ...(savedSummary ? { savedSummary } : {}),
+        ...(shownSources.length ? { shownSources } : {}),
+      },
     });
     return summary;
   }
@@ -292,7 +299,7 @@ export function createCompaction(deps: OrchestratorDeps): CompactionContext {
           return;
         const since = await deps.sessions.getItems(input.sessionId, { sinceSeq: snapshotSeq + 1 });
         if (!since.some((item) => item.kind === "ContextCompaction" && item.throughSeq !== null)) {
-          await writeCompaction({ session, writer: { sessionId: input.sessionId }, summarized });
+          await writeCompaction({ session, writer: { sessionId: input.sessionId }, visibleHistory: history, summarized });
         }
       } catch (e) {
         recordFailure(e);

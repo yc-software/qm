@@ -16,7 +16,7 @@ import { withAbort, withTimeout } from "../util/async.ts";
 import type { RuntimeRequest, RuntimeResult } from "../agent/runtime-types.ts";
 import { readContextFile } from "../resolution/context-files.ts";
 import { type TurnContext } from "../resolution/turn-context.ts";
-import { canReadNotebook, readNotebook, searchNotebooks } from "../memory/cross-scope.ts";
+import { canReadNotebook, notebookSources, readNotebook, searchNotebooks } from "../memory/cross-scope.ts";
 import type { SandboxAccessPlan, SandboxResource, SandboxResources } from "../sandbox/sandbox-resources.ts";
 import { posix } from "node:path";
 import { posixJoin, workspacePathOf } from "../sandbox/exec-file-ops.ts";
@@ -171,6 +171,7 @@ export class CommandDenied extends Error {
 interface ReadResult {
   content: string | null;
   sourceScopeId: ScopeId | null;
+  shownSources?: ScopeId[];
   shared?: true;
   outsideWorkspace?: true;
 }
@@ -254,8 +255,8 @@ export interface ToolContext extends SurfaceToolDeps {
     q: string,
     limit?: number,
     scope?: ScopeId,
-  ): Promise<{ hits: string[]; problems: MemoryProviderProblem[] } | null>;
-  memoryRead(scope?: ScopeId): Promise<string | null>;
+  ): Promise<{ hits: string[]; sources: ScopeId[]; problems: MemoryProviderProblem[] } | null>;
+  memoryRead(scope?: ScopeId): Promise<{ text: string; sources: ScopeId[] } | null>;
   memoryAdd(facts: string[]): Promise<MemoryWrite | null>;
   memoryEdit(edits: MemoryEdit[]): Promise<true | null>;
   memoryDelete(ids: string[], callId: string): Promise<MemoryForget | null>;
@@ -989,8 +990,9 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         if (!deps.memoryAccess?.read.includes(deps.memoryScopeId)) {
           throw new Error("memory recall is not enabled for this conversation; use the `memory` tool when enabled");
         }
-        const content = await withAbort(() => memory.read(deps.memoryScopeId!), signal);
-        return { content, sourceScopeId: deps.memoryScopeId };
+        const scope = deps.memoryScopeId;
+        const [content, facts] = await withAbort(() => Promise.all([memory.read(scope), memory.facts?.(scope)]), signal);
+        return { content, sourceScopeId: scope, shownSources: notebookSources(scope, facts) };
       }
       if (posix.normalize(`${path}/`) === "shared/") {
         const names = [...new Set(deps.grantedHandles.map((handle) => handle.handlePath))].sort();
@@ -1190,19 +1192,20 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
               report,
             }));
       if (!search) return null;
-      const { value: hits, problems } = await withProviders("search", search);
-      return hits === null ? null : { hits: hits ?? [], problems };
+      const { value: found, problems } = await withProviders("search", search);
+      return found === null ? null : { hits: found?.hits ?? [], sources: found?.sources ?? [], problems };
     },
 
-    async memoryRead(scope?: ScopeId): Promise<string | null> {
+    async memoryRead(scope?: ScopeId) {
       const target = scope ?? deps.memoryAccess?.write ?? deps.memoryScopeId;
       if (!memory || !target || !canReadNotebook(deps.memoryAccess ?? { read: [] }, target)) return null;
-      const body =
+      const notebook =
         deps.context && deps.memoryAccess?.read.includes(target)
           ? await deps.context.readMemory(target)
           : await readNotebook(memory, target);
-      if (body === null || !body.trim()) return body;
-      return scope !== undefined ? `### ${target}\n${quotedData(body)}` : quotedData(body);
+      if (notebook === null || !notebook.text.trim()) return notebook;
+      const body = quotedData(notebook.text);
+      return { text: scope !== undefined ? `### ${target}\n${body}` : body, sources: notebook.sources };
     },
 
     async memoryAdd(facts: string[]) {

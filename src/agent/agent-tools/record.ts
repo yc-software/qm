@@ -244,6 +244,8 @@ export function createRecorder(ref: ToolContextRef, holdMailWhenTurnEnds = false
             tool: summary.tool,
             ...(summary.action ? { action: summary.action } : {}),
             ...(originalTool === "execute" ? { code: summary.code, timedOut: summary.timedOut } : {}),
+            ...(summary.sourceScopeId ? { sourceScopeId: summary.sourceScopeId } : {}),
+            ...(summary.shownSources ? { shownSources: summary.shownSources } : {}),
             unscreened: true,
           };
         }

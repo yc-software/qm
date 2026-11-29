@@ -310,7 +310,7 @@ import { withResolvedRuntime, resolveRuntimeChoice } from "./agent/runtime-choic
 import { selectableModelCatalog } from "./model/model-catalog.ts";
 import type { Agent, RuntimeChoice, SessionRoute } from "./agent/agent.ts";
 import { createSecurityScreenProxy, type SecurityScreener } from "./security/security-screener.ts";
-import { createMemoryStrategy } from "./memory/strategy.ts";
+import { createMemoryStrategy, withShownSources } from "./memory/strategy.ts";
 import { createOrchestrator, egressClaimAllowingControlPlane, type OrchestratorDeps } from "./core/orchestrator.ts";
 import {
   mintCapabilityToken,
@@ -1819,7 +1819,7 @@ export function buildApp(
     : undefined;
   const { strategy: memoryStrategy, memory } = createMemoryStrategy(config.memoryStrategy, {
     agent,
-    memory: baseMemory,
+    memory: withShownSources(baseMemory, async (sessionId) => (await sessions.getContextWindow(sessionId)).items),
     captureQuietMs: config.memoryCaptureQuietMs,
     ...(config.memoryCaptureMaxTurns !== undefined ? { captureMaxTurns: config.memoryCaptureMaxTurns } : {}),
     onCaptureError: (e, scope) =>

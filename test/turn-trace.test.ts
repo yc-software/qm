@@ -78,7 +78,7 @@ test("a Pi tool step is traced as model requests, first tokens, and a step gap t
       tools: {
         memoryRead: async () => {
           await new Promise((resolve) => setTimeout(resolve, 40));
-          return "saved facts";
+          return { text: "saved facts", sources: [] as string[] };
         },
       } as AgentTurnInput["tools"],
       scopeLabel: personalScope("tester") as AgentTurnInput["scopeLabel"],

@@ -23,6 +23,7 @@ export interface MemoryCaptureMetadata {
   conversationScopeId?: ScopeId;
   sessionId?: string;
   sensitivities?: readonly MemorySensitivity[];
+  shownSources?: readonly ScopeId[];
 }
 
 export class MemoryFactsMissing extends Error {
@@ -67,7 +68,7 @@ export function captureProvenance(
   const source = parseScopeId(scope).kind === "persona" ? scope : (context?.conversationScopeId ?? scope);
   return {
     sensitivity: context?.sensitivities?.[index] ?? "unknown",
-    sources: [source],
+    sources: [...new Set([source, ...(context?.shownSources ?? [])])],
     sourceUnknown: false,
   };
 }

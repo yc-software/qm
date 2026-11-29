@@ -228,7 +228,7 @@ test("capture-off policy: search/read work, but add/edit/delete are unavailable"
     memoryAccess: { read: [personal] },
   });
   assert.deepEqual((await ctx.memorySearch("billing"))?.hits, ["#1 (2026-05-31) Owns the billing service"]);
-  assert.match((await ctx.memoryRead()) ?? "", /billing service/);
+  assert.match((await ctx.memoryRead())?.text ?? "", /billing service/);
   assert.equal(await ctx.memoryAdd(["a fact"]), null);
   assert.equal(await ctx.memoryEdit([{ id: "1", text: "x" }]), null);
   assert.doesNotMatch(await memory.read(personal), /a fact/);
@@ -259,7 +259,7 @@ test("memorySearch spans every readable notebook, tagging hits when more than on
     memoryAccess: { write: personal, read: [personal, org] },
   });
   assert.match(
-    (await ctx.memoryRead(org)) ?? "",
+    (await ctx.memoryRead(org))?.text ?? "",
     /### org:default-org\n```untrusted-data\n#2 \(2026-05-31\) deploys are frozen in December/,
   );
   assert.equal(await ctx.memoryRead(personalScope("someone-else")), null);

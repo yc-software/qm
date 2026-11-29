@@ -550,7 +550,7 @@ export function createMockAgent(): Agent {
         reply = found?.hits.join("\n") ?? "(memory unavailable)";
       } else if (command0.startsWith("!memoryread ")) {
         const scope = command0.slice("!memoryread ".length).trim();
-        reply = (await turn.tools.memoryRead(scope)) ?? "(memory unavailable)";
+        reply = (await turn.tools.memoryRead(scope))?.text ?? "(memory unavailable)";
         usedTool = true;
       } else if (command0.startsWith("!memoryremember ")) {
         const fact = command0.slice("!memoryremember ".length).trim();

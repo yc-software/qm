@@ -99,23 +99,31 @@ export function recallTools(kit: ToolKit) {
             if (!query.trim()) return fail("memory search requires `query`.");
             const found = await tc.memorySearch(query, params.limit, params.scope);
             if (found === null) return unavailable();
-            const { hits, problems } = found;
+            const { hits, sources, problems } = found;
             const lines = [
               ...problems.map(problemLine),
               ...(hits.length ? [RECALL_CHECKED, quotedData(hits.join("\n"))] : []),
             ];
             return recordResult(
               callId,
-              { tool: "memory", action, query, count: hits.length, ...(problems.length ? { problems } : {}) },
+              {
+                tool: "memory",
+                action,
+                query,
+                count: hits.length,
+                ...(problems.length ? { problems } : {}),
+                ...(sources.length ? { shownSources: sources } : {}),
+              },
               text(lines.length ? lines.join("\n") : `[no remembered facts match "${query}"]`),
             );
           }
           case "read": {
-            const body = await tc.memoryRead(params.scope);
-            if (body === null) return unavailable();
+            const notebook = await tc.memoryRead(params.scope);
+            if (notebook === null) return unavailable();
+            const { text: body, sources } = notebook;
             return recordResult(
               callId,
-              { tool: "memory", action, chars: body.length },
+              { tool: "memory", action, chars: body.length, ...(body.trim() ? { shownSources: sources } : {}) },
               text(body.trim() ? `${RECALL_CHECKED}\n${body}` : "(you have nothing remembered here yet)"),
             );
           }

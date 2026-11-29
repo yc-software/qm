@@ -3,6 +3,8 @@ import type { MemoryCaptureMetadata } from "./facts.ts";
 import { classifiedMemory } from "./classification.ts";
 import type { ModelUtilities } from "../agent/agent.ts";
 import type { MemoryService } from "./memory-service.ts";
+import { contextSources } from "./recall-delta.ts";
+import type { Item } from "../sessions/items.ts";
 import { createPerTurnStrategy } from "./strategies/per-turn.ts";
 import { createAgentOnlyStrategy } from "./strategies/agent-only.ts";
 
@@ -36,6 +38,24 @@ export interface MemoryStrategyDeps {
   captureQuietMs?: number;
   captureMaxTurns?: number;
   onCaptureError?: (e: unknown, scopeId: ScopeId) => void;
+}
+
+export function withShownSources(
+  memory: MemoryService,
+  contextItems: (sessionId: string) => Promise<readonly Item[]>,
+): MemoryService {
+  const shown = async <T extends MemoryCaptureMetadata>(context: T | undefined) =>
+    context?.sessionId ? { ...context, shownSources: contextSources(await contextItems(context.sessionId)) } : context;
+  return {
+    ...memory,
+    ...(memory.withDisclosure
+      ? { withDisclosure: (access) => withShownSources(memory.withDisclosure!(access), contextItems) }
+      : {}),
+    capture: async (scope, facts, at, by, context) => memory.capture(scope, facts, at, by, await shown(context)),
+    ...(memory.edit
+      ? { edit: async (scope, edits, by, context) => memory.edit!(scope, edits, by, await shown(context)) }
+      : {}),
+  };
 }
 
 export function createMemoryStrategy(

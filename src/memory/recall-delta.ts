@@ -1,10 +1,10 @@
 import { retainedSnapshot } from "../agent/context-snapshot.ts";
 import type { Item } from "../sessions/items.ts";
-import { recallLabel, renderCards, renderRecall, type BrainCard, type RecalledFact } from "./cross-scope.ts";
+import { heldSources, recallLabel, renderCards, renderRecall, type BrainCard, type RecalledFact } from "./cross-scope.ts";
 import { factHash, renderFacts, type MemoryFact } from "./facts.ts";
 import type { MemoryProviderOutcome } from "./memory-service.ts";
 import { DENIED_CODES } from "./provider-outcome.ts";
-import { scopeLabel } from "../types.ts";
+import { parseScopeId, scopeLabel, type ScopeId } from "../types.ts";
 
 interface Shown {
   scope: string;
@@ -24,6 +24,7 @@ interface RecallRecord {
   shown: Shown[];
   cards?: Card[];
   anchorSeq?: number;
+  sources?: ScopeId[];
 }
 
 const recordHash = (text: string) => factHash(text).slice(0, 16);
@@ -41,6 +42,15 @@ const recordOf = (item: Item) => {
   const record = item.body.memoryRecall as RecallRecord | undefined;
   return record?.shown ? record : undefined;
 };
+
+export function contextSources(items: readonly Item[]): ScopeId[] {
+  const sources = items.flatMap((item) => [
+    ...(recordOf(item)?.sources ?? []),
+    ...((item.body.shownSources as ScopeId[] | undefined) ?? []),
+    ...(typeof item.body.sourceScopeId === "string" ? [item.body.sourceScopeId] : []),
+  ]);
+  return [...new Set(sources)].filter((source) => parseScopeId(source).kind !== "personal");
+}
 
 export const deliveredCards = (history: readonly Item[]): Card[] =>
   retainedSnapshot(history, recordOf).previous?.cards ?? [];
@@ -82,7 +92,12 @@ export function memoryRecallDelta(
     else cards.push(card);
   }
   if (cards.length) record.cards = cards;
-  if (!previous) return { text: withCards(renderRecall(recalled, labels)), record };
+  const sealed = () => {
+    const sources = heldSources(record.shown, held);
+    if (sources.length) record.sources = sources;
+    return record;
+  };
+  if (!previous) return { text: withCards(renderRecall(recalled, labels)), record: sealed() };
   const before = new Map(previous.shown.map((shown) => [keyOf(shown), shown]));
   const now = new Set(current.map(keyOf));
   const added = withCards(
@@ -129,6 +144,6 @@ export function memoryRecallDelta(
     ]
       .filter(Boolean)
       .join("\n\n"),
-    record,
+    record: sealed(),
   };
 }

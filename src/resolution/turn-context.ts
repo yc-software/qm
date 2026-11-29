@@ -219,20 +219,20 @@ export async function resolveTurnContext(input: ContextInput) {
       scope?: ScopeId,
       report?: MemoryRecallContext["report"],
       sessionId?: string,
-    ): Promise<string[] | null> => {
-      const hits = await searchNotebooks(memory, read, query, limit, scope, {
+    ) => {
+      const found = await searchNotebooks(memory, read, query, limit, scope, {
         ...reader,
         ...(report ? { report } : {}),
         ...(sessionId ? { sessionId } : {}),
       });
-      if (hits) for (const source of scope === undefined ? read : [scope]) recordRead(source, "memory");
-      return hits;
+      if (found) for (const source of scope === undefined ? read : [scope]) recordRead(source, "memory");
+      return found;
     },
-    readMemory: async (scope: ScopeId): Promise<string | null> => {
+    readMemory: async (scope: ScopeId) => {
       if (!read.includes(scope)) return null;
-      const body = await readNotebook(memory, scope);
+      const notebook = await readNotebook(memory, scope);
       recordRead(scope, "memory");
-      return body;
+      return notebook;
     },
     listFiles: () => handles,
     listSkills: async (sources?: readonly string[]) => {

@@ -292,7 +292,7 @@ for (const shutdown of [false, true]) {
             if (shutdown) shutdownSignal.abort();
             cancel.abort();
             await new Promise((resolve) => setTimeout(resolve, 20));
-            return "remembered facts";
+            return { text: "remembered facts", sources: [] };
           },
         } as unknown as AgentTurnInput["tools"],
       });

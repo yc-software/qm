@@ -262,6 +262,7 @@ export function workspaceTools(kit: ToolKit) {
       const {
         content,
         sourceScopeId,
+        shownSources,
         shared,
         outsideWorkspace: outside,
       } = await tc.read(params.path, signal, params.sandbox_id);
@@ -273,7 +274,7 @@ export function workspaceTools(kit: ToolKit) {
           action: "read",
           path: params.path,
           found: content !== null,
-          ...(content !== null ? { bytes: content.length, sourceScopeId } : {}),
+          ...(content !== null ? { bytes: content.length, sourceScopeId, ...(shownSources ? { shownSources } : {}) } : {}),
         },
         text(content ?? (outside ? outsideWorkspace(params.path) : `[no such file: ${params.path}]`)),
         content === null,

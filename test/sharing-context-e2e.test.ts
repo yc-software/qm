@@ -432,6 +432,41 @@ test("sharing e2e: writes and memory capture remain local while reading carried 
   assert.doesNotMatch(await b.memory.read("channel:C1"), /PERSONAL_CAPTURE_ONLY/);
 });
 
+test("sharing e2e: a DM capture keeps the rooms its conversation was shown", async (t) => {
+  const b = await fixture(t, { memoryCapture: "writable" });
+  const rooms = (falcon: string[]) =>
+    b.directory.replaceChannels(
+      [
+        { channelId: "C1", name: "engineering", isPrivate: true },
+        { channelId: "C2", name: "falcon", isPrivate: true },
+      ],
+      [
+        ...["U1", "U2", "U3"].map((principalId) => ({ channelId: "C1", principalId })),
+        ...falcon.map((principalId) => ({ channelId: "C2", principalId })),
+      ],
+    );
+  await rooms(["U1"]);
+  const dm = (threadRef: string) => ({ conversation: { kind: "dm", threadRef } }) as const;
+  await b.memory.capture("channel:C2", ["FALCON_ROOM_FACT"], Date.now(), { actorId: "U1", context: "conversation" });
+  await b.turn("hello", true, "U1", {
+    conversation: { kind: "channel", channelRef: "C2", threadRef: "C2:falcon", audience: [{ externalId: "U1" }] },
+  });
+  assert.match(await b.turn("!memoryremember EXPLICIT_DERIVED"), /remembered 1/);
+  await b.turn("remember that DERIVED_FALCON_DEMO");
+  let derived: string[] = [];
+  for (let i = 0; i < 200 && derived.length < 2; i++, await sleep(10)) {
+    derived = (await b.memory.facts!(personalScope("U1")))
+      .filter((fact) => /DERIVED/.test(fact.text))
+      .flatMap((fact) => (fact.sources.includes("channel:C2") ? [fact.text] : []));
+  }
+  assert.equal(derived.length, 2, "both the in-turn and the after-turn capture keep the room they were shown");
+  assert.doesNotMatch(await b.turn("!memorysearch DERIVED_FALCON_DEMO", true), /DERIVED_FALCON_DEMO/);
+  assert.doesNotMatch(await b.turn("!sysprompt", true), /DERIVED_FALCON_DEMO/);
+  assert.match(await b.turn("!memorysearch DERIVED_FALCON_DEMO", false, "U1", dm("dm:U1:later")), /DERIVED_FALCON/);
+  await rooms([]);
+  assert.doesNotMatch(await b.turn("!memorysearch DERIVED_FALCON_DEMO", false, "U1", dm("dm:U1:left")), /DERIVED/);
+});
+
 test("sharing e2e: binary carry never materializes bytes and text artifacts use the artifact store", async (t) => {
   const b = await fixture(t);
   const id = "a".repeat(32);
