@@ -296,4 +296,8 @@ test("a chosen image's base never stands in for the default image", async (t) =>
   assert.equal((await chosen.ready()).ref, REF_A);
   assert.equal((await store.get(DIGEST_A))?.chosenImage, "toolchain");
   await assert.rejects(createRenderBase({ ...options, image: REF_B, waitMs: 20 }).ready(), /still being prepared/);
+  await new Promise((resolve) => setTimeout(resolve, 2));
+  await prepare(createRenderBase({ ...options, image: REF_B }));
+  assert.deepEqual(await source(chosen), { ref: REF_A, snapshotId: (await store.get(DIGEST_A))!.snapshot!.id });
+  assert.equal((await store.get(DIGEST_A))?.retiredAtMs, undefined);
 });

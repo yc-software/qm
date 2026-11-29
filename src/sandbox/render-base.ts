@@ -161,6 +161,7 @@ export function createRenderBase(opts: RenderBaseOptions): RenderBase {
     for (const [digest, record] of entries) {
       if (
         digest === image.digest ||
+        record.chosenImage !== opts.chosenImage ||
         record.retiredAtMs ||
         record.readyAtMs === undefined ||
         record.readyAtMs >= readyAtMs
