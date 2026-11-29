@@ -550,7 +550,8 @@ test("a reply another of the deployment's bots wrote is not read back as this bo
     { container: "C7", ts: "1", text: "root <@UADA>", authorId: "U1", mentionsSelf: true },
     { container: "C7", ts: "2", sub: "1", text: "on it", botId: "BADA", bot: true, self: true },
   ]);
-  const read = createSlackHistoryReader({ core: f.core, ids });
+  const ada = { botUserId: "UADA", ownBotId: "BADA" } as BotIdentity;
+  const read = createSlackHistoryReader({ core: f.core, ids, siblings: () => [ada] });
   const { raw } = await read({}, "C7", "1", "3");
   assert.deepEqual(
     raw.map((m) => [m.user, m.bot_id, m.mentionsSelf]),

@@ -287,6 +287,7 @@ export async function startSlackPlugin(
     historyLimit: cfg.historyLimit,
     core,
     ids,
+    siblings,
     historyClient,
     ...historyRateLimitOptions,
   });

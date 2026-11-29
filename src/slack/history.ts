@@ -1,5 +1,5 @@
 import { escapeSlackText } from "./mrkdwn.ts";
-import { isOwnStatusCard, mentionsBot } from "./message-gating.ts";
+import { isOwnStatusCard, mentionsAny, mentionsBot, writtenByAny } from "./message-gating.ts";
 import { slackMessageToIngestEvent } from "./mirror.ts";
 import { SHARED_SLACK_HISTORY_LIMIT, slackHistoryRateLimitMessage } from "./history-rate-limit.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
@@ -32,6 +32,7 @@ const MIRROR_CONTEXT_NOTE =
 export function createSlackHistoryReader(deps: {
   core: SlackCoreClient;
   ids: BotIdentity;
+  siblings?(): BotIdentity[];
   managed?: boolean;
   historyLimit?: number;
   setupUrl?: string;
@@ -139,14 +140,17 @@ export function createSlackHistoryReader(deps: {
       try {
         const mirrorPage = await mirrorHistory(channel, threadTs, before, expandThreads);
         const rows = mirrorPage.rows;
+        const others = deps.siblings?.() ?? [];
         mirrored = rows
           .filter((m) => !m.deleted && (!before || m.ts < before))
-          .map((m) => ({ m, own: m.self && (!m.botId || !deps.ids.ownBotId || m.botId === deps.ids.ownBotId) }))
+          .map((m) => ({ m, own: m.self && !writtenByAny(others, { user: m.authorId, bot_id: m.botId }) }))
           .map(({ m, own }) => ({
             ts: m.ts,
             ...(m.subtype !== undefined ? { subtype: m.subtype } : {}),
             text: escapeSlackText(m.text),
-            ...(m.mentionsSelf && mentionsBot(m.text, deps.ids.botUserId) ? { mentionsSelf: true } : {}),
+            ...(m.mentionsSelf && (mentionsBot(m.text, deps.ids.botUserId) || !mentionsAny(others, m.text))
+              ? { mentionsSelf: true }
+              : {}),
             ...(m.sub ? { thread_ts: m.sub } : {}),
             ...(own || m.authorId ? { user: own ? deps.ids.botUserId : m.authorId } : {}),
             ...(m.authorName ? { username: m.authorName } : {}),
