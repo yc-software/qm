@@ -96,10 +96,10 @@ export function createMirror(deps: {
         name: ids.botHandle,
         mentionId: ids.botUserId,
       });
-    const holders = await Promise.all(events.map((e) => core.conversationAccount?.(e.container)));
-    await core.ingestSurfaceEvents(
-      events.map((e, i) => (source && (!holders[i] || holders[i] === account) ? { ...e, source } : e)),
-    );
+    const rooms = [...new Set(events.map((e) => e.container))];
+    const holders = await Promise.all(rooms.map((room) => core.conversationAccount?.(room)));
+    const free = new Set(rooms.filter((_, i) => !holders[i] || holders[i] === account));
+    await core.ingestSurfaceEvents(events.map((e) => (source && free.has(e.container) ? { ...e, source } : e)));
   }
 
   async function resolveMentionNames(client: any, text: string): Promise<Record<string, string>> {
