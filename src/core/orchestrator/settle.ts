@@ -117,7 +117,7 @@ export async function selectTurnResult(turn: {
   approvalSummary: (scopeId: ScopeId, command: string, reason: string, purpose?: string) => Promise<string | undefined>;
   issueApproval: (
     requestId: string,
-    fields: Omit<PendingApprovalRecord, "createdAt" | "request">,
+    fields: Omit<PendingApprovalRecord, "createdAt" | "request" | "homeChannel">,
   ) => Promise<PendingApproval>;
   refuseApproval?: (command: string, reason: string) => TurnResult;
   withManagedRosterVersion: <T>(work: () => Promise<T>) => Promise<T>;
@@ -180,6 +180,7 @@ export async function selectTurnResult(turn: {
           ? `${pa.command}:${hashId([pa.screenedOutput.tool, pa.screenedOutput.text, pa.screenedOutput.sourceScopeId ?? scopeId], 64)}`
           : pa.command,
         pa.approvalKey,
+        input.runId,
       );
       issued.push([
         requestId,
