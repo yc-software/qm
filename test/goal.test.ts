@@ -407,7 +407,8 @@ test("governGoal parses the verdict, treats a non-verdict as no decision, and ga
 });
 
 test("enforceGoal checks in with the governor every few rounds, steps back, then pauses for the user", async () => {
-  const goal = createGoalRecord({ objective: "deploy to styleup" });
+  let clock = 1_000;
+  const goal = createGoalRecord({ objective: "deploy to styleup", now: clock });
   const verdicts: GovernorVerdict[] = [
     { verdict: "step_back", reasons: "waiting on the same approval for 3 rounds" },
     { verdict: "pause", reasons: "Approve the StyleUp request in Slack?" },
@@ -416,10 +417,11 @@ test("enforceGoal checks in with the governor every few rounds, steps back, then
   const notes: string[] = [];
   await enforceGoal({
     goal,
-    meter: createGrindMeter(),
+    meter: createGrindMeter(clock),
     blocked: () => notes.length > 20,
-    prompt: async (note) => (notes.push(note), true),
+    prompt: async (note) => ((clock += 60_000), notes.push(note), true),
     govern: async (previous) => (seenPrevious.push(previous), verdicts.shift()!),
+    now: () => clock,
   });
   const n = GOAL_GOVERNOR_ROUNDS;
   assert.equal(notes.length, 2 * n + 1, "a checkpoint every N rounds, then one pause prompt");
@@ -428,6 +430,7 @@ test("enforceGoal checks in with the governor every few rounds, steps back, then
   assert.match(notes[2 * n]!, /governor paused this goal[\s\S]*Approve the StyleUp request/);
   assert.equal(goal.status, "paused");
   assert.equal(goal.pauseReason, "Approve the StyleUp request in Slack?");
+  assert.equal(goal.activeMs, 2 * n * 60_000, "active time before governor pause is banked");
   assert.deepEqual(seenPrevious, [
     undefined,
     { verdict: "step_back", reasons: "waiting on the same approval for 3 rounds" },
