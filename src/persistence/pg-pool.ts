@@ -35,21 +35,20 @@ const connectionTimeoutMs = 10_000;
 
 const sharedPools = new Map<string, { pool: Pool; sized: Promise<Pool>; users: number }>();
 
-const fallbackPoolMax = 20;
-const sessionPoolCeiling = 64;
+const unsizedMax = { query: 20, session: 64, migration: 1 };
 
 export function connectionShare(server: { maxConnections: number; reserved: number }, processes: number): number {
   return Math.max(1, Math.floor((server.maxConnections - server.reserved) / Math.max(1, processes) / 2));
 }
 
-async function sizeFromServer(pool: Pool, kind: "query" | "session", ceiling: number): Promise<number> {
+async function sizeFromServer(pool: Pool, kind: "query" | "session", processes: number): Promise<number> {
   const { rows } = await pool.query<{ max_connections: number; reserved: number }>(
     `SELECT current_setting('max_connections')::int AS max_connections,
             current_setting('superuser_reserved_connections')::int
               + coalesce(current_setting('reserved_connections', true)::int, 0) AS reserved`,
   );
   const server = { maxConnections: rows[0]!.max_connections, reserved: rows[0]!.reserved };
-  const processes = poolingConfig.processes ?? 2;
+  const ceiling = kind === "query" ? 2 * (poolingConfig.workers ?? Infinity) : unsizedMax.session;
   const max = Math.min(ceiling, connectionShare(server, processes));
   console.log(
     `[pg] ${kind} pool max ${max}: ${server.maxConnections} max_connections, ${server.reserved} reserved, ${processes} processes`,
@@ -67,21 +66,21 @@ async function retainPool(connectionString: string, kind: "query" | "session" | 
   }
   const viaPooler = kind === "query" && connectionString === poolingConfig.poolUrl;
   const fixed = { query: poolingConfig.queryMax, session: poolingConfig.sessionMax, migration: 1 }[kind];
-  const ceiling = kind === "session" ? sessionPoolCeiling : 2 * (poolingConfig.workers ?? Infinity);
   const connection = pgConnectionOptions(connectionString, viaPooler ? poolingConfig.caCert : undefined);
   const pool = guardedPool(
     new pg.Pool({
       ...connection,
-      max: fixed ?? Math.min(ceiling, fallbackPoolMax),
+      max: fixed ?? unsizedMax[kind],
       connectionTimeoutMillis: connectionTimeoutMs,
       allowExitOnIdle: true,
       pipeline: true,
     }),
   );
   traceCheckouts(pool);
+  const processes = poolingConfig.processes;
   const sized =
-    fixed === undefined && kind !== "migration" && !viaPooler
-      ? sizeFromServer(pool, kind, ceiling).then(
+    processes && fixed === undefined && kind !== "migration" && !viaPooler
+      ? sizeFromServer(pool, kind, processes).then(
           (max) => (pool.options.max = max),
           (error: unknown) =>
             console.warn(
