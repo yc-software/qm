@@ -41,7 +41,7 @@ notebook, and keychain grants to `persona:<id>`.
 Holders are people (`personal:`), teams (`team:`), the org (`org:`), Slack channels
 (`channel:`) or groups such as Slack group DMs (`group:`). A channel or group can only hold
 read, and its grant reaches conversations in it and the people currently in it, wherever they
-use the persona (membership comes from the synced Slack rosters). A person's role is the
+use the persona (membership comes from the synced rosters). A person's role is the
 highest one reaching them. Every persona keeps at least one owner.
 
 An owner can also **pin** a persona in a channel or group it's shared with (`pinned: true` on that

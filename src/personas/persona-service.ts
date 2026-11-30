@@ -120,20 +120,14 @@ export function createPersonaService(deps: {
   const { store } = deps;
   const enabledFor = (principalId: string) => deps.flags.enabled("personas", scopeId("personal", principalId));
 
-  async function granteeScopes(
-    principalId: string,
-    contextScope?: ScopeId,
-    tenant = ambientTenant(),
-  ): Promise<ScopeId[]> {
-    const [teams, shared] = await Promise.all([
-      deps.teams?.forTurn(tenant, "", [principalId]),
-      store.sharedGrantees(tenant).then((scopes) => deps.memberOf(principalId, scopes)),
-    ]);
+  async function granteeScopes(principalId: string, contextScope?: ScopeId, tenant?: Tenant): Promise<ScopeId[]> {
+    tenant ??= ambientTenant();
+    const teams = (await deps.teams?.forTurn(tenant, "", [principalId])) ?? [];
     return [
       ...personIds(principalId).map((id) => scopeId("personal", id)),
       deps.orgScope,
-      ...(teams ?? []).map((team) => scopeId("team", team.id)),
-      ...shared,
+      ...teams.map((team) => scopeId("team", team.id)),
+      ...(await deps.memberOf(principalId, await store.sharedGrantees(tenant))),
       ...(isSharedScope(contextScope) ? [contextScope!] : []),
     ];
   }
