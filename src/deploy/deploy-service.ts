@@ -122,6 +122,7 @@ export interface DeployService {
   redeploy(id: string, input: RedeployInput): Promise<PublishedAppWithLiveEdit>;
   getApp(idOrName: string): Promise<PublishedApp | null>;
   seededApp(createdBy: string, seed: string): Promise<PublishedApp | null>;
+  setAppSeedHash(id: string, seedHash: string): Promise<void>;
   appUrl?(d: PublishedApp): string | undefined;
   listApps(): Promise<PublishedApp[]>;
   rollbackApp(id: string, version: number, options?: { alwaysOn?: boolean; actor?: string }): Promise<void>;
@@ -594,6 +595,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
 
     getApp,
     seededApp: (createdBy, seed) => deps.deployStore.findSeeded(createdBy, seed),
+    setAppSeedHash: (id, seedHash) => deps.deployStore.setSeedHash(id, seedHash),
 
     listApps() {
       return deps.deployStore.list();

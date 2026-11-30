@@ -12,6 +12,8 @@ import type { AppView } from "./app-view";
 
 const cal = {
   app: null as AppView | null,
+  customized: false,
+  updateAvailable: false,
   loading: false,
   resetting: false,
   error: "",
@@ -40,11 +42,15 @@ async function seed(reset: boolean): Promise<void> {
   cal.error = "";
   draw();
   try {
-    const result = await api<{ app: AppView }>("/api/seeded-apps/calendar", {
-      method: "POST",
-      body: JSON.stringify(reset ? { reset: true } : {}),
-    });
-    if (current === generation) cal.app = result.app;
+    const result = await api<{ app: AppView; customized?: boolean; updateAvailable?: boolean }>(
+      "/api/seeded-apps/calendar",
+      { method: "POST", body: JSON.stringify(reset ? { reset: true } : {}) },
+    );
+    if (current === generation) {
+      cal.app = result.app;
+      cal.customized = result.customized === true;
+      cal.updateAvailable = result.updateAvailable === true;
+    }
   } catch (cause) {
     if (current === generation) cal.error = errMessage(cause, "Couldn't open your Calendar app.");
   } finally {
@@ -92,7 +98,13 @@ function manageApp(app: AppView): void {
 }
 
 function confirmReset(): void {
-  if (confirm("Replace your Calendar app with the original version? Your changes stay in its version history."))
+  if (confirm("Go back to QM's Calendar app? Your changes stay in its version history.")) void seed(true);
+}
+
+function confirmUpdate(): void {
+  if (
+    confirm("Replace your customized Calendar app with QM's latest version? Your changes stay in its version history.")
+  )
     void seed(true);
 }
 
@@ -113,9 +125,13 @@ function headTpl(app: AppView | null): TemplateResult {
           ? html`<button class="btn" type="button" @click=${() => manageApp(app)}>
                 ${icon(History, 14)}<span>Versions</span>
               </button>
-              <button class="btn" type="button" ?disabled=${cal.resetting} @click=${confirmReset}>
-                ${icon(RotateCcw, 14)}<span>Reset</span>
-              </button>`
+              ${
+                cal.customized
+                  ? html`<button class="btn" type="button" ?disabled=${cal.resetting} @click=${confirmReset}>
+                      ${icon(RotateCcw, 14)}<span>Reset</span>
+                    </button>`
+                  : nothing
+              }`
           : nothing
       }
     </div>
@@ -141,6 +157,13 @@ function bodyTpl(): TemplateResult {
     </div>`;
   return html`${
       cal.error ? html`<div class="inbox-notice cal-notice" role="alert"><span>${cal.error}</span></div>` : nothing
+    }${
+      cal.updateAvailable
+        ? html`<div class="inbox-notice cal-notice">
+            <span>QM has a newer Calendar app. Yours is customized, so it hasn't changed.</span>
+            <button class="btn" type="button" ?disabled=${cal.resetting} @click=${confirmUpdate}>Update</button>
+          </div>`
+        : nothing
     } <iframe class="cal-app-frame" src=${frameSrc(app)} title="Calendar app"></iframe>`;
 }
 

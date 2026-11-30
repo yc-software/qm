@@ -97,6 +97,7 @@ export interface PublishedApp {
   embedAncestors?: string[];
   connectors?: string[];
   seed?: string;
+  seedHash?: string;
   public?: true;
   lastAccessAt?: number;
   appliedVersion?: number;
@@ -150,6 +151,7 @@ export interface DeployStore {
     } & VersionInput,
   ): Promise<PublishedApp>;
   findSeeded(createdBy: string, seed: string): Promise<PublishedApp | null>;
+  setSeedHash(id: string, seedHash: string): Promise<void>;
   addVersion(id: string, input: VersionInput): Promise<AppVersion>;
   addVersionFromCommit(id: string, commit: string): Promise<AppVersion | null>;
   get(id: string): Promise<PublishedApp | null>;
@@ -421,6 +423,9 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
     },
     async setEmbedAncestors(id, embedAncestors) {
       await backingMap.merge(id, { embedAncestors } as Partial<PublishedApp>);
+    },
+    async setSeedHash(id, seedHash) {
+      await backingMap.merge(id, { seedHash });
     },
     async setConnectors(id, connectors) {
       await backingMap.merge(id, { connectors });

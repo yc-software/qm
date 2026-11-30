@@ -11,10 +11,19 @@ async function ensureSeededApp(ctx: ApiCtx): Promise<void> {
   const { signOff, held } = routeSignOff(ctx);
   try {
     const reset = (body as { reset?: unknown } | null)?.reset === true;
-    const d = await app.ensureSeededApp(actor.p, params.seed!, { reset, signOff });
+    const {
+      app: d,
+      customized,
+      updateAvailable,
+    } = await app.ensureSeededApp(actor.p, params.seed!, {
+      reset,
+      signOff,
+    });
     if (held()) return;
     return sendJson(res, 200, {
       app: { ...appView(d), permission: "write", webUrl: app.appUrl(d) ?? `/d/${encodeURIComponent(d.name ?? d.id)}/` },
+      customized,
+      updateAvailable,
     });
   } catch (e) {
     return sendShareFailure(res, e);

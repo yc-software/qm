@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,33 +37,63 @@ function webUiOrigins(publicWebUrl: string | undefined): string[] {
   return url?.protocol === "https:" ? [url.origin] : [];
 }
 
+export interface SeededApp {
+  app: PublishedApp;
+  customized: boolean;
+  updateAvailable: boolean;
+}
+
+function gitBlobSha(content: string | Uint8Array): string {
+  const data = typeof content === "string" ? Buffer.from(content) : content;
+  return createHash("sha1").update(`blob ${data.byteLength}\0`).update(data).digest("hex");
+}
+
+export function seedFingerprint(tree: ReadonlyArray<{ path: string; sha: string }>): string {
+  const lines = tree.map((f) => `${f.path}\0${f.sha}`).sort();
+  return createHash("sha256").update(lines.join("\n")).digest("hex");
+}
+
 export async function ensureSeededApp(
   deps: { deploy: DeployService; lock: AdvisoryLock; publicWebUrl?: string | undefined },
   person: string,
   seed: string,
   opts: { reset?: boolean; signOff: SigningAppActor["signOff"] },
-): Promise<PublishedApp> {
+): Promise<SeededApp> {
   const spec = Object.hasOwn(SEEDS, seed) ? SEEDS[seed] : undefined;
   if (!spec) throw new DeployAccessError("not_found", `no seeded app named ${seed}`);
+  const files = await seedFiles(seed);
+  const latest = seedFingerprint(files.map((f) => ({ path: f.path, sha: gitBlobSha(f.data) })));
+  const lend = { createdBy: person, signOff: opts.signOff };
   return deps.lock.withLock(`seeded-app:${person.toLowerCase()}:${seed}`, async () => {
     const existing = await deps.deploy.seededApp(person, seed);
-    if (existing?.connectors && !opts.reset) return existing;
-    const lend = { createdBy: person, signOff: opts.signOff };
-    if (existing && !opts.reset) return deps.deploy.setAppConnectors(existing.id, spec.connectors, lend);
-    const version = { entrypoint: spec.entrypoint, files: await seedFiles(seed), stampEnv: { QM_APP_OWNER: person } };
-    const id = existing
-      ? (await deps.deploy.redeploy(existing.id, { ...version, actor: person })).id
-      : (
-          await deps.deploy.deploy({
-            ...version,
-            ownerScopeId: personalScope(person),
-            createdBy: person,
-            seed,
-          })
-        ).id;
-    await deps.deploy.setAppDisplayName(id, spec.displayName);
-    const origins = webUiOrigins(deps.publicWebUrl);
-    if (origins.length) await deps.deploy.setAppEmbedAncestors(id, origins);
-    return deps.deploy.setAppConnectors(id, spec.connectors, lend);
+
+    const install = async (current: PublishedApp | null): Promise<SeededApp> => {
+      const version = { entrypoint: spec.entrypoint, files, stampEnv: { QM_APP_OWNER: person } };
+      const id = current
+        ? (await deps.deploy.redeploy(current.id, { ...version, actor: person })).id
+        : (
+            await deps.deploy.deploy({
+              ...version,
+              ownerScopeId: personalScope(person),
+              createdBy: person,
+              seed,
+            })
+          ).id;
+      await deps.deploy.setAppSeedHash(id, latest);
+      await deps.deploy.setAppDisplayName(id, spec.displayName);
+      const origins = webUiOrigins(deps.publicWebUrl);
+      if (origins.length) await deps.deploy.setAppEmbedAncestors(id, origins);
+      const app = await deps.deploy.setAppConnectors(id, spec.connectors, lend);
+      return { app, customized: false, updateAvailable: false };
+    };
+
+    if (!existing || opts.reset) return install(existing);
+    const baseline = existing.seedHash ?? latest;
+    const source = await deps.deploy.source(existing.id, []);
+    const customized = source !== null && seedFingerprint(source.tree) !== baseline;
+    if (!customized && source !== null && baseline !== latest) return install(existing);
+    if (!customized && !existing.seedHash) await deps.deploy.setAppSeedHash(existing.id, latest);
+    const app = existing.connectors ? existing : await deps.deploy.setAppConnectors(existing.id, spec.connectors, lend);
+    return { app, customized, updateAvailable: customized && baseline !== latest };
   });
 }
