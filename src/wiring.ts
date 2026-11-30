@@ -944,6 +944,7 @@ export function buildApp(
     resolveBaseModelId: () => orgBaseModelId() ?? fallback.modelId,
     ...(config.scratchExecEnabled ? { scratchExec: true } : {}),
     ...(config.sharedOwnerAuthIsolation ? { ownerAuthExec: true, sharedOwnerAuthIsolation: true } : {}),
+    ...(config.sharedOwnerAuthHumanTurns ? { sharedOwnerAuthHumanTurns: true } : {}),
     directory,
     managedGroups: projects,
     ...(config.reachExecEnabled ? { reachExec: true } : {}),

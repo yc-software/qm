@@ -936,11 +936,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const brokerCutoverServices = brokeredTools
         .filter((tool) => cutoverModeOf(tool.service) !== "legacy")
         .map((tool) => tool.service);
+      const ownerKeychainTurnAllowed =
+        input.origin.kind === "automation"
+          ? input.origin.useOwnerKeychain === true
+          : deps.sharedOwnerAuthHumanTurns === true;
       const isolateOwnerKeychain =
-        deps.sharedOwnerAuthIsolation === true &&
-        conversation.kind !== "dm" &&
-        input.origin.kind === "automation" &&
-        input.origin.useOwnerKeychain === true;
+        deps.sharedOwnerAuthIsolation === true && conversation.kind !== "dm" && ownerKeychainTurnAllowed;
       let ownerAuthAvailable = isolateOwnerKeychain;
       const connectorEnv: Record<string, string> = {};
       const ownerAuthEnv: Record<string, string> = {};

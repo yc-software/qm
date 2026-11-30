@@ -148,6 +148,7 @@ export interface OrchestratorDeps {
   resolveConnectorClient?: OAuthClientResolver;
   scratchExec?: boolean;
   sharedOwnerAuthIsolation?: boolean;
+  sharedOwnerAuthHumanTurns?: boolean;
   deviceFlowCutover?: DeviceFlowCutoverStore;
   credentialUsage?: CredentialUsageSink;
   keychain?: Keychain;

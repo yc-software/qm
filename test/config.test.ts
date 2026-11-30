@@ -176,6 +176,7 @@ test("every boolean knob accepts the shared vocabulary (off means off)", () => {
   assert.equal(off.scratchExecEnabled, false);
   assert.equal(off.reachExecEnabled, false);
   assert.equal(off.sharedOwnerAuthIsolation, false);
+  assert.equal(loadConfig({ SHARED_OWNER_AUTH_HUMAN_TURNS: "off" }).sharedOwnerAuthHumanTurns, false);
   assert.equal(off.piCaptureRequests, false);
 
   const on = loadConfig({
@@ -189,11 +190,13 @@ test("every boolean knob accepts the shared vocabulary (off means off)", () => {
   assert.equal(on.scratchExecEnabled, true);
   assert.equal(on.reachExecEnabled, true);
   assert.equal(on.sharedOwnerAuthIsolation, true);
+  assert.equal(loadConfig({ SHARED_OWNER_AUTH_HUMAN_TURNS: "yes" }).sharedOwnerAuthHumanTurns, true);
   assert.equal(on.piSystemCacheSplit, true);
 
   const unset = loadConfig({});
   assert.equal(unset.piCaptureRequests, true, "capture defaults on");
   assert.equal(unset.piSystemCacheSplit, false, "cache split defaults off");
+  assert.equal(unset.sharedOwnerAuthHumanTurns, false, "human-turn owner auth defaults off");
 });
 
 test("numEnv: empty and non-numeric values fall back instead of poisoning config with NaN", () => {
