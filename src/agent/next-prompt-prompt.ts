@@ -39,7 +39,7 @@ export const CHAT_VOICE_PROFILE_PROMPT = [
   "",
   "Cover, in short markdown sections:",
   "- Style: typical length, casing, punctuation, abbreviations, recurring words and phrases.",
-  "- Replies by situation: what they usually type when the assistant reports work done or CI green, offers options, asks a question, makes an error or misunderstands, or is still working.",
+  "- Replies by situation: in a few words each, how they usually respond when the assistant reports work done or CI green, offers options, asks a question, makes an error or misunderstands, or is still working. Leave quotes to Examples.",
   "- Next moves: what they tend to ask for after a result, and their recurring requests.",
   "- Examples: 5-8 short, typical messages quoted verbatim.",
   "",
