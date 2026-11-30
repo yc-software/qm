@@ -59,7 +59,7 @@ import { allConversations, ensureDeliveryStream, mainConversation, onExitCanvas 
 import { reloadIntoServedRelease } from "./stale-release";
 import { notificationPrompt, onNotificationStateChange, startNotifications } from "./notifications";
 import { clearAllDrafts, newChatDraftKey, saveDraft, storedDraft } from "./drafts";
-import { FIRE_AND_FORGET } from "./fire-and-forget";
+import { FIRE_AND_FORGET, sentFrom } from "./fire-and-forget";
 import { openQuickFire } from "./quick-fire";
 import { deepLinkPath, fileLinkTarget, isPlainLeftClick, parseDeepLink, sessionLinkTarget, UI_BASE } from "./deep-link";
 import {
@@ -173,6 +173,17 @@ function startHiddenChatFromMenu(): void {
   hideTooltip();
   startTemporaryChat();
 }
+
+let fireHeld = false;
+function trackFireKey(event: KeyboardEvent | FocusEvent): void {
+  const held = event instanceof KeyboardEvent && (event.metaKey || event.ctrlKey);
+  if (held === fireHeld) return;
+  fireHeld = held;
+  renderSidebarTop();
+}
+window.addEventListener("keydown", trackFireKey);
+window.addEventListener("keyup", trackFireKey);
+window.addEventListener("blur", trackFireKey);
 
 function startFireAndForgetFromMenu(): void {
   closeFormMenus();
@@ -714,11 +725,11 @@ export function renderSidebarTop(): void {
         })}
       </nav>
       <div class="nav new-chat-nav menu-control form-menu-control" data-align="right" data-drop="down">
-        ${actionRow(ICON.newChat, newChatLabel, (event) => {
+        ${actionRow(fireHeld ? ChevronsUp : ICON.newChat, fireHeld ? FIRE_AND_FORGET : newChatLabel, (event) => {
           closeFormMenus();
           hideTooltip();
-          if (event.metaKey || event.ctrlKey)
-            openQuickFire(event.currentTarget as HTMLElement, () => void refreshSessions());
+          const row = event.currentTarget as HTMLElement;
+          if (event.metaKey || event.ctrlKey) openQuickFire(row, () => sentFrom(row));
           else startNewChat();
         })}
         <button

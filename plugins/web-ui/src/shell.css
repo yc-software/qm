@@ -491,6 +491,33 @@ html:not([data-qm-desktop="darwin"]) .layout.sidebar-closed .history-nav {
 .send-btn.fire-btn {
   animation: send-cock 260ms cubic-bezier(0.3, 1.6, 0.5, 1);
 }
+.fire-sent {
+  position: fixed;
+  z-index: 1000;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--foreground);
+  color: var(--background);
+  font-size: var(--font-12-5);
+  pointer-events: none;
+  transform: translate(-50%, -100%);
+  animation: fire-sent 1.8s ease-out both;
+}
+@keyframes fire-sent {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -70%);
+  }
+  12%,
+  70% {
+    opacity: 1;
+    transform: translate(-50%, -100%);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -100%);
+  }
+}
 .send-launch {
   position: fixed;
   z-index: 1000;

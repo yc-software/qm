@@ -629,7 +629,6 @@ export interface TurnOptions {
   scopeId?: string | null;
   channelName?: string | null;
   ephemeral?: boolean;
-  fireAndForget?: boolean;
   declinePendingApprovals?: boolean;
 }
 
@@ -1353,11 +1352,25 @@ function turnRequestBody(
     ...(turnOptions.scopeId ? { scopeId: turnOptions.scopeId } : {}),
     ...(turnOptions.channelName ? { channelName: turnOptions.channelName } : {}),
     ...(turnOptions.ephemeral ? { ephemeral: true } : {}),
-    ...(turnOptions.fireAndForget ? { fireAndForget: true } : {}),
     ...(turnOptions.declinePendingApprovals ? { declinePendingApprovals: true } : {}),
     ...(attachments.length ? { attachments } : {}),
     ...(idempotencyKey ? { idempotencyKey } : {}),
   };
+}
+
+export async function fireTurn(
+  threadRef: string,
+  text: string,
+  from?: { agent: Agent; getTurnOptions: () => TurnOptions; attachments: CoreAttachment[] },
+): Promise<void> {
+  const idempotencyKey = mintSendKey();
+  const turn = from
+    ? turnRequestBody(threadRef, text, from.agent.state.model, from.agent, from.getTurnOptions, {
+        idempotencyKey,
+        attachments: from.attachments,
+      })
+    : { text, threadRef, idempotencyKey, timezone: browserTimezone() };
+  await api("/api/turn", { method: "POST", body: JSON.stringify({ ...turn, fireAndForget: true }) });
 }
 
 interface SendKeyed {

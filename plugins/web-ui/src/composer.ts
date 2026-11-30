@@ -37,6 +37,7 @@ import {
   PENDING_APPROVAL_REASON,
   queueTurn,
   tooManyFilesNote,
+  fireTurn,
   uploadAttachments,
   userSendMessage,
   withdrawRun,
@@ -69,7 +70,7 @@ import { appState } from "./shell";
 import { base64ToBytes, base64ToText, bytesToBase64, insertIntoDraft, pasteChipLabel } from "./paste-text";
 import { dataUrl, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
 import { clearDraft, newChatDraftKey, saveDraft } from "./drafts";
-import { FIRE_AND_FORGET, launchFrom } from "./fire-and-forget";
+import { FIRE_AND_FORGET, freshThreadRef, launchFrom, sentFrom } from "./fire-and-forget";
 import { tip } from "./tooltip";
 import { isCompactLayout } from "./viewport";
 import {
@@ -255,6 +256,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       !options.slack &&
       !ctx.inbox &&
       !ctx.chat.state.ephemeral &&
+      !ctx.chat.state.forkSession &&
       !appEditSlug(ctx.chat.state.threadRef, appState.me?.user)
     );
   }
@@ -1743,8 +1745,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     }
     const declining = declinedByReply(docked);
     if (declining.length) declineOnSend(agent, declining);
-    if (flipSteer && canFireAndForget()) ctx.chat.armFireAndForget();
-    if (fireArmed()) launchFrom(ctx.chat.state.host?.querySelector<HTMLElement>(".send-btn") ?? null);
+    if (fireArmed() || (flipSteer && canFireAndForget())) return fireAway(agent, draft);
     const sideChat = ctx.chat.state.forkSession?.sideChat;
     const text =
       sideChat?.quote &&
@@ -1791,6 +1792,27 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       await deliver(agent, sentFromThread, text, draft, attachments);
     } finally {
       ctx.chat.state.declineApprovalsOnSend = false;
+    }
+  }
+
+  async function fireAway(agent: Agent, draft: string): Promise<void> {
+    const attachments = [...composerState.attachments];
+    const sendButton = (): HTMLElement | null => ctx.chat.state.host?.querySelector<HTMLElement>(".send-btn") ?? null;
+    launchFrom(sendButton());
+    clearActiveDraft();
+    resetComposer();
+    ctx.chat.drawActiveChat(agent);
+    clearComposerDom(agent);
+    try {
+      const { uploaded, skipped } = await uploadAttachments(attachments);
+      if (skipped.length) throw new Error(skipped.map((file) => file.note).join(" "));
+      const from = { agent, getTurnOptions: ctx.chat.currentTurnOptions, attachments: uploaded };
+      await fireTurn(freshThreadRef(), draft, from);
+      sentFrom(sendButton());
+    } catch (error) {
+      restoreStagedOnFailure(draft, attachments, errMessage(error, "Could not send message."));
+      persistDraft();
+      ctx.chat.drawActiveChat(agent);
     }
   }
 

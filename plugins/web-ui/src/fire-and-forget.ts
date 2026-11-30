@@ -1,6 +1,7 @@
 import { html, type TemplateResult } from "lit";
 import { ChevronsUp } from "lucide";
 import { icon } from "./icons";
+import { appState } from "./shell-state";
 import { tip } from "./tooltip";
 
 export const FIRE_AND_FORGET = "Fire and forget";
@@ -14,6 +15,23 @@ export function fireAndForgetHint(): TemplateResult {
 
 export function fireAndForgetMark(): TemplateResult {
   return html`<span class="surface-glyph fire-mark" ${tip(FIRE_AND_FORGET)}>${icon(ChevronsUp, 12)}</span>`;
+}
+
+export function freshThreadRef(): string {
+  return `web:${appState.me?.user ?? "anon"}:${crypto.randomUUID()}`;
+}
+
+export function sentFrom(anchor: HTMLElement | null): void {
+  if (!anchor?.isConnected) return;
+  const rect = anchor.getBoundingClientRect();
+  const chip = document.createElement("div");
+  chip.className = "fire-sent";
+  chip.setAttribute("role", "status");
+  chip.textContent = "Sent";
+  chip.style.left = `${rect.left + rect.width / 2}px`;
+  chip.style.top = `${rect.top - 8}px`;
+  document.body.appendChild(chip);
+  setTimeout(() => chip.remove(), 1800);
 }
 
 export function launchFrom(button: HTMLElement | null): void {

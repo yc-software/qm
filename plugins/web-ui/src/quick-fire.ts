@@ -1,9 +1,8 @@
 import { ChevronsUp } from "lucide";
 import { html, render } from "lit";
-import { api } from "./core-bridge";
-import { FIRE_AND_FORGET, launchFrom } from "./fire-and-forget";
+import { fireTurn } from "./core-bridge";
+import { FIRE_AND_FORGET, freshThreadRef, launchFrom } from "./fire-and-forget";
 import { icon } from "./icons";
-import { appState } from "./shell-state";
 
 let open: HTMLElement | null = null;
 
@@ -24,16 +23,7 @@ async function fire(input: HTMLTextAreaElement, onFired: () => void): Promise<vo
   input.disabled = true;
   launchFrom(panel.querySelector<HTMLElement>(".send-btn"));
   try {
-    await api("/api/turn", {
-      method: "POST",
-      body: JSON.stringify({
-        text,
-        threadRef: `web:${appState.me?.user ?? "anon"}:${crypto.randomUUID()}`,
-        fireAndForget: true,
-        idempotencyKey: crypto.randomUUID(),
-        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      }),
-    });
+    await fireTurn(freshThreadRef(), text);
     close();
     onFired();
   } catch (error) {

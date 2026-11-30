@@ -195,7 +195,6 @@ import {
   addPendingSession,
   onSessionDragStart,
   endSessionDrag,
-  adoptUnlistedSession,
   dropPendingSession,
   replacePendingSession,
   groupDmTitle,
@@ -660,7 +659,6 @@ export function createChatSurface(
           const wasUnsaved = agent === chatState.agent && chatState.sessionId === null;
           try {
             await refreshSessions({ silent: true });
-            if (wasUnsaved && chatState.fireAndForget) await adoptUnlistedSession(threadRef);
           } catch (error) {
             reportHandledError("web:sessions_refresh", error);
           }
@@ -841,7 +839,6 @@ export function createChatSurface(
       scopeId: chatState.scopeId,
       channelName: chatState.contextName,
       ...(chatState.ephemeral ? { ephemeral: true } : {}),
-      ...(chatState.fireAndForget ? { fireAndForget: true } : {}),
       ...(chatState.declineApprovalsOnSend ? { declinePendingApprovals: true } : {}),
     };
     if (ctx.composer.followsDefault()) return target;
@@ -1961,7 +1958,7 @@ export function createChatSurface(
           }
         : null,
       persona: sessionPersonaChip(currentSession),
-      fireAndForget: Boolean(currentSession?.fireAndForget) || (chatState.fireAndForget && !emptyChat),
+      fireAndForget: Boolean(currentSession?.fireAndForget),
       onCrumb: crumb && scope ? () => openProjectPage(scope) : null,
       toolCount: scope ? (t) => scopeToolCount(t, scope, () => drawActiveChat()) : null,
       onTool: (tool) => {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { harness, runtimeConfig, settle } from "./deep-link-boot-fixture.ts";
 
-test("Cmd-click New session fires from a popover and Cmd+Enter fires an ordinary chat", async () => {
+test("Cmd-click New session fires from a popover and Cmd+Enter fires without leaving the new chat", async () => {
   const fired: Record<string, boolean> = {};
   const h = await harness({
     path: "/",
@@ -12,6 +12,7 @@ test("Cmd-click New session fires from a popover and Cmd+Enter fires an ordinary
       if (path !== "/api/turn") return undefined;
       const turn = JSON.parse(String(init?.body)) as { text: string; fireAndForget?: boolean };
       fired[turn.text] = turn.fireAndForget === true;
+      if (turn.fireAndForget) return Response.json({ status: "queued", runId: "run-1" });
       return Response.json({ error: "stopped by the test" }, { status: 500 });
     },
   });
@@ -40,11 +41,16 @@ test("Cmd-click New session fires from a popover and Cmd+Enter fires an ordinary
     h.releaseSessions();
     await h.boot();
 
+    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Meta", metaKey: true }));
+    assert.equal(newChatRow().getAttribute("aria-label"), "Fire and forget");
+    window.dispatchEvent(new window.KeyboardEvent("keyup", { key: "Meta" }));
     await quickFire("ship the fix");
 
     await newChat();
     assert.notEqual(document.querySelector(".send-btn")?.getAttribute("aria-label"), "Fire and forget");
     await send("ship the other fix", true);
+    await settle(() => document.querySelector(".fire-sent") !== null);
+    assert.doesNotMatch(h.mainText(), /ship the other fix/);
 
     await newChat();
     await send("just chatting", false);
