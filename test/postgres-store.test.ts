@@ -2480,6 +2480,7 @@ test("pg session pages sort by the person's last message, which appends keep", {
     await s.addParticipant(session.id, me, `Chat ${i}`);
     ids.push(session.id);
   }
+  await s.addParticipant((await s.getOrCreateByThread(`swarm:${me}`, "dm", personal, undefined, "swarm")).id, me, "W");
   const say = async (sessionId: string, kind: "UserMessage" | "AgentMessage") => {
     const writer = { sessionId: sessionId };
     await s.append(writer, { kind, text: kind });
@@ -2505,20 +2506,6 @@ test("pg session pages sort by the person's last message, which appends keep", {
       [grandchild.id, ids[0]],
     ].sort(),
   );
-});
-
-test("pg session pages leave swarm workers out of the sidebar", { skip }, async () => {
-  const s = createPostgresSessionStore(URL!);
-  const me = `swarm-list-${randomUUID()}`;
-  const personal = scopeId("personal", me);
-  const chat = await s.getOrCreateByThread(`web:${me}:chat`, "dm", personal, undefined, "web");
-  await s.addParticipant(chat.id, me, "Chat");
-  await s.append({ sessionId: chat.id }, { kind: "UserMessage", text: "hi" });
-  const worker = await s.getOrCreateByThread(`swarm:${me}:w1`, "dm", personal, undefined, "swarm");
-  await s.addParticipant(worker.id, me, "Swarm worker w1");
-  await s.append({ sessionId: worker.id }, { kind: "UserMessage", text: "work" });
-  const listed = (await s.listParticipantPage(me, { limit: 10 })).sessions.map((row) => row.id);
-  assert.deepEqual(listed, [chat.id]);
 });
 
 test("pg session pages apply every filter whether or not a scope narrows them", { skip }, async () => {
