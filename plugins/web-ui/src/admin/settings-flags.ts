@@ -14,6 +14,7 @@ const state = {
   available: false,
   feature: "",
   query: "",
+  open: false,
   saving: false,
   message: "",
   choices: [] as any[],
@@ -26,7 +27,7 @@ function label(scopeId: string): string {
 }
 function matches() {
   const term = state.query.trim().toLowerCase();
-  if (!term) return [];
+  if (!state.open && !term) return [];
   const row = feature();
   return state.choices
     .filter((choice) => !row?.personalOnly || choice.scopeId.startsWith("personal:"))
@@ -129,14 +130,26 @@ export function flagsCard() {
             aria-label=${row?.personalOnly ? "Add people" : "Add people or channels"}
             placeholder=${row?.personalOnly ? "Add people by name" : "Add people or channels by name"}
             .value=${live(state.query)}
-            ?disabled=${state.saving}
+            @focus=${() => {
+              state.open = true;
+              redraw();
+            }}
+            @blur=${() => {
+              state.open = false;
+              redraw();
+            }}
+            @keydown=${(e: KeyboardEvent) => {
+              if (e.key === "Escape") (e.currentTarget as HTMLInputElement).blur();
+            }}
             @input=${(e: Event) => {
               state.query = (e.currentTarget as HTMLInputElement).value;
               redraw();
             }}
           />
         </div>
-        ${peopleResults(matches(), state.saving, (match) => void update(match.scopeId, true))}
+        <div @mousedown=${(e: MouseEvent) => e.preventDefault()}>
+          ${peopleResults(matches(), state.saving, (match) => void update(match.scopeId, true))}
+        </div>
         ${searching && !matches().length ? html`<p class="hint">No matching people or channels.</p>` : nothing}
       </div>
       <div id="feature-flag-list" class="project-member-list">

@@ -2074,7 +2074,7 @@
   gap: 12px;
 }
 #app-view #card-feature-flags .project-member-results {
-  max-height: 260px;
+  max-height: 240px;
   overflow-y: auto;
 }
 #app-view #view-governance .sv-customize .body label:not(.setting-toggle) {
