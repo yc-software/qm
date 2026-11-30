@@ -231,6 +231,24 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       return rows.map(rowToSession);
     },
 
+    async dependentsOf(tenant, sessionId) {
+      const rows = await db.forTenant(tenant).q(
+        `WITH RECURSIVE tree(id, thread_ref) AS (
+           VALUES ($2::text, NULL::text)
+           UNION
+           SELECT c.id, c.thread_ref FROM tree t CROSS JOIN LATERAL (
+             SELECT id, thread_ref FROM sessions WHERE tenant_id = $1 AND parent_session_id = t.id
+             UNION ALL
+             SELECT id, thread_ref FROM sessions
+              WHERE tenant_id = $1 AND forked_from_session_id = t.id AND side_chat->>'expanded' = 'false'
+           ) c
+         )
+         SELECT id, thread_ref FROM tree WHERE thread_ref IS NOT NULL`,
+        [tenant.id, sessionId],
+      );
+      return rows.map((r) => ({ id: r.id as string, threadRef: r.thread_ref as string }));
+    },
+
     async deleteSession(sessionId): Promise<void> {
       await withPgTransaction(await pool(), async (client) => {
         await lockSession(client, sessionId);

@@ -17,6 +17,7 @@ import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import type { Item } from "../src/sessions/items.ts";
 import { freePort } from "../scripts/dev/lib/proc.ts";
+import { signOffs } from "./support/signed-off-action.ts";
 
 const asU1 = { actorId: "U1" };
 
@@ -32,8 +33,9 @@ describe("agent conversations self-API", async () => {
   let built: Core;
   let mineId: string;
   let theirsId: string;
+  let signOff: ReturnType<typeof signOffs<Core["sessions"]>>;
 
-  const capFor = (actorId: string, scope = scopeId("personal", actorId), personAuthority = true) =>
+  const capFor = (actorId: string, scope = scopeId("personal", actorId), personAuthority = true, run = {}) =>
     mintCapabilityToken(
       {
         actorId,
@@ -42,6 +44,7 @@ describe("agent conversations self-API", async () => {
         aud: CONTROL_PLANE_AUD,
         exp: Date.now() + CAPABILITY_TTL_MS,
         personAuthority,
+        ...run,
       },
       SECRET,
     );
@@ -57,8 +60,10 @@ describe("agent conversations self-API", async () => {
 
   before(async () => {
     built = buildApp(testConfig({ signingSecret: SECRET }));
+    signOff = signOffs(built.sessions);
     server = createServer(built.app, {
       ...testCore(built),
+      sessions: signOff.sessions,
       replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
       signingSecret: SECRET,
       portalUrl: "https://portal.example/",
@@ -199,10 +204,50 @@ describe("agent conversations self-API", async () => {
     );
   });
 
+  it("deletes an own conversation and its subagents for good once the person signs off", async () => {
+    const [run] = await built.runs.list({ threadRef: "web:U1:c1", limit: 1 });
+    const turn = { sessionId: mineId, runId: run!.id };
+    const del = async (id: string, personAuthority = true, approved = {}) =>
+      fetch(`${base}/v1/conversations/${id}`, {
+        method: "DELETE",
+        headers: { "x-agent-capability": await capFor("U1", undefined, personAuthority, turn), ...approved },
+      });
+    const goneId = (await built.app.turn(dm("U1", "scratch notes", "web:U1:gone"))).sessionId!;
+    const childId = (await built.app.turn(dm("U1", "dig into it", "web:U1:gone-child"))).sessionId!;
+    await built.sessions.setParentSession(childId, goneId);
+    const [first] = await built.sessions.getItems(goneId);
+    const sideChat = { entrySeq: first!.seq, quote: "scratch", occurrence: 0 };
+    const sideId = (await built.app.forkSession(goneId, "U1", { sideChat }))!.session.id;
+    const forkId = (await built.app.forkSession(goneId, "U1"))!.session.id;
+    const busy = await startSession(built.app, built.sessions, "U1", {
+      scopeId: scopeId("personal", "U1"),
+      text: "go",
+    });
+    assert.ok("session" in busy);
+    const approve = (id: string) =>
+      signOff.approve({ actorId: "U1", ...turn }, { method: "DELETE", path: `/v1/conversations/${id}`, body: {} });
+
+    assert.equal((await del(goneId, false)).status, 403);
+    assert.equal((await del(theirsId)).status, 404);
+    assert.equal((await del(busy.session.id, true, approve(busy.session.id))).status, 409);
+    assert.equal((await del(goneId)).status, 202);
+    assert.ok(await built.sessions.get(goneId), "nothing is deleted until the card is approved");
+
+    assert.equal((await del(goneId, true, approve(goneId))).status, 200);
+    const left = await Promise.all([goneId, childId, sideId, forkId, mineId].map((id) => built.sessions.get(id)));
+    assert.deepEqual(
+      left.map((s) => s?.id),
+      [undefined, undefined, undefined, forkId, mineId],
+    );
+    assert.deepEqual(await built.runs.list({ threadRef: "web:U1:gone" }), []);
+    assert.ok(!(await built.app.listSessions(asU1)).some((s) => s.id === goneId));
+  });
+
   it("requires a capability token", async () => {
     assert.equal((await get("/v1/conversations")).status, 401);
     assert.equal((await get(`/v1/conversations/${mineId}`)).status, 401);
     assert.equal((await post(`/v1/conversations/${mineId}`, { archived: true })).status, 401);
+    assert.equal((await fetch(`${base}/v1/conversations/${mineId}`, { method: "DELETE" })).status, 401);
   });
 
   it("lists only the actor's own conversations", async () => {

@@ -428,6 +428,17 @@ const FAMILIES: AgentApiFamily[] = [
     ],
   },
   {
+    when: (v) => carriesPersonAuthority(v.claims),
+    routes: [
+      {
+        method: "DELETE",
+        path: "/v1/conversations/:id",
+        summary:
+          "delete one of the asking person's own personal conversations for good: its transcript, runs, pins, subagent sessions and side chats. Raises an approval card naming it. Memory, files, messages already sent elsewhere, forks and side chats opened as their own session stay; scheduled or background work that posts there starts a fresh conversation. 404 unless it is in their personal context; 409 while a turn runs or is queued there, including the conversation making the request",
+      },
+    ],
+  },
+  {
     guidance:
       "These show the ASKING PERSON's file library across every context they can reach. A file outside their visibility returns 404 without revealing whether it exists.",
     routes: [
