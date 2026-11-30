@@ -433,6 +433,47 @@ html:not([data-qm-desktop="darwin"]) .layout.sidebar-closed .history-nav {
   font-size: var(--font-12-5);
   color: var(--muted-foreground);
 }
+.quick-fire {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: min(360px, calc(100vw - 24px));
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--background);
+  color: var(--foreground);
+  box-shadow: 0 10px 30px color-mix(in srgb, #000 16%, transparent);
+}
+.quick-fire textarea {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  border: 0;
+  outline: 0;
+  resize: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--font-14);
+  line-height: 1.45;
+}
+.quick-fire-foot {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  margin-top: 6px;
+}
+.quick-fire-note {
+  flex: 1;
+  font-size: var(--font-12-5);
+  color: var(--muted-foreground);
+}
+.quick-fire .send-btn {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+}
 .fire-hint .icon {
   margin-right: 4px;
   vertical-align: -2px;

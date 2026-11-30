@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { harness, runtimeConfig, settle } from "./deep-link-boot-fixture.ts";
 
-test("Cmd-click New session arms a fire-and-forget chat and Cmd+Enter fires an ordinary one", async () => {
+test("Cmd-click New session fires from a popover and Cmd+Enter fires an ordinary chat", async () => {
   const fired: Record<string, boolean> = {};
   const h = await harness({
     path: "/",
@@ -15,10 +15,17 @@ test("Cmd-click New session arms a fire-and-forget chat and Cmd+Enter fires an o
       return Response.json({ error: "stopped by the test" }, { status: 500 });
     },
   });
-  const newChat = async (metaKey: boolean): Promise<void> => {
-    const button = document.querySelector<HTMLButtonElement>(".new-chat-nav .navrow")!;
-    button.dispatchEvent(new window.MouseEvent("click", { bubbles: true, metaKey }));
+  const newChatRow = (): HTMLButtonElement => document.querySelector<HTMLButtonElement>(".new-chat-nav .navrow")!;
+  const newChat = async (): Promise<void> => {
+    newChatRow().dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
     await settle(() => document.querySelector(".send-btn") !== null);
+  };
+  const quickFire = async (text: string): Promise<void> => {
+    newChatRow().dispatchEvent(new window.MouseEvent("click", { bubbles: true, metaKey: true }));
+    const input = document.querySelector<HTMLTextAreaElement>(".quick-fire textarea")!;
+    input.value = text;
+    input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await settle(() => text in fired);
   };
   const send = async (text: string, metaKey: boolean): Promise<void> => {
     const input = h.visibleConversation().state.host!.querySelector<HTMLTextAreaElement>("textarea")!;
@@ -33,19 +40,17 @@ test("Cmd-click New session arms a fire-and-forget chat and Cmd+Enter fires an o
     h.releaseSessions();
     await h.boot();
 
-    await newChat(true);
-    assert.equal(document.querySelector(".send-btn")?.getAttribute("aria-label"), "Fire and forget");
-    await send("ship the fix", false);
+    await quickFire("ship the fix");
 
-    await newChat(false);
+    await newChat();
     assert.notEqual(document.querySelector(".send-btn")?.getAttribute("aria-label"), "Fire and forget");
     await send("ship the other fix", true);
 
-    await newChat(false);
+    await newChat();
     await send("just chatting", false);
     assert.deepEqual(
-      { armed: fired["ship the fix"], cmdEnter: fired["ship the other fix"], plain: fired["just chatting"] },
-      { armed: true, cmdEnter: true, plain: false },
+      { popover: fired["ship the fix"], cmdEnter: fired["ship the other fix"], plain: fired["just chatting"] },
+      { popover: true, cmdEnter: true, plain: false },
     );
   } finally {
     await h.close();

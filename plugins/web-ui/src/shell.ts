@@ -60,6 +60,7 @@ import { reloadIntoServedRelease } from "./stale-release";
 import { notificationPrompt, onNotificationStateChange, startNotifications } from "./notifications";
 import { clearAllDrafts, newChatDraftKey, saveDraft, storedDraft } from "./drafts";
 import { FIRE_AND_FORGET } from "./fire-and-forget";
+import { openQuickFire } from "./quick-fire";
 import { deepLinkPath, fileLinkTarget, isPlainLeftClick, parseDeepLink, sessionLinkTarget, UI_BASE } from "./deep-link";
 import {
   adoptRemoteSplit,
@@ -716,8 +717,9 @@ export function renderSidebarTop(): void {
         ${actionRow(ICON.newChat, newChatLabel, (event) => {
           closeFormMenus();
           hideTooltip();
-          const conv = startNewChat();
-          if (event.metaKey || event.ctrlKey) conv?.armFireAndForget();
+          if (event.metaKey || event.ctrlKey)
+            openQuickFire(event.currentTarget as HTMLElement, () => void refreshSessions());
+          else startNewChat();
         })}
         <button
           class="navrow menu-button new-chat-menu-btn"
