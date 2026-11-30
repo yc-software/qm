@@ -33,11 +33,12 @@ final class DictationQATests: XCTestCase {
     let saved = try AVAudioFile(forReading: url)
     let report =
       "frames in \(speech.frameLength), frames out \(saved.length), "
-      + "format \(saved.fileFormat.settings), bars \(meter.read().count), "
+      + "format \(saved.fileFormat.settings), bars \(meter.read(last: 0).count), "
       + "bytes \(try Data(contentsOf: url).count)\n"
     try report.write(
       to: Self.output.appendingPathComponent("dictation.txt"), atomically: true, encoding: .utf8)
-    let bars = meter.read().bars.map { String(format: "%.3f", $0) }.joined(separator: " ")
+    let bars = meter.read(last: 100_000).bars.map { String(format: "%.3f", $0) }.joined(
+      separator: " ")
     try bars.write(
       to: Self.output.appendingPathComponent("bars.txt"), atomically: true, encoding: .utf8)
   }
