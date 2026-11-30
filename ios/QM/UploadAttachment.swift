@@ -136,6 +136,9 @@ final class PreparedAttachment: Sendable {
 enum AttachmentUpload {
   static let maximumBytes = 1_000_000_000
   static let maximumFiles = 10
+  /// How many picked files upload at once; each starts as soon as it is prepared and a slot
+  /// is free.
+  static let parallelUploads = 3
 
   static func validate(size: Int, name: String) throws {
     guard size > 0 else {
@@ -572,6 +575,7 @@ extension ChatModel {
       if let tile { pendingImages.removeAll { $0.id == tile } }
     }
     let client = client
+    let gate = UploadGate(slots: AttachmentUpload.parallelUploads)
 
     for (source, tile) in zip(sources, tiles) {
       do {
@@ -597,6 +601,9 @@ extension ChatModel {
             let cache = Task.detached {
               try AttachmentCache.write(prepared, account: account, generation: cacheGeneration)
             }
+            await gate.acquire()
+            defer { Task { await gate.release() } }
+            try Task.checkCancellation()
             let blob = try await client.upload(prepared)
             try await cache.value
             return blob
@@ -658,6 +665,27 @@ extension ChatModel {
       failures.append("Up to 10 files can be attached. Remove an attachment before adding more.")
     }
     if !Task.isCancelled, !failures.isEmpty { error = failures.joined(separator: "\n") }
+  }
+}
+
+/// Lets a few uploads run at once. Starting every upload together splits a weak cellular
+/// uplink so thinly that each request stalls past its timeout.
+actor UploadGate {
+  private var available: Int
+  private var waiters: [CheckedContinuation<Void, Never>] = []
+
+  init(slots: Int) { available = slots }
+
+  func acquire() async {
+    if available > 0 {
+      available -= 1
+      return
+    }
+    await withCheckedContinuation { waiters.append($0) }
+  }
+
+  func release() {
+    if waiters.isEmpty { available += 1 } else { waiters.removeFirst().resume() }
   }
 }
 

@@ -139,6 +139,8 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     var request = try request(
       "api/blobs", query: [.init(name: "sha", value: attachment.sha)], method: "POST")
     request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+    // A photo on a weak cellular uplink can sit queued behind others for a while.
+    request.timeoutInterval = 120
     let (responseData, response) = try await session.upload(
       for: request, fromFile: attachment.url, delegate: redirects)
     try check(response, generation: current, data: responseData)
