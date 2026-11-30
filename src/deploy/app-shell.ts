@@ -239,31 +239,16 @@ ${SHARE_JS}
   };
   const loadSnapshotter = () => new Promise((resolve, reject) => {
     const win = app.contentWindow;
-    if (win.__qmAppScreenshot) return resolve(win.__qmAppScreenshot);
+    if (win.__qmAppSnapshot) return resolve(win.__qmAppSnapshot);
     const script = app.contentDocument.createElement("script");
     script.src = "/__claw__/snapshot.js";
-    script.onload = () => win.__qmAppScreenshot ? resolve(win.__qmAppScreenshot) : reject(new Error("the screenshot helper did not load"));
-    script.onerror = () => reject(new Error("the screenshot helper could not load"));
+    script.onload = () => win.__qmAppSnapshot ? resolve(win.__qmAppSnapshot) : reject(new Error("the snapshot helper did not load"));
+    script.onerror = () => reject(new Error("the snapshot helper could not load"));
     (app.contentDocument.head || app.contentDocument.documentElement).append(script);
   });
   const snapshotApp = async (request) => {
-    const page = appPage();
-    const doc = app.contentDocument;
-    if (!page || !doc?.documentElement) return { error: "the app page has not loaded" };
-    const selector = typeof request.selector === "string" && request.selector.trim() ? request.selector.trim() : null;
-    let target;
-    try { target = selector ? doc.querySelector(selector) : doc.documentElement; }
-    catch (error) { return { ...page, error: "invalid selector " + JSON.stringify(selector) + ": " + String(error?.message || error) }; }
-    const win = app.contentWindow;
-    const snapshot = { ...page, viewport: { width: win.innerWidth, height: win.innerHeight }, scroll: { x: Math.round(win.scrollX), y: Math.round(win.scrollY) }, selector, found: Boolean(target) };
-    if (!target) return snapshot;
-    snapshot.text = target.innerText ?? target.textContent ?? "";
-    if (request.html === true) snapshot.html = target.outerHTML;
-    if (request.screenshot === true) {
-      try { snapshot.screenshot = await (await loadSnapshotter())(target); }
-      catch (error) { snapshot.screenshot = { error: String(error?.message || error) }; }
-    }
-    return snapshot;
+    if (!appPage() || !app.contentDocument?.documentElement) return { error: "the app page has not loaded" };
+    return (await loadSnapshotter())({ selector: request.selector, html: request.html, screenshot: request.screenshot });
   };
   setInterval(() => { sync(); tellPage(); }, 500);
   app.addEventListener("load", () => { sync(); tellPage(); });

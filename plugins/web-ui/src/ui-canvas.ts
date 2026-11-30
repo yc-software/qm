@@ -4,8 +4,8 @@ import { api, ApiError, withBase, type CoreSession, type SessionStateEvent } fro
 import type { ConvCtx, Conversation } from "./conv-types.ts";
 import { appState } from "./shell-state.ts";
 import { icon } from "./icons.ts";
-import { reportHandledError } from "./browser-errors.ts";
-import { domScreenshot } from "./dom-screenshot.ts";
+import { reportHandledError, sendOrExplain } from "./browser-errors.ts";
+import { documentSnapshot } from "./dom-snapshot.ts";
 import { errMessage, swallow } from "../../chassis/src/errors.ts";
 
 type Owner = Pick<ConvCtx, "chat" | "composer">;
@@ -55,7 +55,6 @@ declare global {
   }
 }
 
-const SNAPSHOT_BUDGET_BYTES = 700_000;
 const HIDDEN_TAB_DELAY_MS = 1_500;
 const SENT_PREFIX = "[canvas] ";
 
@@ -395,66 +394,13 @@ async function answerObserve(
       method: "POST",
       body: JSON.stringify({ snapshot: body }),
     });
-  const answered = (error: unknown) => error instanceof ApiError && error.status === 404;
-  await post(snapshot)
-    .catch((error: unknown) => {
-      if (answered(error)) return;
-      reportHandledError("ui_observe_deliver", error);
-      return post({ error: `the snapshot could not be delivered: ${errMessage(error)}` });
-    })
-    .catch((error: unknown) => {
-      if (!answered(error)) reportHandledError("ui_observe_deliver", error);
-    });
-}
-
-function stylesheetText(): string {
-  const out: string[] = [];
-  for (const sheet of Array.from(document.styleSheets)) {
-    try {
-      out.push(Array.from(sheet.cssRules, (rule) => rule.cssText).join("\n"));
-    } catch {
-      out.push(`/* unreadable stylesheet: ${sheet.href ?? "inline"} */`);
-    }
-  }
-  return out.join("\n");
-}
-
-function findTarget(selector: string | undefined): Element | null {
-  return selector ? document.querySelector(selector) : document.documentElement;
-}
-
-function serializeWithShadow(el: Element): string {
-  const withShadow = el as Element & { getHTML?: (o: { serializableShadowRoots: boolean }) => string };
-  if (!withShadow.getHTML) return el.outerHTML;
-  const tag = el.tagName.toLowerCase();
-  const attrs = Array.from(
-    el.attributes,
-    (a) => ` ${a.name}="${a.value.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}"`,
-  ).join("");
-  return `<${tag}${attrs}>${withShadow.getHTML({ serializableShadowRoots: true })}</${tag}>`;
-}
-
-const byteLength = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length;
-
-export function fitSnapshot(
-  snapshot: Record<string, unknown>,
-  budget = SNAPSHOT_BUDGET_BYTES,
-): Record<string, unknown> {
-  const out = { ...snapshot };
-  const truncated: string[] = [];
-  for (const field of ["html", "css", "sessions", "screenshot"]) {
-    const over = byteLength({ ...out, truncated: [...truncated, field] }) - budget;
-    if (over <= 0) break;
-    const value = out[field];
-    if (value === undefined) continue;
-    truncated.push(field);
-    if (typeof value === "string" && field !== "screenshot") {
-      out[field] = value.slice(0, Math.max(0, value.length - over));
-      while (byteLength({ ...out, truncated }) > budget && (out[field] as string).length)
-        out[field] = (out[field] as string).slice(0, Math.floor((out[field] as string).length * 0.9));
-    } else delete out[field];
-  }
-  return truncated.length ? { ...out, truncated } : out;
+  await sendOrExplain(
+    post,
+    snapshot,
+    (error) => ({ error: `the snapshot could not be delivered: ${errMessage(error)}` }),
+    "ui_observe_deliver",
+    (error) => error instanceof ApiError && error.status === 404,
+  );
 }
 
 async function buildSnapshot(
@@ -462,41 +408,38 @@ async function buildSnapshot(
   conversations: Conversation[],
   sessions: CoreSession[],
 ): Promise<Record<string, unknown>> {
-  const target = findTarget(signal.selector);
-  const shot = signal.screenshot && target instanceof HTMLElement ? await domScreenshot(target) : undefined;
-  return fitSnapshot({
-    url: location.href,
-    title: document.title,
-    at: Date.now(),
-    viewport: { width: innerWidth, height: innerHeight, devicePixelRatio },
-    visibility: document.visibilityState,
-    focused: document.hasFocus(),
-    view: appState.currentView,
-    panes: conversations.map((conv) => {
-      const rect = conv.state.host?.getBoundingClientRect();
-      return {
-        sessionId: conv.state.sessionId,
-        threadRef: conv.state.threadRef,
-        scopeId: conv.state.scopeId,
-        context: conv.state.contextName,
-        attached: Boolean(conv.state.host?.isConnected),
-        streaming: Boolean(conv.state.agent?.state.isStreaming),
-        rect: rect ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : null,
-      };
-    }),
-    canvases: [...panels.values()].map((p) => ({
-      sessionId: p.sessionId,
-      rev: p.canvas?.rev ?? null,
-      pinned: p.canvas?.pinned ?? false,
-      attached: p.el.isConnected,
-      expanded: p.expanded,
-    })),
-    selector: signal.selector ?? null,
-    found: target !== null,
-    html: target ? serializeWithShadow(target) : null,
-    ...(signal.css ? { css: stylesheetText() } : {}),
-    ...(shot ? { screenshot: shot } : {}),
-    canvasErrors: [...canvasErrors],
-    sessions,
-  });
+  return documentSnapshot(
+    {
+      html: true,
+      ...(signal.selector ? { selector: signal.selector } : {}),
+      css: signal.css,
+      screenshot: signal.screenshot,
+    },
+    {
+      visibility: document.visibilityState,
+      focused: document.hasFocus(),
+      view: appState.currentView,
+      panes: conversations.map((conv) => {
+        const rect = conv.state.host?.getBoundingClientRect();
+        return {
+          sessionId: conv.state.sessionId,
+          threadRef: conv.state.threadRef,
+          scopeId: conv.state.scopeId,
+          context: conv.state.contextName,
+          attached: Boolean(conv.state.host?.isConnected),
+          streaming: Boolean(conv.state.agent?.state.isStreaming),
+          rect: rect ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : null,
+        };
+      }),
+      canvases: [...panels.values()].map((p) => ({
+        sessionId: p.sessionId,
+        rev: p.canvas?.rev ?? null,
+        pinned: p.canvas?.pinned ?? false,
+        attached: p.el.isConnected,
+        expanded: p.expanded,
+      })),
+      canvasErrors: [...canvasErrors],
+      sessions,
+    },
+  );
 }

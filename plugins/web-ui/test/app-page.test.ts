@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { JSDOM, type DOMWindow } from "jsdom";
 import { appShellHtml } from "../../../src/deploy/app-shell.ts";
 import type { RunActivityEntry } from "../src/items.ts";
@@ -26,8 +27,23 @@ test("the app bar tells only its chat which page the app is on and snapshots tha
   win.fetch = (async () => ({ ok: false })) as unknown as typeof win.fetch;
   const page = new JSDOM(
     "<!doctype html><title>Board</title><body><h1>Cards</h1><ul id=list><li>Ship it</li></ul></body>",
-    { url: `${APP}/board?team=a#/cards/7` },
+    { url: `${APP}/board?team=a#/cards/7`, runScripts: "outside-only" },
   ).window;
+  Object.defineProperty(page.HTMLElement.prototype, "innerText", {
+    get(this: HTMLElement) {
+      return this.textContent;
+    },
+  });
+  page.document.createElement = ((create) =>
+    function (this: Document, tag: string) {
+      const el = create.call(this, tag);
+      if (tag === "script")
+        queueMicrotask(() => {
+          page.eval(readFileSync(new URL("../../../src/deploy/vendor/app-snapshot.js", import.meta.url), "utf8"));
+          el.dispatchEvent(new page.Event("load"));
+        });
+      return el;
+    })(page.document.createElement) as typeof page.document.createElement;
   const app = win.document.querySelector<HTMLIFrameElement>("#app")!;
   Object.defineProperty(app, "contentWindow", { get: () => page });
   Object.defineProperty(app, "contentDocument", { get: () => page.document });
@@ -62,12 +78,12 @@ test("the app bar tells only its chat which page the app is on and snapshots tha
   await until(() => told.filter((m) => m.data.type === "qm:app-snapshot").length === 3);
   const snap = (id: string) =>
     told.find((m) => m.data.type === "qm:app-snapshot" && m.data.id === id)!.data.snapshot as Record<string, unknown>;
-  assert.equal(snap("a").url, "/board?team=a#/cards/7");
+  assert.equal(snap("a").url, `${APP}/board?team=a#/cards/7`);
   assert.equal(snap("a").title, "Board");
   assert.match(String(snap("a").text), /Cards[\s\S]*Ship it/);
   assert.equal(snap("a").html, undefined, "HTML only when asked");
   assert.equal(snap("b").html, '<ul id="list"><li>Ship it</li></ul>');
-  assert.match(String(snap("c").error), /invalid selector/);
+  assert.match(String(snap("c").error), /selector/i);
 });
 
 test("the drawer chat sends the app page and page tool with app turns and answers the tool from the app bar", async (t) => {

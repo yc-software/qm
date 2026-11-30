@@ -1,4 +1,4 @@
-import { reportHandledError } from "./browser-errors.ts";
+import { sendOrExplain } from "./browser-errors.ts";
 import { errMessage } from "../../chassis/src/errors.ts";
 import { activityItems, type RunActivityEntry } from "./items.ts";
 import { appState } from "./shell-state.ts";
@@ -140,13 +140,13 @@ export function answerAppPageCalls(
     const args =
       item.body.args && typeof item.body.args === "object" ? (item.body.args as Record<string, unknown>) : {};
     const answer = (result: ClientResult) => post(path, { kind: "client_result", callId: item.callId, result });
-    void requestSnapshot(args)
-      .then((snapshot) =>
-        answer(appPageResult(snapshot)).catch((error: unknown) => {
-          reportHandledError("app_page_deliver", error);
-          return answer({ content: `the page snapshot could not be delivered: ${errMessage(error)}`, isError: true });
-        }),
-      )
-      .catch((error: unknown) => reportHandledError("app_page_deliver", error));
+    void requestSnapshot(args).then((snapshot) =>
+      sendOrExplain(
+        answer,
+        appPageResult(snapshot),
+        (error) => ({ content: `the page snapshot could not be delivered: ${errMessage(error)}`, isError: true }),
+        "app_page_deliver",
+      ),
+    );
   }
 }
