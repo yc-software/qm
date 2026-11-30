@@ -1,3 +1,4 @@
+import ImageIO
 import QuickLook
 import UIKit
 import UniformTypeIdentifiers
@@ -211,7 +212,7 @@ final class FilePreviewTests: XCTestCase {
   }
 
   func testOpaquePNGPhotosBecomeJPEGEvenWithinTheSizeLimit() throws {
-    let png = try writeNoisyPNG(width: 1312, height: 1199)
+    let png = try writePhotoLikePNG(width: 1312, height: 1199)
     defer { try? FileManager.default.removeItem(at: png) }
     let compacted = try XCTUnwrap(ImageCompaction.compact(png))
     defer { try? FileManager.default.removeItem(at: compacted) }
@@ -222,25 +223,33 @@ final class FilePreviewTests: XCTestCase {
     XCTAssertEqual([image.width, image.height], [1312, 1199])
   }
 
-  private func writeNoisyPNG(width: Int, height: Int) throws -> URL {
-    let format = UIGraphicsImageRendererFormat()
-    format.scale = 1
-    format.opaque = true
-    let renderer = UIGraphicsImageRenderer(
-      size: CGSize(width: width, height: height), format: format)
+  /// A photo-like PNG: smooth shading with sensor-style grain, which PNG stores poorly.
+  private func writePhotoLikePNG(width: Int, height: Int) throws -> URL {
     var generator = SystemRandomNumberGenerator()
-    let data = renderer.pngData { context in
-      for y in stride(from: 0, to: height, by: 4) {
-        for x in stride(from: 0, to: width, by: 4) {
-          let channel = { CGFloat.random(in: 0...1, using: &generator) }
-          UIColor(red: channel(), green: channel(), blue: channel(), alpha: 1).setFill()
-          context.fill(CGRect(x: x, y: y, width: 4, height: 4))
+    var pixels = [UInt8](repeating: 0, count: width * height * 3)
+    for y in 0..<height {
+      for x in 0..<width {
+        let base = (y * width + x) * 3
+        let shade = [Double(x) / Double(width), Double(y) / Double(height), 0.5]
+        for channel in 0..<3 {
+          let grain = Double.random(in: -0.04...0.04, using: &generator)
+          pixels[base + channel] = UInt8(max(0, min(255, (shade[channel] + grain) * 255)))
         }
       }
     }
+    let provider = try XCTUnwrap(CGDataProvider(data: Data(pixels) as CFData))
+    let image = try XCTUnwrap(
+      CGImage(
+        width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 24,
+        bytesPerRow: width * 3, space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue), provider: provider,
+        decode: nil, shouldInterpolate: false, intent: .defaultIntent))
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(
       UUID().uuidString + ".png")
-    try data.write(to: url)
+    let destination = try XCTUnwrap(
+      CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
+    CGImageDestinationAddImage(destination, image, nil)
+    XCTAssertTrue(CGImageDestinationFinalize(destination))
     return url
   }
 
