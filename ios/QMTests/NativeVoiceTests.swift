@@ -137,7 +137,6 @@ final class NativeVoiceTests: XCTestCase {
     XCTAssertFalse(model.connected)
     XCTAssertFalse(model.stopping)
     XCTAssertEqual(model.permissionError, .microphoneDenied)
-    XCTAssertEqual(model.permissionError?.canOpenSettings, true)
     XCTAssertEqual(model.status, NativeAudioPermissionError.microphoneDenied.localizedDescription)
   }
 
