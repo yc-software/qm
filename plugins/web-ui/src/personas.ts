@@ -22,7 +22,7 @@ import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./icons";
 import { listBackLink, listPageTpl } from "./list-page";
 import { appState } from "./shell-state";
-import { ensureContexts, personalScopeId, scopeGlyph, scopeTitle } from "./contexts";
+import { ensureContexts, loadContexts, personalScopeId, scopeIcon, scopeTitle } from "./contexts";
 import { openSession, renderList, replacePendingSession, startNewChat } from "./sessions";
 import { newChatDraftKey, saveDraft } from "./drafts";
 import { deepLinkPath, UI_BASE } from "./deep-link";
@@ -577,9 +577,7 @@ function channelsSection(persona: PersonaDetail): TemplateResult {
     ? html`<div class="persona-skill-list">
         ${channels.map((grant) =>
           removableRow(
-            html`<span class="persona-channel-glyph"
-              >${icon(scopeGlyph(grant.scopeId, grant.label ?? null), 14)}</span
-            >`,
+            html`<span class="persona-channel-glyph">${scopeIcon(grant.scopeId, grant.label ?? null, 14)}</span>`,
             grantLabel(grant),
             grant.pinned ? `Pinned: QM answers as ${persona.name} here` : "",
             owner ? `Remove ${grantLabel(grant)}` : null,
@@ -598,12 +596,12 @@ function channelsSection(persona: PersonaDetail): TemplateResult {
           ),
         )}
       </div>`
-    : emptyTpl("No channels or groups.");
+    : emptyTpl("No projects or channels.");
   return sectionTpl(
-    "Channels and groups",
-    owner ? rowAction("Add channel", Plus, () => void openGranteePicker(persona.id, "channels")) : nothing,
+    "Projects and channels",
+    owner ? rowAction("Add project or channel", Plus, () => void openGranteePicker(persona.id, "channels")) : nothing,
     html`${list}${flagNote}${granteePickerTpl(persona, "channels")}`,
-    `People in these channels and groups can ask QM to use ${persona.name} in a thread there; they can't edit ${persona.name}. Pin it in one to make every conversation there ${persona.name}; in Slack it posts under its name and icon. Pinned channels and groups share one memory: what QM remembers in one, it recalls wherever ${persona.name} is used.`,
+    `People in these projects and channels can ask QM to use ${persona.name} in a thread there; they can't edit ${persona.name}. Pin it in one to make every conversation there ${persona.name}; in Slack it posts under its name and icon. Pinned projects and channels share one memory: what QM remembers in one, it recalls wherever ${persona.name} is used.`,
   );
 }
 
@@ -689,7 +687,7 @@ async function addGrantee(persona: PersonaDetail, scopeId: string, label: string
     access.some((grant) => grant.scopeId === scopeId) ? access : [...access, { scopeId, role: "read" }],
   );
   if (!added) return;
-  if (picker) Object.assign(picker, { query: "", people: [], channels: [], searched: false, error: "" });
+  if (picker) Object.assign(picker, { query: "", ...emptyResults(), searched: false, error: "" });
   await openPersona(persona.id, `Added ${label}.`);
   focusPicker();
 }
@@ -829,6 +827,33 @@ interface ChannelMatch {
   isPrivate: boolean;
 }
 
+interface RoomMatch {
+  scopeId: string;
+  name: string;
+  label: string;
+  icon: TemplateResult;
+}
+
+async function searchRooms(term: string): Promise<RoomMatch[]> {
+  const lower = term.toLowerCase();
+  const [found, contexts] = await Promise.all([
+    api<{ channels?: ChannelMatch[] }>(`/api/directory/channels?q=${encodeURIComponent(term)}`),
+    loadContexts(),
+  ]);
+  const projects = contexts.flatMap(({ scopeId, project }) =>
+    project?.name.toLowerCase().includes(lower)
+      ? [{ scopeId, name: project.name, label: project.name, icon: scopeIcon(scopeId, null, 15) }]
+      : [],
+  );
+  const channels = (found.channels ?? []).map((channel) => ({
+    scopeId: channel.scopeId,
+    name: channel.name,
+    label: `#${channel.name}`,
+    icon: icon(channel.isPrivate ? Lock : Hash, 15),
+  }));
+  return [...projects, ...channels];
+}
+
 type PickerKind = "people" | "channels";
 
 interface GranteePicker {
@@ -836,11 +861,13 @@ interface GranteePicker {
   kind: PickerKind;
   query: string;
   people: DirectoryMatch[];
-  channels: ChannelMatch[];
+  rooms: RoomMatch[];
   searching: boolean;
   searched: boolean;
   error: string;
 }
+
+const emptyResults = (): Pick<GranteePicker, "people" | "rooms"> => ({ people: [], rooms: [] });
 
 let picker: GranteePicker | null = null;
 let pickerSeq = 0;
@@ -865,7 +892,7 @@ function focusPicker(): void {
 
 async function openGranteePicker(personaId: string, kind: PickerKind): Promise<void> {
   resetPicker();
-  picker = { personaId, kind, query: "", people: [], channels: [], searching: false, searched: false, error: "" };
+  picker = { personaId, kind, query: "", ...emptyResults(), searching: false, searched: false, error: "" };
   const shown = appState.mainEl?.firstElementChild;
   if (shown instanceof HTMLElement && shown.dataset.persona === personaId) redrawDetail();
   else await openPersona(personaId, "", { push: true });
@@ -879,7 +906,7 @@ async function searchGrantees(): Promise<void> {
   const seq = ++pickerSeq;
   const term = current.query.trim();
   Object.assign(current, { searching: Boolean(term), searched: false, error: "" });
-  if (!term) Object.assign(current, { people: [], channels: [] });
+  if (!term) Object.assign(current, emptyResults());
   redrawDetail();
   if (!term) return;
   const q = encodeURIComponent(term);
@@ -887,7 +914,7 @@ async function searchGrantees(): Promise<void> {
     const found =
       current.kind === "people"
         ? { people: (await api<{ matches?: DirectoryMatch[] }>(`/api/directory/resolve?q=${q}`)).matches ?? [] }
-        : { channels: (await api<{ channels?: ChannelMatch[] }>(`/api/directory/channels?q=${q}`)).channels ?? [] };
+        : { rooms: await searchRooms(term) };
     if (seq !== pickerSeq) return;
     Object.assign(current, found, { searched: true });
   } catch (e) {
@@ -903,13 +930,13 @@ function granteePickerTpl(persona: PersonaDetail, kind: PickerKind): TemplateRes
   if (current?.personaId !== persona.id || current.kind !== kind || !canSharePersona(persona.role)) return nothing;
   const granted = new Set(persona.access.map((grant) => grant.scopeId));
   const people = current.people.filter((person) => !granted.has(person.scopeId));
-  const channels = current.channels.filter((channel) => !granted.has(channel.scopeId));
+  const rooms = current.rooms.filter((room) => !granted.has(room.scopeId));
   const orgScope = `org:${appState.me?.org ?? ""}`;
   const saving = busyId !== null;
   let status = current.error;
   if (current.searching) status = "Searching…";
-  else if (!status && current.searched && !people.length && !channels.length)
-    status = kind === "people" ? "No one else matches that." : "No other channels you're in match that.";
+  else if (!status && current.searched && !people.length && !rooms.length)
+    status = kind === "people" ? "No one else matches that." : "No other projects or channels you're in match that.";
   return html`<form
     class="project-member-picker persona-grantee-picker"
     @submit=${(e: SubmitEvent) => {
@@ -917,7 +944,7 @@ function granteePickerTpl(persona: PersonaDetail, kind: PickerKind): TemplateRes
       void searchGrantees();
     }}
   >
-    <label for="persona-grantee-search">${kind === "people" ? "Add people" : "Add a Slack channel"}</label>
+    <label for="persona-grantee-search">${kind === "people" ? "Add people" : "Add a project or channel"}</label>
     <div class="project-member-search-row">
       ${icon(Search, 16)}
       <input
@@ -925,7 +952,7 @@ function granteePickerTpl(persona: PersonaDetail, kind: PickerKind): TemplateRes
         name="query"
         type="search"
         autocomplete="off"
-        placeholder=${kind === "people" ? "Search by name or handle" : "Search channels you're in"}
+        placeholder=${kind === "people" ? "Search by name or handle" : "Search projects and channels you're in"}
         .value=${live(current.query)}
         ?disabled=${saving}
         @input=${(e: Event) => {
@@ -952,16 +979,16 @@ function granteePickerTpl(persona: PersonaDetail, kind: PickerKind): TemplateRes
       kind === "people"
         ? peopleResults(people, saving, (person) => void addGrantee(persona, person.scopeId, person.displayName))
         : html`<div class="project-member-results">
-            ${channels.map(
-              (channel) =>
+            ${rooms.map(
+              (room) =>
                 html`<button
                   class="project-member-result"
                   type="button"
                   ?disabled=${saving}
-                  @click=${() => void addGrantee(persona, channel.scopeId, `#${channel.name}`)}
+                  @click=${() => void addGrantee(persona, room.scopeId, room.label)}
                 >
-                  <span class="persona-channel-glyph">${icon(channel.isPrivate ? Lock : Hash, 15)}</span>
-                  <span class="project-member-name" dir="auto">${channel.name}</span>${icon(Plus, 15)}
+                  <span class="persona-channel-glyph">${room.icon}</span>
+                  <span class="project-member-name" dir="auto">${room.name}</span>${icon(Plus, 15)}
                 </button>`,
             )}
           </div>`

@@ -225,14 +225,12 @@ function contextMeta(c: CoreContext): { title: string; sub: string; glyph: IconN
   };
 }
 
+export function loadContexts(): Promise<CoreContext[]> {
+  return contextsState.loaded ? Promise.resolve(contextsState.list) : fetchContexts();
+}
+
 export async function ensureContexts(force = false): Promise<CoreContext[]> {
-  if (contextsState.loaded && !force) return contextsState.list;
-  try {
-    await fetchContexts();
-  } catch {
-    void 0;
-  }
-  return contextsState.list;
+  return (force ? fetchContexts() : loadContexts()).catch(() => contextsState.list);
 }
 
 export function personalScopeId(): string | null {
@@ -269,6 +267,11 @@ export function scopeTitle(scopeId: string | null, fallbackName?: string | null)
 
 export function scopeGlyph(scopeId: string | null, fallbackName?: string | null): IconNode {
   return metaForScope(scopeId, fallbackName).glyph;
+}
+
+export function scopeIcon(scopeId: string, fallbackName: string | null, size: number): TemplateResult {
+  const project = contextsState.list.find((c) => c.scopeId === scopeId)?.project;
+  return projectIconTpl(project?.icon, size) ?? icon(scopeGlyph(scopeId, fallbackName), size);
 }
 
 export function scopeChip(scopeId: string | null, fallbackName?: string | null): TemplateResult {
