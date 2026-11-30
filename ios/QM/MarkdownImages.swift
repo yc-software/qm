@@ -70,7 +70,9 @@ struct WorkspaceMarkdownImage: View {
     if let url, let path = MarkdownImageResource.path(url, baseURL: client.baseURL, files: files) {
       let key = InlineImageCache.key(
         baseURL: client.baseURL, path: path, maximumPixels: maximumPixels)
-      _image = State(initialValue: InlineImageCache.image(key))
+      _image = State(
+        initialValue: InlineImageCache.image(key)
+          ?? (files.count == 1 ? SentImageCache.image(named: files[0].name) : nil))
     }
   }
 
@@ -263,6 +265,56 @@ struct DraftImageThumbnail: View {
   }
 }
 
+/// Photos this device just sent, decoded from the local copy, so the sent message shows them
+/// at once instead of waiting for the server to return the file and then downloading it.
+/// Keyed by file name and honoured only for a few minutes, so a later file that happens to
+/// share a name (two "Pasted image.png"s) can't borrow an older image for long.
+enum SentImageCache {
+  static let maximumPixels = 1200
+  static let lifetime: TimeInterval = 10 * 60
+
+  private final class Entry: @unchecked Sendable {
+    let image: CGImage
+    let sentAt = Date()
+    init(_ image: CGImage) { self.image = image }
+  }
+
+  nonisolated(unsafe) private static let memory = NSCache<NSString, Entry>()
+
+  static func image(named name: String?) -> CGImage? {
+    guard let name, let entry = memory.object(forKey: name as NSString) else { return nil }
+    guard Date().timeIntervalSince(entry.sentAt) < lifetime else {
+      memory.removeObject(forKey: name as NSString)
+      return nil
+    }
+    return entry.image
+  }
+
+  /// Decodes the composer's image attachments from the local attachment cache, off the main
+  /// thread. Attachments that aren't images or have no local copy are skipped.
+  static func store(_ attachments: [UploadAttachment], account: String) async {
+    let images = attachments.filter { $0.mimetype.hasPrefix("image/") && $0.localSHA != nil }
+    guard !images.isEmpty else { return }
+    await Task.detached(priority: .userInitiated) {
+      for attachment in images {
+        guard let sha = attachment.localSHA else { continue }
+        do {
+          let prepared = try AttachmentCache.read(account: account, sha: sha)
+          let image = try withExtendedLifetime(prepared) {
+            try MarkdownImageResource.thumbnail(
+              contentsOf: prepared.url, maximumPixels: maximumPixels)
+          }
+          memory.setObject(Entry(image), forKey: attachment.name as NSString)
+        } catch {
+          Log.images.failure("Decoding sent photo", error)
+        }
+      }
+    }.value
+  }
+
+  static func clear() { memory.removeAllObjects() }
+}
+
 /// Sendable wrapper so decoded images can cross from background decoding to the view.
 final class DecodedImage: @unchecked Sendable {
   let image: CGImage
@@ -371,7 +423,13 @@ struct AttachmentImageGrid: View {
     let file = files[index]
     let url = FilePreviewResource.path(for: file.artifactId).map { client.url($0) }
     return Group {
-      if url == nil {
+      if url == nil, let sent = SentImageCache.image(named: file.name) {
+        // Just sent from this device: the local copy until the server returns the file.
+        Color.clear.overlay {
+          Image(sent, scale: 1, label: Text("Image")).resizable().scaledToFill()
+        }
+        .clipped()
+      } else if url == nil {
         // Just sent: the server hasn't returned the file yet.
         UploadingImageTile(phase: Double(index), cornerRadius: 0)
       } else {

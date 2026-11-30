@@ -25,7 +25,14 @@ struct FileAttachmentView: View {
   }
 
   var body: some View {
-    if Self.isPendingImage(file) {
+    if Self.isPendingImage(file), let sent = SentImageCache.image(named: file.name) {
+      // Just sent from this device: the local copy until the server returns the file.
+      Image(sent, scale: 1, label: Text(file.name ?? "Image")).resizable()
+        .aspectRatio(CGFloat(sent.width) / CGFloat(sent.height), contentMode: .fit)
+        .frame(maxWidth: 280, maxHeight: 360, alignment: .leading)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .frame(maxWidth: .infinity, alignment: .leading)
+    } else if Self.isPendingImage(file) {
       UploadingImageTile()
         .frame(width: 220, height: 220)
         .frame(maxWidth: .infinity, alignment: .leading)

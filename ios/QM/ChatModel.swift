@@ -551,6 +551,7 @@ final class ChatModel {
         body.merge(runtime.turnOptions) { _, selected in selected }
       }
       pending = submission
+      await SentImageCache.store(staged, account: attachmentAccount)
       let result: Submission = try await client.fetch("api/turn", body: body)
       if result.runId == nil, result.status == "pending_approval" {
         approvals = result.pendingApprovals ?? approvals

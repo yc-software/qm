@@ -148,6 +148,7 @@ struct DraftStore {
         }
       }
       InlineImageCache.clear()
+      SentImageCache.clear()
       do {
         try AttachmentCache.removeAccount(account: account)
       } catch {
