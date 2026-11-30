@@ -140,9 +140,11 @@ keep their shape:
 | A person, in a thread                   | The shared bot, where that thread is                                                          |
 | A DM                                    | A persona's app when the DM is its own. A persona's new message elsewhere moves to its own DM |
 | A DM, continuing its own conversation   | The app the DM belongs to                                                                     |
-| A channel or group DM                   | The persona's app when it is a member, otherwise the shared bot wearing the persona           |
+| A channel or group DM                   | The persona's app when it is a member, otherwise the app the room belongs to                  |
 | A thread reply, reaction or pin         | Whichever app the conversation belongs to. It never moves                                     |
 | An edit or delete of an earlier message | The persona's app only when it wrote that message                                             |
+
+A channel belongs to a persona's app only while the shared bot has not seen a message in it.
 
 The persona's app joins a channel without the welcome message or pinned header. When it shares
 a channel with another of the deployment's bots, each counts the other's posts as the

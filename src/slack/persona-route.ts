@@ -19,7 +19,7 @@ export function createPersonaRoute(deps: {
     if (type === "principal") return threadTs ? d : via(own);
     const { channel } = parseDeliveryTarget(target);
     const direct = channel.startsWith("D");
-    const holder = direct ? await core.conversationAccount?.(channel) : undefined;
+    const holder = await core.conversationAccount?.(channel);
     const stays = holder && deps.personaApp(holder) ? via(holder) : d;
     const app = own && own !== holder ? clientFor(own) : undefined;
     const continues = d.provenance?.sourceThreadRef === dmThreadRef(channel);

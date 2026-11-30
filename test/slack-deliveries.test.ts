@@ -325,6 +325,8 @@ test("a persona's own Slack app posts what names no app, wherever that app can p
     [{ target: "C1" }, { member: true }, ["persona:a", "C1", undefined]],
     [{ target: "C1" }, {}, ["default", "C1", "Ada"]],
     [{ target: "C1:1.2" }, { member: true }, ["default", "C1", "Ada"]],
+    [{ target: "C1:1.2" }, { holder: "persona:a" }, ["persona:a", "C1", undefined]],
+    [{ target: "C1", persona: undefined }, { holder: "persona:a" }, ["persona:a", "C1", undefined]],
     [{ target: "C1", edit: { messageTs: "9.1" } }, wrote("BADA"), ["persona:a", "C1", undefined]],
     [{ target: "C1", edit: { messageTs: "9.1" } }, wrote("BQM"), ["default", "C1", "Ada"]],
     [{ target: "D9" }, {}, ["persona:a", "C1", undefined]],
