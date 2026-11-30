@@ -1,7 +1,6 @@
 import { html, type TemplateResult } from "lit";
 import { LayoutGrid, List, type IconNode } from "lucide";
 import { icon } from "./icons";
-import { tip } from "./tooltip";
 
 export type ListLayout = "list" | "grid";
 
@@ -28,7 +27,6 @@ export function listLayoutToggle(layout: ListLayout, onChange: (layout: ListLayo
       type="button"
       aria-label=${label}
       aria-pressed=${layout === value ? "true" : "false"}
-      ${tip(label)}
       @click=${() => layout !== value && onChange(value)}
     >
       ${icon(glyph, 16)}

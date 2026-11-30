@@ -6628,6 +6628,13 @@ a.connector-widget:focus-visible {
   align-items: center;
   gap: 2px;
 }
+.list-layout-toggle .icon-btn:focus:not(:focus-visible) {
+  outline: none;
+}
+.list-layout-toggle .icon-btn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
 .list-select {
   display: inline-flex;
   flex-direction: column;
