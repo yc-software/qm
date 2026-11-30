@@ -692,9 +692,12 @@ struct PendingUpload: Identifiable {
 /// pixels past that are uploaded only to be thrown away; 1568 px also covers the largest inline
 /// render (360 pt at 3x). A photo over that size, or in a format the server can't read (HEIC),
 /// is re-encoded as a JPEG at `quality`, which brings a 4–8 MB camera photo to a few hundred KB.
-/// Screenshots follow the same rule, so the model reads them exactly as sharp as before.
-/// Images with transparency stay PNG; GIFs, multi-frame images and files picked from Files are
-/// left alone. Location and other metadata are not copied.
+/// It runs for everything picked from the photo library or the camera (photos, screenshots,
+/// saved images) and every pasted or dropped image; files picked from Files are left alone, as
+/// are GIFs and multi-frame images. Screenshots follow the same rule: a 13 pt text screenshot
+/// shrunk to 1568 px and saved at libjpeg quality 80, a notch below `quality`, was transcribed
+/// word for word (200 of 200) by the model, the same as the lossless PNG. Images with
+/// transparency stay PNG. Location and other metadata are not copied.
 enum ImageCompaction {
   static let maximumPixels = 1568
   /// ImageIO's JPEG quality. At 0.5 its quantization tables (6 to 18 for luminance, measured)
