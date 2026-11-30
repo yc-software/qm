@@ -223,15 +223,14 @@ ${SHARE_JS}
     } catch {}
   };
   const appPage = () => {
-    try {
-      const loc = app.contentWindow.location;
-      if (loc.href === "about:blank") return null;
-      return { url: loc.pathname + loc.search + loc.hash, title: app.contentDocument?.title || "" };
-    } catch { return null; }
+    const loc = app.contentWindow.location;
+    if (loc.href === "about:blank") return null;
+    return { url: loc.pathname + loc.search + loc.hash, title: app.contentDocument?.title || "" };
   };
   let toldPage = "";
   const tellPage = (force) => {
-    const page = appPage();
+    let page = null;
+    try { page = appPage(); } catch {}
     if (!page || bare) return;
     const told = JSON.stringify(page);
     if (!force && told === toldPage) return;
@@ -254,7 +253,7 @@ ${SHARE_JS}
     const selector = typeof request.selector === "string" && request.selector.trim() ? request.selector.trim() : null;
     let target;
     try { target = selector ? doc.querySelector(selector) : doc.documentElement; }
-    catch { return { ...page, error: "invalid selector " + JSON.stringify(selector) }; }
+    catch (error) { return { ...page, error: "invalid selector " + JSON.stringify(selector) + ": " + String(error?.message || error) }; }
     const win = app.contentWindow;
     const snapshot = { ...page, viewport: { width: win.innerWidth, height: win.innerHeight }, scroll: { x: Math.round(win.scrollX), y: Math.round(win.scrollY) }, selector, found: Boolean(target) };
     if (!target) return snapshot;

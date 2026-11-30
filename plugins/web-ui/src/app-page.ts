@@ -1,8 +1,11 @@
 import { reportHandledError } from "./browser-errors.ts";
 import { errMessage } from "../../chassis/src/errors.ts";
 import { activityItems, type RunActivityEntry } from "./items.ts";
+import { appState } from "./shell-state.ts";
+import { appEditSlug } from "../../chassis/src/app-edit.ts";
 
 const APP_PAGE_TOOL = "ui__app_page";
+const SURFACE_STATE_MAX = 20_000;
 
 interface AppPage {
   url: string;
@@ -33,7 +36,6 @@ const appPageTool = {
       },
     },
   },
-  timeoutMs: 20_000,
 };
 
 let drawer: Drawer | null = null;
@@ -69,8 +71,18 @@ export function watchAppPage(slug: string): void {
 }
 
 export function appPageTurnFields(threadRef: string): Record<string, unknown> {
-  if (!drawer?.shell || !threadRef.endsWith(`:app-edit:${drawer.slug}`)) return {};
-  return { clientTools: [appPageTool], ...(drawer.page ? { appPage: drawer.page } : {}) };
+  if (!drawer?.shell || appEditSlug(threadRef, appState.me?.user) !== drawer.slug) return {};
+  const page = drawer.page;
+  return {
+    clientTools: [appPageTool],
+    surfaceBriefing: {
+      name: "App drawer",
+      instructions: `The person has this app open beside the chat. To see what is on its page (text, HTML or a screenshot), call ${APP_PAGE_TOOL}; do not ask them to paste the URL or describe the screen.`,
+      ...(page
+        ? { state: `Page: ${page.url}${page.title ? `\nTitle: ${page.title}` : ""}`.slice(0, SURFACE_STATE_MAX) }
+        : {}),
+    },
+  };
 }
 
 function requestSnapshot(args: Record<string, unknown>): Promise<Snapshot> {

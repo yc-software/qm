@@ -138,7 +138,7 @@ function harness(opts: { liveEdits?: boolean } = {}) {
   return { deploy, deployStore, publish, chat, writes, placed, audited };
 }
 
-test("an app edit chat keeps the page's own client tools beside its few tools", () => {
+test("an app edit chat offers the app page tool beside its few tools, and no other client tool", () => {
   const page = {
     name: "ui__app_page",
     description: "Look at the app page",
@@ -148,6 +148,11 @@ test("an app edit chat keeps the page's own client tools beside its few tools", 
   assert.ok(offered.includes("ui__app_page"), "the page tool is offered");
   assert.ok(offered.includes("app_files"));
   assert.ok(!offered.includes("memory") && !offered.includes("cron"), "the app edit allowlist still applies");
+  const other = { ...page, name: "ui__scroll" };
+  assert.ok(
+    !harness().chat("notes", OWNER, 4096, [other]).offered.includes("ui__scroll"),
+    "other client tools stay out",
+  );
 });
 
 test("replacements across two files are one save of only those files, and later reads and edits build on it", async () => {

@@ -80,6 +80,10 @@ test("the drawer chat sends the app page and page tool with app turns and answer
   (globalThis as { window?: unknown }).window = frame;
   t.after(() => ((globalThis as { window?: unknown }).window = previous));
   const { watchAppPage, appPageTurnFields, answerAppPageCalls, appPageResult } = await import("../src/app-page.ts");
+  const { appState } = await import("../src/shell-state.ts");
+  const me = appState.me;
+  appState.me = { ...me, user: "alice" } as typeof appState.me;
+  t.after(() => (appState.me = me));
   const fromShell = (data: Record<string, unknown>, origin = APP) =>
     frame.dispatchEvent(new frame.MessageEvent("message", { origin, source: dom.window as unknown as Window, data }));
 
@@ -91,16 +95,18 @@ test("the drawer chat sends the app page and page tool with app turns and answer
   assert.deepEqual(appPageTurnFields("web:alice:app-edit:demo"), {});
   fromShell({ type: "qm:app-page", url: "/board#/cards/7", title: "Board" });
   const fields = appPageTurnFields("web:alice:app-edit:demo") as {
-    appPage: unknown;
+    surfaceBriefing: { name: string; state: string; instructions: string };
     clientTools: Array<{ name: string }>;
   };
-  assert.deepEqual(fields.appPage, { url: "/board#/cards/7", title: "Board" });
+  assert.equal(fields.surfaceBriefing.state, "Page: /board#/cards/7\nTitle: Board");
+  assert.match(fields.surfaceBriefing.instructions, /call ui__app_page/);
   assert.deepEqual(
     fields.clientTools.map((tool) => tool.name),
     ["ui__app_page"],
   );
   assert.deepEqual(appPageTurnFields("web:alice:app-edit:other"), {});
   assert.deepEqual(appPageTurnFields("web:alice:default"), {});
+  assert.deepEqual(appPageTurnFields("web:bob:app-edit:demo"), {}, "only the signed-in person's own app thread");
 
   const posted: Array<{ path: string; body: { callId: string; result: { content: string; images?: unknown[] } } }> = [];
   const post = async (path: string, body: unknown) => void posted.push({ path, body: body as never });
