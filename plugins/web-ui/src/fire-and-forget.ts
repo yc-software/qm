@@ -21,13 +21,13 @@ export function freshThreadRef(): string {
   return `web:${appState.me?.user ?? "anon"}:${crypto.randomUUID()}`;
 }
 
-export function sentAt(left: number, top: number, centered = false): void {
+export function sentAt(x: number, y: number, side: "above" | "beside"): void {
   const chip = document.createElement("div");
-  chip.className = centered ? "fire-sent centered" : "fire-sent";
+  chip.className = `fire-sent ${side}`;
   chip.setAttribute("role", "status");
   render(html`${icon(Check, 13)}<span>Sent</span>`, chip);
-  chip.style.left = `${left}px`;
-  chip.style.top = `${top}px`;
+  chip.style.left = `${x}px`;
+  chip.style.top = `${y}px`;
   document.body.appendChild(chip);
   setTimeout(() => chip.remove(), 2000);
 }
@@ -35,7 +35,7 @@ export function sentAt(left: number, top: number, centered = false): void {
 export function sentFrom(anchor: HTMLElement | null): void {
   if (!anchor?.isConnected) return;
   const rect = anchor.getBoundingClientRect();
-  sentAt(rect.left + rect.width / 2, rect.top - 8, true);
+  sentAt(rect.left + rect.width / 2, rect.top - 8, "above");
 }
 
 export function launchFrom(button: HTMLElement | null): void {

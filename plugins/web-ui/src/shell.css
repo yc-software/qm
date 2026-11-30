@@ -433,38 +433,38 @@ html:not([data-qm-desktop="darwin"]) .layout.sidebar-closed .history-nav {
   font-size: var(--font-12-5);
   color: var(--muted-foreground);
 }
+.main {
+  transition: opacity 140ms ease;
+}
+.main.quick-fire-behind {
+  opacity: 0.5;
+}
 .quick-fire {
-  --quick-fire-line: color-mix(in srgb, var(--foreground) 10%, transparent);
   position: fixed;
   z-index: 1000;
-  overflow: hidden;
-  border: 1px solid var(--quick-fire-line);
-  border-radius: 14px;
-  background: var(--popover, var(--background));
+  box-sizing: border-box;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  background: var(--background);
   color: var(--foreground);
-  box-shadow:
-    0 2px 6px rgb(0 0 0 / 0.06),
-    0 18px 44px rgb(0 0 0 / 0.16);
-  transform-origin: left top;
+  box-shadow: var(--chat-surface-shadow);
+  transform-origin: left center;
   animation: quick-fire-in 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 .dark .quick-fire {
+  border-color: color-mix(in srgb, var(--foreground) 16%, transparent);
+  background: var(--popover);
   box-shadow:
-    0 2px 6px rgb(0 0 0 / 0.3),
-    0 18px 48px rgb(0 0 0 / 0.55);
-}
-.quick-fire-entry {
-  display: flex;
-  align-items: flex-end;
-  gap: 10px;
-  padding: 12px 12px 12px 16px;
-  cursor: text;
+    0 2px 5px rgb(0 0 0 / 0.3),
+    0 12px 32px rgb(0 0 0 / 0.5);
 }
 .quick-fire textarea {
-  flex: 1;
-  min-width: 0;
-  max-height: 176px;
-  padding: 4px 0;
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  max-height: 180px;
+  padding: 7px 8px 8px;
   border: 0;
   outline: 0;
   resize: none;
@@ -472,47 +472,31 @@ html:not([data-qm-desktop="darwin"]) .layout.sidebar-closed .history-nav {
   color: inherit;
   font: inherit;
   font-size: var(--font-15);
-  line-height: 22px;
+  line-height: 1.5;
 }
 .quick-fire textarea::placeholder {
   color: var(--muted-foreground);
-}
-.quick-fire .send-btn {
-  width: 30px;
-  height: 30px;
-  flex-shrink: 0;
-}
-.quick-fire.sending .send-btn {
-  opacity: 0.6;
 }
 .quick-fire-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 7px 12px 7px 16px;
-  border-top: 1px solid var(--quick-fire-line);
-  background: color-mix(in srgb, var(--foreground) 3%, transparent);
+  padding-left: 8px;
+}
+.quick-fire-note {
+  min-width: 0;
   font-size: 12px;
   color: var(--muted-foreground);
 }
 .quick-fire-note.error {
   color: var(--destructive);
 }
-.quick-fire-foot kbd {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  box-sizing: border-box;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 4px;
-  border: 1px solid var(--quick-fire-line);
-  border-radius: 5px;
-  background: var(--popover, var(--background));
-  font: inherit;
-  font-size: 11px;
-  line-height: 1;
+.quick-fire .send-btn {
+  flex-shrink: 0;
+}
+.quick-fire.sending .send-btn {
+  opacity: 0.6;
 }
 @keyframes quick-fire-in {
   from {
@@ -521,6 +505,7 @@ html:not([data-qm-desktop="darwin"]) .layout.sidebar-closed .history-nav {
   }
 }
 .fire-hint .icon {
+  display: inline-block;
   margin-right: 4px;
   vertical-align: -2px;
 }
@@ -544,17 +529,27 @@ html:not([data-qm-desktop="darwin"]) .layout.sidebar-closed .history-nav {
   align-items: center;
   gap: 5px;
   padding: 4px 10px 4px 8px;
+  border: 1px solid var(--border);
   border-radius: 999px;
-  background: var(--foreground);
-  color: var(--background);
+  background: var(--popover, var(--background));
+  color: var(--foreground);
   font-size: var(--font-12-5);
   font-weight: 500;
-  box-shadow: 0 4px 14px rgb(0 0 0 / 0.18);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.08);
   pointer-events: none;
   animation: fire-sent 2s ease-out both;
 }
-.fire-sent.centered {
+.dark .fire-sent {
+  border-color: color-mix(in srgb, var(--foreground) 16%, transparent);
+}
+.fire-sent .icon {
+  color: var(--muted-foreground);
+}
+.fire-sent.above {
   translate: -50% -100%;
+}
+.fire-sent.beside {
+  translate: 0 -50%;
 }
 @keyframes fire-sent {
   0% {
@@ -591,6 +586,9 @@ html:not([data-qm-desktop="darwin"]) .layout.sidebar-closed .history-nav {
   .send-btn.fire-btn,
   .quick-fire {
     animation: none;
+  }
+  .main {
+    transition: none;
   }
 }
 a.navrow,

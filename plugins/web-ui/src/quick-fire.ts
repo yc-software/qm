@@ -7,13 +7,25 @@ import { icon } from "./icons";
 const WIDTH = 480;
 const NOTE = "Runs without asking. You hear back only if it's blocked.";
 
-let open: { panel: HTMLElement; anchor: HTMLElement; onToggle: (open: boolean) => void } | null = null;
+interface OpenPanel {
+  panel: HTMLElement;
+  anchor: HTMLElement;
+  rowLine: number;
+  onToggle: (open: boolean) => void;
+}
+
+let open: OpenPanel | null = null;
+
+function stepBack(on: boolean): void {
+  document.getElementById("main")?.classList.toggle("quick-fire-behind", on);
+}
 
 export function closeQuickFire(): void {
   if (!open) return;
   const { panel, onToggle } = open;
   open = null;
   panel.remove();
+  stepBack(false);
   document.removeEventListener("pointerdown", onOutside, true);
   document.removeEventListener("keydown", onEscape, true);
   window.removeEventListener("resize", closeQuickFire);
@@ -31,28 +43,33 @@ function onEscape(event: KeyboardEvent): void {
   closeQuickFire();
 }
 
-function place(panel: HTMLElement, anchor: HTMLElement): void {
+function place(panel: HTMLElement, anchor: HTMLElement): number {
   const row = anchor.getBoundingClientRect();
-  const nav = (anchor.closest(".new-chat-nav") ?? anchor).getBoundingClientRect();
+  const rowLine = row.top + row.height / 2;
+  const edge = (anchor.closest(".sidebar") ?? anchor).getBoundingClientRect().right;
   const width = Math.min(WIDTH, window.innerWidth - 24);
-  const beside = nav.right + 14 + width <= window.innerWidth - 12;
+  const beside = edge + 12 + width <= window.innerWidth - 12;
+  const input = panel.querySelector("textarea")!;
+  const firstLine = input.offsetTop + input.offsetHeight / 2;
   panel.style.width = `${width}px`;
-  panel.style.left = `${beside ? nav.right + 14 : 12}px`;
-  panel.style.top = `${beside ? row.top - 6 : row.bottom + 8}px`;
+  panel.style.left = `${beside ? edge + 12 : 12}px`;
+  panel.style.top = `${beside ? Math.max(12, rowLine - firstLine) : row.bottom + 8}px`;
+  return rowLine;
 }
 
 async function fire(panel: HTMLElement): Promise<void> {
   const input = panel.querySelector("textarea")!;
   const text = input.value.trim();
   if (!text || panel.classList.contains("sending")) return;
-  const { left, top } = panel.getBoundingClientRect();
+  const left = panel.getBoundingClientRect().left;
+  const rowLine = open?.rowLine ?? 0;
   panel.classList.add("sending");
   input.readOnly = true;
   launchFrom(panel.querySelector<HTMLElement>(".send-btn"));
   try {
     await fireTurn(freshThreadRef(), text);
     if (open?.panel === panel) closeQuickFire();
-    sentAt(left, top + 8);
+    sentAt(left, rowLine, "beside");
   } catch (error) {
     panel.classList.remove("sending");
     input.readOnly = false;
@@ -84,27 +101,27 @@ export function openQuickFire(anchor: HTMLElement, onToggle: (open: boolean) => 
   };
   render(
     html`<form @submit=${submit}>
-      <label class="quick-fire-entry">
-        <textarea
-          rows="1"
-          placeholder="What should get done?"
-          aria-label=${FIRE_AND_FORGET}
-          @input=${onInput}
-          @keydown=${(event: KeyboardEvent) => {
-            if (event.key === "Enter" && !event.shiftKey && !event.isComposing) submit(event);
-          }}
-        ></textarea>
+      <textarea
+        rows="1"
+        placeholder="What should get done?"
+        aria-label=${FIRE_AND_FORGET}
+        @input=${onInput}
+        @keydown=${(event: KeyboardEvent) => {
+          if (event.key === "Enter" && !event.shiftKey && !event.isComposing) submit(event);
+        }}
+      ></textarea>
+      <div class="quick-fire-foot">
+        <span class="quick-fire-note">${NOTE}</span>
         <button class="send-btn fire-btn" type="submit" disabled aria-label=${FIRE_AND_FORGET}>
           ${icon(ChevronsUp, 16)}
         </button>
-      </label>
-      <div class="quick-fire-foot"><span class="quick-fire-note">${NOTE}</span><kbd aria-hidden="true">↵</kbd></div>
+      </div>
     </form>`,
     panel,
   );
-  place(panel, anchor);
   document.body.appendChild(panel);
-  open = { panel, anchor, onToggle };
+  open = { panel, anchor, rowLine: place(panel, anchor), onToggle };
+  stepBack(true);
   document.addEventListener("pointerdown", onOutside, true);
   document.addEventListener("keydown", onEscape, true);
   window.addEventListener("resize", closeQuickFire);
