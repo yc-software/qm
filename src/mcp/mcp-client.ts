@@ -307,6 +307,7 @@ export function createMcpClient(opts: {
         "tools/list",
         async (client) => {
           const tools: McpRemoteTool[] = [];
+          const cursors = new Set<string>();
           let cursor: string | undefined;
           let bytes = 0;
           do {
@@ -324,6 +325,9 @@ export function createMcpClient(opts: {
             if (maxResponseBytes !== undefined && bytes > maxResponseBytes)
               throw new Error(`${endpoint.origin} listed tools larger than ${maxResponseBytes} bytes in all`);
             cursor = page.nextCursor;
+            if (cursor && cursors.has(cursor))
+              throw new Error(`${endpoint.origin} sent the same tool list cursor twice`);
+            if (cursor) cursors.add(cursor);
           } while (cursor);
           const about = (client.getServerVersion()?.description || client.getInstructions() || "").trim();
           return { tools, ...(about ? { about } : {}) };
