@@ -88,7 +88,16 @@ function harness(opts: { liveEdits?: boolean } = {}) {
       throw new Error(`app_files reached for the computer: sandbox.${String(property)}`);
     },
   });
-  const chat = (editingApp: string | undefined, by = OWNER, inlineTokens = 4096) => {
+  const chat = (
+    editingApp: string | undefined,
+    by = OWNER,
+    inlineTokens = 4096,
+    clientTools?: Parameters<typeof createAgentTools>[1] extends infer O
+      ? O extends { clientTools?: infer C }
+        ? C
+        : never
+      : never,
+  ) => {
     const results: Array<Record<string, unknown>> = [];
     const current = createToolContext({
       tenant: testTenant,
@@ -107,14 +116,17 @@ function harness(opts: { liveEdits?: boolean } = {}) {
       createdBy: by,
       toolOutput: { inlineTokens: async () => inlineTokens, save: async () => "blob", read: async () => null },
     });
-    const tools = createAgentTools({
-      current,
-      scopeLabel: scopeId("personal", by),
-      emit: async (item: NewItem) => {
-        if (item.kind === "ToolResult") results.push(item.body ?? {});
-        return undefined as Item | undefined;
+    const tools = createAgentTools(
+      {
+        current,
+        scopeLabel: scopeId("personal", by),
+        emit: async (item: NewItem) => {
+          if (item.kind === "ToolResult") results.push(item.body ?? {});
+          return undefined as Item | undefined;
+        },
       },
-    });
+      clientTools ? { clientTools } : undefined,
+    );
     const tool = tools.find((t) => t.name === "app_files");
     const call = async (params: Record<string, unknown>): Promise<string> => {
       assert.ok(tool, "app_files is offered");
@@ -125,6 +137,18 @@ function harness(opts: { liveEdits?: boolean } = {}) {
   };
   return { deploy, deployStore, publish, chat, writes, placed, audited };
 }
+
+test("an app edit chat keeps the page's own client tools beside its few tools", () => {
+  const page = {
+    name: "ui__app_page",
+    description: "Look at the app page",
+    inputSchema: { type: "object" as const, properties: {} },
+  };
+  const offered = harness().chat("notes", OWNER, 4096, [page]).offered;
+  assert.ok(offered.includes("ui__app_page"), "the page tool is offered");
+  assert.ok(offered.includes("app_files"));
+  assert.ok(!offered.includes("memory") && !offered.includes("cron"), "the app edit allowlist still applies");
+});
 
 test("replacements across two files are one save of only those files, and later reads and edits build on it", async () => {
   const h = harness();

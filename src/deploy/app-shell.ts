@@ -125,6 +125,14 @@ ${SHARE_JS}
     if (event.origin !== portalOrigin) return;
     if (event.source !== chat.contentWindow && event.source !== share.contentWindow) return;
     if (event.data?.type === "qm:app-check") return void poll();
+    if (event.source === chat.contentWindow && event.data?.type === "qm:app-page-request") return void tellPage(true);
+    if (event.source === chat.contentWindow && event.data?.type === "qm:app-snapshot-request" && typeof event.data.id === "string") {
+      const id = event.data.id;
+      void snapshotApp(event.data)
+        .catch((error) => ({ error: String(error?.message || error) }))
+        .then((snapshot) => chat.contentWindow?.postMessage({ type: "qm:app-snapshot", id, snapshot }, portalOrigin));
+      return;
+    }
     if (event.source === share.contentWindow) {
       if (event.data?.type === "qm:app-share-closed") closeShare();
       if (event.data?.type === "qm:app-share-ready") share.focus();
@@ -214,8 +222,57 @@ ${SHARE_JS}
       history.replaceState(null, "", shown.pathname + shown.search + shown.hash);
     } catch {}
   };
-  setInterval(sync, 500);
-  app.addEventListener("load", sync);
+  const appPage = () => {
+    try {
+      const loc = app.contentWindow.location;
+      if (loc.href === "about:blank") return null;
+      return { url: (loc.pathname + loc.search + loc.hash).slice(0, 2000), title: String(app.contentDocument?.title || "").slice(0, 200) };
+    } catch { return null; }
+  };
+  let toldPage = "";
+  const tellPage = (force) => {
+    const page = appPage();
+    if (!page || bare) return;
+    const told = JSON.stringify(page);
+    if (!force && told === toldPage) return;
+    toldPage = told;
+    chat.contentWindow?.postMessage({ type: "qm:app-page", ...page }, portalOrigin);
+  };
+  const loadSnapshotter = () => new Promise((resolve, reject) => {
+    const win = app.contentWindow;
+    if (win.__qmAppScreenshot) return resolve(win.__qmAppScreenshot);
+    const script = app.contentDocument.createElement("script");
+    script.src = "/__claw__/snapshot.js";
+    script.onload = () => win.__qmAppScreenshot ? resolve(win.__qmAppScreenshot) : reject(new Error("the screenshot helper did not load"));
+    script.onerror = () => reject(new Error("the screenshot helper could not load"));
+    (app.contentDocument.head || app.contentDocument.documentElement).append(script);
+  });
+  const snapshotApp = async (request) => {
+    const page = appPage();
+    const doc = app.contentDocument;
+    if (!page || !doc?.documentElement) return { error: "the app page has not loaded" };
+    const selector = typeof request.selector === "string" && request.selector.trim() ? request.selector.trim().slice(0, 500) : null;
+    let target;
+    try { target = selector ? doc.querySelector(selector) : doc.body || doc.documentElement; }
+    catch { return { ...page, error: "invalid selector " + JSON.stringify(selector) }; }
+    const win = app.contentWindow;
+    const snapshot = { ...page, viewport: { width: win.innerWidth, height: win.innerHeight }, scroll: { x: Math.round(win.scrollX), y: Math.round(win.scrollY) }, selector, found: Boolean(target) };
+    if (!target) return snapshot;
+    const text = String(target.innerText ?? target.textContent ?? "");
+    snapshot.text = text.slice(0, 20000);
+    if (text.length > 20000) snapshot.textTruncated = true;
+    if (request.html === true) {
+      snapshot.html = target.outerHTML.slice(0, 60000);
+      if (target.outerHTML.length > 60000) snapshot.htmlTruncated = true;
+    }
+    if (request.screenshot === true) {
+      try { snapshot.screenshot = await (await loadSnapshotter())(target); }
+      catch (error) { snapshot.screenshot = { error: String(error?.message || error) }; }
+    }
+    return snapshot;
+  };
+  setInterval(() => { sync(); tellPage(); }, 500);
+  app.addEventListener("load", () => { sync(); tellPage(); });
   if (location.hash) app.src += location.hash;
   let base = null;
   let reloading = false;

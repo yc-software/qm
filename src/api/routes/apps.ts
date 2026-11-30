@@ -24,7 +24,7 @@ import { personalScope, scopeId, type Permission, parseScopeId } from "../../typ
 import { tenantOf, type ApiCtx, type BaseCtx, type Route } from "./route.ts";
 import { CONFIG_DEFAULTS } from "../../config.ts";
 import { verifyDeployGitAccess, viewerIdentityKey } from "../../deploy/access-token.ts";
-import { appAnnotationAsset } from "../../deploy/app-annotate.ts";
+import { appAnnotationAsset, appSnapshotAsset } from "../../deploy/app-annotate.ts";
 import { appAccess } from "../../deploy/app-access.ts";
 import { APP_SHELL_PATH_PREFIX, appShellHtml } from "../../deploy/app-shell.ts";
 import type { AppViewAuthMode } from "../../deploy/page-views.ts";
@@ -973,6 +973,13 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
           "x-content-type-options": "nosniff",
         });
         res.end(appAnnotationAsset(kind));
+      } else if (pathname === "/__claw__/snapshot.js") {
+        res.writeHead(200, {
+          "content-type": "text/javascript; charset=utf-8",
+          "cache-control": "no-cache",
+          "x-content-type-options": "nosniff",
+        });
+        res.end(appSnapshotAsset());
       } else sendJson(res, 404, { error: "not_found" });
       return true;
     }
