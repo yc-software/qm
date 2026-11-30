@@ -18,7 +18,7 @@ import type { AddressInfo } from "node:net";
 import { createInsecureTestServer } from "../src/api/server.ts";
 import { CAPABILITY_TTL_MS, mintCapabilityToken, verifyCapabilityToken } from "../src/auth/capability-token.ts";
 import { TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
-import { liveRunClaims, liveRunStore } from "./support/live-run.ts";
+import { holdThread, liveRunClaims, liveRunStore } from "./support/live-run.ts";
 import type { ProvisionOptions } from "../src/sandbox/sandbox.ts";
 import { runNowSettled } from "./support/settle.ts";
 import type { DecisionBackend, DecisionRule } from "../src/decisions/decisions.ts";
@@ -774,8 +774,13 @@ test("a persona's own Slack app answers only people it is shared with, counting 
   const refused = await dm(BOB);
   assert.deepEqual([refused.status, refused.refusalKind], ["refused", "persona_access"]);
   assert.equal(await built.sessions.getByThread(`dm:D_${BOB}`), null);
-  const click = await dm(BOB, { approval: { requestId: "none", approved: true } });
-  assert.notEqual(click.refusalKind, "persona_access");
+  assert.equal((await dm(BOB, { botActor: true })).refusalKind, "persona_access");
+  const click = { approval: { requestId: "none", approved: true } };
+  assert.equal((await dm(BOB, click)).refusalKind, "persona_access");
+  const stop = { text: "stop", origin: { kind: "human" as const } };
+  assert.equal((await dm(BOB, stop)).refusalKind, "persona_access");
+  await holdThread(built.runs, `dm:D_${BOB}`);
+  assert.equal((await dm(BOB, stop)).stopped, true);
 });
 
 test("wildcard persona turn_start rule offers only personas the sender can use in that scope", async () => {

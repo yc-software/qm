@@ -80,7 +80,8 @@ if the sender holds a role on the persona (counting the conversation's channel),
 If the sender has no role, the persona is skipped and the block says so. A persona's own
 Slack app is stricter: it answers a person only when they hold a role, and there a channel's
 or group's grant also reaches its current members wherever they write to the app. Anyone else
-gets one line saying the persona isn't shared with them, and no turn runs. Files stay in the
+gets one line saying the persona isn't shared with them, and no turn runs. They can still
+stop work the app is doing in a thread they can see. Files stay in the
 conversation's scope, and so does memory in a DM or in a conversation that only picked the
 persona (persona owners and write holders can also write directly to `persona:<id>` memory).
 Crons created in a DM while wearing a persona default to being owned by that persona when the

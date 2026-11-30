@@ -176,6 +176,7 @@ import {
   createCurrentScopeMembers,
   createIsCurrentSharedScopeMember,
   createManagesArtifactHome,
+  currentSharedScopesOf,
   rosterAdmits,
   type CanReadScope,
   type CanManageScope,
@@ -1840,7 +1841,6 @@ export function buildApp(
     advisoryLock,
   });
   const personaStore = createPostgresPersonaStore(databaseUrl);
-  const isCurrentSharedScopeMember = createIsCurrentSharedScopeMember({ managedGroups: projects, directory, identity });
   const personas = createPersonaService({
     store: personaStore,
     flags: featureFlags,
@@ -1848,7 +1848,8 @@ export function buildApp(
     teams,
     sessions,
     isActive: isActiveMember,
-    isMember: isCurrentSharedScopeMember,
+    memberOf: (principalId, scopes) =>
+      currentSharedScopesOf({ managedGroups: projects, directory, identity }, principalId, scopes),
     config: configStore,
     ...(keychain ? { keychain } : {}),
   });
@@ -1868,6 +1869,7 @@ export function buildApp(
     canManageScope,
   );
   const currentScopeMembers = createCurrentScopeMembers({ managedGroups: projects, directory, identity });
+  const isCurrentSharedScopeMember = createIsCurrentSharedScopeMember({ managedGroups: projects, directory, identity });
   membership.canReadScope = canReadScope;
   membership.canManageScope = canManageScope;
   membership.canUseSandboxScope = async (actorId, scopeId) =>

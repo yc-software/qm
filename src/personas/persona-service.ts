@@ -86,6 +86,15 @@ export interface PersonaService {
 
 export const PERSONA_NOT_SHARED = "I'm not shared with you, so I can't answer. One of my owners can give you access.";
 
+export function ownSlackApp(turn: {
+  surface?: string;
+  personaId?: string;
+  surfaceOrigin?: { author: { account: string } };
+}): string | undefined {
+  const own = turn.surface === "slack" && turn.surfaceOrigin?.author.account === `persona:${turn.personaId}`;
+  return own ? turn.personaId : undefined;
+}
+
 const PERSONAS_HINT =
   "A persona changes your name, icon and instructions. Anyone can give one conversation a persona; an owner can pin one in a channel or group so every conversation there wears it (personas in /v1/apis).";
 
@@ -116,7 +125,7 @@ export function createPersonaService(deps: {
   teams?: Pick<TeamStore, "forTurn">;
   sessions: Pick<SessionStore, "setPersona" | "setRuntime">;
   isActive: (principalId: string) => boolean;
-  isMember?: (principalId: string, scope: ScopeId) => Promise<boolean>;
+  memberOf: (principalId: string, scopes: readonly ScopeId[]) => Promise<readonly ScopeId[]>;
   keychain?: Pick<Keychain, "grantsForScope" | "createGrant" | "revokeGrant">;
   config?: Pick<ScopedConfigStore, "getRuntimeSelectionDurable">;
 }): PersonaService {
@@ -136,9 +145,14 @@ export function createPersonaService(deps: {
   async function role(principalId: string, personaId: string, contextScope?: ScopeId, ownApp = false) {
     const held = (await store.roles(await granteeScopes(principalId, contextScope), personaId)).get(personaId) ?? null;
     if (held || !ownApp) return held;
-    for (const grant of await store.access(personaId))
-      if (isSharedScope(grant.scopeId) && (await deps.isMember?.(principalId, grant.scopeId))) return grant.role;
-    return null;
+    const shared = (await store.access(personaId)).filter((grant) => isSharedScope(grant.scopeId));
+    const scopes = shared.length
+      ? await deps.memberOf(
+          principalId,
+          shared.map((grant) => grant.scopeId),
+        )
+      : [];
+    return shared.find((grant) => scopes.includes(grant.scopeId))?.role ?? null;
   }
 
   async function guarded<T>(
