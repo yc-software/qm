@@ -483,6 +483,7 @@ export async function startSlackPlugin(
       return account.deliveryClient;
     },
     forAccount: (id) => slackAccountClients().get(id),
+    anyPersonaApp: () => [...slackAccountClients().values()].some((a) => a.personaApp),
     externalNamespace: (id) => {
       const account = slackAccountClients().get(id);
       return account?.policy ? externalSlackNamespace(account.teamId, account.policy) : undefined;

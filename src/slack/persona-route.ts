@@ -7,6 +7,7 @@ export function createPersonaRoute(deps: {
   clientFor(accountId: string): any;
   core: Pick<SlackCoreClient, "conversationAccount" | "readSurfaceMessages">;
   personaApp(accountId: string): { ownBotId: string } | undefined;
+  anyPersonaApp(): boolean;
   settled(deliveryId: string): boolean;
 }): (d: Delivery) => Promise<Delivery> {
   const { clientFor, core } = deps;
@@ -19,7 +20,7 @@ export function createPersonaRoute(deps: {
     if (type === "principal") return threadTs ? d : via(own);
     const { channel } = parseDeliveryTarget(target);
     const direct = channel.startsWith("D");
-    const holder = await core.conversationAccount?.(channel);
+    const holder = deps.anyPersonaApp() ? await core.conversationAccount?.(channel) : undefined;
     const stays = holder && deps.personaApp(holder) ? via(holder) : d;
     const app = own && own !== holder ? clientFor(own) : undefined;
     const continues = d.provenance?.sourceThreadRef === dmThreadRef(channel);

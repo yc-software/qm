@@ -83,6 +83,7 @@ export function createSlackDeliverer(deps: {
         personaApp?: boolean;
       }
     | undefined;
+  anyPersonaApp?(): boolean;
   externalNamespace?: (accountId: string) => string | undefined;
   continuePrivate?: (runId: string, task: string) => Promise<void>;
   core: SlackCoreClient;
@@ -165,6 +166,7 @@ export function createSlackDeliverer(deps: {
           const app = deps.forAccount?.(id);
           return app?.personaApp ? app.ids : undefined;
         },
+        anyPersonaApp: () => deps.anyPersonaApp?.() === true,
         settled: (id) => Boolean(deliveryTracker.posted(id)) || deliveryTracker.givenUp(id),
       })
     : async (d: Delivery) => d;

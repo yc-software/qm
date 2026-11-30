@@ -123,6 +123,7 @@ async function deliver(
       personaApp: id === "persona:a",
       ids: { botUserId: "UADA", ownBotId: row.ownBotId! },
     }),
+    anyPersonaApp: () => accounts.includes("persona:a"),
     core: core as never,
     webUiPublicUrl,
     flow: {
