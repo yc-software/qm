@@ -9,6 +9,7 @@ import { errorAlreadyReported, reportFailure, reportFailureAs, swallowAs } from 
 import { slackRetryAfterMs } from "./delivery.ts";
 
 export const SLACK_DELIVERY_CLAIM_MS = 15_000;
+const SLACK_DELIVERY_WORKERS = 10;
 const SLACK_DELIVERY_TYPES = ["slack", "group", "principal"];
 const QUEUE = "slack-delivery";
 const SWEEP = "slack-delivery-sweep";
@@ -101,8 +102,7 @@ export function createSlackDeliveryJobs(
       await boss.createQueue(QUEUE, { policy: "short", retryDelay: Math.ceil(claimMs / 1000), heartbeatSeconds: 10 });
       await boss.createQueue(SWEEP, { policy: "short" });
       await boss.schedule(SWEEP, "* * * * *");
-      const poolMax = (await pg.pool()).options.max ?? 1;
-      for (let i = 0; i < Math.ceil(poolMax / 2); i++)
+      for (let i = 0; i < SLACK_DELIVERY_WORKERS; i++)
         workers.push(
           await boss.work<Conversation>(QUEUE, { pollingIntervalSeconds: 10, groupConcurrency: 1 }, deliver),
         );

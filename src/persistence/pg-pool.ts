@@ -49,11 +49,7 @@ async function sizeFromServer(pool: Pool, kind: "query" | "session", processes: 
   );
   const server = { maxConnections: rows[0]!.max_connections, reserved: rows[0]!.reserved };
   const ceiling = kind === "query" ? 2 * (poolingConfig.workers ?? Infinity) : unsizedMax.session;
-  const max = Math.min(ceiling, connectionShare(server, processes));
-  console.log(
-    `[pg] ${kind} pool max ${max}: ${server.maxConnections} max_connections, ${server.reserved} reserved, ${processes} processes`,
-  );
-  return max;
+  return Math.min(ceiling, connectionShare(server, processes));
 }
 
 async function retainPool(connectionString: string, kind: "query" | "session" | "migration"): Promise<Pool> {
