@@ -774,7 +774,8 @@ test("a persona's own Slack app answers only people it is shared with, counting 
   const refused = await dm(BOB);
   assert.deepEqual([refused.status, refused.refusalKind], ["refused", "persona_access"]);
   assert.equal(await built.sessions.getByThread(`dm:D_${BOB}`), null);
-  assert.equal((await dm(BOB, { botActor: true })).refusalKind, "persona_access");
+  for (const again of [{ botActor: true as const }, { spawned: true }])
+    assert.equal((await dm(BOB, again)).refusalKind, "persona_access");
   const click = { approval: { requestId: "none", approved: true } };
   assert.equal((await dm(BOB, click)).refusalKind, "persona_access");
   const stop = { text: "stop", origin: { kind: "human" as const } };
