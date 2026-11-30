@@ -26,8 +26,37 @@ jobs:
         run: |
           device=$(xcrun simctl list devices available -j |
             jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][0].udid')
-          xcodebuild -project QM.xcodeproj -scheme QM -destination "id=$device" test \
-            -only-testing:QMTests/DictationQATests
+          xcrun simctl boot "$device" || true
+          xcrun simctl bootstatus "$device" -b
+          mkdir -p /tmp/qm-dictation-qa
+          xcodebuild -project QM.xcodeproj -scheme QM -destination "id=$device" build-for-testing
+          python3 -c 'import time; print(time.time())' > /tmp/qm-dictation-qa/video-start.txt
+          xcrun simctl io "$device" recordVideo --codec h264 --force /tmp/qm-dictation-qa/screen.mov &
+          recorder=$!
+          sleep 2
+          status=0
+          xcodebuild -project QM.xcodeproj -scheme QM -destination "id=$device" test-without-building \
+            -only-testing:QMTests/DictationQATests || status=$?
+          kill -INT "$recorder"
+          wait "$recorder" || true
+          exit "$status"
+      - name: Cut the panel out of the screen recording
+        if: always()
+        working-directory: /tmp/qm-dictation-qa
+        run: |
+          brew install ffmpeg
+          start=$(cat video-start.txt)
+          for theme in light dark; do
+            open=$(awk '$1 == "open" { print $2 }' "$theme.txt")
+            close=$(awk '$1 == "close" { print $2 }' "$theme.txt")
+            from=$(python3 -c "print(max(0, $open - $start - 0.4))")
+            length=$(python3 -c "print($close - $open + 0.4)")
+            ffmpeg -y -ss "$from" -t "$length" -i screen.mov -an \
+              -vf "crop=iw:ih*0.27:0:ih*0.06,scale=720:-2,fps=30" -c:v libx264 -pix_fmt yuv420p -crf 18 "$theme.mp4"
+            ffmpeg -y -ss "$from" -t "$length" -i screen.mov -an \
+              -vf "crop=iw:ih*0.27:0:ih*0.06,scale=600:-2:flags=lanczos,fps=20,split[a][b];[a]palettegen=max_colors=160[p];[b][p]paletteuse=dither=sierra2_4a" "$theme.gif"
+          done
+          ls -la
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

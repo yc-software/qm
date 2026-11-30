@@ -50,6 +50,7 @@ final class DictationQATests: XCTestCase {
     let model = NativeDictationModel(
       provider: provider, microphonePermission: { true },
       startAudio: { url, meter, _ in
+        Thread.sleep(forTimeInterval: 1.2)
         box.set(meter)
         try Data("audio".utf8).write(to: url)
         return {}
@@ -62,52 +63,58 @@ final class DictationQATests: XCTestCase {
     window.rootViewController = host
     window.makeKeyAndVisible()
     defer { window.isHidden = true }
-    var timings: [String] = []
-    var frame = 0
-    func shoot(_ label: String, at seconds: Double) throws {
-      let size = CGSize(width: host.view.bounds.width, height: 290)
+    var log: [String] = []
+    func mark(_ label: String) { log.append("\(label) \(Date().timeIntervalSince1970)") }
+    func shoot(_ label: String) throws {
+      let size = CGSize(width: host.view.bounds.width, height: 300)
       let format = UIGraphicsImageRendererFormat()
-      format.scale = 2
+      format.scale = 3
       let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
         host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
       }
-      let file = String(format: "%@-%04d.png", name, frame)
-      try XCTUnwrap(image.pngData()).write(to: Self.output.appendingPathComponent(file))
-      timings.append("\(file) \(String(format: "%.3f", seconds)) \(label)")
-      frame += 1
+      try XCTUnwrap(image.pngData()).write(
+        to: Self.output.appendingPathComponent("\(name)-\(label).png"))
     }
+    try await Task.sleep(for: .milliseconds(800))
+    mark("open")
+    model.start()
+    try await Task.sleep(for: .milliseconds(800))
+    try shoot("0-preparing")
+    while model.state != .recording { try await Task.sleep(for: .milliseconds(10)) }
+    let meter = try XCTUnwrap(box.meter)
     let clock = ContinuousClock()
-    let opened = clock.now
-    func elapsed(since start: ContinuousClock.Instant) -> Double {
-      let duration = clock.now - start
+    let started = clock.now
+    func elapsed() -> Double {
+      let duration = clock.now - started
       return Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
     }
-    model.start()
-    while model.state != .recording {
-      try await Task.sleep(for: .milliseconds(20))
-      try shoot("preparing", at: elapsed(since: opened))
-    }
-    let meter = try XCTUnwrap(box.meter)
-    let started = clock.now
     var fed = 0
     let lead = 48_000
     let total = lead + Int(speech.frameLength) + 24_000
+    var stills = [3.0, 5.0, 7.5, 10.0, 12.0]
     while fed < total {
-      let due = min(total, Int(elapsed(since: started) * 48_000))
+      let now = elapsed()
+      let due = min(total, Int(now * 48_000))
       while fed + 4_800 <= due {
         meter.update(try chunk(of: speech, at: fed - lead))
         fed += 4_800
       }
       if due == total { break }
-      try shoot("recording", at: elapsed(since: opened))
-      try await Task.sleep(for: .milliseconds(15))
+      if let next = stills.first, now >= next {
+        stills.removeFirst()
+        try shoot("1-recording-\(String(format: "%04.1f", next))")
+      }
+      try await Task.sleep(for: .milliseconds(8))
     }
     model.finish(sending: true)
-    while model.state == .transcribing {
-      try shoot("transcribing", at: elapsed(since: opened))
-      try await Task.sleep(for: .milliseconds(15))
-    }
+    try await Task.sleep(for: .milliseconds(900))
+    try shoot("2-transcribing-a")
+    try await Task.sleep(for: .milliseconds(450))
+    try shoot("2-transcribing-b")
+    while model.state == .transcribing { try await Task.sleep(for: .milliseconds(20)) }
     XCTAssertEqual(model.completedText, "Ask not what your country can do for you.")
+    try await Task.sleep(for: .milliseconds(700))
+    mark("close")
     provider.fails = true
     model.start()
     while model.state != .recording { try await Task.sleep(for: .milliseconds(20)) }
@@ -115,16 +122,16 @@ final class DictationQATests: XCTestCase {
     for start in stride(from: 0, to: 150_000, by: 4_800) {
       again.update(try chunk(of: speech, at: start))
     }
-    try await Task.sleep(for: .milliseconds(600))
+    try await Task.sleep(for: .milliseconds(3_200))
     model.stop()
-    try await Task.sleep(for: .milliseconds(500))
-    try shoot("ready", at: elapsed(since: opened))
+    try await Task.sleep(for: .milliseconds(600))
+    try shoot("3-stopped")
     model.finish()
     while model.state == .transcribing { try await Task.sleep(for: .milliseconds(50)) }
-    try await Task.sleep(for: .milliseconds(500))
-    try shoot("retry", at: elapsed(since: opened))
+    try await Task.sleep(for: .milliseconds(600))
+    try shoot("4-retry")
     model.cancel()
-    try timings.joined(separator: "\n").write(
+    try log.joined(separator: "\n").write(
       to: Self.output.appendingPathComponent("\(name).txt"), atomically: true, encoding: .utf8)
   }
 
