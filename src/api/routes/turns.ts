@@ -77,7 +77,7 @@ const surfaceBriefingSchema = z.object({
     .min(1)
     .max(200)
     .regex(/^[^\r\n]+$/),
-  state: z.string().max(20_000).optional(),
+  state: z.string().optional(),
   instructions: z.string().max(8_000).optional(),
 });
 
