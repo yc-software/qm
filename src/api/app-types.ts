@@ -6,6 +6,7 @@ import type { CronScriptTrial } from "../cron/script.ts";
 import type { ExternalSlackPolicies } from "../resolution/external-slack.ts";
 import type { Mailer } from "../../plugins/chassis/src/resend.ts";
 import type { AppInvitation } from "../deploy/email-access.ts";
+import type { SeededApp } from "../deploy/seeded-apps.ts";
 import type { AdmittedWork } from "../util/admitted-work.ts";
 import type { EventBus, SubscribeOptions } from "../util/event-bus.ts";
 import type { RunStreamEvent } from "../runs/run-stream-events.ts";
@@ -720,6 +721,11 @@ export interface App {
   setAppEmbedAncestors(id: string, embedAncestors: string[]): Promise<PublishedApp>;
   setAppPublic(idOrName: string, isPublic: boolean, actor: SigningAppActor): Promise<PublishedApp>;
   setAppConnectors(idOrName: string, connectors: string[], actor: SigningAppActor): Promise<PublishedApp>;
+  ensureSeededApp(
+    person: string,
+    seed: string,
+    opts: { reset?: boolean; signOff: SigningAppActor["signOff"] },
+  ): Promise<SeededApp>;
   maintainApps(): Promise<number>;
   publishDueLiveEdits(): Promise<number>;
   appLiveEdit(id: string): Promise<{ draft: AppDraft | null } | null>;
