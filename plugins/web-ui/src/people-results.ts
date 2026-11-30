@@ -1,7 +1,7 @@
-import { html, nothing, type TemplateResult } from "lit";
+import { html, type TemplateResult } from "lit";
 import { Plus } from "lucide";
-import { avatarTpl } from "./ui.ts";
-import { icon } from "./icons.ts";
+import { avatarTpl } from "./ui";
+import { icon } from "./icons";
 
 export interface DirectoryMatch {
   principalId: string;
@@ -15,8 +15,7 @@ export function peopleResults(
   matches: DirectoryMatch[],
   busy: boolean,
   select: (person: DirectoryMatch) => void,
-): TemplateResult | typeof nothing {
-  if (!matches.length) return nothing;
+): TemplateResult {
   return html`<div class="project-member-results">
     ${matches.map(
       (person) =>
