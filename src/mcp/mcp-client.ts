@@ -1,4 +1,4 @@
-import { Client, type ClientOptions } from "@modelcontextprotocol/sdk/client/index.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { ClientCredentialsProvider } from "@modelcontextprotocol/sdk/client/auth-extensions.js";
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -10,16 +10,11 @@ import { boundedResponse } from "../util/bytes.ts";
 import { reportFailureAs, swallowAs } from "../util/errors.ts";
 import { publicFetch, type AddressFetch } from "../util/network.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
-import { PACK_LIMITS } from "../skills/pack-fetcher.ts";
 
+const MAX_TOOLS = 5_000;
 const LISTING_TTL_MS = 60_000;
 const LISTING_CACHE_MAX = 1_000;
 const CALL_TIMEOUT_MS = 300_000;
-const NO_OUTPUT_VALIDATION: ClientOptions = {
-  jsonSchemaValidator: {
-    getValidator: () => (input) => ({ valid: true, data: input as never, errorMessage: undefined }),
-  },
-};
 const OAUTH_DENIALS: ReadonlySet<string> = new Set([
   "invalid_client",
   "invalid_grant",
@@ -225,7 +220,6 @@ export function createMcpClient(opts: {
   const trimmed = trimTrailingSlashes(opts.url);
   const endpoint = new URL(new URL(trimmed).pathname === "/" ? `${trimmed}/mcp` : trimmed);
   const { auth, maxResponseBytes } = opts;
-  const listingBytes = maxResponseBytes ?? PACK_LIMITS.maxTotalBytes;
   const fetchFn = opts.fetch ?? publicFetch;
   const authProvider =
     auth.mode === "client-credentials"
@@ -241,10 +235,8 @@ export function createMcpClient(opts: {
     work: (client: Client, signal: AbortSignal) => Promise<T>,
     extraHeaders: Record<string, string> = {},
     signal?: AbortSignal,
-    clientOptions?: ClientOptions,
-    maxBytes = maxResponseBytes,
+    onToolsChanged?: () => void,
   ): Promise<T> {
-    const budget = maxBytes === undefined ? undefined : { bytes: maxBytes };
     const headers = { ...extraHeaders, ...(auth.mode === "bearer" ? { authorization: `Bearer ${auth.token}` } : {}) };
     const overflow = new AbortController();
     const stop = signal ? AbortSignal.any([signal, overflow.signal]) : overflow.signal;
@@ -265,15 +257,20 @@ export function createMcpClient(opts: {
             [init?.signal, detached ? AbortSignal.timeout(CALL_TIMEOUT_MS) : stop].filter((s): s is AbortSignal => !!s),
           ),
         });
-        if (!budget) return response;
-        return boundedResponse(response, budget, () => {
-          const error = new Error(`${new URL(url).origin} sent responses larger than ${maxBytes} bytes in all`);
+        if (maxResponseBytes === undefined) return response;
+        return boundedResponse(response, maxResponseBytes, () => {
+          const error = new Error(`${new URL(url).origin} sent a response larger than ${maxResponseBytes} bytes`);
           overflow.abort(error);
           return error;
         });
       },
     });
-    const client = new Client({ name: "qm", version: "1.0.0" }, clientOptions);
+    const client = new Client(
+      { name: "qm", version: "1.0.0" },
+      onToolsChanged
+        ? { listChanged: { tools: { autoRefresh: false, debounceMs: 0, onChanged: onToolsChanged } } }
+        : undefined,
+    );
     let opened = false;
     try {
       await client.connect(transport, { signal: stop });
@@ -306,40 +303,42 @@ export function createMcpClient(opts: {
   }
 
   return {
-    listTools: (opts) => {
-      const deadline = new AbortController();
-      const timer = setTimeout(
-        () => deadline.abort(new Error(`${endpoint.origin} was still listing tools after ${CALL_TIMEOUT_MS} ms`)),
-        CALL_TIMEOUT_MS,
-      );
-      return session(
+    listTools: (opts) =>
+      session(
         "tools/list",
-        async (client, signal) => {
+        async (client) => {
           const tools: McpRemoteTool[] = [];
+          const cursors = new Set<string>();
           let cursor: string | undefined;
+          let bytes = 0;
           do {
-            const page = await client.listTools(cursor === undefined ? undefined : { cursor }, {
-              signal,
-              timeout: CALL_TIMEOUT_MS,
-            });
-            for (const t of page.tools)
-              tools.push({
+            const page = await client.listTools(cursor === undefined ? undefined : { cursor });
+            for (const t of page.tools) {
+              const tool = {
                 name: t.name,
                 description: t.description ?? "",
                 inputSchema: t.inputSchema,
                 ...(t.annotations ? { annotations: t.annotations } : {}),
-              });
+              };
+              bytes += Buffer.byteLength(JSON.stringify(tool));
+              tools.push(tool);
+            }
+            if (maxResponseBytes !== undefined && bytes > maxResponseBytes)
+              throw new Error(`${endpoint.origin} listed tools larger than ${maxResponseBytes} bytes in all`);
             cursor = page.nextCursor;
-          } while (cursor);
+            if (cursor && cursors.has(cursor))
+              throw new Error(`${endpoint.origin} sent the same tool list cursor twice`);
+            if (cursor) cursors.add(cursor);
+          } while (cursor && tools.length < MAX_TOOLS);
           const about = (client.getServerVersion()?.description || client.getInstructions() || "").trim();
-          return { tools, ...(about ? { about } : {}) };
+          return {
+            tools: tools.slice(0, MAX_TOOLS),
+            ...(about ? { about } : {}),
+          };
         },
         opts?.headers,
-        opts?.signal ? AbortSignal.any([opts.signal, deadline.signal]) : deadline.signal,
-        NO_OUTPUT_VALIDATION,
-        listingBytes,
-      ).finally(() => clearTimeout(timer));
-    },
+        opts?.signal,
+      ),
     listSkills: (limits) => session("skills/list", (client) => listSkillEntries(client, limits)),
     readSkills: (limits) =>
       session("skills/list", async (client) => readSkillEntries(client, await listSkillEntries(client, limits))),
@@ -351,16 +350,8 @@ export function createMcpClient(opts: {
           client.callTool({ name, arguments: args }, undefined, { timeout: CALL_TIMEOUT_MS, signal: stop }),
         headers,
         signal,
-        {
-          listChanged: {
-            tools: {
-              autoRefresh: false,
-              debounceMs: 0,
-              onChanged: () => {
-                toolsChanged = true;
-              },
-            },
-          },
+        () => {
+          toolsChanged = true;
         },
       )) as CallToolResult;
       if (result.isError) {

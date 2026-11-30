@@ -71,21 +71,12 @@ test("mcp client lists every tool a server pages through", async (t) => {
   assert.equal(mcp.requests.filter((r) => r.rpc === "tools/list").length, 3);
 });
 
-test("mcp client refuses a server that keeps listing new tools past 32 MB", async (t) => {
-  const tool = { description: "d".repeat(1_000_000), inputSchema: { type: "object" as const } };
-  const tools = Array.from({ length: 40 }, (_, i) => ({ ...tool, name: `t${i}` }));
-  const mcp = await startMcpTestServer(t, { tools, pageSize: 1 });
-  const client = createMcpClient({ fetch: loopbackFetch, url: mcp.url, auth: { mode: "none" } });
-  await assert.rejects(client.listTools(), (error: Error) => String(error.cause).includes("bytes in all"));
-});
-
-test("mcp client cancels a listing that is still paging at its five-minute deadline", async (t) => {
+test("mcp client refuses a server that sends the same tool list cursor twice", async (t) => {
   const mcp = await startMcpTestServer(t, { pageSize: 0 });
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const listing = createMcpClient({ fetch: loopbackFetch, url: mcp.url, auth: { mode: "none" } }).listTools();
-  while (mcp.requests.filter((r) => r.rpc === "tools/list").length < 3) await new Promise(setImmediate);
-  t.mock.timers.tick(300_000);
-  await assert.rejects(listing, (error: Error) => String(error.cause).includes("still listing tools after 300000 ms"));
+  const client = createMcpClient({ fetch: loopbackFetch, url: mcp.url, auth: { mode: "none" } });
+  await assert.rejects(client.listTools(), (error: Error) =>
+    String(error.cause).includes("same tool list cursor twice"),
+  );
 });
 
 test("a capped mcp client refuses a tool list larger than its cap in all, though each page fits", async (t) => {

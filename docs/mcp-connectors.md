@@ -87,11 +87,9 @@ gbrain's `request_tools` does when it unlocks more of its tools. When a call's r
 carries `notifications/tools/list_changed`, QM lists that server's tools again before it
 returns the call's result, so `tool_search` and `mcp_call` reach the new tools in the same turn.
 
-QM reads a server's whole list, page by page, until the server's responses reach 32 MB in all
-or five minutes have passed since QM started asking, whichever comes first. Either bound cancels
-the request in flight and fails the list with an error naming the server and the bound. QM logs
-it and keeps offering the tools that server listed last, a catalog server's search reports the
-error, and a registration probe that fails refuses the change.
+QM reads up to 5,000 tools from each server, page by page, and keeps the first 5,000 when a
+server lists more. A server that sends the same page cursor twice fails its listing with an
+error naming the server.
 
 `credentialHost` explicitly authorizes sending that connector's user token to the
 registered server. Only register a trusted service permitted to receive those

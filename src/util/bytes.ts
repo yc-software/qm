@@ -36,17 +36,18 @@ export async function collectBytes(
   return { data: Buffer.concat(chunks), sizeBytes: size, sha256: hash.digest("hex") };
 }
 
-export function boundedResponse(response: Response, budget: { bytes: number }, tooLarge: () => Error): Response {
-  if (Number(response.headers.get("content-length")) > budget.bytes) {
+export function boundedResponse(response: Response, maxBytes: number, tooLarge: () => Error): Response {
+  if (Number(response.headers.get("content-length")) > maxBytes) {
     void response.body?.cancel().catch(swallowAs("bounded response cancel", undefined));
     throw tooLarge();
   }
   if (!response.body) return response;
+  let size = 0;
   const body = response.body.pipeThrough(
     new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, controller) {
-        budget.bytes -= chunk.byteLength;
-        if (budget.bytes < 0) controller.error(tooLarge());
+        size += chunk.byteLength;
+        if (size > maxBytes) controller.error(tooLarge());
         else controller.enqueue(chunk);
       },
     }),
@@ -55,5 +56,5 @@ export function boundedResponse(response: Response, budget: { bytes: number }, t
 }
 
 export async function readBoundedText(response: Response, maxBytes: number, tooLarge: () => Error): Promise<string> {
-  return boundedResponse(response, { bytes: maxBytes }, tooLarge).text();
+  return boundedResponse(response, maxBytes, tooLarge).text();
 }
