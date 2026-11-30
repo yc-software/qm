@@ -395,6 +395,7 @@ struct AttachmentPicker: View {
     )
     .onChange(of: photoSelection) { _, items in
       guard !items.isEmpty else { return }
+      print("QMT", String(format: "%.3f", Date().timeIntervalSince1970), "picked", items.count)
       photoSelection = []
       guard !uploading else { return }
       onSelect(AttachmentSource.photos(items))
@@ -589,7 +590,12 @@ extension ChatModel {
         for ahead in index..<min(index + AttachmentUpload.parallelReads, sources.count)
         where reads[ahead] == nil {
           let next = sources[ahead]
-          reads[ahead] = Task { try await next.prepare() }
+          reads[ahead] = Task {
+            print("QMT", String(format: "%.3f", Date().timeIntervalSince1970), "read start", ahead)
+            let f = try await next.prepare()
+            print("QMT", String(format: "%.3f", Date().timeIntervalSince1970), "read done", ahead, f.size)
+            return f
+          }
         }
         guard !Task.isCancelled, generation == client.generation else { break }
         guard attachments.count + accepted < AttachmentUpload.maximumFiles else {
@@ -650,7 +656,9 @@ extension ChatModel {
               async let cached: Void = Task.detached {
                 try AttachmentCache.write(file, account: account, generation: cacheGeneration)
               }.value
+              print("QMT", String(format: "%.3f", Date().timeIntervalSince1970), "up start", index)
               let blob = try await client.upload(file)
+              print("QMT", String(format: "%.3f", Date().timeIntervalSince1970), "up done", index)
               try await cached
               return (index, file, .success(blob))
             } catch {
@@ -664,6 +672,7 @@ extension ChatModel {
       reader.cancel()
     }
     let (failures, reachedLimit) = await reader.value
+    print("QMT", String(format: "%.3f", Date().timeIntervalSince1970), "uploads all done")
     guard !Task.isCancelled, generation == client.generation else { return }
 
     var errors = failures

@@ -609,7 +609,9 @@ final class ChatModel {
         body.merge(runtime.turnOptions) { _, selected in selected }
       }
       pending = submission
+      print("QMT", String(format: "%.3f", Date().timeIntervalSince1970), "turn post")
       let result: Submission = try await client.fetch("api/turn", body: body)
+      print("QMT", String(format: "%.3f", Date().timeIntervalSince1970), "turn resp", result.runId ?? "-", result.status ?? "-")
       if result.runId == nil, result.status == "pending_approval" {
         approvals = result.pendingApprovals ?? approvals
         throw QMError.rejected(
@@ -968,6 +970,7 @@ final class ChatModel {
     pause()
     visible = true
     let current = generation
+    print("QMT", String(format: "%.3f", Date().timeIntervalSince1970), "follow", id)
     activeRunID = id
     if partialRunID != id {
       partial = ""
@@ -1009,7 +1012,11 @@ final class ChatModel {
             if event.name == "delta" || event.name == "run" || event.name == "reasoning" {
               textChanged = true
             }
-            if let run = event.run { activeRunStatus = run.status }
+            if let run = event.run {
+              if activeRunStatus != run.status { print("QMT", String(format: "%.3f", Date().timeIntervalSince1970), "status", run.status ?? "-") }
+              if activeRunStatus != run.status { print("QMT", String(format: "%.3f", Date().timeIntervalSince1970), "status2", run.status ?? "-") }
+          activeRunStatus = run.status
+            }
             if let activity = event.run?.activity { liveActivity = activity }
             if let input = event.run?.input, input.runId == id {
               updatePresentation(id: id) { $0.input = input }

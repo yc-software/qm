@@ -803,6 +803,7 @@ struct ChatView: View {
     composerFocused = false
     targetSequence = nil
     proxy.scrollTo("transcript", anchor: .bottom)
+    print("QMT", String(format: "%.3f", Date().timeIntervalSince1970), "send tap", model.uploading)
     // Photos still uploading: the message shows in the chat now and goes once they land.
     if model.uploading {
       model.sendWhenUploadsFinish()
