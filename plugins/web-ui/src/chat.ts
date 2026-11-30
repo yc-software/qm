@@ -594,26 +594,12 @@ export function createChatSurface(
     return threadRef;
   }
 
-  function fireAndForgetAvailable(): boolean {
-    return (
-      !chatState.ephemeral &&
-      !ctx.inbox &&
-      chatState.threadRef !== null &&
-      chatState.sessionId === null &&
-      !chatState.forkSession &&
-      !chatState.agent?.state.messages.length &&
-      !appEditSlug(chatState.threadRef, appState.me?.user)
-    );
-  }
-
-  function armFireAndForget(): boolean {
-    if (!fireAndForgetAvailable()) return false;
+  function armFireAndForget(): void {
     chatState.fireAndForget = true;
     const pending = sessionsState.list.find((s) => s.threadRef === chatState.threadRef);
     if (pending) pending.fireAndForget = true;
     renderList();
     drawActiveChat();
-    return true;
   }
 
   function dropAbandonedNewChat(nextThreadRef: string | null): void {
@@ -3992,7 +3978,6 @@ export function createChatSurface(
     turnRuntime,
     newChat,
     newTemporaryChat,
-    fireAndForgetAvailable,
     armFireAndForget,
     teardown: teardownActiveChat,
     resetChatState,

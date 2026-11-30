@@ -251,7 +251,13 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   function canFireAndForget(): boolean {
-    return !options.prepareSubmit && !options.slack && ctx.chat.fireAndForgetAvailable();
+    return (
+      isUnsentNewChat() &&
+      !options.slack &&
+      !ctx.inbox &&
+      !ctx.chat.state.ephemeral &&
+      !appEditSlug(ctx.chat.state.threadRef, appState.me?.user)
+    );
   }
 
   function fireArmed(): boolean {
