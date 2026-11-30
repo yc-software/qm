@@ -32,7 +32,10 @@ jobs:
           xcodebuild -project QM.xcodeproj -scheme QM -destination "id=$device" build-for-testing
           xcrun simctl io "$device" recordVideo --codec h264 --force /tmp/qm-dictation-qa/screen.mov 2> /tmp/qm-dictation-qa/recorder.log &
           recorder=$!
-          until grep -q "Recording started" /tmp/qm-dictation-qa/recorder.log; do sleep 0.1; done
+          for attempt in $(seq 150); do
+            grep -q "Recording started" /tmp/qm-dictation-qa/recorder.log && break
+            sleep 0.1
+          done
           python3 -c 'import time; print(time.time())' > /tmp/qm-dictation-qa/video-start.txt
           status=0
           xcodebuild -project QM.xcodeproj -scheme QM -destination "id=$device" test-without-building \
