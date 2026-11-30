@@ -10,6 +10,7 @@ import { boundedResponse } from "../util/bytes.ts";
 import { reportFailureAs, swallowAs } from "../util/errors.ts";
 import { publicFetch, type AddressFetch } from "../util/network.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
+import { PACK_LIMITS } from "../skills/pack-fetcher.ts";
 
 const LISTING_TTL_MS = 60_000;
 const LISTING_CACHE_MAX = 1_000;
@@ -219,6 +220,7 @@ export function createMcpClient(opts: {
   const trimmed = trimTrailingSlashes(opts.url);
   const endpoint = new URL(new URL(trimmed).pathname === "/" ? `${trimmed}/mcp` : trimmed);
   const { auth, maxResponseBytes } = opts;
+  const listingBytes = maxResponseBytes ?? PACK_LIMITS.maxTotalBytes;
   const fetchFn = opts.fetch ?? publicFetch;
   const authProvider =
     auth.mode === "client-credentials"
@@ -235,6 +237,7 @@ export function createMcpClient(opts: {
     extraHeaders: Record<string, string> = {},
     signal?: AbortSignal,
     onToolsChanged?: () => void,
+    maxBytes = maxResponseBytes,
   ): Promise<T> {
     const headers = { ...extraHeaders, ...(auth.mode === "bearer" ? { authorization: `Bearer ${auth.token}` } : {}) };
     const overflow = new AbortController();
@@ -256,9 +259,9 @@ export function createMcpClient(opts: {
             [init?.signal, detached ? AbortSignal.timeout(CALL_TIMEOUT_MS) : stop].filter((s): s is AbortSignal => !!s),
           ),
         });
-        if (maxResponseBytes === undefined) return response;
-        return boundedResponse(response, maxResponseBytes, () => {
-          const error = new Error(`${new URL(url).origin} sent a response larger than ${maxResponseBytes} bytes`);
+        if (maxBytes === undefined) return response;
+        return boundedResponse(response, maxBytes, () => {
+          const error = new Error(`${new URL(url).origin} sent a response larger than ${maxBytes} bytes`);
           overflow.abort(error);
           return error;
         });
@@ -307,7 +310,7 @@ export function createMcpClient(opts: {
         "tools/list",
         async (client) => {
           const tools: McpRemoteTool[] = [];
-          const cursors = new Set<string>();
+          const deadline = Date.now() + CALL_TIMEOUT_MS;
           let cursor: string | undefined;
           let bytes = 0;
           do {
@@ -322,18 +325,19 @@ export function createMcpClient(opts: {
               bytes += Buffer.byteLength(JSON.stringify(tool));
               tools.push(tool);
             }
-            if (maxResponseBytes !== undefined && bytes > maxResponseBytes)
-              throw new Error(`${endpoint.origin} listed tools larger than ${maxResponseBytes} bytes in all`);
+            if (bytes > listingBytes)
+              throw new Error(`${endpoint.origin} listed tools larger than ${listingBytes} bytes in all`);
+            if (Date.now() > deadline)
+              throw new Error(`${endpoint.origin} was still listing tools after ${CALL_TIMEOUT_MS} ms`);
             cursor = page.nextCursor;
-            if (cursor && cursors.has(cursor))
-              throw new Error(`${endpoint.origin} sent the same tool list cursor twice`);
-            if (cursor) cursors.add(cursor);
           } while (cursor);
           const about = (client.getServerVersion()?.description || client.getInstructions() || "").trim();
           return { tools, ...(about ? { about } : {}) };
         },
         opts?.headers,
         opts?.signal,
+        undefined,
+        listingBytes,
       ),
     listSkills: (limits) => session("skills/list", (client) => listSkillEntries(client, limits)),
     readSkills: (limits) =>

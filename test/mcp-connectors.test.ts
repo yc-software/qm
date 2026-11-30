@@ -71,12 +71,12 @@ test("mcp client lists every tool a server pages through", async (t) => {
   assert.equal(mcp.requests.filter((r) => r.rpc === "tools/list").length, 3);
 });
 
-test("mcp client refuses a server that sends the same tool list cursor twice", async (t) => {
-  const mcp = await startMcpTestServer(t, { pageSize: 0 });
+test("mcp client refuses a server that keeps listing new tools past 32 MB", async (t) => {
+  const tool = { description: "d".repeat(1_000_000), inputSchema: { type: "object" as const } };
+  const tools = Array.from({ length: 40 }, (_, i) => ({ ...tool, name: `t${i}` }));
+  const mcp = await startMcpTestServer(t, { tools, pageSize: 1 });
   const client = createMcpClient({ fetch: loopbackFetch, url: mcp.url, auth: { mode: "none" } });
-  await assert.rejects(client.listTools(), (error: Error) =>
-    String(error.cause).includes("same tool list cursor twice"),
-  );
+  await assert.rejects(client.listTools(), (error: Error) => String(error.cause).includes("bytes in all"));
 });
 
 test("a capped mcp client refuses a tool list larger than its cap in all, though each page fits", async (t) => {
