@@ -230,7 +230,6 @@ import { ackKey, subagentRows, subagentSummary, visibleSubagents, type SubagentR
 import { createSwarmStrip } from "./swarm-strip.ts";
 import { newChatDraftKey, saveDraft, storedDraft } from "./drafts";
 import { ephemeralEmptyTpl, ephemeralTopbarTpl } from "./ephemeral-chat";
-import { fireAndForgetEmptyTpl } from "./fire-and-forget";
 import { createForkOriginController, forkOriginView } from "./fork-origin";
 import { personaById, sessionPersonaChip } from "./personas";
 import { projectIconUrl } from "./project-icon";
@@ -520,7 +519,6 @@ export function createChatSurface(
       return;
     }
     addPendingSession(chatState.threadRef, chatState.scopeId, chatState.contextName);
-    flagPendingRow();
   }
 
   function teardownActiveChat(): void {
@@ -597,15 +595,7 @@ export function createChatSurface(
 
   function armFireAndForget(): void {
     chatState.fireAndForget = true;
-    flagPendingRow();
     drawActiveChat();
-  }
-
-  function flagPendingRow(): void {
-    const pending = chatState.fireAndForget && sessionsState.list.find((s) => s.threadRef === chatState.threadRef);
-    if (!pending) return;
-    pending.fireAndForget = true;
-    renderList();
   }
 
   function dropAbandonedNewChat(nextThreadRef: string | null): void {
@@ -1734,7 +1724,7 @@ export function createChatSurface(
       empty: !messages.length,
       draft: Boolean(ctx.composer.state.draft),
     });
-    const showWelcome = !chatState.ephemeral && !chatState.fireAndForget && !ctx.inbox && !editingApp && welcome.show;
+    const showWelcome = !chatState.ephemeral && !ctx.inbox && !editingApp && welcome.show;
     let messageContent: Array<TemplateResult | typeof nothing> | TemplateResult | typeof nothing = nothing;
     const inheritedOffset = chatState.inheritedExpanded ? chatState.inheritedMessages.length : 0;
     if (messages.length) {
@@ -1750,7 +1740,6 @@ export function createChatSurface(
       !ctx.inbox &&
       emptyChat &&
       !chatState.ephemeral &&
-      !chatState.fireAndForget &&
       !editingApp &&
       !welcome.hideSuggestions &&
       !glanceTier &&
@@ -1895,14 +1884,8 @@ export function createChatSurface(
                 ${chatState.earlierCount > 0 ? earlierNotice() : nothing} ${messageContent} ${waitingSteerRows(agent)}
                 ${glanceTier ? nothing : liveWorkStatus(agent)}
                 ${emptyChat && chatState.ephemeral ? ephemeralEmptyTpl() : nothing}
-                ${emptyChat && chatState.fireAndForget ? fireAndForgetEmptyTpl() : nothing}
                 ${
-                  emptyChat &&
-                  !chatState.ephemeral &&
-                  !chatState.fireAndForget &&
-                  !isNewUser &&
-                  !editingApp &&
-                  !showWelcome
+                  emptyChat && !chatState.ephemeral && !isNewUser && !editingApp && !showWelcome
                     ? html`<h1 class="chat-cta">${chatCta()}</h1>`
                     : nothing
                 }
@@ -1969,7 +1952,6 @@ export function createChatSurface(
           }
         : null,
       persona: sessionPersonaChip(currentSession),
-      fireAndForget: Boolean(currentSession?.fireAndForget) || (chatState.fireAndForget && !emptyChat),
       onCrumb: crumb && scope ? () => openProjectPage(scope) : null,
       toolCount: scope ? (t) => scopeToolCount(t, scope, () => drawActiveChat()) : null,
       onTool: (tool) => {

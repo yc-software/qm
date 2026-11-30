@@ -126,7 +126,6 @@ import {
   splitState,
 } from "./split";
 import { liveTurnOf } from "./working-dot";
-import { fireAndForgetGlyph } from "./fire-and-forget";
 import { reportSessionSwitch } from "./browser-errors.ts";
 import { emptySelection, pruneSelection, selectionClick, type SessionSelection } from "./session-select";
 
@@ -1259,10 +1258,7 @@ function sessionRow(s: CoreSession, projectChild = false): TemplateResult {
         }}
       >
         <div class="title" aria-live="polite">
-          ${statusMarks(ind)}${surfaceGlyph(s)}${personaRowGlyph(s)}${s.fireAndForget ? fireAndForgetGlyph() : nothing}<span
-            class="tl"
-            dir="auto"
-            >${titleContent}</span
+          ${statusMarks(ind)}${surfaceGlyph(s)}${personaRowGlyph(s)}<span class="tl" dir="auto">${titleContent}</span
           >${backgroundChip(s, ind)}${context ? html`<span class="row-context" ${tip(context)}>${context}</span>` : nothing}${unreadDot(s)}
         </div>
       </a>

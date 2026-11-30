@@ -434,78 +434,33 @@ html:not([data-qm-desktop="darwin"]) .layout.sidebar-closed .history-nav {
   font-size: var(--font-12-5);
   color: var(--muted-foreground);
 }
-.fire-empty .fire-ember {
-  display: inline-flex;
-  margin-bottom: 6px;
-  color: var(--fire);
-  filter: drop-shadow(0 0 10px color-mix(in srgb, var(--fire) 45%, transparent));
-  transform-origin: 50% 100%;
-  animation: fire-flicker 2.4s ease-in-out infinite;
-}
-.composer-wrap.fire-armed {
-  border-color: color-mix(in srgb, var(--fire) 60%, var(--border));
-  animation: fire-breathe 2.8s ease-in-out infinite;
-}
 .send-btn.fire-btn,
 .send-btn.fire-btn:hover:not(:disabled) {
-  background: var(--fire);
+  background: linear-gradient(135deg, #ffa24a, var(--fire) 50%, #e2452b) 0 0 / 200% 200%;
   color: #fff;
-}
-.send-btn.fire-btn:hover:not(:disabled) {
-  filter: brightness(1.08);
+  animation: fire-smoulder 2.8s ease-in-out infinite;
 }
 .send-btn.fire-btn:disabled {
-  opacity: 0.6;
+  opacity: 0.55;
 }
-.session-fork-badge.fire-badge,
-.session-fork-badge.fire-badge:hover:not(:disabled) {
-  cursor: default;
+.new-chat-nav.fire-held > .navrow:first-child .icon {
   color: var(--fire);
-  border-color: color-mix(in srgb, var(--fire) 22%, var(--border));
-  background: color-mix(in srgb, var(--fire) 9%, var(--background));
 }
-.session .surface-glyph.fire-glyph,
-.new-chat-nav .new-chat-menu-icon.fire-glyph {
-  color: var(--fire);
-  opacity: 1;
-}
-.effort-confetti.embers > span {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  box-shadow: 0 0 7px 1px var(--fire);
-}
-@keyframes fire-flicker {
+@keyframes fire-smoulder {
   0%,
   100% {
-    transform: scale(1) rotate(-2deg);
-    opacity: 0.9;
-  }
-  30% {
-    transform: scale(1.06, 1.14) rotate(2deg);
-    opacity: 1;
-  }
-  60% {
-    transform: scale(0.97, 1.05) rotate(-1deg);
-    opacity: 0.86;
-  }
-}
-@keyframes fire-breathe {
-  0%,
-  100% {
-    box-shadow: 0 0 14px color-mix(in srgb, var(--fire) 14%, transparent);
+    background-position: 0% 50%;
+    box-shadow: 0 0 5px color-mix(in srgb, var(--fire) 30%, transparent);
   }
   50% {
-    box-shadow: 0 0 22px color-mix(in srgb, var(--fire) 30%, transparent);
+    background-position: 100% 50%;
+    box-shadow: 0 0 11px 1px color-mix(in srgb, var(--fire) 50%, transparent);
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .fire-empty .fire-ember {
+  .send-btn.fire-btn {
     animation: none;
-  }
-  .composer-wrap.fire-armed {
-    animation: none;
-    box-shadow: 0 0 18px color-mix(in srgb, var(--fire) 22%, transparent);
+    box-shadow: 0 0 8px color-mix(in srgb, var(--fire) 40%, transparent);
   }
 }
 a.navrow,

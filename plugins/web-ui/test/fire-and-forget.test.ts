@@ -33,13 +33,19 @@ test("Cmd-click New session arms a fire-and-forget chat and Cmd+Enter fires an o
     h.releaseSessions();
     await h.boot();
 
+    const newChatRow = (): string | null | undefined =>
+      document.querySelector(".new-chat-nav .navrow")?.getAttribute("aria-label");
+    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Meta", metaKey: true }));
+    assert.equal(newChatRow(), "Fire and forget");
+    window.dispatchEvent(new window.KeyboardEvent("keyup", { key: "Meta" }));
+    assert.notEqual(newChatRow(), "Fire and forget");
+
     await newChat(true);
-    assert.match(h.mainText(), /Fire and forget/);
     assert.equal(document.querySelector(".send-btn")?.getAttribute("aria-label"), "Fire and forget");
     await send("ship the fix", false);
 
     await newChat(false);
-    assert.doesNotMatch(h.mainText(), /Fire and forget/);
+    assert.notEqual(document.querySelector(".send-btn")?.getAttribute("aria-label"), "Fire and forget");
     await send("ship the other fix", true);
 
     await newChat(false);

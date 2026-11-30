@@ -173,6 +173,18 @@ function startHiddenChatFromMenu(): void {
   startTemporaryChat();
 }
 
+let fireHeld = false;
+function trackFireKey(event: KeyboardEvent | FocusEvent): void {
+  const held = event instanceof KeyboardEvent && (event.metaKey || event.ctrlKey);
+  if (held === fireHeld) return;
+  fireHeld = held;
+  document.querySelector(".new-chat-nav")?.classList.toggle("fire-held", held);
+  renderSidebarTop();
+}
+window.addEventListener("keydown", trackFireKey);
+window.addEventListener("keyup", trackFireKey);
+window.addEventListener("blur", trackFireKey);
+
 function startFireAndForgetFromMenu(): void {
   closeFormMenus();
   closeSidebarOnNarrowView();
@@ -713,7 +725,7 @@ export function renderSidebarTop(): void {
         })}
       </nav>
       <div class="nav new-chat-nav menu-control form-menu-control" data-align="right" data-drop="down">
-        ${actionRow(ICON.newChat, newChatLabel, (event) => {
+        ${actionRow(fireHeld ? Flame : ICON.newChat, fireHeld ? FIRE_AND_FORGET : newChatLabel, (event) => {
           closeFormMenus();
           hideTooltip();
           const conv = startNewChat();
@@ -740,7 +752,7 @@ export function renderSidebarTop(): void {
             <span class="menu-option-copy"><span class="menu-option-label">Hidden chat</span></span>
           </button>
           <button class="menu-option" type="button" role="menuitem" @click=${startFireAndForgetFromMenu}>
-            <span class="new-chat-menu-icon fire-glyph" aria-hidden="true">${icon(Flame, 15)}</span>
+            <span class="new-chat-menu-icon" aria-hidden="true">${icon(Flame, 15)}</span>
             <span class="menu-option-copy"><span class="menu-option-label">${FIRE_AND_FORGET}</span></span>
           </button>
           ${

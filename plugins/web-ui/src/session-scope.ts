@@ -4,7 +4,6 @@ import { api } from "./core-bridge";
 import { closeFormMenus, toggleFormMenu } from "./ui";
 import { icon } from "./icons";
 import { tip } from "./tooltip";
-import { fireAndForgetBadge } from "./fire-and-forget";
 
 export interface ScopedSessionInfo {
   scopeId: string;
@@ -82,7 +81,6 @@ export interface SessionTopbarOpts {
   parent?: { title: string; onClick: () => void } | null;
   fork?: { title: string; onClick?: (() => void) | null } | null;
   persona?: TemplateResult | typeof nothing;
-  fireAndForget?: boolean;
   onTitle?: (() => void) | null;
   onCrumb?: (() => void) | null;
   onTool: (tool: SessionTool) => void;
@@ -122,7 +120,7 @@ export function sessionTopbarTpl(o: SessionTopbarOpts): TemplateResult {
           </button>`
         : nothing
     }
-    ${o.persona ?? nothing} ${o.fireAndForget ? fireAndForgetBadge() : nothing}
+    ${o.persona ?? nothing}
   `;
   const tool = (t: SessionTool, glyph: Parameters<typeof icon>[0], hint: string) => {
     const count = t === "crons" || t === "apps" ? (o.toolCount?.(t) ?? null) : null;
