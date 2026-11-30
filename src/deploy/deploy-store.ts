@@ -148,6 +148,7 @@ export interface DeployStore {
       createdInScope?: ScopeId;
       alwaysOn?: boolean;
       seed?: string;
+      seedHash?: string;
     } & VersionInput,
   ): Promise<PublishedApp>;
   findSeeded(createdBy: string, seed: string): Promise<PublishedApp | null>;
@@ -317,6 +318,7 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
         ...(input.createdInScope ? { createdInScope: input.createdInScope } : {}),
         ...(input.alwaysOn ? { alwaysOn: true } : {}),
         ...(input.seed ? { seed: input.seed } : {}),
+        ...(input.seedHash ? { seedHash: input.seedHash } : {}),
         currentVersion: 1,
         status: "stopped",
         endpoint: null,

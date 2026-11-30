@@ -77,9 +77,10 @@ export async function ensureSeededApp(
               ownerScopeId: personalScope(person),
               createdBy: person,
               seed,
+              seedHash: latest,
             })
           ).id;
-      await deps.deploy.setAppSeedHash(id, latest);
+      if (current) await deps.deploy.setAppSeedHash(id, latest);
       await deps.deploy.setAppDisplayName(id, spec.displayName);
       const origins = webUiOrigins(deps.publicWebUrl);
       if (origins.length) await deps.deploy.setAppEmbedAncestors(id, origins);
@@ -88,12 +89,10 @@ export async function ensureSeededApp(
     };
 
     if (!existing || opts.reset) return install(existing);
-    const baseline = existing.seedHash ?? latest;
     const source = await deps.deploy.source(existing.id, []);
-    const customized = source !== null && seedFingerprint(source.tree) !== baseline;
-    if (!customized && source !== null && baseline !== latest) return install(existing);
-    if (!customized && !existing.seedHash) await deps.deploy.setAppSeedHash(existing.id, latest);
+    const customized = source !== null && seedFingerprint(source.tree) !== existing.seedHash;
+    if (!customized && source !== null && existing.seedHash !== latest) return install(existing);
     const app = existing.connectors ? existing : await deps.deploy.setAppConnectors(existing.id, spec.connectors, lend);
-    return { app, customized, updateAvailable: customized && baseline !== latest };
+    return { app, customized, updateAvailable: customized && existing.seedHash !== latest };
   });
 }

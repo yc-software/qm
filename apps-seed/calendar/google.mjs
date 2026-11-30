@@ -2,8 +2,8 @@ const CALENDAR_API = "https://www.googleapis.com/calendar/v3";
 const REPLIES = ["accepted", "declined", "tentative"];
 
 export class CalendarError extends Error {
-  constructor(status, code, message, extra = {}) {
-    super(message);
+  constructor(status, code, message, extra = {}, cause = undefined) {
+    super(message, cause === undefined ? undefined : { cause });
     this.status = status;
     this.code = code;
     this.extra = extra;
@@ -27,15 +27,30 @@ export function brokerClient({ apiUrl, token, fetchImpl = fetch }) {
     if (!resp.ok) {
       if (envelope.error === "connector_unavailable" || envelope.error === "connector_not_lent")
         throw new CalendarError(409, "not_connected", "Connect your Google account to see your calendar.");
-      throw new CalendarError(502, "calendar_unavailable", envelope.message ?? `broker ${resp.status}`);
+      throw new CalendarError(
+        502,
+        "calendar_unavailable",
+        envelope.message ?? `broker ${resp.status}`,
+        {},
+        {
+          broker: resp.status,
+          envelope,
+        },
+      );
     }
+    const google = { method, path, status: envelope.status, body: envelope.body };
     if (envelope.status === 401 || envelope.status === 403)
-      throw new CalendarError(409, "calendar_unavailable", "Reconnect Google to use your calendar.", {
-        reconnect: true,
-      });
-    if (envelope.status === 404) throw new CalendarError(404, "calendar_unavailable", "That event no longer exists.");
+      throw new CalendarError(
+        409,
+        "calendar_unavailable",
+        "Reconnect Google to use your calendar.",
+        { reconnect: true },
+        google,
+      );
+    if (envelope.status === 404)
+      throw new CalendarError(404, "calendar_unavailable", "That event no longer exists.", {}, google);
     if (envelope.status < 200 || envelope.status >= 300)
-      throw new CalendarError(502, "calendar_unavailable", `Google Calendar answered ${envelope.status}.`);
+      throw new CalendarError(502, "calendar_unavailable", `Google Calendar answered ${envelope.status}.`, {}, google);
     return envelope.body ? JSON.parse(envelope.body) : {};
   };
 }

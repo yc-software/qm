@@ -34,6 +34,7 @@ function fakeDeploy() {
         ownerScopeId: input.ownerScopeId,
         createdBy: input.createdBy,
         ...(input.seed ? { seed: input.seed } : {}),
+        ...(input.seedHash ? { seedHash: input.seedHash } : {}),
         currentVersion: 1,
         status: "running",
         endpoint: null,

@@ -173,6 +173,17 @@ svg.icon {
 .calendar-page > .pane-head {
   flex: none;
 }
+.pane.calendar-page.embedded {
+  padding: 0;
+}
+.embedded .cal-main {
+  margin-top: 0;
+}
+.embedded .cal-range {
+  margin: 0 auto 0 0;
+  font-size: var(--font-16);
+  font-weight: 600;
+}
 .cal-main {
   flex: 1;
   min-height: 0;
@@ -212,9 +223,6 @@ svg.icon {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.cal-loader {
-  color: var(--muted-foreground);
 }
 .cal-quiet {
   color: var(--muted-foreground);

@@ -215,6 +215,7 @@ function onEventClick(event) {
   };
 }
 
+const embedded = window.parent !== window;
 const isToday = (day) => startOfDay(day).getTime() === startOfDay(new Date()).getTime();
 const titleOf = (event) => event.title || "(No title)";
 
@@ -223,7 +224,11 @@ function toolbar() {
   return h(
     "div",
     { class: "pane-head cal-toolbar" },
-    h("h1", { class: "pane-title cal-range", "aria-live": "polite" }, titleNodes()),
+    h(
+      embedded ? "h2" : "h1",
+      { class: embedded ? "cal-range" : "pane-title cal-range", "aria-live": "polite" },
+      titleNodes(),
+    ),
     h(
       "div",
       { class: "pane-head-actions" },
@@ -254,7 +259,6 @@ function toolbar() {
 
 function connectCard(problem) {
   const reconnect = problem.kind === "reconnect";
-  const embedded = window.parent !== window;
   return h(
     "div",
     { class: "cal-connect" },
@@ -569,7 +573,10 @@ function placePopover() {
 function page() {
   const problem = state.problem;
   if (problem && problem.kind !== "error")
-    return [h("div", { class: "pane-head" }, h("h1", { class: "pane-title" }, "Calendar")), connectCard(problem)];
+    return [
+      !embedded && h("div", { class: "pane-head" }, h("h1", { class: "pane-title" }, "Calendar")),
+      connectCard(problem),
+    ];
   return [
     toolbar(),
     h(
@@ -590,7 +597,7 @@ function page() {
 
 function draw() {
   const scrollTop = document.querySelector(".cal-scroll")?.scrollTop;
-  const main = h("main", { class: "pane calendar-page" }, page());
+  const main = h("main", { class: embedded ? "pane calendar-page embedded" : "pane calendar-page" }, page());
   document.body.replaceChildren(main);
   const scroller = main.querySelector(".cal-scroll");
   if (scroller) scroller.scrollTop = scrollTop ?? MORNING_HOUR * HOUR_PX - HOUR_PX / 3;

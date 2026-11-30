@@ -58,6 +58,7 @@ export interface DeployInput extends RedeployInput {
   createdInScope?: ScopeId;
   name?: string;
   seed?: string;
+  seedHash?: string;
 }
 
 export type Reach =
@@ -537,6 +538,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         ...(env ? { env } : {}),
         ...(input.alwaysOn !== undefined ? { alwaysOn: input.alwaysOn } : {}),
         ...(input.seed ? { seed: input.seed } : {}),
+        ...(input.seedHash ? { seedHash: input.seedHash } : {}),
       });
       const endpoint = await applyVersion(d.id, d.versions[0]!);
       await markVersionRunning(d.id, d.versions[0]!.version, endpoint);
