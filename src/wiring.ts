@@ -2001,12 +2001,7 @@ export function buildApp(
   const approvals = createApprovalStore(
     artifactMap<PendingApprovalRecord>("approvals", ["sessionId", "cardTo"]),
     deliveries,
-    {
-      slack: slackApprovalCardRoute,
-      [GENERIC_CHAT]: genericChatApprovalCardRoute,
-      web: async (request, sessionId) =>
-        (await sessions.get(sessionId))?.fireAndForget ? slackApprovalCardRoute(request) : undefined,
-    },
+    { slack: slackApprovalCardRoute, [GENERIC_CHAT]: genericChatApprovalCardRoute },
     async (request, sessionId) => {
       const generic = genericChatApprovalCardRoute(request);
       if (generic) return generic;
@@ -2015,6 +2010,7 @@ export function buildApp(
       if (home === "web" || home === "swarm") return undefined;
       return slackApprovalCardRoute(request);
     },
+    async (sessionId) => (await sessions.get(sessionId))?.fireAndForget === true,
   );
   let securityScreener = overrides.securityScreener;
   if (!securityScreener && config.securityScreen !== "off" && config.securityScreenProxy) {

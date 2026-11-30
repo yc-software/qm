@@ -29,10 +29,10 @@ test("a fire-and-forget web session keeps its brief on later turns and sends its
     [fired],
   );
 
+  const homeCards = async () =>
+    (await built.deliveries.pending("web")).filter((d) => d.destination.target === `web:${user}:direct`).length;
   await turn(plain, "!paused-approval-quiet rm -rf /tmp/x");
-  assert.equal((await built.deliveries.pending("principal")).length, 0, "an ordinary web approval stays on the web");
+  assert.equal(await homeCards(), 0, "an ordinary web approval waits in its own conversation");
   await turn(fired, "!paused-approval-quiet rm -rf /tmp/x");
-  const [card] = await built.deliveries.pending("principal");
-  assert.equal(card?.destination.target, user);
-  assert.ok(card?.destination.commandApprovalId);
+  assert.equal(await homeCards(), 1, "nobody is watching, so the approval is sent to the person");
 });

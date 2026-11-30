@@ -16,18 +16,18 @@ export function createApprovalStore(
   deliveries: Pick<DeliveryStore, "enqueue">,
   routes: Readonly<Record<string, ApprovalCardRoute>>,
   automationRoute?: ApprovalCardRoute,
+  unwatched: (sessionId: string) => Promise<boolean> = async () => false,
 ) {
   async function routed(record: PendingApprovalRecord): Promise<Destination | undefined> {
     const req = record.request;
-    if (!req) return undefined;
-    const route =
-      routes[req.surface] ?? (req.surface !== "web" && req.origin?.kind === "automation" ? automationRoute : undefined);
+    if (!req || req.surface === "web") return undefined;
+    const route = routes[req.surface] ?? (req.origin?.kind === "automation" ? automationRoute : undefined);
     return await route?.(req, record.sessionId);
   }
   async function withCardHome(record: PendingApprovalRecord): Promise<PendingApprovalRecord> {
     const owner = record.request?.actor.externalId;
-    if (!record.request || !owner || isSystemActor(owner) || record.request.surface === "web") return record;
-    if (await routed(record)) return record;
+    if (!record.request || !owner || isSystemActor(owner)) return record;
+    if (record.request.surface === "web" ? !(await unwatched(record.sessionId)) : await routed(record)) return record;
     return { ...record, cardTo: owner };
   }
   async function deliver(id: string, record: PendingApprovalRecord): Promise<void> {
