@@ -563,7 +563,9 @@ extension ChatModel {
     // preparation and every other upload; results still land in picked order.
     var uploads: [Task<UploadedBlob, Error>] = []
     defer {
-      if Task.isCancelled || generation != client.generation { uploads.forEach { $0.cancel() } }
+      if Task.isCancelled || generation != client.generation {
+        for upload in uploads { upload.cancel() }
+      }
     }
     var reachedLimit = false
     func dropTile(_ tile: UUID?) {
@@ -627,7 +629,7 @@ extension ChatModel {
       let result = await withTaskCancellationHandler {
         await upload.result
       } onCancel: {
-        running.forEach { $0.cancel() }
+        for upload in running { upload.cancel() }
       }
       guard !Task.isCancelled, generation == client.generation else { return }
       // The attachment replaces its tile in the same main-actor turn, so the strip doesn't
