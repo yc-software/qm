@@ -13,7 +13,19 @@ import { FolderDropError, folderToZipFile, isFolderReadError, splitDropItems, ty
 import { html, nothing, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
-import { ArrowUp, Box, CornerDownRight, FileText, Ghost, ListEnd, Paperclip, Square, X, type IconNode } from "lucide";
+import {
+  ArrowUp,
+  Box,
+  ChevronsUp,
+  CornerDownRight,
+  FileText,
+  Ghost,
+  ListEnd,
+  Paperclip,
+  Square,
+  X,
+  type IconNode,
+} from "lucide";
 import {
   api,
   ApiError,
@@ -57,7 +69,7 @@ import { appState } from "./shell";
 import { base64ToBytes, base64ToText, bytesToBase64, insertIntoDraft, pasteChipLabel } from "./paste-text";
 import { dataUrl, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
 import { clearDraft, newChatDraftKey, saveDraft } from "./drafts";
-import { FIRE_AND_FORGET } from "./fire-and-forget";
+import { FIRE_AND_FORGET, launchFrom } from "./fire-and-forget";
 import { tip } from "./tooltip";
 import { isCompactLayout } from "./viewport";
 import {
@@ -842,7 +854,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       ${tip(ctx.chat.state.fireAndForget ? FIRE_AND_FORGET : `${FIRE_AND_FORGET} (${modKey}↵)`)}
       ?disabled=${!composerCanSend()}
     >
-      ${icon(ArrowUp, 16)}
+      ${icon(ChevronsUp, 16)}
     </button>`;
   }
 
@@ -1732,6 +1744,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const declining = declinedByReply(docked);
     if (declining.length) declineOnSend(agent, declining);
     if (flipSteer && canFireAndForget()) ctx.chat.armFireAndForget();
+    if (fireArmed()) launchFrom(ctx.chat.state.host?.querySelector<HTMLElement>(".send-btn") ?? null);
     const sideChat = ctx.chat.state.forkSession?.sideChat;
     const text =
       sideChat?.quote &&

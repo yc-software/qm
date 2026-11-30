@@ -50,7 +50,6 @@
   --inbox-row-hover: color-mix(in srgb, var(--foreground) 4%, var(--background));
   --success: #1a7f37;
   --warning: #a66700;
-  --fire: #f26a2e;
   --scrim: oklch(0.145 0 0);
 }
 
@@ -434,35 +433,28 @@ html:not([data-qm-desktop="darwin"]) .layout.sidebar-closed .history-nav {
   font-size: var(--font-12-5);
   color: var(--muted-foreground);
 }
-.send-btn.fire-btn,
-.send-btn.fire-btn:hover:not(:disabled) {
-  background: linear-gradient(135deg, #f0802f, var(--fire) 50%, #d8401f) 0 0 / 200% 200%;
-  color: #fff;
-  animation: fire-smoulder 2.8s ease-in-out infinite;
+.send-btn.fire-btn {
+  animation: send-cock 260ms cubic-bezier(0.3, 1.6, 0.5, 1);
 }
-.send-btn.fire-btn:disabled {
-  background: color-mix(in srgb, var(--fire) 45%, var(--background));
-  animation: none;
-  box-shadow: none;
+.send-launch {
+  position: fixed;
+  z-index: 1000;
+  width: 16px;
+  height: 16px;
+  color: var(--cta);
+  pointer-events: none;
 }
-.new-chat-nav.fire-held > .navrow:first-child .icon {
-  color: var(--fire);
-}
-@keyframes fire-smoulder {
-  0%,
-  100% {
-    background-position: 0% 50%;
-    box-shadow: 0 0 5px color-mix(in srgb, var(--fire) 30%, transparent);
+@keyframes send-cock {
+  0% {
+    transform: scale(0.86);
   }
-  50% {
-    background-position: 100% 50%;
-    box-shadow: 0 0 9px color-mix(in srgb, var(--fire) 40%, transparent);
+  100% {
+    transform: scale(1);
   }
 }
 @media (prefers-reduced-motion: reduce) {
   .send-btn.fire-btn {
     animation: none;
-    box-shadow: 0 0 8px color-mix(in srgb, var(--fire) 40%, transparent);
   }
 }
 a.navrow,
