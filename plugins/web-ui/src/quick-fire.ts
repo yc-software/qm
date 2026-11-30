@@ -5,7 +5,7 @@ import { FIRE_AND_FORGET, freshThreadRef, launchFrom, sentAt } from "./fire-and-
 import { icon } from "./icons";
 
 const WIDTH = 480;
-const NOTE = "Runs without asking. You hear back only if it's blocked.";
+const NOTE = "Runs without asking. Comes back when it's done or blocked.";
 
 interface OpenPanel {
   panel: HTMLElement;
