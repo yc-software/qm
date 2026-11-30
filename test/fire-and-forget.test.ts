@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildApp } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
-import { settle } from "./support/settle.ts";
 import { scopeId } from "../src/types.ts";
 
 test("a fire-and-forget web session keeps its brief on later turns and sends its approvals to the person", async () => {
@@ -23,12 +22,11 @@ test("a fire-and-forget web session keeps its brief on later turns and sends its
   const archived = async (sessionId: string) =>
     (await built.sessions.getForParticipant(sessionId, user))?.archived === true;
   const first = await turn(fired, "!sysprompt", true);
+  assert.equal(await archived(first.sessionId!), true, "a fired session leaves the person's sidebar at once");
   const link = `https://qm.example.com/s/${first.sessionId}`;
   assert.ok(first.reply?.includes(link), "the brief links the conversation to message the person about");
   assert.ok((await turn(fired, "!sysprompt", true)).reply?.includes(link), "a later turn is still briefed");
-  await settle(async () => !(await archived(first.sessionId!)));
-  assert.equal(await archived(first.sessionId!), false, "a fired session that finishes comes back to the person");
-  await built.sessions.updateParticipantView(first.sessionId!, user, { archived: true });
+  assert.equal(await archived(first.sessionId!), true);
   await built.app.upsertDirectory([{ principalId: user, displayName: "Ada", type: "internal" }]);
   const reach = { senderId: user, senderScope: scopeId("personal", user), recipient: "Ada", text: "need a login" };
   await built.app.reachNow({ ...reach, sessionId: first.sessionId! });
