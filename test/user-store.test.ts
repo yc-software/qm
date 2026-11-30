@@ -37,10 +37,12 @@ test("an admin can link a sign-in to a person while a turn is still recording th
   const roster = store();
   const email = unique("jordan");
   const query = pg.Client.prototype.query;
+  const reached = Promise.withResolvers<void>();
   let held = false;
   pg.Client.prototype.query = function (this: pg.Client, ...args: Parameters<typeof query>) {
     if (!held && String(args[0]).startsWith("INSERT INTO user_links(alias_id, user_id, evidence, created_at)")) {
       held = true;
+      reached.resolve();
       return sleep(500).then(() => query.apply(this, args));
     }
     return query.apply(this, args);
@@ -53,7 +55,7 @@ test("an admin can link a sign-in to a person while a turn is still recording th
       linkedBy: "qa",
       createdAt: 1,
     };
-    const [users, linked] = await Promise.all([roster.ensure([email]), sleep(100).then(() => roster.link(link))]);
+    const [users, linked] = await Promise.all([roster.ensure([email]), reached.promise.then(() => roster.link(link))]);
     assert.equal(linked.userId, users.get(email));
   } finally {
     pg.Client.prototype.query = query;
