@@ -437,7 +437,13 @@ html:not([data-qm-desktop="darwin"]) .layout.sidebar-closed .history-nav {
   transition: opacity 140ms ease;
 }
 .main.quick-fire-behind {
+  opacity: 0.4;
+}
+.dark .main.quick-fire-behind {
   opacity: 0.5;
+}
+.main.quick-fire-behind .empty-stack {
+  visibility: hidden;
 }
 .quick-fire {
   position: fixed;
