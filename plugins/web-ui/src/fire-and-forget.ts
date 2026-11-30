@@ -8,7 +8,7 @@ const PROMISE = "It gets done without asking you again. You hear back only if it
 
 export function fireAndForgetEmptyTpl(): TemplateResult {
   return html`<div class="ephemeral-empty fire-empty">
-    <span class="fire-ember" aria-hidden="true">${icon(Flame, 28)}</span>
+    <span class="fire-ember" aria-hidden="true">${icon(Flame, 40)}</span>
     <h1 class="chat-cta">${FIRE_AND_FORGET}</h1>
     <p class="ephemeral-subtitle">Say what you want done, then walk away. ${PROMISE}</p>
   </div>`;
@@ -16,7 +16,7 @@ export function fireAndForgetEmptyTpl(): TemplateResult {
 
 export function fireAndForgetBadge(): TemplateResult {
   return html`<span class="session-fork-badge fire-badge" ${tip(PROMISE)}
-    >${icon(Flame, 12)}<span>fire and forget</span></span
+    >${icon(Flame, 12)}<span>${FIRE_AND_FORGET}</span></span
   >`;
 }
 

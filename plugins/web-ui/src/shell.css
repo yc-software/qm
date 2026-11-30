@@ -436,33 +436,44 @@ html:not([data-qm-desktop="darwin"]) .layout.sidebar-closed .history-nav {
 }
 .fire-empty .fire-ember {
   display: inline-flex;
+  margin-bottom: 6px;
   color: var(--fire);
+  filter: drop-shadow(0 0 10px color-mix(in srgb, var(--fire) 45%, transparent));
   transform-origin: 50% 100%;
   animation: fire-flicker 2.4s ease-in-out infinite;
 }
 .composer-wrap.fire-armed {
-  border-color: color-mix(in srgb, var(--fire) 55%, var(--border));
+  border-color: color-mix(in srgb, var(--fire) 60%, var(--border));
   animation: fire-breathe 2.8s ease-in-out infinite;
 }
 .send-btn.fire-btn,
 .send-btn.fire-btn:hover:not(:disabled) {
-  background: linear-gradient(160deg, #ffb347, var(--fire) 55%, #e5432d);
+  background: var(--fire);
   color: #fff;
 }
 .send-btn.fire-btn:hover:not(:disabled) {
-  filter: brightness(1.07);
+  filter: brightness(1.08);
+}
+.send-btn.fire-btn:disabled {
+  opacity: 0.6;
 }
 .session-fork-badge.fire-badge,
 .session-fork-badge.fire-badge:hover:not(:disabled) {
   cursor: default;
   color: var(--fire);
-  border-color: color-mix(in srgb, var(--fire) 35%, var(--border));
+  border-color: color-mix(in srgb, var(--fire) 22%, var(--border));
   background: color-mix(in srgb, var(--fire) 9%, var(--background));
 }
 .session .surface-glyph.fire-glyph,
 .new-chat-nav .new-chat-menu-icon.fire-glyph {
   color: var(--fire);
   opacity: 1;
+}
+.effort-confetti.embers > span {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  box-shadow: 0 0 7px 1px var(--fire);
 }
 @keyframes fire-flicker {
   0%,
@@ -482,14 +493,10 @@ html:not([data-qm-desktop="darwin"]) .layout.sidebar-closed .history-nav {
 @keyframes fire-breathe {
   0%,
   100% {
-    box-shadow:
-      0 0 0 3px color-mix(in srgb, var(--fire) 10%, transparent),
-      0 8px 24px color-mix(in srgb, var(--fire) 10%, transparent);
+    box-shadow: 0 0 14px color-mix(in srgb, var(--fire) 14%, transparent);
   }
   50% {
-    box-shadow:
-      0 0 0 4px color-mix(in srgb, var(--fire) 20%, transparent),
-      0 8px 30px color-mix(in srgb, var(--fire) 22%, transparent);
+    box-shadow: 0 0 22px color-mix(in srgb, var(--fire) 30%, transparent);
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -498,7 +505,7 @@ html:not([data-qm-desktop="darwin"]) .layout.sidebar-closed .history-nav {
   }
   .composer-wrap.fire-armed {
     animation: none;
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--fire) 16%, transparent);
+    box-shadow: 0 0 18px color-mix(in srgb, var(--fire) 22%, transparent);
   }
 }
 a.navrow,

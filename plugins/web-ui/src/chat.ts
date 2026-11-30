@@ -520,6 +520,7 @@ export function createChatSurface(
       return;
     }
     addPendingSession(chatState.threadRef, chatState.scopeId, chatState.contextName);
+    flagPendingRow();
   }
 
   function teardownActiveChat(): void {
@@ -596,10 +597,15 @@ export function createChatSurface(
 
   function armFireAndForget(): void {
     chatState.fireAndForget = true;
-    const pending = sessionsState.list.find((s) => s.threadRef === chatState.threadRef);
-    if (pending) pending.fireAndForget = true;
-    renderList();
+    flagPendingRow();
     drawActiveChat();
+  }
+
+  function flagPendingRow(): void {
+    const pending = chatState.fireAndForget && sessionsState.list.find((s) => s.threadRef === chatState.threadRef);
+    if (!pending) return;
+    pending.fireAndForget = true;
+    renderList();
   }
 
   function dropAbandonedNewChat(nextThreadRef: string | null): void {

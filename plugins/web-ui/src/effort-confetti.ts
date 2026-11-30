@@ -18,10 +18,15 @@ export function burstEffortConfetti(event: Event, level: string): void {
 }
 
 export function burstEmbers(anchor: HTMLElement | null): void {
-  if (anchor) burstFrom(anchor, EMBERS, () => -(58 + Math.random() * 44));
+  if (anchor) burstFrom(anchor, EMBERS, () => -(70 + Math.random() * 60), "effort-confetti embers");
 }
 
-function burstFrom(anchor: HTMLElement, colors: readonly string[], landing: () => number): void {
+function burstFrom(
+  anchor: HTMLElement,
+  colors: readonly string[],
+  landing: () => number,
+  className = "effort-confetti",
+): void {
   if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
   if (!anchor.isConnected || typeof anchor.animate !== "function") return;
   if (activeBurst && activeAnchor === anchor) return;
@@ -30,7 +35,7 @@ function burstFrom(anchor: HTMLElement, colors: readonly string[], landing: () =
   activeBurst?.getAnimations({ subtree: true }).forEach((animation) => animation.cancel());
   activeBurst?.remove();
   const burst = document.createElement("div");
-  burst.className = "effort-confetti";
+  burst.className = className;
   burst.setAttribute("aria-hidden", "true");
   burst.setAttribute("popover", "manual");
   burst.style.left = `${rect.left + rect.width / 2}px`;

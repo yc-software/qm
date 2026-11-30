@@ -1747,7 +1747,10 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const declining = declinedByReply(docked);
     if (declining.length) declineOnSend(agent, declining);
     if (flipSteer && canFireAndForget()) ctx.chat.armFireAndForget();
-    if (fireArmed()) burstEmbers(ctx.chat.state.host?.querySelector<HTMLElement>(".send-btn") ?? null);
+    if (fireArmed())
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => burstEmbers(ctx.chat.state.host?.querySelector<HTMLElement>(".send-btn") ?? null)),
+      );
     const sideChat = ctx.chat.state.forkSession?.sideChat;
     const text =
       sideChat?.quote &&
