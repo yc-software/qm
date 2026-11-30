@@ -692,9 +692,14 @@ struct PendingImage: Identifiable {
 /// Images with transparency stay PNG; GIFs, multi-frame images and files picked from Files are
 /// left alone. Location and other metadata are not copied.
 enum ImageCompaction {
-  static let maximumPixels = 1600
-  static let compactAboveBytes = 500_000
-  static let quality = 0.75
+  /// Camera photos: small enough to upload in a moment on cellular, still plenty for a model
+  /// to read a scene.
+  static let maximumPixels = 1280
+  static let quality = 0.65
+  /// Screenshots (PNG) keep more pixels so small text stays legible.
+  static let screenshotPixels = 2048
+  static let screenshotQuality = 0.75
+  static let compactAboveBytes = 300_000
 
   static func compact(_ url: URL) -> URL? {
     guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
@@ -710,6 +715,9 @@ enum ImageCompaction {
     let longSide = max(width, height)
     let hasAlpha = properties[kCGImagePropertyHasAlpha] as? Bool ?? false
     let plainFormat = type.conforms(to: .jpeg) || type.conforms(to: .png)
+    let screenshot = type.conforms(to: .png)
+    let maximumPixels = screenshot ? screenshotPixels : maximumPixels
+    let quality = screenshot ? screenshotQuality : quality
     if hasAlpha {
       guard longSide > maximumPixels else { return nil }
     } else {
