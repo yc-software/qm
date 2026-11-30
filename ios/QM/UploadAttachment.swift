@@ -136,6 +136,8 @@ final class PreparedAttachment: Sendable {
 enum AttachmentUpload {
   static let maximumBytes = 1_000_000_000
   static let maximumFiles = 10
+  /// How many picked files upload at once.
+  static let parallelUploads = 4
 
   static func validate(size: Int, name: String) throws {
     guard size > 0 else {
@@ -510,13 +512,21 @@ extension ChatModel {
     else { return }
     attachmentUploadTask = Task {
       await uploadAttachments(sources)
-      if !Task.isCancelled { attachmentUploadTask = nil }
+      guard !Task.isCancelled else { return }
+      attachmentUploadTask = nil
+      // Send was tapped while photos were still uploading: send now, unless one failed and
+      // the person should see that first.
+      if sendWhenUploaded {
+        sendWhenUploaded = false
+        if error == nil { await send() }
+      }
     }
   }
 
   func cancelAttachmentUpload() {
     attachmentUploadTask?.cancel()
     attachmentUploadTask = nil
+    sendWhenUploaded = false
     uploading = false
     uploadingName = nil
     pendingImages = []
@@ -587,22 +597,23 @@ extension ChatModel {
       pendingImages.removeAll { !kept.contains($0.id) }
     }
 
-    for (name, prepared, tile) in ready {
+    // Uploads run a few at a time; each lands in the composer in picked order.
+    let client = client
+    let upload: @Sendable (PreparedAttachment) async throws -> UploadedBlob = { prepared in
+      try await Task.detached {
+        try AttachmentCache.write(prepared, account: account, generation: cacheGeneration)
+      }.value
+      return try await client.upload(prepared)
+    }
+    var results: [Int: Result<UploadedBlob, Error>] = [:]
+    var applied = 0
+    func apply(_ result: Result<UploadedBlob, Error>, of item: Int) {
+      let (name, prepared, tile) = ready[item]
       // The attachment replaces its tile in the same main-actor turn, so the strip doesn't
       // shift when an upload lands.
       defer { dropTile(tile) }
       do {
-        try Task.checkCancellation()
-        guard generation == client.generation else { return }
-        uploadingName = name
-        try await Task.detached {
-          try AttachmentCache.write(prepared, account: account, generation: cacheGeneration)
-        }.value
-        try Task.checkCancellation()
-        guard generation == client.generation else { return }
-        let blob = try await client.upload(prepared)
-        try Task.checkCancellation()
-        guard generation == client.generation else { return }
+        let blob = try result.get()
         guard !blob.blobId.isEmpty, blob.sizeBytes == prepared.size else {
           throw QMError.message(
             "The server could not confirm this upload. Try attaching the file again.")
@@ -615,13 +626,41 @@ extension ChatModel {
               uploadedAt: Date().timeIntervalSince1970))
           saveDraft()
         }
-      } catch is CancellationError {
-        return
       } catch {
-        guard generation == client.generation else { return }
         failures.append("\(name): \(error.localizedDescription)")
       }
     }
+    await withTaskGroup(of: (Int, Result<UploadedBlob, Error>).self) { group in
+      var launched = 0
+      func launch() {
+        let item = launched
+        let prepared = ready[item].prepared
+        launched += 1
+        group.addTask {
+          do { return (item, .success(try await upload(prepared))) } catch {
+            return (item, .failure(error))
+          }
+        }
+      }
+      while launched < min(AttachmentUpload.parallelUploads, ready.count) { launch() }
+      for await (item, result) in group {
+        guard !Task.isCancelled, generation == client.generation else {
+          group.cancelAll()
+          return
+        }
+        results[item] = result
+        if let first = ready.indices.dropFirst(applied).first(where: { results[$0] == nil }) {
+          uploadingName = ready[first].name
+        }
+        while let next = results[applied] {
+          apply(next, of: applied)
+          results[applied] = nil
+          applied += 1
+        }
+        if launched < ready.count { launch() }
+      }
+    }
+    if Task.isCancelled || generation != client.generation { return }
     if reachedLimit {
       failures.append("Up to 10 files can be attached. Remove an attachment before adding more.")
     }

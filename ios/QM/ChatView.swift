@@ -55,11 +55,11 @@ struct ChatView: View {
 
   private var hasDraft: Bool {
     !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      || !model.attachments.isEmpty
+      || !model.attachments.isEmpty || !model.pendingImages.isEmpty
   }
 
   private var canSend: Bool {
-    hasDraft && !dictation.busy && !model.sending && !model.uploading
+    hasDraft && !dictation.busy && !model.sending && !model.sendWhenUploaded
       && !model.approvals.contains(where: \.blocksComposer)
   }
 
@@ -794,6 +794,11 @@ struct ChatView: View {
     composerFocused = false
     targetSequence = nil
     proxy.scrollTo("transcript", anchor: .bottom)
+    // Photos still uploading: the message goes as soon as they land.
+    if model.uploading {
+      model.sendWhenUploaded = true
+      return
+    }
     Task { await model.send() }
   }
 
@@ -877,12 +882,13 @@ struct ChatView: View {
             .accessibilityLabel(stopping ? "Stopping response" : "Stop response")
             .disabled(stopping)
             .transition(.opacity)
-          } else if hasDraft || model.sending {
+          } else if hasDraft || model.sending || model.sendWhenUploaded {
             // Hidden until there is something to send, so an empty composer shows no dead button.
             Button {
               send(proxy)
             } label: {
-              ComposerSendLabel(enabled: canSend, sending: model.sending)
+              ComposerSendLabel(
+                enabled: canSend, sending: model.sending || model.sendWhenUploaded)
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.sending)
             }
             .accessibilityLabel(model.activeRunID == nil ? "Send message" : "Queue message")

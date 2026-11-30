@@ -128,6 +128,8 @@ final class ChatModel {
   /// Photos picked but not yet uploaded. Each shows a placeholder tile until the photo is read
   /// on the device, then its own thumbnail while the upload finishes.
   var pendingImages: [PendingImage] = []
+  /// Send was tapped while attachments were uploading; the message goes once they land.
+  var sendWhenUploaded = false
   @ObservationIgnored var attachmentUploadTask: Task<Void, Never>?
   var partial = "" { didSet { streamChanged() } }
   private(set) var liveActivity: [Item] = [] {
