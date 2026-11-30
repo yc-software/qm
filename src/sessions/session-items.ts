@@ -392,18 +392,22 @@ export function createSessionItems(deps: {
 
     async recentPrompts(principalIds, limit) {
       const rows = await q(
-        `SELECT COALESCE(i.body->>'display', i.text) AS text, reply.text AS replied_to
-           FROM items i
-           JOIN sessions s ON s.id = i.session_id AND s.origin = 'conversation'
+        `SELECT p.text, reply.text AS replied_to
+           FROM (
+             SELECT i.tenant_id, i.session_id, i.created_at, COALESCE(i.body->>'display', i.text) AS text
+               FROM items i
+               JOIN sessions s ON s.id = i.session_id AND s.origin = 'conversation'
+              WHERE i.tenant_id = ${TENANT} AND i.author = ANY($1::text[]) AND ${authoredUserTurn("i")}
+                AND i.body->>'speakerId' = i.author AND i.hidden IS DISTINCT FROM true
+              ORDER BY i.created_at DESC LIMIT $2
+           ) p
            LEFT JOIN LATERAL (
              SELECT a.text FROM items a
-              WHERE a.tenant_id = i.tenant_id AND a.session_id = i.session_id AND a.kind = 'AgentMessage'
-                AND a.variant IS NULL AND a.hidden IS DISTINCT FROM true AND a.created_at < i.created_at
+              WHERE a.tenant_id = p.tenant_id AND a.session_id = p.session_id AND a.kind = 'AgentMessage'
+                AND a.variant IS NULL AND a.hidden IS DISTINCT FROM true AND a.created_at < p.created_at
               ORDER BY a.created_at DESC LIMIT 1
            ) reply ON true
-          WHERE i.tenant_id = ${TENANT} AND i.author = ANY($1::text[]) AND ${authoredUserTurn("i")}
-            AND i.body->>'speakerId' = i.author AND i.hidden IS DISTINCT FROM true
-          ORDER BY i.created_at DESC LIMIT $2`,
+          ORDER BY p.created_at DESC`,
         [principalIds, limit],
       );
       return rows.map((r) => ({ text: String(r.text ?? ""), repliedTo: (r.replied_to as string | null) ?? null }));
