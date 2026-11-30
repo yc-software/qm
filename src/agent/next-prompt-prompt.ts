@@ -13,7 +13,7 @@ export const NEXT_PROMPT_PROMPT = [
   'Assistant asks whether to proceed → "yes" or "go ahead"',
   'Work was kicked off and no result is in yet → "status?"',
   'Assistant built something they need to see → "send me the link"',
-  "Assistant made an error or misunderstood → their correction, e.g. \"no, I meant the staging one\"",
+  'Assistant made an error or misunderstood → their correction, e.g. "no, I meant the staging one"',
   "Nothing obvious comes next → your best guess at what they'd most likely type",
   "",
   "Match their style exactly: casing, punctuation, brevity, vocabulary. If they write lowercase with no period, so do you.",
