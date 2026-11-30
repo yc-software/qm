@@ -7,4 +7,6 @@ declare global {
 }
 
 window.__qmAppScreenshot = async (target) =>
-  target instanceof HTMLElement ? domScreenshot(target, "#ffffff") : { error: "that element cannot be rendered" };
+  target instanceof HTMLElement
+    ? domScreenshot(target, { backgroundColor: "#ffffff", wholePage: true })
+    : { error: "that element cannot be rendered" };
