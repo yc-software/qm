@@ -706,14 +706,16 @@ export function renderSidebarTop(): void {
         @dragleave=${pinDrop.dragleave}
         @drop=${pinDrop.drop}
       >
+        ${can("inbox") ? inboxNavRow() : nothing}
         ${
           pinnedAppsEnabled()
-            ? html`${can("inbox") ? inboxNavRow() : nothing}
-              ${pinnedRows({ activeId: appState.currentView === "app" ? pinnedAppTarget() : null, collapsed: !sidebarOpen })}`
-            : can("inbox")
-              ? html`${inboxNavRow()} ${navRow("calendar", ICON.calendar, "Calendar")}`
-              : nothing
+            ? pinnedRows({
+                activeId: appState.currentView === "app" ? pinnedAppTarget() : null,
+                collapsed: !sidebarOpen,
+              })
+            : nothing
         }
+        ${can("inbox") && !pinnedAppsEnabled() ? navRow("calendar", ICON.calendar, "Calendar") : nothing}
         ${actionRow(Search, "Search", () => {
           hideTooltip();
           openChatSearch();

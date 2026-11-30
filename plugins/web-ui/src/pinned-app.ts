@@ -5,7 +5,6 @@ import { api, ApiError } from "./core-bridge";
 import { appState, replacePanePreservingFocus, switchView } from "./shell";
 import { icon } from "./icons";
 import { waveLoader } from "./ui";
-import { deepLinkPath, UI_BASE } from "./deep-link";
 import { errMessage } from "../../chassis/src/errors";
 import { openAppById } from "./apps-page";
 import type { AppView } from "./app-view";
@@ -234,17 +233,19 @@ function bodyTpl(): TemplateResult {
     return notice(
       "This app can't be shown inside QM.",
       app.webUrl
-        ? html`<a class="btn" href=${app.webUrl} target="_blank" rel="noreferrer">${icon(ExternalLink, 14)}<span>Open app</span></a>`
+        ? html`<a class="btn" href=${app.webUrl} target="_blank" rel="noreferrer"
+            >${icon(ExternalLink, 14)}<span>Open app</span></a
+          >`
         : undefined,
     );
   return html`${page.error ? notice(page.error) : nothing}${
-    page.updateAvailable
-      ? notice(
-          `QM has a newer ${page.title} app. Yours is customized, so it hasn't changed.`,
-          html`<button class="btn" type="button" ?disabled=${page.resetting} @click=${confirmUpdate}>Update</button>`,
-        )
-      : nothing
-  } <iframe class="pinned-app-frame" src=${frameSrc(app)} title=${`${app.displayName ?? page.title} app`}></iframe>`;
+      page.updateAvailable
+        ? notice(
+            `QM has a newer ${page.title} app. Yours is customized, so it hasn't changed.`,
+            html`<button class="btn" type="button" ?disabled=${page.resetting} @click=${confirmUpdate}>Update</button>`,
+          )
+        : nothing
+    } <iframe class="pinned-app-frame" src=${frameSrc(app)} title=${`${app.displayName ?? page.title} app`}></iframe>`;
 }
 
 function pageTpl(): TemplateResult {
@@ -260,4 +261,3 @@ window.addEventListener("message", (event: MessageEvent) => {
   const data = event.data as { type?: unknown; connector?: unknown } | null;
   if (data?.type === "qm:connect" && data.connector === "google") void connectGoogle();
 });
-

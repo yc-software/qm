@@ -9,7 +9,7 @@ import { errMessage } from "../../chassis/src/errors";
 import { trapDialogFocus, focusDialogCancel } from "./dialog-focus";
 import type { AppView } from "./app-view";
 
-export const APP_DRAG_TYPE = "application/x-qm-app-id";
+const APP_DRAG_TYPE = "application/x-qm-app-id";
 
 export interface AppPinRow {
   id: string;
@@ -151,12 +151,13 @@ function drawReplaceDialog(): void {
             <p>You can pin ${pinsState.limit} apps. Choose one to replace.</p>
             <ul class="app-pin-replace-list">
               ${pinsState.pins.map(
-                (pin) => html`<li>
-                  <span class="app-pin-replace-title" dir="auto">${pinGlyph(pin)}${pin.title}</span>
-                  <button class="btn" type="button" ?disabled=${replaceBusy} @click=${() => void replacePin(pin)}>
-                    Replace
-                  </button>
-                </li>`,
+                (pin) =>
+                  html`<li>
+                    <span class="app-pin-replace-title" dir="auto">${pinGlyph(pin)}${pin.title}</span>
+                    <button class="btn" type="button" ?disabled=${replaceBusy} @click=${() => void replacePin(pin)}>
+                      Replace
+                    </button>
+                  </li>`,
               )}
             </ul>
             ${replaceError ? html`<div class="status" role="alert">${replaceError}</div>` : nothing}

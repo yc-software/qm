@@ -19,8 +19,7 @@ const { vite, close } = await browserEnv({
     const method = init?.method ?? "GET";
     calls.push(`${method} ${String(input)}`);
     if (method === "DELETE") pins = pins.filter((p) => !String(input).endsWith(p.id));
-    if (method === "PUT")
-      return Response.json({ error: "pin_limit", limit: 2, pins }, { status: 409 });
+    if (method === "PUT") return Response.json({ error: "pin_limit", limit: 2, pins }, { status: 409 });
     return Response.json({ limit: 2, pins });
   },
 });

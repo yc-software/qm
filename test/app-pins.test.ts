@@ -32,7 +32,10 @@ function fixture(defaultSeeds: string[] = []) {
   };
   const access = (person: string): AppPinAccess => ({
     app: async (id) => apps.get(id) ?? null,
-    permission: async (app) => (app.createdBy === person ? "write" : readers.get(app.id)?.has(person) ? "read" : null),
+    permission: async (app) => {
+      if (app.createdBy === person) return "write";
+      return readers.get(app.id)?.has(person) ? "read" : null;
+    },
     canManage: async (app) => app.createdBy === person,
     seeded: async (seed) => [...apps.values()].find((a) => a.seed === seed && a.createdBy === person) ?? null,
     allowEmbedding: async (app, embedAncestors) => void Object.assign(app, { embedAncestors }),
@@ -73,7 +76,10 @@ test("pins are personal, capped at two, and idempotent; archived and unreadable 
   await assert.rejects(pins.pin("ada@example.com", "b", ada), (e: AppPinError) => e.code === "pin_limit");
   assert.deepEqual(await pins.list("bo@example.com", access("bo@example.com")), []);
   await pins.unpin("ada@example.com", "team", ada);
-  await assert.rejects(pins.pin("cy@example.com", "a", access("cy@example.com")), (e: AppPinError) => e.code === "not_found");
+  await assert.rejects(
+    pins.pin("cy@example.com", "a", access("cy@example.com")),
+    (e: AppPinError) => e.code === "not_found",
+  );
   const archived = fixture();
   archived.add("old", "ada@example.com", { status: "archived" });
   await assert.rejects(
@@ -82,7 +88,9 @@ test("pins are personal, capped at two, and idempotent; archived and unreadable 
   );
   const racing = fixture();
   for (const id of ["x", "y", "z"]) racing.add(id, "ada@example.com");
-  const results = await Promise.allSettled(["x", "y", "z"].map((id) => racing.pins.pin("ada@example.com", id, racing.access("ada@example.com"))));
+  const results = await Promise.allSettled(
+    ["x", "y", "z"].map((id) => racing.pins.pin("ada@example.com", id, racing.access("ada@example.com"))),
+  );
   assert.equal(results.filter((r) => r.status === "fulfilled").length, 2);
 });
 
@@ -101,5 +109,8 @@ test("pins grey out without leaking, and pinning opens framing only for apps the
   readers.get("theirs")!.delete("ada@example.com");
   const [mine, theirs] = await pins.list("ada@example.com", ada);
   assert.deepEqual([mine!.state, mine!.manage], ["archived", true]);
-  assert.deepEqual([theirs!.state, theirs!.title, theirs!.app, theirs!.embeddable], ["no_access", "THEIRS", undefined, false]);
+  assert.deepEqual(
+    [theirs!.state, theirs!.title, theirs!.app, theirs!.embeddable],
+    ["no_access", "THEIRS", undefined, false],
+  );
 });

@@ -17,7 +17,7 @@ export interface AppPinsDoc {
   seedDefaults: string[];
 }
 
-export type AppPinState = "ok" | "archived" | "no_access" | "seed_pending";
+type AppPinState = "ok" | "archived" | "no_access" | "seed_pending";
 
 export interface AppPinView extends AppPin {
   id: string;
@@ -139,7 +139,10 @@ export function createAppPins(deps: AppPinDeps) {
         if (!embeddable(app, deps.origins) && (await access.canManage(app)))
           await access.allowEmbedding(app, [...new Set([...(app.embedAncestors ?? []), ...deps.origins])]);
         const seed = app.seed && app.createdBy?.toLowerCase() === docKey(person) ? { seed: app.seed } : {};
-        return save({ ...doc, pins: [...doc.pins, { appId: app.id, ...seed, title: titleOf(app), pinnedAt: now() }] }, access);
+        return save(
+          { ...doc, pins: [...doc.pins, { appId: app.id, ...seed, title: titleOf(app), pinnedAt: now() }] },
+          access,
+        );
       });
     },
 
@@ -151,5 +154,3 @@ export function createAppPins(deps: AppPinDeps) {
     },
   };
 }
-
-export type AppPins = ReturnType<typeof createAppPins>;
