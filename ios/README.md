@@ -67,6 +67,10 @@ Inbox supports priorities, grouped items, a shared email filter, source manageme
 
 Native Markdown images use authenticated workspace file requests with an 8 MiB transfer limit and bounded thumbnails. External block images appear as links, and external inline images use placeholders; they do not load automatically. Oversized or unsupported images can still be opened through the existing file preview or an external browser.
 
+## Action Button and Shortcuts
+
+QM provides a **Send Task** App Shortcut. Bind it with Settings → Action Button → Shortcut → QM → Send Task, or say “Send a task to QM” to Siri. It asks “What should QM do?”, takes typed or dictated text, starts a new personal conversation with the default runtime, and replies “Sent. QM is on it.” as soon as the server accepts the turn. The app does not open; the work continues on the server and the conversation appears in Home. It uses the signed-in session for the selected workspace, so the phone must be unlocked and QM signed in.
+
 ## Live voice
 
 Browse → Talk to QM opens native SwiftUI controls backed by the WebRTC iOS SDK. Web conversations also offer Talk to QM in their menu, keeping spoken tasks in that conversation. Voice and dictation are available to everyone signed in when the server has `OPENAI_API_KEY`. Never put a provider key in the iOS build settings.
