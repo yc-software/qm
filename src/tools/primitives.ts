@@ -261,7 +261,12 @@ export interface ToolContext extends SurfaceToolDeps {
   memoryDelete(ids: string[], callId: string): Promise<MemoryForget | null>;
   history(q: string, limit?: number): Promise<string[]>;
   historyOpen(seq: number): Promise<string | null>;
-  callMcpTool(name: string, args: Record<string, unknown>, approval?: string): Promise<string>;
+  callMcpTool(
+    name: string,
+    args: Record<string, unknown>,
+    approval?: string,
+    onToolsChanged?: () => void,
+  ): Promise<string>;
   mcpTools(): Promise<McpToolDescriptor[] | undefined>;
   lookupBrain(brain: string, tool: string, args: Record<string, unknown>): Promise<string>;
   mcpToolNeedsApproval(name: string, args: Record<string, unknown>): Promise<boolean>;
@@ -1262,12 +1267,22 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       return deps.sessionHistory.open(seq);
     },
 
-    async callMcpTool(name: string, args: Record<string, unknown>, approval?: string): Promise<string> {
+    async callMcpTool(
+      name: string,
+      args: Record<string, unknown>,
+      approval?: string,
+      onToolsChanged?: () => void,
+    ): Promise<string> {
       if (!deps.mcp) throw new Error("no MCP connectors are configured");
-      return deps.mcp.call(name, args, deps.createdBy, approval, deps.audienceScopeId, {
-        actAsActor: deps.actAsActor,
-        botActor: deps.botActor,
-      });
+      return deps.mcp.call(
+        name,
+        args,
+        deps.createdBy,
+        approval,
+        deps.audienceScopeId,
+        { actAsActor: deps.actAsActor, botActor: deps.botActor },
+        onToolsChanged,
+      );
     },
 
     async mcpTools(): Promise<McpToolDescriptor[] | undefined> {

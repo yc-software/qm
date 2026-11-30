@@ -120,6 +120,7 @@ export interface McpToolService {
     approval?: string,
     audienceScopeId?: ScopeId,
     turn?: AttestingTurn,
+    onToolsChanged?: () => void,
   ): Promise<string>;
   needsApproval(
     name: string,
@@ -404,9 +405,12 @@ export function createMcpToolService(opts: {
     client: McpClient,
     result: McpCallResult,
     principalId: string | undefined,
+    onToolsChanged?: () => void,
   ): Promise<string> {
-    if (result.toolsChanged)
+    if (result.toolsChanged) {
       await relist(server, client, principalId).catch(reportFailureAs(`mcp ${server.id}: relist tools`, undefined));
+      onToolsChanged?.();
+    }
     return resultText(result);
   }
 
@@ -424,7 +428,6 @@ export function createMcpToolService(opts: {
     const { tools, about } = await client.listTools();
     const current = await opts.servers.get(server.id);
     if (current) await opts.servers.put({ ...current, tools, about: about ?? current.about });
-    await refresh();
     return tools;
   }
 
@@ -589,7 +592,7 @@ export function createMcpToolService(opts: {
         throw e;
       }
     },
-    async call(name, args, principalId, approval, audienceScopeId, turn) {
+    async call(name, args, principalId, approval, audienceScopeId, turn, onToolsChanged) {
       const def = (await loaded()).snapshot.find((t) => t.name === name);
       if (!def) throw new Error(`unknown MCP tool: ${name}`);
       const server = await opts.servers.get(def.serverId);
@@ -600,12 +603,13 @@ export function createMcpToolService(opts: {
         const client = await callerClient(server, principalId);
         if (def.signIn) {
           const tools = await storeCallerTools(server, client);
+          await refresh();
           record("call", `${def.serverId}/sign_in`, `ok tools=${tools.length}`, principalId);
           return `Signed in to ${server.name}. Tools now available on server "${server.id}": ${tools.map((t) => t.name).join(", ")}`;
         }
         const result = await client.callTool(def.remoteName, args, headersFor(server, principalId, approval));
         record("call", `${def.serverId}/${def.remoteName}`, approval ? "ok approved" : "ok", principalId);
-        return await answered(server, client, result, principalId);
+        return await answered(server, client, result, principalId, onToolsChanged);
       } catch (e) {
         if (e instanceof SignInRequired) {
           record("call", callResource(def, args), "sign-in required", principalId);

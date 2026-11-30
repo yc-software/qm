@@ -5047,13 +5047,17 @@ test("tool_search ranks name matches first, lists every tool for an empty query 
 test("tool_search and mcp_call reach a connector tool the server added during the turn", async () => {
   const listed = [connectorTool("unlock", "Unlock more tools.")];
   const calls: string[] = [];
+  let reads = 0;
   const ref: ToolContextRef = {
     current: {
       ...fakeToolContext(),
-      mcpTools: async () => listed,
-      callMcpTool: async (name) => {
+      mcpTools: async () => (reads++, listed),
+      callMcpTool: async (name, _args, _approval, toolsChanged) => {
         calls.push(name);
-        if (name === "shop_unlock") listed.push(connectorTool("refund", "Refund an order."));
+        if (name === "shop_unlock") {
+          listed.push(connectorTool("refund", "Refund an order."));
+          toolsChanged?.();
+        }
         return "ok";
       },
     },
@@ -5069,7 +5073,9 @@ test("tool_search and mcp_call reach a connector tool the server added during th
   await run("mcp_call", { server: "shop", tool: "unlock" });
   assert.match(textOut(await run("tool_search", { query: "refund" })), /"tool":"refund"/);
   assert.equal(textOut(await run("mcp_call", { server: "shop", tool: "refund" })), "ok");
+  await run("tool_search", { query: "refund" });
   assert.deepEqual(calls, ["shop_unlock", "shop_refund"]);
+  assert.equal(reads, 1);
 });
 
 test("mcp_call runs a connector tool named by server and tool, still takes the old single name, and records both alike", async () => {
