@@ -136,8 +136,6 @@ final class PreparedAttachment: Sendable {
 enum AttachmentUpload {
   static let maximumBytes = 1_000_000_000
   static let maximumFiles = 10
-  /// How many picked files upload at once.
-  static let parallelUploads = 4
 
   static func validate(size: Int, name: String) throws {
     guard size > 0 else {
@@ -561,10 +559,17 @@ extension ChatModel {
     let account = attachmentAccount
     var failures: [String] = []
     var ready: [(name: String, prepared: PreparedAttachment, tile: UUID?)] = []
+    // Each upload starts the moment its file is prepared, alongside the next file's
+    // preparation and every other upload; results still land in picked order.
+    var uploads: [Task<UploadedBlob, Error>] = []
+    defer {
+      if Task.isCancelled || generation != client.generation { uploads.forEach { $0.cancel() } }
+    }
     var reachedLimit = false
     func dropTile(_ tile: UUID?) {
       if let tile { pendingImages.removeAll { $0.id == tile } }
     }
+    let client = client
 
     for (source, tile) in zip(sources, tiles) {
       do {
@@ -584,6 +589,17 @@ extension ChatModel {
           dropTile(tile)
           continue
         }
+        uploads.append(
+          Task {
+            // The local copy (for drafts and retries) is written while the upload runs.
+            let cache = Task.detached {
+              try AttachmentCache.write(prepared, account: account, generation: cacheGeneration)
+            }
+            let blob = try await client.upload(prepared)
+            try await cache.value
+            return blob
+          })
+        ready.append((source.name, prepared, tile))
         if let tile, let preview = await DraftImageThumbnail.decode(prepared) {
           try Task.checkCancellation()
           if let index = pendingImages.firstIndex(where: { $0.id == tile }) {
@@ -591,7 +607,6 @@ extension ChatModel {
             pendingImages[index].preview = preview
           }
         }
-        ready.append((source.name, prepared, tile))
       } catch is CancellationError {
         return
       } catch {
@@ -605,18 +620,16 @@ extension ChatModel {
       pendingImages.removeAll { !kept.contains($0.id) }
     }
 
-    // Uploads run a few at a time; each lands in the composer in picked order.
-    let client = client
-    let upload: @Sendable (PreparedAttachment) async throws -> UploadedBlob = { prepared in
-      try await Task.detached {
-        try AttachmentCache.write(prepared, account: account, generation: cacheGeneration)
-      }.value
-      return try await client.upload(prepared)
-    }
-    var results: [Int: Result<UploadedBlob, Error>] = [:]
-    var applied = 0
-    func apply(_ result: Result<UploadedBlob, Error>, of item: Int) {
+    let running = uploads
+    for (item, upload) in uploads.enumerated() {
       let (name, prepared, tile) = ready[item]
+      uploadingName = name
+      let result = await withTaskCancellationHandler {
+        await upload.result
+      } onCancel: {
+        running.forEach { $0.cancel() }
+      }
+      guard !Task.isCancelled, generation == client.generation else { return }
       // The attachment replaces its tile in the same main-actor turn, so the strip doesn't
       // shift when an upload lands.
       defer { dropTile(tile) }
@@ -636,36 +649,6 @@ extension ChatModel {
         }
       } catch {
         failures.append("\(name): \(error.localizedDescription)")
-      }
-    }
-    await withTaskGroup(of: (Int, Result<UploadedBlob, Error>).self) { group in
-      var launched = 0
-      func launch() {
-        let item = launched
-        let prepared = ready[item].prepared
-        launched += 1
-        group.addTask {
-          do { return (item, .success(try await upload(prepared))) } catch {
-            return (item, .failure(error))
-          }
-        }
-      }
-      while launched < min(AttachmentUpload.parallelUploads, ready.count) { launch() }
-      for await (item, result) in group {
-        guard !Task.isCancelled, generation == client.generation else {
-          group.cancelAll()
-          return
-        }
-        results[item] = result
-        if let first = ready.indices.dropFirst(applied).first(where: { results[$0] == nil }) {
-          uploadingName = ready[first].name
-        }
-        while let next = results[applied] {
-          apply(next, of: applied)
-          results[applied] = nil
-          applied += 1
-        }
-        if launched < ready.count { launch() }
       }
     }
     if Task.isCancelled || generation != client.generation { return }
