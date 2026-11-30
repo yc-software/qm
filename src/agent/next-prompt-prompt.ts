@@ -41,7 +41,7 @@ export const CHAT_VOICE_PROFILE_PROMPT = [
   "- Style: typical length, casing, punctuation, abbreviations, recurring words and phrases.",
   "- Replies by situation: what they usually type when the assistant reports work done or CI green, offers options, asks a question, makes an error or misunderstands, or is still working.",
   "- Next moves: what they tend to ask for after a result, and their recurring requests.",
-  "- Examples: 8-12 short, typical messages quoted verbatim.",
+  "- Examples: 5-8 short, typical messages quoted verbatim.",
   "",
-  "Describe only patterns the messages show. Stay under 400 words. Reply with only the profile.",
+  "Describe only patterns the messages show, and only what helps predict a short next message. Stay under 200 words. Reply with only the profile.",
 ].join("\n");

@@ -31,7 +31,7 @@ export function createNextPromptSuggester(deps: {
   now?: () => number;
 }) {
   const now = deps.now ?? Date.now;
-  const rebuilding = new Set<string>();
+  const rebuildStartedAt = new Map<string, number>();
   const fail = (session: Session, code: string) => (e: unknown) =>
     recordErrorInBinding(
       deps.errors,
@@ -73,11 +73,10 @@ export function createNextPromptSuggester(deps: {
     principalId: string,
   ): Promise<string | undefined> => {
     const current = await latestOwnedFile(deps.files, scopeId("personal", principalId), CHAT_VOICE_PROFILE_NAME);
-    if ((!current || current.artifact.createdAt < now() - PROFILE_REFRESH_MS) && !rebuilding.has(principalId)) {
-      rebuilding.add(principalId);
-      void rebuildProfile(complete, principalId, current?.artifact.id)
-        .catch(fail(session, "profile_failed"))
-        .finally(() => rebuilding.delete(principalId));
+    const stale = now() - PROFILE_REFRESH_MS;
+    if ((current?.artifact.createdAt ?? 0) < stale && (rebuildStartedAt.get(principalId) ?? 0) < stale) {
+      rebuildStartedAt.set(principalId, now());
+      void rebuildProfile(complete, principalId, current?.artifact.id).catch(fail(session, "profile_failed"));
     }
     return current?.text || undefined;
   };
