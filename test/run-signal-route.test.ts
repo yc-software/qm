@@ -893,7 +893,6 @@ test("core route: a briefing with only a name renders no empty state or instruct
 
 test("core route: surface briefing outside its bounds is rejected 400, never silently cut", async () => {
   const cases: Array<[string, unknown, RegExp]> = [
-    ["state too big", { name: "p", state: "s".repeat(20_001) }, /^surfaceBriefing\.state: /],
     ["instructions too big", { name: "p", instructions: "i".repeat(8_001) }, /^surfaceBriefing\.instructions: /],
     ["name too long", { name: "n".repeat(201) }, /^surfaceBriefing\.name: /],
     ["blank name", { name: "  " }, /^surfaceBriefing\.name: /],
@@ -905,7 +904,9 @@ test("core route: surface briefing outside its bounds is rejected 400, never sil
     assert.equal(r.status, 400, label);
     assert.match(String(r.json.message), message, label);
   }
-  assert.equal((await coreTurn(surfaceTurn({ name: "p", state: "s".repeat(20_000) }))).status, 202);
+  const state = "s".repeat(35_000);
+  const queued = await queuedRequest(surfaceTurn({ name: "p", state }));
+  assert.ok(queued.conversationHeader?.includes(state));
 });
 
 function withPageTools(threadRef: string): OrchestratorInput {
