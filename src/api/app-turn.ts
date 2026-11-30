@@ -16,7 +16,6 @@ import { isUserItem } from "../sessions/items.ts";
 import type { Conversation, Principal, TurnOrigin, TurnRequest, TurnResult } from "../types.ts";
 import { conversationWriteAccess } from "./conversation-write-access.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
-import { PERSONA_NOT_SHARED, ownSlackApp } from "../personas/persona-service.ts";
 import {
   liveTurnOf,
   mayMeetLiveTurn,
@@ -185,7 +184,6 @@ export function createTurnMethods(
       }
       const access = await conversationWriteAccess(deps, h, req, actor);
       if (!access.ok) return { status: "refused", reason: access.reason };
-      const ownApp = ownSlackApp(req);
       const project = access.project;
       const conversationRef = req.conversation.channelRef;
       let sessionParticipantIds = project ? [...project.memberIds] : undefined;
@@ -355,7 +353,9 @@ export function createTurnMethods(
         ...(req.cronScript && origin.kind === "automation" ? { cronScript: req.cronScript } : {}),
         ...(req.cronScriptTrial && origin.kind === "automation" ? { cronScriptTrial: true } : {}),
         ...(req.infrequentCron && origin.kind === "automation" ? { infrequentCron: true } : {}),
-        ...(req.personaId && ((origin.kind === "automation" && req.surface === "cron") || ownApp)
+        ...(req.personaId &&
+        ((origin.kind === "automation" && req.surface === "cron") ||
+          (req.surface === "slack" && req.surfaceOrigin?.author.account === `persona:${req.personaId}`))
           ? { personaId: req.personaId }
           : {}),
         ...(req.botActor ? { botActor: true } : {}),
@@ -459,11 +459,15 @@ export function createTurnMethods(
         ...(req.botActor ? { bot: true } : {}),
       };
       const unshared =
-        ownApp &&
-        deps.personas &&
+        req.surface === "slack" &&
+        input.personaId &&
         !approvedRequest &&
-        !(await deps.personas.role(actor.id, ownApp, conversationScope(req.conversation, actor.id), true));
-      const notShared: TurnResult = { status: "refused", refusalKind: "persona_access", reason: PERSONA_NOT_SHARED };
+        !(await deps.personas?.role(actor.id, input.personaId, conversationScope(req.conversation, actor.id)));
+      const notShared: TurnResult = {
+        status: "refused",
+        refusalKind: "persona_access",
+        reason: "I'm not shared with you, so I can't answer. One of my owners can give you access.",
+      };
       if (unshared && !stopsLiveWork(incoming)) return notShared;
       let botTurn: Run | undefined;
       if (deps.signals && !queuedBefore && mayMeetLiveTurn(incoming)) {

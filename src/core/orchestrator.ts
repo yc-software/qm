@@ -1,4 +1,4 @@
-import { ownSlackApp, personaPrompt, routedPersonaTurn } from "../personas/persona-service.ts";
+import { personaPrompt, routedPersonaTurn } from "../personas/persona-service.ts";
 import { recordErrorInBinding } from "../admin/error-log.ts";
 import { personLabel } from "../identity/person-names.ts";
 import {
@@ -888,7 +888,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               input.personaId ?? storedSession?.personaId,
               actor.id,
               scopeId,
-              ownSlackApp(input) !== undefined,
             );
       const persona = personaTurn && typeof personaTurn === "object" ? personaTurn : null;
       if (persona && !notebookOnly) resolution.readOnlyScopeIds.push(persona.scope);

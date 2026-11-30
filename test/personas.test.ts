@@ -746,7 +746,7 @@ test("one turn_start call routes a DM to the persona it is addressed to, alongsi
   );
 });
 
-test("a persona's own Slack app answers only people it is shared with, counting members of a channel that holds it", async () => {
+test("a channel's grant follows its members, and a persona's own Slack app answers nobody else", async () => {
   const { built, personas, enable } = setup();
   for (const who of [ALICE, BOB, CAROL]) await enable(who);
   await built.directory.replaceChannels(
@@ -770,7 +770,7 @@ test("a persona's own Slack app answers only people it is shared with, counting 
     });
   };
   assert.equal((await dm(CAROL)).persona?.id, ada.id);
-  assert.equal(await personas.role(CAROL, ada.id), null);
+  assert.equal(await personas.role(CAROL, ada.id), "read");
   const refused = await dm(BOB);
   assert.deepEqual([refused.status, refused.refusalKind], ["refused", "persona_access"]);
   assert.equal(await built.sessions.getByThread(`dm:D_${BOB}`), null);

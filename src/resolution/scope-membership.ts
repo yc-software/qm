@@ -133,6 +133,7 @@ export async function currentSharedScopesOf(
   principalId: string,
   scopes: readonly ScopeId[],
 ): Promise<ScopeId[]> {
+  if (!scopes.length) return [];
   const isMember = createIsCurrentSharedScopeMember(await scopeMembershipSnapshot(sources, principalId, scopes));
   const held = await Promise.all(scopes.map((scope) => isMember(principalId, scope)));
   return scopes.filter((_, i) => held[i]);
