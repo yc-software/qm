@@ -56,8 +56,8 @@ struct SendTaskToQMIntent: AppIntent {
   static let authenticationPolicy = IntentAuthenticationPolicy.requiresAuthentication
 
   @Parameter(
-    title: "Task", requestValueDialog: IntentDialog("What should QM do?"),
-    inputOptions: String.IntentInputOptions(multiline: true))
+    title: "Task", inputOptions: String.IntentInputOptions(multiline: true),
+    requestValueDialog: IntentDialog("What should QM do?"))
   var task: String
 
   @MainActor
