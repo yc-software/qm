@@ -653,7 +653,7 @@ describe("/v1/keychain/drops — mint, form, redeem", async () => {
 
   it("a drop a Slack bot's turn mints resumes as the bot's work", async () => {
     const threadRef = "dm:release-bot";
-    await built.users.ensure("B-RELEASE");
+    await built.users.ensure(["B-RELEASE"]);
     await built.users.markApps(["B-RELEASE"]);
     const minted = await post(
       "/v1/keychain/drops",

@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { createKeyedQueue } from "../util/async.ts";
 import { perTenant, tenantListeners } from "../tenants/cache.ts";
+import DataLoader from "dataloader";
 import { composeSecurityPosture, type SecurityPosture } from "../security/security-posture.ts";
 import { composeSharingPostures, type SharingPosture } from "./sharing-posture.ts";
 import type { ApprovalGrantModes } from "../types.ts";
@@ -256,6 +257,15 @@ const CONFIG_STORE_TABLES: Record<keyof ConfigStoreMaps, string> = {
   deploymentIdentity: "deployment_identity",
 };
 
+const scopedRows = <R>(store: DurableMap<R>) =>
+  new DataLoader<ScopeId, R | null>(
+    async (ids) => {
+      const rows = new Map((await store.getMany(ids)).map((row) => [(row as { scopeId: ScopeId }).scopeId, row]));
+      return ids.map((id) => rows.get(id) ?? null);
+    },
+    { cache: false },
+  );
+
 export const configStoreMaps = (map: (table: string) => DurableMap<never>): Required<ConfigStoreMaps> =>
   Object.fromEntries(
     Object.entries(CONFIG_STORE_TABLES).map(([key, table]) => [key, map(table)]),
@@ -275,12 +285,14 @@ export function createConfigStore(
     soulHistory: Map<ScopeId, PersistedSoulRevision[]>;
     legacySoulHistory: Map<ScopeId, PersistedSoulRevision[]>;
     baseModels: Map<ScopeId, PersistedBaseModel>;
+    soulRows: DataLoader<ScopeId, PersistedSoul | null>;
     hydrated?: Promise<void>;
   }>(() => ({
     souls: new Map([[org, defaultOrgSoul]]),
     soulHistory: new Map(),
     legacySoulHistory: new Map(),
     baseModels: new Map(),
+    soulRows: scopedRows(opts.souls),
   }));
   const soulStore = opts.souls;
   const soulHistoryStore = opts.soulHistory;
@@ -302,16 +314,17 @@ export function createConfigStore(
     orgOnly = false,
   ) => {
     const store = opts[name] as DurableMap<Row<M>>;
-    const cache = perTenant(() => new Map<ScopeId, T>());
-    const load = (id: ScopeId, row: Row<M> | null) => (row ? cache().set(id, read(row)) : cache().delete(id));
+    const cache = perTenant(() => ({ values: new Map<ScopeId, T>(), rows: scopedRows(store) }));
+    const load = (id: ScopeId, row: Row<M> | null) =>
+      row ? cache().values.set(id, read(row)) : cache().values.delete(id);
     const refresh = async (id: ScopeId) => {
-      if (!orgOnly || id === org) load(id, await store.get(id));
+      if (!orgOnly || id === org) load(id, await cache().rows.load(id));
     };
     return {
       store,
       refresh,
       reload: (id: ScopeId) => writeQueue(`${name}:${id}`, () => refresh(id)),
-      get: (id: ScopeId) => cache().get(id),
+      get: (id: ScopeId) => cache().values.get(id),
       durable: async (id: ScopeId) => {
         const row = await store.get(id);
         return row ? read(row) : undefined;
@@ -477,7 +490,7 @@ export function createConfigStore(
       await Promise.all(
         ids.flatMap((id) => [
           writeQueue(`soul:${id}`, async () => {
-            const soul = await soulStore.get(id);
+            const soul = await tenantState().soulRows.load(id);
             if (soul) tenantState().souls.set(id, { content: soul.content, version: soul.version });
             else if (id !== org) tenantState().souls.delete(id);
           }),

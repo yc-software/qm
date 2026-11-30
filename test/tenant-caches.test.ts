@@ -47,8 +47,8 @@ function tenantLinks(): UserLinkStore {
     async links() {
       return [...own().values()];
     },
-    async ensure() {
-      return randomUUID();
+    async ensure(aliases) {
+      return new Map(aliases.map((alias) => [alias, randomUUID()]));
     },
     async link(link) {
       const row = { ...link, userId: randomUUID() };
