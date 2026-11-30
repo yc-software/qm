@@ -61,14 +61,14 @@ test("mcp client keeps the server's own description, else its instructions", asy
   assert.equal(about, "Call search first.\nThen update.");
 });
 
-test("mcp client caps a server's tool list", async (t) => {
+test("mcp client lists every tool a server pages through", async (t) => {
   const tools = Array.from({ length: 100 }, (_, i) => ({ name: `t${i}`, inputSchema: { type: "object" as const } }));
   const mcp = await startMcpTestServer(t, { tools, pageSize: 40 });
   const listed = (await createMcpClient({ fetch: loopbackFetch, url: mcp.url, auth: { mode: "none" } }).listTools())
     .tools;
-  assert.equal(listed.length, 64);
-  assert.equal(listed.at(-1)?.name, "t63");
-  assert.equal(mcp.requests.filter((r) => r.rpc === "tools/list").length, 2);
+  assert.equal(listed.length, 100);
+  assert.equal(listed.at(-1)?.name, "t99");
+  assert.equal(mcp.requests.filter((r) => r.rpc === "tools/list").length, 3);
 });
 
 test("a capped mcp client refuses a tool list larger than its cap in all, though each page fits", async (t) => {

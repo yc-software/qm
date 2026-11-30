@@ -1,6 +1,5 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import {
-  CATALOG_MAX_TOOLS,
   McpCallError,
   mcpEnvelope,
   mcpResultText,
@@ -106,7 +105,6 @@ export function createMcpMemoryProvider(opts: {
           (
             await opts.read.client.listTools({
               headers: headers!,
-              maxTools: CATALOG_MAX_TOOLS,
               signal: AbortSignal.timeout(opts.read.timeoutMs),
             })
           ).tools,

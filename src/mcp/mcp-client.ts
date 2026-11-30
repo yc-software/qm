@@ -11,8 +11,6 @@ import { reportFailureAs, swallowAs } from "../util/errors.ts";
 import { publicFetch, type AddressFetch } from "../util/network.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
 
-const MAX_TOOLS = 64;
-export const CATALOG_MAX_TOOLS = 5_000;
 const LISTING_TTL_MS = 60_000;
 const LISTING_CACHE_MAX = 1_000;
 const CALL_TIMEOUT_MS = 300_000;
@@ -198,7 +196,7 @@ export type McpAuth =
 export type McpCallResult = CallToolResult & { toolsChanged?: true };
 
 export interface McpClient {
-  listTools(opts?: { headers?: Record<string, string>; maxTools?: number; signal?: AbortSignal }): Promise<McpListing>;
+  listTools(opts?: { headers?: Record<string, string>; signal?: AbortSignal }): Promise<McpListing>;
   callTool(
     name: string,
     args: Record<string, unknown>,
@@ -326,12 +324,9 @@ export function createMcpClient(opts: {
             if (maxResponseBytes !== undefined && bytes > maxResponseBytes)
               throw new Error(`${endpoint.origin} listed tools larger than ${maxResponseBytes} bytes in all`);
             cursor = page.nextCursor;
-          } while (cursor && tools.length < (opts?.maxTools ?? MAX_TOOLS));
+          } while (cursor);
           const about = (client.getServerVersion()?.description || client.getInstructions() || "").trim();
-          return {
-            tools: tools.slice(0, opts?.maxTools ?? MAX_TOOLS),
-            ...(about ? { about } : {}),
-          };
+          return { tools, ...(about ? { about } : {}) };
         },
         opts?.headers,
         opts?.signal,
