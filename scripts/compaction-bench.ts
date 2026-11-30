@@ -45,13 +45,13 @@ const results = await withTenant(randomUUID(), async () => {
   return out;
 });
 
-const rows = summarizeVerdicts(results, COMPACTION_AXES);
-console.log(`\n${formatScoreTable(rows, COMPACTION_AXES, "model")}\n`);
+console.log(`\n${formatScoreTable(summarizeVerdicts(results, COMPACTION_AXES), COMPACTION_AXES, "model")}\n`);
 
-const failures = floorFailures(rows[0]!.scores, COMPACTION_FLOORS);
-if (failures.length) {
-  for (const r of results)
-    if (floorFailures(r.verdict.scores, COMPACTION_FLOORS).length) console.error(`--- ${r.id} ---\n${r.summary}\n`);
-  console.error(`${model} averages below the compaction floors: ${failures.join("; ")}`);
-  process.exit(2);
+let failed = false;
+for (const r of results) {
+  const failures = floorFailures(r.verdict.scores, COMPACTION_FLOORS);
+  if (!failures.length) continue;
+  failed = true;
+  console.error(`--- ${r.id} is below the floors: ${failures.join("; ")} ---\n${r.summary}\n`);
 }
+if (failed) process.exit(2);
