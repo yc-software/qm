@@ -189,40 +189,44 @@ test("the app handle saves only a well-formed handle and shows the server's refu
   admin.close();
 });
 
-test("feature flags enable the scopes picked in a native multi-select", async () => {
+test("feature flags search people by name, enable on pick and list who has it", async () => {
   const saves: unknown[] = [];
   const admin = await mountPage("/settings/customize", {
     "/scopes/org:acme": {
       featureFlags: [
-        { featureName: "alpha", label: "Alpha", enabledScopes: [] },
+        { featureName: "alpha", label: "Alpha", enabledScopes: ["personal:bo"] },
         { featureName: "solo", label: "Solo", personalOnly: true, enabledScopes: [] },
       ],
     },
     "/scopes": {
       scopes: [
         { scopeId: "personal:ann", label: "Ann" },
-        { scopeId: "channel:c1", label: "#c1" },
+        { scopeId: "personal:bo", label: "Bo" },
+        { scopeId: "channel:c1", label: "#annex" },
       ],
     },
     "PUT /scopes/org:acme/feature-flags": ({ body }) => (saves.push(body), { ok: true }),
   });
   await admin.settle();
-  const picker = admin.document.querySelector<HTMLSelectElement>("#feature-flag-scopes")!;
+  const names = (selector: string) => [...admin.document.querySelectorAll(selector)].map((n) => n.textContent?.trim());
+  const card = "#card-feature-flags";
+  assert.deepEqual(names("#feature-flag-list .scope-chip"), ["Bo"]);
+  type(admin, "#feature-flag-search", "AN");
+  assert.deepEqual(names(card + " .project-member-name"), ["Ann", "#annex"]);
   type(admin, "#feature-flag-name", "solo", "change");
-  assert.deepEqual(
-    [...picker.options].map((o) => o.value),
-    ["personal:ann"],
-  );
+  type(admin, "#feature-flag-search", "an");
+  assert.deepEqual(names(card + " .project-member-name"), ["Ann"]);
   type(admin, "#feature-flag-name", "alpha", "change");
-  for (const option of picker.options) option.selected = true;
-  picker.dispatchEvent(new admin.window.Event("change"));
-  click(admin, "#feature-flag-enable");
+  type(admin, "#feature-flag-search", "annex");
+  click(admin, card + " .project-member-result");
+  await admin.settle();
+  click(admin, '#feature-flag-list [aria-label="Disable for Bo"]');
   await admin.settle();
   assert.deepEqual(plain(saves), [
-    { featureName: "alpha", scopeId: "personal:ann", on: true },
     { featureName: "alpha", scopeId: "channel:c1", on: true },
+    { featureName: "alpha", scopeId: "personal:bo", on: false },
   ]);
-  assert.match(admin.document.getElementById("feature-flag-list")!.textContent!, /alpha: channel:c1/);
+  assert.deepEqual(names("#feature-flag-list .scope-chip"), ["#annex"]);
   admin.close();
 });
 
