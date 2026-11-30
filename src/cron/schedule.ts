@@ -72,7 +72,7 @@ function normalizeTimezone(input: string | undefined, fallback: string = DEFAULT
 }
 
 function normalizeCronExpression(input: string): string {
-  const cron = input.trim().replace(/\s+/g, " ");
+  const cron = input.trim().replace(/\s+/g, " ").replaceAll("?", "*");
   if (cron.split(" ").length !== 5) throw new Error("schedule.cron must be a 5-field cron expression");
   return cron;
 }
