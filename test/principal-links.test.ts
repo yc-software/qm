@@ -2,6 +2,8 @@ import "./support/auto-fake-sprites.ts";
 
 import { describe, it, before, after, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -426,6 +428,17 @@ describe("the portal identity gate accepts a linked sign-in for the canonical vi
     assert.equal((await get(OIDC, OIDC)).status, 404);
     assert.equal((await get(EMAIL, OIDC)).status, 404);
     assert.equal((await get(OIDC, "casey@acme.test")).status, 403);
+  });
+});
+
+describe("recording people a turn claims", () => {
+  it("records everyone else in a batch when one person's id can't be stored", async () => {
+    const users = testUserStore();
+    const links = createPrincipalLinkService(users, testAdvisoryLock());
+    const people = [`claim-a-${randomUUID()}`, `claim-b-${randomUUID()}`];
+    for (const key of [...people, randomBytes(3000).toString("base64")]) links.claim(key, randomUUID());
+    for (let i = 0; i < 100 && (await users.resolve(people)).size < people.length; i++) await sleep(50);
+    assert.equal((await users.resolve(people)).size, people.length);
   });
 });
 

@@ -3,7 +3,7 @@ import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { createTtlRefresh } from "../util/async.ts";
 import { foldPrincipalId, type PrincipalLinkResolver } from "../directory/person.ts";
 import { isSystemActor } from "../types.ts";
-import { reportFailureAs } from "../util/errors.ts";
+import { asError, reportFailure, reportFailureAs } from "../util/errors.ts";
 import type { UserLink, UserLinkStore } from "./user-store.ts";
 import DataLoader from "dataloader";
 
@@ -48,8 +48,24 @@ export function createPrincipalLinkService(store: UserLinkStore, lock: AdvisoryL
     claimed: new Set<string>(),
     ensure: new DataLoader<string, string | undefined>(
       async (keys) => {
-        const users = await store.ensure(keys);
-        return keys.map((key) => users.get(key));
+        try {
+          const users = await store.ensure(keys);
+          return keys.map((key) => users.get(key));
+        } catch (error) {
+          if (keys.length === 1) throw error;
+          reportFailure(
+            `principal links: could not record ${keys.length} users together, so each is recorded alone`,
+            error,
+          );
+          return Promise.all(
+            keys.map((key) =>
+              store.ensure([key]).then(
+                (users) => users.get(key),
+                (failure: unknown) => asError(failure),
+              ),
+            ),
+          );
+        }
       },
       { cache: false },
     ),
