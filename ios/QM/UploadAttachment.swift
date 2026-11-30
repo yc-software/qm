@@ -697,8 +697,10 @@ struct PendingUpload: Identifiable {
 /// left alone. Location and other metadata are not copied.
 enum ImageCompaction {
   static let maximumPixels = 1568
-  /// JPEG quality for the re-encode: keeps text in screenshots crisp at 1568 px.
-  static let quality = 0.7
+  /// ImageIO's JPEG quality. At 0.5 its quantization tables (6 to 18 for luminance, measured)
+  /// match libjpeg quality 80 to 85, the usual setting for sharp web photos; 0.7 is nearly
+  /// lossless (2 to 8) and made a 1568 px photo about twice the size (383 KB against ~190 KB).
+  static let quality = 0.5
 
   static func compact(_ url: URL) -> URL? {
     guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
@@ -712,8 +714,10 @@ enum ImageCompaction {
     else { return nil }
     let longSide = max(width, height)
     let hasAlpha = properties[kCGImagePropertyHasAlpha] as? Bool ?? false
-    let plainFormat = type.conforms(to: .jpeg) || type.conforms(to: .png)
-    guard longSide > maximumPixels || (!plainFormat && !hasAlpha) else { return nil }
+    // Within the limit a JPEG is kept as it is, and any other opaque image (a PNG photo or
+    // mockup is several times larger) is re-encoded as JPEG; transparency stays PNG.
+    let opaqueNonJPEG = !hasAlpha && !type.conforms(to: .jpeg)
+    guard longSide > maximumPixels || opaqueNonJPEG else { return nil }
     guard
       let image = CGImageSourceCreateThumbnailAtIndex(
         source, 0,
@@ -745,6 +749,16 @@ enum ImageCompaction {
       try? FileManager.default.removeItem(at: destinationURL)
       return nil
     }
+    // An image already within the limit is re-encoded only to save bytes; keep the original
+    // when the re-encode isn't smaller (a flat screenshot can be smaller as PNG).
+    if longSide <= maximumPixels, size(of: destinationURL) >= size(of: url) {
+      try? FileManager.default.removeItem(at: destinationURL)
+      return nil
+    }
     return destinationURL
+  }
+
+  private static func size(of url: URL) -> Int {
+    (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? .max
   }
 }

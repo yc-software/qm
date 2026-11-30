@@ -210,6 +210,40 @@ final class FilePreviewTests: XCTestCase {
     XCTAssertNil(ImageCompaction.compact(small))
   }
 
+  func testOpaquePNGPhotosBecomeJPEGEvenWithinTheSizeLimit() throws {
+    let png = try writeNoisyPNG(width: 1312, height: 1199)
+    defer { try? FileManager.default.removeItem(at: png) }
+    let compacted = try XCTUnwrap(ImageCompaction.compact(png))
+    defer { try? FileManager.default.removeItem(at: compacted) }
+    XCTAssertEqual(compacted.pathExtension, "jpg")
+    let size = { (url: URL) in try XCTUnwrap(url.resourceValues(forKeys: [.fileSizeKey]).fileSize) }
+    XCTAssertLessThan(try size(compacted), try size(png))
+    let image = try MarkdownImageResource.thumbnail(contentsOf: compacted, maximumPixels: 10_000)
+    XCTAssertEqual([image.width, image.height], [1312, 1199])
+  }
+
+  private func writeNoisyPNG(width: Int, height: Int) throws -> URL {
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1
+    format.opaque = true
+    let renderer = UIGraphicsImageRenderer(
+      size: CGSize(width: width, height: height), format: format)
+    var generator = SystemRandomNumberGenerator()
+    let data = renderer.pngData { context in
+      for y in stride(from: 0, to: height, by: 4) {
+        for x in stride(from: 0, to: width, by: 4) {
+          let channel = { CGFloat.random(in: 0...1, using: &generator) }
+          UIColor(red: channel(), green: channel(), blue: channel(), alpha: 1).setFill()
+          context.fill(CGRect(x: x, y: y, width: 4, height: 4))
+        }
+      }
+    }
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(
+      UUID().uuidString + ".png")
+    try data.write(to: url)
+    return url
+  }
+
   private func writeJPEG(width: Int, height: Int) throws -> URL {
     let renderer = UIGraphicsImageRenderer(
       size: CGSize(width: width, height: height),
