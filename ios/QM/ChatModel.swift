@@ -40,16 +40,24 @@ final class ChatModel {
   }
 
   private var presentationRevision = 0
-  /// Photos this device sent, by run, as the hashes of their local copies in picked order, so
-  /// the sent message shows them from disk instead of downloading them again.
-  private var sentPhotos: [String: [String?]] = [:] { didSet { presentationRevision += 1 } }
+  /// Attachments this device sent, by run, so the sent message shows their photos from the
+  /// local copies instead of downloading them again.
+  private var sentAttachments: [String: [UploadAttachment]] = [:] {
+    didSet { presentationRevision += 1 }
+  }
 
+  /// The server records a turn's attachments in the order they were sent, so the run's files
+  /// and the attachments sent for it line up one to one; a file whose name differs is left to
+  /// download.
   private func showingLocalPhotos(_ message: ChatMessage) -> ChatMessage {
-    guard message.role == "user", let runID = message.runID, let hashes = sentPhotos[runID],
-      hashes.count == message.files.count
+    guard message.role == "user", let runID = message.runID,
+      let sent = sentAttachments[runID], sent.count == message.files.count
     else { return message }
     var message = message
-    for index in message.files.indices { message.files[index].localSHA = hashes[index] }
+    for (index, attachment) in sent.enumerated()
+    where message.files[index].name == attachment.name {
+      message.files[index].localSHA = attachment.localSHA
+    }
     return message
   }
   @ObservationIgnored private var cachedPresentation: Presentation?
@@ -626,9 +634,7 @@ final class ChatModel {
           queue.apply(.init(runId: activeRunID, queued: queue.inputs + [queued]))
         }
       }
-      if let id = result.runId, staged.contains(where: { $0.localSHA != nil }) {
-        sentPhotos[id] = staged.map(\.localSHA)
-      }
+      if let id = result.runId, !staged.isEmpty { sentAttachments[id] = staged }
       if override == nil { draft = "" }
       queued = nil
       attachments = []

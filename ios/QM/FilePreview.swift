@@ -14,10 +14,10 @@ struct FileAttachmentView: View {
       && FilePreviewResource.path(for: file.artifactId) != nil
   }
 
-  /// An image in a message that was just sent, before the server has returned the file.
-  /// It shows from this device's copy, or as a loading tile, rather than a filename card.
+  /// A photo this device just sent, before the server has returned the file: it shows from
+  /// the device's own copy. Any other file without an artifact keeps its card.
   static func isPendingImage(_ file: DeliveredFile) -> Bool {
-    file.artifactId == nil && FilePreviewResource.rendersInline(file.name)
+    file.artifactId == nil && file.localSHA != nil && FilePreviewResource.rendersInline(file.name)
   }
 
   static func showsAsImage(_ file: DeliveredFile) -> Bool {
@@ -25,10 +25,7 @@ struct FileAttachmentView: View {
   }
 
   var body: some View {
-    if Self.isPendingImage(file), file.localSHA == nil {
-      UploadingImageTile()
-        .frame(width: 220, height: 220)
-    } else if Self.showsAsImage(file) {
+    if Self.showsAsImage(file) {
       WorkspaceMarkdownImage(
         url: FilePreviewResource.path(for: file.artifactId).map { client.url($0) },
         client: client, files: [file], localSHA: file.localSHA)

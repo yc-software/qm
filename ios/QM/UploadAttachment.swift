@@ -235,12 +235,13 @@ struct PickedMedia: Transferable {
 @MainActor enum AttachmentSource {
   case file(URL)
   case image(NSItemProvider)
-  case media(name: String, load: @Sendable () async throws -> URL)
+  /// From the photo library or the camera; `photo` is false for a video.
+  case media(name: String, photo: Bool = false, load: @Sendable () async throws -> URL)
 
   static func photos(_ items: [PhotosPickerItem], date: Date = Date()) -> [AttachmentSource] {
     items.enumerated().map { ordinal, item in
       let video = item.supportedContentTypes.contains { $0.conforms(to: .movie) }
-      return .media(name: mediaName(video: video, ordinal: ordinal, date: date)) {
+      return .media(name: mediaName(video: video, ordinal: ordinal, date: date), photo: !video) {
         guard let picked = try await item.loadTransferable(type: PickedMedia.self) else {
           throw QMError.message("This item could not be loaded from the photo library.")
         }
@@ -250,7 +251,7 @@ struct PickedMedia: Transferable {
   }
 
   static func camera(_ image: UIImage?, date: Date = Date()) -> AttachmentSource {
-    .media(name: mediaName(video: false, ordinal: 0, date: date)) {
+    .media(name: mediaName(video: false, ordinal: 0, date: date), photo: true) {
       guard let jpeg = image?.jpegData(compressionQuality: 0.9) else {
         throw QMError.message("The photo could not be read. Take it again.")
       }
@@ -274,7 +275,7 @@ struct PickedMedia: Transferable {
     switch self {
     case .file: return false
     case .image: return true
-    case .media(let name, _): return name.hasPrefix("Photo ")
+    case .media(_, let photo, _): return photo
     }
   }
 
@@ -282,7 +283,7 @@ struct PickedMedia: Transferable {
     switch self {
     case .file(let url): return url.lastPathComponent
     case .image(let provider): return provider.suggestedName ?? "Pasted image"
-    case .media(let name, _): return name
+    case .media(let name, _, _): return name
     }
   }
 
@@ -290,7 +291,7 @@ struct PickedMedia: Transferable {
     switch self {
     case .file(let url):
       return try await AttachmentUpload.prepare(url)
-    case .media(let name, let load):
+    case .media(let name, _, let load):
       let url = try await load()
       defer { try? FileManager.default.removeItem(at: url) }
       let source = url
@@ -542,9 +543,10 @@ extension ChatModel {
   }
 
   /// Reads each picked item on the device, showing a photo's thumbnail as soon as it's read,
-  /// and starts its upload straight away, at most `AttachmentUpload.parallelUploads` at once.
-  /// Finished uploads join the draft in picked order. The composer fills in at local speed,
-  /// the way the web composer shows a picked image before its upload finishes.
+  /// and uploads what has been read, at most `AttachmentUpload.parallelUploads` at once.
+  /// Reading runs ahead of the uploads, so the composer fills in at local speed, the way the
+  /// web composer shows a picked image before its upload finishes. The uploaded files join the
+  /// draft together, in picked order, replacing their tiles.
   func uploadAttachments(_ sources: [AttachmentSource]) async {
     guard !conversation.isSubagent, !Task.isCancelled, !sending, !uploading else { return }
     uploading = true
@@ -564,122 +566,112 @@ extension ChatModel {
     let cacheGeneration = AttachmentCache.generation
     let account = attachmentAccount
     let client = client
-    var failures: [String] = []
-    var prepared: [Int: PreparedAttachment] = [:]
-    var finished: [Int: Result<UploadedBlob, Error>] = [:]
-    var skipped: Set<Int> = []
-    var nextToApply = 0
-    var reachedLimit = false
 
-    // Adds finished uploads to the draft in picked order; each replaces its tile in the same
-    // main-actor turn, so the strip doesn't shift when an upload lands.
-    func applyFinished() {
-      while nextToApply < pending.count {
-        let id = pending[nextToApply].id
-        if !skipped.contains(nextToApply) {
-          guard let file = prepared[nextToApply] else { return }
-          guard let result = finished[nextToApply] else { return }
-          do {
-            let blob = try result.get()
-            guard !blob.blobId.isEmpty, blob.sizeBytes == file.size else {
-              throw QMError.message(
-                "The server could not confirm this upload. Try attaching the file again.")
-            }
-            if !attachments.contains(where: { $0.blobId == blob.blobId }) {
-              attachments.append(
-                UploadAttachment(
-                  name: file.name, mimetype: file.mimetype, sizeBytes: blob.sizeBytes,
-                  blobId: blob.blobId, localSHA: file.sha,
-                  uploadedAt: Date().timeIntervalSince1970))
-              saveDraft()
-            }
-          } catch {
-            Log.images.failure("Uploading \(file.name)", error)
-            failures.append("\(file.name): \(error.localizedDescription)")
-          }
-        }
-        pendingUploads.removeAll { $0.id == id }
-        nextToApply += 1
-      }
-    }
-
-    var running = 0
-    func collect(_ next: (Int, Result<UploadedBlob, Error>)?) {
-      guard let next else { return }
-      running -= 1
-      finished[next.0] = next.1
-      applyFinished()
-    }
-    func skip(_ index: Int) {
-      skipped.insert(index)
-      pendingUploads.removeAll { $0.id == pending[index].id }
-      applyFinished()
-    }
-
-    await withTaskGroup(of: (Int, Result<UploadedBlob, Error>).self) { group in
-      // Leaving early (cancelled, or the account changed) stops the uploads still running.
-      defer { group.cancelAll() }
+    let (read, reading) = AsyncStream.makeStream(of: (Int, PreparedAttachment).self)
+    let reader = Task { () -> (failures: [String], reachedLimit: Bool) in
+      defer { reading.finish() }
+      var failures: [String] = []
+      var hashes = Set(attachments.compactMap(\.localSHA))
+      var accepted = 0
       for (index, source) in sources.enumerated() {
-        guard !Task.isCancelled, generation == client.generation else { return }
-        let inFlight = prepared.keys.filter { $0 >= nextToApply }.count
-        guard attachments.count + inFlight < AttachmentUpload.maximumFiles else {
-          reachedLimit = true
-          break
+        guard !Task.isCancelled, generation == client.generation else { break }
+        guard attachments.count + accepted < AttachmentUpload.maximumFiles else {
+          let unread = Set(pending[index...].map(\.id))
+          pendingUploads.removeAll { unread.contains($0.id) }
+          return (failures, true)
         }
         uploadingName = source.name
         let file: PreparedAttachment
         do {
           file = try await source.prepare()
         } catch {
-          guard !Task.isCancelled, generation == client.generation else { return }
+          guard !Task.isCancelled else { break }
           Log.images.failure("Preparing \(source.name)", error)
           failures.append("\(source.name): \(error.localizedDescription)")
-          skip(index)
+          pendingUploads.removeAll { $0.id == pending[index].id }
           continue
         }
-        guard !Task.isCancelled, generation == client.generation else { return }
-        if attachments.contains(where: { $0.localSHA == file.sha })
-          || prepared.values.contains(where: { $0.sha == file.sha })
-        {
-          skip(index)
+        guard hashes.insert(file.sha).inserted else {
+          pendingUploads.removeAll { $0.id == pending[index].id }
           continue
         }
-        prepared[index] = file
+        accepted += 1
         if let slot = pendingUploads.firstIndex(where: { $0.id == pending[index].id }) {
           pendingUploads[slot].name = file.name
           pendingUploads[slot].sha = file.sha
         }
-        if running == AttachmentUpload.parallelUploads { collect(await group.next()) }
-        running += 1
-        group.addTask {
-          do {
-            // The local copy (for drafts, retries and the sent message) is written while the
-            // upload runs.
-            async let cached: Void = Task.detached {
-              try AttachmentCache.write(file, account: account, generation: cacheGeneration)
-            }.value
-            let blob = try await client.upload(file)
-            try await cached
-            return (index, .success(blob))
-          } catch {
-            return (index, .failure(error))
-          }
-        }
+        reading.yield((index, file))
         if pending[index].showsAsTile, let preview = await DraftImageThumbnail.decode(file),
           let slot = pendingUploads.firstIndex(where: { $0.id == pending[index].id })
         {
           pendingUploads[slot].preview = preview
         }
       }
-      while running > 0 { collect(await group.next()) }
+      return (failures, false)
     }
-    if Task.isCancelled || generation != client.generation { return }
+
+    var uploaded: [Int: (file: PreparedAttachment, result: Result<UploadedBlob, Error>)] = [:]
+    await withTaskCancellationHandler {
+      await withTaskGroup(of: (Int, PreparedAttachment, Result<UploadedBlob, Error>).self) {
+        group in
+        var running = 0
+        for await (index, file) in read {
+          if running == AttachmentUpload.parallelUploads, let done = await group.next() {
+            uploaded[done.0] = (done.1, done.2)
+            running -= 1
+          }
+          running += 1
+          group.addTask {
+            do {
+              // The local copy (for drafts, retries and the sent message) is written while the
+              // upload runs.
+              async let cached: Void = Task.detached {
+                try AttachmentCache.write(file, account: account, generation: cacheGeneration)
+              }.value
+              let blob = try await client.upload(file)
+              try await cached
+              return (index, file, .success(blob))
+            } catch {
+              return (index, file, .failure(error))
+            }
+          }
+        }
+        for await done in group { uploaded[done.0] = (done.1, done.2) }
+      }
+    } onCancel: {
+      reader.cancel()
+    }
+    let (failures, reachedLimit) = await reader.value
+    guard !Task.isCancelled, generation == client.generation else { return }
+
+    var errors = failures
+    var added = false
+    for index in uploaded.keys.sorted() {
+      guard let upload = uploaded[index] else { continue }
+      let file = upload.file
+      do {
+        let blob = try upload.result.get()
+        guard !blob.blobId.isEmpty, blob.sizeBytes == file.size else {
+          throw QMError.message(
+            "The server could not confirm this upload. Try attaching the file again.")
+        }
+        if !attachments.contains(where: { $0.blobId == blob.blobId }) {
+          attachments.append(
+            UploadAttachment(
+              name: file.name, mimetype: file.mimetype, sizeBytes: blob.sizeBytes,
+              blobId: blob.blobId, localSHA: file.sha, uploadedAt: Date().timeIntervalSince1970))
+          added = true
+        }
+      } catch {
+        Log.images.failure("Uploading \(file.name)", error)
+        errors.append("\(file.name): \(error.localizedDescription)")
+      }
+    }
+    if added { saveDraft() }
     if reachedLimit {
-      let unread = Set(pending[nextToApply...].map(\.id))
-      pendingUploads.removeAll { unread.contains($0.id) }
-      failures.append("Up to 10 files can be attached. Remove an attachment before adding more.")
+      errors.append("Up to 10 files can be attached. Remove an attachment before adding more.")
     }
-    if !failures.isEmpty { error = failures.joined(separator: "\n") }
+    if !errors.isEmpty { error = errors.joined(separator: "\n") }
   }
 }
 
