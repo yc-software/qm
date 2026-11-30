@@ -1,0 +1,35 @@
+name: iOS dictation QA (temporary)
+
+on:
+  push:
+    branches: [qa/ios-dictation-4083]
+
+permissions:
+  contents: read
+
+jobs:
+  qa:
+    name: Record the dictation panel
+    runs-on: macos-26
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - run: brew install xcodegen
+      - run: curl -sSL -o /tmp/jfk.wav https://github.com/ggerganov/whisper.cpp/raw/master/samples/jfk.wav
+      - run: xcodegen generate
+      - name: Record on an available iPhone simulator
+        run: |
+          device=$(xcrun simctl list devices available -j |
+            jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][0].udid')
+          xcodebuild -project QM.xcodeproj -scheme QM -destination "id=$device" test \
+            -only-testing:QMTests/DictationQATests
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: dictation-qa
+          path: /tmp/qm-dictation-qa
