@@ -54,11 +54,10 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.pinned-app-row .pin-btn {
+.pin-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  margin: -4px -6px -4px 0;
   padding: 3px;
   border: 0;
   border-radius: var(--radius-sm);
@@ -67,30 +66,59 @@
   cursor: pointer;
   visibility: hidden;
 }
-.pinned-app-row .pin-btn svg {
+.pin-btn svg {
   flex: none;
   width: 14px;
   height: 14px;
 }
-.pinned-app-row:hover .pin-btn,
-.pinned-app-row:focus-within .pin-btn {
-  visibility: visible;
-}
-.pinned-app-row .pin-btn > span {
+.pin-btn > span {
   display: inline-flex;
 }
-.pinned-app-row .pin-btn .pin-off,
-.pinned-app-row .pin-btn:hover .pin-on,
-.pinned-app-row .pin-btn:focus-visible .pin-on {
+.pin-btn .pin-off,
+.pin-btn:hover .pin-on,
+.pin-btn:focus-visible .pin-on {
   display: none;
 }
-.pinned-app-row .pin-btn:hover .pin-off,
-.pinned-app-row .pin-btn:focus-visible .pin-off {
+.pin-btn:hover .pin-off,
+.pin-btn:focus-visible .pin-off {
   display: inline-flex;
 }
-.pinned-app-row .pin-btn:hover {
+.pin-btn:hover {
   color: var(--foreground);
   background: var(--background);
+}
+.pinned-app-row .pin-btn {
+  margin: -4px -6px -4px 0;
+}
+.pinned-app-row:hover .pin-btn,
+.pinned-app-row:focus-within .pin-btn,
+.app-card:hover .pin-btn,
+.app-card:focus-within .pin-btn,
+.app-row:hover .pin-btn,
+.app-row:focus-within .pin-btn,
+.app-card .pin-btn.pinned,
+.app-row .pin-btn.pinned {
+  visibility: visible;
+}
+.file-card.app-card {
+  position: relative;
+}
+.app-card > .pin-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 1;
+  padding: 6px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.06);
+}
+.app-card > .pin-btn:hover {
+  background: var(--muted);
+}
+.app-card .pin-btn.pinned,
+.app-row .pin-btn.pinned {
+  color: var(--foreground);
 }
 .layout.sidebar-closed .pinned-app-row .pin-btn {
   display: none;

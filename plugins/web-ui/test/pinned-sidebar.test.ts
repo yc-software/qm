@@ -18,6 +18,8 @@ const { vite, close } = await browserEnv({
   fetch: async (input, init) => {
     const method = init?.method ?? "GET";
     calls.push(`${method} ${String(input)}`);
+    if (String(input) === "/api/apps")
+      return Response.json({ apps: [{ id: "new", displayName: "Tracker", ownerScopeId: "personal:ada" }] });
     if (method === "DELETE") pins = pins.filter((p) => !String(input).endsWith(p.id));
     if (method === "PUT") return Response.json({ error: "pin_limit", limit: 2, pins }, { status: 409 });
     return Response.json({ limit: 2, pins });
@@ -26,7 +28,8 @@ const { vite, close } = await browserEnv({
 after(close);
 
 const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
-const { pinnedRows, refreshPins, pinApp, pinsState } = await vite.ssrLoadModule("/src/app-pins.ts");
+const { pinnedRows, refreshPins, pinsState } = await vite.ssrLoadModule("/src/app-pins.ts");
+const { renderApps } = await vite.ssrLoadModule("/src/apps-page.ts");
 const { render } = await vite.ssrLoadModule("lit");
 appState.me = { user: "ada", personalScope: "personal:ada", org: "o", permissions: ["pinned_apps"] };
 const nav = document.createElement("nav");
@@ -56,9 +59,18 @@ test("pinned rows grey out lost apps, and the pin button unpins without opening 
   );
 });
 
-test("pinning at the limit asks which pin to replace instead of swapping one out", async () => {
+test("the Apps page pin button pins without opening the app, and at the limit asks which pin to replace", async () => {
   pins = [pin("cal-1", "Calendar"), pin("b", "Board")];
-  assert.equal(await pinApp("new", "Tracker"), false);
+  appState.currentView = "apps";
+  const main = document.createElement("main");
+  appState.mainEl = main;
+  await renderApps();
+  const button = main.querySelector<HTMLButtonElement>(".app-row .pin-btn")!;
+  assert.equal(button.getAttribute("aria-label"), "Pin Tracker to sidebar");
+  button.click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(calls.includes("PUT /api/app-pins/new"));
+  assert.ok(!calls.includes("GET /api/apps/new"));
   const dialog = document.querySelector(".app-pin-replace-dialog");
   assert.match(dialog?.textContent ?? "", /Replace a pin with Tracker\?/);
   assert.equal(dialog?.querySelectorAll("li").length, 2);

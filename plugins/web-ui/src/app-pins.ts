@@ -79,7 +79,7 @@ export async function unpinApp(id: string): Promise<void> {
   apply(await api<PinList>(`/api/app-pins/${encodeURIComponent(id)}`, { method: "DELETE" }));
 }
 
-export async function pinApp(appId: string, title: string): Promise<boolean> {
+async function pinApp(appId: string, title: string): Promise<boolean> {
   try {
     apply(await api<PinList>(`/api/app-pins/${encodeURIComponent(appId)}`, { method: "PUT" }));
     return true;
@@ -194,25 +194,39 @@ export function pinnedRows(opts: { activeId: string | null; collapsed: boolean }
       ${tip(reason || (opts.collapsed ? pin.title : ""))}
     >
       ${pinGlyph(pin)}<span dir="auto">${pin.title}</span>
-      <button
-        class="pin-btn"
-        type="button"
-        aria-label=${`Unpin ${pin.title}`}
-        ${tip("Unpin")}
-        @click=${(event: MouseEvent) => {
-          event.preventDefault();
-          event.stopPropagation();
-          hideTooltip();
-          void unpinApp(pin.id).catch((cause) => {
-            pinsState.error = errMessage(cause, "Couldn't unpin that app.");
-            emit();
-          });
-        }}
-      >
-        <span class="pin-on">${icon(Pin, 14)}</span><span class="pin-off">${icon(PinOff, 14)}</span>
-      </button>
+      ${pinButton(pin.id, pin.title)}
     </a>`;
   })}${pinsState.error ? html`<div class="status pinned-app-error" role="alert">${pinsState.error}</div>` : nothing}`;
+}
+
+async function togglePin(id: string, title: string): Promise<void> {
+  hideTooltip();
+  const pin = findPin(id);
+  try {
+    if (pin) await unpinApp(pin.id);
+    else await pinApp(id, title);
+  } catch (cause) {
+    pinsState.error = errMessage(cause, pin ? "Couldn't unpin that app." : "Couldn't pin that app.");
+    emit();
+  }
+}
+
+export function pinButton(id: string, title: string): TemplateResult {
+  const pinned = Boolean(findPin(id));
+  return html`<button
+    class="pin-btn ${pinned ? "pinned" : ""}"
+    type="button"
+    draggable="false"
+    aria-label=${pinned ? `Unpin ${title}` : `Pin ${title} to sidebar`}
+    ${tip(pinned ? "Unpin" : "Pin to sidebar")}
+    @click=${(event: MouseEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      void togglePin(id, title);
+    }}
+  >
+    ${pinned ? html`<span class="pin-on">${icon(Pin, 14)}</span><span class="pin-off">${icon(PinOff, 14)}</span>` : icon(Pin, 14)}
+  </button>`;
 }
 
 function draggingApp(event: DragEvent): boolean {
@@ -241,11 +255,7 @@ export function pinDropHandlers() {
       event.preventDefault();
       setActive(false);
       const [appId, title] = (event.dataTransfer!.getData(APP_DRAG_TYPE) || "").split("\n");
-      if (!appId || isPinned(appId)) return;
-      void pinApp(appId, title || appId).catch((cause) => {
-        pinsState.error = errMessage(cause, "Couldn't pin that app.");
-        emit();
-      });
+      if (appId && !isPinned(appId)) void togglePin(appId, title || appId);
     },
   };
 }
