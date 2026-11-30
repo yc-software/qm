@@ -1093,6 +1093,12 @@ export function replacePendingSession(threadRef: string, session: CoreSession): 
   renderList();
 }
 
+export async function adoptUnlistedSession(threadRef: string): Promise<void> {
+  if (sessionsState.list.some((s) => s.id && s.threadRef === threadRef)) return;
+  const row = await fetchSessionRow({ threadRef });
+  if (row) sessionsState.list = upsertSessions(sessionsState.list, [row]);
+}
+
 export function dropPendingSession(threadRef: string): void {
   pendingForkThreads.delete(threadRef);
   sessionsState.list = withoutUnsentPending(sessionsState.list, threadRef);

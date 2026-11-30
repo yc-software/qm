@@ -195,6 +195,7 @@ import {
   addPendingSession,
   onSessionDragStart,
   endSessionDrag,
+  adoptUnlistedSession,
   dropPendingSession,
   replacePendingSession,
   groupDmTitle,
@@ -659,6 +660,7 @@ export function createChatSurface(
           const wasUnsaved = agent === chatState.agent && chatState.sessionId === null;
           try {
             await refreshSessions({ silent: true });
+            if (wasUnsaved && chatState.fireAndForget) await adoptUnlistedSession(threadRef);
           } catch (error) {
             reportHandledError("web:sessions_refresh", error);
           }
