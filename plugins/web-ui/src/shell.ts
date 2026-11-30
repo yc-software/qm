@@ -46,6 +46,7 @@ import {
   fetchSessionRow,
 } from "./core-bridge";
 import { seedRuntimeConfig } from "./runtime-config-store";
+import { appEditThreadRef } from "../../chassis/src/app-edit";
 import { errMessage, swallow, swallowAs } from "../../chassis/src/errors";
 import { brandMark, brandName, closeFormMenus, toggleFormMenu } from "./ui";
 import { desktopHistoryNav } from "./desktop-history";
@@ -116,7 +117,8 @@ import { attachTooltip, hideTooltip, tip } from "./tooltip";
 import { clearConnectorNotice, noteConnectorResult, renderConnectors, resetKeychainState } from "./connectors";
 import { openAppById, renderApps } from "./apps-page";
 import { renderMemory, resetMemoryState } from "./memory";
-import { renderCalendar } from "./calendar";
+import { openPinnedApp, pinnedAppTarget, renderPinnedApp } from "./pinned-app";
+import { onPinsChange, pinDropHandlers, pinnedAppsEnabled, pinnedRows, pinsState, refreshPins } from "./app-pins";
 import {
   inboxOpenCount,
   refreshInbox,
@@ -206,7 +208,13 @@ export function syncUrlFromState(sessionOverride?: string | null, historyMode: "
   const fromState =
     sessionOverride !== undefined ? sessionOverride : (chatState.sessionId ?? chatState.rememberedSessionId);
   const sessionId = splitState.active ? singlePaneSessionId() : fromState;
-  let next = deepLinkPath(UI_BASE, appState.currentView, sessionId, contextsState.selected);
+  let next = deepLinkPath(
+    UI_BASE,
+    appState.currentView,
+    sessionId,
+    contextsState.selected,
+    appState.currentView === "app" ? pinnedAppTarget() : null,
+  );
   const linked = parseDeepLink(UI_BASE, location.pathname, location.search);
   if (appState.currentView === "settings" && linked.view === "settings") return;
   const seq = messageLinkSeq(location.search);
@@ -218,6 +226,7 @@ export function syncUrlFromState(sessionOverride?: string | null, historyMode: "
 
 function openViewAt(view: View, item: string | null, historyMode: "push" | "replace"): void {
   if (view === "apps" && item) openAppById(item);
+  if (view === "app" && item) openPinnedApp(item);
   if (view === "crons" && item) openCronById(item);
   if (view === "webhooks" && item) openWebhookById(item);
   if (view === "skills" && item) openSkillById(item);
@@ -692,8 +701,23 @@ export function renderSidebarTop(): void {
   const projects = contextsState.list.filter((c) => Boolean(c.project));
   render(
     html`
-      <nav class="nav quick-nav" @click=${onNavClick}>
-        ${can("inbox") ? html`${inboxNavRow()} ${navRow("calendar", ICON.calendar, "Calendar")}` : nothing}
+      <nav
+        class="nav quick-nav ${pinsState.dropActive ? "pin-drop-active" : ""}"
+        @click=${onNavClick}
+        @dragover=${pinDrop.dragover}
+        @dragleave=${pinDrop.dragleave}
+        @drop=${pinDrop.drop}
+      >
+        ${can("inbox") ? inboxNavRow() : nothing}
+        ${
+          pinnedAppsEnabled()
+            ? pinnedRows({
+                activeId: appState.currentView === "app" ? pinnedAppTarget() : null,
+                collapsed: !sidebarOpen,
+              })
+            : nothing
+        }
+        ${can("inbox") && !pinnedAppsEnabled() ? navRow("calendar", ICON.calendar, "Calendar") : nothing}
         ${actionRow(Search, "Search", () => {
           hideTooltip();
           openChatSearch();
@@ -807,8 +831,21 @@ export function syncDocumentTitle(): void {
   );
 }
 
+const pinDrop = pinDropHandlers();
+onPinsChange(renderSidebarTop);
+
 function onNavClick(e: Event): void {
   const target = e.target as Element | null;
+  const pinRow = target?.closest<HTMLAnchorElement>(".navrow[data-pin]");
+  if (pinRow?.dataset.pin) {
+    if (e instanceof MouseEvent && !isPlainLeftClick(e)) return;
+    e.preventDefault();
+    setScopedSession(null);
+    openPinnedApp(pinRow.dataset.pin);
+    switchView("app");
+    closeSidebarOnNarrowView();
+    return;
+  }
   const row = target?.closest<HTMLAnchorElement>(".navrow[data-view]");
   const view = row?.dataset.view;
   if (!isView(view)) return;
@@ -867,8 +904,9 @@ function showView(v: View): void {
     case "inbox":
       void renderInbox();
       break;
+    case "app":
     case "calendar":
-      renderCalendar();
+      renderPinnedApp();
       break;
     case "webhooks":
       void renderWebhooksPage();
@@ -937,8 +975,9 @@ function refreshActiveView(v: View): void {
     case "inbox":
       void renderInbox();
       break;
+    case "app":
     case "calendar":
-      renderCalendar();
+      renderPinnedApp();
       break;
     case "contexts":
       void renderContexts();
@@ -1144,6 +1183,7 @@ window.addEventListener("online", reloadIntoServedRelease);
 
 window.addEventListener("focus", () => {
   if (!appState.me || reloadIntoServedRelease()) return;
+  void refreshPins();
   if (appState.currentView === "contexts") void renderContexts();
   else if (appState.currentView === "chats") {
     void refreshSessions({ silent: true, refreshContexts: true });
@@ -1160,7 +1200,7 @@ function warmDeferredChunks(): void {
 
 async function openAppEditChat(slug: string): Promise<void> {
   const user = appState.me?.user ?? "anon";
-  const threadRef = `web:${user}:app-edit:${slug}`;
+  const threadRef = appEditThreadRef(user, slug);
   if (storedDraft(threadRef) === `Update my deployed app "${slug}": `) saveDraft(threadRef, "");
   const existing =
     sessionsState.list.find((s) => s.threadRef === threadRef) ??
@@ -1264,6 +1304,7 @@ export async function boot(): Promise<void> {
   void initializeBrowserErrors(appState.me);
   void initializeAnalytics(appState.me, isView(wanted) && canView(wanted) ? wanted : "chats");
   void ensureContexts();
+  void refreshPins();
   void loadPersonas().then(() => {
     notifyPanesChanged();
     for (const conversation of allConversations()) conversation.redraw();

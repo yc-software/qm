@@ -550,6 +550,18 @@ const FAMILIES: AgentApiFamily[] = [
         path: "/v1/apps/:id/restore",
         summary: "restore an archived app you manage by reapplying its current saved version",
       },
+      {
+        method: "GET",
+        path: "/v1/app-pins",
+        summary:
+          "the asking person's pinned sidebar apps (web, pinned_apps flag) — {limit, pins:[{id, title, state: ok|archived|no_access|seed_pending}]}",
+      },
+      {
+        method: "PUT|DELETE",
+        path: "/v1/app-pins/:id",
+        summary:
+          "pin an app to (PUT) or unpin it from (DELETE) the asking person's own web sidebar, never anyone else's; 409 pin_limit lists the current pins — ask which to unpin, never swap one out yourself",
+      },
     ],
   },
   {

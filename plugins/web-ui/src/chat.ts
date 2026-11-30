@@ -163,7 +163,7 @@ import { deepLinkPath, sessionLink, UI_BASE } from "./deep-link";
 import type { ChatSurface, ConvCtx } from "./conv-types";
 import { errMessage, swallow } from "../../chassis/src/errors";
 import { showStateError } from "./error-banner";
-import { tellEmbedderOfFinishedTools } from "./embedder";
+import { afterFinishedTools, tellEmbedder } from "./embedder";
 import { slackPreviewText, slackWireToPlain, stripSlackDirectives } from "./slack-text";
 import { collectReactions, continuedSpeakers, fromSomeoneElse, hiddenMessage, slackRows } from "./slack-view";
 import { charForName } from "./emoji-picker";
@@ -1193,10 +1193,13 @@ export function createChatSurface(
   }
 
   function observeLiveWork(agent: Agent): (work: WorkBlock) => void {
-    const tellEmbedder = tellEmbedderOfFinishedTools();
+    const toolsFinished = afterFinishedTools(() => {
+      tellEmbedder({ type: "qm:app-check" });
+      ctx.onToolFinished?.();
+    });
     return (work: WorkBlock) => {
       if (agent !== chatState.agent) return;
-      tellEmbedder(work);
+      toolsFinished(work);
       appendConsumedSteers(agent.state.messages, work);
       if (work.runtime && switchedDefault(work.runtime) && work.runtime.modelId !== chatState.turnRuntime?.modelId)
         void ctx.composer.followScopeDefault(agent);
@@ -1279,7 +1282,7 @@ export function createChatSurface(
   ): Promise<boolean> {
     if (
       agent !== chatState.agent ||
-      (ctx.inbox ? !ctx.visible() : appState.currentView !== "chats") ||
+      (ctx.outsideChats ? !ctx.visible() : appState.currentView !== "chats") ||
       agent.state.isStreaming
     )
       return false;
@@ -1672,7 +1675,7 @@ export function createChatSurface(
       !agent ||
       agent !== chatState.agent ||
       !chatState.host ||
-      (!roSession && !ctx.inbox && appState.currentView !== "chats")
+      (!roSession && !ctx.outsideChats && appState.currentView !== "chats")
     )
       return;
     for (const message of agent.state.messages) {

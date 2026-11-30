@@ -6623,6 +6623,14 @@ a.connector-widget:focus-visible {
   flex: 1 1 260px;
   margin: 0;
 }
+.list-layout-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.list-layout-toggle .icon-btn:focus:not(:focus-visible) {
+  outline: none;
+}
 .list-select {
   display: inline-flex;
   flex-direction: column;
@@ -7730,8 +7738,10 @@ a.file-card:hover {
 }
 .app-detail-heading {
   align-items: flex-start;
+  flex-wrap: wrap;
 }
 .app-detail-heading > div:first-child {
+  flex: 1 1 16rem;
   min-width: 0;
 }
 .app-heading-title {
@@ -7740,9 +7750,16 @@ a.file-card:hover {
   gap: 10px;
 }
 .app-heading-title h2 {
+  min-width: 0;
   margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .app-detail-url {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   margin-top: 5px;
   color: var(--muted-foreground);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -7787,10 +7804,10 @@ a.file-card:hover {
 }
 .app-setting-row {
   display: grid;
-  grid-template-columns: minmax(12rem, 1fr) minmax(16rem, auto);
+  grid-template-columns: minmax(10rem, 1fr) minmax(0, 1.25fr);
   align-items: center;
-  gap: 18px;
-  padding: 13px 0;
+  gap: 16px;
+  padding: 12px 0;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
 }
 .app-setting-row > div:first-child {
@@ -7813,6 +7830,9 @@ a.file-card:hover {
   min-width: 0;
   font-size: var(--font-13);
 }
+.app-setting-value > .btn {
+  flex: none;
+}
 .app-setting-value > span,
 .app-setting-value > code {
   min-width: 0;
@@ -7834,6 +7854,9 @@ a.file-card:hover {
   min-width: 0;
 }
 .app-embed-origins code {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 1px 6px;
   border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
   border-radius: 999px;
@@ -7988,6 +8011,7 @@ a.file-card:hover {
 @media (max-width: 760px) {
   .app-setting-row {
     grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
   }
   .app-setting-value,
   .app-edit-form {
@@ -12703,21 +12727,20 @@ body.app-edit-embed .main {
   border-radius: 0;
   box-shadow: none;
 }
-body.app-edit-embed .custom-chat-shell {
+:is(body.app-edit-embed, .app-chat-panel) .custom-chat-shell {
   --chat-font-size: 13px;
 }
-body.app-edit-embed .assistant-body,
-body.app-edit-embed .user-bubble {
+:is(body.app-edit-embed, .app-chat-panel) :is(.assistant-body, .user-bubble) {
   line-height: 1.6;
 }
-body.app-edit-embed .message-stack {
+:is(body.app-edit-embed, .app-chat-panel) .message-stack {
   box-sizing: border-box;
   width: 100%;
   max-width: none;
   margin: 0;
   padding-inline: 24px;
 }
-body.app-edit-embed .composer-wrap {
+:is(body.app-edit-embed, .app-chat-panel) .composer-wrap {
   --composer-font-size: var(--font-13);
   --composer-pad-inline: 16px;
   --composer-pad-end: 16px;
@@ -12731,11 +12754,11 @@ body.app-edit-embed .composer-wrap {
   box-shadow: none;
 }
 
-body.app-edit-embed .chat-scroll {
+:is(body.app-edit-embed, .app-chat-panel) .chat-scroll {
   padding: 12px 0;
   scrollbar-gutter: auto;
 }
-body.app-edit-embed .custom-chat-shell.app-edit-chat > .chat-bottom-dock {
+:is(body.app-edit-embed, .app-chat-panel) .custom-chat-shell.app-edit-chat > .chat-bottom-dock {
   margin-top: 0;
 }
 
@@ -12885,26 +12908,6 @@ body.app-edit-embed .custom-chat-shell.app-edit-chat > .chat-bottom-dock {
 .app-access-line + .app-detail-section {
   border-top: 0;
   padding-top: 0;
-}
-.app-detail .app-setting-row {
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 16px;
-  padding: 12px 0;
-}
-.app-detail .app-setting-value {
-  justify-content: flex-end;
-}
-.app-detail .app-setting-row > div:first-child span {
-  max-width: 250px;
-}
-@media (max-width: 520px) {
-  .app-detail .app-setting-row {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 8px;
-  }
-  .app-detail .app-setting-value {
-    justify-content: flex-start;
-  }
 }
 
 .conversation-error {
