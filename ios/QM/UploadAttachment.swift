@@ -140,6 +140,11 @@ enum AttachmentUpload {
   /// free. On a weak cellular uplink, eleven simultaneous uploads split the bandwidth so thinly
   /// that eight hit the request timeout; three at a time finished all of them.
   static let parallelUploads = 3
+  /// How many picked items are read at once. Each is a photo-library fetch (from iCloud when
+  /// the original isn't on the phone) and a decode of up to 48 MP; read one by one, six photos
+  /// took 13 s to reach the server though they compacted to 634 KB in all. A 48 MP decode
+  /// needs about 190 MB (4 bytes a pixel), so three at once stay well inside the app's limit.
+  static let parallelReads = 3
 
   static func validate(size: Int, name: String) throws {
     guard size > 0 else {
@@ -384,7 +389,9 @@ struct AttachmentPicker: View {
     .photosPicker(
       isPresented: $showingPhotos, selection: $photoSelection,
       maxSelectionCount: AttachmentUpload.maximumFiles, matching: .any(of: [.images, .videos]),
-      preferredItemEncoding: .compatible
+      // Originals: `.compatible` had iOS convert each full-size HEIC photo to a full-size JPEG
+      // (and HEVC video to H.264) before `ImageCompaction` shrank it to 1568 px anyway.
+      preferredItemEncoding: .current
     )
     .onChange(of: photoSelection) { _, items in
       guard !items.isEmpty else { return }
@@ -573,7 +580,17 @@ extension ChatModel {
       var failures: [String] = []
       var hashes = Set(attachments.compactMap(\.localSHA))
       var accepted = 0
+      // Items are read `parallelReads` at a time and handled in picked order.
+      var reads: [Int: Task<PreparedAttachment, Error>] = [:]
+      defer {
+        for read in reads.values { read.cancel() }
+      }
       for (index, source) in sources.enumerated() {
+        for ahead in index..<min(index + AttachmentUpload.parallelReads, sources.count)
+        where reads[ahead] == nil {
+          let next = sources[ahead]
+          reads[ahead] = Task { try await next.prepare() }
+        }
         guard !Task.isCancelled, generation == client.generation else { break }
         guard attachments.count + accepted < AttachmentUpload.maximumFiles else {
           let unread = Set(pending[index...].map(\.id))
@@ -582,8 +599,13 @@ extension ChatModel {
         }
         uploadingName = source.name
         let file: PreparedAttachment
+        guard let read = reads.removeValue(forKey: index) else { break }
         do {
-          file = try await source.prepare()
+          file = try await withTaskCancellationHandler {
+            try await read.value
+          } onCancel: {
+            read.cancel()
+          }
         } catch {
           guard !Task.isCancelled else { break }
           Log.images.failure("Preparing \(source.name)", error)
@@ -752,9 +774,11 @@ enum ImageCompaction {
       try? FileManager.default.removeItem(at: destinationURL)
       return nil
     }
-    // An image already within the limit is re-encoded only to save bytes; keep the original
-    // when the re-encode isn't smaller (a flat screenshot can be smaller as PNG).
-    if longSide <= maximumPixels, size(of: destinationURL) >= size(of: url) {
+    // A PNG already within the limit is re-encoded only to save bytes; keep it when the
+    // re-encode isn't smaller (a flat screenshot can be). Other formats, such as HEIC, are
+    // always converted because the server can't read them.
+    if longSide <= maximumPixels, type.conforms(to: .png), size(of: destinationURL) >= size(of: url)
+    {
       try? FileManager.default.removeItem(at: destinationURL)
       return nil
     }
