@@ -230,6 +230,7 @@ import { ackKey, subagentRows, subagentSummary, visibleSubagents, type SubagentR
 import { createSwarmStrip } from "./swarm-strip.ts";
 import { newChatDraftKey, saveDraft, storedDraft } from "./drafts";
 import { ephemeralEmptyTpl, ephemeralTopbarTpl } from "./ephemeral-chat";
+import { fireAndForgetHint } from "./fire-and-forget";
 import { createForkOriginController, forkOriginView } from "./fork-origin";
 import { personaById, sessionPersonaChip } from "./personas";
 import { projectIconUrl } from "./project-icon";
@@ -1572,6 +1573,12 @@ export function createChatSurface(
     return ctaText;
   }
 
+  function emptyHeading(): TemplateResult {
+    const heading = html`<h1 class="chat-cta">${chatCta()}</h1>`;
+    if (!chatState.fireAndForget) return heading;
+    return html`<div class="ephemeral-empty">${heading} ${fireAndForgetHint()}</div>`;
+  }
+
   function setTranscriptWindow(anchorSeq: number | null, earlierCount: number, hasEarlier = earlierCount > 0): void {
     chatState.transcriptAnchorSeq = hasEarlier ? anchorSeq : null;
     chatState.earlierCount = earlierCount;
@@ -1886,7 +1893,7 @@ export function createChatSurface(
                 ${emptyChat && chatState.ephemeral ? ephemeralEmptyTpl() : nothing}
                 ${
                   emptyChat && !chatState.ephemeral && !isNewUser && !editingApp && !showWelcome
-                    ? html`<h1 class="chat-cta">${chatCta()}</h1>`
+                    ? emptyHeading()
                     : nothing
                 }
                 ${ctx.pane ? suggestions : nothing}
@@ -1952,6 +1959,7 @@ export function createChatSurface(
           }
         : null,
       persona: sessionPersonaChip(currentSession),
+      fireAndForget: Boolean(currentSession?.fireAndForget) || (chatState.fireAndForget && !emptyChat),
       onCrumb: crumb && scope ? () => openProjectPage(scope) : null,
       toolCount: scope ? (t) => scopeToolCount(t, scope, () => drawActiveChat()) : null,
       onTool: (tool) => {

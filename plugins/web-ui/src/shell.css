@@ -433,6 +433,20 @@ html:not([data-qm-desktop="darwin"]) .layout.sidebar-closed .history-nav {
   font-size: var(--font-12-5);
   color: var(--muted-foreground);
 }
+.fire-hint .icon {
+  margin-right: 4px;
+  vertical-align: -2px;
+}
+.fire-hint strong {
+  margin-right: 3px;
+  font-weight: 550;
+  color: var(--foreground);
+}
+.fire-mark {
+  display: inline-flex;
+  color: var(--muted-foreground);
+  opacity: 0.7;
+}
 .send-btn.fire-btn {
   animation: send-cock 260ms cubic-bezier(0.3, 1.6, 0.5, 1);
 }

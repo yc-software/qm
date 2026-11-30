@@ -177,6 +177,7 @@ export interface CoreSession {
   workingSince?: number;
   purpose?: string;
   personaId?: string;
+  fireAndForget?: boolean;
 }
 
 export interface SessionPageQuery {

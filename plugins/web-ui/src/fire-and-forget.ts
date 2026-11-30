@@ -1,4 +1,20 @@
+import { html, type TemplateResult } from "lit";
+import { ChevronsUp } from "lucide";
+import { icon } from "./icons";
+import { tip } from "./tooltip";
+
 export const FIRE_AND_FORGET = "Fire and forget";
+
+export function fireAndForgetHint(): TemplateResult {
+  return html`<p class="ephemeral-subtitle fire-hint">
+    ${icon(ChevronsUp, 13)}<strong>${FIRE_AND_FORGET}.</strong> Send it and walk away. It gets done without asking you,
+    and you hear back only if it's truly blocked.
+  </p>`;
+}
+
+export function fireAndForgetMark(): TemplateResult {
+  return html`<span class="surface-glyph fire-mark" ${tip(FIRE_AND_FORGET)}>${icon(ChevronsUp, 12)}</span>`;
+}
 
 export function launchFrom(button: HTMLElement | null): void {
   const glyph = button?.querySelector("svg");
