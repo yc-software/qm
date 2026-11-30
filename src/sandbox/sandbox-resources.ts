@@ -26,7 +26,7 @@ import { JOB_COMPUTER_SCOPE_PREFIX } from "./home-snapshot.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import type { LoadSample } from "./load-probe.ts";
 import type { SwarmService } from "../swarms/swarm-service.ts";
-import { errMessage, errText } from "../util/errors.ts";
+import { errMessage, errText, swallowAs } from "../util/errors.ts";
 
 export interface SandboxResource {
   id: string;
@@ -403,8 +403,14 @@ export function createSandboxResources(opts: {
       await initialize();
       const route = await opts.defaults.get(scopeId);
       const sandboxes: SandboxResource[] = [];
+      const usable = new Map<ScopeId, Promise<boolean>>();
+      const canUse = (scope: ScopeId) => {
+        let decision = usable.get(scope);
+        if (!decision) usable.set(scope, (decision = opts.canUseScope(actorId, scope)));
+        return decision;
+      };
       for (const record of await opts.records.all()) {
-        if (record.jobOnly || !(await opts.canUseScope(actorId, record.ownerScopeId))) continue;
+        if (record.jobOnly || !(await canUse(record.ownerScopeId))) continue;
         const backend = opts.backends[record.backend];
         let availableActions = actionsFor(backend).filter((action) => action !== "create");
         if (record.state === "retired")
@@ -559,9 +565,22 @@ export function createTurnSandboxAccess(ctx: {
       ...(credentialScopeId ? { credentialScopeId } : {}),
     };
   };
+  const usableResources = async (records: readonly SandboxResource[]): Promise<SandboxResource[]> => {
+    const usableScopes = new Set<ScopeId>();
+    for (const scope of new Set(records.map((record) => record.ownerScopeId)))
+      if (await canUseSandboxScope(scope).catch(swallowAs("sandbox inventory: scope access", false)))
+        usableScopes.add(scope);
+    const usable: SandboxResource[] = [];
+    for (const record of records) {
+      if (record.state === "retired" || !usableScopes.has(record.ownerScopeId)) continue;
+      if (botMayUse && !(await botMayUse(record).catch(swallowAs("sandbox inventory: bot access", false)))) continue;
+      usable.push(record);
+    }
+    return usable;
+  };
   const jobComputerPlan = async (resource: SandboxResource): Promise<SandboxAccessPlan> => {
     if (botMayUse && !(await botMayUse(resource))) throw new BotComputerRefusedError();
     return { resource, crossScope: false, egress: resolution.egress, commandPolicy: null };
   };
-  return { accessResource, jobComputerPlan };
+  return { accessResource, usableResources, jobComputerPlan };
 }

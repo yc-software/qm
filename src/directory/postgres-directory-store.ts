@@ -276,6 +276,16 @@ export function createPostgresDirectoryStore(connectionString: string): Director
       return rows.map((row) => row.principal_id as string);
     },
 
+    async rosterPrincipalIds(kind, id) {
+      const rows = await q(
+        kind === "channel"
+          ? "SELECT principal_id FROM directory_channel_members WHERE org_id = $1 AND channel_id = $2"
+          : "SELECT principal_id FROM directory_group_members WHERE org_id = $1 AND group_id = $2",
+        [orgId, id],
+      );
+      return rows.map((row) => row.principal_id as string);
+    },
+
     async channelMembership(channelId, principalId) {
       return (await channelMemberships([channelId], principalId)).get(channelId)?.membership;
     },

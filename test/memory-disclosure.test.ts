@@ -345,3 +345,18 @@ test("semantic recall ranks only currently disclosed facts and rechecks membersh
   assert.deepEqual(await view.recall(personalScope("alice"), { query: "recall" }), []);
   assert.deepEqual(queries, [["2"]]);
 });
+
+test("notebooks read together share each membership and audience decision", async () => {
+  const f = fixture();
+  const homes = ["group:room", "org:test", personalScope("alice")];
+  for (const home of homes)
+    for (const source of [personalScope("alice"), "group:source"]) f.put(home, home, "ordinary", source);
+  const reads: string[] = [];
+  const member = f.access.isCurrentSharedScopeMember!;
+  f.access.isCurrentSharedScopeMember = async (id, scope) => (reads.push(`${id}:${scope}`), member(id, scope));
+  f.access.currentScopeMembers = async () => (reads.push("audience"), [...f.access.audience]);
+  const memory = disclosedMemory(f.raw, f.access);
+  const shown = await Promise.all(homes.map(async (home) => (await memory.facts!(home)).length));
+  assert.deepEqual(shown, [1, 1, 1]);
+  assert.equal(new Set(reads).size, reads.length);
+});
