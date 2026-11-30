@@ -7,6 +7,7 @@ import { icon } from "../icons.ts";
 import { peopleResults } from "../people-results.ts";
 import { tip } from "../tooltip.ts";
 import { page, draw as redraw } from "./settings.ts";
+import { errChain } from "../../../chassis/src/errors.ts";
 const state = {
   rows: [] as any[],
   scope: "",
@@ -80,8 +81,8 @@ async function update(scopeId: string, on: boolean) {
         : (row.enabledScopes || []).filter((id: string) => id !== scopeId);
     if (on) state.query = "";
     state.message = (on ? "Enabled for " : "Disabled for ") + label(scopeId) + ".";
-  } catch {
-    if (scope === state.scope) state.message = "Could not save. Try again.";
+  } catch (error) {
+    if (scope === state.scope) state.message = "Could not save: " + errChain(error);
   } finally {
     state.saving = false;
     redraw();
