@@ -6,6 +6,7 @@ test("Cmd-click New session fires from a popover and Cmd+Enter fires without lea
   const fired: Record<string, boolean> = {};
   const h = await harness({
     path: "/",
+    permissions: ["fire_and_forget"],
     listSessions: [],
     api: (path, init) => {
       if (path.startsWith("/api/runtime-config")) return Response.json(runtimeConfig);
@@ -59,6 +60,22 @@ test("Cmd-click New session fires from a popover and Cmd+Enter fires without lea
       { popover: fired["ship the fix"], cmdEnter: fired["ship the other fix"], plain: fired["just chatting"] },
       { popover: true, cmdEnter: true, plain: false },
     );
+  } finally {
+    await h.close();
+  }
+});
+
+test("without the fire_and_forget permission, Cmd does nothing special and the menu has no entry", async () => {
+  const h = await harness({ path: "/", listSessions: [] });
+  try {
+    h.releaseSessions();
+    await h.boot();
+    const row = document.querySelector<HTMLButtonElement>(".new-chat-nav .navrow")!;
+    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Meta", metaKey: true }));
+    assert.notEqual(row.getAttribute("aria-label"), "Fire and forget");
+    row.dispatchEvent(new window.MouseEvent("click", { bubbles: true, metaKey: true }));
+    assert.equal(document.querySelector(".quick-fire"), null);
+    assert.doesNotMatch(document.querySelector(".new-chat-nav .menu-popover")!.textContent!, /Fire and forget/);
   } finally {
     await h.close();
   }

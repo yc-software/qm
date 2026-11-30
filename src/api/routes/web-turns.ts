@@ -4,7 +4,7 @@ import { LIVE_EDIT_PUBLISH_DELAY_MS } from "../../deploy/live-edits.ts";
 
 const FAILURE_HEADER_LINES = 5;
 import { isSubagentThreadRef } from "../../sessions/session-syscalls.ts";
-import type { TurnRequest } from "../../types.ts";
+import { personalScope, type TurnRequest } from "../../types.ts";
 import { refuseImpersonated, sendJson } from "../http.ts";
 import { inboxView } from "./inbox.ts";
 import { inboxPreviewEnabled } from "./loops.ts";
@@ -226,7 +226,11 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     ...(approval ? { approval } : {}),
     ...(p.declinePendingApprovals === true && !approval && !ctx.actor?.imp ? { declinePendingApprovals: true } : {}),
     ...(ephemeral ? { ephemeral: true } : {}),
-    ...(p.fireAndForget === true && !ephemeral && ownsWebThread(threadRef, user) && !ctx.actor?.imp
+    ...(p.fireAndForget === true &&
+    !ephemeral &&
+    ownsWebThread(threadRef, user) &&
+    !ctx.actor?.imp &&
+    (await ctx.deps.featureFlags.enabled("fire_and_forget", personalScope(user)))
       ? { fireAndForget: true }
       : {}),
     ...(proactiveOpener ? { proactiveOpener: true } : {}),

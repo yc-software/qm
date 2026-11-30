@@ -184,7 +184,7 @@ function setFireOpen(open: boolean): void {
   renderSidebarTop();
 }
 function trackFireKey(event: KeyboardEvent | FocusEvent): void {
-  const held = event instanceof KeyboardEvent && (event.metaKey || event.ctrlKey);
+  const held = can("fire_and_forget") && event instanceof KeyboardEvent && (event.metaKey || event.ctrlKey);
   if (held === fireHeld) return;
   fireHeld = held;
   renderSidebarTop();
@@ -761,7 +761,8 @@ export function renderSidebarTop(): void {
           (event) => {
             closeFormMenus();
             hideTooltip();
-            if (event.metaKey || event.ctrlKey) return openQuickFire(event.currentTarget as HTMLElement, setFireOpen);
+            if (can("fire_and_forget") && (event.metaKey || event.ctrlKey))
+              return openQuickFire(event.currentTarget as HTMLElement, setFireOpen);
             closeQuickFire();
             startNewChat();
           },
@@ -787,10 +788,14 @@ export function renderSidebarTop(): void {
             <span class="new-chat-menu-icon" aria-hidden="true">${icon(Ghost, 15)}</span>
             <span class="menu-option-copy"><span class="menu-option-label">Hidden chat</span></span>
           </button>
-          <button class="menu-option" type="button" role="menuitem" @click=${startFireAndForgetFromMenu}>
-            <span class="new-chat-menu-icon" aria-hidden="true">${icon(ChevronsUp, 15)}</span>
-            <span class="menu-option-copy"><span class="menu-option-label">${FIRE_AND_FORGET}</span></span>
-          </button>
+          ${
+            can("fire_and_forget")
+              ? html`<button class="menu-option" type="button" role="menuitem" @click=${startFireAndForgetFromMenu}>
+                  <span class="new-chat-menu-icon" aria-hidden="true">${icon(ChevronsUp, 15)}</span>
+                  <span class="menu-option-copy"><span class="menu-option-label">${FIRE_AND_FORGET}</span></span>
+                </button>`
+              : nothing
+          }
           ${
             personas.length
               ? html`

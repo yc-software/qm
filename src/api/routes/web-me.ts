@@ -32,7 +32,7 @@ export function webMeConfig(env: NodeJS.ProcessEnv): WebMeConfig {
 }
 
 async function permissionsOf(ctx: ApiCtx, user: string): Promise<string[]> {
-  const [admin, preview, notifications, pinnedApps] = await Promise.all([
+  const [admin, preview, notifications, pinnedApps, fireAndForget] = await Promise.all([
     ctx.actor?.imp
       ? null
       : adminPermissions(ctx.deps, tenantOf(ctx), { id: user, type: "internal" }).catch(
@@ -43,11 +43,15 @@ async function permissionsOf(ctx: ApiCtx, user: string): Promise<string[]> {
     ctx.deps.featureFlags
       .enabled("pinned_apps", personalScope(user))
       .catch(swallowAs("web: /me pinned apps flag", false)),
+    ctx.deps.featureFlags
+      .enabled("fire_and_forget", personalScope(user))
+      .catch(swallowAs("web: /me fire-and-forget flag", false)),
   ]);
   const permissions = [...(admin?.permissions ?? [])];
   if (preview) permissions.push("loops", "inbox");
   if (notifications) permissions.push("notifications");
   if (pinnedApps) permissions.push("pinned_apps");
+  if (fireAndForget) permissions.push("fire_and_forget");
   return permissions;
 }
 

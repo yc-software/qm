@@ -212,6 +212,15 @@ test("while impersonating someone, a new message reaches the agent as a direct t
   assert.equal((await post("/api/runs/r1/signal", { kind: "abort" }, { cookie })).status, 200);
 });
 
+test("a fire-and-forget send reaches the agent only for a person with the fire_and_forget flag", async () => {
+  const fire = { fireAndForget: true };
+  assert.equal((await sentTurn(fire)).fireAndForget, undefined);
+  await built.featureFlags.setEnabled("fire_and_forget", scopeId("personal", "alice"), true, "test");
+  assert.equal((await sentTurn(fire)).fireAndForget, true);
+  assert.equal((await sentTurn(fire, "bob")).fireAndForget, undefined);
+  assert.equal((await sentTurn({ ...fire, ephemeral: true })).fireAndForget, undefined);
+});
+
 test("a turn with nothing to send is refused before it reaches the agent", async () => {
   for (const body of ["", "{not json", "null", "{}", JSON.stringify({ text: "   " })])
     assert.equal(await refused("/api/turn", body, 400), body === "{not json" ? "bad_request" : "empty message");

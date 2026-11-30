@@ -66,7 +66,7 @@ import {
 import { modelSupportsFastMode } from "./pi-models";
 import type { ComposerSurface, ConvCtx, SteeringRun } from "./conv-types";
 import { bumpSessionActivity, dropPendingSession, renderList } from "./sessions";
-import { appState } from "./shell";
+import { appState, can } from "./shell";
 import { base64ToBytes, base64ToText, bytesToBase64, insertIntoDraft, pasteChipLabel } from "./paste-text";
 import { dataUrl, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
 import { clearDraft, newChatDraftKey, saveDraft } from "./drafts";
@@ -252,6 +252,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   function canFireAndForget(): boolean {
     return (
+      can("fire_and_forget") &&
       isUnsentNewChat() &&
       !options.slack &&
       !ctx.inbox &&
