@@ -60,7 +60,7 @@ class AppChat extends LitElement {
         ${tip(label)}
         @click=${() => this.setOpen(true)}
       >
-        ${this.working ? workingWave() : icon(MessageSquare, 15)}<span>Chat</span>
+        ${this.working ? workingWave() : icon(MessageSquare, 14)}<span>Chat</span>
       </button>
       <aside
         class="app-chat-panel"

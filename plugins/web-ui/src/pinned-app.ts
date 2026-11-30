@@ -256,17 +256,17 @@ function bodyTpl(): TemplateResult {
 let frameChecks = Promise.resolve();
 
 function checkFrame(): void {
-  frameChecks = frameChecks.then(async () => {
-    const frame = host?.querySelector<HTMLIFrameElement>(".pinned-app-frame");
-    if (!frame || !page.app) return;
-    const result = await api<{ app: { served?: unknown } }>(`/api/apps/${encodeURIComponent(page.app.id)}`).catch(
-      swallowAs("web-ui: pinned app served check", null),
-    );
-    if (!result || !frame.isConnected) return;
-    const served = JSON.stringify(result.app.served ?? null);
-    if (frame.dataset.served !== undefined && frame.dataset.served !== served) reloadFrame(frame);
-    frame.dataset.served = served;
-  });
+  frameChecks = frameChecks.then(reloadChangedFrame).catch(swallowAs("web-ui: pinned app served check", undefined));
+}
+
+async function reloadChangedFrame(): Promise<void> {
+  const frame = host?.querySelector<HTMLIFrameElement>(".pinned-app-frame");
+  if (!frame || !page.app) return;
+  const { app } = await api<{ app: { served?: unknown } }>(`/api/apps/${encodeURIComponent(page.app.id)}`);
+  if (!frame.isConnected) return;
+  const served = JSON.stringify(app.served ?? null);
+  if (frame.dataset.served !== undefined && frame.dataset.served !== served) reloadFrame(frame);
+  frame.dataset.served = served;
 }
 
 function reloadFrame(frame: HTMLIFrameElement): void {
