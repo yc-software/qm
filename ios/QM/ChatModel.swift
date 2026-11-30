@@ -125,8 +125,9 @@ final class ChatModel {
   var attachments: [UploadAttachment] = []
   var uploading = false
   var uploadingName: String?
-  /// Photos picked but not yet uploaded; the composer shows a placeholder tile for each.
-  var pendingImageUploads = 0
+  /// Photos picked but not yet uploaded. Each shows a placeholder tile until the photo is read
+  /// on the device, then its own thumbnail while the upload finishes.
+  var pendingImages: [PendingImage] = []
   @ObservationIgnored var attachmentUploadTask: Task<Void, Never>?
   var partial = "" { didSet { streamChanged() } }
   private(set) var liveActivity: [Item] = [] {

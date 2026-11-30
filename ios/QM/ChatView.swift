@@ -809,7 +809,7 @@ struct ChatView: View {
                 insertion: .opacity, removal: .opacity.animation(.easeOut(duration: 0.12))))
         } else {
           VStack(alignment: .leading, spacing: 6) {
-            if !model.attachments.isEmpty || model.pendingImageUploads > 0 {
+            if !model.attachments.isEmpty || !model.pendingImages.isEmpty {
               attachmentStrip
             }
             composerTextField
@@ -817,7 +817,7 @@ struct ChatView: View {
               NativeAudioPermissionNotice(message: error, permission: dictation.permissionError)
                 .padding(.horizontal, 8)
             }
-            if model.uploading, model.pendingImageUploads == 0,
+            if model.uploading, model.pendingImages.isEmpty,
               let uploadingName = model.uploadingName
             {
               NativeChatUploadStatus(filename: uploadingName)
@@ -975,9 +975,15 @@ struct ChatView: View {
             .overlay { Capsule().strokeBorder(QMTheme.border, lineWidth: 1) }
           }
         }
-        ForEach(0..<model.pendingImageUploads, id: \.self) { index in
-          UploadingImageTile(phase: Double(model.attachments.count + index))
-            .frame(width: 80, height: 80)
+        ForEach(Array(model.pendingImages.enumerated()), id: \.element.id) { index, pending in
+          if let preview = pending.preview {
+            Image(preview, scale: 1, label: Text("Uploading photo")).resizable().scaledToFill()
+              .frame(width: 80, height: 80)
+              .clipShape(RoundedRectangle(cornerRadius: 16))
+          } else {
+            UploadingImageTile(phase: Double(model.attachments.count + index))
+              .frame(width: 80, height: 80)
+          }
         }
       }
     }

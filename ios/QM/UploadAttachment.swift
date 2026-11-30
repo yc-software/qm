@@ -519,18 +519,23 @@ extension ChatModel {
     attachmentUploadTask = nil
     uploading = false
     uploadingName = nil
-    pendingImageUploads = 0
+    pendingImages = []
   }
 
+  /// Reads every picked item on the device first, showing each photo's thumbnail as soon as
+  /// it's read, then uploads them in order. The composer fills in at local speed, the way the
+  /// web composer shows a picked image before its upload finishes; sending still waits for
+  /// the uploads.
   func uploadAttachments(_ sources: [AttachmentSource]) async {
     guard !conversation.isSubagent, !Task.isCancelled, !sending, !uploading else { return }
     uploading = true
-    pendingImageUploads = sources.filter(\.showsAsTile).count
+    let tiles: [UUID?] = sources.map { $0.showsAsTile ? UUID() : nil }
+    pendingImages = tiles.compactMap { $0.map { PendingImage(id: $0) } }
     defer {
       if !Task.isCancelled {
         uploading = false
         uploadingName = nil
-        pendingImageUploads = 0
+        pendingImages = []
       }
     }
     error = nil
@@ -538,31 +543,66 @@ extension ChatModel {
     let cacheGeneration = AttachmentCache.generation
     let account = attachmentAccount
     var failures: [String] = []
-    for source in sources {
-      // Runs in the same main-actor turn as the append below, so a placeholder tile turns into
-      // its thumbnail without the strip shifting.
-      defer { if source.showsAsTile { pendingImageUploads = max(0, pendingImageUploads - 1) } }
+    var ready: [(name: String, prepared: PreparedAttachment, tile: UUID?)] = []
+    var reachedLimit = false
+    func dropTile(_ tile: UUID?) {
+      if let tile { pendingImages.removeAll { $0.id == tile } }
+    }
+
+    for (source, tile) in zip(sources, tiles) {
       do {
         try Task.checkCancellation()
-        guard generation == client.generation else { break }
-        guard attachments.count < AttachmentUpload.maximumFiles else {
-          failures.append(
-            "Up to 10 files can be attached. Remove an attachment before adding more.")
+        guard generation == client.generation else { return }
+        guard attachments.count + ready.count < AttachmentUpload.maximumFiles else {
+          reachedLimit = true
           break
         }
         uploadingName = source.name
         let prepared = try await source.prepare()
         try Task.checkCancellation()
-        guard generation == client.generation else { break }
-        if attachments.contains(where: { $0.localSHA == prepared.sha }) { continue }
+        guard generation == client.generation else { return }
+        if attachments.contains(where: { $0.localSHA == prepared.sha })
+          || ready.contains(where: { $0.prepared.sha == prepared.sha })
+        {
+          dropTile(tile)
+          continue
+        }
+        if let tile, let preview = await DraftImageThumbnail.decode(prepared) {
+          try Task.checkCancellation()
+          if let index = pendingImages.firstIndex(where: { $0.id == tile }) {
+            pendingImages[index].preview = preview
+          }
+        }
+        ready.append((source.name, prepared, tile))
+      } catch is CancellationError {
+        return
+      } catch {
+        guard generation == client.generation else { return }
+        dropTile(tile)
+        failures.append("\(source.name): \(error.localizedDescription)")
+      }
+    }
+    if reachedLimit {
+      let kept = Set(ready.compactMap { $0.tile })
+      pendingImages.removeAll { !kept.contains($0.id) }
+    }
+
+    for (name, prepared, tile) in ready {
+      // The attachment replaces its tile in the same main-actor turn, so the strip doesn't
+      // shift when an upload lands.
+      defer { dropTile(tile) }
+      do {
+        try Task.checkCancellation()
+        guard generation == client.generation else { return }
+        uploadingName = name
         try await Task.detached {
           try AttachmentCache.write(prepared, account: account, generation: cacheGeneration)
         }.value
         try Task.checkCancellation()
-        guard generation == client.generation else { break }
+        guard generation == client.generation else { return }
         let blob = try await client.upload(prepared)
         try Task.checkCancellation()
-        guard generation == client.generation else { break }
+        guard generation == client.generation else { return }
         guard !blob.blobId.isEmpty, blob.sizeBytes == prepared.size else {
           throw QMError.message(
             "The server could not confirm this upload. Try attaching the file again.")
@@ -576,14 +616,24 @@ extension ChatModel {
           saveDraft()
         }
       } catch is CancellationError {
-        break
+        return
       } catch {
-        guard generation == client.generation else { break }
-        failures.append("\(source.name): \(error.localizedDescription)")
+        guard generation == client.generation else { return }
+        failures.append("\(name): \(error.localizedDescription)")
       }
+    }
+    if reachedLimit {
+      failures.append("Up to 10 files can be attached. Remove an attachment before adding more.")
     }
     if !Task.isCancelled, !failures.isEmpty { error = failures.joined(separator: "\n") }
   }
+}
+
+/// A picked photo on its way into the composer: `preview` is nil until the photo has been
+/// read on the device.
+struct PendingImage: Identifiable {
+  let id: UUID
+  var preview: CGImage?
 }
 
 /// Shrinks photos before upload. Attachments are read by vision models, which downscale

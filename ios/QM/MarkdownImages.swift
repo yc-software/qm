@@ -203,6 +203,37 @@ struct DraftImageThumbnail: View {
   let account: String
   @State private var image: CGImage?
 
+  nonisolated static let maximumPixels = 240
+
+  init(attachment: UploadAttachment, account: String) {
+    self.attachment = attachment
+    self.account = account
+    // The thumbnail decoded while the photo was uploading, so the tile doesn't blank out
+    // when the upload lands.
+    _image = State(initialValue: attachment.localSHA.flatMap { InlineImageCache.image(Self.key($0)) })
+  }
+
+  nonisolated static func key(_ sha: String) -> String { "draft|\(sha)#\(maximumPixels)" }
+
+  /// Decodes a picked photo's composer thumbnail off the main thread and keeps it for the
+  /// attachment it becomes. Returns nil for files that aren't decodable images.
+  static func decode(_ prepared: PreparedAttachment) async -> CGImage? {
+    let worker = Task.detached(priority: .userInitiated) {
+      try withExtendedLifetime(prepared) {
+        let image = try MarkdownImageResource.thumbnail(
+          contentsOf: prepared.url, maximumPixels: maximumPixels)
+        InlineImageCache.store(image, key: key(prepared.sha))
+        return DecodedImage(image)
+      }
+    }
+    do {
+      return try await worker.value.image
+    } catch {
+      Log.images.failure("Decoding picked photo thumbnail", error)
+      return nil
+    }
+  }
+
   var body: some View {
     ZStack {
       Color.primary.opacity(0.08)
@@ -211,13 +242,15 @@ struct DraftImageThumbnail: View {
       }
     }
     .task(id: attachment.localSHA) {
-      guard let sha = attachment.localSHA else { return }
+      guard image == nil, let sha = attachment.localSHA else { return }
       let account = account
       let worker = Task.detached(priority: .userInitiated) {
         let prepared = try AttachmentCache.read(account: account, sha: sha)
         return try withExtendedLifetime(prepared) {
-          DecodedImage(
-            try MarkdownImageResource.thumbnail(contentsOf: prepared.url, maximumPixels: 240))
+          let image = try MarkdownImageResource.thumbnail(
+            contentsOf: prepared.url, maximumPixels: maximumPixels)
+          InlineImageCache.store(image, key: key(sha))
+          return DecodedImage(image)
         }
       }
       do {
