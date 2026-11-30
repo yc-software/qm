@@ -9,7 +9,7 @@ export const FIRE_AND_FORGET = "Fire and forget";
 export function fireAndForgetHint(): TemplateResult {
   return html`<p class="ephemeral-subtitle fire-hint">
     ${icon(ChevronsUp, 13)}<strong>${FIRE_AND_FORGET}.</strong> Send it and walk away. It gets done without asking you,
-    and comes back when it's done or truly blocked.
+    and you hear back only if it's truly blocked.
   </p>`;
 }
 
