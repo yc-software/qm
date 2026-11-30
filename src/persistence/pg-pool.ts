@@ -33,19 +33,10 @@ export function configurePgPooling(config: PgPoolingConfig): void {
 const migrationQueue = createKeyedQueue();
 const connectionTimeoutMs = 10_000;
 
-const sharedPools = new Map<string, { pool: Pool; users: number }>();
+const sharedPools = new Map<string, { pool: Pool; sized: Promise<Pool>; users: number }>();
 
 const fallbackPoolMax = 20;
 const sessionPoolCeiling = 64;
-let sizedQueryMax: number | undefined;
-
-export function queryPoolSize(): number {
-  return poolingConfig.queryMax ?? sizedQueryMax ?? Math.min(queryPoolCeiling(), fallbackPoolMax);
-}
-
-function queryPoolCeiling(): number {
-  return 2 * (poolingConfig.workers ?? 16);
-}
 
 export function connectionShare(server: { maxConnections: number; reserved: number }, processes: number): number {
   return Math.max(1, Math.floor((server.maxConnections - server.reserved) / Math.max(1, processes) / 2));
@@ -72,11 +63,11 @@ async function retainPool(connectionString: string, kind: "query" | "session" | 
   const existing = sharedPools.get(key);
   if (existing) {
     existing.users++;
-    return existing.pool;
+    return existing.sized;
   }
   const viaPooler = kind === "query" && connectionString === poolingConfig.poolUrl;
   const fixed = { query: poolingConfig.queryMax, session: poolingConfig.sessionMax, migration: 1 }[kind];
-  const ceiling = kind === "query" ? queryPoolCeiling() : sessionPoolCeiling;
+  const ceiling = kind === "session" ? sessionPoolCeiling : 2 * (poolingConfig.workers ?? Infinity);
   const connection = pgConnectionOptions(connectionString, viaPooler ? poolingConfig.caCert : undefined);
   const pool = guardedPool(
     new pg.Pool({
@@ -88,19 +79,20 @@ async function retainPool(connectionString: string, kind: "query" | "session" | 
     }),
   );
   traceCheckouts(pool);
-  sharedPools.set(key, { pool, users: 1 });
-  if (fixed === undefined && kind !== "migration" && !viaPooler) {
-    try {
-      pool.options.max = await sizeFromServer(pool, kind, ceiling);
-      if (kind === "query") sizedQueryMax = pool.options.max;
-    } catch (error) {
-      console.warn(
-        `[pg] ${kind} pool max stays ${pool.options.max}: reading max_connections failed:`,
-        errMessage(error),
-      );
-    }
-  }
-  return pool;
+  const sized =
+    fixed === undefined && kind !== "migration" && !viaPooler
+      ? sizeFromServer(pool, kind, ceiling).then(
+          (max) => (pool.options.max = max),
+          (error: unknown) =>
+            console.warn(
+              `[pg] ${kind} pool max stays ${pool.options.max}: reading max_connections failed:`,
+              errMessage(error),
+            ),
+        )
+      : Promise.resolve();
+  const entry = { pool, sized: sized.then(() => pool), users: 1 };
+  sharedPools.set(key, entry);
+  return entry.sized;
 }
 
 function guardedPool(pool: Pool): Pool {
