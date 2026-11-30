@@ -202,6 +202,8 @@ struct DeliveredFile: Decodable {
   let artifactId: String?
   /// Set on this device only, for a photo it sent: the hash of its local copy.
   var localSHA: String?
+
+  private enum CodingKeys: String, CodingKey { case name, artifactId }
 }
 
 struct Approval: Decodable, Identifiable {

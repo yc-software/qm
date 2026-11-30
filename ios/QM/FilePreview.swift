@@ -28,9 +28,10 @@ struct FileAttachmentView: View {
     if Self.showsAsImage(file) {
       WorkspaceMarkdownImage(
         url: FilePreviewResource.path(for: file.artifactId).map { client.url($0) },
-        client: client, files: [file], localSHA: file.localSHA)
-        .frame(maxWidth: 280, maxHeight: 360, alignment: .leading)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        client: client, files: [file], localSHA: file.localSHA
+      )
+      .frame(maxWidth: 280, maxHeight: 360, alignment: .leading)
+      .clipShape(RoundedRectangle(cornerRadius: 12))
     } else {
       card
     }

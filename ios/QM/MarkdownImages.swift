@@ -161,8 +161,9 @@ struct WorkspaceMarkdownImage: View {
           sharp = true
           return
         } catch {
-          // The local copy is gone (pruned, or sent from another device): download it.
           if Task.isCancelled { return }
+          // The local copy is gone or unreadable: download it instead.
+          Log.images.failure("Loading local photo", error)
         }
       }
       guard let url,
@@ -414,7 +415,8 @@ struct AttachmentImageGrid: View {
     let url = FilePreviewResource.path(for: file.artifactId).map { client.url($0) }
     return WorkspaceMarkdownImage(
       url: url, client: client, files: [file], localSHA: file.localSHA, maximumPixels: 600,
-      fill: true)
+      fill: true
+    )
     .frame(width: width, height: height)
     .overlay {
       if more > 0 {
