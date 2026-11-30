@@ -193,10 +193,9 @@ test("a call that changes the server's tool list lists the new tools before it r
   const mcp = await startMcpTestServer(t, {
     tools,
     call: async (name, _args, _authorization, _actor, toolsChanged) => {
-      if (name === "unlock") {
-        tools.push({ name: "refund", inputSchema: { type: "object" } });
-        await toolsChanged!();
-      }
+      if (name === "unlock") tools.push({ name: "refund", inputSchema: { type: "object" } });
+      else await store.delete("crm").then(() => service.refresh());
+      await toolsChanged!();
       return { content: [{ type: "text", text: `ran ${name}` }] };
     },
   });
@@ -208,6 +207,7 @@ test("a call that changes the server's tool list lists the new tools before it r
   assert.equal(await service.call("crm_unlock", {}, "internal:U1"), "ran unlock");
   assert.deepEqual(await listed(), ["unlock", "refund"]);
   assert.equal(await service.call("crm_refund", {}, "internal:U1"), "ran refund");
+  assert.deepEqual(await listed(), []);
   service.close();
 });
 

@@ -122,10 +122,21 @@ export function mcpTools(kit: ToolKit, nativeNames: Set<string>) {
   type ConnectorIndex = ReturnType<typeof index>;
   let connectors = index(opts?.mcpTools);
   let stale = false;
-  const latest = async () => {
-    if (!stale) return connectors;
-    stale = false;
-    return (connectors = index((await ref.current?.mcpTools()) ?? opts?.mcpTools));
+  let relisting: Promise<ConnectorIndex> | undefined;
+  const latest = (): Promise<ConnectorIndex> => {
+    if (stale && !relisting) {
+      stale = false;
+      relisting = (async () => index((await ref.current?.mcpTools()) ?? opts?.mcpTools))()
+        .then(
+          (next) => (connectors = next),
+          (error: unknown) => {
+            stale = true;
+            throw error;
+          },
+        )
+        .finally(() => (relisting = undefined));
+    }
+    return relisting ?? Promise.resolve(connectors);
   };
   const connectorTools: ToolDefinition[] = connectors.searchable.length ? [toolSearch, mcpCall] : [];
   return { inline, inlineTools, connectorTools };

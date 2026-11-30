@@ -416,6 +416,7 @@ export function createMcpToolService(opts: {
     if (server.auth === "oauth-user") return void (await storeCallerTools(server, client));
     sharedListings.delete(server.url);
     const tools = await serverTools(server, state.snapshot);
+    if (state.servers.get(server.id)?.updatedAt !== server.updatedAt) return;
     state.snapshot = unique([...state.snapshot.filter((t) => t.serverId !== server.id), ...tools]);
   }
 
