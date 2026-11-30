@@ -120,6 +120,30 @@ export function flagsCard() {
         </select></label
       >
       ${row?.hint ? html`<span class="hint">${row.hint}</span>` : nothing}
+      <div id="feature-flag-list" class="feature-flag-pills">
+        ${
+          enabled.length
+            ? repeat(
+                enabled,
+                (scopeId) => scopeId,
+                (scopeId) =>
+                  html`<span class="scope-chip">
+                    <span dir="auto">${label(scopeId)}</span>
+                    <button
+                      class="chip-x"
+                      type="button"
+                      aria-label=${`Disable for ${label(scopeId)}`}
+                      ${tip(`Disable for ${label(scopeId)}`)}
+                      ?disabled=${state.saving}
+                      @click=${() => void update(scopeId, false)}
+                    >
+                      ${icon(X, 12)}
+                    </button>
+                  </span>`,
+              )
+            : html`<span class="hint">Not enabled for anyone yet.</span>`
+        }
+      </div>
       <div>
         <div class="project-member-search-row">
           ${icon(Search, 16)}<input
@@ -150,30 +174,6 @@ export function flagsCard() {
           ${peopleResults(matches(), state.saving, (match) => void update(match.scopeId, true))}
         </div>
         ${searching && !matches().length ? html`<p class="hint">No matching people or channels.</p>` : nothing}
-      </div>
-      <div id="feature-flag-list" class="project-member-list">
-        ${
-          enabled.length
-            ? repeat(
-                enabled,
-                (scopeId) => scopeId,
-                (scopeId) =>
-                  html`<div class="project-member-row">
-                    <span class="project-member-name" dir="auto">${label(scopeId)}</span>
-                    <button
-                      class="project-icon-button danger"
-                      type="button"
-                      aria-label=${`Disable for ${label(scopeId)}`}
-                      ${tip(`Disable for ${label(scopeId)}`)}
-                      ?disabled=${state.saving}
-                      @click=${() => void update(scopeId, false)}
-                    >
-                      ${icon(X, 15)}
-                    </button>
-                  </div>`,
-              )
-            : html`<span class="hint">Not enabled for anyone yet.</span>`
-        }
       </div>
     </div>
     <div class="foot"><span class="status" id="st-feature-flags">${state.message}</span></div>

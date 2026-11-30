@@ -2077,7 +2077,17 @@
   max-height: 240px;
   overflow-y: auto;
 }
-#app-view #card-feature-flags .project-member-row,
+#app-view #card-feature-flags .feature-flag-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#app-view #card-feature-flags .feature-flag-pills .scope-chip {
+  gap: 4px;
+  padding: 3px 4px 3px 10px;
+  color: var(--foreground);
+  font-size: var(--font-13);
+}
 #app-view #card-feature-flags .project-member-result {
   min-height: 36px;
   padding: 3px 8px;

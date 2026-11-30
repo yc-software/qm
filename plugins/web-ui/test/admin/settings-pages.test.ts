@@ -208,15 +208,14 @@ test("feature flags search people by name, enable on pick and list who has it", 
     "PUT /scopes/org:acme/feature-flags": ({ body }) => (saves.push(body), { ok: true }),
   });
   await admin.settle();
-  const names = (selector: string) =>
-    [...admin.document.querySelectorAll(selector + " .project-member-name")].map((n) => n.textContent);
+  const names = (selector: string) => [...admin.document.querySelectorAll(selector)].map((n) => n.textContent?.trim());
   const card = "#card-feature-flags";
-  assert.deepEqual(names("#feature-flag-list"), ["Bo"]);
+  assert.deepEqual(names("#feature-flag-list .scope-chip"), ["Bo"]);
   type(admin, "#feature-flag-search", "AN");
-  assert.deepEqual(names(card + " .project-member-results"), ["Ann", "#annex"]);
+  assert.deepEqual(names(card + " .project-member-name"), ["Ann", "#annex"]);
   type(admin, "#feature-flag-name", "solo", "change");
   type(admin, "#feature-flag-search", "an");
-  assert.deepEqual(names(card + " .project-member-results"), ["Ann"]);
+  assert.deepEqual(names(card + " .project-member-name"), ["Ann"]);
   type(admin, "#feature-flag-name", "alpha", "change");
   type(admin, "#feature-flag-search", "annex");
   click(admin, card + " .project-member-result");
@@ -227,7 +226,7 @@ test("feature flags search people by name, enable on pick and list who has it", 
     { featureName: "alpha", scopeId: "channel:c1", on: true },
     { featureName: "alpha", scopeId: "personal:bo", on: false },
   ]);
-  assert.deepEqual(names("#feature-flag-list"), ["#annex"]);
+  assert.deepEqual(names("#feature-flag-list .scope-chip"), ["#annex"]);
   admin.close();
 });
 
