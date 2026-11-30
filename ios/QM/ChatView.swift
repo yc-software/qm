@@ -55,11 +55,11 @@ struct ChatView: View {
 
   private var hasDraft: Bool {
     !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      || !model.attachments.isEmpty || !model.pendingImages.isEmpty
+      || ((!model.attachments.isEmpty || !model.pendingImages.isEmpty) && model.outgoing == nil)
   }
 
   private var canSend: Bool {
-    hasDraft && !dictation.busy && !model.sending && !model.sendWhenUploaded
+    hasDraft && !dictation.busy && !model.sending && model.outgoing == nil
       && !model.approvals.contains(where: \.blocksComposer)
   }
 
@@ -549,6 +549,7 @@ struct ChatView: View {
         } else if model.hasLoadedTranscript && model.transcriptEntries.isEmpty
           && model.earlierItems == 0 && visible.isEmpty && model.displayedPartial.isEmpty
           && model.activeRunID == nil && model.pending == nil && model.workStatus == nil
+          && model.outgoing == nil
         {
           // A quiet greeting, ChatGPT-style, centred in the space above the composer.
           VStack(spacing: 20) {
@@ -597,6 +598,12 @@ struct ChatView: View {
           }
           .frame(maxWidth: .infinity, alignment: .leading)
           .id(section.id)
+        }
+        if let outgoing = model.outgoing {
+          // Sent while its photos were still uploading; it goes to QM once they land.
+          NativeChatMessageView(
+            message: outgoing, client: model.client, showSpeaker: showSpeakers,
+            user: model.user)
         }
         if liveTimeline == nil, !model.displayedPartial.isEmpty {
           VStack(alignment: .leading, spacing: 8) {
@@ -794,9 +801,9 @@ struct ChatView: View {
     composerFocused = false
     targetSequence = nil
     proxy.scrollTo("transcript", anchor: .bottom)
-    // Photos still uploading: the message goes as soon as they land.
+    // Photos still uploading: the message shows in the chat now and goes once they land.
     if model.uploading {
-      model.sendWhenUploaded = true
+      model.sendWhenUploadsFinish()
       return
     }
     Task { await model.send() }
@@ -814,7 +821,7 @@ struct ChatView: View {
                 insertion: .opacity, removal: .opacity.animation(.easeOut(duration: 0.12))))
         } else {
           VStack(alignment: .leading, spacing: 6) {
-            if !model.attachments.isEmpty || !model.pendingImages.isEmpty {
+            if model.outgoing == nil, !model.attachments.isEmpty || !model.pendingImages.isEmpty {
               attachmentStrip
             }
             composerTextField
@@ -822,7 +829,7 @@ struct ChatView: View {
               NativeAudioPermissionNotice(message: error, permission: dictation.permissionError)
                 .padding(.horizontal, 8)
             }
-            if model.uploading, model.pendingImages.isEmpty,
+            if model.uploading, model.outgoing == nil, model.pendingImages.isEmpty,
               let uploadingName = model.uploadingName
             {
               NativeChatUploadStatus(filename: uploadingName)
@@ -882,13 +889,12 @@ struct ChatView: View {
             .accessibilityLabel(stopping ? "Stopping response" : "Stop response")
             .disabled(stopping)
             .transition(.opacity)
-          } else if hasDraft || model.sending || model.sendWhenUploaded {
+          } else if hasDraft || model.sending {
             // Hidden until there is something to send, so an empty composer shows no dead button.
             Button {
               send(proxy)
             } label: {
-              ComposerSendLabel(
-                enabled: canSend, sending: model.sending || model.sendWhenUploaded)
+              ComposerSendLabel(enabled: canSend, sending: model.sending)
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.sending)
             }
             .accessibilityLabel(model.activeRunID == nil ? "Send message" : "Queue message")

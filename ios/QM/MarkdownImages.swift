@@ -312,6 +312,11 @@ enum SentImageCache {
     }.value
   }
 
+  /// A smaller stand-in until the full decode at send replaces it.
+  static func store(_ image: CGImage, name: String) {
+    memory.setObject(Entry(image), forKey: name as NSString)
+  }
+
   static func clear() { memory.removeAllObjects() }
 }
 

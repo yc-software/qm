@@ -514,11 +514,17 @@ extension ChatModel {
       await uploadAttachments(sources)
       guard !Task.isCancelled else { return }
       attachmentUploadTask = nil
-      // Send was tapped while photos were still uploading: send now, unless one failed and
-      // the person should see that first.
-      if sendWhenUploaded {
-        sendWhenUploaded = false
-        if error == nil { await send() }
+      // Send was tapped while photos were still uploading: send now. If one failed, put the
+      // message back in the composer so the person sees the error before it goes.
+      if let outgoing {
+        if error == nil {
+          await send(text: outgoing.text)
+        }
+        if self.outgoing != nil {
+          self.outgoing = nil
+          if draft.isEmpty { draft = outgoing.text }
+          saveDraft()
+        }
       }
     }
   }
@@ -526,7 +532,8 @@ extension ChatModel {
   func cancelAttachmentUpload() {
     attachmentUploadTask?.cancel()
     attachmentUploadTask = nil
-    sendWhenUploaded = false
+    if let outgoing, draft.isEmpty { draft = outgoing.text }
+    outgoing = nil
     uploading = false
     uploadingName = nil
     pendingImages = []
@@ -580,6 +587,7 @@ extension ChatModel {
         if let tile, let preview = await DraftImageThumbnail.decode(prepared) {
           try Task.checkCancellation()
           if let index = pendingImages.firstIndex(where: { $0.id == tile }) {
+            pendingImages[index].name = prepared.name
             pendingImages[index].preview = preview
           }
         }
@@ -672,6 +680,7 @@ extension ChatModel {
 /// read on the device.
 struct PendingImage: Identifiable {
   let id: UUID
+  var name: String?
   var preview: CGImage?
 }
 

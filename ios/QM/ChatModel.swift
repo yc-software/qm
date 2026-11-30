@@ -128,8 +128,9 @@ final class ChatModel {
   /// Photos picked but not yet uploaded. Each shows a placeholder tile until the photo is read
   /// on the device, then its own thumbnail while the upload finishes.
   var pendingImages: [PendingImage] = []
-  /// Send was tapped while attachments were uploading; the message goes once they land.
-  var sendWhenUploaded = false
+  /// A message sent while its attachments were still uploading. It shows in the transcript
+  /// at once and goes to QM when the uploads land.
+  var outgoing: ChatMessage?
   @ObservationIgnored var attachmentUploadTask: Task<Void, Never>?
   var partial = "" { didSet { streamChanged() } }
   private(set) var liveActivity: [Item] = [] {
@@ -484,9 +485,27 @@ final class ChatModel {
     reconnectingStream = false
   }
 
-  func send() async {
-    guard !sending, !uploading, conversation.canReply else { return }
+  /// Shows the draft in the transcript right away and sends it once the uploads land.
+  func sendWhenUploadsFinish() {
+    guard outgoing == nil, uploading, conversation.canReply else { return }
     let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    for pending in pendingImages {
+      if let name = pending.name, let preview = pending.preview {
+        SentImageCache.store(preview, name: name)
+      }
+    }
+    let files =
+      attachments.map { DeliveredFile(name: $0.name, artifactId: nil) }
+      + pendingImages.map { DeliveredFile(name: $0.name ?? "Photo.jpg", artifactId: nil) }
+    outgoing = ChatMessage(
+      id: "outgoing", role: "user", text: text, files: files,
+      createdAt: Date().timeIntervalSince1970 * 1000)
+    draft = ""
+  }
+
+  func send(text override: String? = nil) async {
+    guard !sending, !uploading, conversation.canReply else { return }
+    let text = (override ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty || !attachments.isEmpty else { return }
     sending = true
     let accountGeneration = client.generation
@@ -502,7 +521,8 @@ final class ChatModel {
     do {
       try drafts.write(
         .init(
-          text: draft, pending: saved, conversation: conversation, attachments: attachments,
+          text: override ?? draft, pending: saved, conversation: conversation,
+          attachments: attachments,
           runtime: runtimeSelection))
       var staged: [UploadAttachment] = []
       for attachment in submission.attachments ?? [] {
@@ -536,7 +556,8 @@ final class ChatModel {
       attachments = staged
       try drafts.write(
         .init(
-          text: draft, pending: submission, conversation: conversation, attachments: attachments,
+          text: override ?? draft, pending: submission, conversation: conversation,
+          attachments: attachments,
           runtime: runtimeSelection))
       var body: [String: Any] = [
         "text": submission.text, "idempotencyKey": submission.idempotencyKey,
@@ -572,6 +593,7 @@ final class ChatModel {
               createdAt: Date().timeIntervalSince1970 * 1000,
               attachments: accepted.attachments?.map { .init(name: $0.name) })
           }
+          outgoing = nil
         } else if !queue.inputs.contains(where: { $0.runId == id }) {
           let queued = QueuedInput(
             runId: id, text: accepted.text,
@@ -579,7 +601,8 @@ final class ChatModel {
           queue.apply(.init(runId: activeRunID, queued: queue.inputs + [queued]))
         }
       }
-      draft = ""
+      if override == nil { draft = "" }
+      outgoing = nil
       attachments = []
       pending = nil
       try drafts.write(.init(runtime: runtimeSelection))
