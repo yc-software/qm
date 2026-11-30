@@ -77,10 +77,9 @@ async function retainPool(connectionString: string, kind: "query" | "session" | 
     }),
   );
   traceCheckouts(pool);
-  const processes = poolingConfig.processes;
   const sized =
-    processes && fixed === undefined && kind !== "migration" && !viaPooler
-      ? sizeFromServer(pool, kind, processes).then(
+    fixed === undefined && kind !== "migration" && !viaPooler
+      ? sizeFromServer(pool, kind, poolingConfig.processes ?? 2).then(
           (max) => (pool.options.max = max),
           (error: unknown) =>
             console.warn(
