@@ -436,12 +436,14 @@ html:not([data-qm-desktop="darwin"]) .layout.sidebar-closed .history-nav {
 }
 .send-btn.fire-btn,
 .send-btn.fire-btn:hover:not(:disabled) {
-  background: linear-gradient(135deg, #ffa24a, var(--fire) 50%, #e2452b) 0 0 / 200% 200%;
+  background: linear-gradient(135deg, #f0802f, var(--fire) 50%, #d8401f) 0 0 / 200% 200%;
   color: #fff;
   animation: fire-smoulder 2.8s ease-in-out infinite;
 }
 .send-btn.fire-btn:disabled {
-  opacity: 0.55;
+  background: color-mix(in srgb, var(--fire) 45%, var(--background));
+  animation: none;
+  box-shadow: none;
 }
 .new-chat-nav.fire-held > .navrow:first-child .icon {
   color: var(--fire);
@@ -454,7 +456,7 @@ html:not([data-qm-desktop="darwin"]) .layout.sidebar-closed .history-nav {
   }
   50% {
     background-position: 100% 50%;
-    box-shadow: 0 0 11px 1px color-mix(in srgb, var(--fire) 50%, transparent);
+    box-shadow: 0 0 9px color-mix(in srgb, var(--fire) 40%, transparent);
   }
 }
 @media (prefers-reduced-motion: reduce) {
