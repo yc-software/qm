@@ -603,21 +603,22 @@ extension ChatModel {
       }
     }
 
+    var running = 0
+    func collect(_ next: (Int, Result<UploadedBlob, Error>)?) {
+      guard let next else { return }
+      running -= 1
+      finished[next.0] = next.1
+      applyFinished()
+    }
+    func skip(_ index: Int) {
+      skipped.insert(index)
+      pendingUploads.removeAll { $0.id == pending[index].id }
+      applyFinished()
+    }
+
     await withTaskGroup(of: (Int, Result<UploadedBlob, Error>).self) { group in
       // Leaving early (cancelled, or the account changed) stops the uploads still running.
       defer { group.cancelAll() }
-      var running = 0
-      func collect(_ next: (Int, Result<UploadedBlob, Error>)?) {
-        guard let next else { return }
-        running -= 1
-        finished[next.0] = next.1
-        applyFinished()
-      }
-      func skip(_ index: Int) {
-        skipped.insert(index)
-        pendingUploads.removeAll { $0.id == pending[index].id }
-        applyFinished()
-      }
       for (index, source) in sources.enumerated() {
         guard !Task.isCancelled, generation == client.generation else { return }
         let inFlight = prepared.keys.filter { $0 >= nextToApply }.count
