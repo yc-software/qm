@@ -19,6 +19,8 @@ interface PgPoolingConfig {
   caCert?: string;
   queryMax?: number;
   sessionMax?: number;
+  workers?: number;
+  processes?: number;
 }
 
 let poolingConfig: PgPoolingConfig = {};
@@ -33,8 +35,35 @@ const connectionTimeoutMs = 10_000;
 
 const sharedPools = new Map<string, { pool: Pool; users: number }>();
 
+const fallbackPoolMax = 20;
+const sessionPoolCeiling = 64;
+let sizedQueryMax: number | undefined;
+
 export function queryPoolSize(): number {
-  return poolingConfig.queryMax ?? 20;
+  return poolingConfig.queryMax ?? sizedQueryMax ?? Math.min(queryPoolCeiling(), fallbackPoolMax);
+}
+
+function queryPoolCeiling(): number {
+  return 2 * (poolingConfig.workers ?? 16);
+}
+
+export function connectionShare(server: { maxConnections: number; reserved: number }, processes: number): number {
+  return Math.max(1, Math.floor((server.maxConnections - server.reserved) / Math.max(1, processes) / 2));
+}
+
+async function sizeFromServer(pool: Pool, kind: "query" | "session", ceiling: number): Promise<number> {
+  const { rows } = await pool.query<{ max_connections: number; reserved: number }>(
+    `SELECT current_setting('max_connections')::int AS max_connections,
+            current_setting('superuser_reserved_connections')::int
+              + coalesce(current_setting('reserved_connections', true)::int, 0) AS reserved`,
+  );
+  const server = { maxConnections: rows[0]!.max_connections, reserved: rows[0]!.reserved };
+  const processes = poolingConfig.processes ?? 2;
+  const max = Math.min(ceiling, connectionShare(server, processes));
+  console.log(
+    `[pg] ${kind} pool max ${max}: ${server.maxConnections} max_connections, ${server.reserved} reserved, ${processes} processes`,
+  );
+  return max;
 }
 
 async function retainPool(connectionString: string, kind: "query" | "session" | "migration"): Promise<Pool> {
@@ -45,15 +74,14 @@ async function retainPool(connectionString: string, kind: "query" | "session" | 
     existing.users++;
     return existing.pool;
   }
-  const max = { query: queryPoolSize(), session: poolingConfig.sessionMax ?? 64, migration: 1 }[kind];
-  const connection = pgConnectionOptions(
-    connectionString,
-    kind === "query" && connectionString === poolingConfig.poolUrl ? poolingConfig.caCert : undefined,
-  );
+  const viaPooler = kind === "query" && connectionString === poolingConfig.poolUrl;
+  const fixed = { query: poolingConfig.queryMax, session: poolingConfig.sessionMax, migration: 1 }[kind];
+  const ceiling = kind === "query" ? queryPoolCeiling() : sessionPoolCeiling;
+  const connection = pgConnectionOptions(connectionString, viaPooler ? poolingConfig.caCert : undefined);
   const pool = guardedPool(
     new pg.Pool({
       ...connection,
-      max,
+      max: fixed ?? Math.min(ceiling, fallbackPoolMax),
       connectionTimeoutMillis: connectionTimeoutMs,
       allowExitOnIdle: true,
       pipeline: true,
@@ -61,6 +89,17 @@ async function retainPool(connectionString: string, kind: "query" | "session" | 
   );
   traceCheckouts(pool);
   sharedPools.set(key, { pool, users: 1 });
+  if (fixed === undefined && kind !== "migration" && !viaPooler) {
+    try {
+      pool.options.max = await sizeFromServer(pool, kind, ceiling);
+      if (kind === "query") sizedQueryMax = pool.options.max;
+    } catch (error) {
+      console.warn(
+        `[pg] ${kind} pool max stays ${pool.options.max}: reading max_connections failed:`,
+        errMessage(error),
+      );
+    }
+  }
   return pool;
 }
 
