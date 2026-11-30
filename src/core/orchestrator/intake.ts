@@ -45,8 +45,10 @@ export function senderLine(
 ): string {
   if (speaker.origin.kind === "automation" || speaker.fromSession) return "";
   const named = turn.conversationKind !== "dm" || !samePerson(speaker.id, turn.ownerId);
-  const messageTs = speaker.origin.kind === "human" ? speaker.origin.messageTs : undefined;
-  return senderNote(named ? speakerName(speaker, nameOf) : undefined, messageTs && turn.messageId?.(messageTs));
+  const { origin } = speaker;
+  let sentAt = origin.kind === "human" ? origin.messageTs : undefined;
+  if (origin.kind !== "direct") sentAt ??= origin.entryTs;
+  return senderNote(named ? speakerName(speaker, nameOf) : undefined, sentAt && turn.messageId?.(sentAt));
 }
 
 function speakerName(speaker: Speaker, nameOf: (id: string) => string | undefined): string {

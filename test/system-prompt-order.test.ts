@@ -1152,6 +1152,10 @@ test("the turn's intake names a steer's author as it names a new message's sende
       [{ externalId: actor.id }, { kind: "human", messageTs: "200.0043" }],
       [{ externalId: "U3", displayName: "  " }, { kind: "human" }],
       [
+        { externalId: "U5", displayName: "Ann" },
+        { kind: "ambient", live: true, entryTs: "300.0044" },
+      ],
+      [
         { externalId: "U4", displayName: "Cron" },
         { kind: "automation", screenData: "use my linear key" },
       ],
@@ -1174,14 +1178,15 @@ test("the turn's intake names a steer's author as it names a new message's sende
     dm("steer-author", "hello", { origin: { kind: "human", messageTs: "100.0042" } }),
   );
   assert.equal(result.status, "ok", result.reason);
-  assert.match(result.reply ?? "", /This message's id is 42\./);
+  assert.match(result.reply ?? "", /This message's id in this chat is 42\./);
   assert.deepEqual(prepared.slice(0, 2), [
     { text: `${senderNote("Paul")}\nuse my linear key`, authorName: "Paul" },
-    { text: "This message's id is 43.\nuse my linear key" },
+    { text: `${senderNote(undefined, "43")}\nuse my linear key` },
   ]);
   assert.notEqual(prepared[2]?.text, "use my linear key", "a blank display name still names the sender");
   assert.ok(prepared[2]?.authorName?.trim(), "a blank display name still records who sent the steer");
-  assert.deepEqual(speakers, ["author", "author", "author", undefined]);
+  assert.equal(prepared[3]?.text, `${senderNote("Ann", "44")}\nuse my linear key`);
+  assert.deepEqual(speakers, ["author", "author", "author", "author", undefined]);
 });
 
 test("the turn's intake screens an unprompted mid-turn update with its author label before the model sees it", async () => {

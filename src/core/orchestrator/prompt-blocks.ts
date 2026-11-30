@@ -190,7 +190,7 @@ export function environmentNote(text: string): string {
 
 export function senderNote(name: string | undefined, messageId?: string): string {
   const n = name?.trim();
-  return [n ? `This message is from @${n}.` : "", messageId ? `This message's id is ${messageId}.` : ""]
+  return [n ? `This message is from @${n}.` : "", messageId ? `This message's id in this chat is ${messageId}.` : ""]
     .filter(Boolean)
     .join(" ");
 }
