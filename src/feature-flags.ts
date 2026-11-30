@@ -13,6 +13,11 @@ export const FEATURES = {
     hint: "Lets the selected people create, share and chat with bots: reusable agents with their own instructions, skills and credentials.",
   },
   inbox_loops: { label: "Inbox Loops" },
+  pinned_apps: {
+    label: "Pinned apps",
+    personalOnly: true,
+    hint: "Lets the selected people pin up to two apps to the top of their web sidebar and open them inside QM. With Inbox Loops also on, their Calendar app is pinned once by default. Applies on their next page load.",
+  },
   company_welcome: {
     label: "Company welcome",
     hint: "Shows the selected people their organization's activity seeds: the seeded welcome screen and the company's starting suggestions. Seeds can be stored while this is off.",

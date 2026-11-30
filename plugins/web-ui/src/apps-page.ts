@@ -1,7 +1,8 @@
 import { shareButton } from "./share-dialog";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
-import { AppWindow, Archive, Check, Copy, ExternalLink, Plus, RotateCcw, Trash2, X } from "lucide";
+import { AppWindow, Archive, Check, Copy, ExternalLink, Pin, PinOff, Plus, RotateCcw, Trash2, X } from "lucide";
+import { findPin, isPinned, onPinsChange, pinApp, pinnedAppsEnabled, startAppDrag, unpinApp } from "./app-pins";
 import { api } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
 import { copyText, relTime } from "./ui";
@@ -170,7 +171,11 @@ function appCard(d: AppView): TemplateResult {
   const running = d.status === "running";
   const thumb = html`<span class="app-card-thumb">${appThumb(d)}</span>`;
   return html`
-    <div class="file-card app-card ${d.status === "archived" ? "unavailable" : ""}">
+    <div
+      class="file-card app-card ${d.status === "archived" ? "unavailable" : ""}"
+      draggable=${pinnable(d) ? "true" : "false"}
+      @dragstart=${(event: DragEvent) => startAppDrag(event, { id: d.id, title: appTitle(d) })}
+    >
       ${
         running && d.webUrl
           ? html`<a
@@ -201,6 +206,34 @@ function appCard(d: AppView): TemplateResult {
   `;
 }
 
+function pinnable(d: AppView): boolean {
+  return pinnedAppsEnabled() && d.status !== "archived";
+}
+
+async function togglePin(d: AppView): Promise<void> {
+  try {
+    if (isPinned(d.id)) await unpinApp(findPin(d.id)!.id);
+    else await pinApp(d.id, appTitle(d));
+  } catch (error) {
+    appNotices = withAppDetailNotice(appNotices, d.id, errMessage(error, "Couldn't change this pin."));
+  }
+  if (activeApp?.id === d.id) drawAppDetail(activeApp);
+}
+
+function pinButton(d: AppView): TemplateResult | typeof nothing {
+  if (!pinnedAppsEnabled() || (d.status === "archived" && !isPinned(d.id))) return nothing;
+  const pinned = isPinned(d.id);
+  const hint =
+    !pinned && canManage(d) && !d.embedAncestors?.length ? "Pinning also lets QM show this app in its own page" : "";
+  return html`<button class="btn app-pin-toggle" type="button" ${tip(hint)} @click=${() => void togglePin(d)}>
+    ${icon(pinned ? PinOff : Pin, 14)}<span>${pinned ? "Unpin" : "Pin to sidebar"}</span>
+  </button>`;
+}
+
+onPinsChange(() => {
+  if (appState.currentView === "apps" && activeApp) drawAppDetail(activeApp);
+});
+
 function appRow(d: AppView): TemplateResult {
   const running = d.status === "running";
   const title = html`
@@ -209,7 +242,11 @@ function appRow(d: AppView): TemplateResult {
     </span>
   `;
   return html`
-    <div class="list-row app-row ${d.status === "archived" ? "app-row-archived" : ""}">
+    <div
+      class="list-row app-row ${d.status === "archived" ? "app-row-archived" : ""}"
+      draggable=${pinnable(d) ? "true" : "false"}
+      @dragstart=${(event: DragEvent) => startAppDrag(event, { id: d.id, title: appTitle(d) })}
+    >
       ${
         running && d.webUrl
           ? html`<a
@@ -348,6 +385,7 @@ function drawAppDetail(d: AppView, loading = false): void {
           </div>
           <div class="actions">
             ${running && d.webUrl ? html`<a class="btn primary" href=${d.webUrl} target="_blank" rel="noreferrer">Open app ${icon(ExternalLink, 14)}</a>` : nothing}
+            ${pinButton(d)}
             ${d.webUrl ? html`<button class="btn" type="button" @click=${(event: Event) => void copyText(new URL(d.webUrl!, window.location.href).href, event.currentTarget as HTMLButtonElement)}>${icon(Copy, 14)}<span>Copy URL</span></button>` : nothing}
           </div>
         </div>

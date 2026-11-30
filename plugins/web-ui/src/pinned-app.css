@@ -1,0 +1,113 @@
+.pane.pinned-app-page {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding-bottom: 20px;
+}
+.pinned-app-page > .pane-head {
+  flex: none;
+  max-width: none;
+  width: min(var(--content-wide-width), 100%);
+}
+.pinned-app-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(var(--content-wide-width), 100%);
+  margin: 8px auto 0;
+}
+.pinned-app-loader {
+  color: var(--muted-foreground);
+}
+.pinned-app-notice {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.pinned-app-notice .btn {
+  margin-left: auto;
+  padding: 3px 10px;
+}
+.pinned-app-app-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex: 1;
+  color: var(--muted-foreground);
+  font-size: var(--font-13);
+}
+.pinned-app-app-frame {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border: 0;
+  background: var(--background);
+}
+.pinned-app-row > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pinned-app-row .pin-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: -4px -6px -4px 0;
+  padding: 3px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  visibility: hidden;
+}
+.pinned-app-row .pin-btn svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+.pinned-app-row:hover .pin-btn,
+.pinned-app-row:focus-within .pin-btn {
+  visibility: visible;
+}
+.pinned-app-row .pin-btn:hover {
+  color: var(--foreground);
+  background: var(--background);
+}
+.layout.sidebar-closed .pinned-app-row .pin-btn {
+  display: none;
+}
+.navrow.pinned-unavailable > svg,
+.navrow.pinned-unavailable > span {
+  opacity: 0.5;
+}
+.quick-nav.pin-drop-active {
+  outline: 1px dashed var(--brand-accent, var(--border));
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+.app-pin-replace-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.app-pin-replace-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.app-pin-replace-title {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}

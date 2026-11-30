@@ -1,0 +1,67 @@
+import assert from "node:assert/strict";
+import test, { after } from "node:test";
+import { browserEnv } from "./browser-env.ts";
+
+const calls: string[] = [];
+const pin = (id: string, title: string, state = "ok", extra = {}) => ({
+  id,
+  appId: id,
+  title,
+  position: 0,
+  state,
+  embeddable: true,
+  manage: false,
+  ...extra,
+});
+let pins = [pin("cal-1", "Calendar", "ok", { seed: "calendar" }), pin("gone", "Old tracker", "no_access")];
+const { vite, close } = await browserEnv({
+  fetch: async (input, init) => {
+    const method = init?.method ?? "GET";
+    calls.push(`${method} ${String(input)}`);
+    if (method === "DELETE") pins = pins.filter((p) => !String(input).endsWith(p.id));
+    if (method === "PUT")
+      return Response.json({ error: "pin_limit", limit: 2, pins }, { status: 409 });
+    return Response.json({ limit: 2, pins });
+  },
+});
+after(close);
+
+const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
+const { pinnedRows, refreshPins, pinApp, pinsState } = await vite.ssrLoadModule("/src/app-pins.ts");
+const { render } = await vite.ssrLoadModule("lit");
+appState.me = { user: "ada", personalScope: "personal:ada", org: "o", permissions: ["pinned_apps"] };
+const nav = document.createElement("nav");
+document.body.append(nav);
+const draw = () => render(pinnedRows({ activeId: null, collapsed: false }), nav);
+
+test("pinned rows grey out lost apps, and the pin button unpins without opening the app", async () => {
+  await refreshPins();
+  draw();
+  const rows = [...nav.querySelectorAll<HTMLAnchorElement>(".pinned-app-row")];
+  assert.deepEqual(
+    rows.map((r) => [r.textContent?.trim(), r.classList.contains("pinned-unavailable"), r.pathname]),
+    [
+      ["Calendar", false, "/app/cal-1"],
+      ["Old tracker", true, "/app/gone"],
+    ],
+  );
+  let navigated = false;
+  nav.addEventListener("click", (e) => (navigated = !e.defaultPrevented));
+  rows[1]!.querySelector<HTMLButtonElement>(".pin-btn")!.click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(navigated, false);
+  assert.ok(calls.includes("DELETE /api/app-pins/gone"));
+  assert.deepEqual(
+    pinsState.pins.map((p: { id: string }) => p.id),
+    ["cal-1"],
+  );
+});
+
+test("pinning at the limit asks which pin to replace instead of swapping one out", async () => {
+  pins = [pin("cal-1", "Calendar"), pin("b", "Board")];
+  assert.equal(await pinApp("new", "Tracker"), false);
+  const dialog = document.querySelector(".app-pin-replace-dialog");
+  assert.match(dialog?.textContent ?? "", /Replace a pin with Tracker\?/);
+  assert.equal(dialog?.querySelectorAll("li").length, 2);
+  assert.ok(!calls.some((c) => c.startsWith("DELETE /api/app-pins/b")));
+});
