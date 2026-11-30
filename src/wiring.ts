@@ -2001,7 +2001,12 @@ export function buildApp(
   const approvals = createApprovalStore(
     artifactMap<PendingApprovalRecord>("approvals", ["sessionId", "cardTo"]),
     deliveries,
-    { slack: slackApprovalCardRoute, [GENERIC_CHAT]: genericChatApprovalCardRoute },
+    {
+      slack: slackApprovalCardRoute,
+      [GENERIC_CHAT]: genericChatApprovalCardRoute,
+      web: async (request, sessionId) =>
+        (await sessions.get(sessionId))?.fireAndForget ? slackApprovalCardRoute(request) : undefined,
+    },
     async (request, sessionId) => {
       const generic = genericChatApprovalCardRoute(request);
       if (generic) return generic;

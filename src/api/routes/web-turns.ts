@@ -226,6 +226,9 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     ...(approval ? { approval } : {}),
     ...(p.declinePendingApprovals === true && !approval && !ctx.actor?.imp ? { declinePendingApprovals: true } : {}),
     ...(ephemeral ? { ephemeral: true } : {}),
+    ...(p.fireAndForget === true && !ephemeral && ownsWebThread(threadRef, user) && !ctx.actor?.imp
+      ? { fireAndForget: true }
+      : {}),
     ...(proactiveOpener ? { proactiveOpener: true } : {}),
     ...(desktopClientId && !proactiveOpener ? { desktopClientId } : {}),
     ...(idempotencyKey ? { idempotencyKey } : {}),

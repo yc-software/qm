@@ -126,6 +126,7 @@ import {
   splitState,
 } from "./split";
 import { liveTurnOf } from "./working-dot";
+import { fireAndForgetGlyph } from "./fire-and-forget";
 import { reportSessionSwitch } from "./browser-errors.ts";
 import { emptySelection, pruneSelection, selectionClick, type SessionSelection } from "./session-select";
 
@@ -547,7 +548,7 @@ function recentItem(item: RecentItem, shownThreads: ReadonlySet<string>): Templa
                 type="button"
                 aria-label=${newChatHint(name)}
                 ${tip(NEW_CHAT_TOOLTIP)}
-                @click=${(event: Event) =>
+                @click=${(event: MouseEvent) =>
                   personaId
                     ? startPersonaChatFromSidebar(event, personaId)
                     : startProjectChat(event, item.scopeId, item.name)}
@@ -646,9 +647,10 @@ export function openNewChat(scopeId: string | null, name: string | null, threadR
   return conv;
 }
 
-function startProjectChat(event: Event, scopeId: string, name: string | null): void {
+function startProjectChat(event: MouseEvent, scopeId: string, name: string | null): void {
   event.stopPropagation();
-  startNewChat(scopeId, name);
+  const conv = startNewChat(scopeId, name);
+  if (event.metaKey || event.ctrlKey) conv?.armFireAndForget();
 }
 
 function startPersonaChatFromSidebar(event: Event, personaId: string): void {
@@ -1257,7 +1259,10 @@ function sessionRow(s: CoreSession, projectChild = false): TemplateResult {
         }}
       >
         <div class="title" aria-live="polite">
-          ${statusMarks(ind)}${surfaceGlyph(s)}${personaRowGlyph(s)}<span class="tl" dir="auto">${titleContent}</span
+          ${statusMarks(ind)}${surfaceGlyph(s)}${personaRowGlyph(s)}${s.fireAndForget ? fireAndForgetGlyph() : nothing}<span
+            class="tl"
+            dir="auto"
+            >${titleContent}</span
           >${backgroundChip(s, ind)}${context ? html`<span class="row-context" ${tip(context)}>${context}</span>` : nothing}${unreadDot(s)}
         </div>
       </a>

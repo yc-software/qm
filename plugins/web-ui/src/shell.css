@@ -50,6 +50,7 @@
   --inbox-row-hover: color-mix(in srgb, var(--foreground) 4%, var(--background));
   --success: #1a7f37;
   --warning: #a66700;
+  --fire: #f26a2e;
   --scrim: oklch(0.145 0 0);
 }
 
@@ -432,6 +433,72 @@ html:not([data-qm-desktop="darwin"]) .layout.sidebar-closed .history-nav {
   max-width: 420px;
   font-size: var(--font-12-5);
   color: var(--muted-foreground);
+}
+.fire-empty .fire-ember {
+  display: inline-flex;
+  color: var(--fire);
+  transform-origin: 50% 100%;
+  animation: fire-flicker 2.4s ease-in-out infinite;
+}
+.composer-wrap.fire-armed {
+  border-color: color-mix(in srgb, var(--fire) 55%, var(--border));
+  animation: fire-breathe 2.8s ease-in-out infinite;
+}
+.send-btn.fire-btn,
+.send-btn.fire-btn:hover:not(:disabled) {
+  background: linear-gradient(160deg, #ffb347, var(--fire) 55%, #e5432d);
+  color: #fff;
+}
+.send-btn.fire-btn:hover:not(:disabled) {
+  filter: brightness(1.07);
+}
+.session-fork-badge.fire-badge {
+  cursor: default;
+  color: var(--fire);
+  border-color: color-mix(in srgb, var(--fire) 35%, var(--border));
+  background: color-mix(in srgb, var(--fire) 9%, var(--background));
+}
+.session .surface-glyph.fire-glyph,
+.new-chat-nav .new-chat-menu-icon.fire-glyph {
+  color: var(--fire);
+  opacity: 1;
+}
+@keyframes fire-flicker {
+  0%,
+  100% {
+    transform: scale(1) rotate(-2deg);
+    opacity: 0.9;
+  }
+  30% {
+    transform: scale(1.06, 1.14) rotate(2deg);
+    opacity: 1;
+  }
+  60% {
+    transform: scale(0.97, 1.05) rotate(-1deg);
+    opacity: 0.86;
+  }
+}
+@keyframes fire-breathe {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 3px color-mix(in srgb, var(--fire) 10%, transparent),
+      0 8px 24px color-mix(in srgb, var(--fire) 10%, transparent);
+  }
+  50% {
+    box-shadow:
+      0 0 0 4px color-mix(in srgb, var(--fire) 20%, transparent),
+      0 8px 30px color-mix(in srgb, var(--fire) 22%, transparent);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fire-empty .fire-ember {
+    animation: none;
+  }
+  .composer-wrap.fire-armed {
+    animation: none;
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--fire) 16%, transparent);
+  }
 }
 a.navrow,
 a.session,

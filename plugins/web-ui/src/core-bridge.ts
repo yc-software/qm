@@ -177,6 +177,7 @@ export interface CoreSession {
   workingSince?: number;
   purpose?: string;
   personaId?: string;
+  fireAndForget?: boolean;
 }
 
 export interface SessionPageQuery {
@@ -628,6 +629,7 @@ export interface TurnOptions {
   scopeId?: string | null;
   channelName?: string | null;
   ephemeral?: boolean;
+  fireAndForget?: boolean;
   declinePendingApprovals?: boolean;
 }
 
@@ -1351,6 +1353,7 @@ function turnRequestBody(
     ...(turnOptions.scopeId ? { scopeId: turnOptions.scopeId } : {}),
     ...(turnOptions.channelName ? { channelName: turnOptions.channelName } : {}),
     ...(turnOptions.ephemeral ? { ephemeral: true } : {}),
+    ...(turnOptions.fireAndForget ? { fireAndForget: true } : {}),
     ...(turnOptions.declinePendingApprovals ? { declinePendingApprovals: true } : {}),
     ...(attachments.length ? { attachments } : {}),
     ...(idempotencyKey ? { idempotencyKey } : {}),

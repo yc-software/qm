@@ -48,6 +48,7 @@ interface ChatState {
   host: HTMLElement | null;
   threadRef: string | null;
   ephemeral: boolean;
+  fireAndForget: boolean;
   sessionId: string | null;
   scopeId: string | null;
   contextName: string | null;
@@ -81,6 +82,8 @@ export interface ChatSurface {
   turnRuntime(): TurnRuntime | null;
   newChat(context?: { scopeId: string; name: string | null }, threadRef?: string): string;
   newTemporaryChat(): string;
+  fireAndForgetAvailable(): boolean;
+  armFireAndForget(): boolean;
   teardown(): void;
   resetChatState(): void;
   mountContinuable(

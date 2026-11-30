@@ -1117,6 +1117,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             ? { context: sessionContextOf({ ...input, botActor: botRequest }) }
             : {}),
           ...(input.ephemeral ? { ephemeral: true as const } : {}),
+          ...(input.fireAndForget ? { fireAndForget: true as const } : {}),
         },
       );
       const adoptPersona =
@@ -1544,6 +1545,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           tenant,
           orgMemoryWritable,
           ephemeral,
+          ...(session.fireAndForget ? { fireAndForgetSessionId: session.id } : {}),
         });
         ({ rosterMembers, scopeAskList } = await addConversationBlocks({
           deps,

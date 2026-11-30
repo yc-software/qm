@@ -1,6 +1,7 @@
 import { effortLevelsForModel } from "./composer-loadout.ts";
 
-const COLORS = ["#e8843a", "#e45d79", "#a78bfa", "#60a5fa", "#5cc074", "#f6cc46"];
+const CONFETTI = ["#e8843a", "#e45d79", "#a78bfa", "#60a5fa", "#5cc074", "#f6cc46"];
+const EMBERS = ["#ff8a3d", "#ffb347", "#ff5e3a", "#ffd166"];
 let activeBurst: HTMLElement | null = null;
 let activeAnchor: Element | null = null;
 
@@ -10,10 +11,19 @@ function isHighestEffort(level: string): boolean {
 }
 
 export function burstEffortConfetti(event: Event, level: string): void {
-  if (!isHighestEffort(level) || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  if (!isHighestEffort(level)) return;
   const target = event.currentTarget as HTMLElement | null;
-  if (!target?.isConnected || typeof target.animate !== "function") return;
-  const anchor = target.querySelector<HTMLElement>(".effort-peak") ?? target;
+  if (target)
+    burstFrom(target.querySelector<HTMLElement>(".effort-peak") ?? target, CONFETTI, () => 16 + Math.random() * 18);
+}
+
+export function burstEmbers(anchor: HTMLElement | null): void {
+  if (anchor) burstFrom(anchor, EMBERS, () => -(58 + Math.random() * 44));
+}
+
+function burstFrom(anchor: HTMLElement, colors: readonly string[], landing: () => number): void {
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  if (!anchor.isConnected || typeof anchor.animate !== "function") return;
   if (activeBurst && activeAnchor === anchor) return;
   const rect = anchor.getBoundingClientRect();
   if (!rect.width || !rect.height) return;
@@ -32,7 +42,7 @@ export function burstEffortConfetti(event: Event, level: string): void {
   const animations: Promise<Animation>[] = [];
   for (let index = 0; index < 14; index++) {
     const piece = document.createElement("span");
-    piece.style.backgroundColor = COLORS[index % COLORS.length];
+    piece.style.backgroundColor = colors[index % colors.length]!;
     burst.appendChild(piece);
     const x = (index - 6.5) * 8 + Math.random() * 10 - 5;
     const rise = 24 + Math.random() * 26;
@@ -46,7 +56,7 @@ export function burstEffortConfetti(event: Event, level: string): void {
             opacity: 1,
             offset: 0.4,
           },
-          { transform: `translate(${x}px, ${16 + Math.random() * 18}px) scale(0.6) rotate(${spin}deg)`, opacity: 0 },
+          { transform: `translate(${x}px, ${landing()}px) scale(0.6) rotate(${spin}deg)`, opacity: 0 },
         ],
         { duration: 620 + Math.random() * 140, easing: "cubic-bezier(0.2, 0.7, 0.3, 1)", fill: "forwards" },
       ).finished,

@@ -13,6 +13,7 @@ import {
   ChevronDown,
   Clock,
   Files,
+  Flame,
   Folder,
   Ghost,
   Inbox as InboxGlyph,
@@ -58,6 +59,7 @@ import { allConversations, ensureDeliveryStream, mainConversation, onExitCanvas 
 import { reloadIntoServedRelease } from "./stale-release";
 import { notificationPrompt, onNotificationStateChange, startNotifications } from "./notifications";
 import { clearAllDrafts, newChatDraftKey, saveDraft, storedDraft } from "./drafts";
+import { FIRE_AND_FORGET } from "./fire-and-forget";
 import { deepLinkPath, fileLinkTarget, isPlainLeftClick, parseDeepLink, sessionLinkTarget, UI_BASE } from "./deep-link";
 import {
   adoptRemoteSplit,
@@ -169,6 +171,13 @@ function startHiddenChatFromMenu(): void {
   closeSidebarOnNarrowView();
   hideTooltip();
   startTemporaryChat();
+}
+
+function startFireAndForgetFromMenu(): void {
+  closeFormMenus();
+  closeSidebarOnNarrowView();
+  hideTooltip();
+  startNewChat()?.armFireAndForget();
 }
 
 function startPersonaChatFromMenu(personaId: string): void {
@@ -673,15 +682,15 @@ export function renderSidebarTop(): void {
     >
       ${icon(glyph, 17)}<span>${label}</span>
     </a>`;
-  const actionRow = (glyph: IconNode, label: string, run: () => void) =>
+  const actionRow = (glyph: IconNode, label: string, run: (event: MouseEvent) => void) =>
     html`<button
       class="navrow"
       type="button"
       aria-label=${label}
       ${tip(sidebarOpen ? "" : label)}
-      @click=${() => {
+      @click=${(event: MouseEvent) => {
         closeSidebarOnNarrowView();
-        run();
+        run(event);
       }}
     >
       ${icon(glyph, 17)}<span>${label}</span>
@@ -704,10 +713,11 @@ export function renderSidebarTop(): void {
         })}
       </nav>
       <div class="nav new-chat-nav menu-control form-menu-control" data-align="right" data-drop="down">
-        ${actionRow(ICON.newChat, newChatLabel, () => {
+        ${actionRow(ICON.newChat, newChatLabel, (event) => {
           closeFormMenus();
           hideTooltip();
-          startNewChat();
+          const conv = startNewChat();
+          if (event.metaKey || event.ctrlKey) conv?.armFireAndForget();
         })}
         <button
           class="navrow menu-button new-chat-menu-btn"
@@ -728,6 +738,10 @@ export function renderSidebarTop(): void {
           <button class="menu-option" type="button" role="menuitem" @click=${startHiddenChatFromMenu}>
             <span class="new-chat-menu-icon" aria-hidden="true">${icon(Ghost, 15)}</span>
             <span class="menu-option-copy"><span class="menu-option-label">Hidden chat</span></span>
+          </button>
+          <button class="menu-option" type="button" role="menuitem" @click=${startFireAndForgetFromMenu}>
+            <span class="new-chat-menu-icon fire-glyph" aria-hidden="true">${icon(Flame, 15)}</span>
+            <span class="menu-option-copy"><span class="menu-option-label">${FIRE_AND_FORGET}</span></span>
           </button>
           ${
             personas.length

@@ -19,8 +19,9 @@ export function createApprovalStore(
 ) {
   async function routed(record: PendingApprovalRecord): Promise<Destination | undefined> {
     const req = record.request;
-    if (!req || req.surface === "web") return undefined;
-    const route = routes[req.surface] ?? (req.origin?.kind === "automation" ? automationRoute : undefined);
+    if (!req) return undefined;
+    const route =
+      routes[req.surface] ?? (req.surface !== "web" && req.origin?.kind === "automation" ? automationRoute : undefined);
     return await route?.(req, record.sessionId);
   }
   async function withCardHome(record: PendingApprovalRecord): Promise<PendingApprovalRecord> {
