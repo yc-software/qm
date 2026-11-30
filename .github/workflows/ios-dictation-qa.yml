@@ -55,6 +55,16 @@ jobs:
               -vf "crop=iw:ih*0.27:0:ih*0.06,scale=720:-2,fps=30" -c:v libx264 -pix_fmt yuv420p -crf 18 "$theme.mp4"
             ffmpeg -y -ss "$from" -t "$length" -i screen.mov -an \
               -vf "crop=iw:ih*0.27:0:ih*0.06,scale=600:-2:flags=lanczos,fps=20,split[a][b];[a]palettegen=max_colors=160[p];[b][p]paletteuse=dither=sierra2_4a" "$theme.gif"
+            recording=$(awk '$1 == "recording" { print $2 }' "$theme.txt")
+            transcribing=$(awk '$1 == "transcribing" { print $2 }' "$theme.txt")
+            for at in -0.5 2.5 4.5 6.5 9.0 11.5; do
+              ffmpeg -y -ss "$(python3 -c "print($recording - $start + $at)")" -i screen.mov -frames:v 1 \
+                -vf "crop=iw:ih*0.27:0:ih*0.06" "$theme-recording-$at.png"
+            done
+            for at in 0.8 1.3 1.8; do
+              ffmpeg -y -ss "$(python3 -c "print($transcribing - $start + $at)")" -i screen.mov -frames:v 1 \
+                -vf "crop=iw:ih*0.27:0:ih*0.06" "$theme-transcribing-$at.png"
+            done
           done
           ls -la
       - if: always()

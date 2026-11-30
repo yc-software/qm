@@ -78,12 +78,11 @@ final class DictationQATests: XCTestCase {
     try await Task.sleep(for: .milliseconds(800))
     mark("open")
     model.start()
-    try await Task.sleep(for: .milliseconds(800))
-    try shoot("0-preparing")
     while model.state != .recording { try await Task.sleep(for: .milliseconds(10)) }
     let meter = try XCTUnwrap(box.meter)
     let clock = ContinuousClock()
     let started = clock.now
+    mark("recording")
     func elapsed() -> Double {
       let duration = clock.now - started
       return Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
@@ -91,7 +90,6 @@ final class DictationQATests: XCTestCase {
     var fed = 0
     let lead = 48_000
     let total = lead + Int(speech.frameLength) + 24_000
-    var stills = [3.0, 5.0, 7.5, 10.0, 12.0]
     while fed < total {
       let now = elapsed()
       let due = min(total, Int(now * 48_000))
@@ -100,17 +98,10 @@ final class DictationQATests: XCTestCase {
         fed += 4_800
       }
       if due == total { break }
-      if let next = stills.first, now >= next {
-        stills.removeFirst()
-        try shoot("1-recording-\(String(format: "%04.1f", next))")
-      }
       try await Task.sleep(for: .milliseconds(8))
     }
     model.finish(sending: true)
-    try await Task.sleep(for: .milliseconds(900))
-    try shoot("2-transcribing-a")
-    try await Task.sleep(for: .milliseconds(450))
-    try shoot("2-transcribing-b")
+    mark("transcribing")
     while model.state == .transcribing { try await Task.sleep(for: .milliseconds(20)) }
     XCTAssertEqual(model.completedText, "Ask not what your country can do for you.")
     try await Task.sleep(for: .milliseconds(700))
