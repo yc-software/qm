@@ -1170,15 +1170,25 @@ test("the turn's intake names a steer's author as it names a new message's sende
       prepared.push({ text: steer.text, ...(steer.authorName ? { authorName: steer.authorName } : {}) });
       speakers.push(steer.speakerId && steer.speakerId === steer.author ? "author" : steer.speakerId);
     }
-    return { reply: turn.environment ?? "" };
+    const fileOnly = await turn.prepareSteer!("", {
+      surface: "slack",
+      actor: { externalId: actor.id },
+      conversation: { kind: "dm", threadRef: "steer-author" },
+      text: "",
+      origin: { kind: "human", messageTs: "400.0046" },
+    });
+    return { reply: `${turn.environment}\n${fileOnly.text}` };
   };
   const chat = { ...testSurfaces().get("slack")!, messageId: genericChatMessageId };
   const { orchestrator } = buildOrchestrator({ agent, surfaces: { get: () => chat, list: () => [chat] } });
   const result = await orchestrator.handleTurn(
-    dm("steer-author", "hello", { origin: { kind: "human", messageTs: "100.0042" } }),
+    dm("steer-author", "", { origin: { kind: "human", messageTs: "100.0042" } }),
   );
   assert.equal(result.status, "ok", result.reason);
-  assert.match(result.reply ?? "", /This message's id in this chat is 42\./);
+  assert.match(
+    result.reply ?? "",
+    /This message's id in this chat is 42\.[\s\S]*\nThis message's id in this chat is 46\.$/,
+  );
   assert.deepEqual(prepared.slice(0, 2), [
     { text: `${senderNote("Paul")}\nuse my linear key`, authorName: "Paul" },
     { text: `${senderNote(undefined, "43")}\nuse my linear key` },

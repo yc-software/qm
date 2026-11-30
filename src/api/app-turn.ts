@@ -25,7 +25,13 @@ import {
 } from "../wake/route-incoming.ts";
 import type { OrchestratorInput } from "../core/orchestrator.ts";
 import { replayableRequest } from "../core/orchestrator/turn-helpers.ts";
-import { desktopClientForTurn, isPersonAuthored, isSessionTurn, spokenByPerson } from "../core/turn-origin.ts";
+import {
+  desktopClientForTurn,
+  isPersonAuthored,
+  isSessionTurn,
+  originMessageTs,
+  spokenByPerson,
+} from "../core/turn-origin.ts";
 import { isTerminal, leaseLapsed } from "../runs/run-store.ts";
 import type { SessionStateEvent } from "../runs/session-state-bus.ts";
 import { turnRuntimePurpose } from "../core/turn-options.ts";
@@ -493,10 +499,7 @@ export function createTurnMethods(
         if (route.kind === "turn" && route.reason === "bot-turn" && prefs.midTurn === "steer") botTurn = live?.run;
         if (live?.run && route.kind !== "turn") {
           const target = live.run;
-          const steerTs =
-            (origin.kind === "human" ? (origin.messageTs ?? origin.entryTs) : undefined) ??
-            (origin.kind === "ambient" ? origin.entryTs : undefined) ??
-            freshSteerTs();
+          const steerTs = originMessageTs(origin) ?? freshSteerTs();
           let replayRunId: string | undefined;
           const routedRunId = await withCurrentProjectRoster(async () => {
             if (route.kind === "steer") {

@@ -9,6 +9,11 @@ export function spokenByPerson(origin: TurnOrigin): boolean {
   return origin.kind === "human" || (origin.kind === "ambient" && origin.live === true);
 }
 
+export function originMessageTs(origin: TurnOrigin): string | undefined {
+  if (origin.kind === "human") return origin.messageTs ?? origin.entryTs;
+  return origin.kind === "ambient" ? origin.entryTs : undefined;
+}
+
 export function isSessionTurn(input: Pick<TurnRequest, "sessionSenderId" | "delegatingRunId">): boolean {
   return !!input.sessionSenderId || !!input.delegatingRunId;
 }

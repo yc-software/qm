@@ -2096,20 +2096,22 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         );
         const lastUserAt = visibleHistory.findLast((e) => isUserItem(e) && !isOverheard(e))?.createdAt;
         const principalDelivered = await recentPrincipalDeliveryNote(deps.deliveries, session.threadRef, lastUserAt);
-        const speakerLine = (speaker: Speaker) =>
+        const speakerLine = (speaker: Speaker, said: string) =>
           senderLine(
             { conversationKind: conversation.kind, ownerId: actor.id, messageId: surface?.messageId },
             speaker,
             nameOf,
+            said,
           );
-        const sender = input.text.trim()
-          ? speakerLine({
-              id: actor.id,
-              ...(actor.displayName ? { name: actor.displayName } : {}),
-              origin: input.origin,
-              fromSession: sessionTurn,
-            })
-          : "";
+        const sender = speakerLine(
+          {
+            id: actor.id,
+            ...(actor.displayName ? { name: actor.displayName } : {}),
+            origin: input.origin,
+            fromSession: sessionTurn,
+          },
+          input.text,
+        );
         const unscreenedNote =
           inputUnscreened || inboundUnscreened || documentInputs.unscreened ? unscreenedNotice("inbound content") : "";
         const screenSwarmMessage = async (text: string): Promise<string | null> => {
