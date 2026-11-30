@@ -79,6 +79,15 @@ test("mcp client refuses a server that keeps listing new tools past 32 MB", asyn
   await assert.rejects(client.listTools(), (error: Error) => String(error.cause).includes("bytes in all"));
 });
 
+test("mcp client cancels a listing that is still paging at its five-minute deadline", async (t) => {
+  const mcp = await startMcpTestServer(t, { pageSize: 0 });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const listing = createMcpClient({ fetch: loopbackFetch, url: mcp.url, auth: { mode: "none" } }).listTools();
+  while (mcp.requests.filter((r) => r.rpc === "tools/list").length < 3) await new Promise(setImmediate);
+  t.mock.timers.tick(300_000);
+  await assert.rejects(listing, (error: Error) => String(error.cause).includes("still listing tools after 300000 ms"));
+});
+
 test("a capped mcp client refuses a tool list larger than its cap in all, though each page fits", async (t) => {
   const description = "d".repeat(400_000);
   const tools = ["a", "b", "c"].map((name) => ({ name, description, inputSchema: { type: "object" as const } }));

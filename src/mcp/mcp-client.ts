@@ -1,4 +1,4 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { Client, type ClientOptions } from "@modelcontextprotocol/sdk/client/index.js";
 import { ClientCredentialsProvider } from "@modelcontextprotocol/sdk/client/auth-extensions.js";
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -15,6 +15,11 @@ import { PACK_LIMITS } from "../skills/pack-fetcher.ts";
 const LISTING_TTL_MS = 60_000;
 const LISTING_CACHE_MAX = 1_000;
 const CALL_TIMEOUT_MS = 300_000;
+const NO_OUTPUT_VALIDATION: ClientOptions = {
+  jsonSchemaValidator: {
+    getValidator: () => (input) => ({ valid: true, data: input as never, errorMessage: undefined }),
+  },
+};
 const OAUTH_DENIALS: ReadonlySet<string> = new Set([
   "invalid_client",
   "invalid_grant",
@@ -236,9 +241,10 @@ export function createMcpClient(opts: {
     work: (client: Client, signal: AbortSignal) => Promise<T>,
     extraHeaders: Record<string, string> = {},
     signal?: AbortSignal,
-    onToolsChanged?: () => void,
+    clientOptions?: ClientOptions,
     maxBytes = maxResponseBytes,
   ): Promise<T> {
+    const budget = maxBytes === undefined ? undefined : { bytes: maxBytes };
     const headers = { ...extraHeaders, ...(auth.mode === "bearer" ? { authorization: `Bearer ${auth.token}` } : {}) };
     const overflow = new AbortController();
     const stop = signal ? AbortSignal.any([signal, overflow.signal]) : overflow.signal;
@@ -259,20 +265,15 @@ export function createMcpClient(opts: {
             [init?.signal, detached ? AbortSignal.timeout(CALL_TIMEOUT_MS) : stop].filter((s): s is AbortSignal => !!s),
           ),
         });
-        if (maxBytes === undefined) return response;
-        return boundedResponse(response, maxBytes, () => {
-          const error = new Error(`${new URL(url).origin} sent a response larger than ${maxBytes} bytes`);
+        if (!budget) return response;
+        return boundedResponse(response, budget, () => {
+          const error = new Error(`${new URL(url).origin} sent responses larger than ${maxBytes} bytes in all`);
           overflow.abort(error);
           return error;
         });
       },
     });
-    const client = new Client(
-      { name: "qm", version: "1.0.0" },
-      onToolsChanged
-        ? { listChanged: { tools: { autoRefresh: false, debounceMs: 0, onChanged: onToolsChanged } } }
-        : undefined,
-    );
+    const client = new Client({ name: "qm", version: "1.0.0" }, clientOptions);
     let opened = false;
     try {
       await client.connect(transport, { signal: stop });
@@ -305,40 +306,40 @@ export function createMcpClient(opts: {
   }
 
   return {
-    listTools: (opts) =>
-      session(
+    listTools: (opts) => {
+      const deadline = new AbortController();
+      const timer = setTimeout(
+        () => deadline.abort(new Error(`${endpoint.origin} was still listing tools after ${CALL_TIMEOUT_MS} ms`)),
+        CALL_TIMEOUT_MS,
+      );
+      return session(
         "tools/list",
-        async (client) => {
+        async (client, signal) => {
           const tools: McpRemoteTool[] = [];
-          const deadline = Date.now() + CALL_TIMEOUT_MS;
           let cursor: string | undefined;
-          let bytes = 0;
           do {
-            const page = await client.listTools(cursor === undefined ? undefined : { cursor });
-            for (const t of page.tools) {
-              const tool = {
+            const page = await client.listTools(cursor === undefined ? undefined : { cursor }, {
+              signal,
+              timeout: CALL_TIMEOUT_MS,
+            });
+            for (const t of page.tools)
+              tools.push({
                 name: t.name,
                 description: t.description ?? "",
                 inputSchema: t.inputSchema,
                 ...(t.annotations ? { annotations: t.annotations } : {}),
-              };
-              bytes += Buffer.byteLength(JSON.stringify(tool));
-              tools.push(tool);
-            }
-            if (bytes > listingBytes)
-              throw new Error(`${endpoint.origin} listed tools larger than ${listingBytes} bytes in all`);
-            if (Date.now() > deadline)
-              throw new Error(`${endpoint.origin} was still listing tools after ${CALL_TIMEOUT_MS} ms`);
+              });
             cursor = page.nextCursor;
           } while (cursor);
           const about = (client.getServerVersion()?.description || client.getInstructions() || "").trim();
           return { tools, ...(about ? { about } : {}) };
         },
         opts?.headers,
-        opts?.signal,
-        undefined,
+        opts?.signal ? AbortSignal.any([opts.signal, deadline.signal]) : deadline.signal,
+        NO_OUTPUT_VALIDATION,
         listingBytes,
-      ),
+      ).finally(() => clearTimeout(timer));
+    },
     listSkills: (limits) => session("skills/list", (client) => listSkillEntries(client, limits)),
     readSkills: (limits) =>
       session("skills/list", async (client) => readSkillEntries(client, await listSkillEntries(client, limits))),
@@ -350,8 +351,16 @@ export function createMcpClient(opts: {
           client.callTool({ name, arguments: args }, undefined, { timeout: CALL_TIMEOUT_MS, signal: stop }),
         headers,
         signal,
-        () => {
-          toolsChanged = true;
+        {
+          listChanged: {
+            tools: {
+              autoRefresh: false,
+              debounceMs: 0,
+              onChanged: () => {
+                toolsChanged = true;
+              },
+            },
+          },
         },
       )) as CallToolResult;
       if (result.isError) {
