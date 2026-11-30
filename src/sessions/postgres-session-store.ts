@@ -20,7 +20,7 @@ import { createLlmCaptures } from "./llm-captures.ts";
 import { createSessionSearch } from "./session-search.ts";
 import { createSessionItems, lockSession } from "./session-items.ts";
 import { createSessionAdminReads } from "./session-admin-reads.ts";
-import { createSessionParticipants, participantSessionsSql } from "./session-participants.ts";
+import { createSessionParticipants, LISTED_SIDE_CHAT, participantSessionsSql } from "./session-participants.ts";
 import { LIST_COLUMNS, rowToParticipantSession, rowToSession } from "./session-rows.ts";
 import { cronIdOf, sessionOrigin } from "./session-store.ts";
 import { authoredUserTurn, TENANT } from "./items.ts";
@@ -239,8 +239,8 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
            SELECT c.id, c.thread_ref FROM tree t CROSS JOIN LATERAL (
              SELECT id, thread_ref FROM sessions WHERE tenant_id = $1 AND parent_session_id = t.id
              UNION ALL
-             SELECT id, thread_ref FROM sessions
-              WHERE tenant_id = $1 AND forked_from_session_id = t.id AND side_chat->>'expanded' = 'false'
+             SELECT s.id, s.thread_ref FROM sessions s
+              WHERE s.tenant_id = $1 AND s.forked_from_session_id = t.id AND NOT ${LISTED_SIDE_CHAT}
            ) c
          )
          SELECT id, thread_ref FROM tree WHERE thread_ref IS NOT NULL`,

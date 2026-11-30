@@ -223,12 +223,17 @@ describe("agent conversations self-API", async () => {
       scopeId: scopeId("personal", "U1"),
       text: "go",
     });
-    assert.ok("session" in busy);
+    const shared = await startSession(built.app, built.sessions, "U1", {
+      scopeId: scopeId("channel", "C1"),
+      text: "x",
+    });
+    assert.ok("session" in busy && "session" in shared);
     const approve = (id: string) =>
       signOff.approve({ actorId: "U1", ...turn }, { method: "DELETE", path: `/v1/conversations/${id}`, body: {} });
 
     assert.equal((await del(goneId, false)).status, 403);
     assert.equal((await del(theirsId)).status, 404);
+    assert.equal((await del(shared.session.id)).status, 404, "a shared channel's conversation is not theirs to delete");
     assert.equal((await del(busy.session.id, true, approve(busy.session.id))).status, 409);
     assert.equal((await del(goneId)).status, 202);
     assert.ok(await built.sessions.get(goneId), "nothing is deleted until the card is approved");
