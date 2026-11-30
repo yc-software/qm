@@ -188,9 +188,11 @@ export function environmentNote(text: string): string {
   return `<environment>\n${text.trim()}\n</environment>`;
 }
 
-export function senderNote(name: string | undefined): string {
+export function senderNote(name: string | undefined, messageId?: string): string {
   const n = name?.trim();
-  return n ? `This message is from @${n}.` : "";
+  return [n ? `This message is from @${n}.` : "", messageId ? `This message's id is ${messageId}.` : ""]
+    .filter(Boolean)
+    .join(" ");
 }
 
 export function deliveryMenu(candidates: CandidateDestination[], defaultKey: string | undefined): string {

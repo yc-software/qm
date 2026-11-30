@@ -86,6 +86,7 @@ export function createGenericChatSurface(deps: {
       });
       return genericChatRef({ ...ref, thread: parent?.sub ?? id });
     },
+    messageId: genericChatMessageId,
     containerOf: genericChatContainer,
     principalFor: (user) => user.principal,
     mention: (user) => `@${user.principal.displayName ?? user.id}`,

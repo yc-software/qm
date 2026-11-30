@@ -2097,7 +2097,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const lastUserAt = visibleHistory.findLast((e) => isUserItem(e) && !isOverheard(e))?.createdAt;
         const principalDelivered = await recentPrincipalDeliveryNote(deps.deliveries, session.threadRef, lastUserAt);
         const speakerLine = (speaker: Speaker) =>
-          senderLine({ conversationKind: conversation.kind, ownerId: actor.id }, speaker, nameOf);
+          senderLine(
+            { conversationKind: conversation.kind, ownerId: actor.id, messageId: surface?.messageId },
+            speaker,
+            nameOf,
+          );
         const sender = input.text.trim()
           ? speakerLine({
               id: actor.id,

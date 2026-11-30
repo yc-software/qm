@@ -45,7 +45,8 @@ import {
 import { senderNote } from "../src/core/orchestrator/prompt-blocks.ts";
 import type { ManagedGroupDirectory } from "../src/resolution/scope-membership.ts";
 import type { IsCurrentSharedScopeMember } from "../src/resolution/scope-membership.ts";
-import { singleProcessDeps } from "./support/single-process.ts";
+import { singleProcessDeps, testSurfaces } from "./support/single-process.ts";
+import { genericChatMessageId } from "../src/surfaces/generic-chat/protocol.ts";
 import { orchestratorTestDeps } from "./support/orchestrator-deps.ts";
 import { createPostgresAuditLog } from "../src/admin/postgres-audit-log.ts";
 import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
@@ -124,6 +125,7 @@ function buildOrchestrator(
     isCurrentSharedScopeMember?: IsCurrentSharedScopeMember;
     keychain?: Keychain;
     admin?: AdminService;
+    surfaces?: ReturnType<typeof testSurfaces>;
   } = {},
 ) {
   const config = testConfigStore(ORG);
@@ -1140,14 +1142,14 @@ test("read-only turns report steered files as unavailable without provisioning a
   assert.match(prepared?.text ?? "", /secret.txt/);
 });
 
-test("the turn's intake names a steer's author the way it names a new message's sender, except the run owner", async () => {
+test("the turn's intake names a steer's author as it names a new message's sender, except the run owner, and gives each message's id on a surface that has them", async () => {
   const agent = createMockAgent();
   const prepared: Array<{ text: string; authorName?: string }> = [];
   const speakers: Array<string | undefined> = [];
   agent.runTurn = async (turn) => {
     for (const [steerer, origin] of [
       [{ externalId: "U2", displayName: "Paul" }, { kind: "human" }],
-      [{ externalId: actor.id }, { kind: "human" }],
+      [{ externalId: actor.id }, { kind: "human", messageTs: "200.0043" }],
       [{ externalId: "U3", displayName: "  " }, { kind: "human" }],
       [
         { externalId: "U4", displayName: "Cron" },
@@ -1164,14 +1166,18 @@ test("the turn's intake names a steer's author the way it names a new message's 
       prepared.push({ text: steer.text, ...(steer.authorName ? { authorName: steer.authorName } : {}) });
       speakers.push(steer.speakerId && steer.speakerId === steer.author ? "author" : steer.speakerId);
     }
-    return { reply: "done" };
+    return { reply: turn.environment ?? "" };
   };
-  const { orchestrator } = buildOrchestrator({ agent });
-  const result = await orchestrator.handleTurn(dm("steer-author", "hello"));
+  const chat = { ...testSurfaces().get("slack")!, messageId: genericChatMessageId };
+  const { orchestrator } = buildOrchestrator({ agent, surfaces: { get: () => chat, list: () => [chat] } });
+  const result = await orchestrator.handleTurn(
+    dm("steer-author", "hello", { origin: { kind: "human", messageTs: "100.0042" } }),
+  );
   assert.equal(result.status, "ok", result.reason);
+  assert.match(result.reply ?? "", /This message's id is 42\./);
   assert.deepEqual(prepared.slice(0, 2), [
     { text: `${senderNote("Paul")}\nuse my linear key`, authorName: "Paul" },
-    { text: "use my linear key" },
+    { text: "This message's id is 43.\nuse my linear key" },
   ]);
   assert.notEqual(prepared[2]?.text, "use my linear key", "a blank display name still names the sender");
   assert.ok(prepared[2]?.authorName?.trim(), "a blank display name still records who sent the steer");

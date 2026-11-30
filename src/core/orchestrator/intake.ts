@@ -39,13 +39,14 @@ export interface Speaker {
 }
 
 export function senderLine(
-  turn: { conversationKind: ConversationKind; ownerId: string },
+  turn: { conversationKind: ConversationKind; ownerId: string; messageId?: (messageTs: string) => string },
   speaker: Speaker,
   nameOf: (id: string) => string | undefined,
 ): string {
   if (speaker.origin.kind === "automation" || speaker.fromSession) return "";
-  if (turn.conversationKind === "dm" && samePerson(speaker.id, turn.ownerId)) return "";
-  return senderNote(speakerName(speaker, nameOf));
+  const named = turn.conversationKind !== "dm" || !samePerson(speaker.id, turn.ownerId);
+  const messageTs = speaker.origin.kind === "human" ? speaker.origin.messageTs : undefined;
+  return senderNote(named ? speakerName(speaker, nameOf) : undefined, messageTs && turn.messageId?.(messageTs));
 }
 
 function speakerName(speaker: Speaker, nameOf: (id: string) => string | undefined): string {
