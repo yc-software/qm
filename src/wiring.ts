@@ -176,6 +176,7 @@ import {
   createCurrentScopeMembers,
   createIsCurrentSharedScopeMember,
   createManagesArtifactHome,
+  currentSharedScopesOf,
   rosterAdmits,
   type CanReadScope,
   type CanManageScope,
@@ -1847,6 +1848,8 @@ export function buildApp(
     teams,
     sessions,
     isActive: isActiveMember,
+    memberOf: (principalId, scopes) =>
+      currentSharedScopesOf({ managedGroups: projects, directory, identity }, principalId, scopes),
     config: configStore,
     ...(keychain ? { keychain } : {}),
   });
