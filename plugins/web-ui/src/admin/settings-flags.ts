@@ -6,7 +6,6 @@ import { Search, X } from "lucide";
 import { icon } from "../icons.ts";
 import { peopleResults } from "../people-results.ts";
 import { tip } from "../tooltip.ts";
-import { avatarTpl } from "../ui.ts";
 import { page, draw as redraw } from "./settings.ts";
 const state = {
   rows: [] as any[],
@@ -160,7 +159,6 @@ export function flagsCard() {
                 (scopeId) => scopeId,
                 (scopeId) =>
                   html`<div class="project-member-row">
-                    ${avatarTpl({ key: scopeId, name: label(scopeId) })}
                     <span class="project-member-name" dir="auto">${label(scopeId)}</span>
                     <button
                       class="project-icon-button danger"

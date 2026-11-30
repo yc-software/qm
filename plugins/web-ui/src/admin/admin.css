@@ -2077,6 +2077,14 @@
   max-height: 240px;
   overflow-y: auto;
 }
+#app-view #card-feature-flags .project-member-row,
+#app-view #card-feature-flags .project-member-result {
+  min-height: 36px;
+  padding: 3px 8px;
+}
+#app-view #card-feature-flags .project-member-result > .inbox-avatar {
+  display: none;
+}
 #app-view #view-governance .sv-customize .body label:not(.setting-toggle) {
   font-size: var(--font-13);
   font-weight: 400;
