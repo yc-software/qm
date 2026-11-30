@@ -1,5 +1,6 @@
 import { appState } from "./shell-state.ts";
 import { appEditSlug } from "../../chassis/src/app-edit.ts";
+import { SURFACE_BRIEFING_STATE_MAX } from "../../chassis/src/client-surface.ts";
 
 interface Drawer {
   slug: string;
@@ -36,7 +37,7 @@ export function appPageTurnFields(threadRef: string): Record<string, unknown> {
     surfaceBriefing: {
       name: "App drawer",
       instructions: "The person has this app open beside the chat; this is the page it is showing.",
-      state: `Page: ${page.url}${page.title ? `\nTitle: ${page.title}` : ""}`.slice(0, 20_000),
+      state: `Page: ${page.url}${page.title ? `\nTitle: ${page.title}` : ""}`.slice(0, SURFACE_BRIEFING_STATE_MAX),
     },
   };
 }
