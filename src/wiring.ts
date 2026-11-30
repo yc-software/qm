@@ -153,7 +153,7 @@ import { createPostgresEnvironmentStore } from "./environments/environment-store
 import { createIdempotencyStore, type IdempotencyRecord } from "./idempotency/idempotency-store.ts";
 import { createScheduler, type Scheduler } from "./cron/scheduler.ts";
 import { createPgBossCronQueue } from "./cron/job-queue.ts";
-import { createWebhookStore, type WebhookHistory } from "./webhooks/webhook-store.ts";
+import { createWebhookStore, type WebhookFire, type WebhookHistory } from "./webhooks/webhook-store.ts";
 import { createWebhookReceiver, type WebhookReceiver } from "./webhooks/webhook-receiver.ts";
 import { createDeployStore, deployTouchDebounceMs, type PublishedApp, type AppDraft } from "./deploy/deploy-store.ts";
 import { viewerIdentityKey } from "./deploy/access-token.ts";
@@ -1997,6 +1997,7 @@ export function buildApp(
   const webhooks = createWebhookStore(
     artifactMap<Webhook>("webhooks", ["ownerScopeId"]),
     artifactMap<WebhookHistory>("webhook_history"),
+    artifactMap<WebhookFire>("webhook_fires"),
   );
   const approvals = createApprovalStore(
     artifactMap<PendingApprovalRecord>("approvals", ["sessionId", "cardTo"]),
@@ -2747,6 +2748,17 @@ export function buildApp(
     crons,
     scheduler: { notifyChanged: (id) => scheduler.notifyChanged(id) },
   });
+  const webhookReceiver = createWebhookReceiver({
+    webhooks,
+    advisoryLock,
+    deliveries,
+    idempotency,
+    identity,
+    run: runTriggered,
+    directory,
+    currentScopeMembers,
+    resolveRecipient,
+  });
   const scheduler = createScheduler({
     admittedWork,
     skipFire: async (cron) => (await memoryTidy.skipFire(cron)) ?? suggestedActivities.skipFire(cron),
@@ -2759,6 +2771,7 @@ export function buildApp(
     ...triggerDeps,
     leaderLease,
     fireLoop: (loopId, fireKey, cronId) => loopFire.fire(loopId, fireKey, cronId),
+    redriveTriggerFires: (now) => webhookReceiver.redrive(now),
     jobQueue: createPgBossCronQueue(databaseUrl, undefined, config.cronFireConcurrency),
     sweepAsks: async (now) => {
       if (!ingressMaintenance)
@@ -2804,16 +2817,6 @@ export function buildApp(
     fetcher: skillFetcher,
     reconcile: (id) => app.syncSkillPack(id),
     leaderLease,
-  });
-  const webhookReceiver = createWebhookReceiver({
-    webhooks,
-    deliveries,
-    idempotency,
-    identity,
-    run: runTriggered,
-    directory,
-    currentScopeMembers,
-    resolveRecipient,
   });
   const deploymentKey = config.backgroundDeploymentId ?? config.buildSha;
   const instanceRegistry: InstanceRegistry =
