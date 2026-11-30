@@ -83,6 +83,18 @@ export interface PersonaService {
   ): Promise<PersonaForTurn | string | null>;
 }
 
+export async function unsharedAppRefusal(
+  personas: Pick<PersonaService, "role"> | undefined,
+  turn: { surface?: string; personaId?: string },
+  actorId: string,
+  contextScope: ScopeId,
+) {
+  if (turn.surface !== "slack" || !turn.personaId) return undefined;
+  if (!personas || (await personas.role(actorId, turn.personaId, contextScope))) return undefined;
+  const reason = "I'm not shared with you, so I can't answer. One of my owners can give you access.";
+  return { status: "refused" as const, refusalKind: "persona_access" as const, reason };
+}
+
 const PERSONAS_HINT =
   "A persona changes your name, icon and instructions. Anyone can give one conversation a persona; an owner can pin one in a channel or group so every conversation there wears it (personas in /v1/apis).";
 
@@ -120,20 +132,20 @@ export function createPersonaService(deps: {
   const { store } = deps;
   const enabledFor = (principalId: string) => deps.flags.enabled("personas", scopeId("personal", principalId));
 
-  async function granteeScopes(principalId: string, contextScope?: ScopeId, tenant?: Tenant): Promise<ScopeId[]> {
-    tenant ??= ambientTenant();
+  async function granteeScopes(principalId: string, contextScope?: ScopeId, tenant = ambientTenant(), id?: string) {
     const teams = (await deps.teams?.forTurn(tenant, "", [principalId])) ?? [];
     return [
       ...personIds(principalId).map((id) => scopeId("personal", id)),
       deps.orgScope,
       ...teams.map((team) => scopeId("team", team.id)),
-      ...(await deps.memberOf(principalId, await store.sharedGrantees(tenant))),
+      ...(await deps.memberOf(principalId, await store.sharedGrantees(tenant, id))),
       ...(isSharedScope(contextScope) ? [contextScope!] : []),
     ];
   }
 
   async function role(principalId: string, personaId: string, contextScope?: ScopeId) {
-    return (await store.roles(await granteeScopes(principalId, contextScope), personaId)).get(personaId) ?? null;
+    const grantees = await granteeScopes(principalId, contextScope, undefined, personaId);
+    return (await store.roles(grantees, personaId)).get(personaId) ?? null;
   }
 
   async function guarded<T>(
@@ -193,11 +205,8 @@ export function createPersonaService(deps: {
       return { status: "ok", value: await store.listFor(await granteeScopes(principalId)) };
     },
     async summaries(tenant, principalId, contextScope) {
-      const [enabled, grantees] = await Promise.all([
-        enabledFor(principalId),
-        granteeScopes(principalId, contextScope, tenant),
-      ]);
-      return enabled ? store.summariesFor(tenant, grantees) : [];
+      if (!(await enabledFor(principalId))) return [];
+      return store.summariesFor(tenant, await granteeScopes(principalId, contextScope, tenant));
     },
     detail(principalId, id) {
       return guarded<PersonaDetail>(principalId, id, "read", async (persona, held) => {
