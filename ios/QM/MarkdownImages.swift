@@ -210,7 +210,8 @@ struct DraftImageThumbnail: View {
     self.account = account
     // The thumbnail decoded while the photo was uploading, so the tile doesn't blank out
     // when the upload lands.
-    _image = State(initialValue: attachment.localSHA.flatMap { InlineImageCache.image(Self.key($0)) })
+    _image = State(
+      initialValue: attachment.localSHA.flatMap { InlineImageCache.image(Self.key($0)) })
   }
 
   nonisolated static func key(_ sha: String) -> String { "draft|\(sha)#\(maximumPixels)" }
