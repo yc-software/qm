@@ -94,6 +94,26 @@ test("MCP recall returns one row per line of the provider's answer", async () =>
   );
 });
 
+test("a lookup that changes the brain's tool list is listed on the next read", async () => {
+  const whois = { name: "whois", description: "", inputSchema: {}, annotations: { readOnlyHint: true } };
+  const timeline = { ...whois, name: "timeline" };
+  let lists = 0;
+  const brain: McpClient = {
+    listTools: async () => ({ tools: lists++ ? [whois, timeline] : [whois] }),
+    callTool: async () => ({ content: [{ type: "text", text: "ok" }], toolsChanged: true }),
+  };
+  const memory = createMcpMemoryProvider({
+    read: { client: brain, tool: "memory_recall", timeoutMs: 100 },
+    attestActor: true,
+  });
+  const scope = personalScope("U1");
+  const names = async () =>
+    (await memory.lookupTools!(scope, { actorId: "U1", audienceScopeId: scope })).map((tool) => tool.name);
+  assert.deepEqual(await names(), ["whois"]);
+  await memory.lookup!(scope, "whois", {}, { actorId: "U1", context: "conversation" }, { audienceScopeId: scope });
+  assert.deepEqual(await names(), ["whois", "timeline"]);
+});
+
 test("a write that carries no member is not sent to an attested provider", async () => {
   const calls: Array<{ tool: string; args: Record<string, unknown> }> = [];
   const memory = createRoutedMemoryService({

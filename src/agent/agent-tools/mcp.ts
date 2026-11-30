@@ -3,13 +3,13 @@ import { Type } from "typebox";
 import { deferredMcpTools, mcpToolDescription, searchMcpTools, visibleMcpTools } from "../deferred-tools.ts";
 import { errMessage } from "../../util/errors.ts";
 import { isObj } from "../../util/objects.ts";
+import type { McpToolDescriptor } from "../../mcp/mcp-tool-service.ts";
 import { text, type ToolKit } from "./kit.ts";
 import { withToolApprovalGate } from "./wrappers.ts";
 
 export function mcpTools(kit: ToolKit, nativeNames: Set<string>) {
   const { ref, opts, recordCall, recordResult, recordExternalResult } = kit;
-  const mcpDefs = visibleMcpTools(opts?.mcpTools, opts?.readOnly);
-  const mcpCandidates = mcpDefs.map((d) => ({
+  const candidate = (d: McpToolDescriptor) => ({
     ...defineTool({
       name: d.name,
       label: d.name,
@@ -24,6 +24,7 @@ export function mcpTools(kit: ToolKit, nativeNames: Set<string>) {
           const out = d.brain
             ? await tc.lookupBrain(d.serverId, d.remoteName, args)
             : await tc.callMcpTool(d.name, args, ref.approvedToolCalls?.get(callId));
+          stale = true;
           return recordExternalResult(
             callId,
             { tool: d.name, mcpServer: d.serverId },
@@ -47,7 +48,7 @@ export function mcpTools(kit: ToolKit, nativeNames: Set<string>) {
           return tc.mcpToolNeedsApproval(d.name, (isObj(params) ? params : {}) as Record<string, unknown>);
         }
       : d.needsApproval === true,
-  }));
+  });
   const toolSearch = defineTool({
     name: "tool_search",
     label: "tool_search",
@@ -58,6 +59,7 @@ export function mcpTools(kit: ToolKit, nativeNames: Set<string>) {
     }),
     async execute(callId, params) {
       await recordCall(callId, { tool: "tool_search", query: params.query });
+      const { searchable } = await latest();
       return recordResult(callId, { tool: "tool_search" }, text(searchMcpTools(searchable, params.query)));
     },
   });
@@ -73,10 +75,9 @@ export function mcpTools(kit: ToolKit, nativeNames: Set<string>) {
       ),
     }),
     async execute(callId, params, ...rest) {
-      const target =
-        params.server === undefined
-          ? callableTools.get(params.tool)
-          : toolsByServer.get(params.server)?.get(params.tool);
+      const find = ({ callable, byServer }: ConnectorIndex) =>
+        params.server === undefined ? callable.get(params.tool) : byServer.get(params.server)?.get(params.tool);
+      const target = find(connectors) ?? find(await latest());
       if (target) return target.execute(callId, params.args ?? {}, ...rest);
       const named = params.server === undefined ? `"${params.tool}"` : `"${params.tool}" on server "${params.server}"`;
       await recordCall(callId, {
@@ -94,26 +95,38 @@ export function mcpTools(kit: ToolKit, nativeNames: Set<string>) {
     },
   });
 
-  const searchable = deferredMcpTools(opts?.mcpTools, opts?.readOnly);
-  const deferredNames = new Set(searchable.map((d) => d.name));
-  const inlineTools = mcpCandidates.filter((t) => {
-    if (deferredNames.has(t.name)) return false;
-    if (!nativeNames.has(t.name)) return true;
-    console.warn(`[mcp] ${t.name} is hidden because a built-in tool has the same name`);
-    return false;
-  });
+  const deferredNames = new Set(deferredMcpTools(opts?.mcpTools, opts?.readOnly).map((d) => d.name));
+  const inlineTools = visibleMcpTools(opts?.mcpTools, opts?.readOnly)
+    .map(candidate)
+    .filter((t) => {
+      if (deferredNames.has(t.name)) return false;
+      if (!nativeNames.has(t.name)) return true;
+      console.warn(`[mcp] ${t.name} is hidden because a built-in tool has the same name`);
+      return false;
+    });
   const inline = new Set(inlineTools.map((t) => t.name));
-  const callableTools = new Map(
-    mcpCandidates
-      .filter((t) => deferredNames.has(t.name) || inline.has(t.name))
-      .map((t) => [t.name, withToolApprovalGate(t, kit)]),
-  );
-  const toolsByServer = new Map<string, Map<string, ToolDefinition>>();
-  for (const d of searchable)
-    toolsByServer.set(
-      d.serverId,
-      (toolsByServer.get(d.serverId) ?? new Map()).set(d.remoteName, callableTools.get(d.name)!),
+  const index = (defs: McpToolDescriptor[] | undefined) => {
+    const searchable = deferredMcpTools(defs, opts?.readOnly);
+    const deferred = new Set(searchable.map((d) => d.name));
+    const callable = new Map(
+      visibleMcpTools(defs, opts?.readOnly)
+        .map(candidate)
+        .filter((t) => deferred.has(t.name) || inline.has(t.name))
+        .map((t) => [t.name, withToolApprovalGate(t, kit)]),
     );
-  const connectorTools: ToolDefinition[] = searchable.length ? [toolSearch, mcpCall] : [];
+    const byServer = new Map<string, Map<string, ToolDefinition>>();
+    for (const d of searchable)
+      byServer.set(d.serverId, (byServer.get(d.serverId) ?? new Map()).set(d.remoteName, callable.get(d.name)!));
+    return { searchable, callable, byServer };
+  };
+  type ConnectorIndex = ReturnType<typeof index>;
+  let connectors = index(opts?.mcpTools);
+  let stale = false;
+  const latest = async () => {
+    if (!stale) return connectors;
+    stale = false;
+    return (connectors = index((await ref.current?.mcpTools()) ?? opts?.mcpTools));
+  };
+  const connectorTools: ToolDefinition[] = connectors.searchable.length ? [toolSearch, mcpCall] : [];
   return { inline, inlineTools, connectorTools };
 }

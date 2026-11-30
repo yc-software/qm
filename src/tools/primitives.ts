@@ -77,7 +77,7 @@ import {
   type MemoryWrite,
   type OutcomeReport,
 } from "../memory/provider-outcome.ts";
-import type { McpToolService } from "../mcp/mcp-tool-service.ts";
+import type { McpToolDescriptor, McpToolService } from "../mcp/mcp-tool-service.ts";
 import type {
   ControlService,
   CronCreateRequest,
@@ -262,6 +262,7 @@ export interface ToolContext extends SurfaceToolDeps {
   history(q: string, limit?: number): Promise<string[]>;
   historyOpen(seq: number): Promise<string | null>;
   callMcpTool(name: string, args: Record<string, unknown>, approval?: string): Promise<string>;
+  mcpTools(): Promise<McpToolDescriptor[] | undefined>;
   lookupBrain(brain: string, tool: string, args: Record<string, unknown>): Promise<string>;
   mcpToolNeedsApproval(name: string, args: Record<string, unknown>): Promise<boolean>;
   awaitClientResult(
@@ -527,6 +528,7 @@ export interface ToolContextDeps {
   memoryScopeId?: ScopeId;
   memoryAccess?: { write?: ScopeId; read: ScopeId[]; notebookOnly?: true };
   mcp?: McpToolService;
+  mcpTools?: () => Promise<McpToolDescriptor[] | undefined>;
   audienceScopeId?: ScopeId;
   actAsActor?: boolean;
   sessionHistory?: {
@@ -1266,6 +1268,10 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         actAsActor: deps.actAsActor,
         botActor: deps.botActor,
       });
+    },
+
+    async mcpTools(): Promise<McpToolDescriptor[] | undefined> {
+      return deps.mcpTools?.();
     },
 
     async lookupBrain(brain: string, tool: string, args: Record<string, unknown>): Promise<string> {

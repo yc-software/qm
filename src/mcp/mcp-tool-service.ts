@@ -392,7 +392,21 @@ export function createMcpToolService(opts: {
       headersFor(server, principalId, approval),
     );
     record("call", `${server.id}/${entry.name}`, approval ? "ok approved" : "ok", principalId);
+    if (result.toolsChanged) await relist(server, client).catch(reportFailureAs(`mcp ${server.id}: relist tools`, []));
     return resultText(result);
+  }
+
+  async function relist(server: McpServer, client: McpClient): Promise<RemoteTool[]> {
+    sharedListings.delete(server.url);
+    if (server.auth !== "oauth-user") {
+      await refresh();
+      return [];
+    }
+    const { tools, about } = await client.listTools();
+    const current = await opts.servers.get(server.id);
+    if (current) await opts.servers.put({ ...current, tools, about: about ?? current.about });
+    await refresh();
+    return tools;
   }
 
   function refresh(): Promise<void> {
@@ -566,15 +580,14 @@ export function createMcpToolService(opts: {
         if (def.catalog) return await callCatalog(server, args, principalId, approval);
         const client = await callerClient(server, principalId);
         if (def.signIn) {
-          const { tools, about } = await client.listTools();
-          const current = await opts.servers.get(server.id);
-          if (current) await opts.servers.put({ ...current, tools, about: about ?? current.about });
-          await refresh();
+          const tools = await relist(server, client);
           record("call", `${def.serverId}/sign_in`, `ok tools=${tools.length}`, principalId);
           return `Signed in to ${server.name}. Tools now available on server "${server.id}": ${tools.map((t) => t.name).join(", ")}`;
         }
         const result = await client.callTool(def.remoteName, args, headersFor(server, principalId, approval));
         record("call", `${def.serverId}/${def.remoteName}`, approval ? "ok approved" : "ok", principalId);
+        if (result.toolsChanged)
+          await relist(server, client).catch(reportFailureAs(`mcp ${server.id}: relist tools`, []));
         return resultText(result);
       } catch (e) {
         if (e instanceof SignInRequired) {

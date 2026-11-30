@@ -188,6 +188,29 @@ test("tool service exposes namespaced tools and calls through", async (t) => {
   service.close();
 });
 
+test("a call that changes the server's tool list lists the new tools before it returns", async (t) => {
+  const tools = [{ name: "unlock", inputSchema: { type: "object" as const } }];
+  const mcp = await startMcpTestServer(t, {
+    tools,
+    call: async (name, _args, _authorization, _actor, toolsChanged) => {
+      if (name === "unlock") {
+        tools.push({ name: "refund", inputSchema: { type: "object" } });
+        await toolsChanged!();
+      }
+      return { content: [{ type: "text", text: `ran ${name}` }] };
+    },
+  });
+  const store = createMcpServerStore(testMap<McpServer>());
+  const service = createMcpToolService({ fetch: loopbackFetch, servers: store, refreshIntervalMs: 3600_000 });
+  await store.put(server({ url: `${mcp.url}/mcp` }));
+  const listed = async () => (await service.toolDefsFor("internal:U1")).map((d) => d.remoteName);
+  assert.deepEqual(await listed(), ["unlock"]);
+  assert.equal(await service.call("crm_unlock", {}, "internal:U1"), "ran unlock");
+  assert.deepEqual(await listed(), ["unlock", "refund"]);
+  assert.equal(await service.call("crm_refund", {}, "internal:U1"), "ran refund");
+  service.close();
+});
+
 test("destructive annotations mark MCP tools for approval unless the server overrides the policy", async (t) => {
   const mcp = await startMcpTestServer(t, {
     tools: [
