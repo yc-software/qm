@@ -191,9 +191,9 @@ export function createTurnMethods(
           : undefined;
       if (
         ownApp &&
+        deps.personas &&
         !req.approval &&
-        typeof (await deps.personas?.forTurn(ownApp, actor.id, conversationScope(req.conversation, actor.id), true)) ===
-          "string"
+        !(await deps.personas.role(actor.id, ownApp, conversationScope(req.conversation, actor.id), true))
       )
         return { status: "refused", refusalKind: "persona_access", reason: PERSONA_NOT_SHARED };
       const project = access.project;

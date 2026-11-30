@@ -46,7 +46,7 @@ export interface PersonaForTurn {
 export interface PersonaService {
   enabledFor(principalId: string): Promise<boolean>;
   roles(principalId: string): Promise<Map<string, PersonaRole>>;
-  role(principalId: string, personaId: string, contextScope?: ScopeId): Promise<PersonaRole | null>;
+  role(principalId: string, personaId: string, contextScope?: ScopeId, ownApp?: boolean): Promise<PersonaRole | null>;
   get(id: string): Promise<Persona | null>;
   list(principalId: string): Promise<PersonaResult<PersonaView[]>>;
   summaries(tenant: Tenant, principalId: string, contextScope?: ScopeId): Promise<PersonaSummary[]>;
