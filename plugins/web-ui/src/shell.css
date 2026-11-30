@@ -452,7 +452,8 @@ html:not([data-qm-desktop="darwin"]) .layout.sidebar-closed .history-nav {
 .send-btn.fire-btn:hover:not(:disabled) {
   filter: brightness(1.07);
 }
-.session-fork-badge.fire-badge {
+.session-fork-badge.fire-badge,
+.session-fork-badge.fire-badge:hover:not(:disabled) {
   cursor: default;
   color: var(--fire);
   border-color: color-mix(in srgb, var(--fire) 35%, var(--border));
