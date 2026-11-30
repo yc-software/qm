@@ -108,6 +108,16 @@ export function createPostgresDirectoryStore(connectionString: string): Director
     );
   }
 
+  async function rosterPrincipalIds(kind: "channel" | "group", id: string): Promise<string[]> {
+    const rows = await q(
+      kind === "channel"
+        ? "SELECT principal_id FROM directory_channel_members WHERE org_id = $1 AND channel_id = $2 ORDER BY principal_id"
+        : "SELECT principal_id FROM directory_group_members WHERE org_id = $1 AND group_id = $2 ORDER BY principal_id",
+      [orgId, id],
+    );
+    return rows.map((row) => row.principal_id as string);
+  }
+
   async function groupMemberships(
     groupIds: readonly string[],
     principalId: string,
@@ -269,22 +279,10 @@ export function createPostgresDirectoryStore(connectionString: string): Director
         channelId,
       ]);
       if (known[0]?.roster_known !== true) return undefined;
-      const rows = await q(
-        "SELECT principal_id FROM directory_channel_members WHERE org_id = $1 AND channel_id = $2 ORDER BY principal_id",
-        [orgId, channelId],
-      );
-      return rows.map((row) => row.principal_id as string);
+      return rosterPrincipalIds("channel", channelId);
     },
 
-    async rosterPrincipalIds(kind, id) {
-      const rows = await q(
-        kind === "channel"
-          ? "SELECT principal_id FROM directory_channel_members WHERE org_id = $1 AND channel_id = $2"
-          : "SELECT principal_id FROM directory_group_members WHERE org_id = $1 AND group_id = $2",
-        [orgId, id],
-      );
-      return rows.map((row) => row.principal_id as string);
-    },
+    rosterPrincipalIds,
 
     async channelMembership(channelId, principalId) {
       return (await channelMemberships([channelId], principalId)).get(channelId)?.membership;
