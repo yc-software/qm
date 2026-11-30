@@ -1,10 +1,8 @@
 import { reportHandledError } from "./browser-errors.ts";
+import { errMessage } from "../../chassis/src/errors.ts";
 import { activityItems, type RunActivityEntry } from "./items.ts";
 
 const APP_PAGE_TOOL = "ui__app_page";
-const SNAPSHOT_TIMEOUT_MS = 15_000;
-const MAX_URL = 2_000;
-const MAX_TITLE = 200;
 
 interface AppPage {
   url: string;
@@ -28,7 +26,7 @@ const appPageTool = {
     type: "object",
     properties: {
       selector: { type: "string", description: "CSS selector of one element to capture instead of the whole page." },
-      html: { type: "boolean", description: "Also return the HTML (cut at 60,000 characters)." },
+      html: { type: "boolean", description: "Also return the HTML." },
       screenshot: {
         type: "boolean",
         description: "Also return a screenshot rendered from the page's DOM (not a pixel capture of the screen).",
@@ -42,7 +40,7 @@ let drawer: Drawer | null = null;
 const waiting = new Map<string, (snapshot: Snapshot) => void>();
 const answered = new Set<string>();
 
-function fromApp(origin: string, slug: string): boolean {
+export function fromAppOrigin(origin: string, slug: string): boolean {
   try {
     return new URL(origin).hostname.startsWith(`${slug}.`);
   } catch {
@@ -50,53 +48,35 @@ function fromApp(origin: string, slug: string): boolean {
   }
 }
 
-function pageOf(data: { url?: unknown; title?: unknown }): AppPage | null {
-  if (typeof data.url !== "string" || !data.url.startsWith("/")) return null;
-  return {
-    url: data.url.slice(0, MAX_URL),
-    title: typeof data.title === "string" ? data.title.slice(0, MAX_TITLE) : "",
-  };
-}
-
 export function watchAppPage(slug: string): void {
   if (window.parent === window) return;
   const current: Drawer = { slug, shell: false, page: null };
   drawer = current;
   window.addEventListener("message", (event) => {
-    if (drawer !== current || event.source !== window.parent || !fromApp(event.origin, slug)) return;
+    if (drawer !== current || event.source !== window.parent || !fromAppOrigin(event.origin, slug)) return;
     const data = event.data as { type?: unknown; id?: unknown; snapshot?: unknown; url?: unknown; title?: unknown };
-    if (data?.type === "qm:app-page") {
+    if (data?.type === "qm:app-page" && typeof data.url === "string") {
       current.shell = true;
-      current.page = pageOf(data) ?? current.page;
+      current.page = { url: data.url, title: typeof data.title === "string" ? data.title : "" };
     }
     if (data?.type === "qm:app-snapshot" && typeof data.id === "string") {
       const snapshot = data.snapshot && typeof data.snapshot === "object" ? (data.snapshot as Snapshot) : {};
       waiting.get(data.id)?.(snapshot);
+      waiting.delete(data.id);
     }
   });
   window.parent.postMessage({ type: "qm:app-page-request" }, "*");
 }
 
-function ownThread(threadRef: string): Drawer | null {
-  return drawer && threadRef.endsWith(`:app-edit:${drawer.slug}`) ? drawer : null;
-}
-
 export function appPageTurnFields(threadRef: string): Record<string, unknown> {
-  const own = ownThread(threadRef);
-  if (!own?.shell) return {};
-  return { clientTools: [appPageTool], ...(own.page ? { appPage: own.page } : {}) };
+  if (!drawer?.shell || !threadRef.endsWith(`:app-edit:${drawer.slug}`)) return {};
+  return { clientTools: [appPageTool], ...(drawer.page ? { appPage: drawer.page } : {}) };
 }
 
 function requestSnapshot(args: Record<string, unknown>): Promise<Snapshot> {
   const id = crypto.randomUUID();
   return new Promise<Snapshot>((resolve) => {
-    const timer = setTimeout(() => done({ error: "the app tab did not answer" }), SNAPSHOT_TIMEOUT_MS);
-    const done = (snapshot: Snapshot): void => {
-      clearTimeout(timer);
-      waiting.delete(id);
-      resolve(snapshot);
-    };
-    waiting.set(id, done);
+    waiting.set(id, resolve);
     window.parent.postMessage(
       {
         type: "qm:app-snapshot-request",
@@ -139,6 +119,7 @@ export function answerAppPageCalls(
   post: (path: string, body: unknown) => Promise<unknown>,
 ): void {
   if (!drawer?.shell || !runId) return;
+  const path = `/api/runs/${encodeURIComponent(runId)}/signal`;
   const items = activityItems(activity);
   for (const item of items) {
     if (item.kind !== "ToolCall" || item.tool !== APP_PAGE_TOOL || answered.has(item.callId)) continue;
@@ -146,14 +127,14 @@ export function answerAppPageCalls(
     if (items.some((other) => other.kind === "ToolResult" && other.callId === item.callId)) continue;
     const args =
       item.body.args && typeof item.body.args === "object" ? (item.body.args as Record<string, unknown>) : {};
+    const answer = (result: ClientResult) => post(path, { kind: "client_result", callId: item.callId, result });
     void requestSnapshot(args)
       .then((snapshot) =>
-        post(`/api/runs/${encodeURIComponent(runId)}/signal`, {
-          kind: "client_result",
-          callId: item.callId,
-          result: appPageResult(snapshot),
+        answer(appPageResult(snapshot)).catch((error: unknown) => {
+          reportHandledError("app_page_deliver", error);
+          return answer({ content: `the page snapshot could not be delivered: ${errMessage(error)}`, isError: true });
         }),
       )
-      .catch((error: unknown) => reportHandledError("app_page_answer", error));
+      .catch((error: unknown) => reportHandledError("app_page_deliver", error));
   }
 }

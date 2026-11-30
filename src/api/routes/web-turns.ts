@@ -117,18 +117,10 @@ interface AppPage {
   title: string;
 }
 
-function oneLine(raw: string, max: number): string {
-  return raw
-    .replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ")
-    .trim()
-    .slice(0, max);
-}
-
 function appPageOf(raw: unknown): AppPage | undefined {
-  if (!isObj(raw) || typeof raw.url !== "string") return undefined;
-  const url = oneLine(raw.url, APP_PAGE_URL_MAX);
-  if (!url.startsWith("/") || url.startsWith("//")) return undefined;
-  return { url, title: typeof raw.title === "string" ? oneLine(raw.title, APP_PAGE_TITLE_MAX) : "" };
+  if (!isObj(raw) || typeof raw.url !== "string" || !raw.url.startsWith("/")) return undefined;
+  const title = typeof raw.title === "string" ? raw.title.trim().slice(0, APP_PAGE_TITLE_MAX) : "";
+  return { url: raw.url.slice(0, APP_PAGE_URL_MAX), title };
 }
 
 function declaresAppPageTool(raw: unknown): boolean {

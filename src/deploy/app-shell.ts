@@ -226,7 +226,7 @@ ${SHARE_JS}
     try {
       const loc = app.contentWindow.location;
       if (loc.href === "about:blank") return null;
-      return { url: (loc.pathname + loc.search + loc.hash).slice(0, 2000), title: String(app.contentDocument?.title || "").slice(0, 200) };
+      return { url: loc.pathname + loc.search + loc.hash, title: app.contentDocument?.title || "" };
     } catch { return null; }
   };
   let toldPage = "";
@@ -251,20 +251,15 @@ ${SHARE_JS}
     const page = appPage();
     const doc = app.contentDocument;
     if (!page || !doc?.documentElement) return { error: "the app page has not loaded" };
-    const selector = typeof request.selector === "string" && request.selector.trim() ? request.selector.trim().slice(0, 500) : null;
+    const selector = typeof request.selector === "string" && request.selector.trim() ? request.selector.trim() : null;
     let target;
     try { target = selector ? doc.querySelector(selector) : doc.documentElement; }
     catch { return { ...page, error: "invalid selector " + JSON.stringify(selector) }; }
     const win = app.contentWindow;
     const snapshot = { ...page, viewport: { width: win.innerWidth, height: win.innerHeight }, scroll: { x: Math.round(win.scrollX), y: Math.round(win.scrollY) }, selector, found: Boolean(target) };
     if (!target) return snapshot;
-    const text = String(target.innerText ?? target.textContent ?? "");
-    snapshot.text = text.slice(0, 20000);
-    if (text.length > 20000) snapshot.textTruncated = true;
-    if (request.html === true) {
-      snapshot.html = target.outerHTML.slice(0, 60000);
-      if (target.outerHTML.length > 60000) snapshot.htmlTruncated = true;
-    }
+    snapshot.text = target.innerText ?? target.textContent ?? "";
+    if (request.html === true) snapshot.html = target.outerHTML;
     if (request.screenshot === true) {
       try { snapshot.screenshot = await (await loadSnapshotter())(target); }
       catch (error) { snapshot.screenshot = { error: String(error?.message || error) }; }

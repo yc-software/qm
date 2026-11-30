@@ -5,6 +5,7 @@ import type { ConvCtx, Conversation } from "./conv-types.ts";
 import { appState } from "./shell-state.ts";
 import { icon } from "./icons.ts";
 import { reportHandledError } from "./browser-errors.ts";
+import { domScreenshot } from "./dom-screenshot.ts";
 import { errMessage, swallow } from "../../chassis/src/errors.ts";
 
 type Owner = Pick<ConvCtx, "chat" | "composer">;
@@ -55,7 +56,6 @@ declare global {
 }
 
 const SNAPSHOT_BUDGET_BYTES = 700_000;
-const SCREENSHOT_BUDGET_CHARS = 600_000;
 const HIDDEN_TAB_DELAY_MS = 1_500;
 const SENT_PREFIX = "[canvas] ";
 
@@ -419,19 +419,6 @@ function stylesheetText(): string {
   return out.join("\n");
 }
 
-async function screenshot(target: HTMLElement): Promise<{ dataUrl?: string; error?: string }> {
-  try {
-    const { toJpeg } = await import("html-to-image");
-    for (const quality of [0.7, 0.4]) {
-      const dataUrl = await toJpeg(target, { quality, pixelRatio: 1 });
-      if (dataUrl.length <= SCREENSHOT_BUDGET_CHARS) return { dataUrl };
-    }
-    return { error: "screenshot exceeded the size budget; narrow it with a selector" };
-  } catch (error) {
-    return { error: errMessage(error) };
-  }
-}
-
 function findTarget(selector: string | undefined): Element | null {
   return selector ? document.querySelector(selector) : document.documentElement;
 }
@@ -476,7 +463,7 @@ async function buildSnapshot(
   sessions: CoreSession[],
 ): Promise<Record<string, unknown>> {
   const target = findTarget(signal.selector);
-  const shot = signal.screenshot && target instanceof HTMLElement ? await screenshot(target) : undefined;
+  const shot = signal.screenshot && target instanceof HTMLElement ? await domScreenshot(target) : undefined;
   return fitSnapshot({
     url: location.href,
     title: document.title,
