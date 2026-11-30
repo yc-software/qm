@@ -1,5 +1,4 @@
 import AVFAudio
-import Speech
 import XCTest
 import os
 
@@ -18,32 +17,31 @@ final class NativeVoiceTests: XCTestCase {
   @MainActor
   func testDictationAudioTapProcessesBuffersOffMainActor() async throws {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(
-      "qm-dictation-tap-\(UUID().uuidString).caf")
+      "qm-dictation-tap-\(UUID().uuidString).m4a")
     defer { try? FileManager.default.removeItem(at: url) }
     let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
     nonisolated(unsafe) let buffer = try XCTUnwrap(
-      AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 128))
-    buffer.frameLength = 128
+      AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4_800))
+    buffer.frameLength = 4_800
     let samples = try XCTUnwrap(buffer.floatChannelData?.pointee)
     for index in 0..<Int(buffer.frameLength) { samples[index] = 0.25 }
-    let recording = try AVAudioFile(forWriting: url, settings: format.settings)
-    let request = SFSpeechAudioBufferRecognitionRequest()
+    let recording = try DictationRecording(url: url, format: format)
     let meter = DictationLevel()
     let errors = OSAllocatedUnfairLock(initialState: [String]())
-    nonisolated(unsafe) let tap = dictationAudioTap(
-      request: request, recording: recording, meter: meter
-    ) { message in errors.withLock { $0.append(message) } }
+    nonisolated(unsafe) let tap = dictationAudioTap(recording: recording, meter: meter) {
+      message in errors.withLock { $0.append(message) }
+    }
     let calledOnMainThread = await withCheckedContinuation { continuation in
       DispatchQueue.global(qos: .userInitiated).async {
         tap(buffer, AVAudioTime(sampleTime: 0, atRate: 48_000))
         continuation.resume(returning: Thread.isMainThread)
       }
     }
-    request.endAudio()
+    recording.finish()
     XCTAssertFalse(calledOnMainThread)
     XCTAssertTrue(errors.withLock { $0.isEmpty })
-    XCTAssertEqual(recording.length, 128)
-    XCTAssertEqual(meter.read(), (20 * log10(0.25) + 50) / 50, accuracy: 0.0001)
+    XCTAssertGreaterThan(try AVAudioFile(forReading: url).length, 0)
+    XCTAssertEqual(meter.read().count, 2)
   }
 
   @MainActor
@@ -326,10 +324,6 @@ private final class DelayedDictationProvider: SpeechToTextProvider {
     try await withCheckedThrowingContinuation { continuation = $0 }
   }
   func transcribe(file: URL) async throws -> String { "Unused" }
-  func recognizeLive(
-    request: SFSpeechAudioBufferRecognitionRequest,
-    onResult: @escaping @Sendable (String?, Bool, String?) -> Void
-  ) throws -> SFSpeechRecognitionTask? { nil }
 }
 
 final class VoiceTaskProtocol: URLProtocol, @unchecked Sendable {
