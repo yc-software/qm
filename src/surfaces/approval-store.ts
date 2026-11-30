@@ -17,6 +17,7 @@ export function createApprovalStore(
   routes: Readonly<Record<string, ApprovalCardRoute>>,
   automationRoute?: ApprovalCardRoute,
   unwatched: (sessionId: string) => Promise<boolean> = async () => false,
+  surface: (sessionId: string, principalId: string) => Promise<void> = async () => {},
 ) {
   async function routed(record: PendingApprovalRecord): Promise<Destination | undefined> {
     const req = record.request;
@@ -45,6 +46,8 @@ export function createApprovalStore(
     ...backing,
     async put(id: string, record: PendingApprovalRecord): Promise<void> {
       const homed = await withCardHome(record).catch(swallowAs("approvals: home card", record));
+      if (homed.cardTo)
+        await surface(record.sessionId, homed.cardTo).catch(swallowAs("approvals: surface session", undefined));
       await backing.put(id, homed);
       await deliver(id, homed).catch(swallowAs("approvals: enqueue delivery", undefined));
     },

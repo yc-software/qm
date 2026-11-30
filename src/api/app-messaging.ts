@@ -11,6 +11,7 @@ import { declineUnreachableApproval } from "../core/approval-requester.ts";
 import { tenantListeners } from "../tenants/cache.ts";
 import { adminCronHistoryUrl } from "../util/admin-links.ts";
 import { randomUUID } from "node:crypto";
+import { surfaceFiredSession } from "../sessions/session-syscalls.ts";
 import {
   reachEnqueue,
   withSlackUnfurlOption,
@@ -611,6 +612,8 @@ export function createMessagingMethods(
         }
         baseDestination = withThread(baseDestination, input.threadTs);
       }
+      if (input.sessionId && extra.recipient)
+        await surfaceFiredSession(deps.sessions, input.sessionId, extra.recipient.principalId);
       const sender = await deps.directory.get(input.senderId).catch(() => null);
       const { persona, project } = input.currentDestination ?? {};
       if (!input.react && !input.delete)
