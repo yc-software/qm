@@ -3,7 +3,17 @@ import { jsonbStringify, pgTextSafe } from "../util/text.ts";
 import type { GoalRecord } from "../agent/goal.ts";
 import type { GetItemsOptions, SessionStore, SessionWriter } from "./session-store.ts";
 import { DuplicateCallError, userMessagePreview } from "./session-store.ts";
-import { ITEM_COLUMNS, type Item, isUserItem, msOf, type NewItem, storedItem, TENANT, userTurn } from "./items.ts";
+import {
+  authoredUserTurn,
+  ITEM_COLUMNS,
+  type Item,
+  isUserItem,
+  msOf,
+  type NewItem,
+  storedItem,
+  TENANT,
+  userTurn,
+} from "./items.ts";
 
 function rowToGoal(r: Record<string, unknown>): GoalRecord {
   return {
@@ -82,6 +92,7 @@ export function createSessionItems(deps: {
   | "getItem"
   | "visibleItems"
   | "latestVisiblePromptAt"
+  | "recentPrompts"
 > {
   const { db, now } = deps;
   const { pool, q } = db;
@@ -378,5 +389,24 @@ export function createSessionItems(deps: {
     },
 
     visibleItems: (sessionId, principalId, opts) => readItems(sessionId, opts, principalId),
+
+    async recentPrompts(principalIds, limit) {
+      const rows = await q(
+        `SELECT COALESCE(i.body->>'display', i.text) AS text, reply.text AS replied_to
+           FROM items i
+           JOIN sessions s ON s.id = i.session_id AND s.origin = 'conversation'
+           LEFT JOIN LATERAL (
+             SELECT a.text FROM items a
+              WHERE a.tenant_id = i.tenant_id AND a.session_id = i.session_id AND a.kind = 'AgentMessage'
+                AND a.variant IS NULL AND a.hidden IS DISTINCT FROM true AND a.created_at < i.created_at
+              ORDER BY a.created_at DESC LIMIT 1
+           ) reply ON true
+          WHERE i.tenant_id = ${TENANT} AND i.author = ANY($1::text[]) AND ${authoredUserTurn("i")}
+            AND i.body->>'speakerId' = i.author AND i.hidden IS DISTINCT FROM true
+          ORDER BY i.created_at DESC LIMIT $2`,
+        [principalIds, limit],
+      );
+      return rows.map((r) => ({ text: String(r.text ?? ""), repliedTo: (r.replied_to as string | null) ?? null }));
+    },
   };
 }

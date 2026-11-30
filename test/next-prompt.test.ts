@@ -9,14 +9,21 @@ import { buildApp } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { scopeId } from "../src/types.ts";
+import { CHAT_VOICE_PROFILE_PROMPT } from "../src/agent/next-prompt-prompt.ts";
+import { CHAT_VOICE_PROFILE_NAME } from "../src/core/orchestrator/next-prompt.ts";
 
-test("next-prompt suggestions run only for people with the flag, on the session's latest reply", async () => {
+test("next-prompt suggestions run only for people with the flag, on the session's latest reply and their voice profile", async () => {
   const transcripts: string[] = [];
+  const samples: string[] = [];
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "ap-next-prompt-")) }), {
     agent: {
       ...createMockAgent(),
-      suggestNextPrompt: async (transcript: string) => {
-        transcripts.push(transcript);
+      suggestNextPrompt: async (system: string, input: string) => {
+        if (system === CHAT_VOICE_PROFILE_PROMPT) {
+          samples.push(input);
+          return "terse, lowercase";
+        }
+        transcripts.push(input);
         return "merge it";
       },
     },
@@ -25,6 +32,7 @@ test("next-prompt suggestions run only for people with the flag, on the session'
     surface: "test",
     actor: { externalId: "U1" },
     conversation: { kind: "dm", threadRef: "web:U1:next-prompt" },
+    origin: { kind: "human" },
     text: "Open the PR for the sidebar fix",
   });
   assert.equal(turn.status, "ok");
@@ -41,6 +49,14 @@ test("next-prompt suggestions run only for people with the flag, on the session'
     /^<conversation>\nUser:\nOpen the PR for the sidebar fix\n\nAssistant:\n[\s\S]+\n<\/conversation>$/,
   );
 
+  const profileFiles = () =>
+    built.files.listOwnedByScopes([scopeId("personal", "U1")], { name: CHAT_VOICE_PROFILE_NAME });
+  while ((await profileFiles()).files.length === 0) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(samples, ["Person: Open the PR for the sidebar fix"]);
+  await built.app.suggestNextPrompt(sessionId, "U1");
+  assert.ok(transcripts[1]!.startsWith("<voice-profile>\nterse, lowercase\n</voice-profile>\n\n<conversation>"));
+  assert.equal((await profileFiles()).files.length, 1);
+
   assert.equal(
     await built.app.suggestNextPrompt(sessionId, "stranger"),
     null,
@@ -53,8 +69,8 @@ test("a hidden wake that ends without a reply leaves the suggestion on the lates
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "ap-next-prompt-wake-")) }), {
     agent: {
       ...createMockAgent(),
-      suggestNextPrompt: async (transcript: string) => {
-        transcripts.push(transcript);
+      suggestNextPrompt: async (_system: string, input: string) => {
+        transcripts.push(input);
         return "merge it";
       },
     },
