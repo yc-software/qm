@@ -40,6 +40,18 @@ final class ChatModel {
   }
 
   private var presentationRevision = 0
+  /// Photos this device sent, by run, as the hashes of their local copies in picked order, so
+  /// the sent message shows them from disk instead of downloading them again.
+  private var sentPhotos: [String: [String?]] = [:] { didSet { presentationRevision += 1 } }
+
+  private func showingLocalPhotos(_ message: ChatMessage) -> ChatMessage {
+    guard message.role == "user", let runID = message.runID, let hashes = sentPhotos[runID],
+      hashes.count == message.files.count
+    else { return message }
+    var message = message
+    for index in message.files.indices { message.files[index].localSHA = hashes[index] }
+    return message
+  }
   @ObservationIgnored private var cachedPresentation: Presentation?
 
   private var presentation: Presentation {
@@ -53,7 +65,8 @@ final class ChatModel {
       + items).sorted { ($0.seq ?? Int.max) < ($1.seq ?? Int.max) }
     let messages = presentedChatMessages(
       transcriptEntries, runs: runPresentations, activeRunID: activeRunID,
-      queuedRunIDs: queuedRunIDs, liveActivity: liveActivity, surface: conversation.surface)
+      queuedRunIDs: queuedRunIDs, liveActivity: liveActivity, surface: conversation.surface
+    ).map(showingLocalPhotos)
     let live = activeRunID.map {
       NativeRunTimeline(
         activity: liveActivity, partial: partial, startOffset: streamStartOffset,
@@ -125,12 +138,33 @@ final class ChatModel {
   var attachments: [UploadAttachment] = []
   var uploading = false
   var uploadingName: String?
-  /// Photos picked but not yet uploaded. Each shows a placeholder tile until the photo is read
-  /// on the device, then its own thumbnail while the upload finishes.
-  var pendingImages: [PendingImage] = []
-  /// A message sent while its attachments were still uploading. It shows in the transcript
-  /// at once and goes to QM when the uploads land.
-  var outgoing: ChatMessage?
+  /// Picked items not yet uploaded. A photo shows a placeholder tile until it is read on the
+  /// device, then its own thumbnail while the upload finishes.
+  var pendingUploads: [PendingUpload] = []
+  /// A message sent while its photos were still uploading. It shows in the transcript at once
+  /// and goes to QM when the uploads land. Its photos are the uploaded ones plus those already
+  /// read on the device; one still being read joins it a moment later.
+  var queued: (text: String, createdAt: Double)?
+  var outgoing: ChatMessage? {
+    queued.map { queued in
+      let uploaded = attachments.map {
+        DeliveredFile(name: $0.name, artifactId: nil, localSHA: $0.localSHA)
+      }
+      let uploading = pendingUploads.compactMap { pending in
+        pending.sha.map { DeliveredFile(name: pending.name, artifactId: nil, localSHA: $0) }
+      }
+      return ChatMessage(
+        id: "outgoing", role: "user", text: queued.text, files: uploaded + uploading,
+        createdAt: queued.createdAt)
+    }
+  }
+  /// The draft's attachments show in the composer until the message holding them is sent.
+  var composerShowsAttachments: Bool {
+    queued == nil && (!attachments.isEmpty || !pendingUploads.isEmpty)
+  }
+  /// Sending ahead of the uploads is offered only when everything in flight is a photo, which
+  /// the sent message can show as a tile; other files keep send waiting for them.
+  var canSendBeforeUploadsLand: Bool { pendingUploads.allSatisfy(\.showsAsTile) }
   @ObservationIgnored var attachmentUploadTask: Task<Void, Never>?
   var partial = "" { didSet { streamChanged() } }
   private(set) var liveActivity: [Item] = [] {
@@ -487,26 +521,12 @@ final class ChatModel {
 
   /// Shows the draft in the transcript right away and sends it once the uploads land.
   func sendWhenUploadsFinish() {
-    guard outgoing == nil, uploading, conversation.canReply else { return }
-    let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-    for attachment in attachments {
-      if let sha = attachment.localSHA,
-        let thumbnail = InlineImageCache.image(DraftImageThumbnail.key(sha))
-      {
-        SentImageCache.store(thumbnail, name: attachment.name)
-      }
+    guard queued == nil, uploading, canSendBeforeUploadsLand, conversation.canReply else {
+      return
     }
-    for pending in pendingImages {
-      if let name = pending.name, let preview = pending.preview {
-        SentImageCache.store(preview, name: name)
-      }
-    }
-    let files =
-      attachments.map { DeliveredFile(name: $0.name, artifactId: nil) }
-      + pendingImages.map { DeliveredFile(name: $0.name ?? "Photo.jpg", artifactId: nil) }
-    outgoing = ChatMessage(
-      id: "outgoing", role: "user", text: text, files: files,
-      createdAt: Date().timeIntervalSince1970 * 1000)
+    queued = (
+      draft.trimmingCharacters(in: .whitespacesAndNewlines), Date().timeIntervalSince1970 * 1000
+    )
     draft = ""
   }
 
@@ -581,7 +601,6 @@ final class ChatModel {
         body.merge(runtime.turnOptions) { _, selected in selected }
       }
       pending = submission
-      await SentImageCache.store(staged, account: attachmentAccount)
       let result: Submission = try await client.fetch("api/turn", body: body)
       if result.runId == nil, result.status == "pending_approval" {
         approvals = result.pendingApprovals ?? approvals
@@ -600,7 +619,6 @@ final class ChatModel {
               createdAt: Date().timeIntervalSince1970 * 1000,
               attachments: accepted.attachments?.map { .init(name: $0.name) })
           }
-          outgoing = nil
         } else if !queue.inputs.contains(where: { $0.runId == id }) {
           let queued = QueuedInput(
             runId: id, text: accepted.text,
@@ -608,8 +626,11 @@ final class ChatModel {
           queue.apply(.init(runId: activeRunID, queued: queue.inputs + [queued]))
         }
       }
+      if let id = result.runId, staged.contains(where: { $0.localSHA != nil }) {
+        sentPhotos[id] = staged.map(\.localSHA)
+      }
       if override == nil { draft = "" }
-      outgoing = nil
+      queued = nil
       attachments = []
       pending = nil
       try drafts.write(.init(runtime: runtimeSelection))

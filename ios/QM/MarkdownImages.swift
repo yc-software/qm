@@ -51,29 +51,42 @@ struct WorkspaceMarkdownImage: View {
   let url: URL?
   let client: APIClient
   let files: [DeliveredFile]
+  /// The photo's content hash when this device holds its local copy (a draft, or a message
+  /// sent from here): it shows from disk instead of being downloaded.
+  let localSHA: String?
   let maximumPixels: Int
   let fill: Bool
+  @Environment(\.attachmentAccount) private var account
   @State private var image: CGImage?
+  /// False while `image` is only the small composer thumbnail standing in for the real one.
+  @State private var sharp = false
   @State private var error: String?
   @State private var showingPreview = false
   @State private var seen = false
 
   nonisolated init(
-    url: URL?, client: APIClient, files: [DeliveredFile], maximumPixels: Int = 1200,
-    fill: Bool = false
+    url: URL?, client: APIClient, files: [DeliveredFile], localSHA: String? = nil,
+    maximumPixels: Int = 1200, fill: Bool = false
   ) {
     self.url = url
     self.client = client
     self.files = files
+    self.localSHA = localSHA
     self.maximumPixels = maximumPixels
     self.fill = fill
-    if let url, let path = MarkdownImageResource.path(url, baseURL: client.baseURL, files: files) {
-      let key = InlineImageCache.key(
-        baseURL: client.baseURL, path: path, maximumPixels: maximumPixels)
-      _image = State(
-        initialValue: InlineImageCache.image(key)
-          ?? (files.count == 1 ? SentImageCache.image(named: files[0].name) : nil))
+    let downloaded = url.flatMap {
+      MarkdownImageResource.path($0, baseURL: client.baseURL, files: files)
+    }.flatMap {
+      InlineImageCache.image(
+        InlineImageCache.key(baseURL: client.baseURL, path: $0, maximumPixels: maximumPixels))
     }
+    let local = localSHA.flatMap {
+      InlineImageCache.image(LocalImage.key($0, maximumPixels: maximumPixels))
+    }
+    let sharpImage = downloaded ?? local
+    let thumbnail = localSHA.flatMap { InlineImageCache.image(DraftImageThumbnail.key($0)) }
+    _image = State(initialValue: sharpImage ?? thumbnail)
+    _sharp = State(initialValue: sharpImage != nil)
   }
 
   private var file: DeliveredFile? {
@@ -105,8 +118,9 @@ struct WorkspaceMarkdownImage: View {
           Label(error, systemImage: "photo.badge.exclamationmark").font(.callout)
           Text("Open image").font(.callout.weight(.medium)).underline()
         }
-      } else if let url,
-        MarkdownImageResource.path(url, baseURL: client.baseURL, files: files) != nil
+      } else if localSHA != nil
+        || url.flatMap({ MarkdownImageResource.path($0, baseURL: client.baseURL, files: files) })
+          != nil
       {
         NativeMarkdownImageLoading()
       } else if let url, ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
@@ -138,19 +152,31 @@ struct WorkspaceMarkdownImage: View {
     .onScrollVisibilityChange(threshold: 0.01) { visible in
       if visible { seen = true }
     }
-    .task(id: seen ? url : nil) {
-      guard seen, let url,
+    .task(id: seen ? [url?.absoluteString, localSHA] : nil) {
+      guard seen, !sharp else { return }
+      if let localSHA, let account {
+        do {
+          image = try await LocalImage.decode(
+            sha: localSHA, account: account, maximumPixels: maximumPixels)
+          sharp = true
+          return
+        } catch {
+          // The local copy is gone (pruned, or sent from another device): download it.
+          if Task.isCancelled { return }
+        }
+      }
+      guard let url,
         let path = MarkdownImageResource.path(url, baseURL: client.baseURL, files: files)
       else {
         return
       }
-      if image != nil { return }
       error = nil
       do {
         let decoded = try await InlineImageLoader.load(
           path: path, client: client, maximumPixels: maximumPixels)
         try Task.checkCancellation()
         image = decoded
+        sharp = true
       } catch {
         if !Task.isCancelled {
           if case QMError.rejected = error {
@@ -216,21 +242,15 @@ struct DraftImageThumbnail: View {
       initialValue: attachment.localSHA.flatMap { InlineImageCache.image(Self.key($0)) })
   }
 
-  nonisolated static func key(_ sha: String) -> String { "draft|\(sha)#\(maximumPixels)" }
+  nonisolated static func key(_ sha: String) -> String {
+    LocalImage.key(sha, maximumPixels: maximumPixels)
+  }
 
-  /// Decodes a picked photo's composer thumbnail off the main thread and keeps it for the
-  /// attachment it becomes. Returns nil for files that aren't decodable images.
+  /// Decodes a picked photo's composer thumbnail and keeps it for the attachment it becomes.
+  /// Returns nil for files that aren't decodable images.
   static func decode(_ prepared: PreparedAttachment) async -> CGImage? {
-    let worker = Task.detached(priority: .userInitiated) {
-      try withExtendedLifetime(prepared) {
-        let image = try MarkdownImageResource.thumbnail(
-          contentsOf: prepared.url, maximumPixels: maximumPixels)
-        InlineImageCache.store(image, key: key(prepared.sha))
-        return DecodedImage(image)
-      }
-    }
     do {
-      return try await worker.value.image
+      return try await LocalImage.decode(prepared, maximumPixels: maximumPixels)
     } catch {
       Log.images.failure("Decoding picked photo thumbnail", error)
       return nil
@@ -246,18 +266,9 @@ struct DraftImageThumbnail: View {
     }
     .task(id: attachment.localSHA) {
       guard image == nil, let sha = attachment.localSHA else { return }
-      let account = account
-      let worker = Task.detached(priority: .userInitiated) {
-        let prepared = try AttachmentCache.read(account: account, sha: sha)
-        return try withExtendedLifetime(prepared) {
-          let image = try MarkdownImageResource.thumbnail(
-            contentsOf: prepared.url, maximumPixels: Self.maximumPixels)
-          InlineImageCache.store(image, key: Self.key(sha))
-          return DecodedImage(image)
-        }
-      }
       do {
-        image = try await worker.value.image
+        image = try await LocalImage.decode(
+          sha: sha, account: account, maximumPixels: Self.maximumPixels)
       } catch {
         Log.images.failure("Loading draft thumbnail", error)
       }
@@ -265,59 +276,33 @@ struct DraftImageThumbnail: View {
   }
 }
 
-/// Photos this device just sent, decoded from the local copy, so the sent message shows them
-/// at once instead of waiting for the server to return the file and then downloading it.
-/// Keyed by file name and honoured only for a few minutes, so a later file that happens to
-/// share a name (two "Pasted image.png"s) can't borrow an older image for long.
-enum SentImageCache {
-  static let maximumPixels = 1200
-  static let lifetime: TimeInterval = 10 * 60
+/// Decodes the copy of a photo kept on this device (`AttachmentCache`) off the main thread, so
+/// drafts and messages this device sent show it without downloading it again.
+enum LocalImage {
+  static func key(_ sha: String, maximumPixels: Int) -> String { "local|\(sha)#\(maximumPixels)" }
 
-  private final class Entry: @unchecked Sendable {
-    let image: CGImage
-    let sentAt = Date()
-    init(_ image: CGImage) { self.image = image }
-  }
-
-  nonisolated(unsafe) private static let memory = NSCache<NSString, Entry>()
-
-  static func image(named name: String?) -> CGImage? {
-    guard let name, let entry = memory.object(forKey: name as NSString) else { return nil }
-    guard Date().timeIntervalSince(entry.sentAt) < lifetime else {
-      memory.removeObject(forKey: name as NSString)
-      return nil
-    }
-    return entry.image
-  }
-
-  /// Decodes the composer's image attachments from the local attachment cache, off the main
-  /// thread. Attachments that aren't images or have no local copy are skipped.
-  static func store(_ attachments: [UploadAttachment], account: String) async {
-    let images = attachments.filter { $0.mimetype.hasPrefix("image/") && $0.localSHA != nil }
-    guard !images.isEmpty else { return }
-    await Task.detached(priority: .userInitiated) {
-      for attachment in images {
-        guard let sha = attachment.localSHA else { continue }
-        do {
-          let prepared = try AttachmentCache.read(account: account, sha: sha)
-          let image = try withExtendedLifetime(prepared) {
-            try MarkdownImageResource.thumbnail(
-              contentsOf: prepared.url, maximumPixels: maximumPixels)
-          }
-          memory.setObject(Entry(image), forKey: attachment.name as NSString)
-        } catch {
-          Log.images.failure("Decoding sent photo", error)
-        }
+  static func decode(_ prepared: PreparedAttachment, maximumPixels: Int) async throws -> CGImage {
+    try await Task.detached(priority: .userInitiated) {
+      try withExtendedLifetime(prepared) {
+        let image = try MarkdownImageResource.thumbnail(
+          contentsOf: prepared.url, maximumPixels: maximumPixels)
+        InlineImageCache.store(image, key: key(prepared.sha, maximumPixels: maximumPixels))
+        return DecodedImage(image)
       }
+    }.value.image
+  }
+
+  static func decode(sha: String, account: String, maximumPixels: Int) async throws -> CGImage {
+    let prepared = try await Task.detached(priority: .userInitiated) {
+      try AttachmentCache.read(account: account, sha: sha)
     }.value
+    return try await decode(prepared, maximumPixels: maximumPixels)
   }
+}
 
-  /// A smaller stand-in until the full decode at send replaces it.
-  static func store(_ image: CGImage, name: String) {
-    memory.setObject(Entry(image), forKey: name as NSString)
-  }
-
-  static func clear() { memory.removeAllObjects() }
+extension EnvironmentValues {
+  /// The account whose `AttachmentCache` holds local copies of attached photos.
+  @Entry var attachmentAccount: String?
 }
 
 /// Sendable wrapper so decoded images can cross from background decoding to the view.
@@ -427,21 +412,9 @@ struct AttachmentImageGrid: View {
   private func tile(_ index: Int, width: CGFloat, height: CGFloat, more: Int = 0) -> some View {
     let file = files[index]
     let url = FilePreviewResource.path(for: file.artifactId).map { client.url($0) }
-    return Group {
-      if url == nil, let sent = SentImageCache.image(named: file.name) {
-        // Just sent from this device: the local copy until the server returns the file.
-        Color.clear.overlay {
-          Image(sent, scale: 1, label: Text("Image")).resizable().scaledToFill()
-        }
-        .clipped()
-      } else if url == nil {
-        // Just sent: the server hasn't returned the file yet.
-        UploadingImageTile(phase: Double(index), cornerRadius: 0)
-      } else {
-        WorkspaceMarkdownImage(
-          url: url, client: client, files: [file], maximumPixels: 600, fill: true)
-      }
-    }
+    return WorkspaceMarkdownImage(
+      url: url, client: client, files: [file], localSHA: file.localSHA, maximumPixels: 600,
+      fill: true)
     .frame(width: width, height: height)
     .overlay {
       if more > 0 {

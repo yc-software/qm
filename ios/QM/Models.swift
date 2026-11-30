@@ -200,6 +200,8 @@ struct NativeConversationPin: Decodable, Identifiable {
 struct DeliveredFile: Decodable {
   let name: String?
   let artifactId: String?
+  /// Set on this device only, for a photo it sent: the hash of its local copy.
+  var localSHA: String?
 }
 
 struct Approval: Decodable, Identifiable {

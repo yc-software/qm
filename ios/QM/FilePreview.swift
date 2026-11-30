@@ -15,7 +15,7 @@ struct FileAttachmentView: View {
   }
 
   /// An image in a message that was just sent, before the server has returned the file.
-  /// It shows as a loading tile rather than a filename card.
+  /// It shows from this device's copy, or as a loading tile, rather than a filename card.
   static func isPendingImage(_ file: DeliveredFile) -> Bool {
     file.artifactId == nil && FilePreviewResource.rendersInline(file.name)
   }
@@ -25,19 +25,13 @@ struct FileAttachmentView: View {
   }
 
   var body: some View {
-    if Self.isPendingImage(file), let sent = SentImageCache.image(named: file.name) {
-      // Just sent from this device: the local copy until the server returns the file.
-      Image(sent, scale: 1, label: Text(file.name ?? "Image")).resizable()
-        .aspectRatio(CGFloat(sent.width) / CGFloat(sent.height), contentMode: .fit)
-        .frame(maxWidth: 280, maxHeight: 360, alignment: .leading)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-    } else if Self.isPendingImage(file) {
+    if Self.isPendingImage(file), file.localSHA == nil {
       UploadingImageTile()
         .frame(width: 220, height: 220)
-    } else if FilePreviewResource.rendersInline(file.name),
-      let path = FilePreviewResource.path(for: file.artifactId)
-    {
-      WorkspaceMarkdownImage(url: client.url(path), client: client, files: [file])
+    } else if Self.showsAsImage(file) {
+      WorkspaceMarkdownImage(
+        url: FilePreviewResource.path(for: file.artifactId).map { client.url($0) },
+        client: client, files: [file], localSHA: file.localSHA)
         .frame(maxWidth: 280, maxHeight: 360, alignment: .leading)
         .clipShape(RoundedRectangle(cornerRadius: 12))
     } else {
