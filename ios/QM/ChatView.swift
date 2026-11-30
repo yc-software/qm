@@ -604,6 +604,15 @@ struct ChatView: View {
           NativeChatMessageView(
             message: outgoing, client: model.client, showSpeaker: showSpeakers,
             user: model.user)
+          // QM's row appears with the message, as it does for any send.
+          HStack(spacing: 6) {
+            Image("Activity-brain")
+              .resizable().renderingMode(.template).scaledToFit()
+              .frame(width: 15, height: 15).accessibilityHidden(true)
+            NativeThinkingLabel()
+          }
+          .foregroundStyle(QMTheme.ink.opacity(0.6))
+          .frame(minHeight: 44, alignment: .leading)
         }
         if liveTimeline == nil, !model.displayedPartial.isEmpty {
           VStack(alignment: .leading, spacing: 8) {
