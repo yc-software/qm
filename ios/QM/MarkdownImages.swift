@@ -248,8 +248,8 @@ struct DraftImageThumbnail: View {
         let prepared = try AttachmentCache.read(account: account, sha: sha)
         return try withExtendedLifetime(prepared) {
           let image = try MarkdownImageResource.thumbnail(
-            contentsOf: prepared.url, maximumPixels: maximumPixels)
-          InlineImageCache.store(image, key: key(sha))
+            contentsOf: prepared.url, maximumPixels: Self.maximumPixels)
+          InlineImageCache.store(image, key: Self.key(sha))
           return DecodedImage(image)
         }
       }
