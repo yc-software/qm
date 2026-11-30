@@ -15,8 +15,8 @@ struct NativeDictationComposer: View {
             height: verticalSizeClass == .compact || dynamicTypeSize.isAccessibilitySize ? 36 : 48
           )
           .padding(.horizontal, 2)
-          .padding(.top, 10)
-          .padding(.bottom, 4)
+          .padding(.top, 6)
+          .padding(.bottom, 8)
           .scaleEffect(x: 1, y: appeared || reduceMotion ? 1 : 0.1)
           .opacity(appeared || reduceMotion ? 1 : 0)
           .animation(
@@ -146,14 +146,13 @@ private struct NativeDictationWaveform: View {
   let model: NativeDictationModel
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var scroll = NativeWaveformScroll()
-  @State private var smoother = NativeWaveSmoother()
 
   private static let pitch = 4.0
   private static let bar = 2.5
   private static let head = 6.0
-  private static let headGap = 6.0
+  private static let headGap = 2.5
   private static let headRest = 8.0
-  private static let fade = 64.0
+  private static let fade = 96.0
   private static let coolingBars = 32.0
   private static let sweepSeconds = 1.4
   private static let sweepWidth = 70.0
@@ -188,32 +187,34 @@ private struct NativeDictationWaveform: View {
     in context: inout GraphicsContext, width: Double, height: Double, time: Double,
     state: NativeDictationModel.State, ink: Color
   ) {
-    let reading = model.meter.read()
+    let edge = width - Self.head - Self.headGap
+    let reading = model.meter.read(last: max(0, Int(edge / Self.pitch)) + 5)
+    let first = reading.count - reading.bars.count
+    func size(_ index: Int) -> Double {
+      index >= first && index < reading.count ? reading.bars[index - first] : 0
+    }
     let recording = state == .recording
     let moved = scroll.advance(to: reading.count, at: time)
     let playhead = reduceMotion ? moved.rounded(.down) : moved
-    let live = smoother.step(toward: recording ? reading.bars.last ?? 0 : 0, at: time)
+    let newest = Int(playhead.rounded(.down))
     let sweeping = state == .transcribing && !reduceMotion
     let turn = time.truncatingRemainder(dividingBy: Self.sweepSeconds) / Self.sweepSeconds
     let sweep = turn * (width + 4 * Self.sweepWidth) - 2 * Self.sweepWidth
     let middle = height / 2
-    let edge = width - Self.head - Self.headGap
-    let first = reading.count - reading.bars.count
     var history = context
     history.clip(to: Path(CGRect(x: 0, y: 0, width: edge, height: height)))
-    var index = Int(playhead.rounded(.down))
+    var index = newest
     while true {
       let age = playhead - Double(index)
       let x = edge - age * Self.pitch
       guard x + Self.bar > 0 else { break }
-      let value = index >= first && index < reading.count ? reading.bars[index - first] : 0
-      let amount = value * min(1, age)
+      let amount = size(index) * min(1, age)
       let fresh = recording ? max(0, 1 - age / Self.coolingBars) : 0
       let distance = (x - sweep) / Self.sweepWidth
       let shimmer = sweeping ? 0.45 + 0.55 * exp(-distance * distance) : 1
-      let opacity = (0.2 + (0.4 + 0.3 * fresh) * min(1, amount * 6)) * shimmer
+      let opacity = (0.2 + (0.4 + 0.4 * fresh) * min(1, amount * 6)) * shimmer
       let tall = Self.bar + (height - Self.bar) * amount
-      let color = ink.mix(with: QMTheme.unread, by: 0.6 * pow(fresh, 1.5))
+      let color = ink.mix(with: QMTheme.unread, by: pow(fresh, 1.5))
       history.fill(
         Path(
           roundedRect: CGRect(x: x, y: middle - tall / 2, width: Self.bar, height: tall),
@@ -222,6 +223,7 @@ private struct NativeDictationWaveform: View {
       index -= 1
     }
     guard recording else { return }
+    let live = size(newest - 1) + (size(newest) - size(newest - 1)) * (playhead - Double(newest))
     let breath = reduceMotion ? 0.5 : 0.5 + 0.5 * sin(time * 2 * .pi * 0.8)
     let tall = max(Self.headRest + 2 * breath, Self.head + (height - Self.head) * live)
     context.fill(
@@ -292,10 +294,9 @@ struct NativeDictationGlow: View {
     TimelineView(.animation(minimumInterval: reduceMotion ? 0.1 : 1.0 / 60, paused: !active)) {
       timeline in
       let time = timeline.date.timeIntervalSinceReferenceDate
-      let level = smoother.step(toward: active ? model.level : 0, at: time)
+      let level = 0.6 * smoother.step(toward: active ? model.level : 0, at: time)
       let shape = RoundedRectangle(cornerRadius: cornerRadius)
-      // Room noise sits below the threshold, so nothing shows until the person speaks.
-      let presence = min(1, max(0, (level - 0.12) / 0.3))
+      let presence = min(1, level / 0.3)
       ZStack {
         ForEach(Self.bands.indices, id: \.self) { index in
           let band = Self.bands[index]

@@ -41,7 +41,7 @@ final class NativeVoiceTests: XCTestCase {
     XCTAssertFalse(calledOnMainThread)
     XCTAssertTrue(errors.withLock { $0.isEmpty })
     XCTAssertGreaterThan(try AVAudioFile(forReading: url).length, 0)
-    XCTAssertEqual(meter.read().count, 2)
+    XCTAssertEqual(meter.read(last: 2).count, 2)
   }
 
   @MainActor

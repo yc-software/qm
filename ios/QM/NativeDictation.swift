@@ -27,16 +27,15 @@ final class DictationLevel: @unchecked Sendable {
   private static let quietestCeiling = 0.04
   private static let ceilingFall = 0.995
   private static let silence = 0.08
-  private static let swell = 0.6
+  private static let emphasis = 1.3
+  private static let swell = 0.8
   private static let settle = 0.3
-  private static let kept = 512
 
   private let lock = NSLock()
   private var energy = 0.0
   private var frames = 0
   private var ceiling = DictationLevel.quietestCeiling
   private var bars: [Double] = []
-  private var count = 0
 
   func update(_ buffer: AVAudioPCMBuffer) {
     guard let samples = buffer.floatChannelData?.pointee else { return }
@@ -64,14 +63,14 @@ final class DictationLevel: @unchecked Sendable {
 
   private func add(rms: Double) {
     ceiling = max(rms, Self.quietestCeiling, ceiling * Self.ceilingFall)
-    let share = max(0, rms / ceiling - Self.silence) / (1 - Self.silence)
+    let share = pow(max(0, rms / ceiling - Self.silence) / (1 - Self.silence), Self.emphasis)
     let last = bars.last ?? 0
     bars.append(last + (share - last) * (share > last ? Self.swell : Self.settle))
-    count += 1
-    if bars.count > 2 * Self.kept { bars.removeFirst(Self.kept) }
   }
 
-  func read() -> (count: Int, bars: [Double]) { lock.withLock { (count, bars) } }
+  func read(last limit: Int) -> (count: Int, bars: [Double]) {
+    lock.withLock { (bars.count, Array(bars.suffix(limit))) }
+  }
 }
 
 final class DictationRecording: @unchecked Sendable {
@@ -180,7 +179,7 @@ final class NativeDictationModel {
   var error: String?
   var busy: Bool { state != .idle }
   var canFinish: Bool { state == .recording || state == .ready }
-  var level: Double { meter.read().bars.last ?? 0 }
+  var level: Double { meter.read(last: 1).bars.last ?? 0 }
   private let provider: any SpeechToTextProvider
   private let microphonePermission: @MainActor () async -> Bool
   private let startAudio: AudioStart

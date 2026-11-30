@@ -150,17 +150,18 @@ final class NativeDictationTests: XCTestCase {
   func testLevelDrawsTwentyBarsASecondAgainstTheLoudestRecentSound() throws {
     let meter = DictationLevel()
     meter.update(try tone(amplitude: 0, frames: 4_800))
-    XCTAssertEqual(meter.read().bars, [0, 0])
+    XCTAssertEqual(meter.read(last: 8).bars, [0, 0])
     meter.update(try tone(amplitude: 0.2, frames: 3_600))
-    XCTAssertEqual(meter.read().count, 3)
+    XCTAssertEqual(meter.read(last: 8).count, 3)
     meter.update(try tone(amplitude: 0.2, frames: 6_000))
-    let loud = meter.read()
+    let loud = meter.read(last: 1)
     XCTAssertEqual(loud.count, 6)
-    XCTAssertGreaterThan(loud.bars[5], 0.9)
+    XCTAssertGreaterThan(loud.bars[0], 0.9)
     meter.update(try tone(amplitude: 0.05, frames: 24_000))
-    let quieter = meter.read()
+    let quieter = meter.read(last: 4)
     XCTAssertEqual(quieter.count, 16)
-    XCTAssertEqual(quieter.bars[15], 0.2, accuracy: 0.06)
+    XCTAssertEqual(quieter.bars.count, 4)
+    XCTAssertEqual(quieter.bars[3], 0.15, accuracy: 0.05)
   }
 
   func testRecordingIsAnAACFileThatStaysClosedOnceFinished() throws {
