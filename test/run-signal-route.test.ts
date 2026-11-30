@@ -250,7 +250,10 @@ test("an orphaned steer with a request replays as the steerer, not the run's own
 
 test("an orphaned steer whose own request is refused falls back to replaying on the run's request", async () => {
   const threadRef = "t-orphan-fallback";
-  const { run } = await built.runs.enqueue({ sessionId: threadRef, request: request("hi", threadRef) });
+  const { run } = await built.runs.enqueue({
+    sessionId: threadRef,
+    request: { ...request("hi", threadRef), origin: { kind: "human", id: "first" } },
+  });
   await built.signals.send(run.id, {
     kind: "steer",
     text: "still matters",
@@ -275,6 +278,8 @@ test("an orphaned steer whose own request is refused falls back to replaying on 
   assert.ok(replayed, "a refused steerer request still replays the text on the run's own request");
   assert.equal(replayed!.request.actor.id, "internal:U1");
   assert.equal(replayed!.request.text, "still matters");
+  const replayedOrigin = replayed!.request.origin;
+  assert.ok(replayedOrigin.kind === "human" && replayedOrigin.id && replayedOrigin.id !== "first");
 });
 
 test("core route: steer without text is rejected 400", async () => {

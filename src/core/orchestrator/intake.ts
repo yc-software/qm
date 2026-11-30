@@ -5,7 +5,7 @@ import { securityScreenChunks } from "../../security/security-posture.ts";
 import type { AttachmentMeta, Session } from "../../types.ts";
 import type { ArtifactRegistration } from "../attachments.ts";
 import type { DocumentInput } from "../documents.ts";
-import { introducesUser, isSessionTurn, midTurnSessionMessage, originMessageTs } from "../turn-origin.ts";
+import { introducesUser, isSessionTurn, midTurnSessionMessage, withMessageId } from "../turn-origin.ts";
 import { cleanVerdict, screenChunks, type ClassifyAs, type InboundScreenTurn } from "./security-screen.ts";
 import type { Orchestrator, OrchestratorDeps, OrchestratorInput } from "./types.ts";
 import { samePerson } from "../../directory/person.ts";
@@ -39,15 +39,14 @@ export interface Speaker {
 }
 
 export function senderLine(
-  turn: { conversationKind: ConversationKind; ownerId: string; messageId?: (messageTs: string) => string },
+  turn: { conversationKind: ConversationKind; ownerId: string },
   speaker: Speaker,
   nameOf: (id: string) => string | undefined,
   said: string,
 ): string {
   if (speaker.origin.kind === "automation" || speaker.fromSession) return "";
   const named = !!said.trim() && (turn.conversationKind !== "dm" || !samePerson(speaker.id, turn.ownerId));
-  const sentAt = originMessageTs(speaker.origin);
-  return senderNote(named ? speakerName(speaker, nameOf) : undefined, sentAt && turn.messageId?.(sentAt));
+  return senderNote(named ? speakerName(speaker, nameOf) : undefined, speaker.origin.id);
 }
 
 function speakerName(speaker: Speaker, nameOf: (id: string) => string | undefined): string {
@@ -181,6 +180,7 @@ export function createSteerPreparer(turn: SteerTurn): NonNullable<AgentTurnInput
           origin: { kind: "direct" },
           fromSession: false,
         };
+    speaker.origin = withMessageId(speaker.origin, speaker.fromSession);
     const by = {
       author,
       ...(speaker.origin.kind !== "automation" && !speaker.fromSession ? { speakerId: author } : {}),

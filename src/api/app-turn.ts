@@ -13,7 +13,7 @@ import {
   stopSessionTree,
 } from "../sessions/session-syscalls.ts";
 import { isUserItem } from "../sessions/items.ts";
-import type { Conversation, Principal, TurnOrigin, TurnRequest, TurnResult } from "../types.ts";
+import type { Conversation, Principal, TurnRequest, TurnResult } from "../types.ts";
 import { conversationWriteAccess } from "./conversation-write-access.ts";
 import {
   liveTurnOf,
@@ -29,8 +29,8 @@ import {
   desktopClientForTurn,
   isPersonAuthored,
   isSessionTurn,
-  originMessageTs,
   spokenByPerson,
+  withMessageId,
 } from "../core/turn-origin.ts";
 import { isTerminal, leaseLapsed } from "../runs/run-store.ts";
 import type { SessionStateEvent } from "../runs/session-state-bus.ts";
@@ -264,10 +264,10 @@ export function createTurnMethods(
       let privateRequest = req.privateSessionMessage ? req : undefined;
       if (approvedRequest?.privateSessionMessage) privateRequest = approvedRequest;
       const storedApproval = privateRequest && privateRequest === approvedRequest ? privateRequest : undefined;
-      const origin: TurnOrigin = storedApproval?.origin ?? req.origin ?? { kind: "direct" };
       const sessionTurn =
         (req.spawned && isSessionTurn(req)) ||
         (sameApprovedMessage && approvedRequest && isSessionTurn(approvedRequest));
+      const origin = withMessageId(storedApproval?.origin ?? req.origin ?? { kind: "direct" }, Boolean(sessionTurn));
 
       const modelAccount =
         req.surfaceOrigin?.audience !== "external" &&
@@ -499,7 +499,10 @@ export function createTurnMethods(
         if (route.kind === "turn" && route.reason === "bot-turn" && prefs.midTurn === "steer") botTurn = live?.run;
         if (live?.run && route.kind !== "turn") {
           const target = live.run;
-          const steerTs = originMessageTs(origin) ?? freshSteerTs();
+          const steerTs =
+            (origin.kind === "human" ? (origin.messageTs ?? origin.entryTs) : undefined) ??
+            (origin.kind === "ambient" ? origin.entryTs : undefined) ??
+            freshSteerTs();
           let replayRunId: string | undefined;
           const routedRunId = await withCurrentProjectRoster(async () => {
             if (route.kind === "steer") {

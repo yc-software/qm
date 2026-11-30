@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import type { Destination, TurnOrigin, TurnRequest } from "../types.ts";
 export type { TurnOrigin } from "../types.ts";
 
@@ -9,9 +10,9 @@ export function spokenByPerson(origin: TurnOrigin): boolean {
   return origin.kind === "human" || (origin.kind === "ambient" && origin.live === true);
 }
 
-export function originMessageTs(origin: TurnOrigin): string | undefined {
-  if (origin.kind === "human") return origin.messageTs ?? origin.entryTs;
-  return origin.kind === "ambient" ? origin.entryTs : undefined;
+export function withMessageId(origin: TurnOrigin, sessionTurn: boolean, fresh = false): TurnOrigin {
+  if (origin.kind === "automation" || sessionTurn || (origin.id && !fresh)) return origin;
+  return { ...origin, id: randomBytes(8).toString("hex") };
 }
 
 export function isSessionTurn(input: Pick<TurnRequest, "sessionSenderId" | "delegatingRunId">): boolean {

@@ -38,7 +38,7 @@ import { actorAssertionActive } from "../identity/identity-service.ts";
 import type { PublishedApp } from "../deploy/deploy-store.ts";
 import { reportFailureAs, swallow, swallowAs } from "../util/errors.ts";
 import { adminSessionUrl } from "../util/admin-links.ts";
-import { sessionTurnOrigin } from "../core/turn-origin.ts";
+import { isSessionTurn, sessionTurnOrigin, withMessageId } from "../core/turn-origin.ts";
 import { loadsScopeContext } from "../resolution/context-filter.ts";
 import {
   openGroupViaSurface,
@@ -966,7 +966,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
             } = orphanRun.request;
             const { run: fresh } = await deps.runs.enqueue({
               sessionId: orphanRun.sessionId,
-              request: { ...base, text: signal.text },
+              request: { ...base, text: signal.text, origin: withMessageId(base.origin, isSessionTurn(base), true) },
             });
             replayRunId = fresh.id;
           } catch (err) {

@@ -368,12 +368,6 @@ test("a post into another message's thread keeps the chat id", async () => {
     );
     await settle(async () => genericChat.shown().some((m) => m.body === "over there"));
     assert.ok(genericChat.shown().some((m) => m.chat_id === "88" && m.thread_id === "1001" && m.body === "over there"));
-    await deliver(event({ body: "a reply in that thread", eventId: "ev-pr", messageId: "1015", thread: "1001" }));
-    await deliver(
-      event({ body: "!postthread 1015 by its own id", mentions: true, eventId: "ev-pi", messageId: "1016" }),
-    );
-    await settle(async () => genericChat.shown().some((m) => m.body === "by its own id"));
-    assert.ok(genericChat.shown().some((m) => m.thread_id === "1001" && m.body === "by its own id"));
   } finally {
     await genericChat.close();
   }
@@ -466,7 +460,6 @@ test("generic-chat deliveries are signed posts mirrored as the agent's own", asy
     const surface = createGenericChatSurface({ deliveries, surfaceCache: { readMessages: async () => [] } });
     assert.ok(surface.promptHints.linkSyntax.includes(NON_WEB_PATHS));
     assert.match(surface.promptHints.linkSyntax, /tables break/);
-    assert.equal(surface.messageId?.("1767225600.00000000000000001009"), "1009");
     await surface.post(
       { surface: "partner-chat", account: "7001", kind: "group", container: "88", thread: "1009" },
       { text: "scheduled hello", provenance: PROVENANCE },
@@ -555,7 +548,7 @@ test("generic-chat principals are internal only when vouched for, otherwise exte
     deliveries: createDeliveryStore(),
     surfaceCache: {
       readMessages: async (container, opts) =>
-        container === "partner-chat:7001:group:42" && opts?.tsSuffix && reply.endsWith(opts.tsSuffix)
+        container === "partner-chat:7001:group:42" && opts?.timestamps?.[0] === reply
           ? [{ container, ts: reply, sub: "1000", text: "", createdAt: 0 }]
           : [],
     },

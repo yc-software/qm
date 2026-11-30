@@ -5,7 +5,6 @@ import { NON_WEB_PATHS, type Surface, type SurfacePromptHints } from "../contrac
 import type { SurfaceCache } from "../../surface-cache/types.ts";
 import {
   GENERIC_CHAT,
-  findMessage,
   genericChatContainer,
   genericChatMessageIdSchema,
   genericChatMessageId,
@@ -79,10 +78,14 @@ export function createGenericChatSurface(deps: {
       const id = genericChatMessageId(threadTs);
       if (!ref || !genericChatMessageIdSchema.safeParse(id).success)
         throw new Error(`can't reply under ${threadTs} in ${target}`);
-      const parent = await findMessage(deps.surfaceCache, genericChatContainer(target), id);
+      const [parent] = await deps.surfaceCache.readMessages(genericChatContainer(target), {
+        surface: GENERIC_CHAT,
+        timestamps: [threadTs],
+        limit: 1,
+        noFallback: true,
+      });
       return genericChatRef({ ...ref, thread: parent?.sub ?? id });
     },
-    messageId: genericChatMessageId,
     containerOf: genericChatContainer,
     principalFor: (user) => user.principal,
     mention: (user) => `@${user.principal.displayName ?? user.id}`,
