@@ -1,6 +1,6 @@
 import "./pinned-app.css";
 import { html, nothing, render, type TemplateResult } from "lit";
-import { ExternalLink, History, Pin, RotateCcw } from "lucide";
+import { ExternalLink, History, PinOff, RotateCcw } from "lucide";
 import { api, ApiError } from "./core-bridge";
 import { appState, replacePanePreservingFocus, switchView } from "./shell";
 import { icon } from "./icons";
@@ -13,9 +13,9 @@ import { findPin, onPinsChange, pinnedAppsEnabled, pinsState, refreshPins, unpin
 type FramedApp = AppView & { webUrl?: string; permission?: "read" | "write" };
 
 const page = {
-  target: "seed:calendar",
+  target: "calendar",
   app: null as FramedApp | null,
-  seed: null as string | null,
+  seed: "calendar" as string | null,
   title: "Calendar",
   customized: false,
   updateAvailable: false,
@@ -31,9 +31,10 @@ export function pinnedAppTarget(): string {
   return page.target;
 }
 
-export function openPinnedApp(target: string): void {
+export function openPinnedApp(target: string, seed: string | null = null): void {
   if (target === page.target) return;
   page.target = target;
+  page.seed = seed;
   page.app = null;
   page.noAccess = false;
   page.error = "";
@@ -43,16 +44,15 @@ const viewing = () => appState.currentView === "app" || appState.currentView ===
 
 export function renderPinnedApp(): void {
   if (!viewing() || !appState.mainEl) return;
-  if (appState.currentView === "calendar") openPinnedApp(findPin("seed:calendar")?.id ?? calendarPinId());
+  if (appState.currentView === "calendar") {
+    const calendar = pinsState.pins.find((pin) => pin.seed === "calendar");
+    openPinnedApp(calendar?.id ?? "calendar", "calendar");
+  }
   host = document.createElement("div");
   host.className = "pane content-wide-page pinned-app-page";
   draw();
   replacePanePreservingFocus(host);
   if (!page.app && !page.noAccess) void load(false);
-}
-
-function calendarPinId(): string {
-  return pinsState.pins.find((pin) => pin.seed === "calendar")?.id ?? "seed:calendar";
 }
 
 function draw(): void {
@@ -62,8 +62,10 @@ function draw(): void {
 
 async function load(reset: boolean): Promise<void> {
   const current = ++generation;
+  if (pinnedAppsEnabled() && !pinsState.loaded) await refreshPins();
+  if (current !== generation) return;
   const pin = findPin(page.target);
-  page.seed = pin?.seed ?? (page.target.startsWith("seed:") ? page.target.slice(5) : null);
+  page.seed = pin?.seed ?? page.seed;
   page.title = pin?.title ?? (page.seed === "calendar" ? "Calendar" : page.title);
   page.loading = !reset;
   page.resetting = reset;
@@ -190,7 +192,7 @@ function headTpl(app: FramedApp | null): TemplateResult {
       ${
         pinned
           ? html`<button class="btn" type="button" @click=${() => void unpinCurrent()}>
-              ${icon(Pin, 14)}<span>Unpin</span>
+              ${icon(PinOff, 14)}<span>Unpin</span>
             </button>`
           : nothing
       }

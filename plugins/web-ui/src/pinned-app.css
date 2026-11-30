@@ -31,7 +31,7 @@
   margin-left: auto;
   padding: 3px 10px;
 }
-.pinned-app-app-status {
+.pinned-app-status {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -40,7 +40,7 @@
   color: var(--muted-foreground);
   font-size: var(--font-13);
 }
-.pinned-app-app-frame {
+.pinned-app-frame {
   flex: 1;
   min-height: 0;
   width: 100%;
