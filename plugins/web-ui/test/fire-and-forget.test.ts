@@ -48,6 +48,7 @@ test("Cmd-click New session fires from a popover and Cmd+Enter fires without lea
 
     await newChat();
     assert.notEqual(document.querySelector(".send-btn")?.getAttribute("aria-label"), "Fire and forget");
+    document.querySelectorAll(".fire-sent").forEach((chip) => chip.remove());
     await send("ship the other fix", true);
     await settle(() => document.querySelector(".fire-sent") !== null);
     assert.doesNotMatch(h.mainText(), /ship the other fix/);

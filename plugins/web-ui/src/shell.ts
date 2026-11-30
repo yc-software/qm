@@ -59,8 +59,8 @@ import { allConversations, ensureDeliveryStream, mainConversation, onExitCanvas 
 import { reloadIntoServedRelease } from "./stale-release";
 import { notificationPrompt, onNotificationStateChange, startNotifications } from "./notifications";
 import { clearAllDrafts, newChatDraftKey, saveDraft, storedDraft } from "./drafts";
-import { FIRE_AND_FORGET, sentFrom } from "./fire-and-forget";
-import { openQuickFire } from "./quick-fire";
+import { FIRE_AND_FORGET } from "./fire-and-forget";
+import { closeQuickFire, openQuickFire } from "./quick-fire";
 import { deepLinkPath, fileLinkTarget, isPlainLeftClick, parseDeepLink, sessionLinkTarget, UI_BASE } from "./deep-link";
 import {
   adoptRemoteSplit,
@@ -175,6 +175,11 @@ function startHiddenChatFromMenu(): void {
 }
 
 let fireHeld = false;
+let fireOpen = false;
+function setFireOpen(open: boolean): void {
+  fireOpen = open;
+  renderSidebarTop();
+}
 function trackFireKey(event: KeyboardEvent | FocusEvent): void {
   const held = event instanceof KeyboardEvent && (event.metaKey || event.ctrlKey);
   if (held === fireHeld) return;
@@ -694,9 +699,9 @@ export function renderSidebarTop(): void {
     >
       ${icon(glyph, 17)}<span>${label}</span>
     </a>`;
-  const actionRow = (glyph: IconNode, label: string, run: (event: MouseEvent) => void) =>
+  const actionRow = (glyph: IconNode, label: string, run: (event: MouseEvent) => void, active = false) =>
     html`<button
-      class="navrow"
+      class="navrow ${active ? "active" : ""}"
       type="button"
       aria-label=${label}
       ${tip(sidebarOpen ? "" : label)}
@@ -725,13 +730,18 @@ export function renderSidebarTop(): void {
         })}
       </nav>
       <div class="nav new-chat-nav menu-control form-menu-control" data-align="right" data-drop="down">
-        ${actionRow(fireHeld ? ChevronsUp : ICON.newChat, fireHeld ? FIRE_AND_FORGET : newChatLabel, (event) => {
-          closeFormMenus();
-          hideTooltip();
-          const row = event.currentTarget as HTMLElement;
-          if (event.metaKey || event.ctrlKey) openQuickFire(row, () => sentFrom(row));
-          else startNewChat();
-        })}
+        ${actionRow(
+          fireHeld || fireOpen ? ChevronsUp : ICON.newChat,
+          fireHeld || fireOpen ? FIRE_AND_FORGET : newChatLabel,
+          (event) => {
+            closeFormMenus();
+            hideTooltip();
+            if (event.metaKey || event.ctrlKey) return openQuickFire(event.currentTarget as HTMLElement, setFireOpen);
+            closeQuickFire();
+            startNewChat();
+          },
+          fireOpen,
+        )}
         <button
           class="navrow menu-button new-chat-menu-btn"
           type="button"

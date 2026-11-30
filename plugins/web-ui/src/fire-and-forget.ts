@@ -1,5 +1,5 @@
-import { html, type TemplateResult } from "lit";
-import { ChevronsUp } from "lucide";
+import { html, render, type TemplateResult } from "lit";
+import { Check, ChevronsUp } from "lucide";
 import { icon } from "./icons";
 import { appState } from "./shell-state";
 import { tip } from "./tooltip";
@@ -21,17 +21,21 @@ export function freshThreadRef(): string {
   return `web:${appState.me?.user ?? "anon"}:${crypto.randomUUID()}`;
 }
 
+export function sentAt(left: number, top: number, centered = false): void {
+  const chip = document.createElement("div");
+  chip.className = centered ? "fire-sent centered" : "fire-sent";
+  chip.setAttribute("role", "status");
+  render(html`${icon(Check, 13)}<span>Sent</span>`, chip);
+  chip.style.left = `${left}px`;
+  chip.style.top = `${top}px`;
+  document.body.appendChild(chip);
+  setTimeout(() => chip.remove(), 2000);
+}
+
 export function sentFrom(anchor: HTMLElement | null): void {
   if (!anchor?.isConnected) return;
   const rect = anchor.getBoundingClientRect();
-  const chip = document.createElement("div");
-  chip.className = "fire-sent";
-  chip.setAttribute("role", "status");
-  chip.textContent = "Sent";
-  chip.style.left = `${rect.left + rect.width / 2}px`;
-  chip.style.top = `${rect.top - 8}px`;
-  document.body.appendChild(chip);
-  setTimeout(() => chip.remove(), 1800);
+  sentAt(rect.left + rect.width / 2, rect.top - 8, true);
 }
 
 export function launchFrom(button: HTMLElement | null): void {
