@@ -426,8 +426,7 @@ export function createMcpToolService(opts: {
 
   async function storeCallerTools(server: McpServer, client: McpClient): Promise<RemoteTool[]> {
     const { tools, about } = await client.listTools();
-    const current = await opts.servers.get(server.id);
-    if (current) await opts.servers.put({ ...current, tools, about: about ?? current.about });
+    await opts.servers.merge(server.id, about === undefined ? { tools } : { tools, about });
     return tools;
   }
 
