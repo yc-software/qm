@@ -731,7 +731,11 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       <div
         class="project-dialog-backdrop"
         @click=${(e: MouseEvent) => e.target === e.currentTarget && closePasteView(agent)}
-        @keydown=${(e: KeyboardEvent) => e.key === "Escape" && closePasteView(agent)}
+        @keydown=${(e: KeyboardEvent) => {
+          if (e.key !== "Escape") return;
+          e.preventDefault();
+          closePasteView(agent);
+        }}
       >
         <div class="project-dialog paste-dialog" role="dialog" aria-modal="true" aria-labelledby="paste-dialog-title">
           <div class="project-dialog-head">

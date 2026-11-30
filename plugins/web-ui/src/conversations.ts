@@ -69,7 +69,7 @@ export function openThreadPane(
 }
 
 export function escapePane(event: KeyboardEvent, conv: Conversation | null, dismiss: () => void): void {
-  if (event.key !== "Escape" || event.defaultPrevented) return;
+  if (event.isComposing || event.key !== "Escape" || event.defaultPrevented) return;
   event.preventDefault();
   event.stopPropagation();
   if (conv?.composer.closeMenus()) conv.drawActiveChat();

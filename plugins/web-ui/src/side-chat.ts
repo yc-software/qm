@@ -460,6 +460,7 @@ export function createSideChatController(ctx: ConvCtx) {
       {
         pane: true,
         ownsUrl: false,
+        outsideChats: ctx.outsideChats,
         container: panelHost,
         claimContainer: panelHost,
         visible: () => Boolean(panelHost()?.isConnected),

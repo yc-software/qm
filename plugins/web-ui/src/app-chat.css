@@ -1,4 +1,4 @@
-:has(> qm-app-chat) {
+.pinned-app-main:has(> qm-app-chat) {
   position: relative;
 }
 qm-app-chat {
@@ -15,36 +15,16 @@ qm-app-chat {
 .app-chat-launcher,
 .app-chat-panel {
   pointer-events: auto;
-  border: 1px solid var(--border);
-  background: var(--background);
   box-shadow: var(--chat-surface-shadow);
 }
 .app-chat-launcher[hidden],
 .app-chat-panel[hidden] {
   display: none;
 }
-.app-chat-launcher {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 36px;
-  padding: 0 14px;
-  border-radius: 999px;
-  color: var(--foreground);
-  font: inherit;
-  font-size: var(--font-13);
-  font-weight: 500;
-  cursor: pointer;
-}
-.app-chat-launcher:hover {
-  background: var(--secondary);
-}
-.app-chat-launcher:focus-visible {
-  outline: 2px solid var(--markdown-link);
-  outline-offset: 2px;
-}
 .app-chat-panel {
   display: flex;
+  border: 1px solid var(--border);
+  background: var(--background);
   flex-direction: column;
   width: min(400px, 100%);
   height: min(600px, 100%);
@@ -62,10 +42,6 @@ qm-app-chat {
 }
 .app-chat-title {
   flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   font-size: var(--font-13);
   font-weight: 500;
 }

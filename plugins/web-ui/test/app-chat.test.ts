@@ -84,13 +84,25 @@ test("a pinned app you manage has a chat that opens over it, edits it, and stays
     await until(() => /make the title teal/.test(panel().textContent ?? ""));
     assert.equal(launcher().hidden, true);
 
-    let frameReloads = 0;
-    Object.defineProperty(frame(), "contentWindow", { get: () => ({ location: { reload: () => frameReloads++ } }) });
+    panel().dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await until(() => panel().hidden === true);
+    assert.equal(document.activeElement, launcher());
+    assert.ok(launcher().querySelector(".working-wave"), "the launcher shows a turn is still running");
+
+    const navigations: string[] = [];
+    const location = {
+      reload: () => assert.fail("a frame on another origin cannot be reloaded in place"),
+      replace: (url: string) => navigations.push(url),
+    };
+    Object.defineProperty(frame(), "contentWindow", { get: () => ({ location }) });
     activity.push(step("ToolCall", 2));
     reloads = 1;
     activity.push(step("ToolResult", 3));
-    await until(() => frameReloads === 1);
+    await until(() => navigations.length === 1);
+    assert.deepEqual(navigations, [frame()!.src], "the edit shows without adding a history entry");
 
+    launcher().click();
+    await until(() => panel().hidden === false);
     document.querySelector<HTMLAnchorElement>('.navrow[data-pin="app-2"]')!.click();
     await until(() => frame()?.src.startsWith("https://notes.") === true);
     assert.equal(panel().hidden, true, "another app's chat starts collapsed");
@@ -98,10 +110,7 @@ test("a pinned app you manage has a chat that opens over it, edits it, and stays
     document.querySelector<HTMLAnchorElement>('.navrow[data-pin="app-1"]')!.click();
     await until(() => frame()?.src.startsWith("https://demo.") === true);
     await until(() => /make the title teal/.test(panel().textContent ?? ""));
-
-    panel().querySelector<HTMLButtonElement>('[aria-label="Collapse chat"]')!.click();
-    await until(() => panel().hidden === true);
-    assert.equal(document.activeElement, launcher());
+    assert.equal(panel().hidden, false, "the first app's chat is open as it was left");
   } finally {
     h.switchView("chats");
     await h.close();

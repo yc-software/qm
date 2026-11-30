@@ -46,6 +46,7 @@ import {
   fetchSessionRow,
 } from "./core-bridge";
 import { seedRuntimeConfig } from "./runtime-config-store";
+import { appEditThreadRef } from "../../chassis/src/app-edit";
 import { errMessage, swallow, swallowAs } from "../../chassis/src/errors";
 import { brandMark, brandName, closeFormMenus, toggleFormMenu } from "./ui";
 import { desktopHistoryNav } from "./desktop-history";
@@ -1198,7 +1199,7 @@ function warmDeferredChunks(): void {
 
 async function openAppEditChat(slug: string): Promise<void> {
   const user = appState.me?.user ?? "anon";
-  const threadRef = `web:${user}:app-edit:${slug}`;
+  const threadRef = appEditThreadRef(user, slug);
   if (storedDraft(threadRef) === `Update my deployed app "${slug}": `) saveDraft(threadRef, "");
   const existing =
     sessionsState.list.find((s) => s.threadRef === threadRef) ??

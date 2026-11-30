@@ -5,7 +5,7 @@ import { api, ApiError } from "./core-bridge";
 import { appState, replacePanePreservingFocus, switchView } from "./shell";
 import { icon } from "./icons";
 import { waveLoader } from "./ui";
-import { errMessage } from "../../chassis/src/errors";
+import { errMessage, swallowAs } from "../../chassis/src/errors";
 import { openAppById } from "./apps-page";
 import type { AppView } from "./app-view";
 import { appChat } from "./app-chat";
@@ -249,17 +249,31 @@ function bodyTpl(): TemplateResult {
           )
         : nothing
     }
-    <iframe class="pinned-app-frame" src=${frameSrc(app)} title=${`${app.displayName ?? page.title} app`}></iframe>
-    ${owns(app) && pinnedAppsEnabled() ? appChat(app, reloadFrame) : nothing}`;
+    ${owns(app) && pinnedAppsEnabled() ? appChat(app, checkFrame) : nothing}
+    <iframe class="pinned-app-frame" src=${frameSrc(app)} title=${`${app.displayName ?? page.title} app`}></iframe>`;
 }
 
-function reloadFrame(): void {
-  const frame = host?.querySelector<HTMLIFrameElement>(".pinned-app-frame");
-  if (!frame) return;
+let frameChecks = Promise.resolve();
+
+function checkFrame(): void {
+  frameChecks = frameChecks.then(async () => {
+    const frame = host?.querySelector<HTMLIFrameElement>(".pinned-app-frame");
+    if (!frame || !page.app) return;
+    const result = await api<{ app: { served?: unknown } }>(`/api/apps/${encodeURIComponent(page.app.id)}`).catch(
+      swallowAs("web-ui: pinned app served check", null),
+    );
+    if (!result || !frame.isConnected) return;
+    const served = JSON.stringify(result.app.served ?? null);
+    if (frame.dataset.served !== undefined && frame.dataset.served !== served) reloadFrame(frame);
+    frame.dataset.served = served;
+  });
+}
+
+function reloadFrame(frame: HTMLIFrameElement): void {
   try {
     frame.contentWindow!.location.reload();
   } catch {
-    frame.setAttribute("src", frame.src);
+    frame.contentWindow!.location.replace(frame.src);
   }
 }
 

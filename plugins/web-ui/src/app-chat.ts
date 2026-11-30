@@ -2,50 +2,32 @@ import "./app-chat.css";
 import { html, LitElement, type PropertyValues, type TemplateResult } from "lit";
 import { ref } from "lit/directives/ref.js";
 import { ChevronDown, MessageSquare } from "lucide";
-import { swallowAs } from "../../chassis/src/errors";
-import { appSlug, appTitle, type AppView } from "./app-view";
-import { api } from "./core-bridge";
+import { appEditThreadRef } from "../../chassis/src/app-edit";
+import { appSlug, type AppView } from "./app-view";
 import type { Conversation } from "./conv-types";
 import { disposeConversation, escapePane, openThreadPane } from "./conversations";
 import { icon } from "./icons";
+import { storedFlag, storeFlag } from "./sessions";
 import { appState } from "./shell-state";
 import { tip } from "./tooltip";
 import { brandName, workingWave } from "./ui";
 
 const OPEN_KEY = "web-ui:app-chat-open:";
 
-function storedOpen(appId: string): boolean {
-  try {
-    return localStorage.getItem(OPEN_KEY + appId) === "1";
-  } catch {
-    return false;
-  }
-}
-
-function storeOpen(appId: string, open: boolean): void {
-  try {
-    localStorage.setItem(OPEN_KEY + appId, open ? "1" : "0");
-  } catch {
-    void 0;
-  }
-}
-
 class AppChat extends LitElement {
   static properties = {
     app: { attribute: false },
-    onAppChanged: { attribute: false },
+    checkApp: { attribute: false },
     open: { state: true },
     working: { state: true },
   };
   declare app: AppView;
-  declare onAppChanged: () => void;
+  declare checkApp: () => void;
   declare open: boolean;
   declare working: boolean;
 
   private element: HTMLElement | null = null;
   private conversation: Conversation | null = null;
-  private served: string | null = null;
-  private checks = 0;
 
   constructor() {
     super();
@@ -60,19 +42,17 @@ class AppChat extends LitElement {
   protected willUpdate(changed: PropertyValues<this>): void {
     if (!changed.has("app") || changed.get("app")?.id === this.app.id) return;
     this.release();
-    this.open = storedOpen(this.app.id);
+    this.open = storedFlag(OPEN_KEY + this.app.id);
   }
 
   protected updated(): void {
-    if (!this.open) return;
-    if (this.conversation) this.conversation.redraw();
-    else this.load();
+    if (this.open) this.load();
   }
 
   render(): TemplateResult {
     const label = `Chat with ${brandName()} about this app`;
     return html`<button
-        class="app-chat-launcher"
+        class="btn app-chat-launcher"
         type="button"
         aria-expanded="false"
         aria-label=${label}
@@ -89,7 +69,7 @@ class AppChat extends LitElement {
         @keydown=${(event: KeyboardEvent) => escapePane(event, this.conversation, () => this.setOpen(false))}
       >
         <header class="app-chat-head">
-          <span class="app-chat-title" dir="auto">${brandName()} · ${appTitle(this.app)}</span>
+          <span class="app-chat-title">Chat</span>
           <button
             class="icon-btn subtle compact"
             type="button"
@@ -111,42 +91,29 @@ class AppChat extends LitElement {
 
   private setOpen(open: boolean): void {
     this.open = open;
-    storeOpen(this.app.id, open);
+    storeFlag(OPEN_KEY + this.app.id, open);
     void this.updateComplete.then(() => {
       if (!open) return this.querySelector<HTMLElement>(".app-chat-launcher")?.focus();
-      this.conversation?.catchUp();
+      this.conversation?.scrollToBottom();
       this.conversation?.composer.focusComposerEnd();
     });
   }
 
   private load(): void {
     const user = appState.me?.user;
-    if (!user || !this.element || this.conversation) return;
-    this.conversation = openThreadPane(`web:${user}:app-edit:${appSlug(this.app)}`, {
+    if (!user || !this.element || !this.isConnected || this.conversation) return;
+    this.conversation = openThreadPane(appEditThreadRef(user, appSlug(this.app)), {
       container: () => this.element,
-      visible: () => this.open && this.isConnected,
+      visible: () => this.isConnected,
       onState: (state) => {
         this.working = state.working;
       },
-      onToolFinished: () => void this.checkApp(),
+      onToolFinished: () => this.checkApp(),
     });
-    void this.checkApp();
-  }
-
-  private async checkApp(): Promise<void> {
-    const check = ++this.checks;
-    const { app } = await api<{ app: { served?: unknown } | null }>(
-      `/api/apps/${encodeURIComponent(this.app.id)}`,
-    ).catch(swallowAs("web-ui: app chat version check", { app: null }));
-    if (!app || check !== this.checks) return;
-    const served = JSON.stringify(app.served);
-    if (this.served !== null && this.served !== served) this.onAppChanged();
-    this.served = served;
+    this.checkApp();
   }
 
   private release(): void {
-    this.checks++;
-    this.served = null;
     this.working = false;
     if (this.conversation) disposeConversation(this.conversation);
     this.conversation = null;
@@ -160,6 +127,6 @@ class AppChat extends LitElement {
 
 if (!customElements.get("qm-app-chat")) customElements.define("qm-app-chat", AppChat);
 
-export function appChat(app: AppView, onAppChanged: () => void): TemplateResult {
-  return html`<qm-app-chat .app=${app} .onAppChanged=${onAppChanged}></qm-app-chat>`;
+export function appChat(app: AppView, checkApp: () => void): TemplateResult {
+  return html`<qm-app-chat .app=${app} .checkApp=${checkApp}></qm-app-chat>`;
 }
