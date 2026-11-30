@@ -2480,6 +2480,7 @@ test("pg session pages sort by the person's last message, which appends keep", {
     await s.addParticipant(session.id, me, `Chat ${i}`);
     ids.push(session.id);
   }
+  await s.addParticipant((await s.getOrCreateByThread(`swarm:${me}`, "dm", personal, undefined, "swarm")).id, me, "W");
   const say = async (sessionId: string, kind: "UserMessage" | "AgentMessage") => {
     const writer = { sessionId: sessionId };
     await s.append(writer, { kind, text: kind });
