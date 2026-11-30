@@ -9,7 +9,7 @@ const AUTOMATION_SURFACES = `(${[...AUTOMATION_SESSION_SURFACES].map((s) => `'${
 export const NOT_AUTOMATION_SURFACE = (s: string): string =>
   `(${s}.surface IS NULL OR ${s}.surface NOT IN ${AUTOMATION_SURFACES})`;
 export const OWN_CHAT = (s: string): string =>
-  `${s}.parent_session_id IS NULL AND NOT ${s}.ephemeral AND ${NOT_AUTOMATION_SURFACE(s)}`;
+  `${s}.parent_session_id IS NULL AND NOT ${s}.ephemeral AND ${NOT_AUTOMATION_SURFACE(s)} AND ${s}.thread_ref NOT LIKE 'swarm:%'`;
 export const USER_ACTIVITY = "COALESCE(s.last_user_activity, s.created_at)";
 export const BOT_VISIBLE = (botActor: boolean | undefined): string => (botActor === true ? " AND s.bot_work" : "");
 
