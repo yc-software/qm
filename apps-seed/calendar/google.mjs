@@ -23,7 +23,19 @@ export function brokerClient({ apiUrl, token, fetchImpl = fetch }) {
         ...(body ? { body: JSON.stringify(body) } : {}),
       }),
     });
-    const envelope = await resp.json().catch(() => ({}));
+    const raw = await resp.text();
+    let envelope;
+    try {
+      envelope = JSON.parse(raw);
+    } catch (error) {
+      throw new CalendarError(
+        502,
+        "calendar_unavailable",
+        `broker ${resp.status}`,
+        {},
+        { broker: resp.status, raw, error: String(error) },
+      );
+    }
     if (!resp.ok) {
       if (envelope.error === "connector_unavailable" || envelope.error === "connector_not_lent")
         throw new CalendarError(409, "not_connected", "Connect your Google account to see your calendar.");
@@ -39,6 +51,14 @@ export function brokerClient({ apiUrl, token, fetchImpl = fetch }) {
       );
     }
     const google = { method, path, status: envelope.status, body: envelope.body };
+    if (typeof envelope.status !== "number")
+      throw new CalendarError(
+        502,
+        "calendar_unavailable",
+        "The broker sent no Google status.",
+        {},
+        { broker: resp.status, raw },
+      );
     if (envelope.status === 401 || envelope.status === 403)
       throw new CalendarError(
         409,
