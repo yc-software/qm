@@ -5,6 +5,8 @@ import { createAgent, agentConfigOptions } from "../src/agent/agent-run.ts";
 import { configRouteOptions, createModelRoutes } from "../src/model/model-route.ts";
 import { loadConfig } from "../src/config.ts";
 import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
+import { readBootTenant } from "../src/tenants/boot.ts";
+import { withTenant } from "../src/tenants/context.ts";
 import { createMemoryStrategy, DEFAULT_MEMORY_STRATEGY, type MemoryStrategyKind } from "../src/memory/strategy.ts";
 import {
   DEFAULT_STRATEGY_FLOORS,
@@ -58,26 +60,31 @@ if (!agent.oneShot) {
 }
 const oneShot = agent.oneShot.bind(agent);
 
+const tenant = await readBootTenant(databaseUrl);
+if (!tenant) throw new Error("the database has no single boot tenant to run the bench as");
+
 const results: BenchResult[] = [];
-for (const kind of kinds) {
-  for (const conversation of conversations) {
-    const memory = createPostgresMemoryService(databaseUrl);
-    const { strategy } = createMemoryStrategy(kind, { agent, memory });
-    const scopeId = `user:bench-${kind}-${conversation.id}-${Date.now()}`;
-    if (!strategy.onTurnEnd) {
-      console.log(`[${kind}] ${conversation.id}: no automatic capture — judging empty notebook`);
+await withTenant(tenant, async () => {
+  for (const kind of kinds) {
+    for (const conversation of conversations) {
+      const memory = createPostgresMemoryService(databaseUrl);
+      const { strategy } = createMemoryStrategy(kind, { agent, memory });
+      const scopeId = `user:bench-${kind}-${conversation.id}-${Date.now()}`;
+      if (!strategy.onTurnEnd) {
+        console.log(`[${kind}] ${conversation.id}: no automatic capture — judging empty notebook`);
+      }
+      await replayConversation(strategy, scopeId, conversation);
+      const notebook = await memory.read(scopeId);
+      const judgeOut = await oneShot(JUDGE_PROMPT, renderJudgeInput(conversation, notebook));
+      const verdict = parseJudgeVerdict(judgeOut ?? "");
+      results.push({ kind, conversationId: conversation.id, notebook, verdict });
+      console.log(
+        `[${kind}] ${conversation.id}: s/n=${verdict.signalToNoise} stale=${verdict.staleness} ` +
+          `infer=${verdict.inferenceVsObservation} — ${verdict.notes}`,
+      );
     }
-    await replayConversation(strategy, scopeId, conversation);
-    const notebook = await memory.read(scopeId);
-    const judgeOut = await oneShot(JUDGE_PROMPT, renderJudgeInput(conversation, notebook));
-    const verdict = parseJudgeVerdict(judgeOut ?? "");
-    results.push({ kind, conversationId: conversation.id, notebook, verdict });
-    console.log(
-      `[${kind}] ${conversation.id}: s/n=${verdict.signalToNoise} stale=${verdict.staleness} ` +
-        `infer=${verdict.inferenceVsObservation} — ${verdict.notes}`,
-    );
   }
-}
+});
 
 const rows = summarize(results);
 console.log(`\n${formatTable(rows)}\n`);
