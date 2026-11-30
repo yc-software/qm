@@ -253,7 +253,7 @@ ${SHARE_JS}
     if (!page || !doc?.documentElement) return { error: "the app page has not loaded" };
     const selector = typeof request.selector === "string" && request.selector.trim() ? request.selector.trim().slice(0, 500) : null;
     let target;
-    try { target = selector ? doc.querySelector(selector) : doc.body || doc.documentElement; }
+    try { target = selector ? doc.querySelector(selector) : doc.documentElement; }
     catch { return { ...page, error: "invalid selector " + JSON.stringify(selector) }; }
     const win = app.contentWindow;
     const snapshot = { ...page, viewport: { width: win.innerWidth, height: win.innerHeight }, scroll: { x: Math.round(win.scrollX), y: Math.round(win.scrollY) }, selector, found: Boolean(target) };
