@@ -14,11 +14,11 @@ final class QuickTaskTests: XCTestCase {
       "  Book a table for four  \n", client: client, idempotencyKey: "key-1",
       timezone: "America/Los_Angeles")
 
-    XCTAssertEqual(sent.runID, "run-1")
     let call = try XCTUnwrap(server.calls(to: "POST /api/turn").first)
     let body = call.json
     XCTAssertEqual(body["text"] as? String, "Book a table for four")
-    XCTAssertEqual(body["threadRef"] as? String, "web:alice:\(sent.conversationID)")
+    XCTAssertEqual(body["threadRef"] as? String, sent.threadRef)
+    XCTAssertEqual(sent.threadRef, "web:alice:\(sent.id)")
     XCTAssertEqual(body["scopeId"] as? String, "personal:alice")
     XCTAssertEqual(body["idempotencyKey"] as? String, "key-1")
     XCTAssertEqual(body["midTurn"] as? String, "queue")
@@ -36,7 +36,7 @@ final class QuickTaskTests: XCTestCase {
     let client = server.client()
     let first = try await QuickTask.send("one", client: client)
     let second = try await QuickTask.send("two", client: client)
-    XCTAssertNotEqual(first.conversationID, second.conversationID)
+    XCTAssertNotEqual(first.id, second.id)
   }
 
   func testBlankTaskIsRejectedWithoutContactingTheServer() async {

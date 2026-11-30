@@ -4,42 +4,23 @@ import Foundation
 /// Starts a new personal conversation from outside the app (Action Button, Siri, Shortcuts)
 /// and returns as soon as QM accepts the turn. The work continues on the server.
 enum QuickTask {
-  struct Sent: Equatable {
-    let conversationID: String
-    let runID: String?
-  }
-
   @MainActor
   static func send(
     _ text: String, client: APIClient, idempotencyKey: String = UUID().uuidString.lowercased(),
     timezone: String = TimeZone.current.identifier
-  ) async throws -> Sent {
+  ) async throws -> Conversation {
     let task = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !task.isEmpty else { throw QMError.rejected("Say or type a task for QM.") }
     let me: Identity = try await client.fetch("me")
     let conversation = Conversation.draft(user: me.user)
-    let body: [String: Any] = [
-      "text": task, "idempotencyKey": idempotencyKey, "threadRef": conversation.threadRef,
-      "scopeId": conversation.scopeId, "timezone": timezone, "midTurn": "queue",
-      "attachments": [[String: Any]](),
-    ]
-    let result: Submission = try await client.fetch("api/turn", body: body)
-    if let failure = result.failure { throw QMError.message(failure) }
-    if result.runId == nil, result.status == "pending_approval" {
-      throw QMError.rejected(result.reason ?? "QM is waiting on an approval in the app.")
-    }
-    guard result.runId != nil || result.isTerminalResult else {
-      throw QMError.message("QM did not confirm the task. Try again.")
-    }
-    return Sent(conversationID: conversation.id, runID: result.runId)
-  }
-
-  @MainActor
-  static func workspaceClient(defaults: UserDefaults = .standard) -> APIClient? {
-    let raw =
-      defaults.string(forKey: "workspaceOrigin")
-      ?? (Bundle.main.object(forInfoDictionaryKey: "QMBaseURL") as? String ?? "")
-    return AppModel.workspaceURL(raw).map { APIClient(baseURL: $0) }
+    let result: Submission = try await client.fetch(
+      "api/turn",
+      body: Submission.turnBody(
+        text: task, idempotencyKey: idempotencyKey, conversation: conversation,
+        timezone: timezone))
+    if let failure = result.failure { throw QMError.rejected(failure) }
+    try result.requireAccepted()
+    return conversation
   }
 }
 
@@ -62,12 +43,15 @@ struct SendTaskToQMIntent: AppIntent {
 
   @MainActor
   func perform() async throws -> some IntentResult & ProvidesDialog {
-    guard let client = QuickTask.workspaceClient(), client.hasSession else {
-      throw QuickTaskFailure(message: "Open QM and sign in first.")
+    guard let url = AppModel.savedWorkspaceURL(defaults: .standard) else {
+      throw QuickTaskFailure(message: "Open QM and choose a workspace first.")
     }
+    let client = APIClient(baseURL: url)
+    guard client.hasSession else { throw QuickTaskFailure(message: "Open QM and sign in first.") }
     do {
       _ = try await QuickTask.send(task, client: client)
     } catch {
+      Log.background.failure("Sending a task from a shortcut", error)
       throw QuickTaskFailure(message: error.localizedDescription)
     }
     return .result(dialog: "Sent. QM is on it.")

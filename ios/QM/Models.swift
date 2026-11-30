@@ -699,6 +699,32 @@ struct Submission: Decodable {
   }
   var failure: String? { runFailure(status: status, reason: reason, refusalKind: refusalKind) }
   var finalReply: String? { stopped == true ? nil : reply }
+
+  static func turnBody(
+    text: String, idempotencyKey: String, conversation: Conversation,
+    attachments: [UploadAttachment] = [], timezone: String = TimeZone.current.identifier
+  ) -> [String: Any] {
+    [
+      "text": text, "idempotencyKey": idempotencyKey, "threadRef": conversation.threadRef,
+      "scopeId": conversation.scopeId, "timezone": timezone, "midTurn": "queue",
+      "attachments": attachments.map { attachment -> [String: Any] in
+        [
+          "name": attachment.name, "mimetype": attachment.mimetype,
+          "sizeBytes": attachment.sizeBytes, "blobId": attachment.blobId,
+        ]
+      },
+    ]
+  }
+
+  func requireAccepted() throws {
+    if runId == nil, status == "pending_approval" {
+      throw QMError.rejected(reason ?? "This conversation is waiting on a pending approval.")
+    }
+    guard runId != nil || isTerminalResult else {
+      throw QMError.message(
+        "QM did not confirm this submission. Retry with the saved message key.")
+    }
+  }
 }
 
 struct PendingSend: Codable {
