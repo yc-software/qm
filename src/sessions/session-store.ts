@@ -478,7 +478,11 @@ export interface SessionStore {
   latestVisiblePromptAt(sessionId: string, principalId: string): Promise<number | undefined>;
   visibleItems(sessionId: string, principalId: string, opts?: GetItemsOptions): Promise<Item[]>;
 
-  recentPrompts(principalIds: readonly string[], limit: number): Promise<{ text: string; repliedTo: string | null }[]>;
+  recentPrompts(
+    tenant: Tenant,
+    principalIds: readonly string[],
+    limit: number,
+  ): Promise<{ text: string; repliedTo: string | null }[]>;
 
   searchEntries(principalId: string, query: string, limit?: number, botActor?: boolean): Promise<EntrySearchHit[]>;
 

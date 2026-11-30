@@ -481,7 +481,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       return { title: title ?? (personal ? null : (session.title ?? null)) };
     },
 
-    async suggestNextPrompt(sessionId, principalId) {
+    async suggestNextPrompt(tenant, sessionId, principalId) {
       if ((await deps.featureFlags?.enabled("next_prompt_suggestions", personalScope(principalId))) !== true)
         return { enabled: false, suggestion: null };
       const session = await deps.sessions.get(sessionId);
@@ -492,7 +492,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         scopeId: session.scopeId,
         origin: await originOf(session),
       });
-      return { enabled: true, suggestion: await nextPrompts.suggest(session, principalId) };
+      return { enabled: true, suggestion: await nextPrompts.suggest(tenant, session, principalId) };
     },
 
     async handleTurn(input: OrchestratorInput): Promise<TurnResult> {

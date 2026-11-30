@@ -10,6 +10,7 @@ import {
 } from "../../files/file-artifact-store.ts";
 import type { SessionStore } from "../../sessions/session-store.ts";
 import type { TranscriptSource } from "../../sessions/transcript-source.ts";
+import type { Tenant } from "../../tenants/context.ts";
 import { scopeId, type Session } from "../../types.ts";
 import { errMessage } from "../../util/errors.ts";
 import { promptText } from "../../util/text.ts";
@@ -41,10 +42,11 @@ export function createNextPromptSuggester(deps: {
 
   const rebuildProfile = async (
     complete: NonNullable<Agent["suggestNextPrompt"]>,
+    tenant: Tenant,
     principalId: string,
     previousId: string | undefined,
   ) => {
-    const prompts = await deps.sessions.recentPrompts(personIds(principalId), PROFILE_SAMPLE_PROMPTS);
+    const prompts = await deps.sessions.recentPrompts(tenant, personIds(principalId), PROFILE_SAMPLE_PROMPTS);
     const samples = prompts.flatMap(({ text, repliedTo }) => {
       const typed = stripTurnBoilerplate(text).trim();
       const reply = repliedTo?.trim().slice(-PROFILE_REPLY_TAIL_CHARS);
@@ -69,6 +71,7 @@ export function createNextPromptSuggester(deps: {
 
   const loadProfile = async (
     complete: NonNullable<Agent["suggestNextPrompt"]>,
+    tenant: Tenant,
     session: Session,
     principalId: string,
   ): Promise<string | undefined> => {
@@ -76,13 +79,13 @@ export function createNextPromptSuggester(deps: {
     const stale = now() - PROFILE_REFRESH_MS;
     if ((current?.artifact.createdAt ?? 0) < stale && (rebuildStartedAt.get(principalId) ?? 0) < stale) {
       rebuildStartedAt.set(principalId, now());
-      void rebuildProfile(complete, principalId, current?.artifact.id).catch(fail(session, "profile_failed"));
+      void rebuildProfile(complete, tenant, principalId, current?.artifact.id).catch(fail(session, "profile_failed"));
     }
     return current?.text || undefined;
   };
 
   return {
-    async suggest(session: Session, principalId: string): Promise<string | null> {
+    async suggest(tenant: Tenant, session: Session, principalId: string): Promise<string | null> {
       const complete = deps.agent.suggestNextPrompt?.bind(deps.agent);
       if (!complete) return null;
       const recent = await deps.transcripts.forViewer(session.id, principalId, {
@@ -92,7 +95,7 @@ export function createNextPromptSuggester(deps: {
       const transcript = renderNextPromptTranscript(recent.items);
       if (!transcript) return null;
       try {
-        const profile = await loadProfile(complete, session, principalId);
+        const profile = await loadProfile(complete, tenant, session, principalId);
         const input = profile
           ? `<voice-profile>\n${promptText(profile)}\n</voice-profile>\n\n${transcript}`
           : transcript;

@@ -442,6 +442,7 @@ export interface App {
   ): Promise<Session | null>;
   regenerateTitle(sessionId: string, principalId: string): Promise<{ title: string | null } | null>;
   suggestNextPrompt(
+    tenant: Tenant,
     sessionId: string,
     principalId: string,
   ): Promise<{ enabled: boolean; suggestion: string | null } | null>;

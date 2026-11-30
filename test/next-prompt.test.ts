@@ -9,6 +9,7 @@ import { buildApp } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { scopeId } from "../src/types.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { CHAT_VOICE_PROFILE_PROMPT } from "../src/agent/next-prompt-prompt.ts";
 import { CHAT_VOICE_PROFILE_NAME } from "../src/core/orchestrator/next-prompt.ts";
 
@@ -38,11 +39,17 @@ test("next-prompt suggestions run only for people with the flag, on the session'
   assert.equal(turn.status, "ok");
   const sessionId = turn.sessionId!;
 
-  assert.deepEqual(await built.app.suggestNextPrompt(sessionId, "U1"), { enabled: false, suggestion: null });
+  assert.deepEqual(await built.app.suggestNextPrompt(testTenant, sessionId, "U1"), {
+    enabled: false,
+    suggestion: null,
+  });
   assert.equal(transcripts.length, 0, "no model call while the flag is off");
 
   await built.featureFlags.setEnabled("next_prompt_suggestions", scopeId("personal", "U1"), true, "test");
-  assert.deepEqual(await built.app.suggestNextPrompt(sessionId, "U1"), { enabled: true, suggestion: "merge it" });
+  assert.deepEqual(await built.app.suggestNextPrompt(testTenant, sessionId, "U1"), {
+    enabled: true,
+    suggestion: "merge it",
+  });
   assert.equal(transcripts.length, 1);
   assert.match(
     transcripts[0]!,
@@ -53,12 +60,12 @@ test("next-prompt suggestions run only for people with the flag, on the session'
     built.files.listOwnedByScopes([scopeId("personal", "U1")], { name: CHAT_VOICE_PROFILE_NAME });
   while ((await profileFiles()).files.length === 0) await new Promise((resolve) => setTimeout(resolve, 10));
   assert.deepEqual(samples, ["Person: Open the PR for the sidebar fix"]);
-  await built.app.suggestNextPrompt(sessionId, "U1");
+  await built.app.suggestNextPrompt(testTenant, sessionId, "U1");
   assert.ok(transcripts[1]!.startsWith("<voice-profile>\nterse, lowercase\n</voice-profile>\n\n<conversation>"));
   assert.equal((await profileFiles()).files.length, 1);
 
   assert.equal(
-    await built.app.suggestNextPrompt(sessionId, "stranger"),
+    await built.app.suggestNextPrompt(testTenant, sessionId, "stranger"),
     null,
     "no suggestions on a session they cannot read",
   );
@@ -88,7 +95,10 @@ test("a hidden wake that ends without a reply leaves the suggestion on the lates
     { kind: "UserMessage", text: '<wake reason="monitor">job exited</wake>', hidden: true },
   );
 
-  assert.deepEqual(await built.app.suggestNextPrompt(sessionId, "U1"), { enabled: true, suggestion: "merge it" });
+  assert.deepEqual(await built.app.suggestNextPrompt(testTenant, sessionId, "U1"), {
+    enabled: true,
+    suggestion: "merge it",
+  });
   assert.equal(transcripts.length, 1);
   assert.ok(!transcripts[0]!.includes("wake reason"), "the hidden wake is not sent to the model");
   assert.ok(transcripts[0]!.includes("User:\nOpen the PR for the sidebar fix"));
