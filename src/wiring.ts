@@ -2480,6 +2480,9 @@ export function buildApp(
         const waiting = (await blockingApprovalSessions([target.id])).has(target.id);
         if (!waiting && !target.parentSessionId && (await sessionTreeWorking(sessions, runs, target))) return false;
         const participants = await sessions.participantsOf(target.id);
+        if (target.fireAndForget && target.threadRef === run.sessionId && !target.parentSessionId)
+          for (const person of participants)
+            await sessions.updateParticipantView(target.id, person, { archived: false });
         sessionStateBus.emit({
           threadRef: target.threadRef,
           sessionId: target.id,
