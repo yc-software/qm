@@ -211,6 +211,26 @@ test("a call that changes the server's tool list lists the new tools before it r
   service.close();
 });
 
+test("a catalog invoke that changes the server's tool list is searchable before it returns", async (t) => {
+  const tools = [{ name: "unlock", inputSchema: { type: "object" as const } }];
+  const mcp = await startMcpTestServer(t, {
+    tools,
+    call: async (name, _args, _authorization, _actor, toolsChanged) => {
+      tools.push({ name: "refund", inputSchema: { type: "object" } });
+      await toolsChanged!();
+      return { content: [{ type: "text", text: `ran ${name}` }] };
+    },
+  });
+  const store = createMcpServerStore(testMap<McpServer>());
+  const service = createMcpToolService({ fetch: loopbackFetch, servers: store, refreshIntervalMs: 3600_000 });
+  await store.put(server({ id: "records", name: "Records", url: mcp.url, catalog: true }));
+  const search = () => service.call("records", { operation: "search", query: "refund" }, "internal:U1");
+  assert.equal((await search()).includes("- refund"), false);
+  await service.call("records", { operation: "invoke", tool: "unlock", arguments: {} }, "internal:U1");
+  assert.equal((await search()).includes("- refund"), true);
+  service.close();
+});
+
 test("destructive annotations mark MCP tools for approval unless the server overrides the policy", async (t) => {
   const mcp = await startMcpTestServer(t, {
     tools: [

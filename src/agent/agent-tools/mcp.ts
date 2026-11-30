@@ -24,7 +24,7 @@ export function mcpTools(kit: ToolKit, nativeNames: Set<string>) {
           const out = d.brain
             ? await tc.lookupBrain(d.serverId, d.remoteName, args)
             : await tc.callMcpTool(d.name, args, ref.approvedToolCalls?.get(callId));
-          stale = true;
+          stale ||= !d.brain;
           return recordExternalResult(
             callId,
             { tool: d.name, mcpServer: d.serverId },
