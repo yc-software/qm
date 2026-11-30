@@ -149,7 +149,7 @@ export function pauseStampAfterToolCall(
   return async () => (endedOnPurpose(ref) ? { terminate: true } : undefined);
 }
 
-const APP_EDIT_TOOL_NAMES = new Set(["app_files", "apps", "execute", "skills", "files", "history"]);
+const APP_EDIT_TOOL_NAMES = new Set(["app_files", "apps", "execute", "skills", "files", "history", "ui__app_page"]);
 const EPHEMERAL_OMITTED_TOOLS = new Set([
   "apps",
   "app_files",

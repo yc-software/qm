@@ -35,6 +35,7 @@
         "superserve/templates/verify-qm-agent.ts",
         "docs/qa/resource-search-demo.mjs",
         "src/deploy/vendor/devbar.js",
+        "src/deploy/vendor/app-snapshot.js",
         "apps-seed/*/server.mjs",
         "apps-seed/*/public/app.js"
       ],
@@ -67,6 +68,7 @@
         "src/hljs-lang-stub.ts",
         "test/**/*.test.ts",
         "src/app-devbar.ts",
+        "src/app-snapshot.ts",
         "src/inbox.ts",
         "src/context-model.ts",
         "src/assistant-sidebar.ts"

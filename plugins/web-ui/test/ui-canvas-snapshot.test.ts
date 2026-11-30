@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fitSnapshot } from "../src/ui-canvas.ts";
+import { fitSnapshot } from "../src/dom-snapshot.ts";
 
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
 

@@ -125,6 +125,14 @@ ${SHARE_JS}
     if (event.origin !== portalOrigin) return;
     if (event.source !== chat.contentWindow && event.source !== share.contentWindow) return;
     if (event.data?.type === "qm:app-check") return void poll();
+    if (event.source === chat.contentWindow && event.data?.type === "qm:app-page-request") return void tellPage(true);
+    if (event.source === chat.contentWindow && event.data?.type === "qm:app-snapshot-request" && typeof event.data.id === "string") {
+      const id = event.data.id;
+      void snapshotApp(event.data)
+        .catch((error) => ({ error: String(error?.message || error) }))
+        .then((snapshot) => chat.contentWindow?.postMessage({ type: "qm:app-snapshot", id, snapshot }, portalOrigin));
+      return;
+    }
     if (event.source === share.contentWindow) {
       if (event.data?.type === "qm:app-share-closed") closeShare();
       if (event.data?.type === "qm:app-share-ready") share.focus();
@@ -214,8 +222,36 @@ ${SHARE_JS}
       history.replaceState(null, "", shown.pathname + shown.search + shown.hash);
     } catch {}
   };
-  setInterval(sync, 500);
-  app.addEventListener("load", sync);
+  const appPage = () => {
+    const loc = app.contentWindow.location;
+    if (loc.href === "about:blank") return null;
+    return { url: loc.pathname + loc.search + loc.hash, title: app.contentDocument?.title || "" };
+  };
+  let toldPage = "";
+  const tellPage = (force) => {
+    let page = null;
+    try { page = appPage(); } catch {}
+    if (!page || bare) return;
+    const told = JSON.stringify(page);
+    if (!force && told === toldPage) return;
+    toldPage = told;
+    chat.contentWindow?.postMessage({ type: "qm:app-page", ...page }, portalOrigin);
+  };
+  const loadSnapshotter = () => new Promise((resolve, reject) => {
+    const win = app.contentWindow;
+    if (win.__qmAppSnapshot) return resolve(win.__qmAppSnapshot);
+    const script = app.contentDocument.createElement("script");
+    script.src = "/__claw__/snapshot.js";
+    script.onload = () => win.__qmAppSnapshot ? resolve(win.__qmAppSnapshot) : reject(new Error("the snapshot helper did not load"));
+    script.onerror = () => reject(new Error("the snapshot helper could not load"));
+    (app.contentDocument.head || app.contentDocument.documentElement).append(script);
+  });
+  const snapshotApp = async (request) => {
+    if (!appPage() || !app.contentDocument?.documentElement) return { error: "the app page has not loaded" };
+    return (await loadSnapshotter())({ selector: request.selector, html: request.html, screenshot: request.screenshot });
+  };
+  setInterval(() => { sync(); tellPage(); }, 500);
+  app.addEventListener("load", () => { sync(); tellPage(); });
   if (location.hash) app.src += location.hash;
   let base = null;
   let reloading = false;

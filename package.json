@@ -61,7 +61,8 @@
     "lint:knip": "knip",
     "lint:tenancy": "node scripts/tenant-ratchet.ts",
     "audit:prod": "npm audit --omit=dev --audit-level=moderate",
-    "build:app-annotations": "node scripts/build-app-devbar.mjs"
+    "build:app-annotations": "node scripts/build-app-devbar.mjs",
+    "build:app-snapshot": "node scripts/build-app-snapshot.mjs"
   },
   "lint-staged": {
     "*": "prettier --write --ignore-unknown"

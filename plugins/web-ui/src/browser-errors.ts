@@ -212,3 +212,21 @@ export async function initializeBrowserErrors(me: Me): Promise<void> {
   }
   if (client) startTiming(rate);
 }
+
+export async function sendOrExplain<T>(
+  send: (body: T) => Promise<unknown>,
+  body: T,
+  explain: (error: unknown) => T,
+  context: string,
+  settled: (error: unknown) => boolean = () => false,
+): Promise<void> {
+  await send(body)
+    .catch((error: unknown) => {
+      if (settled(error)) return;
+      reportHandledError(context, error);
+      return send(explain(error));
+    })
+    .catch((error: unknown) => {
+      if (!settled(error)) reportHandledError(context, error);
+    });
+}
