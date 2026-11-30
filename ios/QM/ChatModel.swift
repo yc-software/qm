@@ -489,6 +489,13 @@ final class ChatModel {
   func sendWhenUploadsFinish() {
     guard outgoing == nil, uploading, conversation.canReply else { return }
     let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    for attachment in attachments {
+      if let sha = attachment.localSHA,
+        let thumbnail = InlineImageCache.image(DraftImageThumbnail.key(sha))
+      {
+        SentImageCache.store(thumbnail, name: attachment.name)
+      }
+    }
     for pending in pendingImages {
       if let name = pending.name, let preview = pending.preview {
         SentImageCache.store(preview, name: name)
