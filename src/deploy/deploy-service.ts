@@ -104,6 +104,7 @@ export interface DeployOrUpdateInput {
   createdInScope?: ScopeId;
   alwaysOn?: boolean;
   embedAncestors?: string[];
+  thumbnail?: string;
 }
 
 export interface AppActor {
@@ -133,6 +134,7 @@ export interface DeployService {
   setAppDisplayName(id: string, displayName: string): Promise<PublishedApp>;
   setAppAlwaysOn(id: string, alwaysOn: boolean): Promise<PublishedApp>;
   setAppEmbedAncestors(id: string, embedAncestors: string[]): Promise<PublishedApp>;
+  setAppThumbnail(id: string, thumbnail: string): Promise<PublishedApp>;
   setAppPublic(idOrName: string, isPublic: boolean, actor: SigningAppActor): Promise<PublishedApp>;
   setAppConnectors(idOrName: string, connectors: string[], actor: SigningAppActor): Promise<PublishedApp>;
 
@@ -253,6 +255,14 @@ const DISPLAY_NAME_MAX = 60;
 function validateDisplayName(displayName: string): void {
   if (/[\u0000-\u001f\u007f]/.test(displayName)) throw new Error("invalid display name: no control characters");
   if (displayName.length > DISPLAY_NAME_MAX) throw new Error(`display name too long (max ${DISPLAY_NAME_MAX} chars)`);
+}
+
+export const THUMBNAIL_MAX_BYTES = 32 * 1024;
+function validateThumbnail(thumbnail: string): void {
+  if (!thumbnail.trim()) throw new Error("thumbnail must be a non-empty HTML document");
+  const size = Buffer.byteLength(thumbnail);
+  if (size > THUMBNAIL_MAX_BYTES)
+    throw new Error(`thumbnail is ${size} bytes; THUMBNAIL_MAX_BYTES allows ${THUMBNAIL_MAX_BYTES}`);
 }
 
 export function appEntrypoint(d: PublishedApp | null): string | undefined {
@@ -740,6 +750,23 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       });
     },
 
+    async setAppThumbnail(id, thumbnail) {
+      validateThumbnail(thumbnail);
+      return withDeployLock(id, async () => {
+        const d = await deps.deployStore.get(id);
+        if (!d) throw new Error(`unknown app: ${id}`);
+        await deps.deployStore.setThumbnail(id, thumbnail, Date.now());
+        recordAudit({
+          at: Date.now(),
+          principalId: d.createdBy,
+          action: "deploy_thumbnail",
+          resource: id,
+          scopeLabel: d.ownerScopeId,
+        });
+        return (await deps.deployStore.get(id))!;
+      });
+    },
+
     async setAppConnectors(idOrName, connectors, actor) {
       const d = (await deps.deployStore.get(idOrName)) ?? (await deps.deployStore.getByName(idOrName));
       if (!d) throw new DeployAccessError("not_found", `no such app: ${idOrName}`);
@@ -949,6 +976,11 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       const caller = { actorId: createdBy, botActor: input.botActor };
       if (input.embedAncestors !== undefined && !parseEmbedAncestors(input.embedAncestors))
         throw new Error(`embedAncestors must be an ${EMBED_ANCESTORS_HINT}`);
+      if (input.thumbnail !== undefined) validateThumbnail(input.thumbnail);
+      const applyAppSettings = async (id: string): Promise<void> => {
+        if (input.embedAncestors !== undefined) await this.setAppEmbedAncestors(id, input.embedAncestors);
+        if (input.thumbnail !== undefined) await this.setAppThumbnail(id, input.thumbnail);
+      };
 
       if (input.renameFrom !== undefined) {
         if (input.name === undefined) throw new Error("rename requires a target name");
@@ -980,7 +1012,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
             ...(input.stampEnv ? { stampEnv: input.stampEnv } : {}),
           }));
         } else if (input.alwaysOn !== undefined) await this.setAppAlwaysOn(existing.id, input.alwaysOn);
-        if (input.embedAncestors !== undefined) await this.setAppEmbedAncestors(existing.id, input.embedAncestors);
+        await applyAppSettings(existing.id);
         return { ...(await deps.deployStore.get(existing.id))!, ...(liveEdit ? { liveEdit } : {}) };
       }
 
@@ -994,7 +1026,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
           actor: createdBy,
           ...(input.alwaysOn !== undefined ? { alwaysOn: input.alwaysOn } : {}),
         });
-        if (input.embedAncestors !== undefined) await this.setAppEmbedAncestors(existing.id, input.embedAncestors);
+        await applyAppSettings(existing.id);
         return (await deps.deployStore.get(existing.id))!;
       }
 
@@ -1016,7 +1048,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
           ...(input.env ? { env: input.env } : {}),
           ...(input.stampEnv ? { stampEnv: input.stampEnv } : {}),
         });
-        if (input.embedAncestors !== undefined) await this.setAppEmbedAncestors(existing.id, input.embedAncestors);
+        await applyAppSettings(existing.id);
         return { ...(await deps.deployStore.get(existing.id))!, ...(liveEdit ? { liveEdit } : {}) };
       }
       const d = await this.deploy({
@@ -1031,7 +1063,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         ...(input.stampEnv ? { stampEnv: input.stampEnv } : {}),
         ...(input.alwaysOn !== undefined ? { alwaysOn: input.alwaysOn } : {}),
       });
-      if (input.embedAncestors !== undefined) await this.setAppEmbedAncestors(d.id, input.embedAncestors);
+      await applyAppSettings(d.id);
       return (await deps.deployStore.get(d.id))!;
     },
 

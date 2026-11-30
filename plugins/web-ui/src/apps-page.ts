@@ -3,7 +3,7 @@ import { html, nothing, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { AppWindow, Archive, Check, Copy, ExternalLink, Plus, RotateCcw, Trash2, X } from "lucide";
 import { isPinned, onPinsChange, pinButton, pinnedAppsEnabled, startAppDrag } from "./app-pins";
-import { api } from "./core-bridge";
+import { api, withBase } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
 import { copyText, relTime } from "./ui";
 import { icon } from "./icons";
@@ -152,17 +152,16 @@ function appTabs(): TemplateResult {
 
 function appThumb(d: AppView): TemplateResult {
   return html`<span class="app-card-screen" aria-hidden="true">
-    <span class="app-card-fallback">${icon(AppWindow, 20)}</span>
     ${
-      d.thumbnailUrl
-        ? html`<img
-            src=${d.thumbnailUrl}
-            alt=""
+      d.thumbnailAt
+        ? html`<iframe
+            sandbox=""
             loading="lazy"
-            decoding="async"
-            @error=${(e: Event) => (e.currentTarget as HTMLElement).remove()}
-          />`
-        : nothing
+            scrolling="no"
+            tabindex="-1"
+            src=${withBase(`/api/apps/${encodeURIComponent(d.id)}/thumbnail?at=${d.thumbnailAt}`)}
+          ></iframe>`
+        : html`<span class="app-card-fallback">${icon(AppWindow, 20)}</span>`
     }
   </span>`;
 }

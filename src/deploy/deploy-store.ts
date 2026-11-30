@@ -95,6 +95,8 @@ export interface PublishedApp {
 
   alwaysOn?: boolean;
   embedAncestors?: string[];
+  thumbnail?: string;
+  thumbnailAt?: number;
   connectors?: string[];
   seed?: string;
   seedHash?: string;
@@ -168,6 +170,7 @@ export interface DeployStore {
   setDisplayName(id: string, displayName: string | undefined): Promise<void>;
   setAlwaysOn(id: string, alwaysOn: boolean): Promise<void>;
   setEmbedAncestors(id: string, embedAncestors: string[]): Promise<void>;
+  setThumbnail(id: string, thumbnail: string, at: number): Promise<void>;
   setConnectors(id: string, connectors: string[] | undefined): Promise<void>;
   setPublic(id: string, isPublic: boolean): Promise<void>;
   setDefaultAudience(id: string, snapshot: DefaultAudienceSnapshot): Promise<void>;
@@ -425,6 +428,9 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
     },
     async setEmbedAncestors(id, embedAncestors) {
       await backingMap.merge(id, { embedAncestors } as Partial<PublishedApp>);
+    },
+    async setThumbnail(id, thumbnail, at) {
+      await backingMap.merge(id, { thumbnail, thumbnailAt: at });
     },
     async setSeedHash(id, seedHash) {
       await backingMap.merge(id, { seedHash });

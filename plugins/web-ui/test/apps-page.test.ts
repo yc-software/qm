@@ -56,6 +56,29 @@ test("the initial list refresh redraws the list when no detail was opened", asyn
   assert.deepEqual(listedIds(), ["app"]);
 });
 
+test("grid cards frame an app's stored thumbnail in a sandboxed frame and keep the icon for the rest", async () => {
+  const rendering = renderApps();
+  await settle();
+  request("/api/apps").resolve({
+    apps: [
+      { id: "drawn", ownerScopeId: "personal:tester", thumbnailAt: 5 },
+      { id: "plain", ownerScopeId: "personal:tester" },
+    ],
+  });
+  await rendering;
+  const layout = main.querySelector<HTMLSelectElement>(".list-select select")!;
+  layout.value = "grid";
+  layout.dispatchEvent(new Event("change", { bubbles: true }));
+  localStorage.removeItem("qm.apps.layout");
+  const [drawn, plain] = [...main.querySelectorAll(".app-card")];
+  const frame = drawn!.querySelector("iframe")!;
+  assert.equal(frame.getAttribute("sandbox"), "");
+  assert.equal(frame.getAttribute("src"), "/api/apps/drawn/thumbnail?at=5");
+  assert.equal(drawn!.querySelector(".app-card-fallback"), null);
+  assert.equal(plain!.querySelector("iframe"), null);
+  assert.ok(plain!.querySelector(".app-card-fallback svg"));
+});
+
 test("the initial list refresh leaves an opened detail and its loading state untouched", async () => {
   const first = renderApps();
   await settle();
