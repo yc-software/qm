@@ -1,7 +1,7 @@
 import { html, type TemplateResult } from "lit";
 import { Plus } from "lucide";
-import { avatarTpl } from "./ui";
-import { icon } from "./icons";
+import { avatarTpl } from "./ui.ts";
+import { icon } from "./icons.ts";
 
 export interface DirectoryMatch {
   principalId: string;
