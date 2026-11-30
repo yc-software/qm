@@ -1446,6 +1446,7 @@ export async function getApp(ctx: ApiCtx): Promise<void> {
       ? {
           savedEdits: {
             savedAt: draft.savedAt,
+            reloads: draft.reloads,
             ...(draft.publishAt ? { publishAt: draft.publishAt } : {}),
             ...(draft.failure ? { publishFailure: draft.failure } : {}),
           },

@@ -8,6 +8,7 @@ import { waveLoader } from "./ui";
 import { errMessage } from "../../chassis/src/errors";
 import { openAppById } from "./apps-page";
 import type { AppView } from "./app-view";
+import { appChat } from "./app-chat";
 import { findPin, onPinsChange, pinnedAppsEnabled, pinsState, refreshPins, unpinApp } from "./app-pins";
 
 type FramedApp = AppView & { webUrl?: string; permission?: "read" | "write" };
@@ -247,7 +248,19 @@ function bodyTpl(): TemplateResult {
             html`<button class="btn" type="button" ?disabled=${page.resetting} @click=${confirmUpdate}>Update</button>`,
           )
         : nothing
-    } <iframe class="pinned-app-frame" src=${frameSrc(app)} title=${`${app.displayName ?? page.title} app`}></iframe>`;
+    }
+    <iframe class="pinned-app-frame" src=${frameSrc(app)} title=${`${app.displayName ?? page.title} app`}></iframe>
+    ${owns(app) && pinnedAppsEnabled() ? appChat(app, reloadFrame) : nothing}`;
+}
+
+function reloadFrame(): void {
+  const frame = host?.querySelector<HTMLIFrameElement>(".pinned-app-frame");
+  if (!frame) return;
+  try {
+    frame.contentWindow!.location.reload();
+  } catch {
+    frame.setAttribute("src", frame.src);
+  }
 }
 
 function pageTpl(): TemplateResult {

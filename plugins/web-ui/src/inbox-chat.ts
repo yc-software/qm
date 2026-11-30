@@ -39,6 +39,7 @@ class InboxChat extends LitElement {
       {
         pane: true,
         ownsUrl: false,
+        outsideChats: true,
         container: () => this.element,
         claimContainer: () => this.element,
         visible: () => this.isConnected && this.element?.isConnected === true,

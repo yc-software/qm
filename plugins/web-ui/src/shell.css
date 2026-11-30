@@ -12703,21 +12703,20 @@ body.app-edit-embed .main {
   border-radius: 0;
   box-shadow: none;
 }
-body.app-edit-embed .custom-chat-shell {
+:is(body.app-edit-embed, .app-chat-panel) .custom-chat-shell {
   --chat-font-size: 13px;
 }
-body.app-edit-embed .assistant-body,
-body.app-edit-embed .user-bubble {
+:is(body.app-edit-embed, .app-chat-panel) :is(.assistant-body, .user-bubble) {
   line-height: 1.6;
 }
-body.app-edit-embed .message-stack {
+:is(body.app-edit-embed, .app-chat-panel) .message-stack {
   box-sizing: border-box;
   width: 100%;
   max-width: none;
   margin: 0;
   padding-inline: 24px;
 }
-body.app-edit-embed .composer-wrap {
+:is(body.app-edit-embed, .app-chat-panel) .composer-wrap {
   --composer-font-size: var(--font-13);
   --composer-pad-inline: 16px;
   --composer-pad-end: 16px;
@@ -12731,11 +12730,11 @@ body.app-edit-embed .composer-wrap {
   box-shadow: none;
 }
 
-body.app-edit-embed .chat-scroll {
+:is(body.app-edit-embed, .app-chat-panel) .chat-scroll {
   padding: 12px 0;
   scrollbar-gutter: auto;
 }
-body.app-edit-embed .custom-chat-shell.app-edit-chat > .chat-bottom-dock {
+:is(body.app-edit-embed, .app-chat-panel) .custom-chat-shell.app-edit-chat > .chat-bottom-dock {
   margin-top: 0;
 }
 

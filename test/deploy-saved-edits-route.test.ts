@@ -73,7 +73,7 @@ describe("deployment view with saved edits", () => {
   });
 
   it("shows a publisher the saved edits and the last publish failure", async () => {
-    assert.deepEqual((await get("owner")).savedEdits, { savedAt: 5, publishFailure: "build failed" });
+    assert.deepEqual((await get("owner")).savedEdits, { savedAt: 5, reloads: 1, publishFailure: "build failed" });
   });
 
   it("hides them from a viewer", async () => {
