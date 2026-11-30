@@ -244,6 +244,7 @@ async function reachNow(ctx: ApiCtx): Promise<void> {
   const result = await app.reachNow({
     senderId: capability.actorId,
     senderScope: capability.scopeId,
+    ...(capability.sessionId ? { sessionId: capability.sessionId } : {}),
     ...(text !== undefined ? { text } : {}),
     ...(edit ? { edit } : {}),
     ...(threadTs !== undefined ? { threadTs } : {}),

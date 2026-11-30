@@ -51,6 +51,7 @@ import {
   createSessionSyscalls,
   type SessionSyscallsFactory,
   sessionTreeRoot,
+  surfaceFiredSession,
   sessionTreeWorking,
   stoppableRoot,
 } from "./sessions/session-syscalls.ts";
@@ -2015,6 +2016,7 @@ export function buildApp(
       const session = await sessions.get(sessionId);
       return (session && (await sessionTreeRoot(sessions, session)).fireAndForget) === true;
     },
+    (sessionId, principalId) => surfaceFiredSession(sessions, sessionId, principalId),
   );
   let securityScreener = overrides.securityScreener;
   if (!securityScreener && config.securityScreen !== "off" && config.securityScreenProxy) {
