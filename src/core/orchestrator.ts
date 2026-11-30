@@ -1,7 +1,15 @@
 import { personaPrompt, routedPersonaTurn } from "../personas/persona-service.ts";
 import { recordErrorInBinding } from "../admin/error-log.ts";
 import { personLabel } from "../identity/person-names.ts";
-import { isAgentReply, isOverheard, isUserItem, type Item, type NewItem, stepMessage } from "../sessions/items.ts";
+import {
+  isAgentReply,
+  isOverheard,
+  isShownReply,
+  isUserItem,
+  type Item,
+  type NewItem,
+  stepMessage,
+} from "../sessions/items.ts";
 import type { ItemKind } from "../sessions/items-schema.ts";
 import { countTokens } from "../util/tokens.ts";
 import { DEFAULT_CRON_TIMEZONE } from "../cron/schedule.ts";
@@ -13,7 +21,12 @@ import { externalSlackRequestAllowed, currentExternalSlackRun } from "../resolut
 import { appEditSlug } from "../../plugins/chassis/src/app-edit.ts";
 import { desktopComputerTool } from "../../plugins/chassis/src/desktop-computer.ts";
 import { DESKTOP_PERSON_ONLY_TEXT, desktopCallFor } from "../surfaces/desktop-calls.ts";
-import { startDispatchTrace, tracePhase, type DispatchTrace } from "../../plugins/chassis/src/error-reporting.ts";
+import {
+  startDispatchTrace,
+  setRunAttribute,
+  tracePhase,
+  type DispatchTrace,
+} from "../../plugins/chassis/src/error-reporting.ts";
 import { externalTools, GUEST_CHAT_DENIAL } from "./orchestrator/external-tools.ts";
 import { RECALL_CHECKED } from "../memory/cross-scope.ts";
 import type { MemoryProviderOutcome } from "../memory/memory-service.ts";
@@ -63,6 +76,7 @@ import {
   isPersonAuthored,
   isSessionTurn,
   mayDriveDesktop,
+  runStarter,
 } from "./turn-origin.ts";
 import { resolveTurnFastMode, turnRuntimePurpose } from "./turn-options.ts";
 import { orgId } from "../config.ts";
@@ -106,6 +120,7 @@ import {
   createApprovalLedger,
   newApprovalRecord,
   resolveLiveApproval,
+  supersedeEarlierApprovals,
   withdrawCallApprovals,
   type ApprovalDecisionTurn,
 } from "./orchestrator/approvals.ts";
@@ -209,6 +224,8 @@ import {
   finishSystemPrompt,
   replacesReply,
   replyToRewrite,
+  rewriteTargets,
+  supersedeMarker,
   wakeTurnEvent,
 } from "./orchestrator/turn-prompt.ts";
 import { createArtifactAccess, createFileRegistration, createTurnBrokers } from "./orchestrator/turn-tools.ts";
@@ -572,9 +589,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const personFireTurn =
         (!sessionTurn || delegatedOrigin !== undefined) &&
         isPersonFire({ origin: authorizationOrigin, botActor: input.botActor, actor, swarm: input.swarm });
-      const speakerTurn =
-        (!sessionTurn && (humanTurn || authoredDetection)) ||
-        (!!delegatedOrigin && delegatedOrigin.kind !== "automation");
+      const personSpoke = !sessionTurn && (humanTurn || authoredDetection);
+      const speakerTurn = personSpoke || (!!delegatedOrigin && delegatedOrigin.kind !== "automation");
       const personAuthorityTurn = internalAudience && input.botActor !== true && (speakerTurn || personFireTurn);
       const spineDm = await webDmSpine(deps.featureFlags, input, storedSession);
       const spineWake = spineDm === true && sessionTurn && input.envelopeWrapped === true;
@@ -648,9 +664,21 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const noApprover = botRequester || isSystemActor(actor.id);
       const issueApproval = async (
         requestId: string,
-        fields: Omit<PendingApprovalRecord, "createdAt" | "request">,
+        fields: Omit<PendingApprovalRecord, "createdAt" | "request" | "homeChannel">,
       ): Promise<PendingApproval> => {
-        const record = newApprovalRecord(fields, input, resolution.approvalGrantModes);
+        const record = newApprovalRecord(
+          {
+            ...fields,
+            homeChannel: homeChannel?.channelName,
+            ...(fields.kind !== "input" && releasedAttachments?.length
+              ? { classifiedAttachments: releasedAttachments }
+              : {}),
+            ...(fields.kind !== "input" && heldInputAllowedBy ? { allowedInputBy: heldInputAllowedBy } : {}),
+          },
+          input,
+          resolution.approvalGrantModes,
+        );
+        await supersedeEarlierApprovals(pending, requestId, record);
         await pending.put(requestId, record);
         return approvalView(requestId, record);
       };
@@ -692,11 +720,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         !!approvalRecord?.request &&
         canonicalJson(screenedFields(approvalRecord.request, approvalRecord.homeChannel)) ===
           canonicalJson(screenedFields(input, homeChannel?.channelName));
-      const replaysHeldInput =
-        !!approvalSession &&
-        approvalRecord?.sessionId === approvalSession.id &&
-        approvalRecord.kind === "input" &&
-        approvalReplaysFlaggedRequest;
+      const approvalReplaysOwnRequest =
+        !!approvalSession && approvalRecord?.sessionId === approvalSession.id && approvalReplaysFlaggedRequest;
+      const heldInputAllowedBy =
+        approvalReplaysOwnRequest &&
+        input.approval?.approved === true &&
+        (approvalRecord?.kind === "input" || samePerson(approvalRecord?.allowedInputBy, actor.id))
+          ? actor.id
+          : undefined;
+      const replaysHeldInput = (approvalReplaysOwnRequest && approvalRecord?.kind === "input") || !!heldInputAllowedBy;
+      const releasedAttachments = approvalReplaysOwnRequest ? approvalRecord?.classifiedAttachments : undefined;
       const screenInbound =
         securityPolicy.screening !== "off" && !replaysHeldInput && input.approval?.approved !== false;
       const screenSession: { id?: string } = {};
@@ -771,9 +804,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               command: "security-screen",
               summary: "Let through a message held by the security screen",
               reason: heldReason,
-              homeChannel: homeChannel?.channelName,
               blocksInput: true,
               kind: "input",
+              classifiedAttachments: flaggedScreenedInput.classifiedAttachments,
               approvalKey: `security-screen:${input.surface ?? "unknown"}`,
               ...(flaggedScreenedInput.onceOnly ? { grantModes: { session: false, always: false } } : {}),
             });
@@ -852,7 +885,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           : await routedPersonaTurn(
               deps.personas,
               routed,
-              storedSession?.personaId ?? input.personaId,
+              input.personaId ?? storedSession?.personaId,
               actor.id,
               scopeId,
             );
@@ -890,7 +923,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         resolution,
         memoryPolicy,
         useMemory,
-        botActor: input.botActor === true,
         ownScopeBotWork,
         notebookOnly,
         ...(persona && (actsAsScope(actor.id, persona.scope) || (persona.pinned && allInternal && !notebookOnly))
@@ -998,7 +1030,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
 
       await deps.skillsReady?.();
       const skillSources = tracePhase("turn.skills", () => context.listSkills([scopeId, resolution.orgScopeId]), {
-        counts: countSkills,
+        attributes: countSkills,
       });
       void skillSources.catch(() => undefined);
       const configuredProviders =
@@ -1087,9 +1119,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ...(input.ephemeral ? { ephemeral: true as const } : {}),
         },
       );
+      const adoptPersona =
+        persona &&
+        (persona.routedBy ||
+          (input.surface === "slack" && input.personaId === persona.persona.id && !threadSession.personaId));
       const session =
         persona && deps.personas
-          ? await (persona.routedBy ? deps.personas.adopt : deps.personas.startOnDefaultModel)(
+          ? await (adoptPersona ? deps.personas.adopt : deps.personas.startOnDefaultModel)(
               threadSession,
               persona.persona.id,
             )
@@ -1118,6 +1154,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       if (introducesUser(input.origin, input)) await recordUser(deps.users, actor.id, botRequest);
 
       const delegatedTask = !!input.sessionSenderId && session.parentSessionId === input.sessionSenderId;
+      setRunAttribute("qm.started_by", runStarter(input, delegatedTask));
       const wakingChild =
         input.sessionSenderId && !input.approval && !input.surfaceTools && !isSubagentThreadRef(conversation.threadRef)
           ? await deps.sessions.get(input.sessionSenderId)
@@ -1899,7 +1936,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         if (input.attachments?.some((attachment) => attachment.sourceId)) {
           input.attachments = withoutAlreadyIngested(input.attachments, (await turnWindow()).items);
         }
-        const fileScreenTurn = { deps, session, securityPolicy, enforceScreen, classifyAs, turnAbort, audit };
+        const fileScreenTurn = {
+          deps,
+          session,
+          securityPolicy,
+          enforceScreen,
+          classifyAs,
+          turnAbort,
+          audit,
+          released: new Set(releasedAttachments),
+        };
         const screenInboundFile = createInboundFileScreen(fileScreenTurn);
         const receiveInbound = async (
           attachments: IncomingAttachment[] | undefined,
@@ -1998,10 +2044,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             );
         contextRecovered = history !== visibleHistory && history.some((item) => item.body.mode === "recent");
         const rewrites =
-          wakeTurn && isWeb && !spineDm ? await replyToRewrite(deps, tenant, actor.id, history) : undefined;
+          (wakeTurn || humanInput) && isWeb && !spineDm
+            ? await rewriteTargets(deps, tenant, actor.id, wakeTurn ? history : [])
+            : undefined;
         if (spineWake)
           turnEvents.push(wakeTurnNote(await replyToRewrite(deps, tenant, actor.id, history, "web_dm_spine"), history));
-        else if (childWake || rewrites) turnEvents.push(wakeTurnEvent(childWake, rewrites));
+        else if (childWake || rewrites?.some(isShownReply))
+          turnEvents.push(wakeTurnEvent(childWake, rewrites?.filter(isShownReply) ?? []));
         const screenDocuments = createDocumentScreen(fileScreenTurn);
         const documentRoom = {
           maxBytes: MAX_DOCUMENT_BYTES,
@@ -2173,7 +2222,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 externalId: messageTs ?? entryTs ?? null,
                 body: {
                   ...(inboundIssues.length ? { environment: environmentNote(inboundIssuesNote(inboundIssues)) } : {}),
-                  ...(humanInput ? { speakerId: actor.id } : {}),
+                  ...(personSpoke ? { speakerId: actor.id } : {}),
                   ...(actor.displayName?.trim() ? { name: actor.displayName.trim() } : {}),
                   ...(input.displayText?.trim() ? { display: input.displayText } : {}),
                   ...(recallOutcomes.length ? { memoryRecallOutcomes: recallOutcomes } : {}),
@@ -2303,7 +2352,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               if (typeof body.workStartedAt !== "number") body.workStartedAt = input.runStartedAt ?? coreReceivedAt;
               if (typeof body.workFinishedAt !== "number") body.workFinishedAt = Date.now();
               if (wornPersona && isAgentReply(entry)) body.personaId = wornPersona.id;
-              if (rewrites && replacesReply(entry)) body.supersedes = rewrites.seq;
+              if (rewrites && replacesReply(entry)) Object.assign(body, supersedeMarker(rewrites, emittedEntries));
               return { ...entry, body };
             };
             const stored = ((): NewItem => {
@@ -2328,7 +2377,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               }
               Object.assign(body, swarmEntryProvenance);
               if (!steered) delete body.speakerId;
-              if (humanInput && !syntheticPrompt && !continuation && !steered && !overheard) body.speakerId = actor.id;
+              if (personSpoke && !syntheticPrompt && !continuation && !steered && !overheard) body.speakerId = actor.id;
               const ownWords = !steered || !entry.author || samePerson(entry.author, actor.id);
               if (ownWords && actor.displayName?.trim() && typeof body.name !== "string")
                 body.name = actor.displayName.trim();
@@ -2780,7 +2829,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           let approval: PendingApproval;
           try {
             approval = await withManagedRosterVersion(() =>
-              issueApproval(commandApprovalId(session.id, err.command), {
+              issueApproval(commandApprovalId(session.id, err.command, err.approvalKey, input.runId), {
                 sessionId: session.id,
                 command: err.command,
                 reason: err.approvalReason,

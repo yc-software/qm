@@ -77,7 +77,7 @@ const FAMILIES: AgentApiFamily[] = [
   {
     when: (view) => view.personasEnabled,
     guidance:
-      "Personas are reusable agents (instructions, skills, notes, credentials) living in a persona:<id> scope; people hold owner, write or read on them through people (personal:), teams (team:), the org (org:) or Slack channels (channel:, read only, usable only in that channel). Writers edit instructions with PATCH and add a skill by creating it with scopeId persona:<id> on POST /v1/skills or moving one in with the skills tool; only owners share, attach credentials or delete. Writers set its default model (new conversations wearing it start on it) with PUT /v1/runtime-config and scopeId persona:<id>. Use the persona-fork skill to copy one.",
+      "Personas are reusable agents (instructions, skills, notes, credentials) living in a persona:<id> scope; people hold owner, write or read on them through people (personal:), teams (team:), the org (org:) or Slack channels (channel:, read only, for that channel's conversations and its current members anywhere). Writers edit instructions with PATCH and add a skill by creating it with scopeId persona:<id> on POST /v1/skills or moving one in with the skills tool; only owners share, attach credentials or delete. Writers set its default model (new conversations wearing it start on it) with PUT /v1/runtime-config and scopeId persona:<id>. Use the persona-fork skill to copy one.",
     routes: [
       { method: "GET", path: "/v1/personas", summary: "personas you hold a role on, with your role" },
       {
@@ -135,7 +135,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/personas/:id/slack/create",
         summary:
-          "{configToken?,refreshToken?,orgDeploy?} creates a dedicated HTTP-Events Slack app via Slack's App Manifest API (uses saved org config token if omitted) and returns oauthAuthorizeUrl for one-click install (org admin or persona owner)",
+          "{configToken?,refreshToken?,orgDeploy?} creates a dedicated HTTP-Events Slack app via Slack's App Manifest API (uses saved org config token if omitted), automatically applies the persona's custom/image icon via apps.icon.set if set, and returns oauthAuthorizeUrl for one-click install (org admin or persona owner)",
       },
       {
         method: "PUT",
@@ -199,7 +199,7 @@ const FAMILIES: AgentApiFamily[] = [
   },
   {
     guidance:
-      'Publish important outputs to durable Files before retiring a sandbox. Run: curl -fsS "$AGENT_API_URL/v1/files/upload-client" -H "x-agent-capability: $AGENT_API_TOKEN" -o /tmp/qm-upload.py && python3 /tmp/qm-upload.py path/to/file. The helper uploads directly to S3, retries parts, and resumes when rerun with the same file. Only final success means the file is published. Files are saved to this conversation\'s scope. Up to 100 GiB per file, including empty files. If the upload quota is full, the helper\'s --list and --abort ID free slots.',
+      'Publish important outputs to durable Files before retiring a sandbox. Run: curl -fsS "$AGENT_API_URL/v1/files/upload-client" -H "x-agent-capability: $AGENT_API_TOKEN" -o /tmp/qm-upload.py && python3 /tmp/qm-upload.py path/to/file. The helper uploads directly to S3, retries parts, and resumes when rerun with the same file. Only final success means the file is published; it prints the file and a `url` that opens it (Markdown rendered) for anyone who can see this conversation, so link that url, not a workspace path. Files are saved to this conversation\'s scope. Up to 100 GiB per file, including empty files. If the upload quota is full, the helper\'s --list and --abort ID free slots.',
     routes: [
       {
         method: "GET",
@@ -428,6 +428,17 @@ const FAMILIES: AgentApiFamily[] = [
     ],
   },
   {
+    when: (v) => carriesPersonAuthority(v.claims),
+    routes: [
+      {
+        method: "DELETE",
+        path: "/v1/conversations/:id",
+        summary:
+          "delete one of the asking person's own personal conversations for good: its transcript, runs, pins, subagent sessions and side chats. Raises an approval card naming it. Memory, files, messages already sent elsewhere, forks and side chats opened as their own session stay; scheduled or background work that posts there starts a fresh conversation. 404 unless it is in their personal context; 409 while a turn runs or is queued there, including the conversation making the request",
+      },
+    ],
+  },
+  {
     guidance:
       "These show the ASKING PERSON's file library across every context they can reach. A file outside their visibility returns 404 without revealing whether it exists.",
     routes: [
@@ -437,6 +448,7 @@ const FAMILIES: AgentApiFamily[] = [
         summary:
           "list files the asking person can reach across their contexts, split into owned and shared files, newest first; q=<text> matches file names, and limit and cursor page owned files",
       },
+      { method: "GET", path: "/v1/files/:id", summary: "a file's name, type and size" },
       {
         method: "GET",
         path: "/v1/files/:id/content",
@@ -899,7 +911,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "GET",
         path: "/v1/admin/sessions?scope=",
         summary:
-          "conversation metadata; /v1/admin/sessions/:id for a transcript and /:id/llm for captured prompts (DM or effective Open sharing)",
+          "conversation metadata; /v1/admin/sessions/:id for a transcript, /:id/llm for captured prompts, and PUT /:id/persona ({personaId|null}) to set or clear a session's persona (DM or effective Open sharing)",
       },
       {
         method: "GET",

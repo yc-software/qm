@@ -1,10 +1,8 @@
 import { claimRows, type ClaimedRow } from "../tenants/claim.ts";
 import { randomUUID } from "node:crypto";
 import { createPgPool, withPgTransaction, type Rows } from "../persistence/pg-pool.ts";
-import { DIRECTORY_MIGRATIONS } from "../directory/postgres-directory-store.ts";
 import { foldPrincipalId } from "../directory/person.ts";
-import { ensureUserIn, USER_SCHEMA_MIGRATIONS } from "../identity/user-store.ts";
-import { SESSION_MIGRATIONS } from "../sessions/session-schema.ts";
+import { ensureUserIn } from "../identity/user-store.ts";
 import type { ScopeId } from "../types.ts";
 import type { ProjectIcon } from "../projects/project-store.ts";
 import type { PersonaRole } from "./persona-schema.ts";
@@ -81,6 +79,7 @@ export interface PersonaStore {
   access(id: string): Promise<PersonaAccess[]>;
   replaceAccess(id: string, access: ReadonlyArray<PersonaAccessEntry>, by: string): Promise<void>;
   pinnedIn(channel: ScopeId): Promise<string | null>;
+  sharedGrantees(tenant: Tenant, id?: string): Promise<ScopeId[]>;
   roles(grantees: readonly ScopeId[], id?: string): Promise<Map<string, PersonaRole>>;
   listFor(grantees: readonly ScopeId[]): Promise<Array<Persona & { role: PersonaRole }>>;
   summariesFor(tenant: Tenant, grantees: readonly ScopeId[]): Promise<PersonaSummary[]>;
@@ -145,11 +144,7 @@ export class PersonaOwnerRequired extends Error {
 }
 
 export function createPostgresPersonaStore(connectionString: string, opts: { id?: () => string } = {}): PersonaStore {
-  const pg = createPgPool(connectionString, [
-    ...DIRECTORY_MIGRATIONS,
-    ...SESSION_MIGRATIONS,
-    ...USER_SCHEMA_MIGRATIONS,
-  ]);
+  const pg = createPgPool(connectionString);
   const { q, pool } = pg;
   const nextId = opts.id ?? randomUUID;
   return {
@@ -267,6 +262,15 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
     async pinnedIn(channel) {
       const rows = await q("SELECT persona_id FROM persona_access WHERE grantee_scope_id = $1 AND pinned", [channel]);
       return (rows[0]?.persona_id as string | undefined) ?? null;
+    },
+    async sharedGrantees(tenant, id) {
+      const rows = await pg.forTenant(tenant).q(
+        `SELECT DISTINCT grantee_scope_id FROM persona_access
+          WHERE tenant_id = $1 AND ($2::text IS NULL OR persona_id = $2)
+            AND (starts_with(grantee_scope_id, 'channel:') OR starts_with(grantee_scope_id, 'group:'))`,
+        [tenant.id, id ?? null],
+      );
+      return rows.map((r) => r.grantee_scope_id as ScopeId);
     },
     async roles(grantees, id) {
       const rows = await q(

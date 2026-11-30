@@ -6,6 +6,7 @@ import type { CronScriptTrial } from "../cron/script.ts";
 import type { ExternalSlackPolicies } from "../resolution/external-slack.ts";
 import type { Mailer } from "../../plugins/chassis/src/resend.ts";
 import type { AppInvitation } from "../deploy/email-access.ts";
+import type { SeededApp } from "../deploy/seeded-apps.ts";
 import type { AdmittedWork } from "../util/admitted-work.ts";
 import type { EventBus, SubscribeOptions } from "../util/event-bus.ts";
 import type { RunStreamEvent } from "../runs/run-stream-events.ts";
@@ -304,7 +305,13 @@ export interface App {
   getApproval(
     requestId: string,
     viewer?: string,
-  ): Promise<(Omit<PendingApprovalRecord, "call"> & { requestId: string; executesOnApprove?: boolean }) | null>;
+  ): Promise<
+    | (Omit<PendingApprovalRecord, "call" | "classifiedAttachments" | "allowedInputBy"> & {
+        requestId: string;
+        executesOnApprove?: boolean;
+      })
+    | null
+  >;
   subscribeSessionStates(cb: (event: SessionStateEvent) => void | Promise<void>, opts?: SubscribeOptions): () => void;
   subscribeLedgerEvents(cb: (event: OwnedLedgerEvent) => void | Promise<void>, opts?: SubscribeOptions): () => void;
   listSessionApprovals(sessionId: string, viewer: string): Promise<PendingApproval[]>;
@@ -448,6 +455,12 @@ export interface App {
     principalId: string,
   ): Promise<{ resumed: true; goal: GoalView } | { resumed: false; reason: "no_open_goal" | "busy" } | null>;
   spawnSession(principalId: string, opts: { scopeId: ScopeId; title?: string }): Promise<{ session: Session } | null>;
+  deleteSession(
+    tenant: Tenant,
+    sessionId: string,
+    principalId: string,
+    signOff: (summary: string) => Promise<boolean>,
+  ): Promise<"deleted" | "not_found" | "in_flight" | "held">;
   discardSession(sessionId: string, principalId: string): Promise<boolean>;
   deleteEphemeralSession(
     tenant: Tenant,
@@ -488,6 +501,12 @@ export interface App {
   isOpenScopeMember(principalId: string, scope: ScopeId): Promise<boolean>;
   membershipControlsScope(scope: ScopeId): Promise<boolean>;
   authorizesCapabilityScope(claims: ScopeAuthorizationClaims): Promise<boolean>;
+  fileForViewer(
+    tenant: Tenant,
+    id: string,
+    principalId: string,
+    ownScopeBotWork: boolean,
+  ): Promise<FileListItem | null>;
   openFileForViewer(
     tenant: Tenant,
     id: string,
@@ -708,6 +727,11 @@ export interface App {
   setAppEmbedAncestors(id: string, embedAncestors: string[]): Promise<PublishedApp>;
   setAppPublic(idOrName: string, isPublic: boolean, actor: SigningAppActor): Promise<PublishedApp>;
   setAppConnectors(idOrName: string, connectors: string[], actor: SigningAppActor): Promise<PublishedApp>;
+  ensureSeededApp(
+    person: string,
+    seed: string,
+    opts: { reset?: boolean; signOff: SigningAppActor["signOff"] },
+  ): Promise<SeededApp>;
   maintainApps(): Promise<number>;
   publishDueLiveEdits(): Promise<number>;
   appLiveEdit(id: string): Promise<{ draft: AppDraft | null } | null>;
@@ -772,9 +796,9 @@ export interface AppDeps {
   resourceSearch: ResourceSearchStore;
   swarms?: SwarmService;
   identity: IdentityService;
-  users?: Pick<UserStore, "resolve" | "botSignIns">;
+  users: UserStore;
   publicWebUrl?: string;
-  inviteMailer?: Mailer;
+  inviteMailer: Mailer | undefined;
   sessions: SessionStore;
   orchestrator: Orchestrator;
   runs: RunStore;
@@ -784,23 +808,23 @@ export interface AppDeps {
   runStreamEvents?: EventBus<RunStreamEvent>;
   runActivity?: RunActivityStore;
   promptSnapshots?: { delete(id: string): Promise<void> };
-  signals?: RunSignalStore;
+  signals: RunSignalStore;
   settleTreeWakes?: (root: Session, botRunsOnly?: boolean) => Promise<void>;
-  modelCredentials?: ModelCredentialStore;
-  userModelCredentials?: UserModelCredentialStore;
-  mcpServers?: McpServerStore;
-  mcpToolService?: McpToolService;
+  modelCredentials: ModelCredentialStore;
+  userModelCredentials: UserModelCredentialStore;
+  mcpServers: McpServerStore;
+  mcpToolService: McpToolService;
   modelCredentialFetch?: typeof fetch;
-  modelRegistry?: ModelOverlayStore;
-  refreshModels?: () => Promise<void>;
-  customProviders?: CustomProviderStore;
-  refreshCustomProviders?: () => Promise<void>;
+  modelRegistry: ModelOverlayStore;
+  refreshModels: () => Promise<void>;
+  customProviders: CustomProviderStore;
+  refreshCustomProviders: () => Promise<void>;
   acl: AclStore;
-  admin?: AdminService;
+  admin: AdminService;
   skills: SkillStore;
   skillPacks?: SkillPackStore;
-  skillFetcher?: SkillPackFetcher;
-  skillBundles?: SkillBundleStore;
+  skillFetcher: SkillPackFetcher;
+  skillBundles: SkillBundleStore;
   advisoryLock: AdvisoryLock;
   auditLog: AuditLog;
   config: ScopedConfigStore;
@@ -808,37 +832,36 @@ export interface AppDeps {
   webhooks: WebhookStore;
   deliveries: DeliveryStore;
   directory: DirectoryStore;
-  teams?: Pick<TeamStore, "isMember" | "memberTeams">;
+  teams?: TeamStore;
   emailAuthMembers?: DirectoryMember[];
-  projects?: ProjectStore;
+  projects: ProjectStore;
   deploy: DeployService;
   deployAppsDomain?: string;
   appGitPrincipals?: AppGitPrincipals;
-  deploymentLayer?: DeploymentLayerRuntime;
+  deploymentLayer: DeploymentLayerRuntime;
   files: FileArtifactStore;
-  approvals?: DurableMap<PendingApprovalRecord>;
+  approvals: DurableMap<PendingApprovalRecord>;
   continueApproval?: import("../triggers/approval-continuation.ts").ApprovalContinuation;
-  sessionStateBus?: SessionStateBus;
-  ledgerEventBus?: LedgerEventBus;
+  sessionStateBus: SessionStateBus;
+  ledgerEventBus: LedgerEventBus;
   contextRequests: DurableMap<SurfaceContextRequest>;
-  environments?: EnvironmentStore;
+  environments: EnvironmentStore;
   processes?: ProcessRegistry;
-  monitors?: MonitorStore;
-  sandbox?: Sandbox;
+  monitors: MonitorStore;
+  sandbox: Sandbox;
   reaperPoke?: () => void;
   engaged?: EngagedRegistry;
-  surfaceCache?: SurfaceCache;
+  surfaceCache: SurfaceCache;
   surfaces: SurfaceRegistry;
-  channelPolicy?: ChannelPolicyStore;
+  channelPolicy: ChannelPolicyStore;
   ambientJudge?: (systemPrompt: string, prompt: string, signal?: AbortSignal) => Promise<string | undefined>;
   ambientCursors?: DurableMap<{ lastJudgedAt: number }>;
   ambientJudgments?: AmbientJudgmentStore;
-  errors?: ErrorLog;
+  errors: ErrorLog;
   ackEmojiPicks?: AckEmojiPickStore;
   judgeModelId?: () => string;
-  modelProviders?: ModelProviderAvailability;
   providerKeys?: ModelProviderAvailability;
-  runtimeFallback?: RuntimeChoice;
+  runtimeFallback: RuntimeChoice;
 }
 
 export interface ContextSummary {

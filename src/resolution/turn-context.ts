@@ -41,7 +41,6 @@ type ContextInput = Omit<Parameters<typeof sharingSourcesForTurn>[0], "posture">
   acl: Pick<AclStore, "sharedOfKindForAudience">;
   memoryPolicy: MemoryPolicy;
   useMemory: boolean;
-  botActor: boolean;
   ownScopeBotWork: boolean;
   notebookOnly?: boolean;
   sharedNotebook?: ScopeId;
@@ -123,7 +122,7 @@ export async function resolveTurnContext(input: ContextInput) {
     targetScope: input.targetScope,
     nativeScopes: baseRecallScopes,
     audience: input.audience,
-    open: resolution.sharingPosture === "open" && !input.botActor,
+    open: resolution.sharingPosture === "open" && input.personAuthority,
     ...(input.notebookOnly ? { notebookOnly: true } : {}),
     config: input.config,
     isCurrentSharedScopeMember: input.isCurrentSharedScopeMember,
@@ -164,7 +163,7 @@ export async function resolveTurnContext(input: ContextInput) {
       const notebooks = await tracePhase(
         "turn.memory_snapshot",
         () => Promise.all(read.map(async (scope) => ({ scope, facts: await memory.facts?.(scope) }))),
-        { counts: (loaded) => ({ "qm.facts": loaded.reduce((sum, { facts }) => sum + (facts?.length ?? 0), 0) }) },
+        { attributes: (loaded) => ({ "qm.facts": loaded.reduce((sum, { facts }) => sum + (facts?.length ?? 0), 0) }) },
       );
       for (const { scope } of notebooks) recordRead(scope, "memory");
       return {
@@ -196,7 +195,7 @@ export async function resolveTurnContext(input: ContextInput) {
             },
             memoryLabels,
           ),
-        { counts: (recalled) => ({ "qm.recalled": recalled.length }) },
+        { attributes: (recalled) => ({ "qm.recalled": recalled.length }) },
       ),
     recallCards: async (text: string | undefined, personAuthority: boolean, history: readonly Item[]) => {
       const startedAt = Date.now();

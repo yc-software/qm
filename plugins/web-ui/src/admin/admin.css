@@ -2038,10 +2038,6 @@
 #app-view #view-governance .sv-customize > .head {
   row-gap: 0;
 }
-#app-view #feature-flag-list {
-  display: grid;
-  gap: 10px;
-}
 #app-view #card-decisions .decision-form,
 #app-view #card-decisions .decision-option {
   display: grid;
@@ -2063,14 +2059,12 @@
   width: 100%;
   min-height: 60px;
 }
-#app-view #feature-flag-list .feature-flag-row,
 #app-view #card-decisions .feature-flag-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 12px;
   align-items: center;
 }
-#app-view #feature-flag-list .feature-flag-row code,
 #app-view #card-decisions .feature-flag-row code {
   min-width: 0;
   overflow-wrap: anywhere;
@@ -2078,7 +2072,28 @@
 #app-view #card-feature-flags .feature-flag-editor {
   display: grid;
   gap: 12px;
-  margin-top: 16px;
+}
+#app-view #card-feature-flags .project-member-results {
+  max-height: 240px;
+  overflow-y: auto;
+}
+#app-view #card-feature-flags .feature-flag-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#app-view #card-feature-flags .feature-flag-pills .scope-chip {
+  gap: 4px;
+  padding: 3px 4px 3px 10px;
+  color: var(--foreground);
+  font-size: var(--font-13);
+}
+#app-view #card-feature-flags .project-member-result {
+  min-height: 36px;
+  padding: 3px 8px;
+}
+#app-view #card-feature-flags .project-member-result > .inbox-avatar {
+  display: none;
 }
 #app-view #view-governance .sv-customize .body label:not(.setting-toggle) {
   font-size: var(--font-13);

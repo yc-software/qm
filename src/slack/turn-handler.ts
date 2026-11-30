@@ -255,6 +255,7 @@ export function createTurnHandler(deps: {
       threadTs: replyThreadTs,
       reactable: () => allowedTs,
       ...(deps.webUiPublicUrl ? { webUiPublicUrl: deps.webUiPublicUrl } : {}),
+      ...(core.readSurfaceMessages ? { readSurfaceMessages: core.readSurfaceMessages.bind(core) } : {}),
       ...(deps.onEngaged ? { onEngaged: deps.onEngaged } : {}),
       ...(deps.onSettled ? { onSettled: deps.onSettled } : {}),
       ...(deps.card ? { card: deps.card } : {}),
@@ -336,6 +337,7 @@ export function createTurnHandler(deps: {
       let detectContext: string | undefined;
       let detectOpener: string | undefined;
       let threadFiles: SlackFile[] = [];
+      let nameById: ReadonlyMap<string, string> | undefined;
       if (inc.kind === "channel" || (inc.kind === "dm" && inc.threadTs)) {
         const serialize = () =>
           serializer.serializeSlackConversation(client, inc, {
@@ -361,6 +363,7 @@ export function createTurnHandler(deps: {
         if (rendered.detectOpener) detectOpener = rendered.detectOpener;
         allowedTs = rendered.allowedTs;
         threadFiles = serialized.threadFiles ?? [];
+        nameById = serialized.view.nameById;
       }
 
       const ownFiles = [...inc.files, ...threadFiles].map((f) =>
@@ -407,7 +410,7 @@ export function createTurnHandler(deps: {
           const candidates = deliveryCandidatesFor(conversationKind, inc.channel, replyThreadTs, channelName);
           return candidates ? { deliveryCandidates: candidates } : {};
         })(),
-        text,
+        text: resolveMentions(text, nameById),
         gatewayContext,
         ...(deps.personaId ? { personaId: deps.personaId } : {}),
         ...(actor.isBot ? { botActor: true } : {}),

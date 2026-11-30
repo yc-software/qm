@@ -86,6 +86,7 @@ export function createSessionMethods(
   | "unpinConversationItem"
   | "listFilesForViewer"
   | "uploadFileForViewer"
+  | "fileForViewer"
   | "openFileForViewer"
   | "listSessions"
   | "listSessionPage"
@@ -118,6 +119,7 @@ export function createSessionMethods(
   | "regenerateTitle"
   | "suggestNextPrompt"
   | "spawnSession"
+  | "deleteSession"
   | "discardSession"
   | "deleteEphemeralSession"
   | "purgeExpiredEphemeralSessions"
@@ -161,6 +163,14 @@ export function createSessionMethods(
   } = h;
   const transcripts = createTranscriptSource(deps.sessions);
   const fireOrigins: ReadonlySet<SessionOrigin> = new Set(["cron", "webhook", "monitor", "loop"]);
+  const fileArtifactForViewer = async (tenant: Tenant, id: string, principalId: string, ownScopeBotWork: boolean) => {
+    const art = await deps.files.get(id);
+    if (!art) return null;
+    const myScopes = await currentResourceScopesForViewer(principalId, ownScopeBotWork);
+    if (myScopes.includes(art.ownerScopeId)) return art;
+    const grants = await deps.acl.grantsFor(tenant, art.ownerScopeId, art.id);
+    return grants.some((g) => myScopes.includes(g.granteeScopeId)) ? art : null;
+  };
   const accessibleFireSession = async (
     sessionId: string,
     principalId: string,
@@ -414,7 +424,7 @@ export function createSessionMethods(
     }));
   }
 
-  async function purgeEphemeralRow(tenant: Tenant, sessionId: string, threadRef: string): Promise<void> {
+  async function purgeSession(tenant: Tenant, sessionId: string, threadRef: string): Promise<void> {
     await deps.promptSnapshots?.delete(sessionId);
     const deletedRuns = await deps.runs.deleteByThread(tenant, threadRef);
     if (deletedRuns.length) await deps.runActivity?.deleteForRuns(tenant, deletedRuns);
@@ -614,16 +624,14 @@ export function createSessionMethods(
       return toFileItem(artifact);
     },
 
+    async fileForViewer(tenant, id, principalId, ownScopeBotWork) {
+      const art = await fileArtifactForViewer(tenant, id, principalId, ownScopeBotWork);
+      return art ? toFileItem(art) : null;
+    },
+
     async openFileForViewer(tenant, id, principalId, ownScopeBotWork, pickRange) {
-      const art = await deps.files.get(id);
+      const art = await fileArtifactForViewer(tenant, id, principalId, ownScopeBotWork);
       if (!art) return null;
-      const myScopes = await currentResourceScopesForViewer(principalId, ownScopeBotWork);
-      let allowed = myScopes.includes(art.ownerScopeId);
-      if (!allowed) {
-        const grants = await deps.acl.grantsFor(tenant, art.ownerScopeId, art.id);
-        allowed = grants.some((g) => myScopes.includes(g.granteeScopeId));
-      }
-      if (!allowed) return null;
       const range = pickRange?.(art.sizeBytes);
       const opened = await deps.files.open(id, range);
       if (!opened) return null;
@@ -1274,7 +1282,7 @@ export function createSessionMethods(
         );
       }
       if ((await deps.runs.inFlightForThread(threadRef)).length) return { deleted: false, reason: "in_flight" };
-      await purgeEphemeralRow(tenant, session.id, threadRef);
+      await purgeSession(tenant, session.id, threadRef);
       return { deleted: true };
     },
 
@@ -1297,7 +1305,7 @@ export function createSessionMethods(
             const session = await deps.sessions.get(id);
             if (!session?.ephemeral) return;
             if ((await deps.runs.inFlightForThread(session.threadRef)).length) return;
-            await purgeEphemeralRow(tenant, session.id, session.threadRef);
+            await purgeSession(tenant, session.id, session.threadRef);
             purged++;
           },
         );
@@ -1305,6 +1313,26 @@ export function createSessionMethods(
         afterId = lastId;
       }
       return purged;
+    },
+
+    async deleteSession(tenant, sessionId, principalId, signOff) {
+      const session = await sessionForViewer(sessionId, principalId);
+      if (!session || parseScopeId(session.scopeId).kind !== "personal") return "not_found";
+      if (!(await mayWriteSession(principalId, session))) return "not_found";
+      const dependents = await deps.sessions.dependentsOf(tenant, sessionId);
+      const tree = [...dependents, session];
+      if ((await deps.runs.activeForThreads(tree.map((s) => s.threadRef))).size) return "in_flight";
+      if (!(await signOff(`Delete conversation ${JSON.stringify(session.title ?? sessionId)} for good`))) return "held";
+      for (const s of tree) await purgeSession(tenant, s.id, s.threadRef);
+      h.recordAudit({
+        at: Date.now(),
+        principalId,
+        action: "session.delete",
+        resource: sessionId,
+        scopeLabel: session.scopeId,
+        detail: `dependents=${dependents.length}`,
+      });
+      return "deleted";
     },
 
     async discardSession(sessionId, principalId) {
