@@ -103,6 +103,7 @@ export function createAppPins(deps: AppPinDeps) {
     const manage = await access.canManage(app);
     return {
       ...base,
+      title: titleOf(app),
       state: app.status === "archived" ? "archived" : "ok",
       embeddable: embeddable(app, deps.origins),
       manage,

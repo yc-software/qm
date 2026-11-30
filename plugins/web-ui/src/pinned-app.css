@@ -76,6 +76,18 @@
 .pinned-app-row:focus-within .pin-btn {
   visibility: visible;
 }
+.pinned-app-row .pin-btn > span {
+  display: inline-flex;
+}
+.pinned-app-row .pin-btn .pin-off,
+.pinned-app-row .pin-btn:hover .pin-on,
+.pinned-app-row .pin-btn:focus-visible .pin-on {
+  display: none;
+}
+.pinned-app-row .pin-btn:hover .pin-off,
+.pinned-app-row .pin-btn:focus-visible .pin-off {
+  display: inline-flex;
+}
 .pinned-app-row .pin-btn:hover {
   color: var(--foreground);
   background: var(--background);

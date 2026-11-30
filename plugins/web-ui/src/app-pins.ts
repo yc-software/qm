@@ -1,5 +1,5 @@
 import { html, nothing, render, type TemplateResult } from "lit";
-import { AppWindow, CalendarDays, Pin } from "lucide";
+import { AppWindow, CalendarDays, Pin, PinOff } from "lucide";
 import { api, ApiError } from "./core-bridge";
 import { icon } from "./icons";
 import { tip, hideTooltip } from "./tooltip";
@@ -209,7 +209,7 @@ export function pinnedRows(opts: { activeId: string | null; collapsed: boolean }
           });
         }}
       >
-        ${icon(Pin, 13)}
+        <span class="pin-on">${icon(Pin, 14)}</span><span class="pin-off">${icon(PinOff, 14)}</span>
       </button>
     </a>`;
   })}${pinsState.error ? html`<div class="status pinned-app-error" role="alert">${pinsState.error}</div>` : nothing}`;
