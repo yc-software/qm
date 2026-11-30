@@ -1,4 +1,5 @@
 import { desktopTurnId, webClientSurface } from "./desktop-computer.ts";
+import { appPageTurnFields } from "./app-page.ts";
 import { CLIENT_SURFACE_HEADER } from "../../chassis/src/client-surface.ts";
 import { reportHandledError, reportRequestTiming, stopBrowserErrors } from "./browser-errors.ts";
 import { captureMessage, stopAnalytics } from "./product-analytics.ts";
@@ -1355,6 +1356,7 @@ function turnRequestBody(
     ...(turnOptions.declinePendingApprovals ? { declinePendingApprovals: true } : {}),
     ...(attachments.length ? { attachments } : {}),
     ...(idempotencyKey ? { idempotencyKey } : {}),
+    ...appPageTurnFields(threadRef),
   };
 }
 

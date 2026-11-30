@@ -31,8 +31,10 @@ export interface ConvHost {
   onDensityChange(handler: () => void): void;
   ensureDeliveryStream(): void;
   inbox?: { context(): AssistantSidebarContext };
+  outsideChats?: boolean;
   composerOnly?: boolean;
   onState?(state: PaneState): void;
+  onToolFinished?(): void;
   onExpand?(): void;
 }
 

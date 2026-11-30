@@ -15,6 +15,8 @@ import {
 import { isUserItem } from "../sessions/items.ts";
 import type { Conversation, Principal, TurnOrigin, TurnRequest, TurnResult } from "../types.ts";
 import { conversationWriteAccess } from "./conversation-write-access.ts";
+import { conversationScope } from "../resolution/resolution-service.ts";
+import { unsharedAppRefusal } from "../personas/persona-service.ts";
 import {
   liveTurnOf,
   mayMeetLiveTurn,
@@ -458,6 +460,10 @@ export function createTurnMethods(
         routed: Boolean(req.approval || req.spawned || replay),
         ...(req.botActor ? { bot: true } : {}),
       };
+      const notShared = approvedRequest
+        ? undefined
+        : await unsharedAppRefusal(deps.personas, input, actor.id, conversationScope(req.conversation, actor.id));
+      if (notShared && !stopsLiveWork(incoming)) return notShared;
       let botTurn: Run | undefined;
       if (deps.signals && !queuedBefore && mayMeetLiveTurn(incoming)) {
         const ambientRef =
@@ -525,6 +531,7 @@ export function createTurnMethods(
           };
         }
       }
+      if (notShared) return notShared;
       const sealed = await sealedByApproval();
       if (sealed) return sealed;
       if (spineRouted) {

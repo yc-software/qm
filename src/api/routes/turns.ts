@@ -5,7 +5,7 @@ import { samePerson } from "../../directory/person.ts";
 import { isTerminal } from "../../runs/run-store.ts";
 import { sendJson } from "../http.ts";
 import { isObj } from "./shared.ts";
-import { isClientSurface } from "../../../plugins/chassis/src/client-surface.ts";
+import { isClientSurface, SURFACE_BRIEFING_STATE_MAX } from "../../../plugins/chassis/src/client-surface.ts";
 import { type ApiCtx, type Route } from "./route.ts";
 
 function renderSurfaceBriefing(surface: SurfaceBriefing): string {
@@ -77,7 +77,7 @@ const surfaceBriefingSchema = z.object({
     .min(1)
     .max(200)
     .regex(/^[^\r\n]+$/),
-  state: z.string().max(20_000).optional(),
+  state: z.string().max(SURFACE_BRIEFING_STATE_MAX).optional(),
   instructions: z.string().max(8_000).optional(),
 });
 

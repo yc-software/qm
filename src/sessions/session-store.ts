@@ -460,6 +460,7 @@ export interface SessionStore {
   getForParticipant(sessionId: string, principalId: string): Promise<Session | null>;
   sameScopeAncestors(threadRefs: readonly string[]): Promise<Session[]>;
 
+  dependentsOf(tenant: Tenant, sessionId: string): Promise<Array<Pick<Session, "id" | "threadRef">>>;
   deleteSession(sessionId: string): Promise<void>;
   markEphemeralExpired(tenant: Tenant, sessionId: string): Promise<void>;
   deleteSessionIfEmpty(sessionId: string): Promise<boolean>;

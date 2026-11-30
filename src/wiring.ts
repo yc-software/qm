@@ -112,6 +112,7 @@ import { configurePgCaTrust, configurePgPooling } from "./persistence/pg-pool.ts
 import { configurePublicFetch } from "./util/network.ts";
 import { createPostgresLeaderLease, type LeaderLease } from "./persistence/leader-lease.ts";
 import { createPostgresAdvisoryLock, type AdvisoryLock } from "./persistence/advisory-lock.ts";
+import type { AppPinsDoc } from "./deploy/app-pins.ts";
 import type {
   CommandApprovalGrant,
   PendingApprovalRecord,
@@ -178,6 +179,7 @@ import {
   createCurrentScopeMembers,
   createIsCurrentSharedScopeMember,
   createManagesArtifactHome,
+  currentSharedScopesOf,
   rosterAdmits,
   type CanReadScope,
   type CanManageScope,
@@ -484,6 +486,7 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   egressAudit: EgressAuditSink;
   principalLinks: PrincipalLinkService;
   slackAccounts: DurableMap<SlackAccountLink>;
+  appPins: DurableMap<AppPinsDoc>;
   composioReturns: DurableMap<ComposioReturn>;
   keychain?: Keychain;
   serviceCreds: ServiceCredentialStore;
@@ -1631,7 +1634,9 @@ export function buildApp(
             await identity.refresh();
             return (
               identity.isInternal(identity.classify(claims.actorId)) &&
-              (claims.members ?? []).every((member) => identity.isInternal(identity.classify(member.id))) &&
+              (claims.members ?? []).every((member) =>
+                identity.isInternal(identity.classify(member.id, member.type === "guest")),
+              ) &&
               app.authorizesCapabilityScope(claims)
             );
           },
@@ -1849,6 +1854,8 @@ export function buildApp(
     teams,
     sessions,
     isActive: isActiveMember,
+    memberOf: (principalId, scopes) =>
+      currentSharedScopesOf({ managedGroups: projects, directory, identity }, principalId, scopes),
     config: configStore,
     ...(keychain ? { keychain } : {}),
   });
@@ -3163,6 +3170,7 @@ export function buildApp(
     egressAudit,
     principalLinks,
     slackAccounts: artifactMap<SlackAccountLink>("slack_accounts"),
+    appPins: artifactMap<AppPinsDoc>("app_pins"),
     composioReturns,
     memory,
     keychain,

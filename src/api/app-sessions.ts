@@ -119,6 +119,7 @@ export function createSessionMethods(
   | "regenerateTitle"
   | "suggestNextPrompt"
   | "spawnSession"
+  | "deleteSession"
   | "discardSession"
   | "deleteEphemeralSession"
   | "purgeExpiredEphemeralSessions"
@@ -423,7 +424,7 @@ export function createSessionMethods(
     }));
   }
 
-  async function purgeEphemeralRow(tenant: Tenant, sessionId: string, threadRef: string): Promise<void> {
+  async function purgeSession(tenant: Tenant, sessionId: string, threadRef: string): Promise<void> {
     await deps.promptSnapshots?.delete(sessionId);
     const deletedRuns = await deps.runs.deleteByThread(tenant, threadRef);
     if (deletedRuns.length) await deps.runActivity?.deleteForRuns(tenant, deletedRuns);
@@ -1281,7 +1282,7 @@ export function createSessionMethods(
         );
       }
       if ((await deps.runs.inFlightForThread(threadRef)).length) return { deleted: false, reason: "in_flight" };
-      await purgeEphemeralRow(tenant, session.id, threadRef);
+      await purgeSession(tenant, session.id, threadRef);
       return { deleted: true };
     },
 
@@ -1304,7 +1305,7 @@ export function createSessionMethods(
             const session = await deps.sessions.get(id);
             if (!session?.ephemeral) return;
             if ((await deps.runs.inFlightForThread(session.threadRef)).length) return;
-            await purgeEphemeralRow(tenant, session.id, session.threadRef);
+            await purgeSession(tenant, session.id, session.threadRef);
             purged++;
           },
         );
@@ -1312,6 +1313,26 @@ export function createSessionMethods(
         afterId = lastId;
       }
       return purged;
+    },
+
+    async deleteSession(tenant, sessionId, principalId, signOff) {
+      const session = await sessionForViewer(sessionId, principalId);
+      if (!session || parseScopeId(session.scopeId).kind !== "personal") return "not_found";
+      if (!(await mayWriteSession(principalId, session))) return "not_found";
+      const dependents = await deps.sessions.dependentsOf(tenant, sessionId);
+      const tree = [...dependents, session];
+      if ((await deps.runs.activeForThreads(tree.map((s) => s.threadRef))).size) return "in_flight";
+      if (!(await signOff(`Delete conversation ${JSON.stringify(session.title ?? sessionId)} for good`))) return "held";
+      for (const s of tree) await purgeSession(tenant, s.id, s.threadRef);
+      h.recordAudit({
+        at: Date.now(),
+        principalId,
+        action: "session.delete",
+        resource: sessionId,
+        scopeLabel: session.scopeId,
+        detail: `dependents=${dependents.length}`,
+      });
+      return "deleted";
     },
 
     async discardSession(sessionId, principalId) {

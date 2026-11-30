@@ -185,7 +185,7 @@ function visibleRowOrder(): string[] {
     .filter(Boolean);
 }
 
-function storedFlag(key: string): boolean {
+export function storedFlag(key: string): boolean {
   try {
     return localStorage.getItem(key) === "1";
   } catch {
@@ -193,7 +193,7 @@ function storedFlag(key: string): boolean {
   }
 }
 
-function storeFlag(key: string, value: boolean): void {
+export function storeFlag(key: string, value: boolean): void {
   try {
     localStorage.setItem(key, value ? "1" : "0");
   } catch {
