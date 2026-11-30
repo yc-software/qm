@@ -4,11 +4,10 @@ import { ref } from "lit/directives/ref.js";
 import { ChevronDown, MessageSquare } from "lucide";
 import { swallowAs } from "../../chassis/src/errors";
 import { appSlug, appTitle, type AppView } from "./app-view";
-import { api, fetchSessionRow } from "./core-bridge";
+import { api } from "./core-bridge";
 import type { Conversation } from "./conv-types";
-import { createConversation, disposeConversation, ensureDeliveryStream } from "./conversations";
+import { disposeConversation, escapePane, openThreadPane } from "./conversations";
 import { icon } from "./icons";
-import { openSessionInto } from "./sessions";
 import { appState } from "./shell-state";
 import { tip } from "./tooltip";
 import { brandName, workingWave } from "./ui";
@@ -67,7 +66,7 @@ class AppChat extends LitElement {
   protected updated(): void {
     if (!this.open) return;
     if (this.conversation) this.conversation.redraw();
-    else void this.load();
+    else this.load();
   }
 
   render(): TemplateResult {
@@ -83,7 +82,12 @@ class AppChat extends LitElement {
       >
         ${this.working ? workingWave() : icon(MessageSquare, 15)}<span>Chat</span>
       </button>
-      <aside class="app-chat-panel" aria-label=${label} ?hidden=${!this.open} @keydown=${this.onKeydown}>
+      <aside
+        class="app-chat-panel"
+        aria-label=${label}
+        ?hidden=${!this.open}
+        @keydown=${(event: KeyboardEvent) => escapePane(event, this.conversation, () => this.setOpen(false))}
+      >
         <header class="app-chat-head">
           <span class="app-chat-title" dir="auto">${brandName()} · ${appTitle(this.app)}</span>
           <button
@@ -105,14 +109,6 @@ class AppChat extends LitElement {
     this.element = (element as HTMLElement | undefined) ?? null;
   };
 
-  private onKeydown = (event: KeyboardEvent): void => {
-    if (event.key !== "Escape" || event.defaultPrevented) return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (this.conversation?.composer.closeMenus()) this.conversation.drawActiveChat();
-    else this.setOpen(false);
-  };
-
   private setOpen(open: boolean): void {
     this.open = open;
     storeOpen(this.app.id, open);
@@ -123,49 +119,27 @@ class AppChat extends LitElement {
     });
   }
 
-  private async load(): Promise<void> {
+  private load(): void {
     const user = appState.me?.user;
     if (!user || !this.element || this.conversation) return;
-    const conversation = createConversation({
-      pane: true,
-      ownsUrl: false,
-      outsideChats: true,
+    this.conversation = openThreadPane(`web:${user}:app-edit:${appSlug(this.app)}`, {
       container: () => this.element,
-      claimContainer: () => this.element,
       visible: () => this.open && this.isConnected,
-      density: () => "full",
-      onDensityChange: () => {},
-      ensureDeliveryStream,
       onState: (state) => {
         this.working = state.working;
       },
       onToolFinished: () => void this.checkApp(),
     });
-    this.conversation = conversation;
     void this.checkApp();
-    const current = conversation.mountLoadingPane();
-    const threadRef = `web:${user}:app-edit:${appSlug(this.app)}`;
-    try {
-      const session = await fetchSessionRow({ threadRef });
-      if (this.conversation !== conversation || !current()) return;
-      if (session) await openSessionInto(conversation, session, undefined, undefined, false);
-      else conversation.mountContinuable(threadRef, null, null, []);
-    } catch {
-      if (this.conversation !== conversation || !current()) return;
-      conversation.mountLoadError(() => {
-        this.release();
-        void this.load();
-      });
-    }
   }
 
   private async checkApp(): Promise<void> {
     const check = ++this.checks;
-    const { app } = await api<{ app: AppView & { savedEdits?: { reloads: number } } }>(
+    const { app } = await api<{ app: { served?: unknown } | null }>(
       `/api/apps/${encodeURIComponent(this.app.id)}`,
     ).catch(swallowAs("web-ui: app chat version check", { app: null }));
     if (!app || check !== this.checks) return;
-    const served = `${app.appliedVersion ?? app.currentVersion}:${app.savedEdits?.reloads ?? ""}`;
+    const served = JSON.stringify(app.served);
     if (this.served !== null && this.served !== served) this.onAppChanged();
     this.served = served;
   }

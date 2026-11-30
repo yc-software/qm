@@ -22,7 +22,7 @@ const app = (id: string, name: string, permission: "read" | "write", reloads = 0
   permission,
   currentVersion: 1,
   webUrl: `https://${name}.apps.example.com/`,
-  ...(reloads ? { savedEdits: { reloads } } : {}),
+  ...(permission === "write" ? { served: { version: 1, ...(reloads ? { live: reloads } : {}) } } : {}),
 });
 const pin = (id: string, title: string) => ({ id, appId: id, title, position: 0, state: "ok", embeddable: true });
 const me = (permissions: string[]) =>

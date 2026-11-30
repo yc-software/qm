@@ -958,8 +958,7 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
         const orgName = (deps.config.getBranding(orgScope(deps)) ?? deps.brandingDefault)?.orgName;
         const { ownerScopeId } = publishedApp;
         sendJson(res, 200, {
-          version: publishedApp.appliedVersion ?? publishedApp.currentVersion,
-          ...(draft ? { live: draft.reloads } : {}),
+          ...servedBy(publishedApp, draft),
           access: appAccess({ ownerScopeId, public: isPublic, grantees, canEdit, orgName }),
         });
       } else if (
@@ -1428,6 +1427,13 @@ async function fetchApp(ctx: ApiCtx): Promise<void> {
   }
 }
 
+function servedBy(
+  app: { appliedVersion?: number; currentVersion: number },
+  draft: { reloads: number } | null | undefined,
+) {
+  return { version: app.appliedVersion ?? app.currentVersion, ...(draft ? { live: draft.reloads } : {}) };
+}
+
 export async function getApp(ctx: ApiCtx): Promise<void> {
   const { res, app, url, secret, capability, actor, params } = ctx;
   const principalId = capability?.actorId ?? actor?.p ?? url.searchParams.get("principalId");
@@ -1442,11 +1448,11 @@ export async function getApp(ctx: ApiCtx): Promise<void> {
     ...appView(stored),
     permission,
     ...(webUrl ? { webUrl } : {}),
+    ...(permission === "write" ? { served: servedBy(stored, draft) } : {}),
     ...(draft
       ? {
           savedEdits: {
             savedAt: draft.savedAt,
-            reloads: draft.reloads,
             ...(draft.publishAt ? { publishAt: draft.publishAt } : {}),
             ...(draft.failure ? { publishFailure: draft.failure } : {}),
           },

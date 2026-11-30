@@ -35,7 +35,9 @@ describe("deployment view with saved edits", () => {
       SECRET,
     );
     const r = await fetch(`${base}/v1/apps/d1`, { headers: { "x-agent-capability": cap } });
-    return z.object({ app: z.object({ savedEdits: z.unknown().optional() }) }).parse(await r.json()).app;
+    return z
+      .object({ app: z.object({ savedEdits: z.unknown().optional(), served: z.unknown().optional() }) })
+      .parse(await r.json()).app;
   };
 
   before(async () => {
@@ -73,10 +75,13 @@ describe("deployment view with saved edits", () => {
   });
 
   it("shows a publisher the saved edits and the last publish failure", async () => {
-    assert.deepEqual((await get("owner")).savedEdits, { savedAt: 5, reloads: 1, publishFailure: "build failed" });
+    assert.deepEqual(await get("owner"), {
+      savedEdits: { savedAt: 5, publishFailure: "build failed" },
+      served: { version: 1, live: 1 },
+    });
   });
 
   it("hides them from a viewer", async () => {
-    assert.equal((await get("viewer")).savedEdits, undefined);
+    assert.deepEqual(await get("viewer"), {});
   });
 });
