@@ -31,11 +31,9 @@ struct FileAttachmentView: View {
         .aspectRatio(CGFloat(sent.width) / CGFloat(sent.height), contentMode: .fit)
         .frame(maxWidth: 280, maxHeight: 360, alignment: .leading)
         .clipShape(RoundedRectangle(cornerRadius: 12))
-        .frame(maxWidth: .infinity, alignment: .leading)
     } else if Self.isPendingImage(file) {
       UploadingImageTile()
         .frame(width: 220, height: 220)
-        .frame(maxWidth: .infinity, alignment: .leading)
     } else if FilePreviewResource.rendersInline(file.name),
       let path = FilePreviewResource.path(for: file.artifactId)
     {
