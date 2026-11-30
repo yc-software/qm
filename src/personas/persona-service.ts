@@ -80,8 +80,11 @@ export interface PersonaService {
     personaId: string | undefined,
     actorId: string,
     contextScope: ScopeId,
+    ownApp?: boolean,
   ): Promise<PersonaForTurn | string | null>;
 }
+
+export const PERSONA_NOT_SHARED = "I'm not shared with you, so I can't answer. One of my owners can give you access.";
 
 const PERSONAS_HINT =
   "A persona changes your name, icon and instructions. Anyone can give one conversation a persona; an owner can pin one in a channel or group so every conversation there wears it (personas in /v1/apis).";
@@ -113,6 +116,7 @@ export function createPersonaService(deps: {
   teams?: Pick<TeamStore, "forTurn">;
   sessions: Pick<SessionStore, "setPersona" | "setRuntime">;
   isActive: (principalId: string) => boolean;
+  isMember?: (principalId: string, scope: ScopeId) => Promise<boolean>;
   keychain?: Pick<Keychain, "grantsForScope" | "createGrant" | "revokeGrant">;
   config?: Pick<ScopedConfigStore, "getRuntimeSelectionDurable">;
 }): PersonaService {
@@ -129,8 +133,12 @@ export function createPersonaService(deps: {
     ];
   }
 
-  async function role(principalId: string, personaId: string, contextScope?: ScopeId) {
-    return (await store.roles(await granteeScopes(principalId, contextScope), personaId)).get(personaId) ?? null;
+  async function role(principalId: string, personaId: string, contextScope?: ScopeId, ownApp = false) {
+    const held = (await store.roles(await granteeScopes(principalId, contextScope), personaId)).get(personaId) ?? null;
+    if (held || !ownApp) return held;
+    for (const grant of await store.access(personaId))
+      if (isSharedScope(grant.scopeId) && (await deps.isMember?.(principalId, grant.scopeId))) return grant.role;
+    return null;
   }
 
   async function guarded<T>(
@@ -333,7 +341,7 @@ export function createPersonaService(deps: {
     startOnDefaultModel,
     adopt,
     pinnedIn: (scope) => store.pinnedIn(scope),
-    async forTurn(personaId, actorId, contextScope) {
+    async forTurn(personaId, actorId, contextScope, ownApp) {
       const own = personaId !== undefined && actsAsScope(actorId, personaScope(personaId));
       if (!own && !(await enabledFor(actorId)))
         return personaId ? "Personas are turned off for this person, so this turn runs without one." : null;
@@ -343,7 +351,7 @@ export function createPersonaService(deps: {
       if (!personaId) return PERSONAS_HINT;
       const persona = await store.get(personaId);
       if (!persona) return "This conversation's persona was deleted, so this turn runs without one.";
-      if (!own && !(await role(actorId, personaId, contextScope)))
+      if (!own && !(await role(actorId, personaId, contextScope, ownApp)))
         return `This conversation uses the persona "${persona.name}", but the person who sent this message has no access to it, so this turn runs without it.`;
       return { persona, scope: personaScope(personaId), ...(pinned ? { pinned: true } : {}) };
     },
@@ -374,8 +382,9 @@ export async function routedPersonaTurn(
   personaId: string | undefined,
   actorId: string,
   contextScope: ScopeId,
+  ownApp = false,
 ): Promise<{ turn: PersonaForTurn | string | null; note?: string }> {
-  const current = await personas.forTurn(personaId, actorId, contextScope);
+  const current = await personas.forTurn(personaId, actorId, contextScope, ownApp);
   const currentId = current && typeof current === "object" ? current.persona.id : personaId;
   if (!routed?.persona || routed.persona === currentId) return { turn: current };
   if (current && typeof current === "object" && (current.pinned || actsAsScope(actorId, current.scope)))

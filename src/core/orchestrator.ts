@@ -888,6 +888,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               input.personaId ?? storedSession?.personaId,
               actor.id,
               scopeId,
+              surfaceOrigin?.author.account === `persona:${input.personaId}`,
             );
       const persona = personaTurn && typeof personaTurn === "object" ? personaTurn : null;
       if (persona && !notebookOnly) resolution.readOnlyScopeIds.push(persona.scope);

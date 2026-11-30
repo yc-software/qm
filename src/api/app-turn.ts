@@ -15,6 +15,8 @@ import {
 import { isUserItem } from "../sessions/items.ts";
 import type { Conversation, Principal, TurnOrigin, TurnRequest, TurnResult } from "../types.ts";
 import { conversationWriteAccess } from "./conversation-write-access.ts";
+import { conversationScope } from "../resolution/resolution-service.ts";
+import { PERSONA_NOT_SHARED } from "../personas/persona-service.ts";
 import {
   liveTurnOf,
   mayMeetLiveTurn,
@@ -183,6 +185,17 @@ export function createTurnMethods(
       }
       const access = await conversationWriteAccess(deps, h, req, actor);
       if (!access.ok) return { status: "refused", reason: access.reason };
+      const ownApp =
+        req.surface === "slack" && req.surfaceOrigin?.author.account === `persona:${req.personaId}`
+          ? req.personaId
+          : undefined;
+      if (
+        ownApp &&
+        !req.approval &&
+        typeof (await deps.personas?.forTurn(ownApp, actor.id, conversationScope(req.conversation, actor.id), true)) ===
+          "string"
+      )
+        return { status: "refused", refusalKind: "persona_access", reason: PERSONA_NOT_SHARED };
       const project = access.project;
       const conversationRef = req.conversation.channelRef;
       let sessionParticipantIds = project ? [...project.memberIds] : undefined;
@@ -352,9 +365,7 @@ export function createTurnMethods(
         ...(req.cronScript && origin.kind === "automation" ? { cronScript: req.cronScript } : {}),
         ...(req.cronScriptTrial && origin.kind === "automation" ? { cronScriptTrial: true } : {}),
         ...(req.infrequentCron && origin.kind === "automation" ? { infrequentCron: true } : {}),
-        ...(req.personaId &&
-        ((origin.kind === "automation" && req.surface === "cron") ||
-          (req.surface === "slack" && req.surfaceOrigin?.author.account === `persona:${req.personaId}`))
+        ...(req.personaId && ((origin.kind === "automation" && req.surface === "cron") || ownApp)
           ? { personaId: req.personaId }
           : {}),
         ...(req.botActor ? { botActor: true } : {}),
