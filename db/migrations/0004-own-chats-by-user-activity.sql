@@ -1,0 +1,1 @@
+CREATE INDEX CONCURRENTLY IF NOT EXISTS sessions_own_chats_by_user_activity ON sessions (tenant_id, COALESCE(last_user_activity, created_at) DESC, id DESC) WHERE parent_session_id IS NULL AND NOT ephemeral;

@@ -64,7 +64,8 @@ export function createCoreSearch(
     async search(input) {
       const query = input.query.trim();
       const principals = canonicalPrincipals(input.principals);
-      if (!query || !principals.length) return { hits: [], failedBackends: [] };
+      if (!query || !principals.length || principals.some((p) => p.type !== "internal"))
+        return { hits: [], failedBackends: [] };
       const limit = searchLimit(input.limit);
       const settled = await Promise.allSettled(
         backends.map((backend) => backend.search({ ...input, query, principals, limit })),

@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { legacySandboxBackendForScope } from "../src/sandbox/sandbox-resource-upgrade.ts";
 import { createSandboxResources, type SandboxDefault, type SandboxResource } from "../src/sandbox/sandbox-resources.ts";
 import { createSandboxRouter, type SandboxBackendName } from "../src/sandbox/sandbox-routing.ts";
-import type { Sandbox, SandboxHandle } from "../src/sandbox/sandbox.ts";
+import { SandboxProvisionCleanupError, type Sandbox, type SandboxHandle } from "../src/sandbox/sandbox.ts";
 import {
   tenantNamePrefix,
   tenantSandboxChoice,
@@ -200,6 +200,61 @@ describeTwoTenants("per-tenant sandbox backend", (db) => {
       assert.deepEqual(keys, ["deploy-key", "moved-key", "deploy-key"]);
     } finally {
       fake.cleanup();
+      await set(a, { sandboxBackend: "superserve", superserveApiKey: "moved-key", superserveTemplate: "moved-tpl" });
+    }
+  });
+
+  test("Superserve name prefix without a tenant key keeps the tenant hash and isolates cached backends per tenant", async () => {
+    const [a, b] = db.tenants;
+    await Promise.all([set(a, { superserveNamePrefix: "shared" }), set(b, { superserveNamePrefix: "shared" })]);
+    try {
+      const seen: string[] = [];
+      const sandbox = tenantSuperserveSandbox(
+        { apiKey: "deploy-key", namePrefix: "qm" },
+        (shape) => (seen.push(shape.namePrefix), fakeBackend("superserve", [])),
+      );
+      for (const id of [a, b]) await withTenant(id, () => sandbox.run({ id: "x", rootDir: "/w" }, "true"));
+      assert.deepEqual(seen.slice(1), [tenantNamePrefix("qm", a), tenantNamePrefix("qm", b)]);
+    } finally {
+      await Promise.all([
+        set(a, { sandboxBackend: "superserve", superserveApiKey: "moved-key", superserveTemplate: "moved-tpl" }),
+        set(b, {}),
+      ]);
+    }
+  });
+
+  test("spread handles and SandboxProvisionCleanupError stay pinned to their creating sandbox across rotation", async () => {
+    const [a] = db.tenants;
+    await set(a, { superserveApiKey: "old-key", superserveNamePrefix: "rot" });
+    try {
+      const tornDown: string[] = [];
+      let failOnce = false;
+      const sandbox = tenantSuperserveSandbox({ apiKey: "deploy-key", namePrefix: "qm" }, ({ apiKey }) => ({
+        ...fakeBackend(apiKey, []),
+        async provision() {
+          const h: SandboxHandle = { id: "sb-rot", rootDir: "/w" };
+          if (failOnce) throw new SandboxProvisionCleanupError(h, new Error("cleanup"), new Error("init"));
+          return h;
+        },
+        async teardown() {
+          tornDown.push(apiKey);
+        },
+      }));
+      const h = await withTenant(a, () => sandbox.provision(scope));
+      const spread = { ...h, backend: "superserve", scopeId: scope };
+      failOnce = true;
+      let errHandle!: SandboxHandle;
+      await assert.rejects(
+        () => withTenant(a, () => sandbox.provision(scope)),
+        (err: unknown) => err instanceof SandboxProvisionCleanupError && ((errHandle = err.handle), true),
+      );
+      failOnce = false;
+      await set(a, { superserveApiKey: "new-key", superserveNamePrefix: "rot" });
+      assert.equal((await withTenant(a, () => sandbox.run(spread, "echo"))).stdout, "old-key");
+      await withTenant(a, () => sandbox.teardown(spread));
+      await withTenant(a, () => sandbox.teardown({ ...errHandle }, { destroy: true }));
+      assert.deepEqual(tornDown, ["old-key", "old-key"]);
+    } finally {
       await set(a, { sandboxBackend: "superserve", superserveApiKey: "moved-key", superserveTemplate: "moved-tpl" });
     }
   });

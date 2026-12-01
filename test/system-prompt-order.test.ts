@@ -2,11 +2,11 @@ import type { Agent, AgentTurnInput } from "../src/agent/agent.ts";
 import { postTurn } from "../src/api/routes/turns.ts";
 import type { ApiCtx } from "../src/api/routes/route.ts";
 import { gatewayActorId } from "../src/model/provider-endpoints.ts";
-import { createMemoryBlobTransferStore, type BlobTransferStore } from "../src/persistence/blob-transfer.ts";
+import { createMemoryBlobTransferStore } from "../src/persistence/blob-transfer.ts";
 import type { SecurityScreener } from "../src/security/security-screener.ts";
 import { MAX_SCREEN_CHARS } from "../src/security/security-posture.ts";
 import { MAX_DOCUMENT_TEXT_CHARS } from "../src/core/documents.ts";
-import { createSkillBundleStore, type SkillBundleStore } from "../src/skills/skill-bundle-store.ts";
+import { createSkillBundleStore } from "../src/skills/skill-bundle-store.ts";
 import { verifyCapabilityToken } from "../src/auth/capability-token.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -14,9 +14,13 @@ import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createOrchestrator, type OrchestratorInput } from "../src/core/orchestrator.ts";
+import type { OrchestratorDeps } from "../src/core/orchestrator/types.ts";
+import { type PromptSnapshot, promptChanges, systemPromptSnapshot } from "../src/core/orchestrator/prompt-snapshot.ts";
+import { resolveTurnDelivery } from "../src/core/orchestrator/turn-helpers.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
 import { createResolutionService } from "../src/resolution/resolution-service.ts";
+import { createRuntimeService } from "../src/agent/runtime-control.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { createAgent } from "../src/agent/agent-run.ts";
 import { createModelRoutes } from "../src/model/model-route.ts";
@@ -24,13 +28,13 @@ import { anthropicStream, contextHeaders, recordRequests } from "./support/gatew
 import { settle } from "./support/settle.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
 import { withModelRequestContext } from "../src/model/request-context.ts";
-import { createCronStore, type CronStore } from "../src/cron/cron-store.ts";
+import { createCronStore } from "../src/cron/cron-store.ts";
 import { createDeployStore } from "../src/deploy/deploy-store.ts";
 import { createDockerDeployProvider } from "../src/deploy/docker-deploy-provider.ts";
 import { createDeployService } from "../src/deploy/deploy-service.ts";
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
-import { createKeychain, type ConnectorTokenStore, type Keychain } from "../src/credentials/keychain.ts";
+import { createKeychain, type ConnectorTokenStore } from "../src/credentials/keychain.ts";
 import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
 import type { AdminService } from "../src/admin/admin-service.ts";
 import { createSkillStore, type SkillStore } from "../src/skills/skill-store.ts";
@@ -43,8 +47,6 @@ import {
   personalScope,
 } from "../src/types.ts";
 import { senderNote } from "../src/core/orchestrator/prompt-blocks.ts";
-import type { ManagedGroupDirectory } from "../src/resolution/scope-membership.ts";
-import type { IsCurrentSharedScopeMember } from "../src/resolution/scope-membership.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { orchestratorTestDeps } from "./support/orchestrator-deps.ts";
 import { createPostgresAuditLog } from "../src/admin/postgres-audit-log.ts";
@@ -110,22 +112,7 @@ const skills = {
   visibleFor: async () => [{ skill: { manifest: { name: "deploy", description: "Deploy the app" } }, shadowed: [] }],
 } as unknown as SkillStore;
 
-function buildOrchestrator(
-  extra: {
-    blobTransfer?: BlobTransferStore;
-    agent?: Agent;
-    memoryPolicy?: import("../src/memory/policy.ts").MemoryPolicy;
-    crons?: CronStore;
-    sandbox?: Sandbox;
-    skills?: SkillStore;
-    skillBundles?: SkillBundleStore;
-    securityScreener?: SecurityScreener;
-    managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "members" | "version" | "withVersion" | "slackChannel">;
-    isCurrentSharedScopeMember?: IsCurrentSharedScopeMember;
-    keychain?: Keychain;
-    admin?: AdminService;
-  } = {},
-) {
+function buildOrchestrator(extra: Partial<OrchestratorDeps> = {}) {
   const config = testConfigStore(ORG);
   const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
   const auditLog = createPostgresAuditLog(testDatabaseUrl());
@@ -1581,7 +1568,7 @@ for (const surfaceTools of [false, true]) {
   });
 }
 
-test("scheduled-work changes ride the next turn's environment note without rewriting the system prompt or history", async () => {
+test("scheduled-work narrowing resets the system prompt without rewriting history", async () => {
   const crons = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
   const sandbox = fakeSandbox();
   const seen: AgentTurnInput[] = [];
@@ -1613,11 +1600,11 @@ test("scheduled-work changes ride the next turn's environment note without rewri
     throw new Error("inventory unavailable");
   };
   assert.equal((await orchestrator.handleTurn({ ...input, text: "fourth" })).status, "ok");
-  for (const turn of seen) assert.equal(turn.systemPrompt, seen[0]!.systemPrompt);
   assert.match(seen[0]!.systemPrompt, /Nothing is scheduled here/);
-  assert.match(seen[1]!.environment ?? "", /Synthetic status/);
-  assert.doesNotMatch(seen[2]!.environment ?? "", /Synthetic status|Crons scheduled here/);
-  assert.match(seen[3]!.environment ?? "", /Scheduled-work status is unavailable/);
+  assert.match(seen[1]!.systemPrompt, /Synthetic status/);
+  assert.doesNotMatch(seen[2]!.systemPrompt, /Synthetic status/);
+  assert.doesNotMatch(seen[2]!.environment ?? "", /Synthetic status|Removed/);
+  assert.match(seen[3]!.systemPrompt, /Scheduled-work status is unavailable/);
   for (const turn of seen) assert.doesNotMatch(turn.environment ?? "", /Other Linux|8 vCPU|\/new\/workspace/);
   assert.deepEqual(seen[1]!.history, originalItems);
   assert.deepEqual((await sessions.getItems(first.sessionId!)).slice(0, originalItems.length), originalItems);
@@ -1665,7 +1652,7 @@ for (const mode of ["safe", "blocked", "unavailable", "ordinary", "observe"] as 
   });
 }
 
-test("a shared thread keeps one byte-identical system prompt until compaction; changes ride the environment note", async (t) => {
+test("a shared thread keeps one byte-identical system prompt until compaction or narrowing; additive changes emit once", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const teammate: Principal = { id: "U2", type: "internal", displayName: "Teammate" };
   const crons = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
@@ -1690,18 +1677,77 @@ test("a shared thread keeps one byte-identical system prompt until compaction; c
     mode: "standing",
     purpose: "publish packages",
   });
+  await keychain.save({ ownerId: actor.id, service: "stripe", secret: "s2", envKey: "PERSONAL_STRIPE_KEY" });
+  let activePersona: { id: string; name: string; instructions: string } | null = null;
+  const personas: OrchestratorDeps["personas"] = {
+    forTurn: async () =>
+      activePersona && {
+        persona: { ...activePersona, description: "", createdBy: actor.id, createdAt: 1, updatedAt: 1, version: 1 },
+        scope: scopeId("persona", activePersona.id),
+      },
+    startOnDefaultModel: async (s) => s,
+    adopt: async (s) => s,
+  };
   const admin = {
     adminStatusOf: async (_tenant: Parameters<AdminService["adminStatusOf"]>[0], p: Principal) => ({
       isAdmin: p.id === actor.id,
     }),
-    listGrants: async (tenant: Parameters<AdminService["listGrants"]>[0]) => {
-      assert.ok(tenant);
-      return [{ principalId: actor.id, role: "org_admin", scopeId: scopeId("org", ORG) }];
-    },
+    listGrants: async () => [{ principalId: actor.id, role: "org_admin", scopeId: scopeId("org", ORG) }],
   } as unknown as AdminService;
-  const { orchestrator, sessions } = buildOrchestrator({ crons, keychain, admin });
+  const promptSnapshots = testMap<import("../src/core/orchestrator/prompt-snapshot.ts").PromptSnapshot>();
+  const { orchestrator, sessions, config, files } = buildOrchestrator({
+    crons,
+    keychain,
+    admin,
+    personas,
+    promptSnapshots,
+    skills: {
+      visibleFor: async (scopes: readonly string[]) =>
+        scopes.includes(scopeId("org", ORG))
+          ? [{ skill: { manifest: { name: "deploy", description: "Deploy the app" } }, shadowed: [] }]
+          : [],
+    } as unknown as SkillStore,
+    isCurrentSharedScopeMember: async () => true,
+    brokeredTools: [
+      {
+        service: "acmecli",
+        binary: "acmecli",
+        roots: [],
+        broker: { kind: "aws-role", roleArnEnv: "R", sessionActions: [] },
+      },
+    ],
+    layerBrokerFor: () => ({
+      credsForActor: async () => {
+        throw new Error("unused");
+      },
+    }),
+  });
+  await config.setSoul(scopeId("org", ORG), "ORG_SECRET_GUIDANCE");
+  await files.put({
+    id: "9".repeat(32),
+    ownerScopeId: personalScope(actor.id),
+    createdBy: actor.id,
+    name: "p.txt",
+    path: "p.txt",
+    mimetype: "text/plain",
+    data: Buffer.from("x"),
+    direction: "in",
+  });
+  const addCron = (title: string, cron: string) =>
+    crons.create({
+      owner: actor.id,
+      createdBy: actor.id,
+      ownerScopeId: scopeId("channel", "C1"),
+      schedule: { cron, timezone: "America/Los_Angeles" },
+      title,
+      action: title,
+    });
   const thread = "C1:stable-thread";
-  const turn = async (speaker: Principal, origin: OrchestratorInput["origin"] = { kind: "human" }) => {
+  const turn = async (
+    speaker: Principal,
+    origin: OrchestratorInput["origin"] = { kind: "human" },
+    extra: Partial<OrchestratorInput> = {},
+  ) => {
     const result = await orchestrator.handleTurn({
       surface: "test",
       actor: speaker,
@@ -1714,6 +1760,7 @@ test("a shared thread keeps one byte-identical system prompt until compaction; c
       },
       text: "!sysprompt",
       origin,
+      ...extra,
     });
     assert.equal(result.status, "ok", result.reason);
     const reply = result.reply ?? "";
@@ -1721,7 +1768,9 @@ test("a shared thread keeps one byte-identical system prompt until compaction; c
     return { system, environment: reply.slice(system.length) };
   };
 
+  await addCron("Daily check", "0 8 * * 1");
   const first = await turn(actor);
+  assert.doesNotMatch(first.system, /role broker for U1/);
   assert.match(first.environment, /The sender is an org admin\./);
   assert.doesNotMatch(first.environment, /Changed since the system prompt/);
 
@@ -1729,25 +1778,33 @@ test("a shared thread keeps one byte-identical system prompt until compaction; c
   assert.equal(second.system, first.system, "a different speaker must not change a byte of the system prompt");
   assert.doesNotMatch(second.environment, /org admin|Changed since the system prompt/);
 
-  await crons.create({
-    owner: actor.id,
-    createdBy: actor.id,
-    ownerScopeId: scopeId("channel", "C1"),
-    schedule: { cron: "0 9 * * 1", timezone: "America/Los_Angeles" },
-    title: "Weekly digest",
-    action: "summarize the week",
-  });
-  t.mock.timers.tick(2 * 3_600_000);
+  await addCron("Weekly digest", "0 9 * * 1");
   const third = await turn(teammate);
-  assert.equal(third.system, first.system, "a new cron and an expired credential must not change the system prompt");
+  assert.equal(third.system, first.system, "an additive cron must not change the system prompt");
   assert.match(third.environment, /Added to "Crons scheduled here[^"]*":\n- Weekly digest/);
-  assert.match(third.environment, /Removed from "Credentials › U1":\n.*NPM_TOKEN/);
 
   const fired = await turn(actor, { kind: "automation", destination: { type: "test", target: thread } });
   assert.equal(fired.system, first.system, "a scheduled fire must not change the system prompt");
   assert.match(fired.environment, /scheduled trigger/);
-  assert.match(fired.environment, /Weekly digest/);
+  assert.doesNotMatch(fired.environment, /Weekly digest|Changed since the system prompt/);
 
+  await addCron("Afternoon brief", "0 14 * * 1");
+  const fourth = await turn(teammate);
+  assert.equal(fourth.system, first.system);
+  assert.match(fourth.environment, /Afternoon brief/);
+  assert.doesNotMatch(fourth.environment, /Weekly digest/);
+
+  t.mock.timers.tick(2 * 3_600_000);
+  const expired = await turn(actor, { kind: "automation", destination: { type: "test", target: thread } });
+  assert.notEqual(expired.system, first.system, "an expired credential must reset the system prompt");
+  assert.match(expired.system, /Weekly digest/);
+  assert.doesNotMatch(expired.system, /NPM_TOKEN/);
+  assert.doesNotMatch(expired.environment, /NPM_TOKEN|Removed/);
+  const afterExpired = await turn(teammate);
+  assert.equal(afterExpired.system, expired.system);
+  assert.doesNotMatch(afterExpired.environment, /runs differently from the session/);
+
+  await addCron("Friday review", "0 17 * * 5");
   const session = (await sessions.getByThread(thread))!;
   const items = await sessions.getItems(session.id);
   await sessions.append(
@@ -1755,11 +1812,92 @@ test("a shared thread keeps one byte-identical system prompt until compaction; c
     { kind: "ContextCompaction", throughSeq: items.at(-1)!.seq, text: "earlier work" },
   );
   const compacted = await turn(actor);
-  assert.notEqual(compacted.system, first.system, "compaction re-snapshots the system prompt");
-  assert.match(compacted.system, /Weekly digest/);
-  assert.doesNotMatch(compacted.system, /NPM_TOKEN/);
+  assert.notEqual(compacted.system, expired.system, "compaction re-snapshots the system prompt");
+  assert.match(compacted.system, /Friday review/);
   assert.doesNotMatch(compacted.environment, /Changed since the system prompt/);
   assert.equal((await turn(teammate)).system, compacted.system);
+
+  await config.setSharingPosture(scopeId("org", ORG), "open");
+  activePersona = { id: "p-a", name: "Alpha", instructions: "ALPHA_SECRET" };
+  const openInternal = await turn(actor);
+  for (const s of [
+    "ORG_SECRET_GUIDANCE",
+    "PERSONAL_STRIPE_KEY",
+    "Deploy the app",
+    "1 file is shared",
+    "Teammate",
+    "Acting for an org admin",
+    "ALPHA_SECRET",
+  ])
+    assert.ok(openInternal.system.includes(s), s);
+  const gRef = "guests:slack:W1:C1";
+  const gSess = await sessions.getOrCreateByThread(
+    `${gRef}:1`,
+    "channel",
+    scopeId("channel", gRef),
+    undefined,
+    "slack",
+  );
+  await promptSnapshots.put(gSess.id, (await promptSnapshots.get(session.id))!);
+  const guest = await turn(
+    actor,
+    { kind: "human" },
+    {
+      surface: "slack",
+      conversation: {
+        kind: "channel",
+        threadRef: `${gRef}:1`,
+        channelRef: gRef,
+        audience: [actor, { id: "U_EXT", type: "guest" }],
+      },
+      surfaceOrigin: {
+        author: { surface: "slack", account: "W1", id: actor.id },
+        workspace: "W1",
+        audience: "external",
+        access: { companyDomains: [], companyTeamIds: [], serviceCredentials: [] },
+        guests: true,
+      },
+    },
+  );
+  assert.match(guest.system, /guests from outside your organization/);
+  for (const s of [
+    "ORG_SECRET_GUIDANCE",
+    "PERSONAL_STRIPE_KEY",
+    "Deploy the app",
+    "file is shared",
+    "Teammate",
+    "Acting for an org admin",
+    "ALPHA_SECRET",
+    "Changed since the system prompt",
+    "Removed",
+  ])
+    assert.ok(!guest.system.includes(s) && !guest.environment.includes(s), s);
+
+  await config.setSharingPosture(scopeId("org", ORG), "isolated");
+  const iso = await turn(actor);
+  assert.ok(
+    !iso.system.includes("PERSONAL_STRIPE_KEY") &&
+      !iso.environment.includes("PERSONAL_STRIPE_KEY") &&
+      !iso.environment.includes("Removed"),
+  );
+
+  activePersona = { id: "p-b", name: "Beta", instructions: "BETA_SECRET" };
+  const pb = await turn(actor);
+  assert.ok(
+    pb.system.includes("BETA_SECRET") &&
+      !pb.system.includes("ALPHA_SECRET") &&
+      !pb.environment.includes("ALPHA_SECRET"),
+  );
+  activePersona = null;
+  const pn = await turn(actor);
+  assert.ok(!pn.system.includes("BETA_SECRET") && !pn.environment.includes("BETA_SECRET"));
+
+  const diff = promptChanges(
+    "## Org\n```sh\n# c\n## fake\n```\nkeep\nSECRET_LINE\n## One\nONLY_SECRET\n~~~\n### t\n~~~",
+    "## Org\n```sh\n# c\n## fake\n```\nkeep\nNEW_LINE\n## One\n~~~\n### t\n~~~",
+  );
+  assert.match(diff, /Added to "Org":\nNEW_LINE/);
+  assert.doesNotMatch(diff, /SECRET_LINE|ONLY_SECRET|fake|### t/);
 });
 
 test("a message sent from a different app than the session's first one says where it came from", async () => {
@@ -1778,14 +1916,167 @@ test("a message sent from a different app than the session's first one says wher
     return { system, environment: reply.slice(system.length) };
   };
   const desktop = await turn("desktop");
-  assert.match(desktop.system, /^Sent from the QM desktop app\.$/m);
-  assert.doesNotMatch(desktop.environment, /Changed since the system prompt/);
+  assert.match(desktop.environment, /^Sent from the QM desktop app\.$/m);
+  assert.doesNotMatch(desktop.system, /Sent from the QM desktop app\./);
+  const desktopAgain = await turn("desktop");
+  assert.equal(desktopAgain.system, desktop.system);
+  assert.doesNotMatch(desktopAgain.environment, /Sent from the QM desktop app\.|Changed since the system prompt/);
   const browser = await turn("browser");
   assert.equal(browser.system, desktop.system);
-  assert.match(
-    browser.environment,
-    /Removed from "Where you are":\nSent from the QM desktop app\.\nAdded to "Where you are":\nSent from a web browser\./,
+  assert.match(browser.environment, /^Sent from a web browser\.$/m);
+  assert.doesNotMatch(browser.environment, /Changed since the system prompt|Sent from the QM desktop app\./);
+  const browserAgain = await turn("browser");
+  assert.equal(browserAgain.system, desktop.system);
+  assert.doesNotMatch(browserAgain.environment, /Sent from a web browser\.|Changed since the system prompt/);
+});
+
+test("consecutive automated resumes keep stored surface, gateway context, and cron destinations", async () => {
+  const { orchestrator, sessions } = buildOrchestrator({});
+  const conversation = { kind: "channel" as const, threadRef: "C_R4:1", channelRef: "C_R4", audience: [actor] };
+  const gatewayContext = { location: "#ops", botHandle: "@qmbot", hostIds: { channel: "C_R4", thread_ts: "1" } };
+  const deliveryCandidates = [
+    { target: "C_R4:1", label: "this thread" },
+    { target: "C_R4", label: "#ops (the whole channel)" },
+  ];
+  const run = async (overrides: Partial<OrchestratorInput>) => {
+    const res = await orchestrator.handleTurn({
+      surface: "slack",
+      actor,
+      conversation,
+      text: "!sysprompt",
+      origin: { kind: "human" },
+      ...overrides,
+    });
+    const [system, env = ""] = (res.reply ?? "").split("\n\n<environment>");
+    return { system: system!, env };
+  };
+  const t1 = await run({ gatewayContext, deliveryTarget: "C_R4:1", deliveryCandidates });
+  assert.match(t1.system, /#ops/);
+  assert.match(t1.system, /Where scheduled tasks post/);
+  const r1 = await run({ surface: "keychain-ask", origin: { kind: "automation", fire: true } });
+  const r2 = await run({ surface: "approval", origin: { kind: "automation", fire: true } });
+  const t4 = await run({ gatewayContext, deliveryTarget: "C_R4:1", deliveryCandidates });
+  assert.equal(r1.system, t1.system);
+  assert.equal(r2.system, t1.system);
+  assert.equal(t4.system, t1.system);
+  assert.doesNotMatch(r2.system, /type.*approval|Approval conversation/i);
+  assert.equal((await sessions.getByThread("C_R4:1"))?.spawnMeta?.gatewayContext?.location, "#ops");
+  const webCross = await run({ surface: "web", origin: { kind: "automation", fire: true } });
+  assert.doesNotMatch(webCross.system, /#ops/);
+  const explicitDest = { type: "slack", target: "C_OTHER:9", project: { id: "P1", name: "Ops" }, threadTs: "9" };
+  const resolved = resolveTurnDelivery({
+    deps: { signingSecret: "s", apiBaseUrl: "https://api.test" },
+    input: {
+      surface: "slack",
+      actor,
+      conversation,
+      text: "ping",
+      origin: { kind: "automation", fire: true, destination: explicitDest },
+      surfaceTools: true,
+      deliveryTarget: "C_R4:1",
+      deliveryCandidates,
+    },
+    scopeId: scopeId("channel", "C_R4"),
+    persona: null,
+  });
+  assert.deepEqual(resolved.defaultDestination, explicitDest);
+  assert.equal(resolved.delivery.candidates.length, 2);
+});
+
+test("prompt snapshots handle deeply nested/setext/HTML Markdown, preserve keepFrame, refresh evicted deltas with zero steady-state writes, and avoid continuation duplicates", async () => {
+  const store = testMap<PromptSnapshot>();
+  const deep = `## Org\n${">".repeat(5000)}x\n${"> - ".repeat(2000)}y\n\`\`\`md\n## fake\n\`\`\`\n<!-- open\n## Next\nkeep`;
+  await systemPromptSnapshot(store, "s-deep", {
+    epoch: 5,
+    external: false,
+    personaId: null,
+    frame: "human-frame",
+    body: deep,
+  });
+  const additive = await systemPromptSnapshot(store, "s-deep", {
+    epoch: 5,
+    external: false,
+    personaId: null,
+    frame: "human-frame",
+    body: `${deep}\nADDED_SETEXT\n---`,
+  });
+  assert.match(additive.changes, /Added to "Next":\nADDED_SETEXT\n---/);
+  assert.doesNotMatch(additive.changes, /fake/);
+  const compactedResumed = await systemPromptSnapshot(
+    store,
+    "s-deep",
+    { epoch: 8, external: false, personaId: null, frame: "auto-frame", body: "## Next\nkeep" },
+    { keepFrame: true },
   );
+  assert.equal(compactedResumed.snapshot.epoch, 8);
+  assert.equal(compactedResumed.snapshot.frame, "human-frame");
+  const baseAgent = createMockAgent();
+  let handoffOnce = false;
+  const continuationEnvs: string[] = [];
+  const continuationSystems: string[] = [];
+  const boundAgent: Agent = {
+    ...baseAgent,
+    compactHistory: undefined,
+    contextTokenBudget: () => 2500,
+    async runTurn(input) {
+      if (handoffOnce) {
+        handoffOnce = false;
+        continuationSystems.push(input.systemPrompt);
+        continuationEnvs.push(input.environment ?? "");
+        const res = await baseAgent.runTurn(input);
+        return { ...res, runtimeHandoff: { choice: { modelId: "claude-sonnet-5" }, lifetime: "task" } };
+      }
+      if (continuationEnvs.length === 1) {
+        continuationSystems.push(input.systemPrompt);
+        continuationEnvs.push(input.environment ?? "");
+      }
+      return baseAgent.runTurn(input);
+    },
+  };
+  let snapshotUpdates = 0;
+  const rawSnapshots = testMap<PromptSnapshot>();
+  const promptSnapshots: typeof rawSnapshots = {
+    ...rawSnapshots,
+    update: async (key, fn) => {
+      snapshotUpdates += 1;
+      return rawSnapshots.update(key, fn);
+    },
+  };
+  const { orchestrator, config } = buildOrchestrator({
+    agent: boundAgent,
+    promptSnapshots,
+    runtime: createRuntimeService(
+      { config: testConfigStore(ORG), baseModelDefault: "claude-sonnet-5" },
+      { authorizesCapabilityScope: async () => true },
+    ),
+  });
+  const conv = { kind: "channel" as const, threadRef: "C_EVICT:1", channelRef: "C_EVICT", audience: [actor] };
+  const turn = async (text: string, clientSurface?: "desktop" | "browser") => {
+    const res = await orchestrator.handleTurn({
+      surface: "slack",
+      actor,
+      conversation: conv,
+      text,
+      origin: { kind: "human" },
+      ...(clientSurface ? { clientSurface } : {}),
+    });
+    return (res.reply ?? "").split("\n\n<environment>")[0]!;
+  };
+  const s1 = await turn("!sysprompt", "desktop");
+  assert.doesNotMatch(s1, /EVICT_SURVIVED_RULE/);
+  await config.setSoul(scopeId("channel", "C_EVICT"), "EVICT_SURVIVED_RULE");
+  handoffOnce = true;
+  await turn("!sysprompt", "browser");
+  assert.deepEqual(continuationSystems, [s1, s1]);
+  assert.match(continuationEnvs[0] ?? "", /EVICT_SURVIVED_RULE/);
+  assert.match(continuationEnvs[0] ?? "", /Sent from a web browser/);
+  assert.doesNotMatch(continuationEnvs[1] ?? "", /EVICT_SURVIVED_RULE|Sent from a web browser/);
+  for (let i = 0; i < 6; i++) await turn(`filler-${i}-${"x".repeat(2500)}`);
+  const sAfter = await turn("!sysprompt");
+  assert.match(sAfter, /EVICT_SURVIVED_RULE/);
+  snapshotUpdates = 0;
+  for (let i = 0; i < 3; i++) await turn(`steady-${i}-${"x".repeat(2500)}`);
+  assert.equal(snapshotUpdates, 0);
 });
 
 test("every turn declares the desktop tool, whichever app or trigger sent it", async (t) => {

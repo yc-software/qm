@@ -32,7 +32,7 @@ async function seedFiles(seed: string): Promise<DeployFile[]> {
   );
 }
 
-function webUiOrigins(publicWebUrl: string | undefined): string[] {
+export function webUiOrigins(publicWebUrl: string | undefined): string[] {
   const url = publicWebUrl && URL.canParse(publicWebUrl) ? new URL(publicWebUrl) : null;
   return url?.protocol === "https:" ? [url.origin] : [];
 }

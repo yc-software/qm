@@ -18,6 +18,7 @@ import { fireDropResolution, type DropResolution } from "../src/triggers/keychai
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore, type IdempotencyRecord } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
+import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../src/auth/portal-identity.ts";
 import {
   mintCapabilityToken,
   verifyCapabilityToken,
@@ -220,11 +221,15 @@ describe("/v1/keychain/drops — mint, form, redeem", async () => {
       body: JSON.stringify(body),
     });
   let nonce = 0;
-  const signed = (method: string, rawPath: string, body: string, owner?: string | null) => {
+  const signed = async (method: string, rawPath: string, body: string, owner?: string | null) => {
     const path = `${rawPath}${rawPath.includes("?") ? "&" : "?"}_n=${nonce++}`;
     const headers: Record<string, string> = {
       ...signedRequestHeaders(SECRET, method, path, body),
-      ...(owner !== null ? { "x-drop-owner": owner ?? "U_A", "x-drop-owner-org": "acme" } : {}),
+      ...(owner !== null
+        ? {
+            [PORTAL_IDENTITY_HEADER]: await mintPortalIdentity({ p: owner ?? "U_A", exp: Date.now() + 60_000 }, SECRET),
+          }
+        : {}),
       ...(body ? { "content-type": "application/json" } : {}),
     };
     return fetch(`${base}${path}`, { method, headers, ...(body ? { body } : {}) });
@@ -765,8 +770,7 @@ describe("/v1/keychain/drops — sibling-aware resume", () => {
           method: "POST",
           headers: {
             ...signedRequestHeaders(SECRET, "POST", path, body),
-            "x-drop-owner": "U_A",
-            "x-drop-owner-org": "acme",
+            [PORTAL_IDENTITY_HEADER]: await mintPortalIdentity({ p: "U_A", exp: Date.now() + 60_000 }, SECRET),
             "content-type": "application/json",
           },
           body,

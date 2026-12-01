@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { startSignalPoll, waitForClientResult, type RunSignalStore } from "../src/runs/run-signal-store.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { takeSignals } from "./support/build-app.ts";
 
 const stores: RunSignalStore[] = [];
 const signalStore = (): RunSignalStore => {
@@ -21,18 +22,19 @@ const until = async (cond: () => boolean, ms = 3_000): Promise<void> => {
   }
 };
 
-test("store: send appends, takePending drains in order and consumes", async () => {
+test("store: send appends, pending reads in order, acknowledge consumes", async () => {
   const store = signalStore();
   await store.send("r1", { kind: "steer", text: "a" });
   await store.send("r1", { kind: "abort" });
   await store.send("other", { kind: "abort" });
-  const taken = await store.takePending("r1");
+  const rows = await store.pending("r1");
   assert.deepEqual(
-    taken.map((s) => s.kind),
+    rows.map((r) => r.signal.kind),
     ["steer", "abort"],
   );
-  assert.deepEqual(await store.takePending("r1"), [], "consumed — second take is empty");
-  assert.equal((await store.takePending("other")).length, 1, "other run unaffected");
+  for (const row of rows) await store.acknowledge("r1", row.id);
+  assert.deepEqual(await store.pending("r1"), [], "consumed — second read is empty");
+  assert.equal((await store.pending("other")).length, 1, "other run unaffected");
 });
 
 test("startSignalPoll: a user stop outlives a lease-losing poller, is honored by the reclaiming poller, and dies with the terminal drain", async () => {
@@ -62,7 +64,7 @@ test("startSignalPoll: a user stop outlives a lease-losing poller, is honored by
   await until(() => reclaimerAborts >= 1);
   await reclaimer();
   assert.deepEqual(
-    (await store.takePending("r1")).map((s) => s.kind),
+    (await takeSignals(store, "r1")).map((s) => s.kind),
     ["abort"],
     "terminal completion consumes the stop",
   );
@@ -197,7 +199,7 @@ test("startSignalPoll: repeated stops in one drain collapse to one onAbort; the 
   } finally {
     await stop();
   }
-  await store.takePending("r1");
+  await takeSignals(store, "r1");
   assert.deepEqual(
     (await store.pendingRuns()).map((run) => run.id),
     [],
@@ -226,7 +228,7 @@ test("startSignalPoll: a stop whose delivery throws is retried on the next drain
     await stop();
   }
   assert.deepEqual(
-    (await store.takePending("r1")).map((s) => s.kind),
+    (await takeSignals(store, "r1")).map((s) => s.kind),
     ["abort"],
     "the stop stayed pending through the failed delivery",
   );
@@ -357,7 +359,7 @@ test("startSignalPoll: stop consumes nothing more — an undrained signal stays 
   await stopped;
   assert.deepEqual(seen, ["first"], "nothing consumed after stop");
   assert.deepEqual(
-    (await store.takePending("r1")).map((s) => s.text),
+    (await takeSignals(store, "r1")).map((s) => s.text),
     ["second"],
     "the undrained signal is still pending",
   );
@@ -393,7 +395,7 @@ test("store: NOTIFY doorbell reaches a listener on a different connection", asyn
     await sender.send(runId, { kind: "steer", text: "hello" });
     await until(() => rings >= 1);
     off();
-    const taken = await receiver.takePending(runId);
+    const taken = await takeSignals(receiver, runId);
     assert.deepEqual(taken, [{ kind: "steer", text: "hello" }], "the durable row is still the truth");
   } finally {
     await sender.close?.();
@@ -422,7 +424,7 @@ test("store: pending retains steers until acknowledged and leaves aborts for ter
     );
     assert.ok((await store.pendingRuns()).map((run) => run.id).includes(runId));
     assert.deepEqual(
-      (await store.takePending(runId)).map((s) => s.kind),
+      (await takeSignals(store, runId)).map((s) => s.kind),
       ["abort"],
       "the terminal drain is what consumes the abort",
     );
@@ -444,7 +446,7 @@ test("store: a signal round-trips ts and request intact", async () => {
   };
   try {
     await store.send(runId, { kind: "steer", text: "why did you do it wrong?", ts: "1784151699.674169", request });
-    const [taken] = await store.takePending(runId);
+    const [taken] = await takeSignals(store, runId);
     assert.equal(taken!.ts, "1784151699.674169", "ts survives the pg round-trip (the inert-#1196 bug)");
     assert.deepEqual(taken!.request, request, "the stored surface request survives for orphan replay");
   } finally {
@@ -461,12 +463,12 @@ test("store: pendingRunIds lists unconsumed runs; prune deletes only old consume
     await store.send(b, { kind: "steer", text: "y" });
     const pending = (await store.pendingRuns()).map((run) => run.id);
     assert.ok(pending.includes(a) && pending.includes(b));
-    await store.takePending(a);
+    await takeSignals(store, a);
     await store.prune(0);
     const after = (await store.pendingRuns()).map((run) => run.id);
     assert.ok(!after.includes(a), "consumed and pruned");
     assert.ok(after.includes(b), "unconsumed survives any prune");
-    assert.equal((await store.takePending(b)).length, 1, "the surviving signal is intact");
+    assert.equal((await takeSignals(store, b)).length, 1, "the surviving signal is intact");
   } finally {
     await store.close?.();
   }
@@ -476,9 +478,26 @@ test("store: a dedupe key collapses a redelivered steer to one row", async () =>
   const store = signalStore();
   const key = `slack:B:C1:${Date.now()}:steer`;
   try {
-    assert.equal(await store.send("r-dedupe", { kind: "steer", text: "go", dedupeKey: key }), true);
-    assert.equal(await store.send("r-dedupe", { kind: "steer", text: "go", dedupeKey: key }), false);
-    assert.equal((await store.takePending("r-dedupe")).length, 1);
+    const id = await store.send("r-dedupe", { kind: "steer", text: "go", dedupeKey: key });
+    assert.ok(id);
+    assert.equal(await store.send("r-dedupe", { kind: "steer", text: "go", dedupeKey: key }), undefined);
+    assert.deepEqual(await store.outcome("r-dedupe", { id }), { id, status: "pending" });
+    await store.acknowledge("r-dedupe", id, { kind: "replayed", runId: "r-next" });
+    assert.deepEqual(await store.outcome("r-dedupe", { dedupeKey: key }), { id, status: "replayed", runId: "r-next" });
+    for (const [sig, out, want] of [
+      [{ kind: "steer" as const, text: "live" }, undefined, { status: "consumed" }],
+      [
+        { kind: "steer" as const, text: "no" },
+        { kind: "result" as const, result: { status: "refused" as const, reason: "no" } },
+        { status: "result", result: { status: "refused", reason: "no" } },
+      ],
+      [{ kind: "abort" as const }, { kind: "dropped" as const }, { status: "dropped" }],
+    ] as const) {
+      const sid = (await store.send("r-dedupe", sig))!;
+      await store.acknowledge("r-dedupe", sid, out);
+      assert.deepEqual(await store.outcome("r-dedupe", { id: sid }), { id: sid, ...want });
+    }
+    assert.equal((await takeSignals(store, "r-dedupe")).length, 0);
   } finally {
     await store.close?.();
   }
@@ -557,7 +576,7 @@ test("failed preparation preserves the entire pending batch for retry", async ()
   await until(() => failed);
   await stop();
   assert.deepEqual(
-    (await store.takePending("prepare-failure")).map((s) => s.text),
+    (await takeSignals(store, "prepare-failure")).map((s) => s.text),
     ["first", "second"],
   );
 });
@@ -582,7 +601,7 @@ test("a declined late steer stays durable for terminal replay without spinning",
   await sleep(35);
   await stop();
   assert.equal(attempts, 1);
-  assert.equal((await store.takePending("late-steer"))[0]?.text, "late");
+  assert.equal((await takeSignals(store, "late-steer"))[0]?.text, "late");
 });
 
 test("failed attachment preparation does not block Stop", async () => {
@@ -683,8 +702,8 @@ test("a client_result dedupe key lets each call be answered at most once", async
   const store = signalStore();
   const answer = (content: string) =>
     store.send("r1", { kind: "client_result", callId: "c1", result: { content }, dedupeKey: "client:r1:c1" });
-  assert.equal(await answer("first"), true);
-  assert.equal(await answer("second"), false);
+  assert.ok(await answer("first"));
+  assert.equal(await answer("second"), undefined);
   assert.deepEqual(await waitForClientResult(store, "r1", "c1", { timeoutMs: 1_000 }), { content: "first" });
 });
 
@@ -722,8 +741,8 @@ test("store: a client_result round-trips, dedupes, and wakes a waiter", async ()
     await sleep(200);
     const send = () =>
       store.send(runId, { kind: "client_result", callId: "c1", result, dedupeKey: `client:${runId}:c1` });
-    assert.equal(await send(), true);
-    assert.equal(await send(), false, "the second answer to the same call is dropped");
+    assert.ok(await send());
+    assert.equal(await send(), undefined, "the second answer to the same call is dropped");
     assert.deepEqual(await waiting, result);
     assert.deepEqual(await store.pending(runId), [], "the waiter acknowledged the answer");
   } finally {

@@ -1,8 +1,7 @@
 import type { Loop } from "./types.ts";
 import { scopeId } from "../types.ts";
 import type { LoopStore } from "./loop-store.ts";
-import type { FileArtifactStore } from "../files/file-artifact-store.ts";
-import { text } from "node:stream/consumers";
+import { latestOwnedFile, type FileArtifactStore } from "../files/file-artifact-store.ts";
 import { promptText } from "../util/text.ts";
 
 export const INBOX_SYNC_DEFAULT_EVERY_MS = 15 * 60 * 1000;
@@ -79,9 +78,5 @@ export async function loadInboxVoiceProfile(
   loop: Loop,
 ): Promise<string | undefined> {
   if (inboxSource(loop) !== "gmail") return undefined;
-  const [artifact] = (
-    await files.listOwnedByScopes([scopeId("personal", loop.owner)], { name: EMAIL_VOICE_PROFILE_NAME, limit: 1 })
-  ).files;
-  const opened = artifact ? await files.open(artifact.id) : null;
-  return opened ? (await text(opened.stream)).trim() || undefined : undefined;
+  return (await latestOwnedFile(files, scopeId("personal", loop.owner), EMAIL_VOICE_PROFILE_NAME))?.text || undefined;
 }

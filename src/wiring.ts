@@ -110,6 +110,7 @@ import { configurePgCaTrust, configurePgPooling } from "./persistence/pg-pool.ts
 import { configurePublicFetch } from "./util/network.ts";
 import { createPostgresLeaderLease, type LeaderLease } from "./persistence/leader-lease.ts";
 import { createPostgresAdvisoryLock, type AdvisoryLock } from "./persistence/advisory-lock.ts";
+import type { AppPinsDoc } from "./deploy/app-pins.ts";
 import type {
   CommandApprovalGrant,
   PendingApprovalRecord,
@@ -155,7 +156,13 @@ import { createScheduler, type Scheduler } from "./cron/scheduler.ts";
 import { createPgBossCronQueue } from "./cron/job-queue.ts";
 import { createWebhookStore, type WebhookHistory } from "./webhooks/webhook-store.ts";
 import { createWebhookReceiver, type WebhookReceiver } from "./webhooks/webhook-receiver.ts";
-import { createDeployStore, deployTouchDebounceMs, type PublishedApp, type AppDraft } from "./deploy/deploy-store.ts";
+import {
+  createDeployStore,
+  deployTouchDebounceMs,
+  type PublishedApp,
+  type AppDraft,
+  type AppThumbnail,
+} from "./deploy/deploy-store.ts";
 import { viewerIdentityKey } from "./deploy/access-token.ts";
 import { appCredentialGrants, appCredentialSlugs } from "./deploy/app-credentials.ts";
 import { createDockerDeployProvider } from "./deploy/docker-deploy-provider.ts";
@@ -176,6 +183,7 @@ import {
   createCurrentScopeMembers,
   createIsCurrentSharedScopeMember,
   createManagesArtifactHome,
+  currentSharedScopesOf,
   rosterAdmits,
   type CanReadScope,
   type CanManageScope,
@@ -482,6 +490,7 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   egressAudit: EgressAuditSink;
   principalLinks: PrincipalLinkService;
   slackAccounts: DurableMap<SlackAccountLink>;
+  appPins: DurableMap<AppPinsDoc>;
   composioReturns: DurableMap<ComposioReturn>;
   keychain?: Keychain;
   serviceCreds: ServiceCredentialStore;
@@ -582,6 +591,8 @@ export function buildApp(
     databaseUrl,
     ...(config.databasePoolUrl ? { poolUrl: config.databasePoolUrl } : {}),
     ...(config.databasePoolCaCert ? { caCert: config.databasePoolCaCert } : {}),
+    ...(config.databasePoolProcesses ? { processes: config.databasePoolProcesses } : {}),
+    workers: config.workers,
   });
   configurePgCaTrust({
     ...(config.databaseCaCert ? { cert: config.databaseCaCert } : {}),
@@ -845,6 +856,9 @@ export function buildApp(
     createLocalSandbox({
       imageFor: sandboxImageFor,
       ...config.localSandbox,
+      extraTools: deploymentLayer.advertisedTools,
+      credentialPaths: deploymentLayer.credentialPaths,
+      layerToolFiles: () => deploymentLayer.installFiles,
       onError: sandboxOnError,
     });
   const buildSprites = (): Sandbox => {
@@ -1629,7 +1643,9 @@ export function buildApp(
             await identity.refresh();
             return (
               identity.isInternal(identity.classify(claims.actorId)) &&
-              (claims.members ?? []).every((member) => identity.isInternal(identity.classify(member.id))) &&
+              (claims.members ?? []).every((member) =>
+                identity.isInternal(identity.classify(member.id, member.type === "guest")),
+              ) &&
               app.authorizesCapabilityScope(claims)
             );
           },
@@ -1673,6 +1689,7 @@ export function buildApp(
   const deployStore = createDeployStore({
     deployments: artifactMap<PublishedApp>("deployments"),
     drafts: artifactMap<AppDraft>("deployment_drafts"),
+    thumbnails: artifactMap<AppThumbnail>("deployment_thumbnails"),
     pg: pgArtifactMap.pool,
     touchDebounceMs: deployTouchDebounceMs(config.deployIdleTtlMs),
     git: {
@@ -1847,6 +1864,8 @@ export function buildApp(
     teams,
     sessions,
     isActive: isActiveMember,
+    memberOf: (principalId, scopes) =>
+      currentSharedScopesOf({ managedGroups: projects, directory, identity }, principalId, scopes),
     config: configStore,
     ...(keychain ? { keychain } : {}),
   });
@@ -1986,7 +2005,7 @@ export function buildApp(
     },
     async updateLinked(id, patch, linked) {
       const updated = await cronsBase.updateLinked(id, patch, linked);
-      for (const cron of updated) cronChanged.notify?.(cron.id);
+      for (const cron of updated) if (cron.enabled && !cron.archived) cronChanged.notify?.(cron.id);
       return updated;
     },
     async setEnabled(id, enabled) {
@@ -2002,6 +2021,7 @@ export function buildApp(
     artifactMap<PendingApprovalRecord>("approvals", ["sessionId", "cardTo"]),
     deliveries,
     { slack: slackApprovalCardRoute, [GENERIC_CHAT]: genericChatApprovalCardRoute },
+    sessions,
     async (request, sessionId) => {
       const generic = genericChatApprovalCardRoute(request);
       if (generic) return generic;
@@ -2077,6 +2097,7 @@ export function buildApp(
     runs,
     signals: runSignals,
     steerRun: (run, signal) => app.steerRun(run, signal),
+    resolveDedupedSteer: (dedupeKey, threadRef) => app.resolveDedupedSteer(dedupeKey, threadRef),
     maxAttempts,
     advisoryLock,
     prepareRequest: prepareSessionRequest,
@@ -3156,6 +3177,7 @@ export function buildApp(
     egressAudit,
     principalLinks,
     slackAccounts: artifactMap<SlackAccountLink>("slack_accounts"),
+    appPins: artifactMap<AppPinsDoc>("app_pins"),
     composioReturns,
     memory,
     keychain,

@@ -31,7 +31,7 @@ export interface ExternalAudienceAccess {
 }
 
 export type TurnSurfaceOrigin = {
-  author: Pick<SurfaceUser, "surface" | "account" | "id">;
+  author: Pick<SurfaceUser, "surface" | "account"> & { id?: string };
   workspace: string;
   policyNamespace?: string;
   replyThread?: string;

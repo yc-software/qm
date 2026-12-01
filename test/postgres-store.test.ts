@@ -1,4 +1,5 @@
 import "./run-availability.ts";
+import { takeSignals } from "./support/build-app.ts";
 import { test } from "node:test";
 import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
@@ -1426,7 +1427,7 @@ test("pg run store: Unicode stays jsonb-safe through enqueue, edit and both stee
     assert.equal(await runs.editPendingText(first.id, `edit ${unsafe}`, unsafe), true);
     assert.equal(await runs.editPendingText(first.id, "stale", unsafe), false);
     assert.equal((await runs.get(first.id))?.request.displayText, `edit ${safe}`);
-    assert.equal(
+    assert.ok(
       await runs.steerQueued(
         first.id,
         privateRun.id,
@@ -1438,21 +1439,19 @@ test("pg run store: Unicode stays jsonb-safe through enqueue, edit and both stee
         },
         signals,
       ),
-      true,
     );
     assert.equal(await runs.get(first.id), null);
-    const queued = await signals.takePending(privateRun.id);
+    const queued = await takeSignals(signals, privateRun.id);
     assert.equal(queued[0]?.text, `edit ${safe}`);
     assert.equal(queued[0]?.request?.text, `edit ${safe}`);
-    assert.equal(
+    assert.ok(
       await signals.send(privateRun.id, {
         kind: "steer",
         text: unsafe,
         request: inbound,
       }),
-      true,
     );
-    const direct = await signals.takePending(privateRun.id);
+    const direct = await takeSignals(signals, privateRun.id);
     assert.equal(direct[0]?.text, safe);
     assert.equal(direct[0]?.request?.text, safe);
   } finally {
@@ -2480,6 +2479,7 @@ test("pg session pages sort by the person's last message, which appends keep", {
     await s.addParticipant(session.id, me, `Chat ${i}`);
     ids.push(session.id);
   }
+  await s.addParticipant((await s.getOrCreateByThread(`swarm:${me}`, "dm", personal, undefined, "swarm")).id, me, "W");
   const say = async (sessionId: string, kind: "UserMessage" | "AgentMessage") => {
     const writer = { sessionId: sessionId };
     await s.append(writer, { kind, text: kind });

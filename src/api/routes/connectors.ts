@@ -217,7 +217,7 @@ async function principalHasProvider(deps: ServerDeps, provider: string, principa
 
 async function consentRedeem(ctx: ApiCtx): Promise<void> {
   const { res, deps, secret, url } = ctx;
-  const clicker = personKey(ctx.req.headers["x-consent-clicker"] as string | undefined);
+  const clicker = personKey(ctx.actor?.p);
   if (!clicker) return sendJson(res, 401, { error: "unauthorized", message: "sign in to complete this connection" });
   const linkId = decodeURIComponent(ctx.params.linkId ?? "");
   const peeked = await deps.consentLinks.peek(linkId);
@@ -617,8 +617,8 @@ export const connectorRoutes: ReadonlyArray<Route<ApiCtx>> = [
   {
     method: "GET",
     path: "/v1/connectors/oauth/consent/redeem/:linkId",
+    actor: "person",
     auth: "source",
-    tenant: { by: "consent_link", key: (params) => params.linkId },
     handle: consentRedeem,
   },
   {

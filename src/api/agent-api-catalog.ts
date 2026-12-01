@@ -77,7 +77,7 @@ const FAMILIES: AgentApiFamily[] = [
   {
     when: (view) => view.personasEnabled,
     guidance:
-      "Personas are reusable agents (instructions, skills, notes, credentials) living in a persona:<id> scope; people hold owner, write or read on them through people (personal:), teams (team:), the org (org:) or Slack channels (channel:, read only, usable only in that channel). Writers edit instructions with PATCH and add a skill by creating it with scopeId persona:<id> on POST /v1/skills or moving one in with the skills tool; only owners share, attach credentials or delete. Writers set its default model (new conversations wearing it start on it) with PUT /v1/runtime-config and scopeId persona:<id>. Use the persona-fork skill to copy one.",
+      "Personas are reusable agents (instructions, skills, notes, credentials) living in a persona:<id> scope; people hold owner, write or read on them through people (personal:), teams (team:), the org (org:) or Slack channels (channel:, read only, for that channel's conversations and its current members anywhere). Writers edit instructions with PATCH and add a skill by creating it with scopeId persona:<id> on POST /v1/skills or moving one in with the skills tool; only owners share, attach credentials or delete. Writers set its default model (new conversations wearing it start on it) with PUT /v1/runtime-config and scopeId persona:<id>. Use the persona-fork skill to copy one.",
     routes: [
       { method: "GET", path: "/v1/personas", summary: "personas you hold a role on, with your role" },
       {
@@ -233,7 +233,7 @@ const FAMILIES: AgentApiFamily[] = [
   },
   {
     guidance:
-      "Search uses this conversation's complete principal set as its visibility floor. Shared conversations without a complete roster fail closed.",
+      "Search requires an all-internal conversation and uses its complete principal set as its visibility floor. Shared conversations without a complete roster or with external guests fail closed.",
     routes: [
       {
         method: "POST",
@@ -536,6 +536,18 @@ const FAMILIES: AgentApiFamily[] = [
       },
       {
         method: "POST",
+        path: "/v1/apps/:id/thumbnail",
+        summary:
+          "set or replace the Apps-page card thumbnail of an app you manage, without publishing — body {thumbnail}: self-contained HTML for a 360x220 frame, no scripts or external resources (the publish skill has the rules)",
+      },
+      {
+        method: "GET",
+        path: "/v1/apps/:id/thumbnail",
+        summary:
+          "the thumbnail document of an app you can reach, as its card frames it; 404 when it has none (GET /v1/apps rows carry thumbnailAt when one is stored)",
+      },
+      {
+        method: "POST",
         path: "/v1/apps/:id/connectors",
         summary:
           "publisher only, after they ask: lend an app they published their connected apps — body {connectors:[hosts]}; [] withdraws; broker use is in the publish skill",
@@ -549,6 +561,18 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/apps/:id/restore",
         summary: "restore an archived app you manage by reapplying its current saved version",
+      },
+      {
+        method: "GET",
+        path: "/v1/app-pins",
+        summary:
+          "the asking person's pinned sidebar apps (web, pinned_apps flag) — {limit, pins:[{id, title, state: ok|archived|no_access|seed_pending}]}",
+      },
+      {
+        method: "PUT|DELETE",
+        path: "/v1/app-pins/:id",
+        summary:
+          "pin an app to (PUT) or unpin it from (DELETE) the asking person's own web sidebar, never anyone else's; 409 pin_limit lists the current pins — ask which to unpin, never swap one out yourself",
       },
     ],
   },
@@ -636,13 +660,13 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/surface-context",
         summary:
-          "fetch recent messages from a channel/DM YOU can see (count/before/match) — a private channel only if you're a member; live:true reads Slack directly for current reaction counts (reactions:[] means none), with no mirror fallback on failure; omitted uses configured history; directory-resolved, never a raw address",
+          "fetch recent messages from this conversation, or another channel/DM YOU can see in an all-internal conversation (count/before/match) — a private channel only if you're a member; live:true reads Slack directly for current reaction counts (reactions:[] means none), with no mirror fallback on failure; omitted uses configured history; directory-resolved, never a raw address",
       },
       {
         method: "POST",
         path: "/v1/surface-file",
         summary:
-          "fetch a file someone posted in a channel/DM the asking person can see — body {ts, channel?, threadTs?, name?} (ts from /v1/surface-context; threadTs for a thread reply; name when the message carries several files) → file metadata plus a short-lived download: curl it with the returned header+token to save the bytes into your workspace, then use or deliver them (attach that path, or name it in post's files)",
+          "fetch a file someone posted in this conversation, or another channel/DM the asking person can see in an all-internal conversation — body {ts, channel?, threadTs?, name?} (ts from /v1/surface-context; threadTs for a thread reply; name when the message carries several files) → file metadata plus a short-lived download: curl it with the returned header+token to save the bytes into your workspace, then use or deliver them (attach that path, or name it in post's files)",
       },
     ],
   },

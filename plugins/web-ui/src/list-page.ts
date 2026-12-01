@@ -11,10 +11,10 @@ export function listBackLink(label: string, onBack: () => void): TemplateResult 
   </button>`;
 }
 
+export const listDivider = html`<div class="list-divider" role="presentation"></div>`;
+
 export function listRowsTpl(rows: TemplateResult[], className = ""): TemplateResult {
-  return html`<div class="list-rows ${className}">
-    ${rows.flatMap((row, i) => (i ? [html`<div class="list-divider" role="presentation"></div>`, row] : row))}
-  </div>`;
+  return html`<div class="list-rows ${className}">${rows.flatMap((row, i) => (i ? [listDivider, row] : row))}</div>`;
 }
 
 interface ListGroup {

@@ -1,7 +1,7 @@
 import type { Principal, ScopeId } from "../types.ts";
 import { atLeast, type PersonaRole } from "../personas/persona-schema.ts";
 import { actsAsScope, parseScopeId, scopeId } from "../types.ts";
-import { canonicalPerson, samePerson } from "../directory/person.ts";
+import { canonicalPerson, rosterIds, samePerson } from "../directory/person.ts";
 import type {
   ChannelMembershipFacts,
   DirectoryMember,
@@ -34,6 +34,7 @@ export interface ScopeMembershipDeps {
       id: string,
     ): Promise<Array<{ principalId: string; displayName?: string; type: string }> | undefined>;
     list?(): Promise<Array<{ principalId: string; displayName?: string }>>;
+    rosterPrincipalIds?(kind: "channel" | "group", id: string): Promise<string[]>;
     get?(principalId: string): Promise<{ principalId?: string; slackId?: string } | null>;
   };
   identity?: {
@@ -128,6 +129,17 @@ async function memberOfSharedScope(
   );
 }
 
+export async function currentSharedScopesOf(
+  sources: ScopeMembershipSources,
+  principalId: string,
+  scopes: readonly ScopeId[],
+): Promise<ScopeId[]> {
+  if (!scopes.length) return [];
+  const isMember = createIsCurrentSharedScopeMember(await scopeMembershipSnapshot(sources, principalId, scopes));
+  const held = await Promise.all(scopes.map((scope) => isMember(principalId, scope)));
+  return scopes.filter((_, i) => held[i]);
+}
+
 export type CanReadScope = (principalId: string, targetScope: ScopeId) => Promise<boolean>;
 export type IsCurrentSharedScopeMember = (principalId: string, scope: ScopeId) => Promise<boolean>;
 
@@ -180,20 +192,18 @@ export function createCurrentScopeMembers(deps: ScopeMembershipDeps, requireComp
       return members.some((member) => member === null) ? undefined : (members as Principal[]);
     }
 
-    if (!deps.directory?.list) return undefined;
+    if (!deps.directory?.list || !deps.directory.rosterPrincipalIds) return undefined;
     if (kind === "channel" && (await deps.directory.channelPrivacy?.(ref)) !== true) return undefined;
     if (kind === "channel" && (await deps.directory.rosterCoversAudience?.(ref)) === false) return [];
 
-    const candidates = await deps.directory.list();
-    const membership = kind === "channel" ? deps.directory.channelMember : deps.directory.groupMember;
-    const included = await Promise.all(
-      candidates.map(async (member) =>
-        (await membership.call(deps.directory, ref, member.principalId))
-          ? principal(member.principalId, member.displayName)
-          : null,
-      ),
-    );
-    const present = included.filter((member): member is Principal => member !== null);
+    const [candidates, roster] = await Promise.all([
+      deps.directory.list(),
+      deps.directory.rosterPrincipalIds(kind, ref).then((ids) => new Set(ids)),
+    ]);
+    const present = candidates
+      .filter((member) => rosterIds(member.principalId).some((id) => roster.has(id)))
+      .map((member) => principal(member.principalId, member.displayName))
+      .filter((member): member is Principal => member !== null);
     if (kind === "group" && present.length === 0) return undefined;
     return present;
   };
@@ -264,7 +274,6 @@ export function createManagesArtifactHome(
     const { kind, ref } = parseScopeId(homeScopeId);
     if (kind === "team") return teamMember(deps, principalId, ref);
     if (!samePerson(createdBy, principalId)) return false;
-    if (kind === "personal") return true;
     if (kind === "channel") return (await channelPrivacy(deps, ref)) === false;
     return false;
   };

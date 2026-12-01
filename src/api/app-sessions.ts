@@ -1156,9 +1156,9 @@ export function createSessionMethods(
       );
     },
 
-    async suggestNextPrompt(sessionId, principalId) {
+    async suggestNextPrompt(tenant, sessionId, principalId) {
       if (!(await sessionForViewer(sessionId, principalId))) return null;
-      return deps.orchestrator.suggestNextPrompt(sessionId, principalId);
+      return deps.orchestrator.suggestNextPrompt(tenant, sessionId, principalId);
     },
 
     async forkSession(sessionId, principalId, opts) {

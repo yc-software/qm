@@ -173,7 +173,12 @@ export interface RunStore {
   inFlight(tenant: Tenant, actorIds: string[]): Promise<Run[]>;
 
   withdraw(runId: string, opts?: { unstartedOnly?: boolean }): Promise<boolean>;
-  steerQueued(queuedRunId: string, targetRunId: string, signal: RunSignal, signals: RunSignalStore): Promise<boolean>;
+  steerQueued(
+    queuedRunId: string,
+    targetRunId: string,
+    signal: RunSignal,
+    signals: RunSignalStore,
+  ): Promise<string | undefined>;
 
   editPendingText(runId: string, text: string, expectedText: string): Promise<boolean>;
 

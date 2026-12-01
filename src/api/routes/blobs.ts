@@ -33,7 +33,7 @@ async function authorizeBlob(ctx: BaseCtx, dir: BlobDir, blobId: string | null):
       capSecret,
       dir === "read" ? { dir, id: blobId ?? "" } : { dir },
     );
-    if (!claims) {
+    if (!claims || !ctx.tenant || claims.tenant !== ctx.tenant.id) {
       req.resume();
       sendJson(res, 403, { error: "forbidden", message: "blob-transfer capability token not valid for this transfer" });
       return null;

@@ -392,6 +392,7 @@ interface SessionFacts {
   surfaceBinding?: Session["surfaceBinding"];
   context?: SpawnMeta;
   ephemeral?: true;
+  fireAndForget?: true;
 }
 
 export interface SessionStore {
@@ -404,6 +405,9 @@ export interface SessionStore {
     surface?: string,
     facts?: SessionFacts,
   ): Promise<Session>;
+  ensureWebHomes(
+    homes: readonly { threadRef: string; scopeId: ScopeId; principalId: string }[],
+  ): Promise<Map<string, string>>;
   getByThread(threadRef: string): Promise<Session | null>;
   get(sessionId: string): Promise<Session | null>;
   getMany(refs: { ids: readonly string[]; threadRefs: readonly string[] }): Promise<Session[]>;
@@ -477,6 +481,12 @@ export interface SessionStore {
 
   latestVisiblePromptAt(sessionId: string, principalId: string): Promise<number | undefined>;
   visibleItems(sessionId: string, principalId: string, opts?: GetItemsOptions): Promise<Item[]>;
+
+  recentPrompts(
+    tenant: Tenant,
+    principalIds: readonly string[],
+    limit: number,
+  ): Promise<{ text: string; repliedTo: string | null }[]>;
 
   searchEntries(principalId: string, query: string, limit?: number, botActor?: boolean): Promise<EntrySearchHit[]>;
 

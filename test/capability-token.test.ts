@@ -238,4 +238,6 @@ test("no-expiry capabilities are restricted to sandbox audiences and retain sign
     const token = await mintCapabilityToken(claims({ aud, exp: 0 }), SECRET);
     assert.equal(await verifyCapabilityToken(token, SECRET), null);
   }
+  const foreignOrg = await mintCapabilityToken(claims({ orgId: "other-org" }), SECRET);
+  assert.equal(await verifyCapabilityToken(foreignOrg, SECRET), null);
 });

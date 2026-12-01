@@ -63,7 +63,14 @@ function isRedeployInput(b: unknown): b is RedeployInput {
 }
 
 function isDeployInput(b: unknown): b is DeployInput {
-  return isObj(b) && typeof b.ownerScopeId === "string" && typeof b.createdBy === "string" && isRedeployInput(b);
+  return (
+    isObj(b) &&
+    typeof b.ownerScopeId === "string" &&
+    typeof b.createdBy === "string" &&
+    (b.createdInScope === undefined || typeof b.createdInScope === "string") &&
+    (b.thumbnail === undefined || typeof b.thumbnail === "string") &&
+    isRedeployInput(b)
+  );
 }
 
 async function proxyApp(ctx: BaseCtx): Promise<void> {
@@ -90,7 +97,7 @@ async function proxyApp(ctx: BaseCtx): Promise<void> {
     const rawTok = req.headers[PORTAL_IDENTITY_HEADER];
     const tok = Array.isArray(rawTok) ? rawTok[0] : rawTok;
     const actor = psecret && tok ? await verifyPortalIdentity(tok, psecret, Date.now()) : null;
-    if (!psecret || !actor || actor.p !== principal)
+    if (!psecret || !actor || actor.p !== principal || (actor.t ?? ctx.bootTenant) !== ctx.tenant?.id)
       return sendJson(res, 403, { error: "forbidden", message: "portal identity required" });
     await deps.identity.refresh();
     if (deps.identity.classify(actor.p).type !== "internal") {
@@ -859,17 +866,33 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
   const sessionSecret = deps.deployAppsSessionSecret;
   const loginUrl = deps.deployAppsLoginUrl;
   const wantsHtml = ctx.method === "GET" && String(req.headers.accept ?? "").includes("text/html");
-  let session = sessionSecret ? portalSession(req.headers.cookie, sessionSecret, Date.now()) : null;
+  const maxAgeSeconds = deps.portalSession?.maxAgeSeconds;
+  const matchesTenant = (s: { t?: string }) => (s.t ?? ctx.bootTenant) === ctx.tenant?.id;
+  let session = sessionSecret
+    ? portalSession(req.headers.cookie, sessionSecret, Date.now(), maxAgeSeconds, matchesTenant)
+    : null;
   const dest = req.headers["sec-fetch-dest"];
   const site = req.headers["sec-fetch-site"];
   const framed = dest === "iframe" || site === "same-origin";
   const embedAncestors = framed ? (publishedApp?.embedAncestors ?? []) : [];
-  if (!session && sessionSecret && embedAncestors.length) {
-    session = portalSessionFrom(req.headers.cookie, FRAME_SESSION_COOKIE, sessionSecret, Date.now());
+  if ((!session || !matchesTenant(session)) && sessionSecret && embedAncestors.length) {
+    const frameSession = portalSessionFrom(
+      req.headers.cookie,
+      FRAME_SESSION_COOKIE,
+      sessionSecret,
+      Date.now(),
+      maxAgeSeconds,
+      matchesTenant,
+    );
+    if (frameSession && (!session || matchesTenant(frameSession))) session = frameSession;
   }
-  if (session?.t !== undefined && session.t !== ctx.tenant?.id) {
-    sendJson(res, 404, { error: "not_found" });
-    return true;
+  if (session && !matchesTenant(session)) {
+    if (isPublic) {
+      session = null;
+    } else {
+      sendJson(res, 404, { error: "not_found" });
+      return true;
+    }
   }
   const sub = session?.sub;
   if (embedAncestors.length) res.setHeader("content-security-policy", frameAncestorsDirective(embedAncestors));
@@ -958,8 +981,7 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
         const orgName = (deps.config.getBranding(orgScope(deps)) ?? deps.brandingDefault)?.orgName;
         const { ownerScopeId } = publishedApp;
         sendJson(res, 200, {
-          version: publishedApp.appliedVersion ?? publishedApp.currentVersion,
-          ...(draft ? { live: draft.reloads } : {}),
+          ...servedBy(publishedApp, draft),
           access: appAccess({ ownerScopeId, public: isPublic, grantees, canEdit, orgName }),
         });
       } else if (
@@ -1312,7 +1334,13 @@ async function createPublishedApp(ctx: ApiCtx): Promise<void> {
   const { res, app, body } = ctx;
   if (!isDeployInput(body)) return sendJson(res, 400, { error: "bad_request", message: "expected a DeployInput" });
   const principalId = ctx.capability?.actorId ?? ctx.actor?.p;
-  if (principalId && body.createdBy !== principalId) return sendJson(res, 403, { error: "forbidden" });
+  if (principalId) {
+    if (body.createdBy !== principalId) return sendJson(res, 403, { error: "forbidden" });
+    if (!(await app.canManageArtifactHome(body.ownerScopeId, principalId, principalId)))
+      return sendJson(res, 403, { error: "forbidden" });
+    if (body.createdInScope !== undefined && !(await app.belongsToScope(principalId, body.createdInScope)))
+      return sendJson(res, 403, { error: "forbidden" });
+  }
   try {
     return sendJson(res, 200, { app: appView(await app.deploy(body)) });
   } catch (e) {
@@ -1428,6 +1456,13 @@ async function fetchApp(ctx: ApiCtx): Promise<void> {
   }
 }
 
+function servedBy(
+  app: { appliedVersion?: number; currentVersion: number },
+  draft: { reloads: number } | null | undefined,
+) {
+  return { version: app.appliedVersion ?? app.currentVersion, ...(draft ? { live: draft.reloads } : {}) };
+}
+
 export async function getApp(ctx: ApiCtx): Promise<void> {
   const { res, app, url, secret, capability, actor, params } = ctx;
   const principalId = capability?.actorId ?? actor?.p ?? url.searchParams.get("principalId");
@@ -1442,6 +1477,7 @@ export async function getApp(ctx: ApiCtx): Promise<void> {
     ...appView(stored),
     permission,
     ...(webUrl ? { webUrl } : {}),
+    ...(permission === "write" ? { served: servedBy(stored, draft) } : {}),
     ...(draft
       ? {
           savedEdits: {
@@ -1581,6 +1617,51 @@ async function setAppEmbedAncestors(ctx: ApiCtx): Promise<void> {
   }
 }
 
+const THUMBNAIL_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";
+const THUMBNAIL_FRAME =
+  "<!doctype html><style>body{margin:0;height:100vh;overflow:hidden;box-sizing:border-box}</style>";
+
+async function getAppThumbnail(ctx: ApiCtx): Promise<void> {
+  const { req, res, app, params, capability, actor, url } = ctx;
+  const viewer = capability?.actorId ?? actor?.p;
+  if (!viewer) return sendJson(res, 401, { error: "capability_required" });
+  if (req.headers["sec-fetch-dest"] === "document") return sendJson(res, 404, { error: "not_found" });
+  const stored = await app.getApp(params.id!);
+  const [permission] = stored?.thumbnailAt
+    ? await app.appGitPermissionsFor(tenantOf(ctx), [stored], capability ?? { actorId: viewer })
+    : [];
+  const html = permission ? await app.appThumbnail(stored!.id) : null;
+  if (html === null) return sendJson(res, 404, { error: "not_found" });
+  const pinned = url.searchParams.get("at") === String(stored!.thumbnailAt);
+  res.writeHead(200, {
+    "content-type": "text/html; charset=utf-8",
+    "cache-control": pinned ? "private, max-age=31536000, immutable" : "no-store",
+    vary: "sec-fetch-dest",
+    "content-security-policy": THUMBNAIL_CSP,
+    "referrer-policy": "no-referrer",
+    "x-frame-options": "SAMEORIGIN",
+    "x-content-type-options": "nosniff",
+  });
+  res.end(THUMBNAIL_FRAME + html);
+}
+
+async function setAppThumbnail(ctx: ApiCtx): Promise<void> {
+  const { res, app, params, body } = ctx;
+  const id = await appId(app, params.id!);
+  if (!id) return sendJson(res, 404, { error: "not_found" });
+  const manager = ctx.capability?.actorId ?? ctx.actor?.p;
+  if (!manager || !(await callerMayManageApp(ctx, id)))
+    return sendJson(res, 403, { error: "forbidden", message: "only someone who manages this app can change this" });
+  const b = body as { thumbnail?: unknown };
+  if (typeof b.thumbnail !== "string")
+    return sendJson(res, 400, { error: "bad_request", message: "thumbnail (HTML string) required" });
+  try {
+    return sendJson(res, 200, { app: appView(await app.setAppThumbnail(id, b.thumbnail, manager)) });
+  } catch (e) {
+    return sendJson(res, 400, { error: "thumbnail_failed", message: errMessage(e) });
+  }
+}
+
 async function setAppAlwaysOn(ctx: ApiCtx): Promise<void> {
   const { res, app, params, body } = ctx;
   const id = await appId(app, params.id!);
@@ -1717,4 +1798,13 @@ export const appRoutes: ReadonlyArray<Route<ApiCtx>> = [
     auth: "either",
     handle: setAppEmbedAncestors,
   },
+  {
+    method: "GET",
+    path: "/v1/apps/:id/thumbnail",
+    browser: true,
+    actor: "person",
+    auth: "either",
+    handle: getAppThumbnail,
+  },
+  { method: "POST", path: "/v1/apps/:id/thumbnail", auth: "either", handle: setAppThumbnail },
 ];
