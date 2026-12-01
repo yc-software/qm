@@ -1,7 +1,7 @@
+import "./fire-and-forget.css";
 import { html, render, type TemplateResult } from "lit";
 import { Check, ChevronsUp } from "lucide";
 import { icon } from "./icons";
-import { appState } from "./shell-state";
 import { tip } from "./tooltip";
 
 export const FIRE_AND_FORGET = "Fire and forget";
@@ -15,10 +15,6 @@ export function fireAndForgetHint(): TemplateResult {
 
 export function fireAndForgetMark(): TemplateResult {
   return html`<span class="surface-glyph fire-mark" ${tip(FIRE_AND_FORGET)}>${icon(ChevronsUp, 12)}</span>`;
-}
-
-export function freshThreadRef(): string {
-  return `web:${appState.me?.user ?? "anon"}:${crypto.randomUUID()}`;
 }
 
 export function sentAt(x: number, y: number, side: "above" | "beside"): void {

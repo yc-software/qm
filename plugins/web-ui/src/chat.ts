@@ -187,7 +187,7 @@ import { htmlPreviewCard } from "./html-preview";
 import { audioPlayer, dataUrl, mediaFeed, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
 import { checkedReplyStep, createLiveStepLine, currentStep, preStepWork } from "./live-step";
 import { appState, renderSidebarTop, switchView, syncUrlFromState } from "./shell";
-import { hasWelcomeScreen } from "./shell-state";
+import { freshThreadRef, hasWelcomeScreen } from "./shell-state";
 import { contextsState, scopeTitle } from "./contexts";
 import { openProjectPage, scopeToolCount, sessionTopbarTpl, setScopedSession } from "./session-scope";
 import { setPaneHeaderExtra } from "./pane-header-extras";
@@ -568,7 +568,7 @@ export function createChatSurface(
   function newTemporaryChat(): string {
     if (ctx.ownsUrl) appState.currentView = "chats";
     renderSidebarTop();
-    const threadRef = `web:${appState.me?.user ?? "anon"}:${crypto.randomUUID()}`;
+    const threadRef = freshThreadRef();
     ctx.composer.resetComposer();
     forkOriginController.reset();
     mountContinuable(threadRef, null, null, [], null, undefined, [], true);
@@ -577,10 +577,7 @@ export function createChatSurface(
     return threadRef;
   }
 
-  function newChat(
-    context?: { scopeId: string; name: string | null },
-    threadRef = `web:${appState.me?.user ?? "anon"}:${crypto.randomUUID()}`,
-  ): string {
+  function newChat(context?: { scopeId: string; name: string | null }, threadRef = freshThreadRef()): string {
     if (ctx.ownsUrl) appState.currentView = "chats";
     renderSidebarTop();
     const user = appState.me?.user ?? "anon";
@@ -595,6 +592,7 @@ export function createChatSurface(
   }
 
   function armFireAndForget(): void {
+    if (!ctx.composer.canFireAndForget()) return;
     chatState.fireAndForget = true;
     drawActiveChat();
   }

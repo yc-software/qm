@@ -50,8 +50,6 @@ import { createRuntimeService } from "./agent/runtime-control.ts";
 import {
   createSessionSyscalls,
   type SessionSyscallsFactory,
-  sessionTreeRoot,
-  surfaceFiredSession,
   sessionTreeWorking,
   stoppableRoot,
 } from "./sessions/session-syscalls.ts";
@@ -2019,11 +2017,7 @@ export function buildApp(
       if (home === "web" || home === "swarm") return undefined;
       return slackApprovalCardRoute(request);
     },
-    async (sessionId) => {
-      const session = await sessions.get(sessionId);
-      return (session && (await sessionTreeRoot(sessions, session)).fireAndForget) === true;
-    },
-    (sessionId, principalId) => surfaceFiredSession(sessions, sessionId, principalId),
+    sessions,
   );
   let securityScreener = overrides.securityScreener;
   if (!securityScreener && config.securityScreen !== "off" && config.securityScreenProxy) {

@@ -61,7 +61,7 @@ import { reloadIntoServedRelease } from "./stale-release";
 import { notificationPrompt, onNotificationStateChange, startNotifications } from "./notifications";
 import { clearAllDrafts, newChatDraftKey, saveDraft, storedDraft } from "./drafts";
 import { FIRE_AND_FORGET } from "./fire-and-forget";
-import { closeQuickFire, openQuickFire } from "./quick-fire";
+import { closeQuickFire, openQuickFire, quickFireOpen, quickFireShown, trackQuickFireKey } from "./quick-fire";
 import { deepLinkPath, fileLinkTarget, isPlainLeftClick, parseDeepLink, sessionLinkTarget, UI_BASE } from "./deep-link";
 import {
   adoptRemoteSplit,
@@ -177,21 +177,7 @@ function startHiddenChatFromMenu(): void {
   startTemporaryChat();
 }
 
-let fireHeld = false;
-let fireOpen = false;
-function setFireOpen(open: boolean): void {
-  fireOpen = open;
-  renderSidebarTop();
-}
-function trackFireKey(event: KeyboardEvent | FocusEvent): void {
-  const held = can("fire_and_forget") && event instanceof KeyboardEvent && (event.metaKey || event.ctrlKey);
-  if (held === fireHeld) return;
-  fireHeld = held;
-  renderSidebarTop();
-}
-window.addEventListener("keydown", trackFireKey);
-window.addEventListener("keyup", trackFireKey);
-window.addEventListener("blur", trackFireKey);
+trackQuickFireKey(renderSidebarTop);
 
 function startFireAndForgetFromMenu(): void {
   closeFormMenus();
@@ -756,17 +742,17 @@ export function renderSidebarTop(): void {
       </nav>
       <div class="nav new-chat-nav menu-control form-menu-control" data-align="right" data-drop="down">
         ${actionRow(
-          fireHeld || fireOpen ? ChevronsUp : ICON.newChat,
-          fireHeld || fireOpen ? FIRE_AND_FORGET : newChatLabel,
+          quickFireShown() ? ChevronsUp : ICON.newChat,
+          quickFireShown() ? FIRE_AND_FORGET : newChatLabel,
           (event) => {
             closeFormMenus();
             hideTooltip();
             if (can("fire_and_forget") && (event.metaKey || event.ctrlKey))
-              return openQuickFire(event.currentTarget as HTMLElement, setFireOpen);
+              return openQuickFire(event.currentTarget as HTMLElement, renderSidebarTop);
             closeQuickFire();
             startNewChat();
           },
-          fireOpen,
+          quickFireOpen(),
         )}
         <button
           class="navrow menu-button new-chat-menu-btn"

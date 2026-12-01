@@ -209,6 +209,15 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     const existing = await ctx.deps.sessions.getByThread(threadRef);
     if (existing && !existing.ephemeral) return sendJson(ctx.res, 409, { error: "not_ephemeral" });
   }
+  const fireAndForget = p.fireAndForget === true;
+  if (
+    fireAndForget &&
+    (!privateConversation ||
+      ephemeral ||
+      ctx.actor?.imp ||
+      !(await ctx.deps.featureFlags.enabled("fire_and_forget", personalScope(user))))
+  )
+    return sendJson(ctx.res, 403, { error: "forbidden", message: "fire and forget is not available for this chat" });
   const idempotencyKey = namespacedSendKey(user, p.idempotencyKey);
   const desktopClientId =
     typeof p.desktopClientId === "string" && p.desktopClientId.length === 36 ? p.desktopClientId : undefined;
@@ -226,13 +235,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     ...(approval ? { approval } : {}),
     ...(p.declinePendingApprovals === true && !approval && !ctx.actor?.imp ? { declinePendingApprovals: true } : {}),
     ...(ephemeral ? { ephemeral: true } : {}),
-    ...(p.fireAndForget === true &&
-    !ephemeral &&
-    ownsWebThread(threadRef, user) &&
-    !ctx.actor?.imp &&
-    (await ctx.deps.featureFlags.enabled("fire_and_forget", personalScope(user)))
-      ? { fireAndForget: true }
-      : {}),
+    ...(fireAndForget ? { fireAndForget: true } : {}),
     ...(proactiveOpener ? { proactiveOpener: true } : {}),
     ...(desktopClientId && !proactiveOpener ? { desktopClientId } : {}),
     ...(idempotencyKey ? { idempotencyKey } : {}),

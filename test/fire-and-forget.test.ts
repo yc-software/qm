@@ -15,6 +15,8 @@ test("a fire-and-forget web session keeps its brief on later turns and sends its
       surface: "web",
       actor: { externalId: user },
       conversation: { kind: "dm", threadRef },
+      deliveryTarget: threadRef,
+      origin: { kind: "human" },
       text,
       ...(fireAndForget ? { fireAndForget } : {}),
     });
@@ -31,6 +33,10 @@ test("a fire-and-forget web session keeps its brief on later turns and sends its
   const reach = { senderId: user, senderScope: scopeId("personal", user), recipient: "Ada", text: "need a login" };
   await built.app.reachNow({ ...reach, sessionId: first.sessionId! });
   assert.equal(await archived(first.sessionId!), false, "messaging the person brings the session back");
+  await built.sessions.updateParticipantView(first.sessionId!, user, { archived: true });
+  await built.featureFlags.setEnabled("web_dm_spine", scopeId("personal", user), true, "test");
+  await turn(fired, "!reachchan @Ada need a login", true);
+  assert.equal(await archived(first.sessionId!), false, "so does messaging them with the reach tool");
   assert.ok(!(await turn(plain, "!sysprompt")).reply?.includes("## Fire-and-forget session"));
   const listed = await built.sessions.listByParticipant(user);
   assert.deepEqual(

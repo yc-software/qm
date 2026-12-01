@@ -1,8 +1,10 @@
 import { ChevronsUp } from "lucide";
 import { html, render } from "lit";
 import { fireTurn } from "./core-bridge";
-import { FIRE_AND_FORGET, freshThreadRef, launchFrom, sentAt } from "./fire-and-forget";
+import { imeComposing, onModifierHeld } from "./composer-input";
+import { FIRE_AND_FORGET, launchFrom, sentAt } from "./fire-and-forget";
 import { icon } from "./icons";
+import { can, freshThreadRef } from "./shell-state";
 
 const WIDTH = 480;
 const NOTE = "Runs without asking. You hear back only if it's blocked.";
@@ -11,10 +13,28 @@ interface OpenPanel {
   panel: HTMLElement;
   anchor: HTMLElement;
   rowLine: number;
-  onToggle: (open: boolean) => void;
+  onToggle: () => void;
 }
 
 let open: OpenPanel | null = null;
+let held = false;
+
+export function trackQuickFireKey(onChange: () => void): void {
+  onModifierHeld((down) => {
+    const next = down && can("fire_and_forget");
+    if (next === held) return;
+    held = next;
+    onChange();
+  });
+}
+
+export function quickFireOpen(): boolean {
+  return open !== null;
+}
+
+export function quickFireShown(): boolean {
+  return held || open !== null;
+}
 
 function stepBack(on: boolean): void {
   document.getElementById("main")?.classList.toggle("quick-fire-behind", on);
@@ -29,7 +49,7 @@ export function closeQuickFire(): void {
   document.removeEventListener("pointerdown", onOutside, true);
   document.removeEventListener("keydown", onEscape, true);
   window.removeEventListener("resize", closeQuickFire);
-  onToggle(false);
+  onToggle();
 }
 
 function onOutside(event: Event): void {
@@ -80,7 +100,7 @@ async function fire(panel: HTMLElement): Promise<void> {
   }
 }
 
-export function openQuickFire(anchor: HTMLElement, onToggle: (open: boolean) => void): void {
+export function openQuickFire(anchor: HTMLElement, onToggle: () => void): void {
   const reopening = open?.anchor === anchor;
   closeQuickFire();
   if (reopening) return;
@@ -102,12 +122,13 @@ export function openQuickFire(anchor: HTMLElement, onToggle: (open: boolean) => 
   render(
     html`<form @submit=${submit}>
       <textarea
+        dir="auto"
         rows="1"
         placeholder="What should get done?"
         aria-label=${FIRE_AND_FORGET}
         @input=${onInput}
         @keydown=${(event: KeyboardEvent) => {
-          if (event.key === "Enter" && !event.shiftKey && !event.isComposing) submit(event);
+          if (event.key === "Enter" && !event.shiftKey && !imeComposing(event)) submit(event);
         }}
       ></textarea>
       <div class="quick-fire-foot">
@@ -125,6 +146,6 @@ export function openQuickFire(anchor: HTMLElement, onToggle: (open: boolean) => 
   document.addEventListener("pointerdown", onOutside, true);
   document.addEventListener("keydown", onEscape, true);
   window.addEventListener("resize", closeQuickFire);
-  onToggle(true);
+  onToggle();
   panel.querySelector("textarea")!.focus();
 }

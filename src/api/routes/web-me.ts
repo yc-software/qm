@@ -43,9 +43,11 @@ async function permissionsOf(ctx: ApiCtx, user: string): Promise<string[]> {
     ctx.deps.featureFlags
       .enabled("pinned_apps", personalScope(user))
       .catch(swallowAs("web: /me pinned apps flag", false)),
-    ctx.deps.featureFlags
-      .enabled("fire_and_forget", personalScope(user))
-      .catch(swallowAs("web: /me fire-and-forget flag", false)),
+    ctx.actor?.imp
+      ? false
+      : ctx.deps.featureFlags
+          .enabled("fire_and_forget", personalScope(user))
+          .catch(swallowAs("web: /me fire-and-forget flag", false)),
   ]);
   const permissions = [...(admin?.permissions ?? [])];
   if (preview) permissions.push("loops", "inbox");

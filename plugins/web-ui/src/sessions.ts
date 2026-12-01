@@ -548,7 +548,7 @@ function recentItem(item: RecentItem, shownThreads: ReadonlySet<string>): Templa
                 type="button"
                 aria-label=${newChatHint(name)}
                 ${tip(NEW_CHAT_TOOLTIP)}
-                @click=${(event: MouseEvent) =>
+                @click=${(event: Event) =>
                   personaId
                     ? startPersonaChatFromSidebar(event, personaId)
                     : startProjectChat(event, item.scopeId, item.name)}
@@ -647,10 +647,9 @@ export function openNewChat(scopeId: string | null, name: string | null, threadR
   return conv;
 }
 
-function startProjectChat(event: MouseEvent, scopeId: string, name: string | null): void {
+function startProjectChat(event: Event, scopeId: string, name: string | null): void {
   event.stopPropagation();
-  const conv = startNewChat(scopeId, name);
-  if (event.metaKey || event.ctrlKey) conv?.armFireAndForget();
+  startNewChat(scopeId, name);
 }
 
 function startPersonaChatFromSidebar(event: Event, personaId: string): void {

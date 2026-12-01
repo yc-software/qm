@@ -5,6 +5,8 @@ import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { principalDestination } from "../reach/reach.ts";
 import { approvalDeliveryKey } from "./approval-cards.ts";
+import { firedRoot } from "../sessions/session-syscalls.ts";
+import type { SessionStore } from "../sessions/session-store.ts";
 
 export type ApprovalCardRoute = (
   request: TurnRequest,
@@ -16,8 +18,7 @@ export function createApprovalStore(
   deliveries: Pick<DeliveryStore, "enqueue">,
   routes: Readonly<Record<string, ApprovalCardRoute>>,
   automationRoute?: ApprovalCardRoute,
-  unwatched: (sessionId: string) => Promise<boolean> = async () => false,
-  surface: (sessionId: string, principalId: string) => Promise<void> = async () => {},
+  sessions?: Pick<SessionStore, "get" | "updateParticipantView">,
 ) {
   async function routed(record: PendingApprovalRecord): Promise<Destination | undefined> {
     const req = record.request;
@@ -25,10 +26,10 @@ export function createApprovalStore(
     const route = routes[req.surface] ?? (req.origin?.kind === "automation" ? automationRoute : undefined);
     return await route?.(req, record.sessionId);
   }
-  async function withCardHome(record: PendingApprovalRecord): Promise<PendingApprovalRecord> {
+  async function withCardHome(record: PendingApprovalRecord, fired: boolean): Promise<PendingApprovalRecord> {
     const owner = record.request?.actor.externalId;
     if (!record.request || !owner || isSystemActor(owner)) return record;
-    if (record.request.surface === "web" ? !(await unwatched(record.sessionId)) : await routed(record)) return record;
+    if (record.request.surface === "web" ? !fired : await routed(record)) return record;
     return { ...record, cardTo: owner };
   }
   async function deliver(id: string, record: PendingApprovalRecord): Promise<void> {
@@ -45,9 +46,14 @@ export function createApprovalStore(
   return {
     ...backing,
     async put(id: string, record: PendingApprovalRecord): Promise<void> {
-      const homed = await withCardHome(record).catch(swallowAs("approvals: home card", record));
-      if (homed.cardTo)
-        await surface(record.sessionId, homed.cardTo).catch(swallowAs("approvals: surface session", undefined));
+      const root = sessions
+        ? await firedRoot(sessions, record.sessionId).catch(swallowAs("approvals: fired root", undefined))
+        : undefined;
+      const homed = await withCardHome(record, !!root).catch(swallowAs("approvals: home card", record));
+      if (homed.cardTo && root)
+        await sessions
+          ?.updateParticipantView(root, homed.cardTo, { archived: false })
+          .catch(swallowAs("approvals: surface session", undefined));
       await backing.put(id, homed);
       await deliver(id, homed).catch(swallowAs("approvals: enqueue delivery", undefined));
     },

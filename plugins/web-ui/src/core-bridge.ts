@@ -1149,7 +1149,7 @@ export async function queueTurn(
     {
       method: "POST",
       body: JSON.stringify({
-        ...turnRequestBody(threadRef, text, agent.state.model, agent, getTurnOptions, { idempotencyKey, attachments }),
+        ...turnRequestBody(threadRef, text, agent.state.model, getTurnOptions, { idempotencyKey, attachments }),
         midTurn,
       }),
     },
@@ -1334,8 +1334,7 @@ export function makeOpenerStreamFn(
 function turnRequestBody(
   threadRef: string,
   text: string,
-  model: Model<Api>,
-  agent: Agent,
+  model: Model<Api> | undefined,
   getTurnOptions?: () => TurnOptions,
   send: { idempotencyKey?: string; attachments?: CoreAttachment[] } = {},
 ): Record<string, unknown> {
@@ -1347,7 +1346,7 @@ function turnRequestBody(
     desktopClientId: desktopTurnId(),
     text,
     threadRef,
-    ...(thinkingLevel ? { model: model.id, thinkingLevel } : {}),
+    ...(thinkingLevel && model ? { model: model.id, thinkingLevel } : {}),
     ...(typeof turnOptions.fastMode === "boolean" ? { fastMode: turnOptions.fastMode } : {}),
     ...(timezone ? { timezone } : {}),
     ...(turnOptions.scopeId ? { scopeId: turnOptions.scopeId } : {}),
@@ -1365,13 +1364,10 @@ export async function fireTurn(
   text: string,
   from?: { agent: Agent; getTurnOptions: () => TurnOptions; attachments: CoreAttachment[] },
 ): Promise<void> {
-  const idempotencyKey = mintSendKey();
-  const turn = from
-    ? turnRequestBody(threadRef, text, from.agent.state.model, from.agent, from.getTurnOptions, {
-        idempotencyKey,
-        attachments: from.attachments,
-      })
-    : { text, threadRef, idempotencyKey, timezone: browserTimezone() };
+  const turn = turnRequestBody(threadRef, text, from?.agent.state.model, from?.getTurnOptions, {
+    idempotencyKey: mintSendKey(),
+    ...(from ? { attachments: from.attachments } : {}),
+  });
   await api("/api/turn", { method: "POST", body: JSON.stringify({ ...turn, fireAndForget: true }) });
 }
 
@@ -1443,7 +1439,7 @@ async function drive(
     const submit = await api<{ status?: string; runId?: string; reply?: string; reason?: string }>("/api/turn", {
       method: "POST",
       body: JSON.stringify({
-        ...turnRequestBody(threadRef, text, model, agent, getTurnOptions, { idempotencyKey, attachments }),
+        ...turnRequestBody(threadRef, text, model, getTurnOptions, { idempotencyKey, attachments }),
         midTurn: "queue",
         ...(opener ? { proactiveOpener: true, desktopClientId: undefined } : {}),
       }),
