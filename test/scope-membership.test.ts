@@ -106,6 +106,8 @@ async function table() {
 
 test("scope membership predicates agree with the directory, sessions, teams and managed groups", async () => {
   assert.deepEqual(await table(), EXPECTED);
+  const manages = createManagesArtifactHome(deps, createCanManageScope(deps));
+  assert.equal(await manages(scopeId("personal", "bob@x.com"), "alice@x.com", "alice@x.com"), false);
 });
 
 const EXPECTED = [

@@ -28,10 +28,11 @@ test("assistant events are acknowledged as no-ops and pane messages dispatch as 
       handleReactionEvent: async () => {},
       botHasStakeInThread: async () => false,
     } as unknown as TurnHandler,
-    mirror: { mirrorMessageEvent: async () => {}, pushSurfaceEvents: async () => {} } as any,
+    mirror: { mirrorMessageEvent: async () => {}, mirrorDeletionEvent: async () => {} } as any,
     directory: { syncForUnseenGroup: () => {}, forceDirectorySync: async () => {} } as any,
     ids: { botUserId: "UBOT", ownBotId: "BBOT" } as any,
     deduper: createDeduper(),
+    externalParticipantsEnabled: async () => false,
   });
   assert.equal(app.hasEvent("assistant_thread_started"), true);
   assert.equal(app.hasEvent("assistant_thread_context_changed"), true);

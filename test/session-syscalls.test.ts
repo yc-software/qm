@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { takeSignals } from "./support/build-app.ts";
 import { wireRunResultDeliveries, runResultDelivery } from "../src/delivery/run-result-delivery.ts";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createControlService } from "../src/api/control-service.ts";
@@ -59,6 +60,7 @@ interface Rig {
   signals: ReturnType<typeof createPostgresRunSignalStore>;
   advisoryLock: AdvisoryLock;
   steerRun: SessionSyscallDeps["steerRun"];
+  resolveDedupedSteer: NonNullable<SessionSyscallDeps["resolveDedupedSteer"]>;
   room: Session;
   syscallsFor(session: Session): ReturnType<ReturnType<typeof createSessionSyscalls>["forTurn"]>;
 }
@@ -73,14 +75,21 @@ async function rig(opts?: {
   const mailbox = createSessionMailbox(testMap<SessionMessage>(["recipientId", "wake"]));
   const advisoryLock = testAdvisoryLock();
   const steerRun: SessionSyscallDeps["steerRun"] = async (run, signal) => ({
-    sent: await signals.send(run.id, signal),
+    sent: Boolean(await signals.send(run.id, signal)),
   });
+  const resolveDedupedSteer: NonNullable<SessionSyscallDeps["resolveDedupedSteer"]> = async (dedupeKey, threadRef) => {
+    const ownerRunId = await signals.runForDedupeKey(dedupeKey);
+    if (!ownerRunId) return undefined;
+    const owner = await runs.get(ownerRunId);
+    return !owner || owner.sessionId !== threadRef ? { mismatch: true } : { sent: true };
+  };
   const factory = createSessionSyscalls({
     mailbox,
     sessions,
     runs,
     signals,
     steerRun,
+    resolveDedupedSteer,
     advisoryLock,
     maxAttempts: 3,
     ...(opts?.prepareRequest ? { prepareRequest: opts.prepareRequest } : {}),
@@ -121,6 +130,7 @@ async function rig(opts?: {
     signals,
     advisoryLock,
     steerRun,
+    resolveDedupedSteer,
     room,
     syscallsFor: (session) => factory.forTurn(binding(session)),
   };
@@ -256,7 +266,7 @@ test("a wake steers a busy child's running turn or starts an idle child's turn; 
   assert.deepEqual([busy.delivered, busy.busy], ["steered", true]);
   assert.equal((await r.runs.inFlightForThread(child.threadRef)).length, 1);
   assert.deepEqual(
-    (await r.signals.takePending(first!.id)).map((signal) => [signal.kind, signal.text]),
+    (await takeSignals(r.signals, first!.id)).map((signal) => [signal.kind, signal.text]),
     [["steer", "review again"]],
   );
   await r.runs.complete(first!.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
@@ -296,7 +306,7 @@ test("a subagent's message to a busy sibling steers the sibling's running turn",
     .syscallsFor(sender.session)
     .write({ wake: true, target: target.session.id, text: "auth is broken" });
   assert.deepEqual(out.ok && [out.delivered, out.busy], ["steered", true]);
-  const [steer] = await r.signals.takePending(target.run.id);
+  const [steer] = await takeSignals(r.signals, target.run.id);
   assert.equal(steer?.kind, "steer");
   assert.equal(steer.text, "auth is broken");
   assert.equal(steer.request?.sessionSenderId, sender.session.id);
@@ -319,7 +329,7 @@ test("write steers a running child's turn and interrupts explicitly", async () =
   const steered = await syscalls.write({ wake: true, target: opened.sessionId, text: "focus on the canary" });
   assert.ok(steered.ok);
   assert.equal(steered.delivered, "steered");
-  const [steer] = await r.signals.takePending(queued.id);
+  const [steer] = await takeSignals(r.signals, queued.id);
   assert.equal(steer?.kind, "steer");
   assert.equal(steer.text, "focus on the canary");
   assert.equal(steer.request?.sessionSenderId, r.room.id);
@@ -334,7 +344,7 @@ test("write steers a running child's turn and interrupts explicitly", async () =
   const interrupted = await syscalls.write({ target: opened.sessionId, interrupt: true });
   assert.ok(interrupted.ok);
   assert.equal(interrupted.delivered, "interrupted");
-  assert.equal((await r.signals.takePending(queued.id))[0]!.kind, "abort");
+  assert.equal((await takeSignals(r.signals, queued.id))[0]!.kind, "abort");
 
   await r.runs.complete(queued.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
   const retask = await syscalls.write({ wake: true, target: "watch_deploy", text: "check it again" });
@@ -353,7 +363,7 @@ test("a message whose running turn ended before the steer landed is replayed as 
     ...r,
     steerRun: async (run, signal) => {
       steers.push([run.id, signal]);
-      return { sent: true, terminal: true, drained: true, replayRunId: "replayed-run" };
+      return { sent: true, terminal: true, outcome: "replayed", replayRunId: "replayed-run" };
     },
     maxAttempts: 3,
   }).forTurn({ session: r.room, scopeId: scope, request: { surface: "slack", conversation, actor } });
@@ -365,7 +375,7 @@ test("a message whose running turn ended before the steer landed is replayed as 
   );
   const refusing = createSessionSyscalls({
     ...r,
-    steerRun: async () => ({ sent: true, terminal: true, drained: true }),
+    steerRun: async () => ({ sent: true, terminal: true, outcome: "refused" }),
     maxAttempts: 3,
   }).forTurn({ session: r.room, scopeId: scope, request: { surface: "slack", conversation, actor } });
   const refused = await refusing.write({ target: target.session.id, wake: true, text: "keep going" });
@@ -384,6 +394,9 @@ test("a retried message with the same requestId steers the running turn once", a
     [["steer", "use v2"]],
   );
   assert.equal((await r.runs.inFlightForThread(target.session.threadRef)).length, 1);
+  const other = await runningChild(r, r.room, "other");
+  const cross = await api.write({ target: other.session.id, wake: true, text: "use v2", requestId: "k1" });
+  assert.equal(cross.ok, false);
 });
 
 test("an interrupt or a read-only sender's message to a writable running turn starts a turn instead of steering", async () => {
@@ -1948,14 +1961,14 @@ test("ordinary-session messages queue privately without steering an externally d
   const result = await r.syscallsFor(r.room).write({ target: target.id, text: "an intermediate update" });
   assert.ok(result.ok);
   assert.equal(result.delivered, "queued_message");
-  assert.deepEqual(await r.signals.takePending(run.id), []);
+  assert.deepEqual(await r.signals.pending(run.id), []);
   assert.equal((await r.runs.inFlightForThread(target.threadRef)).length, 1);
   const [mail] = await r.mailbox.pending(target.id);
   assert.match(mail!.text, /an intermediate update/);
   const woken = await r.syscallsFor(r.room).write({ target: target.id, text: "wake", wake: true });
   assert.ok(woken.ok);
   assert.deepEqual([woken.delivered, woken.busy, woken.notWoken], ["queued_message", true, undefined]);
-  assert.deepEqual(await r.signals.takePending(run.id), []);
+  assert.deepEqual(await r.signals.pending(run.id), []);
   assert.equal((await r.runs.inFlightForThread(target.threadRef)).length, 1);
 });
 
@@ -2182,7 +2195,7 @@ test("read-only callers cannot steer writable children and preserve the floor wh
   });
   const refused = await api.write({ wake: true, target: child.id, text: "change things" });
   assert.ok(refused.ok);
-  assert.deepEqual(await r.signals.takePending(run!.id), []);
+  assert.deepEqual(await r.signals.pending(run!.id), []);
   await r.runs.complete(run!.id, claimed!.leaseToken!, { status: "ok", reply: "finished" });
   const queued = await api.write({ wake: true, target: child.id, text: "inspect only" });
   assert.ok(queued.ok);
@@ -2216,7 +2229,7 @@ test("a notebook-only turn cannot start work in or interrupt a session that isn'
   const steered = await tidy.write({ wake: true, target: ordinary.id, text: "change things" });
   assert.ok(steered.ok);
   assert.equal(steered.delivered, "queued_message");
-  assert.deepEqual(await r.signals.takePending(run!.id), []);
+  assert.deepEqual(await r.signals.pending(run!.id), []);
   await r.runs.complete(run!.id, claimed!.leaseToken!, { status: "ok", reply: "finished" });
   const woken = await tidy.write({ wake: true, target: ordinary.id, text: "change things" });
   assert.ok(woken.ok);
@@ -2252,7 +2265,7 @@ test("writes revalidate access even while a target is running", async () => {
     authorize: async (session) => session.id !== child.id,
   }).forTurn({ session: r.room, scopeId: scope, request: { actor, conversation } });
   assert.equal((await api.write({ target: child.id, text: "hello" })).ok, false);
-  assert.deepEqual(await r.signals.takePending(run!.id), []);
+  assert.deepEqual(await r.signals.pending(run!.id), []);
 });
 
 test("a refused helper start names who was refused where", async () => {
@@ -2344,7 +2357,7 @@ test("private session replies stay read-only, queue behind running work, and do 
   const sent = await privateCaller.write({ target: child.id, text: "Here is the answer" });
   assert.ok(sent.ok);
   assert.equal(sent.delivered, "queued_message");
-  assert.equal((await r.signals.takePending(initial.id)).length, 0);
+  assert.equal((await r.signals.pending(initial.id)).length, 0);
   assert.equal((await r.runs.inFlightForThread(child.threadRef)).length, 1);
   assert.equal((await r.mailbox.pending(child.id)).length, 1);
   const woken = await privateCaller.write({ target: child.id, text: "wake", wake: true });
@@ -3482,7 +3495,7 @@ test("stopping a session tree tells its root who stopped it and its descendants 
       signals: {
         send: async (runId: string, signal: unknown) => {
           sent.push({ runId, signal });
-          return true;
+          return String(sent.length);
         },
       },
     },

@@ -28,7 +28,9 @@ describe("surface-context pulls", async () => {
       {
         actorId: "U1",
         scopeId: scopeId("channel", "C9"),
+        audienceScopeId: scopeId("channel", "C9"),
         destination: { type: "slack", target: "C9:1700.0001", audienceScopeId: scopeId("channel", "C9") },
+        internalAudience: true,
         exp: Date.now() + CAPABILITY_TTL_MS,
         ...liveRunBinding("U1"),
         ...overrides,
@@ -75,6 +77,9 @@ describe("surface-context pulls", async () => {
       testConfig({
         dataDir: mkdtempSync(join(tmpdir(), "surface-context-")),
         signingSecret: SECRET,
+        externalSlackPolicies: {
+          partner: { companyDomains: ["a.co"], companyTeamIds: ["T1"], serviceCredentials: [] },
+        },
       }),
     );
     server = createServer(built.app, {
@@ -95,12 +100,15 @@ describe("surface-context pulls", async () => {
         { channelId: "C-ENG", name: "eng" },
         { channelId: "CPUBLIC01", name: "general" },
         { channelId: "C-SECRET", name: "warroom", isPrivate: true },
+        { channelId: "C0EXTPUB1", name: "partner-pub", isExternal: true },
+        { channelId: "C0EXTPRV1", name: "partner-prv", isPrivate: true, isExternal: true },
       ],
       [
         { channelId: "C9", principalId: "U1" },
         { channelId: "C9", principalId: "U-ghost" },
         { channelId: "C9", principalId: "U-member" },
         { channelId: "C-SECRET", principalId: "U-member" },
+        { channelId: "C0EXTPRV1", principalId: "U-member" },
       ],
     );
   });
@@ -390,5 +398,39 @@ describe("surface-context pulls", async () => {
     const done = await built.app.getContextRequest(r.id);
     assert.equal((done as any)?.query?.viewerToken, undefined, "a fulfilled row still carries no token");
     await built.app.deleteContextRequest(r.id);
+  });
+
+  it("refuses external channels, external accounts, and non-internal cross-channel or cross-scope pulls", async () => {
+    const extDest = { type: "slack", target: "D1", account: { id: "partner" } };
+    const otherDest = { type: "partner-chat", target: "R1", account: { id: "partner" } };
+    const ext = { internalAudience: undefined };
+    const extM = { actorId: "U-member", internalAudience: undefined };
+    const otherScope = { ...ext, destination: { type: "slack", target: "C-ENG:1", audienceScopeId: "channel:C-ENG" } };
+    const noScope = { ...ext, destination: { type: "slack", target: "C9:1" } };
+    const aud = "internal_audience_required";
+    for (const [p, b, overrides, status, err] of [
+      ["/v1/surface-context", { channel: "#partner-pub" }, { actorId: "U1" }, 403, "external_channel"],
+      ["/v1/surface-context", { channel: "C0EXTPUB1" }, { actorId: "U1" }, 403, "external_channel"],
+      ["/v1/surface-file", { channel: "C0EXTPUB1", ts: "1.0" }, { actorId: "U1" }, 403, "external_channel"],
+      ["/v1/surface-context", { channel: "C0EXTPRV1" }, { actorId: "U1" }, 403, "not_visible"],
+      ["/v1/surface-context", { channel: "C0EXTPRV1" }, { actorId: "U-member" }, 403, "external_channel"],
+      ["/v1/surface-context", {}, { destination: extDest }, 403, "external_account"],
+      ["/v1/surface-file", { ts: "1.0" }, { destination: extDest }, 403, "external_account"],
+      ["/v1/surface-context", {}, { destination: otherDest }, 400, "no_conversation"],
+      ["/v1/surface-context", { channel: "#eng" }, ext, 403, aud],
+      ["/v1/surface-context", { channel: "C-SECRET" }, extM, 403, aud],
+      ["/v1/surface-context", { channel: "#missing" }, { internalAudience: false }, 403, aud],
+      ["/v1/surface-file", { channel: "C-SECRET", ts: "1.0" }, extM, 403, aud],
+      ["/v1/surface-context", {}, otherScope, 403, aud],
+      ["/v1/surface-file", { ts: "1.0" }, noScope, 403, aud],
+      ["/v1/surface-context", { channel: "#eng" }, { audienceScopeId: undefined }, 403, aud],
+    ] as const) {
+      const res = await post(p, b, { "x-agent-capability": await cap(overrides) });
+      assert.deepEqual([res.status, ((await res.json()) as any).error], [status, err]);
+    }
+    assert.deepEqual(((await (await signedGet(pendingPath())).json()) as any).requests, []);
+    const own = post("/v1/surface-context", {}, { "x-agent-capability": await cap(ext) });
+    assert.equal((await fulfillNext(() => ({ messages: [] }))).conversationTarget, "C9:1700.0001");
+    assert.equal((await own).status, 200);
   });
 });

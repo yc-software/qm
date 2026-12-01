@@ -21,3 +21,7 @@ export function selfReadAudience(
     roomScope: audience && parseScopeId(audience).kind !== "personal" ? audience : undefined,
   };
 }
+
+export function internalDeliveryAudience(capability: CapabilityClaims): boolean {
+  return capability.internalAudience === true && capability.audienceScopeId === capability.scopeId;
+}

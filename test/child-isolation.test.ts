@@ -42,7 +42,7 @@ async function syscallsRig() {
     sessions,
     runs,
     signals,
-    steerRun: async (run, signal) => ({ sent: await signals.send(run.id, signal) }),
+    steerRun: async (run, signal) => ({ sent: Boolean(await signals.send(run.id, signal)) }),
     advisoryLock: testAdvisoryLock(),
     maxAttempts: 3,
   });

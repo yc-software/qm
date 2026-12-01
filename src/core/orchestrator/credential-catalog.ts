@@ -443,7 +443,9 @@ export function registerBrokeredTools(catalog: CredentialCatalog): void {
             };
           },
         },
-        `${tool.service}, role broker for ${actor.id}`,
+        `${tool.service}, role broker for the current sender`,
+        undefined,
+        "Organization",
       );
     }
   }

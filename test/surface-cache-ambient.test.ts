@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildApp } from "./support/build-app.ts";
+import { buildApp, takeSignals } from "./support/build-app.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { settle } from "./support/settle.ts";
 import { testConfig } from "./support/test-config.ts";
@@ -1225,7 +1225,7 @@ test("a second ambient wake while the first worker is LIVE steers into it instea
     { container, ts: "100.2", authorId: "U2", text: "same here, meetup page too", createdAt: 2 },
   ]);
   let signals: any[] = [];
-  await settle(async () => (signals = await built.signals.takePending(live!.id)).length > 0);
+  await settle(async () => (signals = await takeSignals(built.signals, live!.id)).length > 0);
   assert.equal(signals.length, 1, "the second wake steered the live run");
   assert.equal(signals[0]!.kind, "steer");
   assert.match(signals[0]!.text!, /meetup page too/);
@@ -1367,7 +1367,7 @@ async function wakeBesideLiveWorker(policy: string, first: WakeEvent, second: Wa
   const signals: any[] = [];
   let next: any;
   await settle(async () => {
-    signals.push(...(await built.signals.takePending(live.id)));
+    signals.push(...(await takeSignals(built.signals, live.id)));
     next = (await built.runs.list()).find(
       (r) => r.sessionId === `slack:${first.container}:ambient:${second.at(-1)!.ts}`,
     );
@@ -1411,7 +1411,7 @@ test("a person's ask that degrades to proactive beside a Slack bot's worker runs
   const deploy = { container, ts: "730.3", authorId: "U-deploybot", bot: true, text: "deploy queued", createdAt: 3 };
   const mixed = await wakeBesideLiveWorker("!engage-asked", first, [ask, deploy, plusOne]);
   await settle(async () => {
-    mixed.signals.push(...(await mixed.built.signals.takePending(mixed.live.id)));
+    mixed.signals.push(...(await takeSignals(mixed.built.signals, mixed.live.id)));
     mixed.next ??= await mixed.built.runs.activeForThread(`slack:${container}:ambient:730.4`);
     return mixed.signals.length > 0 && Boolean(mixed.next);
   });

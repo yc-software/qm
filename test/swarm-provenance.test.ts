@@ -54,7 +54,10 @@ test("a turn doing a bot's work starts a swarm whose workers do the bot's work a
   const runId = f.caller.kind === "agent" ? f.caller.claims.runId! : "";
   await f.runs.markBotLimited(testTenant, runId);
   const aborted: string[] = [];
-  const service = createSwarmService({ ...f.serviceOptions, signals: { send: async (id) => aborted.push(id) > 0 } });
+  const service = createSwarmService({
+    ...f.serviceOptions,
+    signals: { send: async (id) => String(aborted.push(id)) },
+  });
   const [worker] = await service.spawn(f.caller, { requestId: "initial", text: "work" });
   await service.sweep();
   const caller = await f.workerCaller(worker!.id);

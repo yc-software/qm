@@ -18,7 +18,7 @@ export interface AppView {
   currentVersion?: number;
   appliedVersion?: number;
   webUrl?: string;
-  thumbnailUrl?: string;
+  thumbnailAt?: number;
   gitUrl?: string;
   name?: string;
   displayName?: string;
@@ -103,9 +103,18 @@ export function appTabEmptyMessage(tab: AppTab): string {
 
 export function filterApps(
   publishedApps: AppView[],
-  options: { tab: AppTab; scope: string | null; query: string; viewer?: AppViewer | null; sort?: AppSort },
+  options: {
+    tab: AppTab;
+    scope: string | null;
+    query: string;
+    viewer?: AppViewer | null;
+    sort?: AppSort;
+    pinned?: readonly string[];
+  },
 ): AppView[] {
   const query = options.query.trim().toLocaleLowerCase();
+  const pinRank = new Map((options.pinned ?? []).map((id, i) => [id, i]));
+  const rank = (d: AppView) => pinRank.get(d.id) ?? Infinity;
   return publishedApps
     .filter((d) => appTab(d, options.viewer) === options.tab)
     .filter((d) => appInScope(d, options.scope))
@@ -116,6 +125,8 @@ export function filterApps(
       );
     })
     .sort((a, b) => {
+      const pinned = rank(a) - rank(b);
+      if (pinned) return pinned;
       if (options.sort === "name") return appTitle(a).localeCompare(appTitle(b));
       if (options.sort === "status")
         return (a.status ?? "unknown").localeCompare(b.status ?? "unknown") || appTitle(a).localeCompare(appTitle(b));
