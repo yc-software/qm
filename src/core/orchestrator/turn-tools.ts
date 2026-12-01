@@ -5,7 +5,7 @@ import { entitledScopes, principalEntitledToScope } from "../../resolution/conte
 import { defaultPublishAudience } from "../../resolution/publish-audience.ts";
 import { supportsProcessSessions } from "../../sandbox/sandbox.ts";
 import { isSubagentThreadRef } from "../../sessions/session-syscalls.ts";
-import { parseScopeId, scopeId as toScopeId, type Destination, type ScopeId, type Session } from "../../types.ts";
+import { scopeId as toScopeId, type Destination, type ScopeId, type Session } from "../../types.ts";
 import { errMessage } from "../../util/errors.ts";
 import type { ArtifactRegistration } from "../attachments.ts";
 import type { createTurnSandboxes } from "./sandboxes.ts";
@@ -178,11 +178,9 @@ export function createArtifactAccess(turn: {
   let readableHandles: Awaited<ReturnType<typeof deps.acl.handlesForAudience>> | undefined;
   const mayReadArtifact = async (artifact: FileArtifact, storedById = false): Promise<boolean> => {
     const libraryReach = storedById && ownScopeBotWork;
-    const { ownerScopeId } = artifact;
     if (
-      (parseScopeId(ownerScopeId).kind === "persona" && resolution.readOnlyScopeIds.includes(ownerScopeId)) ||
       conversation.audience.every((principal) =>
-        principalEntitledToScope(principal, ownerScopeId, scopeId, resolution.orgScopeId, libraryReach),
+        principalEntitledToScope(principal, artifact.ownerScopeId, scopeId, resolution.orgScopeId, libraryReach),
       )
     )
       return true;
