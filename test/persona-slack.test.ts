@@ -249,4 +249,30 @@ describe("unified slackInstallationStore provisioning", () => {
       assert.equal(status.teamId, "T0BYO");
       assert.equal(status.appId, "A0BYO");
     }));
+  it("aims the org config token at the app Slack reports for the persona's bot token, not one the caller names", () =>
+    withTenant("00000000-0000-0000-0000-000000000001", async () => {
+      const orgTokenCalls: string[] = [];
+      const fetchImpl = async (input: string | URL | Request, init?: RequestInit) => {
+        const method = String(input).split("/").pop()!;
+        if (method === "auth.test") return Response.json({ ok: true, team_id: "T0BYO", bot_id: "B0BYO" });
+        if (method === "bots.info") return Response.json({ ok: true, bot: { app_id: "A0BYO" } });
+        if (method === "tooling.tokens.rotate")
+          return Response.json({ ok: true, token: "xoxe.xoxp-a", refresh_token: "xoxe-1-b", exp: 9e9 });
+        orgTokenCalls.push(`${method} ${String(init?.body)}`);
+        return Response.json({ ok: true });
+      };
+      const store = createSlackInstallationStore("org-1", tenantMap<StoredSlackInstallation>(), "test-key", {
+        publicUrl: "https://qm.example.com",
+        fetchImpl: fetchImpl as typeof fetch,
+      });
+      await store.setConfigToken({ refreshToken: "xoxe-1-initial", updatedBy: "admin-1" });
+      const input = { personaId: "p-9", botToken: "xoxb-owner", signingSecret: "sec", updatedBy: "owner-9" };
+      assert.equal((await store.attachHttpApp({ ...input, appId: "A0MAINQM" } as typeof input)).appId, "A0BYO");
+      assert.deepEqual(await store.setAppIcon({ ...input, iconUrl: "https://cdn.example.com/x.png" }), { ok: true });
+      await store.deleteApp({ ...input, deleteRemote: true });
+      assert.deepEqual(orgTokenCalls, [
+        'apps.icon.set {"app_id":"A0BYO","url":"https://cdn.example.com/x.png"}',
+        'apps.manifest.delete {"app_id":"A0BYO"}',
+      ]);
+    }));
 });

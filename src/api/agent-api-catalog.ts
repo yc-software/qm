@@ -141,8 +141,7 @@ const FAMILIES: AgentApiFamily[] = [
       {
         method: "PUT",
         path: "/v1/personas/:id/slack",
-        summary:
-          "{botToken,signingSecret,appId?} attaches an existing Slack app to this persona (org admin or persona owner)",
+        summary: "{botToken,signingSecret} attaches an existing Slack app to this persona (org admin or persona owner)",
       },
       {
         method: "DELETE",
