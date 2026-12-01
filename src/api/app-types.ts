@@ -567,7 +567,7 @@ export interface App {
   listCronFires(id: string, opts?: { limit?: number }): Promise<{ runs: CronFireLogEntry[]; total: number }>;
   cronFiresByThreadRefs(threadRefs: readonly string[]): Promise<CronFireRecord[]>;
   latestCronFireForThread(id: string, threadRef: string): Promise<CronFireLogEntry | undefined>;
-  setCronRuntime(id: string, runtime: Exclude<Cron["runtime"], undefined>): Promise<Cron | null>;
+
   setCronDestination(id: string, destination: Destination | undefined, by: CronEditor): Promise<Cron | null>;
   createWebhook(input: CreateWebhookInput): Promise<Webhook>;
   getWebhook(id: string): Promise<Webhook | null>;
@@ -582,6 +582,14 @@ export interface App {
     idempotencyKey: string;
     provenance?: DeliveryProvenance;
   }): Promise<void>;
+  enqueueDeliveries(
+    inputs: readonly {
+      destination: Destination;
+      text: string;
+      idempotencyKey: string;
+      provenance?: DeliveryProvenance;
+    }[],
+  ): Promise<void>;
   createContextRequest(source: string, query: SurfaceContextQuery): Promise<SurfaceContextRequest>;
   getContextRequest(id: string): Promise<SurfaceContextRequest | null>;
   deleteContextRequest(id: string): Promise<void>;

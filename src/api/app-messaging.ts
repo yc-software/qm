@@ -84,7 +84,6 @@ export function createMessagingMethods(
   | "cronFiresByThreadRefs"
   | "latestCronFireForThread"
   | "setCronDestination"
-  | "setCronRuntime"
   | "createWebhook"
   | "getWebhook"
   | "listWebhooks"
@@ -93,6 +92,7 @@ export function createMessagingMethods(
   | "updateWebhook"
   | "pendingDeliveries"
   | "enqueueDelivery"
+  | "enqueueDeliveries"
   | "ingestSurfaceEvents"
   | "surfaceMirrored"
   | "chatSurfaces"
@@ -257,12 +257,6 @@ export function createMessagingMethods(
       if (outcome === "applied") auditCron("cron_note", before, by);
       return outcome;
     },
-    async setCronRuntime(id, runtime) {
-      const before = await deps.crons.get(id);
-      if (!before) return null;
-      await validateRuntime({ ...before, runtime });
-      return deps.crons.update(id, { runtime });
-    },
     async setCronDestination(id, destination, by) {
       const before = await deps.crons.get(id);
       if (!before) return null;
@@ -308,6 +302,9 @@ export function createMessagingMethods(
     },
     async enqueueDelivery(input) {
       await deps.deliveries.enqueue(input);
+    },
+    async enqueueDeliveries(inputs) {
+      await deps.deliveries.enqueueMany(inputs);
     },
     surfaceMirrored(kind) {
       return deps.surfaces.get(kind)?.capabilities.mirrored === true;

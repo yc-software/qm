@@ -10,7 +10,10 @@ import { testConfig } from "./support/test-config.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { projectScopeId } from "../src/projects/project-store.ts";
 import { principalDestination } from "../src/reach/reach.ts";
+import { createCronStore } from "../src/cron/cron-store.ts";
+import { createPostgresCronFireStore } from "../src/cron/fire-store.ts";
 import { personalScope } from "../src/types.ts";
+import { testDatabaseUrl, testMap } from "./support/test-database.ts";
 
 test("a cron shared with a person starts paused even from an org admin, and source edits pause un-forked copies", async () => {
   const built = buildApp(
@@ -96,23 +99,94 @@ test("a cron shared with a person starts paused even from an org admin, and sour
     ],
   );
 
+  const principalNoticesFor = async (cronId: string) =>
+    (await app.pendingDeliveries("principal")).filter((d) =>
+      d.idempotencyKey.startsWith(`cron-linked-update:${cronId}:`),
+    );
+  const beforeArchive = (await principalNoticesFor(directCopy.id)).length;
+  assert.ok(beforeArchive > 0);
   await app.updateCron(directCopy.id, { archived: true }, { actorId: "U4" });
+
+  const retargeted = (await app.shareCron(source.id, "U6", "U1")).copy;
+  const sharedWeb = { type: "web" as const, target: "web:shared:1", audienceScopeId: "group:G1" as const };
+  await app.setCronDestination(retargeted.id, sharedWeb, { actorId: "U6" });
+  await app.updateCron(retargeted.id, { enabled: true }, { actorId: "U6" });
+  await app.updateCron(source.id, { message: "After retarget" }, { actorId: "U1" });
+  assert.equal((await app.getCron(retargeted.id))?.enabled, false);
+  assert.equal((await principalNoticesFor(directCopy.id)).length, beforeArchive);
+  assert.equal((await noticesFor(sharedWeb.target)).length, 0);
+  assert.equal((await principalNoticesFor(retargeted.id)).length, 1);
+
   const failing = (await app.shareCron(source.id, "U5", "U1")).copy;
   await app.updateCron(failing.id, { enabled: true }, { actorId: "U5" });
-  const enqueue = app.enqueueDelivery.bind(app);
-  app.enqueueDelivery = async (input) => {
-    if (input.idempotencyKey.startsWith(`cron-linked-update:${failing.id}:`)) throw new Error("delivery down");
-    return enqueue(input);
+  const enqueueBatch = app.enqueueDeliveries.bind(app);
+  app.enqueueDeliveries = async (inputs) => {
+    if (inputs.some((i) => i.idempotencyKey.startsWith(`cron-linked-update:${failing.id}:`)))
+      throw new Error("delivery down");
+    return enqueueBatch(inputs);
   };
-  await app.updateCron(source.id, { message: "After archive" }, { actorId: "U1" });
+  await app.updateCron(source.id, { message: "After failure" }, { actorId: "U1" });
   assert.equal((await app.getCron(failing.id))?.enabled, false);
-  assert.equal(
-    (await app.pendingDeliveries("web")).some((d) =>
-      d.idempotencyKey.startsWith(`cron-linked-update:${directCopy.id}:`),
-    ),
-    false,
-  );
   assert.ok((await built.errors.list(testTenant)).some((e) => e.code === "linked_pause_notice_failed"));
+});
+
+test("updateLinked handles concurrent copy or source deletion without throwing or upserting partial rows", async () => {
+  const backing = testMap<import("../src/triggers/types.ts").Cron>(["sharedFrom"]);
+  let deleteBeforeMutate: string | undefined;
+  const racing: typeof backing = {
+    ...backing,
+    mutateMany: async (updates) => {
+      if (deleteBeforeMutate) {
+        const target = deleteBeforeMutate;
+        deleteBeforeMutate = undefined;
+        await backing.delete(target);
+      }
+      return backing.mutateMany(updates);
+    },
+  };
+  const crons = createCronStore(racing, { fires: createPostgresCronFireStore(testDatabaseUrl()) });
+  const source = await crons.create({
+    ownerScopeId: personalScope("U1"),
+    owner: "U1",
+    createdBy: "U1",
+    schedule: { everyMs: 60_000 },
+    action: "v1",
+  });
+  const copyA = await crons.create({
+    ownerScopeId: personalScope("U2"),
+    owner: "U2",
+    createdBy: "U2",
+    schedule: { everyMs: 60_000 },
+    action: "v1",
+    sharedFrom: source.id,
+  });
+  const copyB = await crons.create({
+    ownerScopeId: personalScope("U3"),
+    owner: "U3",
+    createdBy: "U3",
+    schedule: { everyMs: 60_000 },
+    action: "v1",
+    sharedFrom: source.id,
+  });
+  await crons.setEnabled(copyA.id, true);
+  await crons.setEnabled(copyB.id, true);
+
+  deleteBeforeMutate = copyA.id;
+  const rows = await crons.updateLinked(source.id, { action: "v2" }, { action: "v2" });
+  assert.deepEqual(
+    rows.map((c) => c.id),
+    [source.id, copyB.id],
+  );
+  assert.equal(await crons.get(copyA.id), null);
+  assert.equal((await crons.get(copyB.id))?.enabled, false);
+  assert.equal((await crons.get(copyB.id))?.action, "v2");
+
+  await crons.setEnabled(copyB.id, true);
+  deleteBeforeMutate = source.id;
+  assert.deepEqual(await crons.updateLinked(source.id, { action: "v3" }, { action: "v3" }), []);
+  assert.equal(await crons.get(source.id), null);
+  assert.equal((await crons.get(copyB.id))?.enabled, true);
+  assert.equal((await crons.get(copyB.id))?.action, "v2");
 });
 
 test("unsharing a cron detaches each copy and leaves it with its owner", async () => {

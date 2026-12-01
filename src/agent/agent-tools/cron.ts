@@ -1,6 +1,7 @@
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { CronFireLogEntry } from "../../triggers/types.ts";
+import { formatCronRuntime } from "../../cron/runtime.ts";
 import { CRON_FIRE_NOTE_MAX_CHARS } from "../../api/control-service.ts";
 import { utcMinute } from "../../util/time.ts";
 import { text, type ToolKit } from "./kit.ts";
@@ -61,9 +62,7 @@ function fmtCronLine(c: CronLike, preview = false): string {
     !preview && c.lastFireNote && Number.isFinite(c.lastFireNote.at)
       ? `\n    shift-change note (${utcMinute(c.lastFireNote.at)}${c.lastFireNote.by ? `, by ${c.lastFireNote.by}` : ""}): ${c.lastFireNote.text}`
       : "";
-  const runtime = c.runtime
-    ? `\n    runtime: ${c.runtime.modelId}${c.runtime.effortLevel ? ` (${c.runtime.effortLevel})` : ""}`
-    : "";
+  const runtime = c.runtime ? `\n    runtime: ${formatCronRuntime(c.runtime)}` : "";
   const script = c.script && !preview ? `\n    script: ${c.script.command}` : "";
   const authority =
     !preview && c.botActor

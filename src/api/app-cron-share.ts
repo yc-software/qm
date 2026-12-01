@@ -4,7 +4,8 @@ import type { App, AppDeps, CronCopy, VisibleCron } from "./app-types.ts";
 import type { CronPatch } from "../cron/cron-store.ts";
 import type { Cron, CronOrigin, CronSchedule } from "../triggers/types.ts";
 import { isSharedScope, parseScopeId, scopeId, type Destination, type ScopeId } from "../types.ts";
-import { principalDestination } from "../reach/reach.ts";
+import { principalDestination, withWebTranscriptText } from "../reach/reach.ts";
+import { formatCronRuntime } from "../cron/runtime.ts";
 import { samePerson } from "../directory/person.ts";
 import { projectIdFromGroupRef } from "../projects/project-store.ts";
 import { recordErrorInBinding } from "../admin/error-log.ts";
@@ -14,9 +15,9 @@ const LINKED_FIELDS = ["runtime", "title", "action", "message", "schedule"] as c
 
 export function linkedChanges(before: Cron, patch: CronPatch): CronPatch {
   return Object.fromEntries(
-    LINKED_FIELDS.filter((key) => patch[key] !== undefined && !isDeepStrictEqual(patch[key], before[key])).map(
-      (key) => [key, patch[key]],
-    ),
+    LINKED_FIELDS.filter(
+      (key) => patch[key] !== undefined && !isDeepStrictEqual(patch[key] ?? undefined, before[key] ?? undefined),
+    ).map((key) => [key, patch[key]]),
   );
 }
 
@@ -66,14 +67,14 @@ function scheduleText(s: CronSchedule): string {
   return "once";
 }
 
-function runtimeText(runtime: Cron["runtime"]): string {
-  if (!runtime) return "";
-  return ` on ${runtime.modelId}${runtime.effortLevel ? ` (${runtime.effortLevel})` : ""}`;
+function runtimeSuffix(runtime: Cron["runtime"]): string {
+  const text = formatCronRuntime(runtime);
+  return text ? ` on ${text}` : "";
 }
 
 export async function notifyLinkedCronPause(
   deps: Pick<AppDeps, "errors">,
-  app: Pick<App, "directoryMember" | "enqueueDelivery">,
+  app: Pick<App, "directoryMember" | "enqueueDeliveries">,
   sourceId: string,
   copies: readonly Cron[],
   editorId: string,
@@ -83,33 +84,36 @@ export async function notifyLinkedCronPause(
   const editor =
     (await app.directoryMember(editorId).catch(reportFailureAs("linked cron pause notice: editor lookup", null)))
       ?.displayName ?? editorId;
-  await Promise.all(
-    affected.map(async (copy) => {
-      const title = copy.title ?? "Shared cron";
-      const what = copy.action ?? copy.message ?? "";
-      const body = what ? `\n> ${what}` : "";
-      const text = `${editor} updated their shared cron "${title}", so your copy ${copy.id} is paused until you review it. It would run as you, ${scheduleText(copy.schedule)}${runtimeText(copy.runtime)}.${body}\nTurn cron ${copy.id} on (patch enabled: true) to run it, or delete it.`;
-      const destination: Destination =
-        copy.destination?.type === "web"
-          ? { ...copy.destination, webTranscript: { kind: "reply" } }
-          : principalDestination(copy.owner, editorId);
-      try {
-        await app.enqueueDelivery({
-          destination,
-          text,
-          idempotencyKey: `cron-linked-update:${copy.id}:${randomUUID()}`,
-        });
-      } catch (e) {
-        reportFailure("linked cron pause notice", e);
-        recordErrorInBinding(deps.errors, {
-          category: "cron",
-          code: "linked_pause_notice_failed",
-          message: `failed to notify ${copy.owner} that linked cron ${copy.id} was paused: ${errMessage(e)}`,
-          scopeLabel: copy.ownerScopeId,
-        });
-      }
-    }),
-  );
+  const deliveries = affected.map((copy) => {
+    const title = copy.title ?? "Shared cron";
+    const what = copy.action ?? copy.message ?? "";
+    const body = what ? `\n> ${what}` : "";
+    const text = `${editor} updated their shared cron "${title}", so your copy ${copy.id} is paused until you review it. It would run as you, ${scheduleText(copy.schedule)}${runtimeSuffix(copy.runtime)}.${body}\nTurn cron ${copy.id} on (patch enabled: true) to run it, or delete it.`;
+    const destination: Destination =
+      copy.destination?.type === "web" && copy.destination.audienceScopeId === copy.ownerScopeId
+        ? withWebTranscriptText(copy.destination)
+        : principalDestination(copy.owner, editorId);
+    return {
+      destination,
+      text,
+      idempotencyKey: `cron-linked-update:${copy.id}:${randomUUID()}`,
+    };
+  });
+  try {
+    await app.enqueueDeliveries(deliveries);
+  } catch (e) {
+    reportFailure("linked cron pause notice", e);
+    recordErrorInBinding(
+      deps.errors,
+      {
+        category: "cron",
+        code: "linked_pause_notice_failed",
+        message: `failed to notify ${affected.length} linked cron copy owner(s) (${affected.map((c) => c.id).join(", ")}) after ${sourceId} changed: ${errMessage(e)}`,
+        scopeLabel: affected[0]!.ownerScopeId,
+      },
+      e,
+    );
+  }
 }
 
 export function createCronShareMethods(
@@ -231,9 +235,9 @@ export function createCronShareMethods(
       const persona = await lendPersona(personaId, origin.ownerScopeId, recipient, by, sharer);
       const what = source.action ?? source.message ?? "";
       const linked = `${persona?.toRecipient ? `${persona.toRecipient} ` : ""}It stays linked to ${sharer}'s cron until it is edited here; their edits update and pause it until you turn it back on.`;
-      const text = `${sharer} wants to share their cron "${title}" with you. It would run as you, ${scheduleText(source.schedule)}${runtimeText(source.runtime)}, posting here.\n> ${what}\nIt is in your crons, paused. Accept by turning cron ${copy.id} on (patch enabled: true); decline by deleting it. ${linked}`;
+      const text = `${sharer} wants to share their cron "${title}" with you. It would run as you, ${scheduleText(source.schedule)}${runtimeSuffix(source.runtime)}, posting here.\n> ${what}\nIt is in your crons, paused. Accept by turning cron ${copy.id} on (patch enabled: true); decline by deleting it. ${linked}`;
       await app.enqueueDelivery({
-        destination: home ? { ...destination, webTranscript: { kind: "reply" } } : principalDestination(recipient, by),
+        destination: home ? withWebTranscriptText(destination) : principalDestination(recipient, by),
         text,
         idempotencyKey: `cron-shared:${copy.id}`,
       });

@@ -202,13 +202,32 @@ export function createCronStore(
             .map((c) => c.id)
         : [];
       const copyPatch = { ...shared, enabled: false };
-      return backing.mutateMany([
-        { id, apply: (c) => ({ ...c!, ...own }) },
+      let sourceMissing = false;
+      const updated = await backing.mutateMany([
+        {
+          id,
+          apply: (c) => {
+            if (!c) {
+              sourceMissing = true;
+              return null;
+            }
+            const next = { ...c, ...own };
+            assertCronRuntime(next);
+            return next;
+          },
+        },
         ...copies.map((copy) => ({
           id: copy,
-          apply: (c: Cron | null) => (c!.forkedAt || c!.sharedFrom !== id ? c! : { ...c!, ...copyPatch }),
+          apply: (c: Cron | null) => {
+            if (sourceMissing || !c || c.forkedAt || c.sharedFrom !== id) return null;
+            const next = { ...c, ...copyPatch };
+            if (next.message !== undefined && !next.action) delete next.runtime;
+            assertCronRuntime(next);
+            return next;
+          },
         })),
       ]);
+      return sourceMissing ? [] : updated;
     },
     delete: (id) => backing.delete(id),
     async setEnabled(id, enabled) {

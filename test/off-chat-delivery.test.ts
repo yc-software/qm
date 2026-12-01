@@ -5,13 +5,18 @@ import type { DeliveryStore } from "../src/delivery/delivery-store.ts";
 
 function harness(chatMembers: string[]) {
   const sent: Array<{ destination: { type: string; target: string }; idempotencyKey: string }> = [];
+  let getManyCalls = 0;
+  let enqueueManyCalls = 0;
   const store = {
     enqueue: async (input: (typeof sent)[number]) => (sent.push(input), input),
+    enqueueMany: async (inputs: Array<(typeof sent)[number]>) => (enqueueManyCalls++, sent.push(...inputs), inputs),
   } as unknown as DeliveryStore;
   const deliveries = withOffChatRecipients(store, {
     directory: {
-      getMany: async (ids: string[]) =>
-        new Map(ids.filter((id) => chatMembers.includes(id)).map((id) => [id, { principalId: id }])),
+      getMany: async (ids: string[]) => (
+        getManyCalls++,
+        new Map(ids.filter((id) => chatMembers.includes(id)).map((id) => [id, { principalId: id }]))
+      ),
     },
     sessions: {
       getOrCreateByThread: async (threadRef: string) => ({ id: threadRef, threadRef }),
@@ -19,7 +24,7 @@ function harness(chatMembers: string[]) {
     },
     signInMembers: async () => [],
   } as unknown as Parameters<typeof withOffChatRecipients>[1]);
-  return { deliveries, sent };
+  return { deliveries, sent, counts: () => ({ getManyCalls, enqueueManyCalls }) };
 }
 
 const card = (target: string) => ({
@@ -60,4 +65,10 @@ test("a card with a native principal route gets no web copy", async () => {
     slack.sent.map((d) => d.destination.type),
     ["principal"],
   );
+  const batch = harness(["U1", "U2"]);
+  await batch.deliveries.enqueueMany([
+    { destination: { type: "principal", target: "U1", onBehalfOf: "U0" }, text: "a", idempotencyKey: "k1" },
+    { destination: { type: "principal", target: "U2", onBehalfOf: "U0" }, text: "b", idempotencyKey: "k2" },
+  ]);
+  assert.deepEqual(batch.counts(), { getManyCalls: 1, enqueueManyCalls: 1 });
 });
