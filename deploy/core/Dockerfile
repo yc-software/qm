@@ -23,6 +23,9 @@ COPY plugins/chassis/src /app/plugins/chassis/src
 COPY docs/images/slack-app-config-token-setup.gif /app/docs/images/slack-app-config-token-setup.gif
 RUN npm run build
 
+FROM scratch AS sandbox-plugins
+COPY deploy/core/sandbox-plugins.md /README.md
+
 FROM node:24.22.3-alpine3.24@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5
 
 RUN apk add --no-cache ca-certificates curl git git-daemon docker-cli
@@ -50,6 +53,8 @@ COPY plugins/portal/src ./plugins/portal/src
 COPY desktop/assets/becalmed-off-halfway-rock.webp ./desktop/assets/becalmed-off-halfway-rock.webp
 COPY --from=web-ui-build /app/plugins/web-ui/dist-web ./plugins/web-ui/dist-web
 COPY tsconfig.json ./
+COPY --from=sandbox-plugins / /deployment/layer/sandbox-plugins/
+RUN ln -s /app /deployment/qm
 
 ENV NODE_ENV=production
 ENV DATA_DIR=/data
