@@ -43,7 +43,6 @@ import { tip } from "./tooltip";
 import { openSkillById } from "./skills";
 import { cronTitle, openCronById } from "./crons";
 import { cronScheduleSummary } from "./cron-format";
-import { historySectionTpl } from "./persona-history";
 import {
   BOT_BG_COLORS,
   BOT_STATE_LABELS,
@@ -1707,18 +1706,6 @@ function showPersonaManage(persona: PersonaDetail, flash: string, push = false):
             ${editable ? contextModelSection(`persona:${persona.id}`) : nothing}
             ${canManageSlack ? personaSlackSection(persona.id, draw) : nothing} ${skillsSection(persona)}
             ${cronsSection(persona)} ${credentialsSection(persona, reload)}
-            ${historySectionTpl({
-              persona,
-              canEdit: editable,
-              action: rowAction,
-              redraw: draw,
-              restored: (updated, message) => {
-                const view = updated as PersonaView;
-                setPersonaList([...personasState.list.filter((p) => p.id !== view.id), view]);
-                reload(message);
-              },
-              failed: showActionError,
-            })}
           </div>
         </div>
         ${
