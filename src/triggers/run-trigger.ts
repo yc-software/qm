@@ -196,6 +196,11 @@ function homeRoster(
   return ids?.length ? ids : undefined;
 }
 
+export function ownerPersona(ownerScopeId: ScopeId): Pick<TriggerSpec, "personaId"> {
+  const { kind, ref } = parseScopeId(ownerScopeId);
+  return kind === "persona" ? { personaId: ref } : {};
+}
+
 export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<TriggerOutcome> {
   await deps.identity.refresh();
   const runsAsScope = actsAsScope(spec.owner, spec.ownerScopeId);
@@ -210,7 +215,6 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       ? currentMembers.map((m) => ({ externalId: m.id, ...(m.teamIds ? { teamIds: m.teamIds } : {}) }))
       : undefined;
   const { kind: ownerKind, ref: ownerRef } = parseScopeId(spec.ownerScopeId);
-  const personaId = spec.personaId ?? (ownerKind === "persona" ? ownerRef : undefined);
   const threadRef = spec.threadRef ?? spec.fireKey;
   let conversation: TurnRequest["conversation"] = { kind: "dm", threadRef };
   let roster: DirectoryMember[] | undefined;
@@ -322,7 +326,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       },
       ...(spec.cronScript ? { cronScript: spec.cronScript } : {}),
       ...(spec.cronScriptTrial ? { cronScriptTrial: true } : {}),
-      ...(personaId ? { personaId } : {}),
+      ...(spec.personaId ? { personaId: spec.personaId } : {}),
       ...(spec.botActor ? { botActor: true } : {}),
       ...(spec.infrequentCron ? { infrequentCron: true } : {}),
       ...(spec.runtime ? { model: spec.runtime.modelId } : {}),

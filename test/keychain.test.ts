@@ -149,7 +149,7 @@ test("listing and per-owner reads use the store's projected select and never a f
   assert.ok(calls.includes("select:secretEnc:unfiltered"), "listAllMetadata projects the secret away");
 });
 
-test("a scope's own automation can't save a credential: a persona holds grants, never credentials", async () => {
+test("a persona's own automation can't save a credential: a persona holds grants, never credentials", async () => {
   await assert.rejects(
     kc().save({ ...GH, ownerId: "system:persona:P1" }),
     (e) => e instanceof KeychainError && e.status === 403,

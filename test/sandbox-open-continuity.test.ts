@@ -149,7 +149,11 @@ function fixture(
     },
     grantedHandles: [],
     commandCredentials: [
-      { handle: "room-credential", env: [{ key: "ROOM_SECRET", value: "synthetic-room-credential" }] },
+      {
+        handle: "room-credential",
+        grantScope: source,
+        env: [{ key: "ROOM_SECRET", value: "synthetic-room-credential" }],
+      },
     ],
     backgroundBroker: {
       start: async (handle: SandboxHandle) => {
@@ -202,7 +206,7 @@ test("a persona's computer runs commands only for a turn wearing the persona, wi
     grantScope: "persona:P1",
     env: [{ key: "ADA_KEY", value: "synthetic-ada" }],
   };
-  const own = { handle: "room-credential", env: [{ key: "ROOM_SECRET", value: "synthetic-room-credential" }] };
+  const own = { handle: "room-credential", grantScope: dm, env: [{ key: "ROOM_SECRET", value: "synthetic-room" }] };
   const wearing = fixture(dm, "persona:P1", false, { commandCredentials: [granted, own] } as never, "persona:P1");
   const run = (credentials: string[]) => wearing.tools.execute("pwd", { sandboxId: "personal-box", credentials });
   assert.equal((await run(["ada-credential"])).stdout, "existing work");

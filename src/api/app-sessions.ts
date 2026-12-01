@@ -1466,7 +1466,7 @@ export function createSessionMethods(
         await deps.deploy.transferAppOwner(id, toScope, { callerId: movedBy });
         return;
       }
-      if (type === "cron") {
+      if (type === "cron" || (type === "file" && parseScopeId(toScope).kind !== "persona")) {
         throw new Error(`moving a ${type}'s home isn't supported — share it instead (add a grant)`);
       }
       if (type === "skill") await deps.skills.move(id, toScope);

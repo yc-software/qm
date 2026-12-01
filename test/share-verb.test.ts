@@ -100,6 +100,8 @@ function fakeApp(state: FakeState): App {
       await state.acl.revoke(t, ownerScopeId, ref, granteeScopeId, revokedBy, authorOfGrant(state, ownerScopeId, ref));
     },
     async moveArtifactHome(_tenant: Tenant, type: ArtifactType, id: string, toScope: ScopeId, movedBy: string) {
+      if (type !== "skill" && type !== "deploy")
+        throw new Error(`moving a ${type}'s home isn't supported — share it instead (add a grant)`);
       state.moves.push({ type, id, toScope, movedBy });
     },
     async promoteSkill(id: string, targetScopeId: ScopeId, actorId: string, personAuthority: boolean) {
@@ -301,6 +303,17 @@ test("moving a deploy into a channel you belong to re-homes it there (group owne
   assert.ok(r.ok, JSON.stringify(r));
   assert.equal(r.verb, "move");
   assert.deepEqual(state.moves, [{ type: "deploy", id: "D1", toScope: scopeId("channel", "C1"), movedBy: "U1" }]);
+});
+
+test("move is refused for a type whose home isn't movable (file) — directed to share", async () => {
+  const state = await ownerState();
+  const svc = createControlService(fakeApp(state));
+  const r = await svc.shareArtifact({ type: "file", id: "F1", scope: scopeId("channel", "C1"), move: true }, cap("U1"));
+  assert.equal(r.ok, false);
+  if (!r.ok) {
+    assert.equal(r.code, "share_failed");
+    assert.match(r.message, /isn't supported/);
+  }
 });
 
 test("ceding a skill to the ORG is admin-gated — a non-admin share to org is forbidden, never a silent grant", async () => {

@@ -88,7 +88,7 @@ person's mail. A cron's home is set when it is created.
 person or to the organization, and the persona holds only a grant of it: an owner attaches
 one of their own keychain credentials, or an org admin adds `persona:<id>` to an org service
 credential's grantees. Either grant reaches the turns that wear the persona and nothing
-else. The keychain refuses a save whose owner is a scope's own automation rather than a person. A persona's computer is
+else. The keychain refuses a save whose owner would be a persona. A persona's computer is
 reached as another scope's computer: a credential granted to the persona can be used on it,
 and no other credential can be copied onto it. An app a
 persona holds gets an org service credential only when it is granted org-wide, or to both
