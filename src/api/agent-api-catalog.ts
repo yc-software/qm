@@ -27,6 +27,21 @@ interface AgentApiFamily {
 const CONVERSATION_UPDATE =
   "update one of the asking person's conversations — body {archived?, pinned?, title?, color?, unread?}; archive/unarchive, pin/unpin, rename (null title clears), set the sidebar color (#rrggbb; null clears), or mark read/unread. These are per-person.";
 
+const GRANT_ROUTES: AgentApiRoute[] = [
+  {
+    method: "POST",
+    path: "/v1/admin/grants",
+    summary:
+      "grant an admin role — {principalId, role: org_admin|developer|owner, scopeId: the org scope}; an owner grants only owner. Raises an approval card",
+  },
+  {
+    method: "DELETE",
+    path: "/v1/admin/grants/:principalId?scope=&role=",
+    summary:
+      "revoke an admin role; an owner cannot revoke org_admin. Raises an approval card. A person can hold several roles, so to change one grant the new role first, then revoke the old",
+  },
+];
+
 const FAMILIES: AgentApiFamily[] = [
   {
     guidance:
@@ -824,7 +839,7 @@ const FAMILIES: AgentApiFamily[] = [
   {
     when: (v) => v.role === "owner" && carriesPersonAuthority(v.claims),
     guidance:
-      "Admin plane (org owner): you act AS this org owner — authorized per call under their standing, audited under their name; confirm before any mutation. You can inspect and configure org-wide settings, models, connectors, org memory, the org memory-brain registry, spend, retention, and the user roster/external invites. Reading other people's private content (sessions, transcripts, personal memory, member-owned memory brains, files, logs, keychain, sandboxes, impersonation) requires org_admin. Admin-role changes and teammate invitations are portal-only.",
+      "Admin plane (org owner): you act AS this org owner — authorized per call under their standing, audited under their name; confirm before any mutation. You can inspect and configure org-wide settings, models, connectors, org memory, the org memory-brain registry, spend, retention, and the user roster/external invites. Reading other people's private content (sessions, transcripts, personal memory, member-owned memory brains, files, logs, keychain, sandboxes, impersonation) requires org_admin. Role changes raise an approval card to the owner; teammate invitations are portal-only.",
     routes: [
       { method: "GET", path: "/v1/admin/whoami", summary: "this user's admin status" },
       { method: "GET", path: "/v1/admin/resources", summary: "list configurable org resources" },
@@ -896,6 +911,7 @@ const FAMILIES: AgentApiFamily[] = [
         path: "/v1/admin/directory?q=",
         summary: "resolve a name or principal id to org-directory candidates",
       },
+      ...GRANT_ROUTES,
     ],
   },
   {
@@ -920,7 +936,7 @@ const FAMILIES: AgentApiFamily[] = [
   {
     when: (v) => v.isAdmin && v.role !== "owner" && carriesPersonAuthority(v.claims),
     guidance:
-      "Admin plane: you act AS this org admin — authorized per call under their own standing (every turn carries its owner's authority, typed or fired), audited under their name; confirm before any mutation (bodies/params in the admin skill). Enforced limits: content reads require a DM or effective Open sharing for the admin (organization, personal, and conversation restrictions all apply); configuration mutations raise an approval card to the admin, and approving it runs that exact change; admin grant changes, impersonation, and identity links are portal-only. Open admin reads can expose private data to the conversation; retrieve and report only what the request needs.",
+      "Admin plane: you act AS this org admin — authorized per call under their own standing (every turn carries its owner's authority, typed or fired), audited under their name; confirm before any mutation (bodies/params in the admin skill). Enforced limits: content reads require a DM or effective Open sharing for the admin (organization, personal, and conversation restrictions all apply); configuration mutations and role changes raise an approval card to the admin, and approving it runs that exact change; impersonation and identity links are portal-only. Open admin reads can expose private data to the conversation; retrieve and report only what the request needs.",
     routes: [
       { method: "GET", path: "/v1/admin/whoami", summary: "this user's admin status" },
       {
@@ -998,6 +1014,7 @@ const FAMILIES: AgentApiFamily[] = [
         path: "/v1/admin/directory?q=",
         summary: "resolve a name or principal id to org-directory candidates (incl. members who've never messaged)",
       },
+      ...GRANT_ROUTES,
       {
         method: "GET",
         path: "/v1/admin/keychain",

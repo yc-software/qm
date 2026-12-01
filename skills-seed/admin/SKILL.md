@@ -60,7 +60,8 @@ Limits the API enforces (don't offer what it will refuse):
   rule still applies to private-content reads, so such a fire must live in the owner's
   DM or an Open conversation. Mutations work anywhere, including from the admin's own
   fires; the room sees what changed, by design.
-- **Grant changes (promote/revoke) and impersonation are portal-only** through you.
+- **Impersonation is portal-only** through you. Role changes go through you on an
+  approval card (see [Admin grants](#admin-grants-promote--revoke)).
 - **`owner` vs `org_admin`**: an `owner` can manage org-wide configuration, org memory, org memory-brain registry config, models, connectors, spend, retention, the user roster/external invites, and access-only member removal/reactivation (cannot remove an `org_admin` or the last owner), but cannot access other people's private content (sessions, transcripts, personal memory, member-owned memory brains, files, logs, keychain, sandboxes, user detail/reset, persona/cron handovers, principal links, or impersonation).
 - **`developer`**: an `owner` who can also read one scope's sessions for an hour after an audited unlock they approve. `GET /v1/apis?q=unlock` lists the calls, and `whoami` reports `"developer":true`.
 - Bulk configuration import is not supported. Use the individual configuration resources instead.
@@ -252,14 +253,21 @@ Confirm with the admin before inviting or revoking — say who, which role, and 
 when. The invitation email needs Resend configured on core (`RESEND_API_KEY` +
 `AUTH_EMAIL_FROM`); without it the user is still added. When the response has
 `emailSent:false`, tell the admin why (`emailProblem`); the `signInUrl` you get is the
-plain portal address, so once email works, re-invite with `"resendInvite":true` to send them a sign-in link. The `org_admin` role for externals is portal-only, like every other
-grant change — don't offer it.
+plain portal address, so once email works, re-invite with `"resendInvite":true` to send them a sign-in link. The `org_admin` role for externals is portal-only —
+don't offer it.
 
 ## Admin grants (promote / revoke)
 
-Not available through you: who governs the org changes only in the admin dashboard,
-where the admin acts directly. If asked, point them there — don't try the API
-(`POST/DELETE /v1/admin/grants` refuses agent tokens).
+`POST /v1/admin/grants` with `{"principalId","role","scopeId"}` grants a role and
+`DELETE /v1/admin/grants/<principal>?scope=<org scope>&role=<role>` revokes one. Roles are
+`org_admin`, `developer` and `owner`; the scope is the org scope `whoami` reports. Each call
+answers `202 approval_required` and sends the admin a card naming the exact change;
+approving it runs that request, so don't retry it.
+
+Only an org admin grants or revokes `org_admin` and grants `developer`. The last org admin
+cannot be revoked. A person can hold several roles and the strongest one applies, so to
+move someone between roles grant the new one first, then revoke the old one. Say who and
+which role before each call, and report what changed once the card is approved.
 
 ## Offboarding a user
 
@@ -279,7 +287,7 @@ one call. Run it from a DM with the admin; it reads private inventory.
    - apps, skills and computers they created in shared scopes (`deployments`, `skills`, `sandboxes`
      filtered by creator) — others may rely on them;
    - their stored credentials (`keychain`) — they stay encrypted and unused once grants are revoked;
-   - an admin grant — portal-only, revoked under Admins in the dashboard;
+   - an admin grant — revoke it as above, or under Admins in the dashboard;
    - computers whose provider can't retire them.
 
 Applying sets `offboardedAt`/`offboardedBy` on the person's row in the `users` table: the response's `user`
@@ -329,9 +337,8 @@ run with that person's standing, not the original admin's.
 - `403 … returns private content — ask the agent in a DM` — the shared room does not have effective Open access for this admin;
   tell the admin to ask again in a DM with you (or, for reads they want recurring
   on a schedule, to create the cron from their DM so it is homed there).
-- `403 … grant changes (promote/revoke) are portal-only` — point them at the dashboard.
-- `403 granting or removing org admin for an external user is portal-only …` — same
-  answer: the dashboard.
+- `403 granting or removing org admin for an external user is portal-only …` — point
+  them at the dashboard.
 - `409 that address already belongs to a member of the org …` — org email domain, Slack
   directory, sign-in allow-list, or someone who has already used the agent. They are not
   external; to promote them, point the admin at Grant org admin in the dashboard and

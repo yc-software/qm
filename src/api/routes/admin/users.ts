@@ -15,6 +15,7 @@ import { errMessage } from "../../../util/errors.ts";
 import { normalizeInboundExpiresAt } from "../../expiry.ts";
 import { detectOnboardingStatus, setOnboardingStatus, type OnboardingStatus } from "../../../onboarding/onboarding.ts";
 import { sendJson } from "../../http.ts";
+import { actionApproved } from "../../action-approval.ts";
 import { audit, authorizeAdmin, isObj, orgScope } from "../shared.ts";
 import { tenantOf, type ApiCtx } from "../route.ts";
 import { personNamer } from "./common.ts";
@@ -541,6 +542,7 @@ export async function createAdminGrant(ctx: ApiCtx): Promise<void> {
   const actor = await authorizeAdmin(ctx, orgScope(deps));
   if (!actor) return;
   const b = body as { principalId?: string; role?: string; scopeId?: string };
+  if (!(await actionApproved(ctx, { summary: `Grant ${b.role} to ${b.principalId}` }))) return;
   try {
     const grant = await deps.admin.createGrant(tenantOf(ctx), actor, {
       principalId: String(b.principalId ?? ""),
@@ -573,6 +575,7 @@ export async function revokeAdminGrant(ctx: ApiCtx): Promise<void> {
       message: "principalId (path), and scope + role=org_admin|developer|owner (query) required",
     });
   }
+  if (!(await actionApproved(ctx, { summary: `Revoke ${role} from ${principalId}` }))) return;
   try {
     auditRevoked(
       ctx,
