@@ -49,6 +49,7 @@
     "sandbox:porter:build": "docker build --platform linux/amd64 -t \"${PORTER_SANDBOX_IMAGE:?Set PORTER_SANDBOX_IMAGE to the registry tag to publish}\" porter && docker push \"$PORTER_SANDBOX_IMAGE\"",
     "deploy:porter-runner-image": "docker build --platform linux/amd64 -t \"${PORTER_DEPLOY_RUNNER_IMAGE:?Set PORTER_DEPLOY_RUNNER_IMAGE to the registry tag to publish}\" -f deploy/porter-runner/Dockerfile . && docker push \"$PORTER_DEPLOY_RUNNER_IMAGE\"",
     "livetest": "node scripts/api-livetest.ts",
+    "bench:compaction": "node --env-file-if-exists=.env scripts/compaction-bench.ts",
     "bench:memory": "node --env-file-if-exists=.env scripts/memory-bench.ts",
     "prepare": "node .husky/install.mjs",
     "typecheck": "tsrs --noEmit",
