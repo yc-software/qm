@@ -713,12 +713,13 @@ test("realBrokerFetch uses publicFetch and refuses private addresses before conn
   );
   assert.equal(userinfo.status, 403);
   assert.equal((userinfo.json as { error: string }).error, "scheme_not_allowed");
+  const multiline = ["val1", "val2", ""].join("\n");
   const audited: string[] = [];
   const badSecret = await brokerCredentialCall(
     base({
       reader: reader({
         slug: "x-firehose",
-        secret: "tok-newline\npart2\n",
+        secret: multiline,
         injection: { header: "X-Api-Key", scheme: "" },
         allowedPathPrefixes: ["/2/"],
       }),
@@ -729,7 +730,7 @@ test("realBrokerFetch uses publicFetch and refuses private addresses before conn
   assert.equal(badSecret.status, 502);
   assert.equal(audited.length, 1);
   assert.match(audited[0]!, /redacted/);
-  assert.doesNotMatch(audited[0]!, /tok-newline|part2/);
+  assert.doesNotMatch(audited[0]!, /val1|val2/);
   const connAudited: string[] = [];
   const badConn = await brokerConnectorCall({
     claims: { ...claims([]), deployment: "d1" },
