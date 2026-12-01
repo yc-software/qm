@@ -24,6 +24,11 @@ async function search(ctx: ApiCtx): Promise<void> {
       error: "principal_set_unavailable",
       message: "search requires the complete principal set for a shared conversation",
     });
+  if (ctx.capability.internalAudience !== true || principals.some((p) => p.type !== "internal"))
+    return sendJson(ctx.res, 403, {
+      error: "internal_audience_required",
+      message: "search requires an all-internal conversation",
+    });
   const result = await ctx.app.search({
     query,
     principals,

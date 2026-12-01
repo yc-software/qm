@@ -220,10 +220,19 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
   const externalAccount = Boolean(
     currentDestination.type === SLACK && deps.externalSlackPolicies?.[currentDestination.account?.id ?? "default"],
   );
-  const surfaceContext = externalAccount ? undefined : deps.surfaceContext;
-  const surfaceCache = externalAccount ? undefined : deps.surfaceCache;
+  const allInternal = (principals: readonly Principal[] | undefined) =>
+    Boolean(principals?.length) && principals!.every((p) => p.type === "internal");
+  const internalAudience =
+    input.surfaceOrigin?.audience !== "external" &&
+    allInternal(conversation.audience) &&
+    (conversation.kind === "dm" || allInternal(conversation.publishMembers));
+  const crossScopeReadBlocked =
+    !internalAudience && Boolean(currentDestination.audienceScopeId) && currentDestination.audienceScopeId !== scopeId;
+  const surfaceContext = externalAccount || crossScopeReadBlocked ? undefined : deps.surfaceContext;
+  const surfaceCache = externalAccount || crossScopeReadBlocked ? undefined : deps.surfaceCache;
   const homeSurface = deps.surfaces.get(currentDestination.type);
-  const mirroredHome = !externalAccount && homeSurface?.capabilities.mirrored ? homeSurface : undefined;
+  const mirroredHome =
+    !externalAccount && !crossScopeReadBlocked && homeSurface?.capabilities.mirrored ? homeSurface : undefined;
   const rateLimitRecipient =
     input.origin?.kind === "human" &&
     !isSessionTurn(input) &&
@@ -568,6 +577,11 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
             ok: false,
             message:
               "live search runs as a person's own Slack login, so a Slack bot's turn cannot use it; search the mirror",
+          };
+        if (!internalAudience)
+          return {
+            ok: false,
+            message: "live search across Slack requires an all-internal conversation; search this conversation instead",
           };
         if (!surfaceContext?.searchLive) return { ok: false, message: "live search isn't available from this turn" };
         if (!dest.target) return { ok: false, message: "this conversation has nothing to search" };

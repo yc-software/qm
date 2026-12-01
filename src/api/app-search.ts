@@ -112,6 +112,7 @@ function slackBackend(deps: AppDeps, app: App): SearchBackend | null {
     ownScopeBotWork: boolean,
     channelsByPrincipal: Map<string, Promise<Map<string, boolean>>>,
   ): Promise<boolean> => {
+    if (principal.type !== "internal") return false;
     const state = await deps.surfaceCache!.containerState(container);
     if (!state) return false;
     const home = conversationScope({ kind: state.kind ?? "channel", threadRef: container }, principal.id);

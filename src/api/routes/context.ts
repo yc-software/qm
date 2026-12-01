@@ -23,6 +23,14 @@ function rejectExternalChannel(res: ApiCtx["res"]): null {
   return null;
 }
 
+function rejectExternalAudience(res: ApiCtx["res"], message: string): null {
+  sendJson(res, 403, {
+    error: "internal_audience_required",
+    message,
+  });
+  return null;
+}
+
 async function resolveSurfaceTarget(
   ctx: ApiCtx,
   b: Record<string, unknown>,
@@ -40,6 +48,11 @@ async function resolveSurfaceTarget(
     return null;
   }
   if (typeof b.channel === "string" && b.channel.trim()) {
+    if (cap.internalAudience !== true)
+      return rejectExternalAudience(
+        res,
+        "reading another channel requires an all-internal conversation — omit channel to read this conversation",
+      );
     const ref = b.channel.trim().replace(/^#/, "");
     if (/^[CG][A-Z0-9]{6,}$/.test(ref)) {
       const channel = (await app.directoryChannelsFor(cap.actorId)).find((c) => c.channelId === ref);
@@ -78,6 +91,8 @@ async function resolveSurfaceTarget(
     });
     return null;
   }
+  if (cap.internalAudience !== true && dest.audienceScopeId !== cap.scopeId)
+    return rejectExternalAudience(res, "reading another conversation requires an all-internal audience");
   return { source: dest.type, target: { conversationTarget: dest.target } };
 }
 

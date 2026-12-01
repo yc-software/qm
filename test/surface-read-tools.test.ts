@@ -21,11 +21,13 @@ function freshApp() {
 const actor = { externalId: "U1", displayName: "Ada" };
 const mate = { externalId: "U2", displayName: "Bob", type: "internal" as const };
 
-function mention(text: string, channel: string, root: string): TurnRequest {
+function mention(text: string, channel: string, root: string, audience: any[] = [actor, mate]): TurnRequest {
+  const publishMembers = audience.some((p) => p.type === "guest") ? undefined : audience;
+  const threadRef = `ch:${channel}:${root}`;
   return {
     surface: "slack",
     actor,
-    conversation: { kind: "channel", threadRef: `ch:${channel}:${root}`, channelRef: channel, audience: [actor, mate] },
+    conversation: { kind: "channel", threadRef, channelRef: channel, audience, publishMembers },
     deliveryTarget: `${channel}:${root}`,
     text,
     origin: { kind: "human" },
@@ -286,6 +288,9 @@ test("search source=slack with no connected login for the asker tells the agent 
     assert.match(reply, /self-connect|Connectors page/, "and points at the session-gated self-connect page");
     await built.app.turn({ ...mention("!search source=slack budget", "C33", "3300.1"), botActor: true });
     assert.match(await subToolResult(built, "C33:3300.1", "search"), /a Slack bot's turn cannot use it/);
+    const gm = mention("!search source=slack budget", "C34", "3400.1", [actor, { externalId: "G1", type: "guest" }]);
+    await built.app.turn(gm);
+    assert.match(await subToolResult(built, "C34:3400.1", "search"), /all-internal conversation/);
     assert.equal(liveSearches, 1);
   } finally {
     running = false;
@@ -346,7 +351,7 @@ test("external Slack accounts disable in-process surface-context and mirror read
     throw new Error("should not query internal surface");
   };
   const extPol = { companyDomains: ["a.co"], companyTeamIds: ["T1"], serviceCredentials: [] };
-  const mk = (surface: string, surfaceContext: any, account?: { id: string }, key = "partner") =>
+  const mk = (surface: string, surfaceContext: any, account?: { id: string }, key = "partner", extra?: any) =>
     createSurfaceToolDeps({
       tenant: { id: "t1" } as any,
       deps: {
@@ -369,14 +374,21 @@ test("external Slack accounts disable in-process surface-context and mirror read
       postProvenance: () => ({}) as any,
       postKeys: {} as any,
       spine: {} as any,
+      ...extra,
     })!;
   const deps = mk("slack", { pull: fail, searchLive: fail }, { id: "partner" });
   const defExt = mk("slack", { pull: fail, searchLive: fail }, undefined, "default");
+  const crossDest = { type: "slack", target: "C2:1", audienceScopeId: "channel:C2" };
+  const cross = mk("slack", { pull: fail, searchLive: fail }, undefined, "partner", { defaultDestination: crossDest });
   assert.equal((await deps.readThread!()).ok, false);
   assert.equal((await defExt.readThread!()).ok, false);
   assert.equal((await deps.whatsNew!()).ok, false);
   assert.equal((await deps.search!("q", { source: "slack" })).ok, false);
   assert.equal((await deps.search!("q", { source: "mirror" })).ok, false);
+  assert.deepEqual(
+    [(await cross.readThread!()).ok, (await cross.search!("q", { source: "mirror" })).ok],
+    [false, false],
+  );
   let pulled = 0;
   const nonSlack = mk("partner-chat", { pull: async () => (++pulled, { messages: [] }) }, { id: "partner" });
   assert.equal((await nonSlack.readThread!()).ok, true);

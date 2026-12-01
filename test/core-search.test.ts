@@ -102,11 +102,12 @@ test("POST /v1/search derives principals from capability and shared scopes fail 
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const token = async (members?: typeof principals, dm?: { botActor?: true }) =>
+  const token = async (members?: any, dm?: { botActor?: true; internalAudience?: boolean }) =>
     mintCapabilityToken(
       {
         actorId: principals[0]!.id,
-        scopeId: dm ? scopeId("personal", principals[0]!.id) : scopeId("channel", "C1"),
+        scopeId: !members && dm ? scopeId("personal", principals[0]!.id) : scopeId("channel", "C1"),
+        internalAudience: true,
         ...(members ? { members } : {}),
         ...dm,
         exp: Date.now() + CAPABILITY_TTL_MS,
@@ -132,6 +133,13 @@ test("POST /v1/search derives principals from capability and shared scopes fail 
     const missing = await post(await token());
     assert.equal(missing.status, 409);
     assert.equal(((await missing.json()) as { error: string }).error, "principal_set_unavailable");
+    const guest = { id: "guest@ext.test", type: "guest" as const };
+    for (const tok of [await token(principals, { internalAudience: false }), await token([principals[0]!, guest])]) {
+      const denied = await post(tok);
+      assert.deepEqual([denied.status, ((await denied.json()) as any).error], [403, "internal_audience_required"]);
+    }
+    const extHits = (await built.app.search({ query: "pelican", principals: [principals[0]!, guest] })).hits;
+    assert.equal(extHits.filter((hit) => hit.backend === "slack").length, 0);
 
     const events = (await built.auditLog.events(tenant)).filter((e) => e.action === "search.query");
     assert.equal(events.length, 1, "a fail-closed request runs no search and records none");
