@@ -28,7 +28,7 @@ import { answerWebContextRequest } from "./web-context.ts";
 import { availableRuntimeError, validateRuntimeChoice } from "./runtime-config.ts";
 import { assertCronRuntime } from "../cron/runtime.ts";
 import type { Cron } from "../triggers/types.ts";
-import { linkedChanges, withSharing } from "./app-cron-share.ts";
+import { linkedChanges, notifyLinkedCronPause, withSharing } from "./app-cron-share.ts";
 import { validateUserSchedule } from "../cron/schedule.ts";
 import { editableIn, SLACK } from "../surfaces/registry.ts";
 import { trialBeforeSave } from "../cron/script.ts";
@@ -69,6 +69,7 @@ export function createMessagingMethods(
   deps: AppDeps,
   h: AppHelpers,
   ambient: AmbientHelpers,
+  app: App,
 ): Pick<
   App,
   | "createCron"
@@ -230,9 +231,14 @@ export function createMessagingMethods(
       const edited = Object.keys(linked).length > 0;
       const forks = edited && before.sharedFrom !== undefined && before.forkedAt === undefined;
       const own = forks ? { ...patch, forkedAt: Date.now() } : patch;
-      const updated = edited
-        ? ((await deps.crons.updateLinked(id, own, linked))[0] ?? null)
-        : await deps.crons.update(id, own);
+      let updated: Cron | null;
+      if (edited) {
+        const [source, ...copies] = await deps.crons.updateLinked(id, own, linked);
+        updated = source ?? null;
+        if (copies.length) await notifyLinkedCronPause(deps, app, id, copies, by.actorId);
+      } else {
+        updated = await deps.crons.update(id, own);
+      }
       auditCron("cron_update", before, by);
       return updated;
     },

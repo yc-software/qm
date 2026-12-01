@@ -12,8 +12,11 @@ import { projectScopeId } from "../src/projects/project-store.ts";
 import { principalDestination } from "../src/reach/reach.ts";
 import { personalScope } from "../src/types.ts";
 
-test("a cron shared with a person becomes their paused linked copy until they edit it", async () => {
-  const { app } = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "cron-share-")) }));
+test("a cron shared with a person starts paused even from an org admin, and source edits pause un-forked copies", async () => {
+  const built = buildApp(
+    testConfig({ dataDir: mkdtempSync(join(tmpdir(), "cron-share-")), adminGrants: "U1:org_admin" }),
+  );
+  const { app } = built;
   const source = await app.createCron({
     ownerScopeId: personalScope("U1"),
     owner: "U1",
@@ -23,28 +26,93 @@ test("a cron shared with a person becomes their paused linked copy until they ed
     action: "weather in SF",
   });
 
-  const { copy } = await app.shareCron(testTenant, source.id, "U2", "U1");
+  const { copy } = await app.shareCron(source.id, "U2", "U1");
   assert.equal(copy.owner, "U2");
   assert.equal(copy.ownerScopeId, personalScope("U2"));
   assert.equal(copy.enabled, false);
   assert.equal(copy.destination?.type, "web");
-  const notice = (await app.pendingDeliveries("web")).find((d) => d.destination.target === copy.destination?.target);
-  assert.match(notice?.text ?? "", new RegExp(`turning cron ${copy.id} on`));
-  assert.equal((await app.shareCron(testTenant, source.id, "U2", "U1")).copy.id, copy.id);
+  const noticesFor = async (target: string | undefined) =>
+    (await app.pendingDeliveries("web")).filter((d) => d.destination.target === target);
+  assert.match((await noticesFor(copy.destination?.target))[0]?.text ?? "", new RegExp(`turning cron ${copy.id} on`));
+  assert.equal((await app.shareCron(source.id, "U2", "U1")).copy.id, copy.id);
 
-  await app.updateCron(source.id, { action: "weather in Oakland" }, { actorId: "U1" });
-  assert.equal((await app.getCron(copy.id))?.action, "weather in Oakland");
+  const directCopy = await built.crons.create({
+    ownerScopeId: personalScope("U4"),
+    owner: "U4",
+    createdBy: "U4",
+    schedule: { everyMs: 60_000 },
+    action: "direct",
+    enabled: true,
+    sharedFrom: source.id,
+  });
+  assert.equal(directCopy.enabled, false);
 
+  await app.updateCron(copy.id, { enabled: true }, { actorId: "U2" });
+  await app.updateCron(source.id, { enabled: false }, { actorId: "U1" });
+  assert.equal((await app.getCron(copy.id))?.enabled, true);
+
+  for (const [patch, check] of [
+    [{ action: "weather in Oakland" }, (c: typeof copy) => c.action === "weather in Oakland"],
+    [{ title: "Bay weather" }, (c: typeof copy) => c.title === "Bay weather"],
+    [{ schedule: { everyMs: 120_000 } }, (c: typeof copy) => c.schedule.everyMs === 120_000],
+    [
+      { runtime: { modelId: "claude-sonnet-5-5", effortLevel: "low" } },
+      (c: typeof copy) => c.runtime?.modelId === "claude-sonnet-5-5",
+    ],
+    [{ action: null, message: "Sunny today", runtime: null }, (c: typeof copy) => c.message === "Sunny today"],
+  ] as const) {
+    await app.updateCron(copy.id, { enabled: true }, { actorId: "U2" });
+    await app.updateCron(source.id, patch, { actorId: "U1" });
+    const after = (await app.getCron(copy.id))!;
+    assert.equal(after.enabled, false);
+    assert.ok(check(after));
+  }
+  const updateNotices = (await noticesFor(copy.destination?.target)).filter((d) =>
+    d.idempotencyKey.startsWith(`cron-linked-update:${copy.id}:`),
+  );
+  assert.equal(updateNotices.length, 5);
+  assert.match(updateNotices.at(-1)?.text ?? "", /paused until you review it/);
+
+  await app.updateCron(copy.id, { enabled: true }, { actorId: "U2" });
+  await built.crons.updateLinked(source.id, { message: "Forced" }, { message: "Forced", enabled: true });
+  assert.equal((await app.getCron(copy.id))?.enabled, false);
+
+  await app.updateCron(copy.id, { enabled: true }, { actorId: "U2" });
   await app.updateCron(copy.id, { title: "My weather" }, { actorId: "U2" });
-  await app.updateCron(source.id, { action: "weather in Berkeley" }, { actorId: "U1" });
+  await app.updateCron(source.id, { message: "weather in Berkeley" }, { actorId: "U1" });
   const forked = await app.getCron(copy.id);
   assert.ok(forked?.forkedAt);
-  assert.equal(forked.action, "weather in Oakland");
+  assert.equal(forked.enabled, true);
+  assert.equal(forked.message, "Forced");
   const { owned } = await app.listCronsForViewer("U1");
   assert.deepEqual(
-    owned.find((c) => c.id === source.id)?.copies?.map((c) => [c.owner, c.status, c.deliversTo]),
-    [["U2", "edited", "web"]],
+    owned
+      .find((c) => c.id === source.id)
+      ?.copies?.map((c) => [c.owner, c.status, c.deliversTo])
+      .toSorted((a, b) => String(a[0]).localeCompare(String(b[0]))),
+    [
+      ["U2", "edited", "web"],
+      ["U4", "paused", undefined],
+    ],
   );
+
+  await app.updateCron(directCopy.id, { archived: true }, { actorId: "U4" });
+  const failing = (await app.shareCron(source.id, "U5", "U1")).copy;
+  await app.updateCron(failing.id, { enabled: true }, { actorId: "U5" });
+  const enqueue = app.enqueueDelivery.bind(app);
+  app.enqueueDelivery = async (input) => {
+    if (input.idempotencyKey.startsWith(`cron-linked-update:${failing.id}:`)) throw new Error("delivery down");
+    return enqueue(input);
+  };
+  await app.updateCron(source.id, { message: "After archive" }, { actorId: "U1" });
+  assert.equal((await app.getCron(failing.id))?.enabled, false);
+  assert.equal(
+    (await app.pendingDeliveries("web")).some((d) =>
+      d.idempotencyKey.startsWith(`cron-linked-update:${directCopy.id}:`),
+    ),
+    false,
+  );
+  assert.ok((await built.errors.list(testTenant)).some((e) => e.code === "linked_pause_notice_failed"));
 });
 
 test("unsharing a cron detaches each copy and leaves it with its owner", async () => {
@@ -56,8 +124,8 @@ test("unsharing a cron detaches each copy and leaves it with its owner", async (
     schedule: { cron: "0 9 * * *", timezone: "America/Los_Angeles" },
     action: "weather in SF",
   });
-  const paused = (await app.shareCron(testTenant, source.id, "U2", "U1")).copy;
-  const accepted = (await app.shareCron(testTenant, source.id, "U3", "U1")).copy;
+  const paused = (await app.shareCron(source.id, "U2", "U1")).copy;
+  const accepted = (await app.shareCron(source.id, "U3", "U1")).copy;
   await app.updateCron(accepted.id, { enabled: true }, { actorId: "U3" });
 
   await app.unshareCron(source.id, "U2");
@@ -87,7 +155,7 @@ test("a copy of a project cron keeps its persona and project, and the persona's 
     action: "launch status",
   });
 
-  const { copy, note } = await app.shareCron(testTenant, source.id, "U2", "U1");
+  const { copy, note } = await app.shareCron(source.id, "U2", "U1");
   assert.match(note ?? "", /posts as the persona Ada: they now have read access/);
   assert.equal(await app.personas!.role("U2", personaId), "read");
   assert.deepEqual(await app.cronOrigin(copy), { personaId, project: { id: project.id, name: "Launch" } });

@@ -42,7 +42,7 @@ function fmtSharing(c: CronLike): string {
   if (c.sharedFrom)
     out += c.forkedAt
       ? `\n    shared copy of ${c.sharedFrom}${c.sharedBy ? ` (${c.sharedBy})` : ""}, since edited here: the original's edits no longer reach it`
-      : `\n    linked copy of ${c.sharedFrom}${c.sharedBy ? ` (${c.sharedBy})` : ""}: the original's edits reach it until it is edited here${c.enabled ? "" : "; paused until its owner turns it on"}`;
+      : `\n    linked copy of ${c.sharedFrom}${c.sharedBy ? ` (${c.sharedBy})` : ""}: source edits update and pause it until edited here${c.enabled ? "" : "; paused until its owner turns it on"}`;
   if (c.copies?.length) out += `\n    shared with: ${c.copies.map((k) => `${k.owner} (${k.status})`).join(", ")}`;
   return out;
 }

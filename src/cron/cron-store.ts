@@ -158,7 +158,7 @@ export function createCronStore(
       ]);
       return createDeduped(backing, contentId, (id) => ({
         ...buildTriggerBase(input, id, now),
-        enabled: input.enabled !== false,
+        enabled: input.sharedFrom ? false : input.enabled !== false,
         schedule,
         ...(nextFireAt !== undefined ? { nextFireAt } : {}),
         ...(title ? { title } : {}),
@@ -194,13 +194,20 @@ export function createCronStore(
       if (!before) return [];
       const own = cronFields(patch);
       assertCronRuntime({ ...before, ...own });
-      const copies = (await backing.select({ where: { field: "sharedFrom", anyOfFold: [id] } }))
-        .filter((c) => c.sharedFrom === id && !c.forkedAt)
-        .map((c) => c.id);
       const shared = cronFields(linked);
+      const hasShared = Object.keys(shared).length > 0;
+      const copies = hasShared
+        ? (await backing.select({ where: { field: "sharedFrom", anyOfFold: [id] } }))
+            .filter((c) => c.sharedFrom === id && !c.forkedAt)
+            .map((c) => c.id)
+        : [];
+      const copyPatch = { ...shared, enabled: false };
       return backing.mutateMany([
         { id, apply: (c) => ({ ...c!, ...own }) },
-        ...copies.map((copy) => ({ id: copy, apply: (c: Cron | null) => (c!.forkedAt ? c! : { ...c!, ...shared }) })),
+        ...copies.map((copy) => ({
+          id: copy,
+          apply: (c: Cron | null) => (c!.forkedAt || c!.sharedFrom !== id ? c! : { ...c!, ...copyPatch }),
+        })),
       ]);
     },
     delete: (id) => backing.delete(id),

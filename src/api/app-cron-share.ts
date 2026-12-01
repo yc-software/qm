@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { App, AppDeps, CronCopy, VisibleCron } from "./app-types.ts";
 import type { CronPatch } from "../cron/cron-store.ts";
@@ -7,6 +8,7 @@ import { principalDestination } from "../reach/reach.ts";
 import { samePerson } from "../directory/person.ts";
 import { projectIdFromGroupRef } from "../projects/project-store.ts";
 import { recordErrorInBinding } from "../admin/error-log.ts";
+import { errMessage, reportFailure, reportFailureAs } from "../util/errors.ts";
 
 const LINKED_FIELDS = ["runtime", "title", "action", "message", "schedule"] as const;
 
@@ -62,6 +64,52 @@ function scheduleText(s: CronSchedule): string {
   if (s.cron) return `\`${s.cron}\`${s.timezone ? ` (${s.timezone})` : ""}`;
   if (s.everyMs) return `every ${Math.max(1, Math.round(s.everyMs / 60_000))} min`;
   return "once";
+}
+
+function runtimeText(runtime: Cron["runtime"]): string {
+  if (!runtime) return "";
+  return ` on ${runtime.modelId}${runtime.effortLevel ? ` (${runtime.effortLevel})` : ""}`;
+}
+
+export async function notifyLinkedCronPause(
+  deps: Pick<AppDeps, "errors">,
+  app: Pick<App, "directoryMember" | "enqueueDelivery">,
+  sourceId: string,
+  copies: readonly Cron[],
+  editorId: string,
+): Promise<void> {
+  const affected = copies.filter((c) => !c.forkedAt && c.sharedFrom === sourceId && !c.archived);
+  if (!affected.length) return;
+  const editor =
+    (await app.directoryMember(editorId).catch(reportFailureAs("linked cron pause notice: editor lookup", null)))
+      ?.displayName ?? editorId;
+  await Promise.all(
+    affected.map(async (copy) => {
+      const title = copy.title ?? "Shared cron";
+      const what = copy.action ?? copy.message ?? "";
+      const body = what ? `\n> ${what}` : "";
+      const text = `${editor} updated their shared cron "${title}", so your copy ${copy.id} is paused until you review it. It would run as you, ${scheduleText(copy.schedule)}${runtimeText(copy.runtime)}.${body}\nTurn cron ${copy.id} on (patch enabled: true) to run it, or delete it.`;
+      const destination: Destination =
+        copy.destination?.type === "web"
+          ? { ...copy.destination, webTranscript: { kind: "reply" } }
+          : principalDestination(copy.owner, editorId);
+      try {
+        await app.enqueueDelivery({
+          destination,
+          text,
+          idempotencyKey: `cron-linked-update:${copy.id}:${randomUUID()}`,
+        });
+      } catch (e) {
+        reportFailure("linked cron pause notice", e);
+        recordErrorInBinding(deps.errors, {
+          category: "cron",
+          code: "linked_pause_notice_failed",
+          message: `failed to notify ${copy.owner} that linked cron ${copy.id} was paused: ${errMessage(e)}`,
+          scopeLabel: copy.ownerScopeId,
+        });
+      }
+    }),
+  );
 }
 
 export function createCronShareMethods(
@@ -148,7 +196,7 @@ export function createCronShareMethods(
       const copy = (await deps.crons.copiesOf(id)).find((c) => samePerson(c.owner, recipient));
       if (copy) await deps.crons.update(copy.id, { sharedFrom: null });
     },
-    async shareCron(tenant, id, recipient, by) {
+    async shareCron(id, recipient, by) {
       const source = await deps.crons.get(id);
       if (!source) throw new Error(`no cron ${id}`);
       if (source.script)
@@ -156,7 +204,6 @@ export function createCronShareMethods(
       const linkedTo = source.sharedFrom && !source.forkedAt ? source.sharedFrom : id;
       const existing = (await deps.crons.copiesOf(linkedTo)).find((c) => samePerson(c.owner, recipient));
       if (existing) return { copy: existing, existed: true };
-      const started = (await deps.admin?.adminStatusOf(tenant, { id: by, type: "internal" }))?.role === "org_admin";
       const ownerScopeId = scopeId("personal", recipient);
       const title = source.title ?? "Shared cron";
       const onChat = (await app.directoryMember(recipient)) !== null;
@@ -170,7 +217,7 @@ export function createCronShareMethods(
         createdBy: recipient,
         destination,
         schedule: source.schedule,
-        enabled: started,
+        enabled: false,
         sharedFrom: linkedTo,
         title,
         ...(source.action !== undefined ? { action: source.action } : {}),
@@ -183,10 +230,8 @@ export function createCronShareMethods(
       const { personaId } = await originOf(origin, ownerScopeId);
       const persona = await lendPersona(personaId, origin.ownerScopeId, recipient, by, sharer);
       const what = source.action ?? source.message ?? "";
-      const linked = `${persona?.toRecipient ? `${persona.toRecipient} ` : ""}It stays linked to ${sharer}'s cron, so their edits reach it until it is edited here; then it is a separate copy of its own.`;
-      const text = started
-        ? `${sharer} shared their cron "${title}" with you, and it is on: it runs as you, ${scheduleText(source.schedule)}, posting here.\n> ${what}\n${linked} To stop it, pause or delete cron ${copy.id}.`
-        : `${sharer} wants to share their cron "${title}" with you. It would run as you, ${scheduleText(source.schedule)}, posting here.\n> ${what}\nIt is in your crons, paused. Accept by turning cron ${copy.id} on (patch enabled: true); decline by deleting it. ${linked}`;
+      const linked = `${persona?.toRecipient ? `${persona.toRecipient} ` : ""}It stays linked to ${sharer}'s cron until it is edited here; their edits update and pause it until you turn it back on.`;
+      const text = `${sharer} wants to share their cron "${title}" with you. It would run as you, ${scheduleText(source.schedule)}${runtimeText(source.runtime)}, posting here.\n> ${what}\nIt is in your crons, paused. Accept by turning cron ${copy.id} on (patch enabled: true); decline by deleting it. ${linked}`;
       await app.enqueueDelivery({
         destination: home ? { ...destination, webTranscript: { kind: "reply" } } : principalDestination(recipient, by),
         text,
