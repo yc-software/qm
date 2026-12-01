@@ -4,7 +4,9 @@ import { likeContains } from "../persistence/like.ts";
 import type { ScopeId, Session } from "../types.ts";
 import type {
   Participant,
+  ParticipantFilter,
   ParticipantPage,
+  ParticipantPageExtras,
   ParticipantPageQuery,
   ParticipantScope,
   ReplyNotificationClaim,
@@ -44,6 +46,7 @@ export function createSessionParticipants(
   | "listByParticipant"
   | "participantScopes"
   | "listParticipantPage"
+  | "participantPageExtras"
   | "getForParticipant"
   | "updateParticipantView"
   | "listParticipants"
@@ -83,15 +86,15 @@ export function createSessionParticipants(
       lastActivityAt: r.last_activity == null ? null : Number(r.last_activity),
     }));
   };
-  const participantPage = async (principalId: string, query: ParticipantPageQuery): Promise<ParticipantPage> => {
+  const participantFilter = (principalId: string, query: ParticipantFilter) => {
     const params: unknown[] = [rosterIds(principalId)];
     const where: string[] = [samePerson("p.principal_id", "$1"), OWN_CHAT("s"), LISTED_SIDE_CHAT, HAS_CONTENT];
     const param = (value: unknown): string => {
       params.push(value);
       return `$${params.length}`;
     };
-    where.push(`COALESCE(p.archived, false) = ${param(query.archived === true)}`);
-    if (query.pinned !== undefined) where.push(`COALESCE(p.pinned, false) = ${param(query.pinned)}`);
+    where.push(query.archived === true ? "p.archived" : "NOT p.archived");
+    if (query.pinned !== undefined) where.push(query.pinned ? "p.pinned" : "NOT p.pinned");
     if (query.surface !== undefined) where.push(`s.surface = ${param(query.surface)}`);
     if (query.scopeId !== undefined) where.push(`s.scope_id = ${param(query.scopeId)}`);
     if (query.sessionIds !== undefined) where.push(`p.session_id = ANY(${param([...query.sessionIds])}::text[])`);
@@ -99,14 +102,24 @@ export function createSessionParticipants(
       const pattern = param(likeContains(query.titleQuery.trim()));
       where.push(`(COALESCE(p.title, s.title) ILIKE ${pattern} OR s.channel_name ILIKE ${pattern})`);
     }
+    return { params, where, param };
+  };
+  const FENCED_SESSION = "CROSS JOIN LATERAL (SELECT * FROM sessions WHERE id = p.session_id OFFSET 0) s";
+  const participantPage = async (principalId: string, query: ParticipantPageQuery): Promise<ParticipantPage> => {
+    const { params, where, param } = participantFilter(principalId, query);
     if (query.before)
       where.push(`(${USER_ACTIVITY}, s.id) < (${param(query.before.activity)}::bigint, ${param(query.before.id)})`);
     const limit = Math.max(1, Math.min(Math.floor(query.limit), 200));
+    const narrowedByParticipant =
+      query.archived === true ||
+      query.pinned === true ||
+      query.sessionIds !== undefined ||
+      Boolean(query.titleQuery?.trim());
     const page = await q(
       `SELECT s.id, ${USER_ACTIVITY} AS activity
          FROM participants p ${
-           query.scopeId === undefined
-             ? "CROSS JOIN LATERAL (SELECT * FROM sessions WHERE id = p.session_id OFFSET 0) s"
+           query.scopeId === undefined && narrowedByParticipant
+             ? FENCED_SESSION
              : "JOIN sessions s ON s.id = p.session_id"
          }
         WHERE ${where.join(" AND ")}
@@ -128,6 +141,24 @@ export function createSessionParticipants(
       next: more && last ? { activity: Number(last.activity), id: last.id as string } : null,
     };
   };
+  const participantPageExtras = async (
+    principalId: string,
+    query: Omit<ParticipantFilter, "archived" | "pinned">,
+  ): Promise<ParticipantPageExtras> => {
+    const { params, where } = participantFilter(principalId, { ...query, archived: true });
+    const [row] = await q(
+      `SELECT EXISTS (
+                SELECT 1 FROM participants p
+                 WHERE ${samePerson("p.principal_id", "$1")} AND p.pinned AND NOT p.archived
+              ) AS has_pinned,
+              EXISTS (
+                SELECT 1 FROM participants p ${FENCED_SESSION}
+                 WHERE ${where.join(" AND ")}
+              ) AS has_archived`,
+      params,
+    );
+    return { hasPinned: row?.has_pinned === true, hasArchived: row?.has_archived === true };
+  };
   const participantSession = async (sessionId: string, principalId: string): Promise<Session | null> => {
     const rows = await q(participantSessionsSql(" AND s.id = $2"), [rosterIds(principalId), sessionId]);
     return rows[0] ? rowToParticipantSession(rows[0]) : null;
@@ -137,6 +168,7 @@ export function createSessionParticipants(
     listByParticipant: participantSessions,
     participantScopes,
     listParticipantPage: participantPage,
+    participantPageExtras,
     getForParticipant: participantSession,
     async addParticipant(sessionId, principalId, title): Promise<void> {
       await q(

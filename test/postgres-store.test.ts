@@ -2541,4 +2541,11 @@ test("pg session pages apply every filter whether or not a scope narrows them", 
   assert.deepEqual(await ids({ archived: false, sessionIds: [gamma, theirs.id, child] }), [gamma]);
   assert.deepEqual(await ids({ archived: false, surface: "web", titleQuery: "alp" }), [alpha]);
   assert.deepEqual(await ids({ archived: false, scopeId: personal, titleQuery: "gam" }), [gamma]);
+
+  assert.deepEqual(await s.participantPageExtras(me, {}), { hasPinned: true, hasArchived: true });
+  assert.deepEqual(await s.participantPageExtras(me, { surface: "web" }), { hasPinned: true, hasArchived: false });
+  assert.deepEqual(await s.participantPageExtras(me, { scopeId: channel }), { hasPinned: true, hasArchived: true });
+  assert.deepEqual(await s.participantPageExtras(`${me}-other`, {}), { hasPinned: false, hasArchived: false });
+  await s.updateParticipantView(gamma, me, { archived: true });
+  assert.deepEqual(await s.participantPageExtras(me, { surface: "web" }), { hasPinned: false, hasArchived: true });
 });
