@@ -379,18 +379,19 @@ test("connecting from a sign-in link resumes the person's own conversation that 
     };
     const resumes = async (thread = threadRef) =>
       (await srv.built.runs.list({ threadRef: thread })).filter((run) => run.request.surface === "connect");
+    const posted = async () =>
+      (await srv.built.deliveries.pending("slack")).filter((d) => d.destination.target === "D1:1.0").length;
 
     await connect("U1", (await srv.built.sessions.getByThread(fire))!.id);
     await connect("U2");
     await connect("U1");
-    await settle(async () => (await resumes())[0]?.status === "done");
+    await settle(async () => (await posted()) === 2);
     const [resume, ...others] = await resumes();
     assert.equal(others.length, 0, "someone else finishing the link does not wake a conversation that is not theirs");
     assert.equal((await resumes(fire)).length, 0, "a link sent by a scheduled run does not resume that run's thread");
     assert.equal(resume!.request.actor.id, "U1");
     assert.match(resume!.request.text, /just finished signing in to Google/);
-    const posted = (await srv.built.deliveries.pending("slack")).filter((d) => d.destination.target === "D1:1.0");
-    assert.equal(posted.length, 2, "the agent's answer to the news is posted where the link was sent");
+    assert.equal(await posted(), 2, "the agent's answer to the news is posted where the link was sent");
   } finally {
     await srv.close();
   }
