@@ -1,5 +1,5 @@
 import { isSystemActor } from "../types.ts";
-import { AUTOMATION_SESSION_SURFACES } from "../sessions/session-rows.ts";
+import { AUTOMATION_SESSION_SURFACES } from "../../plugins/chassis/src/session-surfaces.ts";
 import { externalSlackRequestAllowed } from "../resolution/external-slack.ts";
 import { createPersonNames } from "../identity/person-names.ts";
 import { turnModelRefusal } from "./runtime-config.ts";
@@ -15,6 +15,8 @@ import {
 import { isUserItem } from "../sessions/items.ts";
 import type { Conversation, Principal, TurnOrigin, TurnRequest, TurnResult } from "../types.ts";
 import { conversationWriteAccess } from "./conversation-write-access.ts";
+import { conversationScope } from "../resolution/resolution-service.ts";
+import { unsharedAppRefusal } from "../personas/persona-service.ts";
 import {
   liveTurnOf,
   mayMeetLiveTurn,
@@ -347,12 +349,15 @@ export function createTurnMethods(
             }
           : {}),
         ...(req.ephemeral ? { ephemeral: true } : {}),
+        ...(req.fireAndForget ? { fireAndForget: true } : {}),
         ...(req.skipMemory ? { skipMemory: true } : {}),
         ...(req.memoryNotebookOnly ? { memoryNotebookOnly: true } : {}),
         ...(req.cronScript && origin.kind === "automation" ? { cronScript: req.cronScript } : {}),
         ...(req.cronScriptTrial && origin.kind === "automation" ? { cronScriptTrial: true } : {}),
         ...(req.infrequentCron && origin.kind === "automation" ? { infrequentCron: true } : {}),
-        ...(req.personaId && origin.kind === "automation" && req.surface === "cron"
+        ...(req.personaId &&
+        ((origin.kind === "automation" && req.surface === "cron") ||
+          (req.surface === "slack" && req.surfaceOrigin?.author.account === `persona:${req.personaId}`))
           ? { personaId: req.personaId }
           : {}),
         ...(req.botActor ? { botActor: true } : {}),
@@ -455,6 +460,10 @@ export function createTurnMethods(
         routed: Boolean(req.approval || req.spawned || replay),
         ...(req.botActor ? { bot: true } : {}),
       };
+      const notShared = approvedRequest
+        ? undefined
+        : await unsharedAppRefusal(deps.personas, input, actor.id, conversationScope(req.conversation, actor.id));
+      if (notShared && !stopsLiveWork(incoming)) return notShared;
       let botTurn: Run | undefined;
       if (deps.signals && !queuedBefore && mayMeetLiveTurn(incoming)) {
         const ambientRef =
@@ -522,6 +531,7 @@ export function createTurnMethods(
           };
         }
       }
+      if (notShared) return notShared;
       const sealed = await sealedByApproval();
       if (sealed) return sealed;
       if (spineRouted) {
@@ -595,7 +605,12 @@ export function createTurnMethods(
         const session = await deps.sessions.get(record.sessionId);
         if (!session || !(await approvalVisibleToViewer(session, viewer, record))) return null;
       }
-      const { call: _call, ...view } = record;
+      const {
+        call: _call,
+        classifiedAttachments: _classifiedAttachments,
+        allowedInputBy: _allowedInputBy,
+        ...view
+      } = record;
       return { requestId, ...view, ...executesOnApprove(record) };
     },
 

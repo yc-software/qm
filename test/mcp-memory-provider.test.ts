@@ -124,7 +124,7 @@ test(
 
 test("a brain that refuses a member's tool list offers them none, and one that fails it leaves a lookup nothing to check", async (t) => {
   t.mock.method(console, "error", () => {});
-  let failure = new McpCallError("mcp tools/list failed", { code: "actor_not_attested", answered: true });
+  let failure = new McpCallError("mcp tools/list failed", { code: "actor_not_attested" });
   let asked = 0;
   const provider = createMcpMemoryProvider({
     read: {

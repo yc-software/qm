@@ -11,6 +11,7 @@ import {
   Brain,
   CalendarDays,
   ChevronDown,
+  ChevronsUp,
   Clock,
   Files,
   Folder,
@@ -46,6 +47,7 @@ import {
   fetchSessionRow,
 } from "./core-bridge";
 import { seedRuntimeConfig } from "./runtime-config-store";
+import { appEditThreadRef } from "../../chassis/src/app-edit";
 import { errMessage, swallow, swallowAs } from "../../chassis/src/errors";
 import { brandMark, brandName, closeFormMenus, toggleFormMenu } from "./ui";
 import { desktopHistoryNav } from "./desktop-history";
@@ -58,7 +60,9 @@ import { allConversations, ensureDeliveryStream, mainConversation, onExitCanvas 
 import { reloadIntoServedRelease } from "./stale-release";
 import { notificationPrompt, onNotificationStateChange, startNotifications } from "./notifications";
 import { clearAllDrafts, newChatDraftKey, saveDraft, storedDraft } from "./drafts";
-import { deepLinkPath, isPlainLeftClick, parseDeepLink, sessionLinkTarget, UI_BASE } from "./deep-link";
+import { FIRE_AND_FORGET } from "./fire-and-forget";
+import { closeQuickFire, openQuickFire, quickFireOpen, quickFireShown, trackQuickFireKey } from "./quick-fire";
+import { deepLinkPath, fileLinkTarget, isPlainLeftClick, parseDeepLink, sessionLinkTarget, UI_BASE } from "./deep-link";
 import {
   adoptRemoteSplit,
   beginPaneKindDrag,
@@ -107,7 +111,7 @@ import {
   routePersonasHistory,
 } from "./personas";
 import { onCustomEmojiLoaded, projectIconTpl } from "./project-icon";
-import { openFileById, renderFiles } from "./files";
+import { openFileById, openFileLink, renderFiles } from "./files";
 import { setScopedSession } from "./session-scope";
 import { openChatSearch } from "./search";
 import { openSessionAtMessage, showLinkedSession } from "./open-message";
@@ -116,7 +120,8 @@ import { attachTooltip, hideTooltip, tip } from "./tooltip";
 import { clearConnectorNotice, noteConnectorResult, renderConnectors, resetKeychainState } from "./connectors";
 import { openAppById, renderApps } from "./apps-page";
 import { renderMemory, resetMemoryState } from "./memory";
-import { renderCalendar } from "./calendar";
+import { openPinnedApp, pinnedAppTarget, renderPinnedApp } from "./pinned-app";
+import { onPinsChange, pinDropHandlers, pinnedAppsEnabled, pinnedRows, pinsState, refreshPins } from "./app-pins";
 import {
   inboxOpenCount,
   refreshInbox,
@@ -127,6 +132,7 @@ import {
 } from "./inbox";
 import { openSkillById, renderSkills, resetActiveSkill, routeSkillsHistory } from "./skills";
 import { watchAppAnnotations } from "./app-annotations";
+import { watchAppPage } from "./app-page";
 import { applyTheme, renderSettings, loadOpenNewChat, watchSystemTheme } from "./settings";
 import { contextsState, ensureContexts, renderContexts, resetContextsState, resolveProjectScope } from "./contexts";
 import { appState, can, canView, isView, type AuthMode, type Me, type View } from "./shell-state";
@@ -171,6 +177,15 @@ function startHiddenChatFromMenu(): void {
   startTemporaryChat();
 }
 
+trackQuickFireKey(renderSidebarTop);
+
+function startFireAndForgetFromMenu(): void {
+  closeFormMenus();
+  closeSidebarOnNarrowView();
+  hideTooltip();
+  startNewChat()?.armFireAndForget();
+}
+
 function startPersonaChatFromMenu(personaId: string): void {
   closeFormMenus();
   closeSidebarOnNarrowView();
@@ -205,7 +220,13 @@ export function syncUrlFromState(sessionOverride?: string | null, historyMode: "
   const fromState =
     sessionOverride !== undefined ? sessionOverride : (chatState.sessionId ?? chatState.rememberedSessionId);
   const sessionId = splitState.active ? singlePaneSessionId() : fromState;
-  let next = deepLinkPath(UI_BASE, appState.currentView, sessionId, contextsState.selected);
+  let next = deepLinkPath(
+    UI_BASE,
+    appState.currentView,
+    sessionId,
+    contextsState.selected,
+    appState.currentView === "app" ? pinnedAppTarget() : null,
+  );
   const linked = parseDeepLink(UI_BASE, location.pathname, location.search);
   if (appState.currentView === "settings" && linked.view === "settings") return;
   const seq = messageLinkSeq(location.search);
@@ -217,6 +238,7 @@ export function syncUrlFromState(sessionOverride?: string | null, historyMode: "
 
 function openViewAt(view: View, item: string | null, historyMode: "push" | "replace"): void {
   if (view === "apps" && item) openAppById(item);
+  if (view === "app" && item) openPinnedApp(item);
   if (view === "crons" && item) openCronById(item);
   if (view === "webhooks" && item) openWebhookById(item);
   if (view === "skills" && item) openSkillById(item);
@@ -673,15 +695,15 @@ export function renderSidebarTop(): void {
     >
       ${icon(glyph, 17)}<span>${label}</span>
     </a>`;
-  const actionRow = (glyph: IconNode, label: string, run: () => void) =>
+  const actionRow = (glyph: IconNode, label: string, run: (event: MouseEvent) => void, active = false) =>
     html`<button
-      class="navrow"
+      class="navrow ${active ? "active" : ""}"
       type="button"
       aria-label=${label}
       ${tip(sidebarOpen ? "" : label)}
-      @click=${() => {
+      @click=${(event: MouseEvent) => {
         closeSidebarOnNarrowView();
-        run();
+        run(event);
       }}
     >
       ${icon(glyph, 17)}<span>${label}</span>
@@ -691,8 +713,23 @@ export function renderSidebarTop(): void {
   const projects = contextsState.list.filter((c) => Boolean(c.project));
   render(
     html`
-      <nav class="nav quick-nav" @click=${onNavClick}>
-        ${can("inbox") ? html`${inboxNavRow()} ${navRow("calendar", ICON.calendar, "Calendar")}` : nothing}
+      <nav
+        class="nav quick-nav ${pinsState.dropActive ? "pin-drop-active" : ""}"
+        @click=${onNavClick}
+        @dragover=${pinDrop.dragover}
+        @dragleave=${pinDrop.dragleave}
+        @drop=${pinDrop.drop}
+      >
+        ${can("inbox") ? inboxNavRow() : nothing}
+        ${
+          pinnedAppsEnabled()
+            ? pinnedRows({
+                activeId: appState.currentView === "app" ? pinnedAppTarget() : null,
+                collapsed: !sidebarOpen,
+              })
+            : nothing
+        }
+        ${can("inbox") && !pinnedAppsEnabled() ? navRow("calendar", ICON.calendar, "Calendar") : nothing}
         ${actionRow(Search, "Search", () => {
           hideTooltip();
           openChatSearch();
@@ -704,11 +741,19 @@ export function renderSidebarTop(): void {
         })}
       </nav>
       <div class="nav new-chat-nav menu-control form-menu-control" data-align="right" data-drop="down">
-        ${actionRow(ICON.newChat, newChatLabel, () => {
-          closeFormMenus();
-          hideTooltip();
-          startNewChat();
-        })}
+        ${actionRow(
+          quickFireShown() ? ChevronsUp : ICON.newChat,
+          quickFireShown() ? FIRE_AND_FORGET : newChatLabel,
+          (event) => {
+            closeFormMenus();
+            hideTooltip();
+            if (can("fire_and_forget") && (event.metaKey || event.ctrlKey))
+              return openQuickFire(event.currentTarget as HTMLElement, renderSidebarTop);
+            closeQuickFire();
+            startNewChat();
+          },
+          quickFireOpen(),
+        )}
         <button
           class="navrow menu-button new-chat-menu-btn"
           type="button"
@@ -729,6 +774,14 @@ export function renderSidebarTop(): void {
             <span class="new-chat-menu-icon" aria-hidden="true">${icon(Ghost, 15)}</span>
             <span class="menu-option-copy"><span class="menu-option-label">Hidden chat</span></span>
           </button>
+          ${
+            can("fire_and_forget")
+              ? html`<button class="menu-option" type="button" role="menuitem" @click=${startFireAndForgetFromMenu}>
+                  <span class="new-chat-menu-icon" aria-hidden="true">${icon(ChevronsUp, 15)}</span>
+                  <span class="menu-option-copy"><span class="menu-option-label">${FIRE_AND_FORGET}</span></span>
+                </button>`
+              : nothing
+          }
           ${
             personas.length
               ? html`
@@ -806,8 +859,21 @@ export function syncDocumentTitle(): void {
   );
 }
 
+const pinDrop = pinDropHandlers();
+onPinsChange(renderSidebarTop);
+
 function onNavClick(e: Event): void {
   const target = e.target as Element | null;
+  const pinRow = target?.closest<HTMLAnchorElement>(".navrow[data-pin]");
+  if (pinRow?.dataset.pin) {
+    if (e instanceof MouseEvent && !isPlainLeftClick(e)) return;
+    e.preventDefault();
+    setScopedSession(null);
+    openPinnedApp(pinRow.dataset.pin);
+    switchView("app");
+    closeSidebarOnNarrowView();
+    return;
+  }
   const row = target?.closest<HTMLAnchorElement>(".navrow[data-view]");
   const view = row?.dataset.view;
   if (!isView(view)) return;
@@ -866,8 +932,9 @@ function showView(v: View): void {
     case "inbox":
       void renderInbox();
       break;
+    case "app":
     case "calendar":
-      renderCalendar();
+      renderPinnedApp();
       break;
     case "webhooks":
       void renderWebhooksPage();
@@ -936,8 +1003,9 @@ function refreshActiveView(v: View): void {
     case "inbox":
       void renderInbox();
       break;
+    case "app":
     case "calendar":
-      renderCalendar();
+      renderPinnedApp();
       break;
     case "contexts":
       void renderContexts();
@@ -1143,6 +1211,7 @@ window.addEventListener("online", reloadIntoServedRelease);
 
 window.addEventListener("focus", () => {
   if (!appState.me || reloadIntoServedRelease()) return;
+  void refreshPins();
   if (appState.currentView === "contexts") void renderContexts();
   else if (appState.currentView === "chats") {
     void refreshSessions({ silent: true, refreshContexts: true });
@@ -1159,7 +1228,7 @@ function warmDeferredChunks(): void {
 
 async function openAppEditChat(slug: string): Promise<void> {
   const user = appState.me?.user ?? "anon";
-  const threadRef = `web:${user}:app-edit:${slug}`;
+  const threadRef = appEditThreadRef(user, slug);
   if (storedDraft(threadRef) === `Update my deployed app "${slug}": `) saveDraft(threadRef, "");
   const existing =
     sessionsState.list.find((s) => s.threadRef === threadRef) ??
@@ -1185,6 +1254,12 @@ document.addEventListener("click", (e) => {
   if (!shellMounted || e.defaultPrevented || !isPlainLeftClick(e)) return;
   const anchor = e.composedPath().find((node): node is HTMLAnchorElement => node instanceof HTMLAnchorElement);
   if (!anchor?.href || anchor.hasAttribute("download")) return;
+  const file = fileLinkTarget(anchor.href, location.origin, UI_BASE);
+  if (file) {
+    e.preventDefault();
+    openFileLink(file, anchor.href);
+    return;
+  }
   const target = sessionLinkTarget(anchor.href, location.origin, UI_BASE);
   if (!target) return;
   e.preventDefault();
@@ -1257,6 +1332,7 @@ export async function boot(): Promise<void> {
   void initializeBrowserErrors(appState.me);
   void initializeAnalytics(appState.me, isView(wanted) && canView(wanted) ? wanted : "chats");
   void ensureContexts();
+  void refreshPins();
   void loadPersonas().then(() => {
     notifyPanesChanged();
     for (const conversation of allConversations()) conversation.redraw();
@@ -1337,7 +1413,7 @@ export async function boot(): Promise<void> {
         params.get("scope") ?? (wantedItem ? resolveProjectScope(await ensureContexts(), wantedItem) : null);
       if (scope) contextsState.selected = scope;
     }
-    const linkedFile = wanted === "files" ? params.get("file") : null;
+    const linkedFile = fileLinkTarget(location.href, location.origin, UI_BASE);
     if (linkedFile) openFileById(linkedFile);
     openViewAt(wanted as View, wantedItem, "push");
     return;
@@ -1364,10 +1440,12 @@ export async function boot(): Promise<void> {
     const slug = (params.get("slug") ?? "").toLowerCase();
     if (/^[a-z0-9-]{1,63}$/.test(slug)) {
       await openAppEditChat(slug);
-      if (params.get("embed") === "1")
+      if (params.get("embed") === "1") {
+        watchAppPage(slug);
         watchAppAnnotations(slug, (text, files, id, remove) =>
           mainConversation().composer.addAnnotations(text, files, id, remove),
         );
+      }
       return;
     }
     showMainEmpty("This edit link is missing a valid app name.");

@@ -77,7 +77,7 @@ const FAMILIES: AgentApiFamily[] = [
   {
     when: (view) => view.personasEnabled,
     guidance:
-      "Personas are reusable agents (instructions, skills, notes, credentials) living in a persona:<id> scope; people hold owner, write or read on them through people (personal:), teams (team:), the org (org:) or Slack channels (channel:, read only, usable only in that channel). Writers edit instructions with PATCH and add a skill by creating it with scopeId persona:<id> on POST /v1/skills or moving one in with the skills tool; only owners share, attach credentials or delete. Writers set its default model (new conversations wearing it start on it) with PUT /v1/runtime-config and scopeId persona:<id>. Use the persona-fork skill to copy one.",
+      "Personas are reusable agents (instructions, skills, notes, credentials) living in a persona:<id> scope; people hold owner, write or read on them through people (personal:), teams (team:), the org (org:) or Slack channels (channel:, read only, for that channel's conversations and its current members anywhere). Writers edit instructions with PATCH and add a skill by creating it with scopeId persona:<id> on POST /v1/skills or moving one in with the skills tool; only owners share, attach credentials or delete. Writers set its default model (new conversations wearing it start on it) with PUT /v1/runtime-config and scopeId persona:<id>. Use the persona-fork skill to copy one.",
     routes: [
       { method: "GET", path: "/v1/personas", summary: "personas you hold a role on, with your role" },
       {
@@ -135,7 +135,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/personas/:id/slack/create",
         summary:
-          "{configToken?,refreshToken?,orgDeploy?} creates a dedicated HTTP-Events Slack app via Slack's App Manifest API (uses saved org config token if omitted) and returns oauthAuthorizeUrl for one-click install (org admin or persona owner)",
+          "{configToken?,refreshToken?,orgDeploy?} creates a dedicated HTTP-Events Slack app via Slack's App Manifest API (uses saved org config token if omitted), automatically applies the persona's custom/image icon via apps.icon.set if set, and returns oauthAuthorizeUrl for one-click install (org admin or persona owner)",
       },
       {
         method: "PUT",
@@ -428,6 +428,17 @@ const FAMILIES: AgentApiFamily[] = [
     ],
   },
   {
+    when: (v) => carriesPersonAuthority(v.claims),
+    routes: [
+      {
+        method: "DELETE",
+        path: "/v1/conversations/:id",
+        summary:
+          "delete one of the asking person's own personal conversations for good: its transcript, runs, pins, subagent sessions and side chats. Raises an approval card naming it. Memory, files, messages already sent elsewhere, forks and side chats opened as their own session stay; scheduled or background work that posts there starts a fresh conversation. 404 unless it is in their personal context; 409 while a turn runs or is queued there, including the conversation making the request",
+      },
+    ],
+  },
+  {
     guidance:
       "These show the ASKING PERSON's file library across every context they can reach. A file outside their visibility returns 404 without revealing whether it exists.",
     routes: [
@@ -525,6 +536,18 @@ const FAMILIES: AgentApiFamily[] = [
       },
       {
         method: "POST",
+        path: "/v1/apps/:id/thumbnail",
+        summary:
+          "set or replace the Apps-page card thumbnail of an app you manage, without publishing — body {thumbnail}: self-contained HTML for a 360x220 frame, no scripts or external resources (the publish skill has the rules)",
+      },
+      {
+        method: "GET",
+        path: "/v1/apps/:id/thumbnail",
+        summary:
+          "the thumbnail document of an app you can reach, as its card frames it; 404 when it has none (GET /v1/apps rows carry thumbnailAt when one is stored)",
+      },
+      {
+        method: "POST",
         path: "/v1/apps/:id/connectors",
         summary:
           "publisher only, after they ask: lend an app they published their connected apps — body {connectors:[hosts]}; [] withdraws; broker use is in the publish skill",
@@ -538,6 +561,18 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/apps/:id/restore",
         summary: "restore an archived app you manage by reapplying its current saved version",
+      },
+      {
+        method: "GET",
+        path: "/v1/app-pins",
+        summary:
+          "the asking person's pinned sidebar apps (web, pinned_apps flag) — {limit, pins:[{id, title, state: ok|archived|no_access|seed_pending}]}",
+      },
+      {
+        method: "PUT|DELETE",
+        path: "/v1/app-pins/:id",
+        summary:
+          "pin an app to (PUT) or unpin it from (DELETE) the asking person's own web sidebar, never anyone else's; 409 pin_limit lists the current pins — ask which to unpin, never swap one out yourself",
       },
     ],
   },
@@ -900,7 +935,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "GET",
         path: "/v1/admin/sessions?scope=",
         summary:
-          "conversation metadata; /v1/admin/sessions/:id for a transcript and /:id/llm for captured prompts (DM or effective Open sharing)",
+          "conversation metadata; /v1/admin/sessions/:id for a transcript, /:id/llm for captured prompts, and PUT /:id/persona ({personaId|null}) to set or clear a session's persona (DM or effective Open sharing)",
       },
       {
         method: "GET",

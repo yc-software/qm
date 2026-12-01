@@ -97,7 +97,7 @@ export const MODEL_REGISTRY: readonly ModelEntry[] = [
       maxTokens: 128_000,
     },
   },
-  { id: "claude-opus-4-8", name: "Claude Opus 4.8", fastMode: true, base: true },
+  { id: "claude-opus-4-8", name: "Claude Opus 4.8", fastMode: false, base: true },
   {
     id: "claude-sonnet-5-5",
     name: "Claude Sonnet 5.5",

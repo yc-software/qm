@@ -11,6 +11,7 @@ import { declineUnreachableApproval } from "../core/approval-requester.ts";
 import { tenantListeners } from "../tenants/cache.ts";
 import { adminCronHistoryUrl } from "../util/admin-links.ts";
 import { randomUUID } from "node:crypto";
+import { surfaceFiredSession } from "../sessions/session-syscalls.ts";
 import {
   reachEnqueue,
   withSlackUnfurlOption,
@@ -216,7 +217,13 @@ export function createMessagingMethods(
     async updateCron(id, patch, by, trial) {
       const before = await deps.crons.get(id);
       if (!before) return null;
-      if (patch.runtime !== undefined) await validateRuntime({ ...before, ...patch });
+      if (patch.runtime !== undefined)
+        await validateRuntime({
+          ...before,
+          ...patch,
+          action: patch.action === undefined ? before.action : (patch.action ?? undefined),
+          message: patch.message === undefined ? before.message : (patch.message ?? undefined),
+        });
       if (patch.schedule) validateUserSchedule(patch.schedule);
       await trialBeforeSave(patch.script, patch.schedule, trial);
       const linked = linkedChanges(before, patch);
@@ -605,6 +612,8 @@ export function createMessagingMethods(
         }
         baseDestination = withThread(baseDestination, input.threadTs);
       }
+      if (input.sessionId && extra.recipient)
+        await surfaceFiredSession(deps.sessions, input.sessionId, extra.recipient.principalId);
       const sender = await deps.directory.get(input.senderId).catch(() => null);
       const { persona, project } = input.currentDestination ?? {};
       if (!input.react && !input.delete)

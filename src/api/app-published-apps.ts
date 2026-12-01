@@ -4,6 +4,7 @@ import { appShareScope } from "../deploy/email-access.ts";
 import { errMessage } from "../util/errors.ts";
 import { DeployAccessError, type Reach } from "../deploy/deploy-service.ts";
 import { mintDeployGitAccess } from "../deploy/access-token.ts";
+import { ensureSeededApp } from "../deploy/seeded-apps.ts";
 
 import type { Tenant } from "../tenants/context.ts";
 import type { App, AppDeps, ViewerApp } from "./app-types.ts";
@@ -38,8 +39,11 @@ export function createAppMethods(
   | "setAppDisplayName"
   | "setAppAlwaysOn"
   | "setAppEmbedAncestors"
+  | "setAppThumbnail"
+  | "appThumbnail"
   | "setAppPublic"
   | "setAppConnectors"
+  | "ensureSeededApp"
   | "maintainApps"
   | "publishDueLiveEdits"
   | "appLiveEdit"
@@ -191,11 +195,25 @@ export function createAppMethods(
     setAppEmbedAncestors(id, embedAncestors) {
       return deps.deploy.setAppEmbedAncestors(id, embedAncestors);
     },
+    setAppThumbnail(id, thumbnail, actor) {
+      return deps.deploy.setAppThumbnail(id, thumbnail, actor);
+    },
+    appThumbnail(id) {
+      return deps.deploy.appThumbnail(id);
+    },
     setAppPublic(idOrName, isPublic, actor) {
       return deps.deploy.setAppPublic(idOrName, isPublic, actor);
     },
     setAppConnectors(idOrName, connectors, actor) {
       return deps.deploy.setAppConnectors(idOrName, connectors, actor);
+    },
+    ensureSeededApp(person, seed, opts) {
+      return ensureSeededApp(
+        { deploy: deps.deploy, lock: deps.advisoryLock, publicWebUrl: deps.publicWebUrl },
+        person,
+        seed,
+        opts,
+      );
     },
     maintainApps() {
       return deps.deploy.maintainApps();

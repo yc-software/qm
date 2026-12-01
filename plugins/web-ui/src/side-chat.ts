@@ -19,7 +19,7 @@ import {
   type AssistantWork,
   type CoreSession,
 } from "./core-bridge";
-import { createConversation, disposeConversation, ensureDeliveryStream } from "./conversations";
+import { createConversation, disposeConversation, ensureDeliveryStream, escapePane } from "./conversations";
 import { openSession, openSessionInto, refreshSessions, workingMark } from "./sessions";
 import { markWorking } from "./session-list";
 import { liveWorkDuration } from "./live-work-duration";
@@ -221,14 +221,6 @@ export function createSideChatController(ctx: ConvCtx) {
     if (!pendingDraft.trim()) return;
     sendOnOpen = true;
     redraw();
-  }
-
-  function panelKeydown(event: KeyboardEvent) {
-    if (event.key !== "Escape" || event.defaultPrevented) return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (conversation?.composer.closeMenus()) conversation.drawActiveChat();
-    else dismiss();
   }
 
   async function loadPreview(session: CoreSession) {
@@ -468,6 +460,7 @@ export function createSideChatController(ctx: ConvCtx) {
       {
         pane: true,
         ownsUrl: false,
+        outsideChats: ctx.outsideChats,
         container: panelHost,
         claimContainer: panelHost,
         visible: () => Boolean(panelHost()?.isConnected),
@@ -760,7 +753,7 @@ export function createSideChatController(ctx: ConvCtx) {
               class="side-chat-panel ${maximized ? "maximized" : ""}"
               id=${panelId}
               aria-label="Side chat"
-              @keydown=${panelKeydown}
+              @keydown=${(event: KeyboardEvent) => escapePane(event, conversation, dismiss)}
             >
               <header class="side-chat-header">
                 <button

@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { composeSoul, createResolutionService } from "../src/resolution/resolution-service.ts";
+import { egressDecision } from "../src/resolution/egress-policy.ts";
+import { egressClaimAllowingControlPlane } from "../src/core/orchestrator/turn-helpers.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
 import { scopeId, type Conversation, type Principal } from "../src/types.ts";
 import type { PersistedEgressPolicy, PersistedSoul } from "../src/resolution/config-store.ts";
@@ -173,4 +175,29 @@ test("external audiences receive no organization or scope policy", async () => {
   );
   const conversation: Conversation = { kind: "channel", channelRef: "C1", threadRef: "C1:t", audience: [actor] };
   assert.equal((await resolution.resolve(tenant, conversation, actor, true, false)).systemPrompt, "");
+});
+
+test("multi-user resolution narrows egress and fails closed on disjoint allowlists", async () => {
+  const config = testConfigStore("default-org");
+  const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
+  const res = createResolutionService("default-org", config, acl);
+  const conv: Conversation = {
+    kind: "channel",
+    channelRef: "C1",
+    threadRef: "C1:t1",
+    audience: [actor, { id: "U2", type: "internal" }],
+  };
+  await config.setEgress(scopeId("personal", "U1"), {
+    allowedHosts: ["api.internal.example"],
+    denyPrivateNetworks: true,
+  });
+  const mixed = (await res.resolve(tenant, conv, actor, false, false)).egress;
+  assert.equal(egressDecision("example.com", mixed).allow, false);
+  assert.equal(egressClaimAllowingControlPlane(mixed, "https://core.example.com", false)!.denyPrivateNetworks, true);
+  await config.setEgress(scopeId("personal", "U2"), { allowedHosts: ["github.com"] });
+  const closed = (await res.resolve(tenant, conv, actor, false, false)).egress;
+  const claim = egressClaimAllowingControlPlane(closed, "https://core.example.com", false)!;
+  assert.deepEqual(claim.allowedHosts, ["core.example.com"]);
+  assert.equal(egressDecision("core.example.com", claim).allow, true);
+  assert.equal(egressDecision("example.com", claim).allow, false);
 });
