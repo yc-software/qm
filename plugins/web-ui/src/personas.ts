@@ -36,6 +36,7 @@ import { isTouch } from "./viewport";
 import { deepLinkPath, parseDeepLink, UI_BASE } from "./deep-link";
 import { renderSidebarTop, switchView } from "./shell";
 import { openProjectIconPicker, projectIconTpl } from "./project-icon";
+import { openShare } from "./share-dialog";
 import { contextModelSection, loadContextModel, resetContextModel } from "./context-model";
 import { loadPersonaSlack, personaSlackSection, resetPersonaSlack } from "./persona-slack";
 import { can } from "./shell-state";
@@ -350,10 +351,33 @@ function rowAction(label: string, glyph: Parameters<typeof icon>[0], run: () => 
   </button>`;
 }
 
+function personaOwnerScope(persona: PersonaView): string {
+  const detail = persona as Partial<PersonaDetail>;
+  const ownerGrant = detail.access?.find((g) => g.role === "owner");
+  if (ownerGrant) return ownerGrant.scopeId;
+  if (persona.createdBy) return `personal:${persona.createdBy}`;
+  return appState.me?.personalScope ?? "";
+}
+
 function personaActions(persona: PersonaView): TemplateResult {
   return html`
     ${rowAction("Fork", GitFork, () => forkPersona(persona))}
-    ${canSharePersona(persona.role) ? rowAction("Share", Share2, () => void openGranteePicker(persona.id, "people")) : nothing}
+    ${
+      canSharePersona(persona.role)
+        ? rowAction("Share", Share2, () => {
+            void openShare(
+              { type: "bot", id: persona.id, title: persona.name, owner: personaOwnerScope(persona) },
+              {
+                onChange: () => {
+                  const host = appState.mainEl?.firstElementChild as HTMLElement | null;
+                  if (host?.dataset.persona === persona.id)
+                    void openPersona(persona.id, "", { manage: host.dataset.mode === "manage" });
+                },
+              },
+            );
+          })
+        : nothing
+    }
   `;
 }
 
@@ -834,6 +858,9 @@ async function openCredentialPicker(persona: PersonaDetail, reload: (flash: stri
   dialog.addEventListener("cancel", (event) => {
     event.preventDefault();
     close();
+  });
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog) close();
   });
   let credentials: OwnCredential[] | null = null;
   let error = "";

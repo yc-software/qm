@@ -986,3 +986,8 @@ textarea.bot-inline-instructions:focus {
     flex-wrap: wrap;
   }
 }
+
+.persona-picker-list .permission-note {
+  margin: 0;
+  padding: 12px 14px;
+}
