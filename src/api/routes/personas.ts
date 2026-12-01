@@ -90,8 +90,7 @@ async function viewerCrons(ctx: ApiCtx, principalId: string): Promise<Cron[]> {
 
 async function personaCrons(ctx: ApiCtx, crons: readonly Cron[], personaId: string, pinned: Set<string>) {
   const refsOf = (c: Cron) => [...new Set([c.destination?.target, c.sessionRef])].filter((ref) => ref !== undefined);
-  const personaThreads =
-    await ctx.deps.sessions.threadsWithPersona(personaId, [...new Set(crons.flatMap(refsOf))]);
+  const personaThreads = await ctx.deps.sessions.threadsWithPersona(personaId, [...new Set(crons.flatMap(refsOf))]);
   const mine = crons.filter(
     (c) =>
       c.ownerScopeId === scopeId("persona", personaId) ||

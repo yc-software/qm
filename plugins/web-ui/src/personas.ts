@@ -309,11 +309,11 @@ function drawPersonasPage(): void {
   const rows = notice ? [html`<div class="action-notice" role="alert">${notice}</div>`] : [];
   if (visible.length)
     rows.push(
-      html`<div class=${listLayout() ? "bot-list" : "bot-grid"}>
+      html`<div class="bot-list">
         ${repeat(
           visible,
           ({ persona }) => persona.id,
-          ({ persona, status }) => (listLayout() ? botRow(persona, status) : botCard(persona, status)),
+          ({ persona, status }) => botRow(persona, status),
         )}
       </div>`,
     );
@@ -393,18 +393,11 @@ function noteTpl(note: NonNullable<BotStatus["note"]>): TemplateResult {
   </blockquote>`;
 }
 
-// Trial layout: /bots?layout=list renders the roster as rows instead of cards.
-const rowsLayout = new URLSearchParams(location.search).get("layout") === "list";
-
-function listLayout(): boolean {
-  return rowsLayout;
-}
-
 function botRow(persona: PersonaView, status: BotStatus): TemplateResult {
   return html`
-    <article class="bot-card bot-row" data-state=${status.state} style=${botTintStyle(persona)}>
+    <article class="bot-row" data-state=${status.state} style=${botTintStyle(persona)}>
       <button
-        class="bot-card-open"
+        class="bot-row-open"
         type="button"
         aria-label=${`Open ${persona.name}`}
         @click=${() => void openPersona(persona.id, "", { push: true })}
@@ -412,55 +405,17 @@ function botRow(persona: PersonaView, status: BotStatus): TemplateResult {
       ${botAvatarTpl(persona, 44, status.state)}
       <div class="bot-row-main">
         <div class="bot-row-name">
-          <span class="bot-card-name" dir="auto">${persona.name}</span>
-          ${persona.role === "owner" ? nothing : html`<span class="bot-card-role">${ROLE_LABELS[persona.role]}</span>`}
+          <span class="bot-row-title" dir="auto">${persona.name}</span>
+          ${persona.role === "owner" ? nothing : html`<span class="bot-row-role">${ROLE_LABELS[persona.role]}</span>`}
         </div>
         <p class="bot-row-description" dir="auto">${persona.description}</p>
       </div>
       <div class="bot-row-side">
         ${botStatusTpl(statusTextOf(status), status.state)} ${status.note ? noteTpl(status.note) : nothing}
       </div>
-      <button
-        class="btn bot-card-chat"
-        type="button"
-        ?disabled=${busyId !== null}
-        @click=${() => void chatWithPersona(persona)}
-      >
+      <button class="btn bot-row-chat" type="button" @click=${() => void chatWithPersona(persona)}>
         ${icon(MessageSquare, 14)}<span>Chat</span>
       </button>
-    </article>
-  `;
-}
-
-function botCard(persona: PersonaView, status: BotStatus): TemplateResult {
-  return html`
-    <article class="bot-card" data-state=${status.state} style=${botTintStyle(persona)}>
-      <button
-        class="bot-card-open"
-        type="button"
-        aria-label=${`Open ${persona.name}`}
-        @click=${() => void openPersona(persona.id, "", { push: true })}
-      ></button>
-      <div class="bot-card-head">
-        ${botAvatarTpl(persona, 48, status.state)}
-        <div class="bot-card-identity">
-          <span class="bot-card-name" dir="auto">${persona.name}</span>
-          ${persona.role === "owner" ? nothing : html`<span class="bot-card-role">${ROLE_LABELS[persona.role]}</span>`}
-        </div>
-        <button
-          class="btn bot-card-chat"
-          type="button"
-          ?disabled=${busyId !== null}
-          @click=${() => void chatWithPersona(persona)}
-        >
-          ${icon(MessageSquare, 14)}<span>Chat</span>
-        </button>
-      </div>
-      <p class="bot-card-description" dir="auto">${persona.description}</p>
-      <div class="bot-card-foot">
-        ${botStatusTpl(statusTextOf(status), status.state, { stacked: true })}
-        ${status.note ? noteTpl(status.note) : nothing}
-      </div>
     </article>
   `;
 }
@@ -1456,9 +1411,7 @@ function showPersonaDetail(persona: PersonaDetail, flash: string, push = false):
               </button>
             </div>
             ${description()}
-            <div class="bot-head-status">
-              ${botStatusTpl(statusTextOf(status), status.state, { open: statusTarget(status) })}
-            </div>
+            <div class="bot-head-status">${botStatusTpl(statusTextOf(status), status.state, statusTarget(status))}</div>
             ${status.note ? noteTpl(status.note) : nothing}
           </div>
         </header>

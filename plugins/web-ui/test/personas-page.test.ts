@@ -165,7 +165,7 @@ async function mountPage(openId?: string) {
 
 function button(root: ParentNode, text: string, within?: string): HTMLButtonElement {
   const scope = within
-    ? [...root.querySelectorAll<HTMLElement>(".persona-row")].find((row) => row.textContent?.includes(within))!
+    ? [...root.querySelectorAll<HTMLElement>(".bot-row")].find((row) => row.textContent?.includes(within))!
     : root;
   const found = [...scope.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === text);
   assert.ok(found, `no "${text}" button${within ? ` on ${within}` : ""}`);
@@ -180,26 +180,76 @@ beforeEach(() => {
   holdDirectory = false;
   dom.window.confirm = () => true;
   document.body.innerHTML = '<div id="app"></div><main></main>';
+  window.history.replaceState(null, "", "/bots");
 });
 
-test("personas are grouped by the person's role, with edit and share only where the role allows", async () => {
+test("each bot is a row with its role when it isn't the owner, its description and a Chat button", async () => {
   const { main } = await mountPage();
-  const groups = [...main.querySelectorAll(".list-group")].map((group) => ({
-    label: group.querySelector("h2")?.textContent?.trim(),
-    rows: [...group.querySelectorAll(".persona-row")].map((row) => ({
-      name: row.querySelector(".list-row-title")?.textContent?.trim(),
-      description: row.querySelector(".persona-row-description")?.textContent?.trim(),
-      actions: [...row.querySelectorAll(".persona-row-actions button")].map((b) => b.textContent?.trim()),
-    })),
+  const rows = [...main.querySelectorAll(".bot-list .bot-row")].map((row) => ({
+    name: row.querySelector(".bot-row-title")?.textContent?.trim(),
+    role: row.querySelector(".bot-row-role")?.textContent?.trim(),
+    description: row.querySelector(".bot-row-description")?.textContent?.trim(),
+    buttons: [...row.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent?.trim()),
   }));
-  assert.deepEqual(groups, [
-    {
-      label: "Owner",
-      rows: [{ name: "Ada", description: "Ada description", actions: ["Chat", "Fork", "Edit", "Share"] }],
-    },
-    { label: "Can edit", rows: [{ name: "Bo", description: "Bo description", actions: ["Chat", "Fork", "Edit"] }] },
-    { label: "Can chat", rows: [{ name: "Cy", description: "Cy description", actions: ["Chat", "Fork"] }] },
+  assert.deepEqual(rows, [
+    { name: "Ada", role: undefined, description: "Ada description", buttons: ["Open Ada", "Chat"] },
+    { name: "Bo", role: "Can edit", description: "Bo description", buttons: ["Open Bo", "Chat"] },
+    { name: "Cy", role: "Can chat", description: "Cy description", buttons: ["Open Cy", "Chat"] },
   ]);
+});
+
+test("a working bot leads the list, and its page lists its chats and starts a new one from the composer", async () => {
+  const { sessionsState } = await vite.ssrLoadModule("/src/sessions.ts");
+  const chat = (id: string, title: string, extra: Record<string, unknown>) => ({
+    id,
+    title,
+    type: "dm",
+    scopeId: "personal:tester",
+    threadRef: `web:tester:${id}`,
+    createdAt: Date.now() - 60_000,
+    personaId: "p-cy",
+    ...extra,
+  });
+  sessionsState.list = [
+    chat("s-w", "Counting sheep", { working: true, workingSince: Date.now() - 5_000 }),
+    chat("s-a", "Pick a color", { awaitingInput: true }),
+  ];
+  try {
+    const { main } = await mountPage();
+    const first = main.querySelector<HTMLElement>(".bot-row")!;
+    assert.deepEqual([first.querySelector(".bot-row-title")?.textContent, first.dataset.state], ["Cy", "working"]);
+    openBot(main, "Cy");
+    await settle();
+    assert.deepEqual(
+      [...main.querySelectorAll<HTMLElement>(".bot-chat-row")].map((row) => [
+        row.querySelector(".list-row-title")?.textContent,
+        row.dataset.state,
+      ]),
+      [
+        ["Counting sheep", "working"],
+        ["Pick a color", "waiting"],
+      ],
+    );
+    const input = main.querySelector<HTMLTextAreaElement>(".bot-composer .composer-input")!;
+    input.value = "Count the goats";
+    input.dispatchEvent(new window.Event("input"));
+    calls = [];
+    main
+      .querySelector<HTMLFormElement>("form.bot-composer")!
+      .dispatchEvent(new window.Event("submit", { cancelable: true }));
+    await settle();
+    const { storedDraft } = await vite.ssrLoadModule("/src/drafts.ts");
+    assert.deepEqual(
+      calls.filter((c) => c.method !== "GET").map((c) => [c.method, c.path, c.body]),
+      [
+        ["POST", "/api/sessions", { scopeId: "personal:tester" }],
+        ["PUT", "/api/sessions/s-new/persona", { personaId: "p-cy" }],
+      ],
+    );
+    assert.equal(storedDraft("web:tester:new"), "Count the goats");
+  } finally {
+    sessionsState.list = [];
+  }
 });
 
 test("when personas are off for the person, Browse has no Bots entry and the page offers nothing", async () => {
@@ -209,7 +259,7 @@ test("when personas are off for the person, Browse has no Bots entry and the pag
   const offersBots = () => destinations().some((d: { label: string }) => d.label === "Bots");
   assert.equal(offersBots(), false);
   assert.equal(main.querySelector(".list-page-action"), null);
-  assert.equal(main.querySelectorAll(".persona-row").length, 0);
+  assert.equal(main.querySelectorAll(".bot-row").length, 0);
   assert.match(main.textContent ?? "", /Bots aren't turned on for you/);
 
   disabled = false;
@@ -244,27 +294,25 @@ test("the list's buttons still work after the chat they opened is archived from 
   await settle();
   (await vite.ssrLoadModule("/src/shell.ts")).switchView("personas");
   (await vite.ssrLoadModule("/src/sessions.ts")).archiveSessionById("s-new");
-  button(main, "Edit", "Ada").click();
+  await manageBot(main, "Ada");
+  button(main, "Delete bot").click();
   await settle();
-  assert.equal(main.querySelector(".persona-heading")?.textContent?.trim(), "🧮Ada");
-  button(main, "Delete").click();
-  await settle();
-  assert.equal(button(main, "Edit", "Bo").disabled, false);
+  assert.equal(button(main, "Chat", "Bo").disabled, false);
 });
 
 test("opening a bot leaves the list at once, before its details arrive", async () => {
   const { main } = await mountPage();
-  button(main, "Edit", "Ada").click();
+  openBot(main, "Ada");
   assert.equal(main.querySelector('[role="status"]')?.textContent, "Loading…");
   await settle();
-  assert.equal(main.querySelector(".persona-heading")?.textContent?.trim(), "🧮Ada");
+  assert.equal(main.querySelector(".bot-head-name")?.textContent?.trim(), "Ada");
 });
 
 test("Fork hands off to QM in a new chat instead of copying on the page", async () => {
-  const { main } = await mountPage();
+  const { main } = await openPersonaPage("Ada");
   const { storedDraft, newChatDraftKey } = await vite.ssrLoadModule("/src/drafts.ts");
   calls = [];
-  button(main, "Fork", "Ada").click();
+  button(main, "Fork").click();
   await settle();
   assert.equal(storedDraft(newChatDraftKey("tester")), "Fork the Ada bot for me.");
   assert.equal(
@@ -286,10 +334,20 @@ const sections = (root: ParentNode) =>
     ]),
   );
 
+function openBot(main: ParentNode, name: string): void {
+  main.querySelector<HTMLButtonElement>(`button[aria-label="Open ${name}"]`)!.click();
+}
+
+async function manageBot(main: ParentNode, name: string): Promise<void> {
+  openBot(main, name);
+  await settle();
+  main.querySelector<HTMLButtonElement>(".bot-head-manage")!.click();
+  await settle();
+}
+
 async function openPersonaPage(name: string) {
   const mounted = await mountPage();
-  mounted.main.querySelector<HTMLButtonElement>(`button[aria-label="Open ${name}"]`)!.click();
-  await settle();
+  await manageBot(mounted.main, name);
   return mounted;
 }
 
@@ -499,9 +557,7 @@ test("history lists versions on demand, shows what changed, and rolls back as a 
 });
 
 test("an editor saves name, description and instructions with PATCH", async () => {
-  const { main } = await mountPage();
-  button(main, "Edit", "Bo").click();
-  await settle();
+  const { main } = await openPersonaPage("Bo");
   const form = main.querySelector<HTMLFormElement>("form.persona-form")!;
   form.querySelector<HTMLInputElement>('input[name="name"]')!.value = "Bo 2";
   form.querySelector<HTMLTextAreaElement>('textarea[name="instructions"]')!.value = "Be brief.";
@@ -667,7 +723,7 @@ test("a reader sees their role, the owners to ask, and no controls", async () =>
     { scopeId: "personal:tester", role: "read", personasEnabled: true },
   ];
   const { main } = await openPersonaPage("Cy");
-  assert.match(main.querySelector(".persona-role")?.textContent ?? "", /Your role: Can chat/);
+  assert.match(main.querySelector(".pane-subtitle")?.textContent ?? "", /Your role: Can chat/);
   const section = main.querySelector(".persona-access-list")!.closest(".persona-section")!;
   assert.deepEqual(
     [...section.querySelectorAll(".permission-row")].map((row) => [
@@ -713,9 +769,9 @@ test("people and groups the Bots flag doesn't reach are marked with where an adm
   assert.equal(channels.querySelector(".permission-note")?.textContent?.trim(), orgNote);
 });
 
-test("Share on a list row and on the page open the same search on the page, with no dialog", async () => {
-  const { main } = await mountPage();
-  button(main, "Share", "Ada").click();
+test("Share opens the search on the page, with no dialog", async () => {
+  const { main } = await openPersonaPage("Ada");
+  button(main.querySelector(".persona-detail-actions")!, "Share").click();
   await settle();
   assert.equal(document.querySelector("dialog"), null);
   const input = main.querySelector<HTMLInputElement>("#persona-grantee-search")!;
@@ -724,9 +780,6 @@ test("Share on a list row and on the page open the same search on the page, with
 
   main.querySelector<HTMLButtonElement>('.persona-grantee-picker button[aria-label="Close"]')!.click();
   assert.equal(main.querySelector("#persona-grantee-search"), null);
-  button(main.querySelector(".persona-detail-actions")!, "Share").click();
-  await settle();
-  assert.equal(document.activeElement, main.querySelector("#persona-grantee-search"));
 });
 
 test("the conversation shows its persona", async () => {
@@ -734,7 +787,7 @@ test("the conversation shows its persona", async () => {
   const { render } = await vite.ssrLoadModule("lit");
   const host = document.createElement("div");
   render(personasModule.sessionPersonaChip({ id: "s-1", personaId: "p-ada" }), host);
-  assert.equal(host.textContent?.trim(), "🧮Ada");
+  assert.equal(host.querySelector(".session-persona-open > span[dir]")?.textContent, "Ada");
 });
 
 test("opening a persona from the list pushes browser history", async () => {
@@ -743,7 +796,7 @@ test("opening a persona from the list pushes browser history", async () => {
   window.history.pushState = (s, t, url) => (pushed.push(String(url)), origPush(s, t, url));
   try {
     await openPersonaPage("Ada");
-    assert.deepEqual(pushed, ["/bots/p-ada"]);
+    assert.deepEqual(pushed, ["/bots/p-ada", "/bots/p-ada/manage"]);
   } finally {
     window.history.pushState = origPush;
   }
@@ -752,7 +805,7 @@ test("opening a persona from the list pushes browser history", async () => {
 test("a persona has its own link, so /bots/<id> opens it and its page keeps the address", async () => {
   const { main } = await mountPage("p-bo");
   await settle();
-  assert.equal(main.querySelector(".persona-heading")?.textContent?.trim(), "Bo");
+  assert.equal(main.querySelector(".bot-head-name")?.textContent?.trim(), "Bo");
   assert.equal(window.location.pathname, "/bots/p-bo");
   button(main, "Bots").click();
   await settle();
@@ -767,10 +820,11 @@ test("the persona model dropdown stays working after saving and after reopening"
   open();
   assert.ok(main.querySelector(".context-model .loadout-popover"));
   assert.equal(flash(main), "Saved.");
+  button(main, "Ada").click();
+  await settle();
   button(main, "Bots").click();
   await settle();
-  button(main, "Edit", "Ada").click();
-  await settle();
+  await manageBot(main, "Ada");
   open();
   assert.ok(main.querySelector(".context-model .loadout-popover"));
 });

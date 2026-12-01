@@ -87,7 +87,6 @@ export function nextRunLabel(at: number, cron: BotCron, now = Date.now()): strin
 
 export interface BotStatusText {
   lead: string;
-  stackedLead: string;
   subject: string;
   time: string;
 }
@@ -109,7 +108,6 @@ export function botStatusText(
     const many = jobs.length > 1;
     return {
       lead: many ? `Working on ${jobs.length} things` : "Working on",
-      stackedLead: many ? `Working on ${jobs.length} things` : "Working",
       subject: many ? "" : jobs[0]!.title,
       time: elapsedLabel(Math.min(...jobs.map((job) => job.since)), now),
     };
@@ -118,7 +116,6 @@ export function botStatusText(
     const many = status.waiting.length > 1;
     return {
       lead: many ? `Waiting on you in ${status.waiting.length} chats` : "Waiting on you in",
-      stackedLead: many ? `Waiting on you in ${status.waiting.length} chats` : "Waiting on you",
       subject: many ? "" : titleOf(status.waiting[0]!),
       time: "",
     };
@@ -126,29 +123,18 @@ export function botStatusText(
   if (status.state === "scheduled") {
     const next = status.upcoming[0]!;
     const lead = `Next run ${nextRunLabel(next.at, next.cron, now)}`;
-    return { lead, stackedLead: lead, subject: cronTitleOf(next.cron), time: "" };
+    return { lead, subject: cronTitleOf(next.cron), time: "" };
   }
   const lead = status.lastActiveAt ? `Last active ${relTime(status.lastActiveAt)}` : "Not used yet";
-  return {
-    lead,
-    stackedLead: lead,
-    subject: status.recent[0] ? titleOf(status.recent[0]) : "",
-    time: "",
-  };
+  return { lead, subject: status.recent[0] ? titleOf(status.recent[0]) : "", time: "" };
 }
 
-export function botStatusTpl(
-  text: BotStatusText,
-  state: BotState,
-  opts: { open?: (() => void) | null; stacked?: boolean } = {},
-): TemplateResult {
-  const lead = opts.stacked ? text.stackedLead : text.lead;
-  const open = opts.open;
+export function botStatusTpl(text: BotStatusText, state: BotState, open: (() => void) | null = null): TemplateResult {
   const body = html`<span class="bot-status-mark"
       >${state === "working" ? workingWave() : html`<span class="bot-status-dot"></span>`}</span
     >
     <span class="bot-status-text" dir="auto"
-      ><span class="bot-status-lead">${state === "working" ? sheenLabel(lead, true) : lead}</span>${
+      ><span class="bot-status-lead">${state === "working" ? sheenLabel(text.lead, true) : text.lead}</span>${
         text.subject ? html`<span class="bot-status-subject">${text.subject}</span>` : nothing
       }</span
     >
