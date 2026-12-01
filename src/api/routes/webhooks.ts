@@ -173,7 +173,7 @@ async function listWebhooks(ctx: ApiCtx): Promise<void> {
   const all = await app.listWebhooks();
   const viewer = capability?.actorId ?? actor?.p ?? url.searchParams.get("viewer");
   if (!viewer) return sendJson(res, 400, { error: "bad_request", message: "viewer required" });
-  const allowed = await app.loopAdministration(capability ?? { actorId: viewer }, all);
+  const allowed = await app.loopAdministration(capability ?? { actorId: viewer }, all, true);
   const visible = all.filter((_webhook, index) => allowed[index]);
   return sendJson(res, 200, {
     webhooks: visible.map((webhook) => ({ ...redactWebhook(webhook), url: inboundUrl(deps.publicUrl, webhook.id) })),

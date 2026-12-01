@@ -379,6 +379,12 @@ test("a loop made for a persona belongs to it, for people who can write to the p
   const loop = (out.body as { loop: Loop }).loop;
   assert.deepEqual([loop.ownerScopeId, loop.owner], ["persona:P1", "josh"]);
   assert.equal((await deps.crons.get(loop.cronId!))?.ownerScopeId, "persona:P1");
+  const writer = await call(deps, "GET", `/v1/loops/${loop.id}`, undefined, "mallory", "capability", {
+    ...ada,
+    isAdmin: false,
+    managesScope: true,
+  });
+  assert.equal(writer.status, 403);
 });
 
 test("pausing a loop pauses its child cron; re-enabling resumes it", async () => {

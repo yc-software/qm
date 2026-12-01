@@ -490,6 +490,7 @@ export interface App {
   loopAdministration(
     actor: Pick<CapabilityClaims, "actorId" | "botActor">,
     loops: readonly Pick<TriggerBase, "owner" | "ownerScopeId" | "botActor">[],
+    scopeManagers?: boolean,
   ): Promise<boolean[]>;
   cronAdministration(
     tenant: Tenant,

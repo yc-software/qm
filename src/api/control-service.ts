@@ -291,7 +291,7 @@ export async function canAdministerWebhook(
   actor: Pick<CapabilityClaims, "actorId" | "botActor">,
   isActor?: (id: string) => Promise<boolean>,
 ): Promise<boolean> {
-  return canAdministerLoop(isActor ? { ...app, samePerson: (owner) => isActor(owner) } : app, webhook, actor);
+  return canAdministerLoop(isActor ? { ...app, samePerson: (owner) => isActor(owner) } : app, webhook, actor, true);
 }
 
 function withDefaultTimezone(schedule: CronSchedule, cap: CapabilityClaims): CronSchedule {
@@ -799,7 +799,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
 
     async listWebhooks(capability) {
       const all = await app.listWebhooks();
-      const allowed = await app.loopAdministration(capability, all);
+      const allowed = await app.loopAdministration(capability, all, true);
       return all.filter((_webhook, index) => allowed[index]);
     },
 

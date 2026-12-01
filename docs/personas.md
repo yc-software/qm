@@ -73,7 +73,7 @@ scope `persona:<id>`, so it stays with the persona when the person who made it l
 | Notes     | its notebook                                                    | every turn wearing the persona                               |
 | Crons     | `persona` on create (the default in a DM wearing it)            | write and owner holders manage; fires wear the persona       |
 | Webhooks  | `persona` on create (same default as crons)                     | write and owner holders list and disable; fires wear it      |
-| Loops     | `persona` on `POST /v1/loops`                                   | write and owner holders administer; fires wear the persona   |
+| Loops     | `persona` on `POST /v1/loops`                                   | only its creator steers it; fires wear the persona           |
 | Files     | moved in (`POST /v1/share` with `move: true`)                   | everyone with a role reads it; turns wearing the persona too |
 | Apps      | moved in (`POST /v1/share` with `move: true`, an approval card) | write and owner holders manage; every role can open it       |
 | Computers | `persona: true` on the sandbox tool's create                    | write and owner holders, from a turn wearing the persona     |
@@ -81,7 +81,7 @@ scope `persona:<id>`, so it stays with the persona when the person who made it l
 Giving a persona anything takes write or owner on it. A move keeps the shares the file or
 app already had. Fires of a persona's crons, webhooks and loops run as the person who
 created them, with that person's own standing, wearing the persona. Editing a webhook's
-task stays with that person. Inbox and Gmail loops stay personal, since they read one
+task stays with that person, and so does everything about a loop, since each of its stages runs as them. Inbox and Gmail loops stay personal, since they read one
 person's mail. A cron's home is set when it is created.
 
 **Credentials are the exception.** A persona never owns one. A credential belongs to a
