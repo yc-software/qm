@@ -580,7 +580,11 @@ async function handleSecretDrop(
 async function handleSelfConnect(res: ServerResponse, o: { provider: string; session: SessionClaims }): Promise<void> {
   const errorPage = (detail: string) => connectErrorHtml(detail);
   const redirectUri = `${PUBLIC_URL}/v1/connectors/oauth/${encodeURIComponent(o.provider)}/callback`;
-  const qs = new URLSearchParams({ principalId: o.session.sub, redirectUri, returnTo: "/connectors" });
+  const qs = new URLSearchParams({
+    principalId: o.session.sub,
+    redirectUri,
+    returnTo: `/keychain/${encodeURIComponent(o.provider)}`,
+  });
   const path = withSourceAuthNonce(
     `/v1/connectors/oauth/${encodeURIComponent(o.provider)}/start?${qs.toString()}`,
     CORE_SIGNING_SECRET,

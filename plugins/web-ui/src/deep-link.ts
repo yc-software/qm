@@ -34,6 +34,10 @@ function decodeSegment(seg: string): string | null {
   }
 }
 
+export function hashTarget(hash: string): string | null {
+  return decodeSegment(hash.slice(1));
+}
+
 export function parseDeepLink(
   base: string,
   pathname: string,

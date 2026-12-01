@@ -1323,8 +1323,7 @@ export function buildApp(
     ...(keychain ? { userTokens: keychain } : {}),
     ...(config.publicWebUrl
       ? {
-          signInUrl: (id: string) =>
-            `${config.publicWebUrl!.replace(/\/$/, "")}/connect/${encodeURIComponent(id)}/self-connect`,
+          signInUrl: (id: string) => `${config.publicWebUrl!.replace(/\/$/, "")}/keychain/${encodeURIComponent(id)}`,
         }
       : {}),
   });

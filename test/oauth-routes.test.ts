@@ -315,11 +315,11 @@ test("a signed-in browser starts OAuth for itself with this server's callback an
     const callback = `${browserSessionDeps.portalUrl}/v1/connectors/oauth/google/callback`;
     for (const [returnTo, landed] of [
       ["/s/chat?layout=single", "/s/chat?layout=single&connector=google&status=connected"],
-      ["https://evil.example/keychain", "/keychain?connector=google&status=connected"],
-      ["//evil.example/keychain", "/keychain?connector=google&status=connected"],
-      ["/.//evil.example/keychain", "/keychain?connector=google&status=connected"],
-      ["/a/..//evil.example", "/keychain?connector=google&status=connected"],
-      ["/\\evil.example", "/keychain?connector=google&status=connected"],
+      ["https://evil.example/keychain", "/keychain/google?connector=google&status=connected"],
+      ["//evil.example/keychain", "/keychain/google?connector=google&status=connected"],
+      ["/.//evil.example/keychain", "/keychain/google?connector=google&status=connected"],
+      ["/a/..//evil.example", "/keychain/google?connector=google&status=connected"],
+      ["/\\evil.example", "/keychain/google?connector=google&status=connected"],
     ]) {
       const started = await browserStart({ returnTo, principalId: "U1" });
       assert.equal(started.status, 200);

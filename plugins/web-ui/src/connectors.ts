@@ -75,6 +75,7 @@ let confirmation: { title: string; body: string; action: string; run: () => Prom
 let confirmationOpener: HTMLElement | null = null;
 const keychainOperations = new KeychainOperations();
 
+let targetRow: string | null = null;
 let connectorsLoading = false;
 let keysLoading = false;
 let connectorsEverLoaded = false;
@@ -98,6 +99,16 @@ export function resetKeychainState(): void {
   secureDropUrl = null;
   confirmation = null;
   confirmationOpener = null;
+  targetRow = null;
+}
+
+export function targetKeychainRow(id: string | null): void {
+  targetRow = id;
+}
+
+function rowClass(kind: string, id: string): string {
+  const targeted = targetRow === id && !connectorsLoading && !keysLoading;
+  return `kc-resource ${kind}${targeted ? " kc-targeted" : ""}`;
 }
 
 function fmtDate(ms?: number): string {
@@ -119,7 +130,7 @@ function credentialCard(c: KeychainCredential): TemplateResult {
   const grants = keychainGrants.filter((grant) => grant.credentialId === c.id && isActiveGrant(grant, c));
   const asks = keychainAsks.filter((ask) => ask.credentialId === c.id);
   return html`
-    <article class="kc-resource kc-credential">
+    <article class=${rowClass("kc-credential", c.id)}>
       <div class="kc-resource-main">
         <div class="kc-resource-icon">${icon(KeyRound, 18)}</div>
         <div class="kc-resource-copy">
@@ -385,7 +396,7 @@ function drawConnectors(): void {
     if (needsReconnect) connectionState = html`<span class="kc-state warning">Reconnect needed</span>`;
     else if (connected) connectionState = "";
     return html`
-      <article class="kc-resource kc-account">
+      <article class=${rowClass("kc-account", id)}>
         <div class="kc-resource-main">
           ${connectorLogo(id)}
           <div class="kc-resource-copy">
@@ -517,6 +528,10 @@ function drawConnectors(): void {
   );
   replacePanePreservingFocus(host);
   if (confirmation) focusDialogCancel(host);
+  if (targetRow && !connectorsLoading && !keysLoading) {
+    host.querySelector(".kc-targeted")?.scrollIntoView({ block: "center" });
+    targetRow = null;
+  }
 }
 
 export async function renderConnectors(): Promise<void> {

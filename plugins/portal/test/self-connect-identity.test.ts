@@ -6,9 +6,11 @@ import { deriveKey, seal } from "../src/session.ts";
 import { PORTAL_IDENTITY_HEADER, verifyPortalIdentity } from "../../chassis/src/portal-identity.ts";
 
 const identitySecret = "self-connect-portal-identity-secret-32+";
+const returnTos: Array<string | null> = [];
 const core = createServer((req, res) => {
   const url = new URL(req.url ?? "/", "http://core.test");
   res.setHeader("content-type", "application/json");
+  returnTos.push(url.searchParams.get("returnTo"));
   if (!/^\/v1\/connectors\/oauth\/[^/]+\/start$/.test(url.pathname)) return void res.end("{}");
   const header = req.headers[PORTAL_IDENTITY_HEADER];
   const actor = typeof header === "string" ? verifyPortalIdentity(header, identitySecret, Date.now()) : null;
@@ -47,4 +49,5 @@ test("self-connect carries the signed portal identity that core requires under r
   });
   assert.equal(r.status, 302);
   assert.equal(r.headers.get("location"), "https://identity.provider.test/authorize?x=1");
+  assert.equal(returnTos.at(-1), "/keychain/doordash");
 });
