@@ -4,7 +4,8 @@ import { canonicalPerson } from "../../directory/person.ts";
 import { cleanDisplayName } from "../../identity/user-store.ts";
 import { personLabel } from "../../identity/person-names.ts";
 import { sendJson } from "../http.ts";
-import { audit, isObj, orgScope, resolveSelfRead } from "./shared.ts";
+import { audit, isObj, orgScope, personalCapability, resolveSelfRead } from "./shared.ts";
+import { swallowAs } from "../../util/errors.ts";
 import { withActor, type ApiCtx, type Route } from "./route.ts";
 import { trimTrailingSlashes } from "../../util/text.ts";
 
@@ -226,9 +227,26 @@ async function channelsFor(ctx: ApiCtx): Promise<void> {
   return sendJson(ctx.res, 200, { channels });
 }
 
+export async function viewerScopeLabels(
+  app: ApiCtx["app"],
+  viewer: string | undefined,
+  scopes: string[],
+): Promise<Record<string, string>> {
+  const labels: Record<string, string> = {};
+  for (const scope of scopes) if (!scope.startsWith("channel:")) labels[scope] = scopeLabel(scope);
+  if (!viewer || !scopes.some((scope) => scope.startsWith("channel:"))) return labels;
+  const visible = await app.directoryChannelsFor(viewer).catch(swallowAs("scope labels: channel names", []));
+  for (const channel of visible) {
+    const scope = `channel:${channel.channelId}`;
+    if (scopes.includes(scope)) labels[scope] = `#${channel.name.replace(/^#/, "")}`;
+  }
+  return labels;
+}
+
 async function scopeLabels(ctx: ApiCtx): Promise<void> {
-  const scopes = ctx.url.searchParams.getAll("scope");
-  return sendJson(ctx.res, 200, { labels: Object.fromEntries(scopes.map((scope) => [scope, scopeLabel(scope)])) });
+  const viewer = personalCapability(ctx)?.actorId;
+  const labels = await viewerScopeLabels(ctx.app, viewer, ctx.url.searchParams.getAll("scope"));
+  return sendJson(ctx.res, 200, { labels });
 }
 
 async function channelMembership(ctx: ApiCtx): Promise<void> {

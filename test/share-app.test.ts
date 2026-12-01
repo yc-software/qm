@@ -734,7 +734,7 @@ test("a signed-in person reads and changes their app's sharing as themselves, wi
   assert.equal((await asPerson(shareApp, "U2", { scope: "org", access: "view" })).status, 403);
 });
 
-test("share view names channel grantees the viewer can see, and leaves other channels as bare ids", async () => {
+test("share view names channel grantees the viewer can see, and leaves other channels unnamed", async () => {
   const listChannelsFor = async () => [{ channelId: "CSEEN1", name: "qm-infra" }];
   const { app } = apiHarness({
     resolve: async () => ({ kind: "none" }),
@@ -746,7 +746,7 @@ test("share view names channel grantees the viewer can see, and leaves other cha
     callManage(handle, app, null, "labels", body, externalSharingOn, "U1");
   for (const scope of ["channel:CSEEN1", "channel:CHIDDEN"]) await call(shareApp, { scope, access: "view" });
   const { labels } = (await call(getAppShares, {})).body;
-  assert.deepEqual([labels["channel:CSEEN1"], labels["channel:CHIDDEN"]], ["#qm-infra", "channel:CHIDDEN"]);
+  assert.deepEqual([labels["channel:CSEEN1"], labels["channel:CHIDDEN"]], ["#qm-infra", undefined]);
 });
 
 test("app email grants normalize, dedupe, revoke, and reject external manage without changing the grant", async () => {

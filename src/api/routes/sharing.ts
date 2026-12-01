@@ -1,9 +1,10 @@
 import { externalAppSharingAllowed } from "../../feature-flags.ts";
 import { DeployAccessError, type DeployAccessErrorCode } from "../../deploy/deploy-service.ts";
-import { errMessage, swallowAs } from "../../util/errors.ts";
+import { errMessage } from "../../util/errors.ts";
 import { sendJson } from "../http.ts";
 import { isObj, requirePersonAuthority } from "./shared.ts";
-import { scopeId, scopeLabel } from "../../types.ts";
+import { scopeId } from "../../types.ts";
+import { viewerScopeLabels } from "./directory.ts";
 import type { CapabilityClaims } from "../../auth/capability-token.ts";
 import { isArtifactType, type ArtifactType } from "../artifact-share.ts";
 import { actionApproved, routeSignOff } from "../action-approval.ts";
@@ -50,16 +51,7 @@ async function shareView(ctx: ApiCtx, type: ArtifactType, id: string, claims: Ca
   const r = await ctx.deps.control.shareAccess(type, id, claims, tenantOf(ctx));
   if (!r.ok) return r;
   const scopes = [r.owner, ...r.access.map((g) => g.scope)];
-  const labels: Record<string, string> = Object.fromEntries(scopes.map((s) => [s, scopeLabel(s)]));
-  if (scopes.some((s) => s.startsWith("channel:"))) {
-    const visible = await ctx.app
-      .directoryChannelsFor(claims.actorId)
-      .catch(swallowAs("share view: channel names", []));
-    for (const channel of visible) {
-      const scope = `channel:${channel.channelId}`;
-      if (scope in labels) labels[scope] = `#${channel.name.replace(/^#/, "")}`;
-    }
-  }
+  const labels = await viewerScopeLabels(ctx.app, claims.actorId, scopes);
   const view = { ok: true as const, owner: r.owner, offers: r.offers, grantees: r.access, labels };
   if (type !== "deploy") return view;
   const externalSharing = await externalAppSharingAllowed(ctx.deps.featureFlags, r.owner);
