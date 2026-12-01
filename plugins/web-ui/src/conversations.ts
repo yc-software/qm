@@ -164,7 +164,7 @@ export function ensureDeliveryStream(): void {
         if (event.notice) showReplyNotice(event.notice);
         return;
       }
-      const ui = event.ui as { kind?: string; callId?: string; stop?: boolean } | undefined;
+      const ui = event.ui as { kind?: string; callId?: string; stop?: boolean; list?: boolean } | undefined;
       if (event.state === "ui" && ui?.kind === "desktop")
         return handleDesktopSignal(ui, (path, body) => api(path, { method: "POST", body: JSON.stringify(body) }));
       if (event.state === "ui") {
