@@ -107,7 +107,7 @@ test("a layer with no install files never touches the machine", async () => {
 test("combined preparation still runs with no deployment tools", async () => {
   const io = fakeIo({ probe: 0 });
   await createLayerToolInstaller(() => [])(io, "mkdir -p /workspace");
-  assert.deepEqual(io.scripts, ["(mkdir -p /workspace) || exit 125; true"]);
+  assert.deepEqual(io.scripts, ["mkdir -p /workspace"]);
   assert.equal(io.writes.length, 0);
 });
 
@@ -125,7 +125,7 @@ test("combined preparation installs outdated tools and snapshots the desired fil
   io.exec = async (script, timeout) => {
     if (script.startsWith("(mkdir")) {
       io.scripts.push(script);
-      return { code: 1, stdout: "", stderr: "" };
+      return { code: 44, stdout: "", stderr: "" };
     }
     return exec(script, timeout);
   };
@@ -142,5 +142,17 @@ test("a timed-out combined preparation fails without writing deployment tools", 
   const io = fakeIo({ probe: 0 });
   io.exec = async () => ({ code: 124, stdout: "", stderr: "timeout" });
   await assert.rejects(createLayerToolInstaller(() => FILES)(io, "sleep 100"), /provision prep failed/);
+  assert.equal(io.writes.length, 0);
+});
+
+test("silent timeouts, exit 1 kills, and silent exits fail prep without installing tools", async () => {
+  const io = fakeIo({ probe: 0 });
+  io.exec = async () => ({ code: 1, stdout: "", stderr: "", timedOut: true });
+  await assert.rejects(createLayerToolInstaller(() => FILES)(io, "sleep 100"), /timed out after 60s with no output/);
+  io.exec = async () => ({ code: 1, stdout: "", stderr: "", timedOut: false });
+  await assert.rejects(createLayerToolInstaller(() => FILES)(io, "mkdir -p /w"), /exit 1 with no output/);
+  await assert.rejects(createLayerToolInstaller(() => [])(io, "mkdir -p /w"), /exit 1 with no output/);
+  io.exec = async () => ({ code: 124, stdout: "", stderr: "", timedOut: true });
+  await assert.rejects(createLayerToolInstaller(() => FILES)(io), /probe failed.*timed out after 60s/);
   assert.equal(io.writes.length, 0);
 });
