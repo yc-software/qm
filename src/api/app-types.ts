@@ -373,7 +373,7 @@ export interface App {
   ): Promise<{
     sent: boolean;
     terminal?: boolean;
-    outcome?: "consumed" | "replayed" | "refused" | "pending";
+    outcome?: "consumed" | "replayed" | "refused";
   }>;
   getSession(
     sessionId: string,

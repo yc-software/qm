@@ -4,6 +4,7 @@ import { externalSlackRequestAllowed } from "../resolution/external-slack.ts";
 import { createPersonNames } from "../identity/person-names.ts";
 import { turnModelRefusal } from "./runtime-config.ts";
 import type { Run } from "../runs/run-store.ts";
+import type { SignalLookupRef } from "../runs/run-signal-store.ts";
 import {
   USER_STOP,
   USER_STOP_ALL,
@@ -97,23 +98,51 @@ export function createTurnMethods(
       surfaceOrigin,
       personaId,
       readOnly,
+      skipMemory,
       memoryNotebookOnly,
+      surfaceTools,
+      liveReplies,
       conversation,
     } = replayableRequest(run.request);
+    const resolvedOrigin =
+      surfaceOrigin && !samePerson(viewer, run.request.actor.id)
+        ? { ...surfaceOrigin, author: { ...surfaceOrigin.author, id: "" } }
+        : surfaceOrigin;
     return {
       surface,
       ...(scopeVersion ? { scopeVersion } : {}),
       ...(deliveryTarget ? { deliveryTarget } : {}),
       ...(deliveryCandidates ? { deliveryCandidates } : {}),
-      ...(surfaceOrigin ? { surfaceOrigin } : {}),
+      ...(resolvedOrigin ? { surfaceOrigin: resolvedOrigin } : {}),
       ...(personaId ? { personaId } : {}),
       ...(readOnly ? { readOnly: true } : {}),
+      ...(skipMemory ? { skipMemory: true } : {}),
       ...(memoryNotebookOnly ? { memoryNotebookOnly: true } : {}),
+      ...(surfaceTools ? { surfaceTools: true } : {}),
+      ...(liveReplies ? { liveReplies: true } : {}),
       actor: { externalId: viewer, ...(displayName ? { displayName } : {}) },
       conversation,
       text,
       origin: { kind: "human" },
     };
+  }
+  async function resolveSteeredTurn(
+    runId: string,
+    ref: SignalLookupRef,
+    asyncTurn: boolean,
+  ): Promise<TurnResult | undefined> {
+    const resolved = await resolveSteeredSignal(runId, ref);
+    if (!resolved.terminal) return undefined;
+    if (resolved.error) throw resolved.error;
+    if (!resolved.outcome || resolved.outcome.status === "dropped")
+      return { status: "refused", reason: "target run already ended" };
+    if (resolved.outcome.status === "consumed") return undefined;
+    if (resolved.outcome.status === "replayed") {
+      if (!resolved.outcome.runId) return { status: "queued", runId, steered: true };
+      return asyncTurn ? { status: "queued", runId: resolved.outcome.runId } : awaitRun(resolved.outcome.runId);
+    }
+    if (resolved.outcome.status === "result") return resolved.outcome.result;
+    return { status: "pending_approval" };
   }
   async function liveTurnsFor(
     threadRef: string,
@@ -258,16 +287,9 @@ export function createTurnMethods(
           return live.id;
         });
         if (!routedRunId) return rosterChanged();
-        const resolved = await resolveSteeredSignal(live.id, signalId ? { id: signalId } : { dedupeKey });
-        if (!resolved.terminal) return { status: "queued", runId: live.id, steered: true };
-        if (resolved.error) throw resolved.error;
-        if (!resolved.outcome || resolved.outcome.status === "dropped")
-          return { status: "refused", reason: "target run already ended" };
-        if (resolved.outcome.status === "consumed") return { status: "queued", runId: live.id, steered: true };
-        if (resolved.outcome.status === "replayed")
-          return { status: "queued", ...(resolved.outcome.runId ? { runId: resolved.outcome.runId } : {}) };
-        if (resolved.outcome.status === "result") return resolved.outcome.result;
-        return resolved.deferred?.status === "pending_approval" ? resolved.deferred : { status: "queued" };
+        const ownerRunId = signalId ? live.id : ((await deps.signals!.runForDedupeKey(dedupeKey)) ?? live.id);
+        const terminalResult = await resolveSteeredTurn(ownerRunId, signalId ? { id: signalId } : { dedupeKey }, true);
+        return terminalResult ?? { status: "queued", runId: ownerRunId, steered: true };
       }
 
       const approvedRequest = req.approval ? (await deps.approvals?.get(req.approval.requestId))?.request : undefined;
@@ -464,7 +486,13 @@ export function createTurnMethods(
       const spineRouted =
         req.surfaceOrigin?.audience !== "external" && !req.approval && shouldRouteToSpine(request as OrchestratorInput);
       const steeredBefore = dedupKey && !replay ? await deps.signals?.runForDedupeKey(dedupKey) : undefined;
-      if (steeredBefore) return { status: "queued", runId: steeredBefore, steered: true };
+      if (steeredBefore) {
+        const terminalResult = await resolveSteeredTurn(steeredBefore, { dedupeKey: dedupKey! }, Boolean(req.async));
+        return (
+          terminalResult ??
+          (req.async ? { status: "queued", runId: steeredBefore, steered: true } : awaitRun(steeredBefore))
+        );
+      }
       const queuedBefore = req.idempotencyKey && dedupKey && !replay ? await deps.runs.getByDedupKey(dedupKey) : null;
       const incoming: Incoming = {
         origin: origin.kind,
@@ -536,22 +564,20 @@ export function createTurnMethods(
             return target.id;
           });
           if (!routedRunId) return rosterChanged();
-          if (route.kind === "steer" && (signalId || steerDedupeKey)) {
-            const signalRef = signalId ? { id: signalId } : { dedupeKey: steerDedupeKey! };
-            const resolved = await resolveSteeredSignal(target.id, signalRef);
-            if (resolved.terminal) {
-              if (resolved.error) throw resolved.error;
-              if (!resolved.outcome || resolved.outcome.status === "dropped")
-                return { status: "refused", reason: "target run already ended" };
-              if (resolved.outcome.status === "replayed") {
-                if (!resolved.outcome.runId) return { status: "queued" };
-                return req.async
-                  ? { status: "queued", runId: resolved.outcome.runId }
-                  : awaitRun(resolved.outcome.runId);
-              }
-              if (resolved.outcome.status === "result") return resolved.outcome.result;
-              if (resolved.outcome.status === "pending")
-                return resolved.deferred?.status === "pending_approval" ? resolved.deferred : { status: "queued" };
+          if (route.kind === "steer") {
+            if (!signalId && redeliveryKey) return { status: "silent" };
+            const ownerRunId =
+              !signalId && steerDedupeKey
+                ? ((await deps.signals!.runForDedupeKey(steerDedupeKey)) ?? target.id)
+                : target.id;
+            if (signalId || steerDedupeKey) {
+              const signalRef = signalId ? { id: signalId } : { dedupeKey: steerDedupeKey! };
+              const terminalResult = await resolveSteeredTurn(ownerRunId, signalRef, Boolean(req.async));
+              if (terminalResult) return terminalResult;
+            }
+            if (ownerRunId !== target.id) {
+              if (!req.async) return awaitRun(ownerRunId);
+              return { status: "queued", runId: ownerRunId, steered: true as const, steerTs };
             }
           }
           if (!req.async) return awaitRun(routedRunId);
@@ -882,13 +908,21 @@ export function createTurnMethods(
       };
       const steered = await steerRun(run, outbound, signal.queuedRunId);
       if (!steered.sent && signal.queuedRunId) {
-        if (await deps.signals.runForDedupeKey(queuedKey!)) return { accepted: true };
+        const ownerRunId = await deps.signals.runForDedupeKey(queuedKey!);
+        if (ownerRunId) {
+          const resolved = await resolveSteeredSignal(ownerRunId, { dedupeKey: queuedKey! });
+          if (!resolved.terminal) return { accepted: true };
+          if (resolved.error) throw resolved.error;
+          if (resolved.outcome?.status === "consumed") return { accepted: true };
+          return resolved.outcome?.status === "replayed"
+            ? { accepted: false, reason: "terminal", replayed: true }
+            : { accepted: false, reason: "terminal" };
+        }
         const queued = await deps.runs.get(signal.queuedRunId);
         return { accepted: false, reason: queued?.status === "pending" ? "queued_changed" : "queued_started" };
       }
       if (!steered.terminal || steered.outcome === "consumed") return { accepted: true };
-      if (steered.outcome === "replayed" || steered.outcome === "pending")
-        return { accepted: false, reason: "terminal", replayed: true };
+      if (steered.outcome === "replayed") return { accepted: false, reason: "terminal", replayed: true };
       return { accepted: false, reason: "terminal" };
     },
 

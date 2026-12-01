@@ -380,7 +380,7 @@ export interface SessionSyscallDeps {
   ): Promise<{
     sent: boolean;
     terminal?: boolean;
-    outcome?: "consumed" | "replayed" | "refused" | "pending";
+    outcome?: "consumed" | "replayed" | "refused";
   }>;
   maxAttempts: number;
   advisoryLock: AdvisoryLock;
@@ -675,7 +675,7 @@ async function steerRunningTurn(
     ...(message.dedupKey ? { dedupeKey: message.dedupKey } : {}),
   });
   if (!steered.terminal || steered.outcome === "consumed") return "steered";
-  return steered.outcome === "replayed" || steered.outcome === "pending" ? "replayed" : "refused";
+  return steered.outcome === "replayed" ? "replayed" : "refused";
 }
 
 export async function stopSessionTree(

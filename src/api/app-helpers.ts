@@ -824,18 +824,15 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   async function resolveSteeredSignal(
     runId: string,
     ref: SignalLookupRef,
-  ): Promise<
-    { terminal: false } | { terminal: true; outcome?: SignalOutcome; deferred?: TurnResult; error?: unknown }
-  > {
+  ): Promise<{ terminal: false } | { terminal: true; outcome?: SignalOutcome; error?: unknown }> {
     const after = await deps.runs.get(runId);
     if (after && !isTerminal(after.status)) return { terminal: false };
-    const { deferred, errors } = await replayOrphanedRunSignals(runId);
+    const { errors } = await replayOrphanedRunSignals(runId);
     const outcome = await deps.signals!.outcome(runId, ref);
     const id = outcome?.id ?? ("id" in ref ? ref.id : undefined);
     return {
       terminal: true,
       ...(outcome ? { outcome } : {}),
-      ...(id && deferred.has(id) ? { deferred: deferred.get(id) } : {}),
       ...(id && errors.has(id) ? { error: errors.get(id) } : {}),
     };
   }
@@ -846,7 +843,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   ): Promise<{
     sent: boolean;
     terminal?: boolean;
-    outcome?: "consumed" | "replayed" | "refused" | "pending";
+    outcome?: "consumed" | "replayed" | "refused";
   }> {
     const signalId = queuedRunId
       ? await deps.runs.steerQueued(queuedRunId, run.id, signal, deps.signals!)
@@ -858,21 +855,17 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     const outcome = resolved.outcome;
     if (outcome?.status === "consumed") return { sent: true, terminal: true, outcome: "consumed" };
     if (outcome?.status === "replayed") return { sent: true, terminal: true, outcome: "replayed" };
-    if (outcome?.status === "pending") return { sent: true, terminal: true, outcome: "pending" };
     return { sent: true, terminal: true, outcome: "refused" };
   }
-  async function replayOrphanedRunSignals(
-    runId: string,
-  ): Promise<{ deferred: Map<string, TurnResult>; errors: Map<string, unknown> }> {
-    const empty = { deferred: new Map<string, TurnResult>(), errors: new Map<string, unknown>() };
+  async function replayOrphanedRunSignals(runId: string): Promise<{ errors: Map<string, unknown> }> {
+    const empty = { errors: new Map<string, unknown>() };
     if (!deps.signals) return empty;
     const signals = deps.signals;
     if ((await signals.pending(runId)).length === 0) return empty;
     return deps.advisoryLock.withLock(`run-signal-replay:${runId}`, async () => {
-      const deferred = new Map<string, TurnResult>();
       const errors = new Map<string, unknown>();
       const pending = await signals.pending(runId);
-      if (pending.length === 0) return { deferred, errors };
+      if (pending.length === 0) return { errors };
       const completed = await deps.runs.get(runId);
       for (const { id, signal } of pending) {
         try {
@@ -909,19 +902,10 @@ export function createAppHelpers(deps: AppDeps, app: App) {
                   idempotencyKey: dedupKey,
                 };
             let replayed = await app.turn(turnRequest, { signalDedupKey: dedupKey });
-            if (replayed.refusalKind === "project_version_changed") {
+            if (replayed.refusalKind === "project_version_changed")
               replayed = await app.turn(turnRequest, { signalDedupKey: dedupKey });
-              if (replayed.refusalKind === "project_version_changed") {
-                console.warn(
-                  `[signals] orphaned ${signal.kind} ${id} for run ${runId} deferred (project_version_changed)`,
-                );
-                deferred.set(id, replayed);
-                break;
-              }
-            }
             if (!approval && replayed.status === "pending_approval") {
               console.warn(`[signals] orphaned ${signal.kind} ${id} for run ${runId} deferred (pending_approval)`);
-              deferred.set(id, replayed);
               continue;
             }
             if (replayed.status === "queued") {
@@ -971,7 +955,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
           console.warn(`[signals] orphaned ${signal.kind} ${id} for run ${runId} replay failed: ${errMessage(error)}`);
         }
       }
-      return { deferred, errors };
+      return { errors };
     });
   }
 
