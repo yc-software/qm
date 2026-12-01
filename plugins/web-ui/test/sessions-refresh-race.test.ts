@@ -277,3 +277,55 @@ test("a stalled refresh can be replaced without old requests trapping later refr
     await close();
   }
 });
+
+test("background updates refetch the list at most once per two seconds and never for unlisted sessions", async () => {
+  const rows: Record<string, object> = {
+    "swarm:worker": { id: "w", threadRef: "swarm:worker", scopeId: "personal:alex", surface: "swarm" },
+    "subagent:child": { id: "c", threadRef: "subagent:child", scopeId: "personal:alex", parentSessionId: "a" },
+    "web:alex:new": { id: "n", threadRef: "web:alex:new", scopeId: "personal:alex", surface: "web" },
+  };
+  let listReads = 0;
+  const rowReads: string[] = [];
+  const fetch = async (input: RequestInfo | URL) => {
+    const path = String(input);
+    if (path === "/api/contexts") return Response.json({ contexts: [] });
+    if (path.startsWith("/api/sessions/row?")) {
+      const threadRef = new URLSearchParams(path.split("?")[1]).get("threadRef")!;
+      rowReads.push(threadRef);
+      return Response.json({ session: rows[threadRef] });
+    }
+    if (path.startsWith("/api/sessions?")) {
+      listReads++;
+      return Response.json({ sessions: [{ id: "a", threadRef: "web:alex:a", scopeId: "personal:alex", title: "A" }] });
+    }
+    throw new Error(`Unexpected request: ${path}`);
+  };
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+  const { vite, close } = await browserEnv({ dom: { url: "http://localhost/web-ui/" }, fetch });
+  try {
+    const { refreshSessions, refreshSessionsFor } = await vite.ssrLoadModule("/src/sessions.ts");
+    assert.equal(await refreshSessions({ silent: true }), true);
+    assert.equal(listReads, 1);
+
+    for (let i = 0; i < 5; i++) {
+      refreshSessionsFor("swarm:worker");
+      refreshSessionsFor("subagent:child");
+    }
+    await settle();
+    assert.equal(listReads, 1, "updates for sessions the sidebar never lists leave the list alone");
+    assert.deepEqual(rowReads.sort(), ["subagent:child", "swarm:worker"], "each unlisted thread is looked up once");
+
+    for (let i = 0; i < 5; i++) refreshSessionsFor("web:alex:a");
+    await settle();
+    assert.equal(listReads, 2, "the first update after a quiet spell refreshes at once");
+    refreshSessionsFor("web:alex:new");
+    await settle();
+    assert.equal(listReads, 2, "a burst waits for one trailing refresh");
+    await new Promise((resolve) => setTimeout(resolve, 2_100));
+    assert.equal(listReads, 3, "the burst lands as one trailing refresh");
+    assert.ok(rowReads.includes("web:alex:new"), "a thread the list hasn't seen yet is checked before refreshing");
+  } finally {
+    await close();
+  }
+});
