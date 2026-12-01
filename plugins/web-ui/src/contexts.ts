@@ -230,11 +230,11 @@ let contextsInFlight: Promise<CoreContext[]> | null = null;
 export function ensureContexts(force = false): Promise<CoreContext[]> {
   if (contextsState.loaded && !force) return Promise.resolve(contextsState.list);
   if (contextsInFlight && !force) return contextsInFlight;
-  const pending = fetchContexts()
-    .catch(() => contextsState.list)
-    .finally(() => {
-      if (contextsInFlight === pending) contextsInFlight = null;
-    });
+  const settle = (): CoreContext[] => {
+    if (contextsInFlight === pending) contextsInFlight = null;
+    return contextsState.list;
+  };
+  const pending: Promise<CoreContext[]> = fetchContexts().then(settle, settle);
   contextsInFlight = pending;
   return pending;
 }
