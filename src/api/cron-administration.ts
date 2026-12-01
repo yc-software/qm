@@ -17,10 +17,12 @@ import type { Cron } from "../triggers/types.ts";
 
 export async function managesPersonaCron(
   app: Pick<App, "managesScope">,
-  cron: Pick<Cron, "ownerScopeId">,
+  cron: Pick<Cron, "ownerScopeId" | "loopId">,
   actorId: string,
 ): Promise<boolean> {
-  return parseScopeId(cron.ownerScopeId).kind === "persona" && app.managesScope(actorId, cron.ownerScopeId);
+  return (
+    !cron.loopId && parseScopeId(cron.ownerScopeId).kind === "persona" && app.managesScope(actorId, cron.ownerScopeId)
+  );
 }
 
 export async function ownsCron(

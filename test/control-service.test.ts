@@ -1232,4 +1232,8 @@ test("a persona's writers give it a webhook and a file; its readers get them and
     [false, true],
   ]);
   assert.equal((await share("U3", personalScope("U3"))).ok, false);
+
+  const tick = { owner: "U1", createdBy: "U1", ownerScopeId: home, schedule: { everyMs: 60_000 }, action: "fire" };
+  const loopCron = await built.app.createCron({ ...tick, loopId: "L1" });
+  assert.equal((await control.setCronEnabled(loopCron.id, false, person("U2"))).ok, false);
 });

@@ -81,7 +81,7 @@ scope `persona:<id>`, so it stays with the persona when the person who made it l
 Giving a persona anything takes write or owner on it. A move keeps the shares the file or
 app already had. Fires of a persona's crons, webhooks and loops run as the person who
 created them, with that person's own standing, wearing the persona. Editing a webhook's
-task stays with that person, and so does everything about a loop, since each of its stages runs as them. Inbox and Gmail loops stay personal, since they read one
+task stays with that person, and so does everything about a loop and the cron that fires it, since each stage runs as them. Inbox and Gmail loops stay personal, since they read one
 person's mail. A cron's home is set when it is created.
 
 **Credentials are the exception.** A persona never owns one. A credential belongs to a
@@ -89,8 +89,9 @@ person or to the organization, and the persona holds only a grant of it: an owne
 one of their own keychain credentials, or an org admin adds `persona:<id>` to an org service
 credential's grantees. Either grant reaches the turns that wear the persona and nothing
 else. The keychain refuses a save whose owner would be a persona. A persona's computer is
-reached as another scope's computer: a credential granted to the persona can be used on it,
-and no other credential can be copied onto it. An app a
+reached as another scope's computer: a keychain credential lent to the persona can be used on
+it, and nothing else can be copied onto it. Org credentials granted to the persona work from
+the conversation's own computer. An app a
 persona holds gets an org service credential only when it is granted org-wide, or to both
 the persona and the app's publisher.
 
