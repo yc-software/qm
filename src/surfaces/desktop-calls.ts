@@ -21,7 +21,7 @@ export const DESKTOP_UNAVAILABLE_TEXT =
 export const DESKTOP_CODE_REQUIRED_TEXT =
   "Pass code to run on the person's Mac, or set list to true to see which Macs have the QM desktop app open.";
 
-export type DesktopMachine = { id: string; name: string };
+type DesktopMachine = { id: string; name: string };
 
 export type DesktopCall = (
   args: unknown,
