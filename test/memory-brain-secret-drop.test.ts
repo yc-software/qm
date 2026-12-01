@@ -12,6 +12,7 @@ import {
   type CapabilityClaims,
 } from "../src/auth/capability-token.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
+import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../src/auth/portal-identity.ts";
 import { orgId } from "../src/config.ts";
 import {
   memberBrainId,
@@ -82,8 +83,7 @@ async function setup(
       method,
       headers: {
         ...signedRequestHeaders(SECRET, method, path, body),
-        "x-drop-owner": owner,
-        "x-drop-owner-org": orgId(),
+        [PORTAL_IDENTITY_HEADER]: await mintPortalIdentity({ p: owner, exp: Date.now() + 60_000 }, SECRET),
         ...(body ? { "content-type": "application/json" } : {}),
       },
       ...(body ? { body } : {}),

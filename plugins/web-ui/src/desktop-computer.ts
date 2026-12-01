@@ -9,6 +9,7 @@ type Result = {
 export type Desk = {
   call(args: unknown, clientId: string, deadline: number): Promise<Result>;
   stop?(clientId: string): Promise<unknown>;
+  name?(): Promise<string>;
 };
 type Claim = { runId: string; args: unknown; deadline: number };
 type Post = (path: string, body: unknown) => Promise<unknown>;
@@ -80,8 +81,24 @@ export function stopDesktopCall(callId: string, desk = desktop()): void {
   else if (claiming.has(callId)) stopped.add(callId);
 }
 
-export function handleDesktopSignal(ui: { callId?: string; stop?: boolean }, post: Post): void {
+export async function reportDesktopMachine(callId: string, post: Post, desk = desktop()): Promise<void> {
+  if (!desk) return;
+  const name = await desk.name?.().catch((error: unknown) => {
+    reportHandledError("desktop-computer", error);
+    return undefined;
+  });
+  await post(`/api/desktop/calls/${encodeURIComponent(callId)}/claim`, {
+    desktopClientId: windowId,
+    ...(name ? { name } : {}),
+  }).catch(unlessGone);
+}
+
+export function handleDesktopSignal(ui: { callId?: string; stop?: boolean; list?: boolean }, post: Post): void {
   if (!ui.callId) return;
   if (ui.stop) return stopDesktopCall(ui.callId);
+  if (ui.list)
+    return void reportDesktopMachine(ui.callId, post).catch((error: unknown) =>
+      reportHandledError("desktop-computer", error),
+    );
   void answerDesktopCall(ui.callId, post).catch((error: unknown) => reportHandledError("desktop-computer", error));
 }

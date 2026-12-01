@@ -217,6 +217,7 @@ async function inviteUser(ctx: ApiCtx, teammate: boolean): Promise<void> {
         inviteId: member.inviteId,
         email,
         org: scope,
+        t: tenantOf(ctx).id,
         aud: trimTrailingSlashes(deps.portalUrl),
         iat: now,
         exp: now + 24 * 60 * 60 * 1000,

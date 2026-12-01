@@ -127,6 +127,9 @@ test("configured purpose fails closed for unapproved or incompatible merged choi
       await resolveRuntimeChoice(config, ORG, SCOPE, fallback, { modelId: "claude-sonnet-5" }, undefined, "cron"),
     /fast mode is not supported/,
   );
+  await config.setPurposeRuntime("cron", { modelId: "claude-opus-4-8", fastMode: true });
+  const saved = await resolveRuntimeChoice(config, ORG, SCOPE, fallback, undefined, undefined, "cron");
+  assert.deepEqual(saved, { modelId: "claude-opus-4-8", fastMode: false });
   await assert.rejects(
     async () =>
       await resolveRuntimeChoice(config, ORG, SCOPE, fallback, { modelId: "no-such-model" }, undefined, "cron"),

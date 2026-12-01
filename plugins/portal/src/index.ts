@@ -8,6 +8,7 @@ import {
 import { createSurfaceConfigs } from "./surface-config.ts";
 import { INVITE_LOGIN_SCRIPT, INVITE_LOGIN_SCRIPT_HASH } from "./invite-login.ts";
 import { isDnsLabel } from "../../chassis/src/dns-label.ts";
+import { isTenantId } from "../../chassis/src/tenant.ts";
 import { reportBackendError, withRequestContext } from "../../chassis/src/error-reporting.ts";
 import "./instrument.ts";
 import { provisionTrustedAdmin, selfServeWorkspace } from "./trusted-admin.ts";
@@ -1263,8 +1264,10 @@ async function inviteLogin(req: IncomingMessage, res: ServerResponse): Promise<v
             : "This invitation is expired, revoked, or already used. Ask your administrator for a new one.",
         ),
       );
-    const data = (await r.json()) as { email: string };
-    setAuthenticatedSession(res, data.email);
+    const data = (await r.json()) as { email: string; tenant?: unknown };
+    if (typeof data.tenant !== "string" || !isTenantId(data.tenant))
+      return sendHtml(res, 503, signInErrorHtml("Sign-in is temporarily unavailable. Please try again."));
+    setAuthenticatedSession(res, data.email, "", false, data.tenant);
     res.writeHead(303, { location: "/", "cache-control": "no-store" });
     res.end();
   } catch {
@@ -1309,10 +1312,19 @@ async function adminLogin(req: IncomingMessage, res: ServerResponse): Promise<vo
       signInErrorHtml("This admin link is invalid, expired, or already used. Generate a new link with qm admin-login."),
     );
   if (!claims) return fail();
-  const allowed = await adminProbeAttempt(claims.email);
+  let lookup;
+  try {
+    lookup = await coreEmailTenants(CORE, CORE_SIGNING_SECRET, claims.email);
+  } catch (error) {
+    console.warn(`[portal] admin-login tenant lookup failed: ${errMessage(error)}`);
+    return sendHtml(res, 503, signInErrorHtml("Admin access could not be checked. Please try again."));
+  }
+  const tenant = lookup.tenants.length === 1 ? lookup.tenants[0]!.id : undefined;
+  if (lookup.shared && !tenant) return sendHtml(res, 403, signInErrorHtml("This account does not have admin access."));
+  const allowed = await adminProbeAttempt(claims.email, tenant);
   if (allowed === null)
     return sendHtml(res, 503, signInErrorHtml("Admin access could not be checked. Please try again."));
-  if (!allowed) return sendHtml(res, 403, signInErrorHtml("This account does not have admin access."));
+  if (allowed === "none") return sendHtml(res, 403, signInErrorHtml("This account does not have admin access."));
   try {
     const claimsStore = coreClaimStore(CORE, CORE_SIGNING_SECRET, "portal");
     if (!(await claimOnce(claimsStore, `admin-login:${claims.jti}`, claims.expiresAtMs))) return fail();
@@ -1322,7 +1334,7 @@ async function adminLogin(req: IncomingMessage, res: ServerResponse): Promise<vo
     }
     throw error;
   }
-  setAuthenticatedSession(res, claims.email);
+  setAuthenticatedSession(res, claims.email, "", false, tenant);
   res.writeHead(303, { location: "/settings/history", "cache-control": "no-store" });
   res.end();
 }

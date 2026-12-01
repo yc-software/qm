@@ -57,10 +57,52 @@ interface ChannelRef {
   info: ChannelMeta;
 }
 
-type RosterKind = { plural: string; authz: string; item: string; limit?: number; requireComplete?: boolean };
+type RosterKind = {
+  plural: string;
+  authz: string;
+  item: string;
+  limit?: number;
+  requireComplete?: boolean;
+  stopOnExternal?: boolean;
+};
+
+type RoomGateOptions = {
+  info?: ChannelMeta;
+  authz?: string;
+};
 
 const MEMBERS_PAGE_LIMIT = 200;
-const ROSTER_FETCH_CONCURRENCY = 4;
+export const ROSTER_FETCH_CONCURRENCY = 4;
+const ROOM_GATE_TTL_MS = 5_000;
+
+async function checkAllInternalRoomUncached(
+  directory: Pick<Directory, "getChannelInfo" | "allInternalRosters">,
+  client: any,
+  channel: string,
+  opts: RoomGateOptions = {},
+): Promise<boolean> {
+  const info = opts.info ?? (await directory.getChannelInfo(client, channel));
+  if (!info) throw new Error("Slack mirror room lookup unavailable");
+  if (isExternallyShared(info)) return false;
+  const rosters = await directory.allInternalRosters(client, [{ id: channel, info }], {
+    plural: "rooms",
+    authz: opts.authz ?? "room-access",
+    item: "room",
+    requireComplete: true,
+  });
+  return rosters.has(channel);
+}
+
+export async function isAllInternalRoom(
+  directory: Pick<Directory, "getChannelInfo" | "allInternalRosters" | "isAllInternalRoom">,
+  client: any,
+  channel: string,
+  opts: RoomGateOptions = {},
+): Promise<boolean> {
+  if (directory.isAllInternalRoom) return directory.isAllInternalRoom(client, channel, opts);
+  return checkAllInternalRoomUncached(directory, client, channel, opts);
+}
+
 export interface Directory {
   getUserSnapshot(client: any): Promise<{ byId: Map<string, CachedUser>; fetchedAt: number } | undefined>;
   forceDirectorySync(client: any, invalidateChannelId?: string, invalidatePrincipalId?: string): Promise<void>;
@@ -84,6 +126,7 @@ export interface Directory {
     refs: ReadonlyArray<{ id: string; info?: ChannelMeta }>,
     kind: RosterKind,
   ): Promise<Map<string, string[]>>;
+  isAllInternalRoom?(client: any, channel: string, opts?: RoomGateOptions): Promise<boolean>;
   syncForUnseenGroup(client: any, groupId: string): void;
   resolveAutoIdentityMode(client: any): Promise<SlackIdentityMode>;
 }
@@ -207,9 +250,10 @@ export function createDirectory(deps: {
     refs: ReadonlyArray<{ id: string; info?: ChannelMeta }>,
     kind: RosterKind,
   ): Promise<Map<string, string[]>> {
-    const classified = await allClassifiedRosters(client, refs, kind);
+    const eligible = refs.filter((ref) => !isExternallyShared(ref.info));
+    const classified = await allClassifiedRosters(client, eligible, { ...kind, stopOnExternal: true });
     const rosters = new Map<string, string[]>();
-    for (const ref of refs) {
+    for (const ref of eligible) {
       const roster = classified.get(ref.id);
       if (!roster) continue;
       const internalIds = allInternalChannelMembers(roster.actors, roster.complete, ref.info);
@@ -254,6 +298,7 @@ export function createDirectory(deps: {
               if (kind.requireComplete) throw new Error("Slack mirror member classification unavailable");
               complete = false;
             }
+            if (kind.stopOnExternal && actor.isExternalGuest) break;
           }
           rosters.set(ref.id, { actors, complete });
         }
@@ -544,11 +589,47 @@ export function createDirectory(deps: {
     }
   });
 
+  const roomGateCache = new Map<string, { allowed: boolean; at: number }>();
+  const roomGateInFlight = new Map<string, Promise<boolean>>();
+  let roomGateVersion = 0;
+
+  async function checkAllInternalRoom(client: any, channel: string, opts: RoomGateOptions = {}): Promise<boolean> {
+    if (isExternallyShared(opts.info)) {
+      roomGateVersion++;
+      roomGateCache.set(channel, { allowed: false, at: Date.now() });
+      roomGateInFlight.delete(channel);
+      return false;
+    }
+    const cached = roomGateCache.get(channel);
+    if (cached && Date.now() - cached.at <= ROOM_GATE_TTL_MS) return cached.allowed;
+    const inflight = roomGateInFlight.get(channel);
+    if (inflight) return inflight;
+    const version = roomGateVersion;
+    const promise = checkAllInternalRoomUncached({ getChannelInfo, allInternalRosters }, client, channel, opts)
+      .then((allowed) => {
+        if (roomGateVersion === version) roomGateCache.set(channel, { allowed, at: Date.now() });
+        return allowed;
+      })
+      .finally(() => {
+        if (roomGateInFlight.get(channel) === promise) roomGateInFlight.delete(channel);
+      });
+    roomGateInFlight.set(channel, promise);
+    return promise;
+  }
+
   function forceDirectorySync(
     client: any,
     invalidateChannelId?: string,
     invalidatePrincipalId?: string,
   ): Promise<void> {
+    roomGateVersion++;
+    if (invalidateChannelId) {
+      roomGateCache.delete(invalidateChannelId);
+      roomGateInFlight.delete(invalidateChannelId);
+    } else {
+      roomGateCache.clear();
+      roomGateInFlight.clear();
+    }
     directorySyncClient = client;
     if (!invalidateChannelId) fullDirectorySyncRequested = true;
     if (invalidateChannelId && invalidatePrincipalId) {
@@ -683,6 +764,7 @@ export function createDirectory(deps: {
     getChannelInfo,
     channelMembership,
     allInternalRosters,
+    isAllInternalRoom: checkAllInternalRoom,
     syncForUnseenGroup,
     resolveAutoIdentityMode,
   };

@@ -27,6 +27,7 @@ export interface BaseCtx {
   method: string;
   params: Record<string, string>;
   tenant?: Tenant;
+  bootTenant?: string;
   capability?: CapabilityClaims | null;
   upgrade?: UpgradeTarget;
   adminAccess?: AdminAccess;

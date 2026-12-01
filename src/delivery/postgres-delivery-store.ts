@@ -2,8 +2,13 @@ import { tenantListeners } from "../tenants/cache.ts";
 import { randomUUID } from "node:crypto";
 import { createPgPool } from "../persistence/pg-pool.ts";
 import type { Delivery, DeliveryProvenance, Destination, OutgoingAttachment } from "../types.ts";
-import { DELIVERY_MAX_AGE_MS, logDeliveryExpiry, type DeliveryStore } from "./delivery-store.ts";
-import { pgTextSafe } from "../util/text.ts";
+import {
+  DELIVERY_MAX_AGE_MS,
+  logDeliveryExpiry,
+  type DeliveryStore,
+  type EnqueueDeliveryInput,
+} from "./delivery-store.ts";
+import { jsonbStringify, pgTextSafe } from "../util/text.ts";
 import { claimRows, claimThenLoad } from "../tenants/claim.ts";
 
 const NOW_MS_SQL = "(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT";
@@ -61,44 +66,74 @@ export function createPostgresDeliveryStore(connectionString: string, opts?: { m
     }
   }
 
-  return {
-    async enqueue(input) {
-      const inserted = await q(
-        `INSERT INTO deliveries (id, idempotency_key, destination, text, attachments, provenance, created_at, shadow)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-         ON CONFLICT (tenant_id, idempotency_key) DO UPDATE
-           SET destination = EXCLUDED.destination,
-               text = EXCLUDED.text,
-               attachments = EXCLUDED.attachments,
-               provenance = EXCLUDED.provenance,
-               created_at = EXCLUDED.created_at,
-               seq = DEFAULT,
-               shadow = EXCLUDED.shadow,
-               expired_at = NULL,
-               claim_expires_at = NULL
-           WHERE deliveries.delivered_at IS NULL AND deliveries.expired_at IS NOT NULL
-             AND deliveries.failed_reason IS NULL
-         RETURNING *`,
-        [
-          randomUUID(),
-          input.idempotencyKey,
-          JSON.stringify(input.destination),
-          pgTextSafe(input.text),
-          input.attachments?.length ? JSON.stringify(input.attachments) : null,
-          input.provenance ? JSON.stringify(input.provenance) : null,
-          Date.now(),
-          input.shadow === true,
-        ],
-      );
-      if (inserted[0]) {
-        if (input.shadow !== true)
-          enqueueListeners.emit(input.destination.type, input.destination.target, String(inserted[0].tenant_id));
-        return rowToDelivery(inserted[0]);
+  async function enqueueMany(inputs: readonly EnqueueDeliveryInput[]): Promise<Delivery[]> {
+    if (!inputs.length) return [];
+    const unique = new Map<string, EnqueueDeliveryInput>();
+    for (const input of inputs) if (!unique.has(input.idempotencyKey)) unique.set(input.idempotencyKey, input);
+    const now = Date.now();
+    const payload = [...unique.values()].map((input) => ({
+      id: randomUUID(),
+      idempotency_key: input.idempotencyKey,
+      destination: input.destination,
+      text: pgTextSafe(input.text),
+      attachments: input.attachments?.length ? input.attachments : null,
+      provenance: input.provenance ?? null,
+      created_at: now,
+      shadow: input.shadow === true,
+    }));
+    const inserted = await q(
+      `INSERT INTO deliveries (id, idempotency_key, destination, text, attachments, provenance, created_at, shadow)
+       SELECT id, idempotency_key, destination, text, attachments, provenance, created_at, shadow
+       FROM jsonb_to_recordset($1::jsonb) AS batch(
+         id text,
+         idempotency_key text,
+         destination jsonb,
+         text text,
+         attachments jsonb,
+         provenance jsonb,
+         created_at bigint,
+         shadow boolean
+       )
+       ON CONFLICT (tenant_id, idempotency_key) DO UPDATE
+         SET destination = EXCLUDED.destination,
+             text = EXCLUDED.text,
+             attachments = EXCLUDED.attachments,
+             provenance = EXCLUDED.provenance,
+             created_at = EXCLUDED.created_at,
+             seq = DEFAULT,
+             shadow = EXCLUDED.shadow,
+             expired_at = NULL,
+             claim_expires_at = NULL
+         WHERE deliveries.delivered_at IS NULL AND deliveries.expired_at IS NOT NULL
+           AND deliveries.failed_reason IS NULL
+       RETURNING *`,
+      [jsonbStringify(payload)],
+    );
+    const byKey = new Map<string, Delivery>();
+    for (const row of inserted) {
+      const delivery = rowToDelivery(row);
+      byKey.set(delivery.idempotencyKey, delivery);
+      if (!delivery.shadow)
+        enqueueListeners.emit(delivery.destination.type, delivery.destination.target, String(row.tenant_id));
+    }
+    const missing = [...unique.keys()].filter((key) => !byKey.has(key));
+    if (missing.length) {
+      const existing = await q("SELECT * FROM deliveries WHERE idempotency_key = ANY($1::text[])", [missing]);
+      for (const row of existing) {
+        const delivery = rowToDelivery(row);
+        byKey.set(delivery.idempotencyKey, delivery);
       }
-      const existing = await q("SELECT * FROM deliveries WHERE idempotency_key = $1", [input.idempotencyKey]);
-      if (!existing[0]) throw new Error(`delivery enqueue lost a race for key ${input.idempotencyKey}`);
-      return rowToDelivery(existing[0]);
-    },
+    }
+    return inputs.map((input) => {
+      const delivery = byKey.get(input.idempotencyKey);
+      if (!delivery) throw new Error(`delivery enqueue lost a race for key ${input.idempotencyKey}`);
+      return delivery;
+    });
+  }
+
+  return {
+    enqueue: async (input) => (await enqueueMany([input]))[0]!,
+    enqueueMany,
     async pending(type, sourceThreadRef) {
       const rows = await q(
         `SELECT * FROM deliveries

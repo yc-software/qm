@@ -38,6 +38,9 @@ const directory = {
     const channel = channels[channelId];
     return channel?.known ? channel.private === true : undefined;
   },
+  async rosterPrincipalIds(kind: "channel" | "group", id: string) {
+    return (kind === "channel" ? channels[id] : groups[id])?.members ?? [];
+  },
   async groupMember(groupId: string, principalId: string) {
     return groups[groupId]?.members.includes(principalId) ?? false;
   },
@@ -103,6 +106,8 @@ async function table() {
 
 test("scope membership predicates agree with the directory, sessions, teams and managed groups", async () => {
   assert.deepEqual(await table(), EXPECTED);
+  const manages = createManagesArtifactHome(deps, createCanManageScope(deps));
+  assert.equal(await manages(scopeId("personal", "bob@x.com"), "alice@x.com", "alice@x.com"), false);
 });
 
 const EXPECTED = [
@@ -194,4 +199,21 @@ test("a private shared channel admits its members but never stands in for the fu
     (await members(scopeId("channel", "pub")))?.map((m) => m.id),
     ["alice@x.com"],
   );
+});
+
+test("a private channel's current members come from one roster read, not a lookup per person", async () => {
+  const lookups: string[] = [];
+  const shared = {
+    ...directory,
+    channelPrivacy: async () => true,
+    list: async () => [{ principalId: "alice@x.com", displayName: "Alice" }, { principalId: "Bob@X.com" }],
+    channelMember: async () => (lookups.push("member"), true),
+    rosterPrincipalIds: async () => (lookups.push("roster"), ["alice@x.com", "bob@x.com"]),
+  };
+  const members = await createCurrentScopeMembers({ ...deps, directory: shared })(scopeId("channel", "priv"));
+  assert.deepEqual(
+    members?.map((m) => m.id),
+    ["alice@x.com", "Bob@X.com"],
+  );
+  assert.deepEqual(lookups, ["roster"]);
 });

@@ -156,7 +156,13 @@ import { createScheduler, type Scheduler } from "./cron/scheduler.ts";
 import { createPgBossCronQueue } from "./cron/job-queue.ts";
 import { createWebhookStore, type WebhookHistory } from "./webhooks/webhook-store.ts";
 import { createWebhookReceiver, type WebhookReceiver } from "./webhooks/webhook-receiver.ts";
-import { createDeployStore, deployTouchDebounceMs, type PublishedApp, type AppDraft } from "./deploy/deploy-store.ts";
+import {
+  createDeployStore,
+  deployTouchDebounceMs,
+  type PublishedApp,
+  type AppDraft,
+  type AppThumbnail,
+} from "./deploy/deploy-store.ts";
 import { viewerIdentityKey } from "./deploy/access-token.ts";
 import { appCredentialGrants, appCredentialSlugs } from "./deploy/app-credentials.ts";
 import { createDockerDeployProvider } from "./deploy/docker-deploy-provider.ts";
@@ -848,6 +854,9 @@ export function buildApp(
     createLocalSandbox({
       imageFor: sandboxImageFor,
       ...config.localSandbox,
+      extraTools: deploymentLayer.advertisedTools,
+      credentialPaths: deploymentLayer.credentialPaths,
+      layerToolFiles: () => deploymentLayer.installFiles,
       onError: sandboxOnError,
     });
   const buildSprites = (): Sandbox => {
@@ -1678,6 +1687,7 @@ export function buildApp(
   const deployStore = createDeployStore({
     deployments: artifactMap<PublishedApp>("deployments"),
     drafts: artifactMap<AppDraft>("deployment_drafts"),
+    thumbnails: artifactMap<AppThumbnail>("deployment_thumbnails"),
     pg: pgArtifactMap.pool,
     touchDebounceMs: deployTouchDebounceMs(config.deployIdleTtlMs),
     git: {
@@ -1993,7 +2003,7 @@ export function buildApp(
     },
     async updateLinked(id, patch, linked) {
       const updated = await cronsBase.updateLinked(id, patch, linked);
-      for (const cron of updated) cronChanged.notify?.(cron.id);
+      for (const cron of updated) if (cron.enabled && !cron.archived) cronChanged.notify?.(cron.id);
       return updated;
     },
     async setEnabled(id, enabled) {
@@ -2085,6 +2095,7 @@ export function buildApp(
     runs,
     signals: runSignals,
     steerRun: (run, signal) => app.steerRun(run, signal),
+    resolveDedupedSteer: (dedupeKey, threadRef) => app.resolveDedupedSteer(dedupeKey, threadRef),
     maxAttempts,
     advisoryLock,
     prepareRequest: prepareSessionRequest,

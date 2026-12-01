@@ -130,6 +130,7 @@ export interface SpawnMeta {
   surfaceOrigin?: TurnSurfaceOrigin;
   surfaceTools?: boolean;
   liveReplies?: boolean;
+  gatewayContext?: GatewayContext;
   deliveryCandidates?: TurnRequest["deliveryCandidates"];
   origin?: TurnOrigin;
   openFingerprint?: string;
@@ -294,6 +295,7 @@ export interface Delivery {
 
 export interface EgressPolicy {
   allowedHosts: string[];
+  denyAll?: boolean;
   denyPrivateNetworks?: boolean;
   privateNetworkAllowedHosts?: string[];
   deniedHosts?: string[];
@@ -541,7 +543,13 @@ export interface TurnResult {
   reactions?: string[];
   reason?: string;
   refusalKind?:
-    "security_quarantine" | "model_budget" | "approval_denied" | "internal_only" | "linked_bot" | "persona_access";
+    | "security_quarantine"
+    | "model_budget"
+    | "approval_denied"
+    | "internal_only"
+    | "linked_bot"
+    | "persona_access"
+    | "project_version_changed";
   errorCode?: string;
   adminUrl?: string;
   runId?: string;

@@ -75,6 +75,9 @@ describe("surface-context pulls", async () => {
       testConfig({
         dataDir: mkdtempSync(join(tmpdir(), "surface-context-")),
         signingSecret: SECRET,
+        externalSlackPolicies: {
+          partner: { companyDomains: ["a.co"], companyTeamIds: ["T1"], serviceCredentials: [] },
+        },
       }),
     );
     server = createServer(built.app, {
@@ -95,12 +98,15 @@ describe("surface-context pulls", async () => {
         { channelId: "C-ENG", name: "eng" },
         { channelId: "CPUBLIC01", name: "general" },
         { channelId: "C-SECRET", name: "warroom", isPrivate: true },
+        { channelId: "C0EXTPUB1", name: "partner-pub", isExternal: true },
+        { channelId: "C0EXTPRV1", name: "partner-prv", isPrivate: true, isExternal: true },
       ],
       [
         { channelId: "C9", principalId: "U1" },
         { channelId: "C9", principalId: "U-ghost" },
         { channelId: "C9", principalId: "U-member" },
         { channelId: "C-SECRET", principalId: "U-member" },
+        { channelId: "C0EXTPRV1", principalId: "U-member" },
       ],
     );
   });
@@ -390,5 +396,24 @@ describe("surface-context pulls", async () => {
     const done = await built.app.getContextRequest(r.id);
     assert.equal((done as any)?.query?.viewerToken, undefined, "a fulfilled row still carries no token");
     await built.app.deleteContextRequest(r.id);
+  });
+
+  it("refuses directory-known externally shared channels before parking context or file requests", async () => {
+    const extDest = { type: "slack", target: "D1", account: { id: "partner" } };
+    const otherDest = { type: "partner-chat", target: "R1", account: { id: "partner" } };
+    for (const [p, b, overrides, status, err] of [
+      ["/v1/surface-context", { channel: "#partner-pub" }, { actorId: "U1" }, 403, "external_channel"],
+      ["/v1/surface-context", { channel: "C0EXTPUB1" }, { actorId: "U1" }, 403, "external_channel"],
+      ["/v1/surface-file", { channel: "C0EXTPUB1", ts: "1.0" }, { actorId: "U1" }, 403, "external_channel"],
+      ["/v1/surface-context", { channel: "C0EXTPRV1" }, { actorId: "U1" }, 403, "not_visible"],
+      ["/v1/surface-context", { channel: "C0EXTPRV1" }, { actorId: "U-member" }, 403, "external_channel"],
+      ["/v1/surface-context", {}, { destination: extDest }, 403, "external_account"],
+      ["/v1/surface-file", { ts: "1.0" }, { destination: extDest }, 403, "external_account"],
+      ["/v1/surface-context", {}, { destination: otherDest }, 400, "no_conversation"],
+    ] as const) {
+      const res = await post(p, b, { "x-agent-capability": await cap(overrides) });
+      assert.deepEqual([res.status, ((await res.json()) as any).error], [status, err]);
+    }
+    assert.deepEqual(((await (await signedGet(pendingPath())).json()) as any).requests, []);
   });
 });

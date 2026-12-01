@@ -339,3 +339,46 @@ test("successful Slack reads preserve partial-context and rate-limit guidance in
     assert.ok(output.includes(guidance), action);
   }
 });
+
+test("external Slack accounts disable in-process surface-context and mirror reads", async () => {
+  const { createSurfaceToolDeps } = await import("../src/surfaces/surface-tools.ts");
+  const fail = async () => {
+    throw new Error("should not query internal surface");
+  };
+  const extPol = { companyDomains: ["a.co"], companyTeamIds: ["T1"], serviceCredentials: [] };
+  const mk = (surface: string, surfaceContext: any, account?: { id: string }, key = "partner") =>
+    createSurfaceToolDeps({
+      tenant: { id: "t1" } as any,
+      deps: {
+        externalSlackPolicies: { [key]: extPol },
+        surfaceContext,
+        surfaceCache: { search: fail },
+        surfaces: new Map([[surface, { capabilities: { mirrored: true, nativeActor: true } }]]),
+      } as any,
+      input: { surface, surfaceTools: true, origin: { kind: "human" } } as any,
+      actor: { id: "u1" } as any,
+      conversation: { kind: "dm", audience: [] } as any,
+      session: { id: "s1" } as any,
+      scopeId: "personal:u1" as any,
+      strictReadOnly: false,
+      defaultDestination: { type: surface, target: "D1", ...(account ? { account } : {}) },
+      blobTransfer: {} as any,
+      fileRegistration: {} as any,
+      provision: fail as any,
+      openStored: fail as any,
+      postProvenance: () => ({}) as any,
+      postKeys: {} as any,
+      spine: {} as any,
+    })!;
+  const deps = mk("slack", { pull: fail, searchLive: fail }, { id: "partner" });
+  const defExt = mk("slack", { pull: fail, searchLive: fail }, undefined, "default");
+  assert.equal((await deps.readThread!()).ok, false);
+  assert.equal((await defExt.readThread!()).ok, false);
+  assert.equal((await deps.whatsNew!()).ok, false);
+  assert.equal((await deps.search!("q", { source: "slack" })).ok, false);
+  assert.equal((await deps.search!("q", { source: "mirror" })).ok, false);
+  let pulled = 0;
+  const nonSlack = mk("partner-chat", { pull: async () => (++pulled, { messages: [] }) }, { id: "partner" });
+  assert.equal((await nonSlack.readThread!()).ok, true);
+  assert.equal(pulled, 1);
+});

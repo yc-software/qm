@@ -56,6 +56,17 @@ export async function browserEnv(
       unobserve() {}
       disconnect() {}
     },
+    IntersectionObserver: class {
+      readonly inView: IntersectionObserverCallback;
+      constructor(inView: IntersectionObserverCallback) {
+        this.inView = inView;
+      }
+      observe(target: Element) {
+        this.inView([{ isIntersecting: true, target } as IntersectionObserverEntry], this as never);
+      }
+      unobserve() {}
+      disconnect() {}
+    },
     EventSource: undefined,
     fetch: options.fetch ?? globalThis.fetch,
     setTimeout: ((...args: Parameters<typeof setTimeout>) => track(realSetTimeout(...args))) as typeof setTimeout,

@@ -14,6 +14,8 @@ import { type DirectoryStore } from "../src/directory/directory-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { createCanReadScope, createCanWriteScope } from "../src/resolution/scope-membership.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS, CONTROL_PLANE_AUD } from "../src/auth/capability-token.ts";
+import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../src/auth/portal-identity.ts";
+import { signedHeaders, withSourceAuthNonce } from "../plugins/chassis/src/core-client.ts";
 import { scopeId } from "../src/types.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
@@ -465,6 +467,37 @@ test("authority follows the person: a creation-channel member manages the app fr
       f.deploy.shareApp(d.id, scopeId("org", "default-org"), "read", { createdBy: "U3" }),
       /only the owner/,
     );
+  } finally {
+    await f.close();
+  }
+});
+
+test("POST /v1/apps rejects another person's personal ownerScopeId and non-member createdInScope", async () => {
+  const { f } = await setup();
+  const pid = await mintPortalIdentity({ p: "U3", exp: Date.now() + 60_000 }, SECRET);
+  const postApp = (owner: string, createdIn?: string) => {
+    const p = withSourceAuthNonce("/v1/apps", SECRET);
+    const raw = JSON.stringify({
+      createdBy: "U3",
+      ownerScopeId: owner,
+      ...(createdIn ? { createdInScope: createdIn } : {}),
+      entrypoint: "node s.js",
+      files: [{ path: "s.js", data: "1" }],
+    });
+    return fetch(`${f.base}${p}`, {
+      method: "POST",
+      headers: {
+        ...signedHeaders(SECRET, "POST", p, raw),
+        [PORTAL_IDENTITY_HEADER]: pid,
+        "content-type": "application/json",
+      },
+      body: raw,
+    });
+  };
+  try {
+    assert.equal((await postApp(scopeId("personal", "U1"))).status, 403);
+    assert.equal((await postApp(scopeId("personal", "U3"), scopeId("channel", CH))).status, 403);
+    assert.equal((await postApp(scopeId("personal", "U3"), scopeId("channel", CH_OTHER))).status, 200);
   } finally {
     await f.close();
   }

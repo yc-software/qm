@@ -28,6 +28,7 @@ import { loadTenantSettings } from "../src/tenants/settings.ts";
 import { TEST_APP_HANDLE } from "./support/app-handle.ts";
 import { ownerUrl, TEST_TENANT } from "./support/test-tenant.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
+import { orgId } from "../src/config.ts";
 import { testCore } from "./support/build-app.ts";
 
 const externalSharingOn = { enabled: async () => true } as unknown as FeatureFlagStore;
@@ -37,7 +38,7 @@ const guest = "guest@partner.test";
 const key = deriveKey(secret, "portal.session.v1");
 function token(appOnly: unknown = true) {
   const now = Math.floor(Date.now() / 1000);
-  return seal({ k: "session", sub: guest, org: "acme", iat: now, exp: now + 3600, appOnly }, key);
+  return seal({ k: "session", sub: guest, org: orgId(), iat: now, exp: now + 3600, appOnly }, key);
 }
 test("gateway parser keeps app-only authority and rejects malformed signed markers", () => {
   assert.deepEqual(portalSession(`portal_session=${token()}`, secret), { sub: guest, appOnly: true });
