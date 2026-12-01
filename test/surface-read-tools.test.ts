@@ -366,7 +366,12 @@ test("external Slack accounts disable in-process surface-context and mirror read
       session: { id: "s1" } as any,
       scopeId: "personal:u1" as any,
       strictReadOnly: false,
-      defaultDestination: { type: surface, target: "D1", ...(account ? { account } : {}) },
+      defaultDestination: {
+        type: surface,
+        target: "D1",
+        audienceScopeId: "personal:u1",
+        ...(account ? { account } : {}),
+      },
       blobTransfer: {} as any,
       fileRegistration: {} as any,
       provision: fail as any,
@@ -378,17 +383,17 @@ test("external Slack accounts disable in-process surface-context and mirror read
     })!;
   const deps = mk("slack", { pull: fail, searchLive: fail }, { id: "partner" });
   const defExt = mk("slack", { pull: fail, searchLive: fail }, undefined, "default");
-  const crossDest = { type: "slack", target: "C2:1", audienceScopeId: "channel:C2" };
-  const cross = mk("slack", { pull: fail, searchLive: fail }, undefined, "partner", { defaultDestination: crossDest });
+  const cross = mk("slack", { pull: fail, searchLive: fail }, undefined, "partner", {
+    defaultDestination: { type: "slack", target: "C2:1" },
+  });
   assert.equal((await deps.readThread!()).ok, false);
   assert.equal((await defExt.readThread!()).ok, false);
   assert.equal((await deps.whatsNew!()).ok, false);
   assert.equal((await deps.search!("q", { source: "slack" })).ok, false);
   assert.equal((await deps.search!("q", { source: "mirror" })).ok, false);
-  assert.deepEqual(
-    [(await cross.readThread!()).ok, (await cross.search!("q", { source: "mirror" })).ok],
-    [false, false],
-  );
+  const blocked = await cross.readThread!();
+  assert.deepEqual([blocked.ok, /all-internal audience/.test(blocked.message ?? "")], [false, true]);
+  assert.equal((await cross.search!("q", { source: "mirror" })).ok, false);
   let pulled = 0;
   const nonSlack = mk("partner-chat", { pull: async () => (++pulled, { messages: [] }) }, { id: "partner" });
   assert.equal((await nonSlack.readThread!()).ok, true);
