@@ -1,3 +1,4 @@
+import { marked } from "marked";
 import type { DurableMap } from "../../persistence/durable-map.ts";
 
 export interface PromptSnapshot {
@@ -19,44 +20,25 @@ interface ParsedPrompt {
   lines: Labeled[];
 }
 
-function fenceMarker(line: string): { char: "`" | "~"; len: number; rest: string } | null {
-  const trimmed = line.trimStart();
-  if (line.length - trimmed.length > 3) return null;
-  const char = trimmed[0];
-  if (char !== "`" && char !== "~") return null;
-  let len = 0;
-  while (trimmed[len] === char) len++;
-  if (len < 3) return null;
-  return { char, len, rest: trimmed.slice(len) };
-}
-
 function parsePrompt(prompt: string): ParsedPrompt {
   let section = "";
   let group = "";
-  let fence: { char: "`" | "~"; len: number } | null = null;
   const headings: string[] = [];
   const lines: Labeled[] = [];
-  for (const text of prompt.split("\n")) {
-    if (!text.trim()) continue;
-    const marker = fenceMarker(text);
-    if (fence) {
-      if (marker && marker.char === fence.char && marker.len >= fence.len && !marker.rest.trim()) fence = null;
-      lines.push({ label: [section, group].filter(Boolean).join(" › "), text });
+  for (const token of marked.lexer(prompt)) {
+    if (token.type === "heading" && token.depth <= 3) {
+      if (token.depth === 3) {
+        group = token.text;
+        headings.push([section, group].filter(Boolean).join(" › "));
+      } else {
+        [section, group] = [token.text, ""];
+        headings.push(section);
+      }
       continue;
     }
-    if (marker && (marker.char === "~" || !marker.rest.includes("`"))) {
-      fence = { char: marker.char, len: marker.len };
-      lines.push({ label: [section, group].filter(Boolean).join(" › "), text });
-      continue;
-    }
-    if (text.startsWith("### ")) {
-      group = text.slice(4);
-      headings.push([section, group].filter(Boolean).join(" › "));
-    } else if (text.startsWith("## ") || text.startsWith("# ")) {
-      [section, group] = [text.slice(text.indexOf(" ") + 1), ""];
-      headings.push(section);
-    } else {
-      lines.push({ label: [section, group].filter(Boolean).join(" › "), text });
+    const label = [section, group].filter(Boolean).join(" › ");
+    for (const text of token.raw.split("\n")) {
+      if (text.trim()) lines.push({ label, text });
     }
   }
   return { headings, lines };
@@ -87,9 +69,7 @@ function shouldReset(kept: PromptSnapshot, fresh: PromptSnapshot, freshParsed: (
   if (kept.external !== fresh.external) return true;
   if (kept.personaId !== fresh.personaId) return true;
   if (kept.lastBody === fresh.body) return false;
-  if (kept.body !== fresh.body && hasRemoved(parsePrompt(kept.body), freshParsed())) return true;
-  if (kept.lastBody !== kept.body && hasRemoved(parsePrompt(kept.lastBody), freshParsed())) return true;
-  return false;
+  return hasRemoved(parsePrompt(kept.lastBody), freshParsed());
 }
 
 export async function systemPromptSnapshot(

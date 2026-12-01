@@ -198,6 +198,7 @@ import {
   visibleTitleEntryText,
 } from "./orchestrator/turn-helpers.ts";
 import {
+  clientSurfaceNote,
   currentTimeBlock,
   defaultSandboxLoadLine,
   environmentNote,
@@ -947,7 +948,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const { memoryScopeId, notebookScopeId, baseRecallScopes, memoryAccess } = context;
       resolution.grantedHandles = context.listFiles();
       const surfaceTool = input.surface ?? "slack";
-      const surfaceHints = surface?.promptHints;
+      const destinationSurface = automationDestination ? deps.surfaces.get(automationDestination.type) : undefined;
+      const surfaceHints = (surface ?? destinationSurface)?.promptHints;
       const toolSurface = deps.surfaces.get(surfaceName || "slack");
       const branding = await resolveBranding(deps.config, resolution.orgScopeId, deps.brandingDefault);
       const botName = branding.selfLabel ?? "QM";
@@ -1093,10 +1095,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         systemPrompt += `\n\n## Deployment tool hints\n${deps.deploymentLayer.hints.map((hint) => `- ${hint}`).join("\n")}`;
       }
       const gatewayBlock = renderGatewayContext(
-        input.surface,
+        automationDestination ? (destinationSurface?.kind ?? automationDestination.type) : input.surface,
         input.gatewayContext,
         conversation.kind === "dm" ? (cleanBrandingLabel(actor.displayName, 80) ?? personLabel(actor.id)) : undefined,
-        input.clientSurface,
       );
       if (gatewayBlock) turnContextBlocks["Where you are"] = gatewayBlock;
       if (homeChannel) turnContextBlocks["Project home channel"] = renderProjectHomeChannel(homeChannel.channelName);
@@ -2157,6 +2158,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const turnEnvironmentContents = [
           sender,
           timeBlock,
+          clientSurfaceNote(input.clientSurface),
           sandboxLoad,
           manifest,
           principalDelivered,

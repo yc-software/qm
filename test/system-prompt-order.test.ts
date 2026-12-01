@@ -1559,7 +1559,7 @@ for (const surfaceTools of [false, true]) {
   });
 }
 
-test("scheduled-work changes ride the next turn's environment note without rewriting the system prompt or history", async () => {
+test("scheduled-work narrowing resets the system prompt without rewriting history", async () => {
   const crons = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
   const sandbox = fakeSandbox();
   const seen: AgentTurnInput[] = [];
@@ -1904,11 +1904,12 @@ test("a message sent from a different app than the session's first one says wher
     return { system, environment: reply.slice(system.length) };
   };
   const desktop = await turn("desktop");
-  assert.match(desktop.system, /^Sent from the QM desktop app\.$/m);
+  assert.match(desktop.environment, /^Sent from the QM desktop app\.$/m);
+  assert.doesNotMatch(desktop.system, /Sent from the QM desktop app\./);
   assert.doesNotMatch(desktop.environment, /Changed since the system prompt/);
   const browser = await turn("browser");
-  assert.match(browser.system, /^Sent from a web browser\.$/m);
-  assert.doesNotMatch(browser.system, /Sent from the QM desktop app\./);
+  assert.equal(browser.system, desktop.system);
+  assert.match(browser.environment, /^Sent from a web browser\.$/m);
   assert.doesNotMatch(browser.environment, /Changed since the system prompt|Sent from the QM desktop app\./);
 });
 

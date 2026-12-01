@@ -149,12 +149,11 @@ const CLIENT_LINES: Record<ClientSurface, string> = {
   ios: "Sent from the QM iOS app.",
 };
 
-export function renderGatewayContext(
-  surface: string | undefined,
-  ctx?: GatewayContext,
-  dmWith?: string,
-  client?: ClientSurface,
-): string {
+export function clientSurfaceNote(client?: ClientSurface): string {
+  return client ? CLIENT_LINES[client] : "";
+}
+
+export function renderGatewayContext(surface: string | undefined, ctx?: GatewayContext, dmWith?: string): string {
   const gateway = (surface ?? "").trim();
   const { location } = shownPlace(surface, ctx, dmWith !== undefined);
   const details = trimmedEntries({ ...ctx?.hostIds, ...ctx?.details });
@@ -167,7 +166,6 @@ export function renderGatewayContext(
   else if (place && location) lines.push(`${place}, in ${location}.`);
   else if (place) lines.push(`${place} conversation.`);
   else if (location) lines.push(`In ${location}.`);
-  if (client) lines.push(CLIENT_LINES[client]);
   if (details.length) {
     lines.push("Identifiers for this conversation (use these if you need to act on it directly):");
     for (const [k, v] of details) lines.push(`- ${k}: ${v}`);
