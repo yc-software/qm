@@ -126,6 +126,7 @@ import {
   splitState,
 } from "./split";
 import { liveTurnOf } from "./working-dot";
+import { fireAndForgetMark } from "./fire-and-forget";
 import { reportSessionSwitch } from "./browser-errors.ts";
 import { emptySelection, pruneSelection, selectionClick, type SessionSelection } from "./session-select";
 
@@ -184,7 +185,7 @@ function visibleRowOrder(): string[] {
     .filter(Boolean);
 }
 
-function storedFlag(key: string): boolean {
+export function storedFlag(key: string): boolean {
   try {
     return localStorage.getItem(key) === "1";
   } catch {
@@ -192,7 +193,7 @@ function storedFlag(key: string): boolean {
   }
 }
 
-function storeFlag(key: string, value: boolean): void {
+export function storeFlag(key: string, value: boolean): void {
   try {
     localStorage.setItem(key, value ? "1" : "0");
   } catch {
@@ -1257,7 +1258,10 @@ function sessionRow(s: CoreSession, projectChild = false): TemplateResult {
         }}
       >
         <div class="title" aria-live="polite">
-          ${statusMarks(ind)}${surfaceGlyph(s)}${personaRowGlyph(s)}<span class="tl" dir="auto">${titleContent}</span
+          ${statusMarks(ind)}${surfaceGlyph(s)}${personaRowGlyph(s)}${s.fireAndForget ? fireAndForgetMark() : nothing}<span
+            class="tl"
+            dir="auto"
+            >${titleContent}</span
           >${backgroundChip(s, ind)}${context ? html`<span class="row-context" ${tip(context)}>${context}</span>` : nothing}${unreadDot(s)}
         </div>
       </a>

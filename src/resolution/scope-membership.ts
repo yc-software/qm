@@ -128,6 +128,17 @@ async function memberOfSharedScope(
   );
 }
 
+export async function currentSharedScopesOf(
+  sources: ScopeMembershipSources,
+  principalId: string,
+  scopes: readonly ScopeId[],
+): Promise<ScopeId[]> {
+  if (!scopes.length) return [];
+  const isMember = createIsCurrentSharedScopeMember(await scopeMembershipSnapshot(sources, principalId, scopes));
+  const held = await Promise.all(scopes.map((scope) => isMember(principalId, scope)));
+  return scopes.filter((_, i) => held[i]);
+}
+
 export type CanReadScope = (principalId: string, targetScope: ScopeId) => Promise<boolean>;
 export type IsCurrentSharedScopeMember = (principalId: string, scope: ScopeId) => Promise<boolean>;
 

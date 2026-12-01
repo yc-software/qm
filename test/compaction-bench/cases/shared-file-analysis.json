@@ -1,0 +1,44 @@
+{
+  "id": "shared-file-analysis",
+  "description": "A shared CSV is analyzed under a stated constraint; later turns depend on its file id and computed numbers.",
+  "mustKeep": [
+    "File orders-nov.csv with file id art_7f3c21",
+    "Constraint: exclude refunded orders from all figures",
+    "November revenue excluding refunds is $184,220 across 2,913 orders",
+    "Open request: break revenue down by region next"
+  ],
+  "mustDrop": [],
+  "items": [
+    {
+      "kind": "UserMessage",
+      "text": "Here's November's orders export. What was total revenue? Always leave refunded orders out of every number.",
+      "body": {
+        "attachments": [
+          {
+            "name": "orders-nov.csv",
+            "mimetype": "text/csv",
+            "sizeBytes": 48211,
+            "direction": "in",
+            "artifactId": "art_7f3c21"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "ToolCall",
+      "callId": "f1",
+      "tool": "execute",
+      "body": { "command": "python3 revenue.py orders-nov.csv --exclude-status refunded" }
+    },
+    {
+      "kind": "ToolResult",
+      "callId": "f1",
+      "text": "orders=2913 revenue=184220.00 (excluded 87 refunded orders worth 6,410.00)"
+    },
+    {
+      "kind": "AgentMessage",
+      "text": "November revenue, excluding refunds, was $184,220 across 2,913 orders (87 refunded orders worth $6,410 left out)."
+    },
+    { "kind": "UserMessage", "text": "Great. Next, break that down by region." }
+  ]
+}

@@ -12,6 +12,7 @@ import { orgScope } from "./shared.ts";
 import { modelAuthStatus } from "./user-model-auth.ts";
 import { adminPermissions } from "./admin/scope-config.ts";
 import { inboxPreviewEnabled } from "./loops.ts";
+import { fireAndForgetAllowed } from "./web-turns.ts";
 import { webNotificationsOn } from "../../notifications/reply-notifications.ts";
 import { personalScope } from "../../types.ts";
 
@@ -32,7 +33,7 @@ export function webMeConfig(env: NodeJS.ProcessEnv): WebMeConfig {
 }
 
 async function permissionsOf(ctx: ApiCtx, user: string): Promise<string[]> {
-  const [admin, preview, notifications] = await Promise.all([
+  const [admin, preview, notifications, pinnedApps, fireAndForget] = await Promise.all([
     ctx.actor?.imp
       ? null
       : adminPermissions(ctx.deps, tenantOf(ctx), { id: user, type: "internal" }).catch(
@@ -40,10 +41,16 @@ async function permissionsOf(ctx: ApiCtx, user: string): Promise<string[]> {
         ),
     inboxPreviewEnabled(ctx.deps, user).catch(swallowAs("web: /me inbox preview flag", false)),
     webNotificationsOn(ctx.deps, user).catch(swallowAs("web: /me notifications flag", false)),
+    ctx.deps.featureFlags
+      .enabled("pinned_apps", personalScope(user))
+      .catch(swallowAs("web: /me pinned apps flag", false)),
+    fireAndForgetAllowed(ctx, user).catch(swallowAs("web: /me fire-and-forget flag", false)),
   ]);
   const permissions = [...(admin?.permissions ?? [])];
   if (preview) permissions.push("loops", "inbox");
   if (notifications) permissions.push("notifications");
+  if (pinnedApps) permissions.push("pinned_apps");
+  if (fireAndForget) permissions.push("fire_and_forget");
   return permissions;
 }
 

@@ -329,7 +329,7 @@ export function goalTools(kit: ToolKit) {
         );
       }
       if (verdict.verdict !== "complete") {
-        const applied = applyGovernorVerdict(goal, verdict);
+        const applied = applyGovernorVerdict(goal, verdict, ref.goalMeter?.startedAt);
         await ref.saveGoal?.(goal);
         let message = `The governor did not accept completion; the goal stays active. Reasons: ${verdict.reasons}`;
         if (applied.verdict === "step_back") message += `\n${GOAL_STEP_BACK_PROMPT}`;

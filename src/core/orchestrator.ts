@@ -120,6 +120,7 @@ import {
   createApprovalLedger,
   newApprovalRecord,
   resolveLiveApproval,
+  supersedeEarlierApprovals,
   withdrawCallApprovals,
   type ApprovalDecisionTurn,
 } from "./orchestrator/approvals.ts";
@@ -685,6 +686,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           input,
           resolution.approvalGrantModes,
         );
+        await supersedeEarlierApprovals(pending, requestId, record);
         await pending.put(requestId, record);
         return approvalView(requestId, record);
       };
@@ -839,6 +841,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         approvalGrantsFor,
       });
       const screenedPeople = screenedRoster(rosterMembers, previousNames, screenedClean ? shownPeople : []);
+      const sessionMode = {
+        ...(input.ephemeral ? { ephemeral: true as const } : {}),
+        ...(input.fireAndForget ? { fireAndForget: true as const } : {}),
+      };
       if (flaggedScreenedInput) {
         let type: SessionType = "channel";
         if (conversation.kind === "dm") type = "dm";
@@ -849,7 +855,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           scopeId,
           conversation.channelName,
           input.surface,
-          input.ephemeral ? { ephemeral: true } : undefined,
+          sessionMode,
         );
         screenSession.id = session.id;
         if (!input.sessionParticipantIds?.length && !automatedTurn)
@@ -973,7 +979,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         resolution,
         memoryPolicy,
         useMemory,
-        botActor: input.botActor === true,
         ownScopeBotWork,
         notebookOnly,
         ...(persona && (actsAsScope(actor.id, persona.scope) || (persona.pinned && allInternal && !notebookOnly))
@@ -1162,7 +1167,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ...(ownsSessionContext(conversation.threadRef, input)
             ? { context: sessionContextOf({ ...input, botActor: botRequest }) }
             : {}),
-          ...(input.ephemeral ? { ephemeral: true as const } : {}),
+          ...sessionMode,
         },
       );
       const adoptPersona =
@@ -1197,6 +1202,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         (!!input.swarmGoal || !!openGoal((await deps.sessions.goals([session.id])).get(session.id)));
       if (!input.sessionParticipantIds?.length && !automatedTurn)
         await deps.sessions.addParticipant(session.id, actor.id);
+      if (input.fireAndForget && session.fireAndForget && (await deps.sessions.latestItemSeq(session.id)) < 0)
+        await deps.sessions.updateParticipantView(session.id, actor.id, { archived: true });
       if (introducesUser(input.origin, input)) await recordUser(deps.users, actor.id, botRequest);
 
       const delegatedTask = !!input.sessionSenderId && session.parentSessionId === input.sessionSenderId;
@@ -1590,6 +1597,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           tenant,
           orgMemoryWritable,
           ephemeral,
+          ...(session.fireAndForget ? { fireAndForgetSessionId: session.id } : {}),
         });
         await addConversationBlocks({
           deps,
@@ -2876,7 +2884,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           let approval: PendingApproval;
           try {
             approval = await withManagedRosterVersion(() =>
-              issueApproval(commandApprovalId(session.id, err.command), {
+              issueApproval(commandApprovalId(session.id, err.command, err.approvalKey, input.runId), {
                 sessionId: session.id,
                 command: err.command,
                 reason: err.approvalReason,

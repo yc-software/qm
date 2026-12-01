@@ -187,6 +187,7 @@ export class SlackReply extends LitElement {
       return html`<div class="slack-reply-box">
         ${embeddedComposer(`slack-reply:${this.sessionId}`, {
           prepareSubmit: this.submit,
+          runtimeAccount: "company",
           slack: {
             label: this.label || "yourself",
             mentions: this.mentions,

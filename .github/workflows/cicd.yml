@@ -463,7 +463,7 @@ jobs:
         run: |
           npm ci
           npm run typecheck
-          node --test --test-shard="${SHARD#tests }" "test/**/*.test.ts"
+          node --test --test-global-setup=test/vite-server.ts --test-shard="${SHARD#tests }" "test/**/*.test.ts"
       - name: Build and boot the core image's web front door
         if: needs.reuse.outputs.reusable != 'true' && env.SELECTED == 'true' && matrix.check == 'core image'
         run: bash scripts/smoke-core-image.sh
