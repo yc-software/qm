@@ -481,31 +481,40 @@ test("a file link clicked in a chat previews the file over that chat", async () 
   }
 });
 
-for (const path of ["/keychain/doordash", "/keychain#doordash"])
-  test(`${path} scrolls to and highlights that row once the keychain loads`, async () => {
-    const h = await harness({
-      path,
-      api: (p) => {
-        if (p === "/api/connectors")
-          return Response.json({
-            providers: {
-              google: { connected: true, available: true },
-              doordash: { needsReconnect: true, available: true },
-            },
-          });
-        if (p === "/api/keychain/overview") return Response.json({ credentials: [{ id: "c1", service: "Stripe" }] });
+const keychainApi = (p: string) => {
+  if (p === "/api/connectors")
+    return Response.json({
+      providers: {
+        google: { connected: true, available: true },
+        doordash: { needsReconnect: true, available: true },
+        notion: { available: true },
       },
     });
+  if (p === "/api/keychain/overview") return Response.json({ credentials: [{ id: "c1", service: "Stripe" }] });
+};
+
+for (const path of ["/keychain/doordash", "/keychain#doordash"])
+  test(`${path} opens that account's page once the keychain loads`, async () => {
+    const h = await harness({ path, api: keychainApi });
     try {
       await h.boot();
-      await settle(() => Boolean(document.querySelector(".kc-targeted")));
-      const targeted = [...document.querySelectorAll(".kc-resource")].filter((row) =>
-        row.classList.contains("kc-targeted"),
-      );
-      assert.equal(targeted.length, 1);
-      assert.match(targeted[0]!.textContent ?? "", /Reconnect needed/);
-      assert.equal(targeted[0]!.getAttribute("data-scrolled"), "true");
+      await settle(() => Boolean(document.querySelector(".kc-detail")));
+      assert.match(document.querySelector(".kc-detail h1")?.textContent ?? "", /doordash\s*Reconnect needed/);
+      assert.equal(location.pathname, "/keychain/doordash");
     } finally {
       await h.close();
     }
   });
+
+test("/keychain#notion scrolls to and flashes an account without a page", async () => {
+  const h = await harness({ path: "/keychain#notion", api: keychainApi });
+  try {
+    await h.boot();
+    await settle(() => Boolean(document.querySelector(".kc-flash")));
+    const row = document.querySelector('[data-kc-item="notion"]');
+    assert.ok(row?.classList.contains("kc-flash"));
+    assert.equal(row?.getAttribute("data-scrolled"), "true");
+  } finally {
+    await h.close();
+  }
+});
