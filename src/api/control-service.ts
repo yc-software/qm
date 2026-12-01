@@ -216,9 +216,10 @@ function soulWriteFailureCode(e: unknown): SoulWriteFailureCode {
 export { administersCron, canAdministerCron };
 
 async function fileInShareAudience(app: App, home: ArtifactHome, capability: CapabilityClaims): Promise<boolean> {
-  const { inOwnPrivate, roomScope } = selfReadAudience(capability, capability.actorId);
+  const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(capability, capability.actorId);
   if (inOwnPrivate) return true;
   return (
+    internalRoom &&
     roomScope !== undefined &&
     home.ownerScopeId === roomScope &&
     (await app.authorizesAudienceScope(capability, roomScope))

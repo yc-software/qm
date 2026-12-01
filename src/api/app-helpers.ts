@@ -393,41 +393,47 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   ): Promise<{ internalRoom: boolean; audienceSets: Set<ScopeId>[] }> {
     if (!internalRoom) return { internalRoom: false, audienceSets: [] };
     const { kind, ref } = parseScopeId(roomScope);
-    const controlled = await membershipControlsScope(roomScope);
-    if (!controlled) {
-      const covers =
-        kind === "channel" ? await deps.directory.rosterCoversAudience?.(ref).catch(() => undefined) : undefined;
-      return { internalRoom: covers !== false, audienceSets: [] };
+    try {
+      const [controlled, liveMembers] = await Promise.all([
+        membershipControlsScope(roomScope),
+        currentCompleteMembers(roomScope),
+      ]);
+      if (!liveMembers?.length) {
+        if (kind === "channel") {
+          const [knownRoster, covers] = await Promise.all([
+            deps.directory.channelMemberIds?.(ref),
+            deps.directory.rosterCoversAudience?.(ref),
+          ]);
+          return { internalRoom: knownRoster === undefined && covers !== false, audienceSets: [] };
+        }
+        if (kind === "group") {
+          const knownIncomplete =
+            deps.projects?.recognizes(ref) === true ||
+            ((await deps.directory.rosterPrincipalIds?.("group", ref))?.length ?? 0) > 0;
+          return { internalRoom: !knownIncomplete, audienceSets: [] };
+        }
+        return { internalRoom: true, audienceSets: [] };
+      }
+      if (!controlled || !capability.members?.length) return { internalRoom: true, audienceSets: [] };
+      const audience: Principal[] = [...liveMembers];
+      for (const member of capability.members) {
+        if (!audience.some((existing) => samePerson(existing.id, member.id))) audience.push(member);
+      }
+      if (
+        !isSystemActor(capability.actorId) &&
+        !audience.some((existing) => samePerson(existing.id, capability.actorId))
+      ) {
+        audience.push({ id: capability.actorId, type: "internal" });
+      }
+      const entitle = entitledScopes(ownScopeBotWork);
+      const orgScope = scopeId("org", orgIdOf());
+      return {
+        internalRoom: true,
+        audienceSets: audience.map((member) => new Set(entitle(member, roomScope, orgScope))),
+      };
+    } catch {
+      return { internalRoom: false, audienceSets: [] };
     }
-    const liveMembers = await currentCompleteMembers(roomScope);
-    if (!liveMembers?.length) {
-      const [knownIds, covers] =
-        kind === "channel"
-          ? await Promise.all([
-              deps.directory.channelMemberIds?.(ref).catch(() => undefined),
-              deps.directory.rosterCoversAudience?.(ref).catch(() => undefined),
-            ])
-          : [undefined, undefined];
-      const knownIncomplete = kind === "channel" ? knownIds !== undefined : deps.projects?.recognizes(ref) === true;
-      return { internalRoom: !knownIncomplete && covers !== false, audienceSets: [] };
-    }
-    if (!capability.members?.length) return { internalRoom: true, audienceSets: [] };
-    const audience: Principal[] = [...liveMembers];
-    for (const member of capability.members) {
-      if (!audience.some((existing) => samePerson(existing.id, member.id))) audience.push(member);
-    }
-    if (
-      !isSystemActor(capability.actorId) &&
-      !audience.some((existing) => samePerson(existing.id, capability.actorId))
-    ) {
-      audience.push({ id: capability.actorId, type: "internal" });
-    }
-    const entitle = entitledScopes(ownScopeBotWork);
-    const orgScope = scopeId("org", orgIdOf());
-    return {
-      internalRoom: true,
-      audienceSets: audience.map((member) => new Set(entitle(member, roomScope, orgScope))),
-    };
   }
 
   function grantsReachRoom(

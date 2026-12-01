@@ -350,13 +350,31 @@ describe("agent files self-API", async () => {
     );
     assert.equal((await get(`/v1/files/${memberGranted}`, staleRosterTok)).status, 404);
     await built.app.upsertChannels(
-      [{ channelId: "C-AUD", name: "aud", isPrivate: true }],
+      [
+        { channelId: "C-AUD", name: "aud", isPrivate: true },
+        { channelId: "C-PUB", name: "pub", isPrivate: false },
+      ],
       [
         { channelId: "C-AUD", principalId: "U1" },
         { channelId: "C-AUD", principalId: "U2" },
         { channelId: "C-AUD", principalId: "G1" },
+        { channelId: "C-PUB", principalId: "U1" },
+        { channelId: "C-PUB", principalId: "G1" },
       ],
     );
     assert.equal((await get(`/v1/files/${orgId}`, staleRosterTok)).status, 404);
+    assert.equal(
+      (await get(`/v1/files/${orgId}`, await capFor("U1", { scopeId: pubRoom, audienceScopeId: pubRoom }))).status,
+      404,
+    );
+    const groupRoom = scopeId("group", "G-AUD");
+    await built.app.upsertGroups([
+      { groupId: "G-AUD", principalId: "U1" },
+      { groupId: "G-AUD", principalId: "G1" },
+    ]);
+    assert.equal(
+      (await get(`/v1/files/${orgId}`, await capFor("U1", { scopeId: groupRoom, audienceScopeId: groupRoom }))).status,
+      404,
+    );
   });
 });
