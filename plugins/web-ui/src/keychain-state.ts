@@ -305,14 +305,17 @@ export function keychainItems(data: KeychainData, at = Date.now()): KeychainItem
 }
 
 export function keychainAudiences(item: KeychainItem, query = ""): string[] {
-  const names = [...new Set([...item.requests, ...item.access].map((entry) => entry.audience))];
+  const names = [...new Set(item.access.map((entry) => entry.audience))];
   if (!query) return names;
   return names.sort((a, b) => Number(b.toLowerCase().includes(query)) - Number(a.toLowerCase().includes(query)));
 }
 
 export function keychainMatches(item: KeychainItem, query: string): boolean {
-  return (
-    !query ||
-    [item.name, item.detail, item.code, ...keychainAudiences(item)].some((text) => text.toLowerCase().includes(query))
-  );
+  const texts = [
+    item.name,
+    item.detail,
+    item.code,
+    ...[...item.access, ...item.requests].map((entry) => entry.audience),
+  ];
+  return !query || texts.some((text) => text.toLowerCase().includes(query));
 }

@@ -126,7 +126,7 @@ test("the index puts what needs fixing first and names a returning MCP connector
       "Google Workspace Gmail, Calendar, Drive, Sheets #billing Connected",
       "Notion Pages & databases Connect",
       "github octo · GITHUB_TOKEN Expired Jun 15, 2020",
-      "stripe STRIPE_API_KEY 1 request #finance · #billing +1",
+      "stripe STRIPE_API_KEY 1 request #billing · ada",
     ],
   );
   assert.equal(text(main.querySelector(".action-toast")), "DoorDash connected");
@@ -149,7 +149,11 @@ test("a credential page lists its access and revoking one grant asks first", asy
   assert.equal(location.pathname, "/keychain/k-stripe");
   assert.deepEqual(
     [...main.querySelectorAll(".kc-access")].map((row) => text(row)),
-    ["#finance Payouts One-time · Expires Mar 14, 2090", "#billing Refunds Revoke", "ada Audit One-time Revoke"],
+    [
+      "#finance Payouts One-time · Request expires Mar 14, 2090",
+      "#billing Refunds Revoke",
+      "ada Audit One-time Revoke",
+    ],
   );
   main.querySelectorAll<HTMLButtonElement>(".kc-access button")[0]!.click();
   assert.equal(text(main.querySelector("dialog h2")), "Revoke access for #billing?");

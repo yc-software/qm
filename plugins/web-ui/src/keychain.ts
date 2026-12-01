@@ -11,6 +11,7 @@ import { scopedSession, scopedViewTopbar } from "./session-scope";
 import { listBackLink, listGroupsTpl, listPageTpl, listRowsTpl } from "./list-page";
 import { tip } from "./tooltip";
 import { copyText } from "./ui";
+import { navigationInFlight } from "./url-history";
 import {
   connectorName,
   credentialKeys,
@@ -102,20 +103,31 @@ function showToast(text: string): void {
 }
 
 function syncUrl(push = false): void {
+  if (navigationInFlight()) return;
   const next = deepLinkPath(UI_BASE, "keychain", null, null, openId);
   if (`${location.pathname}${location.search}` === next) return;
   if (push) history.pushState(null, "", next);
   else history.replaceState(null, "", next);
 }
 
+function rowOf(id: string | null): HTMLElement | undefined {
+  return [...(pageHost?.querySelectorAll<HTMLElement>("[data-kc-item]") ?? [])].find(
+    (row) => row.dataset.kcItem === id,
+  );
+}
+
 function showItem(id: string | null, push: boolean): void {
-  if (pageHost && !openId) indexScroll = pageHost.scrollTop;
+  const from = openId;
+  if (pageHost && !from) indexScroll = pageHost.scrollTop;
   openId = id;
   flashId = null;
   notice = "";
   if (push) syncUrl(true);
   draw();
-  if (pageHost) pageHost.scrollTop = id ? 0 : indexScroll;
+  if (!pageHost) return;
+  pageHost.scrollTop = id ? 0 : indexScroll;
+  const target = id ? pageHost.querySelector<HTMLElement>(".context-back") : rowOf(from)?.querySelector("a");
+  target?.focus({ preventScroll: true });
 }
 
 function itemLogo(item: KeychainItem): TemplateResult {
@@ -226,10 +238,11 @@ function indexTpl(items: KeychainItem[]): TemplateResult {
 }
 
 function terms(entry: KeychainAccess | KeychainRequest): string {
+  const granted = "grantId" in entry;
   return [
     entry.once ? "One-time" : "",
-    "via" in entry ? entry.via : "",
-    entry.expiresAt ? `Expires ${fmtDate(entry.expiresAt)}` : "",
+    granted ? entry.via : "",
+    entry.expiresAt ? `${granted ? "Expires" : "Request expires"} ${fmtDate(entry.expiresAt)}` : "",
   ]
     .filter(Boolean)
     .join(" · ");
@@ -523,10 +536,7 @@ export async function renderKeychain(): Promise<void> {
     draft = null;
   }
   draw();
-  if (flashId)
-    [...(pageHost?.querySelectorAll<HTMLElement>("[data-kc-item]") ?? [])]
-      .find((row) => row.dataset.kcItem === flashId)
-      ?.scrollIntoView({ block: "nearest" });
+  if (flashId) rowOf(flashId)?.scrollIntoView({ block: "nearest" });
 }
 
 async function runMutation(request: () => Promise<unknown>, done: string, failed: string): Promise<void> {
@@ -544,6 +554,8 @@ async function runMutation(request: () => Promise<unknown>, done: string, failed
   if (failure) notice = failure;
   else showToast(done);
   await renderKeychain();
+  if (!pageHost?.contains(document.activeElement))
+    pageHost?.querySelector<HTMLElement>(".context-back")?.focus({ preventScroll: true });
 }
 
 function revokeAccess(access: KeychainAccess): void {

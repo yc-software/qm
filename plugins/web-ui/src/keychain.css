@@ -99,6 +99,7 @@
   display: flex;
   align-items: center;
   gap: 14px;
+  padding: 0 12px;
 }
 .kc-detail-title {
   flex: 1;
