@@ -55,7 +55,11 @@
   white-space: nowrap;
 }
 .kc-pending {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--secondary);
   color: var(--foreground);
+  font-size: 11px;
   white-space: nowrap;
 }
 .kc-connected {
@@ -116,24 +120,24 @@
   flex: none;
   gap: 8px;
 }
-.kc-detail .action-notice,
-.kc-detail-warning {
+.kc-detail .action-notice {
   margin-top: 16px;
 }
 .kc-detail-warning {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--warning);
-  font-size: var(--font-13);
+  align-items: flex-start;
+  gap: 9px;
+  line-height: 1.45;
 }
 .kc-detail-warning svg {
   flex: none;
+  margin-top: 2px;
+  color: var(--warning);
 }
 .kc-access,
 .kc-fact {
   display: grid;
-  grid-template-columns: minmax(0, 188px) minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 220px) minmax(0, 1fr) auto;
   align-items: baseline;
   gap: 4px 20px;
   padding: 11px 12px;
@@ -152,6 +156,7 @@
   overflow-wrap: anywhere;
 }
 .kc-access-terms,
+.kc-none,
 .kc-fact > span:first-child {
   color: var(--muted-foreground);
 }
@@ -182,7 +187,9 @@
   margin-top: 6px;
 }
 .keychain-page .project-name-field em {
+  margin-left: 4px;
   color: var(--muted-foreground);
+  font-size: 11px;
   font-style: normal;
 }
 @media (max-width: 620px) {
@@ -200,7 +207,10 @@
   .kc-row .list-row-meta {
     grid-row: 1 / span 2;
     grid-column: 3;
-    max-width: 38vw;
+  }
+  .kc-row-access,
+  .kc-row:has(> .btn) .kc-warning {
+    display: none;
   }
   .kc-detail-head {
     flex-wrap: wrap;

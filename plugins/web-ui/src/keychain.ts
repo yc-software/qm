@@ -289,7 +289,7 @@ function detailTpl(item: KeychainItem): TemplateResult {
       label: "Access",
       rows: item.access.length
         ? item.access.map(accessRow)
-        : [html`<div class="empty compact">No access granted.</div>`],
+        : [html`<div class="kc-access kc-none">No access granted.</div>`],
     },
     { label: "Details", rows: item.credential ? factRows(item.credential) : [] },
   ].filter((group) => group.rows.length);
@@ -325,7 +325,9 @@ function detailTpl(item: KeychainItem): TemplateResult {
       ${notice ? noticeTpl() : nothing}
       ${
         warning
-          ? html`<div class="kc-detail-warning" role="status">${icon(TriangleAlert, 15)}<span>${warning}</span></div>`
+          ? html`<div class="action-notice kc-detail-warning" role="status">
+              ${icon(TriangleAlert, 15)}<span>${warning}</span>
+            </div>`
           : nothing
       }
     </div>
@@ -560,12 +562,11 @@ function revokeAccess(access: KeychainAccess): void {
 }
 
 function removeItem(item: KeychainItem): void {
-  const audiences = [...new Set(item.access.map((access) => access.audience))];
-  const count = `${item.access.length} active grant${item.access.length === 1 ? "" : "s"}`;
+  const grants = `${item.access.length} active grant${item.access.length === 1 ? "" : "s"}`;
   if (item.account)
     confirmation = {
       title: `Disconnect ${item.name}?`,
-      body: `${item.access.length ? `It will also stop ${count} for this account. ` : ""}Automations using this account may stop working.`,
+      body: `${item.access.length ? `It will also stop ${grants} for this account. ` : ""}Automations using this account may stop working.`,
       action: "Disconnect account",
       run: () =>
         runMutation(
@@ -577,7 +578,7 @@ function removeItem(item: KeychainItem): void {
   else
     confirmation = {
       title: `Delete ${item.name}?`,
-      body: `${item.access.length ? `It will immediately revoke ${count}: ${audiences.join(", ")}. ` : ""}Automations using it may stop working. The credential cannot be recovered.`,
+      body: `${item.access.length ? `It will immediately revoke ${grants}. ` : ""}Automations using it may stop working. The credential cannot be recovered.`,
       action: "Delete credential",
       run: () =>
         runMutation(
