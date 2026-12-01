@@ -47,6 +47,7 @@ import { cronTitle, openCronById } from "./crons";
 import { cronScheduleSummary } from "./cron-format";
 import { historySectionTpl } from "./persona-history";
 import {
+  BOT_BG_COLORS,
   BOT_STATE_LABELS,
   botAvatarTpl,
   botTintStyle,
@@ -155,7 +156,7 @@ type ManageField = "description" | "instructions";
 
 function focusManageField(field: ManageField): void {
   requestAnimationFrame(() =>
-    document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`.persona-form [name=${field}]`)?.focus(),
+    document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`.bot-manage [name=${field}]`)?.focus(),
   );
 }
 
@@ -1057,92 +1058,58 @@ function granteePickerTpl(persona: PersonaDetail, kind: PickerKind): TemplateRes
   </form>`;
 }
 
-interface FormState {
+interface InlineManageState {
+  name: string;
+  description: string;
+  instructions: string;
   icon: ProjectIcon | null;
-  iconChanged: boolean;
+  colorOpen: boolean;
+  saveState: "idle" | "saving" | "saved";
   error: string;
-  saving: boolean;
+  savedTimer: ReturnType<typeof setTimeout> | null;
 }
 
-function personaFormTpl(persona: PersonaDetail | null, state: FormState, redraw: () => void): TemplateResult {
-  const submit = async (e: SubmitEvent) => {
-    e.preventDefault();
-    if (state.saving) return;
-    const form = e.currentTarget as HTMLFormElement;
-    const field = (name: string) =>
-      (form.elements.namedItem(name) as HTMLInputElement | HTMLTextAreaElement | null)?.value ?? "";
-    const name = field("name").trim();
-    if (!name) {
-      state.error = "A name is required.";
-      redraw();
-      return;
-    }
-    const body: Record<string, unknown> = {
-      name,
-      description: field("description").trim(),
-      instructions: field("instructions"),
-    };
-    if (persona ? state.iconChanged : state.icon) body.icon = state.icon;
-    state.saving = true;
-    state.error = "";
-    redraw();
-    try {
-      const saved = await api<{ persona: PersonaView }>(
-        persona ? `/api/personas/${encodeURIComponent(persona.id)}` : "/api/personas",
-        { method: persona ? "PATCH" : "POST", body: JSON.stringify(body) },
-      );
-      setPersonaList([...personasState.list.filter((p) => p.id !== saved.persona.id), saved.persona]);
-      await openPersona(saved.persona.id, persona ? "Saved." : "");
-    } catch (err) {
-      state.error = errMessage(err, "Couldn't save this bot.");
-      state.saving = false;
-      redraw();
-    }
-  };
-  const pickIcon = (e: Event) =>
-    openProjectIconPicker({
-      anchor: e.currentTarget as HTMLElement,
-      current: state.icon ?? undefined,
-      onPick: async (value) => {
-        state.icon = value;
-        state.iconChanged = true;
-        redraw();
-        return null;
-      },
-    });
-  const submitLabel = persona ? "Save" : "Create bot";
-  return html`
-    <form class="resource-form persona-form" @submit=${submit}>
-      <div class="persona-form-identity">
-        <button class="persona-icon-button" type="button" aria-label="Choose an icon" @click=${pickIcon}>
-          ${personaIconTpl(state.icon, 22)}
-        </button>
-        <label class="persona-form-name"
-          >Name
-          <input name="name" required autocomplete="off" .value=${persona?.name ?? ""} />
-        </label>
-      </div>
-      <label
-        >Description <span class="hint">(what it's for, in a line)</span>
-        <input name="description" autocomplete="off" .value=${persona?.description ?? ""} />
-      </label>
-      <label
-        >Instructions <span class="hint">(how it should work and sound)</span>
-        <textarea
-          name="instructions"
-          rows="12"
-          placeholder="You review contracts for the legal team. Flag unusual terms and cite the clause."
-          .value=${persona?.instructions ?? ""}
-        ></textarea>
-      </label>
-      <div class="form-error" role="alert">${state.error}</div>
-      <div class="actions">
-        <button class="btn primary" type="submit" ?disabled=${state.saving}>
-          ${state.saving ? "Saving…" : submitLabel}
-        </button>
-      </div>
-    </form>
-  `;
+function withIconBg(iconValue: ProjectIcon | null, bg: string | null): ProjectIcon | null {
+  if (!bg) {
+    if (!iconValue) return null;
+    const { bg: _bg, ...rest } = iconValue;
+    return rest;
+  }
+  const base: ProjectIcon = iconValue ?? { kind: "emoji", value: "✨" };
+  return { ...base, bg };
+}
+
+function resizeInlineTextarea(el: HTMLTextAreaElement | null): void {
+  if (!el) return;
+  el.style.height = "auto";
+  el.style.height = `${Math.max(140, el.scrollHeight)}px`;
+}
+
+function colorPopoverTpl(currentBg: string | undefined, onPick: (bg: string | null) => void): TemplateResult {
+  return html`<div
+    class="bot-color-popover"
+    role="dialog"
+    aria-label="Choose background color"
+    @click=${(e: Event) => e.stopPropagation()}
+  >
+    <button type="button" class="bot-color-auto ${!currentBg ? "is-active" : ""}" @click=${() => onPick(null)}>
+      Auto
+    </button>
+    <div class="bot-color-swatches">
+      ${BOT_BG_COLORS.map(
+        (c) =>
+          html`<button
+            type="button"
+            class="bot-color-swatch ${currentBg === c.key ? "is-active" : ""}"
+            style=${`--bot-hue:${c.hue};--bot-sat:${c.sat}`}
+            title=${c.label}
+            aria-label=${c.label}
+            aria-pressed=${currentBg === c.key ? "true" : "false"}
+            @click=${() => onPick(c.key)}
+          ></button>`,
+      )}
+    </div>
+  </div>`;
 }
 
 interface BotSuggestion {
@@ -1546,44 +1513,262 @@ function showPersonaManage(persona: PersonaDetail, flash: string, push = false):
   syncPersonaUrl(persona.id, push, true);
   actionError = "";
   stopWatchingBots();
-  const state: FormState = { icon: persona.icon ?? null, iconChanged: false, error: "", saving: false };
+  const state: InlineManageState = {
+    name: persona.name,
+    description: persona.description,
+    instructions: persona.instructions,
+    icon: persona.icon ?? null,
+    colorOpen: false,
+    saveState: "idle",
+    error: "",
+    savedTimer: null,
+  };
   const editable = canEditPersona(persona.role);
   const canManageSlack = persona.role === "owner" || can("admin") || can("owner");
   const reload = (message: string): void => void openPersona(persona.id, message);
+
+  let dismissColors: (() => void) | null = null;
+  const closeColors = (): void => {
+    if (!state.colorOpen) return;
+    state.colorOpen = false;
+    dismissColors?.();
+    dismissColors = null;
+    draw();
+  };
+  const toggleColors = (e: Event): void => {
+    e.stopPropagation();
+    if (state.colorOpen) {
+      closeColors();
+      return;
+    }
+    state.colorOpen = true;
+    draw();
+    const onDocClick = (): void => closeColors();
+    const onKey = (ev: KeyboardEvent): void => {
+      if (ev.key === "Escape") closeColors();
+    };
+    window.addEventListener("click", onDocClick);
+    window.addEventListener("keydown", onKey);
+    dismissColors = () => {
+      window.removeEventListener("click", onDocClick);
+      window.removeEventListener("keydown", onKey);
+    };
+  };
+
+  const persist = async (patch: {
+    name?: string;
+    description?: string;
+    instructions?: string;
+    icon?: ProjectIcon | null;
+  }): Promise<void> => {
+    const nextName = (patch.name ?? state.name).trim();
+    if (!nextName) {
+      state.name = persona.name;
+      state.error = "A name is required.";
+      draw();
+      return;
+    }
+    const body: Record<string, unknown> = {
+      name: nextName,
+      description: (patch.description ?? state.description).trim(),
+      instructions: patch.instructions ?? state.instructions,
+    };
+    if ("icon" in patch) body.icon = patch.icon;
+    state.saveState = "saving";
+    state.error = "";
+    if (state.savedTimer) {
+      clearTimeout(state.savedTimer);
+      state.savedTimer = null;
+    }
+    draw();
+    try {
+      const saved = await api<{ persona: PersonaView }>(`/api/personas/${encodeURIComponent(persona.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      });
+      persona.name = saved.persona.name;
+      persona.description = saved.persona.description;
+      persona.instructions = saved.persona.instructions;
+      persona.icon = saved.persona.icon;
+      persona.version = saved.persona.version;
+      state.name = saved.persona.name;
+      state.description = saved.persona.description;
+      state.instructions = saved.persona.instructions;
+      state.icon = saved.persona.icon ?? null;
+      setPersonaList([...personasState.list.filter((p) => p.id !== saved.persona.id), saved.persona]);
+      state.saveState = "saved";
+      state.savedTimer = setTimeout(() => {
+        state.saveState = "idle";
+        draw();
+      }, 2200);
+      draw();
+    } catch (err) {
+      state.error = errMessage(err, "Couldn't save this bot.");
+      state.saveState = "idle";
+      draw();
+    }
+  };
+
+  const pickIcon = (e: Event): void => {
+    e.stopPropagation();
+    closeColors();
+    openProjectIconPicker({
+      anchor: e.currentTarget as HTMLElement,
+      current: state.icon ?? undefined,
+      onPick: async (value) => {
+        const next = value && state.icon?.bg ? { ...value, bg: state.icon.bg } : value;
+        state.icon = next;
+        persona.icon = next ?? undefined;
+        draw();
+        await persist({ icon: next });
+        return null;
+      },
+    });
+  };
+
+  const pickBg = (bg: string | null): void => {
+    const next = withIconBg(state.icon, bg);
+    state.icon = next;
+    persona.icon = next ?? undefined;
+    draw();
+    void persist({ icon: next });
+  };
+
+  const onLineKey = (e: KeyboardEvent, revert: () => void): void => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      (e.currentTarget as HTMLElement).blur();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      revert();
+      draw();
+      (e.currentTarget as HTMLElement).blur();
+    }
+  };
+
+  const onInstructionsKey = (e: KeyboardEvent): void => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      if (state.instructions !== persona.instructions) void persist({ instructions: state.instructions });
+    }
+  };
+
+  const saveLabel = (): string => {
+    if (state.saveState === "saving") return "Saving…";
+    if (state.saveState === "saved") return "Saved";
+    return "";
+  };
+
   const draw = (): void => {
+    const tint = botTintStyle({ id: persona.id, icon: state.icon });
+    const statusLabel = saveLabel();
     render(
       html`<div class="bot-page persona-detail bot-manage">
-        ${listBackLink(persona.name, () => void openPersona(persona.id, "", { push: true, manage: false }))}
-        <div class="bot-manage-head">
-          ${botAvatarTpl(persona, 40)}
-          <div class="bot-manage-title">
-            <h1 class="pane-title" dir="auto">${editable ? "Manage" : "About"} ${persona.name}</h1>
-            <div class="pane-subtitle">
-              Your role: ${ROLE_LABELS[persona.role]}${persona.version ? ` · version ${persona.version}` : ""}
-            </div>
+        <div class="bot-manage-topbar">
+          ${listBackLink(persona.name, () => void openPersona(persona.id, "", { push: true, manage: false }))}
+          <div class="bot-manage-topbar-right">
+            ${statusLabel ? html`<span class="bot-save-pill" role="status">${statusLabel}</span>` : nothing}
+            <div class="persona-detail-actions">${personaActions(persona)}</div>
           </div>
-          <div class="persona-detail-actions">${personaActions(persona)}</div>
         </div>
-        ${flash ? html`<div class="action-notice" role="status">${flash}</div>` : nothing}
-        ${actionError ? html`<div class="form-error persona-action-error" role="alert">${actionError}</div>` : nothing}
-        <div class="bot-manage-grid">
-          <div class="bot-manage-col">
+        <div
+          class="bot-cover ${editable ? "is-editable" : ""} ${state.colorOpen ? "is-open" : ""}"
+          style=${tint}
+          @click=${editable ? toggleColors : nothing}
+        >
+          ${editable ? html`<span class="bot-cover-hint">Change color</span>` : nothing}
+          ${state.colorOpen ? colorPopoverTpl(state.icon?.bg, pickBg) : nothing}
+        </div>
+        <div class="bot-notion-head">
+          <div class="bot-manage-avatar-wrap">
             ${
               editable
-                ? personaFormTpl(persona, state, draw)
-                : html`
-                    <div class="field">
-                      <label>Description</label>
-                      <div class="value" dir="auto">${persona.description || "—"}</div>
-                    </div>
-                    <div class="field">
-                      <label>Instructions</label>
-                      <div class="value pre" dir="auto">${persona.instructions || "—"}</div>
-                    </div>
-                  `
+                ? html`<button type="button" class="bot-manage-avatar-btn" aria-label="Change icon" @click=${pickIcon}>
+                    ${botAvatarTpl({ id: persona.id, icon: state.icon }, 68)}
+                  </button>`
+                : botAvatarTpl({ id: persona.id, icon: state.icon }, 68)
             }
-            ${channelsSection(persona)} ${accessSection(persona)}
           </div>
+          ${
+            editable
+              ? html`<input
+                  name="name"
+                  class="bot-inline-title"
+                  autocomplete="off"
+                  placeholder="Bot name"
+                  aria-label="Bot name"
+                  .value=${live(state.name)}
+                  @input=${(e: Event) => {
+                    state.name = (e.currentTarget as HTMLInputElement).value;
+                  }}
+                  @blur=${() => {
+                    if (state.name.trim() !== persona.name) void persist({ name: state.name });
+                  }}
+                  @keydown=${(e: KeyboardEvent) =>
+                    onLineKey(e, () => {
+                      state.name = persona.name;
+                    })}
+                />`
+              : html`<h1 class="bot-inline-title" dir="auto">${persona.name}</h1>`
+          }
+          ${
+            editable
+              ? html`<input
+                  name="description"
+                  class="bot-inline-desc"
+                  autocomplete="off"
+                  placeholder="Add a one-line description…"
+                  aria-label="Description"
+                  .value=${live(state.description)}
+                  @input=${(e: Event) => {
+                    state.description = (e.currentTarget as HTMLInputElement).value;
+                  }}
+                  @blur=${() => {
+                    if (state.description.trim() !== persona.description)
+                      void persist({ description: state.description });
+                  }}
+                  @keydown=${(e: KeyboardEvent) =>
+                    onLineKey(e, () => {
+                      state.description = persona.description;
+                    })}
+                />`
+              : html`${persona.description ? html`<div class="bot-inline-desc" dir="auto">${persona.description}</div>` : nothing}`
+          }
+          <div class="bot-notion-meta">
+            Your role: ${ROLE_LABELS[persona.role]}${persona.version ? ` · version ${persona.version}` : ""}
+          </div>
+        </div>
+        ${flash ? html`<div class="action-notice" role="status">${flash}</div>` : nothing}
+        ${state.error ? html`<div class="form-error persona-action-error" role="alert">${state.error}</div>` : nothing}
+        ${actionError ? html`<div class="form-error persona-action-error" role="alert">${actionError}</div>` : nothing}
+        <section class="bot-notion-body">
+          <div class="bot-notion-body-label">
+            <span>Instructions</span>
+            ${editable ? html`<span class="bot-notion-body-hint">Click to edit · saves automatically</span>` : nothing}
+          </div>
+          ${
+            editable
+              ? html`<textarea
+                  name="instructions"
+                  class="bot-inline-instructions"
+                  rows="6"
+                  placeholder="Describe what this bot owns, how it works, and how it should sound…"
+                  .value=${live(state.instructions)}
+                  @input=${(e: Event) => {
+                    const el = e.currentTarget as HTMLTextAreaElement;
+                    state.instructions = el.value;
+                    resizeInlineTextarea(el);
+                  }}
+                  @blur=${() => {
+                    if (state.instructions !== persona.instructions) void persist({ instructions: state.instructions });
+                  }}
+                  @keydown=${onInstructionsKey}
+                ></textarea>`
+              : html`<div class="bot-inline-instructions is-readonly" dir="auto">${persona.instructions || "—"}</div>`
+          }
+        </section>
+        <div class="bot-manage-grid">
+          <div class="bot-manage-col">${channelsSection(persona)} ${accessSection(persona)}</div>
           <div class="bot-manage-col">
             ${editable ? contextModelSection(`persona:${persona.id}`) : nothing}
             ${canManageSlack ? personaSlackSection(persona.id, draw) : nothing} ${skillsSection(persona)}
@@ -1610,6 +1795,7 @@ function showPersonaManage(persona: PersonaDetail, flash: string, push = false):
       </div>`,
       host,
     );
+    resizeInlineTextarea(host.querySelector<HTMLTextAreaElement>(".bot-inline-instructions"));
   };
   redrawDetail = draw;
   draw();

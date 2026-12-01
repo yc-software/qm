@@ -323,7 +323,9 @@ export interface CoreContext {
 }
 
 export type ProjectIcon =
-  { kind: "emoji"; value: string } | { kind: "custom"; name: string } | { kind: "image"; url: string };
+  | { kind: "emoji"; value: string; bg?: string }
+  | { kind: "custom"; name: string; bg?: string }
+  | { kind: "image"; url: string; bg?: string };
 
 export interface CoreProject {
   id: string;

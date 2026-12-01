@@ -192,10 +192,34 @@ function emojiTint(emoji: string): { hue: number; sat: number } | null {
   return tint;
 }
 
+export interface BotBgColor {
+  key: string;
+  label: string;
+  hue: number;
+  sat: number;
+}
+
+export const BOT_BG_COLORS: readonly BotBgColor[] = [
+  { key: "coral", label: "Coral", hue: 14, sat: 0.9 },
+  { key: "amber", label: "Amber", hue: 34, sat: 0.92 },
+  { key: "gold", label: "Gold", hue: 48, sat: 0.88 },
+  { key: "sage", label: "Sage", hue: 142, sat: 0.58 },
+  { key: "teal", label: "Teal", hue: 174, sat: 0.72 },
+  { key: "sky", label: "Sky", hue: 206, sat: 0.85 },
+  { key: "indigo", label: "Indigo", hue: 236, sat: 0.78 },
+  { key: "violet", label: "Violet", hue: 274, sat: 0.76 },
+  { key: "rose", label: "Rose", hue: 340, sat: 0.82 },
+  { key: "slate", label: "Slate", hue: 215, sat: 0.14 },
+];
+
+const BOT_BG_BY_KEY = new Map(BOT_BG_COLORS.map((c) => [c.key, c]));
+
 export function botTintStyle(bot: { id: string; icon?: ProjectIcon | null }): string {
   const hash = hashOf(bot.id);
   const fallback = { hue: FALLBACK_HUES[hash % FALLBACK_HUES.length]!, sat: bot.icon ? 0.55 : 1 };
-  const tint = (bot.icon?.kind === "emoji" ? emojiTint(bot.icon.value) : null) ?? fallback;
+  const explicit = bot.icon?.bg ? BOT_BG_BY_KEY.get(bot.icon.bg) : undefined;
+  const emoji = bot.icon?.kind === "emoji" ? emojiTint(bot.icon.value) : null;
+  const tint = explicit ?? emoji ?? fallback;
   return `--bot-hue:${tint.hue};--bot-sat:${tint.sat}`;
 }
 

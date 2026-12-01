@@ -716,3 +716,273 @@ button.bot-head-description:focus-visible svg {
   font-size: var(--font-12);
   color: var(--muted-foreground);
 }
+
+.bot-manage-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.bot-manage-topbar > .context-back {
+  margin-bottom: 0;
+}
+.bot-manage-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.bot-save-pill {
+  font-size: var(--font-12);
+  color: var(--muted-foreground);
+}
+.bot-cover {
+  position: relative;
+  height: 96px;
+  border-radius: 14px;
+  background: linear-gradient(
+    135deg,
+    hsl(var(--bot-hue) calc(78% * var(--bot-sat, 1)) 95%),
+    hsl(calc(var(--bot-hue) + 22) calc(72% * var(--bot-sat, 1)) 86%)
+  );
+  box-shadow: inset 0 0 0 1px hsl(var(--bot-hue) calc(50% * var(--bot-sat, 1)) 60% / 0.16);
+  transition: filter 0.15s ease;
+}
+.dark .bot-cover {
+  background: linear-gradient(
+    135deg,
+    hsl(var(--bot-hue) calc(34% * var(--bot-sat, 1)) 24%),
+    hsl(calc(var(--bot-hue) + 22) calc(36% * var(--bot-sat, 1)) 18%)
+  );
+  box-shadow: inset 0 0 0 1px hsl(var(--bot-hue) calc(45% * var(--bot-sat, 1)) 68% / 0.18);
+}
+.bot-cover.is-editable {
+  cursor: pointer;
+}
+.bot-cover.is-editable:hover {
+  filter: brightness(0.98);
+}
+.dark .bot-cover.is-editable:hover {
+  filter: brightness(1.06);
+}
+.bot-cover-hint {
+  position: absolute;
+  right: 12px;
+  bottom: 10px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--background) 84%, transparent);
+  backdrop-filter: blur(8px);
+  font-size: var(--font-12);
+  color: var(--muted-foreground);
+  opacity: 0;
+  transition: opacity 0.15s ease;
+  pointer-events: none;
+}
+.bot-cover.is-editable:hover .bot-cover-hint,
+.bot-cover.is-open .bot-cover-hint {
+  opacity: 1;
+}
+@media (hover: none) {
+  .bot-cover.is-editable .bot-cover-hint {
+    opacity: 0.9;
+  }
+}
+.bot-color-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--popover, var(--background));
+  box-shadow: 0 12px 32px -10px rgb(0 0 0 / 0.24);
+  cursor: default;
+}
+.bot-color-auto {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  font: inherit;
+  font-size: var(--font-12);
+  color: var(--muted-foreground);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.bot-color-auto:hover {
+  color: var(--foreground);
+  border-color: color-mix(in srgb, var(--foreground) 30%, transparent);
+}
+.bot-color-auto.is-active {
+  color: var(--foreground);
+  border-color: var(--foreground);
+  font-weight: 500;
+}
+.bot-color-swatches {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.bot-color-swatch {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid hsl(var(--bot-hue) calc(50% * var(--bot-sat, 1)) 50% / 0.35);
+  background: linear-gradient(
+    145deg,
+    hsl(var(--bot-hue) calc(84% * var(--bot-sat, 1)) 84%),
+    hsl(calc(var(--bot-hue) + 18) calc(78% * var(--bot-sat, 1)) 68%)
+  );
+  cursor: pointer;
+  transition: transform 0.12s ease;
+}
+.bot-color-swatch:hover {
+  transform: scale(1.14);
+}
+.bot-color-swatch.is-active {
+  box-shadow:
+    0 0 0 2px var(--background),
+    0 0 0 4px var(--foreground);
+}
+.bot-notion-head {
+  padding: 0 8px 20px;
+}
+.bot-manage-avatar-wrap {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  margin: -36px 0 12px;
+}
+.bot-manage-avatar-btn {
+  display: inline-flex;
+  padding: 0;
+  border: 0;
+  border-radius: 21px;
+  background: var(--background);
+  box-shadow: 0 0 0 4px var(--background);
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+.bot-manage-avatar-btn:hover {
+  transform: scale(1.04);
+}
+.bot-manage-avatar-btn:focus-visible {
+  outline: 2px solid var(--ring, var(--foreground));
+  outline-offset: 4px;
+}
+.bot-inline-title {
+  display: block;
+  width: calc(100% + 16px);
+  box-sizing: border-box;
+  margin: 0 -8px 4px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font: inherit;
+  font-size: 28px;
+  font-weight: 650;
+  letter-spacing: -0.025em;
+  line-height: 1.2;
+  color: var(--foreground);
+}
+input.bot-inline-title:hover {
+  background: color-mix(in srgb, var(--foreground) 4%, transparent);
+}
+input.bot-inline-title:focus {
+  outline: none;
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.bot-inline-desc {
+  display: block;
+  width: calc(100% + 16px);
+  box-sizing: border-box;
+  margin: 0 -8px 8px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  font: inherit;
+  font-size: var(--font-15, 15px);
+  line-height: 1.45;
+  color: var(--muted-foreground);
+}
+input.bot-inline-desc:hover {
+  background: color-mix(in srgb, var(--foreground) 4%, transparent);
+}
+input.bot-inline-desc:focus {
+  outline: none;
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
+  box-shadow: inset 0 0 0 1px var(--border);
+  color: var(--foreground);
+}
+.bot-notion-meta {
+  font-size: var(--font-12);
+  color: var(--muted-foreground);
+  opacity: 0.8;
+}
+.bot-notion-body {
+  margin: 4px 0 28px;
+  padding: 18px 8px 24px;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+.bot-notion-body-label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+  font-size: var(--font-13);
+  font-weight: 600;
+  color: var(--foreground);
+}
+.bot-notion-body-hint {
+  font-size: var(--font-12);
+  font-weight: 400;
+  color: var(--muted-foreground);
+  opacity: 0.75;
+}
+.bot-inline-instructions {
+  display: block;
+  width: calc(100% + 16px);
+  box-sizing: border-box;
+  margin: 0 -8px;
+  padding: 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font: inherit;
+  font-size: var(--font-14);
+  line-height: 1.6;
+  color: var(--foreground);
+  resize: none;
+  overflow: hidden;
+}
+textarea.bot-inline-instructions:hover {
+  background: color-mix(in srgb, var(--foreground) 3%, transparent);
+}
+textarea.bot-inline-instructions:focus {
+  outline: none;
+  background: color-mix(in srgb, var(--foreground) 4%, transparent);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.bot-inline-instructions.is-readonly {
+  white-space: pre-wrap;
+}
+@container (max-width: 600px) {
+  .bot-color-popover {
+    left: 0;
+    right: 0;
+    flex-wrap: wrap;
+  }
+}
