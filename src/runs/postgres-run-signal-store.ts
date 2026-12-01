@@ -109,20 +109,21 @@ export function createPostgresRunSignalStore(connectionString: string): RunSigna
     async outcome(runId, ref): Promise<SignalOutcome | undefined> {
       const { rows } = await q(
         "id" in ref
-          ? "SELECT id, consumed_at, replay_outcome FROM run_signals WHERE run_id=$1 AND id=$2"
-          : "SELECT id, consumed_at, replay_outcome FROM run_signals WHERE run_id=$1 AND dedupe_key=$2",
+          ? "SELECT id, consumed_at, replay_outcome, payload->'request'->'conversation'->>'threadRef' AS thread_ref FROM run_signals WHERE run_id=$1 AND id=$2"
+          : "SELECT id, consumed_at, replay_outcome, payload->'request'->'conversation'->>'threadRef' AS thread_ref FROM run_signals WHERE run_id=$1 AND dedupe_key=$2",
         [runId, "id" in ref ? ref.id : ref.dedupeKey],
       );
       const row = rows[0];
       if (!row) return undefined;
       const id = String(row.id);
-      if (row.consumed_at == null) return { id, status: "pending" };
-      if (row.replay_outcome == null) return { id, status: "consumed" };
+      const threadRef = typeof row.thread_ref === "string" && row.thread_ref ? { threadRef: row.thread_ref } : {};
+      if (row.consumed_at == null) return { id, status: "pending", ...threadRef };
+      if (row.replay_outcome == null) return { id, status: "consumed", ...threadRef };
       const stored = row.replay_outcome as SignalReplayOutcome;
       if (stored.kind === "replayed")
-        return { id, status: "replayed", ...(stored.runId ? { runId: stored.runId } : {}) };
-      if (stored.kind === "result") return { id, status: "result", result: stored.result };
-      return { id, status: "dropped" };
+        return { id, status: "replayed", ...(stored.runId ? { runId: stored.runId } : {}), ...threadRef };
+      if (stored.kind === "result") return { id, status: "result", result: stored.result, ...threadRef };
+      return { id, status: "dropped", ...threadRef };
     },
 
     pendingRuns: () => claimRows(pg, "claim_signaled_runs"),

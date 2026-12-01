@@ -58,12 +58,11 @@ export async function conversationWriteAccess(
     if (!ref) return NOT_A_MEMBER;
     const checkScope =
       req.surface === "web" ||
+      req.conversation.kind === "group" ||
+      req.conversation.isPrivate === true ||
       (req.conversation.kind === "channel" &&
-        (req.conversation.isPrivate === true ||
-          (await deps.directory.channelPrivacy?.(ref).catch(() => undefined)) === true)) ||
-      (req.conversation.kind === "channel"
-        ? await deps.directory.channelMembership(ref, actor.id)
-        : await deps.directory.groupMembership(ref, actor.id)) === false;
+        (await deps.directory.channelPrivacy?.(ref).catch(() => undefined)) === true) ||
+      (await deps.directory.channelMembership(ref, actor.id)) === false;
     if (checkScope && !(await h.mayUseSharedScope(req.conversation.kind, ref, actor))) return NOT_A_MEMBER;
   }
   if (!access.ok) return access;

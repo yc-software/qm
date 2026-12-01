@@ -4,7 +4,12 @@ import { externalSlackRequestAllowed } from "../resolution/external-slack.ts";
 import { createPersonNames } from "../identity/person-names.ts";
 import { turnModelRefusal } from "./runtime-config.ts";
 import type { Run } from "../runs/run-store.ts";
-import { classifySteerResult, type SignalLookupRef, type SteerResult } from "../runs/run-signal-store.ts";
+import {
+  classifySteerResult,
+  type SignalLookupRef,
+  type SignalOutcome,
+  type SteerResult,
+} from "../runs/run-signal-store.ts";
 import {
   USER_STOP,
   USER_STOP_ALL,
@@ -132,24 +137,71 @@ export function createTurnMethods(
       origin: { kind: "human" },
     };
   }
+  function settledOutcomeResult(
+    runId: string,
+    outcome: SignalOutcome | undefined,
+    asyncTurn: boolean,
+  ): Promise<TurnResult> | TurnResult | "consumed" | undefined {
+    if (!outcome || outcome.status === "dropped") return { status: "refused", reason: "target run already ended" };
+    if (outcome.status === "consumed") return "consumed";
+    if (outcome.status === "replayed") {
+      if (!outcome.runId) return { status: "queued", runId, steered: true };
+      return asyncTurn ? { status: "queued", runId: outcome.runId } : awaitRun(outcome.runId);
+    }
+    if (outcome.status === "result") return outcome.result;
+    return undefined;
+  }
   async function resolveSteeredTurn(
     runId: string,
     ref: SignalLookupRef,
     asyncTurn: boolean,
-  ): Promise<TurnResult | undefined> {
+  ): Promise<TurnResult | "consumed" | undefined> {
     const resolved = await resolveSteeredSignal(runId, ref);
     if (!resolved.terminal) return undefined;
     if (resolved.error) throw resolved.error;
-    if (!resolved.outcome || resolved.outcome.status === "dropped")
-      return { status: "refused", reason: "target run already ended" };
-    if (resolved.outcome.status === "consumed") return undefined;
-    if (resolved.outcome.status === "replayed") {
-      if (!resolved.outcome.runId) return { status: "queued", runId, steered: true };
-      return asyncTurn ? { status: "queued", runId: resolved.outcome.runId } : awaitRun(resolved.outcome.runId);
-    }
-    if (resolved.outcome.status === "result") return resolved.outcome.result;
+    const settled = await settledOutcomeResult(runId, resolved.outcome, asyncTurn);
+    if (settled) return settled;
     if (resolved.deferred === "pending_approval") return { status: "pending_approval" };
-    return asyncTurn ? { status: "queued", runId, steered: true } : rosterChanged();
+    if (asyncTurn) return { status: "queued", runId, steered: true };
+    const refused = rosterChanged();
+    if (resolved.outcome)
+      await deps.advisoryLock.withLock(`run-signal-replay:${runId}`, async () => {
+        await deps.signals!.acknowledge(runId, resolved.outcome!.id, { kind: "result", result: refused });
+      });
+    const final = await deps.signals!.outcome(runId, ref);
+    return (await settledOutcomeResult(runId, final, false)) ?? refused;
+  }
+  async function settleSteeredTurn(
+    targetRunId: string,
+    signal: { id: string } | { dedupeKey: string; knownOwner?: boolean } | undefined,
+    threadRef: string,
+    asyncTurn: boolean,
+    opts?: { steerTs?: string; joined?: boolean },
+  ): Promise<TurnResult> {
+    let ownerRunId = targetRunId;
+    if (signal && "dedupeKey" in signal && !signal.knownOwner) {
+      const matched = await ownedSignalRun(signal.dedupeKey, threadRef);
+      if (matched && "mismatch" in matched)
+        return { status: "refused", reason: "idempotency key already used in another conversation" };
+      ownerRunId = matched?.runId ?? targetRunId;
+    }
+    let signalRef: SignalLookupRef | undefined;
+    if (signal) signalRef = "id" in signal ? { id: signal.id } : { dedupeKey: signal.dedupeKey };
+    const settled = signalRef ? await resolveSteeredTurn(ownerRunId, signalRef, asyncTurn) : undefined;
+    if (settled && settled !== "consumed") return settled;
+    if (asyncTurn) {
+      const omitSteered = Boolean(opts?.joined && ownerRunId === targetRunId);
+      return {
+        status: "queued",
+        runId: ownerRunId,
+        ...(omitSteered ? {} : { steered: true as const }),
+        ...(opts?.steerTs ? { steerTs: opts.steerTs } : {}),
+      };
+    }
+    const runResult = await awaitRun(ownerRunId);
+    if (!signalRef || settled === "consumed") return runResult;
+    const after = await resolveSteeredTurn(ownerRunId, signalRef, false);
+    return after && after !== "consumed" ? after : runResult;
   }
   async function liveTurnsFor(
     threadRef: string,
@@ -294,13 +346,7 @@ export function createTurnMethods(
           return live.id;
         });
         if (!routedRunId) return rosterChanged();
-        let ownerRunId = live.id;
-        if (!signalId) {
-          const matched = await ownedSignalRun(dedupeKey, threadRef);
-          if (matched && "runId" in matched) ownerRunId = matched.runId;
-        }
-        const terminalResult = await resolveSteeredTurn(ownerRunId, signalId ? { id: signalId } : { dedupeKey }, true);
-        return terminalResult ?? { status: "queued", runId: ownerRunId, steered: true };
+        return settleSteeredTurn(live.id, signalId ? { id: signalId } : { dedupeKey }, threadRef, true);
       }
 
       const approvedRequest = req.approval ? (await deps.approvals?.get(req.approval.requestId))?.request : undefined;
@@ -490,29 +536,27 @@ export function createTurnMethods(
         if (req.approval) dedupKey = `${dedupKey}:approval:${req.approval.requestId}:${req.approval.approved}`;
       }
 
-      if (replay) dedupKey = replay.signalDedupKey;
+      if (replay && !(req.approval && req.idempotencyKey)) dedupKey = replay.signalDedupKey;
 
       if (origin.kind === "human" && !isSessionTurn(input) && !req.approval) deps.reaperPoke?.();
 
       const spineRouted =
         req.surfaceOrigin?.audience !== "external" && !req.approval && shouldRouteToSpine(request as OrchestratorInput);
-      const steeredBefore = dedupKey && !replay ? await ownedSignalRun(dedupKey, conversation.threadRef) : undefined;
+      const steeredBefore =
+        req.idempotencyKey && dedupKey && !replay ? await ownedSignalRun(dedupKey, conversation.threadRef) : undefined;
       if (steeredBefore) {
         if ("mismatch" in steeredBefore)
-          return redeliveryKey && dedupKey === redeliveryKey
-            ? { status: "silent" }
-            : { status: "refused", reason: "idempotency key already used in another conversation" };
-        const terminalResult = await resolveSteeredTurn(
+          return { status: "refused", reason: "idempotency key already used in another conversation" };
+        return settleSteeredTurn(
           steeredBefore.runId,
-          { dedupeKey: dedupKey! },
+          { dedupeKey: dedupKey!, knownOwner: true },
+          conversation.threadRef,
           Boolean(req.async),
-        );
-        return (
-          terminalResult ??
-          (req.async ? { status: "queued", runId: steeredBefore.runId, steered: true } : awaitRun(steeredBefore.runId))
         );
       }
       const queuedBefore = req.idempotencyKey && dedupKey && !replay ? await deps.runs.getByDedupKey(dedupKey) : null;
+      if (queuedBefore && queuedBefore.sessionId !== conversation.threadRef)
+        return { status: "refused", reason: "idempotency key already used in another conversation" };
       const incoming: Incoming = {
         origin: origin.kind,
         person: spokenByPerson(origin),
@@ -585,31 +629,17 @@ export function createTurnMethods(
           if (!routedRunId) return rosterChanged();
           if (route.kind === "steer") {
             if (!signalId && redeliveryKey) return { status: "silent" };
-            let ownerRunId = target.id;
-            if (!signalId && steerDedupeKey) {
-              const matched = await ownedSignalRun(steerDedupeKey, conversation.threadRef);
-              if (matched && "mismatch" in matched)
-                return { status: "refused", reason: "idempotency key already used in another conversation" };
-              ownerRunId = matched?.runId ?? target.id;
-            }
-            if (signalId || steerDedupeKey) {
-              const signalRef = signalId ? { id: signalId } : { dedupeKey: steerDedupeKey! };
-              const terminalResult = await resolveSteeredTurn(ownerRunId, signalRef, Boolean(req.async));
-              if (terminalResult) return terminalResult;
-            }
-            if (ownerRunId !== target.id) {
-              if (!req.async) return awaitRun(ownerRunId);
-              return { status: "queued", runId: ownerRunId, steered: true as const, steerTs };
-            }
+            let steerSignal: { id: string } | { dedupeKey: string } | undefined;
+            if (signalId) steerSignal = { id: signalId };
+            else if (steerDedupeKey) steerSignal = { dedupeKey: steerDedupeKey };
+            return settleSteeredTurn(target.id, steerSignal, conversation.threadRef, Boolean(req.async), {
+              steerTs,
+              joined: live.turn.kind === "run" && live.turn.handlesThisMessage,
+            });
           }
           if (!req.async) return awaitRun(routedRunId);
           const joined = live.turn.kind === "run" && live.turn.handlesThisMessage;
-          return {
-            status: "queued",
-            runId: routedRunId,
-            ...(joined ? {} : { steered: true as const }),
-            ...(route.kind === "steer" ? { steerTs } : {}),
-          };
+          return { status: "queued", runId: routedRunId, ...(joined ? {} : { steered: true as const }) };
         }
       }
       if (notShared) return notShared;
@@ -633,6 +663,7 @@ export function createTurnMethods(
           maxAttempts: deps.maxAttempts,
           ...(dedupKey ? { dedupKey } : {}),
         });
+        if (queued.deduped && queued.run.sessionId !== conversation.threadRef) return queued;
         if (botTurn)
           await stopRun(botTurn, false, true).catch(
             reportFailureAs("turn: stop the bot's turn behind a queued Steer", false, `run=${botTurn.id}`),
@@ -642,6 +673,8 @@ export function createTurnMethods(
       if (!enqueued) return rosterChanged();
       const { run, deduped } = enqueued;
       if (deduped && redeliveryKey && run.dedupKey === redeliveryKey) return { status: "silent" };
+      if (deduped && run.sessionId !== conversation.threadRef)
+        return { status: "refused", reason: "idempotency key already used in another conversation" };
       if (spineRouted && !deduped) markTriggerHandled(input as OrchestratorInput);
       if (spineRouted) deps.engaged?.engage({ tenantId: run.tenantId, threadRef: conversation.threadRef });
       const terminalResult = deduped && isTerminal(run.status) ? run.result : null;
@@ -850,9 +883,10 @@ export function createTurnMethods(
           ? { accepted: false, reason: "terminal", replayed: true }
           : { accepted: false, reason: "terminal" };
       };
-      const queuedKey = signal.queuedRunId
-        ? `queued-steer:${run.request.conversation.threadRef}:${signal.queuedRunId}`
-        : undefined;
+      const queuedKey =
+        signal.kind === "steer" && signal.queuedRunId
+          ? `queued-steer:${run.request.conversation.threadRef}:${signal.queuedRunId}`
+          : undefined;
       if (queuedKey) {
         const prior = await resolveDedupedSteer(queuedKey, run.sessionId);
         if (prior)

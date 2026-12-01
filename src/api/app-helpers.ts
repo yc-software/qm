@@ -2,6 +2,7 @@ import { recordAuditInBinding, type AuditEvent } from "../audit/audit-log.ts";
 import { recordErrorInBinding, type ErrorEvent } from "../admin/error-log.ts";
 import { type Tenant, ambientTenant } from "../tenants/context.ts";
 import { executesOnApprove, visibleCall } from "../core/orchestrator/approvals.ts";
+import { replayableRequest } from "../core/orchestrator/turn-helpers.ts";
 import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
 import type {
   PendingApproval,
@@ -11,6 +12,7 @@ import type {
   Principal,
   ScopeId,
   Session,
+  TurnRequest,
   TurnResult,
 } from "../types.ts";
 import { orgId as orgIdOf } from "../config.ts";
@@ -833,8 +835,9 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   ): Promise<{ runId: string } | { mismatch: true } | undefined> {
     const ownerRunId = await deps.signals?.runForDedupeKey(dedupeKey);
     if (!ownerRunId) return undefined;
-    const owner = await deps.runs.get(ownerRunId);
-    return !owner || owner.sessionId !== threadRef ? { mismatch: true } : { runId: ownerRunId };
+    const recorded = await deps.signals?.outcome(ownerRunId, { dedupeKey });
+    const signalThread = recorded?.threadRef ?? (await deps.runs.get(ownerRunId))?.sessionId;
+    return signalThread === threadRef ? { runId: ownerRunId } : { mismatch: true };
   }
   async function resolveSteeredSignal(
     runId: string,
@@ -858,7 +861,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       terminal: true,
       ...(outcome ? { outcome } : {}),
       ...(deferredReason ? { deferred: deferredReason } : {}),
-      ...(id && errors.has(id) ? { error: errors.get(id) } : {}),
+      ...(id && (!outcome || outcome.status === "pending") && errors.has(id) ? { error: errors.get(id) } : {}),
     };
   }
   async function resolveSteerOutcome(runId: string, ref: SignalLookupRef): Promise<SteerResult> {
@@ -919,6 +922,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
           }
           const dedupKey = `signal-replay:${runId}:${id}`;
           let outcome: SignalReplayOutcome;
+          let turnRequest: TurnRequest | undefined;
           if (signal.request) {
             const {
               approval,
@@ -928,7 +932,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
               ...base
             } = signal.request;
             const prior = completed?.request;
-            const turnRequest = approval
+            turnRequest = approval
               ? { ...base, approval, async: true }
               : {
                   ...base,
@@ -941,6 +945,16 @@ export function createAppHelpers(deps: AppDeps, app: App) {
                   async: true,
                   idempotencyKey: dedupKey,
                 };
+          } else if (completed && !isSubagentThreadRef(completed.sessionId) && signal.text?.trim()) {
+            const {
+              attachments: _attachments,
+              displayText: _display,
+              envelopeWrapped: _wrapped,
+              ...base
+            } = replayableRequest(completed.request);
+            turnRequest = { ...base, text: signal.text, async: true, idempotencyKey: dedupKey };
+          }
+          if (turnRequest) {
             let replayed = await app.turn(turnRequest, { signalDedupKey: dedupKey });
             if (replayed.refusalKind === "project_version_changed")
               replayed = await app.turn(turnRequest, { signalDedupKey: dedupKey });
@@ -951,7 +965,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
               );
               break;
             }
-            if (!approval && replayed.status === "pending_approval") {
+            if (!turnRequest.approval && replayed.status === "pending_approval") {
               deferred.set(id, "pending_approval");
               console.warn(`[signals] orphaned ${signal.kind} ${id} for run ${runId} deferred (pending_approval)`);
               continue;
@@ -964,7 +978,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
                 `[signals] orphaned ${signal.kind} for run ${runId} not replayed (${replayed.status}): ${replayed.reason ?? ""}`,
               );
             }
-          } else if (completed && signal.text?.trim()) {
+          } else if (completed && isSubagentThreadRef(completed.sessionId) && signal.text?.trim()) {
             const {
               approval: _approval,
               attachments: _attachments,
@@ -978,14 +992,10 @@ export function createAppHelpers(deps: AppDeps, app: App) {
               request: {
                 ...request,
                 text: signal.text,
-                ...(isSubagentThreadRef(completed.sessionId)
-                  ? {
-                      origin: sessionTurnOrigin(
-                        completed.request.origin?.kind === "automation" ? completed.request.origin : undefined,
-                        signal.text,
-                      ),
-                    }
-                  : {}),
+                origin: sessionTurnOrigin(
+                  completed.request.origin?.kind === "automation" ? completed.request.origin : undefined,
+                  signal.text,
+                ),
               },
               dedupKey,
               maxAttempts: deps.maxAttempts,

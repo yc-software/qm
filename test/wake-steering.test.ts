@@ -856,7 +856,7 @@ test("orphan replay: a stale abort is drained; a request-less steer replays on t
   const runs = (await built.runs.list()).filter((r) => r.sessionId === threadRef);
   assert.equal(runs.length, 2, "the abort is dropped; the steer text becomes a fresh turn, never lost");
   const fresh = runs.find((r) => r.id !== liveRunId);
-  assert.equal(fresh?.request.text, "manual web steer");
+  assert.equal(fresh?.request.displayText ?? fresh?.request.text, "manual web steer");
 });
 
 test("signalRun: a web steer that races the run's end is replayed and reports the fresh run", async () => {
@@ -874,7 +874,7 @@ test("signalRun: a web steer that races the run's end is replayed and reports th
   const fresh = await until(async () =>
     (await built.runs.list()).find((r) => r.sessionId === `ch:${channel}:${root}` && r.id !== liveRunId),
   );
-  assert.equal(fresh.request.text, "did this make it?");
+  assert.equal(fresh.request.displayText ?? fresh.request.text, "did this make it?");
 });
 
 test("signalRun: a steer already terminal at send is refused up front", async () => {

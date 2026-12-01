@@ -22,14 +22,15 @@ export type SignalReplayOutcome =
 
 export type SignalLookupRef = { id: string } | { dedupeKey: string };
 
-export type SignalOutcome =
+export type SignalOutcome = (
   | { id: string; status: "pending" }
   | { id: string; status: "consumed" }
   | { id: string; status: "replayed"; runId?: string }
   | { id: string; status: "result"; result: TurnResult }
-  | { id: string; status: "dropped" };
+  | { id: string; status: "dropped" }
+) & { threadRef?: string };
 
-export type SteerOutcome = "consumed" | "replayed" | "refused";
+type SteerOutcome = "consumed" | "replayed" | "refused";
 export type SteerResult = { sent: boolean; terminal?: boolean; outcome?: SteerOutcome };
 export type SteerDelivery = "steered" | "replayed" | "refused";
 
