@@ -52,6 +52,7 @@ let query = "";
 let openId: string | null = null;
 let pendingId: string | null = null;
 let connectResult: { provider: string; connected: boolean } | null = null;
+let signInLink: { row: string; session: string } | null = null;
 let flashId: string | null = null;
 let confirmation: Confirmation | null = null;
 let draft: CredentialDraft | null = null;
@@ -65,9 +66,14 @@ export function resetKeychainState(): void {
   query = "";
   pendingId = null;
   connectResult = null;
+  signInLink = null;
   toast = "";
   clearTimeout(toastTimer);
   resetActiveKeychainItem();
+}
+
+export function noteSignInLink(row: string | null, session: string | null): void {
+  signInLink = row && session ? { row, session } : null;
 }
 
 export function resetActiveKeychainItem(): void {
@@ -668,6 +674,7 @@ async function startConnector(provider: string): Promise<void> {
   try {
     const result = await api<{ authorizeUrl?: string }>(`/api/connectors/${encodeURIComponent(provider)}/start`, {
       method: "POST",
+      ...(signInLink?.row === provider ? { body: JSON.stringify({ session: signInLink.session }) } : {}),
     });
     if (!operations.isCurrentEpoch(epoch)) return;
     if (result.authorizeUrl) {

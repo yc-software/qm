@@ -632,6 +632,7 @@ export interface OAuthState {
   clientRef?: string;
   codeVerifier?: string;
   consentLinkId?: string;
+  sessionId?: string;
 }
 
 function isOAuthState(v: unknown): v is OAuthState {
@@ -648,7 +649,8 @@ function isOAuthState(v: unknown): v is OAuthState {
     (s.accountType === undefined || isAccountType(s.accountType)) &&
     (s.clientRef === undefined || typeof s.clientRef === "string") &&
     (s.codeVerifier === undefined || typeof s.codeVerifier === "string") &&
-    (s.consentLinkId === undefined || typeof s.consentLinkId === "string")
+    (s.consentLinkId === undefined || typeof s.consentLinkId === "string") &&
+    (s.sessionId === undefined || typeof s.sessionId === "string")
   );
 }
 

@@ -518,3 +518,24 @@ test("/keychain#notion scrolls to and flashes an account without a page", async 
     await h.close();
   }
 });
+
+test("a sign-in link's row tells the connect request which conversation sent it", async () => {
+  const sent: [string, unknown][] = [];
+  const h = await harness({
+    path: "/keychain/notion?session=sess-deep",
+    api: (p, init) => (p.endsWith("/start") ? (sent.push([p, init?.body]), Response.json({})) : keychainApi(p)),
+  });
+  try {
+    await h.boot();
+    await settle(() => document.querySelectorAll("[data-kc-item] .btn").length === 2);
+    for (const button of document.querySelectorAll<HTMLButtonElement>("[data-kc-item] .btn")) button.click();
+    await settle(() => sent.length === 2);
+    assert.deepEqual(
+      sent.filter(([, body]) => body),
+      [["/api/connectors/notion/start", JSON.stringify({ session: "sess-deep" })]],
+      "only the row the link named carries the conversation",
+    );
+  } finally {
+    await h.close();
+  }
+});

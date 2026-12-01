@@ -20,6 +20,7 @@ import {
 import { createEnvSecretSource } from "../src/credentials/secret-source.ts";
 import { testConfig } from "./support/test-config.ts";
 import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
+import { settle } from "./support/settle.ts";
 
 const SECRET = "oauth-route-test-secret".repeat(3);
 const oauthEnv = {
@@ -297,6 +298,17 @@ test("OAuth status lists a linked per-user MCP sign-in under its display name", 
   }
 });
 
+const browserStart = (base: string, body: unknown, principalId = "U1") =>
+  fetch(`${base}/api/connectors/google/start`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      cookie: browserSessionCookie(principalId),
+      origin: browserSessionDeps.portalUrl,
+    },
+    body: JSON.stringify(body),
+  });
+
 test("a signed-in browser starts OAuth for itself with this server's callback and an on-origin return page", async () => {
   const srv = start(async () => ({
     ok: true,
@@ -304,16 +316,6 @@ test("a signed-in browser starts OAuth for itself with this server's callback an
     json: async () => ({ access_token: "at-browser", refresh_token: "rt-browser", expires_in: 3600 }),
   }));
   try {
-    const browserStart = (body: unknown) =>
-      fetch(`${srv.base}/api/connectors/google/start`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          cookie: browserSessionCookie("U1"),
-          origin: browserSessionDeps.portalUrl,
-        },
-        body: JSON.stringify(body),
-      });
     const callback = `${browserSessionDeps.portalUrl}/v1/connectors/oauth/google/callback`;
     for (const [returnTo, landed] of [
       ["/s/chat?layout=single", "/s/chat?layout=single&connector=google&status=connected"],
@@ -323,7 +325,7 @@ test("a signed-in browser starts OAuth for itself with this server's callback an
       ["/a/..//evil.example", "/keychain/google?connector=google&status=connected"],
       ["/\\evil.example", "/keychain/google?connector=google&status=connected"],
     ]) {
-      const started = await browserStart({ returnTo, principalId: "U1" });
+      const started = await browserStart(srv.base, { returnTo, principalId: "U1" });
       assert.equal(started.status, 200);
       const body = (await started.json()) as { principalId: string; authorizeUrl: string };
       assert.equal(body.principalId, "U1");
@@ -336,7 +338,60 @@ test("a signed-in browser starts OAuth for itself with this server's callback an
       );
       assert.equal(done.headers.get("location"), landed);
     }
-    assert.equal((await browserStart({ principalId: "U2" })).status, 403);
+    assert.equal((await browserStart(srv.base, { principalId: "U2" })).status, 403);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("connecting from a sign-in link resumes the person's own conversation that sent it, with the news", async () => {
+  const srv = start(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ access_token: "at-google", expires_in: 3600 }),
+  }));
+  try {
+    const threadRef = "slack:D1:1.0";
+    await srv.built.app.turn({
+      surface: "slack",
+      actor: { externalId: "U1" },
+      conversation: { kind: "dm", threadRef },
+      text: "order lunch",
+      deliveryTarget: "D1:1.0",
+      origin: { kind: "human" },
+    });
+    const fire = "cron:lunch:fire:1";
+    await srv.built.app.turn({
+      surface: "cron",
+      actor: { externalId: "U1" },
+      conversation: { kind: "dm", threadRef: fire },
+      text: "order lunch",
+      origin: { kind: "automation", fire: true },
+    });
+    const session = (await srv.built.sessions.getByThread(threadRef))!;
+    const helper = await srv.built.sessions.getOrCreateByThread("subagent:lunch", "dm", session.scopeId);
+    await srv.built.sessions.setParentSession(helper.id, session.id);
+    const connect = async (principalId: string, from = helper.id) => {
+      const started = await browserStart(srv.base, { session: from }, principalId);
+      const { authorizeUrl } = (await started.json()) as { authorizeUrl: string };
+      const state = encodeURIComponent(new URL(authorizeUrl).searchParams.get("state")!);
+      await fetch(`${srv.base}/v1/connectors/oauth/google/callback?code=c&state=${state}`, { redirect: "manual" });
+    };
+    const resumes = async (thread = threadRef) =>
+      (await srv.built.runs.list({ threadRef: thread })).filter((run) => run.request.surface === "connect");
+    const posted = async () =>
+      (await srv.built.deliveries.pending("slack")).filter((d) => d.destination.target === "D1:1.0").length;
+
+    await connect("U1", (await srv.built.sessions.getByThread(fire))!.id);
+    await connect("U2");
+    await connect("U1");
+    await settle(async () => (await posted()) === 2);
+    const [resume, ...others] = await resumes();
+    assert.equal(others.length, 0, "someone else finishing the link does not wake a conversation that is not theirs");
+    assert.equal((await resumes(fire)).length, 0, "a link sent by a scheduled run does not resume that run's thread");
+    assert.equal(resume!.request.actor.id, "U1");
+    assert.match(resume!.request.text, /just finished signing in to Google/);
+    assert.equal(await posted(), 2, "the agent's answer to the news is posted where the link was sent");
   } finally {
     await srv.close();
   }

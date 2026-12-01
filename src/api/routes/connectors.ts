@@ -21,7 +21,7 @@ import { providerTokenStatuses } from "../../credentials/connector-status.ts";
 import type { ConnectorTokenStore, DerivedOAuthAuth, OAuthTokenStatus } from "../../credentials/keychain.ts";
 import type { ServerDeps } from "../deps.ts";
 import { personKey, samePerson } from "../../directory/person.ts";
-import { errMessage, swallowAs } from "../../util/errors.ts";
+import { errMessage, reportFailureAs, swallowAs } from "../../util/errors.ts";
 import { normalizeInboundExpiresAt } from "../expiry.ts";
 import { sendJson, sendRedirect } from "../http.ts";
 import { audit, isObj, requirePersonAuthority, resolveSelfRead } from "./shared.ts";
@@ -190,6 +190,15 @@ async function oauthCallback(ctx: BaseCtx): Promise<void> {
     if (state.consentLinkId && deps.consentLinks) {
       await deps.consentLinks.redeem(state.consentLinkId).catch(swallowAs("connectors: redeem consent link", null));
     }
+    if (state.sessionId)
+      void deps
+        .fireConnectResolution({
+          flowId: state.nonce,
+          principalId: state.principalId,
+          connector: oauthProvider(provider)?.label ?? provider,
+          sessionId: state.sessionId,
+        })
+        .catch(reportFailureAs("connectors: resume after connect", undefined, provider));
     if (state.returnTo) {
       const dest = new URL(state.returnTo, "http://localhost");
       dest.searchParams.set("connector", provider);
@@ -369,6 +378,7 @@ interface OAuthStart {
   redirectUri: string;
   returnTo: string | undefined;
   accountType: AccountType;
+  sessionId?: string;
 }
 
 async function oauthStart(ctx: ApiCtx): Promise<void> {
@@ -398,6 +408,7 @@ async function browserOAuthStart(ctx: ApiCtx): Promise<void> {
     redirectUri: `${base}/v1/connectors/oauth/${encodeURIComponent(provider)}/callback`,
     returnTo,
     accountType: "default",
+    ...(typeof body.session === "string" ? { sessionId: body.session } : {}),
   });
 }
 
@@ -406,7 +417,7 @@ async function startOAuth(ctx: ApiCtx, start: OAuthStart): Promise<void> {
   const provider = oauthProvider(start.provider);
   if (!provider)
     return sendJson(res, 404, { error: "not_found", message: `unknown OAuth provider: ${start.provider}` });
-  const { principalId, redirectUri, accountType, returnTo } = start;
+  const { principalId, redirectUri, accountType, returnTo, sessionId } = start;
   if (!principalId || !redirectUri)
     return sendJson(res, 400, { error: "bad_request", message: "principalId and redirectUri required" });
   try {
@@ -427,6 +438,7 @@ async function startOAuth(ctx: ApiCtx, start: OAuthStart): Promise<void> {
       clientRef: client.clientRef,
       ...(returnTo ? { returnTo } : {}),
       ...(codeVerifier ? { codeVerifier } : {}),
+      ...(sessionId ? { sessionId } : {}),
     });
     const consentUrl = authorizeUrl(start.provider, {
       redirectUri,

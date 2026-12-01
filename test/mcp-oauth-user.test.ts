@@ -101,7 +101,7 @@ test("oauth-user tools offer a sign-in link until the caller connects, then use 
       connectorAccessToken: async (_host, principalId) => tokens.get(principalId) ?? null,
       connectorTokenStatus: async (_host, principalId) => ({ connected: tokens.has(principalId) }),
     },
-    signInUrl: (id) => `https://qm.example/keychain/${id}`,
+    signInUrl: (id, sessionId) => `https://qm.example/keychain/${id}${sessionId ? `?session=${sessionId}` : ""}`,
   });
   t.after(() => {
     service.close();
@@ -142,7 +142,11 @@ test("oauth-user tools offer a sign-in link until the caller connects, then use 
   assert.equal((await store.get("orders"))!.about, "Look up past orders.");
   assert.equal((await service.toolDefsFor("internal:alice"))[0]!.serverAbout, "Look up past orders.");
   assert.equal(await service.call("orders_search", { q: "tacos" }, "internal:alice"), "found tacos");
-  assert.match(await service.call("orders_search", { q: "x" }, "internal:bob"), /Connect Orders/);
+  assert.match(
+    await service.call("orders_search", { q: "x" }, "internal:bob", undefined, undefined, { sessionId: "chat-1" }),
+    /\[Connect Orders\]\(https:\/\/qm\.example\/keychain\/orders\?session=chat-1\)/,
+    "the link names the conversation it was sent in",
+  );
   assert.deepEqual(auth(), ["Bearer alice-token", "Bearer alice-token"]);
 });
 

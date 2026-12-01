@@ -117,7 +117,7 @@ export interface McpToolService {
     principalId?: string,
     approval?: string,
     audienceScopeId?: ScopeId,
-    turn?: AttestingTurn,
+    turn?: AttestingTurn & { sessionId?: string },
   ): Promise<string>;
   needsApproval(
     name: string,
@@ -247,7 +247,7 @@ export function createMcpToolService(opts: {
   userTokens?: Pick<ConnectorTokenStore, "connectorAccessToken" | "connectorTokenStatus">;
   now?: () => number;
   refreshIntervalMs?: number;
-  signInUrl?: (serverId: string) => string;
+  signInUrl?: (serverId: string, sessionId?: string) => string;
   organizationBearer?: () => Promise<string | undefined>;
   fetch?: AddressFetch;
 }): McpToolService {
@@ -285,8 +285,8 @@ export function createMcpToolService(opts: {
     catalogs: toolListings(),
   }));
 
-  function signInMessage(server: McpServer): string {
-    const url = opts.signInUrl?.(server.id);
+  function signInMessage(server: McpServer, sessionId?: string): string {
+    const url = opts.signInUrl?.(server.id, sessionId);
     return url
       ? `Sign in to ${server.name} first: [Connect ${server.name}](${url}). Then try again.`
       : `Sign in to ${server.name} from the Connectors page first, then try again.`;
@@ -581,7 +581,7 @@ export function createMcpToolService(opts: {
       } catch (e) {
         if (e instanceof SignInRequired) {
           record("call", callResource(def, args), "sign-in required", principalId);
-          return e.message;
+          return signInMessage(server, turn?.sessionId);
         }
         record("call", callResource(def, args), `error: ${errMessage(e)}`, principalId);
         throw e;
