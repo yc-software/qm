@@ -13,6 +13,11 @@ export function scopePerson(scope: string): string {
   return (labels.get(scope) ?? scope).slice("personal:".length);
 }
 
+export function scopeName(scope: string | null): string | null {
+  const label = scope ? labels.get(scope) : undefined;
+  return label && label !== scope ? label : null;
+}
+
 export function rememberScopeLabels(found: Record<string, string> | undefined): void {
   for (const [scope, label] of Object.entries(found ?? {})) labels.set(scope, label);
 }

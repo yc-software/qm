@@ -49,7 +49,15 @@ function claimsOf(ctx: ApiCtx): CapabilityClaims | null {
 async function shareView(ctx: ApiCtx, type: ArtifactType, id: string, claims: CapabilityClaims) {
   const r = await ctx.deps.control.shareAccess(type, id, claims, tenantOf(ctx));
   if (!r.ok) return r;
-  const labels = Object.fromEntries([r.owner, ...r.access.map((g) => g.scope)].map((s) => [s, scopeLabel(s)]));
+  const scopes = [r.owner, ...r.access.map((g) => g.scope)];
+  const labels: Record<string, string> = Object.fromEntries(scopes.map((s) => [s, scopeLabel(s)]));
+  if (scopes.some((s) => s.startsWith("channel:"))) {
+    const visible = await ctx.app.directoryChannelsFor(claims.actorId).catch(() => []);
+    for (const channel of visible) {
+      const scope = `channel:${channel.channelId}`;
+      if (scope in labels) labels[scope] = `#${channel.name.replace(/^#/, "")}`;
+    }
+  }
   const view = { ok: true as const, owner: r.owner, offers: r.offers, grantees: r.access, labels };
   if (type !== "deploy") return view;
   const externalSharing = await externalAppSharingAllowed(ctx.deps.featureFlags, r.owner);
