@@ -72,8 +72,9 @@ export function desktopCallFor(
       },
     );
     if (pending.list) {
-      const machines = (last?.machines as DesktopMachine[] | undefined) ?? [];
       if (outcome === "cancelled") return outcome;
+      if (last === undefined) return { content: DESKTOP_UNAVAILABLE_TEXT, isError: true };
+      const machines = (last?.machines as DesktopMachine[] | undefined) ?? [];
       return machines.length ? { content: JSON.stringify({ machines }) } : { content: NO_DESKTOP_TEXT, isError: true };
     }
     const claimed = last === undefined ? undefined : Boolean(last?.claimedBy);

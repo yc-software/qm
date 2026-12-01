@@ -406,8 +406,8 @@ async function start() {
   });
   ipcMain.handle("qm:computer-name", async (event) => {
     assertWorkspace(event);
-    const named = await promisify(execFile)("scutil", ["--get", "ComputerName"]).catch(() => null);
-    return named?.stdout.trim() || hostname();
+    const { stdout } = await promisify(execFile)("scutil", ["--get", "ComputerName"]);
+    return stdout.trim() || hostname();
   });
   ipcMain.handle("qm:current-instance", (event) => {
     assertSetup(event);

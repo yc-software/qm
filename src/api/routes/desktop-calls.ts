@@ -4,7 +4,7 @@ import { refuseImpersonated, sendJson } from "../http.ts";
 import { CLIENT_RESULT_MAX_BODY_BYTES, clientResultSchema, zodMessage } from "./turns.ts";
 import type { ApiCtx, Route } from "./route.ts";
 
-const claimSchema = z.object({ desktopClientId: z.uuid(), name: z.string().trim().min(1).max(100).optional() });
+const claimSchema = z.object({ desktopClientId: z.uuid(), name: z.string().trim().min(1).optional() });
 const resultSchema = claimSchema.extend({ result: clientResultSchema.shape.result });
 
 async function claim(ctx: ApiCtx): Promise<void> {
