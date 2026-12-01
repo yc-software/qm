@@ -72,7 +72,7 @@ scope `persona:<id>`, so it stays with the persona when the person who made it l
 | Skills    | created in `persona:<id>`, or moved in                          | every turn wearing the persona                               |
 | Notes     | its notebook                                                    | every turn wearing the persona                               |
 | Crons     | `persona` on create (the default in a DM wearing it)            | write and owner holders manage; fires wear the persona       |
-| Webhooks  | `persona` on create (same default as crons)                     | write and owner holders list and disable; fires wear it      |
+| Webhooks  | `persona` on create                                             | write and owner holders list and disable; fires wear it      |
 | Loops     | `persona` on `POST /v1/loops`                                   | only its creator steers it; fires wear the persona           |
 | Files     | moved in (`POST /v1/share` with `move: true`)                   | everyone with a role reads it; turns wearing the persona too |
 | Apps      | moved in (`POST /v1/share` with `move: true`, an approval card) | write and owner holders manage; every role can open it       |
@@ -117,7 +117,7 @@ Slack app doesn't answer such a sender at all: they get one line saying the pers
 shared with them, and can still stop work it is doing in a thread they can see. New files stay in the
 conversation's scope, and so does memory in a DM or in a conversation that only picked the
 persona (persona owners and write holders can also write directly to `persona:<id>` memory).
-Crons and webhooks created in a DM while wearing a persona default to being owned by that persona when the
+Crons created in a DM while wearing a persona default to being owned by that persona when the
 sender holds write or owner on it (override with `persona: null`); persona-owned crons are
 managed by the persona's owners and write holders, and when posting to a DM they fan out into
 linked per-person copies when shared with teammates.

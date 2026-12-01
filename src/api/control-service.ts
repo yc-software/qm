@@ -764,8 +764,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
           message: "destinationKey is not one of the destinations available for this conversation",
         };
       }
-      const inDm = parseScopeId(resolved.destination?.audienceScopeId ?? capability.scopeId).kind === "personal";
-      const home = await personaOwner(app, capability, req.persona, inDm, "webhook");
+      const home = await personaOwner(app, capability, req.persona ?? null, false, "webhook");
       if (typeof home === "object") return home;
       const shown = { ...req, verification: { ...req.verification, secret: "***" } };
       if (
