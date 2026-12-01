@@ -17,6 +17,7 @@ export interface LayerToolInstallIo {
 export type LayerToolInstaller = (io: LayerToolInstallIo, prepare?: string) => Promise<void>;
 
 const STEP_TIMEOUT_SEC = 60;
+const PROBE_MISS_EXIT = 44;
 
 const failureDetail = (result: { code: number; stdout: string; stderr: string; timedOut?: boolean }): string =>
   execFailureDetail({ ...result, timedOut: result.timedOut ?? false }, STEP_TIMEOUT_SEC).slice(0, 200);
@@ -55,22 +56,36 @@ export function layerToolContentSha(content: string): string {
 export function createLayerToolInstaller(files: () => readonly LayerInstallFile[]): LayerToolInstaller {
   return async (io, prepare) => {
     const wanted = staged(files());
-    if (wanted.length === 0 && !prepare) return;
-    const probe = wanted.length ? layerToolProbeScript(wanted) : "true";
-    const result = await io.exec(prepare ? `(${prepare}) || exit 125; ${probe}` : probe, STEP_TIMEOUT_SEC);
-    if (prepare && (result.timedOut || (result.code !== 0 && result.code !== 1)))
-      throw new Error(`sandbox provision prep failed (rc=${result.code}): ${failureDetail(result)}`);
+    if (wanted.length === 0) {
+      if (!prepare) return;
+      const result = await io.exec(prepare, STEP_TIMEOUT_SEC);
+      if (result.timedOut || result.code !== 0)
+        throw new Error(`sandbox provision prep failed (rc=${result.code}): ${failureDetail(result)}`);
+      return;
+    }
+    const probe = layerToolProbeScript(wanted);
+    const script = prepare
+      ? `(${prepare}) || exit 125; ${probe}; rc=$?; [ "$rc" -eq 0 ] && exit 0; [ "$rc" -eq 1 ] && exit ${PROBE_MISS_EXIT}; exit "$rc"`
+      : probe;
+    const result = await io.exec(script, STEP_TIMEOUT_SEC);
+    if (prepare) {
+      if (result.timedOut || (result.code !== 0 && result.code !== PROBE_MISS_EXIT))
+        throw new Error(`sandbox provision prep failed (rc=${result.code}): ${failureDetail(result)}`);
+    } else if (result.timedOut) {
+      throw new Error(`layer tool install: probe failed (rc=${result.code}): ${failureDetail(result)}`);
+    }
     if (result.code === 0) return;
     const dirs = [...new Set(wanted.map((file) => dirname(file.to)))];
     const prep = await io.exec(`mkdir -p ${dirs.map(shq).join(" ")}`, STEP_TIMEOUT_SEC);
-    if (prep.code !== 0) throw new Error(`layer tool install: mkdir failed (rc=${prep.code}): ${failureDetail(prep)}`);
+    if (prep.timedOut || prep.code !== 0)
+      throw new Error(`layer tool install: mkdir failed (rc=${prep.code}): ${failureDetail(prep)}`);
     const plan = wanted.map((file) => ({ ...file, stagedPath: tempPathBeside(file.to) }));
     for (const file of plan) await io.writeAbs(file.stagedPath, file.data);
     const commit = plan
       .map((file) => `chmod ${file.mode} ${shq(file.stagedPath)} && mv -f ${shq(file.stagedPath)} ${shq(file.to)}`)
       .join(" && ");
     const verify = await io.exec(`${commit} && ${probe}`, STEP_TIMEOUT_SEC);
-    if (verify.code !== 0) {
+    if (verify.timedOut || verify.code !== 0) {
       await io
         .exec(`rm -f ${plan.map((file) => shq(file.stagedPath)).join(" ")}`, STEP_TIMEOUT_SEC)
         .catch(swallowAs("layer-tool-install: staged cleanup", undefined));
