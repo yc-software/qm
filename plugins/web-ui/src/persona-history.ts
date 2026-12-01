@@ -4,6 +4,7 @@ import { api, type ProjectIcon } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./icons";
 import { projectIconTpl } from "./project-icon";
+import { relTime } from "./ui";
 
 interface Version {
   version: number;
@@ -107,7 +108,7 @@ function versionTpl(version: Version): TemplateResult {
 }
 
 function summaryLine(version: Version): string {
-  if (version.restoredFrom) return `rolled back to v${version.restoredFrom}`;
+  if (version.restoredFrom) return `restored v${version.restoredFrom}`;
   return version.version === 1 ? "created" : "";
 }
 
@@ -126,53 +127,57 @@ export function historySectionTpl(opts: HistoryOptions): TemplateResult {
     redraw();
   };
   const restore = async (version: number) => {
-    if (!window.confirm(`Roll ${persona.name} back to version ${version}? This saves it as a new version.`)) return;
+    if (!window.confirm(`Restore ${persona.name} to v${version}? This saves it as a new version.`)) return;
     try {
       const r = await api<{ persona: unknown }>(`${base(persona.id)}/${version}/restore`, {
         method: "POST",
         body: "{}",
       });
       reset(entry);
-      opts.restored(r.persona, `Rolled back to version ${version}.`);
+      opts.restored(r.persona, `Restored v${version}.`);
     } catch (e) {
-      opts.failed(errMessage(e, "Couldn't roll back."));
+      opts.failed(errMessage(e, "Couldn't restore."));
     }
   };
   const row = (version: Version) => {
     const viewing = entry.viewing === version.version;
+    const current = version.version === persona.version;
     const summary = summaryLine(version);
-    return html`<div class="persona-version">
-      <div class="persona-version-row">
+    const at = typeof version.editedAt === "number" ? version.editedAt : Date.parse(version.editedAt);
+    const who = version.editedBy.split("@")[0];
+    let tail: TemplateResult | typeof nothing = nothing;
+    if (current) tail = html`<span class="bot-version-current">Current</span>`;
+    else if (opts.canEdit)
+      tail = html`<button class="bot-version-restore" type="button" @click=${() => void restore(version.version)}>
+        ${icon(RotateCcw, 13)}<span>Restore</span>
+      </button>`;
+    return html`<li class="bot-version${current ? " current" : ""}${viewing ? " open" : ""}">
+      <div class="bot-version-row">
         <button
-          class="persona-version-open"
+          class="bot-version-open"
           type="button"
           aria-expanded=${viewing ? "true" : "false"}
           @click=${() => view(version.version)}
         >
-          <strong>v${version.version}</strong>
-          ${version.version === persona.version ? html`<span class="badge ok">Current</span>` : nothing}
-          <span class="hint">${new Date(version.editedAt).toLocaleString()} · ${version.editedBy}</span>
-          ${summary ? html`<span class="hint">· ${summary}</span>` : nothing}
+          <span class="bot-version-num">v${version.version}</span>
+          <span class="bot-version-who" dir="auto">${who}${summary ? html` <em>${summary}</em>` : nothing}</span>
+          <time class="bot-version-when" title=${new Date(at).toLocaleString()}>${relTime(at)}</time>
         </button>
-        ${
-          version.version !== persona.version && opts.canEdit
-            ? html`<button class="btn persona-action" type="button" @click=${() => void restore(version.version)}>
-                ${icon(RotateCcw, 14)}<span>Roll back</span>
-              </button>`
-            : nothing
-        }
+        ${tail}
       </div>
       ${viewing ? versionTpl(version) : nothing}
-    </div>`;
+    </li>`;
   };
   const body = () => {
     if (!entry.open) return nothing;
     if (entry.versions === null) return html`<p class="hint" role="status">Loading history…</p>`;
-    return html`<div class="persona-skill-list persona-version-list">${entry.versions.map(row)}</div>
+    return html`<ol class="bot-versions">
+        ${entry.versions.map(row)}
+      </ol>
       ${
         entry.more
           ? html`<button
-              class="btn persona-action"
+              class="bot-setup-alt bot-versions-more"
               type="button"
               ?disabled=${entry.loading}
               @click=${() => void loadPage(persona, redraw)}
@@ -188,7 +193,7 @@ export function historySectionTpl(opts: HistoryOptions): TemplateResult {
       <h3>History</h3>
       <div class="persona-section-actions">
         ${opts.action(
-          entry.open ? "Hide" : `Show ${persona.version} version${persona.version === 1 ? "" : "s"}`,
+          entry.open ? "Hide" : `${persona.version} version${persona.version === 1 ? "" : "s"}`,
           History,
           toggle,
         )}

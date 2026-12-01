@@ -38,7 +38,6 @@ import { openShare } from "./share-dialog";
 import { contextModelSection, loadContextModel, resetContextModel } from "./context-model";
 import { loadPersonaSlack, personaSlackSection, resetPersonaSlack } from "./persona-slack";
 import { can } from "./shell-state";
-import { peopleResults, type DirectoryMatch } from "./people-results";
 import { avatarTpl, menuSelect, workingWave } from "./ui";
 import { tip } from "./tooltip";
 import { openSkillById } from "./skills";
@@ -253,7 +252,6 @@ function drawPersonasPage(): void {
   if (appState.currentView !== "personas" || !appState.mainEl) return;
   viewSeq++;
   syncPersonaUrl(null);
-  resetPicker();
   resetContextModel();
   if (!pageHost || pageHost.parentElement !== appState.mainEl) {
     pageHost = document.createElement("div");
@@ -360,23 +358,21 @@ function personaOwnerScope(persona: PersonaView): string {
 function personaActions(persona: PersonaView): TemplateResult {
   return html`
     ${rowAction("Fork", GitFork, () => forkPersona(persona))}
-    ${
-      canSharePersona(persona.role)
-        ? rowAction("Share", Share2, () => {
-            void openShare(
-              { type: "bot", id: persona.id, title: persona.name, owner: personaOwnerScope(persona) },
-              {
-                onChange: () => {
-                  const host = appState.mainEl?.firstElementChild as HTMLElement | null;
-                  if (host?.dataset.persona === persona.id)
-                    void openPersona(persona.id, "", { manage: host.dataset.mode === "manage" });
-                },
-              },
-            );
-          })
-        : nothing
-    }
+    ${canSharePersona(persona.role) ? rowAction("Share", Share2, () => void sharePersona(persona)) : nothing}
   `;
+}
+
+function sharePersona(persona: PersonaView): Promise<void> {
+  return openShare(
+    { type: "bot", id: persona.id, title: persona.name, owner: personaOwnerScope(persona) },
+    {
+      onChange: () => {
+        const host = appState.mainEl?.firstElementChild as HTMLElement | null;
+        if (host?.dataset.persona === persona.id)
+          void openPersona(persona.id, "", { manage: host.dataset.mode === "manage" });
+      },
+    },
+  );
 }
 
 function noteTpl(note: NonNullable<BotStatus["note"]>): TemplateResult {
@@ -729,8 +725,8 @@ function channelsSection(persona: PersonaDetail): TemplateResult {
     : emptyTpl("No channels or groups.");
   return sectionTpl(
     "Channels and groups",
-    owner ? rowAction("Add channel", Plus, () => void openGranteePicker(persona.id, "channels")) : nothing,
-    html`${list}${flagNote}${granteePickerTpl(persona, "channels")}`,
+    owner ? rowAction("Add channel", Plus, () => void openChannelPicker(persona)) : nothing,
+    html`${list}${flagNote}`,
     `People in these channels and groups can ask QM to use ${persona.name} in a thread there; they can't edit ${persona.name}. Pin it in one to make every conversation there ${persona.name}; in Slack it posts under its name and icon. Pinned channels and groups share one memory: what QM remembers in one, it recalls wherever ${persona.name} is used.`,
   );
 }
@@ -741,11 +737,10 @@ function accessSection(persona: PersonaDetail): TemplateResult {
   const owners = persona.access.filter((grant) => grant.role === "owner");
   return sectionTpl(
     "Who has access",
-    owner ? rowAction("Add people", Plus, () => void openGranteePicker(persona.id, "people")) : nothing,
+    owner ? rowAction("Add people", Plus, () => void sharePersona(persona)) : nothing,
     html`<div class="project-member-list persona-access-list">
-        ${people.map((grant) => accessRowTpl(persona, grant, owners.length === 1 && grant.role === "owner"))}
-      </div>
-      ${granteePickerTpl(persona, "people")}`,
+      ${people.map((grant) => accessRowTpl(persona, grant, owners.length === 1 && grant.role === "owner"))}
+    </div>`,
     owner
       ? "Owners manage access and credentials, editors change its instructions and skills, and everyone else can chat with it."
       : `Only owners can change who has access: ask ${new Intl.ListFormat("en", { type: "disjunction" }).format(owners.map(grantLabel))}.`,
@@ -759,9 +754,6 @@ async function saveAccess(
   if (busyId) return false;
   busyId = persona.id;
   actionError = "";
-  clearTimeout(pickerTimer);
-  pickerSeq++;
-  if (picker) picker.searching = false;
   redrawDetail();
   try {
     const { access } = await fetchPersona(persona.id);
@@ -778,16 +770,6 @@ async function saveAccess(
     showActionError(errMessage(e, "Couldn't save access."));
     return false;
   }
-}
-
-async function addGrantee(persona: PersonaDetail, scopeId: string, label: string): Promise<void> {
-  const added = await saveAccess(persona, (access) =>
-    access.some((grant) => grant.scopeId === scopeId) ? access : [...access, { scopeId, role: "read" }],
-  );
-  if (!added) return;
-  if (picker) Object.assign(picker, { query: "", people: [], channels: [], searched: false, error: "" });
-  await openPersona(persona.id, `Added ${label}.`);
-  focusPicker();
 }
 
 async function changeRole(persona: PersonaDetail, grant: PersonaGrant, value: string | null): Promise<void> {
@@ -838,13 +820,15 @@ async function detachCredential(
 }
 
 async function openCredentialPicker(persona: PersonaDetail, reload: (flash: string) => void): Promise<void> {
-  const heading = `Attach a credential to ${persona.name}`;
-  const intro = "Pick one of your own. You can detach it any time.";
   const opener = document.activeElement as HTMLElement | null;
   const dialog = document.createElement("dialog");
-  dialog.className = "project-dialog persona-picker-dialog";
-  dialog.setAttribute("aria-label", heading);
+  dialog.className = "project-dialog bot-pick";
+  dialog.setAttribute("aria-labelledby", "bot-pick-heading");
   document.body.append(dialog);
+  let credentials: OwnCredential[] | null = null;
+  let query = "";
+  let error = "";
+  let busyNow = false;
   const close = () => {
     dialog.close();
     dialog.remove();
@@ -852,14 +836,11 @@ async function openCredentialPicker(persona: PersonaDetail, reload: (flash: stri
   };
   dialog.addEventListener("cancel", (event) => {
     event.preventDefault();
-    close();
+    if (!busyNow) close();
   });
   dialog.addEventListener("click", (event) => {
-    if (event.target === dialog) close();
+    if (event.target === dialog && !busyNow) close();
   });
-  let credentials: OwnCredential[] | null = null;
-  let error = "";
-  let busyNow = false;
   const attached = new Set(persona.credentials.filter((c) => c.ownerId === appState.me?.user).map((c) => c.service));
   const attach = async (credential: OwnCredential) => {
     if (busyNow) return;
@@ -878,39 +859,59 @@ async function openCredentialPicker(persona: PersonaDetail, reload: (flash: stri
       if (dialog.isConnected) draw();
     }
   };
-  const credentialChoices = (): TemplateResult | TemplateResult[] => {
-    if (credentials === null) return html`<p class="permission-note" role="status">Loading your credentials…</p>`;
-    if (!credentials.length) return html`<p class="permission-note">You have no saved credentials yet.</p>`;
-    return credentials.map(
-      (credential) =>
-        html`<button
-          class="project-member-result"
-          type="button"
-          ?disabled=${busyNow || attached.has(credential.service)}
-          @click=${() => void attach(credential)}
+  const rows = (): TemplateResult | TemplateResult[] => {
+    if (credentials === null) return html`<p class="bot-pick-empty" role="status">Loading…</p>`;
+    const term = query.trim().toLowerCase();
+    const shown = credentials.filter((c) => `${c.service} ${c.accountLabel ?? ""}`.toLowerCase().includes(term));
+    if (!shown.length)
+      return html`<p class="bot-pick-empty">
+        ${credentials.length ? "No matches." : "You have no saved credentials yet."}
+      </p>`;
+    return shown.map((credential) => {
+      const done = attached.has(credential.service);
+      return html`<button
+        class="bot-pick-row"
+        type="button"
+        ?disabled=${busyNow || done}
+        @click=${() => void attach(credential)}
+      >
+        <span class="bot-pick-glyph">${icon(KeyRound, 15)}</span>
+        <span class="bot-pick-text"
+          ><span class="bot-pick-name" dir="auto">${credential.service}</span
+          >${credential.accountLabel ? html`<span class="bot-pick-meta" dir="auto">${credential.accountLabel}</span>` : nothing}</span
         >
-          <span class="persona-channel-glyph">${icon(KeyRound, 15)}</span>
-          <span class="project-member-name" dir="auto"
-            >${credential.service}${credential.accountLabel ? html` <span class="hint">${credential.accountLabel}</span>` : nothing}</span
-          >${attached.has(credential.service) ? html`<span class="hint">Attached</span>` : icon(Plus, 15)}
-        </button>`,
-    );
+        <span class="bot-pick-cta">${done ? "Attached" : "Attach"}</span>
+      </button>`;
+    });
   };
   const draw = () =>
     render(
-      html`<div class="project-dialog-head">
-          <div>
-            <h2>${heading}</h2>
-            <p>${intro}</p>
-          </div>
+      html`<div class="bot-pick-head">
+          <h2 id="bot-pick-heading">Attach a credential</h2>
           <button class="chip-x" type="button" aria-label="Close" @click=${close}>${icon(X, 16)}</button>
         </div>
-        <div class="project-member-results persona-picker-list">${credentialChoices()}</div>
-        ${error ? html`<p class="composer-error" role="alert">${error}</p>` : nothing}`,
+        <label class="bot-pick-search">
+          ${icon(Search, 15)}
+          <input
+            type="text"
+            autocomplete="off"
+            aria-label="Search credentials"
+            placeholder="Search your credentials"
+            .value=${live(query)}
+            @input=${(e: Event) => {
+              query = (e.currentTarget as HTMLInputElement).value;
+              draw();
+            }}
+          />
+        </label>
+        <div class="bot-pick-list">${rows()}</div>
+        ${error ? html`<p class="composer-error" role="alert">${error}</p>` : nothing}
+        <p class="bot-pick-foot">${persona.name} uses it when it runs. You can detach it any time.</p>`,
       dialog,
     );
   draw();
   dialog.showModal();
+  dialog.querySelector<HTMLInputElement>("input")?.focus();
   try {
     const overview = await api<{ credentials?: OwnCredential[] }>("/api/keychain/overview");
     credentials = (overview.credentials ?? []).slice().sort((a, b) => a.service.localeCompare(b.service));
@@ -928,22 +929,6 @@ interface ChannelMatch {
   isPrivate: boolean;
 }
 
-type PickerKind = "people" | "channels";
-
-interface GranteePicker {
-  personaId: string;
-  kind: PickerKind;
-  query: string;
-  people: DirectoryMatch[];
-  channels: ChannelMatch[];
-  searching: boolean;
-  searched: boolean;
-  error: string;
-}
-
-let picker: GranteePicker | null = null;
-let pickerSeq = 0;
-let pickerTimer: ReturnType<typeof setTimeout> | undefined;
 let redrawDetail: () => void = () => {};
 let actionError = "";
 
@@ -952,132 +937,124 @@ function showActionError(message: string): void {
   redrawDetail();
 }
 
-function resetPicker(): void {
-  clearTimeout(pickerTimer);
-  pickerSeq++;
-  picker = null;
-}
-
-function focusPicker(): void {
-  document.querySelector<HTMLInputElement>("#persona-grantee-search")?.focus();
-}
-
-async function openGranteePicker(personaId: string, kind: PickerKind): Promise<void> {
-  resetPicker();
-  picker = { personaId, kind, query: "", people: [], channels: [], searching: false, searched: false, error: "" };
-  if (shownMode(personaId) === "manage") redrawDetail();
-  else await openPersona(personaId, "", { push: true, manage: true });
-  focusPicker();
-}
-
-async function searchGrantees(): Promise<void> {
-  const current = picker;
-  if (!current) return;
-  clearTimeout(pickerTimer);
-  const seq = ++pickerSeq;
-  const term = current.query.trim();
-  Object.assign(current, { searching: Boolean(term), searched: false, error: "" });
-  if (!term) Object.assign(current, { people: [], channels: [] });
-  redrawDetail();
-  if (!term) return;
-  const q = encodeURIComponent(term);
-  try {
-    const found =
-      current.kind === "people"
-        ? { people: (await api<{ matches?: DirectoryMatch[] }>(`/api/directory/resolve?q=${q}`)).matches ?? [] }
-        : { channels: (await api<{ channels?: ChannelMatch[] }>(`/api/directory/channels?q=${q}`)).channels ?? [] };
-    if (seq !== pickerSeq) return;
-    Object.assign(current, found, { searched: true });
-  } catch (e) {
-    if (seq !== pickerSeq) return;
-    current.error = errMessage(e, "Couldn't search.");
-  }
-  current.searching = false;
-  redrawDetail();
-}
-
-function granteePickerTpl(persona: PersonaDetail, kind: PickerKind): TemplateResult | typeof nothing {
-  const current = picker;
-  if (current?.personaId !== persona.id || current.kind !== kind || !canSharePersona(persona.role)) return nothing;
+async function openChannelPicker(persona: PersonaDetail): Promise<void> {
+  const opener = document.activeElement as HTMLElement | null;
+  const dialog = document.createElement("dialog");
+  dialog.className = "project-dialog bot-pick";
+  dialog.setAttribute("aria-labelledby", "bot-pick-heading");
+  document.body.append(dialog);
+  let query = "";
+  let channels: ChannelMatch[] = [];
+  let searching = false;
+  let saving = false;
+  let error = "";
+  let sequence = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const granted = new Set(persona.access.map((grant) => grant.scopeId));
-  const people = current.people.filter((person) => !granted.has(person.scopeId));
-  const channels = current.channels.filter((channel) => !granted.has(channel.scopeId));
-  const orgScope = `org:${appState.me?.org ?? ""}`;
-  const saving = busyId !== null;
-  let status = current.error;
-  if (current.searching) status = "Searching…";
-  else if (!status && current.searched && !people.length && !channels.length)
-    status = kind === "people" ? "No one else matches that." : "No other channels you're in match that.";
-  return html`<form
-    class="project-member-picker persona-grantee-picker"
-    @submit=${(e: SubmitEvent) => {
-      e.preventDefault();
-      void searchGrantees();
-    }}
-  >
-    <label for="persona-grantee-search">${kind === "people" ? "Add people" : "Add a Slack channel"}</label>
-    <div class="project-member-search-row">
-      ${icon(Search, 16)}
-      <input
-        id="persona-grantee-search"
-        name="query"
-        type="text"
-        autocomplete="off"
-        placeholder=${kind === "people" ? "Search by name or handle" : "Search channels you're in"}
-        .value=${live(current.query)}
-        ?disabled=${saving}
-        @input=${(e: Event) => {
-          current.query = (e.currentTarget as HTMLInputElement).value;
-          clearTimeout(pickerTimer);
-          pickerSeq++;
-          pickerTimer = setTimeout(() => void searchGrantees(), 200);
-        }}
-      />
-      <button
-        class="project-icon-button"
-        type="button"
-        aria-label="Close"
-        ${tip("Close")}
-        @click=${() => {
-          resetPicker();
-          redrawDetail();
-        }}
-      >
-        ${icon(X, 15)}
-      </button>
-    </div>
-    ${
-      kind === "people"
-        ? peopleResults(people, saving, (person) => void addGrantee(persona, person.scopeId, person.displayName))
-        : html`<div class="project-member-results">
-            ${channels.map(
-              (channel) =>
-                html`<button
-                  class="project-member-result"
-                  type="button"
-                  ?disabled=${saving}
-                  @click=${() => void addGrantee(persona, channel.scopeId, `#${channel.name}`)}
-                >
-                  <span class="persona-channel-glyph">${icon(channel.isPrivate ? Lock : Hash, 15)}</span>
-                  <span class="project-member-name" dir="auto">${channel.name}</span>${icon(Plus, 15)}
-                </button>`,
-            )}
-          </div>`
+  const close = () => {
+    clearTimeout(timer);
+    sequence++;
+    dialog.close();
+    dialog.remove();
+    if (opener?.isConnected) opener.focus();
+  };
+  dialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    if (!saving) close();
+  });
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog && !saving) close();
+  });
+  const search = async () => {
+    const request = ++sequence;
+    searching = true;
+    error = "";
+    draw();
+    try {
+      const response = await api<{ channels?: ChannelMatch[] }>(
+        `/api/directory/channels?q=${encodeURIComponent(query.trim())}`,
+      );
+      if (request !== sequence || !dialog.isConnected) return;
+      channels = (response.channels ?? []).filter((channel) => !granted.has(channel.scopeId));
+    } catch (cause) {
+      if (request !== sequence || !dialog.isConnected) return;
+      error = errMessage(cause, "Couldn't load channels.");
+    } finally {
+      if (request === sequence && dialog.isConnected) {
+        searching = false;
+        draw();
+      }
     }
-    <div class=${`project-member-status${current.error ? " error" : ""}`} aria-live="polite">${status}</div>
-    ${
-      kind === "people" && !granted.has(orgScope)
-        ? html`<button
-            class="btn persona-share-org"
-            type="button"
+  };
+  const add = async (channel: ChannelMatch) => {
+    if (saving) return;
+    saving = true;
+    error = "";
+    draw();
+    try {
+      const current = await fetchPersona(persona.id);
+      if (!current.access.some((grant) => grant.scopeId === channel.scopeId)) {
+        await api(`/api/personas/${encodeURIComponent(persona.id)}/access`, {
+          method: "PUT",
+          body: JSON.stringify({
+            access: [...current.access, { scopeId: channel.scopeId, role: "read" as const, pinned: false }].map(
+              ({ scopeId, role, pinned }) => ({ scopeId, role, ...(pinned ? { pinned } : {}) }),
+            ),
+          }),
+        });
+      }
+      close();
+      await openPersona(persona.id, `Added #${channel.name}.`, { manage: true });
+    } catch (cause) {
+      error = errMessage(cause, "Couldn't add that channel.");
+      saving = false;
+      if (dialog.isConnected) draw();
+    }
+  };
+  const draw = () =>
+    render(
+      html`<div class="bot-pick-head">
+          <h2 id="bot-pick-heading">Add to a Slack channel</h2>
+          <button class="chip-x" type="button" aria-label="Close" ?disabled=${saving} @click=${close}>
+            ${icon(X, 16)}
+          </button>
+        </div>
+        <label class="bot-pick-search">
+          ${icon(Search, 15)}
+          <input
+            type="text"
+            autocomplete="off"
+            aria-label="Search channels"
+            placeholder="Search channels you're in"
+            .value=${live(query)}
             ?disabled=${saving}
-            @click=${() => void addGrantee(persona, orgScope, granteeLabel(orgScope))}
-          >
-            ${icon(Building2, 15)}<span>Add everyone at ${orgName()}</span>
-          </button>`
-        : nothing
-    }
-  </form>`;
+            @input=${(event: Event) => {
+              query = (event.currentTarget as HTMLInputElement).value;
+              clearTimeout(timer);
+              sequence++;
+              timer = setTimeout(() => void search(), 180);
+            }}
+          />
+        </label>
+        <div class="bot-pick-list" aria-busy=${searching ? "true" : "false"}>
+          ${channels.map(
+            (channel) =>
+              html`<button class="bot-pick-row" type="button" ?disabled=${saving} @click=${() => void add(channel)}>
+                <span class="bot-pick-glyph">${icon(channel.isPrivate ? Lock : Hash, 15)}</span>
+                <span class="bot-pick-text"><span class="bot-pick-name" dir="auto">${channel.name}</span></span>
+                <span class="bot-pick-cta">Add</span>
+              </button>`,
+          )}
+          ${!channels.length && !error ? html`<p class="bot-pick-empty" role="status">${searching ? "Searching…" : "No matching channels."}</p>` : nothing}
+        </div>
+        ${error ? html`<p class="composer-error" role="alert">${error}</p>` : nothing}
+        <p class="bot-pick-foot">People there can use ${persona.name} in threads.</p>`,
+      dialog,
+    );
+  draw();
+  dialog.showModal();
+  dialog.querySelector<HTMLInputElement>("input")?.focus();
+  void search();
 }
 
 interface InlineManageState {
@@ -1391,7 +1368,6 @@ function showPersonaDetail(persona: PersonaDetail, flash: string, push = false):
   const fresh = !host.hasChildNodes();
   syncPersonaUrl(persona.id, push);
   actionError = "";
-  resetPicker();
   resetContextModel();
   resetPersonaSlack();
   const editable = canEditPersona(persona.role);
