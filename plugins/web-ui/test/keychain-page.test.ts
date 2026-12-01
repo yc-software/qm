@@ -122,8 +122,8 @@ test("the index puts what needs fixing first and names a returning MCP connector
     [...main.querySelectorAll(".kc-row")].map((row) => text(row)),
     [
       "Slack Channels & messages Reconnect needed Reconnect",
-      "DoorDash openapi.doordash.com",
-      "Google Workspace Gmail, Calendar, Drive, Sheets #billing",
+      "DoorDash openapi.doordash.com Connected",
+      "Google Workspace Gmail, Calendar, Drive, Sheets #billing Connected",
       "Notion Pages & databases Connect",
       "github octo · GITHUB_TOKEN Expired Jun 15, 2020",
       "stripe STRIPE_API_KEY 1 request #finance · #billing +1",

@@ -128,8 +128,12 @@ function itemLogo(item: KeychainItem): TemplateResult {
 function itemWarning(item: KeychainItem): string {
   if (item.state === "reconnect") return "Reconnect needed";
   if (item.state === "expired" && item.credential?.expiresAt) return `Expired ${fmtDate(item.credential.expiresAt)}`;
-  if (item.requests.length) return item.requests.length === 1 ? "1 request" : `${item.requests.length} requests`;
   return "";
+}
+
+function requestCount(item: KeychainItem): string {
+  if (!item.requests.length) return "";
+  return item.requests.length === 1 ? "1 request" : `${item.requests.length} requests`;
 }
 
 function itemDetail(item: KeychainItem): TemplateResult {
@@ -147,6 +151,7 @@ function itemRow(item: KeychainItem, q: string): TemplateResult {
     <span class="kc-row-detail" dir="auto">${itemDetail(item)}</span>
     <span class="list-row-meta">
       ${warning ? html`<span class="kc-warning">${warning}</span>` : nothing}
+      ${item.requests.length ? html`<span class="kc-pending">${requestCount(item)}</span>` : nothing}
       ${
         audiences.length
           ? html`<span class="kc-row-access" ${tip("Has access")}
@@ -156,6 +161,7 @@ function itemRow(item: KeychainItem, q: string): TemplateResult {
             >`
           : nothing
       }
+      ${item.state === "connected" ? html`<span class="kc-connected">${icon(Check, 13)}Connected</span>` : nothing}
     </span>
   `;
   const rowClass = item.id === flashId ? "list-row kc-row kc-flash" : "list-row kc-row";
