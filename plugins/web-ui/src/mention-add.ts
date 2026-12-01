@@ -48,14 +48,16 @@ export function mentionedOutsiders<T extends { principalId: string }>(
     });
 }
 
-export function createMentionAdds(chat: () => MentionChat, redraw: () => void): MentionAdds {
+export function createMentionAdds(chat: () => MentionChat, redraw: () => void, refocus: () => void): MentionAdds {
   const known = new Map<string, ChatMember>();
   const declined = new Set<string>();
   let thread: string | null = null;
+  let shared: CoreProject | null = null;
 
   const forget = () => {
     known.clear();
     declined.clear();
+    shared = null;
   };
   const followThread = () => {
     if (chat().threadRef === thread) return;
@@ -109,10 +111,9 @@ export function createMentionAdds(chat: () => MentionChat, redraw: () => void): 
       const here = people.length ? room() : null;
       if (!here) return nothing;
       const project = here.context?.project;
-      let tail = "This chat starts in a new shared project.";
+      let tail = "to a new shared project for this chat.";
       if (project) tail = `to ${project.name}. They'll see all of its chats.`;
-      else if (chat().sessionId)
-        tail = "They get a copy of this chat in a new shared project; your original stays private.";
+      else if (chat().sessionId) tail = "to a copy of this chat in a new shared project. Your original stays private.";
       return html`<div class="mention-add" role="status">
         ${icon(UserPlus, 15)}<span>Sending adds</span>
         ${people.map(
@@ -129,6 +130,7 @@ export function createMentionAdds(chat: () => MentionChat, redraw: () => void): 
                 @click=${() => {
                   declined.add(person.principalId);
                   redraw();
+                  refocus();
                 }}
               >
                 ${icon(X, 12)}
@@ -141,7 +143,7 @@ export function createMentionAdds(chat: () => MentionChat, redraw: () => void): 
     async add(people, title) {
       const here = room();
       const existing = here?.context?.project;
-      const project = existing ?? (await postProject(title || "Shared chat"));
+      const project = existing ?? (shared ??= await postProject(title || "Shared chat"));
       for (const person of people) await addMemberToProject(project.id, person.principalId);
       if (existing) return {};
       const sessionId = chat().sessionId;
