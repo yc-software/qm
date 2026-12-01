@@ -623,15 +623,20 @@ function removableRow(
   </div>`;
 }
 
-function newSkillForPersona(persona: PersonaView): void {
-  saveDraft(newChatDraftKey(appState.me?.user), `Let's add a new skill to the Bot ${persona.name}`);
+async function newSkillForPersona(persona: PersonaView): Promise<void> {
   switchView("chats");
-  startNewChat();
+  const conversation = startNewChat();
+  const agent = conversation?.state.agent;
+  if (!conversation || !agent) return;
+  const threadRef = conversation.state.threadRef;
+  await conversation.composer.refreshRuntimeSelection(conversation.state.scopeId, agent);
+  if (conversation.state.threadRef === threadRef)
+    void conversation.composer.submit(`Let's add a new skill to the Bot ${persona.name}`);
 }
 
 function skillsSection(persona: PersonaDetail): TemplateResult {
   const actions = canEditPersona(persona.role)
-    ? rowAction("New skill", Plus, () => newSkillForPersona(persona))
+    ? rowAction("New skill", Plus, () => void newSkillForPersona(persona))
     : nothing;
   const body = persona.skills?.length
     ? html`<div class="persona-skill-list">
