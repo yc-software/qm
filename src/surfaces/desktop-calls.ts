@@ -117,10 +117,12 @@ export async function answerDesktopCall(
 ): Promise<boolean> {
   const call = pendingOf(await deps.uiState.get(idOf(principalId, callId)));
   if (call?.claimedBy !== clientId) return false;
-  return deps.signals.send(call.runId, {
-    kind: "client_result",
-    callId,
-    result,
-    dedupeKey: `client:${call.runId}:${callId}`,
-  });
+  return Boolean(
+    await deps.signals.send(call.runId, {
+      kind: "client_result",
+      callId,
+      result,
+      dedupeKey: `client:${call.runId}:${callId}`,
+    }),
+  );
 }

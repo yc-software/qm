@@ -1,5 +1,4 @@
 import { cleanupFailedProvision } from "./sandbox.ts";
-import { randomUUID } from "node:crypto";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { orgId as configOrgId } from "../config.ts";
@@ -23,7 +22,7 @@ import {
   ephemeralCredLinkPaths,
   type CredentialPathSpec,
 } from "../credentials/resident-paths.ts";
-import { killableScript, killScript } from "./exec-kill.ts";
+import { runAbortable } from "./exec-kill.ts";
 import { visibleNotInstalled, visibleTools } from "./sandbox.ts";
 import { sandboxScopeName } from "./exec-sandbox-base.ts";
 import {
@@ -109,7 +108,7 @@ export interface ModalSandboxOptions extends BlobStagingOptions {
 export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
   const client = opts.client;
   const deploymentPrefix = opts.namePrefix ?? "qm";
-  const namePrefix = (): Promise<string> => tenantModalNamePrefix(deploymentPrefix);
+  const namePrefix = (): Promise<string> => tenantModalNamePrefix(deploymentPrefix, client.baseShape);
   const defaultTimeoutSec = opts.defaultTimeoutSec ?? 600;
   const snapshotIntervalMs = opts.nativeSnapshotIntervalMs ?? 5 * 60_000;
   const rotateAfterMs = opts.rotateAfterMs ?? 20 * 3600_000;
@@ -795,20 +794,13 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
     async run(handle, command, execOpts?: ExecOptions): Promise<ExecResult> {
       const timeoutSec = execOpts?.timeoutMs ? Math.ceil(execOpts.timeoutMs / 1000) : defaultTimeoutSec;
       const script = `${nonInteractiveShellPrefix()}cd ${handle.rootDir} 2>/dev/null; ${command}`;
-      const signal = execOpts?.signal;
-      if (!signal) return execRaw(handle.id, script, timeoutSec, handle.env);
-      const killUid = randomUUID();
-      const fireKill = () => {
-        execRaw(handle.id, killScript(killUid), 15).catch(swallowAs("modal-sandbox: kill in-flight exec", undefined));
-      };
-      signal.throwIfAborted();
-      const onAbort = () => fireKill();
-      signal.addEventListener("abort", onAbort, { once: true });
-      try {
-        return await execRaw(handle.id, killableScript(script, killUid), timeoutSec, handle.env);
-      } finally {
-        signal.removeEventListener("abort", onAbort);
-      }
+      return runAbortable(
+        execOpts?.signal,
+        script,
+        (s) => execRaw(handle.id, s, timeoutSec, handle.env),
+        (s) => execRaw(handle.id, s, 15),
+        "modal-sandbox",
+      );
     },
 
     async writeFileBytes(handle, relPath, data): Promise<void> {

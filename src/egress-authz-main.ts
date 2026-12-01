@@ -67,9 +67,16 @@ function defaultLookup(host: string): Promise<string[]> {
   return dnsLookup(host, { all: true, verbatim: true }).then((rs) => rs.map((r) => r.address));
 }
 
+function configuredOrgId(): string | null {
+  const org = process.env.ORG_ID?.trim() || process.env.CORE_ORG_ID?.trim();
+  return org || null;
+}
+
 async function claimsFor(token: string | null, deps: EgressAuthzDeps): Promise<CapabilityClaims | null> {
   const claims =
-    token && deps.capabilitySecret ? await verifyCapabilityToken(token, deps.capabilitySecret, deps.now?.()) : null;
+    token && deps.capabilitySecret
+      ? await verifyCapabilityToken(token, deps.capabilitySecret, deps.now?.(), configuredOrgId())
+      : null;
   return claims && claims.aud === EGRESS_PROXY_AUD ? claims : null;
 }
 

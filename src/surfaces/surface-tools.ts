@@ -118,6 +118,7 @@ export interface SurfaceToolsContext {
   conversation: Conversation;
   session: Session;
   scopeId: ScopeId;
+  internalAudience?: boolean;
   strictReadOnly: boolean;
   defaultDestination: Destination | undefined;
   blobTransfer: BlobTransferStore;
@@ -217,8 +218,19 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
   const inTranscript = (d: Destination) => !!transcript && d === currentDestination;
   const textOnly = (d: Destination) => turnCapabilities(deps.surfaces.get(d.type), input)?.textOnly === true;
   const editable = (d: Destination) => editableIn(deps.surfaces, d.type, input);
+  const externalAccount = Boolean(
+    currentDestination.type === SLACK && deps.externalSlackPolicies?.[currentDestination.account?.id ?? "default"],
+  );
+  const internalAudience = ctx.internalAudience === true;
+  const crossScopeReadBlocked = !internalAudience && currentDestination.audienceScopeId !== scopeId;
+  const readBlockedMessage = crossScopeReadBlocked
+    ? "reading another conversation requires an all-internal audience"
+    : undefined;
+  const surfaceContext = externalAccount || crossScopeReadBlocked ? undefined : deps.surfaceContext;
+  const surfaceCache = externalAccount || crossScopeReadBlocked ? undefined : deps.surfaceCache;
   const homeSurface = deps.surfaces.get(currentDestination.type);
-  const mirroredHome = homeSurface?.capabilities.mirrored ? homeSurface : undefined;
+  const mirroredHome =
+    !externalAccount && !crossScopeReadBlocked && homeSurface?.capabilities.mirrored ? homeSurface : undefined;
   const rateLimitRecipient =
     input.origin?.kind === "human" &&
     !isSessionTurn(input) &&
@@ -278,10 +290,10 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
         resolveGroup: (parts) => deps.directory.resolveGroupByParticipants(parts, SLACK),
         groupMember: (g, p) => deps.directory.groupMember(g, p),
         directoryMember: (p) => deps.directory.get(p),
-        ...(deps.surfaceContext
+        ...(surfaceContext
           ? {
               openGroup: (parts: readonly string[]) =>
-                openGroupViaSurface((query) => deps.surfaceContext!.pull(SLACK, query), parts),
+                openGroupViaSurface((query) => surfaceContext.pull(SLACK, query), parts),
               registerGroup: (g: string, parts: readonly string[]) => deps.directory.upsertGroup(g, parts, SLACK),
             }
           : {}),
@@ -350,11 +362,11 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
     if (coverageChecked) return coverageSince;
     coverageChecked = true;
     const container = currentDestination.target ?? conversation.channelRef ?? conversation.threadRef;
-    if (!deps.surfaceCache || !container) return coverageSince;
+    if (!surfaceCache || !container) return coverageSince;
     const st = await (
       mirroredHome
-        ? deps.surfaceCache.containerState(mirroredHome.containerOf(container), { surface: mirroredHome.kind })
-        : deps.surfaceCache.containerState(container)
+        ? surfaceCache.containerState(mirroredHome.containerOf(container), { surface: mirroredHome.kind })
+        : surfaceCache.containerState(container)
     ).catch(swallowAs("surface cache: container coverage", null));
     coverageSince = st?.oldestTs ? isoFromTs(st.oldestTs) || undefined : undefined;
     return coverageSince;
@@ -495,9 +507,10 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       return enqueue(withDelete(d.destination, { messageTs: input.ref }), "", seq);
     },
     readThread: async (opts?: { limit?: number }) => {
-      if (!deps.surfaceContext) return { ok: false, message: "the surface can't be read from this turn" };
+      if (!surfaceContext)
+        return { ok: false, message: readBlockedMessage ?? "the surface can't be read from this turn" };
       if (!currentDestination.target) return { ok: false, message: "this conversation has no thread to read" };
-      const result = await deps.surfaceContext.pull(input.surface ?? "unknown", {
+      const result = await surfaceContext.pull(input.surface ?? "unknown", {
         conversationTarget: currentDestination.target,
         viewer: actor.id,
         ...rateLimitRecipient,
@@ -508,10 +521,11 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       return { ok: true, messages: result.messages, ...(result.note ? { message: result.note } : {}) };
     },
     whatsNew: async (opts?: { since?: string }) => {
-      if (!deps.surfaceContext) return { ok: false, message: "the surface can't be read from this turn" };
+      if (!surfaceContext)
+        return { ok: false, message: readBlockedMessage ?? "the surface can't be read from this turn" };
       const dest = currentDestination;
       if (!dest.target) return { ok: false, message: "this conversation has nothing to check" };
-      const result = await deps.surfaceContext.pull(input.surface ?? "unknown", {
+      const result = await surfaceContext.pull(input.surface ?? "unknown", {
         conversationTarget: dest.target,
         viewer: actor.id,
         ...rateLimitRecipient,
@@ -572,10 +586,14 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
             message:
               "live search runs as a person's own Slack login, so a Slack bot's turn cannot use it; search the mirror",
           };
-        if (!deps.surfaceContext?.searchLive)
-          return { ok: false, message: "live search isn't available from this turn" };
+        if (!internalAudience)
+          return {
+            ok: false,
+            message: "live search across Slack requires an all-internal conversation; search this conversation instead",
+          };
+        if (!surfaceContext?.searchLive) return { ok: false, message: "live search isn't available from this turn" };
         if (!dest.target) return { ok: false, message: "this conversation has nothing to search" };
-        const result = await deps.surfaceContext.searchLive(input.surface ?? "unknown", {
+        const result = await surfaceContext.searchLive(input.surface ?? "unknown", {
           conversationTarget: dest.target,
           viewer: actor.id,
           ...rateLimitRecipient,
@@ -607,8 +625,8 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
         });
       }
       const container = dest.target ?? conversation.channelRef ?? conversation.threadRef;
-      if (deps.surfaceCache && mirroredHome && container) {
-        const hits = await deps.surfaceCache.search(q, {
+      if (surfaceCache && mirroredHome && container) {
+        const hits = await surfaceCache.search(q, {
           surface: mirroredHome.kind,
           container: mirroredHome.containerOf(container),
           limit,
@@ -626,11 +644,14 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
         });
       }
       if (opts?.source === "mirror") {
-        return { ok: false, message: "Stored Slack message search is unavailable; no live search was performed." };
+        return {
+          ok: false,
+          message: readBlockedMessage ?? "Stored Slack message search is unavailable; no live search was performed.",
+        };
       }
-      if (!deps.surfaceContext) return { ok: false, message: "search isn't available from this turn" };
+      if (!surfaceContext) return { ok: false, message: readBlockedMessage ?? "search isn't available from this turn" };
       if (!dest.target) return { ok: false, message: "this conversation has nothing to search" };
-      const result = await deps.surfaceContext.pull(input.surface ?? "unknown", {
+      const result = await surfaceContext.pull(input.surface ?? "unknown", {
         conversationTarget: dest.target,
         viewer: actor.id,
         ...rateLimitRecipient,

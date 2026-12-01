@@ -13,6 +13,7 @@ interface AgentApiView {
   claims: CapabilityClaims;
   isAdmin: boolean;
   role?: string;
+  developer?: true;
   swarmsEnabled: boolean;
   personasEnabled: boolean;
 }
@@ -233,7 +234,7 @@ const FAMILIES: AgentApiFamily[] = [
   },
   {
     guidance:
-      "Search uses this conversation's complete principal set as its visibility floor. Shared conversations without a complete roster fail closed.",
+      "Search requires an all-internal conversation and uses its complete principal set as its visibility floor. Shared conversations without a complete roster or with external guests fail closed.",
     routes: [
       {
         method: "POST",
@@ -660,13 +661,13 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/surface-context",
         summary:
-          "fetch recent messages from a channel/DM YOU can see (count/before/match) — a private channel only if you're a member; live:true reads Slack directly for current reaction counts (reactions:[] means none), with no mirror fallback on failure; omitted uses configured history; directory-resolved, never a raw address",
+          "fetch recent messages from this conversation, or another channel/DM YOU can see in an all-internal conversation (count/before/match) — a private channel only if you're a member; live:true reads Slack directly for current reaction counts (reactions:[] means none), with no mirror fallback on failure; omitted uses configured history; directory-resolved, never a raw address",
       },
       {
         method: "POST",
         path: "/v1/surface-file",
         summary:
-          "fetch a file someone posted in a channel/DM the asking person can see — body {ts, channel?, threadTs?, name?} (ts from /v1/surface-context; threadTs for a thread reply; name when the message carries several files) → file metadata plus a short-lived download: curl it with the returned header+token to save the bytes into your workspace, then use or deliver them (attach that path, or name it in post's files)",
+          "fetch a file someone posted in this conversation, or another channel/DM the asking person can see in an all-internal conversation — body {ts, channel?, threadTs?, name?} (ts from /v1/surface-context; threadTs for a thread reply; name when the message carries several files) → file metadata plus a short-lived download: curl it with the returned header+token to save the bytes into your workspace, then use or deliver them (attach that path, or name it in post's files)",
       },
     ],
   },
@@ -898,6 +899,25 @@ const FAMILIES: AgentApiFamily[] = [
     ],
   },
   {
+    when: (v) => v.developer === true && carriesPersonAuthority(v.claims),
+    guidance:
+      "Developer: this org owner can also read one person's or one conversation's sessions for an hour after an unlock they approve. Every unlock is recorded in the audit log with its reason.",
+    routes: [
+      {
+        method: "POST",
+        path: "/v1/admin/unlocks",
+        summary:
+          "{scope, reason}: ask the developer to approve opening that scope's sessions for one hour. scope is `personal:<the person's email or principal id>` (GET /v1/admin/directory?q= finds a person by name) or a conversation's scope id, never the org's",
+      },
+      {
+        method: "GET",
+        path: "/v1/admin/sessions?scope=",
+        summary:
+          "an unlocked scope's conversations; /v1/admin/sessions/:id?scope= for a transcript and /:id/llm?scope= for captured prompts (DM or effective Open sharing)",
+      },
+    ],
+  },
+  {
     when: (v) => v.isAdmin && v.role !== "owner" && carriesPersonAuthority(v.claims),
     guidance:
       "Admin plane: you act AS this org admin — authorized per call under their own standing (every turn carries its owner's authority, typed or fired), audited under their name; confirm before any mutation (bodies/params in the admin skill). Enforced limits: content reads require a DM or effective Open sharing for the admin (organization, personal, and conversation restrictions all apply); configuration mutations raise an approval card to the admin, and approving it runs that exact change; admin grant changes, impersonation, and identity links are portal-only. Open admin reads can expose private data to the conversation; retrieve and report only what the request needs.",
@@ -1010,7 +1030,7 @@ export interface AgentApiListing {
 
 export function renderAgentApis(
   claims: CapabilityClaims,
-  admin: { isAdmin: boolean; role?: string },
+  admin: { isAdmin: boolean; role?: string; developer?: true },
   features: { swarmsEnabled: boolean; personasEnabled: boolean },
   query = "",
 ): AgentApiListing {
@@ -1018,6 +1038,7 @@ export function renderAgentApis(
     claims,
     isAdmin: admin.isAdmin,
     ...(admin.role ? { role: admin.role } : {}),
+    ...(admin.developer ? { developer: true } : {}),
     swarmsEnabled: features.swarmsEnabled,
     personasEnabled: features.personasEnabled,
   };

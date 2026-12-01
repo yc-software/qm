@@ -18,6 +18,7 @@ import { installFakeSuperserve, type FakeSuperserve } from "./support/fake-super
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { testMap } from "./support/test-database.ts";
+import { boundTenant, withoutTenant } from "../src/tenants/context.ts";
 
 let fake: FakeSuperserve;
 let sandbox: Sandbox;
@@ -330,6 +331,46 @@ test("an already-aborted signal never executes a command", async () => {
   const before = fake.execScripts().length;
   await assert.rejects(sandbox.run(handle, "echo must-not-run", { signal: AbortSignal.abort() }), /aborted/i);
   assert.equal(fake.execScripts().length, before);
+});
+
+test("abort listener preserves pinned sandbox and tenant context when aborted outside ALS", async () => {
+  const origConnect = fake.client.create.bind(fake.client);
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  let started!: () => void;
+  const entered = new Promise<void>((r) => (started = r));
+  const killTenants: Array<string | undefined> = [];
+  const baseClient = fake.client;
+  const wrapped = {
+    ...baseClient,
+    create: async (opts: Parameters<typeof origConnect>[0]) => {
+      const s = await origConnect(opts);
+      return {
+        ...s,
+        run: async (cmd: string, runOpts?: Parameters<typeof s.run>[1]) => {
+          if (cmd.includes("kill -KILL")) {
+            killTenants.push(boundTenant());
+            release();
+            return { stdout: "", stderr: "", exitCode: 0, truncated: false };
+          }
+          if (cmd.includes("hold_exec")) {
+            started();
+            await gate;
+            return { stdout: "", stderr: "", exitCode: 137, truncated: false };
+          }
+          return s.run(cmd, runOpts);
+        },
+      };
+    },
+  };
+  const sbx = make({ client: wrapped });
+  const handle = await sbx.provision(scope);
+  const ac = new AbortController();
+  const running = sbx.run(handle, "hold_exec", { signal: ac.signal });
+  await entered;
+  withoutTenant(() => ac.abort());
+  await running;
+  assert.deepEqual(killTenants, [boundTenant()]);
 });
 
 test("streams and exit codes are exact", async () => {

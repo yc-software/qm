@@ -42,7 +42,7 @@ import type { Item } from "../sessions/items.ts";
 import type { LlmCallUsage } from "../sessions/session-store.ts";
 import { NonRetryableTurnError, ProviderTurnError } from "../core/turn-error.ts";
 import { TITLE_GENERATION_PROMPT, TITLE_MODEL_ID, sanitizeTitle, titleUserPrompt } from "./session-title-prompt.ts";
-import { NEXT_PROMPT_MODEL_ID, NEXT_PROMPT_PROMPT } from "./next-prompt-prompt.ts";
+import { NEXT_PROMPT_MODEL_ID } from "./next-prompt-prompt.ts";
 import { providerTurnError } from "../model/provider-error.ts";
 import { asError, reportFailure, swallow, swallowAs } from "../util/errors.ts";
 import { startPhase } from "../../plugins/chassis/src/error-reporting.ts";
@@ -1187,13 +1187,13 @@ export function createAgent(opts?: AgentOptions): Agent {
       return sanitizeTitle(out);
     },
 
-    async suggestNextPrompt(transcript: string): Promise<string | undefined> {
+    async suggestNextPrompt(systemPrompt: string, input: string): Promise<string | undefined> {
       const route = await utilityRoute(NEXT_PROMPT_MODEL_ID);
       if (!route) return undefined;
       const runtime = await buildModelRuntime(route.keys, route.gateway, "next_prompt");
       const reply = await runtime.completeSimple(
         route.model,
-        { systemPrompt: NEXT_PROMPT_PROMPT, messages: [{ role: "user", content: transcript, timestamp: Date.now() }] },
+        { systemPrompt, messages: [{ role: "user", content: input, timestamp: Date.now() }] },
         { reasoning: "minimal" },
       );
       if (reply.stopReason === "error") throw providerTurnError(reply);

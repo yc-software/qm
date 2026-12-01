@@ -342,10 +342,10 @@ export function resolveTurnDelivery(turn: {
     for (const candidate of delivery.candidates) candidate.account = accountOf(input.surfaceOrigin);
   const defaultCandidate = delivery.candidates.find((c) => c.key === delivery.defaultKey);
   let defaultDestination: Destination | undefined;
-  if (defaultCandidate) {
-    defaultDestination = candidateDestination(defaultCandidate);
-  } else if (input.surfaceTools && input.origin.kind === "automation" && input.origin.destination) {
+  if (input.surfaceTools && input.origin.kind === "automation" && input.origin.destination) {
     defaultDestination = input.origin.destination;
+  } else if (defaultCandidate) {
+    defaultDestination = candidateDestination(defaultCandidate);
   }
   const worn = persona ? wornPersona(persona.persona) : undefined;
   if (defaultDestination && worn) defaultDestination = { ...defaultDestination, persona: worn };

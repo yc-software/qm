@@ -148,9 +148,9 @@ for (const variant of ["text", "images", "documents", "finished during preparati
       const result = await agent.runTurn(turn);
       if (finishDuringPreparation) {
         assert.equal(result.reply, "first step");
-        const pending = await signals.takePending("run-order");
+        const pending = await signals.pending("run-order");
         assert.equal(pending.length, 1);
-        assert.equal(pending[0]?.text, "actually, do it differently");
+        assert.equal(pending[0]?.signal.text, "actually, do it differently");
         return;
       }
       assert.equal(result.reply, "final reply");
@@ -170,7 +170,7 @@ for (const variant of ["text", "images", "documents", "finished during preparati
         );
       assert.equal(messageTs(steeredEntry), "1712.001", "the steer entry is stamped with its arrival ts");
       assert.match(steeredEntry.text ?? "", /actually, do it differently/);
-      assert.deepEqual(await signals.takePending("run-order"), [], "consumed steer is acknowledged");
+      assert.deepEqual(await signals.pending("run-order"), [], "consumed steer is acknowledged");
       assert.equal(calls, 2);
       assert.deepEqual(
         requestMessages[1]!.map((message) => message.role),

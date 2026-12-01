@@ -101,6 +101,7 @@ const upstream = createServer((req, res) => {
       admissions.push(identityTenant(req.headers["x-portal-identity"]));
       return void res.end(JSON.stringify({ allowed: admitted }));
     }
+    if (path === "/v1/admin/whoami") return void res.end(JSON.stringify({ isAdmin: true, role: "org_admin" }));
     surface.push(identityTenant(req.headers["x-portal-identity"]));
     res.end(JSON.stringify({ path }));
   })().catch(() => {
@@ -664,4 +665,40 @@ test("six or fewer workspaces stay plain buttons, labelled by handle when unname
   assert.doesNotMatch(html, /workspace-search|<script/);
   assert.equal([...html.matchAll(/<form method="post" action="\/auth\/tenant"/g)].length, 6);
   assert.match(html, />unnamedco<\/button>/);
+});
+
+test("admin login binds the sole matching tenant and refuses multi-tenant ambiguity", async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const tok = seal(
+    {
+      k: "admin-login",
+      sub: "admin@company.test",
+      aud: origin,
+      iat: nowSec,
+      exp: nowSec + 300,
+      jti: "0123456789abcdef01234567",
+    },
+    deriveKey(secret, "portal.admin-login.v1"),
+  );
+  const post = () =>
+    fetch(`${base}/auth/admin-login`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin },
+      body: new URLSearchParams({ token: tok }),
+    });
+  shared = true;
+  tenants = [
+    { id: alpha, brandName: "Alpha" },
+    { id: beta, brandName: "Beta" },
+  ];
+  const amb = await post();
+  assert.equal(amb.status, 403);
+  assert.equal(cookieFrom(amb, "portal_session"), undefined);
+  tenants = [{ id: alpha, brandName: "Alpha" }];
+  coreCalls.length = 0;
+  const ok = await post();
+  assert.equal(ok.status, 303);
+  assert.equal(sessionOf(ok)?.t, alpha);
+  assert.ok(coreCalls.some((c) => c.path === "/v1/admin/whoami" && c.tenant === alpha));
 });

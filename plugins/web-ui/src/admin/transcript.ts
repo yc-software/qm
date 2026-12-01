@@ -4,7 +4,7 @@ import { formatMessageTime } from "../message-time.ts";
 import { relTime } from "../ui.ts";
 import { pageHeader } from "./shared.ts";
 import type { AdminPage } from "./sections.ts";
-import { loadScopes, shortName } from "./history.ts";
+import { loadScopes, lockedSessions, shortName } from "./history.ts";
 import { isUserMessage, type Item, type ItemKind } from "../items.ts";
 
 type Row = Record<string, any>;
@@ -111,7 +111,11 @@ function unit(u: Row, session: Row) {
 export async function mount(page: AdminPage) {
   const id = page.session!;
   const limit = Number(page.params.get("limit")) || PAGE_SIZE;
-  const back = pageHeader({ back: { label: "Conversations", href: page.href("history") }, title: "Conversation" });
+  const within = page.scope.startsWith("org:") ? null : page.scope;
+  const back = pageHeader({
+    back: { label: "Conversations", href: page.href("history", { scope: within }) },
+    title: "Conversation",
+  });
   render(
     html`${back}
       <div class="detail">Loading…</div>`,
@@ -120,22 +124,28 @@ export async function mount(page: AdminPage) {
   const query = "scope=" + encodeURIComponent(page.scope);
   const [result, errors] = await Promise.all([
     page.api("GET", "/api/sessions/" + encodeURIComponent(id) + "?" + query + "&limit=" + limit),
-    page.api("GET", "/api/errors?" + query + "&sessionId=" + encodeURIComponent(id)),
+    page.fullAdmin ? page.api("GET", "/api/errors?" + query + "&sessionId=" + encodeURIComponent(id)) : null,
     loadScopes(page),
   ]);
   if (!page.current()) return;
   if (!result.ok)
     return render(
       html`${back}
-        <div class="detail">${result.data?.message || `Failed to load transcript (${result.status}).`}</div>`,
+        <div class="detail">
+          ${
+            result.data?.error === "locked"
+              ? lockedSessions(page, () => void mount(page))
+              : result.data?.message || `Failed to load transcript (${result.status}).`
+          }
+        </div>`,
       page.host,
     );
   const data = result.data;
   const session = { ...data.session, origin: data.hasMore ? null : data.origin };
   session.first = (data.items || []).find(isUserMessage);
-  const scope = session.scopeId || page.scope;
+  const scope = within ?? (session.scopeId || page.scope);
   const list = units(data);
-  const errorRows: Row[] = errors.ok ? errors.data?.errors || [] : [];
+  const errorRows: Row[] = errors?.ok ? errors.data?.errors || [] : [];
   render(
     html`${pageHeader({
         back: {
@@ -170,7 +180,7 @@ export async function mount(page: AdminPage) {
         ${
           list.length
             ? html`<div class="transcript-stream">
-                ${data.hasMore ? html`<a class="load-earlier more" href=${page.href("history", { limit: limit * 4 }, "/s/" + encodeURIComponent(id))}>Load earlier messages</a>` : nothing}
+                ${data.hasMore ? html`<a class="load-earlier more" href=${page.href("history", { scope: within, limit: limit * 4 }, "/s/" + encodeURIComponent(id))}>Load earlier messages</a>` : nothing}
                 ${list.map((u) => unit(u, session))}
               </div>`
             : html`<p class="empty">No entries.</p>`

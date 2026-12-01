@@ -2,7 +2,14 @@ import { createHash } from "node:crypto";
 import { orgId as configOrgId } from "../config.ts";
 import type { Principal, ScopeId } from "../types.ts";
 import { parseScopeId, scopeId } from "../types.ts";
-import { isAdminRole, type AdminGrant, type AdminGrantStore, type AdminRole } from "./admin-grant-store.ts";
+import {
+  grantStanding,
+  isGrantRole,
+  type AdminGrant,
+  type AdminGrantStore,
+  type AdminRole,
+  type GrantRole,
+} from "./admin-grant-store.ts";
 import { personKey, samePerson, TRUSTED_SUBJECT_PREFIX } from "../directory/person.ts";
 import type { UserStore } from "../identity/user-store.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -15,6 +22,7 @@ export interface AdminStatus {
   isAdmin: boolean;
   role?: AdminRole;
   scopeId?: ScopeId;
+  developer?: true;
 }
 
 export class AdminError extends Error {
@@ -28,12 +36,16 @@ export class AdminError extends Error {
 
 export function adminStatusFromGrants(grants: readonly AdminGrant[], principalId: string): AdminStatus {
   let ownerGrant: AdminGrant | undefined;
+  let developer = false;
   for (const g of grants) {
     if (!samePerson(g.principalId, principalId)) continue;
     if (g.role === "org_admin") return { isAdmin: true, role: "org_admin", scopeId: g.scopeId };
-    if (g.role === "owner" && !ownerGrant) ownerGrant = g;
+    if (grantStanding(g.role) !== "owner") continue;
+    ownerGrant ??= g;
+    developer ||= g.role === "developer";
   }
-  if (ownerGrant) return { isAdmin: true, role: "owner", scopeId: ownerGrant.scopeId };
+  if (ownerGrant)
+    return { isAdmin: true, role: "owner", scopeId: ownerGrant.scopeId, ...(developer ? { developer: true } : {}) };
   return { isAdmin: false };
 }
 
@@ -57,16 +69,16 @@ export interface AdminService {
   createGrant(
     tenant: Tenant,
     actor: Principal,
-    input: { principalId: string; role: AdminRole; scopeId: ScopeId },
+    input: { principalId: string; role: GrantRole; scopeId: ScopeId },
   ): Promise<AdminGrant>;
   revokeGrant(
     tenant: Tenant,
     actor: Principal,
     principalId: string,
     scope: ScopeId,
-    role: AdminRole,
+    role: GrantRole,
     opts?: { system?: true },
-  ): Promise<void>;
+  ): Promise<AdminGrant[]>;
 }
 
 export function parseAdminGrants(raw: string | undefined, orgId: string): AdminGrant[] | undefined {
@@ -79,7 +91,7 @@ export function parseAdminGrants(raw: string | undefined, orgId: string): AdminG
     const separator = entry.lastIndexOf(":");
     const principalId = entry.slice(0, separator).trim();
     const role = entry.slice(separator + 1).trim();
-    if (!principalId || !isAdminRole(role)) continue;
+    if (!principalId || !isGrantRole(role)) continue;
     grants.push({ principalId, scopeId: scopeId("org", orgId), role });
   }
   return grants;
@@ -131,7 +143,7 @@ export function createAdminService(grants: AdminGrantStore, opts: AdminServiceOp
       if (tenant.id !== bootTenant() && !(await opts.memberTenants?.(principalId))?.includes(tenant.id))
         throw new AdminError(403, "trusted subject is not a member of this tenant");
       const existing = (await grants.list(tenant)).find(
-        (g) => g.principalId === principalId && (g.role === trustedRole || g.role === "org_admin"),
+        (g) => g.principalId === principalId && (grantStanding(g.role) === trustedRole || g.role === "org_admin"),
       );
       if (existing) return { grant: existing, created: false };
       const grant: AdminGrant = {
@@ -184,11 +196,11 @@ export function createAdminService(grants: AdminGrantStore, opts: AdminServiceOp
       const principalId = input.principalId?.trim();
       if (!principalId) throw new AdminError(400, "principalId required");
       const { role } = input;
-      if (!isAdminRole(role)) {
-        throw new AdminError(400, "role must be org_admin or owner");
+      if (!isGrantRole(role)) {
+        throw new AdminError(400, "role must be org_admin, developer, or owner");
       }
-      if (role === "org_admin" && actorRole !== "org_admin") {
-        throw new AdminError(403, "only an org admin may grant org_admin");
+      if (role !== "owner" && actorRole !== "org_admin") {
+        throw new AdminError(403, `only an org admin may grant ${role}`);
       }
       const parsed = parseScopeId(input.scopeId);
       if (parsed.kind !== "org" || parsed.ref !== orgId) {
@@ -202,11 +214,14 @@ export function createAdminService(grants: AdminGrantStore, opts: AdminServiceOp
     async revokeGrant(tenant, actor, principalId, scope, role, opts) {
       const list = await grants.list(tenant);
       const matched = list.filter(
-        (g) => samePerson(g.principalId, principalId) && g.scopeId === scope && g.role === role,
+        (g) =>
+          samePerson(g.principalId, principalId) &&
+          g.scopeId === scope &&
+          (g.role === role || grantStanding(g.role) === role),
       );
       if (opts?.system) {
-        for (const g of matched) await grants.revoke(tenant, g.principalId, scope, role);
-        return;
+        for (const g of matched) await grants.revoke(tenant, g.principalId, scope, g.role);
+        return matched;
       }
       const actorRole = adminStatusFromGrants(list, actor.id).role;
       if (!actorRole) {
@@ -221,13 +236,16 @@ export function createAdminService(grants: AdminGrantStore, opts: AdminServiceOp
       if (role === "org_admin" && matched.length > 0 && distinctOrgAdmins.size <= 1) {
         throw new AdminError(400, "cannot revoke the last org admin");
       }
-      if (role === "owner" && matched.length > 0 && distinctOrgAdmins.size === 0) {
-        const distinctOwners = new Set(list.filter((g) => g.role === "owner").map((g) => personKey(g.principalId)));
-        if (distinctOwners.size <= 1) {
-          throw new AdminError(400, "cannot revoke the last owner");
-        }
+      if (
+        role !== "org_admin" &&
+        matched.length > 0 &&
+        distinctOrgAdmins.size === 0 &&
+        !list.some((g) => !matched.includes(g) && grantStanding(g.role) === "owner")
+      ) {
+        throw new AdminError(400, "cannot revoke the last owner");
       }
-      for (const g of matched) await grants.revoke(tenant, g.principalId, scope, role);
+      for (const g of matched) await grants.revoke(tenant, g.principalId, scope, g.role);
+      return matched;
     },
   };
 }

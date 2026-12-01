@@ -43,7 +43,7 @@ import type { GoalView, ReasoningBlock, TurnStream } from "../runs/turn-stream.t
 import type { SessionStateBus, SessionStateEvent } from "../runs/session-state-bus.ts";
 import type { LedgerEventBus, OwnedLedgerEvent } from "../loops/ledger-events.ts";
 import type { RunActivityEntry, RunActivityStore } from "../runs/run-activity-store.ts";
-import type { RunSignal, RunSignalStore } from "../runs/run-signal-store.ts";
+import type { RunSignal, RunSignalStore, SteerResult } from "../runs/run-signal-store.ts";
 import type { CustomProviderStore, ModelCredentialStore } from "../model/model-credential-store.ts";
 import type { UserModelCredentialStore } from "../model/user-model-credential-store.ts";
 import type { McpServerStore } from "../mcp/mcp-server-store.ts";
@@ -369,10 +369,8 @@ export interface App {
     viewer?: string,
   ): Promise<{ accepted: boolean; reason?: string; why?: string; queuedRunId?: string; replayed?: boolean }>;
   replayOrphanedRunSignals(runId: string): Promise<void>;
-  steerRun(
-    run: Run,
-    signal: RunSignal,
-  ): Promise<{ sent: boolean; terminal?: boolean; drained?: boolean; replayRunId?: string }>;
+  steerRun(run: Run, signal: RunSignal): Promise<SteerResult>;
+  resolveDedupedSteer(dedupeKey: string, threadRef: string): Promise<SteerResult | { mismatch: true } | undefined>;
   getSession(
     sessionId: string,
     window?: TranscriptWindow,
@@ -445,6 +443,7 @@ export interface App {
   ): Promise<Session | null>;
   regenerateTitle(sessionId: string, principalId: string): Promise<{ title: string | null } | null>;
   suggestNextPrompt(
+    tenant: Tenant,
     sessionId: string,
     principalId: string,
   ): Promise<{ enabled: boolean; suggestion: string | null } | null>;
@@ -555,12 +554,7 @@ export interface App {
   getCron(id: string): Promise<Cron | null>;
   listCrons(ids?: readonly string[]): Promise<Cron[]>;
   listCronsForViewer(principalId: string): Promise<{ owned: VisibleCron[]; visible: VisibleCron[] }>;
-  shareCron(
-    tenant: Tenant,
-    id: string,
-    recipient: string,
-    by: string,
-  ): Promise<{ copy: Cron; existed: boolean; note?: string }>;
+  shareCron(id: string, recipient: string, by: string): Promise<{ copy: Cron; existed: boolean; note?: string }>;
   cronOrigin(cron: Cron): Promise<CronOrigin>;
   cronCopies(id: string): Promise<CronCopy[]>;
   cronSharing(cron: VisibleCron): Promise<VisibleCron>;
@@ -572,7 +566,7 @@ export interface App {
   listCronFires(id: string, opts?: { limit?: number }): Promise<{ runs: CronFireLogEntry[]; total: number }>;
   cronFiresByThreadRefs(threadRefs: readonly string[]): Promise<CronFireRecord[]>;
   latestCronFireForThread(id: string, threadRef: string): Promise<CronFireLogEntry | undefined>;
-  setCronRuntime(id: string, runtime: Exclude<Cron["runtime"], undefined>): Promise<Cron | null>;
+
   setCronDestination(id: string, destination: Destination | undefined, by: CronEditor): Promise<Cron | null>;
   createWebhook(input: CreateWebhookInput): Promise<Webhook>;
   getWebhook(id: string): Promise<Webhook | null>;
@@ -587,6 +581,14 @@ export interface App {
     idempotencyKey: string;
     provenance?: DeliveryProvenance;
   }): Promise<void>;
+  enqueueDeliveries(
+    inputs: readonly {
+      destination: Destination;
+      text: string;
+      idempotencyKey: string;
+      provenance?: DeliveryProvenance;
+    }[],
+  ): Promise<void>;
   createContextRequest(source: string, query: SurfaceContextQuery): Promise<SurfaceContextRequest>;
   getContextRequest(id: string): Promise<SurfaceContextRequest | null>;
   deleteContextRequest(id: string): Promise<void>;

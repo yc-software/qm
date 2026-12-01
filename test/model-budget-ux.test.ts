@@ -16,6 +16,7 @@ const ADA = { id: "p1", name: "Ada" };
 const grants: AdminGrant[] = [
   { principalId: "admin1@example.com", role: "org_admin", scopeId: scopeId("org", "acme") },
   { principalId: "owner1@example.com", role: "owner", scopeId: scopeId("org", "acme") },
+  { principalId: "dev1@example.com", role: "developer", scopeId: scopeId("org", "acme") },
 ];
 const fakeAdmin = {
   listGrants: async () => grants,
@@ -32,7 +33,10 @@ test("cap hit in DM tailors copy for admin vs member, notifies admins once per d
     const afterAdmin = await deliveries.claimPending("principal", 60_000);
     assert.deepEqual(
       afterAdmin.map((d) => [d.destination.target, d.destination.persona]),
-      [["owner1@example.com", ADA]],
+      [
+        ["owner1@example.com", ADA],
+        ["dev1@example.com", ADA],
+      ],
     );
 
     const memberMsg = await handleModelBudgetCap(deps, tenant, { kind: "dm" }, member, false, undefined);

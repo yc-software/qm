@@ -8,10 +8,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { createServer } from "../src/api/server.ts";
-import { buildApp, testCore } from "./support/build-app.ts";
+import { buildApp, testCore, takeSignals } from "./support/build-app.ts";
 import { signedHeaders } from "../plugins/chassis/src/core-client.ts";
 import type { OrchestratorInput } from "../src/core/orchestrator.ts";
-import type { Principal, TurnRequest } from "../src/types.ts";
+import type { Principal, TurnRequest, TurnResult } from "../src/types.ts";
 import { scopeId } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
 import { configureCommandRules } from "./support/command-rules.ts";
@@ -102,7 +102,7 @@ test("core route: a steer's ts and request thread through to the signal store", 
   };
   const r = await coreSignal(run.id, body);
   assert.equal(r.status, 200);
-  const [signal] = await built.signals.takePending(run.id);
+  const [signal] = await takeSignals(built.signals, run.id);
   assert.ok(signal);
   assert.equal(signal.ts, "1712.001");
   assert.equal(signal.request?.actor.externalId, "internal:U1");
@@ -118,7 +118,7 @@ test("core route: another person's steer keeps their words and identity for the 
     request: steererRequest("web-eve", "t-foreign", "go right", "Eve Example"),
   });
   assert.equal(r.status, 200);
-  const [signal] = await built.signals.takePending(run.id);
+  const [signal] = await takeSignals(built.signals, run.id);
   assert.equal(signal?.text, "go right");
   assert.equal(signal?.request?.actor.displayName, "Eve Example");
 });
@@ -135,7 +135,7 @@ test("core route: a malformed request is rejected 400, and privileged fields are
   };
   const r = await coreSignal(run.id, { kind: "steer", text: "x", request: smuggled });
   assert.equal(r.status, 200);
-  const [signal] = await built.signals.takePending(run.id);
+  const [signal] = await takeSignals(built.signals, run.id);
   assert.ok(signal?.request);
   assert.deepEqual(signal.request.origin, { kind: "automation" });
   assert.equal("spawned" in signal.request, false);
@@ -145,7 +145,7 @@ test("core route: a bare steer without a ts gets one minted so agents persist it
   const { run } = await built.runs.enqueue({ sessionId: "t-mint", request: request("hi", "t-mint") });
   const r = await coreSignal(run.id, { kind: "steer", text: "keep going" });
   assert.equal(r.status, 200);
-  const [signal] = await built.signals.takePending(run.id);
+  const [signal] = await takeSignals(built.signals, run.id);
   assert.ok(signal?.ts, "signalRun mints a ts when the caller sends none");
 });
 
@@ -170,21 +170,34 @@ test("signalRun carries a bare steer from a shared-scope viewer who is not the r
       conversation: { kind: "channel", channelRef: "C-STEER", threadRef, audience: [owner], isPrivate: true },
       origin: { kind: "direct" },
       text: "queued shared work",
+      personaId: "p-1",
+      readOnly: true,
+      memoryNotebookOnly: true,
     },
   });
   const session = await built.sessions.getOrCreateByThread(threadRef, "channel", "channel:C-STEER", "C-STEER", "web");
   await built.sessions.addParticipant(session.id, "steer-member");
   const outcome = await built.app.signalRun(run.id, { kind: "steer", text: "try harder" }, "steer-member");
   assert.equal(outcome.accepted, true);
-  const [signal] = await built.signals.takePending(run.id);
+  const [signal] = await takeSignals(built.signals, run.id);
   assert.equal(signal?.text, "try harder");
   assert.equal(signal?.request?.actor.externalId, "steer-member");
   assert.equal(signal?.request?.actor.displayName, "Steer Member");
   assert.equal(signal?.request?.deliveryTarget, "slack:C-STEER:1.0", "a replay still delivers where the run did");
   assert.deepEqual(signal?.request?.conversation.audience, [{ externalId: "steer-owner" }]);
   assert.equal(signal?.request?.conversation.isPrivate, true);
+  assert.deepEqual(
+    [signal?.request?.personaId, signal?.request?.readOnly, signal?.request?.memoryNotebookOnly],
+    ["p-1", true, true],
+  );
   assert.deepEqual(await built.signals.steerAuthors(run.id), ["steer-member"]);
   assert.ok(signal?.ts);
+  await built.app.signalRun(run.id, { kind: "steer", text: "owner steer" }, "steer-owner");
+  const [ownerSig] = await takeSignals(built.signals, run.id);
+  assert.deepEqual(
+    [ownerSig?.request?.actor.externalId, ownerSig?.request?.personaId, ownerSig?.request?.readOnly],
+    ["steer-owner", "p-1", true],
+  );
 });
 
 test("core route: a request claiming a different conversation than the run's is refused 400", async () => {
@@ -196,7 +209,7 @@ test("core route: a request claiming a different conversation than the run's is 
   });
   assert.equal(r.status, 400);
   assert.equal(r.json.reason, "conversation_mismatch");
-  assert.deepEqual(await built.signals.takePending(run.id), []);
+  assert.deepEqual(await built.signals.pending(run.id), []);
 });
 
 test("core route: a portal identity that does not match the request actor is refused 403", async () => {
@@ -216,7 +229,7 @@ test("core route: a portal identity that does not match the request actor is ref
     body: raw,
   });
   assert.equal(r.status, 403);
-  assert.deepEqual(await built.signals.takePending(run.id), []);
+  assert.deepEqual(await built.signals.pending(run.id), []);
 });
 
 test("an orphaned steer with a request replays as the steerer, not the run's owner", async () => {
@@ -248,33 +261,432 @@ test("an orphaned steer with a request replays as the steerer, not the run's own
   assert.equal(replayed!.request.timezone, "America/New_York", "turn options are inherited from the ended run");
 });
 
-test("an orphaned steer whose own request is refused falls back to replaying on the run's request", async () => {
-  const threadRef = "t-orphan-fallback";
-  const { run } = await built.runs.enqueue({ sessionId: threadRef, request: request("hi", threadRef) });
+const completeRun = async (id: string, result: TurnResult = { status: "ok", reply: "done" }) =>
+  built.runs.complete(id, (await built.runs.claimById(id, "test-worker", 5_000))!.leaseToken!, result);
+const finishRun = async (sessionId: string) => {
+  const { run } = await built.runs.enqueue({ sessionId, request: request("hi", sessionId) });
+  await completeRun(run.id);
+  return run;
+};
+const inFlightIds = async (threadRef: string) => (await built.runs.inFlightForThread(threadRef)).map((r) => r.id);
+
+test("an orphaned steer whose own request is refused is discarded instead of running as the prior actor", async () => {
+  const [threadRef, steererThreadRef] = [
+    `t-orphan-refused-${crypto.randomUUID()}`,
+    `web:web-eve:${crypto.randomUUID()}`,
+  ];
+  const run = await finishRun(threadRef);
+  const conv = { kind: "group" as const, threadRef: steererThreadRef, channelRef: "G-NOPE" };
   await built.signals.send(run.id, {
     kind: "steer",
     text: "still matters",
     ts: "1712.004",
+    request: { ...steererRequest("web-eve", steererThreadRef, "still matters"), conversation: conv },
+  });
+  await built.app.replayOrphanedRunSignals(run.id);
+  await settleNoReplay(threadRef);
+  assert.deepEqual(
+    [await built.runs.inFlightForThread(steererThreadRef), await built.signals.pending(run.id)],
+    [[], []],
+  );
+});
+
+test("orphaned signal replay stays durable across errors/OCC, deduplicates retries, and propagates inline refusals", async (t) => {
+  const turn = built.app.turn;
+  const ack = built.signals.acknowledge.bind(built.signals);
+  const send = built.signals.send.bind(built.signals);
+  t.after(() => Object.assign(built.app, { turn }) && Object.assign(built.signals, { acknowledge: ack, send }));
+  const fail = (msg: string) => async () => {
+    throw new Error(msg);
+  };
+  const replay = (id: string) => built.app.replayOrphanedRunSignals(id);
+  const pend = (id: string) => built.signals.pending(id);
+  const enq = (sessionId: string, extra?: Partial<OrchestratorInput>) =>
+    built.runs.enqueue({ sessionId, request: { ...request("o", sessionId), ...extra } });
+  const steer = (id: string, threadRef: string, text: string) =>
+    send(id, { kind: "steer", text, ts: text, request: steererRequest("web-eve", threadRef, text) });
+
+  const steerThread = `web:web-eve:${crypto.randomUUID()}`;
+  const steerRun = await finishRun(steerThread);
+  const att = { name: "n.txt", mimetype: "text/plain", sizeBytes: 4, blobId: "blob-file-only" };
+  await send(steerRun.id, {
+    kind: "steer",
+    text: "",
+    ts: "1712.005",
+    request: { ...steererRequest("web-eve", steerThread, ""), attachments: [att] },
+  });
+  built.app.turn = fail("transient outage");
+  await assert.rejects(replay(steerRun.id), /transient outage/);
+  let occOnce = true;
+  built.app.turn = async (r, o) =>
+    occOnce
+      ? ((occOnce = false), { status: "refused", refusalKind: "project_version_changed", reason: "retry" })
+      : turn(r, o);
+  built.signals.acknowledge = fail("ack unavailable");
+  await assert.rejects(replay(steerRun.id), /ack unavailable/);
+  const [replayed] = await built.runs.inFlightForThread(steerThread);
+  assert.deepEqual(replayed?.request.attachments, [att]);
+  built.app.turn = turn;
+  built.signals.acknowledge = ack;
+  await replay(steerRun.id);
+  assert.deepEqual([await inFlightIds(steerThread), await pend(steerRun.id)], [[replayed!.id], []]);
+
+  const appThread = `web:web-eve:${crypto.randomUUID()}`;
+  const appRun = await finishRun(appThread);
+  const { run: active } = await enq(appThread, { actor: { id: "web-eve", type: "internal" } });
+  const appReq = (id: string) => ({
+    ...steererRequest("web-eve", appThread, "go"),
+    approval: { requestId: id, approved: true },
+  });
+  await send(appRun.id, { kind: "steer", text: "[approval decision]", ts: "approval:req-1", request: appReq("req-1") });
+  built.app.turn = fail("approval outage");
+  await assert.rejects(replay(appRun.id), /approval outage/);
+  built.app.turn = turn;
+  built.signals.acknowledge = fail("ack unavailable");
+  await assert.rejects(replay(appRun.id), /ack unavailable/);
+  assert.deepEqual(await pend(active.id), []);
+  const appReplay = (await built.runs.inFlightForThread(appThread)).find((r) => r.id !== active.id);
+  await completeRun(active.id);
+  await completeRun(appReplay!.id, { status: "pending_approval" });
+  built.signals.acknowledge = ack;
+  await replay(appRun.id);
+  assert.deepEqual([await inFlightIds(appThread), await pend(appRun.id)], [[], []]);
+  await send(appRun.id, {
+    kind: "steer",
+    text: "[approval decision]",
+    ts: "approval:req-sealed",
+    request: appReq("req-sealed"),
+  });
+  built.app.turn = async () => ({ status: "pending_approval", sessionId: "s-sealed" });
+  await replay(appRun.id);
+  assert.deepEqual(await pend(appRun.id), []);
+
+  const fifoThread = `web:web-eve:${crypto.randomUUID()}`;
+  const fifoRun = await finishRun(fifoThread);
+  await steer(fifoRun.id, fifoThread, "s1");
+  await steer(fifoRun.id, fifoThread, "s2");
+  const seenFifo: string[] = [];
+  built.app.turn = async (r) => (
+    seenFifo.push(r.text),
+    { status: "refused", refusalKind: "project_version_changed", reason: "retry" }
+  );
+  await replay(fifoRun.id);
+  assert.deepEqual(
+    [[...new Set(seenFifo)], seenFifo.length >= 2, (await pend(fifoRun.id)).map((r) => r.signal.text)],
+    [["s1"], true, ["s1", "s2"]],
+  );
+  built.app.turn = turn;
+  await replay(fifoRun.id);
+  assert.equal((await pend(fifoRun.id)).length, 0);
+  const errThread = `web:web-eve:${crypto.randomUUID()}`;
+  const errRun = await finishRun(errThread);
+  await steer(errRun.id, errThread, "e1");
+  await steer(errRun.id, errThread, "e2");
+  built.app.turn = async (r, o) => (r.text === "e1" ? Promise.reject(new Error("e1 boom")) : turn(r, o));
+  await assert.rejects(replay(errRun.id), /e1 boom/);
+  assert.deepEqual(
+    [
+      (await pend(errRun.id)).map((r) => r.signal.text),
+      (await built.runs.inFlightForThread(errThread))[0]?.request.text,
+    ],
+    [["e1"], "e2"],
+  );
+  built.app.turn = turn;
+
+  const cid = `C-RACE-${crypto.randomUUID().slice(0, 6)}`;
+  const ch = [{ channelId: cid, name: "race", isPrivate: true }];
+  const both = ["U1", "web-eve"].map((principalId) => ({ channelId: cid, principalId }));
+  const eve = { id: "web-eve", type: "internal" as const };
+  const convOf = (threadRef: string) => ({ kind: "channel" as const, channelRef: cid, threadRef, isPrivate: true });
+  const chReq = (sid: string, text: string, surface: "slack" | "web" = "slack") => ({
+    ...steererRequest("web-eve", sid, text),
+    surface,
+    conversation: convOf(sid),
+  });
+  let seq = 10;
+  const setMembers = (all: boolean) =>
+    built.app.upsertChannels(ch, all ? both : [both[0]!], Date.now() + (seq += 10), [cid]);
+  const live = async (sid: string, extra?: Partial<OrchestratorInput>) => {
+    const { run } = await enq(sid, extra);
+    return { run, token: (await built.runs.claimById(run.id, "test-worker", 5_000))!.leaseToken! };
+  };
+  const done = (r: { run: { id: string }; token: string }, reply = "done") =>
+    built.runs.complete(r.run.id, r.token, { status: "ok", reply });
+  for (const mode of [
+    "sync",
+    "async",
+    "replayed",
+    "sig-refused",
+    "sig-ok",
+    "occ-turn",
+    "occ-sync",
+    "occ-sig",
+  ] as const) {
+    await setMembers(true);
+    const threadRef = `shared:${cid}:${crypto.randomUUID()}`;
+    const race = await live(threadRef, { surface: "web", conversation: { ...convOf(threadRef), audience: [actor] } });
+    const raceRun = race.run;
+    let sends = 0;
+    built.signals.send = async (id, sig) => {
+      const inserted = await send(id, sig);
+      if (id !== raceRun.id) return inserted;
+      sends++;
+      if (mode === "sig-ok") {
+        await ack(raceRun.id, inserted!);
+        await done(race, "consumed");
+        return inserted;
+      }
+      if (mode !== "replayed") await setMembers(false);
+      await done(race, "owner secret");
+      if (mode.startsWith("occ-"))
+        built.app.turn = async () => ({ status: "refused", reason: "occ", refusalKind: "project_version_changed" });
+      await replay(raceRun.id);
+      return inserted;
+    };
+    const req = chReq(threadRef, "race", "web");
+    if (mode === "sync" || mode === "async") {
+      const out = await built.app.turn(mode === "async" ? { ...req, async: true } : req);
+      assert.deepEqual([out.status, out.reply, out.steered], ["refused", undefined, undefined]);
+    } else if (mode === "replayed") {
+      const out = await built.app.turn({ ...req, async: true });
+      assert.ok(out.status === "queued" && out.runId && out.runId !== raceRun.id && !out.steered);
+    } else if (mode === "occ-turn") {
+      const out = await turn({ ...req, async: true });
+      assert.deepEqual(
+        [out.status, out.runId, out.steered, (await pend(raceRun.id)).length],
+        ["queued", raceRun.id, true, 1],
+      );
+    } else if (mode === "occ-sync") {
+      const out = await turn(req);
+      assert.deepEqual(
+        [out.status, out.refusalKind, (await pend(raceRun.id)).length],
+        ["refused", "project_version_changed", 0],
+      );
+    } else {
+      const wants = {
+        "sig-ok": { accepted: true },
+        "occ-sig": { accepted: false, reason: "terminal", replayed: true },
+        "sig-refused": { accepted: false, reason: "terminal" },
+      } as const;
+      assert.deepEqual(await built.app.signalRun(raceRun.id, { kind: "steer", text: mode }, "web-eve"), wants[mode]);
+    }
+    built.app.turn = turn;
+    assert.equal(sends, 1, mode);
+  }
+
+  const apprThread = `web:web-eve:${crypto.randomUUID()}`;
+  const apprSession = await built.sessions.getOrCreateByThread(
+    apprThread,
+    "dm",
+    scopeId("personal", "web-eve"),
+    undefined,
+    "web",
+  );
+  await built.sessions.addParticipant(apprSession.id, "web-eve");
+  const apprId = `req-live-${crypto.randomUUID().slice(0, 6)}`;
+  await built.approvals.put(apprId, {
+    sessionId: apprSession.id,
+    command: "echo hi",
+    createdAt: Date.now(),
+    request: steererRequest("web-eve", apprThread, "approve"),
+    call: { tool: "bash", input: { command: "echo hi" } },
+  });
+  const appr = await live(apprThread, { actor: eve, origin: { kind: "human" } });
+  const apprLive = appr.run;
+  let apprSends = 0;
+  built.signals.send = async (id, sig) => {
+    const inserted = await send(id, sig);
+    if (id === apprLive.id) {
+      apprSends++;
+      await done(appr);
+      built.app.turn = async () => ({ status: "pending_approval", sessionId: apprSession.id });
+      await replay(apprLive.id);
+      built.app.turn = turn;
+    }
+    return inserted;
+  };
+  const apprOut = await built.app.turn({
+    ...steererRequest("web-eve", apprThread, "approve"),
+    approval: { requestId: apprId, approved: true },
+    async: true,
+  });
+  assert.deepEqual([apprSends, apprOut.status, apprOut.steered], [1, "pending_approval", undefined]);
+
+  built.signals.send = send;
+  const origThread = `slack:${cid}:${crypto.randomUUID()}`;
+  await built.app.upsertChannels(ch, both, Date.now() + 30, [cid]);
+  const { run: origRun } = await enq(origThread, {
+    actor: { id: "U1", type: "internal" },
+    surface: "slack",
+    surfaceOrigin: {
+      audience: "internal",
+      workspace: "T1",
+      author: { surface: "slack", account: "a1", id: "U-ALICE" },
+    },
+    skipMemory: true,
+    liveReplies: true,
+    surfaceTools: true,
+    conversation: { ...convOf(origThread), audience: [actor] },
+  });
+  await built.app.signalRun(origRun.id, { kind: "steer", text: "from bob" }, "web-eve");
+  await built.app.signalRun(origRun.id, { kind: "steer", text: "from alice" }, "U1");
+  assert.deepEqual(
+    (await pend(origRun.id)).map((r) => [
+      r.signal.request?.surfaceOrigin?.author.id,
+      r.signal.request?.surfaceOrigin?.author.account,
+      r.signal.request?.skipMemory,
+      r.signal.request?.liveReplies,
+      r.signal.request?.surfaceTools,
+    ]),
+    [
+      [undefined, "a1", true, true, true],
+      ["U-ALICE", "a1", true, true, true],
+    ],
+  );
+  const crossKey = `cross-${crypto.randomUUID().slice(0, 6)}`;
+  await built.signals.send(origRun.id, {
+    kind: "steer",
+    text: "private steer",
+    dedupeKey: crossKey,
     request: {
-      surface: "web",
-      actor: { externalId: "web-eve" },
-      conversation: { kind: "group", threadRef: `web:web-eve:${crypto.randomUUID()}`, channelRef: "G-NOPE" },
-      origin: { kind: "human" },
-      text: "still matters",
+      ...steererRequest("web-eve", origThread, "private steer"),
+      surface: "slack",
+      conversation: convOf(origThread),
     },
   });
-  const claimed = await built.runs.claimById(run.id, "test-worker", 5_000);
-  assert.ok(claimed);
-  await built.runs.complete(run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
-  await built.app.replayOrphanedRunSignals(run.id);
-  let replayed = await built.runs.activeForThread(threadRef);
-  for (let i = 0; !replayed && i < 50; i++) {
-    await new Promise((r) => setTimeout(r, 100));
-    replayed = await built.runs.activeForThread(threadRef);
-  }
-  assert.ok(replayed, "a refused steerer request still replays the text on the run's own request");
-  assert.equal(replayed!.request.actor.id, "internal:U1");
-  assert.equal(replayed!.request.text, "still matters");
+  await built.app.upsertChannels(ch, [both[0]!], Date.now() + 40, [cid]);
+  await completeRun(origRun.id, { status: "ok", reply: "private secret" });
+  await replay(origRun.id);
+  const replayedOrig = await built.runs.inFlightForThread(origThread);
+  assert.deepEqual(
+    replayedOrig.map((r) => [r.request.actor.id, r.request.displayText ?? r.request.text]),
+    [["U1", "from alice"]],
+  );
+  const dmRef = `web:web-eve:${crypto.randomUUID()}`;
+  const crossOut = await built.app.turn({ ...steererRequest("web-eve", dmRef, "probe"), idempotencyKey: crossKey });
+  assert.deepEqual([crossOut.status, crossOut.reply], ["refused", undefined]);
+  const chLive = (sid: string, surface: "slack" | "web" = "slack", who = actor) =>
+    live(sid, { actor: who, surface, conversation: { ...convOf(sid), audience: [actor] } });
+  const qThread = `web:web-eve:${crypto.randomUUID()}`;
+  const qLive = await live(qThread, { actor: eve, surface: "web" });
+  const { run: qPend } = await enq(qThread, { actor: eve, surface: "web", text: "queued retry" });
+  const qReq = {
+    kind: "steer" as const,
+    queuedRunId: qPend.id,
+    request: steererRequest("web-eve", qThread, "queued retry"),
+  };
+  assert.deepEqual(await built.app.signalRun(qLive.run.id, qReq, "web-eve"), { accepted: true });
+  await done(qLive);
+  assert.deepEqual(await built.app.signalRun(qLive.run.id, qReq, "web-eve"), {
+    accepted: false,
+    reason: "terminal",
+    replayed: true,
+  });
+  assert.deepEqual(await built.app.signalRun(qLive.run.id, { kind: "abort", queuedRunId: qPend.id }, "web-eve"), {
+    accepted: false,
+    reason: "terminal",
+  });
+
+  await setMembers(true);
+  const redelivThread = `slack:${cid}:${crypto.randomUUID()}`;
+  await chLive(redelivThread);
+  built.signals.send = async () => undefined;
+  assert.deepEqual(
+    await built.app.turn({ ...chReq(redelivThread, "r"), redeliveryKey: "slack-redeliv-1", async: true }),
+    { status: "silent" },
+  );
+  built.signals.send = send;
+
+  const [runCrossKey, privThread] = [`rk-${crypto.randomUUID().slice(0, 6)}`, `shared:${cid}:${crypto.randomUUID()}`];
+  const { run: privRun } = await built.runs.enqueue({
+    sessionId: privThread,
+    dedupKey: runCrossKey,
+    request: {
+      ...request("s", privThread),
+      actor: eve,
+      surface: "web",
+      conversation: { ...convOf(privThread), audience: [actor] },
+    },
+  });
+  await completeRun(privRun.id, { status: "ok", reply: "private run reply" });
+  const runCrossOut = await built.app.turn({
+    ...steererRequest("web-eve", dmRef, "probe"),
+    idempotencyKey: runCrossKey,
+  });
+  assert.deepEqual([runCrossOut.status, runCrossOut.reply], ["refused", undefined]);
+
+  const bareThread = `slack:${cid}:${crypto.randomUUID()}`;
+  const bare = await chLive(bareThread, "slack", eve);
+  await send(bare.run.id, { kind: "steer", text: "bare removed steer" });
+  await setMembers(false);
+  await done(bare);
+  await replay(bare.run.id);
+  assert.deepEqual(await built.runs.inFlightForThread(bareThread), []);
+
+  const grpThread = `slack:G-UNSYNCED:${crypto.randomUUID()}`;
+  const grpConv = { kind: "group" as const, channelRef: "G-UNSYNCED", threadRef: grpThread, isPrivate: true };
+  const grp = await live(grpThread, { actor, surface: "slack", conversation: { ...grpConv, audience: [actor] } });
+  await send(grp.run.id, {
+    kind: "steer",
+    text: "g",
+    request: { ...steererRequest("web-eve", grpThread, "g"), surface: "slack", conversation: grpConv },
+  });
+  await done(grp);
+  await replay(grp.run.id);
+  assert.deepEqual(await built.runs.inFlightForThread(grpThread), []);
+
+  await setMembers(true);
+  const syncThread = `shared:${cid}:${crypto.randomUUID()}`;
+  const syncLive = await chLive(syncThread, "web");
+  built.signals.send = async (id, sig) => {
+    const inserted = await send(id, sig);
+    if (id === syncLive.run.id)
+      setTimeout(() => void setMembers(false).then(() => done(syncLive, "secret sync reply")), 40);
+    return inserted;
+  };
+  const syncRes = await built.app.turn(chReq(syncThread, "late", "web"));
+  built.signals.send = send;
+  assert.deepEqual([syncRes.status, syncRes.reply], ["refused", undefined]);
+
+  await setMembers(true);
+  const [ambWorkerRef, ambUserRef, ambKey] = [
+    `slack:${cid}:ambient:100.1`,
+    `slack:${cid}:100.2`,
+    `amb-${crypto.randomUUID().slice(0, 6)}`,
+  ];
+  const amb = await chLive(ambWorkerRef);
+  await send(amb.run.id, { kind: "steer", text: "a", dedupeKey: ambKey, request: chReq(ambUserRef, "a") });
+  const ambRetry = await built.app.turn({ ...chReq(ambUserRef, "a"), idempotencyKey: ambKey, async: true });
+  assert.deepEqual([ambRetry.status, ambRetry.runId], ["queued", amb.run.id]);
+
+  const [wThread, wKey] = [`web:web-eve:${crypto.randomUUID()}`, `w-${crypto.randomUUID().slice(0, 6)}`];
+  const wBlock = await live(wThread, { actor: eve, surface: "web" });
+  const { run: wRun } = await enq(wThread, { actor: eve, surface: "web" });
+  await send(wRun.id, { kind: "steer", text: "w", dedupeKey: wKey, request: steererRequest("web-eve", wThread, "w") });
+  assert.equal(await built.runs.withdraw(wRun.id), true);
+  await done(wBlock);
+  const wRetry = await built.app.turn({
+    ...steererRequest("web-eve", wThread, "w"),
+    idempotencyKey: wKey,
+    async: true,
+  });
+  assert.ok(wRetry.status === "queued" && wRetry.runId && wRetry.runId !== wRun.id);
+
+  const apprKey = `ak-${crypto.randomUUID().slice(0, 6)}`;
+  const appr2 = await live(apprThread, { actor: eve, origin: { kind: "human" } });
+  await send(appr2.run.id, {
+    kind: "steer",
+    text: "approve",
+    request: {
+      ...steererRequest("web-eve", apprThread, "approve"),
+      approval: { requestId: apprId, approved: true },
+      idempotencyKey: apprKey,
+    },
+  });
+  await done(appr2);
+  await replay(appr2.run.id);
+  const replayedAppr = await built.runs.getByDedupKey(`${apprKey}:approval:${apprId}:true`);
+  assert.ok(replayedAppr && replayedAppr.id !== appr2.run.id);
 });
 
 test("core route: steer without text is rejected 400", async () => {
@@ -352,7 +764,7 @@ test("web: a steer carries a server-built ts and TurnRequest for the signed-in u
   );
   assert.equal(steer.status, 200);
 
-  const [signal] = await built.signals.takePending(submit.runId!);
+  const [signal] = await takeSignals(built.signals, submit.runId!);
   assert.ok(signal);
   assert.equal(signal.text, "louder");
   assert.ok(
@@ -363,7 +775,8 @@ test("web: a steer carries a server-built ts and TurnRequest for the signed-in u
   assert.equal(signal.request?.surface, "web");
   assert.deepEqual(signal.request?.conversation, { kind: "dm", threadRef });
   assert.equal(signal.request?.deliveryTarget, threadRef);
-  assert.deepEqual(signal.request?.origin, { kind: "human" });
+  const stored = signal.request?.origin;
+  assert.ok(stored?.kind === "human" && /^[0-9a-f]{16}$/.test(stored.id ?? ""), "the steer is stored with its id");
 });
 
 test("web: inbox steering cannot omit or disguise its context to bypass rollout gates", async () => {
@@ -391,11 +804,11 @@ test("web: inbox steering cannot omit or disguise its context to bypass rollout 
         });
         assert.equal(response.status, 400);
         assert.equal(((await response.json()) as { reason?: string }).reason, "conversation_mismatch");
-        assert.deepEqual(await built.signals.takePending(run.id), []);
+        assert.deepEqual(await built.signals.pending(run.id), []);
       }
       const response = await steer({ kind: "steer", text: "Prioritize these", threadRef });
       assert.equal(response.status, enabled ? 200 : 403);
-      const signals = await built.signals.takePending(run.id);
+      const signals = await takeSignals(built.signals, run.id);
       assert.equal(signals.length, enabled ? 1 : 0);
       if (enabled) {
         assert.equal(signals[0]?.request?.conversation.threadRef, threadRef);
@@ -433,7 +846,7 @@ test("web: shared scopes cannot disguise an alias-owned inbox thread", async () 
           }),
         );
         assert.equal(response.status, 403);
-        assert.deepEqual(await built.signals.takePending(run.id), []);
+        assert.deepEqual(await built.signals.pending(run.id), []);
       }
     }
   } finally {
@@ -455,7 +868,7 @@ test("web: a steer claiming another user's thread is refused", async () => {
   );
   assert.equal(steer.status, 400);
   assert.equal(((await steer.json()) as { reason?: string }).reason, "conversation_mismatch");
-  assert.deepEqual(await built.signals.takePending(submit.runId!), []);
+  assert.deepEqual(await built.signals.pending(submit.runId!), []);
 });
 
 test("web: Project roster revisions revoke pending run status, signals, and events", async () => {
@@ -747,7 +1160,7 @@ test("web steering atomically transfers file-only queues and deduplicates retrie
     assert.equal(response.status, 200, await response.text());
   }
   assert.equal(await built.runs.get(queuedRunId), null);
-  const signals = await built.signals.takePending(runId);
+  const signals = await takeSignals(built.signals, runId);
   assert.equal(signals.length, 1);
   assert.deepEqual(signals[0]?.request?.attachments, attachments);
 });
@@ -917,7 +1330,7 @@ test("core route: a client_result is refused for a run that declared no client t
   const r = await coreSignal(run.id, { kind: "client_result", callId: "c1", result: { content: "x" } });
   assert.equal(r.status, 409);
   assert.deepEqual(r.json, { accepted: false, reason: "no_client_tools" });
-  assert.deepEqual(await built.signals.takePending(run.id), []);
+  assert.deepEqual(await built.signals.pending(run.id), []);
 });
 
 test("signalRun refuses a client_result from anyone but the run's own actor", async () => {
@@ -928,7 +1341,7 @@ test("signalRun refuses a client_result from anyone but the run's own actor", as
     "web-eve",
   );
   assert.deepEqual(outcome, { accepted: false, reason: "not_found" });
-  assert.deepEqual(await built.signals.takePending(run.id), []);
+  assert.deepEqual(await built.signals.pending(run.id), []);
 });
 
 test("core route: a client_result is accepted once, with a per-call dedupe key", async () => {
@@ -945,7 +1358,7 @@ test("core route: a client_result is accepted once, with a per-call dedupe key",
   const second = await coreSignal(run.id, { ...body, result: { content: "late" } });
   assert.equal(second.status, 409);
   assert.deepEqual(second.json, { accepted: false, reason: "duplicate" });
-  const signals = await built.signals.takePending(run.id);
+  const signals = await takeSignals(built.signals, run.id);
   assert.equal(signals.length, 1);
   assert.equal(signals[0]!.kind, "client_result");
   assert.equal(signals[0]!.callId, callId);
@@ -966,7 +1379,7 @@ test("core route: malformed client_result signals are rejected 400", async () =>
     const r = await coreSignal(run.id, body);
     assert.equal(r.status, 400, JSON.stringify(body));
   }
-  assert.deepEqual(await built.signals.takePending(run.id), []);
+  assert.deepEqual(await built.signals.pending(run.id), []);
   const named = await coreSignal(run.id, { kind: "client_result", callId: "c2", result: { content: ["x"] } });
   assert.match(String(named.json.message), /^client_result\.result\.content: /);
 });
@@ -980,7 +1393,7 @@ test("core route: a client_result keeps only the declared result fields", async 
     extra: "ignored",
   });
   assert.equal(r.status, 200);
-  const [signal] = await built.signals.takePending(run.id);
+  const [signal] = await takeSignals(built.signals, run.id);
   assert.deepEqual(signal?.result, { content: "ok" });
 });
 
@@ -1020,7 +1433,10 @@ test("orphan replay drops a late client_result instead of starting a turn", asyn
 
 test("orphan replays never carry client tools into the new run", async () => {
   const requestless = `t-client-replay-${crypto.randomUUID()}`;
-  const { run: first } = await built.runs.enqueue({ sessionId: requestless, request: withPageTools(requestless) });
+  const { run: first } = await built.runs.enqueue({
+    sessionId: requestless,
+    request: { ...withPageTools(requestless), origin: { kind: "direct", id: "first" }, delegatingRunId: "other" },
+  });
   await built.signals.send(first.id, { kind: "steer", text: "carry on", ts: "1712.101" });
   const firstClaim = await built.runs.claimById(first.id, "test-worker", 5_000);
   await built.runs.complete(first.id, firstClaim!.leaseToken!, { status: "ok", reply: "done" });
@@ -1033,6 +1449,8 @@ test("orphan replays never carry client tools into the new run", async () => {
   assert.ok(replayed, "the requestless steer replays on the dead run's request");
   assert.equal(replayed!.request.text, "carry on");
   assert.equal(replayed!.request.clientTools, undefined, "the dead run's client tools are not inherited");
+  const replayedOrigin = replayed!.request.origin;
+  assert.ok(replayedOrigin.kind === "direct" && replayedOrigin.id && replayedOrigin.id !== "first");
 
   const threadRef = `web:web-eve:${crypto.randomUUID()}`;
   const { run: second } = await built.runs.enqueue({

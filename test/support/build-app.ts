@@ -1,6 +1,7 @@
 import { after, afterEach, beforeEach } from "node:test";
 import type { Config } from "../../src/config.ts";
 import type { Agent, ScreenSecurityInput } from "../../src/agent/agent.ts";
+import type { RunSignal, RunSignalStore } from "../../src/runs/run-signal-store.ts";
 import { buildApp as buildProductionApp, type Core } from "../../src/wiring.ts";
 import { createMockAgent } from "./mock-agent.ts";
 
@@ -132,4 +133,10 @@ export function buildApp(
     }
   };
   return Object.assign(app, { modelCalls });
+}
+
+export async function takeSignals(signals: RunSignalStore, runId: string): Promise<RunSignal[]> {
+  const rows = await signals.pending(runId);
+  for (const row of rows) await signals.acknowledge(runId, row.id);
+  return rows.map((row) => row.signal);
 }

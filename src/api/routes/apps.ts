@@ -67,6 +67,7 @@ function isDeployInput(b: unknown): b is DeployInput {
     isObj(b) &&
     typeof b.ownerScopeId === "string" &&
     typeof b.createdBy === "string" &&
+    (b.createdInScope === undefined || typeof b.createdInScope === "string") &&
     (b.thumbnail === undefined || typeof b.thumbnail === "string") &&
     isRedeployInput(b)
   );
@@ -96,7 +97,7 @@ async function proxyApp(ctx: BaseCtx): Promise<void> {
     const rawTok = req.headers[PORTAL_IDENTITY_HEADER];
     const tok = Array.isArray(rawTok) ? rawTok[0] : rawTok;
     const actor = psecret && tok ? await verifyPortalIdentity(tok, psecret, Date.now()) : null;
-    if (!psecret || !actor || actor.p !== principal)
+    if (!psecret || !actor || actor.p !== principal || (actor.t ?? ctx.bootTenant) !== ctx.tenant?.id)
       return sendJson(res, 403, { error: "forbidden", message: "portal identity required" });
     await deps.identity.refresh();
     if (deps.identity.classify(actor.p).type !== "internal") {
@@ -865,17 +866,33 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
   const sessionSecret = deps.deployAppsSessionSecret;
   const loginUrl = deps.deployAppsLoginUrl;
   const wantsHtml = ctx.method === "GET" && String(req.headers.accept ?? "").includes("text/html");
-  let session = sessionSecret ? portalSession(req.headers.cookie, sessionSecret, Date.now()) : null;
+  const maxAgeSeconds = deps.portalSession?.maxAgeSeconds;
+  const matchesTenant = (s: { t?: string }) => (s.t ?? ctx.bootTenant) === ctx.tenant?.id;
+  let session = sessionSecret
+    ? portalSession(req.headers.cookie, sessionSecret, Date.now(), maxAgeSeconds, matchesTenant)
+    : null;
   const dest = req.headers["sec-fetch-dest"];
   const site = req.headers["sec-fetch-site"];
   const framed = dest === "iframe" || site === "same-origin";
   const embedAncestors = framed ? (publishedApp?.embedAncestors ?? []) : [];
-  if (!session && sessionSecret && embedAncestors.length) {
-    session = portalSessionFrom(req.headers.cookie, FRAME_SESSION_COOKIE, sessionSecret, Date.now());
+  if ((!session || !matchesTenant(session)) && sessionSecret && embedAncestors.length) {
+    const frameSession = portalSessionFrom(
+      req.headers.cookie,
+      FRAME_SESSION_COOKIE,
+      sessionSecret,
+      Date.now(),
+      maxAgeSeconds,
+      matchesTenant,
+    );
+    if (frameSession && (!session || matchesTenant(frameSession))) session = frameSession;
   }
-  if (session?.t !== undefined && session.t !== ctx.tenant?.id) {
-    sendJson(res, 404, { error: "not_found" });
-    return true;
+  if (session && !matchesTenant(session)) {
+    if (isPublic) {
+      session = null;
+    } else {
+      sendJson(res, 404, { error: "not_found" });
+      return true;
+    }
   }
   const sub = session?.sub;
   if (embedAncestors.length) res.setHeader("content-security-policy", frameAncestorsDirective(embedAncestors));
@@ -1317,7 +1334,13 @@ async function createPublishedApp(ctx: ApiCtx): Promise<void> {
   const { res, app, body } = ctx;
   if (!isDeployInput(body)) return sendJson(res, 400, { error: "bad_request", message: "expected a DeployInput" });
   const principalId = ctx.capability?.actorId ?? ctx.actor?.p;
-  if (principalId && body.createdBy !== principalId) return sendJson(res, 403, { error: "forbidden" });
+  if (principalId) {
+    if (body.createdBy !== principalId) return sendJson(res, 403, { error: "forbidden" });
+    if (!(await app.canManageArtifactHome(body.ownerScopeId, principalId, principalId)))
+      return sendJson(res, 403, { error: "forbidden" });
+    if (body.createdInScope !== undefined && !(await app.belongsToScope(principalId, body.createdInScope)))
+      return sendJson(res, 403, { error: "forbidden" });
+  }
   try {
     return sendJson(res, 200, { app: appView(await app.deploy(body)) });
   } catch (e) {

@@ -35,10 +35,16 @@ export function requestCapability(
   return claims;
 }
 
-export async function identityTenant(req: IncomingMessage, secret: string | undefined): Promise<string | undefined> {
+export async function identityTenant(
+  req: IncomingMessage,
+  secret: string | undefined,
+  fallback?: string,
+): Promise<string | undefined> {
   const raw = req.headers[PORTAL_IDENTITY_HEADER];
   const token = Array.isArray(raw) ? raw[0] : raw;
-  return token && secret ? (await verifyPortalIdentity(token, secret, Date.now()))?.t : undefined;
+  if (!token || !secret) return undefined;
+  const verified = await verifyPortalIdentity(token, secret, Date.now());
+  return verified ? (verified.t ?? fallback) : undefined;
 }
 
 export async function withRequestTenant(
@@ -53,8 +59,15 @@ export async function withRequestTenant(
 ): Promise<void> {
   if (route?.tenant === "none") return next(undefined);
   const token = capabilityToken(req, typeof route?.auth === "object" && route.auth.bearer === true);
-  const claims = token ? await requestCapability(req, token, capabilitySecret) : null;
-  const tenant = claims?.tenant ?? (await identityTenant(req, identitySecret)) ?? browserTenant?.() ?? bootTenant;
+  let tenant: string | undefined;
+  if (token) {
+    const claims = await requestCapability(req, token, capabilitySecret);
+    tenant = claims?.tenant ?? bootTenant;
+  } else if (browserTenant) {
+    tenant = browserTenant() ?? bootTenant;
+  } else {
+    tenant = (await identityTenant(req, identitySecret)) ?? bootTenant;
+  }
   if (tenant) return inTenant(tenant, async (bound) => next(bound));
   if (route?.tenant === "optional") return next(undefined);
   sendJson(res, 401, { error: "unauthorized", message: "this request does not name a tenant" });

@@ -33,7 +33,7 @@ export async function continueInPrivate(
 ): Promise<void> {
   const source = await core.privateContinuationSource?.(runId);
   const origin = source?.surfaceOrigin;
-  if (!source || origin?.audience !== "external" || !source.deliveryTarget)
+  if (!source || origin?.audience !== "external" || !origin.author.id || !source.deliveryTarget)
     throw new Error("Private continuation requires a verified employee request");
   const sourceTs = (source.origin?.kind === "human" ? source.origin.messageTs : undefined) ?? "0";
   const current = account(origin.author.account);

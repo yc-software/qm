@@ -26,7 +26,7 @@ export interface DurableMap<T> {
   insertIfAbsent(id: string, value: T): Promise<boolean>;
   merge(id: string, patch: Partial<T>): Promise<T | null>;
   update(id: string, fn: (value: T) => T): Promise<T | null>;
-  mutateMany(updates: readonly { id: string; apply: (value: T | null) => T }[]): Promise<T[]>;
+  mutateMany(updates: readonly { id: string; apply: (value: T | null) => T | null }[]): Promise<T[]>;
   deleteIf(id: string, predicate: (value: T) => boolean): Promise<boolean>;
   delete(id: string): Promise<void>;
   take(id: string): Promise<T | null>;
@@ -218,16 +218,20 @@ export function createPostgresMap<T>(
         );
         const current = new Map(rows.rows.map((row) => [row.id as string, row.json as T]));
         const pending = new Map<string, T>();
-        const results = updates.map(({ id, apply }) => {
+        const results: T[] = [];
+        for (const { id, apply } of updates) {
           const next = apply(structuredClone(pending.get(id) ?? current.get(id) ?? null));
+          if (next === null) continue;
           pending.set(id, next);
-          return next;
-        });
-        await client.query(
-          `INSERT INTO ${table} (id, json) SELECT id, json FROM jsonb_to_recordset($1::jsonb) AS batch(id text, json jsonb)
-           ON CONFLICT (${key}) DO UPDATE SET json = EXCLUDED.json`,
-          [jsonbStringify([...pending].map(([id, json]) => ({ id, json })))],
-        );
+          results.push(next);
+        }
+        if (pending.size) {
+          await client.query(
+            `INSERT INTO ${table} (id, json) SELECT id, json FROM jsonb_to_recordset($1::jsonb) AS batch(id text, json jsonb)
+             ON CONFLICT (${key}) DO UPDATE SET json = EXCLUDED.json`,
+            [jsonbStringify([...pending].map(([id, json]) => ({ id, json })))],
+          );
+        }
         return results;
       });
     },

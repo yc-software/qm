@@ -90,6 +90,7 @@ function fixture(
     mirror,
     directory,
     deduper: createDeduper(),
+    externalParticipantsEnabled: async () => options.external ?? false,
     handler: {
       dispatch: async (...args: any[]) => {
         dispatches.push(args);
@@ -494,6 +495,8 @@ test("real message handler checks prior stake in the mirror before ingesting the
   };
   const reader = createSlackHistoryReader({
     ids,
+    directory: {} as any,
+    externalParticipantsEnabled: async () => true,
     core: {
       readSurfaceMessages: async (channel: string, opts: any) => {
         currentStoredAtRead.push((await cache.readMessages("C1", { at: currentTs })).length > 0);
