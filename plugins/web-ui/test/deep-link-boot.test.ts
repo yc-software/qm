@@ -513,10 +513,10 @@ for (const path of ["/keychain/doordash", "/keychain#doordash"])
 test("a sign-in link's row tells the connect request which conversation sent it", async () => {
   const sent: unknown[] = [];
   const h = await harness({
-    path: "/keychain/doordash?session=sess-deep",
+    path: "/keychain/orders?session=sess-deep",
     api: (p, init) => {
       if (p === "/api/connectors")
-        return Response.json({ providers: { google: { available: true }, doordash: { available: true } } });
+        return Response.json({ providers: { google: { available: true }, orders: { available: true } } });
       if (p === "/api/keychain/overview") return Response.json({ credentials: [] });
       if (p.endsWith("/start")) return (sent.push([p, init?.body ?? null]), Response.json({}));
     },
@@ -527,7 +527,7 @@ test("a sign-in link's row tells the connect request which conversation sent it"
     for (const button of document.querySelectorAll<HTMLButtonElement>(".kc-resource .btn")) button.click();
     await settle(() => sent.length === 2);
     assert.deepEqual(sent.sort(), [
-      ["/api/connectors/doordash/start", JSON.stringify({ session: "sess-deep" })],
+      ["/api/connectors/orders/start", JSON.stringify({ session: "sess-deep" })],
       ["/api/connectors/google/start", null],
     ]);
   } finally {
