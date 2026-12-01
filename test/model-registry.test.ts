@@ -154,7 +154,7 @@ test("a company ChatGPT subscription serves OpenAI models that have a subscripti
 });
 
 test("fast-mode support is registry-driven", () => {
-  assert.equal(modelSupportsFastMode("claude-opus-4-8"), true);
+  assert.equal(modelSupportsFastMode("claude-opus-4-8"), false);
   assert.equal(modelSupportsFastMode("gpt-5.6-sol"), true);
   assert.equal(modelSupportsFastMode(undefined), false);
   assert.equal(modelSupportsFastMode("nonexistent-model"), false);

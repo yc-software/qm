@@ -125,6 +125,7 @@ ${SHARE_JS}
     if (event.origin !== portalOrigin) return;
     if (event.source !== chat.contentWindow && event.source !== share.contentWindow) return;
     if (event.data?.type === "qm:app-check") return void poll();
+    if (event.source === chat.contentWindow && event.data?.type === "qm:app-page-request") return void tellPage(true);
     if (event.source === share.contentWindow) {
       if (event.data?.type === "qm:app-share-closed") closeShare();
       if (event.data?.type === "qm:app-share-ready") share.focus();
@@ -214,8 +215,21 @@ ${SHARE_JS}
       history.replaceState(null, "", shown.pathname + shown.search + shown.hash);
     } catch {}
   };
-  setInterval(sync, 500);
-  app.addEventListener("load", sync);
+  let toldPage = "";
+  const tellPage = (force) => {
+    let page = null;
+    try {
+      const loc = app.contentWindow.location;
+      if (loc.href !== "about:blank") page = { url: loc.pathname + loc.search + loc.hash, title: app.contentDocument?.title || "" };
+    } catch {}
+    if (!page || bare) return;
+    const told = JSON.stringify(page);
+    if (!force && told === toldPage) return;
+    toldPage = told;
+    chat.contentWindow?.postMessage({ type: "qm:app-page", ...page }, portalOrigin);
+  };
+  setInterval(() => { sync(); tellPage(); }, 500);
+  app.addEventListener("load", () => { sync(); tellPage(); });
   if (location.hash) app.src += location.hash;
   let base = null;
   let reloading = false;

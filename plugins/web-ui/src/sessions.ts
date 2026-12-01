@@ -91,6 +91,7 @@ import {
 import { tip } from "./tooltip";
 import { chatWithPersonaId, personaEditable, personaGlyph, personaName, personaSeeds, viewPersona } from "./personas";
 import { errMessage, swallow, swallowAs } from "../../chassis/src/errors";
+import { UNLISTED_SESSION_SURFACES } from "../../chassis/src/session-surfaces.ts";
 import { copyText, menuSelect, relTime, sheenLabel, workingWave } from "./ui";
 import { chatSurfaceMark } from "./surface-mark";
 import { icon } from "./icons";
@@ -126,6 +127,7 @@ import {
   splitState,
 } from "./split";
 import { liveTurnOf } from "./working-dot";
+import { fireAndForgetMark } from "./fire-and-forget";
 import { reportSessionSwitch } from "./browser-errors.ts";
 import { emptySelection, pruneSelection, selectionClick, type SessionSelection } from "./session-select";
 
@@ -184,7 +186,7 @@ function visibleRowOrder(): string[] {
     .filter(Boolean);
 }
 
-function storedFlag(key: string): boolean {
+export function storedFlag(key: string): boolean {
   try {
     return localStorage.getItem(key) === "1";
   } catch {
@@ -192,7 +194,7 @@ function storedFlag(key: string): boolean {
   }
 }
 
-function storeFlag(key: string, value: boolean): void {
+export function storeFlag(key: string, value: boolean): void {
   try {
     localStorage.setItem(key, value ? "1" : "0");
   } catch {
@@ -240,7 +242,10 @@ export function resetSessionsState(): void {
   sessionPatchVersions.clear();
   for (const t of treeRefreshes.values()) if (t.timer) clearTimeout(t.timer);
   treeRefreshes.clear();
-  unseenThreadParents.clear();
+  unseenThreadRows.clear();
+  if (listRefreshTimer) clearTimeout(listRefreshTimer);
+  listRefreshTimer = null;
+  listRefreshAt = 0;
   sessionsState.list = [];
   sessionsState.loaded = false;
   listCurrent = false;
@@ -1257,7 +1262,10 @@ function sessionRow(s: CoreSession, projectChild = false): TemplateResult {
         }}
       >
         <div class="title" aria-live="polite">
-          ${statusMarks(ind)}${surfaceGlyph(s)}${personaRowGlyph(s)}<span class="tl" dir="auto">${titleContent}</span
+          ${statusMarks(ind)}${surfaceGlyph(s)}${personaRowGlyph(s)}${s.fireAndForget ? fireAndForgetMark() : nothing}<span
+            class="tl"
+            dir="auto"
+            >${titleContent}</span
           >${backgroundChip(s, ind)}${context ? html`<span class="row-context" ${tip(context)}>${context}</span>` : nothing}${unreadDot(s)}
         </div>
       </a>
@@ -2042,6 +2050,53 @@ async function runSessionsRefresh(
   }
 }
 
+const LIST_REFRESH_MS = 2_000;
+let listRefreshAt = 0;
+let listRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+const unseenThreadRows = new Map<string, Promise<CoreSession | null>>();
+
+export function scheduleSessionsRefresh(): void {
+  if (listRefreshTimer) return;
+  const run = (): void => {
+    listRefreshTimer = null;
+    listRefreshAt = Date.now();
+    void refreshSessions({ silent: true });
+  };
+  const wait = listRefreshAt + LIST_REFRESH_MS - Date.now();
+  if (wait <= 0) run();
+  else listRefreshTimer = setTimeout(run, wait);
+}
+
+export function refreshSessionsFor(threadRef: string): void {
+  if (sessionsState.list.some((row) => row.threadRef === threadRef)) return scheduleSessionsRefresh();
+  void unseenThreadRow(threadRef).then((row) => {
+    if (row && mayList(row)) scheduleSessionsRefresh();
+  });
+}
+
+function mayList(row: CoreSession): boolean {
+  if (row.parentSessionId || (row.surface && UNLISTED_SESSION_SURFACES.has(row.surface))) return false;
+  return !sessionsState.webOnly || row.surface === "web";
+}
+
+function unseenThreadRow(threadRef: string): Promise<CoreSession | null> {
+  const cached = unseenThreadRows.get(threadRef);
+  if (cached) return cached;
+  const lookup: Promise<CoreSession | null> = fetchSessionRow({ threadRef }).then(
+    (found) => {
+      if (!found) forgetUnseenThread(threadRef, lookup);
+      return found;
+    },
+    (e: unknown) => {
+      forgetUnseenThread(threadRef, lookup);
+      swallow("web-ui: look up unseen session", e);
+      return null;
+    },
+  );
+  unseenThreadRows.set(threadRef, lookup);
+  return lookup;
+}
+
 const TREE_REFRESH_MS = 2_000;
 const UNSEEN_THREAD_RETRY_MS = 30_000;
 type TreeRefresh = {
@@ -2053,34 +2108,17 @@ type TreeRefresh = {
   applied: number;
 };
 const treeRefreshes = new Map<string, TreeRefresh>();
-const unseenThreadParents = new Map<string, Promise<string | null>>();
 
 export function refreshTreesFor(threadRef: string): void {
   const row = sessionsState.list.find((s) => s.threadRef === threadRef);
   if (row) return refreshTreesFrom(row.id);
   if (!openConversationIds().length) return;
-  let parent = unseenThreadParents.get(threadRef);
-  if (!parent) {
-    const lookup = fetchSessionRow({ threadRef }).then(
-      (found) => {
-        if (!found) forgetUnseenThread(threadRef, lookup);
-        return found?.parentSessionId ?? null;
-      },
-      (e: unknown) => {
-        forgetUnseenThread(threadRef, lookup);
-        swallow("web-ui: look up subagent parent", e);
-        return null;
-      },
-    );
-    parent = lookup;
-    unseenThreadParents.set(threadRef, parent);
-  }
-  void parent.then((id) => id && refreshTreesFrom(id));
+  void unseenThreadRow(threadRef).then((found) => found?.parentSessionId && refreshTreesFrom(found.parentSessionId));
 }
 
-function forgetUnseenThread(threadRef: string, lookup: Promise<string | null>): void {
+function forgetUnseenThread(threadRef: string, lookup: Promise<CoreSession | null>): void {
   setTimeout(() => {
-    if (unseenThreadParents.get(threadRef) === lookup) unseenThreadParents.delete(threadRef);
+    if (unseenThreadRows.get(threadRef) === lookup) unseenThreadRows.delete(threadRef);
   }, UNSEEN_THREAD_RETRY_MS);
 }
 

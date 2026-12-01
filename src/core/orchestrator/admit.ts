@@ -88,6 +88,7 @@ export function createManagedRoster(
 
 export const rosterChanged = (sessionId?: string): TurnResult => ({
   status: "refused",
+  refusalKind: "project_version_changed",
   ...(sessionId ? { sessionId } : {}),
   reason: "project membership changed; retry from the current project",
 });

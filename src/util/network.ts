@@ -159,10 +159,14 @@ export function addressGuardedFetch(
   });
   return async (input, init = {}) => {
     const request = new Request(input, init);
+    const streaming = (init as { duplex?: string }).duplex === "half" && init.redirect !== "follow";
+    let body: ArrayBuffer | ReadableStream<Uint8Array> | null = null;
+    if (request.body) body = streaming ? request.body : await request.arrayBuffer();
     return fetch(request.url, {
       method: request.method,
       headers: [...request.headers],
-      body: request.body ? await request.arrayBuffer() : null,
+      body,
+      ...(streaming && request.body ? { duplex: "half" as const } : {}),
       signal: init.signal,
       redirect: init.redirect ?? "manual",
       dispatcher,

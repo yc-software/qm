@@ -22,7 +22,7 @@ import {
 
 const samePerson = (column: string, param: string): string => `${column} = ANY(${param}::text[])`;
 const SEES_ITEMS = "COALESCE(s.messages, 0) > 0";
-const LISTED_SIDE_CHAT = "(s.side_chat IS NULL OR s.side_chat->>'expanded' = 'true')";
+export const LISTED_SIDE_CHAT = "(s.side_chat IS NULL OR s.side_chat->>'expanded' = 'true')";
 const HAS_CONTENT = `(NULLIF(btrim(COALESCE(p.title, s.title)), '') IS NOT NULL OR ${SEES_ITEMS})`;
 export const participantSessionsSql = (extraWhere: string, columns = "s.*"): string =>
   `SELECT ${columns}, p.title AS p_title, p.archived AS p_archived, p.pinned AS p_pinned, p.color AS p_color,
@@ -90,8 +90,8 @@ export function createSessionParticipants(
       params.push(value);
       return `$${params.length}`;
     };
-    where.push(`COALESCE(p.archived, false) = ${param(query.archived === true)}`);
-    if (query.pinned !== undefined) where.push(`COALESCE(p.pinned, false) = ${param(query.pinned)}`);
+    where.push(query.archived === true ? "p.archived" : "NOT p.archived");
+    if (query.pinned !== undefined) where.push(query.pinned ? "p.pinned" : "NOT p.pinned");
     if (query.surface !== undefined) where.push(`s.surface = ${param(query.surface)}`);
     if (query.scopeId !== undefined) where.push(`s.scope_id = ${param(query.scopeId)}`);
     if (query.sessionIds !== undefined) where.push(`p.session_id = ANY(${param([...query.sessionIds])}::text[])`);
@@ -102,10 +102,15 @@ export function createSessionParticipants(
     if (query.before)
       where.push(`(${USER_ACTIVITY}, s.id) < (${param(query.before.activity)}::bigint, ${param(query.before.id)})`);
     const limit = Math.max(1, Math.min(Math.floor(query.limit), 200));
+    const narrowedByParticipant =
+      query.archived === true ||
+      query.pinned === true ||
+      query.sessionIds !== undefined ||
+      Boolean(query.titleQuery?.trim());
     const page = await q(
       `SELECT s.id, ${USER_ACTIVITY} AS activity
          FROM participants p ${
-           query.scopeId === undefined
+           query.scopeId === undefined && narrowedByParticipant
              ? "CROSS JOIN LATERAL (SELECT * FROM sessions WHERE id = p.session_id OFFSET 0) s"
              : "JOIN sessions s ON s.id = p.session_id"
          }
@@ -218,6 +223,7 @@ export function createSessionParticipants(
            FROM sessions s, reply
           WHERE p.session_id = $1 AND s.id = p.session_id AND s.parent_session_id IS NULL AND s.surface = 'web' AND ${LISTED_SIDE_CHAT}
             AND NOT starts_with(s.thread_ref, 'web:' || p.principal_id || ':app-edit:')
+            AND NOT (s.fire_and_forget AND p.archived)
             AND ($2::text[] IS NULL OR p.principal_id = ANY($2::text[]) OR lower(p.principal_id) = ANY($2::text[]))
             AND reply.at > COALESCE(p.read_at, 0) AND reply.at > COALESCE(p.notified_at, 0)
          RETURNING p.principal_id, COALESCE(p.title, s.title) AS title, COALESCE(reply.text, '') AS text`,

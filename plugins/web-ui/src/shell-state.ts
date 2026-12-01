@@ -29,6 +29,7 @@ const VIEWS = [
   "chats",
   "inbox",
   "calendar",
+  "app",
   "contexts",
   "webhooks",
   "crons",
@@ -56,6 +57,10 @@ export const appState = {
   mainEl: null as HTMLElement | null,
 };
 
+export function freshThreadRef(): string {
+  return `web:${appState.me?.user ?? "anon"}:${crypto.randomUUID()}`;
+}
+
 export function can(key: string): boolean {
   return appState.me?.permissions?.includes(key) === true;
 }
@@ -63,6 +68,7 @@ export function can(key: string): boolean {
 export function canView(view: View): boolean {
   if (view === "loops") return can("loops");
   if (view === "inbox" || view === "calendar") return can("inbox");
+  if (view === "app") return can("pinned_apps");
   return true;
 }
 

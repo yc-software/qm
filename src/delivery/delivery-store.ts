@@ -40,15 +40,18 @@ export function turnDeliveryProvenance(input: {
 
 type ClaimedDelivery = Delivery & { tenantId: string };
 
+export interface EnqueueDeliveryInput {
+  destination: Destination;
+  text: string;
+  attachments?: OutgoingAttachment[];
+  provenance?: DeliveryProvenance;
+  idempotencyKey: string;
+  shadow?: boolean;
+}
+
 export interface DeliveryStore {
-  enqueue(input: {
-    destination: Destination;
-    text: string;
-    attachments?: OutgoingAttachment[];
-    provenance?: DeliveryProvenance;
-    idempotencyKey: string;
-    shadow?: boolean;
-  }): Promise<Delivery>;
+  enqueue(input: EnqueueDeliveryInput): Promise<Delivery>;
+  enqueueMany(inputs: readonly EnqueueDeliveryInput[]): Promise<Delivery[]>;
   pending(type: string, sourceThreadRef?: string): Promise<Delivery[]>;
   claimPending(type: string, ttlMs: number): Promise<Delivery[]>;
   claimDue(type: string, ttlMs: number): Promise<ClaimedDelivery[]>;
@@ -116,43 +119,49 @@ export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore
     return rows;
   };
 
+  const enqueueOne = (input: EnqueueDeliveryInput): Delivery => {
+    const existingId = byKey.get(input.idempotencyKey);
+    if (existingId) {
+      const existing = deliveries.get(existingId)!;
+      if (existing.deliveredAt === null && existing.expiredAt !== undefined && !existing.failedReason) {
+        existing.destination = input.destination;
+        existing.text = input.text;
+        if (input.attachments?.length) existing.attachments = input.attachments;
+        else delete existing.attachments;
+        if (input.provenance) existing.provenance = input.provenance;
+        else delete existing.provenance;
+        existing.createdAt = Date.now();
+        delete existing.expiredAt;
+        claimedUntil.delete(existing.id);
+        if (input.shadow) existing.shadow = true;
+        else delete existing.shadow;
+        if (!existing.shadow) enqueueListeners.emit(existing.destination.type, existing.destination.target, tenantOf());
+      }
+      return existing;
+    }
+    const delivery: Delivery = {
+      id: randomUUID(),
+      destination: input.destination,
+      text: input.text,
+      ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+      ...(input.provenance ? { provenance: input.provenance } : {}),
+      idempotencyKey: input.idempotencyKey,
+      createdAt: Date.now(),
+      deliveredAt: null,
+      ...(input.shadow ? { shadow: true } : {}),
+    };
+    deliveries.set(delivery.id, delivery);
+    byKey.set(delivery.idempotencyKey, delivery.id);
+    if (!delivery.shadow) enqueueListeners.emit(delivery.destination.type, delivery.destination.target, tenantOf());
+    return delivery;
+  };
+
   return {
     async enqueue(input) {
-      const existingId = byKey.get(input.idempotencyKey);
-      if (existingId) {
-        const existing = deliveries.get(existingId)!;
-        if (existing.deliveredAt === null && existing.expiredAt !== undefined && !existing.failedReason) {
-          existing.destination = input.destination;
-          existing.text = input.text;
-          if (input.attachments?.length) existing.attachments = input.attachments;
-          else delete existing.attachments;
-          if (input.provenance) existing.provenance = input.provenance;
-          else delete existing.provenance;
-          existing.createdAt = Date.now();
-          delete existing.expiredAt;
-          claimedUntil.delete(existing.id);
-          if (input.shadow) existing.shadow = true;
-          else delete existing.shadow;
-          if (!existing.shadow)
-            enqueueListeners.emit(existing.destination.type, existing.destination.target, tenantOf());
-        }
-        return existing;
-      }
-      const delivery: Delivery = {
-        id: randomUUID(),
-        destination: input.destination,
-        text: input.text,
-        ...(input.attachments?.length ? { attachments: input.attachments } : {}),
-        ...(input.provenance ? { provenance: input.provenance } : {}),
-        idempotencyKey: input.idempotencyKey,
-        createdAt: Date.now(),
-        deliveredAt: null,
-        ...(input.shadow ? { shadow: true } : {}),
-      };
-      deliveries.set(delivery.id, delivery);
-      byKey.set(delivery.idempotencyKey, delivery.id);
-      if (!delivery.shadow) enqueueListeners.emit(delivery.destination.type, delivery.destination.target, tenantOf());
-      return delivery;
+      return enqueueOne(input);
+    },
+    async enqueueMany(inputs) {
+      return inputs.map(enqueueOne);
     },
     async pending(type, sourceThreadRef) {
       return [...deliveries.values()].filter(

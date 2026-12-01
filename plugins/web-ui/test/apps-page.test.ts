@@ -3,16 +3,27 @@ import test, { after, beforeEach } from "node:test";
 import { browserEnv } from "./browser-env.ts";
 import type { AppView } from "../src/app-view.ts";
 
-let requests: Array<{ path: string; resolve: (body: unknown) => void }> = [];
+let requests: Array<{ path: string; resolve: (body: unknown, status?: number) => void }> = [];
 const { vite, close } = await browserEnv({
   dom: { url: "http://localhost/apps" },
   fetch: (input) => {
     const path = String(input);
     if (path === "/api/contexts") return Promise.resolve(Response.json({ contexts: [] }));
-    return new Promise<Response>((resolve) => requests.push({ path, resolve: (body) => resolve(Response.json(body)) }));
+    return new Promise<Response>((resolve) =>
+      requests.push({ path, resolve: (body, status) => resolve(Response.json(body, { status })) }),
+    );
   },
 });
 after(close);
+
+let offscreen: Array<() => void> | undefined;
+globalThis.IntersectionObserver = class extends IntersectionObserver {
+  observe(target: Element): void {
+    const scrollIn = () => super.observe(target);
+    if (offscreen) offscreen.push(scrollIn);
+    else scrollIn();
+  }
+};
 
 let appState: {
   currentView: string;
@@ -54,6 +65,62 @@ test("the initial list refresh redraws the list when no detail was opened", asyn
   request("/api/apps").resolve({ apps: [{ id: "app", ownerScopeId: "personal:tester" }] });
   await rendering;
   assert.deepEqual(listedIds(), ["app"]);
+});
+
+test("grid cards frame an app's stored thumbnail in a sandboxed frame and keep the icon for the rest", async () => {
+  const rendering = renderApps();
+  await settle();
+  request("/api/apps").resolve({
+    apps: [
+      { id: "drawn", ownerScopeId: "personal:tester", thumbnailAt: 5 },
+      { id: "plain", ownerScopeId: "personal:tester" },
+      { id: "later", ownerScopeId: "personal:tester", thumbnailAt: 6 },
+    ],
+  });
+  await rendering;
+  offscreen = [];
+  main.querySelector<HTMLButtonElement>('.list-layout-toggle [aria-label="Grid view"]')!.click();
+  localStorage.removeItem("qm.apps.layout");
+  assert.equal(main.querySelector("iframe"), null);
+  for (const scrollIn of offscreen) scrollIn();
+  offscreen = undefined;
+  const card = (id: string) => [...main.querySelectorAll(".app-card")].find((el) => el.textContent?.includes(id))!;
+  const [drawn, plain, later] = [card("drawn"), card("plain"), card("later")];
+  const frame = drawn.querySelector("iframe")!;
+  const laterFrame = later.querySelector("iframe")!;
+  assert.equal(frame.getAttribute("sandbox"), "");
+  assert.equal(frame.getAttribute("src"), "/api/apps/drawn/thumbnail?at=5");
+  assert.equal(drawn.querySelector(".app-card-fallback"), null);
+  assert.equal(plain.querySelector("iframe"), null);
+  assert.ok(plain.querySelector(".app-card-fallback svg"));
+
+  const search = main.querySelector<HTMLInputElement>(".list-search input")!;
+  const shown = () => [drawn, plain, later].filter((el) => !el.hasAttribute("hidden"));
+  search.value = "later";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  assert.deepEqual(shown(), [later]);
+  search.value = "";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  assert.deepEqual(shown(), [drawn, plain, later]);
+  assert.deepEqual([card("drawn").querySelector("iframe"), card("later").querySelector("iframe")], [frame, laterFrame]);
+
+  requests = [];
+  const refreshing = renderApps();
+  await settle();
+  request("/api/apps").resolve({ message: "core is restarting" }, 503);
+  await refreshing;
+  assert.equal(main.querySelector(".app-list-notice")?.textContent, "core is restarting");
+  assert.equal(card("later").querySelector("iframe"), laterFrame);
+
+  assert.equal(card("later").querySelector("a")!.hasAttribute("href"), false);
+  requests = [];
+  const starting = renderApps();
+  await settle();
+  const started = { id: "later", ownerScopeId: "personal:tester", thumbnailAt: 6, status: "running" };
+  request("/api/apps").resolve({ apps: [{ ...started, webUrl: "https://later.example/" }] });
+  await starting;
+  assert.equal(card("later").querySelector("a")!.getAttribute("href"), "https://later.example/");
+  assert.equal(card("later").querySelector("iframe"), laterFrame);
 });
 
 test("the initial list refresh leaves an opened detail and its loading state untouched", async () => {
@@ -198,4 +265,21 @@ test("detail redraws reuse the scroll container and retain focus", async () => {
   assert.equal(main.firstElementChild, host);
   assert.equal(host.scrollTop, 450);
   assert.equal(document.activeElement, button);
+});
+
+test("the list/grid toggle keeps accessible names without hover tooltips", async () => {
+  const rendering = renderApps();
+  await settle();
+  request("/api/apps").resolve({ apps: [{ id: "app", ownerScopeId: "personal:tester" }] });
+  await rendering;
+  const buttons = [...main.querySelectorAll<HTMLButtonElement>(".list-layout-toggle button")];
+  assert.deepEqual(
+    buttons.map((b) => b.getAttribute("aria-label")),
+    ["List view", "Grid view"],
+  );
+  for (const button of buttons) {
+    button.dispatchEvent(new Event("mouseenter"));
+    button.dispatchEvent(new Event("focus"));
+  }
+  assert.equal(document.querySelector(".qm-tooltip.visible"), null);
 });

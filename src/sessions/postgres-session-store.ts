@@ -20,11 +20,12 @@ import { createLlmCaptures } from "./llm-captures.ts";
 import { createSessionSearch } from "./session-search.ts";
 import { createSessionItems, lockSession } from "./session-items.ts";
 import { createSessionAdminReads } from "./session-admin-reads.ts";
-import { createSessionParticipants, participantSessionsSql } from "./session-participants.ts";
+import { createSessionParticipants, LISTED_SIDE_CHAT, participantSessionsSql } from "./session-participants.ts";
 import { LIST_COLUMNS, rowToParticipantSession, rowToSession } from "./session-rows.ts";
 import { cronIdOf, sessionOrigin } from "./session-store.ts";
 import { authoredUserTurn, TENANT } from "./items.ts";
 import { tenantLookup } from "../tenants/lookup.ts";
+import { jsonbStringify } from "../util/text.ts";
 
 export function createPostgresSessionStore(connectionString: string, opts: StoreOptions = {}): SessionStore {
   const now = opts.now ?? (() => Date.now());
@@ -102,8 +103,8 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
         ...(channelName ? { channelName } : {}),
         ...(surface ? { surface } : {}),
       };
-      await q(
-        "INSERT INTO sessions(id, type, scope_id, thread_ref, created_at, channel_name, surface, last_activity, messages, turns, origin, origin_id, ephemeral) VALUES ($1,$2,$3,$4,$5,$6,$7,$5,0,0,$8,$9,$10) ON CONFLICT (tenant_id, thread_ref) DO NOTHING",
+      const rows = await q(
+        "INSERT INTO sessions(id, type, scope_id, thread_ref, created_at, channel_name, surface, last_activity, messages, turns, origin, origin_id, ephemeral, fire_and_forget) VALUES ($1,$2,$3,$4,$5,$6,$7,$5,0,0,$8,$9,$10,$11) ON CONFLICT (tenant_id, thread_ref) DO UPDATE SET surface = COALESCE(sessions.surface, EXCLUDED.surface) RETURNING *",
         [
           session.id,
           session.type,
@@ -115,10 +116,69 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
           sessionOrigin(threadRef),
           cronIdOf(threadRef),
           facts?.ephemeral === true,
+          facts?.fireAndForget === true,
         ],
       );
-      const rows = await q("SELECT * FROM sessions WHERE thread_ref = $1", [threadRef]);
       return heal(rows[0]!);
+    },
+
+    async ensureWebHomes(homes): Promise<Map<string, string>> {
+      if (!homes.length) return new Map();
+      const unique = new Map<string, { threadRef: string; scopeId: ScopeId; principalId: string }>();
+      for (const home of homes) if (!unique.has(home.threadRef)) unique.set(home.threadRef, home);
+      const rows = [...unique.values()]
+        .sort((a, b) => {
+          if (a.threadRef < b.threadRef) return -1;
+          return a.threadRef > b.threadRef ? 1 : 0;
+        })
+        .map(({ threadRef, scopeId, principalId }) => ({
+          id: randomUUID(),
+          thread_ref: threadRef,
+          scope_id: scopeId,
+          principal_id: principalId,
+          origin: sessionOrigin(threadRef),
+          origin_id: cronIdOf(threadRef) ?? null,
+        }));
+      await q(
+        `WITH input AS (
+           SELECT id, thread_ref, scope_id, principal_id, origin, origin_id
+           FROM jsonb_to_recordset($1::jsonb) AS x(id text, thread_ref text, scope_id text, principal_id text, origin text, origin_id text)
+         ),
+         existing AS (
+           SELECT id, thread_ref, surface
+           FROM sessions
+           WHERE thread_ref IN (SELECT thread_ref FROM input)
+         ),
+         healed AS (
+           UPDATE sessions
+           SET surface = 'web'
+           WHERE id IN (SELECT id FROM existing WHERE surface IS NULL)
+         ),
+         inserted AS (
+           INSERT INTO sessions(id, type, scope_id, thread_ref, created_at, surface, last_activity, messages, turns, origin, origin_id, ephemeral, fire_and_forget)
+           SELECT i.id, 'dm', i.scope_id, i.thread_ref, $2, 'web', $2, 0, 0, i.origin, i.origin_id, false, false
+           FROM input i
+           WHERE NOT EXISTS (SELECT 1 FROM existing e WHERE e.thread_ref = i.thread_ref)
+           ON CONFLICT (tenant_id, thread_ref) DO UPDATE
+             SET surface = COALESCE(sessions.surface, EXCLUDED.surface)
+           RETURNING id, thread_ref
+         ),
+         resolved AS (
+           SELECT id, thread_ref FROM existing
+           UNION ALL
+           SELECT id, thread_ref FROM inserted
+         ),
+         linked AS (
+           INSERT INTO participants(session_id, principal_id, title)
+           SELECT r.id, i.principal_id, NULL
+           FROM resolved r
+           JOIN input i ON i.thread_ref = r.thread_ref
+           ON CONFLICT (tenant_id, session_id, principal_id) DO NOTHING
+         )
+         SELECT thread_ref FROM resolved`,
+        [jsonbStringify(rows), now()],
+      );
+      return new Map(homes.map(({ principalId, threadRef }) => [principalId, threadRef]));
     },
 
     getMany,
@@ -229,6 +289,24 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
         parentSessionId,
       ]);
       return rows.map(rowToSession);
+    },
+
+    async dependentsOf(tenant, sessionId) {
+      const rows = await db.forTenant(tenant).q(
+        `WITH RECURSIVE tree(id, thread_ref) AS (
+           VALUES ($2::text, NULL::text)
+           UNION
+           SELECT c.id, c.thread_ref FROM tree t CROSS JOIN LATERAL (
+             SELECT id, thread_ref FROM sessions WHERE tenant_id = $1 AND parent_session_id = t.id
+             UNION ALL
+             SELECT s.id, s.thread_ref FROM sessions s
+              WHERE s.tenant_id = $1 AND s.forked_from_session_id = t.id AND NOT ${LISTED_SIDE_CHAT}
+           ) c
+         )
+         SELECT id, thread_ref FROM tree WHERE thread_ref IS NOT NULL`,
+        [tenant.id, sessionId],
+      );
+      return rows.map((r) => ({ id: r.id as string, threadRef: r.thread_ref as string }));
     },
 
     async deleteSession(sessionId): Promise<void> {

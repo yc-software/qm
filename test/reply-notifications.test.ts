@@ -15,13 +15,15 @@ import { personalScope } from "../src/types.ts";
 
 const SCOPE = personalScope("alice@example.com") as ScopeId;
 
-async function cronReplyInto(viewers: { alice?: number; bob?: number }, thread = randomUUID()) {
+async function cronReplyInto(viewers: { alice?: number; bob?: number }, thread = randomUUID(), fired = false) {
   const sessions = createPostgresSessionStore(testDatabaseUrl());
   const bus: SessionStateBus = createMemoryEventBus<SessionStateEvent>("test");
   const deliveries = withWebTranscriptDeliveries(createDeliveryStore(), sessions, testRuns(), bus);
   const threadRef = `web:alice@example.com:${thread}`;
-  const session = await sessions.getOrCreateByThread(threadRef, "dm", SCOPE, undefined, "web");
+  const facts = fired ? { fireAndForget: true as const } : {};
+  const session = await sessions.getOrCreateByThread(threadRef, "dm", SCOPE, undefined, "web", facts);
   await sessions.addParticipant(session.id, "alice@example.com", "Standups");
+  if (fired) await sessions.updateParticipantView(session.id, "alice@example.com", { archived: true });
   await sessions.addParticipant(session.id, "bob@example.com");
   for (const [who, readAt] of Object.entries(viewers))
     await sessions.updateParticipantView(session.id, `${who}@example.com`, { readAt });
@@ -45,7 +47,7 @@ async function cronReplyInto(viewers: { alice?: number; bob?: number }, thread =
     await deliveries.pending("web");
     await new Promise((resolve) => setTimeout(resolve, 200));
   };
-  return { session, shown, reply };
+  return { session, sessions, shown, reply };
 }
 
 test("a reply landing in a web chat notifies each unread participant with notifications on once, across instances", async () => {
@@ -76,6 +78,18 @@ test("a reply already read, or in an app's edit chat, does not notify", async ()
   const appEdit = await cronReplyInto({}, `app-edit:${randomUUID()}`);
   await appEdit.reply("published");
   assert.deepEqual([...read.shown, ...appEdit.shown], []);
+});
+
+test("a fired session sends no reply notification until it has come back to the person", async () => {
+  const fired = await cronReplyInto({}, randomUUID(), true);
+  await fired.reply("done");
+  assert.equal(fired.shown.length, 0);
+  await fired.sessions.updateParticipantView(fired.session.id, "alice@example.com", { archived: false });
+  await fired.reply("blocked: need a login");
+  assert.deepEqual(
+    fired.shown.map((event) => event.notice?.body),
+    ["blocked: need a login"],
+  );
 });
 
 test("long replies are cut to fit one session-state event on the Postgres bus", () => {

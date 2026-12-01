@@ -1,5 +1,5 @@
 import { openFilePreview, previewFile } from "./file-open.ts";
-import { listLayoutSelect, readListLayout, saveListLayout, type ListLayout } from "./list-layout";
+import { listLayoutToggle, readListLayout, saveListLayout, type ListLayout } from "./list-layout";
 import { html, nothing, render, type TemplateResult } from "lit";
 import {
   File,
@@ -192,7 +192,7 @@ function drawFiles(loading = false): void {
             void loadAllFiles();
           },
         )}
-        ${listLayoutSelect(filesLayout, setFilesLayout)}
+        ${listLayoutToggle(filesLayout, setFilesLayout)}
       </div>
       ${status ? html`<div class="status" aria-live="polite">${status}</div>` : nothing}
       <button

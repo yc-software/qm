@@ -74,7 +74,7 @@ async function world(flags: FeatureName[], next: (turn: Turn, subagent: boolean)
     runs,
     mailbox: createSessionMailbox(testMap<SessionMessage>()),
     signals,
-    steerRun: async (run, signal) => ({ sent: await signals.send(run.id, signal) }),
+    steerRun: async (run, signal) => ({ sent: Boolean(await signals.send(run.id, signal)) }),
     maxAttempts: 1,
     conversations: {
       list: async () => sidebar,
