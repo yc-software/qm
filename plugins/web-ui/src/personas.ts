@@ -16,7 +16,6 @@ import {
   Search,
   Settings2,
   Share2,
-  Sparkles,
   Trash2,
   X,
 } from "lucide";
@@ -43,7 +42,7 @@ import { can } from "./shell-state";
 import { peopleResults, type DirectoryMatch } from "./people-results";
 import { avatarTpl, menuSelect, workingWave } from "./ui";
 import { tip } from "./tooltip";
-import { openSkillById, startSkillCreateIn } from "./skills";
+import { openSkillById } from "./skills";
 import { cronTitle, openCronById } from "./crons";
 import { cronScheduleSummary } from "./cron-format";
 import { historySectionTpl } from "./persona-history";
@@ -624,15 +623,15 @@ function removableRow(
   </div>`;
 }
 
+function newSkillForPersona(persona: PersonaView): void {
+  saveDraft(newChatDraftKey(appState.me?.user), `Let's add a new skill to the Bot ${persona.name}`);
+  switchView("chats");
+  startNewChat();
+}
+
 function skillsSection(persona: PersonaDetail): TemplateResult {
-  const scopeId = `persona:${persona.id}`;
   const actions = canEditPersona(persona.role)
-    ? html`${rowAction("New skill", Plus, () => startSkillCreateIn(scopeId, persona.name))}
-      ${rowAction(
-        "Ask QM",
-        Sparkles,
-        () => void chatWithPersona(persona, `Write a skill for the ${persona.name} bot that `),
-      )}`
+    ? rowAction("New skill", Plus, () => newSkillForPersona(persona))
     : nothing;
   const body = persona.skills?.length
     ? html`<div class="persona-skill-list">
