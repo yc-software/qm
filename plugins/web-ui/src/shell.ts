@@ -126,12 +126,13 @@ import { openSessionAtMessage, showLinkedSession } from "./open-message";
 import { closeBrowse, openBrowse, sidebarDestinations } from "./browse";
 import { attachTooltip, hideTooltip, tip } from "./tooltip";
 import {
-  clearConnectorNotice,
   noteConnectorResult,
-  renderConnectors,
+  openKeychainItemById,
+  renderKeychain,
+  resetActiveKeychainItem,
   resetKeychainState,
-  targetKeychainRow,
-} from "./connectors";
+  routeKeychainHistory,
+} from "./keychain";
 import { openAppById, renderApps } from "./apps-page";
 import { renderMemory, resetMemoryState } from "./memory";
 import { openPinnedApp, pinnedAppTarget, renderPinnedApp } from "./pinned-app";
@@ -257,7 +258,10 @@ function openViewAt(view: View, item: string | null, historyMode: "push" | "repl
   if (view === "webhooks" && item) openWebhookById(item);
   if (view === "skills" && item) openSkillById(item);
   if (view === "personas" && item) openPersonaById(item);
-  if (view === "keychain") targetKeychainRow(item ?? hashTarget(location.hash));
+  if (view === "keychain") {
+    const target = item ?? hashTarget(location.hash);
+    if (target) openKeychainItemById(target);
+  }
   switchView(view, historyMode);
   if (view === "inbox") routeInboxHistory(item);
 }
@@ -967,7 +971,7 @@ function showView(v: View): void {
       void renderFiles();
       break;
     case "keychain":
-      void renderConnectors();
+      void renderKeychain();
       break;
     case "apps":
       void renderApps();
@@ -997,6 +1001,9 @@ function resetActiveDetail(v: View): void {
       break;
     case "crons":
       resetActiveCron();
+      break;
+    case "keychain":
+      resetActiveKeychainItem();
       break;
     case "loops":
       resetActiveLoop();
@@ -1038,8 +1045,7 @@ function refreshActiveView(v: View): void {
       void renderFiles();
       break;
     case "keychain":
-      clearConnectorNotice();
-      void renderConnectors();
+      void renderKeychain();
       break;
     case "apps":
       void renderApps();
@@ -1206,7 +1212,7 @@ export function replacePanePreservingFocus(host: HTMLElement): void {
 window.addEventListener("popstate", () => {
   if (!appState.me) return;
   cancelNavigation();
-  const routed = ["crons", "webhooks", "inbox", "skills", "personas"];
+  const routed = ["crons", "webhooks", "inbox", "skills", "personas", "keychain"];
   const { view: linkedView, session, item } = parseDeepLink(UI_BASE, location.pathname, location.search);
   const view = isView(linkedView) ? linkedView : "chats";
   if (view === appState.currentView && routed.includes(view)) {
@@ -1214,6 +1220,7 @@ window.addEventListener("popstate", () => {
     else if (view === "webhooks") routeWebhooksHistory(item);
     else if (view === "skills") routeSkillsHistory(item);
     else if (view === "personas") routePersonasHistory(item);
+    else if (view === "keychain") routeKeychainHistory(item);
     else routeInboxHistory(item);
     return;
   }
@@ -1228,6 +1235,7 @@ window.addEventListener("focus", () => {
   if (!appState.me || reloadIntoServedRelease()) return;
   void refreshPins();
   if (appState.currentView === "contexts") void renderContexts();
+  else if (appState.currentView === "keychain") void renderKeychain();
   else if (appState.currentView === "chats") {
     void refreshSessions({ silent: true, refreshContexts: true });
     refreshOpenTrees();
