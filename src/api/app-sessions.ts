@@ -1,5 +1,7 @@
 import { isSideChatAnchor } from "../sessions/side-chat.ts";
 import { composeSoul } from "../resolution/resolution-service.ts";
+import type { CapabilityClaims } from "../auth/capability-token.ts";
+import { selfReadAudience } from "../auth/self-read-audience.ts";
 import { loadsScopeContext } from "../resolution/context-filter.ts";
 import { createCurrentScopeMembers } from "../resolution/scope-membership.ts";
 import { notifyAppShared } from "../deploy/share-notice.ts";
@@ -8,14 +10,15 @@ import { DeployAccessError } from "../deploy/deploy-service.ts";
 import { workingSessionThreadRefs } from "../sessions/session-syscalls.ts";
 import { sessionVisibleTo } from "../sessions/session-rows.ts";
 import type { ParticipantPageQuery, ToolStep } from "../sessions/session-store.ts";
-import type { PendingApprovalRecord, ScopeId, Session } from "../types.ts";
+import type { Grant, PendingApprovalRecord, ScopeId, Session } from "../types.ts";
+import type { ByteRange } from "../files/durable-byte-store.ts";
 import { isUserItem, type Item, messageTs, proseText } from "../sessions/items.ts";
 import { orgId as orgIdOf } from "../config.ts";
 import { parseScopeId, scopeId } from "../types.ts";
 import { ambientTenant, type Tenant } from "../tenants/context.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { reportFailure } from "../util/errors.ts";
-import { fileArtifactId, artifactPath } from "../files/file-artifact-store.ts";
+import { fileArtifactId, artifactPath, type FileArtifact } from "../files/file-artifact-store.ts";
 import { windowedTranscript, type SessionOrigin } from "../sessions/session-store.ts";
 import { createTranscriptSource } from "../sessions/transcript-source.ts";
 import { cancelGoal, goalCancelledItem, openGoal, resumeGoal } from "../agent/goal.ts";
@@ -88,6 +91,7 @@ export function createSessionMethods(
   | "uploadFileForViewer"
   | "fileForViewer"
   | "openFileForViewer"
+  | "fileOpenerForViewer"
   | "listSessions"
   | "listSessionPage"
   | "sessionChildren"
@@ -112,6 +116,7 @@ export function createSessionMethods(
   | "currentScopeMembers"
   | "membershipControlsScope"
   | "authorizesCapabilityScope"
+  | "authorizesAudienceScope"
   | "updateSession"
   | "detachSession"
   | "cancelSessionGoal"
@@ -129,6 +134,7 @@ export function createSessionMethods(
   | "grantees"
   | "promoteSkill"
   | "belongsToScope"
+  | "belongsToScopes"
   | "isOrgAdmin"
   | "canManageArtifactHome"
   | "artifactGrantPermission"
@@ -138,6 +144,11 @@ export function createSessionMethods(
   | "updateSoul"
 > {
   const {
+    authorizesAudienceScope,
+    isPrivateWebRoomSession,
+    roomAudience,
+    grantsReachRoom,
+    sessionAudienceFor,
     sessionsForViewer,
     sessionForViewer,
     mayWriteSession,
@@ -154,6 +165,7 @@ export function createSessionMethods(
     principalCanAccessCurrentScope,
     principalCanWriteScope,
     canContinueOnWeb,
+    belongsToScopes,
     appPermissions,
     principalCanManageScope,
     membershipControlsScope,
@@ -163,13 +175,73 @@ export function createSessionMethods(
   } = h;
   const transcripts = createTranscriptSource(deps.sessions);
   const fireOrigins: ReadonlySet<SessionOrigin> = new Set(["cron", "webhook", "monitor", "loop"]);
-  const fileArtifactForViewer = async (tenant: Tenant, id: string, principalId: string, ownScopeBotWork: boolean) => {
-    const art = await deps.files.get(id);
-    if (!art) return null;
-    const myScopes = await currentResourceScopesForViewer(principalId, ownScopeBotWork);
+  const fileArtifactForViewer = async (
+    tenant: Tenant,
+    id: string,
+    principalId: string,
+    ownScopeBotWork: boolean,
+    capability?: CapabilityClaims | null,
+    cached?: {
+      roomAuthorized?: () => Promise<boolean>;
+      roomAudience?: () => Promise<{ internalRoom: boolean; audienceSets: Set<ScopeId>[] }>;
+      myScopes?: () => Promise<ScopeId[]>;
+      artifact?: (fileId: string) => Promise<FileArtifact | null>;
+      grants?: (art: FileArtifact) => Promise<Grant[]>;
+    },
+  ) => {
+    const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(capability, principalId);
+    if (!inOwnPrivate) {
+      if (!roomScope) return null;
+      const ok = await (cached?.roomAuthorized
+        ? cached.roomAuthorized()
+        : authorizesAudienceScope(capability!, roomScope));
+      if (!ok) return null;
+    }
+    const art = await (cached?.artifact ? cached.artifact(id) : deps.files.get(id));
+    if (!art || !loadsScopeContext(principalId, art.ownerScopeId, ownScopeBotWork)) return null;
+    let grants: Grant[] | undefined;
+    const loadGrants = async () =>
+      (grants ??= cached?.grants
+        ? await cached.grants(art)
+        : await deps.acl.grantsFor(tenant, art.ownerScopeId, art.id));
+    if (!inOwnPrivate) {
+      if (art.ownerScopeId === roomScope) return art;
+      const resolved = await (cached?.roomAudience
+        ? cached.roomAudience()
+        : roomAudience(capability!, roomScope!, internalRoom, ownScopeBotWork));
+      if (resolved.internalRoom && art.ownerScopeId === scopeId("org", orgIdOf())) return art;
+      return grantsReachRoom(
+        art.ownerScopeId,
+        await loadGrants(),
+        roomScope!,
+        resolved.internalRoom,
+        resolved.audienceSets,
+      )
+        ? art
+        : null;
+    }
+    const myScopes = await (cached?.myScopes
+      ? cached.myScopes()
+      : currentResourceScopesForViewer(principalId, ownScopeBotWork));
     if (myScopes.includes(art.ownerScopeId)) return art;
-    const grants = await deps.acl.grantsFor(tenant, art.ownerScopeId, art.id);
-    return grants.some((g) => myScopes.includes(g.granteeScopeId)) ? art : null;
+    return (await loadGrants()).some((g) => myScopes.includes(g.granteeScopeId)) ? art : null;
+  };
+  const openArtifact = async (
+    art: NonNullable<Awaited<ReturnType<typeof fileArtifactForViewer>>>,
+    pickRange?: (sizeBytes: number) => ByteRange | undefined,
+  ) => {
+    const range = pickRange?.(art.sizeBytes);
+    const opened = deps.files.openArtifact
+      ? await deps.files.openArtifact(art, range)
+      : await deps.files.open(art.id, range);
+    if (!opened) return null;
+    return {
+      name: art.name,
+      mimetype: art.mimetype,
+      sizeBytes: opened.sizeBytes,
+      stream: opened.stream,
+      ...(range ? { range } : {}),
+    };
   };
   const accessibleFireSession = async (
     sessionId: string,
@@ -464,22 +536,16 @@ export function createSessionMethods(
 
     async getSessionForViewer(sessionId, viewer, window) {
       const principalId = viewer.actorId;
+      const audience = await sessionAudienceFor(viewer);
+      if (!audience) return null;
+      if (audience.onlySessionId && sessionId !== audience.onlySessionId) return null;
+      let fireScope: "accessible" | ScopeId | undefined;
+      if ("scopeId" in viewer) fireScope = audience.inOwnPrivate ? "accessible" : audience.roomScope!;
       const participantSession = await sessionForViewer(sessionId, principalId);
       const found =
-        participantSession ??
-        (viewer.fireScope && viewer.fireScope !== "none"
-          ? await accessibleFireSession(sessionId, principalId, viewer.fireScope)
-          : null);
-      if (!found || !sessionVisibleTo(viewer, found)) return null;
-      if (
-        viewer.fireScope &&
-        viewer.fireScope !== "accessible" &&
-        found.origin &&
-        fireOrigins.has(found.origin) &&
-        (viewer.fireScope === "none" || found.scopeId !== viewer.fireScope)
-      ) {
-        return null;
-      }
+        participantSession ?? (fireScope ? await accessibleFireSession(sessionId, principalId, fireScope) : null);
+      if (!found || !sessionVisibleTo(viewer, found) || isPrivateWebRoomSession(found, viewer, audience)) return null;
+      if (!audience.inOwnPrivate && found.scopeId !== audience.roomScope) return null;
       const readTranscript = (opts: { limit?: number; beforeSeq?: number; sinceSeq?: number }) =>
         participantSession
           ? transcripts.forViewer(sessionId, principalId, opts)
@@ -581,8 +647,8 @@ export function createSessionMethods(
       return item ? { item } : null;
     },
 
-    listFilesForViewer(tenant, principalId, opts, inScope, ownScopeBotWork) {
-      return filesForViewer(tenant, principalId, ownScopeBotWork === true, opts, inScope);
+    listFilesForViewer(tenant, principalId, opts, inScope, ownScopeBotWork, capability) {
+      return filesForViewer(tenant, principalId, ownScopeBotWork === true, opts, inScope, capability);
     },
 
     async uploadFileForViewer(tenant, principalId, input) {
@@ -624,23 +690,74 @@ export function createSessionMethods(
       return toFileItem(artifact);
     },
 
-    async fileForViewer(tenant, id, principalId, ownScopeBotWork) {
-      const art = await fileArtifactForViewer(tenant, id, principalId, ownScopeBotWork);
+    async fileForViewer(tenant, id, principalId, ownScopeBotWork, capability) {
+      const art = await fileArtifactForViewer(tenant, id, principalId, ownScopeBotWork, capability);
       return art ? toFileItem(art) : null;
     },
 
-    async openFileForViewer(tenant, id, principalId, ownScopeBotWork, pickRange) {
-      const art = await fileArtifactForViewer(tenant, id, principalId, ownScopeBotWork);
-      if (!art) return null;
-      const range = pickRange?.(art.sizeBytes);
-      const opened = await deps.files.open(id, range);
-      if (!opened) return null;
-      return {
-        name: art.name,
-        mimetype: art.mimetype,
-        sizeBytes: opened.sizeBytes,
-        stream: opened.stream,
-        ...(range ? { range } : {}),
+    openFileForViewer(tenant, id, principalId, ownScopeBotWork, pickRange, capability) {
+      return this.fileOpenerForViewer(tenant, principalId, ownScopeBotWork, capability)(id, pickRange);
+    },
+
+    fileOpenerForViewer(tenant, principalId, ownScopeBotWork, capability, preloadIds) {
+      const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(capability, principalId);
+      const orgScope = scopeId("org", orgIdOf());
+      const batchSet = new Set(preloadIds);
+      const batchIds = [...batchSet];
+      let roomAuthorized: Promise<boolean> | undefined;
+      let resolvedRoomAudience: Promise<{ internalRoom: boolean; audienceSets: Set<ScopeId>[] }> | undefined;
+      let myScopes: Promise<ScopeId[]> | undefined;
+      let preloaded: Promise<{ artifacts: Map<string, FileArtifact>; grants: Map<string, Grant[]> }> | undefined;
+      const getRoomAudience = () =>
+        (resolvedRoomAudience ??= roomAudience(capability!, roomScope!, internalRoom, ownScopeBotWork));
+      const grantKey = (ownerScopeId: ScopeId, ref: string) => `${ownerScopeId}\n${ref}`;
+      const loadBatch = () =>
+        (preloaded ??= (async () => {
+          const [rows, resolved] = await Promise.all([
+            deps.files.getMany
+              ? deps.files.getMany(batchIds)
+              : Promise.all(batchIds.map((fileId) => deps.files.get(fileId))).then((list) =>
+                  list.filter((row): row is FileArtifact => row !== null),
+                ),
+            !inOwnPrivate && roomScope ? getRoomAudience() : Promise.resolve(null),
+          ]);
+          const artifacts = new Map(rows.map((row) => [row.id, row]));
+          const grantResources = rows
+            .filter(
+              (row) =>
+                loadsScopeContext(principalId, row.ownerScopeId, ownScopeBotWork) &&
+                (inOwnPrivate ||
+                  (row.ownerScopeId !== roomScope && !(resolved?.internalRoom && row.ownerScopeId === orgScope))),
+            )
+            .map((row) => ({ ownerScopeId: row.ownerScopeId, ref: row.id }));
+          const allGrants = grantResources.length ? await deps.acl.find(tenant, { resources: grantResources }) : [];
+          const grants = new Map<string, Grant[]>();
+          for (const grant of allGrants) {
+            const key = grantKey(grant.ownerScopeId, grant.ref);
+            const list = grants.get(key);
+            if (list) list.push(grant);
+            else grants.set(key, [grant]);
+          }
+          return { artifacts, grants };
+        })());
+      return async (id, pickRange) => {
+        const batch = (preloadIds?.length ?? 0) > 1 && batchSet.has(id);
+        const art = await fileArtifactForViewer(tenant, id, principalId, ownScopeBotWork, capability, {
+          ...(!inOwnPrivate && roomScope
+            ? {
+                roomAuthorized: () => (roomAuthorized ??= authorizesAudienceScope(capability!, roomScope)),
+                roomAudience: getRoomAudience,
+              }
+            : {}),
+          myScopes: () => (myScopes ??= currentResourceScopesForViewer(principalId, ownScopeBotWork)),
+          ...(batch
+            ? {
+                artifact: async (fileId) => (await loadBatch()).artifacts.get(fileId) ?? null,
+                grants: async (file) => (await loadBatch()).grants.get(grantKey(file.ownerScopeId, file.id)) ?? [],
+              }
+            : {}),
+        });
+        return art ? openArtifact(art, pickRange) : null;
       };
     },
 
@@ -1093,10 +1210,19 @@ export function createSessionMethods(
       return authorizesCapabilityScope(claims);
     },
 
+    async authorizesAudienceScope(capability, roomScope) {
+      return authorizesAudienceScope(capability, roomScope);
+    },
+
     async updateSession(sessionId, viewer, patch) {
       const principalId = viewer.actorId;
+      const audience = await sessionAudienceFor(viewer);
+      if (!audience) return null;
+      if (audience.onlySessionId && sessionId !== audience.onlySessionId) return null;
       const session = await sessionForViewer(sessionId, principalId);
-      if (!session || !sessionVisibleTo(viewer, session)) return null;
+      if (!session || !sessionVisibleTo(viewer, session) || isPrivateWebRoomSession(session, viewer, audience))
+        return null;
+      if (!audience.inOwnPrivate && session.scopeId !== audience.roomScope) return null;
       await deps.sessions.updateParticipantView(sessionId, principalId, patch);
       const updated = await sessionForViewer(sessionId, principalId);
       return updated && { ...withoutStoredFacts(updated), canContinue: await canContinueOnWeb(principalId, updated) };
@@ -1422,6 +1548,10 @@ export function createSessionMethods(
 
     belongsToScope(principalId, scope) {
       return principalCanAccessCurrentScope(principalId, scope);
+    },
+
+    belongsToScopes(tenant, principalId, scopes) {
+      return belongsToScopes(tenant, principalId, scopes);
     },
 
     async isOrgAdmin(principalId) {

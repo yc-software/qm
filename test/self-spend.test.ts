@@ -249,6 +249,7 @@ test("self spend: capability token binds actor, defaults window, scopes shared r
             {
               actorId: "alice",
               exp: Date.now() + CAPABILITY_TTL_MS,
+              internalAudience: true,
               personAuthority: true,
               origin: "cron" as const,
               ...claims,

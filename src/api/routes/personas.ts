@@ -349,13 +349,11 @@ async function putPersonaSlack(ctx: ApiCtx): Promise<void> {
   const body = isObj(ctx.body) ? ctx.body : {};
   const botToken = typeof body.botToken === "string" ? body.botToken : "";
   const signingSecret = typeof body.signingSecret === "string" ? body.signingSecret : "";
-  const appId = typeof body.appId === "string" ? body.appId : undefined;
   try {
     const status = await ctx.deps.slackInstallation.attachHttpApp({
       personaId: persona.id,
       botToken,
       signingSecret,
-      ...(appId ? { appId } : {}),
       updatedBy: principalId,
     });
     audit(ctx, {

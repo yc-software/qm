@@ -218,6 +218,8 @@ export type VisibleCron = Cron & { scopeName?: string; copies?: CronCopy[]; shar
 
 export type CronEditor = Pick<CapabilityClaims, "actorId" | "runId" | "botActor">;
 
+export type SessionViewer = Pick<CapabilityClaims, "actorId" | "botActor"> | CapabilityClaims;
+
 export type ProjectView = Project & {
   scopeId: ScopeId;
   members: Array<{ principalId: string; displayName: string; avatarUrl?: string; viaChannel?: boolean }>;
@@ -377,7 +379,7 @@ export interface App {
   ): Promise<{ session: Session; items: TranscriptItem[]; earlierItems?: number; pins?: SessionPinView[] } | null>;
   getSessionForViewer(
     sessionId: string,
-    viewer: Pick<CapabilityClaims, "actorId" | "botActor"> & { fireScope?: "accessible" | "none" | ScopeId },
+    viewer: SessionViewer,
     window?: TranscriptWindow,
   ): Promise<{
     session: Session;
@@ -397,7 +399,7 @@ export interface App {
   ): Promise<PinItemResult>;
   listConversationPins(threadRef: string, reader: string): Promise<SessionPinView[] | null>;
   unpinConversationItem(threadRef: string, pinId: string): Promise<boolean | null>;
-  listSessions(viewer: Pick<CapabilityClaims, "actorId" | "botActor">): Promise<Session[]>;
+  listSessions(viewer: SessionViewer): Promise<Session[]>;
   listSessionPage(principalId: string, query: SessionPageQuery): Promise<SessionPageResult>;
   sideChats(principalId: string, sessionId: string): Promise<Session[] | null>;
   expandSideChat(principalId: string, sessionId: string): Promise<Session | null>;
@@ -432,7 +434,7 @@ export interface App {
   setProjectIcon(id: string, principalId: string, icon: ProjectIcon | null): Promise<ProjectViewMutation>;
   updateSession(
     sessionId: string,
-    viewer: Pick<CapabilityClaims, "actorId" | "botActor">,
+    viewer: SessionViewer,
     patch: {
       title?: string | null;
       archived?: boolean;
@@ -481,6 +483,7 @@ export interface App {
     opts?: ListOwnedOptions,
     inScope?: ScopeId,
     ownScopeBotWork?: boolean,
+    capability?: CapabilityClaims | null,
   ): Promise<FileListPage>;
   uploadFileForViewer(
     tenant: Tenant,
@@ -504,11 +507,13 @@ export interface App {
   isOpenScopeMember(principalId: string, scope: ScopeId): Promise<boolean>;
   membershipControlsScope(scope: ScopeId): Promise<boolean>;
   authorizesCapabilityScope(claims: ScopeAuthorizationClaims): Promise<boolean>;
+  authorizesAudienceScope(capability: CapabilityClaims, roomScope: ScopeId): Promise<boolean>;
   fileForViewer(
     tenant: Tenant,
     id: string,
     principalId: string,
     ownScopeBotWork: boolean,
+    capability?: CapabilityClaims | null,
   ): Promise<FileListItem | null>;
   openFileForViewer(
     tenant: Tenant,
@@ -516,7 +521,15 @@ export interface App {
     principalId: string,
     ownScopeBotWork: boolean,
     range?: (sizeBytes: number) => ByteRange | undefined,
+    capability?: CapabilityClaims | null,
   ): Promise<OpenedFile | null>;
+  fileOpenerForViewer(
+    tenant: Tenant,
+    principalId: string,
+    ownScopeBotWork: boolean,
+    capability?: CapabilityClaims | null,
+    preloadIds?: readonly string[],
+  ): (id: string, range?: (sizeBytes: number) => ByteRange | undefined) => Promise<OpenedFile | null>;
   grant(tenant: Tenant, g: Grant, opts?: { notify?: boolean }): Promise<void>;
   revokeGrant(
     tenant: Tenant,
@@ -528,6 +541,7 @@ export interface App {
   grantees(tenant: Tenant, ownerScopeId: ScopeId, ref: string): Promise<ShareAccess[]>;
   promoteSkill(id: string, targetScopeId: ScopeId, actorId: string, personAuthority: boolean): Promise<Skill>;
   belongsToScope(principalId: string, scope: ScopeId): Promise<boolean>;
+  belongsToScopes(tenant: Tenant, principalId: string, scopes: readonly ScopeId[]): Promise<Map<ScopeId, boolean>>;
   isOrgAdmin(principalId: string): Promise<boolean>;
   canManageArtifactHome(homeScopeId: ScopeId, createdBy: string, principalId: string): Promise<boolean>;
   artifactGrantPermission(ownerScopeId: ScopeId, ref: string, principalId: string): Promise<Permission | null>;

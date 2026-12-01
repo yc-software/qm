@@ -142,8 +142,7 @@ const FAMILIES: AgentApiFamily[] = [
       {
         method: "PUT",
         path: "/v1/personas/:id/slack",
-        summary:
-          "{botToken,signingSecret,appId?} attaches an existing Slack app to this persona (org admin or persona owner)",
+        summary: "{botToken,signingSecret} attaches an existing Slack app to this persona (org admin or persona owner)",
       },
       {
         method: "DELETE",
@@ -430,7 +429,7 @@ const FAMILIES: AgentApiFamily[] = [
     ],
   },
   {
-    when: (v) => carriesPersonAuthority(v.claims),
+    when: (v) => carriesPersonAuthority(v.claims) && selfReadAudience(v.claims, v.claims.actorId).inOwnPrivate,
     routes: [
       {
         method: "DELETE",

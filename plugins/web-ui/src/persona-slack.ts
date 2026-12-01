@@ -140,14 +140,13 @@ export function personaSlackSection(
     const form = e.currentTarget as HTMLFormElement;
     const botToken = ((form.elements.namedItem("botToken") as HTMLInputElement | null)?.value ?? "").trim();
     const signingSecret = ((form.elements.namedItem("signingSecret") as HTMLInputElement | null)?.value ?? "").trim();
-    const appId = ((form.elements.namedItem("appId") as HTMLInputElement | null)?.value ?? "").trim();
     current.busy = true;
     current.error = "";
     redraw();
     try {
       current.status = await api<PersonaSlackStatus>(`/api/personas/${encodeURIComponent(personaId)}/slack`, {
         method: "PUT",
-        body: JSON.stringify({ botToken, signingSecret, ...(appId ? { appId } : {}) }),
+        body: JSON.stringify({ botToken, signingSecret }),
       });
       current.showSetup = false;
       current.showManual = false;
@@ -302,10 +301,6 @@ export function personaSlackSection(
                       <label>
                         Signing Secret
                         <input name="signingSecret" type="password" autocomplete="off" required />
-                      </label>
-                      <label>
-                        App ID <span class="hint">(optional)</span>
-                        <input name="appId" autocomplete="off" placeholder="A0…" />
                       </label>
                       <div class="actions">
                         <button class="btn small" type="submit" ?disabled=${current.busy}>Connect app</button>
