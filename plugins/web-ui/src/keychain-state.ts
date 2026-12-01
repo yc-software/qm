@@ -22,13 +22,13 @@ export interface KeychainCredential {
   createdAt?: number;
 }
 
-export interface KeychainConnectorCredential {
+interface KeychainConnectorCredential {
   credentialId: string;
   host: string;
   accountType?: string;
 }
 
-export interface KeychainGrant {
+interface KeychainGrant {
   id: string;
   credentialId: string;
   audienceScopeId: string;
@@ -38,7 +38,7 @@ export interface KeychainGrant {
   expiresAt?: number;
 }
 
-export interface KeychainAsk {
+interface KeychainAsk {
   id: string;
   credentialId: string;
   requesterScopeId: string;
@@ -72,7 +72,7 @@ export interface KeychainRequest {
   expiresAt: number;
 }
 
-export type KeychainItemState = "reconnect" | "expired" | "connected" | "stored" | "available";
+type KeychainItemState = "reconnect" | "expired" | "connected" | "stored" | "available";
 
 export interface KeychainItem {
   id: string;
@@ -191,7 +191,7 @@ export function connectorName(id: string, provider?: KeychainProvider): string {
   return CONNECTOR_LABELS[id]?.name ?? provider?.mcpLabel ?? id;
 }
 
-export function scopeLabel(scope: string, names: Record<string, string>): string {
+function scopeLabel(scope: string, names: Record<string, string>): string {
   const resolved = names[scope];
   if (resolved) return resolved;
   const [kind, ...rest] = scope.split(":");
