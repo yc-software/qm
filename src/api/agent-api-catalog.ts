@@ -38,7 +38,7 @@ const GRANT_ROUTES: AgentApiRoute[] = [
     method: "DELETE",
     path: "/v1/admin/grants/:principalId?scope=&role=",
     summary:
-      "revoke an admin role; an owner cannot revoke org_admin. Raises an approval card. A person can hold several roles, so to change one grant the new role first, then revoke the old",
+      "revoke an admin role; an owner cannot revoke org_admin. Raises an approval card. A person can hold several roles: to change one, grant the new role, and request the revoke only once that card is approved",
   },
 ];
 

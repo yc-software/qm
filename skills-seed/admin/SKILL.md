@@ -265,9 +265,10 @@ answers `202 approval_required` and sends the admin a card naming the exact chan
 approving it runs that request, so don't retry it.
 
 Only an org admin grants or revokes `org_admin` and grants `developer`. The last org admin
-cannot be revoked. A person can hold several roles and the strongest one applies, so to
-move someone between roles grant the new one first, then revoke the old one. Say who and
-which role before each call, and report what changed once the card is approved.
+cannot be revoked. A person can hold several roles and the strongest one applies. To move
+someone between roles, grant the new one, and request the revoke only once that card is
+approved: cards approved together can run in either order. Say who and which role before
+each call, and report what changed once the card is approved.
 
 ## Offboarding a user
 
@@ -341,9 +342,9 @@ run with that person's standing, not the original admin's.
   them at the dashboard.
 - `409 that address already belongs to a member of the org …` — org email domain, Slack
   directory, sign-in allow-list, or someone who has already used the agent. They are not
-  external; to promote them, point the admin at Grant org admin in the dashboard and
-  tell them to enter the email as the principal ID. The person need not appear in Users first.
-- `409 that address holds an org admin grant of its own …` — the admin manages that grant
-  under Admins in the dashboard first.
+  external; to promote them, grant the role with the email as the principal ID (see
+  [Admin grants](#admin-grants-promote--revoke)). The person need not appear in Users first.
+- `409 that address holds an org admin grant of its own …` — revoke that grant first
+  (see [Admin grants](#admin-grants-promote--revoke)).
 - `403 capability token not valid for this route` — this core predates agent admin
   access; the user must use the admin dashboard.
