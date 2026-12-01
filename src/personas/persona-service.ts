@@ -19,6 +19,7 @@ import {
   type PersonaVersionPage,
 } from "./persona-store.ts";
 import { ambientTenant, type Tenant } from "../tenants/context.ts";
+import { resolveBranding } from "../resolution/branding.ts";
 import { MAX_BRIEF_CHARS, suggestPersona, type PersonaSuggestion, type SuggestModel } from "./persona-suggest.ts";
 
 const personaScope = (id: string): ScopeId => scopeId("persona", id);
@@ -130,7 +131,7 @@ export function createPersonaService(deps: {
   isActive: (principalId: string) => boolean;
   memberOf: (principalId: string, scopes: readonly ScopeId[]) => Promise<readonly ScopeId[]>;
   keychain?: Pick<Keychain, "grantsForScope" | "createGrant" | "revokeGrant">;
-  config?: Pick<ScopedConfigStore, "getRuntimeSelectionDurable">;
+  config?: Pick<ScopedConfigStore, "getRuntimeSelectionDurable" | "getBrandingDurable">;
   suggestModel?: SuggestModel;
 }): PersonaService {
   const { store } = deps;
@@ -244,7 +245,18 @@ export function createPersonaService(deps: {
       if (typeof brief !== "string" || !brief.trim()) return { status: "invalid", message: "brief required" };
       if (brief.length > MAX_BRIEF_CHARS)
         return { status: "invalid", message: `brief must be at most ${MAX_BRIEF_CHARS} characters` };
-      return { status: "ok", value: await suggestPersona(deps.suggestModel, brief.trim()) };
+      const [bots, branding] = await Promise.all([
+        store.listFor(await granteeScopes(principalId)),
+        resolveBranding(deps.config, deps.orgScope),
+      ]);
+      return {
+        status: "ok",
+        value: await suggestPersona(deps.suggestModel, brief.trim(), {
+          ...(branding.orgName ? { orgName: branding.orgName } : {}),
+          ...(branding.selfLabel ? { assistantName: branding.selfLabel } : {}),
+          botNames: bots.map((bot) => bot.name),
+        }),
+      };
     },
     async fillMissingIcons() {
       let filled = 0;
