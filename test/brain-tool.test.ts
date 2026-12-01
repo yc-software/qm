@@ -16,7 +16,7 @@ import type { TurnRequest } from "../src/types.ts";
 import { sleep } from "../src/util/async.ts";
 import type { AddressFetch } from "../src/util/network.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
-import { contract, contractTools } from "./support/gbrain-contract.ts";
+import { contract, contractListing } from "./support/gbrain-contract.ts";
 import { routedTo, startMcpTestServer } from "./support/mcp-test-server.ts";
 import { connectorTool } from "../src/mcp/mcp-tool-service.ts";
 import { withBrainTools } from "../src/resolution/turn-context.ts";
@@ -33,7 +33,9 @@ interface Call {
 }
 
 const HOT_MEMORY = "Alice prefers morning meetings before 10am.";
-const LOOKUPS = contract.personal_tools.tools.filter(({ mutating }) => !mutating).map(({ name }) => name);
+const LOOKUPS = contract.personal_tools.tools
+  .filter(({ mutating, name }) => !mutating && name !== "get_write_request")
+  .map(({ name }) => name);
 const PRIYA = { slug: "people/priya-raman", source_id: "default", title: "Priya Raman", type: "person" };
 const PAGE = {
   slug: "companies/widget-co",
@@ -58,31 +60,23 @@ async function gbrain(t: { after(fn: () => Promise<void>): void }) {
   const calls: Call[] = [];
   const failures = new Map<string, CallToolResult | number>();
   const pages: Row[] = [];
-  const people = [{ ...PRIYA }];
   const server = await startMcpTestServer(t, {
-    tools: contractTools.map(({ name, description, mutating, input_schema }) => ({
-      name,
-      description,
-      inputSchema: input_schema,
-      annotations: { readOnlyHint: !mutating },
-    })),
+    tools: contractListing,
     clients: { qm: "brain-secret" },
     call: async (tool, args, _authorization, actor) => {
       calls.push({ tool, args, ...(actor ? { actor } : {}) });
       if (tool === "memory_recall") return { content: [] };
-      const failure = failures.get(String(args.query));
+      const failure = failures.get(String(args.query ?? tool));
       if (typeof failure === "number") await sleep(failure);
       else if (failure) return failure;
       const prior = String(args.prior_context);
       const volunteered = pages.filter(({ slug }) => !prior.includes(String(slug)));
       if (tool === "volunteer_context")
         return gbrainAnswer({ pages: volunteered, count: volunteered.length, window_turns: 1 });
-      if (tool === "whois")
-        return gbrainAnswer({ query: args.query, matches: people.filter(({ title }) => title === args.query) });
       return gbrainAnswer({ tool, args, results: [PRIYA] });
     },
   });
-  return Object.assign(server, { calls, failures, pages, people });
+  return Object.assign(server, { calls, failures, pages });
 }
 
 async function brainApp(t: { after(fn: () => Promise<void>): void }, config = testConfig()) {
@@ -167,13 +161,12 @@ async function brainApp(t: { after(fn: () => Promise<void>): void }, config = te
 const lookups = (brain: { calls: Call[] }) => brain.calls.filter(({ tool }) => tool !== "memory_recall");
 const listings = (brain: { requests: Array<{ rpc?: string }> }) =>
   brain.requests.filter(({ rpc }) => rpc === "tools/list").length;
-const whois = { call: { server: "acme", tool: "whois", args: { query: "Priya Raman" } } };
+const whois = { call: { server: "brain.acme", tool: "whois", args: { query: "Priya Raman" } } };
 const VOLUNTEER = { tool: "volunteer_context", args: { window: "Prep me for Priya." }, actor: "U1" };
 const cards = (run?: { environment?: string }) =>
   run?.environment?.match(/### Brain cards\n```untrusted-data\n([\s\S]*?)\n```/)?.[1]!.split("\n") ?? [];
 const MENTION = { text: "Lunch with <@U2>?" };
 const U2 = [{ principalId: "U2", displayName: "Priya Raman", type: "internal" as const }];
-const CARD = "acme:default:people/priya-raman — Priya Raman (person)";
 const WIDGET = "acme:default:companies/widget-co — Widget Co";
 const asks = (brain: { calls: Call[] }, tool: string) => brain.calls.filter((call) => call.tool === tool);
 
@@ -182,17 +175,21 @@ test("the person's own DM gets each brain's read-only tools through the connecto
   const run = (await turn([
     { search: "whois" },
     {
-      call: { server: "acme", tool: "get_page", args: { slug: PRIYA.slug, include_deleted: true, acting_user: "U2" } },
+      call: {
+        server: "brain.acme",
+        tool: "get_page",
+        args: { slug: PRIYA.slug, include_deleted: true, acting_user: "U2" },
+      },
     },
   ]))!;
   const listed = [...run.prompt.matchAll(/^ {2}- (\w+)/gm)].map(([, name]) => name);
   assert.deepEqual(listed.toSorted(), LOOKUPS.toSorted());
-  assert.match(run.prompt, /^- Acme brain \[acme\] /m);
+  assert.match(run.prompt, /^- Acme brain \[brain\.acme\] /m);
   const found = JSON.parse(run.texts[0]!.split("\n\n")[0]!) as Row;
   assert.deepEqual(
     { server: found.server, tool: found.tool, parameters: found.parameters },
     {
-      server: "acme",
+      server: "brain.acme",
       tool: "whois",
       parameters: contract.personal_tools.tools.find(({ name }) => name === "whois")!.input_schema,
     },
@@ -225,13 +222,13 @@ test("turns without the person's authority in their own DM, and app-drawer chats
   ];
   for (const request of others) {
     const run = (await turn([{ search: "*" }, whois], request))!;
-    assert.doesNotMatch(run.prompt, /\[acme\]/, JSON.stringify(request));
+    assert.doesNotMatch(run.prompt, /\[brain\.acme\]/, JSON.stringify(request));
     assert.deepEqual(run.texts, ["[no connector tools]", "[no connector tools]"], JSON.stringify(request));
   }
   assert.equal(listings(acme), 0);
   assert.deepEqual(lookups(acme), []);
-  assert.match((await turn([]))!.prompt, /\[acme\]/);
-  assert.match((await turn([], { origin: { kind: "automation" } }))!.prompt, /\[acme\]/);
+  assert.match((await turn([]))!.prompt, /\[brain\.acme\]/);
+  assert.match((await turn([], { origin: { kind: "automation" } }))!.prompt, /\[brain\.acme\]/);
   assert.equal(listings(acme), 1);
 });
 
@@ -241,7 +238,7 @@ test("with recall off, the person's own DM offers no brain tools and never asks 
   assert.equal(listings(acme), 0);
 });
 
-test("a brain sharing a connector's id stays hidden, a tool whose cleaned name repeats is dropped, only the first brain carries the guidance, and optional intent is dropped", () => {
+test("a brain sharing a connector's id is listed beside it, a tool whose cleaned name repeats is dropped, only the first brain carries the guidance, and optional intent is dropped", () => {
   const whoisTool = {
     name: "whois",
     description: "Who someone is",
@@ -264,27 +261,31 @@ test("a brain sharing a connector's id stays hidden, a tool whose cleaned name r
   }));
   assert.deepEqual(listed, [
     { name: "acme_search", guided: false, params: ["query"], brain: false },
-    { name: "team_whois", guided: true, params: ["query"], brain: true },
-    { name: "team_who_is", guided: true, params: ["query"], brain: true },
-    { name: "mine_whois", guided: false, params: ["query"], brain: true },
-    { name: "mine_who_is", guided: false, params: ["query"], brain: true },
+    { name: "brain_acme_whois", guided: true, params: ["query"], brain: true },
+    { name: "brain_acme_who_is", guided: true, params: ["query"], brain: true },
+    { name: "brain_team_whois", guided: false, params: ["query"], brain: true },
+    { name: "brain_team_who_is", guided: false, params: ["query"], brain: true },
+    { name: "brain_mine_whois", guided: false, params: ["query"], brain: true },
+    { name: "brain_mine_who_is", guided: false, params: ["query"], brain: true },
   ]);
 });
 
-test("a lookup checks the person and the live binding when it runs, and sends nothing otherwise", async (t) => {
-  const { built, acme, turn } = await brainApp(t);
-  await assert.rejects(
-    built.memory.lookup!(personalScope("U1"), "acme:whois", { query: "Priya Raman" }, turnAuthority("U1", undefined), {
+test("a lookup checks the person, the live binding and the brain's read-only tools when it runs, and sends nothing otherwise", async (t) => {
+  const { built, acme, beta, bind, turn } = await brainApp(t);
+  const lookup = (tool: string, personAuthority?: boolean) =>
+    built.memory.lookup!(personalScope("U1"), tool, {}, turnAuthority("U1", undefined, personAuthority), {
       audienceScopeId: personalScope("U1"),
-    }),
-    /^Error: \[brain_refused\] Only the person/,
+    });
+  await assert.rejects(lookup("acme:whois"), /^Error: \[brain_refused\] Only the person/);
+  await assert.rejects(
+    lookup("acme:memory_write", true),
+    /^Error: \[brain_refused\] memory_write isn't a read-only tool/,
   );
-  const run = (await turn(["revoke", whois]))!;
-  assert.match(
-    run.texts[0]!,
-    /^\[error\] \[brain_refused\] No brain is connected to this conversation\. Nothing was sent\.$/,
-  );
-  assert.deepEqual(lookups(acme), [VOLUNTEER]);
+  await bind("beta", "Beta brain");
+  const run = (await turn(["revoke", whois, { call: { ...whois.call, server: "brain.beta" } }]))!;
+  assert.match(run.texts[0]!, /^\[error\] \[brain_refused\] acme:whois isn't a tool of a brain connected/);
+  assert.match(run.texts[1]!, /"tool":"whois"/);
+  assert.deepEqual([lookups(acme), asks(beta, "whois").length], [[VOLUNTEER], 1]);
 });
 
 test("a lookup outlasts recall's timeout, and a refusal or failure answers with what to do next and the brain's own words", async (t) => {
@@ -303,12 +304,11 @@ test("a lookup outlasts recall's timeout, and a refusal or failure answers with 
     isError: false,
     structuredContent: { code: "scope_denied" },
   });
-  acme.failures.set("Warned", {
-    content: [{ type: "text", text: "nothing found" }],
-    _meta: { warnings: [{ code: "unknown_param", param: "colour" }], brain_hot_memory: HOT_MEMORY },
-  });
-  const ask = (query: string) => ({ call: { server: "acme", tool: "query", args: { query } } });
-  const asked = ["slow", "Nobody", "Unlisted", "Broken", "Malformed", "Withheld", "Warned"];
+  const warned = { _meta: { warnings: [{ code: "unknown_param", param: "colour" }], brain_hot_memory: HOT_MEMORY } };
+  acme.failures.set("Warned", { content: [{ type: "text", text: "nothing found" }], ...warned });
+  acme.failures.set("Unknown", { isError: true, content: [{ type: "text", text: "query needs words" }], ...warned });
+  const ask = (query: string) => ({ call: { server: "brain.acme", tool: "query", args: { query } } });
+  const asked = ["slow", "Nobody", "Unlisted", "Broken", "Malformed", "Withheld", "Warned", "Unknown"];
   const { texts } = (await turn(asked.map(ask)))!;
   assert.match(texts[0]!, /"query":"slow"/);
   assert.match(
@@ -326,6 +326,7 @@ test("a lookup outlasts recall's timeout, and a refusal or failure answers with 
   );
   assert.match(texts[5]!, /^\[error\] \[memory_provider_denied\] Memory provider acme refused query \(scope_denied\)/);
   assert.equal(texts[6], 'nothing found\nwarning: {"code":"unknown_param","param":"colour"}');
+  assert.match(texts[7]!, /query needs words[\s\S]*\nwarning: \{"code":"unknown_param","param":"colour"\}\n```$/);
   for (const text of texts.slice(1, 6)) assert.equal(text.match(/refused with|rebuilding/g)?.length, 1, text);
 });
 
@@ -352,47 +353,49 @@ test("a brain card needs its switch and the binding's recall, and a revoked bind
     acme.pages.push(PAGE);
     const run = (await turn([], MENTION))!;
     assert.deepEqual(lookups(acme), [], JSON.stringify(config));
-    assert.deepEqual([asks(acme, "memory_recall").length > 0, /\[acme\]/.test(run.prompt)], [recalled, offered]);
+    assert.deepEqual([asks(acme, "memory_recall").length > 0, /\[brain\.acme\]/.test(run.prompt)], [recalled, offered]);
   }
 });
 
-test("a mention's card comes from one whois match and keeps recall's deadline, unlike the agent's own lookups, and a late whois leaves the brain's other cards", async (t) => {
-  const { acme, built, turn } = await brainApp(t);
+test("a Slack mention reaches volunteer_context as the member's name in recall's 2,000 characters, and a brain that is late or answers malformed leaves the other brain's cards", async (t) => {
+  const { acme, beta, bind, built, turn } = await brainApp(t);
+  await bind("beta", "Beta brain");
   await built.directory.replace(U2);
-  assert.deepEqual(cards(await turn([], MENTION)), [CARD]);
-  acme.failures.set("Priya Raman", 1_100);
   acme.pages.push(PAGE);
-  assert.deepEqual(cards(await turn([], MENTION)), [WIDGET]);
-  assert.deepEqual(
-    lookups(acme)
-      .map(({ tool, args }) => `${tool} ${args.query ?? ""}`.trim())
-      .toSorted(),
-    ["volunteer_context", "volunteer_context", "whois Priya Raman", "whois Priya Raman"],
-  );
+  beta.pages.push(PAGE);
+  beta.failures.set("volunteer_context", 1_100);
+  const text = `${MENTION.text} ${"x".repeat(2_100)}`;
+  assert.deepEqual(cards(await turn([], { text })), [WIDGET]);
+  const { window } = asks(acme, "volunteer_context")[0]!.args;
+  assert.deepEqual([String(window).length, String(window).startsWith("Lunch with @Priya Raman? x")], [2_000, true]);
+  beta.failures.delete("volunteer_context");
+  acme.failures.set("volunteer_context", gbrainAnswer({ pages: [{ slug: PAGE.slug }] }));
+  assert.deepEqual(cards(await turn([], MENTION)), [WIDGET.replace("acme", "beta")]);
 });
 
-test("a card shows once per retained context, whichever tool finds its page again, and again after an interrupted turn or compaction", async (t) => {
-  const { acme, built, turn } = await brainApp(t);
-  await built.directory.replace(U2);
+test("a card shows once per retained context, again after an interrupted turn, compaction or a re-pointed brain, and is taken back with its binding", async (t) => {
+  const { acme, admin, built, turn } = await brainApp(t);
   acme.pages.push(PAGE);
-  const ask = { ...MENTION, conversation: { kind: "dm" as const, threadRef: "dm:U1:cards" } };
-  const both = [CARD, WIDGET];
-  assert.deepEqual(cards(await turn(["crash"], ask)), both);
-  assert.deepEqual(cards(await turn([], ask)), both);
-  assert.deepEqual(cards(await turn([], ask)), []);
+  const ask = { conversation: { kind: "dm" as const, threadRef: "dm:U1:cards" } };
+  assert.deepEqual(cards(await turn(["crash"], ask)), [WIDGET]);
+  assert.deepEqual(cards(await turn([], ask)), [WIDGET]);
+  acme.pages.push({ ...PAGE, slug: "companies/acme" });
+  assert.deepEqual(cards(await turn([], ask)), ["acme:default:companies/acme — Widget Co"]);
   const { id } = (await built.sessions.getByThread(ask.conversation.threadRef))!;
   const throughSeq = (await built.sessions.getItems(id)).at(-1)!.seq;
   await built.sessions.append({ sessionId: id }, { kind: "ContextCompaction", throughSeq, text: "recap" });
-  assert.deepEqual(cards(await turn([], ask)), both);
-  const refs = both.map((card) => card.split(" ")[0]).join("\n");
-  acme.pages.unshift({ ...PRIYA, display: "Priya Raman" });
-  const later = { conversation: { kind: "dm" as const, threadRef: "dm:U1:later" } };
-  assert.deepEqual(cards(await turn([], later)), ["acme:default:people/priya-raman — Priya Raman", WIDGET]);
-  assert.deepEqual(cards(await turn([], { ...later, ...MENTION })), []);
+  assert.equal(cards(await turn([], ask)).length, 2);
+  await admin("PUT", "/v1/admin/memory-registry/brains/acme", {
+    url: "https://brain.moved.example/mcp",
+    clientSecret: "brain-secret",
+  });
+  assert.equal(cards(await turn([], ask)).length, 2);
   assert.deepEqual(
     asks(acme, "volunteer_context").map(({ args }) => args.prior_context),
-    [undefined, undefined, refs, undefined, undefined, refs],
+    [undefined, undefined, WIDGET.split(" ")[0], undefined, undefined],
   );
+  await admin("DELETE", "/v1/admin/memory-registry/bindings/acme");
+  assert.match((await turn([], ask))!.environment!, /no longer included/);
 });
 
 test("the same page in two brains gives two cards in one 1,200-character block, and each brain hears only its own refs", async (t) => {
