@@ -70,5 +70,6 @@ test("a fire whose first message the security screen holds still creates a fire-
     fireAndForget: true,
   });
   assert.equal(held.pendingApprovals?.[0]?.kind, "input");
-  assert.equal((await built.sessions.getByThread(threadRef))?.fireAndForget, true);
+  const [listed] = (await built.sessions.listParticipantPage(user, { limit: 9 })).sessions;
+  assert.equal(listed?.fireAndForget, true, "the held fire is listed in the sidebar");
 });
