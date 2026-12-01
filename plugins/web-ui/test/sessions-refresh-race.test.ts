@@ -279,7 +279,6 @@ test("a stalled refresh can be replaced without old requests trapping later refr
 });
 
 test("background updates refetch the list at most once per two seconds and never for unlisted sessions", async () => {
-  const dom = jsdomGlobals();
   const rows: Record<string, object> = {
     "swarm:worker": { id: "w", threadRef: "swarm:worker", scopeId: "personal:alex", surface: "swarm" },
     "subagent:child": { id: "c", threadRef: "subagent:child", scopeId: "personal:alex", parentSessionId: "a" },
@@ -287,7 +286,7 @@ test("background updates refetch the list at most once per two seconds and never
   };
   let listReads = 0;
   const rowReads: string[] = [];
-  globalThis.fetch = async (input) => {
+  const fetch = async (input: RequestInfo | URL) => {
     const path = String(input);
     if (path === "/api/contexts") return Response.json({ contexts: [] });
     if (path.startsWith("/api/sessions/row?")) {
@@ -303,7 +302,7 @@ test("background updates refetch the list at most once per two seconds and never
   };
   const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
-  const vite = await testViteServer();
+  const { vite, close } = await browserEnv({ dom: { url: "http://localhost/web-ui/" }, fetch });
   try {
     const { refreshSessions, refreshSessionsFor } = await vite.ssrLoadModule("/src/sessions.ts");
     assert.equal(await refreshSessions({ silent: true }), true);
@@ -327,7 +326,6 @@ test("background updates refetch the list at most once per two seconds and never
     assert.equal(listReads, 3, "the burst lands as one trailing refresh");
     assert.ok(rowReads.includes("web:alex:new"), "a thread the list hasn't seen yet is checked before refreshing");
   } finally {
-    await vite.close();
-    dom.window.close();
+    await close();
   }
 });
