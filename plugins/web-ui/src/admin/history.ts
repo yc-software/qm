@@ -145,11 +145,11 @@ export async function mount(page: AdminPage) {
             onChange: (next) => page.go(list({ scope: scopeKind(next) === "org" ? null : next, cron: null })),
             options: html`${page.fullAdmin ? html`<option value=${page.orgScope} ?selected=${orgWide}>All scopes</option>` : nothing}
             ${options.map(
-                (row) =>
-                  html`<option value=${row.scopeId} ?selected=${row.scopeId === page.scope}>
-                    ${shortName(row.scopeId)}
-                  </option>`,
-              )}`,
+              (row) =>
+                html`<option value=${row.scopeId} ?selected=${row.scopeId === page.scope}>
+                  ${shortName(row.scopeId)}
+                </option>`,
+            )}`,
           }),
         });
     const rows = d
