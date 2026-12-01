@@ -280,7 +280,9 @@ test("OAuth status lists a linked per-user MCP sign-in under its display name", 
         providers: Record<string, { connected?: boolean; mcpLabel?: string; available?: boolean }>;
       };
     };
-    assert.equal((await read()).providers.orders, undefined, "unlinked MCP sign-ins stay out of the list");
+    const unlinked = (await read()).providers.orders;
+    assert.equal(unlinked?.connected, false);
+    assert.equal(unlinked?.available, true);
 
     await srv.built.connectorTokens.setConnectorToken("api.orders.example", "U1", {
       accessToken: "orders-token",
