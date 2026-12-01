@@ -6532,6 +6532,15 @@ a.connector-widget:focus-visible {
   background: var(--secondary);
   font-size: var(--font-13);
 }
+.action-notice:has(> .btn) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.action-notice > .btn {
+  flex: none;
+}
 .project-list {
   width: min(960px, 100%);
   margin: 0 auto;
