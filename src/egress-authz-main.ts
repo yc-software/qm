@@ -3,7 +3,13 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { isIP } from "node:net";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { EGRESS_PROXY_AUD, verifyCapabilityToken, type CapabilityClaims } from "./auth/capability-token.ts";
-import { egressDecision, hostMatches, isHostDenied, type EgressVerdict } from "./resolution/egress-policy.ts";
+import {
+  DENY_ALL_EGRESS,
+  egressDecision,
+  hostMatches,
+  isHostDenied,
+  type EgressVerdict,
+} from "./resolution/egress-policy.ts";
 import {
   createEgressAuditSink,
   type EgressAuditRecord,
@@ -21,8 +27,6 @@ import { isNeverAllowedHost, isNeverAllowedIp, isPrivateNetworkIp } from "./util
 import { withTenant } from "./tenants/context.ts";
 
 const OPEN: EgressPolicy = { allowedHosts: [], deniedHosts: [] };
-
-const DENY_ALL: EgressPolicy = { allowedHosts: ["deny.invalid"], deniedHosts: [] };
 
 export function tokenFromRequest(req: IncomingMessage): string | null {
   const raw = req.headers["proxy-authorization"] as string | undefined;
@@ -114,7 +118,7 @@ export function buildEgressAuthzServer(deps: EgressAuthzDeps): Server {
     const token = tokenFromRequest(req);
     const challenge = !token && deps.tokenless !== "open";
     const claims = challenge ? undefined : await claimsFor(token, deps);
-    let policy: EgressPolicy | undefined = DENY_ALL;
+    let policy: EgressPolicy | undefined = DENY_ALL_EGRESS;
     if (claims) policy = claims.egress;
     else if (!token) policy = OPEN;
     const d: { allow: boolean; verdict: EgressVerdict; address?: string } = challenge
