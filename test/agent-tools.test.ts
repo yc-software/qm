@@ -1243,6 +1243,44 @@ test("a surface whose posts are transcript messages records a post's size, runs 
   );
 });
 
+test("finish_silently on a Slack turn leaves mail that arrives with it unread for the next wake", async () => {
+  const emitted: Emitted[] = [];
+  const current = fakeToolContext();
+  let acknowledged = false;
+  current.sessionSyscalls = {
+    open: async () => ({ ok: false, message: "unused" }),
+    write: async () => ({ ok: false, message: "unused" }),
+    read: async () => ({ ok: false, message: "unused" }),
+    receive: async () => [
+      {
+        id: "m1",
+        senderId: "child",
+        recipientId: "parent",
+        actor: { id: "U1", type: "internal" as const },
+        audience: [],
+        text: "child finding",
+        createdAt: 1,
+      },
+    ],
+    acknowledge: async () => {
+      acknowledged = true;
+    },
+  };
+  const ref: ToolContextRef = { current, emit: sink(emitted), scopeLabel: personalScope("U1"), replyOptional: true };
+  const tools = createAgentTools(ref, { surfaceTools: true, surfaceName: "slack" });
+  const res = (await call(
+    tools.find((tool) => tool.name === "finish_silently")!,
+    {},
+  )) as {
+    terminate?: boolean;
+    content: Array<{ text?: string }>;
+  };
+  assert.equal(res.terminate, true);
+  assert.ok(!res.content.some((part) => part.text?.includes("child finding")));
+  assert.ok(!emitted.some((e) => String(e.text).includes("child finding")));
+  assert.equal(acknowledged, false);
+});
+
 test("surface post/edit results carry the delivered ts and the ref they acted on", async () => {
   const emitted: Emitted[] = [];
   const ctx = fakeToolContext();
