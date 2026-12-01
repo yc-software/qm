@@ -543,8 +543,6 @@ function grantLabel(grant: PersonaGrant): string {
   return grant.label ?? granteeLabel(grant.scopeId);
 }
 
-const LAST_OWNER = "The only owner. Make someone else an owner before changing this.";
-
 function flagOffNote(grant: PersonaGrant): string {
   return grant.scopeId.startsWith("personal:")
     ? "Can't use bots until an admin turns on the Bots feature flag for them in Admin → Customize → Feature flags."
@@ -553,32 +551,26 @@ function flagOffNote(grant: PersonaGrant): string {
 
 function accessRowTpl(persona: PersonaDetail, grant: PersonaGrant, lastOwner: boolean): TemplateResult {
   const label = grantLabel(grant);
-  const manage = canSharePersona(persona.role);
-  const blocked = manage && lastOwner ? { disabledHint: LAST_OWNER } : {};
+  const avatarName = isMe(grant) ? appState.me?.displayName || appState.me?.user || label : label;
+  const editable = canSharePersona(persona.role) && !lastOwner;
   return html`<div class="permission-row project-member-row" data-scope=${grant.scopeId}>
     ${
       grant.scopeId.startsWith("org:")
         ? html`<span class="project-member-avatar" aria-hidden="true">${icon(Building2, 16)}</span>`
-        : avatarTpl({ key: grant.scopeId, name: label })
+        : avatarTpl({ key: grant.scopeId, name: avatarName })
     }
     <span class="permission-person-label" dir="auto"
-      >${label}${manage && lastOwner ? html`<small>${LAST_OWNER}</small>` : nothing}${
-        grant.personasEnabled ? nothing : html`<small>${flagOffNote(grant)}</small>`
-      }</span
+      >${label}${grant.personasEnabled ? nothing : html`<small>${flagOffNote(grant)}</small>`}</span
     >
     ${
-      manage
+      editable
         ? html`<fieldset class="permission-control" ?disabled=${busyId !== null}>
             ${menuSelect({
               value: grant.role,
               ariaLabel: `Access for ${label}`,
               options: [
-                ...ROLE_ORDER.map((role) => ({
-                  value: role,
-                  label: ROLE_LABELS[role],
-                  ...(role === "owner" ? {} : blocked),
-                })),
-                { value: "none", label: "Remove access", ...blocked },
+                ...ROLE_ORDER.map((role) => ({ value: role, label: ROLE_LABELS[role] })),
+                { value: "none", label: "Remove access" },
               ],
               onSelect: (value) => void changeRole(persona, grant, value),
             })}
@@ -1026,7 +1018,7 @@ function granteePickerTpl(persona: PersonaDetail, kind: PickerKind): TemplateRes
       <input
         id="persona-grantee-search"
         name="query"
-        type="search"
+        type="text"
         autocomplete="off"
         placeholder=${kind === "people" ? "Search by name or handle" : "Search channels you're in"}
         .value=${live(current.query)}
