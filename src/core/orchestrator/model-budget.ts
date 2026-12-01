@@ -10,14 +10,14 @@ import { modelBudgetMessage } from "../turn-error.ts";
 import type { OrchestratorDeps } from "./types.ts";
 
 export async function handleModelBudgetCap(
-  deps: Pick<OrchestratorDeps, "admin" | "deliveries" | "publicWebUrl" | "userModelCredentials">,
+  deps: Pick<OrchestratorDeps, "admin" | "deliveries" | "chatWebUrl" | "userModelCredentials">,
   tenant: Tenant,
   conversation: Pick<Conversation, "kind">,
   actor: Principal,
   external: boolean,
 ): Promise<string> {
-  const providersUrl = deps.publicWebUrl ? adminProvidersUrl(deps.publicWebUrl) : undefined;
-  const settingsUrl = deps.publicWebUrl ? personalSettingsUrl(deps.publicWebUrl) : undefined;
+  const providersUrl = deps.chatWebUrl ? adminProvidersUrl(deps.chatWebUrl) : undefined;
+  const settingsUrl = deps.chatWebUrl ? personalSettingsUrl(deps.chatWebUrl) : undefined;
   const internalMember = !external && actor.type === "internal";
   const inDm = conversation.kind === "dm";
 

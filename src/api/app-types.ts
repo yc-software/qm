@@ -805,6 +805,7 @@ export interface AppDeps {
   identity: IdentityService;
   users: UserStore;
   publicWebUrl?: string;
+  chatWebUrl?: string;
   inviteMailer: Mailer | undefined;
   sessions: SessionStore;
   orchestrator: Orchestrator;

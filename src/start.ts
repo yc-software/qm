@@ -214,6 +214,7 @@ export async function startQm(
             personaId,
             coreSingleton: false,
             ...(env.PUBLIC_WEB_URL ? { webUiPublicUrl: env.PUBLIC_WEB_URL } : {}),
+            ...(config.chatWebUrl ? { chatWebUrl: config.chatWebUrl } : {}),
             receiverFactory: (staging) => built.slackInstallation.receiver(personaId, app.signingSecret!, staging),
           },
           built.slackCore,

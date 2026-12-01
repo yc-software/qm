@@ -10,6 +10,7 @@ import {
   CONFIG_DEFAULTS,
 } from "../src/config.ts";
 import { boolEnv, numEnv } from "../src/util/env.ts";
+import { slackAccountConfigsFromEnv, slackPluginConfigFromEnv } from "../src/slack/config.ts";
 import { withoutTenant } from "../src/tenants/context.ts";
 import { enabledSandboxBackends } from "../src/sandbox/sandbox-settings.ts";
 
@@ -266,6 +267,20 @@ test("every boolean knob accepts the shared vocabulary (off means off)", () => {
 
   const unset = loadConfig({});
   assert.equal(unset.captureLlmRequests, true, "capture defaults on");
+});
+
+test("CHAT_WEB_LINKS=off keeps QM web links out of chat while the web app keeps its URL", () => {
+  const web = "https://qm.example.com";
+  const env = { PUBLIC_WEB_URL: web, SLACK_BOT_TOKEN: "xoxb-1", SLACK_APP_TOKEN: "xapp-1" };
+  const accounts = JSON.stringify([{ id: "extra", botToken: "xoxb-2", appToken: "xapp-2" }]);
+  assert.equal(loadConfig(env).chatWebUrl, web);
+  assert.equal(slackPluginConfigFromEnv(env)?.chatWebUrl, web);
+  const off = { ...env, CHAT_WEB_LINKS: "off", SLACK_ACCOUNTS: accounts };
+  assert.equal(loadConfig(off).publicWebUrl, web);
+  assert.equal(loadConfig(off).chatWebUrl, undefined);
+  assert.equal(slackPluginConfigFromEnv(off)?.webUiPublicUrl, web);
+  assert.equal(slackPluginConfigFromEnv(off)?.chatWebUrl, undefined);
+  assert.equal(slackAccountConfigsFromEnv(off)[0]?.chatWebUrl, undefined);
 });
 
 test("numEnv: empty and non-numeric values fall back instead of poisoning config with NaN", () => {

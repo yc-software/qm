@@ -25,7 +25,7 @@ const userCreds = {} as NonNullable<Parameters<typeof handleModelBudgetCap>[0]["
 test("cap hit in DM tailors copy for admin vs member, notifies admins once per day, and shields external audiences", () =>
   withTenant(TEST_TENANT, async (tenant) => {
     const deliveries = createDeliveryStore();
-    const deps = { admin: fakeAdmin, deliveries, publicWebUrl: URL, userModelCredentials: userCreds };
+    const deps = { admin: fakeAdmin, deliveries, chatWebUrl: URL, userModelCredentials: userCreds };
 
     const adminMsg = await handleModelBudgetCap(deps, tenant, { kind: "dm" }, admin1, false);
     assert.match(adminMsg, /https:\/\/qm\.example\.com\/settings\/onboarding/);

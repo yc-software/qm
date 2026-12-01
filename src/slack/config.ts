@@ -4,6 +4,7 @@ import type { EnvelopeStaging } from "./envelope-staging.ts";
 import { botIdentityFromEnv } from "./delivery.ts";
 import { normalizeAllowFrom, parseAllowFrom } from "./allow-from.ts";
 import { trimTrailing, trimTrailingSlashes } from "../util/text.ts";
+import { chatWebUrl } from "../util/env.ts";
 import { errMessage } from "../util/errors.ts";
 
 export const NO_RETRY = { retryConfig: { retries: 0 } } as const;
@@ -38,6 +39,7 @@ export interface SlackPluginConfig {
   userToken?: string;
   copilotBotToken?: string;
   webUiPublicUrl?: string;
+  chatWebUrl?: string;
   identityEmail?: string;
   logLevel?: string;
   userSnapshotTtlMs?: number;
@@ -96,6 +98,7 @@ export function slackPluginConfigFromEnv(
     ...opt("userToken", env.SLACK_USER_TOKEN),
     ...opt("copilotBotToken", env.SLACK_COPILOT_BOT_TOKEN),
     ...opt("webUiPublicUrl", env.PUBLIC_WEB_URL),
+    ...opt("chatWebUrl", chatWebUrl(env)),
     ...opt("sharedServiceUrl", env.QM_SLACK_SERVICE_URL),
     ...opt("identityEmail", env.SLACK_IDENTITY_EMAIL),
     ...(() => {
@@ -156,6 +159,7 @@ export function slackAccountConfigsFromEnv(env: Record<string, string | undefine
       SLACK_LOG_LEVEL: env.SLACK_LOG_LEVEL,
       SLACK_HISTORY_LIMIT: env.SLACK_HISTORY_LIMIT,
       PUBLIC_WEB_URL: env.PUBLIC_WEB_URL,
+      CHAT_WEB_LINKS: env.CHAT_WEB_LINKS,
       QM_SLACK_SERVICE_URL: env.QM_SLACK_SERVICE_URL,
     };
     const config = slackPluginConfigFromEnv(accountEnv);

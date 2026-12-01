@@ -412,7 +412,9 @@ async function fixture(
         ...(options.denyMessage ? { denyMessage: options.denyMessage } : {}),
         ...(options.coreSingleton === undefined ? {} : { coreSingleton: options.coreSingleton }),
         ...(options.externalAccess ? { externalAccess: options.externalAccess } : {}),
-        ...(options.webUiPublicUrl ? { webUiPublicUrl: options.webUiPublicUrl } : {}),
+        ...(options.webUiPublicUrl
+          ? { webUiPublicUrl: options.webUiPublicUrl, chatWebUrl: options.webUiPublicUrl }
+          : {}),
       },
       core,
       TENANT,
