@@ -1,4 +1,5 @@
 import { desktopTurnId, webClientSurface } from "./desktop-computer.ts";
+import { appPageTurnFields } from "./app-page.ts";
 import { CLIENT_SURFACE_HEADER } from "../../chassis/src/client-surface.ts";
 import { reportHandledError, reportRequestTiming, stopBrowserErrors } from "./browser-errors.ts";
 import { captureMessage, stopAnalytics } from "./product-analytics.ts";
@@ -26,6 +27,7 @@ import { base64ToBytes } from "./paste-text.ts";
 import { SIGNIN_REQUIRED_EVENT, signinRedirect } from "./signin-return.ts";
 import { messageEntrySeqs } from "./message-link.ts";
 import type { GoalStripState } from "./goal-strip.ts";
+import type { ComposerSubmission } from "./composer.ts";
 import {
   activityCreatedAt,
   activityItems,
@@ -177,6 +179,7 @@ export interface CoreSession {
   workingSince?: number;
   purpose?: string;
   personaId?: string;
+  fireAndForget?: boolean;
 }
 
 export interface SessionPageQuery {
@@ -1147,7 +1150,7 @@ export async function queueTurn(
     {
       method: "POST",
       body: JSON.stringify({
-        ...turnRequestBody(threadRef, text, agent.state.model, agent, getTurnOptions, { idempotencyKey, attachments }),
+        ...turnRequestBody(threadRef, text, agent.state.model?.id, getTurnOptions, { idempotencyKey, attachments }),
         midTurn,
       }),
     },
@@ -1332,8 +1335,7 @@ export function makeOpenerStreamFn(
 function turnRequestBody(
   threadRef: string,
   text: string,
-  model: Model<Api>,
-  agent: Agent,
+  model: string | undefined,
   getTurnOptions?: () => TurnOptions,
   send: { idempotencyKey?: string; attachments?: CoreAttachment[] } = {},
 ): Record<string, unknown> {
@@ -1345,7 +1347,7 @@ function turnRequestBody(
     desktopClientId: desktopTurnId(),
     text,
     threadRef,
-    ...(thinkingLevel ? { model: model.id, thinkingLevel } : {}),
+    ...(thinkingLevel && model ? { model, thinkingLevel } : {}),
     ...(typeof turnOptions.fastMode === "boolean" ? { fastMode: turnOptions.fastMode } : {}),
     ...(timezone ? { timezone } : {}),
     ...(turnOptions.scopeId ? { scopeId: turnOptions.scopeId } : {}),
@@ -1354,7 +1356,17 @@ function turnRequestBody(
     ...(turnOptions.declinePendingApprovals ? { declinePendingApprovals: true } : {}),
     ...(attachments.length ? { attachments } : {}),
     ...(idempotencyKey ? { idempotencyKey } : {}),
+    ...appPageTurnFields(threadRef),
   };
+}
+
+export async function fireTurn(threadRef: string, text: string, selection: ComposerSubmission): Promise<void> {
+  const { model, thinkingLevel, fastMode, attachments } = selection;
+  const turn = turnRequestBody(threadRef, text, model, () => ({ effortLevel: thinkingLevel, fastMode }), {
+    idempotencyKey: mintSendKey(),
+    attachments,
+  });
+  await api("/api/turn", { method: "POST", body: JSON.stringify({ ...turn, fireAndForget: true }) });
 }
 
 interface SendKeyed {
@@ -1425,7 +1437,7 @@ async function drive(
     const submit = await api<{ status?: string; runId?: string; reply?: string; reason?: string }>("/api/turn", {
       method: "POST",
       body: JSON.stringify({
-        ...turnRequestBody(threadRef, text, model, agent, getTurnOptions, { idempotencyKey, attachments }),
+        ...turnRequestBody(threadRef, text, model?.id, getTurnOptions, { idempotencyKey, attachments }),
         midTurn: "queue",
         ...(opener ? { proactiveOpener: true, desktopClientId: undefined } : {}),
       }),

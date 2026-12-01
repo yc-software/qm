@@ -3,7 +3,7 @@ import { scopeId } from "../types.ts";
 import { composePolicy, defaultOrgPolicy } from "../policy/command-policy.ts";
 import type { ScopedConfigStore } from "./config-store.ts";
 import type { AclStore } from "../acl/acl-store.ts";
-import { audienceEgressFloor, audienceDeniedFloor } from "./audience-floor.ts";
+import { audienceEgressFloor } from "./audience-floor.ts";
 import { entitledScopes } from "./context-filter.ts";
 import { resolveSecurityPolicy, type SecurityScreenMode } from "../security/security-posture.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -82,10 +82,7 @@ export function createResolutionService(
         : await config.resolveSharingPostureDurable(scopeId("personal", actor.id), scope);
       const approvalGrantModes = await config.getApprovalGrantModesDurable(scope);
 
-      const egress = {
-        allowedHosts: audienceEgressFloor(conversation.audience, config, orgScope, scope),
-        deniedHosts: audienceDeniedFloor(conversation.audience, config, orgScope, scope),
-      };
+      const egress = audienceEgressFloor(conversation.audience, config, orgScope, scope);
 
       const grantedHandles = external
         ? []

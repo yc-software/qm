@@ -332,6 +332,7 @@ export function currentTimeBlock(timezone: string, nowMs: number): string {
 const SYSTEM_CONTEXT_ORDER = [
   "Where you are",
   "Ephemeral session",
+  "Fire-and-forget session",
   "Project home channel",
   "Where scheduled tasks post",
   "Who's in this conversation",

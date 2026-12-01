@@ -1,6 +1,5 @@
 import { rosterIds } from "../directory/person.ts";
 import { canonicalJson } from "../../cli/src/canonical-json.ts";
-import { DIRECTORY_MIGRATIONS } from "../directory/postgres-directory-store.ts";
 import { randomUUID } from "node:crypto";
 import { createPgPool, withPgTransaction } from "../persistence/pg-pool.ts";
 import type { Session, SessionType, ScopeId } from "../types.ts";
@@ -15,24 +14,17 @@ import type {
   StoreOptions,
 } from "./session-store.ts";
 import { claimRows } from "../tenants/claim.ts";
-import { ancestry, SESSION_MIGRATIONS } from "./session-schema.ts";
+import { ancestry } from "./session-schema.ts";
 import { createSessionSpend } from "./session-spend.ts";
 import { createLlmCaptures } from "./llm-captures.ts";
 import { createSessionSearch } from "./session-search.ts";
 import { createSessionItems, lockSession } from "./session-items.ts";
 import { createSessionAdminReads } from "./session-admin-reads.ts";
-import { createSessionParticipants, participantSessionsSql } from "./session-participants.ts";
+import { createSessionParticipants, LISTED_SIDE_CHAT, participantSessionsSql } from "./session-participants.ts";
 import { LIST_COLUMNS, rowToParticipantSession, rowToSession } from "./session-rows.ts";
 import { cronIdOf, sessionOrigin } from "./session-store.ts";
 import { authoredUserTurn, TENANT } from "./items.ts";
-import {
-  GENERIC_CHAT_TENANT,
-  SERVING_SLACK_TENANTS,
-  SLACK_TENANTS,
-  SLACK_BRIDGE_TENANT,
-  TENANT_LOOKUPS,
-  tenantLookup,
-} from "../tenants/lookup.ts";
+import { tenantLookup } from "../tenants/lookup.ts";
 
 export function createPostgresSessionStore(connectionString: string, opts: StoreOptions = {}): SessionStore {
   const now = opts.now ?? (() => Date.now());
@@ -65,15 +57,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
     return rows.map((r) => ({ id: r.id as string, rootId: r.root_id as string, threadRef: r.thread_ref as string }));
   };
 
-  const db = createPgPool(connectionString, [
-    ...DIRECTORY_MIGRATIONS,
-    ...SESSION_MIGRATIONS,
-    TENANT_LOOKUPS,
-    SLACK_TENANTS,
-    SLACK_BRIDGE_TENANT,
-    GENERIC_CHAT_TENANT,
-    SERVING_SLACK_TENANTS,
-  ]);
+  const db = createPgPool(connectionString);
   const { pool, q } = db;
 
   return {
@@ -119,7 +103,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
         ...(surface ? { surface } : {}),
       };
       await q(
-        "INSERT INTO sessions(id, type, scope_id, thread_ref, created_at, channel_name, surface, last_activity, messages, turns, origin, origin_id, ephemeral) VALUES ($1,$2,$3,$4,$5,$6,$7,$5,0,0,$8,$9,$10) ON CONFLICT (tenant_id, thread_ref) DO NOTHING",
+        "INSERT INTO sessions(id, type, scope_id, thread_ref, created_at, channel_name, surface, last_activity, messages, turns, origin, origin_id, ephemeral, fire_and_forget) VALUES ($1,$2,$3,$4,$5,$6,$7,$5,0,0,$8,$9,$10,$11) ON CONFLICT (tenant_id, thread_ref) DO NOTHING",
         [
           session.id,
           session.type,
@@ -131,6 +115,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
           sessionOrigin(threadRef),
           cronIdOf(threadRef),
           facts?.ephemeral === true,
+          facts?.fireAndForget === true,
         ],
       );
       const rows = await q("SELECT * FROM sessions WHERE thread_ref = $1", [threadRef]);
@@ -245,6 +230,24 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
         parentSessionId,
       ]);
       return rows.map(rowToSession);
+    },
+
+    async dependentsOf(tenant, sessionId) {
+      const rows = await db.forTenant(tenant).q(
+        `WITH RECURSIVE tree(id, thread_ref) AS (
+           VALUES ($2::text, NULL::text)
+           UNION
+           SELECT c.id, c.thread_ref FROM tree t CROSS JOIN LATERAL (
+             SELECT id, thread_ref FROM sessions WHERE tenant_id = $1 AND parent_session_id = t.id
+             UNION ALL
+             SELECT s.id, s.thread_ref FROM sessions s
+              WHERE s.tenant_id = $1 AND s.forked_from_session_id = t.id AND NOT ${LISTED_SIDE_CHAT}
+           ) c
+         )
+         SELECT id, thread_ref FROM tree WHERE thread_ref IS NOT NULL`,
+        [tenant.id, sessionId],
+      );
+      return rows.map((r) => ({ id: r.id as string, threadRef: r.thread_ref as string }));
     },
 
     async deleteSession(sessionId): Promise<void> {

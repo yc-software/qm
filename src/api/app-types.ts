@@ -6,6 +6,7 @@ import type { CronScriptTrial } from "../cron/script.ts";
 import type { ExternalSlackPolicies } from "../resolution/external-slack.ts";
 import type { Mailer } from "../../plugins/chassis/src/resend.ts";
 import type { AppInvitation } from "../deploy/email-access.ts";
+import type { SeededApp } from "../deploy/seeded-apps.ts";
 import type { AdmittedWork } from "../util/admitted-work.ts";
 import type { EventBus, SubscribeOptions } from "../util/event-bus.ts";
 import type { RunStreamEvent } from "../runs/run-stream-events.ts";
@@ -130,6 +131,7 @@ export interface AppView {
   status: PublishedApp["status"];
   alwaysOn?: boolean;
   embedAncestors?: string[];
+  thumbnailAt?: number;
   connectors?: string[];
   public: boolean;
   lastAccessAt?: number;
@@ -163,6 +165,7 @@ export function appView(d: PublishedApp): AppView {
     status: d.status,
     ...(d.alwaysOn ? { alwaysOn: true } : {}),
     ...(d.embedAncestors?.length ? { embedAncestors: d.embedAncestors } : {}),
+    ...(d.thumbnailAt !== undefined ? { thumbnailAt: d.thumbnailAt } : {}),
     ...(connectors.length ? { connectors } : {}),
     public: d.public === true,
     ...(d.lastAccessAt !== undefined ? { lastAccessAt: d.lastAccessAt } : {}),
@@ -174,6 +177,7 @@ export function appView(d: PublishedApp): AppView {
 interface ReachNowInput {
   senderId: string;
   senderScope: ScopeId;
+  sessionId?: string;
   text?: string;
   recipient?: string;
   channel?: string;
@@ -304,7 +308,13 @@ export interface App {
   getApproval(
     requestId: string,
     viewer?: string,
-  ): Promise<(Omit<PendingApprovalRecord, "call"> & { requestId: string; executesOnApprove?: boolean }) | null>;
+  ): Promise<
+    | (Omit<PendingApprovalRecord, "call" | "classifiedAttachments" | "allowedInputBy"> & {
+        requestId: string;
+        executesOnApprove?: boolean;
+      })
+    | null
+  >;
   subscribeSessionStates(cb: (event: SessionStateEvent) => void | Promise<void>, opts?: SubscribeOptions): () => void;
   subscribeLedgerEvents(cb: (event: OwnedLedgerEvent) => void | Promise<void>, opts?: SubscribeOptions): () => void;
   listSessionApprovals(sessionId: string, viewer: string): Promise<PendingApproval[]>;
@@ -448,6 +458,12 @@ export interface App {
     principalId: string,
   ): Promise<{ resumed: true; goal: GoalView } | { resumed: false; reason: "no_open_goal" | "busy" } | null>;
   spawnSession(principalId: string, opts: { scopeId: ScopeId; title?: string }): Promise<{ session: Session } | null>;
+  deleteSession(
+    tenant: Tenant,
+    sessionId: string,
+    principalId: string,
+    signOff: (summary: string) => Promise<boolean>,
+  ): Promise<"deleted" | "not_found" | "in_flight" | "held">;
   discardSession(sessionId: string, principalId: string): Promise<boolean>;
   deleteEphemeralSession(
     tenant: Tenant,
@@ -712,8 +728,15 @@ export interface App {
   setAppDisplayName(id: string, displayName: string): Promise<PublishedApp>;
   setAppAlwaysOn(id: string, alwaysOn: boolean): Promise<PublishedApp>;
   setAppEmbedAncestors(id: string, embedAncestors: string[]): Promise<PublishedApp>;
+  setAppThumbnail(id: string, thumbnail: string, actor: string): Promise<PublishedApp>;
+  appThumbnail(id: string): Promise<string | null>;
   setAppPublic(idOrName: string, isPublic: boolean, actor: SigningAppActor): Promise<PublishedApp>;
   setAppConnectors(idOrName: string, connectors: string[], actor: SigningAppActor): Promise<PublishedApp>;
+  ensureSeededApp(
+    person: string,
+    seed: string,
+    opts: { reset?: boolean; signOff: SigningAppActor["signOff"] },
+  ): Promise<SeededApp>;
   maintainApps(): Promise<number>;
   publishDueLiveEdits(): Promise<number>;
   appLiveEdit(id: string): Promise<{ draft: AppDraft | null } | null>;

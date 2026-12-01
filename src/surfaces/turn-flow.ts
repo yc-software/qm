@@ -16,6 +16,14 @@ export function turnFailureText(err: unknown): string {
 
 export type CoreTurnBody = Omit<TurnRequest, "surface"> & { surface?: string };
 
+export function turnSurface(body: { surface?: string }): string {
+  return body.surface ?? "slack";
+}
+
+export function repliesOffSlack(body: { surface?: string; deliveryTarget?: string }): boolean {
+  return Boolean(body.deliveryTarget) && turnSurface(body) !== "slack";
+}
+
 export interface RunHooks {
   onReplying?(): void;
   onFirstBlock?(text: string, persona?: WornPersona): void;

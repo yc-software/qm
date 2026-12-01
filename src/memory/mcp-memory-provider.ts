@@ -45,10 +45,9 @@ export function lookupText(result: CallToolResult): string {
 function refuseDenied(result: CallToolResult, tool: string, { quote }: { quote: boolean }): void {
   const { code } = mcpEnvelope(result);
   if (!code || !DENIED_CODES.has(code)) return;
-  if (!quote) throw new McpCallError(`memory provider refused ${tool} (${code})`, { code, answered: true });
+  if (!quote) throw new McpCallError(`memory provider refused ${tool} (${code})`, { code });
   throw new McpCallError(`memory provider refused ${tool} (${code}): ${mcpResultText(result)}`, {
     code,
-    answered: true,
     warnings: metaWarnings(result),
   });
 }

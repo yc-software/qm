@@ -3,7 +3,7 @@ import { ClientCredentialsProvider } from "@modelcontextprotocol/sdk/client/auth
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { OAuthError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
-import { ErrorCode, McpError, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { McpError, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { LRUCache } from "lru-cache";
 import { z } from "zod";
 import { boundedResponse } from "../util/bytes.ts";
@@ -29,24 +29,15 @@ export class McpCallError extends Error {
   readonly status: number | undefined;
   readonly code: string | undefined;
   readonly unsent: boolean;
-  readonly answered: boolean;
   readonly warnings: string[];
   constructor(
     message: string,
-    detail: {
-      status?: number;
-      code?: string;
-      unsent?: boolean;
-      answered?: boolean;
-      warnings?: string[];
-      cause?: unknown;
-    },
+    detail: { status?: number; code?: string; unsent?: boolean; warnings?: string[]; cause?: unknown },
   ) {
     super(message, { cause: detail.cause });
     this.status = detail.status;
     this.code = detail.code;
     this.unsent = detail.unsent ?? false;
-    this.answered = detail.answered ?? false;
     this.warnings = detail.warnings ?? [];
   }
 }
@@ -293,14 +284,7 @@ export function createMcpClient(opts: {
         ...(status ? { status } : {}),
         ...(e instanceof OAuthError ? { code: e.errorCode } : {}),
         ...(rpcCode ? { code: rpcCode } : {}),
-        ...(opened
-          ? {
-              answered:
-                e instanceof McpError
-                  ? e.code !== ErrorCode.RequestTimeout && e.code !== ErrorCode.ConnectionClosed
-                  : (status ?? 500) < 500,
-            }
-          : { unsent: true }),
+        ...(opened ? {} : { unsent: true }),
         cause: e,
       });
     } finally {
@@ -367,7 +351,6 @@ export function createMcpClient(opts: {
         const code = errorCode(result);
         throw new McpCallError(`mcp tool ${name} error: ${mcpResultText(result) || "(no detail)"}`, {
           ...(code ? { code } : {}),
-          answered: true,
           warnings: metaWarnings(result),
         });
       }

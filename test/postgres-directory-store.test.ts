@@ -1,20 +1,9 @@
-import { test, before } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 
 const URL = process.env.DATABASE_URL;
 const skip = URL ? false : "set DATABASE_URL (a Postgres) to run the Postgres directory-store tests";
-
-before(async () => {
-  if (!URL) return;
-  const pg = (await import("pg")).default;
-  const p = new pg.Pool({ connectionString: URL });
-  await p.query("DROP TABLE IF EXISTS qm_schema_migrations CASCADE");
-  await p.query(
-    "DROP TABLE IF EXISTS directory_members, directory_channels, directory_channel_members, directory_groups, directory_group_members, directory_sync, directory_meta CASCADE",
-  );
-  await p.end();
-});
 
 const seed = async (store: ReturnType<typeof createPostgresDirectoryStore>) => {
   await store.replace([
@@ -198,6 +187,9 @@ test(
       ["U-carol"],
     );
 
+    assert.deepEqual(await store.rosterPrincipalIds("channel", "C-sec"), ["U-carol"]);
+    assert.deepEqual(await store.rosterPrincipalIds("channel", "C-other"), []);
+
     await store.replaceChannels([{ channelId: "C-sec", name: "secret", isPrivate: true }]);
     assert.equal(await store.channelMember("C-sec", "U-carol"), true);
 
@@ -257,6 +249,7 @@ test(
       ["U-alice", "U-carol", "U-sam"],
     );
     assert.deepEqual(await store.listGroupsFor("U-sam"), ["G-1"]);
+    assert.deepEqual((await store.rosterPrincipalIds("group", "G-1")).sort(), ["U-alice", "U-carol", "U-sam"]);
 
     const direct = (await freshPg(URL!)).query;
     const t0 = await direct("SELECT groups_hash FROM directory_sync WHERE org_id = $1", ["default-org"]);

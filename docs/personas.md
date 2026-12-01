@@ -10,16 +10,14 @@ _wears_ rather than one it _lives in_.
 
 ## Storage
 
-The tables are created by migration `users/v2/0004-personas` in the users chain, so the
-foreign keys to `users(id)` exist wherever users are merged. The authoritative shape is
-`src/personas/persona-schema.ts`; in short:
+The tables are defined in `db/schema.sql`, with foreign keys to `users(id)`. In short:
 
 - `personas`: `id`, `name`, `description`, `instructions`, `icon` (JSONB, the project icon
   shape), `created_by UUID REFERENCES users(id)`, timestamps.
 - `persona_access`: one row per `(persona_id, grantee_scope_id)` with `role` owner, write
   or read, `granted_by UUID REFERENCES users(id)`, `granted_at`. Deleting the persona
   deletes its rows.
-- `persona_versions` (migration `users/v2/0005-persona-versions`): one row per
+- `persona_versions`: one row per
   `(persona_id, version)` holding the name, description, instructions and icon as they
   were saved, `edited_by UUID REFERENCES users(id)`, `edited_at`, and `restored_from`
   when the save was a rollback. Creating a persona writes version 1; an edit that changes
@@ -42,12 +40,12 @@ notebook, and keychain grants to `persona:<id>`.
 
 Holders are people (`personal:`), teams (`team:`), the org (`org:`), Slack channels
 (`channel:`) or groups such as Slack group DMs (`group:`). A channel or group can only hold
-read, and its grant only applies to conversations in it. A person's
-role is the highest one reaching them. Every persona keeps at least one owner.
+read, and its grant reaches conversations in it and the people currently in it, wherever they
+use the persona (membership comes from the synced rosters). A person's role is the
+highest one reaching them. Every persona keeps at least one owner.
 
 An owner can also **pin** a persona in a channel or group it's shared with (`pinned: true` on that
-channel's access entry, column `persona_access.pinned`, migration
-`users/v2/0006-persona-channel-pins`). A channel or group pins at most one persona; pinning a second
+channel's access entry, column `persona_access.pinned`). A channel or group pins at most one persona; pinning a second
 one is refused until the first is unpinned. Removing the channel's grant unpins it.
 
 Checks sit where every path already flows: turn resolution (below) and the scope checks
@@ -79,7 +77,9 @@ if the sender holds a role on the persona (counting the conversation's channel),
 - offers keychain grants to `persona:<id>` alongside the conversation's own;
 - adds a `## Persona` block after the organization and conversation instructions.
 
-If the sender has no role, the persona is skipped and the block says so. Files stay in the
+If the sender has no role, the persona is skipped and the block says so. A persona's own
+Slack app doesn't answer such a sender at all: they get one line saying the persona isn't
+shared with them, and can still stop work it is doing in a thread they can see. Files stay in the
 conversation's scope, and so does memory in a DM or in a conversation that only picked the
 persona (persona owners and write holders can also write directly to `persona:<id>` memory).
 Crons created in a DM while wearing a persona default to being owned by that persona when the

@@ -18,7 +18,7 @@ import type { AddressInfo } from "node:net";
 import { createInsecureTestServer } from "../src/api/server.ts";
 import { CAPABILITY_TTL_MS, mintCapabilityToken, verifyCapabilityToken } from "../src/auth/capability-token.ts";
 import { TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
-import { liveRunClaims, liveRunStore } from "./support/live-run.ts";
+import { holdThread, liveRunClaims, liveRunStore } from "./support/live-run.ts";
 import type { ProvisionOptions } from "../src/sandbox/sandbox.ts";
 import { runNowSettled } from "./support/settle.ts";
 import type { DecisionBackend, DecisionRule } from "../src/decisions/decisions.ts";
@@ -731,6 +731,57 @@ test("one turn_start call routes a DM to the persona it is addressed to, alongsi
   const c = { surface: "cron", origin: { kind: "automation" as const }, actor: { externalId: ALICE }, text: "hi" };
   const cron = await built.app.turn({ ...c, conversation: { kind: "dm", threadRef: "cron:1" }, personaId: bea.id });
   assert.equal(cron.persona?.id, bea.id);
+  const s = { surface: "slack", actor: { externalId: ALICE }, text: "hi", personaId: bea.id };
+  const surfaceOrigin = {
+    author: { id: "U_B", account: `persona:${bea.id}`, surface: "slack" as const },
+    workspace: "T1",
+    audience: "internal" as const,
+  };
+  const sp = await built.app.turn({ ...s, surfaceOrigin, conversation: { kind: "dm", threadRef: "dm:D_BEA" } });
+  assert.equal(sp.persona?.id, bea.id);
+  assert.equal((await built.sessions.get(sp.sessionId!))?.personaId, bea.id);
+  assert.notEqual(
+    (await built.app.turn({ ...s, conversation: { kind: "dm", threadRef: "dm:D_SPOOF" } })).persona?.id,
+    bea.id,
+  );
+});
+
+test("a channel's grant follows its members, and a persona's own Slack app answers nobody else", async () => {
+  const { built, personas, enable } = setup();
+  for (const who of [ALICE, BOB, CAROL]) await enable(who);
+  await built.directory.replaceChannels(
+    [{ channelId: "C_LAB", name: "lab", isPrivate: false }],
+    [{ channelId: "C_LAB", principalId: CAROL }],
+  );
+  const ada = ok(await personas.create(ALICE, { name: "Ada" }));
+  const owner = { scopeId: scopeId("personal", ALICE), role: "owner" };
+  ok(await personas.setAccess(ALICE, ada.id, [owner, { scopeId: "channel:C_LAB", role: "read" }]));
+  const author = { id: "U_ADA", account: `persona:${ada.id}`, surface: "slack" as const };
+  const origin = { surfaceOrigin: { author, workspace: "T1", audience: "internal" as const }, personaId: ada.id };
+  const dm = (who: string, extra: Partial<TurnRequest> = {}) => {
+    const conversation = { kind: "dm" as const, threadRef: `dm:D_${who}` };
+    return built.app.turn({
+      surface: "slack",
+      actor: { externalId: who },
+      text: "hi",
+      conversation,
+      ...origin,
+      ...extra,
+    });
+  };
+  assert.equal((await dm(CAROL)).persona?.id, ada.id);
+  assert.equal(await personas.role(CAROL, ada.id), "read");
+  const refused = await dm(BOB);
+  assert.deepEqual([refused.status, refused.refusalKind], ["refused", "persona_access"]);
+  assert.equal(await built.sessions.getByThread(`dm:D_${BOB}`), null);
+  for (const again of [{ botActor: true as const }, { spawned: true }])
+    assert.equal((await dm(BOB, again)).refusalKind, "persona_access");
+  const click = { approval: { requestId: "none", approved: true } };
+  assert.equal((await dm(BOB, click)).refusalKind, "persona_access");
+  const stop = { text: "stop", origin: { kind: "human" as const } };
+  assert.equal((await dm(BOB, stop)).refusalKind, "persona_access");
+  await holdThread(built.runs, `dm:D_${BOB}`);
+  assert.equal((await dm(BOB, stop)).stopped, true);
 });
 
 test("wildcard persona turn_start rule offers only personas the sender can use in that scope", async () => {

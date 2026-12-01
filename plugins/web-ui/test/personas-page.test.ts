@@ -81,7 +81,10 @@ const { vite, dom, close } = await browserEnv({
       return json({ versions: page.slice(0, 2), more: page.length > 2 });
     }
     if (path.includes("/versions/") && method === "POST")
-      return json({ persona: { ...personas[0], instructions: "Ada instructions", version: 4 } });
+      return json({
+        persona: { ...personas[0], instructions: "Ada instructions", version: 4 },
+        slackIconWarning: "Slack app icon not set.",
+      });
     if (path.includes("/credentials")) return json({ credential: { grantId: "g-2" } });
     if (path.startsWith("/api/personas/") && path.endsWith("/access"))
       return accessError
@@ -97,6 +100,7 @@ const { vite, dom, close } = await browserEnv({
           version: 3,
           credentials: [{ grantId: "g-1", service: "github", ownerId: "tester" }],
         },
+        ...(method === "PATCH" && calls.at(-1)!.body!.icon ? { slackIconWarning: "Slack app icon not set." } : {}),
       });
     }
     if (path.startsWith("/api/directory/resolve")) {
@@ -206,20 +210,15 @@ test("when personas are off for the person, Browse has no Bots entry and the pag
   disabled = true;
   const { main } = await mountPage();
   const { destinations } = await vite.ssrLoadModule("/src/browse.ts");
-  assert.equal(
-    destinations().some((d: { label: string }) => d.label === "Bots"),
-    false,
-  );
+  const offersBots = () => destinations().some((d: { label: string }) => d.label === "Bots");
+  assert.equal(offersBots(), false);
   assert.equal(main.querySelector(".list-page-action"), null);
   assert.equal(main.querySelectorAll(".persona-row").length, 0);
   assert.match(main.textContent ?? "", /Bots aren't turned on for you/);
 
   disabled = false;
   await mountPage();
-  assert.equal(
-    destinations().some((d: { label: string }) => d.label === "Bots"),
-    true,
-  );
+  assert.equal(offersBots(), true);
 });
 
 test("Chat starts a conversation, sets its persona before anything is sent, and opens on the model core started it on", async () => {
@@ -241,6 +240,28 @@ test("Chat starts a conversation, sets its persona before anything is sent, and 
   assert.deepEqual(JSON.parse(dom.window.localStorage.getItem("web-ui:model-picks") ?? "[]"), [
     ["web:tester:new", "alpha"],
   ]);
+});
+
+test("the list's buttons still work after the chat they opened is archived from the sidebar, and after a bot is deleted", async () => {
+  const { main } = await mountPage();
+  button(main, "Chat", "Cy").click();
+  await settle();
+  (await vite.ssrLoadModule("/src/shell.ts")).switchView("personas");
+  (await vite.ssrLoadModule("/src/sessions.ts")).archiveSessionById("s-new");
+  button(main, "Edit", "Ada").click();
+  await settle();
+  assert.equal(main.querySelector(".persona-heading")?.textContent?.trim(), "🧮Ada");
+  button(main, "Delete").click();
+  await settle();
+  assert.equal(button(main, "Edit", "Bo").disabled, false);
+});
+
+test("opening a bot leaves the list at once, before its details arrive", async () => {
+  const { main } = await mountPage();
+  button(main, "Edit", "Ada").click();
+  assert.equal(main.querySelector('[role="status"]')?.textContent, "Loading…");
+  await settle();
+  assert.equal(main.querySelector(".persona-heading")?.textContent?.trim(), "🧮Ada");
 });
 
 test("Fork hands off to QM in a new chat instead of copying on the page", async () => {
@@ -478,7 +499,7 @@ test("history lists versions on demand, shows what changed, and rolls back as a 
     calls.filter((c) => c.method !== "GET").map((c) => [c.method, c.path]),
     [["POST", "/api/personas/p-ada/versions/1/restore"]],
   );
-  assert.match(main.querySelector(".action-notice")?.textContent ?? "", /Rolled back to version 1/);
+  assert.ok(flash(main)?.startsWith("Rolled back to version 1. Slack app icon not set."));
 });
 
 test("an editor saves name, description and instructions with PATCH", async () => {
@@ -608,6 +629,22 @@ test("opening Add people keeps an unsaved icon change, and Save sends it", async
   assert.equal(calls.find((c) => c.method === "PATCH")?.body?.icon, null);
 });
 
+test("when Slack refuses the bot's new icon for its Slack app, Save says so and hands the fix to QM", async () => {
+  const { main } = await openPersonaPage("Ada");
+  main.querySelector<HTMLButtonElement>('button[aria-label="Choose an icon"]')!.click();
+  await settle();
+  document.querySelector<HTMLButtonElement>(".project-icon-cell")!.click();
+  await settle();
+  button(main, "Save").click();
+  await settle();
+  main.querySelector<HTMLButtonElement>(".action-notice button")!.click();
+  const { storedDraft, newChatDraftKey } = await vite.ssrLoadModule("/src/drafts.ts");
+  assert.equal(
+    storedDraft(newChatDraftKey("tester")),
+    "Fix the Slack app icon for the Ada bot. Slack app icon not set.",
+  );
+});
+
 test("the only owner's row says why it can't be demoted or removed, and nothing is sent", async () => {
   const { main } = await openPersonaPage("Ada");
   assert.match(
@@ -721,18 +758,11 @@ test("the conversation shows its persona", async () => {
 });
 
 test("opening a persona from the list pushes browser history", async () => {
-  const { appState } = await vite.ssrLoadModule("/src/shell.ts");
-  const { renderPersonasPage } = await vite.ssrLoadModule("/src/personas.ts");
-  appState.currentView = "personas";
-  appState.mainEl = document.querySelector("main")!;
-  appState.me = { user: "tester", personalScope: "personal:tester", org: "test" };
   const pushed: string[] = [];
   const origPush = window.history.pushState.bind(window.history);
   window.history.pushState = (s, t, url) => (pushed.push(String(url)), origPush(s, t, url));
   try {
-    await renderPersonasPage();
-    document.querySelector<HTMLButtonElement>('.persona-row-main[aria-label="Open Ada"]')!.click();
-    await new Promise((r) => setTimeout(r, 30));
+    await openPersonaPage("Ada");
     assert.deepEqual(pushed, ["/bots/p-ada"]);
   } finally {
     window.history.pushState = origPush;

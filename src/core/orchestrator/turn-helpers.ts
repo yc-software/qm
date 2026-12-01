@@ -78,9 +78,11 @@ export function egressClaimAllowingControlPlane(
   apiBaseUrl: string,
   denyPrivateNetworks = false,
 ): EgressPolicy | undefined {
-  const allowedHosts = egress.allowedHosts ?? [];
+  const denyAll = egress.denyAll === true;
+  const allowedHosts = denyAll ? [] : (egress.allowedHosts ?? []);
   const deniedHosts = egress.deniedHosts ?? [];
-  if (allowedHosts.length === 0 && deniedHosts.length === 0 && !denyPrivateNetworks) return undefined;
+  const denyPrivate = denyPrivateNetworks || egress.denyPrivateNetworks === true;
+  if (!denyAll && allowedHosts.length === 0 && deniedHosts.length === 0 && !denyPrivate) return undefined;
   let coreHost = "";
   if (apiBaseUrl) {
     try {
@@ -90,17 +92,20 @@ export function egressClaimAllowingControlPlane(
     }
   }
   const safeDenied = coreHost ? deniedHosts.filter((d) => !hostMatches(coreHost, d)) : deniedHosts;
-  const allowedWithCore =
-    coreHost && allowedHosts.length > 0 && !allowedHosts.includes(coreHost)
-      ? [...allowedHosts, coreHost]
-      : allowedHosts;
+  let allowedWithCore = allowedHosts;
+  if (denyAll) allowedWithCore = coreHost ? [coreHost] : [];
+  else if (coreHost && allowedHosts.length > 0 && !allowedHosts.includes(coreHost))
+    allowedWithCore = [...allowedHosts, coreHost];
   const claim: EgressPolicy = {
     allowedHosts: allowedWithCore,
-    ...(denyPrivateNetworks ? { denyPrivateNetworks: true } : {}),
-    ...(denyPrivateNetworks && coreHost ? { privateNetworkAllowedHosts: [coreHost] } : {}),
+    ...(denyAll && !coreHost ? { denyAll: true } : {}),
+    ...(denyPrivate ? { denyPrivateNetworks: true } : {}),
+    ...(denyPrivate && coreHost ? { privateNetworkAllowedHosts: [coreHost] } : {}),
     ...(safeDenied.length ? { deniedHosts: safeDenied } : {}),
   };
-  return claim.allowedHosts.length || claim.deniedHosts?.length || claim.denyPrivateNetworks ? claim : undefined;
+  return claim.denyAll || claim.allowedHosts.length || claim.deniedHosts?.length || claim.denyPrivateNetworks
+    ? claim
+    : undefined;
 }
 
 export function stripTurnBoilerplate(text: string): string {
@@ -192,6 +197,7 @@ export function replayableRequest(input: OrchestratorInput): TurnRequest {
   return {
     surface: input.surface ?? "unknown",
     ...(input.surfaceOrigin ? { surfaceOrigin: input.surfaceOrigin } : {}),
+    ...(input.personaId ? { personaId: input.personaId } : {}),
     ...(input.sessionSenderId ? { sessionSenderId: input.sessionSenderId } : {}),
     ...(input.delegatingRunId ? { delegatingRunId: input.delegatingRunId } : {}),
     ...(input.scopeVersion ? { scopeVersion: input.scopeVersion } : {}),

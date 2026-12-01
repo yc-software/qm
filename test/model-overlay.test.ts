@@ -517,7 +517,7 @@ test("runtime normalization preserves native capabilities and reflects overlay c
   setModelOverlays([{ ...overlay, fastMode: false }]);
   assert.equal((await resolveRuntimeChoice(config, org, scope, fallback, requested)).fastMode, false);
   const native = await resolveRuntimeChoice(config, org, scope, fallback, {
-    modelId: "claude-opus-4-8",
+    modelId: "claude-opus-5",
     effortLevel: "max",
     fastMode: true,
   });

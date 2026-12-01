@@ -4,10 +4,10 @@ import { scopeId, type ScopeId } from "../types.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import type { ClaimedRow } from "../tenants/claim.ts";
-import { APP_TABLES, NAME_INDEX } from "./page-views.ts";
+import { NAME_INDEX } from "./page-views.ts";
 import { tenantAppHandle } from "../tenants/settings.ts";
 import { APP_HOSTS_KEY, appAddressTakenError, appHostLabel } from "../tenants/app-handle.ts";
-import { msOf } from "../sessions/items.ts";
+import { samePerson } from "../directory/person.ts";
 import {
   createDeployGitStore,
   type DeployGitBlobRef,
@@ -15,31 +15,6 @@ import {
   type DeployGitStoreOptions,
   type DeployGitTreeFile,
 } from "./deploy-git-store.ts";
-
-export const WITHDRAW_LOANS_MIGRATION = {
-  id: "durable-map/deployments/0040-withdraw-loans",
-  statements: [
-    `DO $$
-    BEGIN
-      IF to_regclass('deployments') IS NULL OR to_regclass('audit_log') IS NULL THEN
-        RETURN;
-      END IF;
-      WITH cleared AS (
-        UPDATE deployments d SET json = d.json - 'connectors'
-          FROM deployments o
-         WHERE o.tenant_id = d.tenant_id AND o.id = d.id AND d.json ? 'connectors'
-           AND d.json ->> 'ownerScopeId' IS DISTINCT FROM 'personal:' || (d.json ->> 'createdBy')
-        RETURNING d.tenant_id, d.id, d.json ->> 'ownerScopeId' AS scope, o.json -> 'connectors' AS hosts
-      ), versions AS (
-        UPDATE durable_map_versions SET v = v + 1 WHERE tbl = 'deployments' AND EXISTS (SELECT 1 FROM cleared)
-      )
-      INSERT INTO audit_log (tenant_id, at, principal_id, action, resource, scope_label, detail)
-      SELECT tenant_id, ${msOf("now()")}, 'system:migration', 'deploy_connectors', 'deployment:' || id, scope,
-             'withdrawn: the app is outside its publisher''s library; was ' || hosts::text
-        FROM cleared;
-    END $$`,
-  ],
-};
 
 export interface AppVersion {
   version: number;
@@ -120,7 +95,10 @@ export interface PublishedApp {
 
   alwaysOn?: boolean;
   embedAncestors?: string[];
+  thumbnailAt?: number;
   connectors?: string[];
+  seed?: string;
+  seedHash?: string;
   public?: true;
   lastAccessAt?: number;
   appliedVersion?: number;
@@ -135,6 +113,10 @@ export function lentConnectors(
   d: Pick<PublishedApp, "ownerScopeId" | "createdBy" | "connectors" | "public">,
 ): string[] {
   return !d.public && inPublisherLibrary(d) ? (d.connectors ?? []) : [];
+}
+
+export interface AppThumbnail {
+  html: string;
 }
 
 export interface AppDraft {
@@ -170,8 +152,12 @@ export interface DeployStore {
       name?: string;
       createdInScope?: ScopeId;
       alwaysOn?: boolean;
+      seed?: string;
+      seedHash?: string;
     } & VersionInput,
   ): Promise<PublishedApp>;
+  findSeeded(createdBy: string, seed: string): Promise<PublishedApp | null>;
+  setSeedHash(id: string, seedHash: string): Promise<void>;
   addVersion(id: string, input: VersionInput): Promise<AppVersion>;
   addVersionFromCommit(id: string, commit: string): Promise<AppVersion | null>;
   get(id: string): Promise<PublishedApp | null>;
@@ -187,6 +173,8 @@ export interface DeployStore {
   setDisplayName(id: string, displayName: string | undefined): Promise<void>;
   setAlwaysOn(id: string, alwaysOn: boolean): Promise<void>;
   setEmbedAncestors(id: string, embedAncestors: string[]): Promise<void>;
+  setThumbnail(id: string, html: string, at: number): Promise<void>;
+  thumbnailOf(id: string): Promise<string | null>;
   setConnectors(id: string, connectors: string[] | undefined): Promise<void>;
   setPublic(id: string, isPublic: boolean): Promise<void>;
   setDefaultAudience(id: string, snapshot: DefaultAudienceSnapshot): Promise<void>;
@@ -212,6 +200,7 @@ export interface DeployStore {
 export interface DeployStoreBackings {
   deployments: DurableMap<PublishedApp>;
   drafts: DurableMap<AppDraft>;
+  thumbnails: DurableMap<AppThumbnail>;
   git?: DeployGitStoreOptions;
   pg: PgPool;
   touchDebounceMs?: number;
@@ -229,32 +218,16 @@ interface DeployAccess {
 }
 
 function createPgDeployAccess(pg: PgPool): DeployAccess {
-  for (const migration of APP_TABLES) pg.registerMigration(migration);
-  let readyP: Promise<void> | null = null;
-  function ready(): Promise<void> {
-    if (!readyP) {
-      readyP = (async () => {
-        for (const migration of APP_TABLES) await pg.migrate(migration);
-      })().catch((e) => {
-        readyP = null;
-        throw e;
-      });
-    }
-    return readyP;
-  }
   return {
     async readOne(id) {
-      await ready();
       const rows = await pg.q("SELECT last_access_at FROM deployment_access WHERE id = $1", [id]);
       return rows.length ? Number(rows[0]!.last_access_at) : null;
     },
     async readAll() {
-      await ready();
       const rows = await pg.q("SELECT id, last_access_at FROM deployment_access");
       return new Map(rows.map((row) => [row.id as string, Number(row.last_access_at)]));
     },
     async write(id, at) {
-      await ready();
       const res = await pg.query(
         `INSERT INTO deployment_access (id, last_access_at)
          SELECT d.id, $2::bigint FROM deployments d WHERE d.id = $1
@@ -264,7 +237,6 @@ function createPgDeployAccess(pg: PgPool): DeployAccess {
       return res.rowCount > 0;
     },
     async findByName(name) {
-      await ready();
       const rows = await pg.q("SELECT json FROM deployments WHERE json->>'name' = $1 ORDER BY id LIMIT 1", [name]);
       return rows.length ? (rows[0]!.json as PublishedApp) : null;
     },
@@ -353,6 +325,8 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
         ...(input.name ? { name: input.name } : {}),
         ...(input.createdInScope ? { createdInScope: input.createdInScope } : {}),
         ...(input.alwaysOn ? { alwaysOn: true } : {}),
+        ...(input.seed ? { seed: input.seed } : {}),
+        ...(input.seedHash ? { seedHash: input.seedHash } : {}),
         currentVersion: 1,
         status: "stopped",
         endpoint: null,
@@ -412,6 +386,11 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
         : ((await backingMap.all()).find((x) => x.name === name) ?? null);
       return d ? withAccess(d, await access.readOne(d.id)) : null;
     },
+    async findSeeded(createdBy, seed) {
+      const mine = await backingMap.select({ where: { field: "createdBy", anyOfFold: [createdBy] } });
+      const d = mine.find((x) => x.seed === seed && samePerson(x.createdBy, createdBy));
+      return d ? withAccess(d, await access.readOne(d.id)) : null;
+    },
     claimTenants() {
       return backingMap.claimTenants();
     },
@@ -454,6 +433,16 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
     },
     async setEmbedAncestors(id, embedAncestors) {
       await backingMap.merge(id, { embedAncestors } as Partial<PublishedApp>);
+    },
+    async setThumbnail(id, html, at) {
+      await backing.thumbnails.put(id, { html });
+      await backingMap.merge(id, { thumbnailAt: at });
+    },
+    async thumbnailOf(id) {
+      return (await backing.thumbnails.get(id))?.html ?? null;
+    },
+    async setSeedHash(id, seedHash) {
+      await backingMap.merge(id, { seedHash });
     },
     async setConnectors(id, connectors) {
       await backingMap.merge(id, { connectors });
