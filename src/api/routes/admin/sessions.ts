@@ -177,7 +177,8 @@ export async function unlockSessions(ctx: ApiCtx): Promise<void> {
   if (!kind || kind === "org" || !reason)
     return sendJson(res, 400, {
       error: "bad_request",
-      message: "scope (`personal:<principalId>` or a conversation's scope id, not the org's) and reason are required",
+      message:
+        "a reason and a scope (`personal:<email or principal id>` or a conversation's scope id, not the org's) are required",
     });
   const whose = kind === "personal" ? await displayNameForPrincipal(app, deps, ref) : scope;
   if (!(await actionApproved(ctx, { summary: `Unlock ${whose}'s sessions for one hour (audited): ${reason}` }))) return;

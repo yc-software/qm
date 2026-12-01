@@ -568,7 +568,7 @@ function settingsSection(): string {
   const { view, params, pathScope } = settingsRoute(SETTINGS_BASE);
   if (PERSONAL_SECTIONS.includes(view) || can("admin")) return view;
   const unlockable =
-    can("developer") && view === "history" && !(pathScope ?? params.get("scope") ?? "org:").startsWith("org:");
+    can("developer") && view === "history" && !(pathScope || params.get("scope") || "org:").startsWith("org:");
   return can("owner") && (OWNER_VIEWS.has(view) || unlockable) ? view : "general";
 }
 

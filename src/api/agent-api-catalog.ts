@@ -907,7 +907,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/admin/unlocks",
         summary:
-          "{scope, reason}: ask the developer to approve opening that scope's sessions for one hour. scope is `personal:<principalId>` (principalId as GET /v1/admin/users lists it) or a conversation's scope id, never the org's",
+          "{scope, reason}: ask the developer to approve opening that scope's sessions for one hour. scope is `personal:<the person's email or principal id>` (GET /v1/admin/directory?q= finds a person by name) or a conversation's scope id, never the org's",
       },
       {
         method: "GET",
