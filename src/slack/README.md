@@ -278,8 +278,8 @@ your per-dev name + tokens live only in your local app and your gitignored `.env
 - `CHAT_WEB_LINKS=false` keeps links to QM's web app out of Slack messages: the `Full error:`
   link above, the DM topic and channel header "More settings", the channel welcome link, reply
   footers and the status card's "Open in QM". Each message keeps its text. Links stay where the
-  next step only happens on the web, such as approving a command too long for Slack. Links are
-  on by default.
+  next step only happens on the web, such as approving a command too long for Slack, and links
+  the agent writes itself, such as published apps, are unaffected. Links are on by default.
 - Channel audience is enumerated per-member: `computeChannelAudience` (lib.ts) resolves
   the full member list (with a Slack-Connect / guest external marker, and an actor-only
   fallback when membership is unreadable) so the core's audience-floor is fine-grained.

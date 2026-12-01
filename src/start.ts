@@ -155,12 +155,10 @@ export async function startQm(
   if (!config.backgroundWorkEnabled)
     console.log("[qm] background work disabled; scheduler and runtime loops will not start");
 
-  const startSlack = (desired: SlackPluginConfig, slackTenant: string) =>
-    startSlackPlugin(
-      { ...desired, ...(config.chatWebUrl ? { chatWebUrl: config.chatWebUrl } : {}) },
-      built.slackCore,
-      slackTenant,
-    );
+  const startSlack = (account: SlackPluginConfig, slackTenant: string) => {
+    const desired = { ...account, ...(config.chatWebUrl ? { chatWebUrl: config.chatWebUrl } : {}) };
+    return startSlackPlugin(desired, built.slackCore, slackTenant);
+  };
 
   const slackRuntimeFor = (slackTenant: string) => {
     const base = createSlackRuntimeReconciler({
