@@ -5,7 +5,7 @@ import { boundTenant } from "../tenants/context.ts";
 import { loadedTenantSettings, type TenantSettings } from "../tenants/settings.ts";
 import type { ModalClient, ModalShape } from "./modal-client.ts";
 export type { ModalShape };
-import type { Sandbox } from "./sandbox.ts";
+import type { Sandbox, SandboxHandle } from "./sandbox.ts";
 import type { LegacySandboxScopeDefaults } from "./sandbox-resource-upgrade.ts";
 import type { SandboxBackendName } from "./sandbox-routing.ts";
 
@@ -136,6 +136,48 @@ async function tenantSuperserveShape(base: SuperserveShape): Promise<SuperserveS
   return { ...shape, ...(template ? { template } : {}) };
 }
 
+function tenantRoutedSandbox(deployment: Sandbox, current: () => Promise<Sandbox>): Sandbox {
+  const handleOwner = new WeakMap<SandboxHandle, Sandbox>();
+  const delegated = Object.fromEntries(
+    Object.entries(deployment)
+      .filter(([, value]) => typeof value === "function")
+      .map(([name]) => [
+        name,
+        async (...args: unknown[]): Promise<unknown> => {
+          const arg0 = args[0];
+          const owned = typeof arg0 === "object" && arg0 !== null ? handleOwner.get(arg0 as SandboxHandle) : undefined;
+          const sandbox = (owned ?? (await current())) as unknown as Record<
+            string,
+            (...a: unknown[]) => Promise<unknown>
+          >;
+          const result = await sandbox[name]!(...args);
+          if (name === "provision" && typeof result === "object" && result !== null) {
+            handleOwner.set(result as SandboxHandle, sandbox as unknown as Sandbox);
+          }
+          return result;
+        },
+      ]),
+  );
+  return { ...delegated, profile: deployment.profile } as unknown as Sandbox;
+}
+
+export function tenantSpritesSandbox(base: SpritesShape, make: (shape: SpritesShape) => Sandbox): Sandbox {
+  const sandboxes = new Map<string, Sandbox>();
+  const keyOf = (tenant: string | undefined, shape: SpritesShape): string =>
+    JSON.stringify([tenant ?? "", shape.token, shape.namePrefix]);
+  const deployment = make(base);
+  sandboxes.set(keyOf(undefined, base), deployment);
+  const current = async (): Promise<Sandbox> => {
+    const tenant = sandboxTenant();
+    const shape = await tenantSpritesShape(base);
+    const key = keyOf(tenant, shape);
+    let sandbox = sandboxes.get(key);
+    if (!sandbox) sandboxes.set(key, (sandbox = make(shape)));
+    return sandbox;
+  };
+  return tenantRoutedSandbox(deployment, current);
+}
+
 export function tenantSuperserveSandbox(
   base: SuperserveShape,
   make: (shape: SuperserveShape & { apiKey: string }) => Sandbox,
@@ -155,18 +197,7 @@ export function tenantSuperserveSandbox(
     if (!sandbox) sandboxes.set(key, (sandbox = make({ ...shape, apiKey })));
     return sandbox;
   };
-  const delegated = Object.fromEntries(
-    Object.entries(deployment)
-      .filter(([, value]) => typeof value === "function")
-      .map(([name]) => [
-        name,
-        async (...args: unknown[]): Promise<unknown> => {
-          const sandbox = (await current()) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
-          return sandbox[name]!(...args);
-        },
-      ]),
-  );
-  return { ...delegated, profile: deployment.profile } as unknown as Sandbox;
+  return tenantRoutedSandbox(deployment, current);
 }
 
 export class TenantKeyedMap<V> extends Map<string, V> {

@@ -11,9 +11,7 @@ const TABLES: Record<RowKey, string> = {
   webhook: "webhooks",
   loop_ingress: "loop_ingress",
   oauth_flow: "oauth_flows",
-  consent_link: "consent_links",
   share: "session_shares",
-  secret_drop: "secret_drops",
 };
 
 const request = (host = "core.test") => ({ headers: { host }, resume() {} }) as unknown as IncomingMessage;

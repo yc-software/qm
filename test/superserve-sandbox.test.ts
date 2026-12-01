@@ -337,6 +337,8 @@ test("abort listener preserves pinned sandbox and tenant context when aborted ou
   const origConnect = fake.client.create.bind(fake.client);
   let release!: () => void;
   const gate = new Promise<void>((r) => (release = r));
+  let started!: () => void;
+  const entered = new Promise<void>((r) => (started = r));
   const killTenants: Array<string | undefined> = [];
   const baseClient = fake.client;
   const wrapped = {
@@ -352,6 +354,7 @@ test("abort listener preserves pinned sandbox and tenant context when aborted ou
             return { stdout: "", stderr: "", exitCode: 0, truncated: false };
           }
           if (cmd.includes("hold_exec")) {
+            started();
             await gate;
             return { stdout: "", stderr: "", exitCode: 137, truncated: false };
           }
@@ -364,7 +367,7 @@ test("abort listener preserves pinned sandbox and tenant context when aborted ou
   const handle = await sbx.provision(scope);
   const ac = new AbortController();
   const running = sbx.run(handle, "hold_exec", { signal: ac.signal });
-  await new Promise((r) => setTimeout(r, 20));
+  await entered;
   withoutTenant(() => ac.abort());
   await running;
   assert.deepEqual(killTenants, [boundTenant()]);

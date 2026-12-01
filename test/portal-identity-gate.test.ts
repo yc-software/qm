@@ -48,38 +48,24 @@ describe("user-scoped routes require a portal-verified actor when enforcement is
   it("passes the gate when a valid portal identity matches the requested viewer", async () => {
     const alice = { "x-portal-identity": await token("U1") };
     assert.equal((await get(alice)).status, 404);
-    const dropPost = (id: string, headers: Record<string, string>) =>
-      fetch(`${base}/v1/keychain/drops/${id}`, {
-        method: "POST",
-        headers: { "content-type": "application/json", ...headers },
-        body: JSON.stringify({ secret: "x" }),
+    const hit = (path: string, headers: Record<string, string>, body?: object) =>
+      fetch(`${base}${path}`, {
+        method: body ? "POST" : "GET",
+        headers: { ...(body ? { "content-type": "application/json" } : {}), ...headers },
+        ...(body ? { body: JSON.stringify(body) } : {}),
       });
+    assert.equal((await hit("/v1/keychain/drops/missing/form", { "x-drop-owner": "U1" })).status, 401);
+    assert.equal((await hit("/v1/keychain/drops/missing", { "x-drop-owner": "U1" }, { secret: "x" })).status, 401);
+    assert.equal((await hit("/v1/connectors/oauth/consent/redeem/missing", { "x-consent-clicker": "U1" })).status, 401);
+    assert.equal((await hit("/v1/keychain/drops/missing/form", alice)).status, 404);
+    assert.equal((await hit("/v1/keychain/drops/missing", alice, { secret: "x" })).status, 404);
+    const { dropId } = await built.secretDrops.mint({ ownerId: "U2", service: "s", purpose: "p", requestedBy: "U2" });
+    assert.equal((await hit(`/v1/keychain/drops/${dropId}/form`, { ...alice, "x-drop-owner": "U2" })).status, 403);
     assert.equal(
-      (await fetch(`${base}/v1/keychain/drops/missing/form`, { headers: { "x-drop-owner": "U1" } })).status,
-      401,
-    );
-    assert.equal((await dropPost("missing", { "x-drop-owner": "U1" })).status, 401);
-    assert.equal(
-      (await fetch(`${base}/v1/connectors/oauth/consent/redeem/missing`, { headers: { "x-consent-clicker": "U1" } }))
-        .status,
-      401,
-    );
-    assert.equal((await fetch(`${base}/v1/keychain/drops/missing/form`, { headers: alice })).status, 404);
-    assert.equal((await dropPost("missing", alice)).status, 404);
-    const { dropId } = await built.secretDrops.mint({
-      ownerId: "U2",
-      service: "stripe",
-      purpose: "p",
-      requestedBy: "U2",
-    });
-    assert.equal(
-      (await fetch(`${base}/v1/keychain/drops/${dropId}/form`, { headers: { ...alice, "x-drop-owner": "U2" } })).status,
+      (await hit(`/v1/keychain/drops/${dropId}`, { ...alice, "x-drop-owner": "U2" }, { secret: "x" })).status,
       403,
     );
-    assert.equal((await dropPost(dropId, { ...alice, "x-drop-owner": "U2" })).status, 403);
-    const consent = await fetch(`${base}/v1/connectors/oauth/consent/redeem/missing`, {
-      headers: { ...alice, "x-consent-clicker": "U1" },
-    });
+    const consent = await hit("/v1/connectors/oauth/consent/redeem/missing", { ...alice, "x-consent-clicker": "U1" });
     assert.deepEqual(
       { status: consent.status, body: await consent.json() },
       { status: 200, body: { status: "invalid" } },
@@ -90,9 +76,7 @@ describe("user-scoped routes require a portal-verified actor when enforcement is
       accountType: "default",
       redirectUri: "http://callback.test/cb",
     });
-    const spoofed = await fetch(`${base}/v1/connectors/oauth/consent/redeem/${linkId}`, {
-      headers: { ...alice, "x-consent-clicker": "U2" },
-    });
+    const spoofed = await hit(`/v1/connectors/oauth/consent/redeem/${linkId}`, { ...alice, "x-consent-clicker": "U2" });
     assert.equal(((await spoofed.json()) as { status: string }).status, "wrong_recipient");
   });
 

@@ -440,7 +440,7 @@ async function mintDrop(ctx: ApiCtx): Promise<void> {
 }
 
 async function dropForm(ctx: ApiCtx): Promise<void> {
-  const { res, deps, params, req } = ctx;
+  const { res, deps, params } = ctx;
   const peeked = deps.secretDrops ? await deps.secretDrops.peek(params.id!) : ({ ok: false } as const);
   if (!peeked.ok) {
     res.writeHead(404, { "content-type": "text/html; charset=utf-8" });
@@ -450,7 +450,7 @@ async function dropForm(ctx: ApiCtx): Promise<void> {
     res.writeHead(404, { "content-type": "text/html; charset=utf-8" });
     return void res.end(dropFormHtml(params.id!, null));
   }
-  if (!samePerson(ctx.actor?.p ?? (req.headers["x-drop-owner"] as string | undefined), peeked.rec.ownerId)) {
+  if (!samePerson(ctx.actor?.p, peeked.rec.ownerId)) {
     res.writeHead(403, { "content-type": "text/html; charset=utf-8" });
     return void res.end(dropNotYoursHtml());
   }
@@ -471,7 +471,7 @@ async function dropForm(ctx: ApiCtx): Promise<void> {
 }
 
 async function redeemDrop(ctx: ApiCtx): Promise<void> {
-  const { res, deps, body, params, req } = ctx;
+  const { res, deps, body, params } = ctx;
   if (!deps.keychain) return sendJson(res, 404, { error: "not_found" });
   const { secret, values } = body as { secret?: unknown; values?: unknown };
   const peeked = await deps.secretDrops.peek(params.id!);
@@ -483,7 +483,7 @@ async function redeemDrop(ctx: ApiCtx): Promise<void> {
       message: "this drop link is invalid or was already used — ask the agent for a fresh one",
     });
   }
-  if (!samePerson(ctx.actor?.p ?? (req.headers["x-drop-owner"] as string | undefined), peeked.rec.ownerId)) {
+  if (!samePerson(ctx.actor?.p, peeked.rec.ownerId)) {
     return sendJson(res, 403, {
       error: "forbidden",
       message: "sign in as the account owner to complete this credential drop",

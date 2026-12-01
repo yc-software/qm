@@ -122,12 +122,26 @@ describeTwoTenants("per-tenant sandbox shape", (db) => {
         await withTenant(a, () => loadTenantSettings(db.app));
         const p2 = withTenant(a, () => sandbox.provision(rotScope));
         releaseCreate();
-        const [, h2] = await Promise.all([p1, p2]);
+        const [h1, h2] = await Promise.all([p1, p2]);
         assert.ok(
           fake.calls.some(
             (c) => c.method === "GET" && c.path === `/v1/sprites/${h2.id}` && c.token === "rotated-sprites-token",
           ),
         );
+        const oldScratch = await withTenant(a, () => sandbox.provision(rotScope, { scratch: { key: "rot" } }));
+        await db.owner.q("UPDATE tenants SET settings = $2::jsonb WHERE id = $1", [a, JSON.stringify(moved)]);
+        await withTenant(a, () => loadTenantSettings(db.app));
+        const newScratch = await withTenant(a, () => sandbox.provision(rotScope, { scratch: { key: "rot" } }));
+        assert.equal(newScratch.coldStart, true);
+        await withTenant(a, () => sandbox.teardown(oldScratch));
+        assert.ok(
+          fake.calls.some(
+            (c) =>
+              c.method === "DELETE" && c.path === `/v1/sprites/${oldScratch.id}` && c.token === "rotated-sprites-token",
+          ),
+        );
+        await withTenant(a, () => sandbox.teardown(newScratch));
+        await withTenant(a, () => sandbox.teardown(h1));
       } finally {
         globalThis.fetch = prevFetch;
         await db.owner.q("UPDATE tenants SET settings = $2::jsonb WHERE id = $1", [a, JSON.stringify(moved)]);
@@ -147,6 +161,8 @@ describeTwoTenants("per-tenant sandbox shape", (db) => {
     const looked: Array<{ shape: ModalShape; name: string }> = [];
     let releaseRun!: () => void;
     const runGate = new Promise<void>((r) => (releaseRun = r));
+    let startedRun!: () => void;
+    const runEntered = new Promise<void>((r) => (startedRun = r));
     const commands: Array<{ shape: ModalShape; cmd: string }> = [];
     const client = tenantModalClient(base, (shape): ModalClient => {
       made.push(shape);
@@ -154,7 +170,10 @@ describeTwoTenants("per-tenant sandbox shape", (db) => {
         sandboxId: id,
         runCommand: async (cmd) => {
           commands.push({ shape, cmd });
-          if (cmd.includes("sleep 5")) await runGate;
+          if (cmd.includes("sleep 5")) {
+            startedRun();
+            await runGate;
+          }
           if (cmd.includes("kill -KILL")) releaseRun();
           return { stdout: "", stderr: "", exitCode: 0 };
         },
@@ -194,7 +213,7 @@ describeTwoTenants("per-tenant sandbox shape", (db) => {
     const ha = await withTenant(a, () => modal.provision(scope));
     const ac = new AbortController();
     const aborted = withTenant(a, () => modal.run(ha, "sleep 5", { signal: ac.signal }));
-    await new Promise((r) => setTimeout(r, 20));
+    await runEntered;
     withoutTenant(() => ac.abort());
     await aborted;
     assert.ok(commands.some((c) => c.shape.appName === "qm-moved" && c.cmd.includes("kill -KILL")));
@@ -219,30 +238,25 @@ describeTwoTenants("per-tenant sandbox shape", (db) => {
   test("a Modal name prefix without a distinct app or environment still gets the tenant hash", async () => {
     const [, b] = db.tenants;
     const base: ModalShape = { appName: "qm-shared", environment: "shared" };
+    const apply = async (settings: object) => {
+      await db.owner.q("UPDATE tenants SET settings = $2::jsonb WHERE id = $1", [b, JSON.stringify(settings)]);
+      await withTenant(b, () => loadTenantSettings(db.app));
+    };
     for (const settings of [
       { modalNamePrefix: "qm-moved", spritesToken: "shared-tok", spritesNamePrefix: "qm-moved-sandbox" },
       { modalAppName: "qm-shared", modalNamePrefix: "qm-moved" },
       { modalEnvironment: "shared", modalNamePrefix: "qm-moved" },
       { modalAppName: "qm-shared", modalEnvironment: "shared", modalNamePrefix: "qm-moved" },
     ]) {
-      await db.owner.q("UPDATE tenants SET settings = $2::jsonb WHERE id = $1", [b, JSON.stringify(settings)]);
-      await withTenant(b, () => loadTenantSettings(db.app));
+      await apply(settings);
       assert.equal(
         await withTenant(b, () => tenantModalNamePrefix("qm-shared", base)),
         tenantNamePrefix("qm-shared", b),
       );
     }
-    await db.owner.q("UPDATE tenants SET settings = $2::jsonb WHERE id = $1", [
-      b,
-      JSON.stringify({ modalEnvironment: "dedicated-env", modalNamePrefix: "qm-moved" }),
-    ]);
-    await withTenant(b, () => loadTenantSettings(db.app));
+    await apply({ modalEnvironment: "dedicated-env", modalNamePrefix: "qm-moved" });
     assert.equal(await withTenant(b, () => tenantModalNamePrefix("qm-shared", base)), "qm-moved");
-    await db.owner.q("UPDATE tenants SET settings = $2::jsonb WHERE id = $1", [
-      b,
-      JSON.stringify({ spritesToken: "shared-tok", spritesNamePrefix: "qm-moved-sandbox" }),
-    ]);
-    await withTenant(b, () => loadTenantSettings(db.app));
+    await apply({ spritesToken: "shared-tok", spritesNamePrefix: "qm-moved-sandbox" });
     assert.equal(
       (await withTenant(b, () => tenantSpritesShape({ token: "shared-tok", namePrefix: "qm" }))).namePrefix,
       tenantNamePrefix("qm", b),
