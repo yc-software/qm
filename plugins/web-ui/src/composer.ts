@@ -215,6 +215,7 @@ export interface ComposerOptions {
   preferenceKey?: string;
   runtimeAccount?: "company";
   slack?: SlackSkin;
+  fire?: boolean;
 }
 
 export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {}): ComposerSurface {
@@ -842,7 +843,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   function sendButton(label: string, glyph: IconNode = ctx.chat.state.ephemeral ? Ghost : ArrowUp): TemplateResult {
-    if (fireArmed() || (flipHeld && canFireAndForget())) return fireButton();
+    if (options.fire || fireArmed() || (flipHeld && canFireAndForget())) return fireButton();
     return html`<button
       class="send-btn"
       type="submit"
@@ -859,7 +860,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       class="send-btn fire-btn"
       type="submit"
       aria-label=${FIRE_AND_FORGET}
-      ${tip(ctx.chat.state.fireAndForget ? FIRE_AND_FORGET : `${FIRE_AND_FORGET} (${modKey}↵)`)}
+      ${tip(options.fire || ctx.chat.state.fireAndForget ? FIRE_AND_FORGET : `${FIRE_AND_FORGET} (${modKey}↵)`)}
       ?disabled=${!composerCanSend()}
     >
       ${icon(ChevronsUp, 16)}
@@ -1757,14 +1758,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
         : draft;
     const submit = options.prepareSubmit?.();
     if (submit) {
-      const selected = currentModelOption();
-      const selection: ComposerSubmission = selected
-        ? {
-            model: selected.model.id,
-            thinkingLevel: composerState.effortLevel,
-            fastMode: modelSupportsFastMode(scopeKey(), selected.model.id) && effectiveFastMode(),
-          }
-        : { model: "" };
+      const selection = submission();
       submitting = true;
       try {
         await sendStaged(agent, draft, (uploaded) =>
@@ -1787,6 +1781,16 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     } finally {
       ctx.chat.state.declineApprovalsOnSend = false;
     }
+  }
+
+  function submission(): ComposerSubmission {
+    const selected = currentModelOption();
+    if (!selected) return { model: "" };
+    return {
+      model: selected.model.id,
+      thinkingLevel: composerState.effortLevel,
+      fastMode: modelSupportsFastMode(scopeKey(), selected.model.id) && effectiveFastMode(),
+    };
   }
 
   async function sendStaged(
@@ -1812,7 +1816,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const sendButton = (): HTMLElement | null => ctx.chat.state.host?.querySelector<HTMLElement>(".send-btn") ?? null;
     launchFrom(sendButton());
     await sendStaged(agent, draft, async (attachments) => {
-      await fireTurn(freshThreadRef(), draft, { agent, getTurnOptions: ctx.chat.currentTurnOptions, attachments });
+      await fireTurn(freshThreadRef(), draft, { ...submission(), attachments });
       sentFrom(sendButton());
     });
     ctx.chat.drawActiveChat(agent);

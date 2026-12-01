@@ -14,51 +14,17 @@
   position: fixed;
   z-index: 1000;
   box-sizing: border-box;
-  padding: 12px;
-  border: 1px solid var(--border);
-  border-radius: 20px;
-  background: var(--background);
-  color: var(--foreground);
-  box-shadow: var(--chat-surface-shadow);
   transform-origin: left center;
   animation: quick-fire-in 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
-.dark .quick-fire {
-  border-color: color-mix(in srgb, var(--foreground) 16%, transparent);
-  background: var(--popover);
-  box-shadow:
-    0 2px 5px rgb(0 0 0 / 0.3),
-    0 12px 32px rgb(0 0 0 / 0.5);
-}
-.quick-fire .composer-input {
-  --composer-font-size: var(--font-15);
-  display: block;
-  min-height: 0;
-  max-height: 180px;
-  padding: 7px 8px 8px;
-  line-height: 1.5;
-  color: inherit;
-}
-.quick-fire-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding-left: 8px;
+.quick-fire .composer-wrap {
+  margin: 0;
+  box-shadow: var(--chat-surface-shadow);
 }
 .quick-fire-note {
-  min-width: 0;
+  padding: 8px 16px 0;
   font-size: 12px;
-  color: var(--muted-foreground);
-}
-.quick-fire-note.error {
-  color: var(--destructive);
-}
-.quick-fire .send-btn {
-  flex-shrink: 0;
-}
-.quick-fire.sending .send-btn {
-  opacity: 0.6;
+  color: var(--foreground);
 }
 @keyframes quick-fire-in {
   from {

@@ -26,6 +26,7 @@ test("Cmd-click New session fires from a popover and Cmd+Enter fires without lea
     newChatRow().dispatchEvent(new window.MouseEvent("click", { bubbles: true, metaKey: true }));
     const input = document.querySelector<HTMLTextAreaElement>(".quick-fire textarea")!;
     input.value = text;
+    input.dispatchEvent(new window.Event("input", { bubbles: true }));
     input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     await settle(() => text in fired);
   };

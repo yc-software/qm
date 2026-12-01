@@ -1,14 +1,13 @@
-import { ChevronsUp } from "lucide";
-import { errMessage } from "../../chassis/src/errors";
-import { html, render } from "lit";
+import { html, nothing, render } from "lit";
 import { fireTurn } from "./core-bridge";
-import { composerInput, imeComposing, onModifierHeld, resizeComposerInput } from "./composer-input";
-import { FIRE_AND_FORGET, launchFrom, sentAt } from "./fire-and-forget";
-import { icon } from "./icons";
-import { can, freshThreadRef } from "./shell-state";
+import { onModifierHeld } from "./composer-input";
+import { embeddedComposer } from "./embedded-composer";
+import { launchFrom, sentAt } from "./fire-and-forget";
+import { appState, can, freshThreadRef } from "./shell-state";
 
-const WIDTH = 480;
+const WIDTH = 560;
 const NOTE = "Runs without asking. You hear back only if it's blocked.";
+const MENUS = '.slash-popover, [role="menu"]';
 
 interface OpenPanel {
   panel: HTMLElement;
@@ -45,6 +44,7 @@ export function closeQuickFire(): void {
   if (!open) return;
   const { panel, onToggle } = open;
   open = null;
+  render(nothing, panel);
   panel.remove();
   stepBack(false);
   document.removeEventListener("pointerdown", onOutside, true);
@@ -55,11 +55,11 @@ export function closeQuickFire(): void {
 
 function onOutside(event: Event): void {
   const target = event.target as Node;
-  if (open && !open.panel.contains(target) && !open.anchor.contains(target)) closeQuickFire();
+  if (open && target.isConnected && !open.panel.contains(target) && !open.anchor.contains(target)) closeQuickFire();
 }
 
 function onEscape(event: KeyboardEvent): void {
-  if (event.key !== "Escape") return;
+  if (event.key !== "Escape" || open?.panel.querySelector(MENUS)) return;
   event.stopPropagation();
   closeQuickFire();
 }
@@ -78,69 +78,29 @@ function place(panel: HTMLElement, anchor: HTMLElement): number {
   return rowLine;
 }
 
-async function fire(panel: HTMLElement): Promise<void> {
-  const input = panel.querySelector("textarea")!;
-  const text = input.value.trim();
-  if (!text || panel.classList.contains("sending")) return;
-  const left = panel.getBoundingClientRect().left;
-  const rowLine = open?.rowLine ?? 0;
-  panel.classList.add("sending");
-  input.readOnly = true;
-  launchFrom(panel.querySelector<HTMLElement>(".send-btn"));
-  try {
-    await fireTurn(freshThreadRef(), text);
-    if (open?.panel === panel) closeQuickFire();
-    sentAt(left, rowLine, "beside");
-  } catch (error) {
-    panel.classList.remove("sending");
-    input.readOnly = false;
-    const note = panel.querySelector<HTMLElement>(".quick-fire-note")!;
-    note.textContent = errMessage(error, "Could not send message.");
-    note.classList.add("error");
-    input.focus();
-  }
-}
-
 export function openQuickFire(anchor: HTMLElement, onToggle: () => void): void {
   const reopening = open?.anchor === anchor;
   closeQuickFire();
   if (reopening) return;
   const panel = document.createElement("div");
   panel.className = "quick-fire";
-  const submit = (event: Event): void => {
-    event.preventDefault();
-    void fire(panel);
-  };
-  const onInput = (event: Event): void => {
-    const input = event.currentTarget as HTMLTextAreaElement;
-    resizeComposerInput(input, 0);
-    panel.querySelector<HTMLButtonElement>(".send-btn")!.disabled = !input.value.trim();
-    const note = panel.querySelector<HTMLElement>(".quick-fire-note")!;
-    note.textContent = NOTE;
-    note.classList.remove("error");
-  };
+  document.body.appendChild(panel);
   render(
-    html`<form @submit=${submit}>
-      ${composerInput({
-        value: "",
+    html`${embeddedComposer(`quick-fire:${appState.me?.user ?? "anon"}`, {
         placeholder: "What should get done?",
-        disabled: false,
-        label: FIRE_AND_FORGET,
-        onInput,
-        onKeydown: (event: KeyboardEvent) => {
-          if (event.key === "Enter" && !event.shiftKey && !imeComposing(event)) submit(event);
+        fire: true,
+        prepareSubmit: () => async (text, selection) => {
+          launchFrom(panel.querySelector<HTMLElement>(".send-btn"));
+          await fireTurn(freshThreadRef(), text, selection);
+          const left = panel.getBoundingClientRect().left;
+          const rowLine = open?.rowLine ?? 0;
+          if (open?.panel === panel) closeQuickFire();
+          sentAt(left, rowLine, "beside");
         },
       })}
-      <div class="quick-fire-foot">
-        <span class="quick-fire-note">${NOTE}</span>
-        <button class="send-btn fire-btn" type="submit" disabled aria-label=${FIRE_AND_FORGET}>
-          ${icon(ChevronsUp, 16)}
-        </button>
-      </div>
-    </form>`,
+      <div class="quick-fire-note">${NOTE}</div>`,
     panel,
   );
-  document.body.appendChild(panel);
   open = { panel, anchor, rowLine: place(panel, anchor), onToggle };
   stepBack(true);
   document.addEventListener("pointerdown", onOutside, true);

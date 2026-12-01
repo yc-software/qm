@@ -1362,13 +1362,19 @@ function turnRequestBody(
 export async function fireTurn(
   threadRef: string,
   text: string,
-  from?: { agent: Agent; getTurnOptions: () => TurnOptions; attachments: CoreAttachment[] },
+  selection: { model: string; thinkingLevel?: string; fastMode?: boolean; attachments?: CoreAttachment[] },
 ): Promise<void> {
-  const turn = turnRequestBody(threadRef, text, from?.agent.state.model, from?.getTurnOptions, {
-    idempotencyKey: mintSendKey(),
-    ...(from ? { attachments: from.attachments } : {}),
+  const { model, thinkingLevel, fastMode, attachments } = selection;
+  const turn = turnRequestBody(threadRef, text, undefined, undefined, { idempotencyKey: mintSendKey(), attachments });
+  await api("/api/turn", {
+    method: "POST",
+    body: JSON.stringify({
+      ...turn,
+      ...(model && thinkingLevel ? { model, thinkingLevel } : {}),
+      ...(typeof fastMode === "boolean" ? { fastMode } : {}),
+      fireAndForget: true,
+    }),
   });
-  await api("/api/turn", { method: "POST", body: JSON.stringify({ ...turn, fireAndForget: true }) });
 }
 
 interface SendKeyed {
