@@ -22,15 +22,16 @@ import {
 } from "lucide";
 import "./bots.css";
 import { api, ApiError, isSharedScopeId, type CoreSession, type ProjectIcon } from "./core-bridge";
-import { errMessage, swallow } from "../../chassis/src/errors";
+import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./icons";
 import { listBackLink, listGroupsTpl, listPageTpl, listRowsTpl } from "./list-page";
 import { appState } from "./shell-state";
-import { ensureContexts, personalScopeId, scopeGlyph, scopeTitle } from "./contexts";
-import { openSession, renderList, replacePendingSession, sessionsState, sessionTitle, startNewChat } from "./sessions";
+import { stopWatchingBots, watchBots } from "./bot-watch";
+import { composeKey, openPersonaChat, sendToNewChat } from "./bot-chat";
+import { scopeGlyph, scopeTitle } from "./contexts";
+import { openSession, renderList, sessionsState, sessionTitle, startNewChat } from "./sessions";
 import { clearDraft, newChatDraftKey, saveDraft, storedDraft } from "./drafts";
 import { composerInput, resizeComposerInput } from "./composer-input";
-import { allConversations } from "./conversations";
 import { isTouch } from "./viewport";
 import { deepLinkPath, parseDeepLink, UI_BASE } from "./deep-link";
 import { renderSidebarTop, switchView } from "./shell";
@@ -38,7 +39,6 @@ import { openProjectIconPicker, projectIconTpl } from "./project-icon";
 import { contextModelSection, loadContextModel, resetContextModel } from "./context-model";
 import { loadPersonaSlack, personaSlackSection, resetPersonaSlack } from "./persona-slack";
 import { can } from "./shell-state";
-import { rememberThreadPick } from "./composer";
 import { peopleResults, type DirectoryMatch } from "./people-results";
 import { avatarTpl, menuSelect, workingWave } from "./ui";
 import { tip } from "./tooltip";
@@ -231,42 +231,6 @@ function statusOf(persona: Pick<PersonaView, "id" | "crons">): BotStatus {
 
 const statusTextOf = (status: BotStatus) => botStatusText(status, sessionTitle, cronTitle);
 
-const PRESENCE_REFRESH_TICKS = 8;
-let presenceTimer: ReturnType<typeof setInterval> | undefined;
-let presence: { key: () => string; last: string; redraw: () => void; refresh: () => Promise<void> } | null = null;
-let presenceTicks = 0;
-let presenceRefreshing = false;
-
-function watchPresence(key: () => string, redraw: () => void, refresh: () => Promise<void>): void {
-  presence = { key, last: key(), redraw, refresh };
-  presenceTimer ??= setInterval(() => {
-    const watched = presence;
-    if (appState.currentView !== "personas" || !watched) {
-      clearInterval(presenceTimer);
-      presenceTimer = undefined;
-      presence = null;
-      return;
-    }
-    if (
-      ++presenceTicks % PRESENCE_REFRESH_TICKS === 0 &&
-      !presenceRefreshing &&
-      document.visibilityState === "visible"
-    ) {
-      presenceRefreshing = true;
-      void watched
-        .refresh()
-        .catch((e: unknown) => swallow("web-ui: refresh bot presence", e))
-        .finally(() => {
-          presenceRefreshing = false;
-        });
-    }
-    const next = watched.key();
-    if (next === watched.last) return;
-    watched.last = next;
-    watched.redraw();
-  }, 1000);
-}
-
 function presenceKeyOf(personas: readonly Pick<PersonaView, "id" | "crons">[]): string {
   return personas
     .map((persona) => {
@@ -339,7 +303,12 @@ function drawPersonasPage(): void {
     }),
     pageHost,
   );
-  watchPresence(() => presenceKeyOf(personasState.list), drawPersonasPage, loadPersonas);
+  watchBots(
+    () => presenceKeyOf(personasState.list),
+    drawPersonasPage,
+    loadPersonas,
+    () => personasState.list.flatMap((persona) => persona.crons ?? []),
+  );
 }
 
 let rosterOrder: string[] | null = null;
@@ -433,29 +402,10 @@ async function busy(persona: PersonaView, work: () => Promise<void>, fallback: s
   }
 }
 
-async function startPersonaChat(personaId: string): Promise<CoreSession> {
-  await ensureContexts();
-  const scopeId = personalScopeId() ?? appState.me?.personalScope ?? "";
-  const { session } = await api<{ session: CoreSession }>("/api/sessions", {
-    method: "POST",
-    body: JSON.stringify({ scopeId }),
-  });
-  const { persona } = await api<{ persona: { sessionModelId?: string } | null }>(
-    `/api/sessions/${encodeURIComponent(session.id)}/persona`,
-    { method: "PUT", body: JSON.stringify({ personaId }) },
-  );
-  if (persona?.sessionModelId) rememberThreadPick(session.threadRef, persona.sessionModelId);
-  return { ...session, personaId };
-}
-
-function chatWithPersona(persona: PersonaView): Promise<void> {
+function chatWithPersona(persona: PersonaView, prompt = ""): Promise<void> {
   return busy(
     persona,
-    async () => {
-      const session = await startPersonaChat(persona.id);
-      replacePendingSession(session.threadRef, session);
-      await openSession(session);
-    },
+    async () => void (await openPersonaChat(persona.id, prompt)),
     `Couldn't start a chat with ${persona.name}.`,
   );
 }
@@ -664,7 +614,7 @@ function skillsSection(persona: PersonaDetail): TemplateResult {
       ${rowAction(
         "Ask QM",
         Sparkles,
-        () => void chatWithPrompt(persona, `Write a skill for the ${persona.name} bot that `),
+        () => void chatWithPersona(persona, `Write a skill for the ${persona.name} bot that `),
       )}`
     : nothing;
   const body = persona.skills?.length
@@ -697,7 +647,7 @@ function cronsSection(persona: PersonaDetail): TemplateResult {
     : emptyTpl("No crons yet.");
   return sectionTpl(
     "Crons",
-    rowAction("New cron", Plus, () => void chatWithPrompt(persona, "Set up a cron that ")),
+    rowAction("New cron", Plus, () => void chatWithPersona(persona, "Set up a cron that ")),
     body,
     `A cron set up in a chat with ${persona.name} runs as ${persona.name}.`,
   );
@@ -779,19 +729,6 @@ function accessSection(persona: PersonaDetail): TemplateResult {
     owner
       ? "Owners manage access and credentials, editors change its instructions and skills, and everyone else can chat with it."
       : `Only owners can change who has access: ask ${new Intl.ListFormat("en", { type: "disjunction" }).format(owners.map(grantLabel))}.`,
-  );
-}
-
-async function chatWithPrompt(persona: PersonaView, prompt: string): Promise<void> {
-  await busy(
-    persona,
-    async () => {
-      const session = await startPersonaChat(persona.id);
-      saveDraft(session.threadRef, prompt);
-      replacePendingSession(session.threadRef, session);
-      await openSession(session);
-    },
-    `Couldn't start a chat with ${persona.name}.`,
   );
 }
 
@@ -1211,7 +1148,7 @@ function personaFormTpl(persona: PersonaDetail | null, state: FormState, redraw:
 function showNewPersonaForm(): void {
   const host = paneHost();
   if (!host) return;
-  presence = null;
+  stopWatchingBots();
   resetContextModel();
   resetPersonaSlack();
   const state: FormState = { icon: null, iconChanged: false, error: "", saving: false };
@@ -1278,20 +1215,6 @@ function botRowTpl(row: BotRow): TemplateResult {
 
 const rowsKey = (rows: readonly BotRow[]): string =>
   rows.map((row) => `${row.id}|${row.title}|${row.state}|${row.label}`).join("\n");
-
-const composeKey = (personaId: string): string => `bot-compose:${appState.me?.user ?? "anon"}:${personaId}`;
-
-async function sendToNewChat(personaId: string, text: string): Promise<void> {
-  const session = await startPersonaChat(personaId);
-  saveDraft(session.threadRef, text);
-  replacePendingSession(session.threadRef, session);
-  await openSession(session);
-  const conversation = allConversations().find((conv) => conv.state.threadRef === session.threadRef);
-  const agent = conversation?.state.agent;
-  if (!conversation || !agent) return;
-  await conversation.composer.refreshRuntimeSelection(conversation.state.scopeId, agent);
-  if (conversation.state.threadRef === session.threadRef) void conversation.composer.submit();
-}
 
 function showPersonaDetail(persona: PersonaDetail, flash: string, push = false): void {
   const host = paneHost(persona.id, "chat");
@@ -1423,12 +1346,13 @@ function showPersonaDetail(persona: PersonaDetail, flash: string, push = false):
   };
   redrawDetail = draw;
   draw();
-  watchPresence(
+  watchBots(
     () => `${presenceKeyOf([persona])}\n${rowsKey(chatRowsOf(statusOf(persona)))}`,
     draw,
     async () => {
       persona.crons = (await fetchPersona(persona.id)).crons;
     },
+    () => persona.crons ?? [],
   );
   const input = host.querySelector<HTMLTextAreaElement>(".bot-composer .composer-input");
   if (!input) return;
@@ -1441,7 +1365,7 @@ function showPersonaManage(persona: PersonaDetail, flash: string, push = false):
   if (!host) return;
   syncPersonaUrl(persona.id, push, true);
   actionError = "";
-  presence = null;
+  stopWatchingBots();
   const state: FormState = { icon: persona.icon ?? null, iconChanged: false, error: "", saving: false };
   const editable = canEditPersona(persona.role);
   const canManageSlack = persona.role === "owner" || can("admin") || can("owner");
