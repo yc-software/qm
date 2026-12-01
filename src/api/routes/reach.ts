@@ -218,16 +218,13 @@ async function reachNow(ctx: ApiCtx): Promise<void> {
           })
         : sandbox!.provision(envScope));
     try {
-      const r = await collectNamedOutbound(sandbox, handle, files, blobTransfer, register, [], (id) =>
-        app.openFileForViewer(
-          tenantOf(ctx),
-          id,
-          capability.actorId,
-          isOwnScopeBotWork(capability),
-          undefined,
-          capability,
-        ),
+      const openStored = app.fileOpenerForViewer(
+        tenantOf(ctx),
+        capability.actorId,
+        isOwnScopeBotWork(capability),
+        capability,
       );
+      const r = await collectNamedOutbound(sandbox, handle, files, blobTransfer, register, [], openStored);
       const bad = [
         ...r.missing.map((p) => `${p} (not found)`),
         ...r.empty.map((p) => `${p} (empty)`),

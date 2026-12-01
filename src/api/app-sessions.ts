@@ -10,7 +10,8 @@ import { DeployAccessError } from "../deploy/deploy-service.ts";
 import { workingSessionThreadRefs } from "../sessions/session-syscalls.ts";
 import { sessionVisibleTo } from "../sessions/session-rows.ts";
 import type { ParticipantPageQuery, ToolStep } from "../sessions/session-store.ts";
-import type { PendingApprovalRecord, ScopeId, Session } from "../types.ts";
+import type { Grant, PendingApprovalRecord, ScopeId, Session } from "../types.ts";
+import type { ByteRange } from "../files/durable-byte-store.ts";
 import { isUserItem, type Item, messageTs, proseText } from "../sessions/items.ts";
 import { orgId as orgIdOf } from "../config.ts";
 import { parseScopeId, scopeId } from "../types.ts";
@@ -90,6 +91,7 @@ export function createSessionMethods(
   | "uploadFileForViewer"
   | "fileForViewer"
   | "openFileForViewer"
+  | "fileOpenerForViewer"
   | "listSessions"
   | "listSessionPage"
   | "sessionChildren"
@@ -114,6 +116,7 @@ export function createSessionMethods(
   | "currentScopeMembers"
   | "membershipControlsScope"
   | "authorizesCapabilityScope"
+  | "authorizesAudienceScope"
   | "updateSession"
   | "detachSession"
   | "cancelSessionGoal"
@@ -140,7 +143,7 @@ export function createSessionMethods(
   | "updateSoul"
 > {
   const {
-    roomCapabilityAuthorized,
+    authorizesAudienceScope,
     sessionAudienceFor,
     sessionsForViewer,
     sessionForViewer,
@@ -173,26 +176,45 @@ export function createSessionMethods(
     principalId: string,
     ownScopeBotWork: boolean,
     capability?: CapabilityClaims | null,
+    cached?: { roomAuthorized?: () => Promise<boolean>; myScopes?: () => Promise<ScopeId[]> },
   ) => {
     const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(capability, principalId);
-    if (inOwnPrivate) {
-      const art = await deps.files.get(id);
-      if (!art) return null;
-      const myScopes = await currentResourceScopesForViewer(principalId, ownScopeBotWork);
-      if (myScopes.includes(art.ownerScopeId)) return art;
-      const grants = await deps.acl.grantsFor(tenant, art.ownerScopeId, art.id);
-      return grants.some((g) => myScopes.includes(g.granteeScopeId)) ? art : null;
+    if (!inOwnPrivate) {
+      if (!roomScope) return null;
+      const ok = await (cached?.roomAuthorized
+        ? cached.roomAuthorized()
+        : authorizesAudienceScope(capability!, roomScope));
+      if (!ok) return null;
     }
-    if (!roomScope || !(await roomCapabilityAuthorized(capability!, roomScope))) return null;
     const art = await deps.files.get(id);
     if (!art || !loadsScopeContext(principalId, art.ownerScopeId, ownScopeBotWork)) return null;
-    if (art.ownerScopeId === roomScope) return art;
-    const grants = await deps.acl.grantsFor(tenant, art.ownerScopeId, art.id);
-    if (grants.some((g) => g.granteeScopeId === roomScope)) return art;
-    if (!internalRoom || art.createdInScope !== roomScope) return null;
-    const myScopes = await currentResourceScopesForViewer(principalId, ownScopeBotWork);
+    if (!inOwnPrivate && art.ownerScopeId === roomScope) return art;
+    let grants: Grant[] | undefined;
+    const loadGrants = async () => (grants ??= await deps.acl.grantsFor(tenant, art.ownerScopeId, art.id));
+    if (!inOwnPrivate) {
+      if ((await loadGrants()).some((g) => g.granteeScopeId === roomScope)) return art;
+      if (!internalRoom || art.createdInScope !== roomScope) return null;
+    }
+    const myScopes = await (cached?.myScopes
+      ? cached.myScopes()
+      : currentResourceScopesForViewer(principalId, ownScopeBotWork));
     if (myScopes.includes(art.ownerScopeId)) return art;
-    return grants.some((g) => myScopes.includes(g.granteeScopeId)) ? art : null;
+    return (await loadGrants()).some((g) => myScopes.includes(g.granteeScopeId)) ? art : null;
+  };
+  const openArtifact = async (
+    art: NonNullable<Awaited<ReturnType<typeof fileArtifactForViewer>>>,
+    pickRange?: (sizeBytes: number) => ByteRange | undefined,
+  ) => {
+    const range = pickRange?.(art.sizeBytes);
+    const opened = await deps.files.open(art.id, range);
+    if (!opened) return null;
+    return {
+      name: art.name,
+      mimetype: art.mimetype,
+      sizeBytes: opened.sizeBytes,
+      stream: opened.stream,
+      ...(range ? { range } : {}),
+    };
   };
   const accessibleFireSession = async (
     sessionId: string,
@@ -490,8 +512,8 @@ export function createSessionMethods(
       const audience = await sessionAudienceFor(viewer);
       if (!audience) return null;
       if (audience.onlySessionId && sessionId !== audience.onlySessionId) return null;
-      let fireScope: "accessible" | "none" | ScopeId | undefined = "fireScope" in viewer ? viewer.fireScope : undefined;
-      if (fireScope === undefined && "scopeId" in viewer) {
+      let fireScope: "accessible" | "none" | ScopeId | undefined;
+      if ("scopeId" in viewer) {
         if (audience.inOwnPrivate) fireScope = "accessible";
         else if (audience.internalRoom) fireScope = audience.roomScope!;
         else fireScope = "none";
@@ -660,18 +682,22 @@ export function createSessionMethods(
       return art ? toFileItem(art) : null;
     },
 
-    async openFileForViewer(tenant, id, principalId, ownScopeBotWork, pickRange, capability) {
-      const art = await fileArtifactForViewer(tenant, id, principalId, ownScopeBotWork, capability);
-      if (!art) return null;
-      const range = pickRange?.(art.sizeBytes);
-      const opened = await deps.files.open(id, range);
-      if (!opened) return null;
-      return {
-        name: art.name,
-        mimetype: art.mimetype,
-        sizeBytes: opened.sizeBytes,
-        stream: opened.stream,
-        ...(range ? { range } : {}),
+    openFileForViewer(tenant, id, principalId, ownScopeBotWork, pickRange, capability) {
+      return this.fileOpenerForViewer(tenant, principalId, ownScopeBotWork, capability)(id, pickRange);
+    },
+
+    fileOpenerForViewer(tenant, principalId, ownScopeBotWork, capability) {
+      const { inOwnPrivate, roomScope } = selfReadAudience(capability, principalId);
+      let roomAuthorized: Promise<boolean> | undefined;
+      let myScopes: Promise<ScopeId[]> | undefined;
+      return async (id, pickRange) => {
+        const art = await fileArtifactForViewer(tenant, id, principalId, ownScopeBotWork, capability, {
+          ...(!inOwnPrivate && roomScope
+            ? { roomAuthorized: () => (roomAuthorized ??= authorizesAudienceScope(capability!, roomScope)) }
+            : {}),
+          myScopes: () => (myScopes ??= currentResourceScopesForViewer(principalId, ownScopeBotWork)),
+        });
+        return art ? openArtifact(art, pickRange) : null;
       };
     },
 
@@ -1122,6 +1148,10 @@ export function createSessionMethods(
 
     async authorizesCapabilityScope(claims) {
       return authorizesCapabilityScope(claims);
+    },
+
+    async authorizesAudienceScope(capability, roomScope) {
+      return authorizesAudienceScope(capability, roomScope);
     },
 
     async updateSession(sessionId, viewer, patch) {

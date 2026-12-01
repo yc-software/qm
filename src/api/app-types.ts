@@ -379,7 +379,7 @@ export interface App {
   ): Promise<{ session: Session; items: TranscriptItem[]; earlierItems?: number; pins?: SessionPinView[] } | null>;
   getSessionForViewer(
     sessionId: string,
-    viewer: SessionViewer & { fireScope?: "accessible" | "none" | ScopeId },
+    viewer: SessionViewer,
     window?: TranscriptWindow,
   ): Promise<{
     session: Session;
@@ -506,6 +506,7 @@ export interface App {
   isOpenScopeMember(principalId: string, scope: ScopeId): Promise<boolean>;
   membershipControlsScope(scope: ScopeId): Promise<boolean>;
   authorizesCapabilityScope(claims: ScopeAuthorizationClaims): Promise<boolean>;
+  authorizesAudienceScope(capability: CapabilityClaims, roomScope: ScopeId): Promise<boolean>;
   fileForViewer(
     tenant: Tenant,
     id: string,
@@ -521,6 +522,12 @@ export interface App {
     range?: (sizeBytes: number) => ByteRange | undefined,
     capability?: CapabilityClaims | null,
   ): Promise<OpenedFile | null>;
+  fileOpenerForViewer(
+    tenant: Tenant,
+    principalId: string,
+    ownScopeBotWork: boolean,
+    capability?: CapabilityClaims | null,
+  ): (id: string, range?: (sizeBytes: number) => ByteRange | undefined) => Promise<OpenedFile | null>;
   grant(tenant: Tenant, g: Grant, opts?: { notify?: boolean }): Promise<void>;
   revokeGrant(
     tenant: Tenant,

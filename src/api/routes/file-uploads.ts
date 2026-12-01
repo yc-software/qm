@@ -2,7 +2,6 @@ import { readFile } from "node:fs/promises";
 import { sendJson } from "../http.ts";
 import { fileWebUrl } from "../../util/conversation-links.ts";
 import { scopeId, type ScopeId } from "../../types.ts";
-import { scopeAuthorizationClaims } from "../../auth/capability-token.ts";
 import { FileUploadError } from "../../files/file-upload-store.ts";
 import { selfReadAudience } from "../../auth/self-read-audience.ts";
 import { isObj, audit } from "./shared.ts";
@@ -18,15 +17,7 @@ const uploadScope = (capability: ApiCtx["capability"], actorId: string): ScopeId
 };
 
 const scopeAuthorized = ({ app, capability }: ApiCtx, actorId: string, scope: ScopeId): Promise<boolean> =>
-  capability
-    ? app.authorizesCapabilityScope(
-        scopeAuthorizationClaims({
-          ...capability,
-          scopeId: scope,
-          ...(scope === capability.scopeId ? {} : { scopeVersion: undefined }),
-        }),
-      )
-    : app.belongsToScope(actorId, scope);
+  capability ? app.authorizesAudienceScope(capability, scope) : app.belongsToScope(actorId, scope);
 
 const visible = async (ctx: ApiCtx, actorId: string, upload: Upload) => {
   const allowedScope = uploadScope(ctx.capability, actorId);
@@ -38,24 +29,25 @@ const unfinished = async (ctx: ApiCtx, uploads: Uploads, actorId: string) => {
   const rows = await uploads.list(actorId);
   const allowedScope = uploadScope(ctx.capability, actorId);
   if (allowedScope === null) return { uploads: [], elsewhere: rows.length };
-  const capScopeOk = allowedScope !== undefined ? await scopeAuthorized(ctx, actorId, allowedScope) : undefined;
-  const shown = [];
-  for (const row of rows) {
-    const ok =
-      allowedScope !== undefined
-        ? capScopeOk && row.actorId === actorId && row.scopeId === allowedScope
-        : row.actorId === actorId && (await scopeAuthorized(ctx, actorId, row.scopeId));
-    if (ok)
-      shown.push({
-        id: row.id,
-        name: row.name,
-        sizeBytes: row.sizeBytes,
-        state: row.state,
-        createdAt: row.createdAt,
-        lastActivityAt: row.lastActivityAt,
-        expiresAt: row.expiresAt,
-      });
-  }
+  const candidates = rows.filter(
+    (row) => row.actorId === actorId && (allowedScope === undefined || row.scopeId === allowedScope),
+  );
+  if (candidates.length === 0) return { uploads: [], elsewhere: rows.length };
+  const scopes = [...new Set(candidates.map((row) => row.scopeId))];
+  const allowed = new Map(
+    await Promise.all(scopes.map(async (scope) => [scope, await scopeAuthorized(ctx, actorId, scope)] as const)),
+  );
+  const shown = candidates
+    .filter((row) => allowed.get(row.scopeId))
+    .map((row) => ({
+      id: row.id,
+      name: row.name,
+      sizeBytes: row.sizeBytes,
+      state: row.state,
+      createdAt: row.createdAt,
+      lastActivityAt: row.lastActivityAt,
+      expiresAt: row.expiresAt,
+    }));
   return { uploads: shown, elsewhere: rows.length - shown.length };
 };
 

@@ -53,12 +53,18 @@ export function createSessionParticipants(
 > {
   const participantSessions: SessionStore["listByParticipant"] = async (principalId, opts) => {
     const limit = opts?.limit === undefined ? undefined : Math.max(0, Math.floor(opts.limit));
+    const params: unknown[] = [rosterIds(principalId)];
+    const scopeFilter = opts?.scopeId ? ` AND s.scope_id = $${params.push(opts.scopeId)}` : "";
+    const limitClause =
+      limit === undefined
+        ? ""
+        : ` ORDER BY COALESCE(s.last_activity, s.created_at) DESC, s.id LIMIT $${params.push(limit)}`;
     const rows = await q(
       participantSessionsSql(
-        ` AND NOT s.ephemeral AND ${NOT_AUTOMATION_SURFACE("s")}${BOT_VISIBLE(opts?.botActor)}`,
+        ` AND NOT s.ephemeral AND ${NOT_AUTOMATION_SURFACE("s")}${BOT_VISIBLE(opts?.botActor)}${scopeFilter}`,
         LIST_COLUMNS,
-      ) + (limit === undefined ? "" : " ORDER BY COALESCE(s.last_activity, s.created_at) DESC, s.id LIMIT $2"),
-      limit === undefined ? [rosterIds(principalId)] : [rosterIds(principalId), limit],
+      ) + limitClause,
+      params,
     );
     return rows.map(rowToParticipantSession);
   };

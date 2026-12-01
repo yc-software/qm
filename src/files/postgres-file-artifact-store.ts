@@ -65,32 +65,23 @@ export function createPostgresFileArtifactStore(
     const limit = clampLimit(opts?.limit);
     const cursor = opts?.cursor ? decodeCursor(opts.cursor) : null;
     const params: unknown[] = [scopes as string[]];
+    const withSharedRefs = (base: string, refs: readonly FileArtifactRef[]) => {
+      const ownersIdx = params.push(refs.map((r) => r.ownerScopeId));
+      const idsIdx = params.push(refs.map((r) => r.id));
+      return `(${base} OR (enabled = TRUE AND (owner_scope_id, id) IN (SELECT * FROM unnest($${ownersIdx}::text[], $${idsIdx}::text[]))))`;
+    };
     let access = "owner_scope_id = ANY($1::text[])";
-    if (sharedRefs !== undefined) {
-      params.push(
-        sharedRefs.map((r) => r.ownerScopeId),
-        sharedRefs.map((r) => r.id),
-      );
-      access = `(${access} OR (enabled = TRUE AND (owner_scope_id, id) IN (SELECT * FROM unnest($2::text[], $3::text[]))))`;
-    }
+    if (sharedRefs !== undefined) access = withSharedRefs(access, sharedRefs);
     if (opts?.createdInScope != null) {
-      params.push(opts.createdInScope);
-      access = `(${access} AND created_in_scope = $${params.length}::text)`;
+      access = `(${access} AND created_in_scope = $${params.push(opts.createdInScope)}::text)`;
     }
     let ownedExpr = "owner_scope_id = ANY($1::text[])";
     if (opts?.includeRoomScope) {
       const { scopeId: room, sharedRefs: roomRefs } = opts.includeRoomScope;
-      params.push(room);
-      const roomIdx = params.length;
+      const roomIdx = params.push(room);
       ownedExpr = `(${ownedExpr} OR owner_scope_id = $${roomIdx}::text)`;
       let roomAccess = `owner_scope_id = $${roomIdx}::text`;
-      if (roomRefs.length > 0) {
-        params.push(
-          roomRefs.map((r) => r.ownerScopeId),
-          roomRefs.map((r) => r.id),
-        );
-        roomAccess = `(${roomAccess} OR (enabled = TRUE AND (owner_scope_id, id) IN (SELECT * FROM unnest($${params.length - 1}::text[], $${params.length}::text[]))))`;
-      }
+      if (roomRefs.length > 0) roomAccess = withSharedRefs(roomAccess, roomRefs);
       access = `(${access} OR ${roomAccess})`;
     }
     const filters = [access];

@@ -248,6 +248,24 @@ describe("agent files self-API", async () => {
     const botTok = await capFor("B1", { ...rb, botActor: true, members: [{ id: "B1", type: "internal" }] });
     assert.deepEqual(await listIds(botTok), [owned, granted].sort());
     assert.equal((await get(`/v1/files/${mineId}`, botTok)).status, 404);
+    const botForeign = await capFor("B1", {
+      scopeId: room,
+      audienceScopeId: undefined,
+      botActor: true,
+      members: [{ id: "B1", type: "internal" }],
+      destination: { type: "slack", target: "C-OTHER", audienceScopeId: other },
+    });
+    assert.deepEqual(await listIds(botForeign), []);
+    assert.equal((await get(`/v1/files/${otherId}`, botForeign)).status, 404);
+    const proj = (await built.app.createProject("U1", "P-AUD"))!;
+    const projFile = await seed("proj-owned", proj.scopeId, proj.scopeId);
+    const crossProj = await capFor("U1", {
+      audienceScopeId: undefined,
+      origin: "cron",
+      destination: { type: "slack", target: "P-AUD", audienceScopeId: proj.scopeId },
+    });
+    assert.deepEqual(await listIds(crossProj), [projFile]);
+    assert.equal((await get(`/v1/files/${projFile}/content`, crossProj)).status, 200);
     const paged: string[] = [];
     let cur: string | undefined;
     const roomTok = await capFor("U1", rb);
