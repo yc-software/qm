@@ -413,7 +413,7 @@ test("the pass stores the verdict and transcript, leaves human state alone, and 
   assert.deepEqual((payload.participants as Array<{ id: string }>).map((p) => p.id).sort(), ["U_JOSH", "U_REGAN"]);
   assert.match(prompts[0]!, /Owner: Regan \(regan@example.com\)/);
   assert.match(prompts[0]!, /owner \(Regan\): github.com\/x\/y/);
-  assert.match(prompts[0]!, /Owner's unsent draft from an earlier look: "Here is the link"/);
+  assert.match(prompts[0]!, /"previousDraft":"Here is the link"/);
 
   await pass(loop, { discover: false });
   assert.equal(prompts.length, 1);
