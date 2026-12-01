@@ -41,7 +41,7 @@ test("session search reuses indexed search with participant intersection and bou
     sessions,
     runs,
     signals,
-    steerRun: async (run, signal) => ({ sent: await signals.send(run.id, signal) }),
+    steerRun: async (run, signal) => ({ sent: Boolean(await signals.send(run.id, signal)) }),
     mailbox: createSessionMailbox(testMap<SessionMessage>()),
     maxAttempts: 1,
     advisoryLock: testAdvisoryLock(),

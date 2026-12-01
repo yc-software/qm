@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildApp } from "./support/build-app.ts";
+import { buildApp, takeSignals } from "./support/build-app.ts";
 import { jsonbStringify } from "../src/util/text.ts";
 import type { TurnRequest } from "../src/types.ts";
 import type { ModelAccount } from "../src/resolution/config-store.ts";
@@ -77,7 +77,7 @@ test("spine ON: a mid-turn DM message STEERS the live run instead of forking a s
   assert.equal(second.runId, liveRunId, "the second DM message attached to the LIVE run, not a new turn");
   assert.equal(second.steered, true, "a joined run is flagged steered so the surface stands down");
 
-  const signals = await built.signals.takePending(liveRunId);
+  const signals = await takeSignals(built.signals, liveRunId);
   assert.equal(signals.length, 1);
   assert.equal(signals[0]!.kind, "steer");
   assert.equal(signals[0]!.text, "@bot why did you choose this");
@@ -100,7 +100,7 @@ test("a mid-turn message from a DIFFERENT person carries its author and is durab
   assert.equal(second.runId, liveRunId);
   assert.equal(second.steered, true);
 
-  const signals = await built.signals.takePending(liveRunId);
+  const signals = await takeSignals(built.signals, liveRunId);
   assert.equal(signals[0]!.text, "you can use my linear key");
   assert.equal(signals[0]!.request?.actor.displayName, "Paul", "the turn's intake names the author from the request");
   assert.deepEqual(
@@ -111,7 +111,7 @@ test("a mid-turn message from a DIFFERENT person carries its author and is durab
 
   const third = await built.app.turn(mention("also add a screenshot", channel, root));
   assert.equal(third.steered, true);
-  assert.equal((await built.signals.takePending(liveRunId))[0]!.text, "also add a screenshot");
+  assert.equal((await takeSignals(built.signals, liveRunId))[0]!.text, "also add a screenshot");
 });
 
 test("spine ON: a mid-turn message STEERS the live run instead of forking a second turn", async () => {
@@ -127,7 +127,7 @@ test("spine ON: a mid-turn message STEERS the live run instead of forking a seco
   assert.equal(second.runId, liveRunId, "the second message attached to the LIVE run, not a new turn");
   assert.equal(second.steered, true, "a joined run is flagged steered so the surface stands down");
 
-  const signals = await built.signals.takePending(liveRunId);
+  const signals = await takeSignals(built.signals, liveRunId);
   assert.equal(signals.length, 1);
   assert.equal(signals[0]!.kind, "steer");
   assert.equal(signals[0]!.text, "actually make it blue");
@@ -144,7 +144,7 @@ test("spine ON: an empty mid-turn message is refused out loud — no second turn
   const liveRunId = first.runId!;
   const empty = await built.app.turn(mention("   ", channel, root));
   assert.deepEqual(empty, { status: "refused", reason: "empty message" });
-  assert.equal((await built.signals.takePending(liveRunId)).length, 0, "an empty message sends no signal");
+  assert.equal((await built.signals.pending(liveRunId)).length, 0, "an empty message sends no signal");
   const runs = await built.runs.list();
   assert.equal(
     runs.filter((r) => r.sessionId === `ch:${channel}:${root}`).length,
@@ -163,7 +163,7 @@ test("spine ON: a bare 'stop' mid-turn routes through the ABORT interrupt (not a
 
   const stop = await built.app.turn(mention("stop", channel, root));
   assert.equal(stop.stopped, true, "the stop stopped the live run");
-  const signals = await built.signals.takePending(liveRunId);
+  const signals = await takeSignals(built.signals, liveRunId);
   assert.equal(signals.length, 1);
   assert.equal(signals[0]!.kind, "abort", "a bare stop aborts the live run");
 });
@@ -178,7 +178,7 @@ test("spine ON: an OVERHEARD thread-follow (unprompted, not addressed) STEERS th
   const follow = await built.app.turn(overheard("and :caviar:", channel, root));
   assert.equal(follow.runId, liveRunId, "the overheard follow attached to the LIVE run, not a new turn");
 
-  const signals = await built.signals.takePending(liveRunId);
+  const signals = await takeSignals(built.signals, liveRunId);
   assert.equal(signals.length, 1);
   assert.equal(signals[0]!.kind, "steer");
   assert.equal(signals[0]!.text, "and :caviar:");
@@ -206,7 +206,7 @@ test("spine ON: the steer signal carries the message's real surface ts (so the a
     origin: { kind: "ambient", live: true, entryTs: "800.011" },
   });
 
-  const signals = await built.signals.takePending(liveRunId);
+  const signals = await takeSignals(built.signals, liveRunId);
   assert.equal(signals.length, 2);
   assert.equal(signals[0]!.ts, "800.010", "addressed steer forwards triggerTs as the persist/dedupe key");
   assert.equal(signals[1]!.ts, "800.011", "unprompted steer forwards entryTs as the persist/dedupe key");
@@ -222,7 +222,7 @@ test("an un-mentioned bare 'stop' from the person who started the run stops it",
 
   const stop = await built.app.turn({ ...overheard("stop", channel, root), actor });
   assert.equal(stop.stopped, true, "the starter's stop stopped the live run");
-  const signals = await built.signals.takePending(liveRunId);
+  const signals = await takeSignals(built.signals, liveRunId);
   assert.deepEqual(
     signals.map((signal) => signal.kind),
     ["abort"],
@@ -238,7 +238,7 @@ test("spine ON: an overheard bare 'stop' folds in as steer text (a bystander doe
 
   const stop = await built.app.turn(overheard("stop", channel, root));
   assert.equal(stop.runId, liveRunId);
-  const signals = await built.signals.takePending(liveRunId);
+  const signals = await takeSignals(built.signals, liveRunId);
   assert.equal(signals.length, 1);
   assert.equal(signals[0]!.kind, "steer", "an overheard stop steers, it does not abort");
 });
@@ -252,7 +252,7 @@ test("an ADDRESSED mention never steers into a live UNPROMPTED run — it enqueu
 
   const second = await built.app.turn(mention("@bot why did you do it wrong?", channel, root));
   assert.notEqual(second.runId, liveRunId, "the mention got its own run, not a steer into the detection turn");
-  assert.equal((await built.signals.takePending(liveRunId)).length, 0, "no signal was sent to the detection-gated run");
+  assert.equal((await built.signals.pending(liveRunId)).length, 0, "no signal was sent to the detection-gated run");
   const runs = await built.runs.list();
   assert.equal(
     runs.filter((r) => r.sessionId === `ch:${channel}:${root}`).length,
@@ -270,7 +270,7 @@ test("an overheard follow still steers a live UNPROMPTED run (a stranded one re-
 
   const follow = await built.app.turn(overheard("and another thing", channel, root));
   assert.equal(follow.runId, liveRunId);
-  const signals = await built.signals.takePending(liveRunId);
+  const signals = await takeSignals(built.signals, liveRunId);
   assert.equal(signals.length, 1);
   assert.equal(signals[0]!.kind, "steer");
 });
@@ -285,7 +285,7 @@ test("an addressed bare 'stop' still ABORTS a live UNPROMPTED run", async () => 
 
   const stop = await built.app.turn(mention("stop", channel, root));
   assert.equal(stop.stopped, true, "the stop stopped the live run");
-  const signals = await built.signals.takePending(liveRunId);
+  const signals = await takeSignals(built.signals, liveRunId);
   assert.equal(signals.length, 1);
   assert.equal(signals[0]!.kind, "abort");
 });
@@ -311,7 +311,7 @@ test("a person's reply never steers into a live AUTOMATION run — it enqueues b
 
   const second = await built.app.turn(mention("@bot also update the shared skill", channel, root));
   assert.notEqual(second.runId, liveRunId, "the person's message got its own run, not a steer into the cron's");
-  assert.equal((await built.signals.takePending(liveRunId)).length, 0, "no signal was sent to the automation run");
+  assert.equal((await built.signals.pending(liveRunId)).length, 0, "no signal was sent to the automation run");
   const runs = await built.runs.list();
   assert.equal(
     runs.filter((r) => r.sessionId === `ch:${channel}:${root}`).length,
@@ -334,7 +334,7 @@ test("a Slack bot's mid-turn message never steers into or stops a person's live 
     botActor: true,
   });
   assert.notEqual(fromBot.runId, liveRunId, "the bot's message got its own run, not a steer into the person's");
-  assert.equal((await built.signals.takePending(liveRunId)).length, 0, "no signal was sent to the person's run");
+  assert.equal((await built.signals.pending(liveRunId)).length, 0, "no signal was sent to the person's run");
   assert.equal((await built.runs.get(fromBot.runId!))?.request.botActor, true);
   const botStop = await built.app.turn({
     ...mention("stop", channel, root),
@@ -344,7 +344,7 @@ test("a Slack bot's mid-turn message never steers into or stops a person's live 
   assert.deepEqual(
     {
       stopped: botStop.stopped ?? false,
-      signals: (await built.signals.takePending(liveRunId)).map((signal) => signal.kind),
+      signals: (await takeSignals(built.signals, liveRunId)).map((signal) => signal.kind),
       status: (await built.runs.get(liveRunId))?.status,
     },
     { stopped: false, signals: [], status: "running" },
@@ -388,9 +388,9 @@ test("a Slack bot's stop on its own live run leaves a person's queued turn and s
   assert.deepEqual(
     {
       stopped: stop.stopped ?? false,
-      bot: (await built.signals.takePending(fromBot.runId!)).map((signal) => signal.kind),
+      bot: (await takeSignals(built.signals, fromBot.runId!)).map((signal) => signal.kind),
       queued: (await built.runs.get(queued.runId!))?.status,
-      child: (await built.signals.takePending(childRun.id)).map((signal) => signal.kind),
+      child: (await takeSignals(built.signals, childRun.id)).map((signal) => signal.kind),
     },
     { stopped: true, bot: ["abort"], queued: "pending", child: [] },
   );
@@ -405,7 +405,7 @@ test("a person's verbatim thread-follow (authored detection) also enqueues behin
 
   const follow = await built.app.turn(overheard("actually, please change the plan", channel, root));
   assert.notEqual(follow.runId, liveRunId, "the authored follow got its own run");
-  assert.equal((await built.signals.takePending(liveRunId)).length, 0, "no signal was sent to the automation run");
+  assert.equal((await built.signals.pending(liveRunId)).length, 0, "no signal was sent to the automation run");
 });
 
 test("an addressed bare 'stop' still ABORTS a live AUTOMATION run", async () => {
@@ -418,7 +418,7 @@ test("an addressed bare 'stop' still ABORTS a live AUTOMATION run", async () => 
 
   const stop = await built.app.turn(mention("stop", channel, root));
   assert.equal(stop.stopped, true, "the stop stopped the live automation run");
-  const signals = await built.signals.takePending(liveRunId);
+  const signals = await takeSignals(built.signals, liveRunId);
   assert.equal(signals.length, 1);
   assert.equal(signals[0]!.kind, "abort");
 });
@@ -441,7 +441,7 @@ test("a SYNTHETIC detection (no live author) still steers a live AUTOMATION run 
   };
   const follow = await built.app.turn(synthetic);
   assert.equal(follow.runId, liveRunId, "the synthetic detection folded into the live run as context");
-  const signals = await built.signals.takePending(liveRunId);
+  const signals = await takeSignals(built.signals, liveRunId);
   assert.equal(signals.length, 1);
   assert.equal(signals[0]!.kind, "steer");
 });
@@ -469,7 +469,7 @@ test("a keyed mid-turn message steers like an unkeyed one, and a resend of it re
   assert.equal(steered.runId, first.runId, "the keyed live turn folded into the live run");
   const resent = await built.app.turn(keyed);
   assert.equal(resent.runId, first.runId);
-  const signals = await built.signals.takePending(first.runId!);
+  const signals = await takeSignals(built.signals, first.runId!);
   assert.deepEqual(
     signals.map((signal) => [signal.kind, signal.text]),
     [["steer", "make it green"]],
@@ -487,7 +487,7 @@ test("a keyed send that already queued as its own turn stays that turn when retr
   assert.notEqual(queued.runId, first.runId);
   const retried = await built.app.turn({ ...send, midTurn: "steer" });
   assert.equal(retried.runId, queued.runId, "the retry returns the queued turn");
-  assert.deepEqual(await built.signals.takePending(first.runId!), [], "and never steers a second copy");
+  assert.deepEqual(await built.signals.pending(first.runId!), [], "and never steers a second copy");
 });
 
 test("a Slack message that names the agent before a bare stop stops the live run", async () => {
@@ -500,7 +500,7 @@ test("a Slack message that names the agent before a bare stop stops the live run
   });
   assert.equal(stop.stopped, true);
   assert.deepEqual(
-    (await built.signals.takePending(first.runId!)).map((signal) => signal.kind),
+    (await takeSignals(built.signals, first.runId!)).map((signal) => signal.kind),
     ["abort"],
   );
 });
@@ -523,7 +523,7 @@ test("a bare stop stops a conversation's subagents even when its own turn is idl
   const stop = await built.app.turn(dm("stop", "D-TREE"));
   assert.equal(stop.stopped, true);
   assert.deepEqual(
-    (await built.signals.takePending(childRun.id)).map((signal) => signal.kind),
+    (await takeSignals(built.signals, childRun.id)).map((signal) => signal.kind),
     ["abort"],
   );
   assert.equal((await built.runs.list()).filter((r) => r.sessionId === "dm:D-TREE").length, 0, "no turn for the stop");
@@ -555,7 +555,7 @@ test("the starter's un-mentioned bare stop reaches a conversation's subagents wh
   const starter = await built.app.turn({ ...overheard("stop", channel, rootTs), actor });
   assert.equal(starter.stopped, true);
   assert.deepEqual(
-    (await built.signals.takePending(childRun.id)).map((signal) => signal.kind),
+    (await takeSignals(built.signals, childRun.id)).map((signal) => signal.kind),
     ["abort"],
   );
 });
@@ -571,7 +571,7 @@ test("a same-key REDELIVERY of a live keyed turn never steers — it dedupes to 
   const redelivered = await built.app.turn(keyed);
   assert.equal(redelivered.runId, liveRunId, "the redelivery deduped to the existing run");
   assert.equal(
-    (await built.signals.takePending(liveRunId)).length,
+    (await built.signals.pending(liveRunId)).length,
     0,
     "no steer injected the redelivered text into the live run",
   );
@@ -603,7 +603,7 @@ test("a spawned worker turn never steers — a duplicate spawn DEDUPES at enqueu
   const dup = await built.app.turn(spawnedWorker(channel, askTs));
   assert.equal(dup.runId, first.runId, "the duplicate spawn deduped to the same run");
   assert.equal(
-    (await built.signals.takePending(first.runId!)).length,
+    (await built.signals.pending(first.runId!)).length,
     0,
     "no steer folded the duplicate's text into the live first run",
   );
@@ -629,7 +629,7 @@ test("reverse race: an addressed mention steers into the live ambient run, not a
   });
   assert.equal(second.runId, ambient.runId, "the mention steered into the LIVE ambient run, not a second reply");
   assert.equal(second.steered, undefined, "the ambient reverse-race join keeps the addressed caller waiting");
-  const signals = await built.signals.takePending(ambient.runId!);
+  const signals = await takeSignals(built.signals, ambient.runId!);
   assert.equal(signals.length, 1);
   assert.equal(signals[0]!.kind, "steer");
   assert.equal(signals[0]!.text, "@bot are you on it?");
@@ -651,7 +651,7 @@ for (const personalSide of ["ambient", "mention"] as const) {
     assert.equal(second.status, "queued");
     assert.notEqual(second.runId, ambient.runId);
     assert.notEqual(second.steered, true);
-    assert.deepEqual(await built.signals.takePending(ambient.runId!), []);
+    assert.deepEqual(await built.signals.pending(ambient.runId!), []);
     assert.equal(
       (await built.runs.get(second.runId!))?.request.modelAccount,
       personalSide === "mention" ? "openai" : "company",
@@ -666,7 +666,7 @@ test("spine ON: the FIRST message (no live run) engages normally — no steer", 
   const first = await built.app.turn(mention("@bot hello", channel, root));
   assert.equal(first.status, "queued");
   assert.equal(first.steered, undefined, "an engaged run belongs to its caller — never flagged steered");
-  const signals = await built.signals.takePending(first.runId!);
+  const signals = await takeSignals(built.signals, first.runId!);
   assert.equal(signals.length, 0);
 });
 
@@ -676,12 +676,12 @@ test("web's Queue preference forks a SECOND run mid-turn; its Steer preference f
   const first = await built.app.turn(web("summarize the incident", threadRef));
   const queued = await built.app.turn(web("actually, just the timeline", threadRef));
   assert.notEqual(queued.runId, first.runId!);
-  assert.equal((await built.signals.takePending(first.runId!)).length, 0);
+  assert.equal((await built.signals.pending(first.runId!)).length, 0);
 
   const steered = await built.app.turn(web("and keep it short", threadRef, "steer"));
   assert.equal(steered.runId, first.runId);
   assert.equal(steered.steered, true);
-  const [signal] = await built.signals.takePending(first.runId!);
+  const [signal] = await takeSignals(built.signals, first.runId!);
   assert.equal(signal?.text, "and keep it short");
   assert.equal(signal?.ts, steered.steerTs, "the caller learns the steer's ts to match its intake");
   assert.equal((await built.runs.list()).filter((r) => r.sessionId === threadRef).length, 2);
@@ -695,7 +695,7 @@ test("a bare stop typed on web stops the live run, whatever the Queue preference
   const stop = await built.app.turn(web("stop", threadRef));
   assert.equal(stop.stopped, true);
   assert.deepEqual(
-    (await built.signals.takePending(first.runId!)).map((signal) => signal.kind),
+    (await takeSignals(built.signals, first.runId!)).map((signal) => signal.kind),
     ["abort"],
   );
   assert.equal(
@@ -838,7 +838,7 @@ test("orphan replay: a steer unconsumed at run completion replays as a fresh tur
     text.includes("why did you do it wrong?"),
     `the replayed turn carries the steered message (got: ${text.slice(0, 120)})`,
   );
-  assert.equal((await built.signals.takePending(liveRunId)).length, 0, "the orphaned signal was consumed by the drain");
+  await until(async () => ((await built.signals.pending(liveRunId)).length === 0 ? true : undefined));
 });
 
 test("orphan replay: a stale abort is drained; a request-less steer replays on the run's own request", async () => {
@@ -852,11 +852,11 @@ test("orphan replay: a stale abort is drained; a request-less steer replays on t
   await built.signals.send(liveRunId, { kind: "steer", text: "manual web steer" });
 
   await built.app.replayOrphanedRunSignals(liveRunId);
-  assert.equal((await built.signals.takePending(liveRunId)).length, 0, "drained");
+  assert.equal((await built.signals.pending(liveRunId)).length, 0, "drained");
   const runs = (await built.runs.list()).filter((r) => r.sessionId === threadRef);
   assert.equal(runs.length, 2, "the abort is dropped; the steer text becomes a fresh turn, never lost");
   const fresh = runs.find((r) => r.id !== liveRunId);
-  assert.equal(fresh?.request.text, "manual web steer");
+  assert.equal(fresh?.request.displayText ?? fresh?.request.text, "manual web steer");
 });
 
 test("signalRun: a web steer that races the run's end is replayed and reports the fresh run", async () => {
@@ -874,7 +874,7 @@ test("signalRun: a web steer that races the run's end is replayed and reports th
   const fresh = await until(async () =>
     (await built.runs.list()).find((r) => r.sessionId === `ch:${channel}:${root}` && r.id !== liveRunId),
   );
-  assert.equal(fresh.request.text, "did this make it?");
+  assert.equal(fresh.request.displayText ?? fresh.request.text, "did this make it?");
 });
 
 test("signalRun: a steer already terminal at send is refused up front", async () => {
@@ -889,7 +889,7 @@ test("signalRun: a steer already terminal at send is refused up front", async ()
   const refused = await built.app.signalRun(liveRunId, { kind: "steer", text: "too late" });
   assert.equal(refused.accepted, false);
   assert.equal(refused.reason, "terminal");
-  assert.equal((await built.signals.takePending(liveRunId)).length, 0, "nothing left rotting in the queue");
+  assert.equal((await built.signals.pending(liveRunId)).length, 0, "nothing left rotting in the queue");
 });
 
 function completeOnSend(built: ReturnType<typeof freshApp>, sanitize = false): void {
@@ -913,7 +913,7 @@ test("signalRun: a steer whose run goes terminal mid-send is REFUSED, never a fa
   const raced = await built.app.signalRun(liveRunId, { kind: "steer", text: "did this make it?" });
   assert.equal(raced.accepted, false, "a signal that raced the run's completion must not report success");
   assert.equal(raced.reason, "terminal");
-  assert.equal((await built.signals.takePending(liveRunId)).length, 0, "nothing left rotting in the queue");
+  assert.equal((await built.signals.pending(liveRunId)).length, 0, "nothing left rotting in the queue");
 });
 
 for (const sanitize of [false, true])
@@ -941,7 +941,7 @@ for (const sanitize of [false, true])
       `the fresh run carries the raced message (got: ${text.slice(0, 120)})`,
     );
     assert.equal(
-      (await built.signals.takePending(liveRunId)).length,
+      (await built.signals.pending(liveRunId)).length,
       0,
       "the raced signal was consumed by the inline drain",
     );
@@ -971,7 +971,7 @@ test("screening off delivers ambient updates to the existing run without a class
   const first = await built.app.turn(mention("start work", "C-off", "100.1"));
   const follow = await built.app.turn(overheard("build finished", "C-off", "100.1"));
   assert.equal(follow.runId, first.runId);
-  const signals = await built.signals.takePending(first.runId!);
+  const signals = await takeSignals(built.signals, first.runId!);
   assert.equal(signals.length, 1);
   assert.equal(signals[0]!.kind, "steer");
   assert.match(signals[0]!.text ?? "", /build finished/);
@@ -1082,7 +1082,7 @@ test("signalRun: a person's Steer on web reaches a live automation turn, such as
   const steer = { kind: "steer" as const, text: "also check the logs", ts: "t-1", request: web("draft", threadRef) };
   const outcome = await built.app.signalRun(run.id, steer, "U1");
   assert.deepEqual(outcome, { accepted: true }, "steered into the live turn, not queued as its own");
-  const signals = await built.signals.takePending(run.id);
+  const signals = await takeSignals(built.signals, run.id);
   assert.deepEqual(
     signals.map((signal) => [signal.kind, signal.text]),
     [["steer", "also check the logs"]],
@@ -1100,7 +1100,7 @@ test("web's Steer preference folds a typed message into a live automation turn; 
   assert.equal(steered.runId, run.id);
   assert.equal(steered.steered, true);
   assert.deepEqual(
-    (await built.signals.takePending(run.id)).map((signal) => signal.text),
+    (await takeSignals(built.signals, run.id)).map((signal) => signal.text),
     ["and keep it short"],
   );
 });
@@ -1118,7 +1118,7 @@ test("signalRun: a steer the live turn can't take runs as its own turn instead o
     outcome.queuedRunId,
     "a retry is one turn",
   );
-  assert.deepEqual(await built.signals.takePending(run.id), []);
+  assert.deepEqual(await built.signals.pending(run.id), []);
 });
 
 test("a person's Steer into a bot's hand-off stops the bot's turn and runs their message as their own turn", async () => {
@@ -1134,7 +1134,7 @@ test("a person's Steer into a bot's hand-off stops the bot's turn and runs their
     (await built.app.signalRun(run.id, direct, "U1")).queuedRunId,
     "a Steer from the canvas runs as their own turn",
   );
-  assert.equal((await built.signals.takePending(run.id)).map((s) => s.kind).join(), "abort,abort,abort");
+  assert.equal((await takeSignals(built.signals, run.id)).map((s) => s.kind).join(), "abort,abort,abort");
   assert.equal((await built.runs.get(typed))?.status, "pending", "the person's message is kept and runs next");
 });
 
@@ -1151,7 +1151,7 @@ test("a refused Steer or a voice remark leaves a bot's turn running", async () =
     assert.equal((await built.app.signalRun(run.id, { kind: "steer", text: "x", request }, "U1")).accepted, false);
   const remark = { kind: "steer" as const, text: "noted", request: web("noted", threadRef), remark: true };
   assert.ok((await built.app.signalRun(run.id, remark, "U1")).queuedRunId, "a remark queues as the person's own turn");
-  assert.deepEqual(await built.signals.takePending(run.id), [], "nothing stopped the bot's turn");
+  assert.deepEqual(await built.signals.pending(run.id), [], "nothing stopped the bot's turn");
 });
 
 test("a person's Steer stays queued when the bot's turn fails to stop", async () => {
@@ -1188,7 +1188,7 @@ test("signalRun: sending a queued bare stop now stops the live run and spends th
   assert.equal(outcome.accepted, true);
   assert.equal(await built.runs.get(queued.id), null);
   assert.deepEqual(
-    (await built.signals.takePending(first.runId!)).map((signal) => signal.kind),
+    (await takeSignals(built.signals, first.runId!)).map((signal) => signal.kind),
     ["abort"],
   );
 });

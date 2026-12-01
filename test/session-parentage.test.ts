@@ -48,7 +48,7 @@ test("a replayed steer on a scheduled turn's subagent keeps where its answer goe
   await built.signals.send(run.id, { kind: "steer", text: "also check the launch" });
   await built.app.replayOrphanedRunSignals(run.id);
   const replays = (await built.runs.inFlightForThread(child.threadRef)).filter((candidate) =>
-    candidate.dedupKey?.startsWith("session-signal:"),
+    candidate.dedupKey?.startsWith("signal-replay:"),
   );
   assert.deepEqual(
     replays.map((replay) => replay.request.origin),

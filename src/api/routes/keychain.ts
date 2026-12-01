@@ -381,8 +381,11 @@ const createAsk = keychainRoute(async (ctx, kc, capability) => {
   const runRequest = originRun && originRun.sessionId === capability.threadRef ? originRun.request : undefined;
   const humanOrigin = runRequest?.origin.kind === "human" ? runRequest.origin : undefined;
   const requesterMessageTs = humanOrigin?.messageTs;
+  const author = runRequest?.surfaceOrigin?.author;
   const ownerSurfaceUser =
-    humanOrigin && samePerson(runRequest?.actor.id, cred.ownerId) ? runRequest?.surfaceOrigin?.author : undefined;
+    humanOrigin && samePerson(runRequest?.actor.id, cred.ownerId) && author?.id
+      ? { surface: author.surface, account: author.account, id: author.id }
+      : undefined;
   const { ask, existing } = await kc.createAsk({
     credentialId: cred.id,
     requesterId: actorId,
