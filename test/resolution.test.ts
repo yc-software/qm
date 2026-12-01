@@ -197,7 +197,7 @@ test("multi-user resolution narrows egress and fails closed on disjoint allowlis
   await config.setEgress(scopeId("personal", "U2"), { allowedHosts: ["github.com"] });
   const closed = (await res.resolve(tenant, conv, actor, false, false)).egress;
   const claim = egressClaimAllowingControlPlane(closed, "https://core.example.com", false)!;
+  assert.deepEqual(claim.allowedHosts, ["core.example.com"]);
   assert.equal(egressDecision("core.example.com", claim).allow, true);
   assert.equal(egressDecision("example.com", claim).allow, false);
-  assert.equal(egressDecision("deny.invalid", claim).allow, false);
 });

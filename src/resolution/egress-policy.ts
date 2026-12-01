@@ -53,9 +53,7 @@ export function parseEgressPolicy(input: unknown): { policy: EgressPolicy } | { 
   return { policy: { allowedHosts, deniedHosts } };
 }
 
-export const DENY_ALL_HOST = "deny.invalid";
-
-export const DENY_ALL_EGRESS: EgressPolicy = { allowedHosts: [DENY_ALL_HOST], deniedHosts: [] };
+export const DENY_ALL_EGRESS: EgressPolicy = { allowedHosts: [], deniedHosts: [], denyAll: true };
 
 export function hostMatches(requestHost: string, ruleHost: string): boolean {
   const h = normalizeHost(requestHost);
@@ -64,8 +62,14 @@ export function hostMatches(requestHost: string, ruleHost: string): boolean {
   return h === r || h.endsWith(`.${r}`);
 }
 
-function isDenyAllHost(host: string): boolean {
-  return hostMatches(host, DENY_ALL_HOST);
+function matchesAnyNormalized(host: string, rules: ReadonlySet<string>): boolean {
+  if (rules.has(host)) return true;
+  let dot = host.indexOf(".");
+  while (dot !== -1) {
+    if (rules.has(host.slice(dot + 1))) return true;
+    dot = host.indexOf(".", dot + 1);
+  }
+  return false;
 }
 
 export function isHostDenied(host: string, deniedHosts: readonly string[] | undefined): boolean {
@@ -82,8 +86,9 @@ export interface EgressDecision {
 export function egressDecision(host: string, policy: EgressPolicy | undefined): EgressDecision {
   if (!policy) return { allow: true, verdict: "ok" };
   if (isHostDenied(host, policy.deniedHosts)) return { allow: false, verdict: "denied" };
+  if (policy.denyAll) return { allow: false, verdict: "not_allowlisted" };
   const allow = policy.allowedHosts ?? [];
-  if (allow.length > 0 && !allow.some((rule) => !isDenyAllHost(rule) && hostMatches(host, rule))) {
+  if (allow.length > 0 && !allow.some((rule) => hostMatches(host, rule))) {
     return { allow: false, verdict: "not_allowlisted" };
   }
   return { allow: true, verdict: "ok" };
@@ -91,38 +96,47 @@ export function egressDecision(host: string, policy: EgressPolicy | undefined): 
 
 export function narrowEgressPolicies(source: EgressPolicy, target: EgressPolicy | null): EgressPolicy {
   if (!target) return source;
-  const left = source.allowedHosts ?? [];
-  const right = target.allowedHosts ?? [];
-  let allowedHosts = left.length ? left : right;
-  if (left.length && right.length) {
-    const activeLeft = left.filter((h) => !isDenyAllHost(h));
-    const activeRight = right.filter((h) => !isDenyAllHost(h));
-    allowedHosts = [
-      ...new Set(
-        activeLeft.flatMap((a) =>
-          activeRight.flatMap((b) => {
-            if (hostMatches(a, b)) return [a];
-            return hostMatches(b, a) ? [b] : [];
-          }),
-        ),
-      ),
-    ];
-    if (!allowedHosts.length) allowedHosts = [DENY_ALL_HOST];
+  const deniedHosts = [...new Set([...(source.deniedHosts ?? []), ...(target.deniedHosts ?? [])])];
+  const denyPrivate = source.denyPrivateNetworks || target.denyPrivateNetworks;
+  let denyAll = source.denyAll === true || target.denyAll === true;
+  let allowedHosts: string[] = [];
+  if (!denyAll) {
+    const left = source.allowedHosts ?? [];
+    const right = target.allowedHosts ?? [];
+    if (left.length && right.length) {
+      const leftNorm = left.map((h) => [h, normalizeHost(h)] as const).filter(([, n]) => n.length > 0);
+      const rightNorm = right.map((h) => [h, normalizeHost(h)] as const).filter(([, n]) => n.length > 0);
+      const leftSet = new Set(leftNorm.map(([, n]) => n));
+      const rightSet = new Set(rightNorm.map(([, n]) => n));
+      const seen = new Set<string>();
+      for (const [raw, norm] of leftNorm) {
+        if (matchesAnyNormalized(norm, rightSet) && !seen.has(norm)) {
+          seen.add(norm);
+          allowedHosts.push(raw);
+        }
+      }
+      for (const [raw, norm] of rightNorm) {
+        if (matchesAnyNormalized(norm, leftSet) && !seen.has(norm)) {
+          seen.add(norm);
+          allowedHosts.push(raw);
+        }
+      }
+      if (!allowedHosts.length) denyAll = true;
+    } else {
+      allowedHosts = left.length ? left : right;
+    }
   }
   return {
     allowedHosts,
-    deniedHosts: [...new Set([...(source.deniedHosts ?? []), ...(target.deniedHosts ?? [])])],
-    ...(source.denyPrivateNetworks || target.denyPrivateNetworks ? { denyPrivateNetworks: true } : {}),
+    deniedHosts,
+    ...(denyAll ? { denyAll: true } : {}),
+    ...(denyPrivate ? { denyPrivateNetworks: true } : {}),
   };
 }
 
 export function intersectEgressPolicies(source: EgressPolicy, target: EgressPolicy | null): EgressPolicy {
   const narrowed = narrowEgressPolicies(source, target);
-  if (
-    source.allowedHosts?.length &&
-    target?.allowedHosts?.length &&
-    narrowed.allowedHosts.every((rule) => isDenyAllHost(rule))
-  ) {
+  if (!source.denyAll && !target?.denyAll && narrowed.denyAll) {
     throw new Error("source and target sandbox egress allowlists have no overlap");
   }
   return narrowed;
