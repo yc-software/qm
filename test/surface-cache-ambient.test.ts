@@ -1757,8 +1757,8 @@ test("a bot post wakes a helper-capable ambient turn only when the channel marks
   built.runtime.start();
   const marks = [];
   for (const [ts, mode] of Object.entries({ "720.1": "action", "721.1": undefined, "722.1": "user" } as const)) {
-    await built.app.setChannelPolicy(`C${ts}`, "review", "U-admin", mode ? { "general agent": { mode } } : undefined);
-    const post = { container: `C${ts}`, ts, authorName: "General Agent", bot: true, text: "!engage", createdAt: 1 };
+    await built.app.setChannelPolicy(`C${ts}`, "review", "U-admin", mode ? { "notice bot": { mode } } : undefined);
+    const post = { container: `C${ts}`, ts, authorName: "Notice Bot", bot: true, text: "!engage", createdAt: 1 };
     await built.app.ingestSurfaceEvents([post]);
     const run = await ambientRun(built, `slack:C${ts}:ambient:${ts}`);
     marks.push(run.request.botActor, run.request.botTrigger);

@@ -45,10 +45,10 @@ test("a trigger bot's ambient wake opens a helper that reports back; any other b
 });
 
 test("channel guidance lists recent bot authors missing from the ledger, by their exact stored names", async () => {
-  const posts = [["General Agent"], ["general agent"], ["YC Bot"], ["Alice", false], ["qm", true, true], ["Deploy"]];
+  const posts = [["Notice Bot"], ["notice bot"], ["Status Bot"], ["Alice", false], ["qm", true, true], ["Deploy"]];
   const deps = createSurfaceToolDeps({
     deps: {
-      channelPolicy: { get: async () => ({ orders: "", bots: { "yc bot": { mode: "action" } } }) },
+      channelPolicy: { get: async () => ({ orders: "", bots: { "status bot": { mode: "action" } } }) },
       surfaceCache: {
         readMessages: async () => posts.map(([authorName, bot = true, self]) => ({ authorName, bot, self })),
       },
@@ -61,8 +61,8 @@ test("channel guidance lists recent bot authors missing from the ledger, by thei
     scopeId: "channel:C1",
     defaultDestination: { type: "slack", target: "C1", audienceScopeId: "channel:C1" },
   } as never)!;
-  assert.deepEqual(((await deps.getStandingOrder()) as { unlistedBots?: string[] }).unlistedBots, [
-    "General Agent",
-    "Deploy",
-  ]);
+  assert.deepEqual(
+    ((await deps.getStandingOrder({ unlistedBots: true })) as { unlistedBots?: string[] }).unlistedBots,
+    ["Notice Bot", "Deploy"],
+  );
 });

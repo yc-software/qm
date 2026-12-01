@@ -7,6 +7,13 @@ export type BotPolicy = { mode: (typeof BOT_MODES)[number]; rollupHours?: number
 
 const MAX_LEDGER_BOTS = 200;
 
+export function botLedger(
+  bots: Record<string, BotPolicy> | undefined,
+): (name: string | undefined) => BotPolicy | undefined {
+  const byName = new Map(Object.entries(bots ?? {}).map(([name, b]) => [name.toLowerCase(), b]));
+  return (name) => (name ? byName.get(name.toLowerCase()) : undefined);
+}
+
 export function parseBotLedger(input: unknown): { bots: Record<string, BotPolicy> } | { error: string } {
   if (typeof input !== "object" || input === null || Array.isArray(input))
     return { error: "bots must be an object keyed by bot author name" };

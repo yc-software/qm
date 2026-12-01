@@ -233,7 +233,7 @@ export function controlPlaneTools(kit: ToolKit) {
       let scope = params.scope;
       let channel: Awaited<ReturnType<typeof tc.getStandingOrder>> | undefined;
       if (scope !== "conversation") {
-        channel = await tc.getStandingOrder();
+        channel = await tc.getStandingOrder({ unlistedBots: params.action === "read" });
         if (!scope) scope = channel.ok ? "channel" : "conversation";
       }
 

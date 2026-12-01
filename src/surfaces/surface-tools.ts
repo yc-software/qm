@@ -37,7 +37,13 @@ import {
   type OpenStoredFile,
   type ArtifactRegistration,
 } from "../core/attachments.ts";
-import { parseBotLedger, type BotPolicy, type ChannelPolicy } from "../surface-cache/channel-policy-store.ts";
+import type { CachedMessage } from "../surface-cache/surface-cache.ts";
+import {
+  botLedger,
+  parseBotLedger,
+  type BotPolicy,
+  type ChannelPolicy,
+} from "../surface-cache/channel-policy-store.ts";
 import { isoFromTs } from "../util/message-tag.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
 import { adminSessionUrl } from "../util/admin-links.ts";
@@ -60,8 +66,6 @@ import { surfaceFiredSession } from "../sessions/session-syscalls.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "../core/orchestrator/types.ts";
 
 const SURFACE_READ_MAX = 200;
-const RECENT_BOT_SCAN = 200;
-const UNLISTED_BOTS_SHOWN = 10;
 const SURFACE_SEARCH_DEFAULT = 10;
 const SURFACE_SEARCH_MAX = 40;
 
@@ -195,6 +199,16 @@ export async function replayRecordedSurfaceAnswer(ctx: {
     key: directKey,
     postProvenance: ctx.postProvenance,
   });
+}
+
+function unlistedBotNames(recent: readonly CachedMessage[], bots: Record<string, BotPolicy>): string[] {
+  const listed = botLedger(bots);
+  const names = new Map<string, string>();
+  for (const m of recent) {
+    const name = m.bot && !m.self ? m.authorName?.trim() : undefined;
+    if (name && !listed(name) && !names.has(name.toLowerCase())) names.set(name.toLowerCase(), name);
+  }
+  return [...names.values()];
 }
 
 export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps | undefined {
@@ -661,30 +675,24 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
         ...(result.note ? { message: result.note } : {}),
       });
     },
-    getStandingOrder: async () => {
-      const unlistedBotNames = async (channelRef: string, ledger: Record<string, BotPolicy>): Promise<string[]> => {
-        if (!surfaceCache || !mirroredHome) return [];
-        const listed = new Set(Object.keys(ledger).map((n) => n.toLowerCase()));
-        const recent = await surfaceCache
-          .readMessages(mirroredHome.containerOf(channelRef), {
-            surface: mirroredHome.kind,
-            limit: RECENT_BOT_SCAN,
-            noFallback: true,
-          })
-          .catch(swallowAs("surface cache: recent bot authors", []));
-        const names = new Map<string, string>();
-        for (const m of recent) {
-          const name = m.bot && !m.self ? m.authorName?.trim() : undefined;
-          if (name && !listed.has(name.toLowerCase()) && !names.has(name.toLowerCase()))
-            names.set(name.toLowerCase(), name);
-        }
-        return [...names.values()].slice(0, UNLISTED_BOTS_SHOWN);
-      };
+    getStandingOrder: async (opts?: { unlistedBots?: boolean }) => {
       if (!deps.channelPolicy) return { ok: false, message: "standing orders aren't available on this turn" };
       if (conversation.kind === "dm" || !conversation.channelRef)
         return { ok: false, message: "standing orders are per-channel — there isn't one for a DM." };
-      const p = await deps.channelPolicy.get(conversation.channelRef);
-      const unlistedBots = await unlistedBotNames(currentDestination.target ?? conversation.channelRef, p?.bots ?? {});
+      const container = currentDestination.target ?? conversation.channelRef;
+      const [p, recent] = await Promise.all([
+        deps.channelPolicy.get(conversation.channelRef),
+        opts?.unlistedBots && surfaceCache && mirroredHome
+          ? surfaceCache
+              .readMessages(mirroredHome.containerOf(container), {
+                surface: mirroredHome.kind,
+                limit: SURFACE_READ_MAX,
+                noFallback: true,
+              })
+              .catch(swallowAs("surface cache: recent bot authors", []))
+          : [],
+      ]);
+      const unlistedBots = unlistedBotNames(recent, p?.bots ?? {});
       return {
         ok: true,
         orders: p?.orders ?? "",

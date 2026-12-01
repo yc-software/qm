@@ -10,7 +10,8 @@ import { samePerson } from "../directory/person.ts";
 import type { DirectoryMember } from "../directory/directory-store.ts";
 import type { CachedMessage } from "../surface-cache/surface-cache.ts";
 import { hasContent } from "../slack/message-gating.ts";
-import { DEFAULT_ROLLUP_HOURS, type BotPolicy } from "../surface-cache/channel-policy-store.ts";
+import { botLedger, DEFAULT_ROLLUP_HOURS, type BotPolicy } from "../surface-cache/channel-policy-store.ts";
+import { botTriggerMark } from "../sessions/session-syscalls.ts";
 import {
   ambientWindow,
   judgeAmbientBatch,
@@ -32,13 +33,9 @@ import { ambientActorId } from "../resolution/ambient-wake.ts";
 
 type Asker = { message: CachedMessage; member: DirectoryMember };
 
-function botMarks(
-  messages: readonly CachedMessage[],
-  triggerTs: ReadonlySet<string>,
-): { botActor?: true; botTrigger?: true } {
-  const bots = messages.filter((m) => m.bot);
-  if (!bots.length) return {};
-  return bots.every((m) => triggerTs.has(m.ts)) ? { botActor: true, botTrigger: true } : { botActor: true };
+function botMarks(messages: readonly CachedMessage[], triggerTs: ReadonlySet<string>) {
+  const marks = messages.map((m) => ({ botActor: m.bot === true, botTrigger: triggerTs.has(m.ts) }));
+  return marks.some((m) => m.botActor) ? { botActor: true, ...botTriggerMark(...marks) } : {};
 }
 
 const canAsk = (m: CachedMessage) => Boolean(!m.deleted && !m.bot && !m.self && m.authorId && (m.text ?? "").trim());
@@ -91,10 +88,9 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
     const cursor = deps.ambientCursors ? await deps.ambientCursors.get(cursorKey) : null;
     const all = await deps.surfaceCache.readMessages(container, { surface, limit: 60, noFallback: true });
     const unclaimed = all.filter((m) => !m.self && !m.ambientClaimed);
-    const ledger = new Map<string, BotPolicy>();
-    for (const [name, b] of Object.entries(policy?.bots ?? {})) ledger.set(name.toLowerCase(), b);
+    const ledger = botLedger(policy?.bots);
     const botModeOf = (m: CachedMessage): BotPolicy["mode"] | undefined =>
-      m.bot && m.authorName ? ledger.get(m.authorName.toLowerCase())?.mode : undefined;
+      m.bot ? ledger(m.authorName)?.mode : undefined;
     const asPolicy = (ms: CachedMessage[]): CachedMessage[] =>
       ms.filter((m) => botModeOf(m) !== "ignore").map((m) => (botModeOf(m) === "user" ? { ...m, bot: false } : m));
     const pending = asPolicy(unclaimed.filter((m) => !m.handled));
@@ -103,7 +99,7 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
       const held =
         lastAt !== undefined &&
         pending.every((m) => {
-          const hours = ledger.get((m.authorName ?? "").toLowerCase())?.rollupHours ?? DEFAULT_ROLLUP_HOURS;
+          const hours = ledger(m.authorName)?.rollupHours ?? DEFAULT_ROLLUP_HOURS;
           return Date.now() - lastAt < hours * 3_600_000;
         });
       if (held) return { act: false };

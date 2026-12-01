@@ -463,7 +463,7 @@ export interface SurfaceToolDeps {
   readThread(opts?: { limit?: number }): Promise<SurfaceReadResult>;
   whatsNew(opts?: { since?: string }): Promise<SurfaceWhatsNewResult>;
   search(query: string, opts?: SurfaceSearchToolOpts): Promise<SurfaceSearchResult>;
-  getStandingOrder(): Promise<SurfaceStandingOrderResult>;
+  getStandingOrder(opts?: { unlistedBots?: boolean }): Promise<SurfaceStandingOrderResult>;
   setStandingOrder(
     orders: string | undefined,
     bots?: Record<string, BotPolicy>,
@@ -1443,7 +1443,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     readThread: (opts) => surfaceOp((s) => s.readThread(opts)),
     whatsNew: (opts) => surfaceOp((s) => s.whatsNew(opts)),
     search: (query, opts) => surfaceOp((s) => s.search(query, opts)),
-    getStandingOrder: () => surfaceOp((s) => s.getStandingOrder()),
+    getStandingOrder: (opts) => surfaceOp((s) => s.getStandingOrder(opts)),
     setStandingOrder: (orders, bots, ambientEnabled, expectedOrders) =>
       surfaceOp((s) => s.setStandingOrder(orders, bots, ambientEnabled, expectedOrders)),
     attach: (files, sandboxId) =>
