@@ -177,6 +177,7 @@ export interface CoreSession {
   surface?: string;
   subagents?: { running: number; waiting: number };
   workingSince?: number;
+  workingRun?: string;
   purpose?: string;
   personaId?: string;
   fireAndForget?: boolean;
@@ -680,6 +681,7 @@ export function resumeAnchor(): AgentMessage {
 export function continuableMessages(
   messages: AgentMessage[],
   input?: RunPoll["input"],
+  runId = input?.runId,
 ): { messages: AgentMessage[]; popped: AgentMessage[] } {
   const kept = messages.slice();
   const popped: AgentMessage[] = [];
@@ -714,7 +716,8 @@ export function continuableMessages(
   }
   while (kept.length && (kept[kept.length - 1] as { role?: string }).role === "assistant") {
     const last = kept.at(-1) as AssistantWork;
-    if (last.stopReason === "aborted" || (!input && last.work && workPausedForApproval(last.work))) {
+    const earlierRun = Boolean(runId && last.runId && last.runId !== runId);
+    if (earlierRun || last.stopReason === "aborted" || (!input && last.work && workPausedForApproval(last.work))) {
       kept.push(resumeAnchor());
       break;
     }
