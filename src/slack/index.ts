@@ -289,6 +289,7 @@ export async function startSlackPlugin(
     readHistory,
     historyRateLimitOptions,
     ids,
+    siblings,
     directory,
     externalParticipantsEnabled,
     ...(cfg.recentMessages ? { recentMessages: cfg.recentMessages } : {}),
