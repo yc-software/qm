@@ -473,7 +473,25 @@ button.bot-status:hover .bot-status-subject {
 }
 .bot-head-manage {
   flex: none;
+  display: inline-flex;
+  align-items: center;
   gap: 6px;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: var(--font-13);
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background 140ms ease,
+    color 140ms ease;
+}
+.bot-head-manage:hover {
+  background: color-mix(in srgb, var(--foreground) 7%, transparent);
+  color: var(--foreground);
 }
 .bot-head-description {
   max-width: 100%;

@@ -1449,7 +1449,7 @@ function showPersonaDetail(persona: PersonaDetail, flash: string, push = false):
           <div class="bot-head-text">
             <div class="bot-head-top">
               <h1 class="pane-title bot-head-name" dir="auto">${persona.name}</h1>
-              <button class="btn bot-head-manage" type="button" @click=${() => manage()}>
+              <button class="bot-head-manage" type="button" @click=${() => manage()}>
                 ${icon(Settings2, 14)}<span>${editable ? "Manage" : "Details"}</span>
               </button>
             </div>
