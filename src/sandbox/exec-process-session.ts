@@ -35,9 +35,11 @@ const PROC_BASE = "${HOME:-/root}/.agent-proc";
 export const processSessionDir = (processId: string): string => `${PROC_BASE}/${processId}`;
 const REBOOT_RC = 137;
 const BOOT_ID_SH = `cat /proc/sys/kernel/random/boot_id 2>/dev/null || sysctl -n kern.boottime 2>/dev/null || true`;
+const writeCodeSh = (dir: string, rc: string | number): string =>
+  `[ -s "${dir}/code" ] || { t="${dir}/.code.$$"; echo ${rc} > "$t" && mv -f "$t" "${dir}/code"; }`;
 const REAP_SH = [
   `_bootid() { ${BOOT_ID_SH}; }`,
-  `_reap() { if [ -s "$1/code" ]; then return 0; fi; b=$(_bootid); o=$(cat "$1/boot" 2>/dev/null || true); if [ -n "$b" ] && [ -n "$o" ] && [ "$b" != "$o" ]; then t="$1/.code.$$"; echo ${REBOOT_RC} > "$t" && mv -f "$t" "$1/code"; fi; return 0; }`,
+  `_reap() { if [ -s "$1/code" ]; then return 0; fi; b=$(_bootid); o=$(cat "$1/boot" 2>/dev/null || true); if [ -n "$b" ] && [ -n "$o" ] && [ "$b" != "$o" ]; then ${writeCodeSh("$1", REBOOT_RC)}; fi; return 0; }`,
 ].join("\n");
 const DEFAULT_MAX_BYTES = 64 * 1024;
 const ALLOWED_SIGNALS = new Set(["TERM", "KILL", "INT", "HUP", "QUIT"]);
@@ -112,7 +114,7 @@ export function createExecProcessSessions(io: ExecProcessIo): ExecProcessSession
         `date +%s > "$P/started"`,
         `{ ${BOOT_ID_SH}; } > "$P/boot" 2>/dev/null || true`,
         `[ -p "$P/in" ] || mkfifo "$P/in"`,
-        `LAUNCH='d="$1"; cd "$(cat "$d/cwd")" 2>/dev/null; if [ -f "$d/env" ]; then . "$d/env"; rm -f "$d/env"; fi; exec 3<>"$d/in"; cpid=""; _wc(){ [ -s "$d/code" ] || { t="$d/.code.$$"; echo "$1" > "$t" && mv -f "$t" "$d/code"; }; }; _fin(){ _wc 143; trap - TERM INT HUP QUIT; [ -n "$cpid" ] && kill -TERM "$cpid" 2>/dev/null; kill -TERM -$$ 2>/dev/null; exit 143; }; trap _fin TERM INT HUP QUIT; sh "$d/cmd" <&3 >"$d/out" 2>&1 & cpid=$!; wait "$cpid"; rc=$?; _wc "$rc"'`,
+        `LAUNCH='d="$1"; cd "$(cat "$d/cwd")" 2>/dev/null; if [ -f "$d/env" ]; then . "$d/env"; rm -f "$d/env"; fi; exec 3<>"$d/in"; cpid=""; _wr(){ ${writeCodeSh("$d", '"$1"')}; }; _fin(){ _wr 143; trap - TERM INT HUP QUIT; [ -n "$cpid" ] && kill -TERM "$cpid" 2>/dev/null; kill -TERM -$$ 2>/dev/null; exit 143; }; trap _fin TERM INT HUP QUIT; sh "$d/cmd" <&3 >"$d/out" 2>&1 & cpid=$!; wait "$cpid"; rc=$?; _wr "$rc"'`,
         `if command -v setsid >/dev/null 2>&1; then setsid sh -c "$LAUNCH" _ "$P" >/dev/null 2>&1 & else sh -c "$LAUNCH" _ "$P" >/dev/null 2>&1 & fi`,
         `echo $! > "$P/pid"`,
         `echo OK`,
@@ -194,12 +196,10 @@ export function createExecProcessSessions(io: ExecProcessIo): ExecProcessSession
       assertId(processId);
       const sig = signal.replace(/^SIG/, "").toUpperCase();
       if (!ALLOWED_SIGNALS.has(sig)) throw new Error(`unsupported signal: ${signal}`);
-      const writeCode = (rc: number) =>
-        `[ -s "$P/code" ] || { t="$P/.code.$$"; echo ${rc} > "$t" && mv -f "$t" "$P/code"; }`;
       const sentinelLine =
         sig === "KILL"
-          ? writeCode(137)
-          : `if ! kill -0 -"$pid" 2>/dev/null && ! kill -0 "$pid" 2>/dev/null; then ${writeCode(143)}; fi`;
+          ? writeCodeSh("$P", 137)
+          : `if ! kill -0 -"$pid" 2>/dev/null && ! kill -0 "$pid" 2>/dev/null; then ${writeCodeSh("$P", 143)}; fi`;
       const script = [
         `P="${processSessionDir(processId)}"`,
         `pid=$(cat "$P/pid" 2>/dev/null) || exit 0`,

@@ -125,10 +125,6 @@ export function createMockAgent(): Agent {
           ...(turn.runtimeActorId ? { author: turn.runtimeActorId } : {}),
           body: turn.attachments?.length ? { attachments: turn.attachments } : {},
         }));
-      if (turn.cancel?.aborted) {
-        await recordStoppedTurn(turn, "");
-        return { reply: "", stopped: true, modelCalls: 0 };
-      }
       const modelPrompt = [turn.input, turn.environment].filter((s) => s && s.trim()).join("\n\n");
 
       turn.recordModelCall({

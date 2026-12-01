@@ -70,10 +70,6 @@ export function turnAtSeq(items: readonly Item[], userSeq: number): RecordedTurn
       };
       continue;
     }
-    if (e.kind === "Stop") {
-      answer ??= { seq: e.seq, text: "", stopped: true };
-      continue;
-    }
     if (e.kind === "ToolCall" || e.kind === "ToolResult" || e.kind === "SteeringMessage") {
       workEntries += 1;
       continue;

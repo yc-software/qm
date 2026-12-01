@@ -133,7 +133,6 @@ async function runOnce(
       ...(script.sandboxId ? { sandboxId: script.sandboxId } : {}),
       ...(signal ? { signal } : {}),
     });
-    signal?.throwIfAborted();
     return { result, exit: result.timedOut ? "timed out" : `exit ${result.code}` };
   } catch (e) {
     if (signal?.aborted) throw e;

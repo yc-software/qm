@@ -421,8 +421,9 @@ test("pg mutex: failed unlock destroys poisoned client and preserves inner error
     await assert.rejects(() => lock.withLock(key, () => Promise.reject(new Error("inner boom"))), /inner boom/);
     assert.equal(await contender.withLock(key, async () => "free-again"), "free-again");
     fault = (s) => (s.includes("pg_advisory_unlock") ? Promise.resolve({ rows: [{ unlocked: false }] }) : undefined);
-    await lock.withLock(key, async () => {
+    await lock.tryWithLocks!([key], async () => {
       await lock.withLock(`${key}:in`, async () => "not-held");
+      await assert.rejects(() => lock.withLock(key, async () => "x"), /advisory lock session is broken/);
       await assert.rejects(() => lock.withLock(`${key}:after`, async () => "x"), /advisory lock session is broken/);
     });
     assert.equal(await contender.withLock(key, async () => "free-not-held"), "free-not-held");

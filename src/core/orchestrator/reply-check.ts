@@ -105,9 +105,6 @@ export async function deliverAddressedReply<R extends AgentTurnResult>(
     historyWindow,
     runAgentTurn,
   } = turn;
-  if (input.cancel?.aborted && result.runtimeHandoff && !result.stopped) {
-    return { ...result, stopped: true };
-  }
   if (replyCheck && !replyCheck.enforce && result.reply.trim() && !result.silent && !result.stopped)
     void replyCheck.check(result.reply).catch(swallowAs("orchestrator: observed reply check", undefined));
   const followedUpByPerson = !input.addressed && spokenByPerson(input.origin) && !sessionTurn;
@@ -116,16 +113,12 @@ export async function deliverAddressedReply<R extends AgentTurnResult>(
     !strictReadOnly &&
     input.surfaceTools &&
     surfaceToolDeps &&
+    !input.cancel?.aborted &&
     spine.surfaceOutboundCount === 0 &&
     !result.silent &&
     !result.stopped
   ) {
     const primaryReply = stripAckPrefix(result.reply ?? "", ackText()).trim();
-    if (input.cancel?.aborted) {
-      return !result.pendingApprovals?.length && (primaryReply || (input.addressed && !isPollFire))
-        ? { ...result, stopped: true }
-        : result;
-    }
     if (input.addressed && primaryReply && defaultDestination) {
       try {
         await enqueueDirectReply({

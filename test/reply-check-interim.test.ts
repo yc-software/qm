@@ -209,24 +209,4 @@ test("the reply check is armed for people's turns but never for automations such
       runId: `run-${threadRef}`,
     } as OrchestratorInput);
   assert.deepEqual(armed, ["from a person"]);
-  for (const [tag, res] of [
-    ["reply", { reply: "undelivered" }],
-    ["handoff", { reply: "", runtimeHandoff: { context: "recent" as const } }],
-  ] as const) {
-    const cancel = new AbortController();
-    const runTurn = async () => (cancel.abort(), res);
-    const conv = { kind: "channel", threadRef: `c-${tag}`, channelRef: "C1", audience: [actor] } as Conversation;
-    const r = await buildOrchestrator({ ...createMockAgent(), runTurn }, sessions, deliveries).handleTurn({
-      surface: "slack",
-      actor,
-      conversation: conv,
-      deliveryTarget: `slack:C1:c-${tag}`,
-      origin: { kind: "direct" },
-      addressed: true,
-      surfaceTools: true,
-      text: "hi",
-      cancel: cancel.signal,
-    } as OrchestratorInput);
-    assert.deepEqual([r.status, r.stopped], ["silent", true]);
-  }
 });

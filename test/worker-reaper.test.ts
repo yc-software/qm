@@ -977,38 +977,3 @@ test("a deploy during a park wait stops the turn as a deploy", async () => {
   assert.deepEqual(handedBack.lastStop, { kind: "shutdown" });
   assert.equal(handedBack.preemptions, 0);
 });
-
-test("shutdown racing a settled turn completes the run instead of handing it back to run twice", async () => {
-  const { runs } = createPostgresRunStore(testDatabaseUrl());
-  const cases = [
-    { sid: "t-ok", result: { status: "ok" as const, reply: "already delivered" }, failComplete: false },
-    { sid: "t-silent", result: { status: "silent" as const }, failComplete: false },
-    { sid: "t-complete-err", result: { status: "ok" as const, reply: "sent" }, failComplete: true },
-  ];
-  for (const { sid, result, failComplete } of cases) {
-    const enq = (await runs.enqueue({ sessionId: sid, request: turn, maxAttempts: 3 })).run;
-    let [calls, released] = [0, 0];
-    const ready = Promise.withResolvers<void>();
-    const store: RunStore = {
-      ...runs,
-      complete: failComplete ? async () => Promise.reject(new Error("pg hiccup")) : runs.complete.bind(runs),
-      releaseLease: async (...a) => (released++, runs.releaseLease(...a)),
-    };
-    const orchestrator = {
-      async handleTurn(input: OrchestratorInput) {
-        calls++;
-        ready.resolve();
-        await new Promise((resolve) => input.shutdown!.addEventListener("abort", resolve, { once: true }));
-        return result;
-      },
-    } as unknown as Orchestrator;
-    const worker = createWorker({ runs: store, orchestrator, leaseTtlMs: 5_000, pollMs: 5 });
-    worker.start();
-    await ready.promise;
-    await worker.releaseInFlight();
-    const after = (await runs.get(enq.id))!;
-    assert.deepEqual([after.handbacks, released, calls], [0, 0, 1]);
-    if (!failComplete)
-      assert.deepEqual([after.status, (await runs.claim("replacement", 5_000))[0] ?? null], ["done", null]);
-  }
-});

@@ -10,13 +10,14 @@ export interface AdvisoryLock {
   tryWithLock<T>(key: string, fn: () => Promise<T>): Promise<T | null>;
 }
 
-function withMultiLocks(lock: Omit<AdvisoryLock, "tryWithLocks">): AdvisoryLock {
+function withMultiLocks(lock: Omit<AdvisoryLock, "tryWithLocks">, isBroken?: () => boolean): AdvisoryLock {
   const multi = new AsyncLocalStorage<{ keys: Set<string>; active: boolean; pending: Set<Promise<unknown>> }>();
   return {
     ...lock,
     withLock: (key, fn) => {
       const scope = multi.getStore();
       if (!scope?.active || !scope.keys.has(key)) return lock.withLock(key, fn);
+      if (isBroken?.()) return Promise.reject(new Error("advisory lock session is broken"));
       const work = Promise.resolve().then(fn);
       scope.pending.add(work);
       void work.then(
@@ -163,9 +164,15 @@ export function createPostgresAdvisoryLock(
       await sleep(pollMs);
     }
   };
-  return withMultiLocks({
-    withLock: <T>(key: string, fn: () => Promise<T>) => run(key, fn, false, true) as Promise<T>,
-    withSharedLock: <T>(key: string, fn: () => Promise<T>) => run(key, fn, true, true) as Promise<T>,
-    tryWithLock: <T>(key: string, fn: () => Promise<T>) => run(key, fn, false, false),
-  });
+  return withMultiLocks(
+    {
+      withLock: <T>(key: string, fn: () => Promise<T>) => run(key, fn, false, true) as Promise<T>,
+      withSharedLock: <T>(key: string, fn: () => Promise<T>) => run(key, fn, true, true) as Promise<T>,
+      tryWithLock: <T>(key: string, fn: () => Promise<T>) => run(key, fn, false, false),
+    },
+    () => {
+      const s = sessions.getStore();
+      return Boolean(s?.active && s.context.broken);
+    },
+  );
 }

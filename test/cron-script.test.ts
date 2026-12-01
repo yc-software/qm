@@ -14,7 +14,6 @@ import { CAPABILITY_TTL_MS, type CapabilityClaims } from "../src/auth/capability
 import { testConfig } from "./support/test-config.ts";
 import { runNowSettled } from "./support/settle.ts";
 import { isUserItem } from "../src/sessions/items.ts";
-import { trialCronScript } from "../src/cron/script.ts";
 
 const OWNER = "U1";
 const HOME = scopeId("personal", OWNER);
@@ -128,7 +127,4 @@ test("a script's trial runs in the cron's scope from any room and keeps it only 
   assert.deepEqual((await built.app.getCron(found.cron.id))?.script, { command: "echo row 7; exit 1" });
   const trials = (await built.sessions.listByScope(HOME)).filter((s) => s.threadRef.startsWith("cron:trial-"));
   assert.equal(trials.length, 4);
-  const ac = new AbortController();
-  const run = async () => (ac.abort(), { stdout: "", stderr: "", code: 137, timedOut: false });
-  await assert.rejects(trialCronScript({ command: "sleep 1" }, run, undefined, ac.signal));
 });

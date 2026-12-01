@@ -149,19 +149,16 @@ export async function selectTurnResult(turn: {
   const stopScope = result.stopScope ? { stopScope: result.stopScope } : {};
   const sourceUserSeq = turnUserSeq;
   const sourceAssistantEntrySeq = emittedEntries.findLast(isAgentReply)?.seq;
-  const heldReply = (runCancelled: boolean, surfaceTools: boolean, stopped = result.stopped === true) =>
+  const heldReply = (runCancelled: boolean, surfaceTools: boolean) =>
     heldReplyResult({
       sessionId: session.id,
-      stopped,
+      stopped: result.stopped === true,
       ...(result.stopScope ? { stopScope: result.stopScope } : {}),
       runCancelled,
       surfaceTools,
     });
-  if (
-    (cancelStopped || (input.cancel?.aborted === true && Boolean(result.runtimeHandoff))) &&
-    !result.pendingApprovals?.length
-  ) {
-    finalResult = heldReply(true, false, true)!;
+  if (cancelStopped && !result.pendingApprovals?.length) {
+    finalResult = heldReply(true, false)!;
   } else if (replyOptional && result.silent && !stagedAttachments.length && result.pausedOnApproval !== true) {
     finalResult = { status: "silent", sessionId: session.id };
   } else if (refuseApproval && blockedStep) {
