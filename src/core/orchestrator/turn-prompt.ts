@@ -125,7 +125,12 @@ export async function appendTurnGuidance(turn: {
       obligations ??
       "## Crons scheduled here\nScheduled-work status is unavailable; check the live inventories before scheduling.";
   }
-  if (actorAdminRole === "owner") turnEvents.push("The sender is an org owner.");
+  if (actorAdminRole === "owner")
+    turnEvents.push(
+      adminStatusFromGrants(adminGrants, input.actor.id).developer
+        ? "The sender is an org owner and a developer. With your API token, POST /v1/admin/unlocks {scope, reason} asks them to approve opening one person's or conversation's sessions for an hour, recorded in the audit log; then GET /v1/admin/sessions?scope= and /v1/admin/sessions/:id?scope= read them."
+        : "The sender is an org owner.",
+    );
   else if (actorIsOrgAdmin) turnEvents.push("The sender is an org admin.");
   if (input.origin.kind === "automation" && input.origin.destination && !input.surfaceTools) {
     turnEvents.push(

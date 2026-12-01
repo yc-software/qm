@@ -5,7 +5,7 @@ import { parseScopeId, scopeId as makeScopeId, type ScopeId } from "../../../typ
 import { KeychainError } from "../../../credentials/keychain.ts";
 import { adminStatusFromGrants, AdminError } from "../../../admin/admin-service.ts";
 import { foldPrincipalId, personKey, samePerson } from "../../../directory/person.ts";
-import { isAdminRole, type AdminRole } from "../../../admin/admin-grant-store.ts";
+import { isAdminRole, type AdminRole, type GrantRole } from "../../../admin/admin-grant-store.ts";
 import type { DirectoryMember } from "../../../directory/directory-store.ts";
 import { computeUsers } from "../../../admin/users.ts";
 import { INVITE_EMAIL_NOT_CONFIGURED, renderInviteEmail } from "../../../admin/invite-email.ts";
@@ -538,7 +538,7 @@ export async function createAdminGrant(ctx: ApiCtx): Promise<void> {
   try {
     const grant = await deps.admin.createGrant(tenantOf(ctx), actor, {
       principalId: String(b.principalId ?? ""),
-      role: b.role as AdminRole,
+      role: b.role as GrantRole,
       scopeId: String(b.scopeId ?? ""),
     });
     audit(ctx, {

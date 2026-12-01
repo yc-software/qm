@@ -117,7 +117,7 @@ export async function adminPermissions(deps: ApiCtx["deps"], tenant: Tenant, act
   const status = await deps.admin.adminStatusOf(tenant, actor);
   let permissions: string[] = [];
   if (status.role === "org_admin") permissions = ["admin"];
-  else if (status.role === "owner") permissions = ["owner"];
+  else if (status.role === "owner") permissions = status.developer ? ["owner", "developer"] : ["owner"];
   return { ...status, permissions };
 }
 

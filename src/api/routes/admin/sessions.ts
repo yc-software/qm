@@ -11,8 +11,17 @@ import {
 import { createTranscriptSource } from "../../../sessions/transcript-source.ts";
 import { isUserItem, type Item } from "../../../sessions/items.ts";
 import { sendJson } from "../../http.ts";
-import { audit, requireScopedAdmin } from "../shared.ts";
-import { type ApiCtx } from "../route.ts";
+import { actionApproved } from "../../action-approval.ts";
+import {
+  activeAdminStatus,
+  adminActorFrom,
+  audit,
+  isObj,
+  requireScopedAdmin,
+  SESSIONS_UNLOCK,
+  SESSIONS_UNLOCK_MS,
+} from "../shared.ts";
+import { tenantOf, type ApiCtx } from "../route.ts";
 import { requireScopedResource } from "./common.ts";
 import { activityCounts, scopeActivity } from "./scope-activity.ts";
 import {
@@ -153,6 +162,34 @@ async function cronFireResults(app: App, summaries: readonly SessionSummary[]): 
     if (digest) results.set(fire.threadRef, digest);
   }
   return results;
+}
+
+export async function unlockSessions(ctx: ApiCtx): Promise<void> {
+  const { res, deps } = ctx;
+  const tenant = tenantOf(ctx);
+  const actor = adminActorFrom(ctx);
+  if (!actor || !(await activeAdminStatus(deps, tenant, actor.id))?.developer)
+    return sendJson(res, 403, { error: "forbidden", message: "only a developer unlocks sessions" });
+  const body = isObj(ctx.body) ? ctx.body : {};
+  const scope = typeof body.scope === "string" ? body.scope : "";
+  const reason = typeof body.reason === "string" ? body.reason.trim() : "";
+  const kind = parseScopeId(scope).kind;
+  if (!kind || kind === "org" || !reason)
+    return sendJson(res, 400, {
+      error: "bad_request",
+      message: "scope (one person or conversation, not the org) and reason are required",
+    });
+  if (!(await actionApproved(ctx, { summary: `Unlock ${scope} sessions for one hour (audited): ${reason}` }))) return;
+  const at = Date.now();
+  await deps.auditLog.recordOnce!(tenant, `${SESSIONS_UNLOCK}|${actor.id}|${scope}|${at}`, {
+    at,
+    principalId: actor.id,
+    action: SESSIONS_UNLOCK,
+    resource: "sessions",
+    scopeLabel: scope,
+    detail: reason,
+  });
+  return sendJson(res, 200, { ok: true, scopeId: scope, until: at + SESSIONS_UNLOCK_MS });
 }
 
 export async function listAdminSessions(ctx: ApiCtx): Promise<void> {
