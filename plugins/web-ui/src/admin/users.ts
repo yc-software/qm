@@ -6,6 +6,8 @@ import { pageHeader, table, card, badge, subline, matches } from "./shared.ts";
 import { keychain } from "./keychain.ts";
 import { detail, labelRole, userHref } from "./user-detail.ts";
 
+const roleName = (admin: any) => (admin?.developer ? "developer" : labelRole(admin.role));
+
 const failure = (r: any, fallback: string) =>
   r.status === 403 ? "You don't administer this scope." : r.data?.message || `${fallback} (${r.status}).`;
 
@@ -26,9 +28,14 @@ function users(page: AdminPage, initial: any) {
   let busy = false;
   const confirmGrant = (id: string, targetRole: string) =>
     window.confirm(
-      targetRole === "owner"
-        ? "Make " + id + " an org owner?\n\nThey will be able to manage organization settings and members."
-        : "Make " + id + " an org admin?\n\nThey will be able to manage users, permissions, and organization settings.",
+      {
+        owner: "Make " + id + " an org owner?\n\nThey will be able to manage organization settings and members.",
+        developer:
+          "Make " +
+          id +
+          " a developer?\n\nThey will be able to manage organization settings and members, and to read one person's sessions for an hour after an unlock recorded in the audit log.",
+      }[targetRole] ??
+        "Make " + id + " an org admin?\n\nThey will be able to manage users, permissions, and organization settings.",
     );
   async function act(work: () => Promise<any>, fallback: string, done?: (r: any) => void) {
     if (busy) return;
@@ -44,13 +51,12 @@ function users(page: AdminPage, initial: any) {
     if (page.current()) draw();
   }
   const grantRole = page.fullAdmin ? "org_admin" : "owner";
-  const admin = (u: any) => {
+  const admin = (u: any, role = grantRole) => {
     const revoke = u.admin?.isAdmin;
-    const revokeLabel = u.admin?.role === "owner" ? "owner" : "admin";
     if (
       !(revoke
-        ? window.confirm(`Revoke ${revokeLabel} access for ${u.principalId}?`)
-        : confirmGrant(u.principalId, grantRole))
+        ? window.confirm(`Revoke ${roleName(u.admin)} access for ${u.principalId}?`)
+        : confirmGrant(u.principalId, role))
     )
       return;
     void act(
@@ -60,7 +66,7 @@ function users(page: AdminPage, initial: any) {
               "DELETE",
               `/api/grants/${encodeURIComponent(u.principalId)}?scope=${encodeURIComponent(u.admin.scopeId)}&role=${encodeURIComponent(u.admin.role)}`,
             )
-          : page.api("POST", "/api/grants", { principalId: u.principalId, role: grantRole, scopeId: page.orgScope }),
+          : page.api("POST", "/api/grants", { principalId: u.principalId, role, scopeId: page.orgScope }),
       "Could not update admin access",
     );
   };
@@ -117,6 +123,7 @@ function users(page: AdminPage, initial: any) {
           filter,
           ...(u.aliases?.length ? u.aliases : [u.principalId]),
           u.displayName || "",
+          u.admin?.isAdmin ? roleName(u.admin) : "",
           u.admin?.role || "",
           u.admin?.scopeId || "member",
           u.kind === "app" ? "app" : "",
@@ -219,8 +226,14 @@ function users(page: AdminPage, initial: any) {
                 roster.map((u: any) => [
                   {
                     node: html`${
-                      page.fullAdmin
-                        ? html`<a href=${userHref(page, u)} title=${u.principalId}
+                      page.fullAdmin || page.developer
+                        ? html`<a
+                            href=${
+                              page.fullAdmin
+                                ? userHref(page, u)
+                                : page.href("history", { scope: "personal:" + u.principalId })
+                            }
+                            title=${u.principalId}
                             >${u.displayName || html`<span class="mono">${u.principalId}</span>`}</a
                           >`
                         : html`<span title=${u.principalId}
@@ -231,19 +244,24 @@ function users(page: AdminPage, initial: any) {
                     ${u.offboarded || u.deactivated ? badge(u.offboarded ? "offboarded" : "deactivated", "warn") : ""}
                     ${u.aliases?.length > 1 ? subline(u.aliases.filter((a: string) => a !== u.principalId).join(", ")) : ""}`,
                   },
-                  { node: subline(u.admin?.isAdmin ? labelRole(u.admin.role) : "member") },
+                  { node: subline(u.admin?.isAdmin ? roleName(u.admin) : "member") },
                   { text: u.lastSeenAt ? relTime(u.lastSeenAt) : "-", cls: "num" },
                   { text: String(u.sessionCount), cls: "num" },
                   { text: String(u.turnCount), cls: "num" },
                   page.fullAdmin
                     ? {
-                        action: {
-                          label: u.admin?.isAdmin ? "Revoke" : makeLabel,
-                          danger: !!u.admin?.isAdmin,
-                          disabled: busy || lastGovernor(u),
-                          title: lastGovernorTitle(u),
-                          run: () => admin(u),
-                        },
+                        actions: [
+                          {
+                            label: u.admin?.isAdmin ? "Revoke" : makeLabel,
+                            danger: !!u.admin?.isAdmin,
+                            disabled: busy || lastGovernor(u),
+                            title: lastGovernorTitle(u),
+                            run: () => admin(u),
+                          },
+                          ...(u.admin?.isAdmin
+                            ? []
+                            : [{ label: "Make developer", disabled: busy, run: () => admin(u, "developer") }]),
+                        ],
                       }
                     : ownerRowAction(u),
                 ]),

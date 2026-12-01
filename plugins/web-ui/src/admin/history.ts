@@ -1,6 +1,6 @@
 import { html, nothing, render } from "lit";
 import { fieldSelect, relTime } from "../ui.ts";
-import { bareCard, denseList, pageHeader } from "./shared.ts";
+import { bareCard, card, denseList, pageHeader } from "./shared.ts";
 import type { AdminPage } from "./sections.ts";
 import * as transcript from "./transcript.ts";
 
@@ -32,6 +32,27 @@ export function shortName(id: string) {
     return /^[a-z]/.test(local) ? local[0]!.toUpperCase() + local.slice(1) : local || rest;
   }
   return rest || id;
+}
+
+export function lockedSessions(page: AdminPage, reload: () => unknown) {
+  const unlock = async (event: SubmitEvent) => {
+    event.preventDefault();
+    const reason = new FormData(event.target as HTMLFormElement).get("reason");
+    const r = await page.api("POST", "/api/unlocks", { scope: page.scope, reason });
+    if (r.ok) return reload();
+    alert(r.data?.message || `Unlock failed (${r.status}).`);
+  };
+  return card(
+    `${shortName(page.scope)}'s sessions are locked`,
+    "Unlocking opens them to you for one hour and is recorded in the audit log.",
+    html`<form class="grant-form" @submit=${unlock}>
+      <div class="f grow">
+        <label for="unlock-reason">Reason</label>
+        <input id="unlock-reason" name="reason" required placeholder="What you are debugging" />
+      </div>
+      <button class="btn primary">Unlock for one hour</button>
+    </form>`,
+  );
 }
 
 export function cronName(cron: Row | null | undefined) {
@@ -92,7 +113,8 @@ export async function mount(page: AdminPage) {
       cron,
       ...extra,
     });
-  const session = (id: string) => page.href("history", {}, "/s/" + encodeURIComponent(id));
+  const session = (id: string) =>
+    page.href("history", { scope: orgWide ? null : page.scope }, "/s/" + encodeURIComponent(id));
   let path = `/api/sessions?scope=${encodeURIComponent(page.scope)}&limit=${PAGE_SIZE}`;
   path += `&category=${kind === "conversation" ? kind : "background"}`;
   if (cursor) path += `&cursor=${encodeURIComponent(cursor)}`;
@@ -161,7 +183,9 @@ export async function mount(page: AdminPage) {
   if (!result.ok)
     return draw(
       null,
-      html`<p class="empty">${result.data?.message || `Failed to load sessions (${result.status}).`}</p>`,
+      result.data?.error === "locked"
+        ? lockedSessions(page, () => void mount(page))
+        : html`<p class="empty">${result.data?.message || `Failed to load sessions (${result.status}).`}</p>`,
     );
   draw(result.data, null);
 }

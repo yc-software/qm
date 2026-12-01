@@ -1,6 +1,6 @@
-import { html, render } from "lit";
+import { html, nothing, render } from "lit";
 import { fieldSelect, relTime } from "../ui.ts";
-import { bareCard, empty, pageHeader, pager, table, type Header } from "./shared.ts";
+import { bareCard, empty, pageHeader, pager, subline, table, type Header } from "./shared.ts";
 import { VIEW_TITLE, type AdminPage } from "./sections.ts";
 
 type Row = Record<string, any>;
@@ -128,8 +128,8 @@ function audit(page: AdminPage, data: Row): [string, unknown] {
       },
       {
         node: html`<span title=${e.resource || ""}
-          >${(e.resourceLabel || e.resource || "") + (e.status ? " (" + e.status + ")" : "")}</span
-        >`,
+            >${(e.resourceLabel || e.resource || "") + (e.status ? " (" + e.status + ")" : "")}</span
+          >${e.detail ? subline(e.detail) : nothing}`,
         cls: "mono",
       },
       ...(all ? [scopeName(e.scopeLabel)] : []),

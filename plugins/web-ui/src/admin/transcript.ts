@@ -4,7 +4,7 @@ import { formatMessageTime } from "../message-time.ts";
 import { relTime } from "../ui.ts";
 import { pageHeader } from "./shared.ts";
 import type { AdminPage } from "./sections.ts";
-import { loadScopes, shortName } from "./history.ts";
+import { loadScopes, lockedSessions, shortName } from "./history.ts";
 import { isUserMessage, type Item, type ItemKind } from "../items.ts";
 
 type Row = Record<string, any>;
@@ -127,7 +127,13 @@ export async function mount(page: AdminPage) {
   if (!result.ok)
     return render(
       html`${back}
-        <div class="detail">${result.data?.message || `Failed to load transcript (${result.status}).`}</div>`,
+        <div class="detail">
+          ${
+            result.data?.error === "locked"
+              ? lockedSessions(page, () => void mount(page))
+              : result.data?.message || `Failed to load transcript (${result.status}).`
+          }
+        </div>`,
       page.host,
     );
   const data = result.data;

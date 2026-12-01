@@ -567,7 +567,7 @@ const NAV_VIEWS = new Set([...PERSONAL_SECTIONS, ...ADMIN_SECTIONS.flatMap((grou
 function settingsSection(): string {
   const view = settingsRoute(SETTINGS_BASE).view;
   if (PERSONAL_SECTIONS.includes(view) || can("admin")) return view;
-  return can("owner") && OWNER_VIEWS.has(view) ? view : "general";
+  return can("owner") && (OWNER_VIEWS.has(view) || (can("developer") && view === "history")) ? view : "general";
 }
 
 function settingsGo(url: string, replace = false): void {
@@ -588,6 +588,7 @@ const mountAdmin = adminMounter({
   apiBase: withBase("/api/admin"),
   org: () => appState.me?.org ?? "",
   fullAdmin: () => can("admin"),
+  developer: () => can("developer"),
   go: settingsGo,
   host: (view) => {
     if (view !== adminView || !adminHost) {
