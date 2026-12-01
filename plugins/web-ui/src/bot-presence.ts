@@ -80,7 +80,7 @@ export function elapsedLabel(since: number, now = Date.now()): string {
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
-export function nextRunLabel(at: number, cron: BotCron, now = Date.now()): string {
+function nextRunLabel(at: number, cron: BotCron, now = Date.now()): string {
   return at <= now ? "due now" : formatCronDateTime(at, now, cron.schedule.timezone);
 }
 
