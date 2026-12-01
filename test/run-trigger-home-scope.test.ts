@@ -21,6 +21,7 @@ function unknownChannelDirectory() {
     listChannelsFor: async (): Promise<{ channelId: string; name: string }[]> => [],
     channelPrivacy: async (): Promise<boolean | undefined> => undefined,
     list: async () => [{ principalId: OWNER, displayName: "Pete" }],
+    rosterPrincipalIds: async (): Promise<string[]> => [],
     get: async () => null,
   };
 }
@@ -138,6 +139,7 @@ describe("runTrigger home-scope gate for group homes", () => {
     const dir = {
       ...unknownChannelDirectory(),
       groupMember: async (_g: string, pid: string) => pid === "kim@example.com",
+      rosterPrincipalIds: async () => ["kim@example.com"],
       list: async () => [
         { principalId: OWNER, displayName: "Pete" },
         { principalId: "kim@example.com", displayName: "Kim" },
