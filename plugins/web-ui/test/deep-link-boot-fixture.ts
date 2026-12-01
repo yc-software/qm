@@ -47,6 +47,7 @@ interface HarnessOptions {
   items?: unknown[];
   savedCanvas?: boolean;
   welcome?: boolean;
+  permissions?: string[];
   connectionReturn?: boolean;
   slackReturn?: "success" | "expired" | "cancelled" | "wrong-account";
   returnWidget?: string;
@@ -166,7 +167,7 @@ export async function harness(opts: HarnessOptions): Promise<Harness> {
         user: "tester",
         personalScope: "personal:tester",
         org: "test",
-        permissions: [],
+        permissions: opts.permissions ?? [],
         chatSurfaces: [
           { kind: "slack", label: "Slack" },
           { kind: "partner-chat", label: "Community chat" },

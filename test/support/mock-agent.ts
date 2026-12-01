@@ -645,7 +645,7 @@ export function createMockAgent(): Agent {
         const channel = sp === -1 ? rest : rest.slice(0, sp);
         const msg = sp === -1 ? "" : rest.slice(sp + 1);
         await record({ kind: "ToolCall", tool: "reach", body: { channel, bytes: msg.length } });
-        const r = await turn.tools.reach(msg, { channel });
+        const r = await turn.tools.reach(msg, channel.startsWith("@") ? { recipient: channel.slice(1) } : { channel });
         await record({
           kind: "ToolResult",
           tool: "reach",
