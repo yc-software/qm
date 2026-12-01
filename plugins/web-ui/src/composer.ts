@@ -2200,7 +2200,11 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       if (submitting || !getRuntimeConfig(scopeKey())) return;
       const agent = ctx.chat.state.agent;
       if (!agent) return;
-      if (instruction) composerState.draft = [composerState.draft.trim(), instruction].filter(Boolean).join("\n\n");
+      if (instruction) {
+        const existing = composerState.draft.trim();
+        composerState.draft =
+          existing === instruction.trim() ? existing : [existing, instruction].filter(Boolean).join("\n\n");
+      }
       await sendPrompt(agent);
     },
     restageAttachments,

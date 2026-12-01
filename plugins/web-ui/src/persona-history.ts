@@ -1,5 +1,5 @@
 import { html, nothing, type TemplateResult } from "lit";
-import { History, RotateCcw } from "lucide";
+import { ChevronRight, History, RotateCcw } from "lucide";
 import { api, type ProjectIcon } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./icons";
@@ -159,7 +159,8 @@ export function historySectionTpl(opts: HistoryOptions): TemplateResult {
           aria-expanded=${viewing ? "true" : "false"}
           @click=${() => view(version.version)}
         >
-          <span class="bot-version-num">v${version.version}</span>
+          <span class="bot-version-chevron">${icon(ChevronRight, 13)}</span
+          ><span class="bot-version-num">v${version.version}</span>
           <span class="bot-version-who" dir="auto">${who}${summary ? html` <em>${summary}</em>` : nothing}</span>
           <time class="bot-version-when" title=${new Date(at).toLocaleString()}>${relTime(at)}</time>
         </button>

@@ -1240,56 +1240,35 @@ textarea.bot-inline-instructions:focus {
   margin: 0;
   padding: 0;
   list-style: none;
+  max-height: 280px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
 }
 .bot-version {
-  position: relative;
-  padding-left: 18px;
+  border-top: 1px solid var(--border);
 }
-.bot-version::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 4px;
-  width: 1px;
-  background: var(--border);
-}
-.bot-version:first-child::before {
-  top: 15px;
-}
-.bot-version:last-child::before {
-  bottom: calc(100% - 15px);
-}
-.bot-version::after {
-  content: "";
-  position: absolute;
-  top: 12px;
-  left: 1px;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--background);
-  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--foreground) 35%, transparent);
-}
-.bot-version.current::after {
-  background: var(--foreground);
-  box-shadow: none;
+.bot-version:first-child {
+  border-top: 0;
 }
 .bot-version-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 30px;
+  min-height: 36px;
+  padding: 0 10px 0 4px;
+}
+.bot-version-row:hover {
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
 }
 .bot-version-open {
   flex: 1;
   min-width: 0;
   display: flex;
-  align-items: baseline;
-  gap: 10px;
-  padding: 5px 6px;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 6px;
   border: 0;
-  border-radius: 6px;
   background: transparent;
   color: inherit;
   font: inherit;
@@ -1297,17 +1276,18 @@ textarea.bot-inline-instructions:focus {
   text-align: left;
   cursor: pointer;
 }
-.bot-version-row {
-  margin-left: -6px;
-  padding-right: 4px;
-  border-radius: 6px;
+.bot-version-chevron {
+  display: inline-flex;
+  flex: none;
+  color: var(--muted-foreground);
+  transition: transform 140ms ease;
 }
-.bot-version-row:hover {
-  background: color-mix(in srgb, var(--foreground) 6%, transparent);
+.bot-version.open .bot-version-chevron {
+  transform: rotate(90deg);
 }
 .bot-version-num {
   flex: none;
-  min-width: 22px;
+  min-width: 24px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
@@ -1362,13 +1342,14 @@ textarea.bot-inline-instructions:focus {
   color: var(--foreground);
 }
 .bot-version .persona-version-changes {
-  margin: 4px 0 10px;
-  padding: 12px;
+  margin: 0 10px 10px 26px;
+  padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: 8px;
+  background: color-mix(in srgb, var(--foreground) 2.5%, transparent);
 }
 .bot-versions-more {
-  margin: 6px 0 0 18px;
+  margin-top: 8px;
 }
 @media (hover: none) {
   .bot-version-restore,

@@ -618,20 +618,13 @@ function removableRow(
   </div>`;
 }
 
-async function newSkillForPersona(persona: PersonaView): Promise<void> {
-  switchView("chats");
-  const conversation = startNewChat();
-  const agent = conversation?.state.agent;
-  if (!conversation || !agent) return;
-  const threadRef = conversation.state.threadRef;
-  await conversation.composer.refreshRuntimeSelection(conversation.state.scopeId, agent);
-  if (conversation.state.threadRef === threadRef)
-    void conversation.composer.submit(`Let's add a new skill to the Bot ${persona.name}`);
+function askPersona(persona: PersonaView, prompt: string): Promise<void> {
+  return busy(persona, () => sendToNewChat(persona.id, prompt), `Couldn't start a chat with ${persona.name}.`);
 }
 
 function skillsSection(persona: PersonaDetail): TemplateResult {
   const actions = canEditPersona(persona.role)
-    ? rowAction("New skill", Plus, () => void newSkillForPersona(persona))
+    ? rowAction("New skill", Plus, () => void askPersona(persona, `Let's add a new skill to the Bot ${persona.name}`))
     : nothing;
   const body = persona.skills?.length
     ? html`<div class="persona-skill-list">
@@ -663,7 +656,7 @@ function cronsSection(persona: PersonaDetail): TemplateResult {
     : emptyTpl("No crons yet.");
   return sectionTpl(
     "Crons",
-    rowAction("New cron", Plus, () => void chatWithPersona(persona, "Set up a cron that ")),
+    rowAction("New cron", Plus, () => void askPersona(persona, `Let's add a new cron to the Bot ${persona.name}`)),
     body,
     `A cron set up in a chat with ${persona.name} runs as ${persona.name}.`,
   );
