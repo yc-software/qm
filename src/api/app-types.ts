@@ -131,6 +131,7 @@ export interface AppView {
   status: PublishedApp["status"];
   alwaysOn?: boolean;
   embedAncestors?: string[];
+  thumbnailAt?: number;
   connectors?: string[];
   public: boolean;
   lastAccessAt?: number;
@@ -164,6 +165,7 @@ export function appView(d: PublishedApp): AppView {
     status: d.status,
     ...(d.alwaysOn ? { alwaysOn: true } : {}),
     ...(d.embedAncestors?.length ? { embedAncestors: d.embedAncestors } : {}),
+    ...(d.thumbnailAt !== undefined ? { thumbnailAt: d.thumbnailAt } : {}),
     ...(connectors.length ? { connectors } : {}),
     public: d.public === true,
     ...(d.lastAccessAt !== undefined ? { lastAccessAt: d.lastAccessAt } : {}),
@@ -724,6 +726,8 @@ export interface App {
   setAppDisplayName(id: string, displayName: string): Promise<PublishedApp>;
   setAppAlwaysOn(id: string, alwaysOn: boolean): Promise<PublishedApp>;
   setAppEmbedAncestors(id: string, embedAncestors: string[]): Promise<PublishedApp>;
+  setAppThumbnail(id: string, thumbnail: string, actor: string): Promise<PublishedApp>;
+  appThumbnail(id: string): Promise<string | null>;
   setAppPublic(idOrName: string, isPublic: boolean, actor: SigningAppActor): Promise<PublishedApp>;
   setAppConnectors(idOrName: string, connectors: string[], actor: SigningAppActor): Promise<PublishedApp>;
   ensureSeededApp(

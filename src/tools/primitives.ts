@@ -108,6 +108,7 @@ export interface PublishInput {
   rollbackTo?: number;
   alwaysOn?: boolean;
   embedAncestors?: string[];
+  thumbnail?: string;
   public?: boolean;
   share?: Array<{ scope: ScopeId; permission: Permission }>;
   sandboxId?: string;
@@ -1136,6 +1137,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         ...(input.rollbackTo !== undefined ? { rollbackTo: input.rollbackTo } : {}),
         ...(input.alwaysOn !== undefined ? { alwaysOn: input.alwaysOn } : {}),
         ...(input.embedAncestors !== undefined ? { embedAncestors: input.embedAncestors } : {}),
+        ...(input.thumbnail !== undefined ? { thumbnail: input.thumbnail } : {}),
       });
       const ref = d.name ?? d.id;
       const grantees = await deps.deploy.appGrantees(d.id);
