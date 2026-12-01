@@ -31,7 +31,7 @@ test("a fire-and-forget web session keeps its brief on later turns and sends its
   const reach = { senderId: user, senderScope: scopeId("personal", user), recipient: "Ada", text: "need a login" };
   await built.app.reachNow({ ...reach, sessionId: first.sessionId! });
   assert.equal(await archived(first.sessionId!), false, "messaging the person brings the session back");
-  assert.ok(!(await turn(plain, "!sysprompt")).reply?.includes("https://qm.example.com/s/"));
+  assert.ok(!(await turn(plain, "!sysprompt")).reply?.includes("## Fire-and-forget session"));
   const listed = await built.sessions.listByParticipant(user);
   assert.deepEqual(
     listed.filter((s) => s.fireAndForget).map((s) => s.threadRef),
