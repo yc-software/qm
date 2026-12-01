@@ -24,6 +24,7 @@ import { runNowSettled } from "./support/settle.ts";
 import type { DecisionBackend, DecisionRule } from "../src/decisions/decisions.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { resolveCapabilityDestination } from "../src/api/capability-destination.ts";
+import { createMockAgent } from "./support/mock-agent.ts";
 
 const ALICE = "U_ALICE";
 const BOB = "U_BOB";
@@ -362,7 +363,7 @@ test("every edit that changes a persona is a version anyone with a role can read
       true,
       [
         [3, ALICE, "Answer in limericks.", "emoji"],
-        [2, BOB, "Answer in limericks.", null],
+        [2, BOB, "Answer in limericks.", "emoji"],
       ],
     ],
   );
@@ -375,7 +376,7 @@ test("every edit that changes a persona is a version anyone with a role can read
   assert.equal((await personas.restore(BOB, ada.id, 9)).status, "not_found");
 
   const restored = ok(await personas.restore(BOB, ada.id, 1));
-  assert.deepEqual([restored.version, restored.instructions, restored.icon], [4, "Answer in haiku.", undefined]);
+  assert.deepEqual([restored.version, restored.instructions, restored.icon], [4, "Answer in haiku.", ada.icon]);
   const latest = ok(await personas.versions(ALICE, ada.id, { limit: 1, full: true })).versions[0] as PersonaVersion;
   assert.deepEqual(
     [latest.version, latest.restoredFrom, latest.editedBy, latest.instructions],
@@ -476,7 +477,7 @@ test("what a persona conversation posts carries the persona, so Slack can name i
 
   ok(await personas.assign(ALICE, (await built.sessions.get(opened.sessionId))!, ada.id));
   const claims = await run();
-  assert.deepEqual(claims.destination?.persona, { id: ada.id, name: "Ada" });
+  assert.deepEqual(claims.destination?.persona, { id: ada.id, name: "Ada", icon: ada.icon });
   await built.app.upsertDirectory([{ principalId: BOB, displayName: "Bob", type: "internal" }]);
   const reached = await built.app.reachNow({
     senderId: ALICE,
@@ -486,7 +487,7 @@ test("what a persona conversation posts carries the persona, so Slack can name i
     currentDestination: claims.destination!,
   });
   assert.ok(reached.ok, JSON.stringify(reached));
-  assert.deepEqual(reached.delivery.destination.persona, { id: ada.id, name: "Ada" });
+  assert.deepEqual(reached.delivery.destination.persona, { id: ada.id, name: "Ada", icon: ada.icon });
 
   captured = undefined;
   const cron = await built.app.createCron({
@@ -508,7 +509,7 @@ test("what a persona conversation posts carries the persona, so Slack can name i
     (await built.deliveries.pending("slack"))
       .filter((d) => d.provenance?.trigger === "cron")
       .map((d) => d.destination.persona),
-    [{ id: ada.id, name: "Ada" }],
+    [{ id: ada.id, name: "Ada", icon: ada.icon }],
   );
 });
 
@@ -826,4 +827,78 @@ test("wildcard persona turn_start rule offers only personas the sender can use i
   const bobCh = await sysprompt(BOB, { kind: "channel", channelRef: "C_DYN", threadRef: "channel:C_DYN:t1" });
   assert.deepEqual(offered[2], { keep: "No", p1: "Bea" });
   assert.equal((await built.sessions.get(bobCh.sessionId))?.personaId, bea.id);
+});
+
+function suggesting(reply: () => Promise<string | undefined>) {
+  return setup({ agent: { ...createMockAgent(), oneShot: reply } });
+}
+
+test("a brief suggests a name, description and emoji, and anything the model gets wrong falls back", async () => {
+  let reply = JSON.stringify({ name: "Inbox Triage", description: "Sorts my inbox each morning", emoji: "📥" });
+  const { built, enable } = suggesting(async () => reply);
+  const server = createInsecureTestServer(built.app, testCore(built));
+  server.listen(0);
+  try {
+    const suggest = async (brief: unknown) => {
+      const r = await fetch(`http://localhost:${(server.address() as AddressInfo).port}/v1/personas/suggest`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ principalId: ALICE, brief }),
+      });
+      return [r.status, await r.json()];
+    };
+    const brief = "Summarize my email every morning";
+    assert.equal((await suggest(brief))[0], 404);
+    await enable(ALICE);
+    const icon = (value: string) => ({ kind: "emoji", value });
+    assert.deepEqual(await suggest(brief), [
+      200,
+      { name: "Inbox Triage", description: "Sorts my inbox each morning", icon: icon("📥") },
+    ]);
+    reply = JSON.stringify({ name: "Mailman", emoji: "🤖" });
+    assert.deepEqual(await suggest(brief), [200, { name: "Mailman", description: brief, icon: icon("📬") }]);
+    reply = "Sure! Here you go.";
+    assert.deepEqual(await suggest(brief), [
+      200,
+      { name: "Summarize Email Every", description: brief, icon: icon("📬") },
+    ]);
+    assert.equal((await suggest(" "))[0], 400);
+    assert.equal((await suggest("x".repeat(4001)))[0], 400);
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
+
+test("a persona created without an icon gets one picked, and a model outage never blocks creation", async () => {
+  let outage = false;
+  const { personas, enable } = suggesting(async () => {
+    if (outage) throw new Error("gateway down");
+    return JSON.stringify({ emoji: "🧭" });
+  });
+  await enable(ALICE);
+  assert.deepEqual(ok(await personas.create(ALICE, { name: "Ada" })).icon, { kind: "emoji", value: "🧭" });
+  const chosen = { kind: "emoji", value: "🎨" } as const;
+  assert.deepEqual(ok(await personas.create(ALICE, { name: "Bea", icon: chosen })).icon, chosen);
+  outage = true;
+  const cal = ok(await personas.create(ALICE, { name: "Cal", description: "Books my meetings" }));
+  assert.deepEqual(cal.icon, { kind: "emoji", value: "📅" });
+});
+
+test("the icon backfill fills only personas that never had an icon, once", async () => {
+  const databaseUrl = testMigratedDatabaseUrl();
+  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "personas-")), databaseUrl }), {
+    agent: { ...createMockAgent(), oneShot: async () => JSON.stringify({ emoji: "🧭" }) },
+  });
+  const personas = built.app.personas!;
+  await built.featureFlags.setEnabled("personas", scopeId("personal", ALICE), true, "admin");
+  const store = createPostgresPersonaStore(databaseUrl);
+  const owner = scopeId("personal", ALICE);
+  const bare = await store.create({ name: "Bare" }, owner, ALICE);
+  const cleared = ok(await personas.create(ALICE, { name: "Cleared" }));
+  ok(await personas.update(ALICE, cleared.id, { icon: null }));
+  assert.equal(await personas.fillMissingIcons(), 1);
+  assert.equal(await personas.fillMissingIcons(), 0);
+  assert.deepEqual((await store.get(bare.id))?.icon, { kind: "emoji", value: "🧭" });
+  assert.equal((await store.get(cleared.id))?.icon, undefined);
+  assert.equal(await store.fillIcon(bare.id, { kind: "emoji", value: "🎨" }), false);
 });

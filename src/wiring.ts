@@ -1856,6 +1856,7 @@ export function buildApp(
       currentSharedScopesOf({ managedGroups: projects, directory, identity }, principalId, scopes),
     config: configStore,
     ...(keychain ? { keychain } : {}),
+    ...(agent.oneShot ? { suggestModel: (system, prompt) => agent.oneShot!(system, prompt, "persona_suggest") } : {}),
   });
   const personaHandover = createPersonaHandover({
     store: personaStore,
@@ -2916,6 +2917,7 @@ export function buildApp(
         const handOver = async () => {
           await identity.refresh(true);
           await personaHandover.adoptOrphans();
+          await personas.fillMissingIcons();
         };
         const claim = personaStore.claimTenants;
         if (bootTenant() !== undefined || !tenancyBooted() || !claim) await inBootTenant(bootTenant(), handOver);

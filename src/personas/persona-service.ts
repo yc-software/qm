@@ -19,6 +19,7 @@ import {
   type PersonaVersionPage,
 } from "./persona-store.ts";
 import { ambientTenant, type Tenant } from "../tenants/context.ts";
+import { MAX_BRIEF_CHARS, suggestPersona, type PersonaSuggestion, type SuggestModel } from "./persona-suggest.ts";
 
 const personaScope = (id: string): ScopeId => scopeId("persona", id);
 
@@ -52,6 +53,8 @@ export interface PersonaService {
   summaries(tenant: Tenant, principalId: string, contextScope?: ScopeId): Promise<PersonaSummary[]>;
   detail(principalId: string, id: string): Promise<PersonaResult<PersonaDetail>>;
   create(principalId: string, input: unknown): Promise<PersonaResult<PersonaView>>;
+  suggest(principalId: string, brief: unknown): Promise<PersonaResult<PersonaSuggestion>>;
+  fillMissingIcons(): Promise<number>;
   update(principalId: string, id: string, input: unknown): Promise<PersonaResult<PersonaView>>;
   remove(principalId: string, id: string, onRevoked: (grantId: string) => void): Promise<PersonaResult<true>>;
   versions(
@@ -128,9 +131,13 @@ export function createPersonaService(deps: {
   memberOf: (principalId: string, scopes: readonly ScopeId[]) => Promise<readonly ScopeId[]>;
   keychain?: Pick<Keychain, "grantsForScope" | "createGrant" | "revokeGrant">;
   config?: Pick<ScopedConfigStore, "getRuntimeSelectionDurable">;
+  suggestModel?: SuggestModel;
 }): PersonaService {
   const { store } = deps;
   const enabledFor = (principalId: string) => deps.flags.enabled("personas", scopeId("personal", principalId));
+  const pickIcon = async (fields: Pick<Persona, "name" | "description" | "instructions">) =>
+    (await suggestPersona(deps.suggestModel, [fields.name, fields.description, fields.instructions].join("\n").trim()))
+      .icon;
 
   async function granteeScopes(principalId: string, contextScope?: ScopeId, tenant = ambientTenant(), id?: string) {
     const teams = (await deps.teams?.forTurn(tenant, "", [principalId])) ?? [];
@@ -224,12 +231,26 @@ export function createPersonaService(deps: {
       if (!(await enabledFor(principalId))) return { status: "disabled" };
       const fields = fieldsFrom(input, true);
       if (typeof fields === "string") return { status: "invalid", message: fields };
+      const named = { description: "", instructions: "", ...fields, name: fields.name! };
       const persona = await store.create(
-        { ...fields, name: fields.name! },
+        named.icon ? named : { ...named, icon: await pickIcon(named) },
         scopeId("personal", principalId),
         principalId,
       );
       return { status: "ok", value: { ...persona, role: "owner" } };
+    },
+    async suggest(principalId, brief) {
+      if (!(await enabledFor(principalId))) return { status: "disabled" };
+      if (typeof brief !== "string" || !brief.trim()) return { status: "invalid", message: "brief required" };
+      if (brief.length > MAX_BRIEF_CHARS)
+        return { status: "invalid", message: `brief must be at most ${MAX_BRIEF_CHARS} characters` };
+      return { status: "ok", value: await suggestPersona(deps.suggestModel, brief.trim()) };
+    },
+    async fillMissingIcons() {
+      let filled = 0;
+      for (const persona of await store.neverIconed())
+        if (await store.fillIcon(persona.id, await pickIcon(persona))) filled++;
+      return filled;
     },
     update(principalId, id, input) {
       return guarded<PersonaView>(principalId, id, "write", async (_persona, held) => {

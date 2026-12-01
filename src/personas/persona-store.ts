@@ -85,6 +85,8 @@ export interface PersonaStore {
   summariesFor(tenant: Tenant, grantees: readonly ScopeId[]): Promise<PersonaSummary[]>;
   ownerGrants(): Promise<Array<{ personaId: string; scopeId: ScopeId }>>;
   addOwner(id: string, owner: ScopeId, by: string): Promise<void>;
+  neverIconed(): Promise<Persona[]>;
+  fillIcon(id: string, icon: ProjectIcon): Promise<boolean>;
 }
 
 const BEST_ROLE = `(ARRAY['read','write','owner'])[MAX(array_position(ARRAY['read','write','owner'], role))]`;
@@ -101,6 +103,9 @@ const RECORD_VERSION = `INSERT INTO persona_versions
   SELECT p.id, COALESCE((SELECT MAX(version) FROM persona_versions WHERE persona_id = p.id), 0) + 1,
          p.name, p.description, p.instructions, p.icon, $2, $3, p.updated_at
     FROM personas p WHERE p.id = $1`;
+
+const NEVER_ICONED = `p.icon IS NULL
+  AND NOT EXISTS (SELECT 1 FROM persona_versions v WHERE v.persona_id = p.id AND v.icon IS NOT NULL)`;
 
 const ms = (value: unknown): number => new Date(value as string).getTime();
 
@@ -321,6 +326,19 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
              WHERE persona_access.role <> 'owner'`,
           [id, owner, user],
         );
+      });
+    },
+    async neverIconed() {
+      return (await q(`${PERSONA_SELECT} WHERE ${NEVER_ICONED} ORDER BY p.created_at, p.id`)).map(toPersona);
+    },
+    async fillIcon(id, icon) {
+      return withPgTransaction(await pool(), async (db) => {
+        const filled = await db.query(
+          `UPDATE personas p SET icon = $2::jsonb, updated_at = now() WHERE p.id = $1 AND ${NEVER_ICONED} RETURNING created_by`,
+          [id, JSON.stringify(icon)],
+        );
+        if (filled.rows[0]) await db.query(RECORD_VERSION, [id, null, filled.rows[0].created_by]);
+        return filled.rows.length > 0;
       });
     },
   };
