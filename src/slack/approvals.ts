@@ -2,7 +2,7 @@ import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
 import { samePerson } from "../directory/person.ts";
 import { automationDestination } from "../core/turn-origin.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
-import { turnFailureText } from "../surfaces/turn-flow.ts";
+import { repliesOffSlack, turnFailureText } from "../surfaces/turn-flow.ts";
 import type { WornPersona } from "../types.ts";
 import { slackSectionBlocks } from "./mrkdwn.ts";
 import {
@@ -294,8 +294,8 @@ export function createApprovals(deps: {
     };
 
     const delegated = isSubagentThreadRef(ctx.turn.conversation.threadRef);
-    const deliversElsewhere = Boolean(automationDestination(ctx.turn));
-    const webTurn = ctx.turn.surface === "web";
+    const automated = Boolean(automationDestination(ctx.turn));
+    const deliversElsewhere = automated || repliesOffSlack(ctx.turn);
     const cardChannel = ctx.approvalChannel;
     const cardIsRemote = cardChannel !== ctx.channel;
     const decided: ApprovalDecisionRecord = { decision: selected, by: clickerId, at: Date.now(), state: "done" };
@@ -308,7 +308,7 @@ export function createApprovals(deps: {
     try {
       const approver = await directory.classifyActor(client, clickerId);
       const onQueued =
-        messageTs && !cardIsRemote && !delegated && !deliversElsewhere && !webTurn
+        messageTs && !cardIsRemote && !delegated && !deliversElsewhere
           ? (runId: string): void => {
               void core
                 .reportRunEditRef(runId, messageTs)
@@ -353,7 +353,7 @@ export function createApprovals(deps: {
 
       const outcome = await runTurn(
         { ...ctx.turn, actor: approver, approval },
-        { ...(onQueued ? { onQueued } : {}), ...(deliversElsewhere || webTurn ? { deferDeliveryAck: true } : {}) },
+        { ...(onQueued ? { onQueued } : {}), ...(deliversElsewhere ? { deferDeliveryAck: true } : {}) },
       );
       const result = outcome.result;
       settle();
@@ -365,7 +365,7 @@ export function createApprovals(deps: {
         return;
       }
 
-      if (delegated || (webTurn && result.status === "ok")) {
+      if (delegated) {
         await updateCard(
           decisionCard([
             result.status === "failed" || result.status === "refused"
@@ -378,7 +378,13 @@ export function createApprovals(deps: {
 
       if (result.status === "ok") {
         if (deliversElsewhere) {
-          await updateCard(decisionCard(["Results will be delivered to the destination."]));
+          await updateCard(
+            decisionCard([
+              automated
+                ? "Results will be delivered to the destination."
+                : "Results will return to the original conversation.",
+            ]),
+          );
           return;
         }
         if (ctx.threadOnly && ctx.replyThreadTs) threads.mark(ctx.channel, ctx.replyThreadTs, true);

@@ -138,22 +138,28 @@ test("a recovered approval for a web-started turn settles on its card and posts 
   const client = {
     chat: { update: record("update"), postMessage: record("post"), postEphemeral: record("ephemeral") },
   };
-  await handlers
-    .find((h) => h.pattern.test("hilo_allow_once"))!
-    .handler({
-      ack: async () => {},
-      body: { user: { id: "U1" }, channel: { id: "D1" }, message: { ts: "1.0" } },
-      action: { action_id: "hilo_allow_once", value: "req-9" },
-      client,
-    });
-  assert.deepEqual(
-    calls.map(([name, body]) => [name, body.channel]),
-    calls.map(([name]) => [name, "D1"]),
-  );
-  assert.equal(
-    calls.some(([name]) => name === "post"),
-    false,
-  );
+  const click = async (actionId: string, requestId: string) => {
+    calls.length = 0;
+    await handlers
+      .find((h) => h.pattern.test(actionId))!
+      .handler({
+        ack: async () => {},
+        body: { user: { id: "U1" }, channel: { id: "D1" }, message: { ts: "1.0" } },
+        action: { action_id: actionId, value: requestId },
+        client,
+      });
+    assert.deepEqual(
+      calls.map(([name, body]) => [name, body.channel]),
+      calls.map(([name]) => [name, "D1"]),
+    );
+    assert.equal(
+      calls.some(([name]) => name === "post"),
+      false,
+    );
+    assert.doesNotMatch(JSON.stringify(calls), /went wrong/);
+  };
+  await click("hilo_allow_once", "req-9");
   assert.match(JSON.stringify(calls.at(-1)?.[1]), /Results will return to the original conversation\./);
-  assert.doesNotMatch(JSON.stringify(calls), /went wrong/);
+  await click("hilo_deny", "req-10");
+  assert.match(JSON.stringify(calls.at(-1)?.[1]), /denied/i);
 });

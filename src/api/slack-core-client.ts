@@ -33,7 +33,7 @@ import { MAX_BLOB_BYTES } from "../persistence/blob-transfer.ts";
 import type { RunStore } from "../runs/run-store.ts";
 import type { TurnStream } from "../runs/turn-stream.ts";
 import { createRunWaiter } from "../surfaces/run-wait.ts";
-import type { RunHooks } from "../surfaces/turn-flow.ts";
+import { turnSurface, type RunHooks } from "../surfaces/turn-flow.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { swallowAs } from "../util/errors.ts";
 import { resolveRuntimeChoice } from "../agent/runtime-choice.ts";
@@ -283,7 +283,7 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
     },
 
     submitTurn(body) {
-      return deps.app.turn({ ...body, surface: body.surface ?? "slack" });
+      return deps.app.turn({ ...body, surface: turnSurface(body) });
     },
 
     waitRun: createRunWaiter({ runs: deps.runs, turnStream: deps.turnStream, getRun: (id) => deps.app.getRun(id) }),
