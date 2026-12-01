@@ -94,8 +94,8 @@ import { resolveEnvironmentId } from "../environments/environment-store.ts";
 import type { SessionWriter } from "../sessions/session-store.ts";
 import { contextSummary, sessionOrigin } from "../sessions/session-store.ts";
 import {
-  promptChanges,
   recordPromptBody,
+  snapshotLastBody,
   systemPromptSnapshot,
   turnFrameNote,
 } from "./orchestrator/prompt-snapshot.ts";
@@ -198,7 +198,7 @@ import {
   visibleTitleEntryText,
 } from "./orchestrator/turn-helpers.ts";
 import {
-  clientSurfaceNote,
+  clientSurfaceEvent,
   currentTimeBlock,
   defaultSandboxLoadLine,
   environmentNote,
@@ -834,7 +834,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         delegatedSession?.spawnMeta?.memoryNotebookOnly === true ||
         (await deps.notebookOnlyMemory?.(conversation.threadRef)) === true;
       const actAsActor = actor.type === "internal" && !input.botActor;
-      const isWeb = input.surface === "web";
+      const resumedSurface = !surface && input.surface !== "web" && automatedTurn ? storedSession?.surface : undefined;
+      const conversationSurface = resumedSurface ?? input.surface;
+      const effectiveSurface = surface ?? (resumedSurface ? deps.surfaces.get(resumedSurface) : undefined);
+      const destinationSurface = automationDestination ? deps.surfaces.get(automationDestination.type) : undefined;
+      const isWeb = conversationSurface === "web";
       let modeName = "mode-fallback";
       if (spineDm) modeName = "mode-web-spine";
       else if (input.surfaceTools) modeName = "mode-autonomous";
@@ -851,8 +855,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       resolution.writableScopeId = environmentId;
       const surfaceName =
         automationDestination === undefined
-          ? (input.surface ?? "slack")
-          : (deps.surfaces.get(automationDestination.type)?.kind ?? "slack");
+          ? (conversationSurface ?? "slack")
+          : (destinationSurface?.kind ?? effectiveSurface?.kind ?? "slack");
       const turnDecisions = deps.decide
         ? turnStartOnce(
             (...args) => tracePhase("turn.decision", () => deps.decide!(...args)),
@@ -948,13 +952,21 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const { memoryScopeId, notebookScopeId, baseRecallScopes, memoryAccess } = context;
       resolution.grantedHandles = context.listFiles();
       const surfaceTool = input.surface ?? "slack";
-      const destinationSurface = automationDestination ? deps.surfaces.get(automationDestination.type) : undefined;
-      const surfaceHints = (surface ?? destinationSurface)?.promptHints;
-      const toolSurface = deps.surfaces.get(surfaceName || "slack");
+      const surfaceHints = effectiveSurface?.promptHints;
+      const toolSurface = destinationSurface ?? effectiveSurface ?? deps.surfaces.get(surfaceName || "slack");
+      const priorRunRequest =
+        storedSession &&
+        (automatedTurn || sessionTurn) &&
+        !external &&
+        (!input.gatewayContext || !input.deliveryCandidates?.length) &&
+        deps.runs
+          ? (await deps.runs.lastFinishedForThreads([conversation.threadRef])).get(conversation.threadRef)?.request
+          : undefined;
+      const effectiveGatewayContext = input.gatewayContext ?? priorRunRequest?.gatewayContext;
       const branding = await resolveBranding(deps.config, resolution.orgScopeId, deps.brandingDefault);
       const botName = branding.selfLabel ?? "QM";
       const orgName = branding.orgName ?? "this organization";
-      const rawHandle = cleanBrandingLabel(input.gatewayContext?.botHandle?.replace(/^@/, ""), 40);
+      const rawHandle = cleanBrandingLabel(effectiveGatewayContext?.botHandle?.replace(/^@/, ""), 40);
       const botHandle = rawHandle && rawHandle.toLowerCase() !== botName.toLowerCase() ? rawHandle : undefined;
       let frameMd = MODE_FALLBACK_MD;
       if (modeName === "mode-web-spine") frameMd = MODE_WEB_SPINE_MD;
@@ -1034,7 +1046,23 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
 
       const { delivery, defaultDestination, wornPersona, cronBlock } = resolveTurnDelivery({
         deps,
-        input,
+        input:
+          priorRunRequest && (!input.deliveryCandidates?.length || !input.deliveryTarget)
+            ? {
+                ...input,
+                surface: conversationSurface,
+                ...(input.deliveryTarget || priorRunRequest.deliveryTarget
+                  ? { deliveryTarget: input.deliveryTarget ?? priorRunRequest.deliveryTarget }
+                  : {}),
+                ...(input.deliveryCandidates?.length || priorRunRequest.deliveryCandidates?.length
+                  ? {
+                      deliveryCandidates: input.deliveryCandidates?.length
+                        ? input.deliveryCandidates
+                        : priorRunRequest.deliveryCandidates,
+                    }
+                  : {}),
+              }
+            : input,
         scopeId,
         persona,
       });
@@ -1095,8 +1123,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         systemPrompt += `\n\n## Deployment tool hints\n${deps.deploymentLayer.hints.map((hint) => `- ${hint}`).join("\n")}`;
       }
       const gatewayBlock = renderGatewayContext(
-        automationDestination ? (destinationSurface?.kind ?? automationDestination.type) : input.surface,
-        input.gatewayContext,
+        conversationSurface,
+        effectiveGatewayContext,
         conversation.kind === "dm" ? (cleanBrandingLabel(actor.displayName, 80) ?? personLabel(actor.id)) : undefined,
       );
       if (gatewayBlock) turnContextBlocks["Where you are"] = gatewayBlock;
@@ -1609,8 +1637,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               recentContext: input.detectContext ?? "",
               ...(input.detectOpener ? { threadOpener: input.detectOpener } : {}),
               systemPrompt: resolution.systemPrompt,
-              ...(input.gatewayContext?.reactionGuidance
-                ? { reactionGuidance: input.gatewayContext.reactionGuidance }
+              ...(effectiveGatewayContext?.reactionGuidance
+                ? { reactionGuidance: effectiveGatewayContext.reactionGuidance }
                 : {}),
               history: detectHistory,
               recordModelCall: (rec) => {
@@ -2149,16 +2177,18 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           personaId: persona?.persona.id ?? null,
           frame: modeFrame,
           body: freshBody,
-          lastBody: freshBody,
         };
-        const promptSnapshot = appEdit
-          ? freshPrompt
-          : await systemPromptSnapshot(deps.promptSnapshots, session.id, freshPrompt);
-        let promptBodyRecorded = appEdit || promptSnapshot.lastBody === freshBody;
+        const { snapshot: promptSnapshot, changes: promptDelta } = appEdit
+          ? { snapshot: freshPrompt, changes: "" }
+          : await systemPromptSnapshot(deps.promptSnapshots, session.id, freshPrompt, {
+              keepFrame: automatedTurn || sessionTurn,
+            });
+        let promptBodyRecorded = appEdit || snapshotLastBody(promptSnapshot) === freshBody;
+        const clientSurface = clientSurfaceEvent(input.clientSurface, history, session.id);
         const turnEnvironmentContents = [
           sender,
           timeBlock,
-          clientSurfaceNote(input.clientSurface),
+          clientSurface.text,
           sandboxLoad,
           manifest,
           principalDelivered,
@@ -2166,7 +2196,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           input.conversationHeader?.trim(),
           ...turnEvents,
           promptSnapshot.frame === modeFrame ? "" : turnFrameNote(modeFrame),
-          promptChanges(promptSnapshot.lastBody, freshBody),
+          promptDelta,
           sessionTurn || automatedTurn || compactedSinceLastTurn(history) ? await liveNote() : "",
           deps.keychain
             ? await askResolutionEvents(
@@ -2388,6 +2418,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 recordedRecall = true;
                 if (snapshot.record) body.rosterSnapshot = snapshot.record;
                 if (guidance) body.guidanceSnapshot = guidance.record;
+                if (clientSurface.record) body.clientSurface = clientSurface.record;
                 if (environment) body.environment = environment;
                 if (appSource.record) body.appSource = appSource.record;
                 if (recall.text) body.memoryRecall = recall.record;

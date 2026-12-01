@@ -1786,11 +1786,14 @@ test("a shared thread keeps one byte-identical system prompt until compaction or
   assert.doesNotMatch(fourth.environment, /Weekly digest/);
 
   t.mock.timers.tick(2 * 3_600_000);
-  const expired = await turn(teammate);
+  const expired = await turn(actor, { kind: "automation", destination: { type: "test", target: thread } });
   assert.notEqual(expired.system, first.system, "an expired credential must reset the system prompt");
   assert.match(expired.system, /Weekly digest/);
   assert.doesNotMatch(expired.system, /NPM_TOKEN/);
   assert.doesNotMatch(expired.environment, /NPM_TOKEN|Removed/);
+  const afterExpired = await turn(teammate);
+  assert.equal(afterExpired.system, expired.system);
+  assert.doesNotMatch(afterExpired.environment, /runs differently from the session/);
 
   await addCron("Friday review", "0 17 * * 5");
   const session = (await sessions.getByThread(thread))!;
@@ -1906,11 +1909,16 @@ test("a message sent from a different app than the session's first one says wher
   const desktop = await turn("desktop");
   assert.match(desktop.environment, /^Sent from the QM desktop app\.$/m);
   assert.doesNotMatch(desktop.system, /Sent from the QM desktop app\./);
-  assert.doesNotMatch(desktop.environment, /Changed since the system prompt/);
+  const desktopAgain = await turn("desktop");
+  assert.equal(desktopAgain.system, desktop.system);
+  assert.doesNotMatch(desktopAgain.environment, /Sent from the QM desktop app\.|Changed since the system prompt/);
   const browser = await turn("browser");
   assert.equal(browser.system, desktop.system);
   assert.match(browser.environment, /^Sent from a web browser\.$/m);
   assert.doesNotMatch(browser.environment, /Changed since the system prompt|Sent from the QM desktop app\./);
+  const browserAgain = await turn("browser");
+  assert.equal(browserAgain.system, desktop.system);
+  assert.doesNotMatch(browserAgain.environment, /Sent from a web browser\.|Changed since the system prompt/);
 });
 
 test("every turn declares the desktop tool, whichever app or trigger sent it", async (t) => {

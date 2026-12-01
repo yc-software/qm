@@ -149,8 +149,27 @@ const CLIENT_LINES: Record<ClientSurface, string> = {
   ios: "Sent from the QM iOS app.",
 };
 
-export function clientSurfaceNote(client?: ClientSurface): string {
-  return client ? CLIENT_LINES[client] : "";
+interface ClientSurfaceSnapshot {
+  client: ClientSurface;
+  sessionId: string;
+}
+
+export function clientSurfaceEvent(
+  client: ClientSurface | undefined,
+  history: readonly Item[],
+  sessionId: string,
+): { text: string; record?: ClientSurfaceSnapshot } {
+  if (!client) return { text: "" };
+  const { previous } = retainedSnapshot(history, clientSurfaceOf);
+  if (previous?.client === client) return { text: "" };
+  return { text: CLIENT_LINES[client], record: { client, sessionId } };
+}
+
+function clientSurfaceOf(item: Item): ClientSurfaceSnapshot | undefined {
+  const snapshot = item.body.clientSurface as Partial<ClientSurfaceSnapshot> | undefined;
+  return snapshot?.client && snapshot.client in CLIENT_LINES && typeof snapshot.sessionId === "string"
+    ? (snapshot as ClientSurfaceSnapshot)
+    : undefined;
 }
 
 export function renderGatewayContext(surface: string | undefined, ctx?: GatewayContext, dmWith?: string): string {

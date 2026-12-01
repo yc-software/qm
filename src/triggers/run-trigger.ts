@@ -46,7 +46,16 @@ export interface TriggerDeps {
 
 export interface TriggerSpec extends Pick<
   TurnRequest,
-  "model" | "fastMode" | "attachments" | "infrequentCron" | "memoryNotebookOnly" | "botActor" | "approval"
+  | "model"
+  | "fastMode"
+  | "attachments"
+  | "infrequentCron"
+  | "memoryNotebookOnly"
+  | "botActor"
+  | "approval"
+  | "gatewayContext"
+  | "deliveryTarget"
+  | "deliveryCandidates"
 > {
   runtime?: import("../agent/agent.ts").RuntimeChoice | null;
   title?: string;
@@ -336,6 +345,9 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       ...(spec.attachments?.length ? { attachments: spec.attachments } : {}),
       ...(spec.readOnly ? { readOnly: true } : {}),
       ...(spec.approval ? { approval: spec.approval } : {}),
+      ...(spec.gatewayContext ? { gatewayContext: spec.gatewayContext } : {}),
+      ...(spec.deliveryTarget ? { deliveryTarget: spec.deliveryTarget } : {}),
+      ...(spec.deliveryCandidates?.length ? { deliveryCandidates: spec.deliveryCandidates } : {}),
       ...(spec.memoryNotebookOnly ? { memoryNotebookOnly: true } : {}),
       ...(typeof spec.turnWallClockMs === "number" ? { turnWallClockMs: spec.turnWallClockMs } : {}),
       ...(liveDelivery ? { surfaceTools: true, addressed: true } : {}),

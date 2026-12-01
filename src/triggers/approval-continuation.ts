@@ -29,6 +29,9 @@ export function createApprovalContinuation(
       threadRef: request.conversation.threadRef,
       approval: decision,
       ...(origin?.destination ? { destination: origin.destination } : {}),
+      ...(request.gatewayContext ? { gatewayContext: request.gatewayContext } : {}),
+      ...(request.deliveryTarget ? { deliveryTarget: request.deliveryTarget } : {}),
+      ...(request.deliveryCandidates?.length ? { deliveryCandidates: request.deliveryCandidates } : {}),
       ...(request.botActor ? { botActor: true } : {}),
     }).catch(reportFailureAs("approval continuation", undefined, decision.requestId));
     return { status: "queued" };
