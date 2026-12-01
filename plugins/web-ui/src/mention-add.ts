@@ -31,7 +31,7 @@ export function peopleNames(people: readonly { displayName: string }[]): string 
   return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
-export function mentionedOutsiders<T extends { principalId: string }>(
+function mentionedOutsiders<T extends { principalId: string }>(
   draft: string,
   known: ReadonlyMap<string, T>,
   present: ReadonlySet<string>,
