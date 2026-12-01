@@ -1,7 +1,10 @@
 import { testTenant } from "./support/test-tenant.ts";
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
-import { brokerCredentialCall, type BrokerFetch } from "../src/api/credential-broker.ts";
+import { once } from "node:events";
+import { createServer as createNetServer, type AddressInfo } from "node:net";
+import { brokerCredentialCall, realBrokerFetch, type BrokerFetch } from "../src/api/credential-broker.ts";
+import { brokerConnectorCall } from "../src/api/connector-broker.ts";
 import type { CapabilityClaims } from "../src/auth/capability-token.ts";
 import type { DecryptedServiceCredential, ServiceCredentialReader } from "../src/credentials/keychain.ts";
 import { createPostgresCredentialUsageSink } from "../src/admin/postgres-credential-usage-sink.ts";
@@ -660,4 +663,43 @@ test("a daily cap admits that many outbound calls per UTC day, then refuses with
 test("a capped credential refuses closed when no usage ledger can count its calls", async () => {
   const capped = { reader: reader({ slug: "x-firehose", allowedPathPrefixes: ["/2/"], maxRequestsPerDay: 3 }) };
   assert.equal((await brokerCredentialCall(base(capped))).status, 503);
+});
+
+test("realBrokerFetch uses publicFetch and refuses private addresses before connecting", async (t) => {
+  let tcpHits = 0;
+  const sock = createNetServer((s) => {
+    tcpHits++;
+    s.destroy();
+  });
+  sock.listen(0, "127.0.0.1");
+  await once(sock, "listening");
+  t.after(() => sock.close());
+  const port = (sock.address() as AddressInfo).port;
+  for (const host of ["127.0.0.1", "localhost"]) {
+    const res = await brokerCredentialCall(
+      base({
+        reader: reader({ slug: "x-firehose", host, allowedPathPrefixes: ["/"] }),
+        body: { credential: "x-firehose", method: "GET", url: `https://${host}:${port}/secret` },
+        fetchImpl: realBrokerFetch,
+      }),
+    );
+    assert.equal(res.status, 403, host);
+    assert.equal((res.json as { error: string }).error, "host_not_allowed");
+    assert.match((res.json as { message: string }).message, /PRIVATE_NETWORK_ALLOWED_ORIGINS/);
+  }
+  const conn = await brokerConnectorCall({
+    claims: { ...claims([]), deployment: "d1" },
+    body: { connector: "localhost", method: "GET", url: "https://localhost/v1/data" },
+    loadApp: async () => ({
+      id: "d1",
+      createdBy: "U1",
+      ownerScopeId: personalScope("U1"),
+      connectors: ["localhost"],
+    }),
+    tokens: { connectorAccessToken: async () => "tok" } as never,
+    fetchImpl: realBrokerFetch,
+  });
+  assert.equal(conn.status, 403);
+  assert.equal((conn.json as { error: string }).error, "host_not_allowed");
+  assert.equal(tcpHits, 0);
 });

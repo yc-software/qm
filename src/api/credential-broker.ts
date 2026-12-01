@@ -1,6 +1,7 @@
 import type { Tenant } from "../tenants/context.ts";
 import { isComposioHost } from "../credentials/keychain.ts";
 import { errMessage } from "../util/errors.ts";
+import { PrivateNetworkAddressError, publicFetch } from "../util/network.ts";
 import {
   ACTOR_HEADERS,
   attestableActor,
@@ -27,7 +28,7 @@ export type BrokerFetch = (
 ) => Promise<BrokerFetchResponse>;
 
 export const realBrokerFetch: BrokerFetch = async (url, init) => {
-  const r = await fetch(url, {
+  const r = await publicFetch(url, {
     method: init.method,
     headers: init.headers,
     ...(init.body !== undefined ? { body: init.body } : {}),
@@ -98,7 +99,7 @@ export const UPSTREAM_UNREACHABLE: BrokerResult = {
 function brokerHostMatches(requestHost: string, pinnedHost: string): boolean {
   const h = requestHost.toLowerCase();
   const p = pinnedHost.toLowerCase();
-  return h === p || h.endsWith(`.${p}`);
+  return Boolean(p) && (h === p || h.endsWith(`.${p}`));
 }
 
 function resolvesToParentSegment(pathname: string): boolean {
@@ -125,20 +126,34 @@ export function brokerPathAllowed(pathname: string, prefixes?: string[]): boolea
   );
 }
 
+interface BrokerDenial {
+  status: number;
+  code: string;
+  message: string;
+  host: string;
+}
+
+export function brokerMethodAllowed(method: string, allowedMethods?: string[]): boolean {
+  const methods = (allowedMethods && allowedMethods.length ? allowedMethods : ["GET"]).map((m) => m.toUpperCase());
+  return methods.includes(method.toUpperCase());
+}
+
 export function brokerRequestHeaders(
   rec: DecryptedServiceCredential,
   caller: Record<string, string>,
+  actor?: string,
 ): Record<string, string> {
-  const injected = credentialRequestHeaders(rec);
+  const injected = {
+    ...credentialRequestHeaders(rec),
+    ...(rec.injection?.actor && actor ? attestedActorHeaders(actor) : {}),
+  };
   const owned = new Set(Object.keys(injected).map((name) => name.toLowerCase()));
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(caller)) if (!owned.has(name.toLowerCase())) headers[name] = value;
   return { ...headers, ...injected };
 }
 
-type CredentialGrant =
-  | { rec: DecryptedServiceCredential }
-  | { rec?: undefined; status: number; code: string; message: string; host: string };
+type CredentialGrant = { rec: DecryptedServiceCredential; actor?: string } | (BrokerDenial & { rec?: undefined });
 
 export async function grantedCredential(
   claims: CapabilityClaims,
@@ -171,7 +186,64 @@ export async function grantedCredential(
       message: "this credential is not granted to everyone who can use this app",
       host: rec.host,
     };
-  return { rec };
+  if (credentialInjectionError(rec.injection))
+    return {
+      status: 503,
+      code: "invalid_injection",
+      message: "credential injection configuration is invalid",
+      host: rec.host,
+    };
+  const actor = attestableActor(claims.actorId);
+  if (rec.injection?.actor && !actor)
+    return {
+      status: 403,
+      code: "invalid_actor",
+      message: `actor identity cannot be attested. ${UNATTESTABLE_ACTOR_FIX}`,
+      host: rec.host,
+    };
+  if (
+    rec.injection?.actor &&
+    !attestsInAudience(
+      rec.injection.audience,
+      actor,
+      claims.deployment ? claims.scopeId : claims.audienceScopeId,
+      claims,
+    )
+  ) {
+    const refusal = new OutsideAudience("this credential");
+    return { status: 403, code: refusal.code, message: refusal.message, host: rec.host };
+  }
+  return { rec, ...(rec.injection?.actor && actor ? { actor } : {}) };
+}
+
+export async function admitBrokerDailyCall(
+  tenant: Tenant,
+  slug: string,
+  rec: DecryptedServiceCredential,
+  usage: CredentialUsageSink | undefined,
+): Promise<BrokerDenial | null> {
+  if (rec.maxRequestsPerDay === undefined) return null;
+  let admitted: boolean;
+  try {
+    if (!usage) throw new Error("no usage ledger");
+    admitted = await usage.admitDailyCall(tenant, slug, rec.maxRequestsPerDay);
+  } catch (err) {
+    console.error(`[credential-broker] daily cap check failed for ${slug}:`, errMessage(err));
+    return {
+      status: 503,
+      code: "daily_cap_unavailable",
+      message: "the credential's daily request cap could not be checked",
+      host: rec.host,
+    };
+  }
+  if (!admitted)
+    return {
+      status: 429,
+      code: "daily_cap_reached",
+      message: `this credential has used its ${rec.maxRequestsPerDay} requests for today (UTC); it resets at 00:00 UTC`,
+      host: rec.host,
+    };
+  return null;
 }
 
 export async function brokerCredentialCall(opts: {
@@ -214,32 +286,13 @@ export async function brokerCredentialCall(opts: {
   }
   const grant = await grantedCredential(claims, slug, reader, orgScopeId, opts.appBorrows);
   if (!grant.rec) return deny(grant.status, grant.code, grant.message, grant.host);
-  const { rec } = grant;
-  if (credentialInjectionError(rec.injection)) {
-    return deny(503, "invalid_injection", "credential injection configuration is invalid", rec.host);
-  }
+  const { rec, actor } = grant;
   if (
     body.headers &&
     typeof body.headers === "object" &&
     Object.keys(body.headers).some((key) => ACTOR_HEADERS.includes(key.toLowerCase()))
   ) {
     return deny(400, "reserved_header", "actor headers are set only by the broker", rec.host);
-  }
-  const actor = attestableActor(claims.actorId);
-  if (rec.injection?.actor && !actor) {
-    return deny(403, "invalid_actor", `actor identity cannot be attested. ${UNATTESTABLE_ACTOR_FIX}`, rec.host);
-  }
-  if (
-    rec.injection?.actor &&
-    !attestsInAudience(
-      rec.injection.audience,
-      actor,
-      claims.deployment ? claims.scopeId : claims.audienceScopeId,
-      claims,
-    )
-  ) {
-    const refusal = new OutsideAudience("this credential");
-    return deny(403, refusal.code, refusal.message, rec.host);
   }
   let parsed: URL;
   try {
@@ -252,43 +305,26 @@ export async function brokerCredentialCall(opts: {
   if (parsed.protocol !== "https:") return deny(403, "scheme_not_allowed", "only https targets are allowed", rec.host);
   if (
     rec.injection?.actor
-      ? parsed.hostname.toLowerCase() !== rec.host.toLowerCase()
+      ? !rec.host || parsed.hostname.toLowerCase() !== rec.host.toLowerCase()
       : !brokerHostMatches(parsed.hostname, rec.host)
   ) {
     return deny(403, "host_not_allowed", "url host is not the credential's pinned host", rec.host);
   }
+  if (parsed.username || parsed.password) {
+    return deny(403, "scheme_not_allowed", "only plain https targets are allowed", rec.host);
+  }
   if (rec.injection?.actor && parsed.port) {
     return deny(403, "port_not_allowed", "actor-attested credentials require standard HTTPS", rec.host);
   }
-  const methods = (rec.allowedMethods && rec.allowedMethods.length ? rec.allowedMethods : ["GET"]).map((m) =>
-    m.toUpperCase(),
-  );
-  if (!methods.includes(method))
+  if (!brokerMethodAllowed(method, rec.allowedMethods))
     return deny(403, "method_not_allowed", `method ${method} is not allowed for this credential`, rec.host);
   if (!brokerPathAllowed(parsed.pathname, rec.allowedPathPrefixes)) {
     return deny(403, "path_not_allowed", "url path is not in the credential's allowlist", rec.host);
   }
+  const capDenial = await admitBrokerDailyCall(tenant, slug, rec, opts.usage);
+  if (capDenial) return deny(capDenial.status, capDenial.code, capDenial.message, capDenial.host);
 
-  if (rec.maxRequestsPerDay !== undefined) {
-    let admitted: boolean;
-    try {
-      if (!opts.usage) throw new Error("no usage ledger");
-      admitted = await opts.usage.admitDailyCall(tenant, slug, rec.maxRequestsPerDay);
-    } catch (err) {
-      console.error(`[credential-broker] daily cap check failed for ${slug}:`, errMessage(err));
-      return deny(503, "daily_cap_unavailable", "the credential's daily request cap could not be checked", rec.host);
-    }
-    if (!admitted)
-      return deny(
-        429,
-        "daily_cap_reached",
-        `this credential has used its ${rec.maxRequestsPerDay} requests for today (UTC); it resets at 00:00 UTC`,
-        rec.host,
-      );
-  }
-
-  const headers = brokerRequestHeaders(rec, callerHeaders(body.headers));
-  if (rec.injection?.actor && actor) Object.assign(headers, attestedActorHeaders(actor));
+  const headers = brokerRequestHeaders(rec, callerHeaders(body.headers), actor);
 
   let resp: BrokerFetchResponse;
   try {
@@ -298,6 +334,7 @@ export async function brokerCredentialCall(opts: {
       ...(typeof body.body === "string" ? { body: body.body } : {}),
     });
   } catch (err) {
+    if (err instanceof PrivateNetworkAddressError) return deny(403, "host_not_allowed", err.message, rec.host);
     opts.usage?.record(tenant, {
       slug,
       host: rec.host,

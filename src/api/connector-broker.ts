@@ -2,6 +2,7 @@ import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { lentConnectors, type PublishedApp } from "../deploy/deploy-store.ts";
 import { tokenFor, type ConnectorTokenSource } from "../loops/sources/adapter.ts";
 import { errMessage } from "../util/errors.ts";
+import { PrivateNetworkAddressError } from "../util/network.ts";
 import {
   brokerPathAllowed,
   callerHeaders,
@@ -76,6 +77,7 @@ export async function brokerConnectorCall(opts: {
       ...(typeof body.body === "string" ? { body: body.body } : {}),
     });
   } catch (err) {
+    if (err instanceof PrivateNetworkAddressError) return deny(403, "host_not_allowed", err.message);
     record("connector.broker.error", "error", errMessage(err));
     return UPSTREAM_UNREACHABLE;
   }
