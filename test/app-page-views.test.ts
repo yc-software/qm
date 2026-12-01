@@ -20,6 +20,7 @@ import { createPostgresDirectoryStore } from "../src/directory/postgres-director
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { testDatabaseUrl, testDeployBackings, testMap } from "./support/test-database.ts";
 import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
+import { orgId } from "../src/config.ts";
 import { testCore } from "./support/build-app.ts";
 
 const SESSION_SECRET = "portal-session-secret";
@@ -31,7 +32,7 @@ function session(sub: string, appOnly?: true): string {
   const key = createHmac("sha256", SESSION_SECRET).update("portal.session.v1").digest();
   const now = Math.floor(Date.now() / 1000);
   const body = Buffer.from(
-    JSON.stringify({ k: "session", sub, org: "acme", iat: now, exp: now + 3600, ...(appOnly ? { appOnly } : {}) }),
+    JSON.stringify({ k: "session", sub, org: orgId(), iat: now, exp: now + 3600, ...(appOnly ? { appOnly } : {}) }),
   ).toString("base64url");
   return `portal_session=${body}.${createHmac("sha256", key).update(body).digest("base64url")}`;
 }

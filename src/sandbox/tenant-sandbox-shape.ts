@@ -48,7 +48,10 @@ export async function tenantSpritesShape(base: SpritesShape): Promise<SpritesSha
   const { tenant, settings } = bound;
   return {
     token: settings.spritesToken ?? base.token,
-    namePrefix: settings.spritesNamePrefix ?? tenantNamePrefix(base.namePrefix, tenant),
+    namePrefix:
+      settings.spritesToken && settings.spritesToken !== base.token && settings.spritesNamePrefix
+        ? settings.spritesNamePrefix
+        : tenantNamePrefix(base.namePrefix, tenant),
   };
 }
 
@@ -122,7 +125,10 @@ async function tenantSuperserveShape(base: SuperserveShape): Promise<SuperserveS
   const apiKey = superserveApiKey ?? base.apiKey;
   const shape = {
     ...(apiKey ? { apiKey } : {}),
-    namePrefix: superserveNamePrefix ?? tenantNamePrefix(base.namePrefix, bound.tenant),
+    namePrefix:
+      superserveApiKey && superserveApiKey !== base.apiKey && superserveNamePrefix
+        ? superserveNamePrefix
+        : tenantNamePrefix(base.namePrefix, bound.tenant),
   };
   return { ...shape, ...(template ? { template } : {}) };
 }
@@ -132,15 +138,16 @@ export function tenantSuperserveSandbox(
   make: (shape: SuperserveShape & { apiKey: string }) => Sandbox,
 ): Sandbox {
   const sandboxes = new Map<string, Sandbox>();
-  const keyOf = (shape: SuperserveShape & { apiKey: string }): string =>
-    JSON.stringify([shape.apiKey, shape.namePrefix, shape.template ?? ""]);
+  const keyOf = (tenant: string | undefined, shape: SuperserveShape & { apiKey: string }): string =>
+    JSON.stringify([tenant ?? "", shape.apiKey, shape.namePrefix, shape.template ?? ""]);
   const deployment = make({ ...base, apiKey: base.apiKey ?? "" });
-  if (base.apiKey) sandboxes.set(keyOf({ ...base, apiKey: base.apiKey }), deployment);
+  if (base.apiKey) sandboxes.set(keyOf(undefined, { ...base, apiKey: base.apiKey }), deployment);
   const current = async (): Promise<Sandbox> => {
+    const tenant = sandboxTenant();
     const shape = await tenantSuperserveShape(base);
     const apiKey = shape.apiKey;
     if (!apiKey) throw new Error("superserve has no API key for this tenant; set superserveApiKey in its settings");
-    const key = keyOf({ ...shape, apiKey });
+    const key = keyOf(tenant, { ...shape, apiKey });
     let sandbox = sandboxes.get(key);
     if (!sandbox) sandboxes.set(key, (sandbox = make({ ...shape, apiKey })));
     return sandbox;

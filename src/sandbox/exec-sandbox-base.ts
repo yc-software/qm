@@ -1,4 +1,5 @@
 import { cleanupFailedProvision } from "./sandbox.ts";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { createKeyedQueue } from "../util/async.ts";
 import { swallowAs, errMessage } from "../util/errors.ts";
@@ -10,6 +11,7 @@ import { posixJoin } from "./exec-file-ops.ts";
 import { ephemeralCredLinkScript, type CredentialPathSpec } from "../credentials/resident-paths.ts";
 import { killableScript, killScript } from "./exec-kill.ts";
 import { execFailureDetail } from "./sandbox.ts";
+import { TenantKeyedMap } from "./tenant-sandbox-shape.ts";
 import type { ExecOptions, ExecResult, ProvisionOptions, SandboxHandle, TeardownOptions } from "./sandbox.ts";
 
 const WORKSPACE_BASENAME = "workspace";
@@ -79,9 +81,9 @@ export function createExecSandboxBase(deps: ExecSandboxBaseDeps): ExecSandboxBas
     deps.instanceName ??
     (async (scope: string, scratch: boolean) => sandboxScopeName(scratch ? `${prefix}-scratch` : prefix, scope));
   const provisionQueue = createKeyedQueue<string>();
-  const scopeByName = new Map<string, string>();
-  const scratchKeyByName = new Map<string, string>();
-  const activeScratch = new Map<string, number>();
+  const scopeByName = new TenantKeyedMap<string>();
+  const scratchKeyByName = new TenantKeyedMap<string>();
+  const activeScratch = new TenantKeyedMap<number>();
 
   async function ensureScratch(key: string): Promise<{ name: string; coldStart: boolean }> {
     const name = await instanceName(key, true);
@@ -219,7 +221,8 @@ export function createExecSandboxBase(deps: ExecSandboxBaseDeps): ExecSandboxBas
         .catch(swallowAs(`${label}-sandbox: kill in-flight exec`, undefined));
     };
     signal.throwIfAborted();
-    const onAbort = () => fireKill();
+    const inContext = AsyncLocalStorage.snapshot();
+    const onAbort = () => inContext(fireKill);
     signal.addEventListener("abort", onAbort, { once: true });
     try {
       return await deps.exec(handle.id, killableScript(script, killUid), timeoutSec);
