@@ -415,15 +415,24 @@ describe("agent conversations self-API", async () => {
         text: threadRef,
         ...(origin ? { origin } : {}),
       });
-    const [rA, rB, rWeb, rWebChild, otherId, rFire] = await Promise.all([
+    const seedSession = async (threadRef: string, surface: string) => {
+      const s = await built.sessions.getOrCreateByThread(threadRef, "channel", room, "conv", surface);
+      await built.sessions.addParticipant(s.id, "U1");
+      assert.ok(s.id);
+      return s.id;
+    };
+    const [rA, rB, rWeb, rWebChild, rSwarm, otherId, rFire] = await Promise.all([
       ch("C-CONV", "ch:C-CONV:1").then((r) => r.sessionId!),
       ch("C-CONV", "ch:C-CONV:2").then((r) => r.sessionId!),
       ch("C-CONV", "web:U1:priv-ch", "web").then((r) => r.sessionId!),
-      ch("C-CONV", "agent:main:subagent:priv-ch", "web").then((r) => r.sessionId!),
+      seedSession("agent:main:subagent:priv-ch", "web"),
+      seedSession("swarm:s1:w1", "swarm"),
       ch("C-CONV-OTHER", "ch:C-CONV-OTHER:1").then((r) => r.sessionId!),
       ch("C-CONV", "cron:conv:1", "cron", { kind: "automation" }).then((r) => r.sessionId!),
     ]);
-    const targets = [rA, rB, rWeb, rWebChild, rFire, mineId, otherId];
+    assert.ok(await built.app.getSessionForViewer(rWebChild, asU1));
+    assert.ok(await built.app.getSessionForViewer(rSwarm, asU1));
+    const targets = [rA, rB, rWeb, rWebChild, rSwarm, rFire, mineId, otherId];
     const guest = [
       { id: "U1", type: "internal" },
       { id: "G1", type: "guest" },

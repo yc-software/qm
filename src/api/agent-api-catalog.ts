@@ -429,7 +429,7 @@ const FAMILIES: AgentApiFamily[] = [
     ],
   },
   {
-    when: (v) => carriesPersonAuthority(v.claims),
+    when: (v) => carriesPersonAuthority(v.claims) && selfReadAudience(v.claims, v.claims.actorId).inOwnPrivate,
     routes: [
       {
         method: "DELETE",

@@ -16,7 +16,14 @@ import type {
   TurnResult,
 } from "../types.ts";
 import { orgId as orgIdOf } from "../config.ts";
-import { actsAsScope, isManageableCreationScope, parseScopeId, scopeId, personalScope } from "../types.ts";
+import {
+  actsAsScope,
+  isManageableCreationScope,
+  isSystemActor,
+  parseScopeId,
+  scopeId,
+  personalScope,
+} from "../types.ts";
 import { type ListOwnedOptions } from "../files/file-artifact-store.ts";
 import { isTerminal, RUN_WAIT_FALLBACK_MS, type Run, type SessionWatch } from "../runs/run-store.ts";
 import type {
@@ -40,6 +47,7 @@ import {
   createCanReadScope,
   createCanManageScope,
   createCanWriteScope,
+  createCurrentScopeMembers,
   createIsCurrentSharedScopeMember,
   createManagesArtifactHome,
   createMembershipControlsScope,
@@ -377,20 +385,49 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return !(kind === "group" && projectIdFromGroupRef(ref) !== null);
   }
 
-  function roomAudienceScopes(
+  async function roomAudience(
     capability: CapabilityClaims,
     roomScope: ScopeId,
     internalRoom: boolean,
     ownScopeBotWork: boolean,
-  ): Set<ScopeId>[] {
-    if (!internalRoom || !capability.members?.length) return [];
+  ): Promise<{ internalRoom: boolean; audienceSets: Set<ScopeId>[] }> {
+    if (!internalRoom) return { internalRoom: false, audienceSets: [] };
+    const { kind, ref } = parseScopeId(roomScope);
+    const controlled = await membershipControlsScope(roomScope);
+    if (!controlled) {
+      const covers =
+        kind === "channel" ? await deps.directory.rosterCoversAudience?.(ref).catch(() => undefined) : undefined;
+      return { internalRoom: covers !== false, audienceSets: [] };
+    }
+    const liveMembers = await currentCompleteMembers(roomScope);
+    if (!liveMembers?.length) {
+      const [knownIds, covers] =
+        kind === "channel"
+          ? await Promise.all([
+              deps.directory.channelMemberIds?.(ref).catch(() => undefined),
+              deps.directory.rosterCoversAudience?.(ref).catch(() => undefined),
+            ])
+          : [undefined, undefined];
+      const knownIncomplete = kind === "channel" ? knownIds !== undefined : deps.projects?.recognizes(ref) === true;
+      return { internalRoom: !knownIncomplete && covers !== false, audienceSets: [] };
+    }
+    if (!capability.members?.length) return { internalRoom: true, audienceSets: [] };
+    const audience: Principal[] = [...liveMembers];
+    for (const member of capability.members) {
+      if (!audience.some((existing) => samePerson(existing.id, member.id))) audience.push(member);
+    }
+    if (
+      !isSystemActor(capability.actorId) &&
+      !audience.some((existing) => samePerson(existing.id, capability.actorId))
+    ) {
+      audience.push({ id: capability.actorId, type: "internal" });
+    }
     const entitle = entitledScopes(ownScopeBotWork);
     const orgScope = scopeId("org", orgIdOf());
-    const hasActor = capability.members.some((member) => samePerson(member.id, capability.actorId));
-    const audience = hasActor
-      ? capability.members
-      : [...capability.members, { id: capability.actorId, type: "internal" as const }];
-    return audience.map((member) => new Set(entitle(member, roomScope, orgScope)));
+    return {
+      internalRoom: true,
+      audienceSets: audience.map((member) => new Set(entitle(member, roomScope, orgScope))),
+    };
   }
 
   function grantsReachRoom(
@@ -560,23 +597,33 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     if (!roomScope || (inScope && inScope !== roomScope) || !(await authorizesAudienceScope(capability!, roomScope))) {
       return { owned: [], shared: [] };
     }
-    const audienceSets = roomAudienceScopes(capability!, roomScope, internalRoom, ownScopeBotWork);
-    const granteeScopeIds = internalRoom
-      ? [...new Set([roomScope, scopeId("org", orgIdOf()), ...audienceSets.flatMap((scopes) => [...scopes])])]
+    const orgScope = scopeId("org", orgIdOf());
+    const resolved = await roomAudience(capability!, roomScope, internalRoom, ownScopeBotWork);
+    const effectiveInternal = resolved.internalRoom;
+    const audienceSets = resolved.audienceSets;
+    const granteeScopeIds = effectiveInternal
+      ? [...new Set([roomScope, orgScope, ...audienceSets.flatMap((scopes) => [...scopes])])]
       : [roomScope];
     const fileGrants = (await deps.acl.find(tenant, { granteeScopeIds })).filter(
       (g) => parseRef(g.ref).kind === "file" && loadsScopeContext(principalId, g.ownerScopeId, ownScopeBotWork),
     );
     const byFile = Map.groupBy(fileGrants, (g) => `${g.ownerScopeId}\n${g.ref}`);
     const refs = [...byFile.values()]
-      .filter((grants) => grantsReachRoom(grants[0]!.ownerScopeId, grants, roomScope, internalRoom, audienceSets))
+      .filter((grants) => grantsReachRoom(grants[0]!.ownerScopeId, grants, roomScope, effectiveInternal, audienceSets))
       .map((grants) => ({ ownerScopeId: grants[0]!.ownerScopeId, id: grants[0]!.ref }));
-    return toPage(await deps.files.listDocuments([roomScope], refs, opts), (ownerScopeId) => {
-      if (ownerScopeId === roomScope) return true;
-      if (ownScopeBotWork) return false;
-      const parsed = parseScopeId(ownerScopeId);
-      return parsed.kind === "personal" && samePerson(parsed.ref, principalId);
-    });
+    const readableScopes = effectiveInternal ? [roomScope, orgScope] : [roomScope];
+    return toPage(
+      await deps.files.listDocuments(readableScopes, refs, {
+        ...opts,
+        ...(inScope ? { createdInScope: inScope } : {}),
+      }),
+      (ownerScopeId) => {
+        if (ownerScopeId === roomScope) return true;
+        if (ownScopeBotWork) return false;
+        const parsed = parseScopeId(ownerScopeId);
+        return parsed.kind === "personal" && samePerson(parsed.ref, principalId);
+      },
+    );
   }
 
   async function currentResourceScopesForViewer(principalId: string, ownScopeBotWork: boolean): Promise<ScopeId[]> {
@@ -717,6 +764,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   const principalIsCurrentSharedScopeMember = createIsCurrentSharedScopeMember(scopeMembershipDeps);
 
   const membershipControlsScope = createMembershipControlsScope(scopeMembershipDeps);
+  const currentCompleteMembers = createCurrentScopeMembers(scopeMembershipDeps, true);
 
   async function authorizesCapabilityScope(claims: ScopeAuthorizationClaims): Promise<boolean> {
     await deps.identity.refresh?.();
@@ -1203,7 +1251,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     managedProjectMemberships,
     authorizesAudienceScope,
     isPrivateWebRoomSession,
-    roomAudienceScopes,
+    roomAudience,
     grantsReachRoom,
     sessionAudienceFor,
     sessionsForViewer,

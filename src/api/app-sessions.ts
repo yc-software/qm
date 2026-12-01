@@ -146,7 +146,7 @@ export function createSessionMethods(
   const {
     authorizesAudienceScope,
     isPrivateWebRoomSession,
-    roomAudienceScopes,
+    roomAudience,
     grantsReachRoom,
     sessionAudienceFor,
     sessionsForViewer,
@@ -183,6 +183,7 @@ export function createSessionMethods(
     capability?: CapabilityClaims | null,
     cached?: {
       roomAuthorized?: () => Promise<boolean>;
+      roomAudience?: () => Promise<{ internalRoom: boolean; audienceSets: Set<ScopeId>[] }>;
       myScopes?: () => Promise<ScopeId[]>;
       artifact?: (fileId: string) => Promise<FileArtifact | null>;
       grants?: (art: FileArtifact) => Promise<Grant[]>;
@@ -205,8 +206,19 @@ export function createSessionMethods(
         : await deps.acl.grantsFor(tenant, art.ownerScopeId, art.id));
     if (!inOwnPrivate) {
       if (art.ownerScopeId === roomScope) return art;
-      const audienceSets = roomAudienceScopes(capability!, roomScope!, internalRoom, ownScopeBotWork);
-      return grantsReachRoom(art.ownerScopeId, await loadGrants(), roomScope!, internalRoom, audienceSets) ? art : null;
+      const resolved = await (cached?.roomAudience
+        ? cached.roomAudience()
+        : roomAudience(capability!, roomScope!, internalRoom, ownScopeBotWork));
+      if (resolved.internalRoom && art.ownerScopeId === scopeId("org", orgIdOf())) return art;
+      return grantsReachRoom(
+        art.ownerScopeId,
+        await loadGrants(),
+        roomScope!,
+        resolved.internalRoom,
+        resolved.audienceSets,
+      )
+        ? art
+        : null;
     }
     const myScopes = await (cached?.myScopes
       ? cached.myScopes()
@@ -688,26 +700,34 @@ export function createSessionMethods(
     },
 
     fileOpenerForViewer(tenant, principalId, ownScopeBotWork, capability, preloadIds) {
-      const { inOwnPrivate, roomScope } = selfReadAudience(capability, principalId);
+      const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(capability, principalId);
+      const orgScope = scopeId("org", orgIdOf());
       const batchSet = new Set(preloadIds);
       const batchIds = [...batchSet];
       let roomAuthorized: Promise<boolean> | undefined;
+      let resolvedRoomAudience: Promise<{ internalRoom: boolean; audienceSets: Set<ScopeId>[] }> | undefined;
       let myScopes: Promise<ScopeId[]> | undefined;
       let preloaded: Promise<{ artifacts: Map<string, FileArtifact>; grants: Map<string, Grant[]> }> | undefined;
+      const getRoomAudience = () =>
+        (resolvedRoomAudience ??= roomAudience(capability!, roomScope!, internalRoom, ownScopeBotWork));
       const grantKey = (ownerScopeId: ScopeId, ref: string) => `${ownerScopeId}\n${ref}`;
       const loadBatch = () =>
         (preloaded ??= (async () => {
-          const rows = deps.files.getMany
-            ? await deps.files.getMany(batchIds)
-            : (await Promise.all(batchIds.map((fileId) => deps.files.get(fileId)))).filter(
-                (row): row is FileArtifact => row !== null,
-              );
+          const [rows, resolved] = await Promise.all([
+            deps.files.getMany
+              ? deps.files.getMany(batchIds)
+              : Promise.all(batchIds.map((fileId) => deps.files.get(fileId))).then((list) =>
+                  list.filter((row): row is FileArtifact => row !== null),
+                ),
+            !inOwnPrivate && roomScope ? getRoomAudience() : Promise.resolve(null),
+          ]);
           const artifacts = new Map(rows.map((row) => [row.id, row]));
           const grantResources = rows
             .filter(
               (row) =>
                 loadsScopeContext(principalId, row.ownerScopeId, ownScopeBotWork) &&
-                (inOwnPrivate || row.ownerScopeId !== roomScope),
+                (inOwnPrivate ||
+                  (row.ownerScopeId !== roomScope && !(resolved?.internalRoom && row.ownerScopeId === orgScope))),
             )
             .map((row) => ({ ownerScopeId: row.ownerScopeId, ref: row.id }));
           const allGrants = grantResources.length ? await deps.acl.find(tenant, { resources: grantResources }) : [];
@@ -724,7 +744,10 @@ export function createSessionMethods(
         const batch = (preloadIds?.length ?? 0) > 1 && batchSet.has(id);
         const art = await fileArtifactForViewer(tenant, id, principalId, ownScopeBotWork, capability, {
           ...(!inOwnPrivate && roomScope
-            ? { roomAuthorized: () => (roomAuthorized ??= authorizesAudienceScope(capability!, roomScope)) }
+            ? {
+                roomAuthorized: () => (roomAuthorized ??= authorizesAudienceScope(capability!, roomScope)),
+                roomAudience: getRoomAudience,
+              }
             : {}),
           myScopes: () => (myScopes ??= currentResourceScopesForViewer(principalId, ownScopeBotWork)),
           ...(batch

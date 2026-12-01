@@ -172,16 +172,23 @@ describe("agent files self-API", async () => {
     await built.app.upsertDirectory([
       { principalId: "U1", displayName: "Alice", type: "internal" },
       { principalId: "U2", displayName: "Bob", type: "internal" },
+      { principalId: "U3", displayName: "Carol", type: "internal" },
+      { principalId: "G1", displayName: "Guest", type: "guest" },
       { principalId: "B1", displayName: "Bot", type: "internal", isBot: true },
     ]);
+    const pubRoom = scopeId("channel", "C-PUB");
     await built.app.upsertChannels(
       [
         { channelId: "C-AUD", name: "aud", isPrivate: true },
         { channelId: "C-OTHER", name: "other", isPrivate: true },
+        { channelId: "C-PUB", name: "pub", isPrivate: false },
       ],
       [
         { channelId: "C-AUD", principalId: "U1" },
+        { channelId: "C-AUD", principalId: "U2" },
         { channelId: "C-OTHER", principalId: "U1" },
+        { channelId: "C-PUB", principalId: "U1" },
+        { channelId: "C-PUB", principalId: "U2" },
       ],
     );
     const seed = async (k: string, ownerScopeId: string, createdInScope?: string) => {
@@ -252,9 +259,10 @@ describe("agent files self-API", async () => {
     ];
     const dest = { type: "slack", target: "C-AUD", audienceScopeId: room };
     const cases: Array<[string, Record<string, unknown>, string[]]> = [
-      ["internal-room", rb, [owned, granted, orgGranted]],
-      ["internal-roster", { ...rb, members: roster2 }, [owned, granted, orgGranted, memberGranted]],
-      ["internal-partial-roster", { ...rb, members: roster3 }, [owned, granted, orgGranted]],
+      ["internal-room", rb, [owned, granted, orgGranted, orgId]],
+      ["internal-roster", { ...rb, members: roster2 }, [owned, granted, orgGranted, memberGranted, orgId]],
+      ["internal-partial-roster", { ...rb, members: roster3 }, [owned, granted, orgGranted, orgId]],
+      ["public-channel", { scopeId: pubRoom, audienceScopeId: pubRoom, members: roster2 }, [orgGranted, orgId]],
       ["guest-flag", { ...rb, internalAudience: false }, [owned, granted]],
       ["guest-member", { ...rb, members: guest }, [owned, granted]],
       ["cross-scope", { audienceScopeId: undefined, origin: "cron", destination: dest }, [owned, granted]],
@@ -272,12 +280,16 @@ describe("agent files self-API", async () => {
       );
       assert.deepEqual(got, want, label);
     }
-    assert.equal((await get("/v1/files", await capFor("U2", rb))).status, 403);
+    assert.equal((await get("/v1/files", await capFor("U3", rb))).status, 403);
     assert.deepEqual(await listIds(await capFor("U1", rb), `?scope=${encodeURIComponent(u1)}`), []);
+    assert.deepEqual(
+      await listIds(await capFor("U1", rb), `?scope=${encodeURIComponent(room)}`),
+      [owned, granted, orgGranted].sort(),
+    );
     await built.users.record({ id: "B1", source: "turn", at: Date.now() });
     await built.users.markApps(["B1"]);
     const botTok = await capFor("B1", { ...rb, botActor: true, members: [{ id: "B1", type: "internal" }] });
-    assert.deepEqual(await listIds(botTok), [owned, granted, orgGranted].sort());
+    assert.deepEqual(await listIds(botTok), [owned, granted, orgGranted, orgId].sort());
     assert.equal((await get(`/v1/files/${mineId}`, botTok)).status, 404);
     const botForeign = await capFor("B1", {
       scopeId: room,
@@ -309,7 +321,7 @@ describe("agent files self-API", async () => {
       paged.push(...[...p.owned, ...p.shared].map((f) => f.id));
       cur = p.nextCursor;
     } while (cur);
-    assert.deepEqual(paged.sort(), [owned, granted, orgGranted].sort());
+    assert.deepEqual(paged.sort(), [owned, granted, orgGranted, orgId].sort());
     for (const shareTok of [roomTok, await capFor("U1", { ...rb, internalAudience: false })]) {
       const shareRes = await fetch(`${base}/v1/share`, {
         method: "POST",
@@ -324,8 +336,27 @@ describe("agent files self-API", async () => {
     assert.deepEqual(await listIds(personaTok), [personaFile]);
     assert.equal((await get(`/v1/files/${personaFile}/content`, personaTok)).status, 200);
     assert.equal((await get(`/v1/files/${mineId}`, personaTok)).status, 404);
-    const sysChTok = await capFor(`system:${room}`, rb);
-    assert.deepEqual(await listIds(sysChTok), [owned, granted, orgGranted].sort());
+    const sysChTok = await capFor(`system:${room}`, { ...rb, members: roster2 });
+    assert.deepEqual(await listIds(sysChTok), [owned, granted, orgGranted, memberGranted, orgId].sort());
     assert.equal((await get(`/v1/files/${mineId}`, sysChTok)).status, 404);
+    const staleRosterTok = await capFor("U1", { ...rb, members: roster2 });
+    await built.app.upsertChannels(
+      [{ channelId: "C-AUD", name: "aud", isPrivate: true }],
+      [
+        { channelId: "C-AUD", principalId: "U1" },
+        { channelId: "C-AUD", principalId: "U2" },
+        { channelId: "C-AUD", principalId: "U3" },
+      ],
+    );
+    assert.equal((await get(`/v1/files/${memberGranted}`, staleRosterTok)).status, 404);
+    await built.app.upsertChannels(
+      [{ channelId: "C-AUD", name: "aud", isPrivate: true }],
+      [
+        { channelId: "C-AUD", principalId: "U1" },
+        { channelId: "C-AUD", principalId: "U2" },
+        { channelId: "C-AUD", principalId: "G1" },
+      ],
+    );
+    assert.equal((await get(`/v1/files/${orgId}`, staleRosterTok)).status, 404);
   });
 });
