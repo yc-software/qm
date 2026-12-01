@@ -685,8 +685,6 @@ function credentialsSection(persona: PersonaDetail, reload: (flash: string) => v
 function channelsSection(persona: PersonaDetail): TemplateResult {
   const owner = canSharePersona(persona.role);
   const channels = persona.access.filter((grant) => isSharedScopeId(grant.scopeId));
-  const flagNotes = new Set(channels.filter((grant) => !grant.personasEnabled).map(flagOffNote));
-  const flagNote = [...flagNotes].map((note) => html`<p class="permission-note">${note}</p>`);
   const list = channels.length
     ? html`<div class="persona-skill-list">
         ${channels.map((grant) =>
@@ -716,7 +714,7 @@ function channelsSection(persona: PersonaDetail): TemplateResult {
   return sectionTpl(
     "Channels and groups",
     owner ? rowAction("Add channel", Plus, () => void openChannelPicker(persona)) : nothing,
-    html`${list}${flagNote}`,
+    list,
     `People in these channels and groups can ask QM to use ${persona.name} in a thread there; they can't edit ${persona.name}. Pin it in one to make every conversation there ${persona.name}; in Slack it posts under its name and icon. Pinned channels and groups share one memory: what QM remembers in one, it recalls wherever ${persona.name} is used.`,
   );
 }
