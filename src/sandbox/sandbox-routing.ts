@@ -1,4 +1,9 @@
-import type { SandboxResource, SandboxResources } from "./sandbox-resources.ts";
+import {
+  SandboxAccessError,
+  SandboxRetiredError,
+  type SandboxResource,
+  type SandboxResources,
+} from "./sandbox-resources.ts";
 import { takeLoadSample, withLoadProbe, type LoadSample } from "./load-probe.ts";
 import { traceElapsed } from "../../plugins/chassis/src/error-reporting.ts";
 import { bootTenant, tenancyBooted } from "../tenants/boot.ts";
@@ -239,14 +244,19 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
         loadWrites.delete(resourceId);
       }
       const parks = !tdOpts?.destroy && !tdOpts?.keepWarm && !!forHandle(handle).profile.parksOnTeardown;
-      return resources.use(
-        resourceId,
-        async () => {
-          const held = parks && !!(await resources.get(resourceId)).holders?.length;
-          return forHandle(handle).teardown(handle, held ? { ...tdOpts, keepWarm: true } : tdOpts);
-        },
-        tdOpts?.destroy || parks ? "exclusive" : undefined,
-      );
+      return resources
+        .use(
+          resourceId,
+          async () => {
+            const held = parks && !!(await resources.get(resourceId)).holders?.length;
+            return forHandle(handle).teardown(handle, held ? { ...tdOpts, keepWarm: true } : tdOpts);
+          },
+          tdOpts?.destroy || parks ? "exclusive" : undefined,
+        )
+        .catch((error: unknown) => {
+          if (error instanceof SandboxAccessError || error instanceof SandboxRetiredError) return;
+          throw error;
+        });
     },
 
     ...(some(supportsProcessSessions)

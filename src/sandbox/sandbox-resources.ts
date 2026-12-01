@@ -117,6 +117,12 @@ export interface SandboxResources {
 
 export class SandboxAccessError extends Error {}
 
+export class SandboxRetiredError extends Error {
+  constructor() {
+    super("sandbox has been retired");
+  }
+}
+
 export class BotComputerRefusedError extends SandboxAccessError {
   constructor() {
     super("a Slack bot's turn can use only a computer it made that no person has used");
@@ -259,7 +265,7 @@ export function createSandboxResources(opts: {
   const use = async <T>(id: string, action: () => Promise<T>, lock?: "shared" | "exclusive"): Promise<T> => {
     const guarded = async (): Promise<T> => {
       const current = await get(id);
-      if (current.state === "retired") throw new Error("sandbox has been retired");
+      if (current.state === "retired") throw new SandboxRetiredError();
       return action();
     };
     if (!lock) return guarded();
@@ -389,7 +395,7 @@ export function createSandboxResources(opts: {
     async restart(actorId, id, memoryGb) {
       await initialize();
       const record = await agentRecord(actorId, id);
-      if (record.state === "retired") throw new Error("sandbox has been retired");
+      if (record.state === "retired") throw new SandboxRetiredError();
       const backend = opts.backends[record.backend];
       if (!backend?.restartComputer) throw new Error(`sandbox restart unavailable: ${record.backend}`);
       checkMemory(backend, memoryGb);
@@ -507,7 +513,7 @@ export function createSandboxResources(opts: {
       await opts.lock.withLock(`sandbox-default:${scopeId}`, async () => {
         if (id !== null) {
           const record = await agentRecord(actorId, id);
-          if (record.state === "retired") throw new Error("sandbox has been retired");
+          if (record.state === "retired") throw new SandboxRetiredError();
           if (record.ownerScopeId !== scopeId)
             throw new Error(
               "the default sandbox must belong to this scope; use sandbox_id for another authorized scope",
