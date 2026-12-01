@@ -289,7 +289,7 @@
 .bot-row-side .bot-note {
   margin-top: 8px;
 }
-.bot-row-chat {
+.bot-row > .bot-row-chat {
   flex: none;
   align-self: center;
   padding: 5px 10px;
@@ -304,7 +304,7 @@
   opacity: 1;
 }
 @media (hover: none) {
-  .bot-row-chat {
+  .bot-row > .bot-row-chat {
     opacity: 1;
   }
 }
