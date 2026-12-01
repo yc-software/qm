@@ -142,11 +142,14 @@ export async function exerciseDeliveryStore(store: DeliveryStore): Promise<void>
   await store.setEditRefByKey("run:r-3", "171.003");
   assert.equal((await store.get(late.id))?.destination.editRef, "171.003", "late checkpoint patches the pending copy");
   assert.equal((await store.get(late.id))?.destination.target, "C4", "rest of the destination is untouched");
-  await store.ack(late.id, 500);
+  await store.ack(late.id, 500, undefined, undefined, "not_in_channel");
+  assert.equal(
+    (await store.get(late.id))?.destination.ownAppRefused,
+    "not_in_channel",
+    "the ack records a refused app",
+  );
   await store.setEditRefByKey("run:r-3", "999.999");
   assert.equal((await store.get(late.id))?.destination.editRef, "171.003", "delivered copies are not patched");
-  await store.noteOwnAppRefused(late.id, "not_in_channel");
-  assert.equal((await store.get(late.id))?.destination.ownAppRefused, "not_in_channel");
 
   const shadow = await store.enqueue({
     destination: { type: "principal", target: "U-shadow", onBehalfOf: "U-shadow" },

@@ -110,7 +110,6 @@ export function createMessagingMethods(
   | "fulfillContextRequest"
   | "ackDelivery"
   | "failDelivery"
-  | "noteOwnAppRefused"
   | "ackDeliveryByKey"
   | "setRunDeliveryState"
   | "upsertDirectory"
@@ -410,8 +409,8 @@ export function createMessagingMethods(
       );
       return merged != null;
     },
-    async ackDelivery(id, slackApiMs, messageTs) {
-      await deps.deliveries.ack(id, Date.now(), slackApiMs, messageTs);
+    async ackDelivery(id, slackApiMs, messageTs, ownAppRefused) {
+      await deps.deliveries.ack(id, Date.now(), slackApiMs, messageTs, ownAppRefused);
     },
     async failDelivery(id, reason) {
       const approvalId = (await deps.deliveries.get(id))?.destination.commandApprovalId;
@@ -419,7 +418,6 @@ export function createMessagingMethods(
         await declineUnreachableApproval({ approvals: deps.approvals, sessions: deps.sessions }, approvalId, reason);
       return deps.deliveries.fail(id, reason, Date.now());
     },
-    noteOwnAppRefused: (id, reason) => deps.deliveries.noteOwnAppRefused(id, reason),
     async ackDeliveryByKey(idempotencyKey) {
       await deps.deliveries.ackByKey(idempotencyKey, Date.now());
     },

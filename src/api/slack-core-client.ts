@@ -356,8 +356,7 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
 
     async ackDelivery(id, body) {
       if (body?.recipientThreadRef) await deps.app.recordPrincipalDelivery(id, body.recipientThreadRef);
-      if (body?.ownAppRefused) await deps.app.noteOwnAppRefused(id, body.ownAppRefused);
-      await deps.app.ackDelivery(id, body?.slackApiMs, body?.messageTs);
+      await deps.app.ackDelivery(id, body?.slackApiMs, body?.messageTs, body?.ownAppRefused);
     },
 
     async reportDeliveryUndeliverable(id, reason) {

@@ -1824,8 +1824,7 @@ test("a fire is told when its previous output was refused by the cron's destinat
   );
   assert.match(calls[1]?.text ?? "", /cursor 42/, "the agent's own note is untouched");
   const [second] = await deliveries.pending("slack");
-  await deliveries.noteOwnAppRefused(second!.id, "not_in_channel");
-  await deliveries.ack(second!.id, Date.now());
+  await deliveries.ack(second!.id, Date.now(), undefined, undefined, "not_in_channel");
   await runNowSettled(scheduler, cron.id);
   assert.doesNotMatch(calls[2]?.text ?? "", /was refused by this cron's destination/);
   assert.match(
