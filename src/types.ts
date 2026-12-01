@@ -245,7 +245,6 @@ export interface Destination {
   onBehalfOf?: string;
   relaySender?: string;
   persona?: WornPersona;
-  ownAppRefused?: string;
   project?: { id: string; name: string };
   threadTs?: string;
   editRef?: string;

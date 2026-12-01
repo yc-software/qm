@@ -6,7 +6,7 @@ import type { Cron, CronFireLogEntry, CronFireNote, CronOrigin, CronScript } fro
 import type { RuntimeChoice } from "../agent/agent.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
 import { isDeferred, type CronStore } from "./cron-store.ts";
-import { ownAppRefusedNote, type DeliveryStore } from "../delivery/delivery-store.ts";
+import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import type { IdempotencyStore } from "../idempotency/idempotency-store.ts";
 import { runTrigger, type TriggerDeps } from "../triggers/run-trigger.ts";
 import type { CurrentScopeMembers } from "../resolution/scope-membership.ts";
@@ -166,7 +166,6 @@ function renderCronFireInput(
   mentionRoster?: string,
   runtimeProblem?: string | null,
   refusedDelivery?: string,
-  ownAppRefused?: string,
 ): string {
   const task = cron.action ?? "";
   if (!task.trim()) return task;
@@ -198,12 +197,6 @@ function renderCronFireInput(
       ? [
           `The previous fire's output was refused by this cron's destination and not delivered: ${refusedDelivery}`,
           `Nobody receives this cron's output while that lasts. Unless the task is worth running for its side effects alone, pause it now (cron tool, action="disable", id="${cron.id}") or retarget it, and say why in your note.`,
-        ]
-      : []),
-    ...(ownAppRefused
-      ? [
-          ownAppRefusedNote("The previous fire's output", ownAppRefused),
-          "Tell the people this cron reports to, unless the fire log shows they already know.",
         ]
       : []),
     ...(mentionRoster
@@ -319,27 +312,19 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         cron.destination && (project || persona)
           ? { ...cron.destination, ...(project ? { project } : {}), ...(persona ? { persona } : {}) }
           : cron.destination;
-      const sent =
+      const refusedDelivery =
         previous && cron.destination
-          ? (await deps.deliveries.listBySourceSession(previous.sessionId ?? "", previous.threadRef)).filter(
-              (d) => d.destination.target === cron.destination!.target,
-            )
-          : [];
-      const refusedDelivery = sent.findLast((d) => d.failedReason)?.failedReason;
-      const ownAppRefused = sent.at(-1)?.destination.ownAppRefused;
+          ? (await deps.deliveries.listBySourceSession(previous.sessionId ?? "", previous.threadRef))
+              .filter((d) => d.failedReason && d.destination.target === cron.destination!.target)
+              .at(-1)?.failedReason
+          : undefined;
       const notebookOnly = await deps.notebookOnlyMemory?.(cron);
       outcome = await runTrigger(
         { ...triggerDeps, run: deps.run },
         {
           ...cronTriggerAuthority(cron),
           input: (homeRoster) =>
-            renderCronFireInput(
-              cron,
-              cronMentionRoster(cron, homeRoster),
-              runtimeProblem,
-              refusedDelivery,
-              ownAppRefused,
-            ),
+            renderCronFireInput(cron, cronMentionRoster(cron, homeRoster), runtimeProblem, refusedDelivery),
           fireKey,
           threadRef,
           surface: "cron",

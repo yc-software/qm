@@ -1,20 +1,15 @@
 import { personaSlackAccount, type Delivery } from "../types.ts";
 import type { SurfaceAccount } from "../surfaces/contract.ts";
 
-type To = Delivery["destination"];
-
-const NOT_IN_CONVERSATION = new Set(["not_in_channel", "channel_not_found"]);
-const NOT_ITS_MESSAGE = new Set(["cant_update_message", "cant_delete_message"]);
-
-export function stepsAside(to: To, code: string): boolean {
-  return NOT_IN_CONVERSATION.has(code) || (Boolean(to.edit ?? to.delete) && NOT_ITS_MESSAGE.has(code));
-}
+export const NOT_IN_CONVERSATION = new Set(["not_in_channel", "channel_not_found"]);
 
 export function ownAppFirst(
   connected: (accountId: string) => unknown,
   send: (d: Delivery, onRefused?: (code: string) => void) => Promise<void>,
+  invite: (channel: string, app: SurfaceAccount) => Promise<string | undefined>,
+  fail: (id: string, reason: string) => Promise<void>,
 ): (d: Delivery) => Promise<void> {
-  const ownApp = (to: To): SurfaceAccount | undefined => {
+  const ownApp = (to: Delivery["destination"]): SurfaceAccount | undefined => {
     const inDm = to.type === "principal" ? to.threadTs : to.target.startsWith("D");
     if (inDm || to.identity || !to.persona) return undefined;
     const id = personaSlackAccount(to.persona.id);
@@ -24,11 +19,15 @@ export function ownAppFirst(
   return async (d) => {
     const account = ownApp(d.destination);
     if (!account) return send(d);
+    const own = { ...d, destination: { ...d.destination, account } };
     let refused: string | undefined;
-    await send({ ...d, destination: { ...d.destination, account } }, (code) => (refused = code));
+    await send(own, (code) => (refused = code));
     if (!refused) return;
-    const { account: _itsOwnApp, ...to } = d.destination;
-    const rewrites = to.edit ?? to.delete;
-    return send({ ...d, destination: rewrites ? to : { ...to, ownAppRefused: refused } });
+    const stillOut = await invite(d.destination.target, account);
+    if (!stillOut) return send(own);
+    return fail(
+      d.id,
+      `${refused}: the persona's own Slack app is not in that conversation and the shared bot could not add it (${stillOut}). Someone there can add it.`,
+    );
   };
 }

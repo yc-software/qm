@@ -54,7 +54,7 @@ import { webTranscript } from "./web-spine.ts";
 import { sleep } from "../util/async.ts";
 import { foldPrincipalId } from "../directory/person.ts";
 import { mentionedUserIds } from "../slack/mrkdwn.ts";
-import { ownAppRefusedNote, type DeliveryStore } from "../delivery/delivery-store.ts";
+import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import type { Item, NewItem } from "../sessions/items.ts";
 import { surfaceFiredSession } from "../sessions/session-syscalls.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "../core/orchestrator/types.ts";
@@ -336,14 +336,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
             message: deliveryFailureMessage(settled.failedReason, destination),
             deliveryId: delivery.id,
           };
-        const refused = settled?.destination.ownAppRefused;
-        if (settled?.messageTs)
-          return {
-            ok: true,
-            deliveryId: delivery.id,
-            ts: settled.messageTs,
-            ...(refused ? { notes: [ownAppRefusedNote("This message", refused)] } : {}),
-          };
+        if (settled?.messageTs) return { ok: true, deliveryId: delivery.id, ts: settled.messageTs };
       }
       return { ok: true, deliveryId: delivery.id };
     } catch (e) {
@@ -441,7 +434,6 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       return {
         ...withAttachments,
         notes: [
-          ...(withAttachments.notes ?? []),
           `mention id(s) ${raw} aren't recognized members of this conversation — the message went out as written, so an unverified id may ping an unintended person; edit the message${sent.ok && sent.ts ? ` (ts ${sent.ts})` : ""} to fix it`,
         ],
       };

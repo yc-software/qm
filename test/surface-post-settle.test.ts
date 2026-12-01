@@ -17,7 +17,7 @@ function toolsWithDeliveries(opts: {
   const settled = (id: string) => {
     const poll = (polls.get(id) ?? 0) + 1;
     polls.set(id, poll);
-    return { destination: {}, ...(opts.settle?.(id, poll) ?? { id, deliveredAt: Date.now(), messageTs: "1.1" }) };
+    return opts.settle?.(id, poll) ?? { id, deliveredAt: Date.now(), messageTs: "1.1" };
   };
   return {
     enqueued,
@@ -69,14 +69,6 @@ test("post waits for the delivery to settle and reports the message ts", async (
   const r = await tools.post("hello", undefined);
   assert.equal(r.ok, true);
   assert.equal(r.ts, "1795030226.902129", "the tool result names the message it just posted");
-});
-
-test("post says so when the shared bot delivered it because the persona's own app was refused", async () => {
-  const { tools } = toolsWithDeliveries({
-    settle: (id) => ({ id, deliveredAt: 1, messageTs: "1.1", destination: { ownAppRefused: "not_in_channel" } }),
-  });
-  const r = await tools.post("hello", undefined);
-  assert.match(r.notes?.[0] ?? "", /This message was delivered by the shared Slack bot .*\(not_in_channel\)/);
 });
 
 test("post still succeeds without a ts when the delivery doesn't settle in time", async () => {

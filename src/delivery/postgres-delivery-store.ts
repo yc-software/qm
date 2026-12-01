@@ -204,7 +204,7 @@ export function createPostgresDeliveryStore(connectionString: string, opts?: { m
       );
       return rows.map(rowToDelivery);
     },
-    async ack(id, at, slackApiMs, messageTs, ownAppRefused) {
+    async ack(id, at, slackApiMs, messageTs) {
       await query(
         `UPDATE deliveries
             SET delivered_at = $2,
@@ -212,10 +212,9 @@ export function createPostgresDeliveryStore(connectionString: string, opts?: { m
                 failed_reason = NULL,
                 deliver_latency_ms = GREATEST(0, $2 - created_at),
                 slack_api_ms = COALESCE($3, slack_api_ms),
-                message_ts = COALESCE($4, message_ts),
-                destination = destination || $5::jsonb
+                message_ts = COALESCE($4, message_ts)
           WHERE id = $1 AND delivered_at IS NULL`,
-        [id, at, slackApiMs ?? null, messageTs ?? null, JSON.stringify(ownAppRefused ? { ownAppRefused } : {})],
+        [id, at, slackApiMs ?? null, messageTs ?? null],
       );
     },
     async fail(id, reason, at) {

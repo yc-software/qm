@@ -14,10 +14,6 @@ export function logDeliveryExpiry(d: Delivery, now: number, reason = "overaged")
   );
 }
 
-export function ownAppRefusedNote(what: string, reason: string): string {
-  return `${what} was delivered by the shared Slack bot under the persona's name, because the persona's own Slack app is not in that conversation (${reason}). Someone there can add it.`;
-}
-
 export function turnDeliveryProvenance(input: {
   origin: Pick<TurnOrigin, "kind">;
   surface: string | undefined;
@@ -61,7 +57,7 @@ export interface DeliveryStore {
   claimDue(type: string, ttlMs: number): Promise<ClaimedDelivery[]>;
   undeliveredTenants(type: string): Promise<ClaimedRow[]>;
   listShadow(opts?: { limit?: number }): Promise<Delivery[]>;
-  ack(id: string, at: number, slackApiMs?: number, messageTs?: string, ownAppRefused?: string): Promise<void>;
+  ack(id: string, at: number, slackApiMs?: number, messageTs?: string): Promise<void>;
   claimHead(
     tenant: Tenant,
     type: string,
@@ -193,10 +189,9 @@ export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore
         .sort((a, b) => b.createdAt - a.createdAt)
         .slice(0, limit);
     },
-    async ack(id, at, slackApiMs, messageTs, ownAppRefused) {
+    async ack(id, at, slackApiMs, messageTs) {
       const d = deliveries.get(id);
       if (d && d.deliveredAt === null) {
-        if (ownAppRefused) d.destination = { ...d.destination, ownAppRefused };
         d.deliveredAt = at;
         delete d.expiredAt;
         delete d.failedReason;
