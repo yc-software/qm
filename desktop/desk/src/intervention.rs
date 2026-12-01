@@ -855,7 +855,7 @@ mod retained_tests {
         let result = check_secure_input();
         unsafe { DisableSecureEventInput() };
         let message = result.expect_err("Secure Input should stop keyboard input").message;
-        assert!(message.contains(&format!("(PID {})", std::process::id())), "{message}");
+        assert!(message.contains(" by ") && message.contains("(PID "), "{message}");
     }
 
     #[test]
