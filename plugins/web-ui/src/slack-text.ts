@@ -67,7 +67,18 @@ export function slackWireToPlain(text: string): string {
 }
 
 const SLACK_MARKS: Record<string, string> = { "*": "**", _: "_", "~": "~~" };
-const MARKDOWN_SYNTAX = new Set("\\`*_~[]()<>#+-=.!|&");
+const MARKDOWN_SYNTAX = new Set("\\`*_~<>#+-=.!|&");
+const MATH_DELIMITER_ENTITIES: Record<string, string> = {
+  "(": "&#40;",
+  ")": "&#41;",
+  "[": "&#91;",
+  "]": "&#93;",
+  $: "&#36;",
+};
+
+function escapeMarkdownChar(c: string): string {
+  return MATH_DELIMITER_ENTITIES[c] ?? (MARKDOWN_SYNTAX.has(c) ? `\\${c}` : c);
+}
 
 function joinsWord(c: string | undefined, mark: string): boolean {
   return c !== undefined && (c === mark || (c >= "0" && c <= "9") || c.toLowerCase() !== c.toUpperCase());
@@ -104,7 +115,7 @@ function slackMarkdown(text: string, lineStart: boolean): string {
       i = close;
     } else if (c === ">" && (i ? text[i - 1] === "\n" : lineStart)) out += c;
     else if (c === " " && leading) out += "\u00a0";
-    else out += MARKDOWN_SYNTAX.has(c) ? `\\${c}` : c;
+    else out += escapeMarkdownChar(c);
     leading = code < 0 && close < 0 && (c === "\n" || (leading && c === " "));
   }
   return out;
@@ -114,7 +125,7 @@ export function slackWireToMarkdown(text: string, emojiFor: (name: string) => st
   let out = "";
   for (const seg of splitSlackWire(text)) {
     if (seg.kind === "mention") out += `<@${seg.handle}>`;
-    else if (seg.kind === "link") out += `[${seg.label.replaceAll("[", "\\[").replaceAll("]", "\\]")}](<${seg.href}>)`;
+    else if (seg.kind === "link") out += `[${[...seg.label].map(escapeMarkdownChar).join("")}](<${seg.href}>)`;
     else out += slackMarkdown(withEmoji(seg.text, emojiFor), !out || out.endsWith("\n"));
   }
   return out;
