@@ -15,6 +15,7 @@ const AUD_ROUTES = new Map<string, string>([
   ["POST /v1/sandbox-model/v1/chat/completions", SANDBOX_MODEL_AUD],
   ["POST /v1/sandbox-model/v1/responses", SANDBOX_MODEL_AUD],
   ["POST /v1/sandbox-model/v1/messages", SANDBOX_MODEL_AUD],
+  ["POST /v1/sandbox-model/v1/embeddings", SANDBOX_MODEL_AUD],
   ["POST /v1/connectors/oauth/consent/mint", OAUTH_CONSENT_AUD],
   ["POST /v1/credentials/broker", CREDENTIAL_BROKER_AUD],
 ]);
@@ -29,6 +30,13 @@ test("every pinned dedicated-audience route actually resolves in the table", () 
       `${key} resolves with unexpected auth`,
     );
   }
+  for (const [m, p] of [
+    ["GET", "/v1/files"],
+    ["POST", "/v1/batches"],
+    ["DELETE", "/v1/chat/completions"],
+    ["POST", "/v1/models"],
+  ] as const)
+    assert.equal(findRoute(apiRoutes, m, `/v1/sandbox-model${p}`), null, `${m} ${p} should not resolve`);
 });
 
 test("raw routes keep their declared auth contracts (front enforces capability audiences, handlers enforce the rest)", () => {
