@@ -152,15 +152,36 @@ function appTabs(): TemplateResult {
   `;
 }
 
+let thumbFrames: IntersectionObserver | undefined;
+
+function showThumbFrames(entries: IntersectionObserverEntry[]): void {
+  for (const { isIntersecting, target } of entries) {
+    if (!isIntersecting) continue;
+    thumbFrames?.unobserve(target);
+    const src = target.getAttribute("src")!;
+    render(html`<iframe sandbox="" scrolling="no" tabindex="-1" src=${src}></iframe>`, target as HTMLElement);
+  }
+}
+
+class AppThumb extends HTMLElement {
+  connectedCallback(): void {
+    if (!this.firstElementChild) thumbFrames?.observe(this);
+  }
+
+  disconnectedCallback(): void {
+    thumbFrames?.unobserve(this);
+  }
+}
+
+if (!customElements.get("qm-app-thumb")) customElements.define("qm-app-thumb", AppThumb);
+
 function appThumb(d: AppView): TemplateResult {
   const src = d.thumbnailAt && withBase(`/api/apps/${encodeURIComponent(d.id)}/thumbnail?at=${d.thumbnailAt}`);
-  return html`<span class="app-card-screen" aria-hidden="true">
-    ${
-      src
-        ? keyed(src, html`<iframe sandbox="" loading="lazy" scrolling="no" tabindex="-1" src=${src}></iframe>`)
-        : html`<span class="app-card-fallback">${icon(AppWindow, 20)}</span>`
-    }
-  </span>`;
+  return src
+    ? html`${keyed(src, html`<qm-app-thumb class="app-card-screen" aria-hidden="true" src=${src}></qm-app-thumb>`)}`
+    : html`<span class="app-card-screen" aria-hidden="true">
+        <span class="app-card-fallback">${icon(AppWindow, 20)}</span>
+      </span>`;
 }
 
 function appCard(d: AppView, shown: boolean): TemplateResult {
@@ -274,6 +295,8 @@ function drawAppsPage(): void {
     appsPageHost = document.createElement("div");
     appsPageHost.className = "pane apps-page";
     appState.mainEl.replaceChildren(appsPageHost);
+    thumbFrames?.disconnect();
+    thumbFrames = new IntersectionObserver(showThumbFrames, { root: appsPageHost, rootMargin: "100% 0px" });
   }
   const viewer = appState.me;
   const rows = filterApps(appList, {

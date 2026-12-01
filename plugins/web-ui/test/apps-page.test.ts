@@ -16,6 +16,21 @@ const { vite, close } = await browserEnv({
 });
 after(close);
 
+let offscreen: Array<() => void> | undefined;
+globalThis.IntersectionObserver = class {
+  readonly show: IntersectionObserverCallback;
+  constructor(show: IntersectionObserverCallback) {
+    this.show = show;
+  }
+  observe(target: Element): void {
+    const scrollIn = () => this.show([{ isIntersecting: true, target } as IntersectionObserverEntry], this as never);
+    if (offscreen) offscreen.push(scrollIn);
+    else scrollIn();
+  }
+  unobserve(): void {}
+  disconnect(): void {}
+} as unknown as typeof IntersectionObserver;
+
 let appState: {
   currentView: string;
   viewRenderSeq: number;
@@ -69,8 +84,12 @@ test("grid cards frame an app's stored thumbnail in a sandboxed frame and keep t
     ],
   });
   await rendering;
+  offscreen = [];
   main.querySelector<HTMLButtonElement>('.list-layout-toggle [aria-label="Grid view"]')!.click();
   localStorage.removeItem("qm.apps.layout");
+  assert.equal(main.querySelector("iframe"), null);
+  for (const scrollIn of offscreen) scrollIn();
+  offscreen = undefined;
   const card = (id: string) => [...main.querySelectorAll(".app-card")].find((el) => el.textContent?.includes(id))!;
   const [drawn, plain, later] = [card("drawn"), card("plain"), card("later")];
   const frame = drawn.querySelector("iframe")!;
