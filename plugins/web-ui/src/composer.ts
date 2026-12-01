@@ -65,7 +65,15 @@ import {
 } from "./model-options";
 import { modelSupportsFastMode } from "./pi-models";
 import type { ComposerSurface, ConvCtx, SteeringRun } from "./conv-types";
-import { bumpSessionActivity, dropPendingSession, renderList, sessionsState } from "./sessions";
+import {
+  bumpSessionActivity,
+  dropPendingSession,
+  openSession,
+  refreshSessions,
+  renderList,
+  sessionsState,
+} from "./sessions";
+import { allConversations } from "./conversations";
 import { appState, can, freshThreadRef } from "./shell-state";
 import { base64ToBytes, base64ToText, bytesToBase64, insertIntoDraft, pasteChipLabel } from "./paste-text";
 import { dataUrl, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
@@ -273,6 +281,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   const mentionAdds = createMentionAdds(
     () => ctx.chat.state,
     () => ctx.chat.drawActiveChat(),
+    () => focusComposerEnd(),
   );
   let shownAdds = "";
 
@@ -1821,26 +1830,13 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const attachments = [...composerState.attachments];
     const sessionId = ctx.chat.state.sessionId;
     const title = sessionsState.list.find((session) => session.id === sessionId)?.title?.trim() ?? "";
+    let added: Awaited<ReturnType<typeof mentionAdds.add>>;
     submitting = true;
     composerState.error = "";
     composerState.note = `Adding ${peopleNames(people)}…`;
     ctx.chat.drawActiveChat(agent);
     try {
-      const { project, forked } = await mentionAdds.add(people, title);
-      if (project) {
-        clearActiveDraft();
-        if (forked) {
-          saveDraft(forked.threadRef, draft);
-          const { openSession, refreshSessions } = await import("./sessions");
-          void refreshSessions();
-          await openSession(forked);
-          if (ctx.chat.state.threadRef !== forked.threadRef) return;
-        } else ctx.chat.newChat({ scopeId: project.scopeId, name: project.name });
-        composerState.draft = draft;
-        composerState.attachments = attachments;
-        persistDraft();
-        await refreshRuntimeSelection(ctx.chat.state.scopeId, ctx.chat.state.agent ?? undefined);
-      }
+      added = await mentionAdds.add(people, title);
     } catch (error) {
       reportHandledError("web:mention_add", error);
       composerState.error = errMessage(error, `Couldn't add ${peopleNames(people)}.`);
@@ -1851,7 +1847,20 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       ctx.chat.drawActiveChat();
     }
     mentionAdds.forget();
-    if (ctx.chat.state.agent) await sendPromptNow(ctx.chat.state.agent, flipSteer, fromKey);
+    const { project, forked } = added;
+    if (!project) return sendPromptNow(agent, flipSteer, fromKey);
+    clearActiveDraft();
+    const threadRef = forked?.threadRef ?? freshThreadRef();
+    saveDraft(threadRef, draft);
+    if (forked) {
+      void refreshSessions();
+      await openSession(forked);
+    } else ctx.chat.newChat({ scopeId: project.scopeId, name: project.name }, threadRef);
+    const moved = allConversations().find((conv) => conv.state.threadRef === threadRef);
+    if (!moved) return;
+    moved.composer.state.attachments = attachments;
+    await moved.composer.refreshRuntimeSelection(project.scopeId, moved.state.agent ?? undefined);
+    await moved.composer.submit();
   }
 
   function submission(): ComposerSubmission {
