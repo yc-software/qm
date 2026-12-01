@@ -292,6 +292,7 @@ test("managed groups override Slack membership and historical sessions grant no 
       groupMember: async (_groupId: string, principalId: string) => principalId === "outsider",
       channelPrivacy: async (channelId: string) => channelId !== "public-channel",
       list: async () => [{ principalId: "owner" }, { principalId: "outsider" }],
+      rosterPrincipalIds: async (kind: string) => [kind === "channel" ? "owner" : "outsider"],
       channelMembership: async (channelId: string, principalId: string) =>
         channelId === "private-channel" ? principalId === "owner" : undefined,
       groupMembership: async (groupId: string, principalId: string) =>

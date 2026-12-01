@@ -1,13 +1,20 @@
-import { html } from "lit";
+import { html, nothing } from "lit";
 import { classMap } from "lit/directives/class-map.js";
+import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
+import { Search, X } from "lucide";
+import { icon } from "../icons.ts";
+import { peopleResults } from "../people-results.ts";
+import { tip } from "../tooltip.ts";
 import { page, draw as redraw } from "./settings.ts";
+import { errChain } from "../../../chassis/src/errors.ts";
 const state = {
   rows: [] as any[],
   scope: "",
   available: false,
-  selected: new Set<string>(),
-  feature: "app_annotations",
+  feature: "",
+  query: "",
+  open: false,
   saving: false,
   message: "",
   choices: [] as any[],
@@ -15,19 +22,33 @@ const state = {
 function feature() {
   return state.rows.find((row) => row.featureName === state.feature);
 }
-function choices() {
-  const rows = state.choices.filter((row) => !feature()?.personalOnly || row.scopeId.startsWith("personal:"));
-  for (const id of state.selected) if (!rows.some((row) => row.scopeId === id)) state.selected.delete(id);
-  return rows;
+function label(scopeId: string): string {
+  return state.choices.find((row) => row.scopeId === scopeId)?.label ?? scopeId;
+}
+function matches() {
+  const term = state.query.trim().toLowerCase();
+  if (!state.open && !term) return [];
+  const row = feature();
+  return state.choices
+    .filter((choice) => !row?.personalOnly || choice.scopeId.startsWith("personal:"))
+    .filter((choice) => !row?.enabledScopes?.includes(choice.scopeId))
+    .filter((choice) => choice.label.toLowerCase().includes(term) || choice.scopeId.toLowerCase().includes(term))
+    .map((choice) => ({
+      principalId: choice.scopeId,
+      scopeId: choice.scopeId,
+      displayName: choice.label,
+      type: "scope",
+    }));
 }
 export async function loadFlags(data: any, scope: string) {
   if (state.scope !== scope) {
-    state.selected.clear();
+    state.query = "";
     state.message = "";
   }
   state.scope = scope;
   state.available = page.fullAdmin && scope.startsWith("org:") && "featureFlags" in data;
   state.rows = data.featureFlags || [];
+  if (!feature()) state.feature = state.rows[0]?.featureName ?? "";
   redraw();
   if (!state.available || !page.fullAdmin) return;
   const r = await page.api("GET", "/api/scopes");
@@ -35,65 +56,42 @@ export async function loadFlags(data: any, scope: string) {
   state.choices = (r.data.scopes || []).map((row: any) => ({ scopeId: row.scopeId, label: row.label || row.scopeId }));
   redraw();
 }
-async function update(scopeId: string, on: boolean, featureName: string) {
+async function update(scopeId: string, on: boolean) {
+  if (state.saving) return;
   const scope = state.scope;
+  const featureName = state.feature;
   state.saving = true;
   state.message = on ? "Enabling…" : "Disabling…";
   redraw();
-  let result;
   try {
-    result = await page.api("PUT", "/api/scopes/" + encodeURIComponent(scope) + "/feature-flags", {
+    const result = await page.api("PUT", "/api/scopes/" + encodeURIComponent(scope) + "/feature-flags", {
       featureName,
       scopeId,
       on,
     });
-  } catch {
-    if (scope === state.scope) state.message = "Could not save. Your selection is preserved; try again.";
-    return false;
-  }
-  if (scope !== state.scope) return false;
-  if (!result.ok) {
-    state.message = result.data?.message || "Save failed.";
-    return false;
-  }
-  let row = state.rows.find((row) => row.featureName === featureName);
-  if (!row) {
-    row = { featureName, enabledScopes: [] };
-    state.rows.push(row);
-  }
-  row.enabledScopes = on
-    ? [...new Set([...row.enabledScopes, scopeId])]
-    : row.enabledScopes.filter((id: string) => id !== scopeId);
-  state.message = on ? "Enabled." : "Disabled.";
-  return true;
-}
-async function remove(scopeId: string, featureName: string) {
-  if (state.saving) return;
-  try {
-    await update(scopeId, false, featureName);
-  } finally {
-    state.saving = false;
-    redraw();
-  }
-}
-async function add() {
-  if (state.saving || !state.selected.size) return;
-  const feature = state.feature;
-  const selected = [...state.selected];
-  try {
-    for (const id of selected) {
-      if (!(await update(id, true, feature))) break;
-      state.selected.delete(id);
+    if (scope !== state.scope) return;
+    if (!result.ok) {
+      state.message = result.data?.message || "Save failed.";
+      return;
     }
+    const row = state.rows.find((row) => row.featureName === featureName);
+    if (row)
+      row.enabledScopes = on
+        ? [...new Set([...(row.enabledScopes || []), scopeId])]
+        : (row.enabledScopes || []).filter((id: string) => id !== scopeId);
+    if (on) state.query = "";
+    state.message = (on ? "Enabled for " : "Disabled for ") + label(scopeId) + ".";
+  } catch (error) {
+    if (scope === state.scope) state.message = "Could not save: " + errChain(error);
   } finally {
     state.saving = false;
     redraw();
   }
 }
 export function flagsCard() {
-  const enabled = state.rows.flatMap((row) =>
-    (row.enabledScopes || []).map((scopeId: string) => ({ featureName: row.featureName, scopeId })),
-  );
+  const row = feature();
+  const enabled: string[] = row?.enabledScopes || [];
+  const searching = state.query.trim() !== "";
   return html`<section
     class=${classMap({ card: true, "sv-customize": true, hidden: !state.available })}
     id="card-feature-flags"
@@ -102,69 +100,83 @@ export function flagsCard() {
       <h2>Feature flags</h2>
       <p>Enable a feature for selected scopes. Changes apply on the next turn without a restart.</p>
     </div>
-    <div class="body">
-      <div id="feature-flag-list" class=${enabled.length ? "" : "hint"}>
+    <div class="body feature-flag-editor">
+      <label
+        >Feature<select
+          id="feature-flag-name"
+          ?disabled=${state.saving}
+          @change=${(e: Event) => {
+            state.feature = (e.target as HTMLSelectElement).value;
+            state.query = "";
+            state.message = "";
+            redraw();
+          }}
+        >
+          ${state.rows.map(
+            (row) =>
+              html`<option value=${row.featureName} .selected=${row.featureName === state.feature}>
+                ${row.label}${row.enabledScopes?.length ? ` (${row.enabledScopes.length})` : ""}
+              </option>`,
+          )}
+        </select></label
+      >
+      ${row?.hint ? html`<span class="hint">${row.hint}</span>` : nothing}
+      <div id="feature-flag-list" class="feature-flag-pills">
         ${
           enabled.length
             ? repeat(
                 enabled,
-                (r) => r.featureName + ":" + r.scopeId,
-                (r) =>
-                  html`<div class="feature-flag-row">
-                    <code>${r.featureName + ": " + r.scopeId}</code
-                    ><button
-                      class="btn danger"
+                (scopeId) => scopeId,
+                (scopeId) =>
+                  html`<span class="scope-chip">
+                    <span dir="auto">${label(scopeId)}</span>
+                    <button
+                      class="chip-x"
+                      type="button"
+                      aria-label=${`Disable for ${label(scopeId)}`}
+                      ${tip(`Disable for ${label(scopeId)}`)}
                       ?disabled=${state.saving}
-                      @click=${() => remove(r.scopeId, r.featureName)}
+                      @click=${() => void update(scopeId, false)}
                     >
-                      Disable
+                      ${icon(X, 12)}
                     </button>
-                  </div>`,
+                  </span>`,
               )
-            : "No enabled scopes."
+            : html`<span class="hint">Not enabled for anyone yet.</span>`
         }
       </div>
-      <div class="feature-flag-editor">
-        <label
-          >Feature<select
-            id="feature-flag-name"
-            ?disabled=${state.saving}
-            @change=${(e: Event) => {
-              state.feature = (e.target as HTMLSelectElement).value;
+      <div>
+        <div class="project-member-search-row">
+          ${icon(Search, 16)}<input
+            id="feature-flag-search"
+            type="search"
+            autocomplete="off"
+            aria-label=${row?.personalOnly ? "Add people" : "Add people or channels"}
+            placeholder=${row?.personalOnly ? "Add people by name" : "Add people or channels by name"}
+            .value=${live(state.query)}
+            @focus=${() => {
+              state.open = true;
               redraw();
             }}
-          >
-            ${state.rows.map((row) => html`<option value=${row.featureName} .selected=${row.featureName === state.feature}>${row.label}</option>`)}
-          </select></label
-        >
-        <div>
-          <div id="feature-flag-scope-label">People and scopes</div>
-          <select
-            multiple
-            size="8"
-            id="feature-flag-scopes"
-            aria-labelledby="feature-flag-scope-label"
-            ?disabled=${state.saving}
-            @change=${(e: Event) => {
-              state.selected = new Set([...(e.target as HTMLSelectElement).selectedOptions].map((o) => o.value));
+            @blur=${() => {
+              state.open = false;
               redraw();
             }}
-          >
-            ${choices().map((row) => html`<option value=${row.scopeId} .selected=${state.selected.has(row.scopeId)}>${row.label}</option>`)}
-          </select>
-          <span class="hint">${feature()?.hint ?? ""}</span>
+            @keydown=${(e: KeyboardEvent) => {
+              if (e.key === "Escape") (e.currentTarget as HTMLInputElement).blur();
+            }}
+            @input=${(e: Event) => {
+              state.query = (e.currentTarget as HTMLInputElement).value;
+              redraw();
+            }}
+          />
         </div>
+        <div @mousedown=${(e: MouseEvent) => e.preventDefault()}>
+          ${peopleResults(matches(), state.saving, (match) => void update(match.scopeId, true))}
+        </div>
+        ${searching && !matches().length ? html`<p class="hint">No matching people or channels.</p>` : nothing}
       </div>
     </div>
-    <div class="foot">
-      <button
-        class="btn primary"
-        id="feature-flag-enable"
-        ?disabled=${state.saving || !state.selected.size}
-        @click=${add}
-      >
-        + Add flag</button
-      ><span class="status" id="st-feature-flags">${state.message}</span>
-    </div>
+    <div class="foot"><span class="status" id="st-feature-flags">${state.message}</span></div>
   </section>`;
 }

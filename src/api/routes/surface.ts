@@ -42,7 +42,7 @@ import { cardsShownInSession } from "../session-approval-cards.ts";
 import { sendJson, sendProblem } from "../http.ts";
 import { resolveBranding } from "../../resolution/branding.ts";
 import { isOwnScopeBotWork, loadsScopeContext } from "../../resolution/context-filter.ts";
-import { audit, isObj, orgScope, resolveSelfRead } from "./shared.ts";
+import { audit, isObj, orgScope, requirePersonAuthority, resolveSelfRead } from "./shared.ts";
 import { selfReadAudience } from "../../auth/self-read-audience.ts";
 import {
   UI_STATE_KEY_PATTERN,
@@ -468,6 +468,26 @@ async function patchAgentConversation(ctx: ApiCtx): Promise<void> {
       ...(patch.title !== undefined ? { title: patch.title } : {}),
     },
   });
+}
+
+async function deleteAgentConversation(ctx: ApiCtx): Promise<void> {
+  const { res, app, capability } = ctx;
+  if (!capability) {
+    return sendJson(res, 401, { error: "capability_required", message: "this endpoint is for the agent self-API" });
+  }
+  if (!requirePersonAuthority(ctx)) return;
+  const { signOff, held } = routeSignOff(ctx);
+  const outcome = await app.deleteSession(tenantOf(ctx), ctx.params.id!, capability.actorId, signOff);
+  if (held()) return;
+  if (outcome === "not_found")
+    return sendJson(res, 404, { error: "not_found", message: "not a conversation in your own personal context" });
+  if (outcome === "in_flight")
+    return sendJson(res, 409, {
+      error: "in_flight",
+      message:
+        "A turn is running or queued in that conversation, one of its subagents or a side chat, so nothing was deleted. Retry once it has finished or been stopped; a turn cannot delete the conversation it is running in.",
+    });
+  return sendJson(res, 200, { deleted: true });
 }
 
 const DEFAULT_SESSION_PAGE = 50;
@@ -1497,6 +1517,7 @@ export const surfaceRoutes: ReadonlyArray<Route<ApiCtx>> = [
   { method: "GET", path: "/v1/conversations", auth: "either", handle: listAgentConversations },
   { method: "GET", path: "/v1/conversations/:id", auth: "either", handle: getAgentConversation },
   { method: "POST", path: "/v1/conversations/:id", auth: "either", handle: patchAgentConversation },
+  { method: "DELETE", path: "/v1/conversations/:id", auth: "either", handle: deleteAgentConversation },
   { method: "GET", path: "/v1/apis", auth: "either", handle: listAgentApis },
   { method: "GET", path: "/v1/memory/self", auth: "either", handle: readOwnNotebook },
   { method: "POST", path: "/v1/memory/facts", auth: "either", handle: captureFacts },

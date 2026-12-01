@@ -1,10 +1,10 @@
 import { JSDOM, type ConstructorOptions } from "jsdom";
-import type { PluginOption, ViteDevServer } from "vite";
-import { testViteServer } from "./vite-server.ts";
+import type { PluginOption } from "vite";
+import { testViteServer, type TestViteServer } from "./vite-server.ts";
 
 export interface BrowserEnv {
   dom: JSDOM;
-  vite: ViteDevServer;
+  vite: TestViteServer;
   close: () => Promise<void>;
 }
 
@@ -77,7 +77,7 @@ export async function browserEnv(
     }
     dom.window.close();
   };
-  let vite: ViteDevServer;
+  let vite: TestViteServer;
   try {
     vite = await testViteServer({
       plugins: options.plugins,

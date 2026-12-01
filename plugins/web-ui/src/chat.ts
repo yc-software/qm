@@ -163,7 +163,7 @@ import { deepLinkPath, sessionLink, UI_BASE } from "./deep-link";
 import type { ChatSurface, ConvCtx } from "./conv-types";
 import { errMessage, swallow } from "../../chassis/src/errors";
 import { showStateError } from "./error-banner";
-import { tellEmbedderOfFinishedTools } from "./embedder";
+import { afterFinishedTools, tellEmbedder } from "./embedder";
 import { slackPreviewText, slackWireToPlain, stripSlackDirectives } from "./slack-text";
 import { collectReactions, continuedSpeakers, fromSomeoneElse, hiddenMessage, slackRows } from "./slack-view";
 import { charForName } from "./emoji-picker";
@@ -187,7 +187,7 @@ import { htmlPreviewCard } from "./html-preview";
 import { audioPlayer, dataUrl, mediaFeed, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
 import { checkedReplyStep, createLiveStepLine, currentStep, preStepWork } from "./live-step";
 import { appState, renderSidebarTop, switchView, syncUrlFromState } from "./shell";
-import { hasWelcomeScreen } from "./shell-state";
+import { freshThreadRef, hasWelcomeScreen } from "./shell-state";
 import { contextsState, scopeTitle } from "./contexts";
 import { openProjectPage, scopeToolCount, sessionTopbarTpl, setScopedSession } from "./session-scope";
 import { setPaneHeaderExtra } from "./pane-header-extras";
@@ -230,6 +230,7 @@ import { ackKey, subagentRows, subagentSummary, visibleSubagents, type SubagentR
 import { createSwarmStrip } from "./swarm-strip.ts";
 import { newChatDraftKey, saveDraft, storedDraft } from "./drafts";
 import { ephemeralEmptyTpl, ephemeralTopbarTpl } from "./ephemeral-chat";
+import { fireAndForgetHint } from "./fire-and-forget";
 import { createForkOriginController, forkOriginView } from "./fork-origin";
 import { personaById, sessionPersonaChip } from "./personas";
 import { projectIconUrl } from "./project-icon";
@@ -328,6 +329,7 @@ export function createChatSurface(
     host: null as HTMLElement | null,
     threadRef: null as string | null,
     ephemeral: false,
+    fireAndForget: false,
     sessionId: null as string | null,
     scopeId: null as string | null,
     contextName: null as string | null,
@@ -523,6 +525,7 @@ export function createChatSurface(
   function teardownActiveChat(): void {
     cleanupEphemeral();
     chatState.ephemeral = false;
+    chatState.fireAndForget = false;
     sideChats.dispose();
     transcriptViewport.dispose();
     transcriptRefreshGeneration++;
@@ -565,7 +568,7 @@ export function createChatSurface(
   function newTemporaryChat(): string {
     if (ctx.ownsUrl) appState.currentView = "chats";
     renderSidebarTop();
-    const threadRef = `web:${appState.me?.user ?? "anon"}:${crypto.randomUUID()}`;
+    const threadRef = freshThreadRef();
     ctx.composer.resetComposer();
     forkOriginController.reset();
     mountContinuable(threadRef, null, null, [], null, undefined, [], true);
@@ -574,10 +577,7 @@ export function createChatSurface(
     return threadRef;
   }
 
-  function newChat(
-    context?: { scopeId: string; name: string | null },
-    threadRef = `web:${appState.me?.user ?? "anon"}:${crypto.randomUUID()}`,
-  ): string {
+  function newChat(context?: { scopeId: string; name: string | null }, threadRef = freshThreadRef()): string {
     if (ctx.ownsUrl) appState.currentView = "chats";
     renderSidebarTop();
     const user = appState.me?.user ?? "anon";
@@ -589,6 +589,12 @@ export function createChatSurface(
     renderList();
     ctx.composer.focusComposerEnd();
     return threadRef;
+  }
+
+  function armFireAndForget(): void {
+    if (!ctx.composer.canFireAndForget()) return;
+    chatState.fireAndForget = true;
+    drawActiveChat();
   }
 
   function dropAbandonedNewChat(nextThreadRef: string | null): void {
@@ -688,6 +694,7 @@ export function createChatSurface(
     ctx.composer.resetComposer();
     forkOriginController.reset();
     chatState.ephemeral = ephemeral;
+    chatState.fireAndForget = false;
     chatState.threadRef = threadRef;
     chatState.sessionId = sessionId;
     chatState.scopeId = scopeId;
@@ -1193,10 +1200,13 @@ export function createChatSurface(
   }
 
   function observeLiveWork(agent: Agent): (work: WorkBlock) => void {
-    const tellEmbedder = tellEmbedderOfFinishedTools();
+    const toolsFinished = afterFinishedTools(() => {
+      tellEmbedder({ type: "qm:app-check" });
+      ctx.onToolFinished?.();
+    });
     return (work: WorkBlock) => {
       if (agent !== chatState.agent) return;
-      tellEmbedder(work);
+      toolsFinished(work);
       appendConsumedSteers(agent.state.messages, work);
       if (work.runtime && switchedDefault(work.runtime) && work.runtime.modelId !== chatState.turnRuntime?.modelId)
         void ctx.composer.followScopeDefault(agent);
@@ -1279,7 +1289,7 @@ export function createChatSurface(
   ): Promise<boolean> {
     if (
       agent !== chatState.agent ||
-      (ctx.inbox ? !ctx.visible() : appState.currentView !== "chats") ||
+      (ctx.outsideChats ? !ctx.visible() : appState.currentView !== "chats") ||
       agent.state.isStreaming
     )
       return false;
@@ -1563,6 +1573,12 @@ export function createChatSurface(
     return ctaText;
   }
 
+  function emptyHeading(): TemplateResult {
+    const heading = html`<h1 class="chat-cta">${chatCta()}</h1>`;
+    if (!chatState.fireAndForget) return heading;
+    return html`<div class="ephemeral-empty">${heading} ${fireAndForgetHint()}</div>`;
+  }
+
   function setTranscriptWindow(anchorSeq: number | null, earlierCount: number, hasEarlier = earlierCount > 0): void {
     chatState.transcriptAnchorSeq = hasEarlier ? anchorSeq : null;
     chatState.earlierCount = earlierCount;
@@ -1672,7 +1688,7 @@ export function createChatSurface(
       !agent ||
       agent !== chatState.agent ||
       !chatState.host ||
-      (!roSession && !ctx.inbox && appState.currentView !== "chats")
+      (!roSession && !ctx.outsideChats && appState.currentView !== "chats")
     )
       return;
     for (const message of agent.state.messages) {
@@ -1877,7 +1893,7 @@ export function createChatSurface(
                 ${emptyChat && chatState.ephemeral ? ephemeralEmptyTpl() : nothing}
                 ${
                   emptyChat && !chatState.ephemeral && !isNewUser && !editingApp && !showWelcome
-                    ? html`<h1 class="chat-cta">${chatCta()}</h1>`
+                    ? emptyHeading()
                     : nothing
                 }
                 ${ctx.pane ? suggestions : nothing}
@@ -1943,6 +1959,7 @@ export function createChatSurface(
           }
         : null,
       persona: sessionPersonaChip(currentSession),
+      fireAndForget: Boolean(currentSession?.fireAndForget),
       onCrumb: crumb && scope ? () => openProjectPage(scope) : null,
       toolCount: scope ? (t) => scopeToolCount(t, scope, () => drawActiveChat()) : null,
       onTool: (tool) => {
@@ -3957,6 +3974,7 @@ export function createChatSurface(
     turnRuntime,
     newChat,
     newTemporaryChat,
+    armFireAndForget,
     teardown: teardownActiveChat,
     resetChatState,
     mountContinuable,

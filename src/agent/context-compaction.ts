@@ -202,12 +202,22 @@ export function planCompaction(
 
   const keptCount = recentItemCountWithinBudget(afterSummary, keepRecentTokens);
   let overflowCount = Math.max(0, afterSummary.length - keptCount);
+  const overflowCalls = new Set(
+    afterSummary.slice(0, overflowCount).flatMap((e) => (e.kind === "ToolCall" && e.callId ? [e.callId] : [])),
+  );
+  const neededCalls = new Set(
+    afterSummary
+      .slice(overflowCount)
+      .flatMap((e) => (e.kind === "ToolResult" && e.callId && overflowCalls.has(e.callId) ? [e.callId] : [])),
+  );
   while (overflowCount > 0) {
     const last = afterSummary[overflowCount - 1]!;
-    if (last.kind !== "ToolCall" || !last.callId) break;
-    const cid = last.callId;
-    const pairedInBatch = afterSummary.slice(0, overflowCount).some((e) => e.kind === "ToolResult" && e.callId === cid);
-    if (pairedInBatch) break;
+    if (neededCalls.size === 0) {
+      if (last.kind !== "ToolCall" || !last.callId) break;
+      if (afterSummary.slice(0, overflowCount).some((e) => e.kind === "ToolResult" && e.callId === last.callId)) break;
+    }
+    if (last.kind === "ToolCall" && last.callId) neededCalls.delete(last.callId);
+    else if (last.kind === "ToolResult" && last.callId && overflowCalls.has(last.callId)) neededCalls.add(last.callId);
     overflowCount -= 1;
   }
   const overflow = afterSummary.slice(0, overflowCount);

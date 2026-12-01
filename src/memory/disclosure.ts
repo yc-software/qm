@@ -135,11 +135,17 @@ export function disclosedMemory(memory: MemoryService, access: MemoryDisclosure)
       read: async (scope) => ((await narrow(scope)) ? memory.read(scope) : ""),
     };
   }
+  let shared: { policy: ReturnType<typeof memoryDisclosurePolicy>; readers: number } | undefined;
   async function visible(scope: ScopeId): Promise<MemoryFact[]> {
-    const facts = await listed!(scope);
-    const policy = memoryDisclosurePolicy(access);
-    const allowed = await Promise.all(facts.map((fact) => policy.allows(scope, fact)));
-    return facts.filter((_, index) => allowed[index]);
+    const slot = (shared ??= { policy: memoryDisclosurePolicy(access), readers: 0 });
+    slot.readers++;
+    try {
+      const facts = await listed!(scope);
+      const allowed = await Promise.all(facts.map((fact) => slot.policy.allows(scope, fact)));
+      return facts.filter((_, index) => allowed[index]);
+    } finally {
+      if (--slot.readers === 0 && shared === slot) shared = undefined;
+    }
   }
   async function editable(scope: ScopeId, ids: readonly string[]): Promise<void> {
     if (!(await memoryDisclosurePolicy(access).narrow(scope))) throw new MemoryDisclosureDenied();

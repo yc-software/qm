@@ -199,3 +199,20 @@ test("detail redraws reuse the scroll container and retain focus", async () => {
   assert.equal(host.scrollTop, 450);
   assert.equal(document.activeElement, button);
 });
+
+test("the list/grid toggle keeps accessible names without hover tooltips", async () => {
+  const rendering = renderApps();
+  await settle();
+  request("/api/apps").resolve({ apps: [{ id: "app", ownerScopeId: "personal:tester" }] });
+  await rendering;
+  const buttons = [...main.querySelectorAll<HTMLButtonElement>(".list-layout-toggle button")];
+  assert.deepEqual(
+    buttons.map((b) => b.getAttribute("aria-label")),
+    ["List view", "Grid view"],
+  );
+  for (const button of buttons) {
+    button.dispatchEvent(new Event("mouseenter"));
+    button.dispatchEvent(new Event("focus"));
+  }
+  assert.equal(document.querySelector(".qm-tooltip.visible"), null);
+});
