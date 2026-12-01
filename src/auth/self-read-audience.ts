@@ -1,25 +1,11 @@
 import { ownPrivateConversation } from "../directory/person.ts";
-import { isSharedScope, parseScopeId, type ScopeId } from "../types.ts";
+import { parseScopeId, type ScopeId } from "../types.ts";
 import type { CapabilityClaims } from "./capability-token.ts";
 
-export type SelfReadAudience = { inOwnPrivate: boolean; roomScope?: ScopeId };
-
-export function selfReadAudience(
-  capability: CapabilityClaims | null | undefined,
-  principalId: string,
-): SelfReadAudience {
-  if (!capability) return { inOwnPrivate: true };
-  const audience =
-    capability.audienceScopeId ??
-    capability.destination?.audienceScopeId ??
-    (capability.origin !== undefined && capability.origin !== "conversation" ? undefined : capability.scopeId);
-  if (ownPrivateConversation(principalId, capability.scopeId, audience)) {
-    return { inOwnPrivate: true };
-  }
-  return {
-    inOwnPrivate: false,
-    roomScope: audience && parseScopeId(audience).kind !== "personal" ? audience : undefined,
-  };
+export interface SelfReadAudience {
+  inOwnPrivate: boolean;
+  roomScope?: ScopeId;
+  internalRoom: boolean;
 }
 
 export function internalDeliveryAudience(capability: CapabilityClaims): boolean {
@@ -30,17 +16,20 @@ export function internalDeliveryAudience(capability: CapabilityClaims): boolean 
   );
 }
 
-export function deliveryReadAudience(
+export function selfReadAudience(
   capability: CapabilityClaims | null | undefined,
   principalId: string,
 ): SelfReadAudience {
-  if (!capability) return { inOwnPrivate: true };
+  if (!capability) return { inOwnPrivate: true, internalRoom: false };
+  const internal = internalDeliveryAudience(capability);
   const audience = capability.audienceScopeId ?? capability.destination?.audienceScopeId;
-  if (internalDeliveryAudience(capability) && ownPrivateConversation(principalId, capability.scopeId, audience)) {
-    return { inOwnPrivate: true };
+  if (internal && ownPrivateConversation(principalId, capability.scopeId, audience)) {
+    return { inOwnPrivate: true, internalRoom: false };
   }
+  const roomScope = audience && parseScopeId(audience).kind !== "personal" ? audience : undefined;
   return {
     inOwnPrivate: false,
-    roomScope: isSharedScope(audience) ? audience : undefined,
+    ...(roomScope ? { roomScope } : {}),
+    internalRoom: internal && roomScope !== undefined,
   };
 }

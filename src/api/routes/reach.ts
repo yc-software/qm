@@ -15,7 +15,7 @@ import {
 import { resolveEnvironmentId } from "../../environments/environment-store.ts";
 import { errMessage, swallowAs } from "../../util/errors.ts";
 import { scopeId, type OutgoingAttachment } from "../../types.ts";
-import { openFileForRequest } from "./file-content.ts";
+import { isOwnScopeBotWork } from "../../resolution/context-filter.ts";
 
 type ReachBody = {
   recipient?: unknown;
@@ -219,7 +219,14 @@ async function reachNow(ctx: ApiCtx): Promise<void> {
         : sandbox!.provision(envScope));
     try {
       const r = await collectNamedOutbound(sandbox, handle, files, blobTransfer, register, [], (id) =>
-        openFileForRequest(ctx, id, capability.actorId),
+        app.openFileForViewer(
+          tenantOf(ctx),
+          id,
+          capability.actorId,
+          isOwnScopeBotWork(capability),
+          undefined,
+          capability,
+        ),
       );
       const bad = [
         ...r.missing.map((p) => `${p} (not found)`),

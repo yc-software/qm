@@ -172,6 +172,7 @@ describe("agent files self-API", async () => {
     await built.app.upsertDirectory([
       { principalId: "U1", displayName: "Alice", type: "internal" },
       { principalId: "U2", displayName: "Bob", type: "internal" },
+      { principalId: "B1", displayName: "Bot", type: "internal", isBot: true },
     ]);
     await built.app.upsertChannels(
       [
@@ -242,5 +243,23 @@ describe("agent files self-API", async () => {
     }
     assert.equal((await get("/v1/files", await capFor("U2", rb))).status, 403);
     assert.deepEqual(await listIds(await capFor("U1", rb), `?scope=${encodeURIComponent(u1)}`), []);
+    await built.users.record({ id: "B1", source: "turn", at: Date.now() });
+    await built.users.markApps(["B1"]);
+    const botTok = await capFor("B1", { ...rb, botActor: true, members: [{ id: "B1", type: "internal" }] });
+    assert.deepEqual(await listIds(botTok), [owned, granted].sort());
+    assert.equal((await get(`/v1/files/${mineId}`, botTok)).status, 404);
+    const paged: string[] = [];
+    let cur: string | undefined;
+    const roomTok = await capFor("U1", rb);
+    do {
+      const p = (await (await get(`/v1/files?limit=1${cur ? `&cursor=${cur}` : ""}`, roomTok)).json()) as {
+        owned: { id: string }[];
+        shared: { id: string }[];
+        nextCursor?: string;
+      };
+      paged.push(...[...p.owned, ...p.shared].map((f) => f.id));
+      cur = p.nextCursor;
+    } while (cur);
+    assert.deepEqual(paged.sort(), [owned, granted, created].sort());
   });
 });

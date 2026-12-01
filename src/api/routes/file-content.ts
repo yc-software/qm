@@ -9,15 +9,7 @@ import {
   UNTRUSTED_CONTENT_SANDBOX_CSP,
 } from "../http.ts";
 import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
-import { isOwnScopeBotWork, loadsScopeContext } from "../../resolution/context-filter.ts";
-import { deliveryReadAudience, internalDeliveryAudience } from "../../auth/self-read-audience.ts";
-import { clampLimit, encodeCursor, type FileArtifact, type ListOwnedOptions } from "../../files/file-artifact-store.ts";
-import { toFileItem, type FileListPage } from "../app-types.ts";
-import { samePerson } from "../../directory/person.ts";
-import { parseScopeId, type ScopeId } from "../../types.ts";
-import type { Tenant } from "../../tenants/context.ts";
-
-type FileListItem = FileListPage["owned"][number];
+import { isOwnScopeBotWork } from "../../resolution/context-filter.ts";
 
 const PLAYGROUND_CSP = [
   "sandbox allow-scripts allow-pointer-lock",
@@ -47,156 +39,17 @@ function singleRange(header: string | undefined) {
   };
 }
 
-function isRoomViewerOwned(
-  ownerScopeId: ScopeId,
-  viewer: string,
-  roomScope: ScopeId,
-  ownScopeBotWork: boolean,
-): boolean {
-  if (ownerScopeId === roomScope) return true;
-  if (ownScopeBotWork) return false;
-  const parsed = parseScopeId(ownerScopeId);
-  return parsed.kind === "personal" && samePerson(parsed.ref, viewer);
-}
-
-async function canReadRoomFiles(ctx: ApiCtx, viewer: string, roomScope: ScopeId): Promise<boolean> {
-  if (!ctx.deps.files || !ctx.deps.acl) return false;
-  if (ctx.deps.identity && !ctx.deps.identity.isInternal(ctx.deps.identity.classify(viewer))) return false;
-  return ctx.app.belongsToScope(viewer, roomScope);
-}
-
-async function roomFileArtifact(
-  ctx: ApiCtx,
-  tenant: Tenant,
-  id: string,
-  viewer: string,
-  roomScope: ScopeId,
-  ownScopeBotWork: boolean,
-): Promise<FileArtifact | null> {
-  if (!(await canReadRoomFiles(ctx, viewer, roomScope))) return null;
-  const art = await ctx.deps.files.get(id);
-  if (!art || !loadsScopeContext(viewer, art.ownerScopeId, ownScopeBotWork)) return null;
-  if (art.ownerScopeId === roomScope) return art;
-  const grants = await ctx.deps.acl.grantsFor(tenant, art.ownerScopeId, art.id);
-  if (grants.some((g) => g.granteeScopeId === roomScope)) return art;
-  if (
-    ctx.capability &&
-    internalDeliveryAudience(ctx.capability) &&
-    art.createdInScope === roomScope &&
-    (await ctx.app.fileForViewer(tenant, id, viewer, ownScopeBotWork))
-  ) {
-    return art;
-  }
-  return null;
-}
-
-export async function listFilesForRequest(
-  ctx: ApiCtx,
-  viewer: string,
-  opts?: ListOwnedOptions,
-  requestedScope?: ScopeId,
-): Promise<FileListPage> {
-  const tenant = tenantOf(ctx);
-  const ownScopeBotWork = isOwnScopeBotWork(ctx.capability);
-  const { inOwnPrivate, roomScope } = deliveryReadAudience(ctx.capability, viewer);
-  if (inOwnPrivate) {
-    return ctx.app.listFilesForViewer(tenant, viewer, opts, requestedScope, ownScopeBotWork);
-  }
-  if (
-    !roomScope ||
-    (requestedScope && requestedScope !== roomScope) ||
-    !(await canReadRoomFiles(ctx, viewer, roomScope))
-  ) {
-    return { owned: [], shared: [] };
-  }
-  const limit = clampLimit(opts?.limit);
-  const pageOpts: ListOwnedOptions = { ...opts, limit };
-  const internalRoom = Boolean(ctx.capability && internalDeliveryAudience(ctx.capability));
-  const [createdInRoom, roomHandles] = await Promise.all([
-    internalRoom
-      ? ctx.app.listFilesForViewer(tenant, viewer, pageOpts, roomScope, ownScopeBotWork)
-      : Promise.resolve<FileListPage>({ owned: [], shared: [] }),
-    ctx.deps.acl.handlesFor(tenant, [roomScope]),
-  ]);
-  const roomPage = await ctx.deps.files.listDocuments(
-    [roomScope],
-    roomHandles.map((h) => ({ ownerScopeId: h.ownerScopeId, id: h.fileId })),
-    pageOpts,
-  );
-  if (!internalRoom) {
-    const visible = roomPage.files.filter((art) => loadsScopeContext(viewer, art.ownerScopeId, ownScopeBotWork));
-    return {
-      owned: visible
-        .filter((art) => isRoomViewerOwned(art.ownerScopeId, viewer, roomScope, ownScopeBotWork))
-        .map(toFileItem),
-      shared: visible
-        .filter((art) => !isRoomViewerOwned(art.ownerScopeId, viewer, roomScope, ownScopeBotWork))
-        .map(toFileItem),
-      ...(roomPage.nextCursor ? { nextCursor: roomPage.nextCursor } : {}),
-    };
-  }
-  const byId = new Map<string, { item: FileListItem; owned: boolean }>();
-  for (const item of createdInRoom.owned) byId.set(item.id, { item, owned: true });
-  for (const item of createdInRoom.shared) {
-    if (!byId.has(item.id)) byId.set(item.id, { item, owned: false });
-  }
-  for (const art of roomPage.files) {
-    if (!loadsScopeContext(viewer, art.ownerScopeId, ownScopeBotWork) || byId.has(art.id)) continue;
-    byId.set(art.id, {
-      item: toFileItem(art),
-      owned: isRoomViewerOwned(art.ownerScopeId, viewer, roomScope, ownScopeBotWork),
-    });
-  }
-  const sorted = [...byId.values()].sort((a, b) => {
-    if (b.item.createdAt !== a.item.createdAt) return b.item.createdAt - a.item.createdAt;
-    if (a.item.id === b.item.id) return 0;
-    return a.item.id < b.item.id ? 1 : -1;
-  });
-  const slice = sorted.slice(0, limit);
-  const hasMore = sorted.length > limit || Boolean(createdInRoom.nextCursor) || Boolean(roomPage.nextCursor);
-  const last = slice[slice.length - 1]?.item;
-  return {
-    owned: slice.filter((entry) => entry.owned).map((entry) => entry.item),
-    shared: slice.filter((entry) => !entry.owned).map((entry) => entry.item),
-    ...(hasMore && last ? { nextCursor: encodeCursor(last as unknown as FileArtifact) } : {}),
-  };
-}
-
-async function fileForRequest(ctx: ApiCtx, id: string, viewer: string): Promise<FileListItem | null> {
-  const tenant = tenantOf(ctx);
-  const ownScopeBotWork = isOwnScopeBotWork(ctx.capability);
-  const { inOwnPrivate, roomScope } = deliveryReadAudience(ctx.capability, viewer);
-  if (inOwnPrivate) return ctx.app.fileForViewer(tenant, id, viewer, ownScopeBotWork);
-  if (!roomScope) return null;
-  const art = await roomFileArtifact(ctx, tenant, id, viewer, roomScope, ownScopeBotWork);
-  return art ? toFileItem(art) : null;
-}
-
-export async function openFileForRequest(ctx: ApiCtx, id: string, viewer: string, rangeHeader?: string) {
-  const tenant = tenantOf(ctx);
-  const ownScopeBotWork = isOwnScopeBotWork(ctx.capability);
-  const { inOwnPrivate, roomScope } = deliveryReadAudience(ctx.capability, viewer);
-  const pickRange = singleRange(rangeHeader);
-  if (inOwnPrivate) return ctx.app.openFileForViewer(tenant, id, viewer, ownScopeBotWork, pickRange);
-  if (!roomScope) return null;
-  const art = await roomFileArtifact(ctx, tenant, id, viewer, roomScope, ownScopeBotWork);
-  if (!art) return null;
-  const range = pickRange?.(art.sizeBytes);
-  const opened = await ctx.deps.files.open(art.id, range);
-  if (!opened) return null;
-  return {
-    name: art.name,
-    mimetype: art.mimetype,
-    sizeBytes: opened.sizeBytes,
-    stream: opened.stream,
-    ...(range ? { range } : {}),
-  };
-}
-
 async function openForViewer(ctx: ApiCtx, rangeHeader?: string) {
   const viewer = viewerOf(ctx);
   if (!viewer) return null;
-  const opened = await openFileForRequest(ctx, ctx.params.id!, viewer, rangeHeader);
+  const opened = await ctx.app.openFileForViewer(
+    tenantOf(ctx),
+    ctx.params.id!,
+    viewer,
+    isOwnScopeBotWork(ctx.capability),
+    singleRange(rangeHeader),
+    ctx.capability,
+  );
   if (!opened) sendJson(ctx.res, 404, { error: "not_found" });
   return opened;
 }
@@ -211,7 +64,13 @@ function streamFile(ctx: ApiCtx, stream: NodeJS.ReadableStream): void {
 async function getFile(ctx: ApiCtx): Promise<void> {
   const viewer = viewerOf(ctx);
   if (!viewer) return;
-  const file = await fileForRequest(ctx, ctx.params.id!, viewer);
+  const file = await ctx.app.fileForViewer(
+    tenantOf(ctx),
+    ctx.params.id!,
+    viewer,
+    isOwnScopeBotWork(ctx.capability),
+    ctx.capability,
+  );
   return file ? sendJson(ctx.res, 200, file) : sendJson(ctx.res, 404, { error: "not_found" });
 }
 
@@ -255,18 +114,25 @@ async function getPlayground(ctx: ApiCtx): Promise<void> {
 }
 
 async function getFileByName(ctx: ApiCtx): Promise<void> {
-  const { res, url } = ctx;
+  const { res, app, url } = ctx;
   const name = url.searchParams.get("name")?.trim();
   if (!name) return sendJson(res, 400, { error: "bad_request", message: "name required" });
   const viewer = viewerOf(ctx);
   if (!viewer) return;
   let cursor: string | undefined;
   do {
-    const listed = await listFilesForRequest(ctx, viewer, {
-      limit: 200,
-      name,
-      ...(cursor ? { cursor } : {}),
-    });
+    const listed = await app.listFilesForViewer(
+      tenantOf(ctx),
+      viewer,
+      {
+        limit: 200,
+        name,
+        ...(cursor ? { cursor } : {}),
+      },
+      undefined,
+      isOwnScopeBotWork(ctx.capability),
+      ctx.capability,
+    );
     const newest = [...listed.owned, ...listed.shared]
       .filter((file) => file.openable)
       .sort((a, b) => b.createdAt - a.createdAt)[0];

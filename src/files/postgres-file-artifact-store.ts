@@ -61,7 +61,7 @@ export function createPostgresFileArtifactStore(
     opts?: ListOwnedOptions,
     sharedRefs?: readonly FileArtifactRef[],
   ): Promise<FilePage> {
-    if (scopes.length === 0 && !sharedRefs?.length) return { files: [] };
+    if (scopes.length === 0 && !sharedRefs?.length && !opts?.includeRoomScope) return { files: [] };
     const limit = clampLimit(opts?.limit);
     const cursor = opts?.cursor ? decodeCursor(opts.cursor) : null;
     const params: unknown[] = [scopes as string[]];
@@ -73,12 +73,28 @@ export function createPostgresFileArtifactStore(
       );
       access = `(${access} OR (enabled = TRUE AND (owner_scope_id, id) IN (SELECT * FROM unnest($2::text[], $3::text[]))))`;
     }
-    const filters = [access];
-    if (!opts?.includeDisabled) filters.push("enabled = TRUE");
     if (opts?.createdInScope != null) {
       params.push(opts.createdInScope);
-      filters.push(`created_in_scope = $${params.length}::text`);
+      access = `(${access} AND created_in_scope = $${params.length}::text)`;
     }
+    let ownedExpr = "owner_scope_id = ANY($1::text[])";
+    if (opts?.includeRoomScope) {
+      const { scopeId: room, sharedRefs: roomRefs } = opts.includeRoomScope;
+      params.push(room);
+      const roomIdx = params.length;
+      ownedExpr = `(${ownedExpr} OR owner_scope_id = $${roomIdx}::text)`;
+      let roomAccess = `owner_scope_id = $${roomIdx}::text`;
+      if (roomRefs.length > 0) {
+        params.push(
+          roomRefs.map((r) => r.ownerScopeId),
+          roomRefs.map((r) => r.id),
+        );
+        roomAccess = `(${roomAccess} OR (enabled = TRUE AND (owner_scope_id, id) IN (SELECT * FROM unnest($${params.length - 1}::text[], $${params.length}::text[]))))`;
+      }
+      access = `(${access} OR ${roomAccess})`;
+    }
+    const filters = [access];
+    if (!opts?.includeDisabled) filters.push("enabled = TRUE");
     if (opts?.nameQuery != null) {
       params.push(likeContains(opts.nameQuery));
       filters.push(`name ILIKE $${params.length}::text ESCAPE '\\'`);
@@ -95,7 +111,7 @@ export function createPostgresFileArtifactStore(
       SELECT DISTINCT ON (COALESCE(created_in_scope, owner_scope_id), COALESCE(sha256, 'id:' || id)) *
       FROM (${visible}) visible
       ORDER BY COALESCE(created_in_scope, owner_scope_id), COALESCE(sha256, 'id:' || id),
-               (owner_scope_id = ANY($1::text[])) DESC, created_at ASC, id ASC`;
+               (${ownedExpr}) DESC, created_at ASC, id ASC`;
     let pageFilter = "";
     if (cursor) {
       params.push(cursor.createdAt, cursor.id);
