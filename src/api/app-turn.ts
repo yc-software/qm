@@ -366,7 +366,13 @@ export function createTurnMethods(
       const sessionTurn =
         (req.spawned && isSessionTurn(req)) ||
         (sameApprovedMessage && approvedRequest && isSessionTurn(approvedRequest));
-      const origin = withMessageId(storedApproval?.origin ?? req.origin ?? { kind: "direct" }, Boolean(sessionTurn));
+      const sent = storedApproval?.origin ?? req.origin ?? { kind: "direct" };
+      const held = sameApprovedMessage ? approvedRequest?.origin : undefined;
+      const heldId = held && held.kind !== "automation" ? held.id : undefined;
+      const origin = withMessageId(
+        heldId && sent.kind !== "automation" ? { ...sent, id: heldId } : sent,
+        Boolean(sessionTurn),
+      );
 
       const modelAccount =
         req.surfaceOrigin?.audience !== "external" &&

@@ -45,7 +45,7 @@ import { actorAssertionActive } from "../identity/identity-service.ts";
 import type { PublishedApp } from "../deploy/deploy-store.ts";
 import { errMessage, reportFailureAs, swallow, swallowAs } from "../util/errors.ts";
 import { adminSessionUrl } from "../util/admin-links.ts";
-import { isSessionTurn, sessionTurnOrigin, withMessageId } from "../core/turn-origin.ts";
+import { sessionTurnOrigin, withMessageId } from "../core/turn-origin.ts";
 import { loadsScopeContext } from "../resolution/context-filter.ts";
 import {
   openGroupViaSurface,
@@ -956,7 +956,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
             turnRequest = {
               ...base,
               text: signal.text,
-              origin: withMessageId(completed.request.origin, isSessionTurn(base), true),
+              origin: withMessageId(completed.request.origin, false, true),
               async: true,
               idempotencyKey: dedupKey,
             };

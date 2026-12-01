@@ -1434,7 +1434,7 @@ test("orphan replays never carry client tools into the new run", async () => {
   const requestless = `t-client-replay-${crypto.randomUUID()}`;
   const { run: first } = await built.runs.enqueue({
     sessionId: requestless,
-    request: { ...withPageTools(requestless), origin: { kind: "direct", id: "first" } },
+    request: { ...withPageTools(requestless), origin: { kind: "direct", id: "first" }, delegatingRunId: "other" },
   });
   await built.signals.send(first.id, { kind: "steer", text: "carry on", ts: "1712.101" });
   const firstClaim = await built.runs.claimById(first.id, "test-worker", 5_000);
