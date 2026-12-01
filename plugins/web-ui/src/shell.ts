@@ -62,7 +62,15 @@ import { notificationPrompt, onNotificationStateChange, startNotifications } fro
 import { clearAllDrafts, newChatDraftKey, saveDraft, storedDraft } from "./drafts";
 import { FIRE_AND_FORGET } from "./fire-and-forget";
 import { closeQuickFire, openQuickFire, quickFireOpen, quickFireShown, trackQuickFireKey } from "./quick-fire";
-import { deepLinkPath, fileLinkTarget, isPlainLeftClick, parseDeepLink, sessionLinkTarget, UI_BASE } from "./deep-link";
+import {
+  deepLinkPath,
+  fileLinkTarget,
+  hashTarget,
+  isPlainLeftClick,
+  parseDeepLink,
+  sessionLinkTarget,
+  UI_BASE,
+} from "./deep-link";
 import {
   adoptRemoteSplit,
   beginPaneKindDrag,
@@ -117,7 +125,13 @@ import { openChatSearch } from "./search";
 import { openSessionAtMessage, showLinkedSession } from "./open-message";
 import { closeBrowse, openBrowse, sidebarDestinations } from "./browse";
 import { attachTooltip, hideTooltip, tip } from "./tooltip";
-import { clearConnectorNotice, noteConnectorResult, renderConnectors, resetKeychainState } from "./connectors";
+import {
+  clearConnectorNotice,
+  noteConnectorResult,
+  renderConnectors,
+  resetKeychainState,
+  targetKeychainRow,
+} from "./connectors";
 import { openAppById, renderApps } from "./apps-page";
 import { renderMemory, resetMemoryState } from "./memory";
 import { openPinnedApp, pinnedAppTarget, renderPinnedApp } from "./pinned-app";
@@ -243,6 +257,7 @@ function openViewAt(view: View, item: string | null, historyMode: "push" | "repl
   if (view === "webhooks" && item) openWebhookById(item);
   if (view === "skills" && item) openSkillById(item);
   if (view === "personas" && item) openPersonaById(item);
+  if (view === "keychain") targetKeychainRow(item ?? hashTarget(location.hash));
   switchView(view, historyMode);
   if (view === "inbox") routeInboxHistory(item);
 }
