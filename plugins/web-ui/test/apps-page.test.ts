@@ -82,14 +82,14 @@ test("grid cards frame an app's stored thumbnail in a sandboxed frame and keep t
   assert.ok(plain.querySelector(".app-card-fallback svg"));
 
   const search = main.querySelector<HTMLInputElement>(".list-search input")!;
+  const shown = () => [drawn, plain, later].filter((el) => !el.hasAttribute("hidden"));
   search.value = "later";
   search.dispatchEvent(new Event("input", { bubbles: true }));
-  assert.deepEqual([...main.querySelectorAll("iframe")], [laterFrame]);
-  assert.equal(laterFrame.getAttribute("src"), "/api/apps/later/thumbnail?at=6");
+  assert.deepEqual(shown(), [later]);
   search.value = "";
   search.dispatchEvent(new Event("input", { bubbles: true }));
-  assert.equal(card("later").querySelector("iframe"), laterFrame);
-  assert.notEqual(card("drawn").querySelector("iframe"), frame);
+  assert.deepEqual(shown(), [drawn, plain, later]);
+  assert.deepEqual([card("drawn").querySelector("iframe"), card("later").querySelector("iframe")], [frame, laterFrame]);
 
   requests = [];
   const refreshing = renderApps();

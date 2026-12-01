@@ -14414,6 +14414,10 @@ button:disabled .qm-switch {
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
   gap: 16px;
 }
+.app-grid[hidden],
+.app-card[hidden] {
+  display: none;
+}
 .app-card-link {
   display: block;
   color: inherit;

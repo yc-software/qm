@@ -163,11 +163,12 @@ function appThumb(d: AppView): TemplateResult {
   </span>`;
 }
 
-function appCard(d: AppView): TemplateResult {
+function appCard(d: AppView, shown: boolean): TemplateResult {
   const opens = d.status === "running" && d.webUrl;
   return html`
     <div
       class="file-card app-card ${d.status === "archived" ? "unavailable" : ""}"
+      ?hidden=${!shown}
       draggable=${pinnable(d) ? "true" : "false"}
       @dragstart=${(event: DragEvent) => startAppDrag(event, { id: d.id, title: appTitle(d) })}
     >
@@ -251,9 +252,19 @@ function appRow(d: AppView): TemplateResult {
   `;
 }
 
-function appRows(rows: AppView[]): TemplateResult[] {
-  if (appsLayout === "grid") return [html`<div class="file-grid app-grid">${repeat(rows, (d) => d.id, appCard)}</div>`];
-  return rows.map(appRow);
+function appRows(inTab: AppView[], rows: AppView[], none: TemplateResult): TemplateResult[] {
+  if (appsLayout !== "grid" || !inTab.length) return rows.length ? rows.map(appRow) : [none];
+  const matches = new Set(rows);
+  return [
+    html`<div class="file-grid app-grid" ?hidden=${!rows.length}>
+        ${repeat(
+          inTab,
+          (d) => d.id,
+          (d) => appCard(d, matches.has(d)),
+        )}
+      </div>
+      ${rows.length ? nothing : none}`,
+  ];
 }
 
 function drawAppsPage(): void {
@@ -272,12 +283,13 @@ function drawAppsPage(): void {
     viewer,
     sort: "newest",
   });
-  const allForTab = appList.filter((d) => appTab(d, viewer) === selectedAppTab && appInScope(d, appScope));
+  const inTab = filterApps(appList, { tab: selectedAppTab, scope: appScope, query: "", viewer, sort: "newest" });
   let empty = appTabEmptyMessage(selectedAppTab);
   if (!appList.length && appNotices.list) empty = appNotices.list;
   else if (appLoading && appList.length === 0) empty = "Loading apps…";
-  else if (appQuery && allForTab.length) empty = "No apps match your search.";
+  else if (appQuery && inTab.length) empty = "No apps match your search.";
   else if (appScope) empty = "No apps in this context.";
+  const none = html`<div class="empty compact cron-filter-empty">${empty}</div>`;
   const content = appList.length
     ? [
         html`${appTabs()}${
@@ -286,7 +298,7 @@ function drawAppsPage(): void {
                 <div class="status app-list-notice" role="status" aria-live="polite">${appNotices.list}</div>`
             : nothing
         }`,
-        ...(rows.length ? appRows(rows) : [html`<div class="empty compact cron-filter-empty">${empty}</div>`]),
+        ...appRows(inTab, rows, none),
       ]
     : [];
   const scoped = Boolean(scopedSession.active);
