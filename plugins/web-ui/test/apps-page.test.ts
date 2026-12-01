@@ -70,8 +70,9 @@ test("grid cards frame an app's stored thumbnail in a sandboxed frame and keep t
   main.querySelector<HTMLButtonElement>('.list-layout-toggle [aria-label="Grid view"]')!.click();
   localStorage.removeItem("qm.apps.layout");
   const card = (id: string) => [...main.querySelectorAll(".app-card")].find((el) => el.textContent?.includes(id))!;
-  const [drawn, plain] = [card("drawn"), card("plain")];
+  const [drawn, plain, later] = [card("drawn"), card("plain"), card("later")];
   const frame = drawn.querySelector("iframe")!;
+  const laterFrame = later.querySelector("iframe")!;
   assert.equal(frame.getAttribute("sandbox"), "");
   assert.equal(frame.getAttribute("src"), "/api/apps/drawn/thumbnail?at=5");
   assert.equal(drawn.querySelector(".app-card-fallback"), null);
@@ -81,9 +82,12 @@ test("grid cards frame an app's stored thumbnail in a sandboxed frame and keep t
   const search = main.querySelector<HTMLInputElement>(".list-search input")!;
   search.value = "later";
   search.dispatchEvent(new Event("input", { bubbles: true }));
-  const filtered = main.querySelector("iframe")!;
-  assert.equal(filtered.getAttribute("src"), "/api/apps/later/thumbnail?at=6");
-  assert.notEqual(filtered, frame);
+  assert.deepEqual([...main.querySelectorAll("iframe")], [laterFrame]);
+  assert.equal(laterFrame.getAttribute("src"), "/api/apps/later/thumbnail?at=6");
+  search.value = "";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  assert.equal(card("later").querySelector("iframe"), laterFrame);
+  assert.notEqual(card("drawn").querySelector("iframe"), frame);
 });
 
 test("the initial list refresh leaves an opened detail and its loading state untouched", async () => {

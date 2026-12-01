@@ -2,6 +2,7 @@ import { shareButton } from "./share-dialog";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { live } from "lit/directives/live.js";
+import { repeat } from "lit/directives/repeat.js";
 import { AppWindow, Archive, Check, Copy, ExternalLink, Plus, RotateCcw, Trash2, X } from "lucide";
 import { isPinned, onPinsChange, pinButton, pinnedAppsEnabled, startAppDrag } from "./app-pins";
 import { api, withBase } from "./core-bridge";
@@ -256,7 +257,7 @@ function appRow(d: AppView): TemplateResult {
 }
 
 function appRows(rows: AppView[]): TemplateResult[] {
-  if (appsLayout === "grid") return [html`<div class="file-grid app-grid">${rows.map(appCard)}</div>`];
+  if (appsLayout === "grid") return [html`<div class="file-grid app-grid">${repeat(rows, (d) => d.id, appCard)}</div>`];
   return rows.map(appRow);
 }
 
