@@ -75,7 +75,23 @@ describeTwoTenants("per-tenant sandbox shape", (db) => {
         new Set(fake.calls.filter((c) => c.path.includes(`/sprites/${name}`) && c.token).map((c) => c.token));
       assert.deepEqual(tokensFor(ha.id), new Set([moved.spritesToken]));
       assert.deepEqual(tokensFor(hb.id), new Set([FAKE_SPRITES_TOKEN]));
+      await db.owner.q("UPDATE tenants SET settings = $2::jsonb WHERE id = $1", [
+        b,
+        JSON.stringify({ spritesToken: "second-tenant-token", spritesNamePrefix: moved.spritesNamePrefix }),
+      ]);
+      await withTenant(b, () => loadTenantSettings(db.app));
+      const sa = await withTenant(a, () => sandbox.provision(scope, { scratch: { key: "k" } }));
+      const sb = await withTenant(b, () => sandbox.provision(scope, { scratch: { key: "k" } }));
+      assert.equal(sa.id, sb.id);
+      assert.equal(sb.coldStart, true);
+      const sb2 = await withTenant(b, () => sandbox.provision(scope, { scratch: { key: "k" } }));
+      assert.equal(sb2.coldStart, false);
+      await withTenant(b, () => sandbox.teardown(sb2));
+      await withTenant(b, () => sandbox.teardown(sb));
+      await withTenant(a, () => sandbox.teardown(sa));
     } finally {
+      await db.owner.q("UPDATE tenants SET settings = '{}'::jsonb WHERE id = $1", [b]);
+      await withTenant(b, () => loadTenantSettings(db.app));
       fake.cleanup();
     }
   });

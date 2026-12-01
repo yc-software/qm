@@ -46,7 +46,16 @@ describe("user-scoped routes require a portal-verified actor when enforcement is
   const get = (headers: Record<string, string> = {}) => fetch(`${base}/v1/sessions/nope?viewer=U1`, { headers });
 
   it("passes the gate when a valid portal identity matches the requested viewer", async () => {
-    assert.equal((await get({ "x-portal-identity": await token("U1") })).status, 404);
+    const alice = { "x-portal-identity": await token("U1") };
+    assert.equal((await get(alice)).status, 404);
+    assert.equal((await fetch(`${base}/v1/keychain/drops/missing/form`, { headers: alice })).status, 404);
+    const consent = await fetch(`${base}/v1/connectors/oauth/consent/redeem/missing`, {
+      headers: { ...alice, "x-consent-clicker": "U1" },
+    });
+    assert.deepEqual(
+      { status: consent.status, body: await consent.json() },
+      { status: 200, body: { status: "invalid" } },
+    );
   });
 
   it("rejects (401) when no portal identity is forwarded", async () => {

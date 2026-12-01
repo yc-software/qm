@@ -23,7 +23,7 @@ import {
   type SourceAuth,
 } from "../auth/source-auth.ts";
 import { CONTROL_PLANE_AUD, scopeAuthorizationClaims, type CapabilityClaims } from "../auth/capability-token.ts";
-import { bootTenant, claimMatchesTenant } from "../tenants/boot.ts";
+import { bootTenant } from "../tenants/boot.ts";
 import { capabilityToken, identityTenant, requestCapability, withRequestTenant } from "./request-tenant.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { inboundKey, withInboundTenant } from "./inbound-tenant.ts";
@@ -140,7 +140,7 @@ async function verifyCapability(
     sendJson(res, 401, { error: "unauthorized", message: "invalid or expired capability token" });
     return null;
   }
-  if (!claimMatchesTenant(capability.tenant, tenant?.id)) {
+  if (!tenant || capability.tenant !== tenant.id) {
     sendJson(res, 401, { error: "unauthorized", message: "capability token does not belong to this tenant" });
     return null;
   }
@@ -208,6 +208,7 @@ async function gate(
   route: Pick<Route, "auth" | "actor" | "admin" | "allowedInStrict" | "browser" | "tenant"> | undefined,
   params: Record<string, string>,
   tenant: Tenant | undefined,
+  boot: string | undefined,
 ): Promise<GateResult | null> {
   const routeAuth = route?.auth;
   const { deps, secret, auth, requirePortalIdentity, allowUnsignedSourceAuth } = wiring;
@@ -307,7 +308,7 @@ async function gate(
       if (release) res.setHeader("x-qm-release", release);
     } else {
       actor = token && psecret ? await verifyPortalIdentity(token, psecret, Date.now()) : null;
-      if (actor && route?.tenant !== "none" && !claimMatchesTenant(actor.t, tenant?.id)) {
+      if (actor && route?.tenant !== "none" && (actor.t ?? boot) !== tenant?.id) {
         sendJson(res, 401, { error: "unauthorized", message: "portal identity does not belong to this tenant" });
         return null;
       }
@@ -367,7 +368,7 @@ function assertedActorValues(field: string, url: URL, body: unknown): unknown[] 
   return body && typeof body === "object" && Object.hasOwn(body, name) ? [(body as Record<string, unknown>)[name]] : [];
 }
 
-const requestTenants = new WeakMap<IncomingMessage, Tenant>();
+const requestTenants = new WeakMap<IncomingMessage, { tenant?: Tenant; boot?: string }>();
 
 const SCOPE_KEYS = new Set([
   "scope",
@@ -405,7 +406,7 @@ function requestUrl(req: IncomingMessage): URL {
 }
 
 function baseCtx(req: IncomingMessage, res: ServerResponse, wiring: Wiring, url = requestUrl(req)): BaseCtx {
-  const tenant = requestTenants.get(req);
+  const tenant = requestTenants.get(req)?.tenant;
   return {
     req,
     res,
@@ -478,6 +479,7 @@ function buildFastify(wiring: Wiring, server: Server): { fastify: FastifyInstanc
         found?.route,
         found?.params ?? {},
         base.tenant,
+        requestTenants.get(req)?.boot,
       );
       if (!g) return;
       if (found) {
@@ -538,7 +540,8 @@ function buildFastify(wiring: Wiring, server: Server): { fastify: FastifyInstanc
       raw,
       request.routeOptions.config.route,
       request.params as Record<string, string>,
-      requestTenants.get(request.raw),
+      requestTenants.get(request.raw)?.tenant,
+      requestTenants.get(request.raw)?.boot,
     );
     if (!result) {
       reply.hijack();
@@ -626,8 +629,8 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
     if (!res) return void socket.destroy();
     const base: BaseCtx = { ...baseCtx(req, res, wiring, rawUrl(req)), upgrade: { socket, head } };
     await withRequestContext("core", req, res, () =>
-      inRequestTenant(req, res, base, null, async () => {
-        if (await proxyAppSubdomain(base)) return nameRequest(base.method, "/deployment-proxy/websocket");
+      inRequestTenant(req, res, base, null, async (boot) => {
+        if (await proxyAppSubdomain(base, boot)) return nameRequest(base.method, "/deployment-proxy/websocket");
         sendJson(res, 404, { error: "not_found" });
       }),
     );
@@ -642,7 +645,7 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
     }
     const raw = findRoute(rawRoutes, base.method, base.pathname);
     const matched = raw ? null : findRoute(apiRoutes, base.method, base.pathname);
-    await inRequestTenant(req, res, base, raw ?? matched, () => serve(req, res, base, raw, matched));
+    await inRequestTenant(req, res, base, raw ?? matched, (boot) => serve(req, res, base, raw, matched, boot));
   }
 
   async function inRequestTenant(
@@ -650,20 +653,18 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
     res: ServerResponse,
     base: BaseCtx,
     found: Matched<BaseCtx> | Matched<ApiCtx>,
-    then: () => Promise<void>,
+    then: (boot: string | undefined) => Promise<void>,
   ): Promise<void> {
     const route = found?.route;
+    const boot = bootTenant();
     const next = (tenant: Tenant | undefined): Promise<void> => {
-      if (tenant) {
-        requestTenants.set(req, tenant);
-        base.tenant = tenant;
-      }
+      requestTenants.set(req, { tenant, boot });
+      if (tenant) base.tenant = tenant;
       base.url = requestUrl(req);
-      return then();
+      return then(boot);
     };
     const inbound = inboundKey(req, deps, found, base.url);
     const browserSession = usesBrowserSession(req, route);
-    const boot = bootTenant();
     if (inbound)
       return withInboundTenant(app, inbound, next, async () =>
         browserSession
@@ -688,9 +689,10 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
     base: BaseCtx,
     raw: Matched<BaseCtx>,
     matched: Matched<ApiCtx>,
+    boot: string | undefined,
   ): Promise<void> {
     armBodyDeadline(req, deps.requestBodyDeadlineMs ?? 30_000);
-    if (await proxyAppSubdomain(base)) {
+    if (await proxyAppSubdomain(base, boot)) {
       nameRequest(base.method, "/deployment-proxy/*");
       return;
     }

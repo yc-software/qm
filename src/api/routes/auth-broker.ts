@@ -7,7 +7,7 @@ import { externalMemberActive, validEmail } from "../../identity/external-member
 import { isObj, authorizeAdmin, orgScope, audit, activePrincipal } from "./shared.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 import { inTenant } from "../../tenants/claim.ts";
-import { isTenantId, withTenant, type Tenant } from "../../tenants/context.ts";
+import { isTenantId, withTenant } from "../../tenants/context.ts";
 import { tenantAllowsEmail } from "../../tenants/settings.ts";
 import { bootTenant } from "../../tenants/boot.ts";
 import { labelOfAppHost } from "../../tenants/app-handle.ts";
@@ -311,8 +311,7 @@ async function redeemInvitation(ctx: ApiCtx): Promise<void> {
     !isObj(claims) ||
     claims.purpose !== "invite" ||
     claims.org !== orgScope(deps) ||
-    (claims.t !== undefined && !isTenantId(claims.t)) ||
-    (ctx.tenant !== undefined && claims.t !== undefined && claims.t !== ctx.tenant.id) ||
+    !isTenantId(claims.t) ||
     claims.aud !== trimTrailingSlashes(deps.portalUrl) ||
     typeof claims.email !== "string" ||
     typeof claims.iat !== "number" ||
@@ -331,7 +330,7 @@ async function redeemInvitation(ctx: ApiCtx): Promise<void> {
   const inviteId = claims.inviteId;
   const jti = claims.jti;
   const exp = claims.exp;
-  const finish = async (bound: Tenant): Promise<void> => {
+  return inTenant(claims.t, async (bound) => {
     await deps.identity.refresh(true);
     const member = deps.identity.externalMember(email);
     if (
@@ -353,10 +352,7 @@ async function redeemInvitation(ctx: ApiCtx): Promise<void> {
       },
     );
     return sendJson(res, 200, { email, tenant: bound.id });
-  };
-  if (ctx.tenant) return finish(ctx.tenant);
-  if (typeof claims.t === "string") return inTenant(claims.t, finish);
-  return sendJson(res, 400, { error: "invalid_invitation" });
+  });
 }
 
 export const authBrokerRoutes: ReadonlyArray<Route<ApiCtx>> = [
@@ -365,7 +361,7 @@ export const authBrokerRoutes: ReadonlyArray<Route<ApiCtx>> = [
     path: "/v1/auth/invitations/redeem",
     actor: "system",
     auth: "source",
-    tenant: "optional",
+    tenant: "none",
     handle: redeemInvitation,
   },
   {

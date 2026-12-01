@@ -764,6 +764,7 @@ test("invitation redemption requires source authentication before consuming a va
     const baseClaims = {
       purpose: "invite",
       org: ORG,
+      t: tenant.id,
       aud: PORTAL,
       email,
       inviteId,
@@ -784,10 +785,11 @@ test("invitation redemption requires source authentication before consuming a va
     const signed = await post(body);
     assert.equal(signed.status, 200);
     assert.deepEqual(await signed.json(), { email, tenant: tenant.id });
-    assert.equal(
-      (await post(JSON.stringify({ token: await mintSignedPayload({ ...baseClaims, t: "bad" }, SECRET) }))).status,
-      400,
-    );
+    for (const bad of [
+      { ...baseClaims, t: "bad" },
+      { ...baseClaims, t: undefined },
+    ])
+      assert.equal((await post(JSON.stringify({ token: await mintSignedPayload(bad, SECRET) }))).status, 400);
     const reused = await post(body);
     assert.equal(reused.status, 400);
     assert.deepEqual(await reused.json(), { error: "invitation_used" });

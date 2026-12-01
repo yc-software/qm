@@ -10,6 +10,7 @@ import { posixJoin } from "./exec-file-ops.ts";
 import { ephemeralCredLinkScript, type CredentialPathSpec } from "../credentials/resident-paths.ts";
 import { killableScript, killScript } from "./exec-kill.ts";
 import { execFailureDetail } from "./sandbox.ts";
+import { TenantKeyedMap } from "./tenant-sandbox-shape.ts";
 import type { ExecOptions, ExecResult, ProvisionOptions, SandboxHandle, TeardownOptions } from "./sandbox.ts";
 
 const WORKSPACE_BASENAME = "workspace";
@@ -79,9 +80,9 @@ export function createExecSandboxBase(deps: ExecSandboxBaseDeps): ExecSandboxBas
     deps.instanceName ??
     (async (scope: string, scratch: boolean) => sandboxScopeName(scratch ? `${prefix}-scratch` : prefix, scope));
   const provisionQueue = createKeyedQueue<string>();
-  const scopeByName = new Map<string, string>();
-  const scratchKeyByName = new Map<string, string>();
-  const activeScratch = new Map<string, number>();
+  const scopeByName = new TenantKeyedMap<string>();
+  const scratchKeyByName = new TenantKeyedMap<string>();
+  const activeScratch = new TenantKeyedMap<number>();
 
   async function ensureScratch(key: string): Promise<{ name: string; coldStart: boolean }> {
     const name = await instanceName(key, true);

@@ -1265,8 +1265,9 @@ async function inviteLogin(req: IncomingMessage, res: ServerResponse): Promise<v
         ),
       );
     const data = (await r.json()) as { email: string; tenant?: unknown };
-    const tenant = typeof data.tenant === "string" && isTenantId(data.tenant) ? data.tenant : undefined;
-    setAuthenticatedSession(res, data.email, "", false, tenant);
+    if (typeof data.tenant !== "string" || !isTenantId(data.tenant))
+      return sendHtml(res, 503, signInErrorHtml("Sign-in is temporarily unavailable. Please try again."));
+    setAuthenticatedSession(res, data.email, "", false, data.tenant);
     res.writeHead(303, { location: "/", "cache-control": "no-store" });
     res.end();
   } catch {

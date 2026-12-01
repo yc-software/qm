@@ -618,7 +618,7 @@ export const connectorRoutes: ReadonlyArray<Route<ApiCtx>> = [
     method: "GET",
     path: "/v1/connectors/oauth/consent/redeem/:linkId",
     auth: "source",
-    tenant: { by: "consent_link", key: (params) => params.linkId },
+    tenant: { by: "consent_link", key: (params) => params.linkId, signedTenantFirst: true },
     handle: consentRedeem,
   },
   {
