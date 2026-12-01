@@ -335,11 +335,11 @@ test("what a persona holds reaches the turns that wear it, and only its writers 
   ok(await personas.assign(ALICE, (await built.sessions.getByThread(dm.threadRef))!, ada.id));
   assert.deepEqual(await reads(), [true, true]);
   const onBox = {
-    command: 'test -n "$AGENT_CREDENTIAL_TOKEN" && echo lent',
+    command: 'test -n "$AGENT_CREDENTIAL_TOKEN" && echo "lent to ${AGENT_API_URL%%:*}"',
     credentials: ["ada-search"],
     sandboxId: box.id,
   };
-  assert.equal(await say(ALICE, dm, `!execute ${JSON.stringify(onBox)}`), "lent");
+  assert.equal(await say(ALICE, dm, `!execute ${JSON.stringify(onBox)}`), "lent to https");
 });
 
 test("a webhook a persona holds fires wearing the persona", async () => {

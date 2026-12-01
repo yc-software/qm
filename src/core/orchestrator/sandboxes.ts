@@ -298,6 +298,7 @@ async function openResource(
 ): Promise<SandboxHandle> {
   const { deps, connectorEnv, egressTokenForTurn, egressTokenForPolicy } = t.ctx;
   const { pool, writableScopeId, accessResource, holdResource, notePersonUse, prepareTurnFiles } = t;
+  const address = connectorEnv.AGENT_API_URL;
   const access = typeof input === "string" ? await accessResource(input) : input;
   const { resource, crossScope, egress, credentialScopeId } = access;
   const key = `sandbox:${resource.id}`;
@@ -316,7 +317,7 @@ async function openResource(
       const egressToken = crossScope ? await egressTokenForPolicy(egress) : egressTokenForTurn;
       const handle = await deps.sandbox.provision(crossScope ? resource.ownerScopeId : writableScopeId, {
         sandboxId: resource.id,
-        ...(!crossScope ? { env: connectorEnv } : {}),
+        ...(!crossScope ? { env: connectorEnv } : address ? { env: { AGENT_API_URL: address } } : {}),
         egress,
         ...(egressToken ? { egressToken } : {}),
       });

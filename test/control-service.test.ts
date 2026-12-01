@@ -1206,6 +1206,7 @@ test("a persona's writers give it a webhook and a file; its readers get them and
   assert.deepEqual(await listed("U2"), [made.webhook.id, other.webhook.id].sort());
   assert.equal(roleCalls, 1);
   assert.deepEqual(await listed("U3"), []);
+  assert.equal(roleCalls, 2);
   assert.ok((await control.disableWebhook(made.webhook.id, person("U2"))).ok);
 
   const { artifact: file } = await built.files.put({
