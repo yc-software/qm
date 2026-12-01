@@ -45,7 +45,7 @@ import { actorAssertionActive } from "../identity/identity-service.ts";
 import type { PublishedApp } from "../deploy/deploy-store.ts";
 import { errMessage, reportFailureAs, swallow, swallowAs } from "../util/errors.ts";
 import { adminSessionUrl } from "../util/admin-links.ts";
-import { sessionTurnOrigin } from "../core/turn-origin.ts";
+import { isSessionTurn, sessionTurnOrigin, withMessageId } from "../core/turn-origin.ts";
 import { loadsScopeContext } from "../resolution/context-filter.ts";
 import {
   openGroupViaSurface,
@@ -882,7 +882,11 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     if (!matched || "mismatch" in matched) return matched;
     return resolveSteerOutcome(matched.runId, { dedupeKey });
   }
-  async function steerRun(run: Run, signal: RunSignal, queuedRunId?: string): Promise<SteerResult> {
+  async function steerRun(run: Run, sent: RunSignal, queuedRunId?: string): Promise<SteerResult> {
+    const request = sent.request;
+    const signal = request?.origin
+      ? { ...sent, request: { ...request, origin: withMessageId(request.origin, isSessionTurn(request)) } }
+      : sent;
     const signalId = queuedRunId
       ? await deps.runs.steerQueued(queuedRunId, run.id, signal, deps.signals!)
       : await deps.signals!.send(run.id, signal);
@@ -953,7 +957,13 @@ export function createAppHelpers(deps: AppDeps, app: App) {
               envelopeWrapped: _wrapped,
               ...base
             } = replayableRequest(completed.request);
-            turnRequest = { ...base, text: signal.text, async: true, idempotencyKey: dedupKey };
+            turnRequest = {
+              ...base,
+              text: signal.text,
+              origin: withMessageId(completed.request.origin, false, true),
+              async: true,
+              idempotencyKey: dedupKey,
+            };
           }
           if (turnRequest) {
             let replayed = await app.turn(turnRequest, { signalDedupKey: dedupKey });
