@@ -1921,6 +1921,39 @@ test("a message sent from a different app than the session's first one says wher
   assert.doesNotMatch(browserAgain.environment, /Sent from a web browser\.|Changed since the system prompt/);
 });
 
+test("consecutive automated resumes keep stored surface, gateway context, and cron destinations", async () => {
+  const { orchestrator, sessions } = buildOrchestrator({});
+  const conversation = { kind: "channel" as const, threadRef: "C_R4:1", channelRef: "C_R4", audience: [actor] };
+  const gatewayContext = { location: "#ops", botHandle: "@qmbot", hostIds: { channel: "C_R4", thread_ts: "1" } };
+  const deliveryCandidates = [
+    { target: "C_R4:1", label: "this thread" },
+    { target: "C_R4", label: "#ops (the whole channel)" },
+  ];
+  const run = async (overrides: Partial<OrchestratorInput>) => {
+    const res = await orchestrator.handleTurn({
+      surface: "slack",
+      actor,
+      conversation,
+      text: "!sysprompt",
+      origin: { kind: "human" },
+      ...overrides,
+    });
+    const [system, env = ""] = (res.reply ?? "").split("\n\n<environment>");
+    return { system: system!, env };
+  };
+  const t1 = await run({ gatewayContext, deliveryTarget: "C_R4:1", deliveryCandidates });
+  assert.match(t1.system, /#ops/);
+  assert.match(t1.system, /Where scheduled tasks post/);
+  const r1 = await run({ surface: "keychain-ask", origin: { kind: "automation", fire: true } });
+  const r2 = await run({ surface: "approval", origin: { kind: "automation", fire: true } });
+  const t4 = await run({ gatewayContext, deliveryTarget: "C_R4:1", deliveryCandidates });
+  assert.equal(r1.system, t1.system);
+  assert.equal(r2.system, t1.system);
+  assert.equal(t4.system, t1.system);
+  assert.doesNotMatch(r2.system, /type.*approval|Approval conversation/i);
+  assert.equal((await sessions.getByThread("C_R4:1"))?.spawnMeta?.gatewayContext?.location, "#ops");
+});
+
 test("every turn declares the desktop tool, whichever app or trigger sent it", async (t) => {
   const requests = recordRequests(t);
   const gateway = { url: "https://gateway.test", apiKey: "k", apiKeyHeader: "api-key", actorKey: "test-actor-key" };

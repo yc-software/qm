@@ -195,6 +195,7 @@ export function sessionContextOf(input: OrchestratorInput): SpawnMeta {
     origin,
     ...(input.surfaceTools ? { surfaceTools: true } : {}),
     ...(input.liveReplies ? { liveReplies: true } : {}),
+    ...(input.gatewayContext ? { gatewayContext: input.gatewayContext } : {}),
     ...(input.deliveryCandidates ? { deliveryCandidates: input.deliveryCandidates } : {}),
     ...(input.surfaceOrigin?.audience === "external" ? { surfaceOrigin: input.surfaceOrigin } : {}),
     ...(input.scopeVersion ? { scopeVersion: input.scopeVersion } : {}),
