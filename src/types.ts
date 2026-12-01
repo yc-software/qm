@@ -312,6 +312,7 @@ export interface Delivery {
 
 export interface EgressPolicy {
   allowedHosts: string[];
+  denyAll?: boolean;
   denyPrivateNetworks?: boolean;
   privateNetworkAllowedHosts?: string[];
   deniedHosts?: string[];

@@ -108,6 +108,7 @@ export interface PublishInput {
   rollbackTo?: number;
   alwaysOn?: boolean;
   embedAncestors?: string[];
+  thumbnail?: string;
   public?: boolean;
   share?: Array<{ scope: ScopeId; permission: Permission }>;
   sandboxId?: string;
@@ -262,7 +263,7 @@ export interface ToolContext extends SurfaceToolDeps {
   history(q: string, limit?: number): Promise<string[]>;
   historyOpen(seq: number): Promise<string | null>;
   callMcpTool(name: string, args: Record<string, unknown>, approval?: string): Promise<string>;
-  lookupBrain(brain: string, tool: string, args: Record<string, unknown>): Promise<string>;
+  lookupBrain(brain: string, tool: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>;
   mcpToolNeedsApproval(name: string, args: Record<string, unknown>): Promise<boolean>;
   awaitClientResult(
     callId: string,
@@ -1136,6 +1137,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         ...(input.rollbackTo !== undefined ? { rollbackTo: input.rollbackTo } : {}),
         ...(input.alwaysOn !== undefined ? { alwaysOn: input.alwaysOn } : {}),
         ...(input.embedAncestors !== undefined ? { embedAncestors: input.embedAncestors } : {}),
+        ...(input.thumbnail !== undefined ? { thumbnail: input.thumbnail } : {}),
       });
       const ref = d.name ?? d.id;
       const grantees = await deps.deploy.appGrantees(d.id);
@@ -1259,7 +1261,12 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       });
     },
 
-    async lookupBrain(brain: string, tool: string, args: Record<string, unknown>): Promise<string> {
+    async lookupBrain(
+      brain: string,
+      tool: string,
+      args: Record<string, unknown>,
+      signal?: AbortSignal,
+    ): Promise<string> {
       if (!memory?.lookup || !deps.memoryScopeId || !deps.memoryAccess?.read.includes(deps.memoryScopeId))
         throw brainRefused("No brain is connected to this conversation.");
       return lookupText(
@@ -1268,7 +1275,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
           providerRef(brain, tool),
           args,
           turnAuthority(deps.createdBy, deps.memoryAccess, deps.personAuthority),
-          deps.audienceScopeId ? { audienceScopeId: deps.audienceScopeId } : {},
+          { ...(deps.audienceScopeId ? { audienceScopeId: deps.audienceScopeId } : {}), ...(signal ? { signal } : {}) },
         ),
       );
     },

@@ -6532,6 +6532,15 @@ a.connector-widget:focus-visible {
   background: var(--secondary);
   font-size: var(--font-13);
 }
+.action-notice:has(> .btn) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.action-notice > .btn {
+  flex: none;
+}
 .project-list {
   width: min(960px, 100%);
   margin: 0 auto;
@@ -14414,6 +14423,10 @@ button:disabled .qm-switch {
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
   gap: 16px;
 }
+.app-grid[hidden],
+.app-card[hidden] {
+  display: none;
+}
 .app-card-link {
   display: block;
   color: inherit;
@@ -14421,7 +14434,6 @@ button:disabled .qm-switch {
 .app-card-thumb {
   position: relative;
   display: block;
-  aspect-ratio: 16 / 11;
   padding: 18px 18px 0;
   box-sizing: border-box;
   background: var(--muted);
@@ -14431,7 +14443,8 @@ button:disabled .qm-switch {
   position: relative;
   display: block;
   width: 100%;
-  height: calc(100% + 8px);
+  aspect-ratio: 360 / 220;
+  container-type: inline-size;
   border-radius: 7px 7px 0 0;
   background: var(--background);
   box-shadow:
@@ -14439,23 +14452,26 @@ button:disabled .qm-switch {
     0 2px 4px rgb(0 0 0 / 0.04),
     0 10px 24px rgb(0 0 0 / 0.08);
   overflow: hidden;
-  transition: transform 160ms ease;
 }
 :root.dark .app-card-screen {
   box-shadow:
     0 0 0 1px rgb(255 255 255 / 0.06),
     0 10px 24px rgb(0 0 0 / 0.35);
 }
-.app-card:hover .app-card-screen {
-  transform: translateY(-2px);
+.app-card:has(.app-card-link[href]):hover {
+  border-color: var(--muted-foreground);
 }
-.app-card-screen img {
+.app-card-screen iframe {
   position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: top center;
+  top: 0;
+  left: 0;
+  width: 360px;
+  height: 220px;
+  border: 0;
+  background: #fff;
+  transform-origin: 0 0;
+  transform: scale(tan(atan2(100cqw, 360px)));
+  pointer-events: none;
 }
 .app-card-fallback {
   position: absolute;
