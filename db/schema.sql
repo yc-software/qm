@@ -5503,3 +5503,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0004-o
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0005-participants-pinned-or-archived', 'ca0fd49fe2102bba61255c784738e75df10c4de5860cdc7d7db774a21272d47e');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0006-deployment-thumbnails', '8e5b6c841575bf3f7af210e309d10be0e11f203e247511e8175181b1699e7a94');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0007-run-signal-replay-outcome', '5d1b2e5b746340169af76adb0189b25d40f137792580d23b016ae8f7241634ba');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0008-persona-slack-app-id-from-bot-token', '5a6e509958684fb854c920b8aae95b2f7dc8b402bee04fb1c2fc7208fd88db86');
