@@ -164,11 +164,10 @@ export function channelSurfaceUrl(webUiPublicUrl: string | undefined, channelId:
   return scopeSurfaceUrl(webUiPublicUrl, `channel:${channelId}`);
 }
 
-export function channelWelcomeMessage(surfaceUrl: string | undefined): string {
-  if (!surfaceUrl) {
-    return "QM here, ready to assist.";
-  }
-  return `QM here, ready to assist. Access my data and channel settings <${surfaceUrl}|here>.`;
+export function channelWelcomeMessage(agentLabel: string | undefined, surfaceUrl: string | undefined): string {
+  const greeting = `${agentLabel?.trim() || "QM"} here, ready to assist.`;
+  if (!surfaceUrl) return greeting;
+  return `${greeting} Access my data and channel settings <${surfaceUrl}|here>.`;
 }
 
 export function surfaceHeaderText(facts: { modelName?: string }, projectUrl: string | undefined): string | undefined {
@@ -319,6 +318,7 @@ export async function onBotJoinedChannel(opts: {
   joinerUserId: string | undefined;
   botUserId: string;
   webUiPublicUrl: string | undefined;
+  agentLabel?: (channel: string) => Promise<string | undefined>;
   syncDirectory: () => Promise<void>;
   ensureHeader?: (channel: string) => void;
 }): Promise<void> {
@@ -328,8 +328,9 @@ export async function onBotJoinedChannel(opts: {
   try {
     const info = (await client.conversations.info({ channel })).channel;
     if (!isExternallyShared(info)) {
+      const agentLabel = await opts.agentLabel?.(channel).catch(swallowAs("slack: welcome agent label", undefined));
       await client.chat.postMessage(
-        slackReplyArgs(channel, channelWelcomeMessage(surfaceUrl), undefined, { unfurlLinks: false }),
+        slackReplyArgs(channel, channelWelcomeMessage(agentLabel, surfaceUrl), undefined, { unfurlLinks: false }),
       );
       ensureHeader?.(channel);
     }

@@ -442,6 +442,7 @@ export async function startSlackPlugin(
     ...(allowActor ? { allowActor } : {}),
     ...(denyResponder ? { denyResponder } : {}),
     ...(cfg.webUiPublicUrl ? { webUiPublicUrl: cfg.webUiPublicUrl } : {}),
+    agentLabel: async (channel: string) => (await core.surfaceHeaderFacts(`channel:${channel}`)).agentLabel,
     ...(!cfg.externalAccess
       ? { backfillHistory: (client: unknown, channel: string) => readHistory(client, channel) }
       : {}),

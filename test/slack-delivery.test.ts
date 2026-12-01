@@ -302,13 +302,13 @@ test("channelSurfaceUrl builds the project deep link and degrades when unset", (
 
 test("channelWelcomeMessage includes the link when present, omits it cleanly when not", () => {
   const url = channelSurfaceUrl(WEB_BASE, "C1")!;
-  assert.ok(channelWelcomeMessage(url).includes(url));
-  const linkless = channelWelcomeMessage(undefined);
+  assert.ok(channelWelcomeMessage(undefined, url).includes(url));
+  const linkless = channelWelcomeMessage(undefined, undefined);
   assert.ok(!linkless.includes("http"));
   assert.ok(linkless.length > 0);
 });
 
-test("onBotJoinedChannel: posts welcome with the deep link and asks the ensurer to pin the header", async () => {
+test("onBotJoinedChannel: posts welcome under the agent label with the deep link and asks the ensurer to pin the header", async () => {
   const { client, calls } = fakeJoinClient();
   let synced = 0;
   const ensured: string[] = [];
@@ -318,6 +318,7 @@ test("onBotJoinedChannel: posts welcome with the deep link and asks the ensurer 
     joinerUserId: BOT,
     botUserId: BOT,
     webUiPublicUrl: WEB_BASE,
+    agentLabel: async () => "Scout",
     syncDirectory: async () => {
       synced++;
     },
@@ -326,6 +327,7 @@ test("onBotJoinedChannel: posts welcome with the deep link and asks the ensurer 
   const expectedUrl = `${WEB_BASE}/projects/channel/C123`;
   assert.equal(calls.posted.length, 1);
   assert.equal(calls.posted[0]!.channel, "C123");
+  assert.ok(calls.posted[0]!.text.startsWith("Scout here, ready to assist."));
   assert.ok(calls.posted[0]!.text.includes(expectedUrl), "welcome message must contain the channel surface deep link");
   assert.deepEqual(ensured, ["C123"], "the pinned header is the ensurer's to post, not join's");
   assert.equal(synced, 1, "directory sync must run on bot join");
