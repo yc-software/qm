@@ -9,7 +9,7 @@ import { api, withBase } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
 import { copyText, relTime } from "./ui";
 import { icon } from "./icons";
-import { listBackLink, listPageTpl } from "./list-page";
+import { listBackLink, listDivider, listPageTpl } from "./list-page";
 import { contextsState, ensureContexts, scopeChip } from "./contexts";
 import { scopedSession, scopedViewTopbar } from "./session-scope";
 import { appState } from "./shell";
@@ -285,10 +285,12 @@ function drawAppsPage(): void {
   else if (appScope) empty = "No apps in this context.";
   const content = appList.length
     ? [
-        appTabs(),
-        ...(appNotices.list
-          ? [html`<div class="status app-list-notice" role="status" aria-live="polite">${appNotices.list}</div>`]
-          : []),
+        html`${appTabs()}${
+          appNotices.list
+            ? html`${listDivider}
+                <div class="status app-list-notice" role="status" aria-live="polite">${appNotices.list}</div>`
+            : nothing
+        }`,
         ...(rows.length ? appRows(rows) : [html`<div class="empty compact cron-filter-empty">${empty}</div>`]),
       ]
     : [];

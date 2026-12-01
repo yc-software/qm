@@ -3,13 +3,15 @@ import test, { after, beforeEach } from "node:test";
 import { browserEnv } from "./browser-env.ts";
 import type { AppView } from "../src/app-view.ts";
 
-let requests: Array<{ path: string; resolve: (body: unknown) => void }> = [];
+let requests: Array<{ path: string; resolve: (body: unknown, status?: number) => void }> = [];
 const { vite, close } = await browserEnv({
   dom: { url: "http://localhost/apps" },
   fetch: (input) => {
     const path = String(input);
     if (path === "/api/contexts") return Promise.resolve(Response.json({ contexts: [] }));
-    return new Promise<Response>((resolve) => requests.push({ path, resolve: (body) => resolve(Response.json(body)) }));
+    return new Promise<Response>((resolve) =>
+      requests.push({ path, resolve: (body, status) => resolve(Response.json(body, { status })) }),
+    );
   },
 });
 after(close);
@@ -88,6 +90,14 @@ test("grid cards frame an app's stored thumbnail in a sandboxed frame and keep t
   search.dispatchEvent(new Event("input", { bubbles: true }));
   assert.equal(card("later").querySelector("iframe"), laterFrame);
   assert.notEqual(card("drawn").querySelector("iframe"), frame);
+
+  requests = [];
+  const refreshing = renderApps();
+  await settle();
+  request("/api/apps").resolve({ message: "core is restarting" }, 503);
+  await refreshing;
+  assert.equal(main.querySelector(".app-list-notice")?.textContent, "core is restarting");
+  assert.equal(card("later").querySelector("iframe"), laterFrame);
 });
 
 test("the initial list refresh leaves an opened detail and its loading state untouched", async () => {
