@@ -767,9 +767,8 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       const home = await personaOwner(app, capability, req.persona ?? null, false, "webhook");
       if (typeof home === "object") return home;
       const shown = { ...req, verification: { ...req.verification, secret: "***" } };
-      if (
-        !(await signOff({ summary: `Register webhook "${req.title}"`, key: `webhook:${JSON.stringify(req)}`, shown }))
-      )
+      const summary = `Register webhook "${req.title}"${home ? ` for ${home}` : ""}`;
+      if (!(await signOff({ summary, key: `webhook:${JSON.stringify(req)}`, shown })))
         return { ok: false, code: "approval_required", message: SIGN_OFF_PENDING };
       const input: CreateWebhookInput = {
         ...(req.title !== undefined ? { title: req.title } : {}),

@@ -324,7 +324,8 @@ test("what a persona holds reaches the turns that wear it, and only its writers 
   ok(await personas.setAccess(ALICE, ada.id, [ownerOf(ALICE), { scopeId: scopeId("personal", BOB), role: "read" }]));
   const backend = await built.sandboxResources.defaultBackend();
   await assert.rejects(built.sandboxResources.create(BOB, home, backend), /permission/);
-  assert.equal((await built.sandboxResources.create(ALICE, home, backend)).ownerScopeId, home);
+  const box = await built.sandboxResources.create(ALICE, home, backend);
+  assert.equal(box.ownerScopeId, home);
   const dm = { kind: "dm" as const, threadRef: "dm:U_ALICE:org-cred" };
   const reads = async () => [
     (await sysprompt(ALICE, dm)).reply.includes("ada-search"),
@@ -333,6 +334,12 @@ test("what a persona holds reaches the turns that wear it, and only its writers 
   assert.deepEqual(await reads(), [false, false]);
   ok(await personas.assign(ALICE, (await built.sessions.getByThread(dm.threadRef))!, ada.id));
   assert.deepEqual(await reads(), [true, true]);
+  const onBox = {
+    command: 'test -n "$AGENT_CREDENTIAL_TOKEN" && echo lent',
+    credentials: ["ada-search"],
+    sandboxId: box.id,
+  };
+  assert.equal(await say(ALICE, dm, `!execute ${JSON.stringify(onBox)}`), "lent");
 });
 
 test("a webhook a persona holds fires wearing the persona", async () => {

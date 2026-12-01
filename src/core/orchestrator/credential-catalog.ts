@@ -44,11 +44,12 @@ export interface CredentialCatalogTurn {
     Array<Awaited<ReturnType<Keychain["grantsForScope"]>>[number] & { grantScope: ScopeId }>
   >;
   serviceAllowed: (slug: string) => boolean;
-  aclGrantedServiceCredSlugs: () => Promise<Set<string>>;
-  grantedServiceCredSlugs: (records: readonly PublicServiceCredential[]) => Promise<Set<string>>;
+  aclGrantedServiceCredSlugs: () => Promise<ServiceCredGrants>;
+  grantedServiceCredSlugs: (records: readonly PublicServiceCredential[]) => Promise<ServiceCredGrants>;
   orgWideAudience: boolean;
 }
 
+type ServiceCredGrants = Map<string, ScopeId | undefined>;
 export type CredentialCatalog = Awaited<ReturnType<typeof createCredentialCatalog>>;
 export type AddCredential = CredentialCatalog["addCredentialToCatalog"];
 
@@ -286,7 +287,7 @@ export async function registerServiceCredentials(
   capability: { scopeAttestation: Omit<CapabilityClaims, "exp">; sandboxTokenExpiry: number },
   addCredential: AddCredential,
   requestedHandles: readonly string[],
-  current?: { records: PublicServiceCredential[]; granted: Set<string> },
+  current?: { records: PublicServiceCredential[]; granted: ServiceCredGrants },
 ): Promise<(() => Promise<string>) | undefined> {
   const {
     deps,
@@ -358,11 +359,14 @@ export async function registerServiceCredentials(
       );
     })());
   for (const credential of available) {
+    const grantScope = granted.get(credential.slug);
+    const lent = grantScope ? { grantScope } : {};
     if (credential.delivery === "env") {
       if ((!internalAudience && !external) || !credential.envKey) continue;
       addCredential(
         {
           handle: credential.slug,
+          ...lent,
           resolve: async () => {
             await authorizeServiceCredential(credential.slug);
             const current = await deps.serviceCreds!.getServiceCredentialSecret(resolution.orgScopeId, credential.slug);
@@ -386,6 +390,7 @@ export async function registerServiceCredentials(
       addCredential(
         {
           handle: credential.slug,
+          ...lent,
           scratchOnly: false,
           resolve: async () => ({ env: [{ key: "AGENT_CREDENTIAL_TOKEN", value: await resolveBrokerToken() }] }),
         },
@@ -467,27 +472,32 @@ export async function loadServiceCredentialGrants(turn: {
     ...entitledScopes(false)(...member),
     ...(resolution.personaScopeId ? [resolution.personaScopeId] : []),
   ];
-  const aclGrantedServiceCredSlugs = async (): Promise<Set<string>> =>
-    new Set(
-      (
-        await deps.acl.grantsOfKind(
-          tenant,
-          "service-cred",
-          conversation.audience,
-          scopeId,
-          resolution.orgScopeId,
-          entitled,
-        )
-      ).map((g) => parseRef(g.ref).id),
-    );
+  const aclGrantedServiceCredSlugs = async (): Promise<ServiceCredGrants> => {
+    const granted: ServiceCredGrants = new Map();
+    for (const g of await deps.acl.grantsOfKind(
+      tenant,
+      "service-cred",
+      conversation.audience,
+      scopeId,
+      resolution.orgScopeId,
+      entitled,
+    )) {
+      const slug = parseRef(g.ref).id;
+      const worn = g.granteeScopeId === resolution.personaScopeId ? g.granteeScopeId : undefined;
+      granted.set(slug, granted.get(slug) ?? worn);
+    }
+    return granted;
+  };
   const orgWideAudience = entitledOrgWide(conversation.audience, scopeId, resolution.orgScopeId);
-  const grantedServiceCredSlugs = async (records: readonly PublicServiceCredential[]): Promise<Set<string>> => {
+  const grantedServiceCredSlugs = async (records: readonly PublicServiceCredential[]): Promise<ServiceCredGrants> => {
     const granted = await aclGrantedServiceCredSlugs();
-    if (orgWideAudience) for (const record of records) if (record.source === "deployment") granted.add(record.slug);
+    if (orgWideAudience)
+      for (const record of records)
+        if (record.source === "deployment") granted.set(record.slug, granted.get(record.slug));
     return granted;
   };
   const serviceCredRecords: PublicServiceCredential[] = orgServiceCreds.filter((record) => serviceAllowed(record.slug));
-  let grantedCredSlugs = new Set<string>();
+  let grantedCredSlugs: ServiceCredGrants = new Map();
   if (serviceCredRecords.length > 0) grantedCredSlugs = await grantedServiceCredSlugs(serviceCredRecords);
   const appConnections = serviceCredRecords.some(
     (cred) => isBackendCredential(cred) && cred.enabled && cred.hasSecret && grantedCredSlugs.has(cred.slug),
