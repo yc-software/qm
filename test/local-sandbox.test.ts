@@ -1,7 +1,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -370,4 +370,21 @@ test("deployment-layer tool files install with declared mode and update when the
   assert.deepEqual([statSync(tool).mode & 0o777, statSync(lib).mode & 0o777], [0o755, 0o644]);
   files = [{ to: tool, mode: "0755", content: "#!/bin/sh\necho v2\n" }];
   assert.equal((await sb.run(await sb.provision(scope), tool)).stdout.trim(), "v2");
+});
+
+test("profile advertises extraTools, persistent provisions link credentialPaths, and scratch skips cred links", async () => {
+  const extraTools = ["gcloud (layer)", "acme"];
+  const credHome = join(tmp, "cred-home");
+  const scratchHome = join(tmp, "scratch-home");
+  const creds = [{ path: ".config/demo/token", kind: "file" as const }];
+  const fake = installFakeDocker(daemonPort);
+  const sb = makeSandbox(fake, { homeDir: credHome, extraTools, credentialPaths: creds });
+  assert.ok(sb.profile.spec?.tools?.includes("acme"));
+  assert.equal(sb.profile.spec?.notInstalled?.includes("gcloud"), false);
+  await sb.provision(scopeId("personal", "U-cred-paths"));
+  assert.equal(lstatSync(join(credHome, ".config/demo/token")).isSymbolicLink(), true);
+  const scratchSb = makeSandbox(fake, { homeDir: scratchHome, credentialPaths: creds });
+  await scratchSb.provision(scopeId("personal", "U-scratch-creds"), { scratch: { key: "no-creds" } });
+  assert.equal(existsSync(join(scratchHome, ".config/demo/token")), false);
+  assert.equal(existsSync(join(scratchHome, ".aws")), false);
 });

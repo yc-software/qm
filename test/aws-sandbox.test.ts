@@ -1,8 +1,5 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { createAwsSandbox } from "../src/sandbox/aws-sandbox.ts";
 import { supportsBlobStaging, supportsProcessSessions } from "../src/sandbox/sandbox.ts";
 import { sleep } from "../src/util/async.ts";
@@ -370,29 +367,4 @@ test("a computer's chosen image is the microVM image, without the default image'
     [true, undefined],
     [false, "3"],
   ]);
-});
-
-test("deployment-layer tool files install and update when the layer changes", async (t) => {
-  const fake = installFakeMicrovm();
-  const dir = mkdtempSync(`${tmpdir()}/aws-layer-`);
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const tool = `${dir}/bin/demo-tool`;
-  let files = [{ to: tool, mode: "0755", content: "#!/bin/sh\necho v1\n" }];
-  const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
-    const p = new URL(String(url)).pathname;
-    if (p !== "/exec" && p !== "/write") return fake.fetchImpl(url, init);
-    const b = JSON.parse(String(init?.body)) as Record<string, string>;
-    if (p === "/write") {
-      writeFileSync(b.path!, Buffer.from(b.b64!, "base64"));
-      return Response.json({ ok: true });
-    }
-    const c = b.cmd!.replaceAll("/root", dir).replaceAll("/tmp/agent-creds", `${dir}/c`);
-    const { stdout, stderr, status } = spawnSync("/bin/sh", ["-c", c], { encoding: "utf8" });
-    return Response.json({ stdout, stderr, code: status ?? 1, timedOut: false });
-  }) as typeof fetch;
-  const sb = makeSandbox(fake, { fetchImpl, layerToolFiles: () => files });
-  const scope = scopeId("personal", "U-layer-tools");
-  assert.equal((await sb.run(await sb.provision(scope), tool)).stdout.trim(), "v1");
-  files = [{ to: tool, mode: "0755", content: "#!/bin/sh\necho v2\n" }];
-  assert.equal((await sb.run(await sb.provision(scope), tool)).stdout.trim(), "v2");
 });

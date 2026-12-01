@@ -144,3 +144,11 @@ test("a timed-out combined preparation fails without writing deployment tools", 
   await assert.rejects(createLayerToolInstaller(() => FILES)(io, "sleep 100"), /provision prep failed/);
   assert.equal(io.writes.length, 0);
 });
+
+test("silent timeouts and silent exits preserve execFailureDetail diagnostics", async () => {
+  const io = fakeIo({ probe: 0 });
+  io.exec = async () => ({ code: 1, stdout: "", stderr: "", timedOut: true });
+  await assert.rejects(createLayerToolInstaller(() => FILES)(io, "sleep 100"), /timed out after 60s with no output/);
+  io.exec = async () => ({ code: 125, stdout: "", stderr: "", timedOut: false });
+  await assert.rejects(createLayerToolInstaller(() => FILES)(io, "false"), /exit 125 with no output/);
+});

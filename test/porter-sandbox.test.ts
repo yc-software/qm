@@ -301,11 +301,3 @@ test("a computer's chosen image is used for its bodies, including after a restar
   await s.provision(scopeId("personal", "other"));
   assert.deepEqual(images, ["toolchain:1", "toolchain:1", "qm-base:1"]);
 });
-
-test("deployment-layer tool files install and update when the layer changes", async () => {
-  let files = [{ to: "/tmp/layer-bin/demo-tool", mode: "0755", content: "#!/bin/sh\necho v1\n" }];
-  const s = make({ layerToolFiles: () => files });
-  assert.equal((await s.run(await s.provision(scope), "/tmp/layer-bin/demo-tool")).stdout.trim(), "v1");
-  files = [{ to: "/tmp/layer-bin/demo-tool", mode: "0755", content: "#!/bin/sh\necho v2\n" }];
-  assert.equal((await s.run(await s.provision(scope), "/tmp/layer-bin/demo-tool")).stdout.trim(), "v2");
-});

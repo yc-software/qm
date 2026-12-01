@@ -1,4 +1,4 @@
-import { cleanupFailedProvision } from "./sandbox.ts";
+import { cleanupFailedProvision, visibleNotInstalled, visibleTools } from "./sandbox.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { orgId as configOrgId } from "../config.ts";
 import { arch } from "node:os";
@@ -11,8 +11,11 @@ import { nonInteractiveShellPrefix } from "./sandbox-env.ts";
 import { createExecProcessSessions, type ExecProcessIo } from "./exec-process-session.ts";
 import { createExecExport, createExecFileOps, posixJoin } from "./exec-file-ops.ts";
 import { dockerContainerNetworks, ensureDockerNetwork, spawnDockerExec, type DockerExec } from "./docker-exec.ts";
-import { ephemeralCredLinkScript } from "../credentials/resident-paths.ts";
-import { ephemeralCredLinkPaths } from "../credentials/resident-paths.ts";
+import {
+  ephemeralCredLinkPaths,
+  ephemeralCredLinkScript,
+  type CredentialPathSpec,
+} from "../credentials/resident-paths.ts";
 import { hashId, shortHash } from "../util/crypto.ts";
 import { sandboxTenant } from "./tenant-sandbox-shape.ts";
 import type { LayerInstallFile } from "../deployment/load-layer.ts";
@@ -49,6 +52,8 @@ export interface LocalSandboxOptions {
   repoRoot?: string;
   dockerExec?: DockerExec;
   fetchImpl?: typeof fetch;
+  extraTools?: string[];
+  credentialPaths?: CredentialPathSpec[];
   layerToolFiles?: () => readonly LayerInstallFile[];
   onError?: (e: { category: string; code: string; message: string; scopeLabel?: string }) => void;
 }
@@ -379,8 +384,23 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
     spec: {
       os: `Debian 12 (bookworm), glibc — local Docker container on a ${arch()} host`,
       runtimes: ["Node 24", "Python 3 (venv on PATH — `pip install` just works)"],
-      tools: ["git", "curl", "wget", "jq", "unzip", "gnupg", "python3", "gh", "aws (CLI v2)"],
-      notInstalled: ["gcloud", "kubectl", "flyctl", "glab"],
+      get tools() {
+        return visibleTools([
+          "git",
+          "curl",
+          "wget",
+          "jq",
+          "unzip",
+          "gnupg",
+          "python3",
+          "gh",
+          "aws (CLI v2)",
+          ...(opts.extraTools ?? []),
+        ]);
+      },
+      get notInstalled() {
+        return visibleNotInstalled(["gcloud", "kubectl", "flyctl", "glab"], opts.extraTools ?? []);
+      },
       ...(opts.cpus ? { cpus: opts.cpus } : {}),
       homeDir,
       workdir: workspaceDir,
@@ -409,7 +429,7 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
     exec: (id, script, t) => execRaw(id, script, t),
     readAbsBytes,
     defaultHomeDir: homeDir,
-    ephemeralCredentialPrefixes: ephemeralCredLinkPaths().map(({ rel }) => rel),
+    ephemeralCredentialPrefixes: ephemeralCredLinkPaths(opts.credentialPaths ?? []).map(({ rel }) => rel),
   });
 
   const sandbox: Sandbox = {
@@ -437,12 +457,13 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
       };
 
       try {
+        const credLinks = scratch ? "" : ` && ${ephemeralCredLinkScript(homeDir, opts.credentialPaths ?? [])}`;
         await installLayerTools(
           {
             exec: (script, t) => execRaw(name, script, t),
             writeAbs: (abs, data) => writeAbsBytes(name, abs, data),
           },
-          `mkdir -p ${shq(workspaceDir)} && ${ephemeralCredLinkScript(homeDir)}`,
+          `mkdir -p ${shq(workspaceDir)}${credLinks}`,
         );
 
         return handle;

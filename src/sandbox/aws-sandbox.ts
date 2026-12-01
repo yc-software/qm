@@ -27,9 +27,7 @@ import type {
   TeardownOptions,
   ImageFor,
 } from "./sandbox.ts";
-import type { LayerInstallFile } from "../deployment/load-layer.ts";
-import { createLayerToolInstaller } from "./layer-tool-install.ts";
-import { visibleNotInstalled, visibleTools } from "./sandbox.ts";
+import { execFailureDetail, visibleNotInstalled, visibleTools } from "./sandbox.ts";
 import {
   attemptSnapshot,
   createHomeSnapshotOps,
@@ -50,6 +48,7 @@ import { trimTrailingSlashes } from "../util/text.ts";
 const HOME_DIR = "/root";
 const WORKSPACE_BASENAME = "workspace";
 const WORKSPACE_DIR = `${HOME_DIR}/${WORKSPACE_BASENAME}`;
+const PREP_TIMEOUT_SEC = 30;
 const HOME_TAR = "/tmp/agent-home.tar";
 const SNAPSHOT_PRUNE = [...HOME_SNAPSHOT_PRUNE, "./.npm", "./.aws"];
 
@@ -92,7 +91,6 @@ export interface AwsSandboxOptions extends BlobStagingOptions {
   advisoryLock: AdvisoryLock;
   extraTools?: string[];
   credentialPaths?: CredentialPathSpec[];
-  layerToolFiles?: () => readonly LayerInstallFile[];
   onError?: (e: { category: string; code: string; message: string; scopeLabel?: string }) => void;
   api?: AwsMicrovmApi;
   s3?: Pick<S3Client, "send">;
@@ -365,8 +363,6 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
   };
   const procSessions = createExecProcessSessions(procIo);
 
-  const installLayerTools = createLayerToolInstaller(opts.layerToolFiles ?? (() => []));
-
   const execFileOps = createExecFileOps({
     label: "aws",
     exec: (id, script, t) => execRaw(id, script, t),
@@ -444,13 +440,15 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
 
       activeByMicrovm.set(id, (activeByMicrovm.get(id) ?? 0) + 1);
       try {
-        await installLayerTools(
-          {
-            exec: (script, t) => execRaw(id, script, t),
-            writeAbs: (abs, data) => writeAbsBytes(id, abs, data),
-          },
+        const prepared = await execRaw(
+          id,
           `mkdir -p ${shq(WORKSPACE_DIR)} && ${ephemeralCredLinkScript(HOME_DIR, credentialPaths)}`,
+          PREP_TIMEOUT_SEC,
         );
+        if (prepared.code !== 0)
+          throw new Error(
+            `AWS sandbox credential setup failed: ${execFailureDetail(prepared, PREP_TIMEOUT_SEC).slice(0, 200)}`,
+          );
 
         return handle;
       } catch (error) {

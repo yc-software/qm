@@ -26,8 +26,6 @@ import {
   type CredentialPathSpec,
 } from "../credentials/resident-paths.ts";
 import type { BlobTransferStore } from "../persistence/blob-transfer.ts";
-import type { LayerInstallFile } from "../deployment/load-layer.ts";
-import { createLayerToolInstaller } from "./layer-tool-install.ts";
 import { killableScript, killScript } from "./exec-kill.ts";
 import { visibleNotInstalled, visibleTools } from "./sandbox.ts";
 import type {
@@ -70,7 +68,6 @@ export interface PorterSandboxOptions {
   apiBaseUrl?: string;
   extraTools?: string[];
   credentialPaths?: CredentialPathSpec[];
-  layerToolFiles?: () => readonly LayerInstallFile[];
   advisoryLock: AdvisoryLock;
   client?: PorterClientLike;
   onError?: (e: { category: string; code: string; message: string; scopeLabel?: string }) => void;
@@ -267,8 +264,6 @@ export function createPorterSandbox(opts: PorterSandboxOptions): Sandbox {
   };
   const procSessions = createExecProcessSessions(procIo);
 
-  const installLayerTools = createLayerToolInstaller(opts.layerToolFiles ?? (() => []));
-
   const execFileOps = createExecFileOps({
     label: "porter",
     exec: (id, script, t) => execRaw(id, script, t),
@@ -321,13 +316,9 @@ export function createPorterSandbox(opts: PorterSandboxOptions): Sandbox {
 
       try {
         const credLinks = scratch ? "" : ` && ${ephemeralCredLinkScript(homeDir, opts.credentialPaths ?? [])}`;
-        await installLayerTools(
-          {
-            exec: (script, t) => execRaw(name, script, t),
-            writeAbs: (abs, data) => writeAbsBytes(name, abs, data),
-          },
-          `mkdir -p ${shq(workspaceDir)}${credLinks}`,
-        );
+        const prep = await execRaw(name, `mkdir -p ${shq(workspaceDir)}${credLinks}`, 60);
+        if (prep.code !== 0)
+          throw new Error(`porter provision prep failed: ${(prep.stderr || prep.stdout).slice(0, 200)}`);
 
         return handle;
       } catch (err) {

@@ -848,6 +848,8 @@ export function buildApp(
     createLocalSandbox({
       imageFor: sandboxImageFor,
       ...config.localSandbox,
+      extraTools: deploymentLayer.advertisedTools,
+      credentialPaths: deploymentLayer.credentialPaths,
       layerToolFiles: () => deploymentLayer.installFiles,
       onError: sandboxOnError,
     });
@@ -1046,7 +1048,6 @@ export function buildApp(
       blobTransfer,
       extraTools: deploymentLayer.advertisedTools,
       credentialPaths: deploymentLayer.credentialPaths,
-      layerToolFiles: () => deploymentLayer.installFiles,
       ...controlPlaneOpts(config),
       onError: sandboxOnError,
     });
@@ -1100,7 +1101,6 @@ export function buildApp(
       advisoryLock,
       extraTools: deploymentLayer.advertisedTools,
       credentialPaths: deploymentLayer.credentialPaths,
-      layerToolFiles: () => deploymentLayer.installFiles,
       blobTransfer,
       ...controlPlaneOpts(config),
       store: awsBodies,
@@ -1115,7 +1115,6 @@ export function buildApp(
       blobTransfer,
       extraTools: deploymentLayer.advertisedTools,
       credentialPaths: deploymentLayer.credentialPaths,
-      layerToolFiles: () => deploymentLayer.installFiles,
       ...controlPlaneOpts(config),
       onError: sandboxOnError,
     });
