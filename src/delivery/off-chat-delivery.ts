@@ -2,13 +2,14 @@ import type { DeliveryStore, EnqueueDeliveryInput } from "./delivery-store.ts";
 import type { DirectoryMember, DirectoryStore } from "../directory/directory-store.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { isTrustedSubject, personIds, personKey } from "../directory/person.ts";
+import { withWebTranscriptText } from "../reach/reach.ts";
 import { scopeId } from "../types.ts";
 
 export function withOffChatRecipients<T extends DeliveryStore>(
   store: T,
   deps: {
     directory: Pick<DirectoryStore, "getMany">;
-    sessions: Pick<SessionStore, "getOrCreateByThread" | "addParticipant">;
+    sessions: Pick<SessionStore, "ensureWebHomes">;
     signInMembers: () => Promise<DirectoryMember[]>;
   },
 ): T {
@@ -34,52 +35,67 @@ export function withOffChatRecipients<T extends DeliveryStore>(
         signInKeys = new Set((await deps.signInMembers()).map((member) => personKey(member.principalId)));
       return ids.some((candidate) => signInKeys!.has(personKey(candidate)));
     };
-    const homes = new Map<string, string>();
-    const webHomeInput = async (
-      input: EnqueueDeliveryInput,
-      recipient: string,
-      idempotencyKey: string,
-    ): Promise<EnqueueDeliveryInput> => {
-      let threadRef = homes.get(recipient);
-      if (!threadRef) {
-        const home = await deps.sessions.getOrCreateByThread(
-          `web:${recipient}:direct`,
-          "dm",
-          scopeId("personal", recipient),
-          undefined,
-          "web",
-        );
-        await deps.sessions.addParticipant(home.id, recipient);
-        threadRef = home.threadRef;
-        homes.set(recipient, threadRef);
-      }
-      return {
-        ...input,
-        idempotencyKey,
-        destination: { type: "web", target: threadRef, webTranscript: { kind: "reply" } },
-      };
-    };
-    const batch: EnqueueDeliveryInput[] = [];
-    const primaryIndices: number[] = [];
+    type Planned =
+      | { kind: "direct"; input: EnqueueDeliveryInput }
+      | { kind: "member"; input: EnqueueDeliveryInput; cardRecipient?: string }
+      | { kind: "webHome"; input: EnqueueDeliveryInput; recipient: string };
+    const planned: Planned[] = [];
+    const webHomeRecipients = new Set<string>();
     for (const input of inputs) {
-      primaryIndices.push(batch.length);
       const { destination } = input;
       if (destination.type !== "principal") {
-        batch.push(input);
+        planned.push({ kind: "direct", input });
         continue;
       }
       const card = destination.webHome === true;
       const member = chatMember(destination.target);
       if (member) {
-        batch.push({ ...input, destination: { ...destination, target: member.principalId } });
-        if (card) batch.push(await webHomeInput(input, destination.target, `web-home:${input.idempotencyKey}`));
+        if (card) webHomeRecipients.add(destination.target);
+        planned.push({
+          kind: "member",
+          input: { ...input, destination: { ...destination, target: member.principalId } },
+          ...(card ? { cardRecipient: destination.target } : {}),
+        });
         continue;
       }
       if (card || (await signsIn(destination.target))) {
-        batch.push(await webHomeInput(input, destination.target, input.idempotencyKey));
+        webHomeRecipients.add(destination.target);
+        planned.push({ kind: "webHome", input, recipient: destination.target });
         continue;
       }
-      batch.push(input);
+      planned.push({ kind: "direct", input });
+    }
+    const homes = webHomeRecipients.size
+      ? await deps.sessions.ensureWebHomes(
+          [...webHomeRecipients].map((recipient) => ({
+            threadRef: `web:${recipient}:direct`,
+            scopeId: scopeId("personal", recipient),
+            principalId: recipient,
+          })),
+        )
+      : new Map<string, string>();
+    const webHomeEntry = (
+      input: EnqueueDeliveryInput,
+      recipient: string,
+      idempotencyKey: string,
+    ): EnqueueDeliveryInput => ({
+      ...input,
+      idempotencyKey,
+      destination: withWebTranscriptText({ type: "web", target: homes.get(recipient) ?? `web:${recipient}:direct` }),
+    });
+    const batch: EnqueueDeliveryInput[] = [];
+    const primaryIndices: number[] = [];
+    for (const item of planned) {
+      primaryIndices.push(batch.length);
+      if (item.kind === "direct") {
+        batch.push(item.input);
+      } else if (item.kind === "member") {
+        batch.push(item.input);
+        if (item.cardRecipient)
+          batch.push(webHomeEntry(item.input, item.cardRecipient, `web-home:${item.input.idempotencyKey}`));
+      } else {
+        batch.push(webHomeEntry(item.input, item.recipient, item.input.idempotencyKey));
+      }
     }
     const enqueued = await store.enqueueMany(batch);
     return primaryIndices.map((index) => enqueued[index]!);

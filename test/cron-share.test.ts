@@ -187,6 +187,30 @@ test("updateLinked handles concurrent copy or source deletion without throwing o
   assert.equal(await crons.get(source.id), null);
   assert.equal((await crons.get(copyB.id))?.enabled, true);
   assert.equal((await crons.get(copyB.id))?.action, "v2");
+
+  const switched = await crons.create({
+    ownerScopeId: personalScope("U1"),
+    owner: "U1",
+    createdBy: "U1",
+    schedule: { everyMs: 60_000 },
+    message: "text-mode",
+  });
+  const drifted = await crons.create({
+    ownerScopeId: personalScope("U2"),
+    owner: "U2",
+    createdBy: "U2",
+    schedule: { everyMs: 60_000 },
+    action: "stale-task",
+    runtime: { modelId: "claude-sonnet-5-5" },
+    sharedFrom: switched.id,
+  });
+  await crons.setEnabled(drifted.id, true);
+  await crons.updateLinked(switched.id, { message: "text-mode-2" }, { message: "text-mode-2" });
+  const healed = await crons.get(drifted.id);
+  assert.equal(healed?.enabled, false);
+  assert.equal(healed?.message, "text-mode-2");
+  assert.equal(healed?.action, undefined);
+  assert.equal(healed?.runtime, undefined);
 });
 
 test("unsharing a cron detaches each copy and leaves it with its owner", async () => {

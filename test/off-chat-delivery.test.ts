@@ -7,6 +7,7 @@ function harness(chatMembers: string[]) {
   const sent: Array<{ destination: { type: string; target: string }; idempotencyKey: string }> = [];
   let getManyCalls = 0;
   let enqueueManyCalls = 0;
+  let ensureHomesCalls = 0;
   const store = {
     enqueue: async (input: (typeof sent)[number]) => (sent.push(input), input),
     enqueueMany: async (inputs: Array<(typeof sent)[number]>) => (enqueueManyCalls++, sent.push(...inputs), inputs),
@@ -19,12 +20,14 @@ function harness(chatMembers: string[]) {
       ),
     },
     sessions: {
-      getOrCreateByThread: async (threadRef: string) => ({ id: threadRef, threadRef }),
-      addParticipant: async () => {},
+      ensureWebHomes: async (homes: ReadonlyArray<{ principalId: string; threadRef: string }>) => (
+        ensureHomesCalls++,
+        new Map(homes.map((h) => [h.principalId, h.threadRef]))
+      ),
     },
     signInMembers: async () => [],
   } as unknown as Parameters<typeof withOffChatRecipients>[1]);
-  return { deliveries, sent, counts: () => ({ getManyCalls, enqueueManyCalls }) };
+  return { deliveries, sent, counts: () => ({ getManyCalls, enqueueManyCalls, ensureHomesCalls }) };
 }
 
 const card = (target: string) => ({
@@ -70,5 +73,11 @@ test("a card with a native principal route gets no web copy", async () => {
     { destination: { type: "principal", target: "U1", onBehalfOf: "U0" }, text: "a", idempotencyKey: "k1" },
     { destination: { type: "principal", target: "U2", onBehalfOf: "U0" }, text: "b", idempotencyKey: "k2" },
   ]);
-  assert.deepEqual(batch.counts(), { getManyCalls: 1, enqueueManyCalls: 1 });
+  assert.deepEqual(batch.counts(), { getManyCalls: 1, enqueueManyCalls: 1, ensureHomesCalls: 0 });
+  const offChatBatch = harness([]);
+  await offChatBatch.deliveries.enqueueMany([
+    { ...card("w1@example.com"), idempotencyKey: "w1" },
+    { ...card("w2@example.com"), idempotencyKey: "w2" },
+  ]);
+  assert.deepEqual(offChatBatch.counts(), { getManyCalls: 1, enqueueManyCalls: 1, ensureHomesCalls: 1 });
 });

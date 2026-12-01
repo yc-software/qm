@@ -201,33 +201,40 @@ export function createCronStore(
             .filter((c) => c.sharedFrom === id && !c.forkedAt)
             .map((c) => c.id)
         : [];
-      const copyPatch = { ...shared, enabled: false };
-      let sourceMissing = false;
+      let sourceNext: Cron | null = null;
       const updated = await backing.mutateMany([
         {
           id,
           apply: (c) => {
-            if (!c) {
-              sourceMissing = true;
-              return null;
-            }
+            if (!c) return null;
             const next = { ...c, ...own };
             assertCronRuntime(next);
+            sourceNext = next;
             return next;
           },
         },
         ...copies.map((copy) => ({
           id: copy,
           apply: (c: Cron | null) => {
-            if (sourceMissing || !c || c.forkedAt || c.sharedFrom !== id) return null;
-            const next = { ...c, ...copyPatch };
-            if (next.message !== undefined && !next.action) delete next.runtime;
+            if (!sourceNext || !c || c.forkedAt || c.sharedFrom !== id) return null;
+            const next: Cron = { ...c, ...shared, schedule: sourceNext.schedule, enabled: false };
+            if (sourceNext.nextFireAt !== undefined) next.nextFireAt = sourceNext.nextFireAt;
+            else delete next.nextFireAt;
+            if (sourceNext.title !== undefined) next.title = sourceNext.title;
+            else delete next.title;
+            if (sourceNext.action !== undefined) next.action = sourceNext.action;
+            else delete next.action;
+            if (sourceNext.message !== undefined) next.message = sourceNext.message;
+            else delete next.message;
+            if (sourceNext.runtime !== undefined) next.runtime = sourceNext.runtime;
+            else delete next.runtime;
+            if (next.message !== undefined || !next.action?.trim()) delete next.runtime;
             assertCronRuntime(next);
             return next;
           },
         })),
       ]);
-      return sourceMissing ? [] : updated;
+      return sourceNext ? updated : [];
     },
     delete: (id) => backing.delete(id),
     async setEnabled(id, enabled) {
