@@ -186,7 +186,7 @@ import { animateDetailsToggle } from "./details-motion";
 import { htmlPreviewCard } from "./html-preview";
 import { audioPlayer, dataUrl, mediaFeed, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
 import { checkedReplyStep, createLiveStepLine, currentStep, preStepWork } from "./live-step";
-import { appState, renderSidebarTop, switchView, syncUrlFromState } from "./shell";
+import { appState, renderSidebarTop, syncUrlFromState } from "./shell";
 import { freshThreadRef, hasWelcomeScreen } from "./shell-state";
 import { contextsState, scopeTitle } from "./contexts";
 import { openProjectPage, sessionTopbarTpl } from "./session-scope";
