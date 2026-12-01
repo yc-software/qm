@@ -3,16 +3,24 @@ import { sendJson } from "../http.ts";
 import { fileWebUrl } from "../../util/conversation-links.ts";
 import { scopeId, type ScopeId } from "../../types.ts";
 import { FileUploadError } from "../../files/file-upload-store.ts";
+import { deliveryReadAudience } from "../../auth/self-read-audience.ts";
 import { isObj, audit } from "./shared.ts";
 import { withActor, type ApiCtx, type Route } from "./route.ts";
 
 type Uploads = NonNullable<ApiCtx["deps"]["fileUploads"]>;
 type Upload = NonNullable<Awaited<ReturnType<Uploads["get"]>>>;
 
-const visible = async ({ app, capability }: ApiCtx, actorId: string, upload: Upload) =>
-  upload.actorId === actorId &&
-  (!capability || upload.scopeId === capability.scopeId) &&
-  (await app.belongsToScope(actorId, upload.scopeId));
+const uploadScope = (capability: ApiCtx["capability"], actorId: string): ScopeId | null | undefined => {
+  if (!capability) return undefined;
+  const { inOwnPrivate, roomScope } = deliveryReadAudience(capability, actorId);
+  return inOwnPrivate ? capability.scopeId : (roomScope ?? null);
+};
+
+const visible = async ({ app, capability }: ApiCtx, actorId: string, upload: Upload) => {
+  const allowedScope = uploadScope(capability, actorId);
+  if (allowedScope === null || (allowedScope !== undefined && upload.scopeId !== allowedScope)) return false;
+  return upload.actorId === actorId && (await app.belongsToScope(actorId, upload.scopeId));
+};
 
 const unfinished = async (ctx: ApiCtx, uploads: Uploads, actorId: string) => {
   const rows = await uploads.list(actorId);
@@ -71,11 +79,11 @@ const uploadClient = uploadRoute(async ({ res }) => {
 const beginUpload = uploadRoute(async (ctx, uploads, actorId) => {
   const { res, app, capability } = ctx;
   const body = isObj(ctx.body) ? ctx.body : {};
+  const allowedScope = uploadScope(capability, actorId);
+  if (allowedScope === null) return sendJson(res, 403, { error: "forbidden" });
   const targetScope =
-    typeof body.scopeId === "string"
-      ? (body.scopeId as ScopeId)
-      : (capability?.scopeId ?? scopeId("personal", actorId));
-  if ((capability && targetScope !== capability.scopeId) || !(await app.belongsToScope(actorId, targetScope)))
+    typeof body.scopeId === "string" ? (body.scopeId as ScopeId) : (allowedScope ?? scopeId("personal", actorId));
+  if ((allowedScope !== undefined && targetScope !== allowedScope) || !(await app.belongsToScope(actorId, targetScope)))
     return sendJson(res, 403, { error: "forbidden" });
   if (
     typeof body.name !== "string" ||

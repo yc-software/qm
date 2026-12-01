@@ -61,8 +61,19 @@ const fake: DirectFileUploads = {
   start() {},
   async stop() {},
 };
-const token = (actorId: string, scope = personal) =>
-  mintCapabilityToken({ actorId, scopeId: scope, aud: CONTROL_PLANE_AUD, exp: Date.now() + 60_000 }, secret);
+const token = (actorId: string, scope = personal, extra: Record<string, unknown> = {}) =>
+  mintCapabilityToken(
+    {
+      actorId,
+      scopeId: scope,
+      audienceScopeId: scope,
+      internalAudience: true,
+      aud: CONTROL_PLANE_AUD,
+      exp: Date.now() + 60_000,
+      ...extra,
+    },
+    secret,
+  );
 const call = async (path: string, cap?: string, method = "GET", body?: unknown) =>
   fetch(base + path, {
     method,
@@ -204,4 +215,17 @@ test("completing an upload returns a web link that opens the file", async () => 
   const result = await call(`/v1/files/uploads/${upload.id}/complete`, await token("U1"), "POST", {});
   assert.equal(result.status, 200);
   assert.equal(((await result.json()) as { url: string }).url, `https://qm.example/ui/files?file=${"f".repeat(32)}`);
+});
+
+test("cross-scope and unattested tokens cannot view or start personal uploads", async () => {
+  const dest = { type: "slack", target: "C1", audienceScopeId: channel };
+  const cross = await token("U1", personal, { audienceScopeId: undefined, origin: "cron", destination: dest });
+  const unattested = await token("U1", personal, { audienceScopeId: undefined, internalAudience: false });
+  const list = async (tok: string) =>
+    ((await (await call("/v1/files/uploads", tok)).json()) as { uploads: FileUpload[] }).uploads.map((u) => u.id);
+  assert.deepEqual(await list(cross), ["b".repeat(32)]);
+  assert.equal((await call(`/v1/files/uploads/${upload.id}`, cross)).status, 404);
+  assert.equal((await call("/v1/files/uploads", cross, "POST", { name: "x.txt", scopeId: personal })).status, 403);
+  assert.deepEqual(await list(unattested), []);
+  assert.equal((await call("/v1/files/uploads", unattested, "POST", { name: "x.txt" })).status, 403);
 });

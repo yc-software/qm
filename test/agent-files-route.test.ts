@@ -14,6 +14,7 @@ import { scopeId } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { testTenant } from "./support/test-tenant.ts";
 
 const SECRET = "agent-files-secret".repeat(3);
 
@@ -42,13 +43,16 @@ describe("agent files self-API", async () => {
   let encodedId: string;
   let binaryId: string;
 
-  const capFor = (actorId: string) =>
+  const capFor = (actorId: string, extra: Record<string, unknown> = {}) =>
     mintCapabilityToken(
       {
         actorId,
         scopeId: scopeId("personal", actorId),
+        audienceScopeId: scopeId("personal", actorId),
+        internalAudience: true,
         aud: CONTROL_PLANE_AUD,
         exp: Date.now() + CAPABILITY_TTL_MS,
+        ...extra,
       },
       SECRET,
     );
@@ -159,5 +163,84 @@ describe("agent files self-API", async () => {
     assert.equal(encoded.headers.get("content-type"), "application/json;charset=iso-8859-1");
     assert.equal(binary.headers.get("content-type"), "image/png");
     await Promise.all([text.arrayBuffer(), encoded.arrayBuffer(), binary.arrayBuffer()]);
+  });
+
+  it("enforces audience bounds across shared rooms, guest rooms, cross-scope turns, and unattested tokens", async () => {
+    const room = scopeId("channel", "C-AUD");
+    const other = scopeId("channel", "C-OTHER");
+    const u1 = scopeId("personal", "U1");
+    await built.app.upsertDirectory([
+      { principalId: "U1", displayName: "Alice", type: "internal" },
+      { principalId: "U2", displayName: "Bob", type: "internal" },
+    ]);
+    await built.app.upsertChannels(
+      [
+        { channelId: "C-AUD", name: "aud", isPrivate: true },
+        { channelId: "C-OTHER", name: "other", isPrivate: true },
+      ],
+      [
+        { channelId: "C-AUD", principalId: "U1" },
+        { channelId: "C-OTHER", principalId: "U1" },
+      ],
+    );
+    const seed = async (k: string, ownerScopeId: string, createdInScope?: string) => {
+      const id = fileArtifactId(k, "out", 0);
+      await built.files.put({
+        id,
+        ownerScopeId,
+        createdBy: "U1",
+        name: `${k}.txt`,
+        path: `artifacts/${id}/${k}.txt`,
+        mimetype: "text/plain",
+        data: Buffer.from(k),
+        direction: "out",
+        ...(createdInScope ? { createdInScope } : {}),
+      });
+      return id;
+    };
+    const [owned, granted, created, otherId, orgId] = await Promise.all([
+      seed("room-owned", room, room),
+      seed("room-granted", u1, room),
+      seed("room-created", u1, room),
+      seed("other-room", other, other),
+      seed("org-file", scopeId("org", "default-org")),
+    ]);
+    const g = { ownerScopeId: u1, ref: granted, granteeScopeId: room, permission: "read" as const, grantedBy: "U1" };
+    await built.acl.grant(testTenant, g, "U1");
+    const listIds = async (tok: string, qs = "") => {
+      const p = (await (await get(`/v1/files${qs}`, tok)).json()) as {
+        owned: { id: string }[];
+        shared: { id: string }[];
+      };
+      return [...p.owned, ...p.shared].map((f) => f.id).sort();
+    };
+    const ids = [owned, granted, created, mineId, otherId, orgId];
+    const rb = { scopeId: room, audienceScopeId: room };
+    const guest = [
+      { id: "U1", type: "internal" },
+      { id: "G1", type: "guest" },
+    ];
+    const dest = { type: "slack", target: "C-AUD", audienceScopeId: room };
+    const cases: Array<[string, Record<string, unknown>, string[]]> = [
+      ["internal-room", rb, [owned, granted, created]],
+      ["guest-flag", { ...rb, internalAudience: false }, [owned, granted]],
+      ["guest-member", { ...rb, members: guest }, [owned, granted]],
+      ["cross-scope", { audienceScopeId: undefined, origin: "cron", destination: dest }, [owned, granted]],
+      ["unattested", { audienceScopeId: undefined, internalAudience: false }, []],
+    ];
+    for (const [label, extra, allowed] of cases) {
+      const tok = await capFor("U1", extra);
+      assert.deepEqual(await listIds(tok), allowed.slice().sort(), label);
+      const want = ids.map((id) => (allowed.includes(id) ? [200, 200] : [404, 404]));
+      const got = await Promise.all(
+        ids.map(async (id) => [
+          (await get(`/v1/files/${id}`, tok)).status,
+          (await get(`/v1/files/${id}/content`, tok)).status,
+        ]),
+      );
+      assert.deepEqual(got, want, label);
+    }
+    assert.equal((await get("/v1/files", await capFor("U2", rb))).status, 403);
+    assert.deepEqual(await listIds(await capFor("U1", rb), `?scope=${encodeURIComponent(u1)}`), []);
   });
 });

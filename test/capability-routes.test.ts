@@ -36,6 +36,7 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
       {
         actorId,
         scopeId: scope,
+        audienceScopeId: scope,
         destination: { type: "slack", target: `D-${actorId}`, audienceScopeId: scope },
         exp: Date.now() + CAPABILITY_TTL_MS,
         internalAudience: true,
