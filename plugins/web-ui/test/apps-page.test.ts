@@ -17,19 +17,13 @@ const { vite, close } = await browserEnv({
 after(close);
 
 let offscreen: Array<() => void> | undefined;
-globalThis.IntersectionObserver = class {
-  readonly show: IntersectionObserverCallback;
-  constructor(show: IntersectionObserverCallback) {
-    this.show = show;
-  }
+globalThis.IntersectionObserver = class extends IntersectionObserver {
   observe(target: Element): void {
-    const scrollIn = () => this.show([{ isIntersecting: true, target } as IntersectionObserverEntry], this as never);
+    const scrollIn = () => super.observe(target);
     if (offscreen) offscreen.push(scrollIn);
     else scrollIn();
   }
-  unobserve(): void {}
-  disconnect(): void {}
-} as unknown as typeof IntersectionObserver;
+};
 
 let appState: {
   currentView: string;
