@@ -406,7 +406,7 @@ function requestUrl(req: IncomingMessage): URL {
 }
 
 function baseCtx(req: IncomingMessage, res: ServerResponse, wiring: Wiring, url = requestUrl(req)): BaseCtx {
-  const tenant = requestTenants.get(req)?.tenant;
+  const bound = requestTenants.get(req);
   return {
     req,
     res,
@@ -415,7 +415,8 @@ function baseCtx(req: IncomingMessage, res: ServerResponse, wiring: Wiring, url 
     pathname: url.pathname,
     method: req.method ?? "GET",
     params: {},
-    ...(tenant ? { tenant } : {}),
+    ...(bound?.tenant ? { tenant: bound.tenant } : {}),
+    ...(bound?.boot ? { bootTenant: bound.boot } : {}),
   };
 }
 
@@ -629,8 +630,8 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
     if (!res) return void socket.destroy();
     const base: BaseCtx = { ...baseCtx(req, res, wiring, rawUrl(req)), upgrade: { socket, head } };
     await withRequestContext("core", req, res, () =>
-      inRequestTenant(req, res, base, null, async (boot) => {
-        if (await proxyAppSubdomain(base, boot)) return nameRequest(base.method, "/deployment-proxy/websocket");
+      inRequestTenant(req, res, base, null, async () => {
+        if (await proxyAppSubdomain(base)) return nameRequest(base.method, "/deployment-proxy/websocket");
         sendJson(res, 404, { error: "not_found" });
       }),
     );
@@ -645,7 +646,7 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
     }
     const raw = findRoute(rawRoutes, base.method, base.pathname);
     const matched = raw ? null : findRoute(apiRoutes, base.method, base.pathname);
-    await inRequestTenant(req, res, base, raw ?? matched, (boot) => serve(req, res, base, raw, matched, boot));
+    await inRequestTenant(req, res, base, raw ?? matched, () => serve(req, res, base, raw, matched));
   }
 
   async function inRequestTenant(
@@ -653,15 +654,16 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
     res: ServerResponse,
     base: BaseCtx,
     found: Matched<BaseCtx> | Matched<ApiCtx>,
-    then: (boot: string | undefined) => Promise<void>,
+    then: () => Promise<void>,
   ): Promise<void> {
     const route = found?.route;
     const boot = bootTenant();
     const next = (tenant: Tenant | undefined): Promise<void> => {
       requestTenants.set(req, { tenant, boot });
       if (tenant) base.tenant = tenant;
+      if (boot) base.bootTenant = boot;
       base.url = requestUrl(req);
-      return then(boot);
+      return then();
     };
     const inbound = inboundKey(req, deps, found, base.url);
     const browserSession = usesBrowserSession(req, route);
@@ -689,10 +691,9 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
     base: BaseCtx,
     raw: Matched<BaseCtx>,
     matched: Matched<ApiCtx>,
-    boot: string | undefined,
   ): Promise<void> {
     armBodyDeadline(req, deps.requestBodyDeadlineMs ?? 30_000);
-    if (await proxyAppSubdomain(base, boot)) {
+    if (await proxyAppSubdomain(base)) {
       nameRequest(base.method, "/deployment-proxy/*");
       return;
     }

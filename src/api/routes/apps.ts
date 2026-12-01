@@ -30,7 +30,6 @@ import { APP_SHELL_PATH_PREFIX, appShellHtml } from "../../deploy/app-shell.ts";
 import type { AppViewAuthMode } from "../../deploy/page-views.ts";
 import { principalDestination } from "../../reach/reach.ts";
 import { FRAME_SESSION_COOKIE, portalSession, portalSessionFrom } from "../../deploy/viewer-session.ts";
-import { bootTenant } from "../../tenants/boot.ts";
 import { appNameFromLabel, labelOfAppHost } from "../../tenants/app-handle.ts";
 import { isDnsLabel } from "../../../plugins/chassis/src/dns-label.ts";
 import { tenantAppHandle } from "../../tenants/settings.ts";
@@ -98,7 +97,7 @@ async function proxyApp(ctx: BaseCtx): Promise<void> {
     const rawTok = req.headers[PORTAL_IDENTITY_HEADER];
     const tok = Array.isArray(rawTok) ? rawTok[0] : rawTok;
     const actor = psecret && tok ? await verifyPortalIdentity(tok, psecret, Date.now()) : null;
-    if (!psecret || !actor || actor.p !== principal || (actor.t ?? bootTenant()) !== ctx.tenant?.id)
+    if (!psecret || !actor || actor.p !== principal || (actor.t ?? ctx.bootTenant) !== ctx.tenant?.id)
       return sendJson(res, 403, { error: "forbidden", message: "portal identity required" });
     await deps.identity.refresh();
     if (deps.identity.classify(actor.p).type !== "internal") {
@@ -811,7 +810,7 @@ async function fetchAppResponse(
   }
 }
 
-export async function proxyAppSubdomain(ctx: BaseCtx, boot?: string): Promise<boolean> {
+export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
   const { req, res, app, deps, url, pathname } = ctx;
   const appsDomain = deps.deployAppsDomain;
   const gateSecret = deps.deployGateSecret;
@@ -876,7 +875,7 @@ export async function proxyAppSubdomain(ctx: BaseCtx, boot?: string): Promise<bo
   if (!session && sessionSecret && embedAncestors.length) {
     session = portalSessionFrom(req.headers.cookie, FRAME_SESSION_COOKIE, sessionSecret, Date.now(), maxAgeSeconds);
   }
-  if (session && (session.t ?? boot) !== ctx.tenant?.id) {
+  if (session && (session.t ?? ctx.bootTenant) !== ctx.tenant?.id) {
     sendJson(res, 404, { error: "not_found" });
     return true;
   }
