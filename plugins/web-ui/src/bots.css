@@ -611,19 +611,6 @@ button.bot-head-description:focus-visible svg {
   box-sizing: border-box;
   width: 100%;
   margin: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: end;
-  column-gap: 8px;
-  padding: 8px 10px 8px 12px;
-}
-.bot-compose .send-btn {
-  grid-column: 2;
-  margin-bottom: 7px;
-}
-.bot-compose .composer-error {
-  grid-column: 1 / -1;
-  margin: 0 0 4px 8px;
 }
 
 .bot-manage {

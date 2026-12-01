@@ -2,7 +2,6 @@ import { html, nothing, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
 import {
-  ArrowUp,
   Bot,
   Building2,
   GitFork,
@@ -29,8 +28,8 @@ import { stopWatchingBots, watchBots } from "./bot-watch";
 import { composeKey, openPersonaChat, sendToNewChat } from "./bot-chat";
 import { scopeGlyph, scopeTitle } from "./contexts";
 import { openSession, renderList, sessionsState, sessionTitle, startNewChat } from "./sessions";
-import { clearDraft, newChatDraftKey, saveDraft, storedDraft } from "./drafts";
-import { composerInput, resizeComposerInput } from "./composer-input";
+import { newChatDraftKey, saveDraft } from "./drafts";
+import { embeddedComposer } from "./embedded-composer";
 import { isTouch } from "./viewport";
 import { deepLinkPath, parseDeepLink, UI_BASE } from "./deep-link";
 import { renderSidebarTop, switchView } from "./shell";
@@ -1397,28 +1396,10 @@ function showPersonaDetail(persona: PersonaDetail, flash: string, push = false):
   resetPersonaSlack();
   const editable = canEditPersona(persona.role);
   const key = composeKey(persona.id);
-  const compose = { draft: storedDraft(key), sending: false, error: "" };
   const manage = (field?: ManageField): void =>
     void openPersona(persona.id, "", { push: true, manage: true }).then(() => {
       if (field) focusManageField(field);
     });
-  const send = async (): Promise<void> => {
-    const text = compose.draft.trim();
-    if (!text || compose.sending) return;
-    Object.assign(compose, { sending: true, error: "" });
-    draw();
-    try {
-      clearDraft(key);
-      await sendToNewChat(persona.id, text);
-    } catch (e) {
-      saveDraft(key, compose.draft);
-      Object.assign(compose, {
-        sending: false,
-        error: errMessage(e, `Couldn't start a chat with ${persona.name}.`),
-      });
-      if (host.isConnected) draw();
-    }
-  };
   const description = (): TemplateResult | typeof nothing => {
     if (!editable)
       return persona.description
@@ -1451,42 +1432,12 @@ function showPersonaDetail(persona: PersonaDetail, flash: string, push = false):
   };
   const composer = (): TemplateResult =>
     html`<div class="bot-compose">
-      <form
-        class="composer-wrap bot-composer"
-        @submit=${(e: SubmitEvent) => {
-          e.preventDefault();
-          void send();
-        }}
-      >
-        ${composerInput({
-          value: compose.draft,
-          placeholder: compose.sending ? "Starting chat…" : `Message ${persona.name}`,
-          label: `Message ${persona.name}`,
-          disabled: compose.sending,
-          onInput: (e) => {
-            const input = e.currentTarget as HTMLTextAreaElement;
-            Object.assign(compose, { draft: input.value, error: "" });
-            saveDraft(key, compose.draft);
-            resizeComposerInput(input);
-            draw();
-          },
-          onKeydown: (e) => {
-            if (e.isComposing || e.keyCode === 229 || e.key !== "Enter" || e.shiftKey) return;
-            e.preventDefault();
-            void send();
-          },
-        })}
-        <button
-          class="send-btn"
-          type="submit"
-          aria-label="Send"
-          ${tip("Send")}
-          ?disabled=${compose.sending || !compose.draft.trim()}
-        >
-          ${icon(ArrowUp, 16)}
-        </button>
-        ${compose.error ? html`<div class="composer-error" role="alert">${compose.error}</div>` : nothing}
-      </form>
+      ${embeddedComposer(key, {
+        placeholder: `Message ${persona.name}`,
+        prepareSubmit: () => async (text) => {
+          await sendToNewChat(persona.id, text);
+        },
+      })}
     </div>`;
   const draw = (): void => {
     const status = statusOf(persona);
@@ -1524,10 +1475,8 @@ function showPersonaDetail(persona: PersonaDetail, flash: string, push = false):
     },
     () => persona.crons ?? [],
   );
-  const input = host.querySelector<HTMLTextAreaElement>(".bot-composer .composer-input");
-  if (!input) return;
-  if (compose.draft) resizeComposerInput(input);
-  if (fresh && !isTouch()) input.focus({ preventScroll: true });
+  const input = host.querySelector<HTMLTextAreaElement>(".bot-compose .composer-input");
+  if (fresh && input && !isTouch()) input.focus({ preventScroll: true });
 }
 
 function showPersonaManage(persona: PersonaDetail, flash: string, push = false): void {
