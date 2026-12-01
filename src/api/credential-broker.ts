@@ -96,10 +96,12 @@ export const UPSTREAM_UNREACHABLE: BrokerResult = {
   json: { error: "upstream_unreachable", message: "the credential's host could not be reached" },
 };
 
-function brokerHostMatches(requestHost: string, pinnedHost: string): boolean {
-  const h = requestHost.toLowerCase();
+function brokerHostMatches(parsed: URL, pinnedHost: string): boolean {
   const p = pinnedHost.toLowerCase();
-  return Boolean(p) && (h === p || h.endsWith(`.${p}`));
+  if (!p) return false;
+  if (p.includes(":")) return parsed.host.toLowerCase() === (p.endsWith(":443") ? p.slice(0, -4) : p);
+  const h = parsed.hostname.toLowerCase();
+  return h === p || h.endsWith(`.${p}`);
 }
 
 function resolvesToParentSegment(pathname: string): boolean {
@@ -133,9 +135,80 @@ interface BrokerDenial {
   host: string;
 }
 
-export function brokerMethodAllowed(method: string, allowedMethods?: string[]): boolean {
+function brokerMethodAllowed(method: string, allowedMethods?: string[]): boolean {
   const methods = (allowedMethods && allowedMethods.length ? allowedMethods : ["GET"]).map((m) => m.toUpperCase());
   return methods.includes(method.toUpperCase());
+}
+
+export function brokerRequestDenial(
+  rec: DecryptedServiceCredential,
+  method: string,
+  parsed: URL,
+  rawHeaders: unknown,
+): BrokerDenial | null {
+  if (
+    rawHeaders &&
+    typeof rawHeaders === "object" &&
+    Object.keys(rawHeaders).some((key) => ACTOR_HEADERS.includes(key.toLowerCase()))
+  ) {
+    return {
+      status: 400,
+      code: "reserved_header",
+      message: "actor headers are set only by the broker",
+      host: rec.host,
+    };
+  }
+  if (isComposioHost(parsed.hostname)) {
+    return {
+      status: 403,
+      code: "backend_only",
+      message: "Composio calls must use the identity-bound /v1/composio API",
+      host: rec.host,
+    };
+  }
+  if (parsed.protocol !== "https:") {
+    return { status: 403, code: "scheme_not_allowed", message: "only https targets are allowed", host: rec.host };
+  }
+  if (
+    rec.injection?.actor
+      ? !rec.host || parsed.hostname.toLowerCase() !== rec.host.toLowerCase()
+      : !brokerHostMatches(parsed, rec.host)
+  ) {
+    return {
+      status: 403,
+      code: "host_not_allowed",
+      message: "url host is not the credential's pinned host",
+      host: rec.host,
+    };
+  }
+  if (parsed.username || parsed.password) {
+    return { status: 403, code: "scheme_not_allowed", message: "only plain https targets are allowed", host: rec.host };
+  }
+  if (rec.injection?.actor && parsed.port) {
+    return {
+      status: 403,
+      code: "port_not_allowed",
+      message: "actor-attested credentials require standard HTTPS",
+      host: rec.host,
+    };
+  }
+  if (!brokerMethodAllowed(method, rec.allowedMethods)) {
+    return {
+      status: 403,
+      code: "method_not_allowed",
+      message: `method ${method} is not allowed for this credential`,
+      host: rec.host,
+    };
+  }
+  if (!brokerPathAllowed(parsed.pathname, rec.allowedPathPrefixes)) {
+    return {
+      status: 403,
+      code: "path_not_allowed",
+      message: "url path is not in the credential's allowlist",
+      host: rec.host,
+    };
+  }
+  return null;
 }
 
 export function brokerRequestHeaders(
@@ -287,40 +360,14 @@ export async function brokerCredentialCall(opts: {
   const grant = await grantedCredential(claims, slug, reader, orgScopeId, opts.appBorrows);
   if (!grant.rec) return deny(grant.status, grant.code, grant.message, grant.host);
   const { rec, actor } = grant;
-  if (
-    body.headers &&
-    typeof body.headers === "object" &&
-    Object.keys(body.headers).some((key) => ACTOR_HEADERS.includes(key.toLowerCase()))
-  ) {
-    return deny(400, "reserved_header", "actor headers are set only by the broker", rec.host);
-  }
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
   } catch {
     return deny(400, "bad_url", "url is not a valid absolute URL", rec.host);
   }
-  if (isComposioHost(parsed.hostname))
-    return deny(403, "backend_only", "Composio calls must use the identity-bound /v1/composio API", rec.host);
-  if (parsed.protocol !== "https:") return deny(403, "scheme_not_allowed", "only https targets are allowed", rec.host);
-  if (
-    rec.injection?.actor
-      ? !rec.host || parsed.hostname.toLowerCase() !== rec.host.toLowerCase()
-      : !brokerHostMatches(parsed.hostname, rec.host)
-  ) {
-    return deny(403, "host_not_allowed", "url host is not the credential's pinned host", rec.host);
-  }
-  if (parsed.username || parsed.password) {
-    return deny(403, "scheme_not_allowed", "only plain https targets are allowed", rec.host);
-  }
-  if (rec.injection?.actor && parsed.port) {
-    return deny(403, "port_not_allowed", "actor-attested credentials require standard HTTPS", rec.host);
-  }
-  if (!brokerMethodAllowed(method, rec.allowedMethods))
-    return deny(403, "method_not_allowed", `method ${method} is not allowed for this credential`, rec.host);
-  if (!brokerPathAllowed(parsed.pathname, rec.allowedPathPrefixes)) {
-    return deny(403, "path_not_allowed", "url path is not in the credential's allowlist", rec.host);
-  }
+  const policyDenial = brokerRequestDenial(rec, method, parsed, body.headers);
+  if (policyDenial) return deny(policyDenial.status, policyDenial.code, policyDenial.message, policyDenial.host);
   const capDenial = await admitBrokerDailyCall(tenant, slug, rec, opts.usage);
   if (capDenial) return deny(capDenial.status, capDenial.code, capDenial.message, capDenial.host);
 

@@ -9,14 +9,12 @@ import {
   type ServiceCredentialReader,
   KeychainError,
   isValidCredentialSlug,
-  isComposioHost,
 } from "../credentials/keychain.ts";
 import { personalCredentialId, personalGitBasicCredential, personalGitRemote } from "../credentials/personal-git.ts";
-import { ACTOR_HEADERS, samePerson } from "../directory/person.ts";
+import { samePerson } from "../directory/person.ts";
 import {
   admitBrokerDailyCall,
-  brokerMethodAllowed,
-  brokerPathAllowed,
+  brokerRequestDenial,
   brokerRequestHeaders,
   grantedCredential,
   UPSTREAM_UNREACHABLE,
@@ -206,52 +204,31 @@ export async function brokerGitHttp(ctx: BaseCtx): Promise<void> {
   }
   if (!grant.rec) return sendDenied(ctx, claims, grant.status, grant.code, grant.message, slug, grant.host);
   const { rec, actor } = grant;
-  if (Object.keys(ctx.req.headers).some((key) => ACTOR_HEADERS.includes(key.toLowerCase()))) {
-    return sendDenied(ctx, claims, 400, "reserved_header", "actor headers are set only by the broker", slug, rec.host);
-  }
-  if (!brokerMethodAllowed(method, rec.allowedMethods)) {
-    return sendDenied(
-      ctx,
-      claims,
-      403,
-      "method_not_allowed",
-      `method ${method} is not allowed for this credential`,
-      slug,
-      rec.host,
-    );
-  }
   if (!rec.host) return sendDenied(ctx, claims, 403, "host_not_allowed", "credential host is invalid", slug, rec.host);
   let upstream: URL;
   try {
     upstream = gitUrlFor(rec, upstreamPath, ctx.url.search);
-  } catch {
-    return sendDenied(ctx, claims, 403, "host_not_allowed", "credential host is invalid", slug, rec.host);
-  }
-  if (upstream.username || upstream.password) {
-    return sendDenied(ctx, claims, 403, "host_not_allowed", "credential host is invalid", slug, rec.host);
-  }
-  if (rec.injection?.actor && upstream.port) {
+  } catch (err) {
     return sendDenied(
       ctx,
       claims,
       403,
-      "port_not_allowed",
-      "actor-attested credentials require standard HTTPS",
+      "host_not_allowed",
+      `credential host is invalid: ${errMessage(err)}`,
       slug,
       rec.host,
     );
   }
-  if (isComposioHost(upstream.hostname))
-    return sendDenied(ctx, claims, 403, "backend_only", "Composio calls must use /v1/composio", slug, rec.host);
-  if (!brokerPathAllowed(upstream.pathname, rec.allowedPathPrefixes)) {
+  const policyDenial = brokerRequestDenial(rec, method, upstream, ctx.req.headers);
+  if (policyDenial) {
     return sendDenied(
       ctx,
       claims,
-      403,
-      "path_not_allowed",
-      "url path is not in the credential's allowlist",
+      policyDenial.status,
+      policyDenial.code,
+      policyDenial.message,
       slug,
-      rec.host,
+      policyDenial.host,
     );
   }
   if (!isGitSmartHttpRequest(method, upstream.pathname, upstream.search)) {
