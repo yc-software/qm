@@ -90,8 +90,8 @@ export function createSessionParticipants(
       params.push(value);
       return `$${params.length}`;
     };
-    where.push(`COALESCE(p.archived, false) = ${param(query.archived === true)}`);
-    if (query.pinned !== undefined) where.push(`COALESCE(p.pinned, false) = ${param(query.pinned)}`);
+    where.push(query.archived === true ? "p.archived" : "NOT p.archived");
+    if (query.pinned !== undefined) where.push(query.pinned ? "p.pinned" : "NOT p.pinned");
     if (query.surface !== undefined) where.push(`s.surface = ${param(query.surface)}`);
     if (query.scopeId !== undefined) where.push(`s.scope_id = ${param(query.scopeId)}`);
     if (query.sessionIds !== undefined) where.push(`p.session_id = ANY(${param([...query.sessionIds])}::text[])`);
@@ -102,10 +102,15 @@ export function createSessionParticipants(
     if (query.before)
       where.push(`(${USER_ACTIVITY}, s.id) < (${param(query.before.activity)}::bigint, ${param(query.before.id)})`);
     const limit = Math.max(1, Math.min(Math.floor(query.limit), 200));
+    const narrowedByParticipant =
+      query.archived === true ||
+      query.pinned === true ||
+      query.sessionIds !== undefined ||
+      Boolean(query.titleQuery?.trim());
     const page = await q(
       `SELECT s.id, ${USER_ACTIVITY} AS activity
          FROM participants p ${
-           query.scopeId === undefined
+           query.scopeId === undefined && narrowedByParticipant
              ? "CROSS JOIN LATERAL (SELECT * FROM sessions WHERE id = p.session_id OFFSET 0) s"
              : "JOIN sessions s ON s.id = p.session_id"
          }
