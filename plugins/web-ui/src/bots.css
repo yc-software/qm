@@ -618,6 +618,7 @@ button.bot-head-description:focus-visible svg {
   padding: 8px 10px 8px 12px;
 }
 .bot-compose .send-btn {
+  grid-column: 2;
   margin-bottom: 7px;
 }
 .bot-compose .composer-error {
