@@ -1,6 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { hostMatches, isHostDenied, egressDecision } from "../src/resolution/egress-policy.ts";
+import {
+  DENY_ALL_EGRESS,
+  DENY_ALL_HOST,
+  egressDecision,
+  hostMatches,
+  isHostDenied,
+  narrowEgressPolicies,
+} from "../src/resolution/egress-policy.ts";
 import type { EgressPolicy } from "../src/types.ts";
 
 test("hostMatches: exact + subdomain, not siblings or superstrings", () => {
@@ -60,8 +67,14 @@ test("egressDecision: empty allowlist = pure denylist mode (allow anything not d
   assert.deepEqual(egressDecision("x.bad.test", policy), { allow: false, verdict: "denied" });
 });
 
-test("egressDecision: a non-empty allowlist requires a match", () => {
+test("egressDecision: a non-empty allowlist requires a match and deny-all blocks everything", () => {
   const policy: EgressPolicy = { allowedHosts: ["api.internal"], deniedHosts: [] };
   assert.equal(egressDecision("api.internal", policy).allow, true);
   assert.deepEqual(egressDecision("example.com", policy), { allow: false, verdict: "not_allowlisted" });
+  for (const host of ["example.com", DENY_ALL_HOST, `sub.${DENY_ALL_HOST}`])
+    assert.deepEqual(egressDecision(host, DENY_ALL_EGRESS), { allow: false, verdict: "not_allowlisted" });
+  const disjoint = narrowEgressPolicies({ allowedHosts: ["a.test"] }, { allowedHosts: ["b.test"] });
+  assert.deepEqual(narrowEgressPolicies(disjoint, { allowedHosts: [`sub.${DENY_ALL_HOST}`] }).allowedHosts, [
+    DENY_ALL_HOST,
+  ]);
 });

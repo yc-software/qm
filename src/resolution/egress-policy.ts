@@ -53,11 +53,19 @@ export function parseEgressPolicy(input: unknown): { policy: EgressPolicy } | { 
   return { policy: { allowedHosts, deniedHosts } };
 }
 
+export const DENY_ALL_HOST = "deny.invalid";
+
+export const DENY_ALL_EGRESS: EgressPolicy = { allowedHosts: [DENY_ALL_HOST], deniedHosts: [] };
+
 export function hostMatches(requestHost: string, ruleHost: string): boolean {
   const h = normalizeHost(requestHost);
   const r = normalizeHost(ruleHost);
   if (!h || !r) return false;
   return h === r || h.endsWith(`.${r}`);
+}
+
+function isDenyAllHost(host: string): boolean {
+  return hostMatches(host, DENY_ALL_HOST);
 }
 
 export function isHostDenied(host: string, deniedHosts: readonly string[] | undefined): boolean {
@@ -75,33 +83,47 @@ export function egressDecision(host: string, policy: EgressPolicy | undefined): 
   if (!policy) return { allow: true, verdict: "ok" };
   if (isHostDenied(host, policy.deniedHosts)) return { allow: false, verdict: "denied" };
   const allow = policy.allowedHosts ?? [];
-  if (allow.length > 0 && !allow.some((rule) => hostMatches(host, rule))) {
+  if (allow.length > 0 && !allow.some((rule) => !isDenyAllHost(rule) && hostMatches(host, rule))) {
     return { allow: false, verdict: "not_allowlisted" };
   }
   return { allow: true, verdict: "ok" };
 }
 
-export function intersectEgressPolicies(source: EgressPolicy, target: EgressPolicy | null): EgressPolicy {
+export function narrowEgressPolicies(source: EgressPolicy, target: EgressPolicy | null): EgressPolicy {
   if (!target) return source;
   const left = source.allowedHosts ?? [];
   const right = target.allowedHosts ?? [];
   let allowedHosts = left.length ? left : right;
   if (left.length && right.length) {
+    const activeLeft = left.filter((h) => !isDenyAllHost(h));
+    const activeRight = right.filter((h) => !isDenyAllHost(h));
     allowedHosts = [
       ...new Set(
-        left.flatMap((a) =>
-          right.flatMap((b) => {
+        activeLeft.flatMap((a) =>
+          activeRight.flatMap((b) => {
             if (hostMatches(a, b)) return [a];
             return hostMatches(b, a) ? [b] : [];
           }),
         ),
       ),
     ];
-    if (!allowedHosts.length) throw new Error("source and target sandbox egress allowlists have no overlap");
+    if (!allowedHosts.length) allowedHosts = [DENY_ALL_HOST];
   }
   return {
     allowedHosts,
     deniedHosts: [...new Set([...(source.deniedHosts ?? []), ...(target.deniedHosts ?? [])])],
     ...(source.denyPrivateNetworks || target.denyPrivateNetworks ? { denyPrivateNetworks: true } : {}),
   };
+}
+
+export function intersectEgressPolicies(source: EgressPolicy, target: EgressPolicy | null): EgressPolicy {
+  const narrowed = narrowEgressPolicies(source, target);
+  if (
+    source.allowedHosts?.length &&
+    target?.allowedHosts?.length &&
+    narrowed.allowedHosts.every((rule) => isDenyAllHost(rule))
+  ) {
+    throw new Error("source and target sandbox egress allowlists have no overlap");
+  }
+  return narrowed;
 }
