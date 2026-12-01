@@ -84,17 +84,34 @@ export function createTurnMethods(
     steerRun,
   } = h;
   const { shouldRouteToSpine, markTriggerHandled, addressedWakeText } = ambient;
+  const PROJECT_VERSION_CHANGED: TurnResult = {
+    status: "refused",
+    refusalKind: "project_version_changed",
+    reason: "project membership changed; retry from the current project",
+  };
   async function viewerSteerRequest(run: Run, viewer: string, text: string): Promise<TurnRequest> {
     const displayName = (await deps.directory.get(viewer).catch(swallowAs("signal: steer author display name", null)))
       ?.displayName;
-    const { surface, scopeVersion, deliveryTarget, deliveryCandidates, surfaceOrigin, conversation } =
-      replayableRequest(run.request);
+    const {
+      surface,
+      scopeVersion,
+      deliveryTarget,
+      deliveryCandidates,
+      surfaceOrigin,
+      personaId,
+      readOnly,
+      memoryNotebookOnly,
+      conversation,
+    } = replayableRequest(run.request);
     return {
       surface,
       ...(scopeVersion ? { scopeVersion } : {}),
       ...(deliveryTarget ? { deliveryTarget } : {}),
       ...(deliveryCandidates ? { deliveryCandidates } : {}),
       ...(surfaceOrigin ? { surfaceOrigin } : {}),
+      ...(personaId ? { personaId } : {}),
+      ...(readOnly ? { readOnly: true } : {}),
+      ...(memoryNotebookOnly ? { memoryNotebookOnly: true } : {}),
       actor: { externalId: viewer, ...(displayName ? { displayName } : {}) },
       conversation,
       text,
@@ -242,14 +259,13 @@ export function createTurnMethods(
           });
           return live.id;
         });
-        if (!routedRunId)
-          return { status: "refused", reason: "project membership changed; retry from the current project" };
+        if (!routedRunId) return PROJECT_VERSION_CHANGED;
         const after = await deps.runs.get(live.id);
         if (after && !isTerminal(after.status)) return { status: "queued", runId: live.id, steered: true };
         const own = (await replayOrphanedRunSignals(live.id)).find((d) => d.signal.dedupeKey === dedupeKey);
-        return own?.replayRunId
-          ? { status: "queued", runId: own.replayRunId }
-          : { status: "queued", runId: live.id, steered: true };
+        if (own?.replayRunId) return { status: "queued", runId: own.replayRunId };
+        if (own?.result && own.result.status !== "queued") return own.result;
+        return { status: "queued", runId: live.id, steered: true };
       }
 
       const approvedRequest = req.approval ? (await deps.approvals?.get(req.approval.requestId))?.request : undefined;
@@ -488,8 +504,7 @@ export function createTurnMethods(
                 any = (await stopRun(run, true, incoming.bot)) || any;
             return any;
           });
-          if (stopped === null)
-            return { status: "refused", reason: "project membership changed; retry from the current project" };
+          if (stopped === null) return PROJECT_VERSION_CHANGED;
           if (!stopped)
             console.error(
               `[turn] stop in ${conversation.threadRef} found no live ${incoming.bot ? "bot " : ""}work to stop`,
@@ -517,18 +532,17 @@ export function createTurnMethods(
             }
             return target.id;
           });
-          if (!routedRunId)
-            return { status: "refused", reason: "project membership changed; retry from the current project" };
-          let replayRunId: string | undefined;
+          if (!routedRunId) return PROJECT_VERSION_CHANGED;
+          let replayed: { replayRunId?: string; result?: TurnResult } | undefined;
           if (sent) {
             const after = await deps.runs.get(target.id);
             if (!after || isTerminal(after.status)) {
-              replayRunId = (await replayOrphanedRunSignals(target.id)).find(
-                (drained) => drained.signal.ts === steerTs,
-              )?.replayRunId;
+              replayed = (await replayOrphanedRunSignals(target.id)).find((drained) => drained.signal.ts === steerTs);
             }
           }
-          if (replayRunId) return req.async ? { status: "queued", runId: replayRunId } : awaitRun(replayRunId);
+          if (replayed?.replayRunId)
+            return req.async ? { status: "queued", runId: replayed.replayRunId } : awaitRun(replayed.replayRunId);
+          if (replayed?.result && replayed.result.status !== "queued") return replayed.result;
           if (!req.async) return awaitRun(routedRunId);
           const joined = live.turn.kind === "run" && live.turn.handlesThisMessage;
           return {
@@ -566,7 +580,7 @@ export function createTurnMethods(
           );
         return queued;
       });
-      if (!enqueued) return { status: "refused", reason: "project membership changed; retry from the current project" };
+      if (!enqueued) return PROJECT_VERSION_CHANGED;
       const { run, deduped } = enqueued;
       if (deduped && redeliveryKey && run.dedupKey === redeliveryKey) return { status: "silent" };
       if (spineRouted && !deduped) markTriggerHandled(input as OrchestratorInput);

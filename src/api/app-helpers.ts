@@ -840,12 +840,14 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       ...(own?.replayRunId ? { replayRunId: own.replayRunId } : {}),
     };
   }
-  async function replayOrphanedRunSignals(runId: string): Promise<Array<{ signal: RunSignal; replayRunId?: string }>> {
+  async function replayOrphanedRunSignals(
+    runId: string,
+  ): Promise<Array<{ signal: RunSignal; replayRunId?: string; result?: TurnResult }>> {
     if (!deps.signals) return [];
     const signals = deps.signals;
     if ((await signals.pending(runId)).length === 0) return [];
     return deps.advisoryLock.withLock(`run-signal-replay:${runId}`, async () => {
-      const drained: Array<{ signal: RunSignal; replayRunId?: string }> = [];
+      const drained: Array<{ signal: RunSignal; replayRunId?: string; result?: TurnResult }> = [];
       const pending = await signals.pending(runId);
       if (pending.length === 0) return drained;
       const completed = await deps.runs.get(runId);
@@ -860,6 +862,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
         }
         const dedupKey = `signal-replay:${runId}:${id}`;
         let replayRunId: string | undefined;
+        let result: TurnResult | undefined;
         if (signal.request) {
           const {
             approval,
@@ -883,7 +886,12 @@ export function createAppHelpers(deps: AppDeps, app: App) {
                 idempotencyKey: dedupKey,
               };
           const replayed = await app.turn(turnRequest, { signalDedupKey: dedupKey });
-          if (!approval && replayed.status === "pending_approval") continue;
+          if (
+            replayed.refusalKind === "project_version_changed" ||
+            (!approval && replayed.status === "pending_approval")
+          )
+            continue;
+          result = replayed;
           replayRunId = replayed.runId;
           if (!replayRunId && replayed.status !== "queued") {
             console.warn(
@@ -921,7 +929,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
           console.warn(`[signals] orphaned requestless ${signal.kind} for missing run ${runId} dropped`);
         }
         await signals.acknowledge(runId, id);
-        drained.push({ signal, ...(replayRunId ? { replayRunId } : {}) });
+        drained.push({ signal, ...(replayRunId ? { replayRunId } : {}), ...(result ? { result } : {}) });
       }
       return drained;
     });
