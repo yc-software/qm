@@ -154,8 +154,12 @@ export function createMirror(deps: {
     client: any,
     event: { container: string; ts: string; sub?: string; self?: boolean },
   ): Promise<void> {
-    if (!(await canMirrorRoom(client, event.container))) return;
-    await pushSurfaceEvents([{ ...event, deleted: true }]);
+    const existing = core.readSurfaceMessages
+      ? await core.readSurfaceMessages(event.container, { at: event.ts, limit: 1 })
+      : [];
+    if (existing.length || (await canMirrorRoom(client, event.container))) {
+      await pushSurfaceEvents([{ ...event, deleted: true }]);
+    }
   }
 
   return { mirrorMessageEvent, mirrorDeletionEvent };

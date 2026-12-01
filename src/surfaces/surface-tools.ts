@@ -218,9 +218,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
   const textOnly = (d: Destination) => turnCapabilities(deps.surfaces.get(d.type), input)?.textOnly === true;
   const editable = (d: Destination) => editableIn(deps.surfaces, d.type, input);
   const externalAccount = Boolean(
-    currentDestination.type === SLACK &&
-    currentDestination.account?.id &&
-    deps.externalSlackPolicies?.[currentDestination.account.id],
+    currentDestination.type === SLACK && deps.externalSlackPolicies?.[currentDestination.account?.id ?? "default"],
   );
   const surfaceContext = externalAccount ? undefined : deps.surfaceContext;
   const surfaceCache = externalAccount ? undefined : deps.surfaceCache;

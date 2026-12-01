@@ -1908,15 +1908,17 @@ test("bot join, thread stake, surface-context, and externalAccess gate external 
   const f = await setup();
   for (const ch of ["CX", "CG1", "CG2"])
     await f.app.emitEvent("member_joined_channel", { channel: ch, user: "UBOT", event_ts: ch });
-  const reply = { channel: "CG1", channel_type: "channel", user: "U1", text: "r", ts: "2.0", thread_ts: "1.0" };
-  await f.app.emitMessage(reply);
+  const del = (ch: string, ct: string, dts: string, ts: string) =>
+    f.app.emitMessage({ channel: ch, channel_type: ct, subtype: "message_deleted", deleted_ts: dts, ts });
   await f.app.emitMessage({
     channel: "CG1",
     channel_type: "channel",
-    subtype: "message_deleted",
-    deleted_ts: "1.0",
-    ts: "2.1",
+    user: "U1",
+    text: "r",
+    ts: "2.0",
+    thread_ts: "1.0",
   });
+  await del("CG1", "channel", "1.0", "2.1");
   await f.app.emitMessage({
     channel: "CX",
     channel_type: "channel",
@@ -1949,23 +1951,22 @@ test("bot join, thread stake, surface-context, and externalAccess gate external 
   f.client.channelsById.set("GM2", mpim("GM2", { is_ext_shared: true }));
   f.client.membersByChannel.set("GM2", ["U1", "UBOT"]);
   await f.app.emitMessage({ channel: "GM2", channel_type: "mpim", user: "U1", text: "ext-mpim", ts: "2.9" });
-  await f.app.emitMessage({
-    channel: "GM2",
-    channel_type: "mpim",
-    subtype: "message_deleted",
-    deleted_ts: "2.9",
-    ts: "2.91",
-  });
+  await del("GM2", "mpim", "2.9", "2.91");
   assert.equal(f.core.ingests.length, 0);
   assert.match((await ask(f, "gm2-ext", { conversationTarget: "GM2" })).error, /external participants or guests/);
   f.client.channelsById.set("GM1", mpim("GM1"));
   f.client.membersByChannel.set("GM1", ["U1", "UBOT"]);
   await f.app.emitMessage({ channel: "GM1", channel_type: "mpim", user: "U1", text: "warm", ts: "3.0" });
   const ingestsAfterWarm = f.core.ingests.length;
+  (f.core as any).readSurfaceMessages = async (c: string, o?: { at?: string }) =>
+    f.core.ingests.flat().filter((e: any) => e.container === c && (!o?.at || e.ts === o.at));
   f.client.membersByChannel.set("GM1", ["U1", "UG1", "UBOT"]);
   await f.app.emitMessage({ channel: "GM1", channel_type: "mpim", subtype: "group_join", ts: "3.1" });
   await f.app.emitMessage({ channel: "GM1", channel_type: "mpim", user: "U1", text: "after-guest", ts: "3.2" });
   assert.equal(f.core.ingests.length, ingestsAfterWarm);
+  f.client.membershipFailures.add("GM1");
+  await del("GM1", "mpim", "3.0", "3.3");
+  assert.ok(f.core.ingests.flat().some((e: any) => e.container === "GM1" && e.ts === "3.0" && e.deleted));
   await f.stop();
   const on = await setup({ externalParticipants: true });
   assert.match((await ask(on, "ext", { channelId: "CX" })).error, /externally shared/);
