@@ -21,6 +21,36 @@ export interface SandboxSettings {
   sandboxImages: SandboxImages;
   porterSandbox: PorterSandboxEnv;
   renderSandbox: RenderSandboxEnv;
+  delegatedSandbox: DelegatedSandboxEnv;
+}
+
+interface DelegatedSandboxEnv {
+  url?: string;
+  signingJwk?: Record<string, unknown>;
+  homeDir?: string;
+  defaultTimeoutSec?: number;
+}
+
+function delegatedSandboxEnv(env: NodeJS.ProcessEnv): DelegatedSandboxEnv {
+  const url = env.DELEGATED_SANDBOX_URL?.trim();
+  const jwk = env.DELEGATED_SANDBOX_SIGNING_JWK?.trim();
+  if (Boolean(url) !== Boolean(jwk))
+    throw new Error("DELEGATED_SANDBOX_URL and DELEGATED_SANDBOX_SIGNING_JWK must be set together");
+  if (!url || !jwk) return {};
+  let signingJwk: unknown;
+  try {
+    signingJwk = JSON.parse(jwk);
+  } catch (cause) {
+    throw new Error("DELEGATED_SANDBOX_SIGNING_JWK must be a JSON private JWK", { cause });
+  }
+  if (!signingJwk || typeof signingJwk !== "object" || Array.isArray(signingJwk))
+    throw new Error("DELEGATED_SANDBOX_SIGNING_JWK must be a JSON private JWK");
+  return {
+    url,
+    signingJwk: signingJwk as Record<string, unknown>,
+    ...(env.DELEGATED_SANDBOX_HOME_DIR?.trim() ? { homeDir: env.DELEGATED_SANDBOX_HOME_DIR.trim() } : {}),
+    ...optNum(env, "SANDBOX_TIMEOUT_SEC", "defaultTimeoutSec"),
+  };
 }
 
 interface AwsSandboxEnv {
@@ -443,7 +473,7 @@ export function superserveGenerationKey(
 
 export type SandboxImages = Record<string, Partial<Record<SandboxBackendName, string>>>;
 
-const IMAGE_BACKENDS: Record<Exclude<SandboxBackendName, "sprites">, true> = {
+const IMAGE_BACKENDS: Record<Exclude<SandboxBackendName, "sprites" | "delegated">, true> = {
   aws: true,
   local: true,
   smolmachines: true,
@@ -488,6 +518,7 @@ export function enabledSandboxBackends(config: SandboxSettings): SandboxBackendN
     e2b: Boolean(config.e2bSandbox?.apiKey),
     "do-managed-agents": Boolean(config.managedAgentsSandbox?.apiToken),
     modal: Boolean(config.modalSandbox?.tokenId && config.modalSandbox?.tokenSecret),
+    delegated: Boolean(config.delegatedSandbox?.url),
     aws: Boolean(config.awsSandbox?.s3Bucket),
     porter: Boolean(config.porterSandbox?.token),
     render: Boolean(config.renderSandbox?.apiKey && config.renderSandbox?.workspaceId && config.renderSandbox?.image),
@@ -617,6 +648,7 @@ export function sandboxSettings(env: NodeJS.ProcessEnv): SandboxSettings {
     e2bSandbox: e2bSandboxEnv(env),
     managedAgentsSandbox: managedAgentsSandboxEnv(env),
     modalSandbox: modalSandboxEnv(env),
+    delegatedSandbox: delegatedSandboxEnv(env),
     sandboxImages: sandboxImagesEnv(env.SANDBOX_IMAGES),
   };
 }

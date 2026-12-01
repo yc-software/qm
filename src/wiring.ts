@@ -221,6 +221,7 @@ import { createAwsSandbox, type StoredMicrovm } from "./sandbox/aws-sandbox.ts";
 import { createLocalSandbox } from "./sandbox/local-sandbox.ts";
 import { createSpritesSandbox, type StoredSprite } from "./sandbox/sprites-sandbox.ts";
 import { createSmolmachinesSandbox, type StoredSmolmachinesSandbox } from "./sandbox/smolmachines-sandbox.ts";
+import { createDelegatedSandbox } from "./sandbox/delegated-sandbox.ts";
 import { createAgent37Sandbox } from "./sandbox/agent37-sandbox.ts";
 import {
   createConfigEpochResolver,
@@ -897,6 +898,23 @@ export function buildApp(
       onError: sandboxOnError,
     });
   };
+  const buildDelegated = (): Sandbox => {
+    const { url, signingJwk, homeDir, defaultTimeoutSec } = config.delegatedSandbox;
+    if (!url || !signingJwk)
+      throw new Error("the delegated sandbox backend needs DELEGATED_SANDBOX_URL and DELEGATED_SANDBOX_SIGNING_JWK");
+    return createDelegatedSandbox({
+      url,
+      signingJwk,
+      homeDir: homeDir ?? "/home/user",
+      ...(defaultTimeoutSec !== undefined ? { defaultTimeoutSec } : {}),
+      ownerOf: async (backingScopeId) =>
+        (await sandboxRecords.all()).find((record) => record.backingScopeId === backingScopeId)?.createdBy,
+      extraTools: deploymentLayer.advertisedTools,
+      credentialPaths: deploymentLayer.credentialPaths,
+      layerToolFiles: () => deploymentLayer.installFiles,
+      onError: sandboxOnError,
+    });
+  };
   const e2bBodies = artifactMap<StoredE2bSandbox>("e2b_sandbox_bodies");
   const modalBodies = artifactMap<StoredModalSandbox>("modal_sandbox_bodies");
   const awsBodies = artifactMap<StoredMicrovm>("aws_sandbox_bodies");
@@ -1161,6 +1179,7 @@ export function buildApp(
     render: buildRender,
     superserve: buildSuperserve,
     "do-managed-agents": buildManagedAgents,
+    delegated: buildDelegated,
   };
   const enabledBackends = new Set(enabledSandboxBackends(config));
   const sandboxBackends: Partial<Record<SandboxBackendName, Sandbox>> = {
