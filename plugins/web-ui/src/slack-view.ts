@@ -1,7 +1,8 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { deliveredSilence, messageText, SILENCE_TOOLS, type AssistantWork } from "./core-bridge.ts";
+import { deliveredSilence, messageText, SILENCE_TOOLS, type AssistantWork, type CoreSession } from "./core-bridge.ts";
 import { activityItems } from "./items.ts";
 import { REACTION_PREFIX, splitOnce } from "./slack-text.ts";
+import { subagentRows } from "./subagent-activity.ts";
 
 export function hiddenMessage(message: AgentMessage): boolean {
   const { opener, resumeAnchor } = message as { opener?: boolean; resumeAnchor?: boolean };
@@ -154,4 +155,20 @@ export function collectReactions(
     onMessage.set(target, tally);
   });
   return { onMessage, reactionRows };
+}
+
+function stillWorking(step: string): string {
+  const second = step.charAt(1);
+  const lower = second && second === second.toLowerCase() ? step.charAt(0).toLowerCase() + step.slice(1) : step;
+  return `Still working: ${lower}`;
+}
+
+export function slackBranchStatus(
+  list: readonly CoreSession[],
+  rootId: string,
+): { label: string; sessionId: string } | null {
+  const working = subagentRows(list, rootId).filter((row) => row.state === "working");
+  const row = working.find((r) => r.session.purpose?.trim()) ?? working[0];
+  if (!row) return null;
+  return { label: stillWorking(row.session.purpose?.trim() || "Thinking it through"), sessionId: row.session.id };
 }
