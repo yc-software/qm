@@ -258,6 +258,7 @@ test("a scheduled turn attests its owner only when the answer goes back to the o
     };
     return {
       ...turn!,
+      internalAudience: claims.internalAudience,
       broker: await broker("attested-api"),
       brokerAny: await broker("shared-api"),
       memory: [
@@ -274,6 +275,7 @@ test("a scheduled turn attests its owner only when the answer goes back to the o
     offered: ["shared", "wiki"],
     called: "refused",
     calledAny: "sent",
+    internalAudience: undefined,
     broker: "private_only",
     brokerAny: 200,
     memory: [],
@@ -282,6 +284,7 @@ test("a scheduled turn attests its owner only when the answer goes back to the o
     offered: ["records", "shared", "wiki"],
     called: "sent",
     calledAny: "sent",
+    internalAudience: true,
     broker: 200,
     brokerAny: 200,
     memory: ["U1"],
@@ -311,7 +314,13 @@ test("a scheduled turn attests its owner only when the answer goes back to the o
       dmWebhookToTeammate: await fire("dm-webhook-to-teammate", principalDestination("U2", "U1"), undefined, "webhook"),
     },
     {
-      botDmToOwner: { ...refused, offered: ["wiki"], calledAny: "refused", brokerAny: "private_only" },
+      botDmToOwner: {
+        ...refused,
+        offered: ["wiki"],
+        calledAny: "refused",
+        internalAudience: true,
+        brokerAny: "private_only",
+      },
       dmToTeammate: refused,
       personalToChannel: refused,
       channelToOwner: refused,

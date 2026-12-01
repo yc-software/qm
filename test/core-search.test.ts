@@ -70,6 +70,7 @@ test("POST /v1/search derives principals from capability and shared scopes fail 
     ],
     [
       ...principals.map((p) => ({ channelId: "C1", principalId: p.id })),
+      { channelId: "C1", principalId: "guest@ext.test" },
       { channelId: "C-ALICE", principalId: principals[0]!.id },
       ...principals.map((p) => ({ channelId: "C-EXT", principalId: p.id })),
     ],
