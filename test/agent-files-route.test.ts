@@ -279,5 +279,11 @@ describe("agent files self-API", async () => {
       cur = p.nextCursor;
     } while (cur);
     assert.deepEqual(paged.sort(), [owned, granted, created].sort());
+    const personaHome = scopeId("personal", "system:persona:p1");
+    const personaFile = await seed("persona-tidy", personaHome);
+    const personaTok = await capFor("system:persona:p1", { scopeId: personaHome, audienceScopeId: personaHome });
+    assert.deepEqual(await listIds(personaTok), [personaFile]);
+    assert.equal((await get(`/v1/files/${personaFile}/content`, personaTok)).status, 200);
+    assert.equal((await get(`/v1/files/${mineId}`, personaTok)).status, 404);
   });
 });

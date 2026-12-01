@@ -75,7 +75,14 @@ export interface FileArtifactStore {
 
   get(id: string, opts?: { includeDisabled?: boolean }): Promise<FileArtifact | null>;
 
+  getMany?(ids: readonly string[]): Promise<FileArtifact[]>;
+
   open(id: string, range?: ByteRange): Promise<{ artifact: FileArtifact; sizeBytes: number; stream: Readable } | null>;
+
+  openArtifact?(
+    artifact: FileArtifact,
+    range?: ByteRange,
+  ): Promise<{ artifact: FileArtifact; sizeBytes: number; stream: Readable } | null>;
 
   listOwnedByScopes(scopes: readonly ScopeId[], opts?: ListOwnedOptions): Promise<FilePage>;
 

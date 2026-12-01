@@ -182,6 +182,20 @@ export function createPostgresFileArtifactStore(
       return r;
     },
 
+    async getMany(ids) {
+      const unique = [...new Set(ids)];
+      if (unique.length === 0) return [];
+      const rows = await q("SELECT * FROM file_artifacts WHERE enabled = TRUE AND id = ANY($1::text[])", [unique]);
+      return rows.map(rowToArtifact);
+    },
+
+    async openArtifact(artifact, range) {
+      if (!artifact.enabled || !artifact.blobKey) return null;
+      const bytes = await byteStore.open(artifact.blobKey, range);
+      if (!bytes) return null;
+      return { artifact, sizeBytes: bytes.sizeBytes, stream: bytes.stream };
+    },
+
     async open(id, range) {
       const r = await getRow(id);
       if (!r || !r.enabled || !r.blobKey) return null;

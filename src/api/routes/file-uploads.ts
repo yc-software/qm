@@ -5,7 +5,7 @@ import { scopeId, type ScopeId } from "../../types.ts";
 import { FileUploadError } from "../../files/file-upload-store.ts";
 import { selfReadAudience } from "../../auth/self-read-audience.ts";
 import { isObj, audit } from "./shared.ts";
-import { withActor, type ApiCtx, type Route } from "./route.ts";
+import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
 
 type Uploads = NonNullable<ApiCtx["deps"]["fileUploads"]>;
 type Upload = NonNullable<Awaited<ReturnType<Uploads["get"]>>>;
@@ -34,9 +34,16 @@ const unfinished = async (ctx: ApiCtx, uploads: Uploads, actorId: string) => {
   );
   if (candidates.length === 0) return { uploads: [], elsewhere: rows.length };
   const scopes = [...new Set(candidates.map((row) => row.scopeId))];
-  const allowed = new Map(
-    await Promise.all(scopes.map(async (scope) => [scope, await scopeAuthorized(ctx, actorId, scope)] as const)),
-  );
+  let allowed: Map<ScopeId, boolean>;
+  if (ctx.capability) {
+    const scope = scopes[0]!;
+    allowed = new Map([[scope, await ctx.app.authorizesAudienceScope(ctx.capability, scope)]]);
+  } else if (scopes.length === 1) {
+    const scope = scopes[0]!;
+    allowed = new Map([[scope, await ctx.app.belongsToScope(actorId, scope)]]);
+  } else {
+    allowed = await ctx.app.belongsToScopes(tenantOf(ctx), actorId, scopes);
+  }
   const shown = candidates
     .filter((row) => allowed.get(row.scopeId))
     .map((row) => ({

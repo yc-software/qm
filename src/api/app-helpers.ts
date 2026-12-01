@@ -819,18 +819,8 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return live.appPermission(d, principalId, () => appGrants(ambientTenant(), [d]));
   }
 
-  async function appPermissions(
-    tenant: Tenant,
-    publishedApps: readonly AppAccess[],
-    principalId: string,
-  ): Promise<Array<"read" | "write" | null>> {
-    if (!principalId || !publishedApps.length) return publishedApps.map(() => null);
-    const grants = await appGrants(tenant, publishedApps);
-    const scopes = [
-      ...publishedApps.flatMap((d) => [d.ownerScopeId, ...(d.createdInScope ? [d.createdInScope] : [])]),
-      ...grants.map((g) => g.granteeScopeId),
-    ];
-    const rules = scopeRules(
+  async function snapshotRules(tenant: Tenant, principalId: string, scopes: readonly ScopeId[]) {
+    return scopeRules(
       await scopeMembershipSnapshot(
         {
           directory: deps.directory,
@@ -849,6 +839,35 @@ export function createAppHelpers(deps: AppDeps, app: App) {
         scopes,
       ),
     );
+  }
+
+  async function belongsToScopes(
+    tenant: Tenant,
+    principalId: string,
+    scopes: readonly ScopeId[],
+  ): Promise<Map<ScopeId, boolean>> {
+    const unique = [...new Set(scopes)];
+    if (unique.length === 0) return new Map();
+    const rules = await snapshotRules(tenant, principalId, unique);
+    return new Map(
+      await Promise.all(
+        unique.map(async (scope) => [scope, await rules.canAccessCurrentScope(principalId, scope)] as const),
+      ),
+    );
+  }
+
+  async function appPermissions(
+    tenant: Tenant,
+    publishedApps: readonly AppAccess[],
+    principalId: string,
+  ): Promise<Array<"read" | "write" | null>> {
+    if (!principalId || !publishedApps.length) return publishedApps.map(() => null);
+    const grants = await appGrants(tenant, publishedApps);
+    const scopes = [
+      ...publishedApps.flatMap((d) => [d.ownerScopeId, ...(d.createdInScope ? [d.createdInScope] : [])]),
+      ...grants.map((g) => g.granteeScopeId),
+    ];
+    const rules = await snapshotRules(tenant, principalId, scopes);
     const byResource = Map.groupBy(grants, resourceKey);
     return Promise.all(
       publishedApps.map((d) =>
@@ -1144,6 +1163,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     artifactGrantPermission,
     principalCanReadApp,
     principalGitPermission,
+    belongsToScopes,
     appPermissions,
     refreshSurfaceDirectory,
     reconcileProjectMember,

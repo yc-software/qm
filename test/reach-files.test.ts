@@ -137,9 +137,10 @@ describe("POST /v1/reach with files", () => {
       [{ channelId: "C-REACH", name: "reach", isPrivate: true }],
       [{ channelId: "C-REACH", principalId: "U-carol" }],
     );
-    const [personalId, roomId] = await Promise.all([
+    const [personalId, roomId, roomId2] = await Promise.all([
       storeFile("U-carol", "dm-secret.txt", "carol dm\n"),
       storeFile("U-carol", "room-file.txt", "room ok\n", room),
+      storeFile("U-carol", "room-file-2.txt", "room 2\n", room),
     ]);
     const guestTok = await capDm("U-carol", { scopeId: room, audienceScopeId: room, internalAudience: false });
     const dest = { type: "slack", target: "C-REACH", audienceScopeId: room };
@@ -150,9 +151,17 @@ describe("POST /v1/reach with files", () => {
       const res = await send(personalId, tok);
       assert.deepEqual([res.status, ((await res.json()) as any).error], [400, "attach_failed"]);
     }
-    const ok = await send(roomId, guestTok);
+    const ok = await post(
+      base,
+      "/v1/reach",
+      { text: "f", recipient: "Alice", files: [{ file_id: roomId }, { file_id: roomId2 }] },
+      { "x-agent-capability": guestTok },
+    );
     assert.equal(ok.status, 200);
-    assert.deepEqual(await readDelivered(((await ok.json()) as any).deliveryId), ["room-file.txt:room ok\n"]);
+    assert.deepEqual(await readDelivered(((await ok.json()) as any).deliveryId), [
+      "room-file.txt:room ok\n",
+      "room-file-2.txt:room 2\n",
+    ]);
   });
 
   it("rolls back a staged stored file when a later workspace path in the batch is missing", async () => {

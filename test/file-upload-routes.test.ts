@@ -228,4 +228,13 @@ test("cross-scope and unattested tokens cannot view or start personal uploads", 
   assert.equal((await call("/v1/files/uploads", cross, "POST", { name: "x.txt", scopeId: personal })).status, 403);
   assert.deepEqual(await list(unattested), []);
   assert.equal((await call("/v1/files/uploads", unattested, "POST", { name: "x.txt" })).status, 403);
+  const personaActor = "system:persona:p1";
+  const personaHome = scopeId("personal", personaActor);
+  const personaTidy = await token(personaActor, personaHome);
+  assert.equal((await call("/v1/files/uploads", personaTidy, "POST", { name: "tidy.txt" })).status, 201);
+  assert.equal(
+    (await call("/v1/files/uploads", personaTidy, "POST", { name: "leak.txt", scopeId: personal })).status,
+    403,
+  );
+  assert.equal((await call(`/v1/files/uploads/${upload.id}`, personaTidy)).status, 404);
 });

@@ -223,6 +223,7 @@ async function reachNow(ctx: ApiCtx): Promise<void> {
         capability.actorId,
         isOwnScopeBotWork(capability),
         capability,
+        files.flatMap((file) => (typeof file === "string" ? [] : [file.file_id])),
       );
       const r = await collectNamedOutbound(sandbox, handle, files, blobTransfer, register, [], openStored);
       const bad = [
