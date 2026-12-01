@@ -149,12 +149,30 @@ const CLIENT_LINES: Record<ClientSurface, string> = {
   ios: "Sent from the QM iOS app.",
 };
 
-export function renderGatewayContext(
-  surface: string | undefined,
-  ctx?: GatewayContext,
-  dmWith?: string,
-  client?: ClientSurface,
-): string {
+interface ClientSurfaceSnapshot {
+  client: ClientSurface;
+  sessionId: string;
+}
+
+export function clientSurfaceEvent(
+  client: ClientSurface | undefined,
+  history: readonly Item[],
+  sessionId: string,
+): { text: string; record?: ClientSurfaceSnapshot } {
+  if (!client) return { text: "" };
+  const { previous } = retainedSnapshot(history, clientSurfaceOf);
+  if (previous?.client === client) return { text: "" };
+  return { text: CLIENT_LINES[client], record: { client, sessionId } };
+}
+
+function clientSurfaceOf(item: Item): ClientSurfaceSnapshot | undefined {
+  const snapshot = item.body.clientSurface as Partial<ClientSurfaceSnapshot> | undefined;
+  return snapshot?.client && snapshot.client in CLIENT_LINES && typeof snapshot.sessionId === "string"
+    ? (snapshot as ClientSurfaceSnapshot)
+    : undefined;
+}
+
+export function renderGatewayContext(surface: string | undefined, ctx?: GatewayContext, dmWith?: string): string {
   const gateway = (surface ?? "").trim();
   const { location } = shownPlace(surface, ctx, dmWith !== undefined);
   const details = trimmedEntries({ ...ctx?.hostIds, ...ctx?.details });
@@ -167,7 +185,6 @@ export function renderGatewayContext(
   else if (place && location) lines.push(`${place}, in ${location}.`);
   else if (place) lines.push(`${place} conversation.`);
   else if (location) lines.push(`In ${location}.`);
-  if (client) lines.push(CLIENT_LINES[client]);
   if (details.length) {
     lines.push("Identifiers for this conversation (use these if you need to act on it directly):");
     for (const [k, v] of details) lines.push(`- ${k}: ${v}`);
