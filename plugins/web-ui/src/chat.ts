@@ -165,7 +165,14 @@ import { errMessage, swallow } from "../../chassis/src/errors";
 import { showStateError } from "./error-banner";
 import { afterFinishedTools, tellEmbedder } from "./embedder";
 import { slackPreviewText, slackWireToPlain, stripSlackDirectives } from "./slack-text";
-import { collectReactions, continuedSpeakers, fromSomeoneElse, hiddenMessage, slackRows } from "./slack-view";
+import {
+  collectReactions,
+  continuedSpeakers,
+  fromSomeoneElse,
+  hiddenMessage,
+  slackBranchStatus,
+  slackRows,
+} from "./slack-view";
 import { charForName } from "./emoji-picker";
 import { installMarkdownSanitizer } from "./markdown-sanitize";
 import { transcriptModel, defaultEffortForModel } from "./model-options";
@@ -1820,7 +1827,7 @@ export function createChatSurface(
                   ? html`<div class="empty compact">No readable messages in this conversation.</div>`
                   : nothing
               }
-              ${liveWorkStatus(agent)}
+              ${liveWorkStatus(agent)} ${slackBranchFooter(roSession, agent)}
               ${ctx.composer.state.error ? html`<div class="composer-error inline">${ctx.composer.state.error}</div>` : nothing}
             </div>
           </section>
@@ -3169,6 +3176,29 @@ export function createChatSurface(
         }
       </section>
     `;
+  }
+
+  function slackBranchFooter(roSession: CoreSession, agent: Agent): TemplateResult | typeof nothing {
+    if (!isReadOnlySlackView()) return nothing;
+    const branch = slackBranchStatus(sessionsState.list, roSession.id);
+    const root = sessionsState.list.find((s) => s.id === roSession.id);
+    syncSubagentRowsRefresh(branch || root?.subagents?.running ? roSession.id : null);
+    if (!branch || agent.state.isStreaming) return nothing;
+    return html`<article class="message-row assistant-row continued-row">
+      <div class="assistant-body">
+        <div class="slack-work">
+          <button
+            type="button"
+            class="live-work-line"
+            aria-live="polite"
+            ${tip("Open the subagent doing this work")}
+            @click=${() => void openSessionById(branch.sessionId)}
+          >
+            ${workingMark()}<span class="live-work-label" dir="auto">${branch.label}</span>${icon(ChevronRight, 14)}
+          </button>
+        </div>
+      </div>
+    </article>`;
   }
 
   function liveWorkStatus(agent: Agent): TemplateResult | typeof nothing {

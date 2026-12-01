@@ -137,7 +137,7 @@
     "protobufjs": "7.6.5",
     "@earendil-works/pi-ai": "$@earendil-works/pi-ai",
     "glob": "14.0.6",
-    "minimatch": "11.0.5"
+    "minimatch": "11.0.9"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

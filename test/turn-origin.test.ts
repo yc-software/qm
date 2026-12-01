@@ -54,6 +54,11 @@ test("a session message from a fire does not carry the fire marker", () => {
   });
 });
 
+test("a session message does not carry the id of the message its sender was answering", () => {
+  for (const kind of ["human", "ambient", "direct"] as const)
+    assert.deepEqual(sessionTurnOrigin({ kind, id: "first" }, "hi"), { kind });
+});
+
 test("a run says whether a person, its parent session or another session started it", () => {
   assert.equal(runStarter({ origin: { kind: "human" } }, false), "person");
   assert.equal(
