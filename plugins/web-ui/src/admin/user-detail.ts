@@ -11,6 +11,8 @@ export const userHref = (page: AdminPage, row: { userId?: string | null; princip
 
 export const labelRole = (role: string) => (role === "org_admin" ? "admin" : String(role || "").replace(/_/g, " "));
 
+export const grantOf = (admin: any) => (admin?.developer ? "developer" : admin?.role);
+
 const ONBOARDING_KIND: Record<string, string> = {
   completed: "ok",
   dismissed: "muted",
@@ -185,7 +187,7 @@ export async function detail(page: AdminPage) {
         )}
         ${offboarding()}`,
       d.displayName || principal,
-      [d.user?.kind === "app" ? "app" : "", d.admin?.isAdmin ? labelRole(d.admin.role) : "member", d.scopeId]
+      [d.user?.kind === "app" ? "app" : "", d.admin?.isAdmin ? labelRole(grantOf(d.admin)) : "member", d.scopeId]
         .filter(Boolean)
         .join(" · "),
     );

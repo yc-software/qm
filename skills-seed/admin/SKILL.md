@@ -62,6 +62,7 @@ Limits the API enforces (don't offer what it will refuse):
   fires; the room sees what changed, by design.
 - **Grant changes (promote/revoke) and impersonation are portal-only** through you.
 - **`owner` vs `org_admin`**: an `owner` can manage org-wide configuration, org memory, org memory-brain registry config, models, connectors, spend, retention, the user roster/external invites, and access-only member removal/reactivation (cannot remove an `org_admin` or the last owner), but cannot access other people's private content (sessions, transcripts, personal memory, member-owned memory brains, files, logs, keychain, sandboxes, user detail/reset, persona/cron handovers, principal links, or impersonation).
+- **`developer`**: an `owner` who can also read one scope's sessions for an hour after an audited unlock they approve. `GET /v1/apis?q=unlock` lists the calls, and `whoami` reports `"developer":true`.
 - Bulk configuration import is not supported. Use the individual configuration resources instead.
 
 All calls share one shape — only method/path/body vary:
