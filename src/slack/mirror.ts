@@ -1,6 +1,6 @@
 import { isBotAuthored, isOwnSlackMessage, isOwnStatusCard } from "./message-gating.ts";
 import { swallow } from "../util/errors.ts";
-import { decodeSlackEntities, mentionsBot } from "./lib.ts";
+import { decodeSlackEntities, isGroupMembershipMessage, mentionsBot } from "./lib.ts";
 import { mentionedUserIds } from "./mrkdwn.ts";
 import { slackMessageContent } from "./message-content.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
@@ -140,7 +140,15 @@ export function createMirror(deps: {
     const type = m.channel_type;
     if (!opts.kind && type !== "channel" && type !== "group" && type !== "mpim") return;
     const kind = opts.kind ?? (type === "mpim" ? "group" : "channel");
-    if (!(await canMirrorRoom(client, container, kind))) return;
+    try {
+      if (!(await canMirrorRoom(client, container, kind))) return;
+    } catch (err) {
+      if (isGroupMembershipMessage(m)) {
+        swallow("slack: group membership mirror room gate", err);
+        return;
+      }
+      throw err;
+    }
     const event = slackMessageToIngestEvent(m, ids, { ...opts, kind });
     const mentions = await resolveMentionNames(client, event.text ?? "");
     await pushSurfaceEvents([Object.keys(mentions).length ? { ...event, mentions } : event]);

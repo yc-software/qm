@@ -73,7 +73,7 @@ type RoomGateOptions = {
 };
 
 const MEMBERS_PAGE_LIMIT = 200;
-const ROSTER_FETCH_CONCURRENCY = 4;
+export const ROSTER_FETCH_CONCURRENCY = 4;
 const ROOM_GATE_TTL_MS = 5_000;
 
 async function checkAllInternalRoomUncached(
@@ -625,10 +625,13 @@ export function createDirectory(deps: {
     invalidateChannelId?: string,
     invalidatePrincipalId?: string,
   ): Promise<void> {
+    roomGateVersion++;
     if (invalidateChannelId) {
-      roomGateVersion++;
       roomGateCache.delete(invalidateChannelId);
       roomGateInFlight.delete(invalidateChannelId);
+    } else {
+      roomGateCache.clear();
+      roomGateInFlight.clear();
     }
     directorySyncClient = client;
     if (!invalidateChannelId) fullDirectorySyncRequested = true;

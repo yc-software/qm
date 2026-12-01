@@ -412,6 +412,16 @@ describe("surface-context pulls", async () => {
       const res = await post(p, b, { "x-agent-capability": await cap(overrides) });
       assert.deepEqual([res.status, ((await res.json()) as any).error], [403, err]);
     }
+    const otherSurface = await post(
+      "/v1/surface-context",
+      {},
+      {
+        "x-agent-capability": await cap({
+          destination: { type: "partner-chat", target: "R1", account: { id: "partner" } },
+        }),
+      },
+    );
+    assert.equal(((await otherSurface.json()) as any).error, "no_conversation");
     assert.deepEqual(((await (await signedGet(pendingPath())).json()) as any).requests, []);
   });
 });

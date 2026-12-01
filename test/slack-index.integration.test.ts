@@ -1938,6 +1938,24 @@ test("bot join, thread stake, surface-context, and externalAccess gate external 
   const beforeC1 = f.client.membershipListings.get("C1") ?? 0;
   assert.equal((await ask(f, "ok", { channelId: "C1" })).result.messages.length, 1);
   assert.equal((f.client.membershipListings.get("C1") ?? 0) - beforeC1, 1);
+  f.client.channelsById.set("GM1", { id: "GM1", name: "", is_member: true, is_private: true, is_mpim: true });
+  f.client.membersByChannel.set("GM1", ["U1", "UBOT"]);
+  await f.app.emitMessage({ channel: "GM1", channel_type: "mpim", user: "U1", text: "warm", ts: "3.0" });
+  const ingestsAfterWarm = f.core.ingests.length;
+  f.client.channelsById.set("GM1", {
+    id: "GM1",
+    name: "",
+    is_member: true,
+    is_private: true,
+    is_mpim: true,
+    is_ext_shared: true,
+  });
+  assert.match((await ask(f, "gm-ext", { conversationTarget: "GM1" })).error, /external participants or guests/);
+  f.client.channelsById.set("GM1", { id: "GM1", name: "", is_member: true, is_private: true, is_mpim: true });
+  f.client.membersByChannel.set("GM1", ["U1", "UG1", "UBOT"]);
+  await f.app.emitMessage({ channel: "GM1", channel_type: "mpim", subtype: "group_join", ts: "3.1" });
+  await f.app.emitMessage({ channel: "GM1", channel_type: "mpim", user: "U1", text: "after-guest", ts: "3.2" });
+  assert.equal(f.core.ingests.length, ingestsAfterWarm);
   await f.stop();
   const on = await setup({ externalParticipants: true });
   assert.match((await ask(on, "ext", { channelId: "CX" })).error, /externally shared/);

@@ -32,7 +32,11 @@ async function resolveSurfaceTarget(
 } | null> {
   const { res, app, capability } = ctx;
   const cap = capability!;
-  if (cap.destination?.account?.id && ctx.deps.externalSlackPolicies?.[cap.destination.account.id]) {
+  if (
+    cap.destination?.type === "slack" &&
+    cap.destination.account?.id &&
+    ctx.deps.externalSlackPolicies?.[cap.destination.account.id]
+  ) {
     sendJson(res, 403, {
       error: "external_account",
       message: "surface context reads aren't available on external Slack accounts",

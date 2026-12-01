@@ -16,7 +16,7 @@ import {
 } from "./lib.ts";
 import { SLACK_AUTH_ERRORS, type SlackHistoryMessage, parseMessageList, slackErrorCode } from "./payloads.ts";
 import type { SlackCoreClient, SurfaceContextRequest } from "../api/slack-core-client.ts";
-import { isAllInternalRoom, type Directory } from "./directory.ts";
+import { isAllInternalRoom, ROSTER_FETCH_CONCURRENCY, type Directory } from "./directory.ts";
 import { slackMessageContent } from "./message-content.ts";
 import {
   type ConversationSerializer,
@@ -62,29 +62,58 @@ export function createSurfaceContextFulfiller(deps: {
       const res = await userClient.search.messages({ query, count: Math.min(count, 100) });
       const matches = res.messages?.matches ?? [];
       const externalAllowed = await deps.externalParticipantsEnabled();
-      const kept = await Promise.all(
-        matches.map(async (m) => {
-          const ch = m?.channel;
-          if (!ch || isExternallyShared(ch)) return null;
-          if (!externalAllowed) {
-            if (ch.is_im && ch.user) {
-              const { actor, ok } = await directory.classifyUserCached(client, ch.user);
-              if (!ok || actor.isExternalGuest) return null;
-            } else if (!ch.id) {
-              return null;
-            } else if (
-              !(await isAllInternalRoom(directory, client, ch.id, { authz: "surface-context" }).catch(
-                swallowAs("slack: live search match room gate", false),
-              ))
-            ) {
-              return null;
+      const allowedChannels = new Map<string, boolean>();
+      const allowedDmUsers = new Map<string, boolean>();
+      if (!externalAllowed) {
+        const channelQueue = [
+          ...new Set(
+            matches.flatMap((m) => {
+              const ch = m?.channel;
+              return ch && !isExternallyShared(ch) && !(ch.is_im && ch.user) && ch.id ? [ch.id] : [];
+            }),
+          ),
+        ];
+        await Promise.all(
+          Array.from({ length: Math.min(ROSTER_FETCH_CONCURRENCY, channelQueue.length) }, async () => {
+            for (;;) {
+              const id = channelQueue.pop();
+              if (!id) return;
+              allowedChannels.set(
+                id,
+                await isAllInternalRoom(directory, client, id, { authz: "surface-context" }).catch(
+                  swallowAs("slack: live search match room gate", false),
+                ),
+              );
             }
-          }
-          return m;
-        }),
-      );
-      const shaped: RecentMessage[] = kept
-        .filter((m): m is NonNullable<typeof m> => m !== null)
+          }),
+        );
+        const dmUserQueue = [
+          ...new Set(
+            matches.flatMap((m) => {
+              const ch = m?.channel;
+              return ch && !isExternallyShared(ch) && ch.is_im && ch.user ? [ch.user] : [];
+            }),
+          ),
+        ];
+        await Promise.all(
+          Array.from({ length: Math.min(ROSTER_FETCH_CONCURRENCY, dmUserQueue.length) }, async () => {
+            for (;;) {
+              const user = dmUserQueue.pop();
+              if (!user) return;
+              const { actor, ok } = await directory.classifyUserCached(client, user);
+              allowedDmUsers.set(user, ok && !actor.isExternalGuest);
+            }
+          }),
+        );
+      }
+      const shaped: RecentMessage[] = matches
+        .filter((m) => {
+          const ch = m?.channel;
+          if (!ch || isExternallyShared(ch)) return false;
+          if (externalAllowed) return true;
+          if (ch.is_im && ch.user) return allowedDmUsers.get(ch.user) === true;
+          return Boolean(ch.id && allowedChannels.get(ch.id) === true);
+        })
         .map((m) => ({
           ts: String(m.ts ?? ""),
           name: String(m.username || m.user || "someone"),
