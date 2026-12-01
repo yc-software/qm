@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { createServer } from "../src/api/server.ts";
-import { buildApp, testCore } from "./support/build-app.ts";
+import { buildApp, testCore, takeSignals } from "./support/build-app.ts";
 import { signedHeaders } from "../plugins/chassis/src/core-client.ts";
 import type { OrchestratorInput } from "../src/core/orchestrator.ts";
 import type { Principal, TurnRequest } from "../src/types.ts";
@@ -102,7 +102,7 @@ test("core route: a steer's ts and request thread through to the signal store", 
   };
   const r = await coreSignal(run.id, body);
   assert.equal(r.status, 200);
-  const [signal] = await built.signals.takePending(run.id);
+  const [signal] = await takeSignals(built.signals, run.id);
   assert.ok(signal);
   assert.equal(signal.ts, "1712.001");
   assert.equal(signal.request?.actor.externalId, "internal:U1");
@@ -118,7 +118,7 @@ test("core route: another person's steer keeps their words and identity for the 
     request: steererRequest("web-eve", "t-foreign", "go right", "Eve Example"),
   });
   assert.equal(r.status, 200);
-  const [signal] = await built.signals.takePending(run.id);
+  const [signal] = await takeSignals(built.signals, run.id);
   assert.equal(signal?.text, "go right");
   assert.equal(signal?.request?.actor.displayName, "Eve Example");
 });
@@ -135,7 +135,7 @@ test("core route: a malformed request is rejected 400, and privileged fields are
   };
   const r = await coreSignal(run.id, { kind: "steer", text: "x", request: smuggled });
   assert.equal(r.status, 200);
-  const [signal] = await built.signals.takePending(run.id);
+  const [signal] = await takeSignals(built.signals, run.id);
   assert.ok(signal?.request);
   assert.deepEqual(signal.request.origin, { kind: "automation" });
   assert.equal("spawned" in signal.request, false);
@@ -145,7 +145,7 @@ test("core route: a bare steer without a ts gets one minted so agents persist it
   const { run } = await built.runs.enqueue({ sessionId: "t-mint", request: request("hi", "t-mint") });
   const r = await coreSignal(run.id, { kind: "steer", text: "keep going" });
   assert.equal(r.status, 200);
-  const [signal] = await built.signals.takePending(run.id);
+  const [signal] = await takeSignals(built.signals, run.id);
   assert.ok(signal?.ts, "signalRun mints a ts when the caller sends none");
 });
 
@@ -176,7 +176,7 @@ test("signalRun carries a bare steer from a shared-scope viewer who is not the r
   await built.sessions.addParticipant(session.id, "steer-member");
   const outcome = await built.app.signalRun(run.id, { kind: "steer", text: "try harder" }, "steer-member");
   assert.equal(outcome.accepted, true);
-  const [signal] = await built.signals.takePending(run.id);
+  const [signal] = await takeSignals(built.signals, run.id);
   assert.equal(signal?.text, "try harder");
   assert.equal(signal?.request?.actor.externalId, "steer-member");
   assert.equal(signal?.request?.actor.displayName, "Steer Member");
@@ -196,7 +196,7 @@ test("core route: a request claiming a different conversation than the run's is 
   });
   assert.equal(r.status, 400);
   assert.equal(r.json.reason, "conversation_mismatch");
-  assert.deepEqual(await built.signals.takePending(run.id), []);
+  assert.deepEqual(await built.signals.pending(run.id), []);
 });
 
 test("core route: a portal identity that does not match the request actor is refused 403", async () => {
@@ -216,7 +216,7 @@ test("core route: a portal identity that does not match the request actor is ref
     body: raw,
   });
   assert.equal(r.status, 403);
-  assert.deepEqual(await built.signals.takePending(run.id), []);
+  assert.deepEqual(await built.signals.pending(run.id), []);
 });
 
 test("an orphaned steer with a request replays as the steerer, not the run's owner", async () => {
@@ -300,9 +300,6 @@ test("orphaned steers and approval decisions stay pending across errors and dedu
   built.app.turn = fail("transient outage");
   await assert.rejects(built.app.replayOrphanedRunSignals(steerRun.id), /transient outage/);
   assert.equal((await built.signals.pending(steerRun.id)).length, 1);
-  built.app.turn = async () => ({ status: "pending_approval", sessionId: "s-pending" });
-  await built.app.replayOrphanedRunSignals(steerRun.id);
-  assert.equal((await built.signals.pending(steerRun.id)).length, 1);
   built.app.turn = turn;
   built.signals.acknowledge = fail("ack unavailable");
   await assert.rejects(built.app.replayOrphanedRunSignals(steerRun.id), /ack unavailable/);
@@ -341,6 +338,19 @@ test("orphaned steers and approval decisions stay pending across errors and dedu
   built.signals.acknowledge = acknowledge;
   await built.app.replayOrphanedRunSignals(approvalRun.id);
   assert.deepEqual(await built.runs.inFlightForThread(approvalThread), []);
+  assert.deepEqual(await built.signals.pending(approvalRun.id), []);
+
+  await built.signals.send(approvalRun.id, {
+    kind: "steer",
+    text: "[approval decision]",
+    ts: "approval:req-sealed",
+    request: {
+      ...steererRequest("web-eve", approvalThread, "approve"),
+      approval: { requestId: "req-sealed", approved: true },
+    },
+  });
+  built.app.turn = async () => ({ status: "pending_approval", sessionId: "s-sealed" });
+  await built.app.replayOrphanedRunSignals(approvalRun.id);
   assert.deepEqual(await built.signals.pending(approvalRun.id), []);
 });
 
@@ -419,7 +429,7 @@ test("web: a steer carries a server-built ts and TurnRequest for the signed-in u
   );
   assert.equal(steer.status, 200);
 
-  const [signal] = await built.signals.takePending(submit.runId!);
+  const [signal] = await takeSignals(built.signals, submit.runId!);
   assert.ok(signal);
   assert.equal(signal.text, "louder");
   assert.ok(
@@ -458,11 +468,11 @@ test("web: inbox steering cannot omit or disguise its context to bypass rollout 
         });
         assert.equal(response.status, 400);
         assert.equal(((await response.json()) as { reason?: string }).reason, "conversation_mismatch");
-        assert.deepEqual(await built.signals.takePending(run.id), []);
+        assert.deepEqual(await built.signals.pending(run.id), []);
       }
       const response = await steer({ kind: "steer", text: "Prioritize these", threadRef });
       assert.equal(response.status, enabled ? 200 : 403);
-      const signals = await built.signals.takePending(run.id);
+      const signals = await takeSignals(built.signals, run.id);
       assert.equal(signals.length, enabled ? 1 : 0);
       if (enabled) {
         assert.equal(signals[0]?.request?.conversation.threadRef, threadRef);
@@ -500,7 +510,7 @@ test("web: shared scopes cannot disguise an alias-owned inbox thread", async () 
           }),
         );
         assert.equal(response.status, 403);
-        assert.deepEqual(await built.signals.takePending(run.id), []);
+        assert.deepEqual(await built.signals.pending(run.id), []);
       }
     }
   } finally {
@@ -522,7 +532,7 @@ test("web: a steer claiming another user's thread is refused", async () => {
   );
   assert.equal(steer.status, 400);
   assert.equal(((await steer.json()) as { reason?: string }).reason, "conversation_mismatch");
-  assert.deepEqual(await built.signals.takePending(submit.runId!), []);
+  assert.deepEqual(await built.signals.pending(submit.runId!), []);
 });
 
 test("web: Project roster revisions revoke pending run status, signals, and events", async () => {
@@ -814,7 +824,7 @@ test("web steering atomically transfers file-only queues and deduplicates retrie
     assert.equal(response.status, 200, await response.text());
   }
   assert.equal(await built.runs.get(queuedRunId), null);
-  const signals = await built.signals.takePending(runId);
+  const signals = await takeSignals(built.signals, runId);
   assert.equal(signals.length, 1);
   assert.deepEqual(signals[0]?.request?.attachments, attachments);
 });
@@ -984,7 +994,7 @@ test("core route: a client_result is refused for a run that declared no client t
   const r = await coreSignal(run.id, { kind: "client_result", callId: "c1", result: { content: "x" } });
   assert.equal(r.status, 409);
   assert.deepEqual(r.json, { accepted: false, reason: "no_client_tools" });
-  assert.deepEqual(await built.signals.takePending(run.id), []);
+  assert.deepEqual(await built.signals.pending(run.id), []);
 });
 
 test("signalRun refuses a client_result from anyone but the run's own actor", async () => {
@@ -995,7 +1005,7 @@ test("signalRun refuses a client_result from anyone but the run's own actor", as
     "web-eve",
   );
   assert.deepEqual(outcome, { accepted: false, reason: "not_found" });
-  assert.deepEqual(await built.signals.takePending(run.id), []);
+  assert.deepEqual(await built.signals.pending(run.id), []);
 });
 
 test("core route: a client_result is accepted once, with a per-call dedupe key", async () => {
@@ -1012,7 +1022,7 @@ test("core route: a client_result is accepted once, with a per-call dedupe key",
   const second = await coreSignal(run.id, { ...body, result: { content: "late" } });
   assert.equal(second.status, 409);
   assert.deepEqual(second.json, { accepted: false, reason: "duplicate" });
-  const signals = await built.signals.takePending(run.id);
+  const signals = await takeSignals(built.signals, run.id);
   assert.equal(signals.length, 1);
   assert.equal(signals[0]!.kind, "client_result");
   assert.equal(signals[0]!.callId, callId);
@@ -1033,7 +1043,7 @@ test("core route: malformed client_result signals are rejected 400", async () =>
     const r = await coreSignal(run.id, body);
     assert.equal(r.status, 400, JSON.stringify(body));
   }
-  assert.deepEqual(await built.signals.takePending(run.id), []);
+  assert.deepEqual(await built.signals.pending(run.id), []);
   const named = await coreSignal(run.id, { kind: "client_result", callId: "c2", result: { content: ["x"] } });
   assert.match(String(named.json.message), /^client_result\.result\.content: /);
 });
@@ -1047,7 +1057,7 @@ test("core route: a client_result keeps only the declared result fields", async 
     extra: "ignored",
   });
   assert.equal(r.status, 200);
-  const [signal] = await built.signals.takePending(run.id);
+  const [signal] = await takeSignals(built.signals, run.id);
   assert.deepEqual(signal?.result, { content: "ok" });
 });
 

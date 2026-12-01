@@ -100,15 +100,6 @@ export function createPostgresRunSignalStore(connectionString: string): RunSigna
         Date.now(),
       ]);
     },
-    async takePending(runId) {
-      const { rows } = await q(
-        `UPDATE run_signals SET consumed_at=$2
-         WHERE run_id=$1 AND consumed_at IS NULL
-         RETURNING id, kind, text, payload`,
-        [runId, Date.now()],
-      );
-      return toSignals(rows);
-    },
 
     pendingRuns: () => claimRows(pg, "claim_signaled_runs"),
 

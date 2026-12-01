@@ -102,11 +102,6 @@ function memorySignals(): RunSignalStore & { send(runId: string, signal: RunSign
         runId,
         (queued.get(runId) ?? []).filter((s) => s.id !== id),
       ),
-    async takePending(runId) {
-      const taken = queued.get(runId) ?? [];
-      queued.delete(runId);
-      return taken.map((s) => s.signal);
-    },
     steerAuthors: async () => [],
     pendingRuns: async () => [...queued.keys()].map((id) => ({ tenantId: TEST_TENANT, id })),
     prune: async () => {},

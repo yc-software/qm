@@ -1,4 +1,5 @@
 import "./run-availability.ts";
+import { takeSignals } from "./support/build-app.ts";
 import { test } from "node:test";
 import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
@@ -1441,7 +1442,7 @@ test("pg run store: Unicode stays jsonb-safe through enqueue, edit and both stee
       true,
     );
     assert.equal(await runs.get(first.id), null);
-    const queued = await signals.takePending(privateRun.id);
+    const queued = await takeSignals(signals, privateRun.id);
     assert.equal(queued[0]?.text, `edit ${safe}`);
     assert.equal(queued[0]?.request?.text, `edit ${safe}`);
     assert.equal(
@@ -1452,7 +1453,7 @@ test("pg run store: Unicode stays jsonb-safe through enqueue, edit and both stee
       }),
       true,
     );
-    const direct = await signals.takePending(privateRun.id);
+    const direct = await takeSignals(signals, privateRun.id);
     assert.equal(direct[0]?.text, safe);
     assert.equal(direct[0]?.request?.text, safe);
   } finally {

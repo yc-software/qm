@@ -78,7 +78,7 @@ test("another user cannot see a run's queued text, or edit, withdraw or answer i
     (await fetch(`${coreBase}/api/runs/${live}/signal`, browser("bob", { method: "POST", body: answer }))).status,
     404,
   );
-  assert.deepEqual(await built.signals.takePending(live), []);
+  assert.deepEqual(await built.signals.pending(live), []);
   const untouched = await built.runs.get(queued);
   assert.equal(untouched?.status, "pending");
   assert.equal(untouched?.request.text, "alice private second");

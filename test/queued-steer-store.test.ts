@@ -6,6 +6,7 @@ import { type RunSignal } from "../src/runs/run-signal-store.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
 import type { OrchestratorInput } from "../src/core/orchestrator.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { takeSignals } from "./support/build-app.ts";
 import { sleep } from "../src/util/async.ts";
 
 test("queued steering transfers files once or leaves the original queue intact", async () => {
@@ -43,7 +44,7 @@ test("queued steering transfers files once or leaves the original queue intact",
     ]);
     assert.equal(moved.filter(Boolean).length, 1);
     assert.equal(await runs.get(queued.id), null);
-    const pending = await signals.takePending(target.id);
+    const pending = await takeSignals(signals, target.id);
     assert.equal(pending.length, 1);
     assert.deepEqual(pending[0]?.request?.attachments, attachments);
     const { run: edited } = await runs.enqueue({ sessionId, request: { ...request, attachments } });

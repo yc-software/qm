@@ -849,7 +849,6 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       const pending = await signals.pending(runId);
       if (pending.length === 0) return drained;
       const completed = await deps.runs.get(runId);
-      const isSubagent = Boolean(completed && isSubagentThreadRef(completed.sessionId));
       for (const { id, signal } of pending) {
         if (
           signal.kind === "abort" ||
@@ -859,7 +858,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
           await signals.acknowledge(runId, id);
           continue;
         }
-        const dedupKey = `${isSubagent ? "session-signal" : "steer-replay"}:${runId}:${id}`;
+        const dedupKey = `signal-replay:${runId}:${id}`;
         let replayRunId: string | undefined;
         if (signal.request) {
           const {
@@ -884,7 +883,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
                 idempotencyKey: dedupKey,
               };
           const replayed = await app.turn(turnRequest, { signalDedupKey: dedupKey });
-          if (replayed.status === "pending_approval") continue;
+          if (!approval && replayed.status === "pending_approval") continue;
           replayRunId = replayed.runId;
           if (!replayRunId && replayed.status !== "queued") {
             console.warn(
@@ -905,7 +904,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
             request: {
               ...request,
               text: signal.text,
-              ...(isSubagent
+              ...(isSubagentThreadRef(completed.sessionId)
                 ? {
                     origin: sessionTurnOrigin(
                       completed.request.origin?.kind === "automation" ? completed.request.origin : undefined,
