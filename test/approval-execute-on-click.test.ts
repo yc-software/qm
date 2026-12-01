@@ -260,7 +260,7 @@ for (const approved of [true, false]) {
     }
     assert.equal(decided.length, 1, "the decision is resolved once");
     assert.deepEqual(queries, approved ? ["push"] : [], approved ? "the approved call ran once" : "nothing ran");
-    assert.deepEqual(await signals.takePending(runId), [], "the decision signal is acknowledged");
+    assert.deepEqual(await signals.pending(runId), [], "the decision signal is acknowledged");
     assert.equal(requests.length, 2);
     const followUp = JSON.stringify(requests[1]);
     if (approved) {

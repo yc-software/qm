@@ -775,6 +775,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         audit,
         approvalGrantsFor,
       });
+      const sessionMode = {
+        ...(input.ephemeral ? { ephemeral: true as const } : {}),
+        ...(input.fireAndForget ? { fireAndForget: true as const } : {}),
+      };
       if (flaggedScreenedInput) {
         let type: SessionType = "channel";
         if (conversation.kind === "dm") type = "dm";
@@ -785,7 +789,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           scopeId,
           conversation.channelName,
           input.surface,
-          input.ephemeral ? { ephemeral: true } : undefined,
+          sessionMode,
         );
         screenSession.id = session.id;
         if (!input.sessionParticipantIds?.length && !automatedTurn)
@@ -832,8 +836,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         modeName = "mode-conversation";
       const editingApp = modeName === "mode-conversation" ? appEditSlug(conversation.threadRef, actor.id) : null;
       const appEdit = appEditTurnPolicy(editingApp !== null);
+      const connectorTurn = !external && !appEdit;
       const listConnectorTools = () =>
-        !external && !appEdit && deps.mcp
+        connectorTurn && deps.mcp
           ? deps.mcp.toolDefsFor(actor.id, audienceScopeId, { actAsActor, botActor: input.botActor })
           : undefined;
       const mcpToolsReady = listConnectorTools();
@@ -924,7 +929,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         resolution,
         memoryPolicy,
         useMemory,
-        botActor: input.botActor === true,
         ownScopeBotWork,
         notebookOnly,
         ...(persona && (actsAsScope(actor.id, persona.scope) || (persona.pinned && allInternal && !notebookOnly))
@@ -1118,7 +1122,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ...(ownsSessionContext(conversation.threadRef, input)
             ? { context: sessionContextOf({ ...input, botActor: botRequest }) }
             : {}),
-          ...(input.ephemeral ? { ephemeral: true as const } : {}),
+          ...sessionMode,
         },
       );
       const adoptPersona =
@@ -1153,6 +1157,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         (!!input.swarmGoal || !!openGoal((await deps.sessions.goals([session.id])).get(session.id)));
       if (!input.sessionParticipantIds?.length && !automatedTurn)
         await deps.sessions.addParticipant(session.id, actor.id);
+      if (input.fireAndForget && session.fireAndForget && (await deps.sessions.latestItemSeq(session.id)) < 0)
+        await deps.sessions.updateParticipantView(session.id, actor.id, { archived: true });
       if (introducesUser(input.origin, input)) await recordUser(deps.users, actor.id, botRequest);
 
       const delegatedTask = !!input.sessionSenderId && session.parentSessionId === input.sessionSenderId;
@@ -1167,6 +1173,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         (input.proactiveOpener && !input.text.trim()) ||
         ((automatedTurn || (sessionTurn && input.envelopeWrapped)) && !delegatedTask);
       const titleText = input.displayText?.trim() || input.text;
+      const memberText = isPersonAuthored(input.origin.kind) && !sessionTurn ? titleText : undefined;
       let firstMessageTitle: ReturnType<typeof titles.titleFromFirstMessage>;
       const assignSessionTitle = () => {
         if (!ephemeral && !session.title && !syntheticInput && !input.approval)
@@ -1220,16 +1227,22 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const recallOutcomes: MemoryProviderOutcome[] = [];
       const loadedFacts = snapshot.then((view) => view.loaded);
       void loadedFacts.catch(() => undefined);
-      const recallFor = async (history: Item[]) =>
-        appEdit
-          ? []
-          : context.recallMemory(
-              memoryRecallQuery(input.text, history),
-              loadedFacts,
-              (outcome) => void recallOutcomes.push(outcome),
-              isPersonAuthored(input.origin.kind) && !sessionTurn ? titleText : undefined,
-              session.id,
-            );
+      const recallFor = async (history: Item[]) => {
+        if (appEdit) return { recalled: [], cards: [] };
+        const startedAt = Date.now();
+        const [recalled, cards] = await Promise.all([
+          context.recallMemory(
+            memoryRecallQuery(input.text, history),
+            loadedFacts,
+            (outcome) => void recallOutcomes.push(outcome),
+            memberText,
+            session.id,
+            startedAt,
+          ),
+          context.recallCards(memberText, personAuthorityTurn, history, startedAt),
+        ]);
+        return { recalled, cards };
+      };
       const importsOverheard = (!input.envelopeWrapped || humanInput) && !!input.overheard?.length;
       const earlyRecall =
         input.approval || importsOverheard || ambientTurn || input.cronScript
@@ -1419,6 +1432,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         provisionJobComputer,
         provisionJobSandbox,
         accessResource,
+        usableResources,
         provisionResource,
         useSkill,
         reclaimBox,
@@ -1485,23 +1499,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           await Promise.all(pendingScreenRequests.splice(0).map((rec) => recordScreenRequest(rec)));
           return true;
         });
-        const runtimeClaims: CapabilityClaims = controlClaims ?? {
-          ...scopeAttestation,
-          exp: Date.now() + CAPABILITY_TTL_MS,
-          ...(personAuthorityTurn ? { personAuthority: true } : {}),
-        };
-        const personAuthority = carriesPersonAuthority(runtimeClaims);
-        const cardsFor = async (history: Item[]) =>
-          appEdit
-            ? []
-            : context.recallCards(
-                isPersonAuthored(input.origin.kind) && !sessionTurn ? titleText : undefined,
-                personAuthority,
-                history,
-              );
-        const earlyCards =
-          earlyRecall && contextWindow.then((window) => cardsFor(filterHistory(forModelContext(window.items))));
-        void earlyCards?.catch(() => undefined);
         const [memoryWindow, memoryView] = await Promise.all([contextWindow, snapshot]);
         let historyAppended = input.approval !== undefined;
         const historyWindow = () => deps.sessions.getContextWindow(session.id);
@@ -1546,6 +1543,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           tenant,
           orgMemoryWritable,
           ephemeral,
+          ...(session.fireAndForget ? { fireAndForgetSessionId: session.id } : {}),
         });
         ({ rosterMembers, scopeAskList } = await addConversationBlocks({
           deps,
@@ -1774,7 +1772,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         });
         const liveNote = async () =>
           (await turnSessionSyscalls?.liveSubagents?.().catch(swallowAs("live note", ""))) ?? "";
-        const turnMcpTools = appEdit ? undefined : context.mcpTools(personAuthority, mcpToolsReady);
+        const runtimeClaims: CapabilityClaims = controlClaims ?? {
+          ...scopeAttestation,
+          exp: Date.now() + CAPABILITY_TTL_MS,
+          ...(personAuthorityTurn ? { personAuthority: true } : {}),
+        };
+        const personAuthority = carriesPersonAuthority(runtimeClaims);
+        const turnMcpTools = connectorTurn ? context.mcpTools(personAuthority, mcpToolsReady) : undefined;
         const baseTools = createToolContext({
           tenant,
           desktopCall: mayDriveDesktop(input)
@@ -1797,6 +1801,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           provisionJobComputer,
           provisionResource,
           accessSandboxResource: accessResource,
+          usableSandboxResources: usableResources,
           defaultComputer: turnDefault,
           boundSandboxId,
           workdir,
@@ -2000,10 +2005,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const rawEntries = (await turnWindow()).items;
         const priorTurns = input.priorTurns;
         let visibleHistory = filterHistory(forModelContext(rawEntries));
-        const [recalled, cards] = await Promise.all([
-          earlyRecall ?? recallFor(visibleHistory),
-          earlyCards ?? cardsFor(visibleHistory),
-        ]);
+        const { recalled, cards } = await (earlyRecall ?? recallFor(visibleHistory));
         const partial = isRetry ? (recordedTurn ?? findTrailingPartialTurn(visibleHistory, input.runId)) : null;
         const reconciled = partial ? reconcile(visibleHistory, partial, input.resumeCause) : null;
         if (reconciled?.settleItems.length) {

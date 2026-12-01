@@ -40,8 +40,9 @@ notebook, and keychain grants to `persona:<id>`.
 
 Holders are people (`personal:`), teams (`team:`), the org (`org:`), Slack channels
 (`channel:`) or groups such as Slack group DMs (`group:`). A channel or group can only hold
-read, and its grant only applies to conversations in it. A person's
-role is the highest one reaching them. Every persona keeps at least one owner.
+read, and its grant reaches conversations in it and the people currently in it, wherever they
+use the persona (membership comes from the synced rosters). A person's role is the
+highest one reaching them. Every persona keeps at least one owner.
 
 An owner can also **pin** a persona in a channel or group it's shared with (`pinned: true` on that
 channel's access entry, column `persona_access.pinned`). A channel or group pins at most one persona; pinning a second
@@ -76,7 +77,9 @@ if the sender holds a role on the persona (counting the conversation's channel),
 - offers keychain grants to `persona:<id>` alongside the conversation's own;
 - adds a `## Persona` block after the organization and conversation instructions.
 
-If the sender has no role, the persona is skipped and the block says so. Files stay in the
+If the sender has no role, the persona is skipped and the block says so. A persona's own
+Slack app doesn't answer such a sender at all: they get one line saying the persona isn't
+shared with them, and can still stop work it is doing in a thread they can see. Files stay in the
 conversation's scope, and so does memory in a DM or in a conversation that only picked the
 persona (persona owners and write holders can also write directly to `persona:<id>` memory).
 Crons created in a DM while wearing a persona default to being owned by that persona when the

@@ -44,6 +44,7 @@ export interface MemoryRecallContext extends MemoryOutcomeSink {
   audienceScopeId?: ScopeId;
   sessionId?: string;
   maxChars?: number;
+  startedAt?: number;
 }
 
 export interface MemoryCaptureContext extends MemoryCaptureMetadata, MemoryOutcomeSink {
@@ -108,19 +109,22 @@ interface MemoryReader {
 export interface BoundBrain {
   id: string;
   label: string;
+  endpoint: string;
+  timeoutMs: number;
   tools: McpRemoteTool[];
 }
 
 export interface MemoryService {
   attestActor?: boolean;
-  lookupTools?(scopeId: ScopeId, reader: MemoryReader): Promise<McpRemoteTool[]>;
+  brain?: Pick<BoundBrain, "endpoint" | "timeoutMs">;
+  lookupTools?(scopeId: ScopeId, reader: MemoryReader, listing: { allowStale: boolean }): Promise<McpRemoteTool[]>;
   brains?(scopeId: ScopeId, reader: MemoryReader): Promise<BoundBrain[]>;
   lookup?(
     scopeId: ScopeId,
     tool: string,
     args: Record<string, unknown>,
     by: MemoryAuthority | undefined,
-    context?: { audienceScopeId?: ScopeId; startedAt?: number },
+    context?: { audienceScopeId?: ScopeId; startedAt?: number; signal?: AbortSignal; allowStale?: boolean },
   ): Promise<CallToolResult>;
   withDisclosure?(access: MemoryDisclosure): MemoryService;
   recall(scopeId: ScopeId, context?: MemoryRecallContext): Promise<MemoryCandidate[]>;

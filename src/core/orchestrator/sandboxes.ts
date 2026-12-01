@@ -418,7 +418,7 @@ export function createTurnSandboxes(ctx: TurnSandboxContext) {
     return handle;
   };
   const writableScopeId = resolution.writableScopeId;
-  const { accessResource, jobComputerPlan } = createTurnSandboxAccess({
+  const { accessResource, usableResources, jobComputerPlan } = createTurnSandboxAccess({
     deps,
     actor,
     resolution,
@@ -498,6 +498,7 @@ export function createTurnSandboxes(ctx: TurnSandboxContext) {
     provisionJobComputer,
     provisionJobSandbox,
     accessResource,
+    usableResources,
     provisionResource,
     useSkill: turnSkills.useSkill,
     reclaimBox,

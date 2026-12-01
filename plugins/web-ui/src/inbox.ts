@@ -1323,6 +1323,7 @@ export function chatTpl(item: InboxItem, compact = false): TemplateResult {
       `inbox:${appState.me?.user ?? "anon"}:${item.loopId}:${item.id}`,
       {
         placeholder: `Ask ${brandName()} for something`,
+        runtimeAccount: "company",
         prepareSubmit: () => {
           const snapshot = {
             draft: effectiveDraft(inboxItemById(item.id) ?? item),

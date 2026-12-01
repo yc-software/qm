@@ -11,8 +11,9 @@ import { testMap } from "./support/test-database.ts";
 import { personalScope } from "../src/types.ts";
 
 type StoreArgs = Parameters<typeof createRoutedApprovalStore>;
+const noSessions: StoreArgs[3] = { get: async () => null, updateParticipantView: async () => {} };
 const createApprovalStore = (backing: StoreArgs[0], deliveries: StoreArgs[1]) =>
-  createRoutedApprovalStore(backing, deliveries, { slack: slackApprovalCardRoute });
+  createRoutedApprovalStore(backing, deliveries, { slack: slackApprovalCardRoute }, noSessions);
 
 function record(threadRef: string, createdAt = 1): PendingApprovalRecord {
   return {
@@ -152,6 +153,7 @@ test("automation approvals route through the fallback route and generic-chat des
     testMap<PendingApprovalRecord>(),
     deliveries,
     { slack: slackApprovalCardRoute },
+    noSessions,
     (req) => genericChatApprovalCardRoute(req) ?? slackApprovalCardRoute(req),
   );
   const auto = {

@@ -1,0 +1,153 @@
+.pane.pinned-app-page {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding-bottom: 20px;
+}
+.pinned-app-page > .pane-head {
+  flex: none;
+  max-width: none;
+  width: min(var(--content-wide-width), 100%);
+}
+.pinned-app-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(var(--content-wide-width), 100%);
+  margin: 8px auto 0;
+}
+.pinned-app-loader {
+  color: var(--muted-foreground);
+}
+.pinned-app-notice {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.pinned-app-notice .btn {
+  margin-left: auto;
+  padding: 3px 10px;
+}
+.pinned-app-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex: 1;
+  color: var(--muted-foreground);
+  font-size: var(--font-13);
+}
+.pinned-app-frame {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border: 0;
+  background: var(--background);
+}
+.pinned-app-row > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pin-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  visibility: hidden;
+}
+.pin-btn svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+.pin-btn > span {
+  display: inline-flex;
+}
+.pin-btn .pin-off,
+.pin-btn:hover .pin-on,
+.pin-btn:focus-visible .pin-on {
+  display: none;
+}
+.pin-btn:hover .pin-off,
+.pin-btn:focus-visible .pin-off {
+  display: inline-flex;
+}
+.pin-btn:hover {
+  color: var(--foreground);
+  background: var(--background);
+}
+.pinned-app-row .pin-btn {
+  margin: -4px -6px -4px 0;
+}
+.pinned-app-row:hover .pin-btn,
+.pinned-app-row:focus-within .pin-btn,
+.app-card:hover .pin-btn,
+.app-card:focus-within .pin-btn,
+.app-row:hover .pin-btn,
+.app-row:focus-within .pin-btn,
+.app-card .pin-btn.pinned,
+.app-row .pin-btn.pinned {
+  visibility: visible;
+}
+.file-card.app-card {
+  position: relative;
+}
+.app-card > .pin-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 1;
+  padding: 6px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.06);
+}
+.app-card > .pin-btn:hover {
+  background: var(--muted);
+}
+.app-card .pin-btn.pinned,
+.app-row .pin-btn.pinned {
+  color: var(--foreground);
+}
+.layout.sidebar-closed .pinned-app-row .pin-btn {
+  display: none;
+}
+.navrow.pinned-unavailable > svg,
+.navrow.pinned-unavailable > span {
+  opacity: 0.5;
+}
+.quick-nav.pin-drop-active {
+  outline: 1px dashed var(--brand-accent, var(--border));
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+.app-pin-replace-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.app-pin-replace-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.app-pin-replace-title {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}

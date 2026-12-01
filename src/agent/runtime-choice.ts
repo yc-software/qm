@@ -94,7 +94,11 @@ export async function resolveRuntimeChoice(
   }
   if (purposeRuntime) {
     const explicit = Object.fromEntries(Object.entries(requested ?? {}).filter(([, value]) => value !== undefined));
-    const choice: RuntimeChoice = { ...purposeRuntime, ...explicit };
+    const stored =
+      purposeRuntime.fastMode && !fastModeModelIds().includes(purposeRuntime.modelId)
+        ? { ...purposeRuntime, fastMode: false }
+        : purposeRuntime;
+    const choice: RuntimeChoice = { ...stored, ...explicit };
     if (!modelSupported(choice.modelId)) throw new NonRetryableTurnError(`runtime ${choice.modelId} is not approved`);
     const unavailable = modelUnavailableReason(choice.modelId);
     if (unavailable) throw new NonRetryableTurnError(`${choice.modelId}: ${unavailable}`);

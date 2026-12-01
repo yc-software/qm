@@ -392,6 +392,7 @@ interface SessionFacts {
   surfaceBinding?: Session["surfaceBinding"];
   context?: SpawnMeta;
   ephemeral?: true;
+  fireAndForget?: true;
 }
 
 export interface SessionStore {
@@ -404,6 +405,9 @@ export interface SessionStore {
     surface?: string,
     facts?: SessionFacts,
   ): Promise<Session>;
+  ensureWebHomes(
+    homes: readonly { threadRef: string; scopeId: ScopeId; principalId: string }[],
+  ): Promise<Map<string, string>>;
   getByThread(threadRef: string): Promise<Session | null>;
   get(sessionId: string): Promise<Session | null>;
   getMany(refs: { ids: readonly string[]; threadRefs: readonly string[] }): Promise<Session[]>;
@@ -459,6 +463,7 @@ export interface SessionStore {
   getForParticipant(sessionId: string, principalId: string): Promise<Session | null>;
   sameScopeAncestors(threadRefs: readonly string[]): Promise<Session[]>;
 
+  dependentsOf(tenant: Tenant, sessionId: string): Promise<Array<Pick<Session, "id" | "threadRef">>>;
   deleteSession(sessionId: string): Promise<void>;
   markEphemeralExpired(tenant: Tenant, sessionId: string): Promise<void>;
   deleteSessionIfEmpty(sessionId: string): Promise<boolean>;

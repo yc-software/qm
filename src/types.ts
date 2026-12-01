@@ -162,6 +162,7 @@ export interface Session {
   title?: string | null;
   archived?: boolean;
   ephemeral?: true;
+  fireAndForget?: true;
   pinned?: boolean;
   color?: string;
   unread?: boolean;
@@ -293,6 +294,7 @@ export interface Delivery {
 
 export interface EgressPolicy {
   allowedHosts: string[];
+  denyAll?: boolean;
   denyPrivateNetworks?: boolean;
   privateNetworkAllowedHosts?: string[];
   deniedHosts?: string[];
@@ -434,6 +436,7 @@ export interface TurnRequest {
   fastMode?: boolean;
   readOnly?: boolean;
   ephemeral?: boolean;
+  fireAndForget?: boolean;
   skipMemory?: boolean;
   memoryNotebookOnly?: boolean;
   surfaceTools?: boolean;
@@ -537,7 +540,14 @@ export interface TurnResult {
   reply?: string;
   reactions?: string[];
   reason?: string;
-  refusalKind?: "security_quarantine" | "model_budget" | "approval_denied" | "internal_only" | "linked_bot";
+  refusalKind?:
+    | "security_quarantine"
+    | "model_budget"
+    | "approval_denied"
+    | "internal_only"
+    | "linked_bot"
+    | "persona_access"
+    | "project_version_changed";
   errorCode?: string;
   adminUrl?: string;
   runId?: string;
