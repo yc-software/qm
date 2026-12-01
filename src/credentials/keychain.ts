@@ -977,6 +977,8 @@ export function createKeychain(deps: {
   async function credentialRecord(input: SaveCredentialInput) {
     const service = keychainService(input.service);
     if (!service) throw new KeychainError(400, "service required");
+    if (input.ownerId.startsWith("system:persona:"))
+      throw new KeychainError(403, "a persona can't own a credential; a person saves it and grants it to the persona");
     let files: CredentialFile[] | undefined;
     if (input.files?.length) {
       files = checkedFiles(input.files.map((f) => ({ ...f, path: keychainFilePath(f.path) })));

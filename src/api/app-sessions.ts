@@ -1466,14 +1466,35 @@ export function createSessionMethods(
         await deps.deploy.transferAppOwner(id, toScope, { callerId: movedBy });
         return;
       }
-      if (type !== "skill") {
+      if (type === "cron") {
         throw new Error(`moving a ${type}'s home isn't supported — share it instead (add a grant)`);
       }
-      await deps.skills.move(id, toScope);
+      if (type === "skill") await deps.skills.move(id, toScope);
+      else {
+        const file = await deps.files.get(id);
+        if (!file) throw new Error(`no Files record "${id}"`);
+        const tenant = ambientTenant();
+        const prior = await deps.acl.grantsFor(tenant, file.ownerScopeId, id);
+        const personOf = (scope: ScopeId) =>
+          parseScopeId(scope).kind === "personal" ? parseScopeId(scope).ref! : movedBy;
+        await deps.files.setOwnerScope(id, toScope);
+        for (const g of prior) {
+          if (g.granteeScopeId !== toScope)
+            await deps.acl.grant(tenant, { ...g, ownerScopeId: toScope, grantedBy: personOf(toScope) }, file.createdBy);
+          await deps.acl.revoke(
+            tenant,
+            file.ownerScopeId,
+            id,
+            g.granteeScopeId,
+            personOf(file.ownerScopeId),
+            file.createdBy,
+          );
+        }
+      }
       h.recordAudit({
         at: Date.now(),
         principalId: movedBy,
-        action: "skill_move",
+        action: `${type}_move`,
         resource: id,
         scopeLabel: toScope,
       });

@@ -2,8 +2,8 @@
 
 > Behind the `personas` feature flag (per person or org, off by default).
 
-A persona is a reusable agent — a name, icon, description and instructions, plus skills,
-notes and credentials — that people can use in any conversation. The conversation still
+A persona is a reusable agent — a name, icon, description and instructions, plus
+[what it holds](#what-a-persona-holds) — that people can use in any conversation. The conversation still
 decides **who is in the room and where writes land**, except memory in a room that pins the
 persona ([Turns](#turns)); the persona decides **how the agent behaves and what it brings**. A persona is a scope, `persona:<id>`, that a conversation
 _wears_ rather than one it _lives in_.
@@ -62,6 +62,37 @@ departure leaves with no active owner, and the admin it goes to; other deactivat
 already left without one, are picked up within five minutes. The departed owner's row stays, so
 reactivating them restores their role.
 
+## What a persona holds
+
+A persona can hold every kind of resource except a credential. Each one is owned by the
+scope `persona:<id>`, so it stays with the persona when the person who made it leaves.
+
+| Resource  | How the persona gets it                                         | Who uses it                                                  |
+| --------- | --------------------------------------------------------------- | ------------------------------------------------------------ |
+| Skills    | created in `persona:<id>`, or moved in                          | every turn wearing the persona                               |
+| Notes     | its notebook                                                    | every turn wearing the persona                               |
+| Crons     | `persona` on create (the default in a DM wearing it)            | write and owner holders manage; fires wear the persona       |
+| Webhooks  | `persona` on create (same default as crons)                     | write and owner holders list and disable; fires wear it      |
+| Loops     | `persona` on `POST /v1/loops`                                   | write and owner holders administer; fires wear the persona   |
+| Files     | moved in (`POST /v1/share` with `move: true`)                   | everyone with a role reads it; turns wearing the persona too |
+| Apps      | moved in (`POST /v1/share` with `move: true`, an approval card) | write and owner holders manage; every role can open it       |
+| Computers | `persona: true` on the sandbox tool's create                    | write and owner holders, from a turn wearing the persona     |
+
+Giving a persona anything takes write or owner on it. A move keeps the shares the file or
+app already had. Fires of a persona's crons, webhooks and loops run as the person who
+created them, with that person's own standing, wearing the persona. Editing a webhook's
+task stays with that person. Inbox and Gmail loops stay personal, since they read one
+person's mail. A cron's home is chosen when it is created and cannot be moved afterwards.
+
+**Credentials are the exception.** A persona never owns one. A credential belongs to a
+person or to the organization, and the persona holds only a grant of it: an owner attaches
+one of their own keychain credentials, or an org admin adds `persona:<id>` to an org service
+credential's grantees. Either grant reaches the turns that wear the persona and nothing
+else. The keychain refuses a save whose owner would be a persona. A persona's computer is
+reached as another scope's computer, so no credential can be placed on it. An app a
+persona holds gets an org service credential only when it is granted org-wide, or to both
+the persona and the app's publisher.
+
 ## Turns
 
 A session's `persona_id` is set from the Personas page ("Chat") or by the agent
@@ -73,16 +104,18 @@ context block saying what personas do and where the API is, so the agent can off
 still apply, and anyone may still pick another persona for one conversation. On each turn,
 if the sender holds a role on the persona (counting the conversation's channel), the turn:
 
-- reads `persona:<id>` as an extra read-only scope (its skills and notes);
-- offers keychain grants to `persona:<id>` alongside the conversation's own;
+- reads `persona:<id>` as an extra read-only scope (its skills, notes and files);
+- offers keychain grants and org service credentials granted to `persona:<id>` alongside
+  the conversation's own;
+- can run commands on a computer the persona holds, when the sender has write or owner;
 - adds a `## Persona` block after the organization and conversation instructions.
 
 If the sender has no role, the persona is skipped and the block says so. A persona's own
 Slack app doesn't answer such a sender at all: they get one line saying the persona isn't
-shared with them, and can still stop work it is doing in a thread they can see. Files stay in the
+shared with them, and can still stop work it is doing in a thread they can see. New files stay in the
 conversation's scope, and so does memory in a DM or in a conversation that only picked the
 persona (persona owners and write holders can also write directly to `persona:<id>` memory).
-Crons created in a DM while wearing a persona default to being owned by that persona when the
+Crons and webhooks created in a DM while wearing a persona default to being owned by that persona when the
 sender holds write or owner on it (override with `persona: null`); persona-owned crons are
 managed by the persona's owners and write holders, and when posting to a DM they fan out into
 linked per-person copies when shared with teammates.

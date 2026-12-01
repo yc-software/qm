@@ -11,6 +11,7 @@ function fixture(
   target = personalScope("alice"),
   authority = true,
   toolDeps: Partial<ToolContextDeps> = {},
+  worn: string[] = [],
 ) {
   const state = {
     open: true,
@@ -109,7 +110,7 @@ function fixture(
     resolution: {
       egress: { allowedHosts: [], deniedHosts: ["source-denied.test"] },
       writableScopeId: source,
-      readOnlyScopeIds: ["org:test", "team:private"],
+      readOnlyScopeIds: ["org:test", "team:private", ...worn],
     },
     scopeId: source,
     memoryScopeId: source,
@@ -189,6 +190,19 @@ test("Open shared requests execute on the owner's personal machine without movin
   assert.equal(skill.dir, undefined);
   await f.turn.reclaimBox();
   assert.deepEqual(f.writes, []);
+});
+
+test("a persona's computer runs commands only for a turn wearing the persona, and takes no credentials", async () => {
+  const dm = personalScope("alice");
+  const wearing = fixture(dm, "persona:P1", false, {}, ["persona:P1"]);
+  assert.equal((await wearing.tools.execute("pwd", { sandboxId: "personal-box" })).stdout, "existing work");
+  assert.equal(JSON.stringify(wearing.provisions).includes("synthetic-room"), false);
+  await assert.rejects(
+    wearing.tools.execute("pwd", { sandboxId: "personal-box", credentials: ["room-credential"] }),
+    /another scope's computer/,
+  );
+  const bare = fixture(dm, "persona:P1", false);
+  await assert.rejects(bare.tools.execute("pwd", { sandboxId: "personal-box" }), /authorized/);
 });
 
 test("Open cross-scope cached handles recheck membership, posture, and target authorization", async () => {

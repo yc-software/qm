@@ -204,6 +204,14 @@ export function createPostgresFileArtifactStore(
       await query("UPDATE file_artifacts SET enabled = $2, updated_at = $3 WHERE id = $1", [id, enabled, Date.now()]);
     },
 
+    async setOwnerScope(id, ownerScopeId) {
+      await query("UPDATE file_artifacts SET owner_scope_id = $2, updated_at = $3 WHERE id = $1", [
+        id,
+        ownerScopeId,
+        Date.now(),
+      ]);
+    },
+
     async delete(id) {
       await withPgTransaction(await pool(), async (client) => {
         await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`file-artifact:${id}`]);

@@ -226,7 +226,14 @@ export interface ToolContext extends SurfaceToolDeps {
   ): Promise<ExecResult & { scratchReroute?: boolean }>;
   sandboxResources?(
     action: "list" | "create" | "default" | "retire",
-    input?: { backend?: string; name?: string; sandboxId?: string | null; memoryGb?: number; image?: string },
+    input?: {
+      backend?: string;
+      name?: string;
+      sandboxId?: string | null;
+      memoryGb?: number;
+      image?: string;
+      persona?: boolean;
+    },
   ): Promise<unknown>;
   computerStatus(sandboxId?: string): Promise<ComputerStatus>;
   restartComputer(sandboxId?: string, memoryGb?: number): Promise<void>;
@@ -775,7 +782,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       ? {
           async sandboxResources(
             action: "list" | "create" | "default" | "retire",
-            input?: { backend?: string; name?: string; sandboxId?: string | null; memoryGb?: number; image?: string },
+            input?: Parameters<NonNullable<ToolContext["sandboxResources"]>>[1],
           ): Promise<unknown> {
             const resources = deps.sandboxResources!;
             if (action === "list") {
@@ -809,9 +816,11 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
               return { defaultSandboxId: input.sandboxId };
             }
             if (!input?.backend || !deps.provisionResource) throw new Error("create requires an available backend");
+            const persona = deps.readOnlyScopeIds.find((scope) => parseScopeId(scope).kind === "persona");
+            if (input.persona && !persona) throw new Error("this conversation has no persona to own a computer");
             const record = await resources.create(
               deps.createdBy,
-              writableScopeId,
+              input.persona ? persona! : writableScopeId,
               input.backend,
               input.name,
               undefined,

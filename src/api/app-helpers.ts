@@ -521,7 +521,8 @@ export function createAppHelpers(deps: AppDeps, app: App) {
         canRead = true;
       }
       if (canRead) return "read";
-      return (await canAccessCurrentScope(principalId, d.ownerScopeId)) ? "read" : null;
+      const reaches = kind === "persona" ? canReadScope : canAccessCurrentScope;
+      return (await reaches(principalId, d.ownerScopeId)) ? "read" : null;
     }
 
     return {
@@ -704,7 +705,9 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     if (await principalCanWriteScope(principalId, d.ownerScopeId)) return "write";
     const granted = await artifactGrantPermission(d.ownerScopeId, encodeRef(deployRef(d.id)), principalId);
     if (granted) return granted;
-    return (await principalCanAccessCurrentScope(principalId, d.ownerScopeId)) ? "read" : null;
+    const reaches =
+      parseScopeId(d.ownerScopeId).kind === "persona" ? principalCanReadScope : principalCanAccessCurrentScope;
+    return (await reaches(principalId, d.ownerScopeId)) ? "read" : null;
   }
 
   async function principalCanReadApp(d: PublishedApp, principalId: string): Promise<boolean> {

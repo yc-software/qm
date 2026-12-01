@@ -1168,3 +1168,53 @@ test("a persona's owner gives it a cron from any conversation; it runs as the pe
   assert.deepEqual(listed, [true, true, true, true]);
   assert.equal(roleCalls, 1);
 });
+
+test("a persona's writers give it a webhook and a file; its readers get them and can add nothing", async () => {
+  const { built, control } = setup();
+  const people = ["U1", "U2", "U3", "U4"];
+  for (const who of people) await built.featureFlags.setEnabled("personas", personalScope(who), true, "admin");
+  const personaId = ((await built.app.personas!.create("U1", { name: "Ada" })) as { value: { id: string } }).value.id;
+  const home = scopeId("persona", personaId);
+  await built.app.personas!.setAccess("U1", personaId, [
+    { scopeId: personalScope("U1"), role: "owner" },
+    { scopeId: personalScope("U2"), role: "write" },
+    { scopeId: personalScope("U3"), role: "read" },
+  ]);
+  const person = (who: string) => claims(who, personalScope(who), { personAuthority: true });
+  const hook = { action: "triage", verification: { scheme: "token" as const, secret: "s3cret" }, persona: "Ada" };
+  const create = (who: string) => control.createWebhook(hook, person(who), undefined, async () => true);
+  const made = await create("U1");
+  assert.ok(made.ok, JSON.stringify(made));
+  assert.equal(made.webhook.ownerScopeId, home);
+  assert.equal((await create("U3")).ok, false);
+  const listed = async (who: string) => (await control.listWebhooks(person(who))).map((w) => w.id);
+  assert.deepEqual([await listed("U2"), await listed("U3")], [[made.webhook.id], []]);
+  assert.ok((await control.disableWebhook(made.webhook.id, person("U2"))).ok);
+
+  const { artifact: file } = await built.files.put({
+    id: "ada-notes",
+    ownerScopeId: personalScope("U1"),
+    createdBy: "U1",
+    name: "notes.txt",
+    path: "notes.txt",
+    mimetype: "text/plain",
+    direction: "in",
+    data: Buffer.from("hi"),
+  });
+  const share = (who: string, scope: ScopeId, move?: true) =>
+    control.shareArtifact({ type: "file", id: file.id, scope, ...(move ? { move } : {}) }, person(who));
+  assert.ok((await share("U1", personalScope("U4"))).ok);
+  assert.ok((await share("U1", home, true)).ok);
+  assert.equal((await built.files.get(file.id))?.ownerScopeId, home);
+  const sees = async (who: string) => {
+    const page = await built.app.listFilesForViewer(tenant, who);
+    return [page.owned, page.shared].map((files) => files.some((f) => f.id === file.id));
+  };
+  assert.deepEqual(await Promise.all(people.map(sees)), [
+    [true, false],
+    [true, false],
+    [true, false],
+    [false, true],
+  ]);
+  assert.equal((await share("U3", personalScope("U3"))).ok, false);
+});

@@ -521,6 +521,7 @@ export function createTurnSandboxAccess(ctx: {
   const writableScopeId = resolution.writableScopeId;
   const canUseSandboxScope = async (target: ScopeId): Promise<boolean> => {
     if (target === writableScopeId || target === scopeId) return true;
+    if (parseScopeId(target).kind === "persona") return resolution.readOnlyScopeIds.includes(target);
     if (!openResourceAccess || actor.type !== "internal" || !deps.config || !deps.isCurrentSharedScopeMember)
       return false;
     const personal = personalScope(actor.id);

@@ -122,6 +122,7 @@ async function createWebhook(ctx: ApiCtx): Promise<void> {
       action?: unknown;
       filters?: unknown;
       destinationKey?: unknown;
+      persona?: unknown;
     };
     const ver = isObj(b.verification) ? (b.verification as { scheme?: unknown; secret?: unknown }) : undefined;
     if (b.title !== undefined && typeof b.title !== "string")
@@ -139,6 +140,7 @@ async function createWebhook(ctx: ApiCtx): Promise<void> {
         verification: { scheme: ver.scheme as Webhook["verification"]["scheme"], secret: ver.secret as string },
         ...(Array.isArray(b.filters) ? { filters: b.filters as Webhook["filters"] } : {}),
         ...(typeof b.destinationKey === "string" ? { destinationKey: b.destinationKey } : {}),
+        ...(typeof b.persona === "string" || b.persona === null ? { persona: b.persona } : {}),
       },
       capability,
       deps.publicUrl,

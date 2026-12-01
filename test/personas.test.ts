@@ -20,7 +20,8 @@ import { CAPABILITY_TTL_MS, mintCapabilityToken, verifyCapabilityToken } from ".
 import { TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
 import { holdThread, liveRunClaims, liveRunStore } from "./support/live-run.ts";
 import type { ProvisionOptions } from "../src/sandbox/sandbox.ts";
-import { runNowSettled } from "./support/settle.ts";
+import { runNowSettled, settle } from "./support/settle.ts";
+import { encodeRef, serviceCredRef } from "../src/acl/resource-ref.ts";
 import type { DecisionBackend, DecisionRule } from "../src/decisions/decisions.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { resolveCapabilityDestination } from "../src/api/capability-destination.ts";
@@ -292,6 +293,50 @@ test("credentials attached by an owner reach every turn that uses the persona, a
 
   ok(await personas.remove(ALICE, ada.id, () => {}));
   assert.ok(!(await sysprompt(BOB, dm)).reply.includes(handle));
+});
+
+test("an org credential granted to a persona reaches the turns that wear it, and nobody else's", async () => {
+  const { built, personas, enable, sysprompt } = setup();
+  await enable(ALICE);
+  const ada = ok(await personas.create(ALICE, { name: "Ada" }));
+  const org = scopeId("org", orgId());
+  const credential = { slug: "ada-search", name: "Ada search", secret: "synthetic-key", host: "search.example.com" };
+  await built.serviceCreds.setServiceCredential(org, credential);
+  await built.acl.grant(testTenant, {
+    ownerScopeId: org,
+    ref: encodeRef(serviceCredRef("ada-search")),
+    granteeScopeId: scopeId("persona", ada.id),
+    permission: "read",
+    grantedBy: ALICE,
+  });
+  const dm = { kind: "dm" as const, threadRef: "dm:U_ALICE:org-cred" };
+  const opened = await sysprompt(ALICE, dm);
+  assert.ok(!opened.reply.includes("ada-search"));
+  ok(await personas.assign(ALICE, (await built.sessions.get(opened.sessionId))!, ada.id));
+  assert.ok((await sysprompt(ALICE, dm)).reply.includes("ada-search"));
+});
+
+test("a webhook a persona holds fires wearing the persona", async () => {
+  const { built, personas, enable } = setup();
+  await enable(ALICE);
+  const ada = ok(await personas.create(ALICE, { name: "Ada" }));
+  const hook = await built.app.createWebhook({
+    ownerScopeId: scopeId("persona", ada.id),
+    owner: ALICE,
+    createdBy: ALICE,
+    action: "triage the event",
+    verification: { scheme: "token", secret: "synthetic-hook-token" },
+    destination: { type: "slack", target: "D_ALICE", audienceScopeId: scopeId("personal", ALICE) },
+  });
+  const delivery = { headers: {}, rawBody: "{}", presentedToken: "synthetic-hook-token" };
+  assert.equal((await built.webhookReceiver.deliver(hook.id, delivery)).status, 202);
+  const fired = async () =>
+    (await built.deliveries.pending("slack")).filter((d) => d.provenance?.trigger === "webhook");
+  await settle(async () => (await fired()).length > 0);
+  assert.deepEqual(
+    (await fired()).map((d) => d.destination.persona?.name),
+    ["Ada"],
+  );
 });
 
 test("credentials attached to a persona reach a Slack bot's turns that use it", async () => {

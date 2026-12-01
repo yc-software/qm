@@ -90,6 +90,7 @@ export interface WebhookCreateRequest {
   verification: Webhook["verification"];
   filters?: Webhook["filters"];
   destinationKey?: string;
+  persona?: string | null;
 }
 
 export type WebhookCreateResult =
@@ -290,7 +291,10 @@ export async function canAdministerWebhook(
 ): Promise<boolean> {
   const owns = () => (isActor ? isActor(webhook.owner) : app.samePerson(webhook.owner, actor.actorId));
   if (!(await personOrOwningBot(actor, owns, webhook))) return false;
-  if (await app.membershipControlsScope(webhook.ownerScopeId))
+  if (
+    parseScopeId(webhook.ownerScopeId).kind === "persona" ||
+    (await app.membershipControlsScope(webhook.ownerScopeId))
+  )
     return app.managesScope(actor.actorId, webhook.ownerScopeId);
   return owns();
 }
@@ -316,7 +320,29 @@ function hasCronPatchField(req: CronPatchRequest): boolean {
   );
 }
 
-async function personaHome(app: App, actorId: string, ref: string): Promise<ScopeId | ControlErr<"forbidden">> {
+export async function personaOwner(
+  app: App,
+  capability: Pick<CapabilityClaims, "actorId" | "destination">,
+  persona: string | null | undefined,
+  inDm: boolean,
+  what: string,
+): Promise<ScopeId | undefined | ControlErr<"bad_request" | "forbidden">> {
+  if (typeof persona === "string")
+    return persona.trim()
+      ? personaHome(app, capability.actorId, persona, what)
+      : { ok: false, code: "bad_request", message: "persona must be a non-empty name/id or null" };
+  const worn = capability.destination?.persona?.id;
+  if (persona === null || !inDm || !worn) return undefined;
+  const home = scopeId("persona", worn);
+  return (await app.managesScope(capability.actorId, home)) ? home : undefined;
+}
+
+async function personaHome(
+  app: App,
+  actorId: string,
+  ref: string,
+  what: string,
+): Promise<ScopeId | ControlErr<"forbidden">> {
   const listed = await app.personas?.list(actorId);
   if (listed?.status !== "ok")
     return {
@@ -324,7 +350,7 @@ async function personaHome(app: App, actorId: string, ref: string): Promise<Scop
       code: "forbidden",
       message:
         listed?.status === "disabled"
-          ? "personas are not enabled for you, so a persona can't own this cron"
+          ? `personas are not enabled for you, so a persona can't own this ${what}`
           : `couldn't look up your personas (${listed?.status ?? "personas unavailable"})`,
     };
   const named = listed.value.filter((p) => p.name.trim().toLowerCase() === ref.trim().toLowerCase());
@@ -342,7 +368,7 @@ async function personaHome(app: App, actorId: string, ref: string): Promise<Scop
   return {
     ok: false,
     code: "forbidden",
-    message: `only owners and write holders of the persona ${persona.name} can give it a cron — an owner can grant write on its page`,
+    message: `only owners and write holders of the persona ${persona.name} can give it a ${what} — an owner can grant write on its page`,
   };
 }
 
@@ -551,25 +577,15 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
         };
       }
       if (destination) destination = withSlackUnfurlOption(destination, req.unfurlLinks);
-      if (typeof req.persona === "string") {
-        if (!req.persona.trim())
-          return { ok: false, code: "bad_request", message: "persona must be a non-empty name/id or null" };
-        const home = await personaHome(app, capability.actorId, req.persona);
-        if (typeof home === "object") return home;
-        ownerScopeId = home;
-        destination ??= principalDestination(capability.actorId, capability.actorId);
-      } else if (
-        req.persona === undefined &&
+      const inDm =
         !wantsPersonal &&
         !resolvedRecipient &&
-        parseScopeId(destination?.audienceScopeId ?? ownerScopeId).kind === "personal" &&
-        capability.destination?.persona?.id
-      ) {
-        const home = scopeId("persona", capability.destination.persona.id);
-        if (await app.managesScope(capability.actorId, home)) {
-          ownerScopeId = home;
-          destination ??= principalDestination(capability.actorId, capability.actorId);
-        }
+        parseScopeId(destination?.audienceScopeId ?? ownerScopeId).kind === "personal";
+      const home = await personaOwner(app, capability, req.persona, inDm, "cron");
+      if (typeof home === "object") return home;
+      if (home) {
+        ownerScopeId = home;
+        destination ??= principalDestination(capability.actorId, capability.actorId);
       }
 
       const input: CreateCronInput = {
@@ -805,6 +821,9 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
           message: "destinationKey is not one of the destinations available for this conversation",
         };
       }
+      const inDm = parseScopeId(resolved.destination?.audienceScopeId ?? capability.scopeId).kind === "personal";
+      const home = await personaOwner(app, capability, req.persona, inDm, "webhook");
+      if (typeof home === "object") return home;
       const shown = { ...req, verification: { ...req.verification, secret: "***" } };
       if (
         !(await signOff({ summary: `Register webhook "${req.title}"`, key: `webhook:${JSON.stringify(req)}`, shown }))
@@ -816,7 +835,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
         verification: req.verification,
         owner: capability.actorId,
         createdBy: capability.actorId,
-        ownerScopeId: capability.scopeId,
+        ownerScopeId: home ?? capability.scopeId,
         ...(req.filters?.length ? { filters: req.filters } : {}),
         ...(resolved.destination ? { destination: resolved.destination } : {}),
       };
@@ -1041,11 +1060,11 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
 
         if (req.move) {
           const deployPersonTransfer = req.type === "deploy" && toKind === "personal" && personAuthority;
-          if (toKind === "persona" && req.type !== "skill" && req.type !== "file") {
+          if (toKind === "persona" && req.type === "cron") {
             return {
               ok: false,
               code: "forbidden",
-              message: `a persona holds skills, files and notes; a ${req.type} can't move into one`,
+              message: "a cron's home is chosen when it is created — create it again with persona set",
             };
           }
           if (!deployPersonTransfer && !(await app.belongsToScope(capability.actorId, toScope))) {

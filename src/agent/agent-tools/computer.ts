@@ -226,6 +226,12 @@ export function computerTools(kit: ToolKit) {
       ),
       backend: Type.Optional(Type.String({ description: "create: provider from list." })),
       name: Type.Optional(Type.String({ description: "create: display name." })),
+      persona: Type.Optional(
+        Type.Boolean({
+          description:
+            "create: true makes this conversation's persona own the computer (write or owner on it); those holders reach it from any conversation working as that persona, and it takes no credentials.",
+        }),
+      ),
       ...(memorySizedBackends.length
         ? {
             memory_gib: Type.Optional(
@@ -275,6 +281,7 @@ export function computerTools(kit: ToolKit) {
               sandboxId: params.sandbox_id,
               ...(memoryGib !== undefined ? { memoryGb: memoryGib } : {}),
               ...(image !== undefined ? { image } : {}),
+              ...(params.persona ? { persona: true } : {}),
             },
           );
           return recordResult(callId, { tool: "sandbox", action: params.action }, text(JSON.stringify(result)));

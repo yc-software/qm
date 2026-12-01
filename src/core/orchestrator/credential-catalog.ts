@@ -21,7 +21,7 @@ import { entitledOrgWide, entitledScopes } from "../../resolution/context-filter
 import { isOpenScopeMember } from "../../resolution/sharing-access.ts";
 import type { IsCurrentSharedScopeMember } from "../../resolution/scope-membership.ts";
 import type { CommandCredential } from "../../tools/primitives.ts";
-import { personalScope, type ScopeId } from "../../types.ts";
+import { parseScopeId, personalScope, type ScopeId } from "../../types.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 import type { Tenant } from "../../tenants/context.ts";
 
@@ -460,6 +460,10 @@ export async function loadServiceCredentialGrants(turn: {
   const { tenant, deps, conversation, scopeId, resolution, strictReadOnly, serviceAllowed } = turn;
   const orgServiceCreds =
     !strictReadOnly && deps.serviceCreds ? await deps.serviceCreds.listServiceCredentials(resolution.orgScopeId) : [];
+  const entitled: ReturnType<typeof entitledScopes> = (...member) => [
+    ...entitledScopes(false)(...member),
+    ...resolution.readOnlyScopeIds.filter((scope) => parseScopeId(scope).kind === "persona"),
+  ];
   const aclGrantedServiceCredSlugs = async (): Promise<Set<string>> =>
     new Set(
       (
@@ -469,7 +473,7 @@ export async function loadServiceCredentialGrants(turn: {
           conversation.audience,
           scopeId,
           resolution.orgScopeId,
-          entitledScopes(false),
+          entitled,
         )
       ).map((g) => parseRef(g.ref).id),
     );

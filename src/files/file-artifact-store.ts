@@ -87,6 +87,8 @@ export interface FileArtifactStore {
 
   setEnabled(id: string, enabled: boolean): Promise<void>;
 
+  setOwnerScope(id: string, ownerScopeId: ScopeId): Promise<void>;
+
   delete(id: string): Promise<void>;
 }
 
