@@ -207,15 +207,15 @@ test("request headers preserve rates and existing beta headers", () => {
   );
 });
 
-test("direct adaptive-thinking Claude requests opt into thinking binding controls", () => {
+test("adaptive-thinking Claude requests opt into thinking binding controls", () => {
   assert.equal(withRequestHeaders(OPUS, true, false).headers?.["anthropic-beta"], BINDING_BETA);
-  assert.equal(withRequestHeaders(OPUS, false, true).headers?.["anthropic-beta"], undefined);
+  assert.equal(withRequestHeaders(OPUS, false, true).headers?.["anthropic-beta"], BINDING_BETA);
   assert.equal(withRequestHeaders(ASTRA, true, false).headers?.["anthropic-beta"], undefined);
   assert.equal(withRequestHeaders(HAIKU, true, false).headers?.["anthropic-beta"], undefined);
   assert.equal(withRequestHeaders(HAIKU, true, true).headers?.["anthropic-beta"], "fast-mode-2026-02-01");
 });
 
-test("applyThinkingBinding sets drop_block only on requests that carry the beta header", () => {
+test("applyThinkingBinding sets drop_block only on adaptive requests that carry the beta header", () => {
   const bound = withRequestHeaders(OPUS, true, true);
   const adaptive = { thinking: { type: "adaptive", display: "summarized" } } as Record<string, unknown>;
   assert.equal(applyThinkingBinding(adaptive, bound), adaptive);
@@ -226,11 +226,7 @@ test("applyThinkingBinding sets drop_block only on requests that carry the beta 
   });
   const budget = { thinking: { type: "enabled", budget_tokens: 2048 } } as Record<string, unknown>;
   applyThinkingBinding(budget, bound);
-  assert.deepEqual(budget.thinking, {
-    type: "enabled",
-    budget_tokens: 2048,
-    block_binding: { prefix_mismatch_behavior: "drop_block" },
-  });
+  assert.deepEqual(budget.thinking, { type: "enabled", budget_tokens: 2048 });
   const disabled = { thinking: { type: "disabled" } } as Record<string, unknown>;
   applyThinkingBinding(disabled, bound);
   assert.deepEqual(disabled.thinking, { type: "disabled" });
@@ -354,6 +350,7 @@ async function runTurn(
                 "gpt-6-astra-ultrafast": "openai/gpt-6-astra",
                 "gpt-6.1-sol-ultrafast": "openai/gpt-6.1-sol",
                 "claude-sonnet-5": "anthropic/claude-sonnet-5",
+                "claude-fable-5-2": "anthropic/claude-fable-5-2",
               },
             },
           }
@@ -437,18 +434,32 @@ test("an unsupported fast-mode request records the standard price", async () => 
   assertUsd(rows[0]!.usage!.costUsd, 0.03);
 });
 
-test("gateway-routed Claude requests carry neither the binding beta nor block_binding", async () => {
+test("gateway-routed Claude requests carry the binding beta and drop_block but never the fast-mode beta", async () => {
   const { payloads, betas } = await runTurn(
-    "sonnet-gateway-unbound",
-    "claude-sonnet-5",
-    false,
+    "fable-gateway-bound",
+    "claude-fable-5-2",
+    true,
     () => anthropicReply("routed", ANTHROPIC_WIRE_USAGE),
     true,
   );
   assert.equal(payloads.length, 1);
-  assert.equal(payloads[0]?.model, "anthropic/claude-sonnet-5");
-  assert.equal(betas[0]?.includes(BINDING_BETA) ?? false, false);
-  assert.equal("block_binding" in (payloads[0]!.thinking as object), false);
+  assert.equal(payloads[0]?.model, "anthropic/claude-fable-5-2");
+  assert.deepEqual(
+    betas[0]?.split(",").filter((b) => b !== "interleaved-thinking-2025-05-14"),
+    [BINDING_BETA],
+  );
+  assert.deepEqual((payloads[0]!.thinking as { block_binding?: unknown }).block_binding, {
+    prefix_mismatch_behavior: "drop_block",
+  });
+  const openai = await runTurn(
+    "astra-gateway-unbound",
+    ASTRA.id,
+    false,
+    () => responsesReply("routed", ASTRA_WIRE_USAGE),
+    true,
+  );
+  assert.equal(openai.betas[0], null);
+  assert.equal("thinking" in openai.payloads[0]!, false);
 });
 
 test("a refusal fallback prices each step on its actual model and tier", async () => {
