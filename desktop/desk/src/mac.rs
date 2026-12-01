@@ -530,6 +530,9 @@ struct Press {
     win: u32,
     frame: Rect,
     number: i64,
+    /// Whether pointer events take a key-focus lease on the window. Scrolling does not: wheel events
+    /// reach a background window without it, and a lease is unsafe while Secure Input is on.
+    lease: bool,
 }
 
 fn validate_input_window(at: &Press) -> Result<(), Failure> {
@@ -545,7 +548,9 @@ fn mouse(pid: i32, at: &Press, ty: CGEventType, p: CGPoint, b: CGMouseButton, cl
         crate::intervention::include_target(pid);
         active()?;
         validate_input_window(at)?;
-        crate::focus::activate_target(at.owner, at.win)?;
+        if at.lease {
+            crate::focus::activate_target(at.owner, at.win)?;
+        }
     }
     let e = CGEvent::new_mouse_event(source()?, ty, p, b).map_err(|_| fail(ErrorCode::ActionFailed, "mouse event"))?;
     e.set_flags(flags);
@@ -559,11 +564,11 @@ fn mouse(pid: i32, at: &Press, ty: CGEventType, p: CGPoint, b: CGMouseButton, cl
     Ok(())
 }
 
-fn prepare_window(pid: i32, host: &El, window: El, win: u32, p: CGPoint) -> Result<Press, Failure> {
+fn prepare_window(pid: i32, host: &El, window: El, win: u32, p: CGPoint, lease: bool) -> Result<Press, Failure> {
     let (owner, frame) = input::window_geometry(win)
         .filter(|(owner, _)| *owner == pid)
         .ok_or_else(|| fail(ErrorCode::NoWindow, "Input window ownership is unavailable; observe again"))?;
-    let press = Press { host: host.clone(), owner, window, win, frame, number: EVENT_NUMBER.fetch_add(1, Ordering::Relaxed) };
+    let press = Press { host: host.clone(), owner, window, win, frame, number: EVENT_NUMBER.fetch_add(1, Ordering::Relaxed), lease };
     mouse(pid, &press, CGEventType::MouseMoved, p, CGMouseButton::Left, 0, CGEventFlags::empty())?;
     cancellation::wait(Duration::from_millis(HOVER_MS));
     Ok(press)
@@ -630,6 +635,7 @@ fn send_key_events(pid: i32, steps: Vec<crate::keys::Event>, text: Option<&str>,
 }
 
 fn key_event(step: crate::keys::Event, text: Option<&str>) -> Result<(crate::keys::Event, CGEvent), Failure> {
+    crate::intervention::check_secure_input()?;
     let e = CGEvent::new_keyboard_event(source()?, step.code, step.down).map_err(|_| fail(ErrorCode::ActionFailed, "key event"))?;
     if step.modifier {
         e.set_type(CGEventType::FlagsChanged);
@@ -2116,14 +2122,14 @@ impl Desk {
                 return Err(fail(ErrorCode::ActionFailed, input::MENU_OPEN));
             }
             let point = self.point(pid, Target::Index(index))?;
-            let (owner, press) = self.pointer(ax, point)?;
+            let (owner, press) = self.pointer(ax, point, true)?;
             click_at(owner, press, point, Button::Left, 1, &[], 0)
         })
     }
 
-    fn pointer(&self, ax: &El, p: CGPoint) -> Result<(i32, Press), Failure> {
+    fn pointer(&self, ax: &El, p: CGPoint, lease: bool) -> Result<(i32, Press), Failure> {
         let (owner, anchor, win, _) = input::service_at(ax, p)?;
-        Ok((owner, prepare_window(owner, ax, anchor, win, p)?))
+        Ok((owner, prepare_window(owner, ax, anchor, win, p, lease)?))
     }
 
     fn pressed(&self, pid: i32, index: u32) -> Result<Option<El>, Failure> {
@@ -2159,7 +2165,7 @@ impl Desk {
                 }
                 match self.point(pid, Target::Index(*i)) {
                     Ok(p) => {
-                        let (to, press) = self.pointer(ax, p)?;
+                        let (to, press) = self.pointer(ax, p, true)?;
                         click_at(to, press, p, Button::Left, 1, &[], 0)
                     }
                     Err(e) => Err(e),
@@ -2167,7 +2173,7 @@ impl Desk {
             }
             Action::Click { target, button, count, modifiers, hold_ms } => {
                 let p = self.point(pid, *target)?;
-                let (to, press) = self.pointer(ax, p)?;
+                let (to, press) = self.pointer(ax, p, true)?;
                 click_at(to, press, p, *button, *count, modifiers, *hold_ms)
             }
             Action::TypeText { text } => type_text(input::keyboard_target(ax)?.0, text),
@@ -2231,7 +2237,7 @@ impl Desk {
                     _ => frame(w),
                 }
                 .unwrap_or(Rect { x: 0.0, y: 0.0, w: 600.0, h: 600.0 });
-                let (to, press) = self.pointer(ax, p)?;
+                let (to, press) = self.pointer(ax, p, false)?;
                 let mut left = input::scroll_pixels(*amount, *direction, viewport, view);
                 while left > 0 {
                     active()?;
@@ -2256,7 +2262,7 @@ impl Desk {
             Action::Drag { from, to } => {
                 let (a, b) = (self.point(pid, Target::Point(*from))?, self.point(pid, Target::Point(*to))?);
                 let none = CGEventFlags::empty();
-                let (pid, press) = self.pointer(ax, a)?;
+                let (pid, press) = self.pointer(ax, a, true)?;
                 mouse(pid, &press, CGEventType::LeftMouseDown, a, CGMouseButton::Left, 1, none)?;
                 let mut last = a;
                 let dragged = (|| {
