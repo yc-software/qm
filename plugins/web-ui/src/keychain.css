@@ -4,8 +4,9 @@
   cursor: default;
 }
 .kc-row-main {
-  display: flex;
+  display: grid;
   flex: 1;
+  grid-template-columns: 30px minmax(0, 200px) minmax(0, 1fr) auto;
   align-items: center;
   gap: 12px;
   min-width: 0;
@@ -17,18 +18,7 @@
   flex: none;
   margin-right: 12px;
 }
-.kc-row-text {
-  display: flex;
-  flex: 1;
-  align-items: baseline;
-  gap: 10px;
-  min-width: 0;
-}
-.kc-row-text .list-row-title {
-  flex: 0 1 auto;
-}
 .kc-row-detail {
-  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   color: var(--muted-foreground);
@@ -36,11 +26,25 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.keychain-page code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.92em;
+}
 .kc-row .list-row-meta {
-  max-width: 42%;
+  max-width: 340px;
   min-width: 0;
 }
 .kc-row-access {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.kc-row-access svg {
+  flex: none;
+  opacity: 0.7;
+}
+.kc-row-access bdi {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -51,7 +55,6 @@
   white-space: nowrap;
 }
 .kc-key {
-  background: transparent;
   color: var(--muted-foreground);
 }
 .kc-flash {
@@ -69,7 +72,7 @@
 }
 .kc-detail {
   width: min(960px, 100%);
-  margin: 0 auto;
+  margin: 0 auto 22px;
 }
 .kc-detail-head {
   display: flex;
@@ -113,7 +116,7 @@
 .kc-access,
 .kc-fact {
   display: grid;
-  grid-template-columns: minmax(0, 220px) minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 188px) minmax(0, 1fr) auto;
   align-items: baseline;
   gap: 4px 20px;
   padding: 11px 12px;
@@ -146,8 +149,6 @@
 }
 .kc-fact code {
   min-width: 0;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
   overflow-wrap: anywhere;
 }
 .kc-dialog-body {
@@ -168,12 +169,21 @@
   font-style: normal;
 }
 @media (max-width: 620px) {
-  .kc-row-text {
-    flex-direction: column;
-    gap: 1px;
+  .kc-row-main {
+    grid-template-columns: 30px minmax(0, 1fr) auto;
+    row-gap: 1px;
   }
-  .kc-row-text > * {
-    max-width: 100%;
+  .kc-row-main > .connector-logo {
+    grid-row: 1 / span 2;
+  }
+  .kc-row-detail {
+    grid-row: 2;
+    grid-column: 2;
+  }
+  .kc-row .list-row-meta {
+    grid-row: 1 / span 2;
+    grid-column: 3;
+    max-width: 38vw;
   }
   .kc-detail-head {
     flex-wrap: wrap;

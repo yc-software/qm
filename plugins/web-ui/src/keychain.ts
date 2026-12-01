@@ -1,6 +1,6 @@
 import "./keychain.css";
 import { html, nothing, render, type TemplateResult } from "lit";
-import { Check, FileKey, KeyRound, TriangleAlert } from "lucide";
+import { Check, FileKey, KeyRound, TriangleAlert, Users } from "lucide";
 import { api } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./icons";
@@ -9,9 +9,11 @@ import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
 import { appState } from "./shell";
 import { scopedSession, scopedViewTopbar } from "./session-scope";
 import { listBackLink, listGroupsTpl, listPageTpl, listRowsTpl } from "./list-page";
+import { tip } from "./tooltip";
 import { copyText } from "./ui";
 import {
   connectorName,
+  credentialKeys,
   keychainAudiences,
   keychainItems,
   keychainMatches,
@@ -130,21 +132,27 @@ function itemWarning(item: KeychainItem): string {
   return "";
 }
 
+function itemDetail(item: KeychainItem): TemplateResult {
+  return html`${item.detail}${item.detail && item.code ? " · " : nothing}${
+    item.code ? html`<code>${item.code}</code>` : nothing
+  }`;
+}
+
 function itemRow(item: KeychainItem, q: string): TemplateResult {
   const warning = itemWarning(item);
   const audiences = keychainAudiences(item, q);
   const body = html`
     ${itemLogo(item)}
-    <span class="kc-row-text">
-      <span class="list-row-title" dir="auto">${item.name}</span>
-      ${item.detail ? html`<span class="kc-row-detail" dir="auto">${item.detail}</span>` : nothing}
-    </span>
+    <span class="list-row-title" dir="auto">${item.name}</span>
+    <span class="kc-row-detail" dir="auto">${itemDetail(item)}</span>
     <span class="list-row-meta">
       ${warning ? html`<span class="kc-warning">${warning}</span>` : nothing}
       ${
         audiences.length
-          ? html`<span class="kc-row-access" dir="auto"
-              >${audiences.slice(0, 2).join(" · ")}${audiences.length > 2 ? ` +${audiences.length - 2}` : ""}</span
+          ? html`<span class="kc-row-access" ${tip("Has access")}
+              >${icon(Users, 13)}<bdi
+                >${audiences.slice(0, 2).join(" · ")}${audiences.length > 2 ? ` +${audiences.length - 2}` : ""}</bdi
+              ></span
             >`
           : nothing
       }
@@ -245,7 +253,7 @@ function accessRow(entry: KeychainAccess | KeychainRequest): TemplateResult {
 }
 
 function factRows(credential: KeychainCredential): TemplateResult[] {
-  const keys = credential.fields?.map((field) => field.envKey) ?? (credential.envKey ? [credential.envKey] : []);
+  const keys = credentialKeys(credential);
   const handle = credential.credentialHandle;
   const facts: Array<[string, TemplateResult | string]> = [];
   if (handle)
@@ -288,7 +296,7 @@ function detailTpl(item: KeychainItem): TemplateResult {
           <h1 class="pane-title" dir="auto">
             ${item.name}${itemWarning(item) ? html`<span class="kc-warning">${itemWarning(item)}</span>` : nothing}
           </h1>
-          ${item.detail ? html`<div class="pane-subtitle" dir="auto">${item.detail}</div>` : nothing}
+          ${item.detail || item.code ? html`<div class="pane-subtitle" dir="auto">${itemDetail(item)}</div>` : nothing}
         </div>
         <div class="kc-detail-actions">
           ${

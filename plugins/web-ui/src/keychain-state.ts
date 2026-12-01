@@ -79,6 +79,7 @@ export interface KeychainItem {
   account: boolean;
   name: string;
   detail: string;
+  code: string;
   state: KeychainItemState;
   access: KeychainAccess[];
   requests: KeychainRequest[];
@@ -211,11 +212,15 @@ export function scopeLabel(scope: string, names: Record<string, string>): string
   }
 }
 
-function credentialDetail(credential: KeychainCredential): string {
-  const keys = credential.fields?.map((field) => field.envKey) ?? (credential.envKey ? [credential.envKey] : []);
-  const env = keys.length > 1 ? `${keys[0]} +${keys.length - 1}` : keys[0];
-  const files = credential.kind === "file" && !credential.accountLabel ? credential.targets?.[0] : undefined;
-  return [credential.accountLabel, env, files].filter(Boolean).join(" · ");
+export function credentialKeys(credential: KeychainCredential): string[] {
+  return credential.fields?.map((field) => field.envKey) ?? (credential.envKey ? [credential.envKey] : []);
+}
+
+function credentialCode(credential: KeychainCredential): string {
+  const keys = credentialKeys(credential);
+  const [first, ...more] = keys.length ? keys : (credential.targets ?? []);
+  if (!first) return "";
+  return more.length ? `${first} +${more.length}` : first;
 }
 
 function providerHosts(provider: KeychainProvider): Set<string> {
@@ -270,6 +275,7 @@ export function keychainItems(data: KeychainData, at = Date.now()): KeychainItem
       account: true,
       name: connectorName(id, provider),
       detail: CONNECTOR_LABELS[id]?.hosts ?? "",
+      code: CONNECTOR_LABELS[id] ? "" : [...hosts].join(", "),
       state,
       access: access(ids, { id, kind: "connector" }),
       requests: requests(ids),
@@ -282,7 +288,8 @@ export function keychainItems(data: KeychainData, at = Date.now()): KeychainItem
       id: credential.id,
       account: false,
       name: credential.service,
-      detail: credentialDetail(credential),
+      detail: credential.accountLabel ?? "",
+      code: credentialCode(credential),
       state: isExpiredCredential(credential, at) ? "expired" : "stored",
       access: access(ids, credential),
       requests: requests(ids),
@@ -305,6 +312,7 @@ export function keychainAudiences(item: KeychainItem, query = ""): string[] {
 
 export function keychainMatches(item: KeychainItem, query: string): boolean {
   return (
-    !query || [item.name, item.detail, ...keychainAudiences(item)].some((text) => text.toLowerCase().includes(query))
+    !query ||
+    [item.name, item.detail, item.code, ...keychainAudiences(item)].some((text) => text.toLowerCase().includes(query))
   );
 }
