@@ -18,6 +18,8 @@ import { testDatabaseUrl } from "./support/test-database.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { testCore } from "./support/build-app.ts";
 
+const BASIC_AUTH = Buffer.from("user:token").toString("base64");
+
 function req(headers: Record<string, string>, body: string | Buffer = ""): IncomingMessage {
   const r = Readable.from(body ? [body] : []) as IncomingMessage;
   r.headers = headers;
@@ -136,7 +138,7 @@ test("git HTTP broker sends a credential's fixed headers over a caller's case va
   const seen: Array<{ url: string; headers: Record<string, string> }> = [];
   const deps = gitDeps(
     {
-      secret: "dXNlcjp0b2tlbg==",
+      secret: BASIC_AUTH,
       injection: { scheme: "Basic ", headers: { "Git-Protocol": "version=1", "x-tenant": "acme" } },
       allowedPathPrefixes: ["/acme/repo.git"],
     },
@@ -155,7 +157,7 @@ test("git HTTP broker sends a credential's fixed headers over a caller's case va
 
 test("git HTTP broker refuses an env-delivery record like a missing credential", async () => {
   const seen: Array<{ url: string; headers: Record<string, string> }> = [];
-  const deps = gitDeps({ secret: "dXNlcjp0b2tlbg==", delivery: "env", envKey: "GITLAB_TOKEN" }, seen);
+  const deps = gitDeps({ secret: BASIC_AUTH, delivery: "env", envKey: "GITLAB_TOKEN" }, seen);
   const c = ctx("/v1/credentials/git/gitlab/acme/repo.git/info/refs?service=git-upload-pack", "GET", deps);
   await brokerGitHttp(c);
   assert.equal(c.res.statusCode, 404);
@@ -170,7 +172,7 @@ test("git HTTP broker refuses encoded parent traversal past the repo path", asyn
   ]) {
     const seen: Array<{ url: string; headers: Record<string, string> }> = [];
     const deps = gitDeps(
-      { secret: "dXNlcjp0b2tlbg==", injection: { scheme: "Basic " }, allowedPathPrefixes: ["/acme/repo.git"] },
+      { secret: BASIC_AUTH, injection: { scheme: "Basic " }, allowedPathPrefixes: ["/acme/repo.git"] },
       seen,
     );
     const c = ctx(path, "GET", deps);
