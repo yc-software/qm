@@ -8,9 +8,10 @@ import type { TurnResult } from "../src/types.ts";
 
 type ActionHandler = (args: any) => Promise<void>;
 
-function fixture(results: { submit: TurnResult; wait: TurnResult | null }) {
+function fixture(results: { submit: TurnResult; wait: TurnResult | null; surfaceTools?: boolean }) {
   const pinnedDuringWait: boolean[] = [];
   const events: string[] = [];
+  const editRefs: string[] = [];
   const core = {
     submitTurn: async () => results.submit,
     waitRun: async (runId: string) => {
@@ -18,7 +19,7 @@ function fixture(results: { submit: TurnResult; wait: TurnResult | null }) {
       return results.wait;
     },
     ackRunDelivery: async (runId: string) => void events.push(`ack:${runId}`),
-    reportRunEditRef: async () => {},
+    reportRunEditRef: async (_runId: string, ts: string) => void editRefs.push(ts),
   } as unknown as SlackCoreClient;
   const flow = createTurnFlow(core, "slack");
   const directory = {
@@ -38,6 +39,7 @@ function fixture(results: { submit: TurnResult; wait: TurnResult | null }) {
       conversation: { kind: "dm", threadRef: "dm:D1", audience: [{ externalId: "U1" }] },
       deliveryTarget: "D1",
       text: "please run it",
+      surfaceTools: results.surfaceTools,
     },
   });
   const updates: any[] = [];
@@ -59,8 +61,9 @@ function fixture(results: { submit: TurnResult; wait: TurnResult | null }) {
       action: { action_id: "hilo_allow_once", value: "req-1" },
       client,
     });
+    await new Promise((resolve) => setImmediate(resolve));
   };
-  return { flow, updates, events, pinnedDuringWait, clickApprove };
+  return { flow, updates, events, editRefs, pinnedDuringWait, clickApprove };
 }
 
 test("an approved resume that comes back security-quarantined acks the delivery after the card conveys it", async () => {
@@ -69,7 +72,6 @@ test("an approved resume that comes back security-quarantined acks the delivery 
     wait: { status: "refused", refusalKind: "security_quarantine", reason: "quarantined" },
   });
   await f.clickApprove();
-  await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(f.pinnedDuringWait, [true], "the run is pinned while the approval handler waits on it");
   const cardIndex = f.events.findIndex((e) => /can't continue/.test(e));
   const ackIndex = f.events.indexOf("ack:R1");
@@ -80,29 +82,28 @@ test("an approved resume that comes back security-quarantined acks the delivery 
 });
 
 test("an approved resume that succeeds leaves no pin behind either", async () => {
-  const f = fixture({
-    submit: { status: "queued", runId: "R2" },
-    wait: { status: "ok", reply: "done" },
-  });
+  const f = fixture({ submit: { status: "queued", runId: "R2" }, wait: { status: "ok", reply: "done" } });
   await f.clickApprove();
-  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(f.flow.inFlightRuns.has("R2"), false);
   assert.match(String(f.updates.at(-1)?.text ?? ""), /done/);
 });
 
 test("an approved resume that is stopped before replying settles the card without a stopped note", async () => {
+  const f = fixture({ submit: { status: "queued", runId: "R3" }, wait: { status: "ok", reply: "", stopped: true } });
+  await f.clickApprove();
+  assert.match(String(f.updates.at(-1)?.text ?? ""), /allowed/i);
+  assert.ok(!f.updates.some((u) => /Stopped\.|\(no response\)/.test(String(u?.text ?? ""))));
+});
+
+test("an approved resume of a surface-tool turn leaves the card out of the run's posts", async () => {
   const f = fixture({
-    submit: { status: "queued", runId: "R3" },
-    wait: { status: "ok", reply: "", stopped: true },
+    submit: { status: "queued", runId: "R4" },
+    wait: { status: "ok", reply: "" },
+    surfaceTools: true,
   });
   await f.clickApprove();
-  await new Promise((resolve) => setImmediate(resolve));
-  const last = String(f.updates.at(-1)?.text ?? "");
-  assert.match(last, /allowed/i);
-  assert.equal(
-    f.updates.some((u) => /Stopped\.|\(no response\)/.test(String(u?.text ?? ""))),
-    false,
-  );
+  assert.deepEqual(f.editRefs, []);
+  assert.match(String(f.updates.at(-1)?.text ?? ""), /allowed/i);
 });
 
 test("a recovered approval for a web-started turn settles on its card and posts nothing elsewhere", async () => {
