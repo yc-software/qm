@@ -4,6 +4,7 @@ import { browserEnv } from "./browser-env.ts";
 
 const providers = {
   notion: { available: true, hosts: [{ host: "api.notion.com" }] },
+  dropbox: { available: true, hosts: [{ host: "api.dropboxapi.com" }] },
   google: {
     connected: true,
     available: true,
@@ -28,6 +29,7 @@ const overview = () => ({
   connectorCredentials: [
     { credentialId: "c-gmail", host: "gmail.googleapis.com", accountType: "default" },
     { credentialId: "c-drive", host: "www.googleapis.com", accountType: "company" },
+    { credentialId: "c-box", host: "api.dropboxapi.com", accountType: "company" },
   ],
   grants: [
     {
@@ -64,6 +66,13 @@ const overview = () => ({
     },
   ],
   asks: [
+    {
+      id: "a2",
+      credentialId: "c-box",
+      requesterScopeId: "channel:C1",
+      purpose: "Backups",
+      expiresAt: Date.UTC(2090, 2, 14, 12),
+    },
     {
       id: "a1",
       credentialId: "k-stripe",
@@ -124,6 +133,7 @@ test("the index puts what needs fixing first and names a returning MCP connector
       "Slack Channels & messages Reconnect needed",
       "DoorDash openapi.doordash.com Connected",
       "Google Workspace Gmail, Calendar, Drive, Sheets #billing Connected",
+      "Dropbox Files & folders 1 request Connect",
       "Notion Pages & databases Connect",
       "github octo · GITHUB_TOKEN Expired Jun 15, 2020",
       "stripe STRIPE_API_KEY #billing · ada 1 request",
@@ -175,4 +185,10 @@ test("a link to an account that is not connected stays on the index", async () =
   const main = await mount((keychain) => keychain.openKeychainItemById("notion"));
   assert.equal(location.pathname, "/keychain");
   assert.ok(main.querySelector('[data-kc-item="notion"]')?.classList.contains("kc-flash"));
+});
+
+test("an account that is not connected keeps a page while it has requests", async () => {
+  const main = await mount((keychain) => keychain.openKeychainItemById("dropbox"));
+  assert.equal(location.pathname, "/keychain/dropbox");
+  assert.match(main.textContent ?? "", /Awaiting approval\s*#billing\s*Backups/);
 });

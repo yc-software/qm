@@ -307,6 +307,10 @@ export function keychainItems(data: KeychainData, at = Date.now()): KeychainItem
   );
 }
 
+export function hasPage(item: KeychainItem): boolean {
+  return item.state !== "available" || item.access.length > 0 || item.requests.length > 0;
+}
+
 export function keychainAudiences(item: KeychainItem, query = ""): string[] {
   const names = [...new Set(item.access.map((entry) => entry.audience))];
   if (!query) return names;

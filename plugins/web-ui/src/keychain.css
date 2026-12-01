@@ -19,6 +19,8 @@
 }
 .kc-row-action {
   display: flex;
+  align-items: center;
+  gap: 8px;
   flex: none;
   justify-content: flex-end;
   box-sizing: border-box;

@@ -15,6 +15,7 @@ import { navigationInFlight } from "./url-history";
 import {
   connectorName,
   credentialKeys,
+  hasPage,
   keychainAudiences,
   keychainItems,
   keychainMatches,
@@ -159,7 +160,13 @@ function itemRow(item: KeychainItem, q: string): TemplateResult {
   const audiences = keychainAudiences(item, q);
   const connect = (label: string, look: string) =>
     html`<span class="kc-row-action"
-      ><button class=${look} type="button" @click=${() => void startConnector(item.id)}>${label}</button></span
+      >${item.requests.length ? html`<span class="kc-pending">${requestCount(item)}</span>` : nothing}<button
+        class=${look}
+        type="button"
+        @click=${() => void startConnector(item.id)}
+      >
+        ${label}
+      </button></span
     >`;
   let action: TemplateResult | typeof nothing = nothing;
   if (item.connectable && item.state === "available") action = connect("Connect", "btn compact");
@@ -192,7 +199,7 @@ function itemRow(item: KeychainItem, q: string): TemplateResult {
     data-kc-item=${item.id}
   >
     ${
-      item.state === "available"
+      !hasPage(item)
         ? html`<div class="kc-row-main">${body}</div>`
         : html`<a
             class="kc-row-main"
@@ -469,7 +476,7 @@ function draw(): void {
   }
   pageHost.className = scopedSession.active ? "pane keychain-page scoped-view" : "pane keychain-page";
   const items = data ? keychainItems(data) : [];
-  const open = items.find((item) => item.id === openId && item.state !== "available");
+  const open = items.find((item) => item.id === openId && hasPage(item));
   if (data && !open) openId = null;
   syncUrl();
   let dialog: TemplateResult | typeof nothing = nothing;
@@ -518,11 +525,11 @@ export async function renderKeychain(): Promise<void> {
     next.scopeNames = overview.value.scopeNames ?? {};
   } else failures.push(errMessage(overview.reason, "Failed to load stored keys."));
   data = next;
-  if (failures.length) notice = failures.join(" ");
+  if (failures.length) notice = [notice, ...failures].filter(Boolean).join(" ");
   else if (pendingId) {
     const wanted = keychainItems(next).find((item) => item.id === pendingId);
     if (!wanted) notice = "That keychain entry wasn't found.";
-    else if (wanted.state === "available") flashId = wanted.id;
+    else if (!hasPage(wanted)) flashId = wanted.id;
     else openId = wanted.id;
     pendingId = null;
   }
