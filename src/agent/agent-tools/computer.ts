@@ -228,8 +228,7 @@ export function computerTools(kit: ToolKit) {
       name: Type.Optional(Type.String({ description: "create: display name." })),
       persona: Type.Optional(
         Type.Boolean({
-          description:
-            "create: true: this conversation's persona owns it (needs write on it); its write holders reach it from any conversation working as it, with the persona's credentials only.",
+          description: "create: true: the worn persona owns it (needs write on it).",
         }),
       ),
       ...(memorySizedBackends.length

@@ -3,7 +3,7 @@ import type { Webhook } from "../../triggers/types.ts";
 import { WEBHOOK_SCHEMES } from "../../webhooks/verifiers.ts";
 import type { CreateWebhookInput, WebhookPatch } from "../../webhooks/webhook-store.ts";
 import { errMessage } from "../../util/errors.ts";
-import { administersWebhook, canAdministerWebhook, editWebhook } from "../control-service.ts";
+import { administersWebhook, editWebhook } from "../control-service.ts";
 import { PayloadTooLargeError, readRawBody, sendJson } from "../http.ts";
 import { bearerToken } from "../request-tenant.ts";
 import { isObj } from "./shared.ts";
@@ -173,10 +173,7 @@ async function listWebhooks(ctx: ApiCtx): Promise<void> {
   const all = await app.listWebhooks();
   const viewer = capability?.actorId ?? actor?.p ?? url.searchParams.get("viewer");
   if (!viewer) return sendJson(res, 400, { error: "bad_request", message: "viewer required" });
-  const isViewer = await app.personMatcher(viewer);
-  const allowed = await Promise.all(
-    all.map((webhook) => canAdministerWebhook(app, webhook, capability ?? { actorId: viewer }, isViewer)),
-  );
+  const allowed = await app.loopAdministration(capability ?? { actorId: viewer }, all);
   const visible = all.filter((_webhook, index) => allowed[index]);
   return sendJson(res, 200, {
     webhooks: visible.map((webhook) => ({ ...redactWebhook(webhook), url: inboundUrl(deps.publicUrl, webhook.id) })),

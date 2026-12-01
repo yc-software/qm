@@ -16,6 +16,7 @@ import {
 } from "../cron/scheduler.ts";
 import { DEFAULT_CRON_TIMEZONE } from "../cron/schedule.ts";
 import { personaOwner } from "../personas/persona-owner.ts";
+import { canAdministerLoop } from "./loop-administration.ts";
 import { resolveCapabilityDestination } from "./capability-destination.ts";
 import { withSlackUnfurlOption, principalDestination } from "../reach/reach.ts";
 import { notifyOwnerOfCronEdit, type CronEditDetail } from "../triggers/edit-notice.ts";
@@ -290,11 +291,7 @@ export async function canAdministerWebhook(
   actor: Pick<CapabilityClaims, "actorId" | "botActor">,
   isActor?: (id: string) => Promise<boolean>,
 ): Promise<boolean> {
-  const owns = () => (isActor ? isActor(webhook.owner) : app.samePerson(webhook.owner, actor.actorId));
-  if (!(await personOrOwningBot(actor, owns, webhook))) return false;
-  if (await app.membershipControlsScope(webhook.ownerScopeId))
-    return app.managesScope(actor.actorId, webhook.ownerScopeId);
-  return (await owns()) || app.managesScope(actor.actorId, webhook.ownerScopeId);
+  return canAdministerLoop(isActor ? { ...app, samePerson: (owner) => isActor(owner) } : app, webhook, actor);
 }
 
 function withDefaultTimezone(schedule: CronSchedule, cap: CapabilityClaims): CronSchedule {
@@ -802,17 +799,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
 
     async listWebhooks(capability) {
       const all = await app.listWebhooks();
-      const isActor = await app.personMatcher(capability.actorId);
-      const managed = new Map<ScopeId, Promise<boolean>>();
-      const scopes: Parameters<typeof canAdministerWebhook>[0] = {
-        membershipControlsScope: (scope) => app.membershipControlsScope(scope),
-        samePerson: (a, b) => app.samePerson(a, b),
-        managesScope: (who, scope) =>
-          managed.get(scope) ?? managed.set(scope, app.managesScope(who, scope)).get(scope)!,
-      };
-      const allowed = await Promise.all(
-        all.map((webhook) => canAdministerWebhook(scopes, webhook, capability, isActor)),
-      );
+      const allowed = await app.loopAdministration(capability, all);
       return all.filter((_webhook, index) => allowed[index]);
     },
 

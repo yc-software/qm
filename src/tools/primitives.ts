@@ -619,6 +619,11 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     return { handle, resource, crossScope: access.crossScope };
   };
 
+  const refuseForeignCredentials = (access: SandboxAccessPlan, requested: readonly CommandCredential[]): void => {
+    if (access.crossScope && requested.some((c) => c.grantScope !== access.resource.ownerScopeId))
+      throw new Error("command credentials cannot be copied to another scope's computer");
+  };
+
   const authorizeExecution = (command: string, access?: SandboxAccessPlan, policy = deps.commandPolicy()): boolean => {
     const source = evaluateCommandWithLayer(command, policy, deps.layerCommandRules?.() ?? []);
     if (source.decision === "deny") throw new CommandDenied(command, source.reason ?? "denied by policy");
@@ -908,8 +913,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
             if (!deps.sandboxResources || !deps.provisionResource) throw new Error("sandbox inventory unavailable");
             const access = await accessSandbox(execOpts.sandboxId);
             const named = await deps.provisionResource(access, (current) => {
-              if (current.crossScope && requested.some((c) => c.grantScope !== current.resource.ownerScopeId))
-                throw new Error("command credentials cannot be copied to another scope's computer");
+              refuseForeignCredentials(current, requested);
               authorizeExecution(command, current, executionPolicy());
             });
             return { handle: named, script: command };
@@ -1335,8 +1339,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
             if (!deps.sandboxResources || !deps.provisionResource) throw new Error("sandbox inventory unavailable");
             const access = await accessSandbox(opts.sandboxId);
             const named = await deps.provisionResource(access, (current) => {
-              if (current.crossScope && requested.some((c) => c.grantScope !== current.resource.ownerScopeId))
-                throw new Error("command credentials cannot be copied to another scope's computer");
+              refuseForeignCredentials(current, requested);
               authorizeExecution(command, current, policy());
             });
             return { handle: named, script: command };
