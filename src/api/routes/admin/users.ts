@@ -5,7 +5,13 @@ import { parseScopeId, scopeId as makeScopeId, type ScopeId } from "../../../typ
 import { KeychainError } from "../../../credentials/keychain.ts";
 import { adminStatusFromGrants, AdminError } from "../../../admin/admin-service.ts";
 import { foldPrincipalId, personKey, samePerson } from "../../../directory/person.ts";
-import { isAdminRole, type AdminRole, type GrantRole } from "../../../admin/admin-grant-store.ts";
+import {
+  grantStanding,
+  isAdminRole,
+  isGrantRole,
+  type AdminRole,
+  type GrantRole,
+} from "../../../admin/admin-grant-store.ts";
 import type { DirectoryMember } from "../../../directory/directory-store.ts";
 import { computeUsers } from "../../../admin/users.ts";
 import { INVITE_EMAIL_NOT_CONFIGURED, renderInviteEmail } from "../../../admin/invite-email.ts";
@@ -561,14 +567,14 @@ export async function revokeAdminGrant(ctx: ApiCtx): Promise<void> {
   const principalId = params.principalId!;
   const scope = url.searchParams.get("scope") ?? "";
   const role = url.searchParams.get("role") ?? "";
-  if (!principalId || !scope || !isAdminRole(role)) {
+  if (!principalId || !scope || !isGrantRole(role)) {
     return sendJson(res, 400, {
       error: "bad_request",
-      message: "principalId (path), and scope + role=org_admin|owner (query) required",
+      message: "principalId (path), and scope + role=org_admin|developer|owner (query) required",
     });
   }
   try {
-    await deps.admin.revokeGrant(tenantOf(ctx), actor, principalId, scope, role);
+    await deps.admin.revokeGrant(tenantOf(ctx), actor, principalId, scope, grantStanding(role));
     audit(ctx, {
       principalId: actor.id,
       action: "grant.revoke",

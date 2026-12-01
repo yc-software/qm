@@ -165,7 +165,7 @@ async function cronFireResults(app: App, summaries: readonly SessionSummary[]): 
 }
 
 export async function unlockSessions(ctx: ApiCtx): Promise<void> {
-  const { res, deps } = ctx;
+  const { res, app, deps } = ctx;
   const tenant = tenantOf(ctx);
   const actor = adminActorFrom(ctx);
   if (!actor || !(await activeAdminStatus(deps, tenant, actor.id))?.developer)
@@ -173,13 +173,14 @@ export async function unlockSessions(ctx: ApiCtx): Promise<void> {
   const body = isObj(ctx.body) ? ctx.body : {};
   const scope = typeof body.scope === "string" ? body.scope : "";
   const reason = typeof body.reason === "string" ? body.reason.trim() : "";
-  const kind = parseScopeId(scope).kind;
+  const { kind, ref } = parseScopeId(scope);
   if (!kind || kind === "org" || !reason)
     return sendJson(res, 400, {
       error: "bad_request",
       message: "scope (one person or conversation, not the org) and reason are required",
     });
-  if (!(await actionApproved(ctx, { summary: `Unlock ${scope} sessions for one hour (audited): ${reason}` }))) return;
+  const whose = kind === "personal" ? await displayNameForPrincipal(app, deps, ref) : scope;
+  if (!(await actionApproved(ctx, { summary: `Unlock ${whose}'s sessions for one hour (audited): ${reason}` }))) return;
   const at = Date.now();
   await deps.auditLog.recordOnce!(tenant, `${SESSIONS_UNLOCK}|${actor.id}|${scope}|${at}`, {
     at,

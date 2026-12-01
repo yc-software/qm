@@ -139,7 +139,7 @@ export async function mount(page: AdminPage) {
   const data = result.data;
   const session = { ...data.session, origin: data.hasMore ? null : data.origin };
   session.first = (data.items || []).find(isUserMessage);
-  const scope = session.scopeId || page.scope;
+  const scope = page.scope.startsWith("org:") ? session.scopeId || page.scope : page.scope;
   const list = units(data);
   const errorRows: Row[] = errors.ok ? errors.data?.errors || [] : [];
   render(

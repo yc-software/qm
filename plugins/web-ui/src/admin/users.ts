@@ -64,7 +64,7 @@ function users(page: AdminPage, initial: any) {
         revoke
           ? page.api(
               "DELETE",
-              `/api/grants/${encodeURIComponent(u.principalId)}?scope=${encodeURIComponent(u.admin.scopeId)}&role=${encodeURIComponent(u.admin.role)}`,
+              `/api/grants/${encodeURIComponent(u.principalId)}?scope=${encodeURIComponent(u.admin.scopeId)}&role=${encodeURIComponent(u.admin.developer ? "developer" : u.admin.role)}`,
             )
           : page.api("POST", "/api/grants", { principalId: u.principalId, role, scopeId: page.orgScope }),
       "Could not update admin access",
@@ -132,6 +132,7 @@ function users(page: AdminPage, initial: any) {
     const hidden = showOffboarded ? 0 : offboarded;
     const admins = (data.grants || []).filter((g: any) => g.role === "org_admin").length;
     const owners = (data.grants || []).filter((g: any) => g.role === "owner").length;
+    const developers = (data.grants || []).filter((g: any) => g.role === "developer").length;
     const makeLabel = page.fullAdmin ? "Make admin" : "Make owner";
     const lastGovernor = (u: any) =>
       (u.admin?.role === "org_admin" && admins <= 1) || (u.admin?.role === "owner" && admins === 0 && owners <= 1);
@@ -166,7 +167,7 @@ function users(page: AdminPage, initial: any) {
     };
     render(
       html`${pageHeader({
-          count: `${roster.length} users · ${admins} admins${owners ? ` · ${owners} owners` : ""}${hidden ? ` · ${hidden} offboarded hidden` : ""}`,
+          count: `${roster.length} users · ${admins} admins${owners ? ` · ${owners} owners` : ""}${developers ? ` · ${developers} developers` : ""}${hidden ? ` · ${hidden} offboarded hidden` : ""}`,
           actions: offboarded
             ? html`<button class="btn" type="button" @click=${() => ((showOffboarded = !showOffboarded), draw())}>
                 ${showOffboarded ? "Hide offboarded" : `Show offboarded (${offboarded})`}
