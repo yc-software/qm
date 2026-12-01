@@ -509,6 +509,11 @@ export function oauthCallbackUrl(base: string, provider: string): string {
   return `${base.replace(/\/$/, "")}/v1/connectors/oauth/${encodeURIComponent(provider)}/callback`;
 }
 
+export function selfConnectUrl(base: string, provider: string, sessionId?: string): string {
+  const from = sessionId ? `?session=${encodeURIComponent(sessionId)}` : "";
+  return `${base.replace(/\/$/, "")}/connect/${encodeURIComponent(provider)}/self-connect${from}`;
+}
+
 export const CONNECTOR_HOSTS: readonly string[] = Object.values(PROVIDERS).flatMap((p) => p.hosts);
 
 export interface PublicOAuthClient {
@@ -628,6 +633,7 @@ export interface OAuthState {
   clientRef?: string;
   codeVerifier?: string;
   consentLinkId?: string;
+  sessionId?: string;
 }
 
 function isOAuthState(v: unknown): v is OAuthState {
@@ -644,7 +650,8 @@ function isOAuthState(v: unknown): v is OAuthState {
     (s.accountType === undefined || isAccountType(s.accountType)) &&
     (s.clientRef === undefined || typeof s.clientRef === "string") &&
     (s.codeVerifier === undefined || typeof s.codeVerifier === "string") &&
-    (s.consentLinkId === undefined || typeof s.consentLinkId === "string")
+    (s.consentLinkId === undefined || typeof s.consentLinkId === "string") &&
+    (s.sessionId === undefined || typeof s.sessionId === "string")
   );
 }
 

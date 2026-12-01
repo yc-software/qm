@@ -20,6 +20,7 @@ import {
 import { createEnvSecretSource } from "../src/credentials/secret-source.ts";
 import { testConfig } from "./support/test-config.ts";
 import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
+import { settle } from "./support/settle.ts";
 
 const SECRET = "oauth-route-test-secret".repeat(3);
 const oauthEnv = {
@@ -335,6 +336,50 @@ test("a signed-in browser starts OAuth for itself with this server's callback an
       assert.equal(done.headers.get("location"), landed);
     }
     assert.equal((await browserStart({ principalId: "U2" })).status, 403);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("finishing a sign-in link resumes the person's own conversation that sent it, with the news", async () => {
+  const srv = start(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ access_token: "at-google", expires_in: 3600 }),
+  }));
+  try {
+    const threadRef = "slack:D1:1.0";
+    await srv.built.app.turn({
+      surface: "slack",
+      actor: { externalId: "U1" },
+      conversation: { kind: "dm", threadRef },
+      text: "order lunch",
+      deliveryTarget: "D1:1.0",
+    });
+    const session = (await srv.built.sessions.getByThread(threadRef))!;
+    const helper = await srv.built.sessions.getOrCreateByThread("subagent:lunch", "dm", session.scopeId);
+    await srv.built.sessions.setParentSession(helper.id, session.id);
+    const connect = async (principalId: string) => {
+      const redirectUri = encodeURIComponent(`${srv.base}/v1/connectors/oauth/google/callback`);
+      const startPath = `/v1/connectors/oauth/google/start?principalId=${principalId}&redirectUri=${redirectUri}&session=${helper.id}`;
+      const started = await fetch(`${srv.base}${startPath}`, { headers: sign("GET", startPath) });
+      const { authorizeUrl } = (await started.json()) as { authorizeUrl: string };
+      const state = encodeURIComponent(new URL(authorizeUrl).searchParams.get("state")!);
+      const done = await fetch(`${srv.base}/v1/connectors/oauth/google/callback?code=c&state=${state}`);
+      assert.equal(done.status, 200);
+    };
+    const resumes = async () =>
+      (await srv.built.runs.list({ threadRef })).filter((run) => run.request.surface === "connect");
+
+    await connect("U2");
+    await connect("U1");
+    await settle(async () => (await resumes())[0]?.status === "done");
+    const [resume, ...others] = await resumes();
+    assert.equal(others.length, 0, "someone else finishing the link does not wake a conversation that is not theirs");
+    assert.equal(resume!.request.actor.id, "U1");
+    assert.match(resume!.request.text, /just finished signing in to Google/);
+    const posted = (await srv.built.deliveries.pending("slack")).filter((d) => d.destination.target === "D1:1.0");
+    assert.equal(posted.length, 2, "the agent's answer to the news is posted where the link was sent");
   } finally {
     await srv.close();
   }

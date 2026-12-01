@@ -577,10 +577,14 @@ async function handleSecretDrop(
   return void res.end(bodyText);
 }
 
-async function handleSelfConnect(res: ServerResponse, o: { provider: string; session: SessionClaims }): Promise<void> {
+async function handleSelfConnect(
+  res: ServerResponse,
+  o: { provider: string; session: SessionClaims; from: string | null },
+): Promise<void> {
   const errorPage = (detail: string) => connectErrorHtml(detail);
   const redirectUri = `${PUBLIC_URL}/v1/connectors/oauth/${encodeURIComponent(o.provider)}/callback`;
   const qs = new URLSearchParams({ principalId: o.session.sub, redirectUri, returnTo: "/connectors" });
+  if (o.from) qs.set("session", o.from);
   const path = withSourceAuthNonce(
     `/v1/connectors/oauth/${encodeURIComponent(o.provider)}/start?${qs.toString()}`,
     CORE_SIGNING_SECRET,
@@ -993,7 +997,11 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   const selfConnect = /^\/connect\/([^/]+)\/self-connect$/.exec(pathname);
   if (method === "GET" && selfConnect) {
     if (!session) return consentBounce();
-    return handleSelfConnect(res, { provider: decodeURIComponent(selfConnect[1] ?? ""), session });
+    return handleSelfConnect(res, {
+      provider: decodeURIComponent(selfConnect[1] ?? ""),
+      session,
+      from: url.searchParams.get("session"),
+    });
   }
 
   const dropForm = /^\/drop\/([^/]+)\/form$/.exec(pathname);

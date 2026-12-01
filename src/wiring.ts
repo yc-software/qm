@@ -269,8 +269,10 @@ import {
 } from "./credentials/keychain.ts";
 import {
   fireAskResolution,
+  fireConnectResolution,
   fireDropResolution,
   createAskExpirySweep,
+  type ConnectResolution,
   type DropResolution,
 } from "./triggers/keychain-ask.ts";
 import { createSecretDropStore, type SecretDropStore } from "./credentials/secret-drop.ts";
@@ -281,7 +283,13 @@ import {
   type FeatureFlagRecord,
   type FeatureFlagStore,
 } from "./feature-flags.ts";
-import { makeRefresh, withPublicOAuthClients, type OAuthClientResolver, type OAuthState } from "./connectors/oauth.ts";
+import {
+  makeRefresh,
+  selfConnectUrl,
+  withPublicOAuthClients,
+  type OAuthClientResolver,
+  type OAuthState,
+} from "./connectors/oauth.ts";
 import {
   createConnectorClientResolver,
   deriveConnectorKey,
@@ -497,6 +505,7 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   keychainApprovals?: KeychainApprovals;
   fireAskResolution?: (ask: KeychainAsk, grant?: KeychainGrant) => Promise<unknown>;
   fireDropResolution?: (drop: DropResolution) => Promise<unknown>;
+  fireConnectResolution: (connect: ConnectResolution) => Promise<unknown>;
   memory: MemoryService;
   sandboxResources: SandboxResources;
   blobTransfer: BlobTransferStore;
@@ -1323,8 +1332,7 @@ export function buildApp(
     ...(keychain ? { userTokens: keychain } : {}),
     ...(config.publicWebUrl
       ? {
-          signInUrl: (id: string) =>
-            `${config.publicWebUrl!.replace(/\/$/, "")}/connect/${encodeURIComponent(id)}/self-connect`,
+          signInUrl: (id: string, sessionId?: string) => selfConnectUrl(config.publicWebUrl!, id, sessionId),
         }
       : {}),
   });
@@ -3185,6 +3193,7 @@ export function buildApp(
     keychainApprovals,
     fireAskResolution: askResolution,
     fireDropResolution: dropResolution,
+    fireConnectResolution: (connect) => fireConnectResolution(triggerDeps, connect),
     sandboxResources,
     blobTransfer,
     fileUploads,

@@ -1,7 +1,7 @@
 import { cronTriggerAuthority } from "../cron/authority.ts";
 import type { Keychain, KeychainAsk, KeychainGrant } from "../credentials/keychain.ts";
 import type { AuditLog } from "../audit/audit-log.ts";
-import type { Destination, ScopeId } from "../types.ts";
+import { scopeId, type Destination, type ScopeId } from "../types.ts";
 import type { Cron } from "./types.ts";
 import { runTrigger, destinationVisible, type TriggerDeps, type TriggerOutcome } from "./run-trigger.ts";
 import { principalDestination, withWebTranscriptText } from "../reach/reach.ts";
@@ -10,6 +10,9 @@ import { isTransientFailure } from "../core/turn-error.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
 import { samePerson } from "../directory/person.ts";
 import { withTenant } from "../tenants/context.ts";
+import { storedDestination } from "../core/orchestrator/turn-helpers.ts";
+import { storedContext } from "../sessions/session-syscalls.ts";
+import type { SessionStore } from "../sessions/session-store.ts";
 
 function resolutionInput(ask: KeychainAsk, grant?: KeychainGrant): string {
   if (ask.status === "approved") {
@@ -152,6 +155,35 @@ export async function fireDropResolution(deps: TriggerDeps, drop: DropResolution
     });
   }
   return outcome;
+}
+
+export interface ConnectResolution {
+  flowId: string;
+  principalId: string;
+  connector: string;
+  sessionId: string;
+}
+
+export async function fireConnectResolution(
+  deps: TriggerDeps & { sessions: Pick<SessionStore, "get"> },
+  connect: ConnectResolution,
+): Promise<TriggerOutcome | undefined> {
+  let session = await deps.sessions.get(connect.sessionId);
+  while (session?.parentSessionId) session = await deps.sessions.get(session.parentSessionId);
+  if (session?.scopeId !== scopeId("personal", connect.principalId)) return undefined;
+  const context = storedContext(session);
+  const destination = context && storedDestination(context, session.scopeId);
+  return runTrigger(deps, {
+    owner: connect.principalId,
+    ownerScopeId: session.scopeId,
+    input:
+      `The person here just finished signing in to ${connect.connector} through the sign-in link sent in this conversation, so it works for them now. ` +
+      `Confirm that to them briefly (a ✅ and a few words is enough), then pick back up any work that was waiting on it.`,
+    fireKey: `connect:${connect.flowId}`,
+    surface: "connect",
+    threadRef: session.threadRef,
+    ...(destination ? { destination } : {}),
+  });
 }
 
 export function createAskExpirySweep(deps: {

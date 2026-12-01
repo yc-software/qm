@@ -328,6 +328,17 @@ export function deliveryCandidatesFor(
   return { candidates, ...(defaultKey ? { defaultKey } : {}) };
 }
 
+export function storedDestination(
+  context: Pick<Partial<TurnRequest>, "surface" | "deliveryTarget" | "deliveryCandidates" | "origin">,
+  sessionScopeId: ScopeId,
+): Destination | undefined {
+  const delivery = deliveryCandidatesFor(context, sessionScopeId);
+  return (
+    delivery.candidates.find((item) => item.key === delivery.defaultKey) ??
+    (context.origin?.kind === "automation" ? context.origin.destination : undefined)
+  );
+}
+
 export function resolveTurnDelivery(turn: {
   deps: Pick<OrchestratorDeps, "signingSecret" | "apiBaseUrl">;
   input: OrchestratorInput;
