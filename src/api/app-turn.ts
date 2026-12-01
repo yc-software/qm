@@ -1,5 +1,5 @@
 import { isSystemActor, personaSlackAccount } from "../types.ts";
-import { AUTOMATION_SESSION_SURFACES } from "../sessions/session-rows.ts";
+import { AUTOMATION_SESSION_SURFACES } from "../../plugins/chassis/src/session-surfaces.ts";
 import { externalSlackRequestAllowed } from "../resolution/external-slack.ts";
 import { createPersonNames } from "../identity/person-names.ts";
 import { turnModelRefusal } from "./runtime-config.ts";
