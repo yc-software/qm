@@ -505,6 +505,10 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
   },
 };
 
+export function keychainRowPath(provider: string): string {
+  return `/keychain/${encodeURIComponent(provider)}`;
+}
+
 export function oauthCallbackUrl(base: string, provider: string): string {
   return `${base.replace(/\/$/, "")}/v1/connectors/oauth/${encodeURIComponent(provider)}/callback`;
 }

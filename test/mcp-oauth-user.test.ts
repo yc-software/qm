@@ -102,7 +102,7 @@ test("oauth-user tools offer a sign-in link until the caller connects, then use 
       connectorAccessToken: async (_host, principalId) => tokens.get(principalId) ?? null,
       connectorTokenStatus: async (_host, principalId) => ({ connected: tokens.has(principalId) }),
     },
-    signInUrl: (id, sessionId) => selfConnectUrl("https://qm.example", id, sessionId),
+    signInUrl: (id, sessionId) => `https://qm.example/keychain/${id}${sessionId ? `?session=${sessionId}` : ""}`,
   });
   t.after(() => {
     service.close();
@@ -118,7 +118,7 @@ test("oauth-user tools offer a sign-in link until the caller connects, then use 
   assert.equal(mcp.requests.length, 0, "no unauthenticated discovery");
   assert.match(
     await service.call("orders_sign_in", {}, "internal:alice"),
-    /\[Connect Orders\]\(https:\/\/qm\.example\/connect\/orders\/self-connect\)/,
+    /\[Connect Orders\]\(https:\/\/qm\.example\/keychain\/orders\)/,
   );
 
   tokens.set("internal:alice", "alice-token");

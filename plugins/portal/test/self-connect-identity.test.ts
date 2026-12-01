@@ -16,8 +16,7 @@ const core = createServer((req, res) => {
     res.statusCode = 401;
     return void res.end(JSON.stringify({ error: "unauthorized", message: "portal identity required" }));
   }
-  const from = url.searchParams.get("session") ?? "";
-  res.end(JSON.stringify({ authorizeUrl: `https://identity.provider.test/authorize?x=1${from}` }));
+  res.end(JSON.stringify({ authorizeUrl: "https://identity.provider.test/authorize?x=1" }));
 });
 await new Promise<void>((resolve) => core.listen(0, "127.0.0.1", resolve));
 const sessionSecret = "self-connect-session-secret-at-least-32";
@@ -48,9 +47,4 @@ test("self-connect carries the signed portal identity that core requires under r
   });
   assert.equal(r.status, 302);
   assert.equal(r.headers.get("location"), "https://identity.provider.test/authorize?x=1");
-  const fromChat = await fetch(`${base}/connect/orders/self-connect?session=chat-1`, {
-    headers: { cookie: `portal_session=${encodeURIComponent(session)}` },
-    redirect: "manual",
-  });
-  assert.equal(fromChat.headers.get("location"), "https://identity.provider.test/authorize?x=1chat-1");
 });

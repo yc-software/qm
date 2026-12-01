@@ -284,8 +284,8 @@ import {
   type FeatureFlagStore,
 } from "./feature-flags.ts";
 import {
+  keychainRowPath,
   makeRefresh,
-  selfConnectUrl,
   withPublicOAuthClients,
   type OAuthClientResolver,
   type OAuthState,
@@ -1332,7 +1332,8 @@ export function buildApp(
     ...(keychain ? { userTokens: keychain } : {}),
     ...(config.publicWebUrl
       ? {
-          signInUrl: (id: string, sessionId?: string) => selfConnectUrl(config.publicWebUrl!, id, sessionId),
+          signInUrl: (id: string, sessionId?: string) =>
+            `${config.publicWebUrl!.replace(/\/$/, "")}${keychainRowPath(id)}${sessionId ? `?session=${encodeURIComponent(sessionId)}` : ""}`,
         }
       : {}),
   });

@@ -122,7 +122,7 @@ test("a withheld steer is recorded as a notice naming its sender, never as their
   }
 });
 
-test("a session's steer reaches the model as its stamped message after a mid-turn note; a plain steer is unchanged", async () => {
+test("a session's steer reaches the model as its stamped message after a mid-turn note; a person's steer gains only its id", async () => {
   const built = buildApp(testConfig());
   const prompts: Array<string | undefined> = [];
   exercise = async (turn) => {
@@ -148,7 +148,7 @@ test("a session's steer reaches the model as its stamped message after a mid-tur
     assert.equal(result.status, "ok");
     const stamped = '<subagent-message from="lead" fromSessionId="S-sender">\nuse v2\n</subagent-message>';
     assert.ok(prompts[0]?.endsWith(`\n${stamped}`), "the model reads the stamped message, after a mid-turn note");
-    assert.equal(prompts[1], "plain words");
+    assert.match(prompts[1]!, /^QM message id: [0-9a-f]{16}\.\nplain words$/);
   } finally {
     exercise = undefined;
   }
