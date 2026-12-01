@@ -11,20 +11,20 @@ import { appState } from "./shell-state";
 import { tip } from "./tooltip";
 import { avatarTpl } from "./ui";
 
-interface Member {
+export interface ChatMember {
   principalId: string;
   displayName: string;
   avatarUrl?: string;
 }
 
-interface ChatRoom {
+export interface ChatRoom {
   context: CoreContext | null;
-  members: Member[];
+  members: ChatMember[];
 }
 
 let contextsRequested = false;
 
-function chatRoom(scopeId: string | null, redraw: () => void): ChatRoom | null {
+export function chatRoom(scopeId: string | null, redraw: () => void): ChatRoom | null {
   const me = appState.me;
   if (!me) return null;
   const self = { principalId: me.user, displayName: me.displayName || me.user };

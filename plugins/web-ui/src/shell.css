@@ -1712,6 +1712,19 @@ a.chat-row-open {
   height: 22px;
   font-size: 9px;
 }
+.mention-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 9px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.mention-add .members-chip {
+  color: var(--foreground);
+  font-size: 12px;
+}
 .session-tool:hover {
   background: color-mix(in srgb, var(--secondary) 70%, transparent);
   color: var(--foreground);
