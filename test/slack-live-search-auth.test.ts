@@ -73,6 +73,8 @@ test("live search refuses non-internal caller rooms and filters external and gue
             { ts: "3.0", user: "U1", text: "guest ch", channel: { id: "CGUEST" } },
             { ts: "4.0", user: "U1", text: "internal dm", channel: { id: "DINT", is_im: true, name: "U1" } },
             { ts: "5.0", user: "UG", text: "guest dm", channel: { id: "DGUEST", is_im: true, name: "UG" } },
+            { ts: "6.0", user: "U1", text: "err ch", channel: { id: "CERR" } },
+            { ts: "7.0", user: "UERR", text: "err dm", channel: { id: "DERR", is_im: true, name: "UERR" } },
           ],
         },
       }),
@@ -87,14 +89,16 @@ test("live search refuses non-internal caller rooms and filters external and gue
     const f = createSurfaceContextFulfiller({
       core: { fulfillContextRequest: async (_id: string, outcome: unknown) => void fulfilled.push(outcome) } as never,
       directory: {
-        getChannelInfo: async (_c: unknown, id: string) =>
-          (({ CEXT: { is_ext_shared: true }, CINT: {}, CGUEST: {} }) as Record<string, unknown>)[id],
+        getChannelInfo: async (_c: unknown, id: string) => {
+          if (id === "CERR") throw new Error("lookup boom");
+          return ({ CEXT: { is_ext_shared: true }, CINT: {}, CGUEST: {} } as Record<string, unknown>)[id];
+        },
         allInternalRosters: async (_c: unknown, refs: Array<{ id: string }>) => {
           if (refs.some((r) => r.id === "CINT")) cintChecks++;
           return new Map(refs.filter((r) => r.id === "CINT").map((r) => [r.id, ["U1"]]));
         },
         classifyUserCached: async (_c: unknown, id: string) => ({
-          ok: true,
+          ok: id !== "UERR",
           actor: { externalId: id, isExternalGuest: id === "UG" },
         }),
       } as never,
@@ -111,26 +115,27 @@ test("live search refuses non-internal caller rooms and filters external and gue
     return fulfilled[0];
   };
   try {
-    assert.match(
-      (await run(true, { count: 10, searchAll: "x", conversationTarget: "CEXT" })).error,
-      /externally shared/,
-    );
-    assert.match(
-      (await run(true, { count: 10, searchAll: "x", conversationTarget: "CGUEST" })).error,
-      /external participants or guests/,
-    );
+    for (const [target, re] of [
+      ["CEXT", /externally shared/],
+      ["CGUEST", /external participants or guests/],
+      ["CUNK", /can't see that channel/],
+    ] as const) {
+      assert.match((await run(true, { count: 10, searchAll: "x", conversationTarget: target })).error, re);
+    }
     assert.equal(hits, 0);
-    const filtered = await run(false, { count: 10, searchAll: "x", conversationTarget: "CINT" });
-    assert.deepEqual(
-      filtered.result.messages.map((m: any) => m.text),
-      ["internal ch", "internal dup", "internal dm"],
-    );
+    const texts = (r: any) => r.result.messages.map((m: any) => m.text);
+    const q = { count: 10, searchAll: "x", conversationTarget: "CINT" };
+    assert.deepEqual(texts(await run(false, q)), ["internal ch", "internal dup", "internal dm"]);
     assert.equal(cintChecks, 2);
-    const extOn = await run(true, { count: 10, searchAll: "x", conversationTarget: "CINT" });
-    assert.deepEqual(
-      extOn.result.messages.map((m: any) => m.text),
-      ["internal ch", "internal dup", "guest ch", "internal dm", "guest dm"],
-    );
+    assert.deepEqual(texts(await run(true, q)), [
+      "internal ch",
+      "internal dup",
+      "guest ch",
+      "internal dm",
+      "guest dm",
+      "err ch",
+      "err dm",
+    ]);
   } finally {
     server.close();
   }

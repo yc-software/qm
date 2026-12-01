@@ -68,7 +68,6 @@ type RosterKind = {
 
 type RoomGateOptions = {
   info?: ChannelMeta;
-  skipInfo?: boolean;
   authz?: string;
 };
 
@@ -82,10 +81,10 @@ async function checkAllInternalRoomUncached(
   channel: string,
   opts: RoomGateOptions = {},
 ): Promise<boolean> {
-  const info = opts.skipInfo ? undefined : (opts.info ?? (await directory.getChannelInfo(client, channel)));
-  if (!opts.skipInfo && !info) throw new Error("Slack mirror room lookup unavailable");
+  const info = opts.info ?? (await directory.getChannelInfo(client, channel));
+  if (!info) throw new Error("Slack mirror room lookup unavailable");
   if (isExternallyShared(info)) return false;
-  const rosters = await directory.allInternalRosters(client, [{ id: channel, ...(info ? { info } : {}) }], {
+  const rosters = await directory.allInternalRosters(client, [{ id: channel, info }], {
     plural: "rooms",
     authz: opts.authz ?? "room-access",
     item: "room",
@@ -590,33 +589,31 @@ export function createDirectory(deps: {
     }
   });
 
-  const roomGateCache = new Map<string, { allowed: boolean; at: number; checkedInfo: boolean }>();
-  const roomGateInFlight = new Map<string, { promise: Promise<boolean>; checkedInfo: boolean }>();
+  const roomGateCache = new Map<string, { allowed: boolean; at: number }>();
+  const roomGateInFlight = new Map<string, Promise<boolean>>();
   let roomGateVersion = 0;
 
   async function checkAllInternalRoom(client: any, channel: string, opts: RoomGateOptions = {}): Promise<boolean> {
-    const needsInfo = !opts.skipInfo;
     if (isExternallyShared(opts.info)) {
-      roomGateCache.set(channel, { allowed: false, at: Date.now(), checkedInfo: true });
+      roomGateVersion++;
+      roomGateCache.set(channel, { allowed: false, at: Date.now() });
+      roomGateInFlight.delete(channel);
       return false;
     }
     const cached = roomGateCache.get(channel);
-    if (cached && Date.now() - cached.at <= ROOM_GATE_TTL_MS && (!needsInfo || cached.checkedInfo)) {
-      return cached.allowed;
-    }
+    if (cached && Date.now() - cached.at <= ROOM_GATE_TTL_MS) return cached.allowed;
     const inflight = roomGateInFlight.get(channel);
-    if (inflight && (!needsInfo || inflight.checkedInfo)) return inflight.promise;
+    if (inflight) return inflight;
     const version = roomGateVersion;
-    const checkedInfo = needsInfo || Boolean(opts.info);
     const promise = checkAllInternalRoomUncached({ getChannelInfo, allInternalRosters }, client, channel, opts)
       .then((allowed) => {
-        if (roomGateVersion === version) roomGateCache.set(channel, { allowed, at: Date.now(), checkedInfo });
+        if (roomGateVersion === version) roomGateCache.set(channel, { allowed, at: Date.now() });
         return allowed;
       })
       .finally(() => {
-        if (roomGateInFlight.get(channel)?.promise === promise) roomGateInFlight.delete(channel);
+        if (roomGateInFlight.get(channel) === promise) roomGateInFlight.delete(channel);
       });
-    roomGateInFlight.set(channel, { promise, checkedInfo });
+    roomGateInFlight.set(channel, promise);
     return promise;
   }
 

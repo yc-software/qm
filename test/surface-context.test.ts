@@ -400,28 +400,20 @@ describe("surface-context pulls", async () => {
 
   it("refuses directory-known externally shared channels before parking context or file requests", async () => {
     const extDest = { type: "slack", target: "D1", account: { id: "partner" } };
-    for (const [p, b, overrides, err] of [
-      ["/v1/surface-context", { channel: "#partner-pub" }, { actorId: "U1" }, "external_channel"],
-      ["/v1/surface-context", { channel: "C0EXTPUB1" }, { actorId: "U1" }, "external_channel"],
-      ["/v1/surface-file", { channel: "C0EXTPUB1", ts: "1.0" }, { actorId: "U1" }, "external_channel"],
-      ["/v1/surface-context", { channel: "C0EXTPRV1" }, { actorId: "U1" }, "not_visible"],
-      ["/v1/surface-context", { channel: "C0EXTPRV1" }, { actorId: "U-member" }, "external_channel"],
-      ["/v1/surface-context", {}, { destination: extDest }, "external_account"],
-      ["/v1/surface-file", { ts: "1.0" }, { destination: extDest }, "external_account"],
+    const otherDest = { type: "partner-chat", target: "R1", account: { id: "partner" } };
+    for (const [p, b, overrides, status, err] of [
+      ["/v1/surface-context", { channel: "#partner-pub" }, { actorId: "U1" }, 403, "external_channel"],
+      ["/v1/surface-context", { channel: "C0EXTPUB1" }, { actorId: "U1" }, 403, "external_channel"],
+      ["/v1/surface-file", { channel: "C0EXTPUB1", ts: "1.0" }, { actorId: "U1" }, 403, "external_channel"],
+      ["/v1/surface-context", { channel: "C0EXTPRV1" }, { actorId: "U1" }, 403, "not_visible"],
+      ["/v1/surface-context", { channel: "C0EXTPRV1" }, { actorId: "U-member" }, 403, "external_channel"],
+      ["/v1/surface-context", {}, { destination: extDest }, 403, "external_account"],
+      ["/v1/surface-file", { ts: "1.0" }, { destination: extDest }, 403, "external_account"],
+      ["/v1/surface-context", {}, { destination: otherDest }, 400, "no_conversation"],
     ] as const) {
       const res = await post(p, b, { "x-agent-capability": await cap(overrides) });
-      assert.deepEqual([res.status, ((await res.json()) as any).error], [403, err]);
+      assert.deepEqual([res.status, ((await res.json()) as any).error], [status, err]);
     }
-    const otherSurface = await post(
-      "/v1/surface-context",
-      {},
-      {
-        "x-agent-capability": await cap({
-          destination: { type: "partner-chat", target: "R1", account: { id: "partner" } },
-        }),
-      },
-    );
-    assert.equal(((await otherSurface.json()) as any).error, "no_conversation");
     assert.deepEqual(((await (await signedGet(pendingPath())).json()) as any).requests, []);
   });
 });

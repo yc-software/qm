@@ -25,7 +25,6 @@ export interface Mirror {
   mirrorDeletionEvent(
     client: any,
     event: { container: string; ts: string; sub?: string; self?: boolean },
-    kind: "channel" | "dm" | "group",
   ): Promise<void>;
 }
 
@@ -88,12 +87,9 @@ export function createMirror(deps: {
 }): Mirror {
   const { account, core, ids, directory, externalParticipantsEnabled } = deps;
 
-  async function canMirrorRoom(client: any, container: string, kind: "channel" | "dm" | "group"): Promise<boolean> {
+  async function canMirrorRoom(client: any, container: string): Promise<boolean> {
     if (await externalParticipantsEnabled()) return true;
-    return isAllInternalRoom(directory, client, container, {
-      skipInfo: kind === "group",
-      authz: "ambient-work",
-    });
+    return isAllInternalRoom(directory, client, container, { authz: "ambient-work" });
   }
 
   async function pushSurfaceEvents(events: IngestEvent[]): Promise<void> {
@@ -141,7 +137,7 @@ export function createMirror(deps: {
     if (!opts.kind && type !== "channel" && type !== "group" && type !== "mpim") return;
     const kind = opts.kind ?? (type === "mpim" ? "group" : "channel");
     try {
-      if (!(await canMirrorRoom(client, container, kind))) return;
+      if (!(await canMirrorRoom(client, container))) return;
     } catch (err) {
       if (isGroupMembershipMessage(m)) {
         swallow("slack: group membership mirror room gate", err);
@@ -157,9 +153,8 @@ export function createMirror(deps: {
   async function mirrorDeletionEvent(
     client: any,
     event: { container: string; ts: string; sub?: string; self?: boolean },
-    kind: "channel" | "dm" | "group",
   ): Promise<void> {
-    if (!(await canMirrorRoom(client, event.container, kind))) return;
+    if (!(await canMirrorRoom(client, event.container))) return;
     await pushSurfaceEvents([{ ...event, deleted: true }]);
   }
 

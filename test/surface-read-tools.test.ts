@@ -345,56 +345,39 @@ test("external Slack accounts disable in-process surface-context and mirror read
   const fail = async () => {
     throw new Error("should not query internal surface");
   };
-  const deps = createSurfaceToolDeps({
-    tenant: { id: "t1" } as any,
-    deps: {
-      externalSlackPolicies: { partner: { companyDomains: ["a.co"], companyTeamIds: ["T1"], serviceCredentials: [] } },
-      surfaceContext: { pull: fail, searchLive: fail },
-      surfaceCache: { search: fail },
-      surfaces: new Map([["slack", { capabilities: { mirrored: true, nativeActor: true } }]]),
-    } as any,
-    input: { surface: "slack", surfaceTools: true, origin: { kind: "human" } } as any,
-    actor: { id: "u1" } as any,
-    conversation: { kind: "dm", audience: [] } as any,
-    session: { id: "s1" } as any,
-    scopeId: "personal:u1" as any,
-    strictReadOnly: false,
-    defaultDestination: { type: "slack", target: "D1", account: { id: "partner" } },
-    blobTransfer: {} as any,
-    fileRegistration: {} as any,
-    provision: fail as any,
-    openStored: fail as any,
-    postProvenance: () => ({}) as any,
-    postKeys: {} as any,
-    spine: {} as any,
-  })!;
+  const mk = (surface: string, surfaceContext: any) =>
+    createSurfaceToolDeps({
+      tenant: { id: "t1" } as any,
+      deps: {
+        externalSlackPolicies: {
+          partner: { companyDomains: ["a.co"], companyTeamIds: ["T1"], serviceCredentials: [] },
+        },
+        surfaceContext,
+        surfaceCache: { search: fail },
+        surfaces: new Map([[surface, { capabilities: { mirrored: true, nativeActor: true } }]]),
+      } as any,
+      input: { surface, surfaceTools: true, origin: { kind: "human" } } as any,
+      actor: { id: "u1" } as any,
+      conversation: { kind: "dm", audience: [] } as any,
+      session: { id: "s1" } as any,
+      scopeId: "personal:u1" as any,
+      strictReadOnly: false,
+      defaultDestination: { type: surface, target: "D1", account: { id: "partner" } },
+      blobTransfer: {} as any,
+      fileRegistration: {} as any,
+      provision: fail as any,
+      openStored: fail as any,
+      postProvenance: () => ({}) as any,
+      postKeys: {} as any,
+      spine: {} as any,
+    })!;
+  const deps = mk("slack", { pull: fail, searchLive: fail });
   assert.equal((await deps.readThread!()).ok, false);
   assert.equal((await deps.whatsNew!()).ok, false);
   assert.equal((await deps.search!("q", { source: "slack" })).ok, false);
   assert.equal((await deps.search!("q", { source: "mirror" })).ok, false);
   let pulled = 0;
-  const nonSlack = createSurfaceToolDeps({
-    tenant: { id: "t1" } as any,
-    deps: {
-      externalSlackPolicies: { partner: { companyDomains: ["a.co"], companyTeamIds: ["T1"], serviceCredentials: [] } },
-      surfaceContext: { pull: async () => (++pulled, { messages: [] }) },
-      surfaces: new Map([["partner-chat", { capabilities: { mirrored: true, nativeActor: true } }]]),
-    } as any,
-    input: { surface: "partner-chat", surfaceTools: true, origin: { kind: "human" } } as any,
-    actor: { id: "u1" } as any,
-    conversation: { kind: "dm", audience: [] } as any,
-    session: { id: "s1" } as any,
-    scopeId: "personal:u1" as any,
-    strictReadOnly: false,
-    defaultDestination: { type: "partner-chat", target: "R1", account: { id: "partner" } },
-    blobTransfer: {} as any,
-    fileRegistration: {} as any,
-    provision: fail as any,
-    openStored: fail as any,
-    postProvenance: () => ({}) as any,
-    postKeys: {} as any,
-    spine: {} as any,
-  })!;
+  const nonSlack = mk("partner-chat", { pull: async () => (++pulled, { messages: [] }) });
   assert.equal((await nonSlack.readThread!()).ok, true);
   assert.equal(pulled, 1);
 });

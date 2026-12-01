@@ -108,10 +108,6 @@ export function registerSlackEvents(
   };
   const { dispatch, handleReactionEvent, botHasStakeInThread } = handler;
   const { mirrorMessageEvent, mirrorDeletionEvent } = mirror;
-  const mirrorKind = (type: string): "dm" | "group" | "channel" => {
-    if (type === "im") return "dm";
-    return type === "mpim" ? "group" : "channel";
-  };
   const { syncForUnseenGroup, forceDirectorySync } = directory;
   const eventIdentity = async (
     client: any,
@@ -224,7 +220,7 @@ export function registerSlackEvents(
       if (m.subtype === "message_changed" && m.message?.subtype === "tombstone" && m.message.ts && m.channel) {
         const type = m.channel_type;
         if (type === "channel" || type === "group" || type === "mpim" || type === "im")
-          await mirrorDeletionEvent(client, { container: m.channel, ts: m.message.ts }, mirrorKind(type));
+          await mirrorDeletionEvent(client, { container: m.channel, ts: m.message.ts });
         return;
       }
       if (
@@ -263,16 +259,12 @@ export function registerSlackEvents(
         const prev = m.previous_message;
         const selfDelete = Boolean(prev && isOwnSlackMessage(prev, ids.botUserId, ids.ownBotId));
         if (m.channel && (type === "channel" || type === "group" || type === "mpim" || type === "im"))
-          await mirrorDeletionEvent(
-            client,
-            {
-              container: m.channel,
-              ts: m.deleted_ts,
-              ...(prev?.thread_ts && prev.thread_ts !== m.deleted_ts ? { sub: prev.thread_ts } : {}),
-              ...(selfDelete ? { self: true } : {}),
-            },
-            mirrorKind(type),
-          );
+          await mirrorDeletionEvent(client, {
+            container: m.channel,
+            ts: m.deleted_ts,
+            ...(prev?.thread_ts && prev.thread_ts !== m.deleted_ts ? { sub: prev.thread_ts } : {}),
+            ...(selfDelete ? { self: true } : {}),
+          });
         return;
       }
       if (!shouldMirrorMessage(m)) return;
