@@ -15,6 +15,7 @@ import {
   type ScriptTrialCron,
 } from "../cron/scheduler.ts";
 import { DEFAULT_CRON_TIMEZONE } from "../cron/schedule.ts";
+import { personaOwner } from "../personas/persona-owner.ts";
 import { resolveCapabilityDestination } from "./capability-destination.ts";
 import { withSlackUnfurlOption, principalDestination } from "../reach/reach.ts";
 import { notifyOwnerOfCronEdit, type CronEditDetail } from "../triggers/edit-notice.ts";
@@ -291,12 +292,9 @@ export async function canAdministerWebhook(
 ): Promise<boolean> {
   const owns = () => (isActor ? isActor(webhook.owner) : app.samePerson(webhook.owner, actor.actorId));
   if (!(await personOrOwningBot(actor, owns, webhook))) return false;
-  if (
-    parseScopeId(webhook.ownerScopeId).kind === "persona" ||
-    (await app.membershipControlsScope(webhook.ownerScopeId))
-  )
+  if (await app.membershipControlsScope(webhook.ownerScopeId))
     return app.managesScope(actor.actorId, webhook.ownerScopeId);
-  return owns();
+  return (await owns()) || app.managesScope(actor.actorId, webhook.ownerScopeId);
 }
 
 function withDefaultTimezone(schedule: CronSchedule, cap: CapabilityClaims): CronSchedule {
@@ -318,58 +316,6 @@ function hasCronPatchField(req: CronPatchRequest): boolean {
     req.session !== undefined ||
     req.script !== undefined
   );
-}
-
-export async function personaOwner(
-  app: App,
-  capability: Pick<CapabilityClaims, "actorId" | "destination">,
-  persona: string | null | undefined,
-  inDm: boolean,
-  what: string,
-): Promise<ScopeId | undefined | ControlErr<"bad_request" | "forbidden">> {
-  if (typeof persona === "string")
-    return persona.trim()
-      ? personaHome(app, capability.actorId, persona, what)
-      : { ok: false, code: "bad_request", message: "persona must be a non-empty name/id or null" };
-  const worn = capability.destination?.persona?.id;
-  if (persona === null || !inDm || !worn) return undefined;
-  const home = scopeId("persona", worn);
-  return (await app.managesScope(capability.actorId, home)) ? home : undefined;
-}
-
-async function personaHome(
-  app: App,
-  actorId: string,
-  ref: string,
-  what: string,
-): Promise<ScopeId | ControlErr<"forbidden">> {
-  const listed = await app.personas?.list(actorId);
-  if (listed?.status !== "ok")
-    return {
-      ok: false,
-      code: "forbidden",
-      message:
-        listed?.status === "disabled"
-          ? `personas are not enabled for you, so a persona can't own this ${what}`
-          : `couldn't look up your personas (${listed?.status ?? "personas unavailable"})`,
-    };
-  const named = listed.value.filter((p) => p.name.trim().toLowerCase() === ref.trim().toLowerCase());
-  const persona = listed.value.find((p) => p.id === ref) ?? (named.length === 1 ? named[0] : undefined);
-  if (!persona)
-    return {
-      ok: false,
-      code: "forbidden",
-      message: named.length
-        ? `more than one of your personas is named "${ref}" — pass one id: ${named.map((p) => p.id).join(", ")}`
-        : `you have no access to a persona "${ref}"`,
-    };
-  const home = scopeId("persona", persona.id);
-  if (await app.managesScope(actorId, home)) return home;
-  return {
-    ok: false,
-    code: "forbidden",
-    message: `only owners and write holders of the persona ${persona.name} can give it a ${what} — an owner can grant write on its page`,
-  };
 }
 
 function conversationSessionRef(
@@ -857,7 +803,16 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     async listWebhooks(capability) {
       const all = await app.listWebhooks();
       const isActor = await app.personMatcher(capability.actorId);
-      const allowed = await Promise.all(all.map((webhook) => canAdministerWebhook(app, webhook, capability, isActor)));
+      const managed = new Map<ScopeId, Promise<boolean>>();
+      const scopes: Parameters<typeof canAdministerWebhook>[0] = {
+        membershipControlsScope: (scope) => app.membershipControlsScope(scope),
+        samePerson: (a, b) => app.samePerson(a, b),
+        managesScope: (who, scope) =>
+          managed.get(scope) ?? managed.set(scope, app.managesScope(who, scope)).get(scope)!,
+      };
+      const allowed = await Promise.all(
+        all.map((webhook) => canAdministerWebhook(scopes, webhook, capability, isActor)),
+      );
       return all.filter((_webhook, index) => allowed[index]);
     },
 
@@ -1060,13 +1015,6 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
 
         if (req.move) {
           const deployPersonTransfer = req.type === "deploy" && toKind === "personal" && personAuthority;
-          if (toKind === "persona" && req.type === "cron") {
-            return {
-              ok: false,
-              code: "forbidden",
-              message: "a cron's home is chosen when it is created — create it again with persona set",
-            };
-          }
           if (!deployPersonTransfer && !(await app.belongsToScope(capability.actorId, toScope))) {
             return {
               ok: false,

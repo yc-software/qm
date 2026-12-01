@@ -60,8 +60,7 @@ export function controlPlaneTools(kit: ToolKit) {
       ),
       persona: Type.Optional(
         Type.Union([Type.Null(), Type.String()], {
-          description:
-            "create: persona (name or id) owning the webhook, with the cron tool's default; its write and owner holders can list and disable it.",
+          description: "create: persona (name or id) that owns it; defaults as for crons.",
         }),
       ),
       limit: Type.Optional(Type.Integer({ minimum: 1, description: "list: page size (default 25, max 100)." })),
@@ -407,9 +406,7 @@ export function controlPlaneTools(kit: ToolKit) {
         ...(type === "cron"
           ? {}
           : {
-              move: Type.Optional(
-                Type.Boolean({ description: "true: move it into toScope, its new home, instead of granting access." }),
-              ),
+              move: Type.Optional(Type.Boolean({ description: "true: move it into toScope instead of sharing." })),
             }),
       }),
       async execute(callId, args) {

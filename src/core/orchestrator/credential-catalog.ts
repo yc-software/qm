@@ -21,7 +21,7 @@ import { entitledOrgWide, entitledScopes } from "../../resolution/context-filter
 import { isOpenScopeMember } from "../../resolution/sharing-access.ts";
 import type { IsCurrentSharedScopeMember } from "../../resolution/scope-membership.ts";
 import type { CommandCredential } from "../../tools/primitives.ts";
-import { parseScopeId, personalScope, type ScopeId } from "../../types.ts";
+import { personalScope, type ScopeId } from "../../types.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 import type { Tenant } from "../../tenants/context.ts";
 
@@ -192,6 +192,7 @@ export async function registerKeychainCredentials(
     addCredential(
       {
         handle: credentialHandle(credential),
+        grantScope,
         ...(credential.kind === "file" ? { scratchOnly: true } : {}),
         resolve: async () => {
           const prepared = await keychain.prepareMaterialize(grant.id, grantScope, actor.id);
@@ -462,7 +463,7 @@ export async function loadServiceCredentialGrants(turn: {
     !strictReadOnly && deps.serviceCreds ? await deps.serviceCreds.listServiceCredentials(resolution.orgScopeId) : [];
   const entitled: ReturnType<typeof entitledScopes> = (...member) => [
     ...entitledScopes(false)(...member),
-    ...resolution.readOnlyScopeIds.filter((scope) => parseScopeId(scope).kind === "persona"),
+    ...(resolution.personaScopeId ? [resolution.personaScopeId] : []),
   ];
   const aclGrantedServiceCredSlugs = async (): Promise<Set<string>> =>
     new Set(

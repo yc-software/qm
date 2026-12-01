@@ -26,7 +26,7 @@ import { connectorTool, type McpToolDescriptor } from "../mcp/mcp-tool-service.t
 import type { MemoryFact } from "../memory/facts.ts";
 import { recallMemoryScopes, type MemoryPolicy } from "../memory/policy.ts";
 import type { SkillStore, GrantedSkillRef } from "../skills/skill-store.ts";
-import { parseScopeId, type Resolution, type ScopeId, type Principal } from "../types.ts";
+import { type Resolution, type ScopeId, type Principal } from "../types.ts";
 import { carriedFileHandles, sharingSourcesForTurn } from "./sharing-access.ts";
 
 import type { CurrentScopeMembers } from "./scope-membership.ts";
@@ -145,11 +145,8 @@ export async function resolveTurnContext(input: ContextInput) {
     (await memory.brains?.(memoryScopeId, reader).catch(swallowAs("turn context: brains", []))) ?? [];
   let listedBrains: Promise<BoundBrain[]> | undefined;
   const boundBrains = () => (listedBrains ??= listBrains());
-  const worn = resolution.readOnlyScopeIds.filter((scope) => parseScopeId(scope).kind === "persona");
-  const handles = [
-    ...resolution.grantedHandles,
-    ...(await carriedFileHandles([...sharingSources, ...worn], input.files)),
-  ];
+  const carried = resolution.personaScopeId ? [...sharingSources, resolution.personaScopeId] : sharingSources;
+  const handles = [...resolution.grantedHandles, ...(await carriedFileHandles(carried, input.files))];
   const memoryLabels = await memoryRecallLabels(read, input.directory, input.projects);
   return {
     sharingSources,

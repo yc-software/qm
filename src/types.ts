@@ -194,6 +194,7 @@ export interface Session {
 export interface Resolution {
   writableScopeId: ScopeId;
   readOnlyScopeIds: ScopeId[];
+  personaScopeId?: ScopeId;
   systemPrompt: string;
   egress: EgressPolicy;
   commandPolicy: CommandPolicy;

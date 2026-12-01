@@ -184,6 +184,7 @@ export interface SkillResult {
 
 export interface CommandCredential {
   handle: string;
+  grantScope?: ScopeId;
   scratchOnly?: boolean;
   env?: Array<{ key: string; value: string; secret?: boolean }>;
   resolve?: () => Promise<{
@@ -506,6 +507,7 @@ export interface ToolContextDeps {
   useSkill?: (name: string, path: string, sandboxId?: string, source?: string) => Promise<SkillResult>;
   writableScopeId: ScopeId;
   readOnlyScopeIds: ScopeId[];
+  personaScopeId?: ScopeId;
   commandPolicy: () => CommandPolicy;
   layerCommandRules?: () => readonly CommandRule[];
   authorizeCommand: (command: string, approvalKey?: string, exactApprovalKey?: boolean) => boolean;
@@ -816,11 +818,11 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
               return { defaultSandboxId: input.sandboxId };
             }
             if (!input?.backend || !deps.provisionResource) throw new Error("create requires an available backend");
-            const persona = deps.readOnlyScopeIds.find((scope) => parseScopeId(scope).kind === "persona");
-            if (input.persona && !persona) throw new Error("this conversation has no persona to own a computer");
+            if (input.persona && !deps.personaScopeId)
+              throw new Error("this conversation has no persona to own a computer");
             const record = await resources.create(
               deps.createdBy,
-              input.persona ? persona! : writableScopeId,
+              input.persona ? deps.personaScopeId! : writableScopeId,
               input.backend,
               input.name,
               undefined,
@@ -906,7 +908,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
             if (!deps.sandboxResources || !deps.provisionResource) throw new Error("sandbox inventory unavailable");
             const access = await accessSandbox(execOpts.sandboxId);
             const named = await deps.provisionResource(access, (current) => {
-              if (current.crossScope && requestedCredentials.length)
+              if (current.crossScope && requested.some((c) => c.grantScope !== current.resource.ownerScopeId))
                 throw new Error("command credentials cannot be copied to another scope's computer");
               authorizeExecution(command, current, executionPolicy());
             });
@@ -1333,7 +1335,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
             if (!deps.sandboxResources || !deps.provisionResource) throw new Error("sandbox inventory unavailable");
             const access = await accessSandbox(opts.sandboxId);
             const named = await deps.provisionResource(access, (current) => {
-              if (current.crossScope && requestedCredentials.length)
+              if (current.crossScope && requested.some((c) => c.grantScope !== current.resource.ownerScopeId))
                 throw new Error("command credentials cannot be copied to another scope's computer");
               authorizeExecution(command, current, policy());
             });

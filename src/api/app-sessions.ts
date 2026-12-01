@@ -1473,23 +1473,8 @@ export function createSessionMethods(
       else {
         const file = await deps.files.get(id);
         if (!file) throw new Error(`no Files record "${id}"`);
-        const tenant = ambientTenant();
-        const prior = await deps.acl.grantsFor(tenant, file.ownerScopeId, id);
-        const personOf = (scope: ScopeId) =>
-          parseScopeId(scope).kind === "personal" ? parseScopeId(scope).ref! : movedBy;
+        await deps.acl.rehome(ambientTenant(), id, file.ownerScopeId, toScope);
         await deps.files.setOwnerScope(id, toScope);
-        for (const g of prior) {
-          if (g.granteeScopeId !== toScope)
-            await deps.acl.grant(tenant, { ...g, ownerScopeId: toScope, grantedBy: personOf(toScope) }, file.createdBy);
-          await deps.acl.revoke(
-            tenant,
-            file.ownerScopeId,
-            id,
-            g.granteeScopeId,
-            personOf(file.ownerScopeId),
-            file.createdBy,
-          );
-        }
       }
       h.recordAudit({
         at: Date.now(),

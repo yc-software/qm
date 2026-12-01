@@ -1,7 +1,7 @@
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { orgId as configOrgId } from "../config.ts";
 import { randomBytes } from "node:crypto";
-import { scopeId as toScopeId, parseScopeId, type Destination, type ScopeId } from "../types.ts";
+import { isSystemActor, scopeId as toScopeId, parseScopeId, type Destination, type ScopeId } from "../types.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { SurfaceUser } from "../surfaces/contract.ts";
 import type { SecretKey } from "../connectors/connector-client-store.ts";
@@ -977,8 +977,8 @@ export function createKeychain(deps: {
   async function credentialRecord(input: SaveCredentialInput) {
     const service = keychainService(input.service);
     if (!service) throw new KeychainError(400, "service required");
-    if (input.ownerId.startsWith("system:persona:"))
-      throw new KeychainError(403, "a persona can't own a credential; a person saves it and grants it to the persona");
+    if (isSystemActor(input.ownerId))
+      throw new KeychainError(403, "a credential belongs to a person or the organization, who can grant it");
     let files: CredentialFile[] | undefined;
     if (input.files?.length) {
       files = checkedFiles(input.files.map((f) => ({ ...f, path: keychainFilePath(f.path) })));

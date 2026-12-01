@@ -11,7 +11,7 @@ function fixture(
   target = personalScope("alice"),
   authority = true,
   toolDeps: Partial<ToolContextDeps> = {},
-  worn: string[] = [],
+  personaScopeId?: string,
 ) {
   const state = {
     open: true,
@@ -110,7 +110,8 @@ function fixture(
     resolution: {
       egress: { allowedHosts: [], deniedHosts: ["source-denied.test"] },
       writableScopeId: source,
-      readOnlyScopeIds: ["org:test", "team:private", ...worn],
+      readOnlyScopeIds: ["org:test", "team:private"],
+      ...(personaScopeId ? { personaScopeId } : {}),
     },
     scopeId: source,
     memoryScopeId: source,
@@ -192,15 +193,20 @@ test("Open shared requests execute on the owner's personal machine without movin
   assert.deepEqual(f.writes, []);
 });
 
-test("a persona's computer runs commands only for a turn wearing the persona, and takes no credentials", async () => {
+test("a persona's computer runs commands only for a turn wearing the persona, with only the persona's credentials", async () => {
   const dm = personalScope("alice");
-  const wearing = fixture(dm, "persona:P1", false, {}, ["persona:P1"]);
-  assert.equal((await wearing.tools.execute("pwd", { sandboxId: "personal-box" })).stdout, "existing work");
+  const granted = {
+    handle: "ada-credential",
+    grantScope: "persona:P1",
+    env: [{ key: "ADA_KEY", value: "synthetic-ada" }],
+  };
+  const own = { handle: "room-credential", env: [{ key: "ROOM_SECRET", value: "synthetic-room-credential" }] };
+  const wearing = fixture(dm, "persona:P1", false, { commandCredentials: [granted, own] } as never, "persona:P1");
+  const run = (credentials: string[]) => wearing.tools.execute("pwd", { sandboxId: "personal-box", credentials });
+  assert.equal((await run(["ada-credential"])).stdout, "existing work");
+  assert.equal(wearing.runs.at(-1)?.env?.ADA_KEY, "synthetic-ada");
   assert.equal(JSON.stringify(wearing.provisions).includes("synthetic-room"), false);
-  await assert.rejects(
-    wearing.tools.execute("pwd", { sandboxId: "personal-box", credentials: ["room-credential"] }),
-    /another scope's computer/,
-  );
+  await assert.rejects(run(["ada-credential", "room-credential"]), /another scope's computer/);
   const bare = fixture(dm, "persona:P1", false);
   await assert.rejects(bare.tools.execute("pwd", { sandboxId: "personal-box" }), /authorized/);
 });

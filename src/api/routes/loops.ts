@@ -1,5 +1,5 @@
 import { canAdministerLoop } from "../loop-administration.ts";
-import { personaOwner } from "../control-service.ts";
+import { personaOwner } from "../../personas/persona-owner.ts";
 import { LOOP_ICON_ERROR, validLoopIcon } from "../../loops/loop-store.ts";
 import { boundLoopCron } from "../../loops/authority.ts";
 import { actionApproved } from "../action-approval.ts";

@@ -1181,14 +1181,22 @@ test("a persona's writers give it a webhook and a file; its readers get them and
     { scopeId: personalScope("U3"), role: "read" },
   ]);
   const person = (who: string) => claims(who, personalScope(who), { personAuthority: true });
-  const hook = { action: "triage", verification: { scheme: "token" as const, secret: "s3cret" }, persona: "Ada" };
-  const create = (who: string) => control.createWebhook(hook, person(who), undefined, async () => true);
+  const hook = { verification: { scheme: "token" as const, secret: "s3cret" }, persona: "Ada" };
+  const create = (who: string, action = "triage") =>
+    control.createWebhook({ ...hook, action }, person(who), undefined, async () => true);
   const made = await create("U1");
   assert.ok(made.ok, JSON.stringify(made));
   assert.equal(made.webhook.ownerScopeId, home);
   assert.equal((await create("U3")).ok, false);
-  const listed = async (who: string) => (await control.listWebhooks(person(who))).map((w) => w.id);
-  assert.deepEqual([await listed("U2"), await listed("U3")], [[made.webhook.id], []]);
+  const second = await create("U1", "summarize");
+  assert.ok(second.ok, JSON.stringify(second));
+  const managesScope = built.app.managesScope.bind(built.app);
+  let roleLookups = 0;
+  built.app.managesScope = (who, scope) => (roleLookups++, managesScope(who, scope));
+  const listed = async (who: string) => (await control.listWebhooks(person(who))).map((w) => w.id).sort();
+  assert.deepEqual(await listed("U2"), [made.webhook.id, second.webhook.id].sort());
+  assert.equal(roleLookups, 1);
+  assert.deepEqual(await listed("U3"), []);
   assert.ok((await control.disableWebhook(made.webhook.id, person("U2"))).ok);
 
   const { artifact: file } = await built.files.put({

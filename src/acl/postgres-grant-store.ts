@@ -74,6 +74,19 @@ export function createPostgresGrantStore(connectionString: string): GrantPersist
         );
       });
     },
+    async rehome(tenant, ref, fromScope, toScope) {
+      await db.forTenant(tenant).transaction(async (client) => {
+        await lockResource(client, fromScope, ref);
+        await client.query(
+          "DELETE FROM acl_grants WHERE tenant_id = $1 AND owner_scope_id = $2 AND path = $3 AND grantee_scope_id = $4",
+          [tenant.id, fromScope, ref, toScope],
+        );
+        await client.query(
+          "UPDATE acl_grants SET owner_scope_id = $4 WHERE tenant_id = $1 AND owner_scope_id = $2 AND path = $3",
+          [tenant.id, fromScope, ref, toScope],
+        );
+      });
+    },
     async replaceForResourceIfCurrent(tenant, ownerScopeId, ref, expected, replacement) {
       return db.forTenant(tenant).transaction(async (client) => {
         await lockResource(client, ownerScopeId, ref);

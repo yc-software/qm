@@ -229,7 +229,7 @@ export function computerTools(kit: ToolKit) {
       persona: Type.Optional(
         Type.Boolean({
           description:
-            "create: true makes this conversation's persona own the computer (write or owner on it); those holders reach it from any conversation working as that persona, and it takes no credentials.",
+            "create: true: this conversation's persona owns it (needs write on it); its write holders reach it from any conversation working as it, with the persona's credentials only.",
         }),
       ),
       ...(memorySizedBackends.length
