@@ -3,6 +3,7 @@ import { escapeSlackText, slackSectionBlocks } from "./mrkdwn.ts";
 import { isSystemActor, type Destination, type TurnRequest } from "../types.ts";
 import { principalDestination } from "../reach/reach.ts";
 import { parseDeliveryTarget } from "./delivery.ts";
+import { turnSurface } from "../surfaces/turn-flow.ts";
 import {
   APPROVAL_DECISION_LABEL,
   type ApprovalDecisionRecord,
@@ -226,6 +227,7 @@ export function recoveredApprovalContext(
         actor?: { externalId?: unknown };
         conversation?: { kind?: unknown };
         deliveryTarget?: unknown;
+        surface?: string;
       })
     | undefined;
   if (!req || typeof req.actor?.externalId !== "string" || typeof req.text !== "string") return null;
@@ -233,7 +235,7 @@ export function recoveredApprovalContext(
   if (kind !== "dm" && kind !== "channel" && kind !== "group") return null;
   const turn = replayableTurn(req);
   const origin =
-    typeof req.deliveryTarget === "string" && req.deliveryTarget
+    typeof req.deliveryTarget === "string" && req.deliveryTarget && turnSurface(req) === "slack"
       ? parseDeliveryTarget(req.deliveryTarget)
       : { channel: click.channel, ...(click.threadTs ? { threadTs: click.threadTs } : {}) };
   return {
