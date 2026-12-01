@@ -9,16 +9,24 @@ import {
   type ServiceCredentialReader,
   KeychainError,
   isValidCredentialSlug,
-  isComposioHost,
 } from "../credentials/keychain.ts";
 import { personalCredentialId, personalGitBasicCredential, personalGitRemote } from "../credentials/personal-git.ts";
 import { samePerson } from "../directory/person.ts";
-import { brokerPathAllowed, brokerRequestHeaders, grantedCredential } from "./credential-broker.ts";
+import {
+  admitBrokerDailyCall,
+  brokerAuditError,
+  brokerRequestDenial,
+  brokerRequestHeaders,
+  grantedCredential,
+  UPSTREAM_UNREACHABLE,
+} from "./credential-broker.ts";
 import { sendJson } from "./http.ts";
 import { relayStream } from "../../plugins/chassis/src/http.ts";
 import { tenantOf, type BaseCtx } from "./routes/route.ts";
 import { appBorrows } from "./routes/credentials.ts";
 import { proxyHeaders } from "../util/http-proxy.ts";
+import { errMessage } from "../util/errors.ts";
+import { PrivateNetworkAddressError, publicFetch } from "../util/network.ts";
 
 export const GIT_HTTP_BROKER_PREFIX = "/v1/credentials/git/";
 
@@ -49,7 +57,7 @@ const realGitHttpFetch: GitHttpFetch = async (url, init) => {
     redirect: "manual",
     ...(init.body ? { body: init.body as unknown as RequestInit["body"], duplex: "half" as const } : {}),
   };
-  const resp = await fetch(url, req);
+  const resp = await publicFetch(url, req);
   const headers: Record<string, string> = {};
   resp.headers.forEach((value, key) => {
     headers[key] = value;
@@ -154,6 +162,35 @@ function personalGitCredentials(keychain: Keychain, actorId: string): ServiceCre
   };
 }
 
+const GIT_POST_SUFFIXES = ["/git-upload-pack", "/git-receive-pack"] as const;
+
+function isGitSmartHttpRequest(method: string, pathname: string, search: string): boolean {
+  const suffix =
+    method === "GET" ? "/info/refs" : (GIT_POST_SUFFIXES.find((candidate) => pathname.endsWith(candidate)) ?? "");
+  if (!suffix || !pathname.endsWith(suffix)) return false;
+  const repoPath = pathname.slice(0, -suffix.length);
+  if (!repoPath.startsWith("/") || repoPath.length <= 1 || !repoPath.slice(1).split("/").every(Boolean)) return false;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(repoPath);
+  } catch {
+    return false;
+  }
+  if (
+    decoded.includes("\0") ||
+    decoded.includes("?") ||
+    decoded.includes("#") ||
+    decoded.includes("\\") ||
+    decoded.split("/").length !== repoPath.split("/").length
+  ) {
+    return false;
+  }
+  if (method === "GET") {
+    return search === "" || search === "?service=git-upload-pack" || search === "?service=git-receive-pack";
+  }
+  return search === "";
+}
+
 function gitUrlFor(rec: DecryptedServiceCredential, upstreamPath: string, search: string): URL {
   const upstream = new URL(`https://${rec.host}${upstreamPath}`);
   upstream.search = search;
@@ -182,37 +219,50 @@ export async function brokerGitHttp(ctx: BaseCtx): Promise<void> {
     return sendDenied(ctx, claims, error.status, "credential_unavailable", error.message, slug, "");
   }
   if (!grant.rec) return sendDenied(ctx, claims, grant.status, grant.code, grant.message, slug, grant.host);
-  const { rec } = grant;
-  const methods = (rec.allowedMethods && rec.allowedMethods.length ? rec.allowedMethods : ["GET"]).map((m) =>
-    m.toUpperCase(),
-  );
-  if (!methods.includes(method)) {
+  const { rec, actor } = grant;
+  if (!rec.host) return sendDenied(ctx, claims, 403, "host_not_allowed", "credential host is invalid", slug, rec.host);
+  let upstream: URL;
+  try {
+    upstream = gitUrlFor(rec, upstreamPath, ctx.url.search);
+  } catch (err) {
     return sendDenied(
       ctx,
       claims,
       403,
-      "method_not_allowed",
-      `method ${method} is not allowed for this credential`,
+      "host_not_allowed",
+      `credential host is invalid: ${errMessage(err)}`,
       slug,
       rec.host,
     );
   }
-  const upstream = gitUrlFor(rec, upstreamPath, ctx.url.search);
-  if (isComposioHost(upstream.hostname))
-    return sendDenied(ctx, claims, 403, "backend_only", "Composio calls must use /v1/composio", slug, rec.host);
-  if (!brokerPathAllowed(upstream.pathname, rec.allowedPathPrefixes)) {
+  const policyDenial = brokerRequestDenial(rec, method, upstream, ctx.req.headers);
+  if (policyDenial) {
+    return sendDenied(
+      ctx,
+      claims,
+      policyDenial.status,
+      policyDenial.code,
+      policyDenial.message,
+      slug,
+      policyDenial.host,
+    );
+  }
+  if (!isGitSmartHttpRequest(method, upstream.pathname, upstream.search)) {
     return sendDenied(
       ctx,
       claims,
       403,
       "path_not_allowed",
-      "url path is not in the credential's allowlist",
+      "only git smart-HTTP endpoints (/info/refs, /git-upload-pack, /git-receive-pack) are allowed",
       slug,
       rec.host,
     );
   }
+  const capDenial = await admitBrokerDailyCall(tenantOf(ctx), slug, rec, ctx.deps.credentialUsage);
+  if (capDenial)
+    return sendDenied(ctx, claims, capDenial.status, capDenial.code, capDenial.message, slug, capDenial.host);
 
-  const headers = brokerRequestHeaders(rec, callerHeaders(ctx));
+  const headers = brokerRequestHeaders(rec, callerHeaders(ctx), actor);
 
   let upstreamResp: GitHttpFetchResponse;
   try {
@@ -221,7 +271,10 @@ export async function brokerGitHttp(ctx: BaseCtx): Promise<void> {
       headers,
       ...(method === "POST" ? { body: ctx.req } : {}),
     });
-  } catch {
+  } catch (err) {
+    if (err instanceof PrivateNetworkAddressError) {
+      return sendDenied(ctx, claims, 403, "host_not_allowed", err.message, slug, rec.host);
+    }
     ctx.deps.credentialUsage.record(tenantOf(ctx), {
       slug,
       host: rec.host,
@@ -236,11 +289,9 @@ export async function brokerGitHttp(ctx: BaseCtx): Promise<void> {
       resource: slug,
       scopeLabel: claims.scopeId,
       status: "error",
+      detail: brokerAuditError(err, rec.secret),
     });
-    return sendJson(ctx.res, 502, {
-      error: "upstream_unreachable",
-      message: "the credential's host could not be reached",
-    });
+    return sendJson(ctx.res, UPSTREAM_UNREACHABLE.status, UPSTREAM_UNREACHABLE.json);
   }
 
   ctx.deps.credentialUsage.record(tenantOf(ctx), {
@@ -258,6 +309,7 @@ export async function brokerGitHttp(ctx: BaseCtx): Promise<void> {
     resource: slug,
     scopeLabel: claims.scopeId,
     status: "ok",
+    ...(claims.deployment ? { detail: `deployment:${claims.deployment}` } : {}),
   });
   ctx.res.writeHead(upstreamResp.status, responseHeaders(upstreamResp.headers));
   if (!upstreamResp.body) {
