@@ -85,8 +85,8 @@ test("OAuth start, unsigned callback, status, and revoke are principal-bound", a
     assert.equal(consent.searchParams.get("client_id"), "gid");
 
     const callbackPath = `/v1/connectors/oauth/google/callback?code=code-123&state=${encodeURIComponent(state)}`;
-    const callbackRes = await fetch(`${srv.base}${callbackPath}`);
-    assert.equal(callbackRes.status, 200);
+    const callbackRes = await fetch(`${srv.base}${callbackPath}`, { redirect: "manual" });
+    assert.equal(callbackRes.headers.get("location"), "/keychain/google?connector=google&status=connected");
     assert.equal(exchanged, true);
     const replay = await fetch(`${srv.base}${callbackPath}`);
     assert.equal(replay.status, 400);

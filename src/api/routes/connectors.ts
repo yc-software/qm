@@ -372,12 +372,14 @@ interface OAuthStart {
 }
 
 async function oauthStart(ctx: ApiCtx): Promise<void> {
-  const { url, pathname } = ctx;
+  const { url, pathname, deps } = ctx;
+  const provider = parseOAuthRoute(pathname)!.provider;
   return startOAuth(ctx, {
-    provider: parseOAuthRoute(pathname)!.provider,
+    provider,
     principalId: url.searchParams.get("principalId") ?? "",
     redirectUri: url.searchParams.get("redirectUri") ?? "",
-    returnTo: safeReturnTo(url.searchParams.get("returnTo")),
+    returnTo:
+      safeReturnTo(url.searchParams.get("returnTo")) ?? (deps.portalUrl ? keychainRowPath(provider) : undefined),
     accountType: parseAccountType(url.searchParams.get("accountType")),
   });
 }
