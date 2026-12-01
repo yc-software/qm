@@ -253,22 +253,21 @@ Confirm with the admin before inviting or revoking — say who, which role, and 
 when. The invitation email needs Resend configured on core (`RESEND_API_KEY` +
 `AUTH_EMAIL_FROM`); without it the user is still added. When the response has
 `emailSent:false`, tell the admin why (`emailProblem`); the `signInUrl` you get is the
-plain portal address, so once email works, re-invite with `"resendInvite":true` to send them a sign-in link. The `org_admin` role for externals is portal-only —
-don't offer it.
+plain portal address, so once email works, re-invite with `"resendInvite":true` to send them a sign-in link. To give an external an admin role, invite them as a member, then grant
+the role (see [Admin grants](#admin-grants-promote--revoke)).
 
 ## Admin grants (promote / revoke)
 
-`POST /v1/admin/grants` with `{"principalId","role","scopeId"}` grants a role and
-`DELETE /v1/admin/grants/<principal>?scope=<org scope>&role=<role>` revokes one. Roles are
-`org_admin`, `developer` and `owner`; the scope is the org scope `whoami` reports. Each call
-answers `202 approval_required` and sends the admin a card naming the exact change;
-approving it runs that request, so don't retry it.
+`POST /v1/admin/grants` with `{"principalId","role"}` sets a person's role and
+`DELETE /v1/admin/grants/<principal>?role=<role>` revokes it. Roles are `org_admin`,
+`developer` and `owner`. Granting replaces any role the person holds, so a role change is
+one call and one card. A change the rules allow answers `202 approval_required` and sends
+the admin a card naming it; approving it runs that request, so don't retry it. A change
+the rules refuse is refused at once, with no card.
 
 Only an org admin grants or revokes `org_admin` and grants `developer`. The last org admin
-cannot be revoked. A person can hold several roles and the strongest one applies. To move
-someone between roles, grant the new one, and request the revoke only once that card is
-approved: cards approved together can run in either order. Say who and which role before
-each call, and report what changed once the card is approved.
+cannot be revoked or moved to another role. Say who and which role before each call, and
+report what changed once the card is approved.
 
 ## Offboarding a user
 
@@ -338,8 +337,8 @@ run with that person's standing, not the original admin's.
 - `403 … returns private content — ask the agent in a DM` — the shared room does not have effective Open access for this admin;
   tell the admin to ask again in a DM with you (or, for reads they want recurring
   on a schedule, to create the cron from their DM so it is homed there).
-- `403 granting or removing org admin for an external user is portal-only …` — point
-  them at the dashboard.
+- `403 this call does not change an external user's admin role …` — grant or revoke the
+  role first (see [Admin grants](#admin-grants-promote--revoke)).
 - `409 that address already belongs to a member of the org …` — org email domain, Slack
   directory, sign-in allow-list, or someone who has already used the agent. They are not
   external; to promote them, grant the role with the email as the principal ID (see

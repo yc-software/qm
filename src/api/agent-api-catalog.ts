@@ -32,13 +32,12 @@ const GRANT_ROUTES: AgentApiRoute[] = [
     method: "POST",
     path: "/v1/admin/grants",
     summary:
-      "grant an admin role — {principalId, role: org_admin|developer|owner, scopeId: the org scope}; an owner grants only owner. Raises an approval card",
+      "set a person's admin role — {principalId, role: org_admin|developer|owner}; it replaces any role they hold, so a role change is this one call; an owner grants only owner. Raises an approval card",
   },
   {
     method: "DELETE",
-    path: "/v1/admin/grants/:principalId?scope=&role=",
-    summary:
-      "revoke an admin role; an owner cannot revoke org_admin. Raises an approval card. A person can hold several roles: to change one, grant the new role, and request the revoke only once that card is approved",
+    path: "/v1/admin/grants/:principalId?role=",
+    summary: "revoke the admin role a person holds; an owner cannot revoke org_admin. Raises an approval card",
   },
 ];
 
@@ -888,7 +887,7 @@ const FAMILIES: AgentApiFamily[] = [
       {
         method: "POST",
         path: "/v1/admin/external-users",
-        summary: "invite an outside collaborator by email ({email, expiresAt}); role changes are portal-only",
+        summary: "invite an outside collaborator by email ({email, expiresAt})",
       },
       {
         method: "DELETE",
@@ -1001,13 +1000,13 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/admin/external-users",
         summary:
-          "invite an outside collaborator by email — {email, role?: member|org_admin, expiresAt (ISO date-time, a bare YYYY-MM-DD meaning end of that day UTC, or epoch ms)}; until expiry they count as members everywhere, including as guests in the org's own Slack, and the invitation email carries a single-use sign-in link; 409 if the address already belongs to an org member (org email domain, Slack directory, sign-in allow-list, or anyone who has used the agent). The invitation email needs Resend on core (RESEND_API_KEY + AUTH_EMAIL_FROM); when the response says emailSent:false, relay emailProblem; the signInUrl you get is the plain portal address, so once email works, re-invite with resendInvite:true to send a link. org_admin role is portal-only",
+          "invite an outside collaborator by email — {email, role?: member|org_admin, expiresAt (ISO date-time, a bare YYYY-MM-DD meaning end of that day UTC, or epoch ms)}; until expiry they count as members everywhere, including as guests in the org's own Slack, and the invitation email carries a single-use sign-in link; 409 if the address already belongs to an org member (org email domain, Slack directory, sign-in allow-list, or anyone who has used the agent). The invitation email needs Resend on core (RESEND_API_KEY + AUTH_EMAIL_FROM); when the response says emailSent:false, relay emailProblem; the signInUrl you get is the plain portal address, so once email works, re-invite with resendInvite:true to send a link. An admin role is set with /v1/admin/grants",
       },
       {
         method: "DELETE",
         path: "/v1/admin/external-users/:email",
         summary:
-          "revoke an external user's access now — they stay listed as expired, and a DELETE a day after expiry removes the row (externals holding org_admin: portal-only)",
+          "revoke an external user's access now — they stay listed as expired, and a DELETE a day after expiry removes the row (an external holding an admin role: revoke the role first)",
       },
       {
         method: "GET",

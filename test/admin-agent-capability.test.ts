@@ -338,41 +338,39 @@ test("an aud-less token never opens the admin door", async () => {
   }
 });
 
-test("a grant change through the agent runs only once the admin approves that exact request", async () => {
+test("a role change through the agent runs only once the admin approves that exact request", async () => {
   const s = await start();
   try {
     const headers = { "x-agent-capability": await capFor("admin-alice"), "content-type": "application/json" };
-    const grant = { principalId: "U9", role: "org_admin", scopeId: ORG };
-    const revokePath = `/v1/admin/grants/admin-bob?role=org_admin&scope=${encodeURIComponent(ORG)}`;
-    const promote = async (signed = {}) =>
+    const call = async (method: string, path: string, body?: object, signed = {}) =>
       (
-        await fetch(`${s.base}/v1/admin/grants`, {
-          method: "POST",
+        await fetch(`${s.base}${path}`, {
+          method,
           headers: { ...headers, ...signed },
-          body: JSON.stringify(grant),
+          ...(body ? { body: JSON.stringify(body) } : {}),
         })
       ).status;
-    const revoke = async (signed = {}) =>
-      (await fetch(`${s.base}${revokePath}`, { method: "DELETE", headers: { ...headers, ...signed } })).status;
-    const admins = async () =>
-      Promise.all(
-        ["U9", "admin-bob"].map(
-          async (who) =>
-            (
-              (await (
-                await fetch(`${s.base}/v1/admin/whoami`, { headers: { "x-agent-capability": await capFor(who) } })
-              ).json()) as { isAdmin: boolean }
-            ).isAdmin,
-        ),
-      );
-    assert.deepEqual([await promote(), await revoke()], [202, 202]);
-    const other = { method: "POST", path: "/v1/admin/grants", body: { ...grant, principalId: "U8" } };
-    assert.equal(await promote(signedBy(s, "admin-alice", other)), 403);
-    assert.deepEqual(await admins(), [false, true]);
+    const held = async (who: string) =>
+      (await s.built.admin.listGrants(tenant)).filter((g) => g.principalId === who).map((g) => g.role);
+    const grants = "/v1/admin/grants";
+    const change = { principalId: "admin-bob", role: "developer" };
+    const signed = (body: object) => signedBy(s, "admin-alice", { method: "POST", path: grants, body });
+    const revokePath = `${grants}/admin-bob?role=owner`;
 
-    assert.equal(await promote(signedBy(s, "admin-alice", { ...other, body: grant })), 200);
-    assert.equal(await revoke(signedBy(s, "admin-alice", { method: "DELETE", path: revokePath, body: {} })), 200);
-    assert.deepEqual(await admins(), [true, false]);
+    assert.equal(await call("POST", grants, { principalId: "U9", role: "admin" }), 400, "refused with no card");
+    assert.equal(await call("POST", grants, change), 202);
+    assert.equal(await call("POST", grants, change, signed({ ...change, principalId: "U8" })), 403);
+    assert.deepEqual(await held("admin-bob"), ["org_admin"]);
+
+    assert.equal(await call("POST", grants, change, signed(change)), 200);
+    assert.deepEqual(await held("admin-bob"), ["developer"], "one approval moves the role");
+    assert.equal(await call("POST", grants, { principalId: "admin-alice", role: "owner" }), 400, "last org admin");
+
+    assert.equal(await call("DELETE", revokePath), 202);
+    const revoke = signedBy(s, "admin-alice", { method: "DELETE", path: revokePath, body: {} });
+    assert.equal(await call("DELETE", revokePath, undefined, revoke), 200);
+    assert.deepEqual(await held("admin-bob"), []);
+    assert.equal(await call("DELETE", revokePath), 200, "nothing left to revoke, so no card");
   } finally {
     await s.close();
   }
@@ -730,6 +728,12 @@ for (const room of [scopeId("channel", "C1"), scopeId("group", "G1")]) {
           "only a person's authority may use Open",
         );
         assert.equal((await write(token)).status, personAuthority ? 200 : 403);
+        const grant = await fetch(`${s.base}/v1/admin/grants`, {
+          method: "POST",
+          headers: { ...headers, "x-agent-capability": token },
+          body: JSON.stringify({ principalId: "U9", role: "owner" }),
+        });
+        assert.equal(grant.status, personAuthority ? 202 : 403, "a role change needs a person to approve it");
       }
       assert.equal(
         (await fetch(`${s.base}/v1/admin/impersonate`, { method: "POST", headers, body: "{}" })).status,
