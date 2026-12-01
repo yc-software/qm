@@ -48,7 +48,7 @@ test("self-connect carries the signed portal identity that core requires under r
   });
   assert.equal(r.status, 302);
   assert.equal(r.headers.get("location"), "https://identity.provider.test/authorize?x=1");
-  const fromChat = await fetch(`${base}/connect/doordash/self-connect?session=chat-1`, {
+  const fromChat = await fetch(`${base}/connect/orders/self-connect?session=chat-1`, {
     headers: { cookie: `portal_session=${encodeURIComponent(session)}` },
     redirect: "manual",
   });
