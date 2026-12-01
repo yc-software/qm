@@ -1,6 +1,5 @@
 import { recordAuditInBinding, type AuditEvent } from "../audit/audit-log.ts";
 import { recordErrorInBinding, type ErrorEvent } from "../admin/error-log.ts";
-import { randomUUID } from "node:crypto";
 import { type Tenant, ambientTenant } from "../tenants/context.ts";
 import { executesOnApprove, visibleCall } from "../core/orchestrator/approvals.ts";
 import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
@@ -843,145 +842,90 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   }
   async function replayOrphanedRunSignals(runId: string): Promise<Array<{ signal: RunSignal; replayRunId?: string }>> {
     if (!deps.signals) return [];
-    const drained: Array<{ signal: RunSignal; replayRunId?: string }> = [];
-    const completed = await deps.runs.get(runId);
-    if (completed && isSubagentThreadRef(completed.sessionId)) {
-      const signals = deps.signals;
-      if ((await signals.pending(runId)).length === 0) return drained;
-      return deps.advisoryLock.withLock(`run-signal-replay:${runId}`, async () => {
-        for (const { id, signal } of await signals.pending(runId)) {
-          if (signal.kind === "abort" || signal.kind === "client_result" || !signal.text?.trim()) {
-            await signals.acknowledge(runId, id);
-            continue;
-          }
-          let replayRunId: string | undefined;
-          const dedupKey = `session-signal:${runId}:${id}`;
-          if (signal.request) {
-            const {
-              approval: _ap,
-              redeliveryKey: _redeliveryKey,
-              clientTools: _clientTools,
-              desktopClientId: _desktopClientId,
-              ...base
-            } = signal.request;
-            const prior = completed.request;
-            const inheritedOptions = {
-              ...(base.model === undefined && prior.model !== undefined ? { model: prior.model } : {}),
-              ...(base.thinkingLevel === undefined && prior.thinkingLevel !== undefined
-                ? { thinkingLevel: prior.thinkingLevel }
-                : {}),
-              ...(base.fastMode === undefined && prior.fastMode !== undefined ? { fastMode: prior.fastMode } : {}),
-              ...(base.timezone === undefined && prior.timezone !== undefined ? { timezone: prior.timezone } : {}),
-            };
-            const replayed = await app.turn(
-              { ...base, ...inheritedOptions, async: true, idempotencyKey: dedupKey },
-              { signalDedupKey: dedupKey },
-            );
-            replayRunId = replayed.runId;
-            if (!replayRunId && replayed.status !== "refused") continue;
-          } else {
-            const {
-              approval: _approval,
-              attachments: _attachments,
-              displayText: _display,
-              clientTools: _clientTools,
-              desktopClientId: _desktopClientId,
-              ...request
-            } = completed.request;
-            const { run } = await deps.runs.enqueue({
-              sessionId: completed.sessionId,
-              request: {
-                ...request,
-                text: signal.text,
-                origin: sessionTurnOrigin(
-                  completed.request.origin?.kind === "automation" ? completed.request.origin : undefined,
-                  signal.text,
-                ),
-              },
-              dedupKey,
-              maxAttempts: deps.maxAttempts,
-            });
-            replayRunId = run.id;
-          }
+    const signals = deps.signals;
+    if ((await signals.pending(runId)).length === 0) return [];
+    return deps.advisoryLock.withLock(`run-signal-replay:${runId}`, async () => {
+      const drained: Array<{ signal: RunSignal; replayRunId?: string }> = [];
+      const pending = await signals.pending(runId);
+      if (pending.length === 0) return drained;
+      const completed = await deps.runs.get(runId);
+      const isSubagent = Boolean(completed && isSubagentThreadRef(completed.sessionId));
+      for (const { id, signal } of pending) {
+        if (
+          signal.kind === "abort" ||
+          signal.kind === "client_result" ||
+          (!signal.text?.trim() && !signal.request?.attachments?.length && !signal.request?.approval)
+        ) {
           await signals.acknowledge(runId, id);
-          drained.push({ signal, ...(replayRunId ? { replayRunId } : {}) });
+          continue;
         }
-        return drained;
-      });
-    }
-    for (const signal of await deps.signals.takePending(runId)) {
-      if (signal.kind === "abort" || signal.kind === "client_result") continue;
-      if (signal.request?.approval) {
+        const dedupKey = `${isSubagent ? "session-signal" : "steer-replay"}:${runId}:${id}`;
         let replayRunId: string | undefined;
-        try {
-          const { redeliveryKey: _redeliveryKey, clientTools: _clientTools, ...decision } = signal.request;
-          replayRunId = (await app.turn({ ...decision, async: true })).runId;
-        } catch (err) {
-          swallow(`signals: approval-decision replay for run ${runId}`, err);
-        }
-        drained.push({ signal, ...(replayRunId ? { replayRunId } : {}) });
-        continue;
-      }
-      let replayRunId: string | undefined;
-      let replayOutcomeKnown = true;
-      if (signal.request) {
-        try {
+        if (signal.request) {
           const {
-            approval: _ap,
+            approval,
             redeliveryKey: _redeliveryKey,
             clientTools: _clientTools,
             desktopClientId: _desktopClientId,
             ...base
           } = signal.request;
-          const prior = (await deps.runs.get(runId))?.request;
-          const inheritedOptions = {
-            ...(base.model === undefined && prior?.model !== undefined ? { model: prior.model } : {}),
-            ...(base.thinkingLevel === undefined && prior?.thinkingLevel !== undefined
-              ? { thinkingLevel: prior.thinkingLevel }
-              : {}),
-            ...(base.fastMode === undefined && prior?.fastMode !== undefined ? { fastMode: prior.fastMode } : {}),
-            ...(base.timezone === undefined && prior?.timezone !== undefined ? { timezone: prior.timezone } : {}),
-          };
-          const replayed = await app.turn(
-            { ...base, ...inheritedOptions, async: true },
-            { signalDedupKey: `steer-replay:${runId}:${signal.ts ?? signal.dedupeKey ?? randomUUID()}` },
-          );
+          const prior = completed?.request;
+          const turnRequest = approval
+            ? { ...base, approval, async: true }
+            : {
+                ...base,
+                ...(base.model === undefined && prior?.model !== undefined ? { model: prior.model } : {}),
+                ...(base.thinkingLevel === undefined && prior?.thinkingLevel !== undefined
+                  ? { thinkingLevel: prior.thinkingLevel }
+                  : {}),
+                ...(base.fastMode === undefined && prior?.fastMode !== undefined ? { fastMode: prior.fastMode } : {}),
+                ...(base.timezone === undefined && prior?.timezone !== undefined ? { timezone: prior.timezone } : {}),
+                async: true,
+                idempotencyKey: dedupKey,
+              };
+          const replayed = await app.turn(turnRequest, { signalDedupKey: dedupKey });
+          if (replayed.status === "pending_approval") continue;
           replayRunId = replayed.runId;
-        } catch (err) {
-          replayOutcomeKnown = false;
-          swallow(`signals: orphaned-signal replay for run ${runId}`, err);
-        }
-      }
-      if (!replayRunId && replayOutcomeKnown && signal.text?.trim()) {
-        const orphanRun = await deps.runs.get(runId);
-        if (orphanRun) {
-          try {
-            const {
-              displayText: _d,
-              attachments: _a,
-              approval: _ap,
-              clientTools: _clientTools,
-              desktopClientId: _desktopClientId,
-              ...base
-            } = orphanRun.request;
-            const { run: fresh } = await deps.runs.enqueue({
-              sessionId: orphanRun.sessionId,
-              request: { ...base, text: signal.text },
-            });
-            replayRunId = fresh.id;
-          } catch (err) {
-            swallow(`signals: requestless orphaned-steer replay for run ${runId}`, err);
+          if (!replayRunId && replayed.status !== "queued") {
+            console.warn(
+              `[signals] orphaned ${signal.kind} for run ${runId} not replayed (${replayed.status}): ${replayed.reason ?? ""}`,
+            );
           }
+        } else if (completed && signal.text?.trim()) {
+          const {
+            approval: _approval,
+            attachments: _attachments,
+            displayText: _display,
+            clientTools: _clientTools,
+            desktopClientId: _desktopClientId,
+            ...request
+          } = completed.request;
+          const { run } = await deps.runs.enqueue({
+            sessionId: completed.sessionId,
+            request: {
+              ...request,
+              text: signal.text,
+              ...(isSubagent
+                ? {
+                    origin: sessionTurnOrigin(
+                      completed.request.origin?.kind === "automation" ? completed.request.origin : undefined,
+                      signal.text,
+                    ),
+                  }
+                : {}),
+            },
+            dedupKey,
+            maxAttempts: deps.maxAttempts,
+          });
+          replayRunId = run.id;
+        } else {
+          console.warn(`[signals] orphaned requestless ${signal.kind} for missing run ${runId} dropped`);
         }
+        await signals.acknowledge(runId, id);
+        drained.push({ signal, ...(replayRunId ? { replayRunId } : {}) });
       }
-      if (!replayRunId) {
-        console.warn(
-          `[signals] orphaned ${signal.kind} for terminal run ${runId} could not be replayed — dropped: ${signal.text?.slice(0, 120) ?? ""}`,
-        );
-      }
-      drained.push({ signal, ...(replayRunId ? { replayRunId } : {}) });
-    }
-    return drained;
+      return drained;
+    });
   }
 
   return {

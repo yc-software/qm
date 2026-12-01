@@ -248,9 +248,12 @@ test("an orphaned steer with a request replays as the steerer, not the run's own
   assert.equal(replayed!.request.timezone, "America/New_York", "turn options are inherited from the ended run");
 });
 
-test("an orphaned steer whose own request is refused falls back to replaying on the run's request", async () => {
-  const threadRef = "t-orphan-fallback";
+test("an orphaned steer whose own request is refused is discarded instead of running as the prior actor", async () => {
+  const threadRef = `t-orphan-refused-${crypto.randomUUID()}`;
+  const steererThreadRef = `web:web-eve:${crypto.randomUUID()}`;
   const { run } = await built.runs.enqueue({ sessionId: threadRef, request: request("hi", threadRef) });
+  const claimed = await built.runs.claimById(run.id, "test-worker", 5_000);
+  await built.runs.complete(run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
   await built.signals.send(run.id, {
     kind: "steer",
     text: "still matters",
@@ -258,23 +261,87 @@ test("an orphaned steer whose own request is refused falls back to replaying on 
     request: {
       surface: "web",
       actor: { externalId: "web-eve" },
-      conversation: { kind: "group", threadRef: `web:web-eve:${crypto.randomUUID()}`, channelRef: "G-NOPE" },
+      conversation: { kind: "group", threadRef: steererThreadRef, channelRef: "G-NOPE" },
       origin: { kind: "human" },
       text: "still matters",
     },
   });
-  const claimed = await built.runs.claimById(run.id, "test-worker", 5_000);
-  assert.ok(claimed);
-  await built.runs.complete(run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
   await built.app.replayOrphanedRunSignals(run.id);
-  let replayed = await built.runs.activeForThread(threadRef);
-  for (let i = 0; !replayed && i < 50; i++) {
-    await new Promise((r) => setTimeout(r, 100));
-    replayed = await built.runs.activeForThread(threadRef);
-  }
-  assert.ok(replayed, "a refused steerer request still replays the text on the run's own request");
-  assert.equal(replayed!.request.actor.id, "internal:U1");
-  assert.equal(replayed!.request.text, "still matters");
+  await settleNoReplay(threadRef);
+  assert.deepEqual(await built.runs.inFlightForThread(steererThreadRef), []);
+  assert.deepEqual(await built.signals.pending(run.id), []);
+});
+
+test("orphaned steers and approval decisions stay pending across errors and deduplicate on retry", async (t) => {
+  const finish = async (threadRef: string) => {
+    const { run } = await built.runs.enqueue({ sessionId: threadRef, request: request("hi", threadRef) });
+    const claimed = await built.runs.claimById(run.id, "test-worker", 5_000);
+    await built.runs.complete(run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
+    return run;
+  };
+  const turn = built.app.turn;
+  const acknowledge = built.signals.acknowledge.bind(built.signals);
+  t.after(() => {
+    built.app.turn = turn;
+    built.signals.acknowledge = acknowledge;
+  });
+  const fail = (msg: string) => async () => {
+    throw new Error(msg);
+  };
+
+  const steerThread = `web:web-eve:${crypto.randomUUID()}`;
+  const steerRun = await finish(steerThread);
+  await built.signals.send(steerRun.id, {
+    kind: "steer",
+    text: "survives outage",
+    ts: "1712.005",
+    request: steererRequest("web-eve", steerThread, "survives outage"),
+  });
+  built.app.turn = fail("transient outage");
+  await assert.rejects(built.app.replayOrphanedRunSignals(steerRun.id), /transient outage/);
+  assert.equal((await built.signals.pending(steerRun.id)).length, 1);
+  built.app.turn = async () => ({ status: "pending_approval", sessionId: "s-pending" });
+  await built.app.replayOrphanedRunSignals(steerRun.id);
+  assert.equal((await built.signals.pending(steerRun.id)).length, 1);
+  built.app.turn = turn;
+  built.signals.acknowledge = fail("ack unavailable");
+  await assert.rejects(built.app.replayOrphanedRunSignals(steerRun.id), /ack unavailable/);
+  const [replayed] = await built.runs.inFlightForThread(steerThread);
+  assert.ok(replayed);
+  assert.equal((await built.signals.pending(steerRun.id)).length, 1);
+  built.signals.acknowledge = acknowledge;
+  await built.app.replayOrphanedRunSignals(steerRun.id);
+  assert.deepEqual(
+    (await built.runs.inFlightForThread(steerThread)).map((r) => r.id),
+    [replayed.id],
+  );
+  assert.deepEqual(await built.signals.pending(steerRun.id), []);
+
+  const approvalThread = `web:web-eve:${crypto.randomUUID()}`;
+  const approvalRun = await finish(approvalThread);
+  await built.signals.send(approvalRun.id, {
+    kind: "steer",
+    text: "[approval decision]",
+    ts: "approval:req-orphan",
+    request: {
+      ...steererRequest("web-eve", approvalThread, "run it"),
+      approval: { requestId: "req-orphan", approved: true },
+    },
+  });
+  built.app.turn = fail("approval outage");
+  await assert.rejects(built.app.replayOrphanedRunSignals(approvalRun.id), /approval outage/);
+  assert.equal((await built.signals.pending(approvalRun.id)).length, 1);
+  built.app.turn = turn;
+  built.signals.acknowledge = fail("approval ack unavailable");
+  await assert.rejects(built.app.replayOrphanedRunSignals(approvalRun.id), /approval ack unavailable/);
+  const [approvalReplay] = await built.runs.inFlightForThread(approvalThread);
+  assert.ok(approvalReplay);
+  const approvalClaim = await built.runs.claimById(approvalReplay.id, "test-worker", 5_000);
+  await built.runs.complete(approvalReplay.id, approvalClaim!.leaseToken!, { status: "pending_approval" });
+  built.signals.acknowledge = acknowledge;
+  await built.app.replayOrphanedRunSignals(approvalRun.id);
+  assert.deepEqual(await built.runs.inFlightForThread(approvalThread), []);
+  assert.deepEqual(await built.signals.pending(approvalRun.id), []);
 });
 
 test("core route: steer without text is rejected 400", async () => {

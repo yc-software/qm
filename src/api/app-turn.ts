@@ -412,7 +412,7 @@ export function createTurnMethods(
       };
       let request = input;
 
-      if (req.approval && deps.signals && !isSubagentThreadRef(conversation.threadRef)) {
+      if (!replay && req.approval && deps.signals && !isSubagentThreadRef(conversation.threadRef)) {
         const routed = await routeApprovalIntoLiveRun(req, req.approval, actor.id, conversation.threadRef);
         if (routed) return routed;
       }
@@ -503,22 +503,30 @@ export function createTurnMethods(
             (origin.kind === "human" ? (origin.messageTs ?? origin.entryTs) : undefined) ??
             (origin.kind === "ambient" ? origin.entryTs : undefined) ??
             freshSteerTs();
-          let replayRunId: string | undefined;
+          let sent = false;
           const routedRunId = await withCurrentProjectRoster(async () => {
             if (route.kind === "steer") {
-              const steered = await steerRun(target, {
+              sent = await deps.signals!.send(target.id, {
                 kind: "steer",
                 ...(req.text ? { text: req.text } : {}),
                 ts: steerTs,
                 request: { ...req, origin },
                 ...((redeliveryKey ?? dedupKey) ? { dedupeKey: redeliveryKey ?? dedupKey } : {}),
               });
-              replayRunId = steered.replayRunId;
             }
             return target.id;
           });
           if (!routedRunId)
             return { status: "refused", reason: "project membership changed; retry from the current project" };
+          let replayRunId: string | undefined;
+          if (sent) {
+            const after = await deps.runs.get(target.id);
+            if (!after || isTerminal(after.status)) {
+              replayRunId = (await replayOrphanedRunSignals(target.id)).find(
+                (drained) => drained.signal.ts === steerTs,
+              )?.replayRunId;
+            }
+          }
           if (replayRunId) return req.async ? { status: "queued", runId: replayRunId } : awaitRun(replayRunId);
           if (!req.async) return awaitRun(routedRunId);
           const joined = live.turn.kind === "run" && live.turn.handlesThisMessage;
@@ -563,7 +571,7 @@ export function createTurnMethods(
       if (spineRouted && !deduped) markTriggerHandled(input as OrchestratorInput);
       if (spineRouted) deps.engaged?.engage({ tenantId: run.tenantId, threadRef: conversation.threadRef });
       const terminalResult = deduped && isTerminal(run.status) ? run.result : null;
-      if (req.async && !terminalResult) return { status: "queued", runId: run.id };
+      if (req.async && (!terminalResult || replay)) return { status: "queued", runId: run.id };
       return terminalResult ? withAdminLink(terminalResult) : awaitRun(run.id);
     },
 
@@ -844,9 +852,7 @@ export function createTurnMethods(
       const outbound = {
         ...signal,
         ts: signal.ts ?? freshSteerTs(),
-        ...(!signal.request && viewer && !samePerson(viewer, run.request.actor.id)
-          ? { request: await viewerSteerRequest(run, viewer, signal.text ?? "") }
-          : {}),
+        ...(!signal.request && viewer ? { request: await viewerSteerRequest(run, viewer, signal.text ?? "") } : {}),
       };
       const steered = await steerRun(run, outbound, signal.queuedRunId);
       if (!steered.sent && signal.queuedRunId) {
