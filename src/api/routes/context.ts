@@ -15,6 +15,14 @@ const FULFILL_POLL_MS = 100;
 const PENDING_WAIT_CAP_MS = 20_000;
 const PENDING_POLL_MS = 100;
 
+function rejectExternalChannel(res: ApiCtx["res"]): null {
+  sendJson(res, 403, {
+    error: "external_channel",
+    message: "that channel is externally shared, so I won't read it",
+  });
+  return null;
+}
+
 async function resolveSurfaceTarget(
   ctx: ApiCtx,
   b: Record<string, unknown>,
@@ -24,13 +32,22 @@ async function resolveSurfaceTarget(
 } | null> {
   const { res, app, capability } = ctx;
   const cap = capability!;
+  if (cap.destination?.type === "slack" && ctx.deps.externalSlackPolicies?.[cap.destination.account?.id ?? "default"]) {
+    sendJson(res, 403, {
+      error: "external_account",
+      message: "surface context reads aren't available on external Slack accounts",
+    });
+    return null;
+  }
   if (typeof b.channel === "string" && b.channel.trim()) {
     const ref = b.channel.trim().replace(/^#/, "");
     if (/^[CG][A-Z0-9]{6,}$/.test(ref)) {
-      if (!(await app.channelVisibleTo(cap.actorId, ref))) {
+      const channel = (await app.directoryChannelsFor(cap.actorId)).find((c) => c.channelId === ref);
+      if (!channel) {
         await notVisible(ctx, cap.actorId, b.channel);
         return null;
       }
+      if (channel.isExternal) return rejectExternalChannel(res);
       return { source: "slack", target: { channelId: ref } };
     }
     const r = await app.resolveChannel(ref);
@@ -50,6 +67,7 @@ async function resolveSurfaceTarget(
       await notVisible(ctx, cap.actorId, `#${r.channel.name}`);
       return null;
     }
+    if (r.channel.isExternal) return rejectExternalChannel(res);
     return { source: "slack", target: { channelId: r.channel.channelId, channelName: r.channel.name } };
   }
   const dest = cap.destination;

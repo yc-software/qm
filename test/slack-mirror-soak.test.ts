@@ -17,6 +17,8 @@ test("mirror selects newest channel roots and the first thread page", async () =
   );
   const read = createSlackHistoryReader({
     ids,
+    directory: {} as any,
+    externalParticipantsEnabled: async () => true,
     core: { readSurfaceMessages: cache.readMessages } as unknown as SlackCoreClient,
   });
   const roots = await read({}, "C1");
