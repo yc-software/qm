@@ -42,6 +42,26 @@ export function composioUnavailable(ctx: ApiCtx, status: number): void {
   });
 }
 
+async function capabilityRefused(ctx: ApiCtx, principal: string): Promise<boolean> {
+  const cap = ctx.capability;
+  if (!cap) return false;
+  const personal = scopeId("personal", principal);
+  if (
+    cap.ownerConnections === true &&
+    !cap.deployment &&
+    !cap.botActor &&
+    (cap.scopeId === personal ||
+      !carriesPersonAuthority(cap) ||
+      (await ctx.deps.config.resolveSharingPostureDurable(personal, cap.scopeId)) === "open")
+  )
+    return false;
+  sendJson(ctx.res, 403, {
+    error: "private_connections",
+    message: "Use your connected apps in your own conversation, or explicitly open sharing to this conversation.",
+  });
+  return true;
+}
+
 export async function credential(ctx: ApiCtx): Promise<{ key: string; principal: string } | null>;
 export async function credential(
   ctx: ApiCtx,
@@ -60,25 +80,8 @@ export async function credential(
     sendJson(ctx.res, 403, { error: "forbidden" });
     return null;
   }
+  if (await capabilityRefused(ctx, principal)) return null;
   const personal = scopeId("personal", principal);
-  if (ctx.capability) {
-    const cap = ctx.capability;
-    const shared = cap.scopeId !== personal;
-    if (
-      cap.ownerConnections !== true ||
-      cap.deployment ||
-      cap.botActor ||
-      (shared &&
-        carriesPersonAuthority(cap) &&
-        (await ctx.deps.config.resolveSharingPostureDurable(personal, cap.scopeId)) !== "open")
-    ) {
-      sendJson(ctx.res, 403, {
-        error: "private_connections",
-        message: "Use your connected apps in your own conversation, or explicitly open sharing to this conversation.",
-      });
-      return null;
-    }
-  }
   const own = (await ctx.deps.keychain?.listByOwner(principal)) ?? [];
   const candidates = own.filter(
     (c) => c.kind === "env" && isBackendCredential(c) && (!c.expiresAt || c.expiresAt > Date.now()),
@@ -584,10 +587,13 @@ async function slackStatus(ctx: ApiCtx): Promise<void> {
   const installation = await ctx.deps.slackInstallation.get();
   const workspaceInstalled = Boolean(installation?.botToken || ctx.deps.slackEnvBotToken);
   let nativeOAuth = false;
-  if (ctx.actor && !ctx.actor.imp && !ctx.capability) {
+  const signedIn = ctx.actor && !ctx.actor.imp ? ctx.actor.p : undefined;
+  const principal = ctx.capability ? ctx.capability.actorId : signedIn;
+  if (principal) {
     try {
-      if (!(await activePrincipal(ctx.deps, ctx.actor.p))) return sendJson(ctx.res, 403, { error: "forbidden" });
-      const native = await nativeSlackConnection(ctx);
+      if (!(await activePrincipal(ctx.deps, principal))) return sendJson(ctx.res, 403, { error: "forbidden" });
+      if (await capabilityRefused(ctx, principal)) return;
+      const native = await nativeSlackConnection(ctx, principal);
       if (native)
         return sendJson(ctx.res, 200, {
           connected: true,
@@ -597,17 +603,17 @@ async function slackStatus(ctx: ApiCtx): Promise<void> {
           workspaceInstalled,
         });
       nativeOAuth = await nativeSlackConfigured(ctx);
-      if (nativeOAuth && !(await hasSlackAccount(ctx)))
+      if (nativeOAuth && !(await hasSlackAccount(ctx, principal)))
         return sendJson(ctx.res, 200, { connected: false, nativeOAuth, workspaceInstalled });
     } catch (error) {
       reportFailure("Slack connection status", error);
       return sendJson(ctx.res, 502, { error: "slack_unavailable" });
     }
   }
-  const access = await credential(ctx);
+  const access = await credential(ctx, true);
   if (!access) return;
-
-  ctx.res.setHeader("Cache-Control", "no-store");
+  if (!access.key)
+    return sendJson(ctx.res, 200, { connected: false, workspaceInstalled, nativeOAuth, linkAvailable: nativeOAuth });
   let failed = false;
   for (const id of personIds(access.principal)) {
     const record = await ctx.deps.slackAccounts.get(id);
@@ -824,7 +830,7 @@ export const composioRoutes: ReadonlyArray<Route<ApiCtx>> = [
     auth: "source",
     handle: (ctx) => slackReply(ctx, true),
   },
-  { method: "GET", path: "/v1/composio/slack", browser: true, actor: "person", auth: "source", handle: slackStatus },
+  { method: "GET", path: "/v1/composio/slack", browser: true, actor: "person", auth: "either", handle: slackStatus },
   {
     method: "POST",
     path: "/v1/composio/slack/complete",

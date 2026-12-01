@@ -555,6 +555,29 @@ test("Slack connection links verified workspace identity to the web owner and pe
   }
 });
 
+test("Slack status tells an agent caller the workspace install is missing", async () => {
+  const f = fixture();
+  const agent = { actorId: "alice", scopeId: personalScope("alice"), ownerConnections: true } as CapabilityClaims;
+  const status = await f.invoke("/v1/composio/slack", undefined, null, agent);
+  assert.deepEqual(
+    [status.status, status.data],
+    [200, { connected: false, workspaceInstalled: false, nativeOAuth: false, linkAvailable: false }],
+  );
+  assert.equal(f.calls.length, 0);
+});
+
+test("Slack status reports linking unavailable instead of failing when no app-connection key exists", async () => {
+  const f = fixture();
+  f.deps.slackEnvBotToken = "xoxb-installed";
+  for (const capability of [undefined, { actorId: "alice", scopeId: personalScope("alice"), ownerConnections: true }]) {
+    const status = await f.invoke("/v1/composio/slack", undefined, "alice", capability as CapabilityClaims | undefined);
+    assert.deepEqual(
+      [status.status, status.data],
+      [200, { connected: false, workspaceInstalled: true, nativeOAuth: false, linkAvailable: false }],
+    );
+  }
+});
+
 test("Slack link rejects changed browser accounts, wrong owner, bots, other workspaces and inactive connections", async () => {
   const { createPrincipalLinkService } = await import("../src/identity/principal-links.ts");
   const { mintSignedPayload } = await import("../src/auth/signed-token.ts");
@@ -1359,6 +1382,22 @@ test("native Slack connection status and linking work without a Composio credent
   await f.deps.connectorTokens!.setConnectorToken("slack.com", "alice", { accessToken: "alice-user" });
   f.nativeReplies.push(f.nativeIdentity);
   assert.equal((await f.invoke("/v1/composio/slack")).data.connected, true);
+});
+
+test("native Slack status answers only capabilities that may use the person's own connections", async () => {
+  const f = await nativeSlackFixture();
+  for (const capability of [
+    { actorId: "alice", scopeId: personalScope("alice"), ownerConnections: false },
+    { actorId: "alice", scopeId: personalScope("alice"), ownerConnections: true, botActor: true },
+    { actorId: "alice", scopeId: "channel:C1", ownerConnections: true, personAuthority: true },
+  ]) {
+    f.nativeReplies.push(f.nativeIdentity);
+    const status = await f.invoke("/v1/composio/slack", undefined, null, capability as CapabilityClaims);
+    assert.deepEqual([status.status, status.data?.error], [403, "private_connections"]);
+  }
+  f.nativeReplies.push(f.nativeIdentity);
+  const own = { actorId: "alice", scopeId: personalScope("alice"), ownerConnections: true } as CapabilityClaims;
+  assert.equal((await f.invoke("/v1/composio/slack", undefined, null, own)).data.connected, true);
 });
 
 test("configured native OAuth preserves an existing Composio connection", async () => {
