@@ -145,6 +145,9 @@ export function createSessionMethods(
 > {
   const {
     authorizesAudienceScope,
+    isPrivateWebRoomSession,
+    roomAudienceScopes,
+    grantsReachRoom,
     sessionAudienceFor,
     sessionsForViewer,
     sessionForViewer,
@@ -195,15 +198,15 @@ export function createSessionMethods(
     }
     const art = await (cached?.artifact ? cached.artifact(id) : deps.files.get(id));
     if (!art || !loadsScopeContext(principalId, art.ownerScopeId, ownScopeBotWork)) return null;
-    if (!inOwnPrivate && art.ownerScopeId === roomScope) return art;
     let grants: Grant[] | undefined;
     const loadGrants = async () =>
       (grants ??= cached?.grants
         ? await cached.grants(art)
         : await deps.acl.grantsFor(tenant, art.ownerScopeId, art.id));
     if (!inOwnPrivate) {
-      if ((await loadGrants()).some((g) => g.granteeScopeId === roomScope)) return art;
-      if (!internalRoom || art.createdInScope !== roomScope) return null;
+      if (art.ownerScopeId === roomScope) return art;
+      const audienceSets = roomAudienceScopes(capability!, roomScope!, internalRoom, ownScopeBotWork);
+      return grantsReachRoom(art.ownerScopeId, await loadGrants(), roomScope!, internalRoom, audienceSets) ? art : null;
     }
     const myScopes = await (cached?.myScopes
       ? cached.myScopes()
@@ -524,19 +527,13 @@ export function createSessionMethods(
       const audience = await sessionAudienceFor(viewer);
       if (!audience) return null;
       if (audience.onlySessionId && sessionId !== audience.onlySessionId) return null;
-      let fireScope: "accessible" | "none" | ScopeId | undefined;
-      if ("scopeId" in viewer) {
-        if (audience.inOwnPrivate) fireScope = "accessible";
-        else if (audience.internalRoom) fireScope = audience.roomScope!;
-        else fireScope = "none";
-      }
+      let fireScope: "accessible" | ScopeId | undefined;
+      if ("scopeId" in viewer) fireScope = audience.inOwnPrivate ? "accessible" : audience.roomScope!;
       const participantSession = await sessionForViewer(sessionId, principalId);
       const found =
-        participantSession ??
-        (fireScope && fireScope !== "none" ? await accessibleFireSession(sessionId, principalId, fireScope) : null);
-      if (!found || !sessionVisibleTo(viewer, found)) return null;
+        participantSession ?? (fireScope ? await accessibleFireSession(sessionId, principalId, fireScope) : null);
+      if (!found || !sessionVisibleTo(viewer, found) || isPrivateWebRoomSession(found, viewer, audience)) return null;
       if (!audience.inOwnPrivate && found.scopeId !== audience.roomScope) return null;
-      if (fireScope === "none" && found.origin && fireOrigins.has(found.origin)) return null;
       const readTranscript = (opts: { limit?: number; beforeSeq?: number; sinceSeq?: number }) =>
         participantSession
           ? transcripts.forViewer(sessionId, principalId, opts)
@@ -724,7 +721,7 @@ export function createSessionMethods(
           return { artifacts, grants };
         })());
       return async (id, pickRange) => {
-        const batch = batchSet.size > 1 && batchSet.has(id);
+        const batch = (preloadIds?.length ?? 0) > 1 && batchSet.has(id);
         const art = await fileArtifactForViewer(tenant, id, principalId, ownScopeBotWork, capability, {
           ...(!inOwnPrivate && roomScope
             ? { roomAuthorized: () => (roomAuthorized ??= authorizesAudienceScope(capability!, roomScope)) }
@@ -1200,7 +1197,8 @@ export function createSessionMethods(
       if (!audience) return null;
       if (audience.onlySessionId && sessionId !== audience.onlySessionId) return null;
       const session = await sessionForViewer(sessionId, principalId);
-      if (!session || !sessionVisibleTo(viewer, session)) return null;
+      if (!session || !sessionVisibleTo(viewer, session) || isPrivateWebRoomSession(session, viewer, audience))
+        return null;
       if (!audience.inOwnPrivate && session.scopeId !== audience.roomScope) return null;
       await deps.sessions.updateParticipantView(sessionId, principalId, patch);
       const updated = await sessionForViewer(sessionId, principalId);

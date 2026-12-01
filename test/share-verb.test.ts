@@ -81,6 +81,15 @@ function fakeApp(state: FakeState): App {
       const mine = state.scopesByPrincipal[principalId] ?? [scopeId("personal", principalId), scopeId("org", ORG)];
       return mine.includes(scope);
     },
+    async authorizesAudienceScope(claims: CapabilityClaims, scope: ScopeId) {
+      if (parseScopeId(scope).kind === "org") return true;
+      if (scope === scopeId("personal", claims.actorId)) return true;
+      const mine = state.scopesByPrincipal[claims.actorId] ?? [
+        scopeId("personal", claims.actorId),
+        scopeId("org", ORG),
+      ];
+      return mine.includes(scope);
+    },
     canManageArtifactHome(homeScopeId: ScopeId, createdBy: string, principalId: string) {
       return fakeManages(state)(homeScopeId, createdBy, principalId);
     },
@@ -122,6 +131,7 @@ const cap = (actorId: string, scope?: ScopeId, personAuthority = true): Capabili
   ({
     actorId,
     scopeId: scope ?? scopeId("personal", actorId),
+    audienceScopeId: scope ?? scopeId("personal", actorId),
     exp: 9_999_999_999,
     ...(personAuthority ? { internalAudience: true, personAuthority: true } : {}),
   }) as CapabilityClaims;
@@ -875,4 +885,26 @@ test("SkillStore.promote supersedes an existing same-name org record instead of 
   assert.equal(second.version, first.version + 1);
   const orgRecords = (await store.list()).filter((x) => x.scopeId === scopeId("org", ORG) && x.status === "published");
   assert.equal(orgRecords.length, 1);
+});
+
+test("shared-room, guest-room, and cross-scope tokens cannot inspect or share a personal file", async () => {
+  const state = await ownerState();
+  const svc = createControlService(fakeApp(state));
+  const ch = scopeId("channel", "C1");
+  const tokens: CapabilityClaims[] = [
+    cap("U1", ch),
+    { ...cap("U1", ch), internalAudience: false },
+    {
+      ...cap("U1"),
+      audienceScopeId: undefined,
+      destination: { type: "slack", target: "C1", audienceScopeId: ch },
+    },
+  ];
+  for (const tok of tokens) {
+    const access = await svc.shareAccess("file", "F1", tok, { id: "default" } as Tenant);
+    assert.ok(!access.ok && access.code === "not_found");
+    const shared = await svc.shareArtifact({ type: "file", id: "F1", scope: ch }, tok);
+    assert.ok(!shared.ok && shared.code === "not_found");
+  }
+  assert.equal((await grantsOf(state)).length, 0);
 });

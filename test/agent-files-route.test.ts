@@ -199,15 +199,39 @@ describe("agent files self-API", async () => {
       });
       return id;
     };
-    const [owned, granted, created, otherId, orgId] = await Promise.all([
+    const orgScope = scopeId("org", "default-org");
+    const [owned, granted, orgGranted, memberGranted, created, otherId, orgId] = await Promise.all([
       seed("room-owned", room, room),
       seed("room-granted", u1, room),
+      seed("org-granted", u1, room),
+      seed("member-granted", u1, room),
       seed("room-created", u1, room),
       seed("other-room", other, other),
-      seed("org-file", scopeId("org", "default-org")),
+      seed("org-file", orgScope),
     ]);
-    const g = { ownerScopeId: u1, ref: granted, granteeScopeId: room, permission: "read" as const, grantedBy: "U1" };
-    await built.acl.grant(testTenant, g, "U1");
+    await Promise.all([
+      built.acl.grant(
+        testTenant,
+        { ownerScopeId: u1, ref: granted, granteeScopeId: room, permission: "read", grantedBy: "U1" },
+        "U1",
+      ),
+      built.acl.grant(
+        testTenant,
+        { ownerScopeId: u1, ref: orgGranted, granteeScopeId: orgScope, permission: "read", grantedBy: "U1" },
+        "U1",
+      ),
+      built.acl.grant(
+        testTenant,
+        {
+          ownerScopeId: u1,
+          ref: memberGranted,
+          granteeScopeId: scopeId("personal", "U2"),
+          permission: "read",
+          grantedBy: "U1",
+        },
+        "U1",
+      ),
+    ]);
     const listIds = async (tok: string, qs = "") => {
       const p = (await (await get(`/v1/files${qs}`, tok)).json()) as {
         owned: { id: string }[];
@@ -215,15 +239,22 @@ describe("agent files self-API", async () => {
       };
       return [...p.owned, ...p.shared].map((f) => f.id).sort();
     };
-    const ids = [owned, granted, created, mineId, otherId, orgId];
+    const ids = [owned, granted, orgGranted, memberGranted, created, mineId, otherId, orgId];
     const rb = { scopeId: room, audienceScopeId: room };
+    const roster2 = [
+      { id: "U1", type: "internal" },
+      { id: "U2", type: "internal" },
+    ];
+    const roster3 = [...roster2, { id: "U3", type: "internal" }];
     const guest = [
       { id: "U1", type: "internal" },
       { id: "G1", type: "guest" },
     ];
     const dest = { type: "slack", target: "C-AUD", audienceScopeId: room };
     const cases: Array<[string, Record<string, unknown>, string[]]> = [
-      ["internal-room", rb, [owned, granted, created]],
+      ["internal-room", rb, [owned, granted, orgGranted]],
+      ["internal-roster", { ...rb, members: roster2 }, [owned, granted, orgGranted, memberGranted]],
+      ["internal-partial-roster", { ...rb, members: roster3 }, [owned, granted, orgGranted]],
       ["guest-flag", { ...rb, internalAudience: false }, [owned, granted]],
       ["guest-member", { ...rb, members: guest }, [owned, granted]],
       ["cross-scope", { audienceScopeId: undefined, origin: "cron", destination: dest }, [owned, granted]],
@@ -246,7 +277,7 @@ describe("agent files self-API", async () => {
     await built.users.record({ id: "B1", source: "turn", at: Date.now() });
     await built.users.markApps(["B1"]);
     const botTok = await capFor("B1", { ...rb, botActor: true, members: [{ id: "B1", type: "internal" }] });
-    assert.deepEqual(await listIds(botTok), [owned, granted].sort());
+    assert.deepEqual(await listIds(botTok), [owned, granted, orgGranted].sort());
     assert.equal((await get(`/v1/files/${mineId}`, botTok)).status, 404);
     const botForeign = await capFor("B1", {
       scopeId: room,
@@ -278,7 +309,15 @@ describe("agent files self-API", async () => {
       paged.push(...[...p.owned, ...p.shared].map((f) => f.id));
       cur = p.nextCursor;
     } while (cur);
-    assert.deepEqual(paged.sort(), [owned, granted, created].sort());
+    assert.deepEqual(paged.sort(), [owned, granted, orgGranted].sort());
+    for (const shareTok of [roomTok, await capFor("U1", { ...rb, internalAudience: false })]) {
+      const shareRes = await fetch(`${base}/v1/share`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-agent-capability": shareTok },
+        body: JSON.stringify({ type: "file", id: mineId, toScope: room, permission: "read" }),
+      });
+      assert.equal(shareRes.status, 404);
+    }
     const personaHome = scopeId("personal", "system:persona:p1");
     const personaFile = await seed("persona-tidy", personaHome);
     const personaTok = await capFor("system:persona:p1", { scopeId: personaHome, audienceScopeId: personaHome });

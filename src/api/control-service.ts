@@ -215,6 +215,16 @@ function soulWriteFailureCode(e: unknown): SoulWriteFailureCode {
 
 export { administersCron, canAdministerCron };
 
+async function fileInShareAudience(app: App, home: ArtifactHome, capability: CapabilityClaims): Promise<boolean> {
+  const { inOwnPrivate, roomScope } = selfReadAudience(capability, capability.actorId);
+  if (inOwnPrivate) return true;
+  return (
+    roomScope !== undefined &&
+    home.ownerScopeId === roomScope &&
+    (await app.authorizesAudienceScope(capability, roomScope))
+  );
+}
+
 async function mayShare(
   app: App,
   home: ArtifactHome,
@@ -883,7 +893,8 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
 
     async shareAccess(type, id, capability, tenant): Promise<ShareAccessResult> {
       const home = await app.getArtifactHome(type, id);
-      if (!home) return { ok: false, code: "not_found", message: `no ${type} "${id}"` };
+      if (!home || (type === "file" && !(await fileInShareAudience(app, home, capability))))
+        return { ok: false, code: "not_found", message: `no ${type} "${id}"` };
       const cron = type === "cron" ? await app.getCron(home.id) : null;
       if (!(await mayShare(app, home, cron, capability)))
         return {
@@ -934,6 +945,12 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
           ok: false,
           code: "forbidden",
           message: "a Slack bot's work cannot share or move a person's own files or skills",
+        };
+      if (req.type === "file" && !(await fileInShareAudience(app, home, capability)))
+        return {
+          ok: false,
+          code: "not_found",
+          message: `no Files record "${req.id}"; put the file in Files first with the helper from GET /v1/files/upload-client, then share its ID`,
         };
 
       const target = await resolveArtifactTarget(app, req);

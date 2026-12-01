@@ -56,7 +56,6 @@ export interface ListOwnedOptions {
   cursor?: string;
   includeDisabled?: boolean;
   createdInScope?: ScopeId;
-  includeRoomScope?: { scopeId: ScopeId; sharedRefs: readonly FileArtifactRef[] };
   nameQuery?: string;
   name?: string;
 }

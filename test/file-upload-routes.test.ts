@@ -6,6 +6,8 @@ import type { Server } from "node:http";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer } from "../src/api/server.ts";
 import { mintCapabilityToken, CONTROL_PLANE_AUD } from "../src/auth/capability-token.ts";
+import { signRequest } from "../src/auth/source-auth.ts";
+import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../src/auth/portal-identity.ts";
 import type { DirectFileUploads } from "../src/files/direct-file-upload.ts";
 import type { FileArtifact } from "../src/files/file-artifact-store.ts";
 import { FileUploadError, type FileUpload } from "../src/files/file-upload-store.ts";
@@ -237,4 +239,20 @@ test("cross-scope and unattested tokens cannot view or start personal uploads", 
     403,
   );
   assert.equal((await call(`/v1/files/uploads/${upload.id}`, personaTidy)).status, 404);
+  const ts = Math.floor(Date.now() / 1000);
+  const path = "/v1/files/uploads?viewer=U1";
+  const srcRes = await fetch(base + path, {
+    headers: {
+      "x-timestamp": String(ts),
+      "x-signature": signRequest(secret, ts, `GET\n${path}\n`),
+      [PORTAL_IDENTITY_HEADER]: await mintPortalIdentity({ p: "U1", exp: Date.now() + 60_000 }, secret),
+    },
+  });
+  assert.equal(srcRes.status, 200);
+  const srcBody = (await srcRes.json()) as { uploads: FileUpload[]; elsewhere: number };
+  assert.deepEqual(
+    srcBody.uploads.map((u) => u.id),
+    [upload.id],
+  );
+  assert.equal(srcBody.elsewhere, 1);
 });

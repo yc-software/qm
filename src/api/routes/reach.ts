@@ -160,7 +160,7 @@ async function reachNow(ctx: ApiCtx): Promise<void> {
           store: deps.files,
           ownerScopeId: scopeId("personal", capability.actorId),
           createdBy: capability.actorId,
-          createdInScope: capability.scopeId,
+          createdInScope: pre.ok ? pre.destination.audienceScopeId : capability.scopeId,
           seed: `reach:${randomUUID()}`,
           onError: (e) =>
             deps.errors.record(

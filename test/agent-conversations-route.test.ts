@@ -415,13 +415,14 @@ describe("agent conversations self-API", async () => {
         text: threadRef,
         ...(origin ? { origin } : {}),
       });
-    const [rA, rB, otherId, rFire] = await Promise.all([
+    const [rA, rB, rWeb, otherId, rFire] = await Promise.all([
       ch("C-CONV", "ch:C-CONV:1").then((r) => r.sessionId!),
       ch("C-CONV", "ch:C-CONV:2").then((r) => r.sessionId!),
+      ch("C-CONV", "web:U1:priv-ch", "web").then((r) => r.sessionId!),
       ch("C-CONV-OTHER", "ch:C-CONV-OTHER:1").then((r) => r.sessionId!),
       ch("C-CONV", "cron:conv:1", "cron", { kind: "automation" }).then((r) => r.sessionId!),
     ]);
-    const targets = [rA, rB, rFire, mineId, otherId];
+    const targets = [rA, rB, rWeb, rFire, mineId, otherId];
     const guest = [
       { id: "U1", type: "internal" },
       { id: "G1", type: "guest" },
@@ -429,7 +430,9 @@ describe("agent conversations self-API", async () => {
     const dest = { type: "slack", target: "C-CONV", audienceScopeId: room };
     const cases: Array<[string, string, string[], string[]]> = [
       ["internal-room", await capFor("U1", room, true, { sessionId: rA }), [rA, rB], [rA, rB, rFire]],
+      ["internal-web-own", await capFor("U1", room, true, { sessionId: rWeb }), [rA, rB, rWeb], [rA, rB, rWeb, rFire]],
       ["guest-flag", await capFor("U1", room, true, { sessionId: rA, internalAudience: false }), [rA], [rA]],
+      ["guest-fire-own", await capFor("U1", room, true, { sessionId: rFire, internalAudience: false }), [], [rFire]],
       ["guest-member", await capFor("U1", room, true, { sessionId: rA, members: guest }), [rA], [rA]],
       [
         "cross-scope",

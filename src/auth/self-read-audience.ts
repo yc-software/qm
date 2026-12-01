@@ -1,5 +1,5 @@
 import { ownPrivateConversation } from "../directory/person.ts";
-import { isSystemActor, parseScopeId, type ScopeId } from "../types.ts";
+import { isSystemActor, parseScopeId, scopeId, type ScopeId } from "../types.ts";
 import type { CapabilityClaims } from "./capability-token.ts";
 
 export interface SelfReadAudience {
@@ -26,12 +26,12 @@ export function selfReadAudience(
   if (internal && ownPrivateConversation(principalId, capability.scopeId, audience)) {
     return { inOwnPrivate: true, internalRoom: false };
   }
-  const { kind, ref } = parseScopeId(audience ?? "");
-  const ownSystemScope = internal && kind === "personal" && isSystemActor(principalId) && ref === principalId;
-  const roomScope = audience && (kind !== "personal" || ownSystemScope) ? audience : undefined;
+  const ownSystemScope = internal && isSystemActor(principalId) && audience === scopeId("personal", principalId);
+  const isRoom = audience !== undefined && parseScopeId(audience).kind !== "personal";
+  const roomScope = isRoom || ownSystemScope ? audience : undefined;
   return {
     inOwnPrivate: false,
     ...(roomScope ? { roomScope } : {}),
-    internalRoom: internal && roomScope !== undefined,
+    internalRoom: internal && isRoom,
   };
 }

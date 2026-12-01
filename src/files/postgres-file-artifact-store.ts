@@ -51,9 +51,14 @@ export function createPostgresFileArtifactStore(
 ): FileArtifactStore {
   const { q, query, pool } = createPgPool(connectionString);
 
+  async function getRows(ids: readonly string[]): Promise<FileArtifact[]> {
+    if (ids.length === 0) return [];
+    const rows = await q("SELECT * FROM file_artifacts WHERE id = ANY($1::text[])", [ids]);
+    return rows.map(rowToArtifact);
+  }
+
   async function getRow(id: string): Promise<FileArtifact | null> {
-    const rows = await q("SELECT * FROM file_artifacts WHERE id = $1", [id]);
-    return rows.length ? rowToArtifact(rows[0]!) : null;
+    return (await getRows([id]))[0] ?? null;
   }
 
   async function listFiles(
@@ -61,30 +66,21 @@ export function createPostgresFileArtifactStore(
     opts?: ListOwnedOptions,
     sharedRefs?: readonly FileArtifactRef[],
   ): Promise<FilePage> {
-    if (scopes.length === 0 && !sharedRefs?.length && !opts?.includeRoomScope) return { files: [] };
+    if (scopes.length === 0 && !sharedRefs?.length) return { files: [] };
     const limit = clampLimit(opts?.limit);
     const cursor = opts?.cursor ? decodeCursor(opts.cursor) : null;
     const params: unknown[] = [scopes as string[]];
-    const withSharedRefs = (base: string, refs: readonly FileArtifactRef[]) => {
-      const ownersIdx = params.push(refs.map((r) => r.ownerScopeId));
-      const idsIdx = params.push(refs.map((r) => r.id));
-      return `(${base} OR (enabled = TRUE AND (owner_scope_id, id) IN (SELECT * FROM unnest($${ownersIdx}::text[], $${idsIdx}::text[]))))`;
-    };
     let access = "owner_scope_id = ANY($1::text[])";
-    if (sharedRefs !== undefined) access = withSharedRefs(access, sharedRefs);
-    if (opts?.createdInScope != null) {
-      access = `(${access} AND created_in_scope = $${params.push(opts.createdInScope)}::text)`;
-    }
-    let ownedExpr = "owner_scope_id = ANY($1::text[])";
-    if (opts?.includeRoomScope) {
-      const { scopeId: room, sharedRefs: roomRefs } = opts.includeRoomScope;
-      const roomIdx = params.push(room);
-      ownedExpr = `(${ownedExpr} OR owner_scope_id = $${roomIdx}::text)`;
-      let roomAccess = `owner_scope_id = $${roomIdx}::text`;
-      if (roomRefs.length > 0) roomAccess = withSharedRefs(roomAccess, roomRefs);
-      access = `(${access} OR ${roomAccess})`;
+    if (sharedRefs !== undefined) {
+      const ownersIdx = params.push(sharedRefs.map((r) => r.ownerScopeId));
+      const idsIdx = params.push(sharedRefs.map((r) => r.id));
+      access = `(${access} OR (enabled = TRUE AND (owner_scope_id, id) IN (SELECT * FROM unnest($${ownersIdx}::text[], $${idsIdx}::text[]))))`;
     }
     const filters = [access];
+    if (opts?.createdInScope != null) {
+      params.push(opts.createdInScope);
+      filters.push(`created_in_scope = $${params.length}::text`);
+    }
     if (!opts?.includeDisabled) filters.push("enabled = TRUE");
     if (opts?.nameQuery != null) {
       params.push(likeContains(opts.nameQuery));
@@ -102,7 +98,7 @@ export function createPostgresFileArtifactStore(
       SELECT DISTINCT ON (COALESCE(created_in_scope, owner_scope_id), COALESCE(sha256, 'id:' || id)) *
       FROM (${visible}) visible
       ORDER BY COALESCE(created_in_scope, owner_scope_id), COALESCE(sha256, 'id:' || id),
-               (${ownedExpr}) DESC, created_at ASC, id ASC`;
+               (owner_scope_id = ANY($1::text[])) DESC, created_at ASC, id ASC`;
     let pageFilter = "";
     if (cursor) {
       params.push(cursor.createdAt, cursor.id);
@@ -184,9 +180,7 @@ export function createPostgresFileArtifactStore(
 
     async getMany(ids) {
       const unique = [...new Set(ids)];
-      if (unique.length === 0) return [];
-      const rows = await q("SELECT * FROM file_artifacts WHERE enabled = TRUE AND id = ANY($1::text[])", [unique]);
-      return rows.map(rowToArtifact);
+      return (await getRows(unique)).filter((r) => r.enabled);
     },
 
     async openArtifact(artifact, range) {
