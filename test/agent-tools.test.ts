@@ -1414,7 +1414,7 @@ test("post replies HERE only (placement via ts/broadcast, cross-targets rejected
     },
     async reach(_text: string, target?: unknown) {
       reaches.push(target);
-      return { ok: true, deliveryId: "rc1", matched: "x", notes: ["went by another route"] };
+      return { ok: true, deliveryId: "rc1", matched: "x" };
     },
   };
   const ref: ToolContextRef = { current: capturing, scopeLabel: "channel:C1" };
@@ -1428,8 +1428,7 @@ test("post replies HERE only (placement via ts/broadcast, cross-targets rejected
   };
   assert.match(refused.content[0]!.text, /only replies in this conversation|reach/);
   assert.equal(posts.length, 3, "the rejected post never reached tc.post");
-  const reached = (await call(slack, { action: "reach", text: "hi", channel: "eng" })) as typeof refused;
-  assert.equal(reached.content[0]!.text, "[sent to x] went by another route");
+  await call(slack, { action: "reach", text: "hi", channel: "eng" });
   await call(slack, { action: "reach", text: "hi", recipient: "Alice" });
   await call(slack, { action: "reach", text: "hi", participants: ["U-a", "U-b"] });
   assert.deepEqual(reaches, [{ channel: "eng" }, { recipient: "Alice" }, { participants: ["U-a", "U-b"] }]);

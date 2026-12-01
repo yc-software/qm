@@ -229,10 +229,7 @@ export function surfaceTool(kit: ToolKit) {
             },
             text(
               r.ok
-                ? [
-                    `[sent to ${r.matched ?? "the named destination"}${r.ts ? ` ts=${r.ts}` : ""}]`,
-                    ...(r.notes ?? []),
-                  ].join(" ")
+                ? `[sent to ${r.matched ?? "the named destination"}${r.ts ? ` ts=${r.ts}` : ""}]`
                 : `[not sent] ${r.message ?? "delivery failed"}`,
             ),
             !r.ok,

@@ -340,7 +340,7 @@ test("a persona's message goes out through its own Slack app, which the shared b
       [
         "persona:a>default invites UADA to C1",
         undefined,
-        "not_in_channel: the persona's own Slack app is not in that conversation and the shared bot could not add it (channel_not_found). Someone there can add it with /invite.",
+        "not_in_channel: the persona's own Slack app is not in that conversation and the shared bot could not add it (channel_not_found). If the conversation still exists, someone in it can add the app with /invite.",
       ],
     ],
     [
@@ -355,6 +355,7 @@ test("a persona's message goes out through its own Slack app, which the shared b
       { refuse: "cant_update_message" },
       ["persona:a>default", "Ada", undefined],
     ],
+    [{ target: "C1", edit: { messageTs: "9.9" } }, { refuse }, ["persona:a>default", "Ada", undefined]],
     [
       { target: "C1", delete: { messageTs: "9.9" } },
       { refuse: "cant_delete_message" },

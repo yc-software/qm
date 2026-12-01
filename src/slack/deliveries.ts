@@ -184,8 +184,8 @@ export function createSlackDeliverer(deps: {
         await deliveryClient(defaultClient, {}).conversations.invite({ channel, users });
         return undefined;
       } catch (err) {
-        throwIfRateLimited(err);
-        const code = slackErrorCode(err) ?? errMessage(err);
+        const code = slackErrorCode(err);
+        if (!code) throw err;
         return code === "already_in_channel" ? undefined : code;
       }
     };
