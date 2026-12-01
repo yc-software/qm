@@ -5,7 +5,8 @@ const requested = new Set<string>();
 
 export async function loadScopeLabels(scopes: Iterable<string>): Promise<void> {
   const missing = [...new Set(scopes)].filter(
-    (scope) => (scope.startsWith("personal:") || scope.startsWith("channel:")) && !requested.has(scope),
+    (scope) =>
+      (scope.startsWith("personal:") || scope.startsWith("channel:")) && !labels.has(scope) && !requested.has(scope),
   );
   if (!missing.length) return;
   const query = missing.map((scope) => `scope=${encodeURIComponent(scope)}`).join("&");
