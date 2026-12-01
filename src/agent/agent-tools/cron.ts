@@ -232,7 +232,7 @@ export function cronTools(kit: ToolKit) {
       persona: Type.Optional(
         Type.Union([Type.Null(), Type.String()], {
           description:
-            "create: persona (name or id) owning the cron; defaults to the chat's active persona in a DM when you hold write/owner on it (pass null to keep your personal scope).",
+            "create: persona (name, id or persona:<id>) owning the cron; defaults to the chat's active persona in a DM when you hold write/owner on it (pass null to keep your personal scope).",
         }),
       ),
       enabled: Type.Optional(Type.Boolean({ description: "patch: false pauses, true resumes." })),

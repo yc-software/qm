@@ -60,7 +60,7 @@ export function controlPlaneTools(kit: ToolKit) {
       ),
       persona: Type.Optional(
         Type.Union([Type.Null(), Type.String()], {
-          description: "create: persona (name or id) that owns it.",
+          description: "create: persona (name, id or persona:<id>) that owns it.",
         }),
       ),
       limit: Type.Optional(Type.Integer({ minimum: 1, description: "list: page size (default 25, max 100)." })),
