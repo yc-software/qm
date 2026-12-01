@@ -6,7 +6,7 @@ import { pageHeader, table, card, badge, subline, matches } from "./shared.ts";
 import { keychain } from "./keychain.ts";
 import { detail, labelRole, userHref } from "./user-detail.ts";
 
-const roleName = (admin: any) => (admin?.developer ? "developer" : labelRole(admin.role));
+const grantOf = (admin: any) => (admin?.developer ? "developer" : admin?.role);
 
 const failure = (r: any, fallback: string) =>
   r.status === 403 ? "You don't administer this scope." : r.data?.message || `${fallback} (${r.status}).`;
@@ -55,7 +55,7 @@ function users(page: AdminPage, initial: any) {
     const revoke = u.admin?.isAdmin;
     if (
       !(revoke
-        ? window.confirm(`Revoke ${roleName(u.admin)} access for ${u.principalId}?`)
+        ? window.confirm(`Revoke ${labelRole(grantOf(u.admin))} access for ${u.principalId}?`)
         : confirmGrant(u.principalId, role))
     )
       return;
@@ -64,7 +64,7 @@ function users(page: AdminPage, initial: any) {
         revoke
           ? page.api(
               "DELETE",
-              `/api/grants/${encodeURIComponent(u.principalId)}?scope=${encodeURIComponent(u.admin.scopeId)}&role=${encodeURIComponent(u.admin.developer ? "developer" : u.admin.role)}`,
+              `/api/grants/${encodeURIComponent(u.principalId)}?scope=${encodeURIComponent(u.admin.scopeId)}&role=${encodeURIComponent(grantOf(u.admin))}`,
             )
           : page.api("POST", "/api/grants", { principalId: u.principalId, role, scopeId: page.orgScope }),
       "Could not update admin access",
@@ -123,8 +123,7 @@ function users(page: AdminPage, initial: any) {
           filter,
           ...(u.aliases?.length ? u.aliases : [u.principalId]),
           u.displayName || "",
-          u.admin?.isAdmin ? roleName(u.admin) : "",
-          u.admin?.role || "",
+          grantOf(u.admin) || "",
           u.admin?.scopeId || "member",
           u.kind === "app" ? "app" : "",
         ),
@@ -245,7 +244,7 @@ function users(page: AdminPage, initial: any) {
                     ${u.offboarded || u.deactivated ? badge(u.offboarded ? "offboarded" : "deactivated", "warn") : ""}
                     ${u.aliases?.length > 1 ? subline(u.aliases.filter((a: string) => a !== u.principalId).join(", ")) : ""}`,
                   },
-                  { node: subline(u.admin?.isAdmin ? roleName(u.admin) : "member") },
+                  { node: subline(u.admin?.isAdmin ? labelRole(grantOf(u.admin)) : "member") },
                   { text: u.lastSeenAt ? relTime(u.lastSeenAt) : "-", cls: "num" },
                   { text: String(u.sessionCount), cls: "num" },
                   { text: String(u.turnCount), cls: "num" },
