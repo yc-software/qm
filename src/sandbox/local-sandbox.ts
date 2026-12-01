@@ -15,8 +15,9 @@ import { ephemeralCredLinkScript } from "../credentials/resident-paths.ts";
 import { ephemeralCredLinkPaths } from "../credentials/resident-paths.ts";
 import { hashId, shortHash } from "../util/crypto.ts";
 import { sandboxTenant } from "./tenant-sandbox-shape.ts";
+import type { LayerInstallFile } from "../deployment/load-layer.ts";
+import { createLayerToolInstaller } from "./layer-tool-install.ts";
 import { killableScript, killScript } from "./exec-kill.ts";
-import { execFailureDetail } from "./sandbox.ts";
 import type {
   AgentComputerProfile,
   ExecOptions,
@@ -34,7 +35,6 @@ const WORKSPACE_BASENAME = "workspace";
 const AGENT_PORT = 8080;
 const FINGERPRINT_LABEL = "qm.sandbox-fingerprint";
 const BUILD_HINT = "run `npm run sandbox:local:build`";
-const PREP_TIMEOUT_SEC = 30;
 
 export type { DockerExec };
 
@@ -49,6 +49,7 @@ export interface LocalSandboxOptions {
   repoRoot?: string;
   dockerExec?: DockerExec;
   fetchImpl?: typeof fetch;
+  layerToolFiles?: () => readonly LayerInstallFile[];
   onError?: (e: { category: string; code: string; message: string; scopeLabel?: string }) => void;
 }
 
@@ -395,6 +396,8 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
   };
   const procSessions = createExecProcessSessions(procIo);
 
+  const installLayerTools = createLayerToolInstaller(opts.layerToolFiles ?? (() => []));
+
   const execFileOps = createExecFileOps({
     label: "local",
     exec: (id, script, t) => execRaw(id, script, t),
@@ -434,15 +437,13 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
       };
 
       try {
-        const prep = await execRaw(
-          name,
+        await installLayerTools(
+          {
+            exec: (script, t) => execRaw(name, script, t),
+            writeAbs: (abs, data) => writeAbsBytes(name, abs, data),
+          },
           `mkdir -p ${shq(workspaceDir)} && ${ephemeralCredLinkScript(homeDir)}`,
-          PREP_TIMEOUT_SEC,
         );
-        if (prep.code !== 0)
-          throw new Error(
-            `local sandbox provision prep failed: ${execFailureDetail(prep, PREP_TIMEOUT_SEC).slice(0, 200)}`,
-          );
 
         return handle;
       } catch (err) {

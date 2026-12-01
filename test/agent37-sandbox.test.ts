@@ -365,3 +365,11 @@ test("a computer's chosen image is its instance template", async () => {
   const plain = await s.provision(scopeId("personal", "other"));
   assert.deepEqual([fake.instance(chosen.id)?.template, fake.instance(plain.id)?.template], ["toolchain", "qm-base"]);
 });
+
+test("deployment-layer tool files install and update when the layer changes", async () => {
+  let files = [{ to: "/tmp/layer-bin/demo-tool", mode: "0755", content: "#!/bin/sh\necho v1\n" }];
+  const s = make({ layerToolFiles: () => files });
+  assert.equal((await s.run(await s.provision(scope), "/tmp/layer-bin/demo-tool")).stdout.trim(), "v1");
+  files = [{ to: "/tmp/layer-bin/demo-tool", mode: "0755", content: "#!/bin/sh\necho v2\n" }];
+  assert.equal((await s.run(await s.provision(scope), "/tmp/layer-bin/demo-tool")).stdout.trim(), "v2");
+});

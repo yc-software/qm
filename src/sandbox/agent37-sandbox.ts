@@ -21,6 +21,8 @@ import {
 import { DROPPED_PROXY_ENV, forceThroughProxyEnv } from "./sandbox-env.ts";
 import type { BlobTransferStore } from "../persistence/blob-transfer.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
+import type { LayerInstallFile } from "../deployment/load-layer.ts";
+import { createLayerToolInstaller } from "./layer-tool-install.ts";
 import { killableScript, killScript } from "./exec-kill.ts";
 import { visibleNotInstalled, visibleTools } from "./sandbox.ts";
 import { sandboxScopeName } from "./exec-sandbox-base.ts";
@@ -121,6 +123,7 @@ export interface Agent37SandboxOptions {
   apiBaseUrl?: string;
   extraTools?: string[];
   credentialPaths?: CredentialPathSpec[];
+  layerToolFiles?: () => readonly LayerInstallFile[];
   fetchImpl?: typeof fetch;
   advisoryLock: AdvisoryLock;
   onError?: (e: { category: string; code: string; message: string; scopeLabel?: string }) => void;
@@ -485,6 +488,8 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
   };
   const procSessions = createExecProcessSessions(procIo);
 
+  const installLayerTools = createLayerToolInstaller(opts.layerToolFiles ?? (() => []));
+
   const execFileOps = createExecFileOps({
     label: "agent37",
     exec: (id, script, t) => execRaw(id, script, t),
@@ -539,9 +544,13 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
 
       try {
         const credLinks = scratch ? "" : ` && ${ephemeralCredLinkScript(HOME_DIR, opts.credentialPaths ?? [])}`;
-        const prep = await execRaw(name, `mkdir -p ${shq(workspaceDir)}${credLinks}`, 60);
-        if (prep.code !== 0)
-          throw new Error(`agent37 provision prep failed: ${(prep.stderr || prep.stdout).slice(0, 200)}`);
+        await installLayerTools(
+          {
+            exec: (script, t) => execRaw(name, script, t),
+            writeAbs: (abs, data) => writeAbsBytes(name, abs, data),
+          },
+          `mkdir -p ${shq(workspaceDir)}${credLinks}`,
+        );
 
         return handle;
       } catch (err) {

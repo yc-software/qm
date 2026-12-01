@@ -1,7 +1,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -356,4 +356,18 @@ test("the boot tenant keeps its existing local sandbox names", async () => {
   await bindBootTenant(async () => tenant);
   const bootTenantName = withTenant(tenant, () => localContainerName("existing-scope"));
   assert.equal(bootTenantName, name);
+});
+
+test("deployment-layer tool files install with declared mode and update when the layer changes", async () => {
+  const [tool, lib] = [`${tmp}/layer-bin/demo-tool`, `${tmp}/layer-lib/data.txt`];
+  let files = [
+    { to: tool, mode: "0755", content: "#!/bin/sh\necho v1\n" },
+    { to: lib, mode: "0644", content: "v1" },
+  ];
+  const sb = makeSandbox(installFakeDocker(daemonPort), { layerToolFiles: () => files });
+  const scope = scopeId("personal", "U-layer-tools");
+  assert.equal((await sb.run(await sb.provision(scope), tool)).stdout.trim(), "v1");
+  assert.deepEqual([statSync(tool).mode & 0o777, statSync(lib).mode & 0o777], [0o755, 0o644]);
+  files = [{ to: tool, mode: "0755", content: "#!/bin/sh\necho v2\n" }];
+  assert.equal((await sb.run(await sb.provision(scope), tool)).stdout.trim(), "v2");
 });

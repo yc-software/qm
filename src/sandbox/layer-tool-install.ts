@@ -51,12 +51,16 @@ export function createLayerToolInstaller(files: () => readonly LayerInstallFile[
     const probe = wanted.length ? layerToolProbeScript(wanted) : "true";
     const result = await io.exec(prepare ? `(${prepare}) || exit 125; ${probe}` : probe, STEP_TIMEOUT_SEC);
     if (prepare && result.code !== 0 && result.code !== 1)
-      throw new Error(`sandbox provision prep failed (rc=${result.code}): ${result.stderr.slice(0, 200)}`);
+      throw new Error(
+        `sandbox provision prep failed (rc=${result.code}): ${(result.stderr || result.stdout).slice(0, 200)}`,
+      );
     if (result.code === 0) return;
     const dirs = [...new Set(wanted.map((file) => dirname(file.to)))];
     const prep = await io.exec(`mkdir -p ${dirs.map(shq).join(" ")}`, STEP_TIMEOUT_SEC);
     if (prep.code !== 0) {
-      throw new Error(`layer tool install: mkdir failed (rc=${prep.code}): ${prep.stderr.slice(0, 200)}`);
+      throw new Error(
+        `layer tool install: mkdir failed (rc=${prep.code}): ${(prep.stderr || prep.stdout).slice(0, 200)}`,
+      );
     }
     const plan = wanted.map((file) => ({ ...file, stagedPath: tempPathBeside(file.to) }));
     for (const file of plan) await io.writeAbs(file.stagedPath, file.data);
@@ -66,7 +70,9 @@ export function createLayerToolInstaller(files: () => readonly LayerInstallFile[
     const verify = await io.exec(`${commit} && ${probe}`, STEP_TIMEOUT_SEC);
     if (verify.code !== 0) {
       await io.exec(`rm -f ${plan.map((file) => shq(file.stagedPath)).join(" ")}`, STEP_TIMEOUT_SEC).catch(() => {});
-      throw new Error(`layer tool install: verification failed (rc=${verify.code}): ${verify.stderr.slice(0, 200)}`);
+      throw new Error(
+        `layer tool install: verification failed (rc=${verify.code}): ${(verify.stderr || verify.stdout).slice(0, 200)}`,
+      );
     }
   };
 }
