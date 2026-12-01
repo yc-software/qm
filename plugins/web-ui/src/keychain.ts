@@ -332,20 +332,24 @@ function detailTpl(item: KeychainItem): TemplateResult {
         </div>
         <div class="kc-detail-actions">
           ${
-            item.connectable && item.state === "reconnect"
+            item.connectable && (item.state === "reconnect" || item.state === "available")
               ? html`<button class="btn primary" type="button" @click=${() => void startConnector(item.id)}>
-                  Reconnect
+                  ${item.state === "available" ? "Connect" : "Reconnect"}
                 </button>`
               : nothing
           }
-          <button
-            class="btn danger"
-            type="button"
-            ?disabled=${operations.mutationInFlight}
-            @click=${() => removeItem(item)}
-          >
-            ${item.account ? "Disconnect" : "Delete"}
-          </button>
+          ${
+            item.state === "available"
+              ? nothing
+              : html`<button
+                  class="btn danger"
+                  type="button"
+                  ?disabled=${operations.mutationInFlight}
+                  @click=${() => removeItem(item)}
+                >
+                  ${item.account ? "Disconnect" : "Delete"}
+                </button>`
+          }
         </div>
       </header>
       ${notice ? noticeTpl() : nothing}
