@@ -354,12 +354,14 @@ test("git HTTP broker uses publicFetch and refuses private-network hosts before 
   const bad = ctx(
     "/v1/credentials/git/gitlab/acme/repo.git/info/refs?service=git-upload-pack",
     "GET",
-    gitDeps({ secret: "tok-newline\npart2" }, [], {
+    gitDeps({ secret: "tok-newline\npart2\n" }, [], {
       gitHttpFetch: undefined,
       auditLog: { record: (_t: unknown, e: { detail?: string }) => audited.push(e.detail ?? "") } as never,
     }),
   );
   await brokerGitHttp(bad);
   assert.equal(bad.res.statusCode, 502);
-  assert.doesNotMatch(audited[0] ?? "", /tok-newline|part2/);
+  assert.equal(audited.length, 1);
+  assert.match(audited[0]!, /redacted/);
+  assert.doesNotMatch(audited[0]!, /tok-newline|part2/);
 });

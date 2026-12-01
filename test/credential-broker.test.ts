@@ -716,11 +716,36 @@ test("realBrokerFetch uses publicFetch and refuses private addresses before conn
   const audited: string[] = [];
   const badSecret = await brokerCredentialCall(
     base({
-      reader: reader({ slug: "x-firehose", secret: "tok-newline\npart2", allowedPathPrefixes: ["/2/"] }),
+      reader: reader({
+        slug: "x-firehose",
+        secret: "tok-newline\npart2\n",
+        injection: { header: "X-Api-Key", scheme: "" },
+        allowedPathPrefixes: ["/2/"],
+      }),
       fetchImpl: realBrokerFetch,
       audit: (e) => audited.push(e.detail ?? ""),
     }),
   );
   assert.equal(badSecret.status, 502);
-  assert.doesNotMatch(audited[0] ?? "", /tok-newline|part2/);
+  assert.equal(audited.length, 1);
+  assert.match(audited[0]!, /redacted/);
+  assert.doesNotMatch(audited[0]!, /tok-newline|part2/);
+  const connAudited: string[] = [];
+  const badConn = await brokerConnectorCall({
+    claims: { ...claims([]), deployment: "d1" },
+    body: { connector: "api.example.com", method: "GET", url: "https://api.example.com/v1/data" },
+    loadApp: async () => ({
+      id: "d1",
+      createdBy: "U1",
+      ownerScopeId: personalScope("U1"),
+      connectors: ["api.example.com"],
+    }),
+    tokens: { connectorAccessToken: async () => "conn-part1\nconn-part2\n" } as never,
+    fetchImpl: realBrokerFetch,
+    audit: (e) => connAudited.push(e.detail ?? ""),
+  });
+  assert.equal(badConn.status, 502);
+  assert.equal(connAudited.length, 1);
+  assert.match(connAudited[0]!, /redacted/);
+  assert.doesNotMatch(connAudited[0]!, /conn-part1|conn-part2/);
 });

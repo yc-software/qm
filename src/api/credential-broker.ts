@@ -99,7 +99,9 @@ export const UPSTREAM_UNREACHABLE: BrokerResult = {
 };
 
 export function brokerAuditError(err: unknown, secret: string): string {
-  const mask = createExactSecretValueMasker([secret, JSON.stringify(secret).slice(1, -1)]);
+  const trimmed = secret.trim();
+  const variants = [secret, trimmed].flatMap((value) => (value ? [value, JSON.stringify(value).slice(1, -1)] : []));
+  const mask = createExactSecretValueMasker(variants);
   return redactSecrets(mask(errMessage(err)));
 }
 
