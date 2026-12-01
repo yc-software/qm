@@ -496,9 +496,12 @@ test("an app moved into a persona is managed by its writers and opens for its re
   const owner = { ownerScopeId: scopeId("personal", "U1"), createdBy: "U1" };
   const d = await deploy.deploy({ ...owner, entrypoint: "x", files: [], name: "ada-board" });
   const home = scopeId("persona", "P1");
-  const move = (who: string) =>
-    createControlService(app).shareArtifact({ type: "deploy", id: d.id, scope: home, move: true }, cap(who), approved);
+  const move = (who: string, id = d.id) =>
+    createControlService(app).shareArtifact({ type: "deploy", id, scope: home, move: true }, cap(who), approved);
+  const mine = { ownerScopeId: scopeId("personal", "U3"), createdBy: "U3", entrypoint: "x", files: [], name: "mine" };
+  const theirs = await deploy.deploy(mine);
   assert.equal((await move("U3")).ok, false);
+  assert.match(JSON.stringify(await move("U3", theirs.id)), /need write or owner access on that persona/);
   assert.ok((await move("U1")).ok);
   const after = (await deploy.getApp(d.id))!;
   assert.equal(after.ownerScopeId, home);
