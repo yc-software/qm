@@ -13,6 +13,7 @@ import { createToolKit } from "./agent-tools/kit.ts";
 import { computerTools, validateSandboxTool } from "./agent-tools/computer.ts";
 import { turnTools } from "./agent-tools/turn.ts";
 import { workspaceTools } from "./agent-tools/workspace.ts";
+import { codeTools } from "./agent-tools/code.ts";
 import { appFileTools } from "./agent-tools/app-files.ts";
 import { recallTools } from "./agent-tools/recall.ts";
 import { sessionTools } from "./agent-tools/sessions.ts";
@@ -81,6 +82,8 @@ export interface ToolContextRef {
   toolApprovalGate?: (tool: string, callKey?: string) => boolean;
   approvedToolCalls?: Map<string, string>;
   stoppedCalls?: Set<string>;
+  repoGuidesShown?: Set<string>;
+  repoCheckpoints?: Set<string>;
 }
 
 export interface AgentToolsOptions {
@@ -200,6 +203,7 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
       ...(controlTools ? { share: sharingTool("deploy") } : {}),
     }),
     ...(ref.current?.appFiles ? [resourceTool("app_files", appFileTools(kit))] : []),
+    ...(!delegateWork ? [resourceTool("code", codeTools(kit))] : []),
     memory,
     history,
     ...(!delegateWork ? [background] : []),

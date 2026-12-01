@@ -1711,7 +1711,7 @@ test("tool entries carry the call id + faithful model-facing result (WAL replay 
     emit: sink(emitted),
     scopeLabel: personalScope("U1"),
   };
-  const [execute, , read, , memory] = createAgentTools(ref);
+  const [execute, , read, , , memory] = createAgentTools(ref);
 
   await callWith(execute, "call-exec", { command: "echo hi", purpose: "Run test command" });
   await callWith(read, "call-read", { action: "read", path: "a.txt" });
