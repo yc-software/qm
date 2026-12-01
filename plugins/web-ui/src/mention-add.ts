@@ -57,11 +57,13 @@ export function createMentionAdds(chat: () => MentionChat, redraw: () => void): 
     known.clear();
     declined.clear();
   };
+  const followThread = () => {
+    if (chat().threadRef === thread) return;
+    thread = chat().threadRef;
+    forget();
+  };
   const room = (): ChatRoom | null => {
-    if (chat().threadRef !== thread) {
-      thread = chat().threadRef;
-      forget();
-    }
+    followThread();
     const found = chatRoom(chat().scopeId, redraw);
     return found && (!found.context || found.context.project) ? found : null;
   };
@@ -98,13 +100,14 @@ export function createMentionAdds(chat: () => MentionChat, redraw: () => void): 
     source,
     forget,
     pending(draft) {
-      const here = room();
-      if (!here || !known.size) return [];
+      followThread();
+      const here = known.size ? room() : null;
+      if (!here) return [];
       return mentionedOutsiders(draft, known, new Set(here.members.map((member) => member.principalId)), declined);
     },
     strip(people, busy) {
-      const here = room();
-      if (!here || !people.length) return nothing;
+      const here = people.length ? room() : null;
+      if (!here) return nothing;
       const project = here.context?.project;
       let tail = "This chat starts in a new shared project.";
       if (project) tail = `to ${project.name}. They'll see all of its chats.`;
