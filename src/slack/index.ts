@@ -238,7 +238,7 @@ export async function startSlackPlugin(
     ...(cfg.userCacheTtlMs ? { userCacheTtlMs: cfg.userCacheTtlMs } : {}),
   });
   const mirror = cfg.externalAccess
-    ? { pushSurfaceEvents: async () => {}, mirrorMessageEvent: async () => {} }
+    ? { mirrorMessageEvent: async () => {}, mirrorDeletionEvent: async () => {} }
     : createMirror({ account: ACCOUNT_LABEL, core, ids, directory, externalParticipantsEnabled });
   const historyRateLimitOptions = {
     managed: Boolean(cfg.installationId && cfg.sharedServiceUrl?.trim()),
@@ -438,7 +438,6 @@ export async function startSlackPlugin(
     ids,
     deduper,
     externalParticipantsEnabled,
-    externalAccess: !!cfg.externalAccess,
     ...(!cfg.externalAccess ? { inboxMessage } : {}),
     ...(allowActor ? { allowActor } : {}),
     ...(denyResponder ? { denyResponder } : {}),
@@ -573,7 +572,7 @@ export async function startSlackPlugin(
       .finally(() => contextRequestsInFlight.delete(r.id));
   };
   let unsubscribeContextRequests = (): void => {};
-  if (CORE_SINGLETON && !cfg.externalAccess) {
+  if (CORE_SINGLETON) {
     unsubscribeContextRequests = core.onContextRequest(serviceContextRequest);
     void core
       .pendingContextRequests()

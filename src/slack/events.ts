@@ -53,7 +53,6 @@ export function registerSlackEvents(
     ids: BotIdentity;
     deduper: ReturnType<typeof createDeduper>;
     externalParticipantsEnabled(): Promise<boolean>;
-    externalAccess?: boolean;
     allowActor?: (actor: ActorAssertion) => boolean;
     denyResponder?: DenyResponder;
     webUiPublicUrl?: string;
@@ -108,7 +107,11 @@ export function registerSlackEvents(
     }
   };
   const { dispatch, handleReactionEvent, botHasStakeInThread } = handler;
-  const { mirrorMessageEvent, pushSurfaceEvents } = mirror;
+  const { mirrorMessageEvent, mirrorDeletionEvent } = mirror;
+  const mirrorKind = (type: string): "dm" | "group" | "channel" => {
+    if (type === "im") return "dm";
+    return type === "mpim" ? "group" : "channel";
+  };
   const { syncForUnseenGroup, forceDirectorySync } = directory;
   const eventIdentity = async (
     client: any,
@@ -219,7 +222,9 @@ export function registerSlackEvents(
         });
       }
       if (m.subtype === "message_changed" && m.message?.subtype === "tombstone" && m.message.ts && m.channel) {
-        await pushSurfaceEvents([{ container: m.channel, ts: m.message.ts, deleted: true }]);
+        const type = m.channel_type;
+        if (type === "channel" || type === "group" || type === "mpim" || type === "im")
+          await mirrorDeletionEvent(client, { container: m.channel, ts: m.message.ts }, mirrorKind(type));
         return;
       }
       if (
@@ -258,15 +263,16 @@ export function registerSlackEvents(
         const prev = m.previous_message;
         const selfDelete = Boolean(prev && isOwnSlackMessage(prev, ids.botUserId, ids.ownBotId));
         if (m.channel && (type === "channel" || type === "group" || type === "mpim" || type === "im"))
-          await pushSurfaceEvents([
+          await mirrorDeletionEvent(
+            client,
             {
               container: m.channel,
               ts: m.deleted_ts,
-              deleted: true,
               ...(prev?.thread_ts && prev.thread_ts !== m.deleted_ts ? { sub: prev.thread_ts } : {}),
               ...(selfDelete ? { self: true } : {}),
             },
-          ]);
+            mirrorKind(type),
+          );
         return;
       }
       if (!shouldMirrorMessage(m)) return;
@@ -367,15 +373,12 @@ export function registerSlackEvents(
     const e = parseLifecycleEvent(event);
     if (deduper.seen(dedupeKey({ event_id: parseEventId(body), channel: e.channel, ts: e.eventTs }))) return;
     if (e.user === ids.botUserId) {
-      if (e.channel && deps.backfillHistory && !deps.externalAccess) {
+      if (e.channel && deps.backfillHistory) {
         const channel = e.channel;
         await (async () => {
           const allowed =
             (await deps.externalParticipantsEnabled()) ||
-            (await isAllInternalRoom(directory, client, channel, {
-              authz: "history-backfill",
-              requireComplete: true,
-            }));
+            (await isAllInternalRoom(directory, client, channel, { authz: "history-backfill" }));
           if (allowed) await deps.backfillHistory!(client, channel);
         })().catch(swallowAs("slack: backfill history on bot join", undefined));
       }

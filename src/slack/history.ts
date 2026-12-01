@@ -32,7 +32,7 @@ const MIRROR_CONTEXT_NOTE =
 export function createSlackHistoryReader(deps: {
   core: SlackCoreClient;
   ids: BotIdentity;
-  directory: Pick<Directory, "getChannelInfo" | "allInternalRosters">;
+  directory: Pick<Directory, "getChannelInfo" | "allInternalRosters" | "isAllInternalRoom">;
   externalParticipantsEnabled(): Promise<boolean>;
   externalAccess?: boolean;
   managed?: boolean;
@@ -114,29 +114,18 @@ export function createSlackHistoryReader(deps: {
     };
   }
 
-  const persistChecks = new Map<string, Promise<boolean>>();
   async function canPersistChannel(client: any, channel: string): Promise<boolean> {
-    if (deps.externalAccess) return false;
     if (await deps.externalParticipantsEnabled()) return true;
-    const inflight = persistChecks.get(channel);
-    if (inflight) return inflight;
-    const check = isAllInternalRoom(deps.directory, client, channel, {
-      authz: "history-mirror",
-      requireComplete: true,
-    })
-      .catch((error) => {
-        swallow("slack: history room gate", error);
-        return false;
-      })
-      .finally(() => {
-        persistChecks.delete(channel);
-      });
-    persistChecks.set(channel, check);
-    return check;
+    try {
+      return await isAllInternalRoom(deps.directory, client, channel, { authz: "history-mirror" });
+    } catch (error) {
+      swallow("slack: history room gate", error);
+      return false;
+    }
   }
 
   async function remember(channel: string, messages: SlackHistoryMessage[]): Promise<void> {
-    if (deps.externalAccess || !messages.length || !deps.core.rememberSurfaceHistory) return;
+    if (!messages.length || !deps.core.rememberSurfaceHistory) return;
     await deps.core
       .rememberSurfaceHistory(
         messages

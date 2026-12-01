@@ -75,6 +75,9 @@ describe("surface-context pulls", async () => {
       testConfig({
         dataDir: mkdtempSync(join(tmpdir(), "surface-context-")),
         signingSecret: SECRET,
+        externalSlackPolicies: {
+          partner: { companyDomains: ["a.co"], companyTeamIds: ["T1"], serviceCredentials: [] },
+        },
       }),
     );
     server = createServer(built.app, {
@@ -396,14 +399,17 @@ describe("surface-context pulls", async () => {
   });
 
   it("refuses directory-known externally shared channels before parking context or file requests", async () => {
-    for (const [p, b, actorId, err] of [
-      ["/v1/surface-context", { channel: "#partner-pub" }, "U1", "external_channel"],
-      ["/v1/surface-context", { channel: "C0EXTPUB1" }, "U1", "external_channel"],
-      ["/v1/surface-file", { channel: "C0EXTPUB1", ts: "1.0" }, "U1", "external_channel"],
-      ["/v1/surface-context", { channel: "C0EXTPRV1" }, "U1", "not_visible"],
-      ["/v1/surface-context", { channel: "C0EXTPRV1" }, "U-member", "external_channel"],
+    const extDest = { type: "slack", target: "D1", account: { id: "partner" } };
+    for (const [p, b, overrides, err] of [
+      ["/v1/surface-context", { channel: "#partner-pub" }, { actorId: "U1" }, "external_channel"],
+      ["/v1/surface-context", { channel: "C0EXTPUB1" }, { actorId: "U1" }, "external_channel"],
+      ["/v1/surface-file", { channel: "C0EXTPUB1", ts: "1.0" }, { actorId: "U1" }, "external_channel"],
+      ["/v1/surface-context", { channel: "C0EXTPRV1" }, { actorId: "U1" }, "not_visible"],
+      ["/v1/surface-context", { channel: "C0EXTPRV1" }, { actorId: "U-member" }, "external_channel"],
+      ["/v1/surface-context", {}, { destination: extDest }, "external_account"],
+      ["/v1/surface-file", { ts: "1.0" }, { destination: extDest }, "external_account"],
     ] as const) {
-      const res = await post(p, b, { "x-agent-capability": await cap({ actorId }) });
+      const res = await post(p, b, { "x-agent-capability": await cap(overrides) });
       assert.deepEqual([res.status, ((await res.json()) as any).error], [403, err]);
     }
     assert.deepEqual(((await (await signedGet(pendingPath())).json()) as any).requests, []);

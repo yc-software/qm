@@ -32,6 +32,13 @@ async function resolveSurfaceTarget(
 } | null> {
   const { res, app, capability } = ctx;
   const cap = capability!;
+  if (cap.destination?.account?.id && ctx.deps.externalSlackPolicies?.[cap.destination.account.id]) {
+    sendJson(res, 403, {
+      error: "external_account",
+      message: "surface context reads aren't available on external Slack accounts",
+    });
+    return null;
+  }
   if (typeof b.channel === "string" && b.channel.trim()) {
     const ref = b.channel.trim().replace(/^#/, "");
     if (/^[CG][A-Z0-9]{6,}$/.test(ref)) {

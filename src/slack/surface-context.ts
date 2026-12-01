@@ -46,6 +46,7 @@ export function createSurfaceContextFulfiller(deps: {
   const managed = deps.historyRateLimitOptions?.managed === true;
 
   async function fulfillLiveSearch(
+    client: any,
     query: string,
     count: number,
     post: (body: unknown) => Promise<void>,
@@ -60,12 +61,35 @@ export function createSurfaceContextFulfiller(deps: {
       const userClient = new WebClient(token, { ...clientOptions });
       const res = await userClient.search.messages({ query, count: Math.min(count, 100) });
       const matches = res.messages?.matches ?? [];
-      const shaped: RecentMessage[] = matches
+      const externalAllowed = await deps.externalParticipantsEnabled();
+      const kept = await Promise.all(
+        matches.map(async (m) => {
+          const ch = m?.channel;
+          if (!ch || isExternallyShared(ch)) return null;
+          if (!externalAllowed) {
+            if (ch.is_im && ch.user) {
+              const { actor, ok } = await directory.classifyUserCached(client, ch.user);
+              if (!ok || actor.isExternalGuest) return null;
+            } else if (!ch.id) {
+              return null;
+            } else if (
+              !(await isAllInternalRoom(directory, client, ch.id, { authz: "surface-context" }).catch(
+                swallowAs("slack: live search match room gate", false),
+              ))
+            ) {
+              return null;
+            }
+          }
+          return m;
+        }),
+      );
+      const shaped: RecentMessage[] = kept
+        .filter((m): m is NonNullable<typeof m> => m !== null)
         .map((m) => ({
-          ts: String(m?.ts ?? ""),
-          name: String(m?.username || m?.user || "someone"),
-          text: slackMessageContent(m ?? {}).text,
-          ...(m?.user ? { authorId: String(m.user) } : {}),
+          ts: String(m.ts ?? ""),
+          name: String(m.username || m.user || "someone"),
+          text: slackMessageContent(m).text,
+          ...(m.user ? { authorId: String(m.user) } : {}),
         }))
         .filter((m) => m.ts);
       await post(buildContextWindow(shaped, { count }));
@@ -204,16 +228,26 @@ export function createSurfaceContextFulfiller(deps: {
       );
     };
     try {
-      if (deps.externalAccess)
-        return post({ error: "surface context reads aren't available on external Slack accounts" });
       const q = r.query ?? {};
       if (q.syncDirectory) {
-        await directory.forceDirectorySync(client).catch(swallowAs("slack: on-demand directory sync", undefined));
+        if (!deps.externalAccess)
+          await directory.forceDirectorySync(client).catch(swallowAs("slack: on-demand directory sync", undefined));
         return await post({ messages: [] });
       }
+      if (deps.externalAccess)
+        return post({ error: "surface context reads aren't available on external Slack accounts" });
       if (q.openGroup) return await post(await openGroupDm(client, q.openGroup.participants ?? []));
       if (typeof q.searchAll === "string" && q.searchAll) {
+        if (typeof q.conversationTarget === "string" && q.conversationTarget) {
+          const { channel } = parseDeliveryTarget(q.conversationTarget);
+          const info = await directory.getChannelInfo(client, channel);
+          if (!info) return post({ error: "I can't see that channel" });
+          if (isExternallyShared(info)) return post({ error: "that channel is externally shared, so I won't read it" });
+          if (!(await isAllInternalRoom(directory, client, channel, { info, authz: "surface-context" })))
+            return post({ error: "that channel has external participants or guests, so I won't read it" });
+        }
         return fulfillLiveSearch(
+          client,
           q.searchAll,
           Math.max(1, Math.min(RECENT_THREAD_LIMIT, Number(q.count) || 100)),
           post,
@@ -240,7 +274,6 @@ export function createSurfaceContextFulfiller(deps: {
         !(await isAllInternalRoom(directory, client, channel, {
           ...(info ? { info } : {}),
           authz: "surface-context",
-          requireComplete: true,
         }))
       ) {
         return post({ error: "that channel has external participants or guests, so I won't read it" });

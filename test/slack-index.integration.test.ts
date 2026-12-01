@@ -1910,6 +1910,20 @@ test("bot join, thread stake, surface-context, and externalAccess gate external 
     await f.app.emitEvent("member_joined_channel", { channel: ch, user: "UBOT", event_ts: ch });
   const reply = { channel: "CG1", channel_type: "channel", user: "U1", text: "r", ts: "2.0", thread_ts: "1.0" };
   await f.app.emitMessage(reply);
+  await f.app.emitMessage({
+    channel: "CG1",
+    channel_type: "channel",
+    subtype: "message_deleted",
+    deleted_ts: "1.0",
+    ts: "2.1",
+  });
+  await f.app.emitMessage({
+    channel: "CX",
+    channel_type: "channel",
+    subtype: "message_changed",
+    ts: "2.2",
+    message: { subtype: "tombstone", ts: "1.0" },
+  });
   const qs = [
     { channelId: "CG1" },
     { channelId: "CG2", file: { ts: "1.0" } },
@@ -1918,9 +1932,12 @@ test("bot join, thread stake, surface-context, and externalAccess gate external 
   ];
   for (const [i, q] of qs.entries()) assert.match((await ask(f, `g${i}`, q)).error, /external participants or guests/);
   assert.deepEqual([f.core.remembered, f.core.ingests], [[], []]);
-  assert.equal((await ask(f, "ok", { channelId: "C1" })).result.messages.length, 1);
   f.client.membershipFailures.add("C1");
   assert.match((await ask(f, "err", { channelId: "C1" })).error, /missing conversations:read/);
+  f.client.membershipFailures.delete("C1");
+  const beforeC1 = f.client.membershipListings.get("C1") ?? 0;
+  assert.equal((await ask(f, "ok", { channelId: "C1" })).result.messages.length, 1);
+  assert.equal((f.client.membershipListings.get("C1") ?? 0) - beforeC1, 1);
   await f.stop();
   const on = await setup({ externalParticipants: true });
   assert.match((await ask(on, "ext", { channelId: "CX" })).error, /externally shared/);
@@ -1928,7 +1945,17 @@ test("bot join, thread stake, surface-context, and externalAccess gate external 
   await on.stop();
   const extCfg = { companyDomains: ["a.co"], companyTeamIds: ["T1"], serviceCredentials: [] };
   const ext = await setup({ externalAccess: extCfg });
-  assert.equal(ext.core.contextSubscriptions, 0);
+  assert.equal(ext.core.contextSubscriptions, 1);
+  assert.deepEqual((await ask(ext, "sync", { syncDirectory: true })).result, { messages: [] });
+  for (const [i, q] of [
+    { openGroup: { participants: ["U1", "U2"] } },
+    { searchAll: "hi" },
+    { channelId: "C1" },
+    { conversationTarget: "D1" },
+    { conversationTarget: "D1", file: { ts: "1.0" } },
+    { conversationTarget: "D1", fileIds: ["F1"] },
+  ].entries())
+    assert.match((await ask(ext, `e${i}`, q)).error, /external Slack accounts/);
   await ext.app.emitEvent("member_joined_channel", { channel: "C1", user: "UBOT", event_ts: "je" });
   const hi = { channel: "C1", channel_type: "channel", user: "U1", text: "<@UBOT> hi", ts: "2.0" };
   await ext.app.emitEvent("app_mention", hi);

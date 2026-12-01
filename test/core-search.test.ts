@@ -66,16 +66,19 @@ test("POST /v1/search derives principals from capability and shared scopes fail 
     [
       { channelId: "C1", name: "private", isPrivate: true },
       { channelId: "C-ALICE", name: "alice-only", isPrivate: true },
+      { channelId: "C-EXT", name: "partner-shared", isPrivate: false, isExternal: true },
     ],
     [
       ...principals.map((p) => ({ channelId: "C1", principalId: p.id })),
       { channelId: "C-ALICE", principalId: principals[0]!.id },
+      ...principals.map((p) => ({ channelId: "C-EXT", principalId: p.id })),
     ],
   );
   await built.app.ingestSurfaceEvents([
     { container: "C1", ts: "1", text: "pelican launch shared", kind: "channel" },
     { container: "C-ALICE", ts: "2", text: "pelican launch private", kind: "channel" },
     { container: "D-ALICE", ts: "3", text: "pelican launch dm", kind: "dm", members: [principals[0]!.id] },
+    { container: "C-EXT", ts: "4", text: "pelican launch external", kind: "channel" },
   ]);
   const [fileId, orgFileId] = ["0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"];
   for (const [id, ownerScopeId] of [

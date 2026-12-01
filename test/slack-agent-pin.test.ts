@@ -28,7 +28,7 @@ test("assistant events are acknowledged as no-ops and pane messages dispatch as 
       handleReactionEvent: async () => {},
       botHasStakeInThread: async () => false,
     } as unknown as TurnHandler,
-    mirror: { mirrorMessageEvent: async () => {}, pushSurfaceEvents: async () => {} } as any,
+    mirror: { mirrorMessageEvent: async () => {}, mirrorDeletionEvent: async () => {} } as any,
     directory: { syncForUnseenGroup: () => {}, forceDirectorySync: async () => {} } as any,
     ids: { botUserId: "UBOT", ownBotId: "BBOT" } as any,
     deduper: createDeduper(),
