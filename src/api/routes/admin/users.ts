@@ -3,15 +3,9 @@ import { gatewayActorId } from "../../../model/provider-endpoints.ts";
 import { mintSignedPayload } from "../../../auth/signed-token.ts";
 import { parseScopeId, scopeId as makeScopeId, type ScopeId } from "../../../types.ts";
 import { KeychainError } from "../../../credentials/keychain.ts";
-import { adminStatusFromGrants, AdminError } from "../../../admin/admin-service.ts";
+import { adminStatusFromGrants, AdminError, type AdminGrant } from "../../../admin/admin-service.ts";
 import { foldPrincipalId, personKey, samePerson } from "../../../directory/person.ts";
-import {
-  grantStanding,
-  isAdminRole,
-  isGrantRole,
-  type AdminRole,
-  type GrantRole,
-} from "../../../admin/admin-grant-store.ts";
+import { isAdminRole, isGrantRole, type AdminRole, type GrantRole } from "../../../admin/admin-grant-store.ts";
 import type { DirectoryMember } from "../../../directory/directory-store.ts";
 import { computeUsers } from "../../../admin/users.ts";
 import { INVITE_EMAIL_NOT_CONFIGURED, renderInviteEmail } from "../../../admin/invite-email.ts";
@@ -109,6 +103,16 @@ async function orgMember(ctx: ApiCtx, email: string, uninvited: boolean): Promis
   return participants.some((participant) => samePerson(participant.principalId, email));
 }
 
+function auditRevoked(ctx: ApiCtx, actorId: string, principalId: string, scope: ScopeId, revoked: AdminGrant[]): void {
+  for (const grant of revoked)
+    audit(ctx, {
+      principalId: actorId,
+      action: "grant.revoke",
+      resource: `${principalId}/${grant.role}`,
+      scopeLabel: scope,
+    });
+}
+
 export async function inviteExternalUser(ctx: ApiCtx): Promise<void> {
   return inviteUser(ctx, false);
 }
@@ -173,10 +177,11 @@ async function inviteUser(ctx: ApiCtx, teammate: boolean): Promise<void> {
     !teammate && existingGrant.role && (role === "member" || (ownsGrant && existingGrant.role !== role))
       ? existingGrant.role
       : null;
+  let revoked: AdminGrant[] = [];
   try {
     if (createRole)
       await deps.admin.createGrant(tenantOf(ctx), actor, { principalId: email, role: createRole, scopeId: scope });
-    if (revokeRole) await deps.admin.revokeGrant(tenantOf(ctx), actor, email, scope, revokeRole);
+    if (revokeRole) revoked = await deps.admin.revokeGrant(tenantOf(ctx), actor, email, scope, revokeRole);
   } catch (e) {
     return grantError(res, "grant_failed", e);
   }
@@ -187,13 +192,7 @@ async function inviteUser(ctx: ApiCtx, teammate: boolean): Promise<void> {
       resource: `${email}/${createRole}`,
       scopeLabel: scope,
     });
-  if (revokeRole)
-    audit(ctx, {
-      principalId: actor.id,
-      action: "grant.revoke",
-      resource: `${email}/${revokeRole}`,
-      scopeLabel: scope,
-    });
+  auditRevoked(ctx, actor.id, email, scope, revoked);
   const created = existing === undefined;
   const readmitted = existing !== undefined && !externalMemberActive(existing, now);
   const sendInvite = teammate || created || readmitted || b.resendInvite === true;
@@ -286,16 +285,16 @@ export async function revokeExternalUser(ctx: ApiCtx): Promise<void> {
   if (holdsGrant && !ownsGrant) return sendJson(res, 409, { error: "conflict", message: HOLDS_OWN_GRANT });
   if (holdsGrant && existingGrant.role) {
     try {
-      await deps.admin.revokeGrant(tenantOf(ctx), actor, existing.email, scope, existingGrant.role);
+      auditRevoked(
+        ctx,
+        actor.id,
+        existing.email,
+        scope,
+        await deps.admin.revokeGrant(tenantOf(ctx), actor, existing.email, scope, existingGrant.role),
+      );
     } catch (e) {
       return grantError(res, "revoke_failed", e);
     }
-    audit(ctx, {
-      principalId: actor.id,
-      action: "grant.revoke",
-      resource: `${existing.email}/${existingGrant.role}`,
-      scopeLabel: scope,
-    });
   }
   const now = Date.now();
   const tombstone: ExternalMember = {
@@ -574,13 +573,13 @@ export async function revokeAdminGrant(ctx: ApiCtx): Promise<void> {
     });
   }
   try {
-    await deps.admin.revokeGrant(tenantOf(ctx), actor, principalId, scope, grantStanding(role));
-    audit(ctx, {
-      principalId: actor.id,
-      action: "grant.revoke",
-      resource: `${principalId}/${role}`,
-      scopeLabel: scope,
-    });
+    auditRevoked(
+      ctx,
+      actor.id,
+      principalId,
+      scope,
+      await deps.admin.revokeGrant(tenantOf(ctx), actor, principalId, scope, role),
+    );
     return sendJson(res, 200, { ok: true });
   } catch (e) {
     if (e instanceof AdminError) return sendJson(res, e.status, { error: "revoke_failed", message: e.message });

@@ -88,20 +88,26 @@ test("a developer reads one scope's sessions only for an hour after an audited u
       [403, "grant_failed"],
     );
 
-    const token = await mintCapabilityToken(
-      {
-        actorId: "dev-dana",
-        aud: CONTROL_PLANE_AUD,
-        scopeId: scopeId("personal", "dev-dana"),
-        exp: Date.now() + 60_000,
-        ...liveRunClaims("dev-dana"),
-        sessionId: "dm:live",
-      },
-      SECRET,
-    );
+    const agent = async (actorId: string) => ({
+      "content-type": "application/json",
+      "x-agent-capability": await mintCapabilityToken(
+        {
+          actorId,
+          aud: CONTROL_PLANE_AUD,
+          scopeId: scopeId("personal", actorId),
+          exp: Date.now() + 60_000,
+          ...liveRunClaims(actorId),
+          sessionId: "dm:live",
+        },
+        SECRET,
+      ),
+    });
+    const lists = async (actorId: string) =>
+      (await (await fetch(`${base}/v1/apis?q=unlock`, { headers: await agent(actorId) })).text()).includes("/unlocks");
+    assert.deepEqual([await lists("dev-dana"), await lists("owner-pat")], [true, false]);
     const viaAgent = await fetch(`${base}/v1/admin/unlocks`, {
       method: "POST",
-      headers: { "x-agent-capability": token, "content-type": "application/json" },
+      headers: await agent("dev-dana"),
       body: JSON.stringify({ scope: BOB, reason: "stuck cron" }),
     });
     assert.deepEqual(
@@ -138,11 +144,19 @@ test("a developer reads one scope's sessions only for an hour after an audited u
     });
     assert.deepEqual(await dana("GET", "/v1/admin/sessions?scope=personal:carol"), [403, "locked"]);
 
-    assert.deepEqual(
-      await call("DELETE", `/v1/admin/grants/dev-dana?scope=${encodeURIComponent(ORG)}&role=owner`, "admin-alice"),
-      [200, undefined],
-    );
+    const revoke = (who: string, role: string) =>
+      call("DELETE", `/v1/admin/grants/${who}?scope=${encodeURIComponent(ORG)}&role=${role}`, "admin-alice");
+    assert.deepEqual(await revoke("owner-pat", "developer"), [200, undefined]);
+    assert.deepEqual(await call("GET", "/v1/admin/users", "owner-pat"), [200, undefined]);
+    assert.deepEqual(await revoke("dev-dana", "owner"), [200, undefined]);
     assert.deepEqual(await dana("GET", `/v1/admin/sessions?scope=${BOB}`), [403, "forbidden"]);
+    const revokes = await fetch(`${base}/v1/admin/audit?scope=${encodeURIComponent(ORG)}&action=grant.revoke`, {
+      headers: { "x-admin-actor": "admin-alice@default-org" },
+    });
+    assert.deepEqual(
+      ((await revokes.json()) as { events: Array<{ resource: string }> }).events.map((e) => e.resource),
+      ["dev-dana/developer"],
+    );
   } finally {
     await new Promise<void>((r) => server.close(() => r()));
   }

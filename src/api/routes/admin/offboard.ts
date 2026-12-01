@@ -134,7 +134,7 @@ async function plan(
           actor,
           grant.principalId,
           grant.scopeId,
-          grantStanding(grant.role),
+          grant.role,
           actor.system ? { system: true } : undefined,
         ),
     );

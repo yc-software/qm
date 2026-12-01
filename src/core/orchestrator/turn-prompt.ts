@@ -78,6 +78,9 @@ export async function appendTurnGuidance(turn: {
         ? ', and for plain "remember this org-wide" requests the lighter path is `"scope":"org"` on the memory self-API (memory skill)'
         : "") +
       ". Confirm before any mutation, and say exactly what you changed. Owners cannot read other people's private content (sessions, transcripts, personal memory, files, logs, keychain, sandboxes, or impersonation) — those require org_admin. Role changes and teammate invitations are portal-only.";
+    if (conversation.audience.some((p) => adminStatusFromGrants(adminGrants, p.id).developer))
+      systemPrompt +=
+        " One exception: a sender who is also a developer can open one person's or one conversation's sessions for an hour with an audited unlock they approve (`GET /v1/apis?q=unlock`).";
   } else if (hasOrgAdmin) {
     systemPrompt +=
       "\n\n## Acting for an org admin\n" +
@@ -128,7 +131,7 @@ export async function appendTurnGuidance(turn: {
   if (actorAdminRole === "owner")
     turnEvents.push(
       adminStatusFromGrants(adminGrants, input.actor.id).developer
-        ? "The sender is an org owner and a developer. With your API token, POST /v1/admin/unlocks {scope, reason} asks them to approve opening one person's or conversation's sessions for an hour, recorded in the audit log; then GET /v1/admin/sessions?scope= and /v1/admin/sessions/:id?scope= read them."
+        ? "The sender is an org owner and a developer."
         : "The sender is an org owner.",
     );
   else if (actorIsOrgAdmin) turnEvents.push("The sender is an org admin.");

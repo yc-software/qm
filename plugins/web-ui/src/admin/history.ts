@@ -15,7 +15,9 @@ const PAGE_SIZE = 50;
 let scopes: Row[] | null = null;
 
 export const loadScopes = (page: AdminPage) =>
-  scopes ? null : page.api("GET", "/api/scopes").then((r) => (scopes = r.ok ? r.data?.scopes || [] : null));
+  scopes || !page.fullAdmin
+    ? null
+    : page.api("GET", "/api/scopes").then((r) => (scopes = r.ok ? r.data?.scopes || [] : null));
 
 const scopeKind = (id: string) => String(id || "").split(":")[0] || "scope";
 
@@ -141,8 +143,8 @@ export async function mount(page: AdminPage) {
             ariaLabel: "Filter by scope",
             value: orgWide ? page.orgScope : page.scope,
             onChange: (next) => page.go(list({ scope: scopeKind(next) === "org" ? null : next, cron: null })),
-            options: html`<option value=${page.orgScope} ?selected=${orgWide}>All scopes</option>
-              ${options.map(
+            options: html`${page.fullAdmin ? html`<option value=${page.orgScope} ?selected=${orgWide}>All scopes</option>` : nothing}
+            ${options.map(
                 (row) =>
                   html`<option value=${row.scopeId} ?selected=${row.scopeId === page.scope}>
                     ${shortName(row.scopeId)}

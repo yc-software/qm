@@ -172,6 +172,10 @@ test("a developer reaches a person's sessions from Users and unlocks them with a
   form.dispatchEvent(new page.window.Event("submit", { cancelable: true }));
   await page.settle();
   assert.deepEqual(unlocked, { scope: SCOPE, reason: "stuck cron" });
+  assert.deepEqual(
+    [...page.document.querySelectorAll("select option")].map((option) => option.textContent!.trim()),
+    ["Alice"],
+  );
   assert.equal(
     page.document.querySelector(".dense-row")!.getAttribute("href"),
     "/settings/history/s/s1?scope=" + encodeURIComponent(SCOPE),

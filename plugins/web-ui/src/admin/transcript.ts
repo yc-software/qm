@@ -111,7 +111,11 @@ function unit(u: Row, session: Row) {
 export async function mount(page: AdminPage) {
   const id = page.session!;
   const limit = Number(page.params.get("limit")) || PAGE_SIZE;
-  const back = pageHeader({ back: { label: "Conversations", href: page.href("history") }, title: "Conversation" });
+  const within = page.scope.startsWith("org:") ? null : page.scope;
+  const back = pageHeader({
+    back: { label: "Conversations", href: page.href("history", { scope: within }) },
+    title: "Conversation",
+  });
   render(
     html`${back}
       <div class="detail">Loading…</div>`,
@@ -120,7 +124,7 @@ export async function mount(page: AdminPage) {
   const query = "scope=" + encodeURIComponent(page.scope);
   const [result, errors] = await Promise.all([
     page.api("GET", "/api/sessions/" + encodeURIComponent(id) + "?" + query + "&limit=" + limit),
-    page.api("GET", "/api/errors?" + query + "&sessionId=" + encodeURIComponent(id)),
+    page.fullAdmin ? page.api("GET", "/api/errors?" + query + "&sessionId=" + encodeURIComponent(id)) : null,
     loadScopes(page),
   ]);
   if (!page.current()) return;
@@ -139,9 +143,9 @@ export async function mount(page: AdminPage) {
   const data = result.data;
   const session = { ...data.session, origin: data.hasMore ? null : data.origin };
   session.first = (data.items || []).find(isUserMessage);
-  const scope = page.scope.startsWith("org:") ? session.scopeId || page.scope : page.scope;
+  const scope = within ?? (session.scopeId || page.scope);
   const list = units(data);
-  const errorRows: Row[] = errors.ok ? errors.data?.errors || [] : [];
+  const errorRows: Row[] = errors?.ok ? errors.data?.errors || [] : [];
   render(
     html`${pageHeader({
         back: {
@@ -176,7 +180,7 @@ export async function mount(page: AdminPage) {
         ${
           list.length
             ? html`<div class="transcript-stream">
-                ${data.hasMore ? html`<a class="load-earlier more" href=${page.href("history", { limit: limit * 4 }, "/s/" + encodeURIComponent(id))}>Load earlier messages</a>` : nothing}
+                ${data.hasMore ? html`<a class="load-earlier more" href=${page.href("history", { scope: within, limit: limit * 4 }, "/s/" + encodeURIComponent(id))}>Load earlier messages</a>` : nothing}
                 ${list.map((u) => unit(u, session))}
               </div>`
             : html`<p class="empty">No entries.</p>`

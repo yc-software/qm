@@ -4,9 +4,7 @@ import { formatMessageTime } from "../message-time.ts";
 import type { AdminPage } from "./sections.ts";
 import { pageHeader, table, card, badge, subline, matches } from "./shared.ts";
 import { keychain } from "./keychain.ts";
-import { detail, labelRole, userHref } from "./user-detail.ts";
-
-const grantOf = (admin: any) => (admin?.developer ? "developer" : admin?.role);
+import { detail, grantOf, labelRole, userHref } from "./user-detail.ts";
 
 const failure = (r: any, fallback: string) =>
   r.status === 403 ? "You don't administer this scope." : r.data?.message || `${fallback} (${r.status}).`;
@@ -134,7 +132,8 @@ function users(page: AdminPage, initial: any) {
     const developers = (data.grants || []).filter((g: any) => g.role === "developer").length;
     const makeLabel = page.fullAdmin ? "Make admin" : "Make owner";
     const lastGovernor = (u: any) =>
-      (u.admin?.role === "org_admin" && admins <= 1) || (u.admin?.role === "owner" && admins === 0 && owners <= 1);
+      (u.admin?.role === "org_admin" && admins <= 1) ||
+      (u.admin?.role === "owner" && admins === 0 && owners + developers <= 1);
     const lastGovernorTitle = (u: any) => {
       if (!lastGovernor(u)) return "";
       return u.admin?.role === "owner" ? "The last owner cannot be revoked." : "The last admin cannot be revoked.";

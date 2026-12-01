@@ -76,9 +76,9 @@ export interface AdminService {
     actor: Principal,
     principalId: string,
     scope: ScopeId,
-    role: AdminRole,
+    role: GrantRole,
     opts?: { system?: true },
-  ): Promise<void>;
+  ): Promise<AdminGrant[]>;
 }
 
 export function parseAdminGrants(raw: string | undefined, orgId: string): AdminGrant[] | undefined {
@@ -214,11 +214,14 @@ export function createAdminService(grants: AdminGrantStore, opts: AdminServiceOp
     async revokeGrant(tenant, actor, principalId, scope, role, opts) {
       const list = await grants.list(tenant);
       const matched = list.filter(
-        (g) => samePerson(g.principalId, principalId) && g.scopeId === scope && grantStanding(g.role) === role,
+        (g) =>
+          samePerson(g.principalId, principalId) &&
+          g.scopeId === scope &&
+          (g.role === role || grantStanding(g.role) === role),
       );
       if (opts?.system) {
         for (const g of matched) await grants.revoke(tenant, g.principalId, scope, g.role);
-        return;
+        return matched;
       }
       const actorRole = adminStatusFromGrants(list, actor.id).role;
       if (!actorRole) {
@@ -233,7 +236,7 @@ export function createAdminService(grants: AdminGrantStore, opts: AdminServiceOp
       if (role === "org_admin" && matched.length > 0 && distinctOrgAdmins.size <= 1) {
         throw new AdminError(400, "cannot revoke the last org admin");
       }
-      if (role === "owner" && matched.length > 0 && distinctOrgAdmins.size === 0) {
+      if (role !== "org_admin" && matched.length > 0 && distinctOrgAdmins.size === 0) {
         const distinctOwners = new Set(
           list.filter((g) => grantStanding(g.role) === "owner").map((g) => personKey(g.principalId)),
         );
@@ -242,6 +245,7 @@ export function createAdminService(grants: AdminGrantStore, opts: AdminServiceOp
         }
       }
       for (const g of matched) await grants.revoke(tenant, g.principalId, scope, g.role);
+      return matched;
     },
   };
 }
