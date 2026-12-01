@@ -537,8 +537,11 @@ function grantLabel(grant: PersonaGrant): string {
   return grant.label ?? granteeLabel(grant.scopeId);
 }
 
-const FLAG_OFF_NOTE =
-  "Can't use bots until an admin turns on the Bots feature flag for them in Admin → Customize → Feature flags.";
+const ROLE_HINTS: Record<PersonaRole, string> = {
+  owner: "Manage access and credentials",
+  write: "Change instructions and skills",
+  read: "Chat with it",
+};
 
 function accessRowTpl(persona: PersonaDetail, grant: PersonaGrant, lastOwner: boolean): TemplateResult {
   const label = grantLabel(grant);
@@ -550,9 +553,7 @@ function accessRowTpl(persona: PersonaDetail, grant: PersonaGrant, lastOwner: bo
         ? html`<span class="project-member-avatar" aria-hidden="true">${icon(Building2, 16)}</span>`
         : avatarTpl({ key: grant.scopeId, name: avatarName })
     }
-    <span class="permission-person-label" dir="auto"
-      >${label}${grant.personasEnabled || !grant.scopeId.startsWith("personal:") ? nothing : html`<small>${FLAG_OFF_NOTE}</small>`}</span
-    >
+    <span class="permission-person-label" dir="auto">${label}</span>
     ${
       editable
         ? html`<fieldset class="permission-control" ?disabled=${busyId !== null}>
@@ -560,7 +561,7 @@ function accessRowTpl(persona: PersonaDetail, grant: PersonaGrant, lastOwner: bo
               value: grant.role,
               ariaLabel: `Access for ${label}`,
               options: [
-                ...ROLE_ORDER.map((role) => ({ value: role, label: ROLE_LABELS[role] })),
+                ...ROLE_ORDER.map((role) => ({ value: role, label: ROLE_LABELS[role], description: ROLE_HINTS[role] })),
                 { value: "none", label: "Remove access" },
               ],
               onSelect: (value) => void changeRole(persona, grant, value),
@@ -715,7 +716,7 @@ function channelsSection(persona: PersonaDetail): TemplateResult {
     "Channels and groups",
     owner ? rowAction("Add channel", Plus, () => void openChannelPicker(persona)) : nothing,
     list,
-    `People in these channels and groups can ask QM to use ${persona.name} in a thread there; they can't edit ${persona.name}. Pin it in one to make every conversation there ${persona.name}; in Slack it posts under its name and icon. Pinned channels and groups share one memory: what QM remembers in one, it recalls wherever ${persona.name} is used.`,
+    `Members can use ${persona.name} here. Pin it to make it the default.`,
   );
 }
 
@@ -730,7 +731,7 @@ function accessSection(persona: PersonaDetail): TemplateResult {
       ${people.map((grant) => accessRowTpl(persona, grant, owners.length === 1 && grant.role === "owner"))}
     </div>`,
     owner
-      ? "Owners manage access and credentials, editors change its instructions and skills, and everyone else can chat with it."
+      ? undefined
       : `Only owners can change who has access: ask ${new Intl.ListFormat("en", { type: "disjunction" }).format(owners.map(grantLabel))}.`,
   );
 }

@@ -1357,3 +1357,9 @@ textarea.bot-inline-instructions:focus {
     opacity: 1;
   }
 }
+.menu-option-desc {
+  display: block;
+  margin-top: 1px;
+  color: var(--muted-foreground);
+  font-size: var(--font-12);
+}
