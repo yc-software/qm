@@ -324,5 +324,8 @@ describe("agent files self-API", async () => {
     assert.deepEqual(await listIds(personaTok), [personaFile]);
     assert.equal((await get(`/v1/files/${personaFile}/content`, personaTok)).status, 200);
     assert.equal((await get(`/v1/files/${mineId}`, personaTok)).status, 404);
+    const sysChTok = await capFor(`system:${room}`, rb);
+    assert.deepEqual(await listIds(sysChTok), [owned, granted, orgGranted].sort());
+    assert.equal((await get(`/v1/files/${mineId}`, sysChTok)).status, 404);
   });
 });

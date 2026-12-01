@@ -415,14 +415,15 @@ describe("agent conversations self-API", async () => {
         text: threadRef,
         ...(origin ? { origin } : {}),
       });
-    const [rA, rB, rWeb, otherId, rFire] = await Promise.all([
+    const [rA, rB, rWeb, rWebChild, otherId, rFire] = await Promise.all([
       ch("C-CONV", "ch:C-CONV:1").then((r) => r.sessionId!),
       ch("C-CONV", "ch:C-CONV:2").then((r) => r.sessionId!),
       ch("C-CONV", "web:U1:priv-ch", "web").then((r) => r.sessionId!),
+      ch("C-CONV", "agent:main:subagent:priv-ch", "web").then((r) => r.sessionId!),
       ch("C-CONV-OTHER", "ch:C-CONV-OTHER:1").then((r) => r.sessionId!),
       ch("C-CONV", "cron:conv:1", "cron", { kind: "automation" }).then((r) => r.sessionId!),
     ]);
-    const targets = [rA, rB, rWeb, rFire, mineId, otherId];
+    const targets = [rA, rB, rWeb, rWebChild, rFire, mineId, otherId];
     const guest = [
       { id: "U1", type: "internal" },
       { id: "G1", type: "guest" },

@@ -39,6 +39,7 @@ function claimsOf(ctx: ApiCtx): CapabilityClaims | null {
     ? {
         actorId: person.p,
         scopeId: scopeId("personal", person.p),
+        audienceScopeId: scopeId("personal", person.p),
         exp: person.exp,
         internalAudience: true,
         personAuthority: true,

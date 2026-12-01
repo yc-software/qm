@@ -16,7 +16,7 @@ import type {
   TurnResult,
 } from "../types.ts";
 import { orgId as orgIdOf } from "../config.ts";
-import { isManageableCreationScope, parseScopeId, scopeId, personalScope } from "../types.ts";
+import { actsAsScope, isManageableCreationScope, parseScopeId, scopeId, personalScope } from "../types.ts";
 import { type ListOwnedOptions } from "../files/file-artifact-store.ts";
 import { isTerminal, RUN_WAIT_FALLBACK_MS, type Run, type SessionWatch } from "../runs/run-store.ts";
 import type {
@@ -363,12 +363,16 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   }
 
   function isPrivateWebRoomSession(
-    session: Pick<Session, "id" | "scopeId" | "threadRef">,
+    session: Pick<Session, "id" | "scopeId" | "threadRef" | "surface">,
     viewer: SessionViewer,
     audience: { inOwnPrivate: boolean },
   ): boolean {
     if (audience.inOwnPrivate || !("scopeId" in viewer)) return false;
-    if (!session.threadRef.startsWith("web:") || session.id === viewer.sessionId) return false;
+    if (
+      (!session.threadRef.startsWith("web:") && session.surface !== "web" && session.surface !== "swarm") ||
+      session.id === viewer.sessionId
+    )
+      return false;
     const { kind, ref } = parseScopeId(session.scopeId);
     return !(kind === "group" && projectIdFromGroupRef(ref) !== null);
   }
@@ -733,6 +737,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     if (
       (kind === "channel" &&
         !(
+          actsAsScope(claims.actorId, claims.scopeId) ||
           attestedBot ||
           (capabilityMembership ?? (await principalCanAccessCurrentScope(claims.actorId, claims.scopeId)))
         )) ||
