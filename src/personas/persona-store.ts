@@ -78,7 +78,7 @@ export interface PersonaStore {
   remove(id: string): Promise<boolean>;
   access(id: string): Promise<PersonaAccess[]>;
   replaceAccess(id: string, access: ReadonlyArray<PersonaAccessEntry>, by: string): Promise<void>;
-  pinnedIn(channel: ScopeId): Promise<string | null>;
+  pinnedIn(scopes: readonly ScopeId[]): Promise<Map<ScopeId, string>>;
   sharedGrantees(tenant: Tenant, id?: string): Promise<ScopeId[]>;
   roles(grantees: readonly ScopeId[], id?: string): Promise<Map<string, PersonaRole>>;
   listFor(grantees: readonly ScopeId[]): Promise<Array<Persona & { role: PersonaRole }>>;
@@ -259,9 +259,13 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
             });
       });
     },
-    async pinnedIn(channel) {
-      const rows = await q("SELECT persona_id FROM persona_access WHERE grantee_scope_id = $1 AND pinned", [channel]);
-      return (rows[0]?.persona_id as string | undefined) ?? null;
+    async pinnedIn(scopes) {
+      if (!scopes.length) return new Map();
+      const rows = await q(
+        "SELECT grantee_scope_id, persona_id FROM persona_access WHERE grantee_scope_id = ANY($1) AND pinned",
+        [[...new Set(scopes)]],
+      );
+      return new Map(rows.map((r) => [r.grantee_scope_id as ScopeId, r.persona_id as string]));
     },
     async sharedGrantees(tenant, id) {
       const rows = await pg.forTenant(tenant).q(

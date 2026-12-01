@@ -1,30 +1,30 @@
 import { html, nothing, svg, type TemplateResult } from "lit";
 import type { CoreSession, ProjectIcon } from "./core-bridge";
 import { cronNextFire, formatCronDateTime } from "./cron-format";
+import type { CronView } from "./crons";
 import { projectIconTpl, projectIconUrl } from "./project-icon";
 import { activityOf } from "./session-list";
 import { relTime, sheenLabel, workingWave } from "./ui";
 
-export interface BotCron {
-  id: string;
-  title?: string;
-  action?: string;
-  message?: string;
-  schedule: { everyMs?: number; firstFireAt?: number; cron?: string; timezone?: string };
-  enabled: boolean;
-  createdAt?: number;
-  nextFireAt?: number;
-  lastFiredAt?: number;
-  lastFireNote?: { text: string; at: number; by?: string } | null;
-  runningSince?: number;
-}
+export type BotCron = Pick<
+  CronView,
+  | "id"
+  | "title"
+  | "action"
+  | "message"
+  | "schedule"
+  | "enabled"
+  | "createdAt"
+  | "nextFireAt"
+  | "lastFiredAt"
+  | "lastFireNote"
+>;
 
 export type BotState = "working" | "waiting" | "scheduled" | "resting";
 
 export interface BotStatus {
   state: BotState;
   working: CoreSession[];
-  running: Array<{ cron: BotCron; since: number }>;
   waiting: CoreSession[];
   recent: CoreSession[];
   upcoming: Array<{ cron: BotCron; at: number }>;
@@ -52,7 +52,7 @@ export function botStatus(
   const recent = mine.filter((s) => !s.working).sort((a, b) => activityOf(b) - activityOf(a));
   const upcoming = crons
     .flatMap((cron) => {
-      const at = cronNextFire({ ...cron, createdAt: cron.createdAt ?? 0 });
+      const at = cronNextFire(cron);
       return at === null ? [] : [{ cron, at }];
     })
     .sort((a, b) => a.at - b.at);
@@ -60,13 +60,12 @@ export function botStatus(
     crons
       .flatMap((cron) => (cron.lastFireNote?.text.trim() ? [{ ...cron.lastFireNote, cron }] : []))
       .sort((a, b) => b.at - a.at)[0] ?? null;
-  const running = crons.flatMap((cron) => (cron.runningSince ? [{ cron, since: cron.runningSince }] : []));
   const last = Math.max(0, ...mine.map(activityOf), ...crons.map((cron) => cron.lastFiredAt ?? 0));
   let state: BotState = "resting";
-  if (working.length || running.length) state = "working";
+  if (working.length) state = "working";
   else if (waiting.length) state = "waiting";
   else if (upcoming.length) state = "scheduled";
-  return { state, working, running, waiting, recent, upcoming, note, lastActiveAt: last || null };
+  return { state, working, waiting, recent, upcoming, note, lastActiveAt: last || null };
 }
 
 export function compareBotStatus(a: BotStatus, b: BotStatus): number {
@@ -98,13 +97,10 @@ export function botStatusText(
   now = Date.now(),
 ): BotStatusText {
   if (status.state === "working") {
-    const jobs = [
-      ...status.working.map((session) => ({
-        title: titleOf(session),
-        since: session.workingSince ?? activityOf(session),
-      })),
-      ...status.running.map(({ cron, since }) => ({ title: cronTitleOf(cron), since })),
-    ];
+    const jobs = status.working.map((session) => ({
+      title: titleOf(session),
+      since: session.workingSince ?? activityOf(session),
+    }));
     const many = jobs.length > 1;
     return {
       lead: many ? `Working on ${jobs.length} things` : "Working on",

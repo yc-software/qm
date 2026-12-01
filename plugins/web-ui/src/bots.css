@@ -2,10 +2,10 @@
   --bot-state-color: var(--working-dot, #2f81f7);
 }
 :where(.bot-avatar, .bot-row, .bot-roster-item, .bot-status, .bot-chat-row)[data-state="waiting"] {
-  --bot-state-color: oklch(0.74 0.16 70);
+  --bot-state-color: var(--awaiting-dot, var(--warning));
 }
 :where(.bot-avatar, .bot-row, .bot-roster-item, .bot-status, .bot-chat-row)[data-state="scheduled"] {
-  --bot-state-color: oklch(0.68 0.17 150);
+  --bot-state-color: var(--success);
 }
 :where(.bot-avatar, .bot-row, .bot-roster-item, .bot-status, .bot-chat-row)[data-state="resting"] {
   --bot-state-color: color-mix(in srgb, var(--muted-foreground) 55%, var(--background));

@@ -8,7 +8,7 @@ import type { ProjectIcon } from "../../projects/project-store.ts";
 import type { Cron } from "../../triggers/types.ts";
 import { isOwnScopeBotWork } from "../../resolution/context-filter.ts";
 import { sessionVisibleTo } from "../../sessions/session-rows.ts";
-import { scopeId } from "../../types.ts";
+import { parseScopeId, scopeId } from "../../types.ts";
 import { actionApproved } from "../action-approval.ts";
 
 function principalOf(ctx: ApiCtx, from: "query" | "body"): string | null {
@@ -50,16 +50,8 @@ async function listPersonas(ctx: ApiCtx): Promise<void> {
   if (!personas || !principalId) return;
   const result = await personas.list(principalId);
   if (result.status !== "ok") return respond(ctx, result, "personas");
-  const crons = await viewerCrons(ctx, principalId);
-  const value = await Promise.all(
-    result.value.map(async (persona) => {
-      const detail = await personas.detail(principalId, persona.id);
-      const pinned = new Set(
-        detail.status === "ok" ? detail.value.access.filter((grant) => grant.pinned).map((grant) => grant.scopeId) : [],
-      );
-      return { ...persona, crons: await personaCrons(ctx, crons, persona.id, pinned) };
-    }),
-  );
+  const crons = await cronsByPersona(ctx, personas, principalId);
+  const value = result.value.map((persona) => ({ ...persona, crons: crons.get(persona.id) ?? [] }));
   respond(ctx, { status: "ok", value }, "personas");
 }
 
@@ -78,46 +70,50 @@ async function getPersona(ctx: ApiCtx): Promise<void> {
     .filter((skill) => skill.scopeId === home)
     .map((skill) => ({ id: skill.id, name: skill.manifest.name, description: skill.manifest.description }))
     .sort((a, b) => a.name.localeCompare(b.name));
-  const pinned = new Set(result.value.access.filter((grant) => grant.pinned).map((grant) => grant.scopeId));
-  const crons = await personaCrons(ctx, await viewerCrons(ctx, principalId), result.value.id, pinned);
+  const crons = (await cronsByPersona(ctx, personas, principalId)).get(result.value.id) ?? [];
   respond(ctx, { status: "ok", value: { ...result.value, access, skills, crons } }, "persona");
 }
 
-async function viewerCrons(ctx: ApiCtx, principalId: string): Promise<Cron[]> {
+async function cronsByPersona(
+  ctx: ApiCtx,
+  personas: NonNullable<ApiCtx["app"]["personas"]>,
+  principalId: string,
+): Promise<Map<string, PersonaCron[]>> {
   const { owned, visible } = await ctx.app.listCronsForViewer(principalId);
-  return [...new Map([...owned, ...visible].map((c) => [c.id, c])).values()].filter((c) => !c.archived);
+  const crons = [...new Map([...owned, ...visible].map((c) => [c.id, c])).values()].filter((c) => !c.archived);
+  const refsOf = (c: Cron) => [...new Set([c.destination?.target, c.sessionRef])].filter((ref) => ref !== undefined);
+  const [pinned, threads] = await Promise.all([
+    personas.pinnedIn([...new Set(crons.map((c) => c.ownerScopeId))]),
+    ctx.deps.sessions.personasOfThreads([...new Set(crons.flatMap(refsOf))]),
+  ]);
+  const byPersona = new Map<string, PersonaCron[]>();
+  for (const c of crons) {
+    const owner = parseScopeId(c.ownerScopeId);
+    const ids = new Set([
+      ...(owner.kind === "persona" ? [owner.ref] : []),
+      ...(pinned.has(c.ownerScopeId) ? [pinned.get(c.ownerScopeId)!] : []),
+      ...refsOf(c).flatMap((ref) => [...(threads.get(ref) ?? [])]),
+    ]);
+    const { id, title, action, message, schedule, enabled, createdAt, nextFireAt, lastFiredAt, lastFireNote } = c;
+    const view = { id, title, action, message, schedule, enabled, createdAt, nextFireAt, lastFiredAt, lastFireNote };
+    for (const personaId of ids) byPersona.set(personaId, [...(byPersona.get(personaId) ?? []), view]);
+  }
+  return byPersona;
 }
 
-async function personaCrons(ctx: ApiCtx, crons: readonly Cron[], personaId: string, pinned: Set<string>) {
-  const refsOf = (c: Cron) => [...new Set([c.destination?.target, c.sessionRef])].filter((ref) => ref !== undefined);
-  const personaThreads = await ctx.deps.sessions.threadsWithPersona(personaId, [...new Set(crons.flatMap(refsOf))]);
-  const mine = crons.filter(
-    (c) =>
-      c.ownerScopeId === scopeId("persona", personaId) ||
-      pinned.has(c.ownerScopeId) ||
-      refsOf(c).some((ref) => personaThreads.has(ref)),
-  );
-  return Promise.all(
-    mine.map(
-      async ({ id, title, action, message, schedule, enabled, createdAt, nextFireAt, lastFiredAt, lastFireNote }) => {
-        const latest = (await ctx.app.listCronFires(id, { limit: 1 })).runs[0];
-        return {
-          id,
-          title,
-          action,
-          message,
-          schedule,
-          enabled,
-          createdAt,
-          nextFireAt,
-          lastFiredAt,
-          lastFireNote,
-          ...(latest?.status === "running" ? { runningSince: latest.firedAt } : {}),
-        };
-      },
-    ),
-  );
-}
+type PersonaCron = Pick<
+  Cron,
+  | "id"
+  | "title"
+  | "action"
+  | "message"
+  | "schedule"
+  | "enabled"
+  | "createdAt"
+  | "nextFireAt"
+  | "lastFiredAt"
+  | "lastFireNote"
+>;
 
 async function granteeLabel(ctx: ApiCtx, scopeId: string): Promise<string | undefined> {
   const [kind, ...rest] = scopeId.split(":");

@@ -32,7 +32,7 @@ import { clearDraft, newChatDraftKey, saveDraft, storedDraft } from "./drafts";
 import { composerInput, resizeComposerInput } from "./composer-input";
 import { allConversations } from "./conversations";
 import { isTouch } from "./viewport";
-import { deepLinkPath, UI_BASE } from "./deep-link";
+import { deepLinkPath, parseDeepLink, UI_BASE } from "./deep-link";
 import { renderSidebarTop, switchView } from "./shell";
 import { openProjectIconPicker, projectIconTpl } from "./project-icon";
 import { contextModelSection, loadContextModel, resetContextModel } from "./context-model";
@@ -497,9 +497,8 @@ let pendingPersonaId: string | null = null;
 let pendingManage = false;
 
 function manageRouteActive(): boolean {
-  const path = location.pathname.startsWith(UI_BASE) ? location.pathname.slice(UI_BASE.length) : location.pathname;
-  const [view, , tail] = path.replace(/^\/+/, "").split("/");
-  return view === "bots" && tail === "manage";
+  const route = parseDeepLink(UI_BASE, location.pathname, location.search);
+  return route.view === "personas" && route.item !== null && location.pathname.endsWith(`/${route.item}/manage`);
 }
 
 export function openPersonaById(id: string): void {
@@ -531,7 +530,7 @@ async function openPersona(id: string, flash = "", opts: { push?: boolean; manag
   const host = paneHost(id, manage ? "manage" : "chat");
   if (host && !host.firstChild)
     render(
-      html`<div class="resource-detail persona-detail">
+      html`<div class="bot-page persona-detail">
         ${listBackLink("Bots", backToList)}
         <p class="hint" role="status">Loading…</p>
       </div>`,
@@ -1234,7 +1233,7 @@ function showNewPersonaForm(): void {
 function statusTarget(status: BotStatus): (() => void) | null {
   const session = status.working[0] ?? status.waiting[0];
   if (session) return () => void openSession(session);
-  const next = status.running[0] ?? status.upcoming[0];
+  const next = status.upcoming[0];
   if (next) return () => openPersonaCron(next.cron.id);
   const last = status.recent[0];
   return last ? () => void openSession(last) : null;

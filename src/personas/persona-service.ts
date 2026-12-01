@@ -75,7 +75,7 @@ export interface PersonaService {
   ): Promise<PersonaResult<(PersonaView & { sessionModelId?: string }) | null>>;
   startOnDefaultModel<S extends Pick<Session, "id" | "runtime">>(session: S, personaId: string): Promise<S>;
   adopt<S extends Pick<Session, "id" | "runtime">>(session: S, personaId: string): Promise<S>;
-  pinnedIn(scope: ScopeId): Promise<string | null>;
+  pinnedIn(scopes: readonly ScopeId[]): Promise<Map<ScopeId, string>>;
   forTurn(
     personaId: string | undefined,
     actorId: string,
@@ -344,12 +344,14 @@ export function createPersonaService(deps: {
     },
     startOnDefaultModel,
     adopt,
-    pinnedIn: (scope) => store.pinnedIn(scope),
+    pinnedIn: (scopes) => store.pinnedIn(scopes),
     async forTurn(personaId, actorId, contextScope) {
       const own = personaId !== undefined && actsAsScope(actorId, personaScope(personaId));
       if (!own && !(await enabledFor(actorId)))
         return personaId ? "Personas are turned off for this person, so this turn runs without one." : null;
-      const pinnedHere = isSharedScope(contextScope) ? ((await store.pinnedIn(contextScope)) ?? undefined) : undefined;
+      const pinnedHere = isSharedScope(contextScope)
+        ? (await store.pinnedIn([contextScope])).get(contextScope)
+        : undefined;
       personaId ??= pinnedHere;
       const pinned = personaId !== undefined && personaId === pinnedHere;
       if (!personaId) return PERSONAS_HINT;
