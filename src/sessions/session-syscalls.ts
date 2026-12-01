@@ -2,6 +2,7 @@ import { isAgentReply, type Item, proseText } from "./items.ts";
 import { isSessionTurn, sessionTurnOrigin } from "../core/turn-origin.ts";
 import type { SessionMailbox, SessionMessage } from "./session-mailbox.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
+import { ambientActorId } from "../resolution/ambient-wake.ts";
 import { ownPrivateConversation } from "../directory/person.ts";
 import { sleep } from "../util/async.ts";
 import { pgTextSafe, snippet } from "../util/text.ts";
@@ -804,7 +805,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           );
         if (deps.authorize && !(await deps.authorize(current, binding.request)))
           throw new Error(
-            binding.request.botActor && !botTriggerOf(binding.request) && isSystemActor(binding.request.actor.id)
+            binding.request.botActor && !botTriggerOf(binding.request) && binding.request.actor.id === ambientActorId()
               ? BOT_STARTED_HELPER_REFUSAL
               : `${binding.request.actor.id} can't currently be confirmed as a member of ${binding.scopeId}, so helpers can't run here; nothing was started or sent.`,
           );
