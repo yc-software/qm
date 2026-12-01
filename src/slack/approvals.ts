@@ -2,7 +2,7 @@ import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
 import { samePerson } from "../directory/person.ts";
 import { automationDestination } from "../core/turn-origin.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
-import { turnFailureText } from "../surfaces/turn-flow.ts";
+import { repliesOffSlack, turnFailureText } from "../surfaces/turn-flow.ts";
 import type { WornPersona } from "../types.ts";
 import { slackSectionBlocks } from "./mrkdwn.ts";
 import {
@@ -36,6 +36,8 @@ import { userFacingFailureClause } from "../core/failure-copy.ts";
 import type { CoreTurnBody, TurnFlow } from "../surfaces/turn-flow.ts";
 import type { Directory } from "./directory.ts";
 import { applyAndLogReactions, cleanAgentReplyForSlack, updateSlackMessage } from "./messaging.ts";
+
+const RESULTS_RETURN = "Results will return to the original conversation.";
 
 interface ActionArgs {
   ack: () => Promise<void>;
@@ -294,7 +296,8 @@ export function createApprovals(deps: {
     };
 
     const delegated = isSubagentThreadRef(ctx.turn.conversation.threadRef);
-    const deliversElsewhere = Boolean(automationDestination(ctx.turn));
+    const automated = Boolean(automationDestination(ctx.turn));
+    const deliversElsewhere = automated || repliesOffSlack(ctx.turn);
     const cardChannel = ctx.approvalChannel;
     const cardIsRemote = cardChannel !== ctx.channel;
     const decided: ApprovalDecisionRecord = { decision: selected, by: clickerId, at: Date.now(), state: "done" };
@@ -369,7 +372,7 @@ export function createApprovals(deps: {
           decisionCard([
             result.status === "failed" || result.status === "refused"
               ? `The delegated task could not continue: ${result.reason ?? "execution failed"}`
-              : "Results will return to the original conversation.",
+              : RESULTS_RETURN,
           ]),
         );
         return;
@@ -377,7 +380,9 @@ export function createApprovals(deps: {
 
       if (result.status === "ok") {
         if (deliversElsewhere) {
-          await updateCard(decisionCard(["Results will be delivered to the destination."]));
+          await updateCard(
+            decisionCard([automated ? "Results will be delivered to the destination." : RESULTS_RETURN]),
+          );
           return;
         }
         if (ctx.threadOnly && ctx.replyThreadTs) threads.mark(ctx.channel, ctx.replyThreadTs, true);

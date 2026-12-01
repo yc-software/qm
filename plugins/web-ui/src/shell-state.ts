@@ -57,6 +57,10 @@ export const appState = {
   mainEl: null as HTMLElement | null,
 };
 
+export function freshThreadRef(): string {
+  return `web:${appState.me?.user ?? "anon"}:${crypto.randomUUID()}`;
+}
+
 export function can(key: string): boolean {
   return appState.me?.permissions?.includes(key) === true;
 }

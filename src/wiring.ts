@@ -2016,6 +2016,7 @@ export function buildApp(
     artifactMap<PendingApprovalRecord>("approvals", ["sessionId", "cardTo"]),
     deliveries,
     { slack: slackApprovalCardRoute, [GENERIC_CHAT]: genericChatApprovalCardRoute },
+    sessions,
     async (request, sessionId) => {
       const generic = genericChatApprovalCardRoute(request);
       if (generic) return generic;

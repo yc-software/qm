@@ -12,6 +12,11 @@ export const FEATURES = {
     label: "Bots",
     hint: "Lets the selected people create, share and chat with bots: reusable agents with their own instructions, skills and credentials.",
   },
+  fire_and_forget: {
+    label: "Fire and forget (experimental)",
+    personalOnly: true,
+    hint: "Lets the selected people send a request from the web app and walk away: Cmd+Enter in a new chat, Cmd-click New session, or Fire and forget in the new-chat menu. The session runs without asking them and stays out of their sidebar; it comes back only if it messages them or needs an approval, and a finished one stays under Archived. Turning it on or off applies on their next page load.",
+  },
   inbox_loops: { label: "Inbox Loops" },
   pinned_apps: {
     label: "Pinned apps",

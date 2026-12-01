@@ -177,6 +177,7 @@ export function appView(d: PublishedApp): AppView {
 interface ReachNowInput {
   senderId: string;
   senderScope: ScopeId;
+  sessionId?: string;
   text?: string;
   recipient?: string;
   channel?: string;
