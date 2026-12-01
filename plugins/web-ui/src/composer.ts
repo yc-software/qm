@@ -65,7 +65,7 @@ import {
 } from "./model-options";
 import { modelSupportsFastMode } from "./pi-models";
 import type { ComposerSurface, ConvCtx, SteeringRun } from "./conv-types";
-import { bumpSessionActivity, dropPendingSession, renderList } from "./sessions";
+import { bumpSessionActivity, dropPendingSession, renderList, sessionsState } from "./sessions";
 import { appState, can, freshThreadRef } from "./shell-state";
 import { closeSessionSurfaces } from "./split";
 import { base64ToBytes, base64ToText, bytesToBase64, insertIntoDraft, pasteChipLabel } from "./paste-text";
@@ -88,6 +88,8 @@ import {
 } from "./composer-loadout";
 
 import { createModelPicker } from "./model-picker";
+import { createMentionAdds, peopleNames } from "./mention-add";
+import type { ChatMember } from "./members";
 import { nextPromptSuggestion } from "./next-prompt";
 
 export type ComposerMenu = "effort" | "model" | "settings" | "loadout";
@@ -277,6 +279,31 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   function fireArmed(): boolean {
     return ctx.chat.state.fireAndForget && canFireAndForget();
+  }
+
+  const mentionAdds = createMentionAdds(
+    () => ctx.chat.state,
+    () => ctx.chat.drawActiveChat(),
+  );
+  let shownAdds = "";
+
+  function mentionsOn(): boolean {
+    return (
+      !options.slack &&
+      !options.prepareSubmit &&
+      !ctx.chat.state.ephemeral &&
+      !ctx.chat.state.forkSession?.sideChat &&
+      !fireArmed() &&
+      !appEditSlug(ctx.chat.state.threadRef, appState.me?.user)
+    );
+  }
+
+  function pendingAdds(): ChatMember[] {
+    return mentionsOn() ? mentionAdds.pending(composerState.draft) : [];
+  }
+
+  function addsKey(people: ChatMember[]): string {
+    return people.map((person) => person.principalId).join(" ");
   }
 
   function persistDraft(): void {
@@ -699,6 +726,8 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
         ? turnRuntime
         : undefined;
     const runtimeControls = modelPicker.render(agent, selectedModel, inputBlocked, routed);
+    const adds = pendingAdds();
+    shownAdds = addsKey(adds);
     return html`
       <form
         class="composer-wrap ${compact ? "compact" : ""} ${docked.length ? "has-approval" : ""}"
@@ -726,13 +755,14 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
               </div>`
             : nothing
         }
-        ${attachmentStrip(agent)}
+        ${attachmentStrip(agent)} ${mentionAdds.strip(adds, submitting)}
         ${approvalPauses.length ? composerApprovalPanel(approvalPauses, ctx.chat.resolveCommandApproval, docked.length > 0) : nothing}
         ${!approvalPauses.length && receipt ? approvalReceipt(receipt) : nothing}
         ${composerInput({
           value: composerState.draft,
           placeholder,
           disabled: inputBlocked,
+          mentions: mentionsOn() ? mentionAdds.source : undefined,
           onInput: (e) => onDraftInput(e, agent),
           onKeydown: (e) => onComposerKeydown(e, agent),
           onPaste: (e) => void onComposerPaste(e, agent),
@@ -1418,6 +1448,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       armed ||
       popoverShown ||
       hadError ||
+      addsKey(pendingAdds()) !== shownAdds ||
       ((Boolean(appState.me?.suggestedActivities?.length) || dockedApprovals(agent).length > 0) &&
         wasEmpty !== !composerState.draft)
     ) {
@@ -1748,6 +1779,8 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   async function sendPromptNow(agent: Agent, flipSteer = false, fromKey = false): Promise<void> {
     if (!composerCanSend()) return;
+    const adds = pendingAdds();
+    if (adds.length) return addThenSend(agent, adds, flipSteer, fromKey);
     if (composerState.pasteView) closePasteView(agent);
     if (agent.state.isStreaming) return queueDraft(agent, flipSteer);
     const draft = composerState.draft.trim();
@@ -1792,6 +1825,44 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     } finally {
       ctx.chat.state.declineApprovalsOnSend = false;
     }
+  }
+
+  async function addThenSend(agent: Agent, people: ChatMember[], flipSteer: boolean, fromKey: boolean): Promise<void> {
+    const draft = composerState.draft;
+    const attachments = [...composerState.attachments];
+    const sessionId = ctx.chat.state.sessionId;
+    const title = sessionsState.list.find((session) => session.id === sessionId)?.title?.trim() ?? "";
+    submitting = true;
+    composerState.error = "";
+    composerState.note = `Adding ${peopleNames(people)}…`;
+    ctx.chat.drawActiveChat(agent);
+    try {
+      const { project, forked } = await mentionAdds.add(people, title);
+      if (project) {
+        clearActiveDraft();
+        if (forked) {
+          saveDraft(forked.threadRef, draft);
+          const { openSession, refreshSessions } = await import("./sessions");
+          void refreshSessions();
+          await openSession(forked);
+          if (ctx.chat.state.threadRef !== forked.threadRef) return;
+        } else ctx.chat.newChat({ scopeId: project.scopeId, name: project.name });
+        composerState.draft = draft;
+        composerState.attachments = attachments;
+        persistDraft();
+        await refreshRuntimeSelection(ctx.chat.state.scopeId, ctx.chat.state.agent ?? undefined);
+      }
+    } catch (error) {
+      reportHandledError("web:mention_add", error);
+      composerState.error = errMessage(error, `Couldn't add ${peopleNames(people)}.`);
+      return;
+    } finally {
+      submitting = false;
+      composerState.note = "";
+      ctx.chat.drawActiveChat();
+    }
+    mentionAdds.forget();
+    if (ctx.chat.state.agent) await sendPromptNow(ctx.chat.state.agent, flipSteer, fromKey);
   }
 
   function submission(): ComposerSubmission {
