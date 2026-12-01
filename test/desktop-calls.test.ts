@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { createServer } from "../src/api/server.ts";
 import type { SessionStateEvent } from "../src/runs/session-state-bus.ts";
-import { desktopCallFor, NO_DESKTOP_TEXT } from "../src/surfaces/desktop-calls.ts";
+import { DESKTOP_CODE_REQUIRED_TEXT, desktopCallFor, NO_DESKTOP_TEXT } from "../src/surfaces/desktop-calls.ts";
 import { currentDesktopDownload } from "../src/api/routes/desktop-download.ts";
 import { buildApp, stopAtEnd } from "./support/build-app.ts";
 import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
@@ -25,14 +25,14 @@ built.sessionStateBus.subscribe((event) => {
 const relay = { bus: built.sessionStateBus, uiState: built.uiState, signals: built.signals };
 const [windowA, windowB] = [randomUUID(), randomUUID()];
 
-const call = (opts: { clientId?: string; signal?: AbortSignal; timeoutMs?: number } = {}) =>
+const call = (opts: { clientId?: string; signal?: AbortSignal; timeoutMs?: number; args?: unknown } = {}) =>
   desktopCallFor(relay, {
     actorId: "alice",
     threadRef: "web:alice:t1",
     sessionId: "s1",
     runId: randomUUID(),
     ...(opts.clientId ? { clientId: opts.clientId } : {}),
-  })!({ code: "await computer.listApps()" }, opts.timeoutMs ?? 20_000, opts.signal);
+  })!(opts.args ?? { code: "await computer.listApps()" }, opts.timeoutMs ?? 20_000, opts.signal);
 
 const post = (path: string, body: unknown, user = "alice") =>
   fetch(`${base}/api/desktop/calls/${path}`, {
@@ -101,6 +101,41 @@ test("stopping the turn tells the desktop app to stop the running call", async (
   turn.abort();
   assert.equal(await pending, "cancelled");
   assert.equal(await announced(true), id);
+});
+
+test("list collects every open desktop app's id and Mac name, and machine pins a call to one of them", async () => {
+  const listing = call({ args: { list: true } });
+  const id = await announced();
+  assert.deepEqual(await (await post(`${id}/claim`, { desktopClientId: windowA, name: "Laptop" })).json(), {
+    list: true,
+  });
+  assert.equal((await post(`${id}/claim`, { desktopClientId: windowB, name: "Mac Studio" })).status, 200);
+  assert.equal((await post(`${id}/result`, { desktopClientId: windowA, result: { content: "x" } })).status, 404);
+  assert.deepEqual(JSON.parse(((await listing) as { content: string }).content), {
+    machines: [
+      { id: windowA, name: "Laptop" },
+      { id: windowB, name: "Mac Studio" },
+    ],
+  });
+  assert.equal((await post(`${id}/claim`, { desktopClientId: windowA, name: "Laptop" })).status, 404);
+
+  const pinned = call({ clientId: windowA, args: { code: "1", machine: windowB } });
+  const pinnedId = await announced();
+  assert.equal((await post(`${pinnedId}/claim`, { desktopClientId: windowA })).status, 404);
+  const claim = await post(`${pinnedId}/claim`, { desktopClientId: windowB });
+  assert.deepEqual(((await claim.json()) as { args: unknown }).args, { code: "1" });
+  await post(`${pinnedId}/result`, { desktopClientId: windowB, result: { content: "studio" } });
+  assert.deepEqual(await pinned, { content: "studio" });
+});
+
+test("a call pinned to a machine that is gone fails without running elsewhere, as does an empty list", async () => {
+  const gone = call({ timeoutMs: 1_000, args: { code: "1", machine: randomUUID() } });
+  const id = await announced();
+  assert.equal((await post(`${id}/claim`, { desktopClientId: windowA })).status, 404);
+  assert.deepEqual(await gone, { content: NO_DESKTOP_TEXT, isError: true });
+  assert.deepEqual(await call({ args: { list: true } }), { content: NO_DESKTOP_TEXT, isError: true });
+  await announced();
+  assert.deepEqual(await call({ args: {} }), { content: DESKTOP_CODE_REQUIRED_TEXT, isError: true });
 });
 
 test("Download for Mac follows the desktop update feed to its current release", async () => {
