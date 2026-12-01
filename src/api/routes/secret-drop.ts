@@ -450,7 +450,7 @@ async function dropForm(ctx: ApiCtx): Promise<void> {
     res.writeHead(404, { "content-type": "text/html; charset=utf-8" });
     return void res.end(dropFormHtml(params.id!, null));
   }
-  if (!samePerson(req.headers["x-drop-owner"] as string | undefined, peeked.rec.ownerId)) {
+  if (!samePerson(ctx.actor?.p ?? (req.headers["x-drop-owner"] as string | undefined), peeked.rec.ownerId)) {
     res.writeHead(403, { "content-type": "text/html; charset=utf-8" });
     return void res.end(dropNotYoursHtml());
   }
@@ -483,7 +483,7 @@ async function redeemDrop(ctx: ApiCtx): Promise<void> {
       message: "this drop link is invalid or was already used — ask the agent for a fresh one",
     });
   }
-  if (!samePerson(req.headers["x-drop-owner"] as string | undefined, peeked.rec.ownerId)) {
+  if (!samePerson(ctx.actor?.p ?? (req.headers["x-drop-owner"] as string | undefined), peeked.rec.ownerId)) {
     return sendJson(res, 403, {
       error: "forbidden",
       message: "sign in as the account owner to complete this credential drop",
@@ -576,21 +576,8 @@ async function redeemDrop(ctx: ApiCtx): Promise<void> {
   }
 }
 
-const DROP_TENANT = {
-  by: "secret_drop",
-  key: (params: Record<string, string>) => params.id,
-  signedTenantFirst: true,
-} as const;
-
 export const secretDropRoutes: ReadonlyArray<Route<ApiCtx>> = [
   { method: "POST", path: "/v1/keychain/drops", browser: true, actor: "person", auth: "either", handle: mintDrop },
-  { method: "GET", path: "/v1/keychain/drops/:id/form", auth: "source", tenant: DROP_TENANT, handle: dropForm },
-  {
-    method: "POST",
-    path: "/v1/keychain/drops/:id",
-    actor: "system",
-    auth: "source",
-    tenant: DROP_TENANT,
-    handle: redeemDrop,
-  },
+  { method: "GET", path: "/v1/keychain/drops/:id/form", actor: "person", auth: "source", handle: dropForm },
+  { method: "POST", path: "/v1/keychain/drops/:id", actor: "person", auth: "source", handle: redeemDrop },
 ];

@@ -3,7 +3,8 @@ import { bootTenant, tenancyBooted } from "../tenants/boot.ts";
 import { loadTenant } from "../tenants/cache.ts";
 import { boundTenant } from "../tenants/context.ts";
 import { loadedTenantSettings, type TenantSettings } from "../tenants/settings.ts";
-import type { ModalClient } from "./modal-client.ts";
+import type { ModalClient, ModalShape } from "./modal-client.ts";
+export type { ModalShape };
 import type { Sandbox } from "./sandbox.ts";
 import type { LegacySandboxScopeDefaults } from "./sandbox-resource-upgrade.ts";
 import type { SandboxBackendName } from "./sandbox-routing.ts";
@@ -55,33 +56,34 @@ export async function tenantSpritesShape(base: SpritesShape): Promise<SpritesSha
   };
 }
 
-export interface ModalShape {
-  appName: string;
-  environment?: string;
+function resolveModalShape(base: ModalShape, settings: TenantSettings): ModalShape {
+  const environment = settings.modalEnvironment ?? base.environment;
+  return { appName: settings.modalAppName ?? base.appName, ...(environment ? { environment } : {}) };
 }
 
-async function tenantModalShape(base: ModalShape): Promise<ModalShape> {
-  const bound = await tenantSandboxSettings();
-  if (!bound) return base;
-  const environment = bound.settings.modalEnvironment ?? base.environment;
-  return { appName: bound.settings.modalAppName ?? base.appName, ...(environment ? { environment } : {}) };
+function modalShapeKey(shape: ModalShape): string {
+  return `${shape.appName}\0${shape.environment ?? ""}`;
 }
 
-export async function tenantModalNamePrefix(prefix: string): Promise<string> {
+export async function tenantModalNamePrefix(prefix: string, base?: ModalShape): Promise<string> {
   const bound = await tenantSandboxSettings();
   if (!bound) return prefix;
-  const { modalNamePrefix, modalAppName, modalEnvironment } = bound.settings;
-  if (modalNamePrefix && (modalAppName || modalEnvironment)) return modalNamePrefix;
+  const { modalNamePrefix } = bound.settings;
+  if (base && modalNamePrefix && modalShapeKey(resolveModalShape(base, bound.settings)) !== modalShapeKey(base))
+    return modalNamePrefix;
   return tenantNamePrefix(prefix, bound.tenant);
 }
 
 export function tenantModalClient(base: ModalShape, make: (shape: ModalShape) => ModalClient): ModalClient {
   const clients = new Map<string, ModalClient>();
   const deployment = make(base);
+  const baseKey = modalShapeKey(base);
   const current = async (): Promise<ModalClient> => {
-    const shape = await tenantModalShape(base);
-    const key = `${shape.appName}\0${shape.environment ?? ""}`;
-    if (key === `${base.appName}\0${base.environment ?? ""}`) return deployment;
+    const bound = await tenantSandboxSettings();
+    if (!bound) return deployment;
+    const shape = resolveModalShape(base, bound.settings);
+    const key = modalShapeKey(shape);
+    if (key === baseKey) return deployment;
     let client = clients.get(key);
     if (!client) clients.set(key, (client = make(shape)));
     return client;
@@ -90,6 +92,7 @@ export function tenantModalClient(base: ModalShape, make: (shape: ModalShape) =>
   const listRunning = deployment.listRunning?.bind(deployment);
   return {
     ...(deployment.lifetimeMs !== undefined ? { lifetimeMs: deployment.lifetimeMs } : {}),
+    baseShape: base,
     create: async (opts) => (await current()).create(opts),
     fromName: async (name) => (await current()).fromName(name),
     fromId: async (sandboxId) => (await byId()).fromId(sandboxId),

@@ -1,6 +1,4 @@
 import { cleanupFailedProvision } from "./sandbox.ts";
-import { AsyncLocalStorage } from "node:async_hooks";
-import { randomUUID } from "node:crypto";
 import { createKeyedQueue } from "../util/async.ts";
 import { swallowAs, errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
@@ -9,7 +7,7 @@ import { DROPPED_PROXY_ENV, forceThroughProxyEnv, nonInteractiveShellPrefix } fr
 import type { LayerToolInstaller } from "./layer-tool-install.ts";
 import { posixJoin } from "./exec-file-ops.ts";
 import { ephemeralCredLinkScript, type CredentialPathSpec } from "../credentials/resident-paths.ts";
-import { killableScript, killScript } from "./exec-kill.ts";
+import { runAbortable } from "./exec-kill.ts";
 import { execFailureDetail } from "./sandbox.ts";
 import { TenantKeyedMap } from "./tenant-sandbox-shape.ts";
 import type { ExecOptions, ExecResult, ProvisionOptions, SandboxHandle, TeardownOptions } from "./sandbox.ts";
@@ -212,23 +210,13 @@ export function createExecSandboxBase(deps: ExecSandboxBaseDeps): ExecSandboxBas
       .map(([k, v]) => `export ${k}=${shq(v)}`)
       .join("; ");
     const script = `${nonInteractiveShellPrefix()}${exports ? exports + "; " : ""}cd ${handle.rootDir} 2>/dev/null; ${command}`;
-    const signal = execOpts?.signal;
-    if (!signal) return deps.exec(handle.id, script, timeoutSec);
-    const killUid = randomUUID();
-    const fireKill = () => {
-      deps
-        .exec(handle.id, killScript(killUid), 15)
-        .catch(swallowAs(`${label}-sandbox: kill in-flight exec`, undefined));
-    };
-    signal.throwIfAborted();
-    const inContext = AsyncLocalStorage.snapshot();
-    const onAbort = () => inContext(fireKill);
-    signal.addEventListener("abort", onAbort, { once: true });
-    try {
-      return await deps.exec(handle.id, killableScript(script, killUid), timeoutSec);
-    } finally {
-      signal.removeEventListener("abort", onAbort);
-    }
+    return runAbortable(
+      execOpts?.signal,
+      script,
+      (s) => deps.exec(handle.id, s, timeoutSec),
+      (s) => deps.exec(handle.id, s, 15),
+      `${label}-sandbox`,
+    );
   }
 
   return {
