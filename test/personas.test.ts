@@ -295,25 +295,37 @@ test("credentials attached by an owner reach every turn that uses the persona, a
   assert.ok(!(await sysprompt(BOB, dm)).reply.includes(handle));
 });
 
-test("an org credential granted to a persona reaches the turns that wear it, and nobody else's", async () => {
-  const { built, personas, enable, sysprompt } = setup();
+test("an org credential and a file a persona holds reach the turns that wear it, and nobody else's", async () => {
+  const { built, personas, enable, sysprompt, say } = setup();
   await enable(ALICE);
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));
+  const home = scopeId("persona", ada.id);
   const org = scopeId("org", orgId());
   const credential = { slug: "ada-search", name: "Ada search", secret: "synthetic-key", host: "search.example.com" };
   await built.serviceCreds.setServiceCredential(org, credential);
   await built.acl.grant(testTenant, {
     ownerScopeId: org,
     ref: encodeRef(serviceCredRef("ada-search")),
-    granteeScopeId: scopeId("persona", ada.id),
+    granteeScopeId: home,
     permission: "read",
     grantedBy: ALICE,
   });
+  const note = { id: "ada-notes", name: "notes.txt", path: "notes.txt", mimetype: "text/plain" };
+  await built.files.put({
+    ...note,
+    ownerScopeId: home,
+    createdBy: ALICE,
+    direction: "in",
+    data: Buffer.from("tag it"),
+  });
   const dm = { kind: "dm" as const, threadRef: "dm:U_ALICE:org-cred" };
-  const opened = await sysprompt(ALICE, dm);
-  assert.ok(!opened.reply.includes("ada-search"));
-  ok(await personas.assign(ALICE, (await built.sessions.get(opened.sessionId))!, ada.id));
-  assert.ok((await sysprompt(ALICE, dm)).reply.includes("ada-search"));
+  const reads = async () => [
+    (await sysprompt(ALICE, dm)).reply.includes("ada-search"),
+    (await say(ALICE, dm, `!read shared/open-persona-${ada.id}/ada-notes/notes.txt`)).includes("tag it"),
+  ];
+  assert.deepEqual(await reads(), [false, false]);
+  ok(await personas.assign(ALICE, (await built.sessions.getByThread(dm.threadRef))!, ada.id));
+  assert.deepEqual(await reads(), [true, true]);
 });
 
 test("a webhook a persona holds fires wearing the persona", async () => {

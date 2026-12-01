@@ -77,7 +77,7 @@ const FAMILIES: AgentApiFamily[] = [
   {
     when: (view) => view.personasEnabled,
     guidance:
-      "Personas are reusable agents living in a persona:<id> scope. A persona can hold every kind of resource except a credential: instructions, skills, notes, crons, webhooks, loops, files, apps and computers. It never owns a credential; it only holds grants of ones that belong to a person or the org (an owner attaches one of their own; an org admin can add persona:<id> to an org service credential's grantees). People hold owner, write or read on a persona through people (personal:), teams (team:), the org (org:) or Slack channels (channel:, read only, for that channel's conversations and its current members anywhere). Writers edit instructions with PATCH and give it a skill by creating it with scopeId persona:<id> on POST /v1/skills; a cron, webhook, loop or computer by passing `persona` when creating it; and an existing skill, file or app by moving it in with POST /v1/share. Fires of its crons, webhooks and loops run as the person who created them, wearing the persona. Only owners share, attach credentials or delete. Writers set its default model (new conversations wearing it start on it) with PUT /v1/runtime-config and scopeId persona:<id>. Use the persona-fork skill to copy one.",
+      "Personas are reusable agents living in a persona:<id> scope. A persona can hold every kind of resource except a credential: instructions, skills, notes, crons, webhooks, loops, files, apps and computers. It never owns a credential; it only holds grants of ones that belong to a person or the org (an owner attaches one of their own; an org admin can add persona:<id> to an org service credential's grantees). People hold owner, write or read on a persona through people (personal:), teams (team:), the org (org:) or Slack channels (channel:, read only, for that channel's conversations and its current members anywhere). Writers edit instructions with PATCH and give it a skill by creating it with scopeId persona:<id> on POST /v1/skills; a cron, webhook, loop or computer by passing `persona` when creating it; and an existing skill, file or app by moving it in (share with move:true on the skills, files or apps tool; shares it had are kept, every role can then read the file or open the app). Fires of its crons, webhooks and loops run as the person who created them, wearing the persona. Only owners share, attach credentials or delete. Writers set its default model (new conversations wearing it start on it) with PUT /v1/runtime-config and scopeId persona:<id>. Use the persona-fork skill to copy one.",
     routes: [
       { method: "GET", path: "/v1/personas", summary: "personas you hold a role on, with your role" },
       {
@@ -126,12 +126,6 @@ const FAMILIES: AgentApiFamily[] = [
         summary: "detaches an attached credential (owner, on a turn you sent)",
       },
       { method: "DELETE", path: "/v1/personas/:id", summary: "deletes it and detaches its credentials (owner)" },
-      {
-        method: "POST",
-        path: "/v1/share",
-        summary:
-          '{type:"skill"|"file"|"deploy", id, toScope:"persona:<id>", move:true} moves a skill, Files record or app you manage into the persona, which then holds it (write or owner on the persona). Shares it already had are kept. Everyone who can use the persona can then read the file or open the app; an app move raises an approval card',
-      },
       {
         method: "GET",
         path: "/v1/personas/:id/slack",

@@ -404,6 +404,13 @@ export function controlPlaneTools(kit: ToolKit) {
             description: "read (default), write (manage), or none (remove their access).",
           }),
         ),
+        ...(type === "cron"
+          ? {}
+          : {
+              move: Type.Optional(
+                Type.Boolean({ description: "true: move it into toScope, its new home, instead of granting access." }),
+              ),
+            }),
       }),
       async execute(callId, args) {
         const params = args as {
@@ -413,6 +420,7 @@ export function controlPlaneTools(kit: ToolKit) {
           public?: boolean;
           permission?: "read" | "write" | "none";
           notify?: boolean;
+          move?: boolean;
         };
         const tc = ref.current;
         if (!tc) return text("[error] no active tool context");
@@ -447,6 +455,7 @@ export function controlPlaneTools(kit: ToolKit) {
           ...(params.email !== undefined ? { email: params.email } : {}),
           ...(params.permission !== undefined ? { permission: params.permission } : {}),
           ...(params.notify !== undefined ? { notify: params.notify } : {}),
+          ...(params.move ? { move: true } : {}),
         });
         if (isUnavailable(r)) return unavailable(callId, tool);
         if (!r.ok) {
@@ -476,7 +485,7 @@ export function controlPlaneTools(kit: ToolKit) {
           text(
             r.verb === "unshare"
               ? `Removed ${r.target.label}'s access to ${r.type} ${r.id}.`
-              : `Shared ${r.type} ${r.id} → ${r.target.label}${r.verb === "share" ? ` (${r.permission})` : ""}.${invitationNote}`,
+              : `${r.verb === "move" ? "Moved" : "Shared"} ${r.type} ${r.id} → ${r.target.label}${r.verb === "share" ? ` (${r.permission})` : ""}.${invitationNote}`,
           ),
         );
       },

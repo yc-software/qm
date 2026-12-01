@@ -643,7 +643,7 @@ const operationFields: Record<string, Record<string, string[]>> = {
     status: ["sandbox_id"],
     restart: ["sandbox_id", "memory_gib"],
     list: [],
-    create: ["backend", "name", "memory_gib", "image"],
+    create: ["backend", "name", "memory_gib", "image", "persona"],
     set_default: ["sandbox_id"],
     retire: ["sandbox_id"],
   },
