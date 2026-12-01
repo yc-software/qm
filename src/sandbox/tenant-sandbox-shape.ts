@@ -5,7 +5,7 @@ import { boundTenant } from "../tenants/context.ts";
 import { loadedTenantSettings, type TenantSettings } from "../tenants/settings.ts";
 import type { ModalClient, ModalShape } from "./modal-client.ts";
 export type { ModalShape };
-import type { Sandbox, SandboxHandle } from "./sandbox.ts";
+import { SandboxProvisionCleanupError, type Sandbox, type SandboxHandle } from "./sandbox.ts";
 import type { LegacySandboxScopeDefaults } from "./sandbox-resource-upgrade.ts";
 import type { SandboxBackendName } from "./sandbox-routing.ts";
 
@@ -69,8 +69,13 @@ export async function tenantModalNamePrefix(prefix: string, base?: ModalShape): 
   const bound = await tenantSandboxSettings();
   if (!bound) return prefix;
   const { modalNamePrefix } = bound.settings;
-  if (base && modalNamePrefix && modalShapeKey(resolveModalShape(base, bound.settings)) !== modalShapeKey(base))
-    return modalNamePrefix;
+  if (base && modalNamePrefix) {
+    const resolved = resolveModalShape(base, bound.settings);
+    const isolated =
+      resolved.appName !== base.appName ||
+      (base.environment !== undefined && resolved.environment !== base.environment);
+    if (isolated) return modalNamePrefix;
+  }
   return tenantNamePrefix(prefix, bound.tenant);
 }
 
@@ -136,25 +141,40 @@ async function tenantSuperserveShape(base: SuperserveShape): Promise<SuperserveS
   return { ...shape, ...(template ? { template } : {}) };
 }
 
+const HANDLE_OWNER = Symbol("tenantSandboxOwner");
+type OwnedHandle = SandboxHandle & { [HANDLE_OWNER]?: Sandbox };
+
+function attachOwner(handle: SandboxHandle, owner: Sandbox): SandboxHandle {
+  return Object.assign(handle, { [HANDLE_OWNER]: owner });
+}
+
+function ownerOf(arg: unknown): Sandbox | undefined {
+  return typeof arg === "object" && arg !== null ? (arg as OwnedHandle)[HANDLE_OWNER] : undefined;
+}
+
 function tenantRoutedSandbox(deployment: Sandbox, current: () => Promise<Sandbox>): Sandbox {
-  const handleOwner = new WeakMap<SandboxHandle, Sandbox>();
   const delegated = Object.fromEntries(
     Object.entries(deployment)
       .filter(([, value]) => typeof value === "function")
       .map(([name]) => [
         name,
         async (...args: unknown[]): Promise<unknown> => {
-          const arg0 = args[0];
-          const owned = typeof arg0 === "object" && arg0 !== null ? handleOwner.get(arg0 as SandboxHandle) : undefined;
-          const sandbox = (owned ?? (await current())) as unknown as Record<
+          const sandbox = (ownerOf(args[0]) ?? (await current())) as unknown as Record<
             string,
             (...a: unknown[]) => Promise<unknown>
           >;
-          const result = await sandbox[name]!(...args);
-          if (name === "provision" && typeof result === "object" && result !== null) {
-            handleOwner.set(result as SandboxHandle, sandbox as unknown as Sandbox);
+          try {
+            const result = await sandbox[name]!(...args);
+            if (name === "provision" && typeof result === "object" && result !== null) {
+              return attachOwner(result as SandboxHandle, sandbox as unknown as Sandbox);
+            }
+            return result;
+          } catch (err) {
+            if (name === "provision" && err instanceof SandboxProvisionCleanupError) {
+              attachOwner(err.handle, sandbox as unknown as Sandbox);
+            }
+            throw err;
           }
-          return result;
         },
       ]),
   );

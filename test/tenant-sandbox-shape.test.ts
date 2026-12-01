@@ -129,11 +129,12 @@ describeTwoTenants("per-tenant sandbox shape", (db) => {
           ),
         );
         const oldScratch = await withTenant(a, () => sandbox.provision(rotScope, { scratch: { key: "rot" } }));
+        const spreadScratch = { ...oldScratch, backend: "sprites", scopeId: rotScope };
         await db.owner.q("UPDATE tenants SET settings = $2::jsonb WHERE id = $1", [a, JSON.stringify(moved)]);
         await withTenant(a, () => loadTenantSettings(db.app));
         const newScratch = await withTenant(a, () => sandbox.provision(rotScope, { scratch: { key: "rot" } }));
         assert.equal(newScratch.coldStart, true);
-        await withTenant(a, () => sandbox.teardown(oldScratch));
+        await withTenant(a, () => sandbox.teardown(spreadScratch));
         assert.ok(
           fake.calls.some(
             (c) =>
@@ -256,6 +257,12 @@ describeTwoTenants("per-tenant sandbox shape", (db) => {
     }
     await apply({ modalEnvironment: "dedicated-env", modalNamePrefix: "qm-moved" });
     assert.equal(await withTenant(b, () => tenantModalNamePrefix("qm-shared", base)), "qm-moved");
+    assert.equal(
+      await withTenant(b, () => tenantModalNamePrefix("qm-shared", { appName: "qm-shared" })),
+      tenantNamePrefix("qm-shared", b),
+    );
+    await apply({ modalAppName: "qm-other", modalNamePrefix: "qm-moved" });
+    assert.equal(await withTenant(b, () => tenantModalNamePrefix("qm-shared", { appName: "qm-shared" })), "qm-moved");
     await apply({ spritesToken: "shared-tok", spritesNamePrefix: "qm-moved-sandbox" });
     assert.equal(
       (await withTenant(b, () => tenantSpritesShape({ token: "shared-tok", namePrefix: "qm" }))).namePrefix,
