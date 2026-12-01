@@ -34,7 +34,7 @@ import {
 } from "./lib.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
 import type { Delivery } from "../types.ts";
-import { NOT_IN_CONVERSATION, ownAppFirst } from "./own-app.ts";
+import { ownAppFirst, ownAppRefusal } from "./own-app.ts";
 import { liveRunHoldsDelivery, runDeliveryId, type TurnFlow } from "../surfaces/turn-flow.ts";
 import { cleanAgentReplyForSlack, stripSlackDirectives } from "./messaging.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
@@ -170,19 +170,17 @@ export function createSlackDeliverer(deps: {
     (id: string, onRefused?: (code: string) => void) =>
     (stage: "post" | "ack", err: unknown, gaveUp: boolean): void => {
       const code = stage === "post" ? slackErrorCode(err) : undefined;
-      if (!code || !onRefused || !NOT_IN_CONVERSATION.has(code)) return logDeliveryError(id)(stage, err, gaveUp);
-      console.error(
-        `[slack-plugin] delivery ${id}: the persona's own app is not in the conversation:`,
-        errMessage(err),
-      );
+      if (!code || !onRefused || !ownAppRefusal(code)) return logDeliveryError(id)(stage, err, gaveUp);
+      console.error(`[slack-plugin] delivery ${id} refused to the persona's own app:`, errMessage(err));
       onRefused(code);
     };
 
   const addToConversation =
     (defaultClient: any) =>
-    async (channel: string, app: { id: string }): Promise<string | undefined> => {
+    async (target: string, app: { id: string }): Promise<string | undefined> => {
       try {
         const users = deps.forAccount?.(app.id)?.ids?.botUserId;
+        const { channel } = parseDeliveryTarget(target);
         await deliveryClient(defaultClient, {}).conversations.invite({ channel, users });
         return undefined;
       } catch (err) {
@@ -270,6 +268,7 @@ export function createSlackDeliverer(deps: {
             } catch (err) {
               throwIfRateLimited(err);
               const code = slackErrorCode(err);
+              if (code && onRefused && ownAppRefusal(code)) throw err;
               if (code !== "message_not_found")
                 console.error(
                   `[slack-plugin] delivery ${d.id} delete failed: ${code ?? errMessage(err)} (own messages only)`,

@@ -1,7 +1,11 @@
 import { personaSlackAccount, type Delivery } from "../types.ts";
 import type { SurfaceAccount } from "../surfaces/contract.ts";
 
-export const NOT_IN_CONVERSATION = new Set(["not_in_channel", "channel_not_found"]);
+const NOT_ITS_MESSAGE = new Set(["cant_update_message", "cant_delete_message"]);
+const NOT_IN_CONVERSATION = new Set(["not_in_channel", "channel_not_found"]);
+const TAKES_NO_INVITES = "method_not_supported_for_channel_type";
+
+export const ownAppRefusal = (code: string): boolean => NOT_ITS_MESSAGE.has(code) || NOT_IN_CONVERSATION.has(code);
 
 export function ownAppFirst(
   connected: (accountId: string) => unknown,
@@ -20,14 +24,18 @@ export function ownAppFirst(
     const account = ownApp(d.destination);
     if (!account) return send(d);
     const own = { ...d, destination: { ...d.destination, account } };
+    const { account: _itsOwnApp, ...unnamed } = d.destination;
+    const shared = { ...d, destination: unnamed };
     let refused: string | undefined;
     await send(own, (code) => (refused = code));
     if (!refused) return;
+    if (NOT_ITS_MESSAGE.has(refused)) return send(shared);
     const stillOut = await invite(d.destination.target, account);
     if (!stillOut) return send(own);
+    if (stillOut === TAKES_NO_INVITES) return send(shared);
     return fail(
       d.id,
-      `${refused}: the persona's own Slack app is not in that conversation and the shared bot could not add it (${stillOut}). Someone there can add it.`,
+      `${refused}: the persona's own Slack app is not in that conversation and the shared bot could not add it (${stillOut}). Someone there can add it with /invite.`,
     );
   };
 }

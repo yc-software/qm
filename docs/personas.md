@@ -139,13 +139,15 @@ credential ask, a pin) keeps that app. A message that names no app and wears the
 as the output of a cron made on the web, goes to the persona's app when it has one. Inside an
 existing DM nothing moves: the DM's own bot posts there.
 
-When the persona's app is not in the conversation, the shared bot adds it there and the message
-goes out through the app. When the shared bot cannot add it, because it is not in the
-conversation either or the conversation is a group DM, the delivery fails and says why: the app
-is not in that conversation and someone there can add it. The agent reads that where it reads
-any failed delivery, in the `post` or `reach` result and in a cron's next fire. Any other failure
-of the app is retried and reported like any failed delivery, and a destination that names an app
-which is not connected waits for it and expires like any other undelivered message.
+When the persona's app is not in a channel, the shared bot adds it there and the message goes
+out through the app. When the shared bot cannot add it, because it is not in the channel either,
+the delivery fails and says why: the app is not in that conversation and someone there can add
+it with `/invite`. The agent reads that where it reads any failed delivery, in the `post` or
+`reach` result and in a cron's next fire. A group DM takes no new members, so there the shared
+bot posts under the persona's name, as it does for a persona without an app. The shared bot also
+takes an edit or delete of a message the persona's app did not write. Any other failure of the
+app is retried and reported like any failed delivery, and a destination that names an app which
+is not connected waits for it and expires like any other undelivered message.
 
 The persona's app joins a channel without the welcome message or pinned header. When it shares
 a channel with another of the deployment's bots, each counts the other's posts as the
