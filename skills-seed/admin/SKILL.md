@@ -287,7 +287,7 @@ one call. Run it from a DM with the admin; it reads private inventory.
    - apps, skills and computers they created in shared scopes (`deployments`, `skills`, `sandboxes`
      filtered by creator) — others may rely on them;
    - their stored credentials (`keychain`) — they stay encrypted and unused once grants are revoked;
-   - an admin grant — revoke it as above, or under Admins in the dashboard;
+   - an admin grant — revoke it as above;
    - computers whose provider can't retire them.
 
 Applying sets `offboardedAt`/`offboardedBy` on the person's row in the `users` table: the response's `user`

@@ -256,7 +256,7 @@ test("an address that already belongs to an org member cannot be invited", async
     ]) {
       const r = await invite(s.base, { email, expiresAt });
       assert.equal(r.status, 409, email);
-      assert.match(((await r.json()) as any).message, /already belongs to a member.*Make admin.*Users page/s);
+      assert.match(((await r.json()) as any).message, /already belongs to a member.*grant the role/s);
       assert.equal(s.built.identity.externalMember(email), undefined, email);
     }
     assert.equal(adminStatusFromGrants(await s.built.admin.listGrants(tenant), "ceo@other.example").isAdmin, true);
@@ -459,17 +459,24 @@ test("an agent token may invite a member but never grant, demote, or revoke an o
       createdAt: now,
       updatedAt: now,
     });
+    const alice = s.built.admin.resolveActor(ALICE)!;
+    await s.built.admin.createGrant(tenant, alice, {
+      principalId: "boss@partner.example",
+      role: "org_admin",
+      scopeId: ORG,
+    });
     const demote = await invite(s.base, { email: "boss@partner.example", role: "member", expiresAt }, cap);
     assert.equal(demote.status, 403);
     const del = await revoke(s.base, "boss@partner.example", cap);
     assert.equal(del.status, 403);
     assert.match(((await del.json()) as any).message, /admin\/grants/);
     assert.equal(s.built.identity.externalMember("boss@partner.example")?.role, "org_admin");
+    await s.built.admin.revokeGrant(tenant, alice, "boss@partner.example", ORG, "org_admin");
+    assert.equal((await revoke(s.base, "boss@partner.example", cap)).status, 200, "the grant call clears the way");
 
     assert.equal((await revoke(s.base, "pat@partner.example", cap)).status, 200);
     assert.equal(s.built.identity.classify("pat@partner.example").type, "guest");
 
-    const alice = s.built.admin.resolveActor(ALICE)!;
     await s.built.admin.createGrant(tenant, alice, {
       principalId: "ceo@corp.example",
       role: "org_admin",
@@ -761,6 +768,9 @@ test("invitation redemption requires source authentication before consuming a va
       createdAt: now,
       updatedAt: now,
     });
+    const gone = await revoke(s.base, email, { "x-agent-capability": await capFor("admin-alice") });
+    assert.equal(gone.status, 403);
+    assert.match(((await gone.json()) as any).message, /Teammates/);
     const baseClaims = {
       purpose: "invite",
       org: ORG,
