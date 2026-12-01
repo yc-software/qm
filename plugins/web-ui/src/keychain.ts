@@ -157,49 +157,55 @@ function itemDetail(item: KeychainItem): TemplateResult {
 function itemRow(item: KeychainItem, q: string): TemplateResult {
   const warning = itemWarning(item);
   const audiences = keychainAudiences(item, q);
+  const connect = (label: string, look: string) =>
+    html`<span class="kc-row-action"
+      ><button class=${look} type="button" @click=${() => void startConnector(item.id)}>${label}</button></span
+    >`;
+  let action: TemplateResult | typeof nothing = nothing;
+  if (item.state === "available") action = connect("Connect", "btn compact");
+  else if (item.state === "reconnect") action = connect("Reconnect", "btn primary compact");
   const body = html`
     ${itemLogo(item)}
     <span class="list-row-title" dir="auto">${item.name}</span>
     <span class="kc-row-detail" dir="auto">${itemDetail(item)}</span>
-    <span class="list-row-meta">
-      ${warning ? html`<span class="kc-warning">${warning}</span>` : nothing}
-      ${item.requests.length ? html`<span class="kc-pending">${requestCount(item)}</span>` : nothing}
+    <span class="list-row-meta kc-row-access">
       ${
         audiences.length
-          ? html`<span class="kc-row-access" ${tip("Has access")}
-              >${icon(Users, 13)}<bdi
+          ? html`${icon(Users, 13)}<bdi ${tip("Has access")}
                 >${audiences.slice(0, 2).join(" · ")}${audiences.length > 2 ? ` +${audiences.length - 2}` : ""}</bdi
-              ></span
-            >`
+              >`
           : nothing
       }
-      ${item.state === "connected" ? html`<span class="kc-connected">${icon(Check, 13)}Connected</span>` : nothing}
     </span>
-  `;
-  const rowClass = item.id === flashId ? "list-row kc-row kc-flash" : "list-row kc-row";
-  if (item.state === "available")
-    return html`<div class=${rowClass} data-kc-item=${item.id}>
-      <div class="kc-row-main">${body}</div>
-      <button class="btn compact" type="button" @click=${() => void startConnector(item.id)}>Connect</button>
-    </div>`;
-  return html`<div class=${rowClass} data-kc-item=${item.id}>
-    <a
-      class="kc-row-main"
-      href=${deepLinkPath(UI_BASE, "keychain", null, null, item.id)}
-      @click=${(event: MouseEvent) => {
-        if (!isPlainLeftClick(event)) return;
-        event.preventDefault();
-        showItem(item.id, true);
-      }}
-      >${body}</a
-    >
     ${
-      item.state === "reconnect"
-        ? html`<button class="btn primary compact" type="button" @click=${() => void startConnector(item.id)}>
-            Reconnect
-          </button>`
+      action === nothing
+        ? html`<span class="list-row-meta kc-row-status">
+            ${warning ? html`<span class="kc-warning">${warning}</span>` : nothing}
+            ${item.requests.length ? html`<span class="kc-pending">${requestCount(item)}</span>` : nothing}
+            ${item.state === "connected" ? html`<span class="kc-connected">${icon(Check, 13)}Connected</span>` : nothing}
+          </span>`
         : nothing
     }
+  `;
+  return html`<div
+    class=${item.id === flashId ? "list-row kc-row kc-flash" : "list-row kc-row"}
+    data-kc-item=${item.id}
+  >
+    ${
+      item.state === "available"
+        ? html`<div class="kc-row-main">${body}</div>`
+        : html`<a
+            class="kc-row-main"
+            href=${deepLinkPath(UI_BASE, "keychain", null, null, item.id)}
+            @click=${(event: MouseEvent) => {
+              if (!isPlainLeftClick(event)) return;
+              event.preventDefault();
+              showItem(item.id, true);
+            }}
+            >${body}</a
+          >`
+    }
+    ${action}
   </div>`;
 }
 

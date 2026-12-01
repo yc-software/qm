@@ -121,12 +121,12 @@ test("the index puts what needs fixing first and names a returning MCP connector
   assert.deepEqual(
     [...main.querySelectorAll(".kc-row")].map((row) => text(row)),
     [
-      "Slack Channels & messages Reconnect needed Reconnect",
+      "Slack Channels & messages Reconnect",
       "DoorDash openapi.doordash.com Connected",
       "Google Workspace Gmail, Calendar, Drive, Sheets #billing Connected",
       "Notion Pages & databases Connect",
       "github octo · GITHUB_TOKEN Expired Jun 15, 2020",
-      "stripe STRIPE_API_KEY 1 request #billing · ada",
+      "stripe STRIPE_API_KEY #billing · ada 1 request",
     ],
   );
   assert.equal(text(main.querySelector(".action-toast")), "DoorDash connected");
