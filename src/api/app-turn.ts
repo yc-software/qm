@@ -19,7 +19,7 @@ import {
   stopSessionTree,
 } from "../sessions/session-syscalls.ts";
 import { isUserItem } from "../sessions/items.ts";
-import type { Conversation, Principal, TurnOrigin, TurnRequest, TurnResult } from "../types.ts";
+import type { Conversation, Principal, TurnRequest, TurnResult } from "../types.ts";
 import { conversationWriteAccess } from "./conversation-write-access.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import { unsharedAppRefusal } from "../personas/persona-service.ts";
@@ -34,7 +34,13 @@ import {
 import type { OrchestratorInput } from "../core/orchestrator.ts";
 import { replayableRequest } from "../core/orchestrator/turn-helpers.ts";
 import { rosterChanged } from "../core/orchestrator/admit.ts";
-import { desktopClientForTurn, isPersonAuthored, isSessionTurn, spokenByPerson } from "../core/turn-origin.ts";
+import {
+  desktopClientForTurn,
+  isPersonAuthored,
+  isSessionTurn,
+  spokenByPerson,
+  withMessageId,
+} from "../core/turn-origin.ts";
 import { isTerminal, leaseLapsed } from "../runs/run-store.ts";
 import type { SessionStateEvent } from "../runs/session-state-bus.ts";
 import { turnRuntimePurpose } from "../core/turn-options.ts";
@@ -357,10 +363,16 @@ export function createTurnMethods(
       let privateRequest = req.privateSessionMessage ? req : undefined;
       if (approvedRequest?.privateSessionMessage) privateRequest = approvedRequest;
       const storedApproval = privateRequest && privateRequest === approvedRequest ? privateRequest : undefined;
-      const origin: TurnOrigin = storedApproval?.origin ?? req.origin ?? { kind: "direct" };
       const sessionTurn =
         (req.spawned && isSessionTurn(req)) ||
         (sameApprovedMessage && approvedRequest && isSessionTurn(approvedRequest));
+      const sent = storedApproval?.origin ?? req.origin ?? { kind: "direct" };
+      const held = sameApprovedMessage ? approvedRequest?.origin : undefined;
+      const heldId = held && held.kind !== "automation" ? held.id : undefined;
+      const origin = withMessageId(
+        heldId && sent.kind !== "automation" ? { ...sent, id: heldId } : sent,
+        Boolean(sessionTurn),
+      );
 
       const modelAccount =
         req.surfaceOrigin?.audience !== "external" &&

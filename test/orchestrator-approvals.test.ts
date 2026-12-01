@@ -40,7 +40,7 @@ test("an approval pause persists timing on its boundary entry", async () => {
 });
 
 test("dangerous command pauses for HiLO approval, then proceeds when approved", async () => {
-  const { app } = await withCommandRules(freshApp());
+  const { app, runs } = await withCommandRules(freshApp());
   const first = await app.turn(dm("!run git push --force origin main"));
   assert.equal(first.status, "pending_approval");
   const pending = first.pendingApprovals?.[0];
@@ -53,6 +53,8 @@ test("dangerous command pauses for HiLO approval, then proceeds when approved", 
     }),
   );
   assert.equal(approved.status, "ok");
+  const [resumed, paused] = await runs.list({ threadRef: "dm:U1:t1", limit: 2 });
+  assert.deepEqual(resumed!.request.origin, paused!.request.origin, "the resumed message keeps its id");
 
   const found = await app.getSession(approved.sessionId!);
   const userEntries = found!.items.filter(isUserItem);

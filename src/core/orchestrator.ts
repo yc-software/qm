@@ -788,7 +788,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             await Promise.all(pendingScreenRequests.splice(0).map((rec) => recordScreenRequest(rec)));
             if (noApprover)
               return unavailableApprovalRefusal(audit, session.id, "security-screen", heldReason, botRequester);
-            const approval = await issueApproval(inputApprovalId(session.id, replayableRequest(input)), {
+            const held = replayableRequest(input);
+            const heldId = inputApprovalId(session.id, { ...held, origin: { ...held.origin, id: undefined } });
+            const approval = await issueApproval(heldId, {
               sessionId: session.id,
               command: "security-screen",
               summary: "Let through a message held by the security screen",
@@ -2122,16 +2124,19 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         );
         const lastUserAt = visibleHistory.findLast((e) => isUserItem(e) && !isOverheard(e))?.createdAt;
         const principalDelivered = await recentPrincipalDeliveryNote(deps.deliveries, session.threadRef, lastUserAt);
-        const speakerLine = (speaker: Speaker) =>
-          senderLine({ conversationKind: conversation.kind, ownerId: actor.id }, speaker, nameOf);
-        const sender = input.text.trim()
-          ? speakerLine({
-              id: actor.id,
-              ...(actor.displayName ? { name: actor.displayName } : {}),
-              origin: input.origin,
-              fromSession: sessionTurn,
-            })
-          : "";
+        const speakerLine = (speaker: Speaker, said: string) =>
+          senderLine({ conversationKind: conversation.kind, ownerId: actor.id }, speaker, nameOf, said);
+        const sender = syntheticInput
+          ? ""
+          : speakerLine(
+              {
+                id: actor.id,
+                ...(actor.displayName ? { name: actor.displayName } : {}),
+                origin: input.origin,
+                fromSession: sessionTurn,
+              },
+              input.text,
+            );
         const unscreenedNote =
           inputUnscreened || inboundUnscreened || documentInputs.unscreened ? unscreenedNotice("inbound content") : "";
         const screenSwarmMessage = async (text: string): Promise<string | null> => {
