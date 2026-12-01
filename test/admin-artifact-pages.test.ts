@@ -388,8 +388,12 @@ test("admin cron runtime edits preserve task authority and reject unavailable or
     assert.deepEqual(updated, { ...cron, runtime });
     const listed = await json(await fetch(`${s.base}/v1/admin/crons?scope=personal:U1`, { headers: ALICE_ADMIN }));
     assert.deepEqual(listed.crons[0].runtime, runtime);
+    const copy = (await s.built.app.shareCron(cron.id, "U2", "U1")).copy;
+    await s.built.app.updateCron(copy.id, { enabled: true }, { actorId: "U2" });
     assert.equal((await put({ runtime: null })).status, 200);
     assert.deepEqual(await s.built.app.getCron(cron.id), { ...cron, runtime: null });
+    assert.equal((await s.built.app.getCron(copy.id))?.enabled, false);
+    assert.equal((await s.built.app.getCron(copy.id))?.runtime, null);
     const audit = (await s.built.auditLog.events(testTenant)).filter((event) => event.action === "cron.runtime.update");
     assert.equal(audit.length, 2);
     assert.ok(audit.every((event) => event.principalId === "admin-alice" && event.resource === cron.id));

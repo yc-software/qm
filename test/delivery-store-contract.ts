@@ -240,6 +240,19 @@ export async function exerciseDeliveryStore(store: DeliveryStore): Promise<void>
     "existing keys cover enqueued rows and ack tombstones alike",
   );
   assert.deepEqual(await store.existingKeys([]), new Set());
+
+  assert.deepEqual(await store.enqueueMany([]), []);
+  const batched = await store.enqueueMany([
+    { destination: { type: "slack", target: "C1" }, text: "b1", idempotencyKey: "batch-1" },
+    { destination: { type: "slack", target: "C1" }, text: "b1-dup", idempotencyKey: "batch-1" },
+    { destination: { type: "slack", target: "C1" }, text: "existing", idempotencyKey: "fire-1" },
+    { destination: { type: "slack", target: "C2" }, text: "b2", idempotencyKey: "batch-2" },
+  ]);
+  assert.equal(batched.length, 4);
+  assert.equal(batched[0]!.id, batched[1]!.id);
+  assert.equal(batched[0]!.text, "b1");
+  assert.equal(batched[2]!.id, d.id);
+  assert.equal(batched[3]!.text, "b2");
 }
 
 export async function exerciseDeliveryExpiry(makeStore: (opts: { maxAgeMs: number }) => DeliveryStore): Promise<void> {
