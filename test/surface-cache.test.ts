@@ -473,12 +473,12 @@ test("channel history includes broadcasts while exact roots exclude them", async
   }
 });
 
-test("a room keeps the app that holds it when another app only claims unheld rooms", async () => {
+test("a room keeps the app that holds it when a persona's app mirrors it too", async () => {
   const cache = createPostgresSurfaceCache(testDatabaseUrl());
   const from = (account: string) => ({ account, workspace: "T1", assistant: "UBOT" });
   const holder = async (room: string) => (await cache.containerState(room))?.source?.account;
   await cache.ingest([{ container: "C8", ts: "1", source: from("default") }]);
-  await cache.ingest([{ container: "C8", ts: "2", source: from("persona:a"), sourceIfUnheld: true }]);
-  await cache.ingest([{ container: "D8", ts: "1", source: from("persona:a"), sourceIfUnheld: true }]);
+  await cache.ingest([{ container: "C8", ts: "2", source: from("persona:a") }]);
+  await cache.ingest([{ container: "D8", ts: "1", source: from("persona:a") }]);
   assert.deepEqual([await holder("C8"), await holder("D8")], ["default", "persona:a"]);
 });

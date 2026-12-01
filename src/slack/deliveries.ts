@@ -33,16 +33,15 @@ import {
   applyReactions,
 } from "./lib.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
-import type { Delivery } from "../types.ts";
-import { createPersonaRoute } from "./persona-route.ts";
+import { personaSlackAccount, type Delivery } from "../types.ts";
+import type { SurfaceAccount } from "../surfaces/contract.ts";
 import { liveRunHoldsDelivery, runDeliveryId, type TurnFlow } from "../surfaces/turn-flow.ts";
 import { cleanAgentReplyForSlack, stripSlackDirectives } from "./messaging.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
-import type { BotIdentity } from "./directory.ts";
 import { slackErrorCode } from "./payloads.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
 import { SLACK_DELIVERY_CLAIM_MS } from "./delivery-jobs.ts";
-import { swallowUnlessRateLimited, throwIfRateLimited } from "./delivery.ts";
+import { slackRetryAfterMs } from "./delivery.ts";
 import type { SlackStatusCard } from "./session-status.ts";
 
 const PERMANENT_POST_ERRORS = new Set([
@@ -72,6 +71,17 @@ function mergeSlackApiMs(body: unknown, slackApiMs: number | undefined): unknown
   return body;
 }
 
+function throwIfRateLimited(err: unknown): void {
+  if (slackRetryAfterMs(err) !== undefined) throw err;
+}
+
+function swallowUnlessRateLimited(label: string): (err: unknown) => undefined {
+  return (err) => {
+    throwIfRateLimited(err);
+    return swallowAs(label, undefined)(err);
+  };
+}
+
 export function createSlackDeliverer(deps: {
   clientForAccount?: (accountId: string, teamId?: string) => any;
   forAccount?: (accountId: string) =>
@@ -79,11 +89,8 @@ export function createSlackDeliverer(deps: {
         inFlightRuns?: Pick<TurnFlow["inFlightRuns"], "has">;
         threads?: ReturnType<typeof createThreadTracker>;
         card?: (channel: string, threadTs: string) => SlackStatusCard | undefined;
-        ids?: Pick<BotIdentity, "botUserId" | "ownBotId">;
-        personaApp?: boolean;
       }
     | undefined;
-  anyPersonaApp?(): boolean;
   externalNamespace?: (accountId: string) => string | undefined;
   continuePrivate?: (runId: string, task: string) => Promise<void>;
   core: SlackCoreClient;
@@ -98,8 +105,10 @@ export function createSlackDeliverer(deps: {
     typeof d.createdAt === "number" && Date.now() - d.createdAt > SLACK_DELIVERY_CLAIM_MS;
   const { inFlightRuns } = flow;
 
-  const ackDelivery = (id: string, body?: unknown): Promise<void> =>
-    core.ackDelivery(id, body as { recipientThreadRef?: string; slackApiMs?: number; messageTs?: string } | undefined);
+  const ackDelivery = ({ id, destination: { ownAppRefused } }: Delivery, body?: unknown): Promise<void> => {
+    const sent = body as Parameters<SlackCoreClient["ackDelivery"]>[1];
+    return core.ackDelivery(id, ownAppRefused ? { ...sent, ownAppRefused } : sent);
+  };
 
   async function deliveryFooter(
     d: Delivery,
@@ -158,20 +167,26 @@ export function createSlackDeliverer(deps: {
     return account ? undefined : defaultClient;
   }
 
-  const viaItsApp = deps.clientForAccount
-    ? createPersonaRoute({
-        clientFor: deps.clientForAccount,
-        core,
-        personaApp: (id) => {
-          const app = deps.forAccount?.(id);
-          return app?.personaApp ? app.ids : undefined;
-        },
-        anyPersonaApp: () => deps.anyPersonaApp?.() === true,
-        settled: (id) => Boolean(deliveryTracker.posted(id)) || deliveryTracker.givenUp(id),
-      })
-    : async (d: Delivery) => d;
+  function ownApp(to: Delivery["destination"]): SurfaceAccount | undefined {
+    const inDm = to.type === "principal" ? to.threadTs : to.target.startsWith("D");
+    if (to.account || to.identity || inDm || to.react || to.pin || !to.persona) return undefined;
+    const id = personaSlackAccount(to.persona.id);
+    return deps.clientForAccount?.(id) ? { id } : undefined;
+  }
 
-  async function deliverToConversation(defaultClient: any, d: Delivery): Promise<void> {
+  const errorsOf =
+    (d: Delivery, onRefused?: (code: string) => void) =>
+    (stage: "post" | "ack", err: unknown, gaveUp: boolean): void => {
+      const code = stage === "post" ? slackErrorCode(err) : undefined;
+      if (code && onRefused) onRefused(code);
+      else logDeliveryError(d.id)(stage, err, gaveUp);
+    };
+
+  async function deliverToConversation(
+    defaultClient: any,
+    d: Delivery,
+    onRefused?: (code: string) => void,
+  ): Promise<void> {
     const destinationClient = deliveryClient(defaultClient, d.destination);
     if (!destinationClient) return;
     const client = destinationClient;
@@ -184,7 +199,7 @@ export function createSlackDeliverer(deps: {
         ? runId && account?.policyNamespace !== namespace
         : !d.provenance?.sourceThreadRef.startsWith(`${namespace}:`))
     ) {
-      await ackDelivery(d.id);
+      await ackDelivery(d);
       return;
     }
     const posting = deps.forAccount?.(account?.id ?? "default");
@@ -245,6 +260,7 @@ export function createSlackDeliverer(deps: {
             } catch (err) {
               throwIfRateLimited(err);
               const code = slackErrorCode(err);
+              if (code && onRefused) throw err;
               if (code !== "message_not_found")
                 console.error(
                   `[slack-plugin] delivery ${d.id} delete failed: ${code ?? errMessage(err)} (own messages only)`,
@@ -392,15 +408,19 @@ export function createSlackDeliverer(deps: {
         }
       },
       ack: async (body) => {
-        const acked = await ackDelivery(d.id, mergeSlackApiMs(body, slackApiMs));
+        const acked = await ackDelivery(d, mergeSlackApiMs(body, slackApiMs));
         if (runId) await core.taskAcknowledgements?.finish(client, runId);
         return acked;
       },
-      onError: logDeliveryError(d.id),
+      onError: errorsOf(d, onRefused),
     });
   }
 
-  async function deliverToPrincipal(defaultClient: any, d: Delivery): Promise<void> {
+  async function deliverToPrincipal(
+    defaultClient: any,
+    d: Delivery,
+    onRefused?: (code: string) => void,
+  ): Promise<void> {
     const client = deliveryClient(defaultClient, d.destination);
     if (!client) return;
     let slackApiMs: number | undefined;
@@ -490,16 +510,21 @@ export function createSlackDeliverer(deps: {
           slackApiMs = Math.round(performance.now() - tPost);
         }
       },
-      ack: (body) => ackDelivery(d.id, mergeSlackApiMs(body, slackApiMs)),
-      onError: logDeliveryError(d.id),
+      ack: (body) => ackDelivery(d, mergeSlackApiMs(body, slackApiMs)),
+      onError: errorsOf(d, onRefused),
     });
   }
 
   return {
     deliver: async (client, d) => {
-      const routed = await viaItsApp(d);
-      const send = routed.destination.type === "principal" ? deliverToPrincipal : deliverToConversation;
-      return send(client, routed);
+      const send = d.destination.type === "principal" ? deliverToPrincipal : deliverToConversation;
+      const account = ownApp(d.destination);
+      if (!account) return send(client, d);
+      let refused: string | undefined;
+      await send(client, { ...d, destination: { ...d.destination, account } }, (code) => (refused = code));
+      if (!refused) return;
+      const rewrites = d.destination.edit ?? d.destination.delete;
+      return send(client, rewrites ? d : { ...d, destination: { ...d.destination, ownAppRefused: refused } });
     },
   };
 }

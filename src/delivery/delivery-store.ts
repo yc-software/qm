@@ -14,6 +14,14 @@ export function logDeliveryExpiry(d: Delivery, now: number, reason = "overaged")
   );
 }
 
+export function ownAppRefusedNote(what: string, reason: string): string {
+  return (
+    `${what} was delivered by the shared Slack bot under the persona's name, because Slack refused the persona's own Slack app (${reason}). ` +
+    `That app can post in a channel or group only after someone there adds it, and never in another bot's direct message; a message addressed to the person reaches them in the app's own direct message instead. ` +
+    `Nothing was lost. Tell the people this concerns if it matters to them, unless they already know.`
+  );
+}
+
 export function turnDeliveryProvenance(input: {
   origin: Pick<TurnOrigin, "kind">;
   surface: string | undefined;
@@ -64,6 +72,7 @@ export interface DeliveryStore {
   defer(tenant: Tenant, id: string, until: number): Promise<void>;
   pendingHeads(types: readonly string[]): Promise<Array<{ tenantId: string; type: string; target: string }>>;
   fail(id: string, reason: string, at: number): Promise<Delivery | null>;
+  noteOwnAppRefused(id: string, reason: string): Promise<void>;
   ackByKey(idempotencyKey: string, at: number): Promise<void>;
   setEditRefByKey(idempotencyKey: string, editRef: string): Promise<void>;
   get(id: string): Promise<Delivery | null>;
@@ -220,6 +229,10 @@ export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore
       d.failedReason = reason;
       claimedUntil.delete(id);
       return d;
+    },
+    async noteOwnAppRefused(id, reason) {
+      const d = deliveries.get(id);
+      if (d) d.destination = { ...d.destination, ownAppRefused: reason };
     },
     async ackByKey(idempotencyKey, at) {
       const existingId = byKey.get(idempotencyKey);

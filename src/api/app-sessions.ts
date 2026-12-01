@@ -12,6 +12,7 @@ import type { PendingApprovalRecord, ScopeId, Session } from "../types.ts";
 import { isUserItem, type Item, messageTs, proseText } from "../sessions/items.ts";
 import { orgId as orgIdOf } from "../config.ts";
 import { parseScopeId, scopeId } from "../types.ts";
+import { accountOf } from "../surfaces/contract.ts";
 import { ambientTenant, type Tenant } from "../tenants/context.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { reportFailure } from "../util/errors.ts";
@@ -241,7 +242,7 @@ export function createSessionMethods(
   };
 
   const mirrorNativePin = async (
-    session: { id: string; scopeId: ScopeId; surface?: string; threadRef: string },
+    session: Pick<Session, "id" | "surface" | "threadRef" | "surfaceBinding">,
     pinId: string,
     entrySeq: number | undefined,
     remove: boolean,
@@ -253,7 +254,12 @@ export function createSessionMethods(
     const ts = item && messageTs(item);
     if (!ts) return;
     await deps.deliveries.enqueue({
-      destination: { type: "slack", target: channel, pin: { messageTs: ts, ...(remove ? { remove: true } : {}) } },
+      destination: {
+        type: "slack",
+        target: channel,
+        ...(session.surfaceBinding ? { account: accountOf(session.surfaceBinding) } : {}),
+        pin: { messageTs: ts, ...(remove ? { remove: true } : {}) },
+      },
       text: "",
       idempotencyKey: `session-pin:${pinId}:${remove ? "remove" : "add"}`,
     });

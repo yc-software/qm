@@ -9,6 +9,7 @@ import type {
   ActorAssertion,
 } from "../../types.ts";
 import { wornPersona } from "../../types.ts";
+import { accountOf } from "../../surfaces/contract.ts";
 import { isAgentReply, isHidden, isOverheard, isUserItem, type Item, proseText } from "../../sessions/items.ts";
 import type { DeliveryStore } from "../../delivery/delivery-store.ts";
 import type { SkillBundle, SkillBundleStore } from "../../skills/skill-bundle-store.ts";
@@ -333,8 +334,7 @@ export function resolveTurnDelivery(turn: {
   const { deps, input, scopeId, persona } = turn;
   const delivery = deliveryCandidatesFor(input, scopeId);
   if (input.surfaceOrigin)
-    for (const candidate of delivery.candidates)
-      candidate.account = { id: input.surfaceOrigin.author.account, workspace: input.surfaceOrigin.workspace };
+    for (const candidate of delivery.candidates) candidate.account = accountOf(input.surfaceOrigin);
   const defaultCandidate = delivery.candidates.find((c) => c.key === delivery.defaultKey);
   let defaultDestination: Destination | undefined;
   if (defaultCandidate) {

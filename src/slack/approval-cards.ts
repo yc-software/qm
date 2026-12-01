@@ -1,6 +1,7 @@
 import { clip, inlineCode } from "./util.ts";
 import { escapeSlackText, slackSectionBlocks } from "./mrkdwn.ts";
 import { isSystemActor, type Destination, type TurnRequest } from "../types.ts";
+import { accountOf } from "../surfaces/contract.ts";
 import { principalDestination } from "../reach/reach.ts";
 import { parseDeliveryTarget } from "./delivery.ts";
 import {
@@ -56,7 +57,7 @@ export function slackApprovalCardRoute(request: TurnRequest): Destination | unde
     ...principalDestination(actorId, actorId),
     target: recipient,
     ...(threadTs ? { threadTs } : {}),
-    ...(origin ? { account: { id: origin.author.account, workspace: origin.workspace } } : {}),
+    ...(origin ? { account: accountOf(origin) } : {}),
   };
 }
 

@@ -26,9 +26,7 @@ async function deliver(
     provenance?: Record<string, unknown>;
     readSurfaceMessages?: (container: string, opts: Record<string, unknown>) => Promise<unknown[]>;
     apps?: string[];
-    holder?: string;
-    member?: boolean;
-    ownBotId?: string;
+    refuse?: string;
   } = {},
 ) {
   const delivery = {
@@ -61,7 +59,6 @@ async function deliver(
   const ackBodies: Array<Record<string, unknown>> = [];
   const via: string[] = [];
   const core = {
-    conversationAccount: async () => row.holder,
     ...(row.readSurfaceMessages ? { readSurfaceMessages: row.readSurfaceMessages } : {}),
     getApproval: async () => row.approval ?? null,
     readBlob: async (id: string) => Buffer.from(id),
@@ -106,24 +103,22 @@ async function deliver(
   };
   const as = (id: string) => ({
     ...client,
-    conversations: {
-      ...client.conversations,
-      info: async () => ({ channel: { is_member: row.member ?? false, user: "U1" } }),
-    },
     chat: {
       ...client.chat,
-      postMessage: async (args: Record<string, unknown>) => (via.push(id), client.chat.postMessage(args)),
-      update: async (args: Record<string, unknown>) => (via.push(id), client.chat.update(args)),
+      postMessage: async (args: Record<string, unknown>) => {
+        via.push(id);
+        if (id !== "default" && row.refuse)
+          throw Object.assign(new Error(row.refuse), {
+            code: "slack_webapi_platform_error",
+            data: { error: row.refuse },
+          });
+        return client.chat.postMessage(args);
+      },
     },
   });
   const accounts = ["default", ...(row.apps ?? [])];
   const deliverer = createSlackDeliverer({
     clientForAccount: (id: string) => (accounts.includes(id) ? as(id) : undefined),
-    forAccount: (id: string) => ({
-      personaApp: id === "persona:a",
-      ids: { botUserId: "UADA", ownBotId: row.ownBotId! },
-    }),
-    anyPersonaApp: () => accounts.includes("persona:a"),
     core: core as never,
     webUiPublicUrl,
     flow: {
@@ -309,38 +304,29 @@ test("a persona post drops its origin when the thread's previous own message wor
   assert.deepEqual(reads[0], { container: "C1", sub: "100.200", self: true });
 });
 
-test("a persona's own Slack app posts what names no app, wherever that app can post", async () => {
+test("a persona's message that names no app goes out through its own Slack app, and through the shared bot when Slack refuses it", async () => {
   const ada = { id: "a", name: "Ada" };
   const sent = async (destination: Record<string, unknown>, row: Parameters<typeof deliver>[4] = {}) => {
-    const to = { persona: ada, ...destination };
-    const out = await deliver(to, undefined, undefined, "Hi", { apps: ["persona:a"], ...row });
-    const [message] = out.posts.length ? out.posts : out.updates;
-    return [out.via[0], message?.channel, message?.username];
+    const out = await deliver({ persona: ada, ...destination }, undefined, undefined, "Hi", {
+      apps: ["persona:a"],
+      ...row,
+    });
+    return [out.via.join(">"), out.posts[0]?.username, out.ackBodies[0]?.ownAppRefused];
   };
-  const wrote = (botId: string) => ({ member: true, ownBotId: "BADA", readSurfaceMessages: async () => [{ botId }] });
+  const refuse = "not_in_channel";
   const cases: [Record<string, unknown>, Parameters<typeof deliver>[4], unknown[]][] = [
-    [{ account: { id: "persona:a" } }, {}, ["persona:a", "C1", undefined]],
-    [{ type: "principal", target: "U1" }, {}, ["persona:a", "C1", undefined]],
-    [{ type: "principal", target: "U1" }, { apps: [] }, ["default", "C1", "Ada"]],
-    [{ type: "principal", target: "U1", threadTs: "1.2" }, {}, ["default", "C1", "Ada"]],
-    [{ target: "C1" }, { member: true }, ["persona:a", "C1", undefined]],
-    [{ target: "C1" }, {}, ["default", "C1", "Ada"]],
-    [{ target: "C1:1.2" }, { member: true }, ["default", "C1", "Ada"]],
-    [{ target: "C1:1.2" }, { holder: "persona:a" }, ["persona:a", "C1", undefined]],
-    [{ target: "C1", persona: undefined }, { holder: "persona:a" }, ["persona:a", "C1", undefined]],
-    [{ target: "C1", edit: { messageTs: "9.1" } }, wrote("BADA"), ["persona:a", "C1", undefined]],
-    [{ target: "C1", edit: { messageTs: "9.1" } }, wrote("BQM"), ["default", "C1", "Ada"]],
-    [{ target: "D9" }, {}, ["persona:a", "C1", undefined]],
-    [{ target: "D9:1.2" }, {}, ["default", "D9", "Ada"]],
-    [{ target: "D9" }, { provenance: { trigger: "keychain-ask", sourceThreadRef: "dm:D9" } }, ["default", "D9", "Ada"]],
-    [{ target: "D9" }, { holder: "persona:a" }, ["persona:a", "D9", undefined]],
-    [{ target: "D9", persona: undefined }, { holder: "persona:a" }, ["persona:a", "D9", undefined]],
-    [{ target: "D9", persona: undefined }, {}, ["default", "D9", undefined]],
-    [{ target: "D9", persona: undefined }, { apps: ["other"], holder: "other" }, ["default", "D9", undefined]],
-    [{ type: "group", target: "G1" }, { member: true }, ["persona:a", "G1", undefined]],
+    [{ target: "C1" }, {}, ["persona:a", undefined, undefined]],
+    [{ type: "principal", target: "U1" }, {}, ["persona:a", undefined, undefined]],
+    [{ target: "C1" }, { refuse }, ["persona:a>default", "Ada", refuse]],
+    [{ type: "principal", target: "U1" }, { refuse }, ["persona:a>default", "Ada", refuse]],
+    [{ target: "C1" }, { apps: [] }, ["default", "Ada", undefined]],
+    [{ target: "C1", account: { id: "default" } }, {}, ["default", "Ada", undefined]],
+    [{ target: "C1", account: { id: "persona:a" } }, { refuse }, ["persona:a", undefined, undefined]],
+    [{ type: "principal", target: "U1", threadTs: "1.2" }, {}, ["default", "Ada", undefined]],
+    [{ target: "D9" }, {}, ["default", "Ada", undefined]],
   ];
   for (const [destination, row, expected] of cases)
-    assert.deepEqual(await sent(destination, row), expected, JSON.stringify(destination));
+    assert.deepEqual(await sent(destination, row), expected, JSON.stringify([destination, row]));
 });
 
 test("ordinary deliveries omit cron settings even with a configured web UI", async () => {

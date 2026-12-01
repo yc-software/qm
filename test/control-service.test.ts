@@ -203,6 +203,16 @@ for (const state of ["active", "paused", "archived", "completed"] as const) {
   });
 }
 
+test("a cron saved from a conversation keeps the Slack app that conversation came in on", async () => {
+  const { control } = setup();
+  const account = { id: "persona:a", workspace: "T1" };
+  const made = await control.createCron(
+    { schedule: { everyMs: 60_000 }, text: "ping" },
+    claims("U1", undefined, { destinations: [{ ...D1, audienceScopeId: scopeId("personal", "U1"), account }, ROOM] }),
+  );
+  assert.deepEqual(made.ok && made.cron.destination?.account, account);
+});
+
 test("a calendar cron without an explicit timezone inherits the turn's timezone (not the global default)", async () => {
   const { built, control } = setup();
   const r = await control.createCron(

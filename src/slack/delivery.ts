@@ -474,17 +474,6 @@ export function slackRetryAfterMs(err: unknown): number | undefined {
   return Number.isFinite(ms) ? ms : 0;
 }
 
-export function throwIfRateLimited(err: unknown): void {
-  if (slackRetryAfterMs(err) !== undefined) throw err;
-}
-
-export function swallowUnlessRateLimited(label: string): (err: unknown) => undefined {
-  return (err) => {
-    throwIfRateLimited(err);
-    return swallowAs(label, undefined)(err);
-  };
-}
-
 export async function deliverWithRetry(opts: {
   tracker: DeliveryTracker;
   id: string;

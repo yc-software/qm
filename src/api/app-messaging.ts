@@ -109,6 +109,7 @@ export function createMessagingMethods(
   | "fulfillContextRequest"
   | "ackDelivery"
   | "failDelivery"
+  | "noteOwnAppRefused"
   | "ackDeliveryByKey"
   | "setRunDeliveryState"
   | "upsertDirectory"
@@ -417,6 +418,7 @@ export function createMessagingMethods(
         await declineUnreachableApproval({ approvals: deps.approvals, sessions: deps.sessions }, approvalId, reason);
       return deps.deliveries.fail(id, reason, Date.now());
     },
+    noteOwnAppRefused: (id, reason) => deps.deliveries.noteOwnAppRefused(id, reason),
     async ackDeliveryByKey(idempotencyKey) {
       await deps.deliveries.ackByKey(idempotencyKey, Date.now());
     },

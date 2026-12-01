@@ -29,7 +29,7 @@ function fixture(
     directory?: any;
     stake?: TurnHandler["botHasStakeInThread"];
     siblings?: BotIdentity[];
-    personaApp?: boolean;
+    account?: string;
   } = {},
 ) {
   const events: any[] = [];
@@ -51,12 +51,10 @@ function fixture(
       actor: { externalId: id, displayName: "Teammate" },
     }),
   };
-  const twoBots = {
-    ...(options.siblings ? { siblings: () => options.siblings! } : {}),
-    ...(options.personaApp ? { personaApp: true } : {}),
-  };
+  const account = options.account ?? "default";
+  const twoBots = options.siblings ? { siblings: () => options.siblings! } : {};
   const mirror = createMirror({
-    account: "default",
+    account,
     core: {
       ingestSurfaceEvents:
         options.ingest ??
@@ -82,6 +80,7 @@ function fixture(
   app.error(async () => {});
   registerSlackEvents(app, {
     ...twoBots,
+    account,
     inboxMessage: (...args: any[]) => {
       inbox.push(args);
     },
@@ -824,9 +823,11 @@ test("two of the deployment's bots in one channel each leave the other's convers
     ],
   );
   assert.equal(shared.dispatches.length, 1, "only the plain follow-up is the shared bot's to answer");
-  assert.equal(shared.events[0].sourceIfUnheld, undefined);
 
-  const app = fixture({ personaApp: true, siblings: [ids], stake });
+  const app = fixture({ account: "persona:a", siblings: [ids], stake });
   await app.fire({ ...reply, ts: "5.0", text: "thanks" });
-  assert.deepEqual([app.events[0].handled, app.events[0].sourceIfUnheld, app.dispatches.length], [true, true, 1]);
+  assert.deepEqual(
+    [app.events[0].handled, app.events[0].source.account, app.dispatches.length],
+    [true, "persona:a", 1],
+  );
 });

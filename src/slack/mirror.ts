@@ -1,6 +1,7 @@
 import { isBotAuthored, isOwnStatusCard, mentionsAny, writtenByAny } from "./message-gating.ts";
 import { swallow } from "../util/errors.ts";
 import { decodeSlackEntities } from "./lib.ts";
+import { isPersonaSlackAccount } from "../types.ts";
 import { mentionedUserIds } from "./mrkdwn.ts";
 import { slackMessageContent } from "./message-content.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
@@ -82,7 +83,6 @@ export function createMirror(deps: {
   core: SlackCoreClient;
   ids: BotIdentity;
   directory: Directory;
-  personaApp?: boolean;
   siblings?(): BotIdentity[];
   externalParticipantsEnabled(): Promise<boolean>;
 }): Mirror {
@@ -93,10 +93,9 @@ export function createMirror(deps: {
     if (!events.length) return;
     const source =
       ids.ownTeamId && ids.botUserId ? { account, workspace: ids.ownTeamId, assistant: ids.botUserId } : undefined;
-    const claim = deps.personaApp ? { source, sourceIfUnheld: true } : { source };
     await core.ingestSurfaceEvents(
-      source ? events.map((e) => ({ ...e, ...claim })) : events,
-      deps.personaApp ? undefined : { name: ids.botHandle, mentionId: ids.botUserId },
+      source ? events.map((e) => ({ ...e, source })) : events,
+      isPersonaSlackAccount(account) ? undefined : { name: ids.botHandle, mentionId: ids.botUserId },
     );
   }
 

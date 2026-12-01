@@ -44,8 +44,14 @@ export function wornPersona(persona: WornPersona): WornPersona {
   return { id: persona.id, name: persona.name, ...(persona.icon ? { icon: persona.icon } : {}) };
 }
 
+const PERSONA_SLACK_ACCOUNT = "persona:";
+
 export function personaSlackAccount(personaId: string): string {
-  return `persona:${personaId}`;
+  return `${PERSONA_SLACK_ACCOUNT}${personaId}`;
+}
+
+export function isPersonaSlackAccount(account: string): boolean {
+  return account.startsWith(PERSONA_SLACK_ACCOUNT);
 }
 
 export function personalScope(principalId: string): ScopeId {
@@ -243,6 +249,7 @@ export interface Destination {
   onBehalfOf?: string;
   relaySender?: string;
   persona?: WornPersona;
+  ownAppRefused?: string;
   project?: { id: string; name: string };
   threadTs?: string;
   editRef?: string;

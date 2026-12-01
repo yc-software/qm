@@ -94,7 +94,6 @@ export interface SlackCoreClient {
   readFileArtifact(artifactId: string, viewerId: string): Promise<Buffer>;
   rememberSurfaceHistory?(events: IngestEvent[]): Promise<void>;
   noteSurfaceHistoryGap?(container: string, note: string): Promise<void>;
-  conversationAccount?(container: string): Promise<string | undefined>;
   readSurfaceMessages?(container: string, opts?: ReadMessagesOpts): Promise<CachedMessage[]>;
   ingestSurfaceEvents(events: IngestEvent[], self?: { name?: string; mentionId?: string }): Promise<void>;
   submitTurn(body: Omit<TurnRequest, "surface"> & { surface?: string }): Promise<TurnResult>;
@@ -106,7 +105,7 @@ export interface SlackCoreClient {
   registerGroupRoster(groupId: string, principalIds: readonly string[]): Promise<void>;
   ackDelivery(
     id: string,
-    body?: { recipientThreadRef?: string; slackApiMs?: number; messageTs?: string },
+    body?: { recipientThreadRef?: string; slackApiMs?: number; messageTs?: string; ownAppRefused?: string },
   ): Promise<void>;
   reportDeliveryUndeliverable?(id: string, reason: string): Promise<void>;
   failDelivery(id: string, reason: string): Promise<void>;
@@ -255,10 +254,6 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
       await deps.surfaceCache?.ingest(events);
     },
 
-    async conversationAccount(container) {
-      return (await deps.surfaceCache?.containerState(container))?.source?.account;
-    },
-
     async noteSurfaceHistoryGap(container, note) {
       if (!deps.memory) return;
       const kind = (await deps.surfaceCache?.containerState(container))?.kind;
@@ -361,6 +356,7 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
 
     async ackDelivery(id, body) {
       if (body?.recipientThreadRef) await deps.app.recordPrincipalDelivery(id, body.recipientThreadRef);
+      if (body?.ownAppRefused) await deps.app.noteOwnAppRefused(id, body.ownAppRefused);
       await deps.app.ackDelivery(id, body?.slackApiMs, body?.messageTs);
     },
 

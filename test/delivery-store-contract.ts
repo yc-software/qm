@@ -145,6 +145,8 @@ export async function exerciseDeliveryStore(store: DeliveryStore): Promise<void>
   await store.ack(late.id, 500);
   await store.setEditRefByKey("run:r-3", "999.999");
   assert.equal((await store.get(late.id))?.destination.editRef, "171.003", "delivered copies are not patched");
+  await store.noteOwnAppRefused(late.id, "not_in_channel");
+  assert.equal((await store.get(late.id))?.destination.ownAppRefused, "not_in_channel");
 
   const shadow = await store.enqueue({
     destination: { type: "principal", target: "U-shadow", onBehalfOf: "U-shadow" },

@@ -192,6 +192,12 @@ export function createPostgresDeliveryStore(connectionString: string, opts?: { m
       );
       return rows[0] ? rowToDelivery(rows[0]) : null;
     },
+    async noteOwnAppRefused(id, reason) {
+      await query(
+        "UPDATE deliveries SET destination = jsonb_set(destination, '{ownAppRefused}', to_jsonb($2::text)) WHERE id = $1",
+        [id, reason],
+      );
+    },
     async ackByKey(idempotencyKey, at) {
       await query(
         `INSERT INTO deliveries (id, idempotency_key, destination, text, created_at, delivered_at)

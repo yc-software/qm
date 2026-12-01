@@ -1803,7 +1803,7 @@ test("a cron whose model can't run fires on the default model and is told why", 
   assert.doesNotMatch(calls[1]?.text ?? "", /default model because/);
 });
 
-test("a fire is told when its previous output was refused by the cron's destination", async () => {
+test("a fire is told when its previous output was refused by the cron's destination or left by another app", async () => {
   const { crons, deliveries, calls, scheduler } = agent("tick");
   const cron = await crons.create({
     schedule: { everyMs: 60_000 },
@@ -1824,9 +1824,18 @@ test("a fire is told when its previous output was refused by the cron's destinat
   );
   assert.match(calls[1]?.text ?? "", /cursor 42/, "the agent's own note is untouched");
   const [second] = await deliveries.pending("slack");
+  await deliveries.noteOwnAppRefused(second!.id, "not_in_channel");
   await deliveries.ack(second!.id, Date.now());
   await runNowSettled(scheduler, cron.id);
-  assert.doesNotMatch(calls[2]?.text ?? "", /was refused/);
+  assert.doesNotMatch(calls[2]?.text ?? "", /was refused by this cron's destination/);
+  assert.match(
+    calls[2]?.text ?? "",
+    /previous fire's output was delivered by the shared Slack bot .* Slack refused the persona's own Slack app \(not_in_channel\)/,
+  );
+  const [third] = await deliveries.pending("slack");
+  await deliveries.ack(third!.id, Date.now());
+  await runNowSettled(scheduler, cron.id);
+  assert.doesNotMatch(calls[3]?.text ?? "", /shared Slack bot/);
 });
 
 const AFTER_REDRIVE_GRACE_MS = 61_000;
