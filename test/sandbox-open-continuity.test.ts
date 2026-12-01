@@ -22,6 +22,7 @@ function fixture(
     targetEgress: { allowedHosts: [], deniedHosts: [] } as import("../src/types.ts").EgressPolicy,
     sourcePolicy: { mode: "denylist", rules: [] } as import("../src/types.ts").CommandPolicy,
     provisionGate: null as Promise<void> | null,
+    postureReads: 0,
   };
   const provisions: unknown[][] = [];
   const writes: unknown[] = [];
@@ -34,7 +35,7 @@ function fixture(
   const approvalCalls: unknown[][] = [];
   const egressClaims: unknown[] = [];
   const config = {
-    resolveSharingPostureDurable: async () => (state.open ? "open" : "isolated"),
+    resolveSharingPostureDurable: async () => (state.postureReads++, state.open ? "open" : "isolated"),
     refreshSecurity: async () => {},
     getCommandPolicy: () => state.targetPolicy,
     getEgress: () => state.targetEgress,
@@ -133,6 +134,7 @@ function fixture(
     config,
     provisionResource: turn.provisionResource,
     accessSandboxResource: turn.accessResource,
+    usableSandboxResources: turn.usableResources,
     provision: turn.provision,
     useSkill: turn.useSkill,
     writableScopeId: source,
@@ -283,6 +285,19 @@ test("Open continuity applies consistently to inventory and explicit management"
   f.state.open = false;
   assert.equal(((await f.tools.sandboxResources!("list")) as { sandboxes: unknown[] }).sandboxes.length, 0);
   await assert.rejects(f.tools.computerStatus("personal-box"), /authorized/);
+});
+
+test("Inventory checks each owning scope once, however many computers it holds", async () => {
+  const box = (id: string, state = "ready") => ({ id, ownerScopeId: personalScope("alice"), state }) as never;
+  const one = fixture();
+  await one.turn.usableResources([box("a")]);
+  const many = fixture();
+  const usable = await many.turn.usableResources([box("a"), box("b"), box("c", "retired"), box("d")]);
+  assert.deepEqual(
+    usable.map((record) => record.id),
+    ["a", "b", "d"],
+  );
+  assert.equal(many.state.postureReads, one.state.postureReads);
 });
 
 test("Open personal credentials never flow into another shared computer", async () => {

@@ -186,6 +186,9 @@ test(
       ["U-carol"],
     );
 
+    assert.deepEqual(await store.rosterPrincipalIds("channel", "C-sec"), ["U-carol"]);
+    assert.deepEqual(await store.rosterPrincipalIds("channel", "C-other"), []);
+
     await store.replaceChannels([{ channelId: "C-sec", name: "secret", isPrivate: true }]);
     assert.equal(await store.channelMember("C-sec", "U-carol"), true);
 
@@ -245,6 +248,7 @@ test(
       ["U-alice", "U-carol", "U-sam"],
     );
     assert.deepEqual(await store.listGroupsFor("U-sam"), ["G-1"]);
+    assert.deepEqual((await store.rosterPrincipalIds("group", "G-1")).sort(), ["U-alice", "U-carol", "U-sam"]);
 
     const direct = (await freshPg(URL!)).query;
     const t0 = await direct("SELECT groups_hash FROM directory_sync WHERE org_id = $1", ["default-org"]);

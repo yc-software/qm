@@ -1,5 +1,8 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, powerMonitor, shell, session as electronSession } from "electron";
 import { readFile, writeFile, rename } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { hostname } from "node:os";
+import { promisify } from "node:util";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { callComputer, registerComputerRuntime, stopComputer } from "./runtime.mjs";
@@ -400,6 +403,11 @@ async function start() {
     assertWorkspace(event);
     if (!Number.isFinite(deadline)) throw new Error("Invalid computer deadline");
     return callComputer(args, deskOwner(event, clientId), deadline);
+  });
+  ipcMain.handle("qm:computer-name", async (event) => {
+    assertWorkspace(event);
+    const { stdout } = await promisify(execFile)("scutil", ["--get", "ComputerName"]);
+    return stdout.trim() || hostname();
   });
   ipcMain.handle("qm:current-instance", (event) => {
     assertSetup(event);
