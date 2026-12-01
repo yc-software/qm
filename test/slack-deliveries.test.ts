@@ -304,7 +304,7 @@ test("a persona post drops its origin when the thread's previous own message wor
   assert.deepEqual(reads[0], { container: "C1", sub: "100.200", self: true });
 });
 
-test("a persona's message that names no app goes out through its own Slack app, and through the shared bot when Slack refuses it", async () => {
+test("a persona's message goes out through its own Slack app, and through the shared bot when Slack refuses that app", async () => {
   const ada = { id: "a", name: "Ada" };
   const sent = async (destination: Record<string, unknown>, row: Parameters<typeof deliver>[4] = {}) => {
     const out = await deliver({ persona: ada, ...destination }, undefined, undefined, "Hi", {
@@ -321,7 +321,8 @@ test("a persona's message that names no app goes out through its own Slack app, 
     [{ type: "principal", target: "U1" }, { refuse }, ["persona:a>default", "Ada", refuse]],
     [{ target: "C1" }, { apps: [] }, ["default", "Ada", undefined]],
     [{ target: "C1", account: { id: "default" } }, {}, ["default", "Ada", undefined]],
-    [{ target: "C1", account: { id: "persona:a" } }, { refuse }, ["persona:a", undefined, undefined]],
+    [{ target: "C1", account: { id: "persona:a" } }, { refuse }, ["persona:a>default", "Ada", refuse]],
+    [{ target: "D9", account: { id: "persona:a" } }, { refuse }, ["persona:a", undefined, undefined]],
     [{ type: "principal", target: "U1", threadTs: "1.2" }, {}, ["default", "Ada", undefined]],
     [{ target: "D9" }, {}, ["default", "Ada", undefined]],
   ];

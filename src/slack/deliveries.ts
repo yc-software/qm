@@ -33,7 +33,7 @@ import {
   applyReactions,
 } from "./lib.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
-import { personaSlackAccount, type Delivery } from "../types.ts";
+import { isPersonaSlackAccount, personaSlackAccount, type Delivery } from "../types.ts";
 import type { SurfaceAccount } from "../surfaces/contract.ts";
 import { liveRunHoldsDelivery, runDeliveryId, type TurnFlow } from "../surfaces/turn-flow.ts";
 import { cleanAgentReplyForSlack, stripSlackDirectives } from "./messaging.ts";
@@ -169,7 +169,9 @@ export function createSlackDeliverer(deps: {
 
   function ownApp(to: Delivery["destination"]): SurfaceAccount | undefined {
     const inDm = to.type === "principal" ? to.threadTs : to.target.startsWith("D");
-    if (to.account || to.identity || inDm || to.react || to.pin || !to.persona) return undefined;
+    if (inDm || to.identity) return undefined;
+    if (to.account) return isPersonaSlackAccount(to.account.id) ? to.account : undefined;
+    if (to.react || to.pin || !to.persona) return undefined;
     const id = personaSlackAccount(to.persona.id);
     return deps.clientForAccount?.(id) ? { id } : undefined;
   }
@@ -523,8 +525,9 @@ export function createSlackDeliverer(deps: {
       let refused: string | undefined;
       await send(client, { ...d, destination: { ...d.destination, account } }, (code) => (refused = code));
       if (!refused) return;
-      const rewrites = d.destination.edit ?? d.destination.delete;
-      return send(client, rewrites ? d : { ...d, destination: { ...d.destination, ownAppRefused: refused } });
+      const { account: _itsOwnApp, ...to } = d.destination;
+      const rewrites = to.edit ?? to.delete;
+      return send(client, { ...d, destination: rewrites ? to : { ...to, ownAppRefused: refused } });
     },
   };
 }

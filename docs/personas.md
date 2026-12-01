@@ -130,24 +130,21 @@ link when there is one. The in-progress task card wears the persona too: it sits
 persona's latest message, or is posted under its name and icon when it stands alone. File
 uploads still show the app's own identity, since Slack doesn't let an app rename those.
 
-A persona with its own Slack app speaks through that app wherever the app can post, and the
-shared bot wearing the persona is the fallback. Posts from the app keep the app's own name and
-icon, with no name override and no `Persona:` line. A reply to a message already names the app
-the message came in on. Everything else (cron and webhook output, approval cards, credential
-asks, budget notices) names no app and is routed when it is delivered, so stored destinations
-keep their shape:
+A persona with its own Slack app speaks through that app. Posts from the app keep the app's own
+name and icon, with no name override and no `Persona:` line.
 
-| Destination                             | Posted by                                                                                     |
-| --------------------------------------- | --------------------------------------------------------------------------------------------- |
-| A person                                | The persona's app, in its own DM with them                                                    |
-| A person, in a thread                   | The shared bot, where that thread is                                                          |
-| A DM                                    | A persona's app when the DM is its own. A persona's new message elsewhere moves to its own DM |
-| A DM, continuing its own conversation   | The app the DM belongs to                                                                     |
-| A channel or group DM                   | The persona's app when it is a member, otherwise the app the room belongs to                  |
-| A thread reply, reaction or pin         | Whichever app the conversation belongs to. It never moves                                     |
-| An edit or delete of an earlier message | The persona's app only when it wrote that message                                             |
+Which app posts is settled when a destination is made. A reply goes to the app the message came
+in on, and a destination saved from a conversation (the output of a cron, webhook or loop, a
+credential ask, a pin) keeps that app. A message that names no app and wears the persona, such
+as the output of a cron made on the web, goes to the persona's app when it has one. Inside an
+existing DM nothing moves: the DM's own bot posts there.
 
-A channel belongs to a persona's app only while the shared bot has not seen a message in it.
+When Slack refuses the persona's app, for instance in a channel it has not been added to, the
+shared bot posts the message under the persona's name instead and the agent is told. A cron's
+next fire and the `post` tool's result carry a note saying that the app was refused and why, so
+the agent can tell people or ask to be added. Webhook, loop and card output falls back the same
+way without the note. A destination that names an app which is not connected waits for it, and
+expires like any other undelivered message.
 
 The persona's app joins a channel without the welcome message or pinned header. When it shares
 a channel with another of the deployment's bots, each counts the other's posts as the

@@ -126,6 +126,7 @@ test("a recovered approval for a web-started turn settles on its card and posts 
   } as unknown as SlackCoreClient;
   const directory = { classifyActor: async () => ({ externalId: "U1", displayName: "Alice" }) } as never;
   const approvals = createApprovals({
+    accountId: "default",
     core,
     flow: createTurnFlow(core, "slack"),
     directory,
