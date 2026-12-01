@@ -62,6 +62,16 @@ export function hostMatches(requestHost: string, ruleHost: string): boolean {
   return h === r || h.endsWith(`.${r}`);
 }
 
+function normalizeCached(host: string, cache?: Map<string, string>): string {
+  if (!cache) return normalizeHost(host);
+  let hit = cache.get(host);
+  if (hit === undefined) {
+    hit = normalizeHost(host);
+    cache.set(host, hit);
+  }
+  return hit;
+}
+
 function matchesAnyNormalized(host: string, rules: ReadonlySet<string>): boolean {
   if (rules.has(host)) return true;
   let dot = host.indexOf(".");
@@ -94,7 +104,11 @@ export function egressDecision(host: string, policy: EgressPolicy | undefined): 
   return { allow: true, verdict: "ok" };
 }
 
-export function narrowEgressPolicies(source: EgressPolicy, target: EgressPolicy | null): EgressPolicy {
+export function narrowEgressPolicies(
+  source: EgressPolicy,
+  target: EgressPolicy | null,
+  normalized?: Map<string, string>,
+): EgressPolicy {
   if (!target) return source;
   const deniedHosts = [...new Set([...(source.deniedHosts ?? []), ...(target.deniedHosts ?? [])])];
   const denyPrivate = source.denyPrivateNetworks || target.denyPrivateNetworks;
@@ -104,8 +118,8 @@ export function narrowEgressPolicies(source: EgressPolicy, target: EgressPolicy 
     const left = source.allowedHosts ?? [];
     const right = target.allowedHosts ?? [];
     if (left.length && right.length) {
-      const leftNorm = left.map((h) => [h, normalizeHost(h)] as const).filter(([, n]) => n.length > 0);
-      const rightNorm = right.map((h) => [h, normalizeHost(h)] as const).filter(([, n]) => n.length > 0);
+      const leftNorm = left.map((h) => [h, normalizeCached(h, normalized)] as const).filter(([, n]) => n.length > 0);
+      const rightNorm = right.map((h) => [h, normalizeCached(h, normalized)] as const).filter(([, n]) => n.length > 0);
       const leftSet = new Set(leftNorm.map(([, n]) => n));
       const rightSet = new Set(rightNorm.map(([, n]) => n));
       const seen = new Set<string>();

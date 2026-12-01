@@ -79,4 +79,14 @@ test("egressDecision: a non-empty allowlist requires a match and deny-all blocks
   const disjoint = narrowEgressPolicies({ allowedHosts: ["a.test"] }, { allowedHosts: ["b.test"] });
   assert.equal(disjoint.denyAll, true);
   assert.equal(intersectEgressPolicies(disjoint, { allowedHosts: ["c.test"] }).denyAll, true);
+  const narrowed = narrowEgressPolicies(
+    { allowedHosts: ["*.GitHub.com.", "evil-github.com"] },
+    { allowedHosts: ["v2.api.github.com", "other.test"] },
+  );
+  assert.deepEqual(narrowed.allowedHosts, ["v2.api.github.com"]);
+  for (const h of ["v2.api.github.com", "api.github.com", "github.com", "evil-github.com", "other.test"])
+    assert.equal(
+      egressDecision(h, narrowed).allow,
+      hostMatches(h, "*.GitHub.com.") && hostMatches(h, "v2.api.github.com"),
+    );
 });

@@ -9,7 +9,7 @@ const ORG = scopeId("org", "default-org");
 const alice: Principal = { id: "U1", type: "internal" };
 const bob: Principal = { id: "U2", type: "internal" };
 const carol: Principal = { id: "U3", type: "internal" };
-const [p1, p2] = [scopeId("personal", "U1"), scopeId("personal", "U2")];
+const [p1, p2, p3] = [scopeId("personal", "U1"), scopeId("personal", "U2"), scopeId("personal", "U3")];
 
 test("audienceEgressFloor fails closed for an empty audience while keeping org/context denies", async () => {
   const config = testConfigStore("default-org");
@@ -67,6 +67,10 @@ test("audienceEgressFloor preserves restrictions across unrestricted, wildcard, 
   assert.deepEqual(disjoint.allowedHosts, []);
   assert.deepEqual([...(disjoint.deniedHosts ?? [])].sort(), ["a.bad", "b.bad"]);
   assert.equal(disjoint.denyPrivateNetworks, true);
+  await config.setEgress(p3, { allowedHosts: [], deniedHosts: ["c.bad"], denyPrivateNetworks: true });
+  const disjointWithLaterDenies = audienceEgressFloor([alice, bob, carol], config, ORG);
+  assert.equal(disjointWithLaterDenies.denyAll, true);
+  assert.deepEqual([...(disjointWithLaterDenies.deniedHosts ?? [])].sort(), ["a.bad", "b.bad", "c.bad"]);
   for (const h of ["api.internal.example", "github.com", "example.com"])
-    assert.equal(egressDecision(h, disjoint).allow, false, h);
+    assert.equal(egressDecision(h, disjointWithLaterDenies).allow, false, h);
 });

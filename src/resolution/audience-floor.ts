@@ -3,24 +3,22 @@ import { entitledScopes } from "./context-filter.ts";
 import type { ScopedConfigStore } from "./config-store.ts";
 import { narrowEgressPolicies } from "./egress-policy.ts";
 
-function combineScopeEgress(scopes: readonly ScopeId[], config: ScopedConfigStore): EgressPolicy {
+function combineAllowScopes(
+  scopes: readonly ScopeId[],
+  policies: ReadonlyMap<ScopeId, EgressPolicy | null>,
+): EgressPolicy {
   const allowedHosts = new Set<string>();
-  const deniedHosts = new Set<string>();
   let denyAll = false;
-  let denyPrivateNetworks = false;
   for (const s of scopes) {
-    const policy = config.getEgress(s);
+    const policy = policies.get(s);
     if (!policy) continue;
     if (policy.denyAll) denyAll = true;
     for (const h of policy.allowedHosts ?? []) allowedHosts.add(h);
-    for (const h of policy.deniedHosts ?? []) deniedHosts.add(h);
-    if (policy.denyPrivateNetworks) denyPrivateNetworks = true;
   }
   return {
     allowedHosts: denyAll ? [] : [...allowedHosts],
-    deniedHosts: [...deniedHosts],
+    deniedHosts: [],
     ...(denyAll ? { denyAll: true } : {}),
-    ...(denyPrivateNetworks ? { denyPrivateNetworks: true } : {}),
   };
 }
 
@@ -30,21 +28,64 @@ export function audienceEgressFloor(
   orgScope: ScopeId,
   contextScope?: ScopeId,
 ): EgressPolicy {
+  const policies = new Map<ScopeId, EgressPolicy | null>();
+  const getPolicy = (s: ScopeId): EgressPolicy | null => {
+    if (!policies.has(s)) policies.set(s, config.getEgress(s));
+    return policies.get(s) ?? null;
+  };
+  const deniedHosts = new Set<string>();
+  let denyPrivateNetworks = false;
+  const seenDeniedScopes = new Set<ScopeId>();
+  const recordDenied = (s: ScopeId, policy: EgressPolicy): void => {
+    if (seenDeniedScopes.has(s)) return;
+    seenDeniedScopes.add(s);
+    for (const h of policy.deniedHosts ?? []) deniedHosts.add(h);
+    if (policy.denyPrivateNetworks) denyPrivateNetworks = true;
+  };
   if (audience.length === 0) {
     const scopes = contextScope && contextScope !== orgScope ? [orgScope, contextScope] : [orgScope];
-    return { ...combineScopeEgress(scopes, config), allowedHosts: [], denyAll: true };
+    for (const s of scopes) {
+      const policy = getPolicy(s);
+      if (policy) recordDenied(s, policy);
+    }
+    return {
+      allowedHosts: [],
+      deniedHosts: [...deniedHosts],
+      denyAll: true,
+      ...(denyPrivateNetworks ? { denyPrivateNetworks: true } : {}),
+    };
   }
-  const seen = new Set<string>();
-  let acc: EgressPolicy | null = null;
+  const seenSingleAllow = new Set<ScopeId>();
+  const seenMultiAllow = new Set<string>();
+  const normalized = new Map<string, string>();
+  let allowPolicy: EgressPolicy | null = null;
   for (const p of audience) {
-    const active = entitledScopes(false)(p, contextScope ?? orgScope, orgScope).filter(
-      (s) => config.getEgress(s) !== null,
-    );
-    const key = JSON.stringify([...new Set(active)].sort());
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const next = combineScopeEgress(active, config);
-    acc = acc ? narrowEgressPolicies(acc, next) : next;
+    const allowScopes: ScopeId[] = [];
+    for (const s of entitledScopes(false)(p, contextScope ?? orgScope, orgScope)) {
+      const policy = getPolicy(s);
+      if (!policy) continue;
+      recordDenied(s, policy);
+      if (!allowPolicy?.denyAll && (policy.denyAll || (policy.allowedHosts?.length ?? 0) > 0)) {
+        if (!allowScopes.includes(s)) allowScopes.push(s);
+      }
+    }
+    if (allowPolicy?.denyAll || allowScopes.length === 0) continue;
+    if (allowScopes.length === 1) {
+      const only = allowScopes[0]!;
+      if (seenSingleAllow.has(only)) continue;
+      seenSingleAllow.add(only);
+    } else {
+      const key = JSON.stringify(allowScopes.sort());
+      if (seenMultiAllow.has(key)) continue;
+      seenMultiAllow.add(key);
+    }
+    const next = combineAllowScopes(allowScopes, policies);
+    allowPolicy = allowPolicy ? narrowEgressPolicies(allowPolicy, next, normalized) : next;
   }
-  return acc ?? { allowedHosts: [], deniedHosts: [] };
+  return {
+    allowedHosts: allowPolicy?.denyAll ? [] : (allowPolicy?.allowedHosts ?? []),
+    deniedHosts: [...deniedHosts],
+    ...(allowPolicy?.denyAll ? { denyAll: true } : {}),
+    ...(denyPrivateNetworks ? { denyPrivateNetworks: true } : {}),
+  };
 }
