@@ -5,7 +5,7 @@ import { mentionedUserIds } from "./mrkdwn.ts";
 import { slackMessageContent } from "./message-content.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
 import type { IngestEvent } from "../surface-cache/surface-cache.ts";
-import type { BotIdentity, Directory } from "./directory.ts";
+import { isAllInternalRoom, type BotIdentity, type Directory } from "./directory.ts";
 import { botIdentityArgs } from "./delivery.ts";
 import { slackBotName, slackCustomBotName, type SlackMessageEvent } from "./payloads.ts";
 import { MAX_NAME_LOOKUPS } from "./conversation-view.ts";
@@ -132,15 +132,14 @@ export function createMirror(deps: {
     if (!(await externalParticipantsEnabled())) {
       let gate = ambientRoomGate.get(container);
       if (!gate || Date.now() - gate.at > 5_000) {
-        const info = kind === "group" ? undefined : await directory.getChannelInfo(client, container);
-        if (kind !== "group" && !info) throw new Error("Slack mirror room lookup unavailable");
-        const rosters = await directory.allInternalRosters(client, [{ id: container, ...(info ? { info } : {}) }], {
-          plural: "ambient rooms",
-          authz: "ambient-work",
-          item: "room",
-          requireComplete: true,
-        });
-        gate = { allowed: rosters.has(container), at: Date.now() };
+        gate = {
+          allowed: await isAllInternalRoom(directory, client, container, {
+            skipInfo: kind === "group",
+            authz: "ambient-work",
+            requireComplete: true,
+          }),
+          at: Date.now(),
+        };
         ambientRoomGate.set(container, gate);
       }
       if (!gate.allowed) return;

@@ -270,6 +270,9 @@ export async function startSlackPlugin(
     historyLimit: cfg.historyLimit,
     core,
     ids,
+    directory,
+    externalParticipantsEnabled,
+    externalAccess: !!cfg.externalAccess,
     historyClient,
     ...historyRateLimitOptions,
   });
@@ -434,11 +437,15 @@ export async function startSlackPlugin(
     directory,
     ids,
     deduper,
+    externalParticipantsEnabled,
+    externalAccess: !!cfg.externalAccess,
     ...(!cfg.externalAccess ? { inboxMessage } : {}),
     ...(allowActor ? { allowActor } : {}),
     ...(denyResponder ? { denyResponder } : {}),
     ...(cfg.webUiPublicUrl ? { webUiPublicUrl: cfg.webUiPublicUrl } : {}),
-    backfillHistory: (client: unknown, channel: string) => readHistory(client, channel),
+    ...(!cfg.externalAccess
+      ? { backfillHistory: (client: unknown, channel: string) => readHistory(client, channel) }
+      : {}),
     ensureHeader,
   });
   const surfaceContext = createSurfaceContextFulfiller({
@@ -450,6 +457,8 @@ export async function startSlackPlugin(
     core,
     directory,
     serializer,
+    externalParticipantsEnabled,
+    externalAccess: !!cfg.externalAccess,
     botToken: BOT_TOKEN,
     ...(TRUSTED_FILE_HOST ? { trustedFileHost: TRUSTED_FILE_HOST } : {}),
     ...(cfg.userToken ? { userToken: cfg.userToken } : {}),
@@ -564,7 +573,7 @@ export async function startSlackPlugin(
       .finally(() => contextRequestsInFlight.delete(r.id));
   };
   let unsubscribeContextRequests = (): void => {};
-  if (CORE_SINGLETON) {
+  if (CORE_SINGLETON && !cfg.externalAccess) {
     unsubscribeContextRequests = core.onContextRequest(serviceContextRequest);
     void core
       .pendingContextRequests()

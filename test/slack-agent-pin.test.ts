@@ -32,6 +32,7 @@ test("assistant events are acknowledged as no-ops and pane messages dispatch as 
     directory: { syncForUnseenGroup: () => {}, forceDirectorySync: async () => {} } as any,
     ids: { botUserId: "UBOT", ownBotId: "BBOT" } as any,
     deduper: createDeduper(),
+    externalParticipantsEnabled: async () => false,
   });
   assert.equal(app.hasEvent("assistant_thread_started"), true);
   assert.equal(app.hasEvent("assistant_thread_context_changed"), true);

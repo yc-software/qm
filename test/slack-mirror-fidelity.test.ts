@@ -13,6 +13,7 @@ import { amazonQAlarm } from "./support/slack-amazon-q-alarm.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 
 const ids = { botUserId: "UBOT", ownBotId: "BBOT" } as BotIdentity;
+const allow = { directory: {} as Directory, externalParticipantsEnabled: async () => true };
 const directory = {
   classifyUserCached: async (_client: unknown, user: string) => ({ actor: { displayName: user } }),
 } as unknown as Directory;
@@ -111,7 +112,7 @@ test("mirror and live render the same allowed message subtypes", async () => {
       ids,
       directory,
       externalParticipantsEnabled: async () => false,
-      readHistory: createSlackHistoryReader({ core: reader, ids }),
+      readHistory: createSlackHistoryReader({ core: reader, ids, ...allow }),
     });
     const result = await serializer.serializeSlackConversation(
       client,
@@ -133,7 +134,7 @@ test("fallback prefers fresh live duplicates and replaces removed files", async 
       await cache.ingest(events.map((e) => toEvent(e)!));
     },
   } as SlackCoreClient;
-  const read = createSlackHistoryReader({ core, ids });
+  const read = createSlackHistoryReader({ core, ids, ...allow });
   const page = await read(
     {
       conversations: {
@@ -189,7 +190,7 @@ test("event mirroring preserves mention IDs for current-context rendering", asyn
     readSurfaceMessages: createPostgresSurfaceCache(testDatabaseUrl()).readMessages,
   } as SlackCoreClient;
   for (const reader of [emptyCore, core]) {
-    const readHistory = createSlackHistoryReader({ core: reader, ids });
+    const readHistory = createSlackHistoryReader({ core: reader, ids, ...allow });
     const serializer = createConversationSerializer({
       ids,
       directory: mentionDirectory,
@@ -263,7 +264,7 @@ for (const postgres of [false, true]) {
             ids,
             directory,
             externalParticipantsEnabled: async () => true,
-            readHistory: createSlackHistoryReader({ core: reader, ids }),
+            readHistory: createSlackHistoryReader({ core: reader, ids, ...allow }),
           });
           const result = await serializer.serializeSlackConversation(
             client,

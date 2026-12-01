@@ -19,7 +19,7 @@ import {
 } from "./payloads.ts";
 import type { AckGate } from "./deferred-ack.ts";
 import { slackMessageContent } from "./message-content.ts";
-import type { BotIdentity, Directory } from "./directory.ts";
+import { isAllInternalRoom, type BotIdentity, type Directory } from "./directory.ts";
 import type { ActorAssertion } from "./identity.ts";
 import type { DenyResponder } from "./allow-from.ts";
 import { swallowAs } from "../util/errors.ts";
@@ -52,6 +52,8 @@ export function registerSlackEvents(
     directory: Directory;
     ids: BotIdentity;
     deduper: ReturnType<typeof createDeduper>;
+    externalParticipantsEnabled(): Promise<boolean>;
+    externalAccess?: boolean;
     allowActor?: (actor: ActorAssertion) => boolean;
     denyResponder?: DenyResponder;
     webUiPublicUrl?: string;
@@ -365,10 +367,18 @@ export function registerSlackEvents(
     const e = parseLifecycleEvent(event);
     if (deduper.seen(dedupeKey({ event_id: parseEventId(body), channel: e.channel, ts: e.eventTs }))) return;
     if (e.user === ids.botUserId) {
-      if (e.channel && deps.backfillHistory)
-        await deps
-          .backfillHistory(client, e.channel)
-          .catch(swallowAs("slack: backfill history on bot join", undefined));
+      if (e.channel && deps.backfillHistory && !deps.externalAccess) {
+        const channel = e.channel;
+        await (async () => {
+          const allowed =
+            (await deps.externalParticipantsEnabled()) ||
+            (await isAllInternalRoom(directory, client, channel, {
+              authz: "history-backfill",
+              requireComplete: true,
+            }));
+          if (allowed) await deps.backfillHistory!(client, channel);
+        })().catch(swallowAs("slack: backfill history on bot join", undefined));
+      }
       if (allowActor) {
         await forceDirectorySync(client);
         return;

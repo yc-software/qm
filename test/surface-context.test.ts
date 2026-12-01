@@ -95,12 +95,15 @@ describe("surface-context pulls", async () => {
         { channelId: "C-ENG", name: "eng" },
         { channelId: "CPUBLIC01", name: "general" },
         { channelId: "C-SECRET", name: "warroom", isPrivate: true },
+        { channelId: "C0EXTPUB1", name: "partner-pub", isExternal: true },
+        { channelId: "C0EXTPRV1", name: "partner-prv", isPrivate: true, isExternal: true },
       ],
       [
         { channelId: "C9", principalId: "U1" },
         { channelId: "C9", principalId: "U-ghost" },
         { channelId: "C9", principalId: "U-member" },
         { channelId: "C-SECRET", principalId: "U-member" },
+        { channelId: "C0EXTPRV1", principalId: "U-member" },
       ],
     );
   });
@@ -390,5 +393,19 @@ describe("surface-context pulls", async () => {
     const done = await built.app.getContextRequest(r.id);
     assert.equal((done as any)?.query?.viewerToken, undefined, "a fulfilled row still carries no token");
     await built.app.deleteContextRequest(r.id);
+  });
+
+  it("refuses directory-known externally shared channels before parking context or file requests", async () => {
+    for (const [p, b, actorId, err] of [
+      ["/v1/surface-context", { channel: "#partner-pub" }, "U1", "external_channel"],
+      ["/v1/surface-context", { channel: "C0EXTPUB1" }, "U1", "external_channel"],
+      ["/v1/surface-file", { channel: "C0EXTPUB1", ts: "1.0" }, "U1", "external_channel"],
+      ["/v1/surface-context", { channel: "C0EXTPRV1" }, "U1", "not_visible"],
+      ["/v1/surface-context", { channel: "C0EXTPRV1" }, "U-member", "external_channel"],
+    ] as const) {
+      const res = await post(p, b, { "x-agent-capability": await cap({ actorId }) });
+      assert.deepEqual([res.status, ((await res.json()) as any).error], [403, err]);
+    }
+    assert.deepEqual(((await (await signedGet(pendingPath())).json()) as any).requests, []);
   });
 });

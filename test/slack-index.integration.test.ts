@@ -238,6 +238,7 @@ class FakeCore implements SlackCoreClient {
   invitedExternal = () => false;
   readonly turns: any[] = [];
   readonly ingests: any[][] = [];
+  readonly remembered: any[][] = [];
   readonly directories: any[] = [];
   readonly ackPicks: Array<{ text: string; candidates: readonly string[] }> = [];
   externalParticipants = false;
@@ -292,6 +293,9 @@ class FakeCore implements SlackCoreClient {
   async recordAckPick(): Promise<void> {}
   async ingestSurfaceEvents(events: any[]): Promise<void> {
     this.ingests.push(events);
+  }
+  async rememberSurfaceHistory(events: any[]): Promise<void> {
+    this.remembered.push(events);
   }
   async submitTurn(body: any): Promise<TurnResult> {
     this.turns.push(body);
@@ -353,11 +357,16 @@ class FakeCore implements SlackCoreClient {
     return [];
   }
   contextSubscriptions = 0;
-  onContextRequest(): () => void {
+  contextListener?: (r: any) => void;
+  readonly fulfilled = new Map<string, any>();
+  onContextRequest(listener: (r: any) => void): () => void {
     this.contextSubscriptions++;
+    this.contextListener = listener;
     return () => {};
   }
-  async fulfillContextRequest(): Promise<void> {}
+  async fulfillContextRequest(id: string, outcome: any): Promise<void> {
+    this.fulfilled.set(id, outcome);
+  }
 }
 
 const internalUser = (id: string, name: string) => ({
@@ -388,6 +397,7 @@ async function fixture(
     allowFrom?: string[];
     denyMessage?: string;
     coreSingleton?: boolean;
+    externalAccess?: import("../src/slack/external-access.ts").ExternalSlackAccess;
   } = {},
 ) {
   const core = new FakeCore();
@@ -401,6 +411,7 @@ async function fixture(
         ...(options.allowFrom ? { allowFrom: options.allowFrom } : {}),
         ...(options.denyMessage ? { denyMessage: options.denyMessage } : {}),
         ...(options.coreSingleton === undefined ? {} : { coreSingleton: options.coreSingleton }),
+        ...(options.externalAccess ? { externalAccess: options.externalAccess } : {}),
         ...(options.webUiPublicUrl ? { webUiPublicUrl: options.webUiPublicUrl } : {}),
       },
       core,
@@ -1873,4 +1884,53 @@ test("own task-card status events never enter the mirror, but ordinary bot edits
   } finally {
     await f.stop();
   }
+});
+
+test("bot join, thread stake, surface-context, and externalAccess gate external and guest rooms", async (t) => {
+  const ask = async (f: Awaited<ReturnType<typeof fixture>>, id: string, query: Record<string, unknown>) => {
+    f.core.contextListener!({ id, source: "slack", createdAt: Date.now(), status: "pending", query });
+    await waitFor(() => f.core.fulfilled.has(id));
+    return f.core.fulfilled.get(id);
+  };
+  const setup = async (opts?: Parameters<typeof fixture>[0]) => {
+    const f = await fixture(opts);
+    t.after(() => f.stop());
+    f.client.usersById.set("UG1", { id: "UG1", team_id: "T1", is_ultra_restricted: true, name: "g1" });
+    f.client.usersById.set("UG2", { id: "UG2", team_id: "T1", is_restricted: true, name: "g2" });
+    for (const [id, g] of Object.entries({ CG1: "UG1", CG2: "UG2" })) {
+      f.client.channelsById.set(id, { id, name: id, is_member: true, is_private: false });
+      f.client.membersByChannel.set(id, ["U1", g, "UBOT"]);
+    }
+    const msg = { ts: "1.0", user: "U1", text: "secret", files: [{ id: "F1", name: "a.txt" }] };
+    for (const ch of ["C1", "CX", "CG1", "CG2"]) f.client.messagesByChannel.set(ch, [msg]);
+    return f;
+  };
+  const f = await setup();
+  for (const ch of ["CX", "CG1", "CG2"])
+    await f.app.emitEvent("member_joined_channel", { channel: ch, user: "UBOT", event_ts: ch });
+  const reply = { channel: "CG1", channel_type: "channel", user: "U1", text: "r", ts: "2.0", thread_ts: "1.0" };
+  await f.app.emitMessage(reply);
+  const qs = [
+    { channelId: "CG1" },
+    { channelId: "CG2", file: { ts: "1.0" } },
+    { channelId: "CG1", fileIds: ["F1"] },
+    { conversationTarget: "CG1:1.0" },
+  ];
+  for (const [i, q] of qs.entries()) assert.match((await ask(f, `g${i}`, q)).error, /external participants or guests/);
+  assert.deepEqual([f.core.remembered, f.core.ingests], [[], []]);
+  assert.equal((await ask(f, "ok", { channelId: "C1" })).result.messages.length, 1);
+  f.client.membershipFailures.add("C1");
+  assert.match((await ask(f, "err", { channelId: "C1" })).error, /missing conversations:read/);
+  await f.stop();
+  const on = await setup({ externalParticipants: true });
+  assert.match((await ask(on, "ext", { channelId: "CX" })).error, /externally shared/);
+  assert.equal((await ask(on, "guest", { channelId: "CG1" })).result.messages.length, 1);
+  await on.stop();
+  const extCfg = { companyDomains: ["a.co"], companyTeamIds: ["T1"], serviceCredentials: [] };
+  const ext = await setup({ externalAccess: extCfg });
+  assert.equal(ext.core.contextSubscriptions, 0);
+  await ext.app.emitEvent("member_joined_channel", { channel: "C1", user: "UBOT", event_ts: "je" });
+  const hi = { channel: "C1", channel_type: "channel", user: "U1", text: "<@UBOT> hi", ts: "2.0" };
+  await ext.app.emitEvent("app_mention", hi);
+  assert.deepEqual([ext.core.remembered, ext.core.ingests], [[], []]);
 });

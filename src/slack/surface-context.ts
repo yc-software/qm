@@ -4,6 +4,7 @@ import type { SlackHistoryReader } from "./history.ts";
 import { errText, swallow, swallowAs } from "../util/errors.ts";
 import { WebClient } from "@slack/web-api";
 import {
+  type ChannelMeta,
   type RecentMessage,
   type SlackFile,
   buildContextWindow,
@@ -15,7 +16,7 @@ import {
 } from "./lib.ts";
 import { SLACK_AUTH_ERRORS, type SlackHistoryMessage, parseMessageList, slackErrorCode } from "./payloads.ts";
 import type { SlackCoreClient, SurfaceContextRequest } from "../api/slack-core-client.ts";
-import type { Directory } from "./directory.ts";
+import { isAllInternalRoom, type Directory } from "./directory.ts";
 import { slackMessageContent } from "./message-content.ts";
 import {
   type ConversationSerializer,
@@ -29,6 +30,8 @@ export function createSurfaceContextFulfiller(deps: {
   core: SlackCoreClient;
   directory: Directory;
   serializer: ConversationSerializer;
+  externalParticipantsEnabled(): Promise<boolean>;
+  externalAccess?: boolean;
   botToken: string;
   trustedFileHost?: string;
   userToken?: string;
@@ -201,6 +204,8 @@ export function createSurfaceContextFulfiller(deps: {
       );
     };
     try {
+      if (deps.externalAccess)
+        return post({ error: "surface context reads aren't available on external Slack accounts" });
       const q = r.query ?? {};
       if (q.syncDirectory) {
         await directory.forceDirectorySync(client).catch(swallowAs("slack: on-demand directory sync", undefined));
@@ -217,17 +222,28 @@ export function createSurfaceContextFulfiller(deps: {
       }
       let channel: string;
       let threadTs: string | undefined;
+      let info: ChannelMeta | undefined;
       if (typeof q.conversationTarget === "string" && q.conversationTarget) {
         ({ channel, threadTs } = parseDeliveryTarget(q.conversationTarget));
       } else if (typeof q.channelId === "string" && q.channelId) {
         channel = q.channelId;
-        const info = await directory.getChannelInfo(client, channel);
+        info = await directory.getChannelInfo(client, channel);
         if (!info) return post({ error: "I can't see that channel" });
         if (isExternallyShared(info)) return post({ error: "that channel is externally shared, so I won't read it" });
         if (info.is_member === false)
           return post({ error: "I'm not a member of that channel — ask someone to /invite me there" });
       } else {
         return post({ error: "malformed context request" });
+      }
+      if (
+        !(await deps.externalParticipantsEnabled()) &&
+        !(await isAllInternalRoom(directory, client, channel, {
+          ...(info ? { info } : {}),
+          authz: "surface-context",
+          requireComplete: true,
+        }))
+      ) {
+        return post({ error: "that channel has external participants or guests, so I won't read it" });
       }
       if (q.file && typeof q.file.ts === "string" && q.file.ts) {
         return await post(await fetchSurfaceFile(client, channel, threadTs, q.file));

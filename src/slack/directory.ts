@@ -61,6 +61,32 @@ type RosterKind = { plural: string; authz: string; item: string; limit?: number;
 
 const MEMBERS_PAGE_LIMIT = 200;
 const ROSTER_FETCH_CONCURRENCY = 4;
+export async function isAllInternalRoom(
+  directory: Pick<Directory, "getChannelInfo" | "allInternalRosters">,
+  client: any,
+  channel: string,
+  opts: {
+    info?: ChannelMeta;
+    skipInfo?: boolean;
+    authz?: string;
+    requireComplete?: boolean;
+  } = {},
+): Promise<boolean> {
+  const info = opts.skipInfo ? undefined : (opts.info ?? (await directory.getChannelInfo(client, channel)));
+  if (!opts.skipInfo && !info) {
+    if (opts.requireComplete) throw new Error("Slack mirror room lookup unavailable");
+    return false;
+  }
+  if (isExternallyShared(info)) return false;
+  const rosters = await directory.allInternalRosters(client, [{ id: channel, ...(info ? { info } : {}) }], {
+    plural: "rooms",
+    authz: opts.authz ?? "room-access",
+    item: "room",
+    ...(opts.requireComplete ? { requireComplete: true } : {}),
+  });
+  return rosters.has(channel);
+}
+
 export interface Directory {
   getUserSnapshot(client: any): Promise<{ byId: Map<string, CachedUser>; fetchedAt: number } | undefined>;
   forceDirectorySync(client: any, invalidateChannelId?: string, invalidatePrincipalId?: string): Promise<void>;
