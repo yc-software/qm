@@ -775,7 +775,8 @@ test("web: a steer carries a server-built ts and TurnRequest for the signed-in u
   assert.equal(signal.request?.surface, "web");
   assert.deepEqual(signal.request?.conversation, { kind: "dm", threadRef });
   assert.equal(signal.request?.deliveryTarget, threadRef);
-  assert.deepEqual(signal.request?.origin, { kind: "human" });
+  const stored = signal.request?.origin;
+  assert.ok(stored?.kind === "human" && /^[0-9a-f]{16}$/.test(stored.id ?? ""), "the steer is stored with its id");
 });
 
 test("web: inbox steering cannot omit or disguise its context to bypass rollout gates", async () => {

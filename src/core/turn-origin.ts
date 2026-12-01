@@ -41,7 +41,7 @@ export function sessionTurnOrigin(origin: TurnOrigin | undefined, text: string):
   }
   if (origin.kind === "human") return { kind: "human" };
   if (origin.kind === "ambient") return { kind: "ambient", ...(origin.live ? { live: true } : {}) };
-  return origin;
+  return { kind: "direct" };
 }
 
 export function mayDriveDesktop(
