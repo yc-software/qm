@@ -319,6 +319,7 @@ test("a persona's message goes out through its own Slack app, and through the sh
     [{ type: "principal", target: "U1" }, {}, ["persona:a", undefined, undefined]],
     [{ target: "C1" }, { refuse }, ["persona:a>default", "Ada", refuse]],
     [{ type: "principal", target: "U1" }, { refuse }, ["persona:a>default", "Ada", refuse]],
+    [{ target: "C1" }, { refuse: "token_revoked" }, ["persona:a", undefined, undefined]],
     [{ target: "C1" }, { apps: [] }, ["default", "Ada", undefined]],
     [{ target: "C1", account: { id: "default" } }, {}, ["default", "Ada", undefined]],
     [{ target: "C1", account: { id: "persona:a" } }, { refuse }, ["persona:a>default", "Ada", refuse]],

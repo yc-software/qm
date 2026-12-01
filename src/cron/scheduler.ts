@@ -200,7 +200,12 @@ function renderCronFireInput(
           `Nobody receives this cron's output while that lasts. Unless the task is worth running for its side effects alone, pause it now (cron tool, action="disable", id="${cron.id}") or retarget it, and say why in your note.`,
         ]
       : []),
-    ...(ownAppRefused ? [ownAppRefusedNote("The previous fire's output", ownAppRefused)] : []),
+    ...(ownAppRefused
+      ? [
+          ownAppRefusedNote("The previous fire's output", ownAppRefused),
+          "Tell the people this cron reports to, unless the fire log shows they already know.",
+        ]
+      : []),
     ...(mentionRoster
       ? [
           `People here: ${mentionRoster}.`,

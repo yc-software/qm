@@ -8,7 +8,7 @@ import type {
   TurnRequest,
   ActorAssertion,
 } from "../../types.ts";
-import { wornPersona } from "../../types.ts";
+import { candidateDestination, wornPersona } from "../../types.ts";
 import { accountOf } from "../../surfaces/contract.ts";
 import { isAgentReply, isHidden, isOverheard, isUserItem, type Item, proseText } from "../../sessions/items.ts";
 import type { DeliveryStore } from "../../delivery/delivery-store.ts";
@@ -338,12 +338,7 @@ export function resolveTurnDelivery(turn: {
   const defaultCandidate = delivery.candidates.find((c) => c.key === delivery.defaultKey);
   let defaultDestination: Destination | undefined;
   if (defaultCandidate) {
-    defaultDestination = {
-      type: defaultCandidate.type,
-      target: defaultCandidate.target,
-      ...(defaultCandidate.account ? { account: defaultCandidate.account } : {}),
-      ...(defaultCandidate.audienceScopeId ? { audienceScopeId: defaultCandidate.audienceScopeId } : {}),
-    };
+    defaultDestination = candidateDestination(defaultCandidate);
   } else if (input.surfaceTools && input.origin.kind === "automation" && input.origin.destination) {
     defaultDestination = input.origin.destination;
   }

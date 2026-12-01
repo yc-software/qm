@@ -62,6 +62,15 @@ const TERMINAL_POST_ERRORS = new Set([
 
 const SETTLED_PIN_ERRORS = new Set(["already_pinned", "no_pin", "not_pinned"]);
 
+const OWN_APP_REFUSALS = new Set([
+  "not_in_channel",
+  "channel_not_found",
+  "cant_update_message",
+  "cant_delete_message",
+  "message_not_found",
+  "edit_target_not_found",
+]);
+
 const STATUS_PLACEHOLDER_LOOKBACK_MS = 6 * 3_600_000;
 
 function mergeSlackApiMs(body: unknown, slackApiMs: number | undefined): unknown {
@@ -180,8 +189,12 @@ export function createSlackDeliverer(deps: {
     (d: Delivery, onRefused?: (code: string) => void) =>
     (stage: "post" | "ack", err: unknown, gaveUp: boolean): void => {
       const code = stage === "post" ? slackErrorCode(err) : undefined;
-      if (code && onRefused) onRefused(code);
-      else logDeliveryError(d.id)(stage, err, gaveUp);
+      if (!code || !onRefused || !OWN_APP_REFUSALS.has(code)) return logDeliveryError(d.id)(stage, err, gaveUp);
+      console.error(
+        `[slack-plugin] delivery ${d.id} refused to the persona's own app, the shared bot takes it:`,
+        errMessage(err),
+      );
+      onRefused(code);
     };
 
   async function deliverToConversation(
@@ -262,7 +275,7 @@ export function createSlackDeliverer(deps: {
             } catch (err) {
               throwIfRateLimited(err);
               const code = slackErrorCode(err);
-              if (code && onRefused) throw err;
+              if (code && onRefused && OWN_APP_REFUSALS.has(code)) throw err;
               if (code !== "message_not_found")
                 console.error(
                   `[slack-plugin] delivery ${d.id} delete failed: ${code ?? errMessage(err)} (own messages only)`,

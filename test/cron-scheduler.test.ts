@@ -1829,7 +1829,7 @@ test("a fire is told when its previous output was refused by the cron's destinat
   assert.doesNotMatch(calls[2]?.text ?? "", /was refused by this cron's destination/);
   assert.match(
     calls[2]?.text ?? "",
-    /previous fire's output was delivered by the shared Slack bot .* Slack refused the persona's own Slack app \(not_in_channel\)/,
+    /previous fire's output was delivered by the shared Slack bot .* own Slack app is not in that conversation \(not_in_channel\)/,
   );
   const [third] = await deliveries.pending("slack");
   await deliveries.ack(third!.id, Date.now());

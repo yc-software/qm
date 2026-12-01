@@ -273,6 +273,15 @@ export interface CandidateDestination extends Destination {
   label: string;
 }
 
+export function candidateDestination(c: CandidateDestination): Destination {
+  return {
+    type: c.type,
+    target: c.target,
+    ...(c.account ? { account: c.account } : {}),
+    ...(c.audienceScopeId ? { audienceScopeId: c.audienceScopeId } : {}),
+  };
+}
+
 export type BackgroundWakeTrigger = "cron" | "webhook" | "monitor" | (string & {});
 
 export interface DeliveryProvenance {
