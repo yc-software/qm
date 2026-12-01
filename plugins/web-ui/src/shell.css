@@ -14445,7 +14445,7 @@ button:disabled .qm-switch {
     0 0 0 1px rgb(255 255 255 / 0.06),
     0 10px 24px rgb(0 0 0 / 0.35);
 }
-.app-card:has(.app-card-link):hover {
+.app-card:has(.app-card-link[href]):hover {
   border-color: var(--muted-foreground);
 }
 .app-card-screen iframe {

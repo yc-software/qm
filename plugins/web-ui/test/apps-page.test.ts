@@ -98,6 +98,16 @@ test("grid cards frame an app's stored thumbnail in a sandboxed frame and keep t
   await refreshing;
   assert.equal(main.querySelector(".app-list-notice")?.textContent, "core is restarting");
   assert.equal(card("later").querySelector("iframe"), laterFrame);
+
+  assert.equal(card("later").querySelector("a")!.hasAttribute("href"), false);
+  requests = [];
+  const starting = renderApps();
+  await settle();
+  const started = { id: "later", ownerScopeId: "personal:tester", thumbnailAt: 6, status: "running" };
+  request("/api/apps").resolve({ apps: [{ ...started, webUrl: "https://later.example/" }] });
+  await starting;
+  assert.equal(card("later").querySelector("a")!.getAttribute("href"), "https://later.example/");
+  assert.equal(card("later").querySelector("iframe"), laterFrame);
 });
 
 test("the initial list refresh leaves an opened detail and its loading state untouched", async () => {

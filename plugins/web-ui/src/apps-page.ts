@@ -164,26 +164,21 @@ function appThumb(d: AppView): TemplateResult {
 }
 
 function appCard(d: AppView): TemplateResult {
-  const running = d.status === "running";
-  const thumb = html`<span class="app-card-thumb">${appThumb(d)}</span>`;
+  const opens = d.status === "running" && d.webUrl;
   return html`
     <div
       class="file-card app-card ${d.status === "archived" ? "unavailable" : ""}"
       draggable=${pinnable(d) ? "true" : "false"}
       @dragstart=${(event: DragEvent) => startAppDrag(event, { id: d.id, title: appTitle(d) })}
     >
-      ${
-        running && d.webUrl
-          ? html`<a
-              class="app-card-link"
-              href=${d.webUrl}
-              target="_blank"
-              rel="noreferrer"
-              aria-label=${`Open ${appTitle(d)}`}
-              >${thumb}</a
-            >`
-          : thumb
-      }
+      <a
+        class="app-card-link"
+        href=${opens ? d.webUrl : nothing}
+        target="_blank"
+        rel="noreferrer"
+        aria-label=${opens ? `Open ${appTitle(d)}` : nothing}
+        ><span class="app-card-thumb">${appThumb(d)}</span></a
+      >
       ${cardPin(d)}
       <div class="app-card-body">
         <span class="list-row-title" dir="auto" title=${appTitle(d)}>${appTitle(d)}</span>
