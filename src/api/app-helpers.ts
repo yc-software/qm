@@ -17,7 +17,13 @@ import { orgId as orgIdOf } from "../config.ts";
 import { isManageableCreationScope, parseScopeId, scopeId, personalScope } from "../types.ts";
 import { type ListOwnedOptions } from "../files/file-artifact-store.ts";
 import { isTerminal, RUN_WAIT_FALLBACK_MS, type Run, type SessionWatch } from "../runs/run-store.ts";
-import type { RunSignal, SignalLookupRef, SignalOutcome, SignalReplayOutcome } from "../runs/run-signal-store.ts";
+import type {
+  RunSignal,
+  SignalLookupRef,
+  SignalOutcome,
+  SignalReplayOutcome,
+  SteerResult,
+} from "../runs/run-signal-store.ts";
 import { deployRef, encodeRef, parseRef, skillRef } from "../acl/resource-ref.ts";
 import type { Skill } from "../skills/skill-store.ts";
 import type { CapabilityClaims, ScopeAuthorizationClaims } from "../auth/capability-token.ts";
@@ -821,53 +827,87 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     }
   }
 
+  async function ownedSignalRun(
+    dedupeKey: string,
+    threadRef: string,
+  ): Promise<{ runId: string } | { mismatch: true } | undefined> {
+    const ownerRunId = await deps.signals?.runForDedupeKey(dedupeKey);
+    if (!ownerRunId) return undefined;
+    const owner = await deps.runs.get(ownerRunId);
+    return !owner || owner.sessionId !== threadRef ? { mismatch: true } : { runId: ownerRunId };
+  }
   async function resolveSteeredSignal(
     runId: string,
     ref: SignalLookupRef,
-  ): Promise<{ terminal: false } | { terminal: true; outcome?: SignalOutcome; error?: unknown }> {
+  ): Promise<
+    | { terminal: false }
+    | {
+        terminal: true;
+        outcome?: SignalOutcome;
+        deferred?: "pending_approval" | "project_version_changed";
+        error?: unknown;
+      }
+  > {
     const after = await deps.runs.get(runId);
     if (after && !isTerminal(after.status)) return { terminal: false };
-    const { errors } = await replayOrphanedRunSignals(runId);
+    const { errors, deferred } = await replayOrphanedRunSignals(runId);
     const outcome = await deps.signals!.outcome(runId, ref);
     const id = outcome?.id ?? ("id" in ref ? ref.id : undefined);
+    const deferredReason = id ? deferred.get(id) : undefined;
     return {
       terminal: true,
       ...(outcome ? { outcome } : {}),
+      ...(deferredReason ? { deferred: deferredReason } : {}),
       ...(id && errors.has(id) ? { error: errors.get(id) } : {}),
     };
   }
-  async function steerRun(
-    run: Run,
-    signal: RunSignal,
-    queuedRunId?: string,
-  ): Promise<{
-    sent: boolean;
-    terminal?: boolean;
-    outcome?: "consumed" | "replayed" | "refused";
-  }> {
+  async function resolveSteerOutcome(runId: string, ref: SignalLookupRef): Promise<SteerResult> {
+    const resolved = await resolveSteeredSignal(runId, ref);
+    if (!resolved.terminal) return { sent: true };
+    if (resolved.error) throw resolved.error;
+    const status = resolved.outcome?.status;
+    if (status === "consumed") return { sent: true, terminal: true, outcome: "consumed" };
+    if (status === "replayed" || status === "pending") return { sent: true, terminal: true, outcome: "replayed" };
+    return { sent: true, terminal: true, outcome: "refused" };
+  }
+  async function resolveDedupedSteer(
+    dedupeKey: string,
+    threadRef: string,
+  ): Promise<SteerResult | { mismatch: true } | undefined> {
+    const matched = await ownedSignalRun(dedupeKey, threadRef);
+    if (!matched || "mismatch" in matched) return matched;
+    return resolveSteerOutcome(matched.runId, { dedupeKey });
+  }
+  async function steerRun(run: Run, signal: RunSignal, queuedRunId?: string): Promise<SteerResult> {
     const signalId = queuedRunId
       ? await deps.runs.steerQueued(queuedRunId, run.id, signal, deps.signals!)
       : await deps.signals!.send(run.id, signal);
-    if (!signalId) return { sent: false };
-    const resolved = await resolveSteeredSignal(run.id, { id: signalId });
-    if (!resolved.terminal) return { sent: true };
-    if (resolved.error) throw resolved.error;
-    const outcome = resolved.outcome;
-    if (outcome?.status === "consumed") return { sent: true, terminal: true, outcome: "consumed" };
-    if (outcome?.status === "replayed") return { sent: true, terminal: true, outcome: "replayed" };
-    return { sent: true, terminal: true, outcome: "refused" };
+    if (signalId) return resolveSteerOutcome(run.id, { id: signalId });
+    if (signal.dedupeKey) {
+      const prior = await resolveDedupedSteer(signal.dedupeKey, run.sessionId);
+      if (prior && "sent" in prior) return prior;
+    }
+    return { sent: false };
   }
-  async function replayOrphanedRunSignals(runId: string): Promise<{ errors: Map<string, unknown> }> {
-    const empty = { errors: new Map<string, unknown>() };
+  async function replayOrphanedRunSignals(runId: string): Promise<{
+    errors: Map<string, unknown>;
+    deferred: Map<string, "pending_approval" | "project_version_changed">;
+  }> {
+    const empty = {
+      errors: new Map<string, unknown>(),
+      deferred: new Map<string, "pending_approval" | "project_version_changed">(),
+    };
     if (!deps.signals) return empty;
     const signals = deps.signals;
     if ((await signals.pending(runId)).length === 0) return empty;
     return deps.advisoryLock.withLock(`run-signal-replay:${runId}`, async () => {
       const errors = new Map<string, unknown>();
+      const deferred = new Map<string, "pending_approval" | "project_version_changed">();
       const pending = await signals.pending(runId);
-      if (pending.length === 0) return { errors };
+      if (pending.length === 0) return { errors, deferred };
       const completed = await deps.runs.get(runId);
-      for (const { id, signal } of pending) {
+      for (let i = 0; i < pending.length; i++) {
+        const { id, signal } = pending[i]!;
         try {
           if (
             signal.kind === "abort" ||
@@ -904,7 +944,15 @@ export function createAppHelpers(deps: AppDeps, app: App) {
             let replayed = await app.turn(turnRequest, { signalDedupKey: dedupKey });
             if (replayed.refusalKind === "project_version_changed")
               replayed = await app.turn(turnRequest, { signalDedupKey: dedupKey });
+            if (replayed.refusalKind === "project_version_changed") {
+              for (let j = i; j < pending.length; j++) deferred.set(pending[j]!.id, "project_version_changed");
+              console.warn(
+                `[signals] orphaned ${signal.kind} ${id} for run ${runId} deferred (project_version_changed)`,
+              );
+              break;
+            }
             if (!approval && replayed.status === "pending_approval") {
+              deferred.set(id, "pending_approval");
               console.warn(`[signals] orphaned ${signal.kind} ${id} for run ${runId} deferred (pending_approval)`);
               continue;
             }
@@ -955,7 +1003,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
           console.warn(`[signals] orphaned ${signal.kind} ${id} for run ${runId} replay failed: ${errMessage(error)}`);
         }
       }
-      return { errors };
+      return { errors, deferred };
     });
   }
 
@@ -1006,7 +1054,9 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     reconcileProjectMember,
     syncProjectChannelRoster,
     syncLinkedProjectRosters,
+    ownedSignalRun,
     resolveSteeredSignal,
+    resolveDedupedSteer,
     replayOrphanedRunSignals,
     steerRun,
   };

@@ -60,6 +60,7 @@ interface Rig {
   signals: ReturnType<typeof createPostgresRunSignalStore>;
   advisoryLock: AdvisoryLock;
   steerRun: SessionSyscallDeps["steerRun"];
+  resolveDedupedSteer: NonNullable<SessionSyscallDeps["resolveDedupedSteer"]>;
   room: Session;
   syscallsFor(session: Session): ReturnType<ReturnType<typeof createSessionSyscalls>["forTurn"]>;
 }
@@ -76,12 +77,19 @@ async function rig(opts?: {
   const steerRun: SessionSyscallDeps["steerRun"] = async (run, signal) => ({
     sent: Boolean(await signals.send(run.id, signal)),
   });
+  const resolveDedupedSteer: NonNullable<SessionSyscallDeps["resolveDedupedSteer"]> = async (dedupeKey, threadRef) => {
+    const ownerRunId = await signals.runForDedupeKey(dedupeKey);
+    if (!ownerRunId) return undefined;
+    const owner = await runs.get(ownerRunId);
+    return !owner || owner.sessionId !== threadRef ? { mismatch: true } : { sent: true };
+  };
   const factory = createSessionSyscalls({
     mailbox,
     sessions,
     runs,
     signals,
     steerRun,
+    resolveDedupedSteer,
     advisoryLock,
     maxAttempts: 3,
     ...(opts?.prepareRequest ? { prepareRequest: opts.prepareRequest } : {}),
@@ -122,6 +130,7 @@ async function rig(opts?: {
     signals,
     advisoryLock,
     steerRun,
+    resolveDedupedSteer,
     room,
     syscallsFor: (session) => factory.forTurn(binding(session)),
   };
@@ -385,6 +394,9 @@ test("a retried message with the same requestId steers the running turn once", a
     [["steer", "use v2"]],
   );
   assert.equal((await r.runs.inFlightForThread(target.session.threadRef)).length, 1);
+  const other = await runningChild(r, r.room, "other");
+  const cross = await api.write({ target: other.session.id, wake: true, text: "use v2", requestId: "k1" });
+  assert.equal(cross.ok, false);
 });
 
 test("an interrupt or a read-only sender's message to a writable running turn starts a turn instead of steering", async () => {

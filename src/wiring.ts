@@ -2088,6 +2088,7 @@ export function buildApp(
     runs,
     signals: runSignals,
     steerRun: (run, signal) => app.steerRun(run, signal),
+    resolveDedupedSteer: (dedupeKey, threadRef) => app.resolveDedupedSteer(dedupeKey, threadRef),
     maxAttempts,
     advisoryLock,
     prepareRequest: prepareSessionRequest,

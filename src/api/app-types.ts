@@ -43,7 +43,7 @@ import type { GoalView, ReasoningBlock, TurnStream } from "../runs/turn-stream.t
 import type { SessionStateBus, SessionStateEvent } from "../runs/session-state-bus.ts";
 import type { LedgerEventBus, OwnedLedgerEvent } from "../loops/ledger-events.ts";
 import type { RunActivityEntry, RunActivityStore } from "../runs/run-activity-store.ts";
-import type { RunSignal, RunSignalStore } from "../runs/run-signal-store.ts";
+import type { RunSignal, RunSignalStore, SteerResult } from "../runs/run-signal-store.ts";
 import type { CustomProviderStore, ModelCredentialStore } from "../model/model-credential-store.ts";
 import type { UserModelCredentialStore } from "../model/user-model-credential-store.ts";
 import type { McpServerStore } from "../mcp/mcp-server-store.ts";
@@ -367,14 +367,8 @@ export interface App {
     viewer?: string,
   ): Promise<{ accepted: boolean; reason?: string; why?: string; queuedRunId?: string; replayed?: boolean }>;
   replayOrphanedRunSignals(runId: string): Promise<void>;
-  steerRun(
-    run: Run,
-    signal: RunSignal,
-  ): Promise<{
-    sent: boolean;
-    terminal?: boolean;
-    outcome?: "consumed" | "replayed" | "refused";
-  }>;
+  steerRun(run: Run, signal: RunSignal): Promise<SteerResult>;
+  resolveDedupedSteer(dedupeKey: string, threadRef: string): Promise<SteerResult | { mismatch: true } | undefined>;
   getSession(
     sessionId: string,
     window?: TranscriptWindow,

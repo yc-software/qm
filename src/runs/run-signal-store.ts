@@ -29,6 +29,15 @@ export type SignalOutcome =
   | { id: string; status: "result"; result: TurnResult }
   | { id: string; status: "dropped" };
 
+export type SteerOutcome = "consumed" | "replayed" | "refused";
+export type SteerResult = { sent: boolean; terminal?: boolean; outcome?: SteerOutcome };
+export type SteerDelivery = "steered" | "replayed" | "refused";
+
+export function classifySteerResult(steered: Pick<SteerResult, "terminal" | "outcome">): SteerDelivery {
+  if (!steered.terminal || steered.outcome === "consumed") return "steered";
+  return steered.outcome === "replayed" ? "replayed" : "refused";
+}
+
 export interface RunSignalStore {
   send(runId: string, signal: RunSignal): Promise<string | undefined>;
   runForDedupeKey(dedupeKey: string): Promise<string | undefined>;

@@ -838,7 +838,7 @@ test("orphan replay: a steer unconsumed at run completion replays as a fresh tur
     text.includes("why did you do it wrong?"),
     `the replayed turn carries the steered message (got: ${text.slice(0, 120)})`,
   );
-  assert.equal((await built.signals.pending(liveRunId)).length, 0, "the orphaned signal was consumed by the drain");
+  await until(async () => ((await built.signals.pending(liveRunId)).length === 0 ? true : undefined));
 });
 
 test("orphan replay: a stale abort is drained; a request-less steer replays on the run's own request", async () => {
