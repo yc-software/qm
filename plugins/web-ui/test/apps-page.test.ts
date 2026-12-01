@@ -67,9 +67,7 @@ test("grid cards frame an app's stored thumbnail in a sandboxed frame and keep t
     ],
   });
   await rendering;
-  const layout = main.querySelector<HTMLSelectElement>(".list-select select")!;
-  layout.value = "grid";
-  layout.dispatchEvent(new Event("change", { bubbles: true }));
+  main.querySelector<HTMLButtonElement>('.list-layout-toggle [aria-label="Grid view"]')!.click();
   localStorage.removeItem("qm.apps.layout");
   const card = (id: string) => [...main.querySelectorAll(".app-card")].find((el) => el.textContent?.includes(id))!;
   const [drawn, plain] = [card("drawn"), card("plain")];
