@@ -1,6 +1,6 @@
 import "./keychain.css";
 import { html, nothing, render, type TemplateResult } from "lit";
-import { Check, FileKey, KeyRound, TriangleAlert, Users } from "lucide";
+import { Check, CircleAlert, FileKey, KeyRound, TriangleAlert, Users } from "lucide";
 import { api } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./icons";
@@ -183,7 +183,7 @@ function itemRow(item: KeychainItem, q: string): TemplateResult {
     >
     ${
       item.state === "reconnect"
-        ? html`<button class="btn compact" type="button" @click=${() => void startConnector(item.id)}>
+        ? html`<button class="btn primary compact" type="button" @click=${() => void startConnector(item.id)}>
             Reconnect
           </button>`
         : nothing
@@ -192,7 +192,7 @@ function itemRow(item: KeychainItem, q: string): TemplateResult {
 }
 
 function noticeTpl(): TemplateResult {
-  return html`<div class="action-notice" role="alert">${notice}</div>`;
+  return html`<div class="action-notice kc-notice" role="alert">${icon(CircleAlert, 15)}<span>${notice}</span></div>`;
 }
 
 function indexTpl(items: KeychainItem[]): TemplateResult {

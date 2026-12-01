@@ -79,11 +79,11 @@
   color: var(--muted-foreground);
 }
 .kc-flash {
-  animation: kc-flash 2.4s ease-out;
+  animation: kc-flash 3s ease-in;
 }
 @keyframes kc-flash {
   from {
-    background: color-mix(in srgb, var(--success) 18%, transparent);
+    background: color-mix(in srgb, var(--success) 26%, transparent);
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -123,15 +123,23 @@
 .kc-detail .action-notice {
   margin-top: 16px;
 }
+.keychain-page .list-rows > .kc-notice {
+  margin-top: 8px;
+}
+.kc-notice,
 .kc-detail-warning {
   display: flex;
   align-items: flex-start;
   gap: 9px;
   line-height: 1.45;
 }
+.kc-notice svg,
 .kc-detail-warning svg {
   flex: none;
   margin-top: 2px;
+  color: var(--destructive);
+}
+.kc-detail-warning svg {
   color: var(--warning);
 }
 .kc-access,
