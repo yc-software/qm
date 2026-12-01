@@ -37,7 +37,8 @@ unsafe extern "C" {
     fn CGSessionCopyCurrentDictionary() -> core_foundation::dictionary::CFDictionaryRef;
 }
 
-/// The process that turned Secure Input on, from the window server's session dictionary.
+/// The process the window server reports as holding Secure Input. When a background process turned it on,
+/// macOS can report the front app instead, so callers present this as what macOS reports.
 fn secure_input_holder() -> Option<String> {
     use core_foundation::dictionary::CFDictionary;
     use core_foundation::number::CFNumber;
