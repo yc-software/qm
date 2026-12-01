@@ -125,8 +125,7 @@ export function slackWireToMarkdown(text: string, emojiFor: (name: string) => st
   let out = "";
   for (const seg of splitSlackWire(text)) {
     if (seg.kind === "mention") out += `<@${seg.handle}>`;
-    else if (seg.kind === "link")
-      out += `[${seg.label.replaceAll("[", MATH_DELIMITER_ENTITIES["["]!).replaceAll("]", MATH_DELIMITER_ENTITIES["]"]!)}](<${seg.href}>)`;
+    else if (seg.kind === "link") out += `[${[...seg.label].map(escapeMarkdownChar).join("")}](<${seg.href}>)`;
     else out += slackMarkdown(withEmoji(seg.text, emojiFor), !out || out.endsWith("\n"));
   }
   return out;
