@@ -15,10 +15,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createOrchestrator, type OrchestratorInput } from "../src/core/orchestrator.ts";
 import type { OrchestratorDeps } from "../src/core/orchestrator/types.ts";
-import { promptChanges } from "../src/core/orchestrator/prompt-snapshot.ts";
+import { type PromptSnapshot, promptChanges, systemPromptSnapshot } from "../src/core/orchestrator/prompt-snapshot.ts";
+import { resolveTurnDelivery } from "../src/core/orchestrator/turn-helpers.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
 import { createResolutionService } from "../src/resolution/resolution-service.ts";
+import { createRuntimeService } from "../src/agent/runtime-control.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { createAgent } from "../src/agent/agent-run.ts";
 import { createModelRoutes } from "../src/model/model-route.ts";
@@ -1952,6 +1954,91 @@ test("consecutive automated resumes keep stored surface, gateway context, and cr
   assert.equal(t4.system, t1.system);
   assert.doesNotMatch(r2.system, /type.*approval|Approval conversation/i);
   assert.equal((await sessions.getByThread("C_R4:1"))?.spawnMeta?.gatewayContext?.location, "#ops");
+  const webCross = await run({ surface: "web", origin: { kind: "automation", fire: true } });
+  assert.doesNotMatch(webCross.system, /#ops/);
+  const explicitDest = { type: "slack", target: "C_OTHER:9", project: { id: "P1", name: "Ops" }, threadTs: "9" };
+  const resolved = resolveTurnDelivery({
+    deps: { signingSecret: "s", apiBaseUrl: "https://api.test" },
+    input: {
+      surface: "slack",
+      actor,
+      conversation,
+      text: "ping",
+      origin: { kind: "automation", fire: true, destination: explicitDest },
+      surfaceTools: true,
+      deliveryTarget: "C_R4:1",
+      deliveryCandidates,
+    },
+    scopeId: scopeId("channel", "C_R4"),
+    persona: null,
+  });
+  assert.deepEqual(resolved.defaultDestination, explicitDest);
+  assert.equal(resolved.delivery.candidates.length, 2);
+});
+
+test("prompt snapshots handle deeply nested Markdown without stack overflow, preserve epoch and legacy keepFrame, and refresh after boundRecent eviction", async () => {
+  const store = testMap<PromptSnapshot>();
+  const deep = `## Org\n${">".repeat(5000)}x\n${"> - ".repeat(2000)}y\n\`\`\`md\n## fake\n\`\`\`\nkeep`;
+  await systemPromptSnapshot(store, "s-deep", {
+    epoch: 5,
+    external: false,
+    personaId: null,
+    frame: "human-frame",
+    body: deep,
+  });
+  const additive = await systemPromptSnapshot(store, "s-deep", {
+    epoch: 5,
+    external: false,
+    personaId: null,
+    frame: "human-frame",
+    body: `${deep}\nADDED_LINE`,
+  });
+  assert.match(additive.changes, /Added to "Org":\nADDED_LINE/);
+  assert.doesNotMatch(additive.changes, /fake/);
+  const narrowed = await systemPromptSnapshot(
+    store,
+    "s-deep",
+    { epoch: 0, external: false, personaId: null, frame: "auto-frame", body: "## Org\nkeep" },
+    { keepFrame: true },
+  );
+  assert.equal(narrowed.snapshot.epoch, 5);
+  assert.equal(narrowed.snapshot.frame, "human-frame");
+  await store.put("s-legacy", { epoch: 0, frame: "human-frame", body: "## Org\nold" } as PromptSnapshot);
+  const legacyResumed = await systemPromptSnapshot(
+    store,
+    "s-legacy",
+    { epoch: 0, external: false, personaId: null, frame: "auto-frame", body: "## Org\nnew" },
+    { keepFrame: true },
+  );
+  assert.equal(legacyResumed.snapshot.frame, "human-frame");
+  const baseAgent = createMockAgent();
+  const boundAgent: Agent = { ...baseAgent, compactHistory: undefined, contextTokenBudget: () => 2500 };
+  const { orchestrator, config } = buildOrchestrator({
+    agent: boundAgent,
+    runtime: createRuntimeService(
+      { config: testConfigStore(ORG), baseModelDefault: "claude-sonnet-5" },
+      { authorizesCapabilityScope: async () => true },
+    ),
+  });
+  const conv = { kind: "channel" as const, threadRef: "C_EVICT:1", channelRef: "C_EVICT", audience: [actor] };
+  const turn = async (text: string) => {
+    const res = await orchestrator.handleTurn({
+      surface: "slack",
+      actor,
+      conversation: conv,
+      text,
+      origin: { kind: "human" },
+    });
+    return (res.reply ?? "").split("\n\n<environment>")[0]!;
+  };
+  const s1 = await turn("!sysprompt");
+  assert.doesNotMatch(s1, /EVICT_SURVIVED_RULE/);
+  await config.setSoul(scopeId("channel", "C_EVICT"), "EVICT_SURVIVED_RULE");
+  const s2 = await turn("!sysprompt");
+  assert.equal(s2, s1);
+  for (let i = 0; i < 6; i++) await turn(`filler-${i}-${"x".repeat(2500)}`);
+  const sAfter = await turn("!sysprompt");
+  assert.match(sAfter, /EVICT_SURVIVED_RULE/);
 });
 
 test("every turn declares the desktop tool, whichever app or trigger sent it", async (t) => {

@@ -341,15 +341,15 @@ export function resolveTurnDelivery(turn: {
       candidate.account = { id: input.surfaceOrigin.author.account, workspace: input.surfaceOrigin.workspace };
   const defaultCandidate = delivery.candidates.find((c) => c.key === delivery.defaultKey);
   let defaultDestination: Destination | undefined;
-  if (defaultCandidate) {
+  if (input.surfaceTools && input.origin.kind === "automation" && input.origin.destination) {
+    defaultDestination = input.origin.destination;
+  } else if (defaultCandidate) {
     defaultDestination = {
       type: defaultCandidate.type,
       target: defaultCandidate.target,
       ...(defaultCandidate.account ? { account: defaultCandidate.account } : {}),
       ...(defaultCandidate.audienceScopeId ? { audienceScopeId: defaultCandidate.audienceScopeId } : {}),
     };
-  } else if (input.surfaceTools && input.origin.kind === "automation" && input.origin.destination) {
-    defaultDestination = input.origin.destination;
   }
   const wornPersona = persona
     ? {

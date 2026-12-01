@@ -1,5 +1,14 @@
-import { Lexer } from "marked";
+import { Lexer, Tokenizer } from "marked";
 import type { DurableMap } from "../../persistence/durable-map.ts";
+
+class FlatTokenizer extends Tokenizer {
+  override blockquote(): undefined {
+    return undefined;
+  }
+  override list(): undefined {
+    return undefined;
+  }
+}
 
 export interface PromptSnapshot {
   epoch: number;
@@ -29,7 +38,7 @@ function parsePrompt(prompt: string): ParsedPrompt {
   let group = "";
   const headings: string[] = [];
   const lines: Labeled[] = [];
-  for (const token of new Lexer().blockTokens(prompt.replaceAll("\r\n", "\n"), [])) {
+  for (const token of new Lexer({ tokenizer: new FlatTokenizer() }).blockTokens(prompt.replaceAll("\r\n", "\n"), [])) {
     if (token.type === "heading" && token.depth <= 3) {
       if (token.depth === 3) {
         group = token.text;
@@ -95,10 +104,11 @@ function shouldReset(kept: PromptSnapshot, fresh: PromptSnapshot, parse: (body: 
 }
 
 function resetValue(current: PromptSnapshot, fresh: PromptSnapshot, keepFrame: boolean): PromptSnapshot {
-  const frame =
-    keepFrame && current.epoch === fresh.epoch && current.external === fresh.external ? current.frame : fresh.frame;
+  const sameExternal = current.external === fresh.external || (current.external === undefined && !fresh.external);
+  const epoch = Math.max(current.epoch, fresh.epoch);
+  const frame = keepFrame && current.epoch === epoch && sameExternal ? current.frame : fresh.frame;
   return {
-    epoch: fresh.epoch,
+    epoch,
     external: fresh.external,
     personaId: fresh.personaId,
     frame,
