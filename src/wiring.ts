@@ -848,6 +848,9 @@ export function buildApp(
     createLocalSandbox({
       imageFor: sandboxImageFor,
       ...config.localSandbox,
+      extraTools: deploymentLayer.advertisedTools,
+      credentialPaths: deploymentLayer.credentialPaths,
+      layerToolFiles: () => deploymentLayer.installFiles,
       onError: sandboxOnError,
     });
   const buildSprites = (): Sandbox => {
