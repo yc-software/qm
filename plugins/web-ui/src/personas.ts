@@ -1157,7 +1157,6 @@ interface NewBotState {
   description: string;
   icon: ProjectIcon | null;
   touched: { name: boolean; description: boolean; icon: boolean };
-  suggested: boolean;
   suggesting: boolean;
   suggestedFor: string;
   seq: number;
@@ -1166,6 +1165,7 @@ interface NewBotState {
   saving: boolean;
 }
 
+const NEW_BOT_ICON: ProjectIcon = { kind: "emoji", value: "🤖" };
 const SUGGEST_MIN_CHARS = 12;
 const SUGGEST_DELAY_MS = 700;
 
@@ -1184,7 +1184,6 @@ async function suggestBot(state: NewBotState, redraw: () => void): Promise<void>
     if (!state.touched.name) state.name = got.name;
     if (!state.touched.description) state.description = got.description;
     if (!state.touched.icon) state.icon = got.icon;
-    state.suggested = true;
     state.suggestedFor = brief;
   } catch (err) {
     swallow("bot suggestion", err);
@@ -1244,7 +1243,7 @@ function newBotFormTpl(state: NewBotState, redraw: () => void): TemplateResult {
   const pickIcon = (e: Event) =>
     openProjectIconPicker({
       anchor: e.currentTarget as HTMLElement,
-      current: state.icon ?? undefined,
+      current: state.icon ?? NEW_BOT_ICON,
       onPick: async (value) => {
         state.icon = value;
         state.touched.icon = true;
@@ -1252,13 +1251,11 @@ function newBotFormTpl(state: NewBotState, redraw: () => void): TemplateResult {
         return null;
       },
     });
-  let hint = "";
-  if (state.suggesting) hint = "Suggesting…";
-  else if (state.suggested) hint = "Suggested from what it does. Change anything.";
+  const hint = state.suggesting ? "Suggesting…" : "";
   return html`
     <form class="resource-form persona-form new-bot-form" @submit=${submit}>
       <label
-        >What should this bot do?
+        >Give your new bot a job
         <textarea
           name="instructions"
           rows="6"
@@ -1276,7 +1273,7 @@ function newBotFormTpl(state: NewBotState, redraw: () => void): TemplateResult {
       </label>
       <div class="persona-form-identity">
         <button class="persona-icon-button" type="button" aria-label="Choose an icon" @click=${pickIcon}>
-          ${personaIconTpl(state.icon, 22)}
+          ${personaIconTpl(state.icon ?? NEW_BOT_ICON, 22)}
         </button>
         <label class="persona-form-name"
           >Name
@@ -1326,7 +1323,6 @@ function showNewPersonaForm(): void {
     description: "",
     icon: null,
     touched: { name: false, description: false, icon: false },
-    suggested: false,
     suggesting: false,
     suggestedFor: "",
     seq: 0,
