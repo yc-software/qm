@@ -68,7 +68,6 @@ export function slackWireToPlain(text: string): string {
 
 const SLACK_MARKS: Record<string, string> = { "*": "**", _: "_", "~": "~~" };
 const MARKDOWN_SYNTAX = new Set("\\`*_~<>#+-=.!|&");
-// Backslash-escaped brackets and parens read as \(...\) and \[...\] math delimiters, and $$ as display math; entities don't.
 const MATH_DELIMITER_ENTITIES: Record<string, string> = {
   "(": "&#40;",
   ")": "&#41;",
