@@ -81,7 +81,7 @@ pub fn check_secure_input() -> Result<(), Failure> {
         ErrorCode::ActionFailed,
         format!(
             "macOS Secure Input is turned on{holder}, so keyboard input was stopped, as were clicks and drags that would move \
-keyboard focus to a background window. Scrolling, accessibility presses and clicks in the frontmost app still work. To type, \
+keyboard focus to a background window. Scrolling, accessibility presses and plain clicks in the frontmost app still work. To type, \
 turn off Secure Input in the app holding it (for example Terminal > Secure Keyboard Entry, or leave the password field)."
         ),
     ))
