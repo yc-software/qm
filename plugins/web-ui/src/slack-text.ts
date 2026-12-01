@@ -68,8 +68,14 @@ export function slackWireToPlain(text: string): string {
 
 const SLACK_MARKS: Record<string, string> = { "*": "**", _: "_", "~": "~~" };
 const MARKDOWN_SYNTAX = new Set("\\`*_~<>#+-=.!|&");
-// Backslash-escaped brackets and parens read as \(...\) and \[...\] math delimiters; entities don't.
-const MATH_DELIMITER_ENTITIES: Record<string, string> = { "(": "&#40;", ")": "&#41;", "[": "&#91;", "]": "&#93;" };
+// Backslash-escaped brackets and parens read as \(...\) and \[...\] math delimiters, and $$ as display math; entities don't.
+const MATH_DELIMITER_ENTITIES: Record<string, string> = {
+  "(": "&#40;",
+  ")": "&#41;",
+  "[": "&#91;",
+  "]": "&#93;",
+  $: "&#36;",
+};
 
 function escapeMarkdownChar(c: string): string {
   return MATH_DELIMITER_ENTITIES[c] ?? (MARKDOWN_SYNTAX.has(c) ? `\\${c}` : c);
@@ -120,7 +126,8 @@ export function slackWireToMarkdown(text: string, emojiFor: (name: string) => st
   let out = "";
   for (const seg of splitSlackWire(text)) {
     if (seg.kind === "mention") out += `<@${seg.handle}>`;
-    else if (seg.kind === "link") out += `[${seg.label.replaceAll("[", "&#91;").replaceAll("]", "&#93;")}](<${seg.href}>)`;
+    else if (seg.kind === "link")
+      out += `[${seg.label.replaceAll("[", MATH_DELIMITER_ENTITIES["["]!).replaceAll("]", MATH_DELIMITER_ENTITIES["]"]!)}](<${seg.href}>)`;
     else out += slackMarkdown(withEmoji(seg.text, emojiFor), !out || out.endsWith("\n"));
   }
   return out;
