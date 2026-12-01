@@ -10,6 +10,7 @@ export interface SessionMessage {
   senderId: string;
   actor: OrchestratorInput["actor"];
   botActor?: boolean;
+  botTrigger?: boolean;
   text: string;
   createdAt: number;
   consumed?: boolean;

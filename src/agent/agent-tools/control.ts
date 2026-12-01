@@ -256,6 +256,10 @@ export function controlPlaneTools(kit: ToolKit) {
                   .map(([n, b]) => `- ${n}: ${b.mode}${b.rollupHours ? ` (every ${b.rollupHours}h)` : ""}`)
                   .join("\n")
               : "";
+          const unlisted = channel!.unlistedBots?.length
+            ? "\n\nBots posting here recently that aren't in the ledger (it keys on these exact names):\n" +
+              channel!.unlistedBots.map((n) => `- ${n}`).join("\n")
+            : "";
           const note = convoExists
             ? "\n\n(conversation-scope guidance also exists — read with scope=conversation)"
             : "";
@@ -263,7 +267,11 @@ export function controlPlaneTools(kit: ToolKit) {
           if (channel!.ambientEnabled !== undefined) ambientState = channel!.ambientEnabled ? "on" : "off";
           const ambient = `\n\nAmbient replies: ${ambientState}`;
           const body =
-            (channel!.orders.trim() ? channel!.orders : "[no channel guidance set]") + ambient + ledger + note;
+            (channel!.orders.trim() ? channel!.orders : "[no channel guidance set]") +
+            ambient +
+            ledger +
+            unlisted +
+            note;
           return recordResult(callId, { tool: "guidance", scope, ok: true }, text(body));
         }
         let orders = typeof params.content === "string" ? params.content : undefined;

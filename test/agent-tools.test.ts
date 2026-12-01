@@ -2430,6 +2430,17 @@ test("guidance reads and writes channel ambient replies without changing omitted
   assert.match(textOut(await call(tool("guidance", tc), { action: "read" })), /Ambient replies: default/);
 });
 
+test("guidance read names bots posting in the channel that the ledger doesn't list yet", async () => {
+  const tc = {
+    ...fakeToolContext(),
+    getStandingOrder: async () => ({ ok: true, orders: "", unlistedBots: ["A", "B"] }),
+  };
+  assert.match(
+    textOut(await call(tool("guidance", tc as ToolContext), { action: "read" })),
+    /in the ledger.*:\n- A\n- B/,
+  );
+});
+
 test("guidance edit swaps one exact passage in either scope and refuses ambiguous or missing matches", async () => {
   let orders = "reply piratey\nwatch tweets\nwatch tweets";
   const soulWrites: string[] = [];

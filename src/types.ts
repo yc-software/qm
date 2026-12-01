@@ -144,6 +144,7 @@ export interface SpawnMeta {
   readOnly?: boolean;
   memoryNotebookOnly?: boolean;
   botActor?: boolean;
+  botTrigger?: boolean;
   model?: string;
   thinkingLevel?: string;
   fastMode?: boolean;
@@ -425,6 +426,7 @@ export interface TurnRequest {
   infrequentCron?: boolean;
   personaId?: string;
   botActor?: boolean;
+  botTrigger?: boolean;
   conversationHeader?: string;
   priorTurns?: ConversationTurn[];
   overheard?: OverheardMessage[];

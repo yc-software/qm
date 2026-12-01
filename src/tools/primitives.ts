@@ -435,7 +435,13 @@ export interface SurfaceSearchResult {
 }
 
 type SurfaceStandingOrderResult =
-  | { ok: true; orders: string; bots?: Record<string, BotPolicy>; ambientEnabled?: boolean }
+  | {
+      ok: true;
+      orders: string;
+      bots?: Record<string, BotPolicy>;
+      ambientEnabled?: boolean;
+      unlistedBots?: string[];
+    }
   | { ok: false; message: string };
 
 export interface SurfaceToolDeps {

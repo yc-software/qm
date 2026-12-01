@@ -33,6 +33,7 @@ import { memoryRecallQuery } from "../memory/semantic-recall.ts";
 import {
   requiresDelegation,
   delegatedAuthorization,
+  botTriggerOf,
   doesBotWork,
   isPersonFire,
   forkOfBotWork,
@@ -569,8 +570,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       if (subagentRefusal) return subagentRefusal;
       const storedSession = delegatedSession ?? (await deps.sessions.getByThread(conversation.threadRef));
       const botRequest = input.botActor;
-      if (doesBotWork(delegatedSession, input) || (await forkOfBotWork(tenant, storedSession, deps)))
-        input = { ...input, botActor: true };
+      if (doesBotWork(delegatedSession, input) || (await forkOfBotWork(tenant, storedSession, deps))) {
+        const trigger = doesBotWork(delegatedSession, input) && botTriggerOf(input, delegatedSession?.spawnMeta);
+        input = { ...input, botActor: true, botTrigger: trigger || undefined };
+      }
       const personFireTurn =
         (!sessionTurn || delegatedOrigin !== undefined) &&
         isPersonFire({ origin: authorizationOrigin, botActor: input.botActor, actor, swarm: input.swarm });

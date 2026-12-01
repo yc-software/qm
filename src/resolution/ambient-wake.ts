@@ -8,7 +8,10 @@ import { conversationScope } from "./resolution-service.ts";
 
 export const ambientActorId = () => `system:ambient:${orgId()}`;
 
-type WakeRequest = Pick<OrchestratorInput, "actor" | "conversation" | "surfaceOrigin" | "botActor" | "surface">;
+type WakeRequest = Pick<
+  OrchestratorInput,
+  "actor" | "conversation" | "surfaceOrigin" | "botActor" | "botTrigger" | "surface"
+>;
 
 export function withAmbientWakes(
   canWriteScope: (principalId: string, scope: ScopeId) => Promise<boolean>,
@@ -16,7 +19,7 @@ export function withAmbientWakes(
 ) {
   return async (request: WakeRequest, scope: ScopeId): Promise<boolean> =>
     (request.actor.id === ambientActorId() &&
-      !request.botActor &&
+      (!request.botActor || request.botTrigger === true) &&
       request.surfaceOrigin?.audience === "internal" &&
       conversationScope(request.conversation, request.actor.id) === scope &&
       externalSlackRequestAllowed({ ...request, surface: request.surface ?? "" }, policies)) ||

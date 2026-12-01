@@ -162,6 +162,19 @@ export function doesBotWork(session: Pick<Session, "spawnMeta"> | null, request:
   return request.botActor === true || session?.spawnMeta?.botActor === true;
 }
 
+type BotMarks = { botActor?: boolean; botTrigger?: boolean };
+
+export function botTriggerOf(...sources: (BotMarks | null | undefined)[]): boolean {
+  const bots = sources.filter((s): s is BotMarks => s?.botActor === true);
+  return bots.length > 0 && bots.every((s) => s.botTrigger === true);
+}
+
+export const botTriggerMark = (...sources: (BotMarks | null | undefined)[]): { botTrigger?: true } =>
+  botTriggerOf(...sources) ? { botTrigger: true } : {};
+
+export const BOT_STARTED_HELPER_REFUSAL =
+  "This run was started by a bot's post, and helpers only run here for bots this channel has marked as triggers; nothing was started or sent. A channel member can mark the bot as a trigger (action mode) in the channel's bot settings (the guidance tool's `bots`).";
+
 export async function forkOfBotWork(
   tenant: Tenant,
   session: Pick<Session, "id" | "forkedFrom"> | null,
@@ -215,6 +228,7 @@ export function sessionContextOf(input: OrchestratorInput): SpawnMeta {
     ...(input.readOnly ? { readOnly: true } : {}),
     ...(input.memoryNotebookOnly ? { memoryNotebookOnly: true } : {}),
     ...(input.botActor ? { botActor: true } : {}),
+    ...botTriggerMark(input),
     ...(input.model ? { model: input.model } : {}),
     ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
     ...(input.fastMode !== undefined ? { fastMode: input.fastMode } : {}),
@@ -333,6 +347,7 @@ export interface SessionSyscallBinding {
     | "readOnly"
     | "memoryNotebookOnly"
     | "botActor"
+    | "botTrigger"
     | "scopeVersion"
     | "sessionParticipantIds"
     | "surfaceOrigin"
@@ -474,6 +489,7 @@ function childRunRequest(child: Session, meta: SpawnMeta, text: string, displayT
     ...(meta.readOnly ? { readOnly: true } : {}),
     ...(meta.memoryNotebookOnly ? { memoryNotebookOnly: true } : {}),
     ...(meta.botActor ? { botActor: true } : {}),
+    ...botTriggerMark(meta),
     ...(meta.model ? { model: meta.model } : {}),
     ...(meta.thinkingLevel ? { thinkingLevel: meta.thinkingLevel } : {}),
     ...(meta.fastMode !== undefined ? { fastMode: meta.fastMode } : {}),
@@ -621,6 +637,7 @@ export async function stopSessionRuns(
         senderId: foreign.sender,
         actor: run.request.actor,
         ...(run.request.botActor ? { botActor: true } : {}),
+        ...botTriggerMark(run.request),
         text: run.request.text,
         createdAt: run.createdAt,
       });
@@ -669,7 +686,8 @@ async function steerRunningTurn(
     !live ||
     (request.readOnly && !live.request.readOnly) ||
     (request.memoryNotebookOnly && !live.request.memoryNotebookOnly) ||
-    Boolean(request.botActor) !== Boolean(live.request.botActor)
+    Boolean(request.botActor) !== Boolean(live.request.botActor) ||
+    botTriggerOf(request) !== botTriggerOf(live.request)
   )
     return undefined;
   const steered = await deps.steerRun(live, {
@@ -786,7 +804,9 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           );
         if (deps.authorize && !(await deps.authorize(current, binding.request)))
           throw new Error(
-            `${binding.request.actor.id} can't currently be confirmed as a member of ${binding.scopeId}, so helpers can't run here; nothing was started or sent.`,
+            binding.request.botActor && !botTriggerOf(binding.request) && isSystemActor(binding.request.actor.id)
+              ? BOT_STARTED_HELPER_REFUSAL
+              : `${binding.request.actor.id} can't currently be confirmed as a member of ${binding.scopeId}, so helpers can't run here; nothing was started or sent.`,
           );
         const request: OrchestratorInput = {
           ...binding.request,
@@ -977,6 +997,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                   readOnly: privateMessage || caller.readOnly || meta.readOnly || target.spawnMeta?.readOnly,
                   memoryNotebookOnly: caller.memoryNotebookOnly || meta.memoryNotebookOnly,
                   botActor: caller.botActor,
+                  botTrigger: botTriggerOf(caller) || undefined,
                 },
                 "",
                 "",
@@ -1032,6 +1053,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                   senderId: binding.session.id,
                   actor: caller.actor,
                   ...(caller.botActor ? { botActor: true } : {}),
+                  ...botTriggerMark(caller),
                   createdAt: Date.now(),
                 });
                 const reason = notWoken ? { notWoken } : {};

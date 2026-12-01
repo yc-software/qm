@@ -60,6 +60,8 @@ import { surfaceFiredSession } from "../sessions/session-syscalls.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "../core/orchestrator/types.ts";
 
 const SURFACE_READ_MAX = 200;
+const RECENT_BOT_SCAN = 200;
+const UNLISTED_BOTS_SHOWN = 10;
 const SURFACE_SEARCH_DEFAULT = 10;
 const SURFACE_SEARCH_MAX = 40;
 
@@ -660,15 +662,35 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       });
     },
     getStandingOrder: async () => {
+      const unlistedBotNames = async (channelRef: string, ledger: Record<string, BotPolicy>): Promise<string[]> => {
+        if (!surfaceCache || !mirroredHome) return [];
+        const listed = new Set(Object.keys(ledger).map((n) => n.toLowerCase()));
+        const recent = await surfaceCache
+          .readMessages(mirroredHome.containerOf(channelRef), {
+            surface: mirroredHome.kind,
+            limit: RECENT_BOT_SCAN,
+            noFallback: true,
+          })
+          .catch(swallowAs("surface cache: recent bot authors", []));
+        const names = new Map<string, string>();
+        for (const m of recent) {
+          const name = m.bot && !m.self ? m.authorName?.trim() : undefined;
+          if (name && !listed.has(name.toLowerCase()) && !names.has(name.toLowerCase()))
+            names.set(name.toLowerCase(), name);
+        }
+        return [...names.values()].slice(0, UNLISTED_BOTS_SHOWN);
+      };
       if (!deps.channelPolicy) return { ok: false, message: "standing orders aren't available on this turn" };
       if (conversation.kind === "dm" || !conversation.channelRef)
         return { ok: false, message: "standing orders are per-channel — there isn't one for a DM." };
       const p = await deps.channelPolicy.get(conversation.channelRef);
+      const unlistedBots = await unlistedBotNames(currentDestination.target ?? conversation.channelRef, p?.bots ?? {});
       return {
         ok: true,
         orders: p?.orders ?? "",
         ...(p?.bots && Object.keys(p.bots).length ? { bots: p.bots } : {}),
         ...(p?.ambientEnabled !== undefined ? { ambientEnabled: p.ambientEnabled } : {}),
+        ...(unlistedBots.length ? { unlistedBots } : {}),
       };
     },
     setStandingOrder: async (

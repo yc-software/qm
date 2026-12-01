@@ -16,6 +16,8 @@ import { claimThenBind } from "../tenants/claim.ts";
 import { type Item, proseText } from "./items.ts";
 import {
   ANCESTOR_STOP,
+  botTriggerMark,
+  botTriggerOf,
   doesBotWork,
   isSidebarSession,
   isSubagentThreadRef,
@@ -90,6 +92,7 @@ type ParentMailDeps = Pick<SubagentMailDeps, "mailbox" | "runs" | "maxAttempts" 
 interface ParentSource {
   actor: Principal;
   botActor?: boolean;
+  botTrigger?: boolean;
   runId?: string;
   delegatingRunId?: string;
   peerDepth?: number;
@@ -196,6 +199,7 @@ async function parentTurn(
   const { openFingerprint: _openFingerprint, ...request }: OrchestratorInput & Pick<SpawnMeta, "openFingerprint"> = {
     ...meta,
     ...(meta.botActor || doesBotWork(peer ? null : child, source) ? { botActor: true } : {}),
+    botTrigger: botTriggerOf(meta, peer ? null : child.spawnMeta, source) || undefined,
     sessionSenderId: child.id,
     conversation: {
       ...meta.conversation,
@@ -289,6 +293,7 @@ async function mailParent(
     senderId: child.id,
     actor: turn.prepared.actor,
     ...(turn.prepared.botActor ? { botActor: true } : {}),
+    ...botTriggerMark(turn.prepared),
     createdAt: Date.now(),
   });
   if (!wake) return "settled";
@@ -382,6 +387,7 @@ async function wakeParentForMail(
             const source = {
               actor: message.actor,
               ...(message.botActor ? { botActor: true } : {}),
+              ...botTriggerMark(message),
               ...(message.delegatingRunId ? { delegatingRunId: message.delegatingRunId } : {}),
               ...(peer ? { peerDepth: message.peerDepth ?? 1 } : {}),
             };

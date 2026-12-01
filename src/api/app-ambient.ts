@@ -32,6 +32,15 @@ import { ambientActorId } from "../resolution/ambient-wake.ts";
 
 type Asker = { message: CachedMessage; member: DirectoryMember };
 
+function botMarks(
+  messages: readonly CachedMessage[],
+  triggerTs: ReadonlySet<string>,
+): { botActor?: true; botTrigger?: true } {
+  const bots = messages.filter((m) => m.bot);
+  if (!bots.length) return {};
+  return bots.every((m) => triggerTs.has(m.ts)) ? { botActor: true, botTrigger: true } : { botActor: true };
+}
+
 const canAsk = (m: CachedMessage) => Boolean(!m.deleted && !m.bot && !m.self && m.authorId && (m.text ?? "").trim());
 
 export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
@@ -188,6 +197,7 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
       const startedAt = Date.now();
       const judgeModel = deps.judgeModelId?.();
       const botTs = new Set(rawDelta.filter((m) => m.bot).map((m) => m.ts));
+      const triggerTs = new Set(rawDelta.filter((m) => botModeOf(m) === "action").map((m) => m.ts));
       decision = await judgeAmbientBatch(
         {
           judge: (system, prompt) =>
@@ -196,6 +206,7 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
             spawnAmbientWorker(
               { ...b, messages: b.messages.map((m) => (botTs.has(m.ts) && !m.bot ? { ...m, bot: true } : m)) },
               d,
+              triggerTs,
             ),
         },
         judgeBatch,
@@ -292,7 +303,11 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
     return slackSurfaceOrigin({ accountId: batch.source.account, teamId: batch.source.workspace, userId });
   }
 
-  async function spawnAmbientWorker(batch: AmbientBatch, decision: AmbientDecision): Promise<string | undefined> {
+  async function spawnAmbientWorker(
+    batch: AmbientBatch,
+    decision: AmbientDecision,
+    triggerTs: ReadonlySet<string> = new Set(),
+  ): Promise<string | undefined> {
     let solicited = await solicitedAsker(batch, decision);
     let audience: ActorAssertion[] = [];
     if (solicited) {
@@ -310,7 +325,7 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
       solicited || !deps.signals
         ? []
         : await deps.runs.activeSessionIds().catch(swallowAs("ambient: active session ids", [] as string[]));
-    const context = { solicited, audience, activeIds };
+    const context = { solicited, audience, activeIds, triggerTs };
     const part = (bot: boolean): AmbientBatch => {
       const other = new Set(batch.messages.filter((m) => Boolean(m.bot) !== bot).map((m) => m.ts));
       return {
@@ -339,7 +354,12 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
     batch: AmbientBatch,
     decision: AmbientDecision,
     asked: boolean,
-    { solicited, audience, activeIds }: { solicited?: Asker; audience: ActorAssertion[]; activeIds: string[] },
+    {
+      solicited,
+      audience,
+      activeIds,
+      triggerTs,
+    }: { solicited?: Asker; audience: ActorAssertion[]; activeIds: string[]; triggerTs: ReadonlySet<string> },
   ): Promise<string | undefined> {
     const latestTs = batch.messages.reduce((max, m) => (m.ts > max ? m.ts : max), "");
     const threadRef = `${batch.surface}:${batch.container}:ambient:${latestTs}`;
@@ -389,7 +409,7 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
           surface: batch.surface,
           ...(surfaceOrigin ? { surfaceOrigin } : {}),
           actor: { externalId: ambientActorId() },
-          ...(batch.messages.some((m) => m.bot) ? { botActor: true } : {}),
+          ...botMarks(batch.messages, triggerTs),
           conversation,
           deliveryTarget: batch.container,
           text: buildWakeEnvelope({
@@ -444,6 +464,7 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
     const target = [...live.values()].find(
       (run) =>
         run.request.actor.id === ambientActorId() &&
+        (!req.botActor || Boolean(run.request.botTrigger) === Boolean(req.botTrigger)) &&
         routeIncoming(incoming, liveTurnOf(run), { midTurn: "steer" }).kind === "steer",
     );
     if (!target) return false;
