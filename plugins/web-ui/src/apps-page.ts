@@ -4,7 +4,7 @@ import { keyed } from "lit/directives/keyed.js";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
 import { AppWindow, Archive, Check, Copy, ExternalLink, Plus, RotateCcw, Trash2, X } from "lucide";
-import { isPinned, onPinsChange, pinButton, pinnedAppsEnabled, startAppDrag } from "./app-pins";
+import { isPinned, onPinsChange, pinButton, pinnedAppsEnabled, pinsState, startAppDrag } from "./app-pins";
 import { api, withBase } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
 import { copyText, relTime } from "./ui";
@@ -299,14 +299,23 @@ function drawAppsPage(): void {
     thumbFrames = new IntersectionObserver(showThumbFrames, { root: appsPageHost, rootMargin: "100% 0px" });
   }
   const viewer = appState.me;
+  const pinned = pinsState.pins.flatMap((pin) => (pin.appId ? [pin.appId] : []));
   const rows = filterApps(appList, {
     tab: selectedAppTab,
     scope: appScope,
     query: appQuery,
     viewer,
     sort: "newest",
+    pinned,
   });
-  const inTab = filterApps(appList, { tab: selectedAppTab, scope: appScope, query: "", viewer, sort: "newest" });
+  const inTab = filterApps(appList, {
+    tab: selectedAppTab,
+    scope: appScope,
+    query: "",
+    viewer,
+    sort: "newest",
+    pinned,
+  });
   let empty = appTabEmptyMessage(selectedAppTab);
   if (!appList.length && appNotices.list) empty = appNotices.list;
   else if (appLoading && appList.length === 0) empty = "Loading apps…";
