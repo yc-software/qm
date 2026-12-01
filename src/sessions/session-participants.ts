@@ -4,9 +4,7 @@ import { likeContains } from "../persistence/like.ts";
 import type { ScopeId, Session } from "../types.ts";
 import type {
   Participant,
-  ParticipantFilter,
   ParticipantPage,
-  ParticipantPageExtras,
   ParticipantPageQuery,
   ParticipantScope,
   ReplyNotificationClaim,
@@ -46,7 +44,6 @@ export function createSessionParticipants(
   | "listByParticipant"
   | "participantScopes"
   | "listParticipantPage"
-  | "participantPageExtras"
   | "getForParticipant"
   | "updateParticipantView"
   | "listParticipants"
@@ -86,7 +83,7 @@ export function createSessionParticipants(
       lastActivityAt: r.last_activity == null ? null : Number(r.last_activity),
     }));
   };
-  const participantFilter = (principalId: string, query: ParticipantFilter) => {
+  const participantPage = async (principalId: string, query: ParticipantPageQuery): Promise<ParticipantPage> => {
     const params: unknown[] = [rosterIds(principalId)];
     const where: string[] = [samePerson("p.principal_id", "$1"), OWN_CHAT("s"), LISTED_SIDE_CHAT, HAS_CONTENT];
     const param = (value: unknown): string => {
@@ -102,11 +99,6 @@ export function createSessionParticipants(
       const pattern = param(likeContains(query.titleQuery.trim()));
       where.push(`(COALESCE(p.title, s.title) ILIKE ${pattern} OR s.channel_name ILIKE ${pattern})`);
     }
-    return { params, where, param };
-  };
-  const FENCED_SESSION = "CROSS JOIN LATERAL (SELECT * FROM sessions WHERE id = p.session_id OFFSET 0) s";
-  const participantPage = async (principalId: string, query: ParticipantPageQuery): Promise<ParticipantPage> => {
-    const { params, where, param } = participantFilter(principalId, query);
     if (query.before)
       where.push(`(${USER_ACTIVITY}, s.id) < (${param(query.before.activity)}::bigint, ${param(query.before.id)})`);
     const limit = Math.max(1, Math.min(Math.floor(query.limit), 200));
@@ -119,7 +111,7 @@ export function createSessionParticipants(
       `SELECT s.id, ${USER_ACTIVITY} AS activity
          FROM participants p ${
            query.scopeId === undefined && narrowedByParticipant
-             ? FENCED_SESSION
+             ? "CROSS JOIN LATERAL (SELECT * FROM sessions WHERE id = p.session_id OFFSET 0) s"
              : "JOIN sessions s ON s.id = p.session_id"
          }
         WHERE ${where.join(" AND ")}
@@ -141,24 +133,6 @@ export function createSessionParticipants(
       next: more && last ? { activity: Number(last.activity), id: last.id as string } : null,
     };
   };
-  const participantPageExtras = async (
-    principalId: string,
-    query: Omit<ParticipantFilter, "archived" | "pinned">,
-  ): Promise<ParticipantPageExtras> => {
-    const { params, where } = participantFilter(principalId, { ...query, archived: true });
-    const [row] = await q(
-      `SELECT EXISTS (
-                SELECT 1 FROM participants p
-                 WHERE ${samePerson("p.principal_id", "$1")} AND p.pinned AND NOT p.archived
-              ) AS has_pinned,
-              EXISTS (
-                SELECT 1 FROM participants p ${FENCED_SESSION}
-                 WHERE ${where.join(" AND ")}
-              ) AS has_archived`,
-      params,
-    );
-    return { hasPinned: row?.has_pinned === true, hasArchived: row?.has_archived === true };
-  };
   const participantSession = async (sessionId: string, principalId: string): Promise<Session | null> => {
     const rows = await q(participantSessionsSql(" AND s.id = $2"), [rosterIds(principalId), sessionId]);
     return rows[0] ? rowToParticipantSession(rows[0]) : null;
@@ -168,7 +142,6 @@ export function createSessionParticipants(
     listByParticipant: participantSessions,
     participantScopes,
     listParticipantPage: participantPage,
-    participantPageExtras,
     getForParticipant: participantSession,
     async addParticipant(sessionId, principalId, title): Promise<void> {
       await q(

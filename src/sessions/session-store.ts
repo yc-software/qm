@@ -196,23 +196,15 @@ export interface DistinctScope {
   channelName?: string;
 }
 
-export interface ParticipantFilter {
+export interface ParticipantPageQuery {
+  limit: number;
+  before?: { activity: number; id: string };
   archived?: boolean;
   pinned?: boolean;
   surface?: string;
   scopeId?: ScopeId;
   titleQuery?: string;
   sessionIds?: readonly string[];
-}
-
-export interface ParticipantPageQuery extends ParticipantFilter {
-  limit: number;
-  before?: { activity: number; id: string };
-}
-
-export interface ParticipantPageExtras {
-  hasPinned: boolean;
-  hasArchived: boolean;
 }
 
 export interface ParticipantPage {
@@ -462,10 +454,6 @@ export interface SessionStore {
   listByParticipant(principalId: string, opts?: { limit?: number; botActor?: boolean }): Promise<Session[]>;
   participantScopes(principalId: string): Promise<ParticipantScope[]>;
   listParticipantPage(principalId: string, query: ParticipantPageQuery): Promise<ParticipantPage>;
-  participantPageExtras(
-    principalId: string,
-    query: Omit<ParticipantFilter, "archived" | "pinned">,
-  ): Promise<ParticipantPageExtras>;
   descendantsOf(rootIds: readonly string[]): Promise<SessionDescendant[]>;
   inheritedOrigin(session: Pick<Session, "id" | "parentSessionId">): Promise<SessionOrigin>;
   listDescendantsForParticipant(rootId: string, principalId: string, limit: number): Promise<Session[]>;

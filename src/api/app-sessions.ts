@@ -662,21 +662,14 @@ export function createSessionMethods(
         filter.sessionIds = [...new Set(pending.map((record) => record.sessionId))];
       }
       const firstPage = !query.before && query.status !== "archived";
-      const pagePending = deps.sessions.listParticipantPage(principalId, {
-        ...filter,
-        ...(query.status === "archived" ? {} : { pinned: false }),
-      });
-      const pinnedPending = firstPage
-        ? deps.sessions.participantPageExtras(principalId, filter).then(async (extras) => ({
-            extras,
-            pinned: extras.hasPinned
-              ? await deps.sessions.listParticipantPage(principalId, { ...filter, pinned: true, limit: 200 })
-              : null,
-          }))
-        : null;
-      const [page, first] = await Promise.all([pagePending, pinnedPending]);
-      const extras = first?.extras;
-      const pinned = first ? (first.pinned ?? { sessions: [], next: null }) : null;
+      const [page, pinned, archived] = await Promise.all([
+        deps.sessions.listParticipantPage(principalId, {
+          ...filter,
+          ...(query.status === "archived" ? {} : { pinned: false }),
+        }),
+        firstPage ? deps.sessions.listParticipantPage(principalId, { ...filter, pinned: true, limit: 200 }) : null,
+        firstPage ? deps.sessions.listParticipantPage(principalId, { ...filter, archived: true, limit: 1 }) : null,
+      ]);
       const viewable = async (rows: Session[]) => {
         const allowed = await managedProjectMemberships(
           rows.map((row) => row.scopeId),
@@ -691,7 +684,7 @@ export function createSessionMethods(
       return {
         sessions: decorated.filter((s) => !pinnedIds.has(s.id)),
         ...(pinned ? { pinned: decorated.filter((s) => pinnedIds.has(s.id)) } : {}),
-        ...(extras ? { hasArchived: extras.hasArchived } : {}),
+        ...(archived ? { hasArchived: archived.sessions.length > 0 } : {}),
         next: page.next,
       };
     },
