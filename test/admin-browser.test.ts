@@ -100,6 +100,7 @@ const ADMIN_PAGES = [
   "PUT /v1/admin/users/:principalId/onboarding",
   "POST /v1/admin/users/:principalId/reactivate",
   "POST /v1/admin/users/:principalId/reset",
+  "POST /v1/admin/unlocks",
   "GET /v1/admin/whoami",
 ];
 

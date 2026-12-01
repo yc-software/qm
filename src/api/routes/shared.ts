@@ -3,7 +3,7 @@ import type { AdminRole } from "../../admin/admin-grant-store.ts";
 import { parseScopeId, scopeId, type Principal } from "../../types.ts";
 import type { CapabilityClaims } from "../../auth/capability-token.ts";
 import type { AuditEvent } from "../../audit/audit-log.ts";
-import { adminStatusFromGrants } from "../../admin/admin-service.ts";
+import { adminStatusFromGrants, type AdminStatus } from "../../admin/admin-service.ts";
 import { canonicalPerson, samePerson } from "../../directory/person.ts";
 import { isTerminal, type Run } from "../../runs/run-store.ts";
 import type { ServerDeps } from "../deps.ts";
@@ -86,15 +86,29 @@ export function adminActorFrom(ctx: Pick<ApiCtx, "req" | "deps" | "capability" |
   return actor ? { ...actor, id: canonicalPerson(actor.id) } : null;
 }
 
+export async function activeAdminStatus(
+  deps: ServerDeps,
+  tenant: Tenant,
+  principalId: string,
+): Promise<AdminStatus | null> {
+  const id = canonicalPerson(principalId);
+  if (!(await activePrincipal(deps, id))) return null;
+  return adminStatusFromGrants(await deps.admin.listGrants(tenant), id);
+}
+
 export async function adminStanding(
   deps: ServerDeps,
   tenant: Tenant,
   principalId: string,
 ): Promise<"inactive" | "org_admin" | "owner" | "member"> {
-  const id = canonicalPerson(principalId);
-  if (!(await activePrincipal(deps, id))) return "inactive";
-  return adminStatusFromGrants(await deps.admin.listGrants(tenant), id).role ?? "member";
+  const status = await activeAdminStatus(deps, tenant, principalId);
+  return status ? (status.role ?? "member") : "inactive";
 }
+
+export const SESSIONS_UNLOCK = "sessions.unlock";
+export const SESSIONS_UNLOCK_MS = 60 * 60 * 1000;
+const SESSIONS_LOCKED =
+  "These sessions are locked. A developer opens one scope's sessions for one hour with POST /v1/admin/unlocks {scope, reason}; the unlock is recorded in the audit log.";
 
 export interface AuthorizedAdmin extends Principal {
   role: AdminRole;
@@ -111,19 +125,33 @@ export async function authorizeAdmin(
 ): Promise<AuthorizedAdmin | null> {
   const { res, deps } = ctx;
   const actor = adminActorFrom(ctx);
-  const standing = actor ? await adminStanding(deps, tenantOf(ctx), actor.id) : "member";
-  if (standing === "inactive") {
+  const status = actor ? await activeAdminStatus(deps, tenantOf(ctx), actor.id) : { isAdmin: false };
+  if (!status) {
     sendJson(res, 403, { error: "forbidden", message: "this principal is no longer active" });
     return null;
   }
-  if (!actor || standing === "member") {
+  const standing = status.role;
+  if (!actor || !standing) {
     sendJson(res, 403, { error: "forbidden", message: "admin grant required for this scope" });
     return null;
   }
-  const ownerAllowed = ctx.adminAccess?.owner === true && parseScopeId(scope).kind === "org";
-  if (standing === "owner" && !ownerAllowed) {
-    sendJson(res, 403, { error: "forbidden", message: "org admin access required" });
-    return null;
+  const orgWide = parseScopeId(scope).kind === "org";
+  if (standing === "owner" && !(ctx.adminAccess?.owner === true && orgWide)) {
+    if (!ctx.adminAccess?.unlock || !status.developer || orgWide) {
+      sendJson(res, 403, { error: "forbidden", message: "org admin access required" });
+      return null;
+    }
+    const [unlock] = await deps.auditLog.tail(tenantOf(ctx), {
+      limit: 1,
+      scopeLabel: scope,
+      action: SESSIONS_UNLOCK,
+      since: Date.now() - SESSIONS_UNLOCK_MS,
+      principalId: actor.id,
+    });
+    if (!unlock) {
+      sendJson(res, 403, { error: "locked", message: SESSIONS_LOCKED });
+      return null;
+    }
   }
   Object.assign(currentModelRequestContext(), { actorId: actor.id, scopeId: scope });
   return { ...actor, role: standing };
