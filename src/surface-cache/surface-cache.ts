@@ -1,4 +1,3 @@
-import { isPersonaSlackAccount } from "../types.ts";
 import { orgId as configOrgId } from "../config.ts";
 import { createPgPool, withPgTransaction } from "../persistence/pg-pool.ts";
 import { jsonbStringify } from "../util/text.ts";
@@ -184,7 +183,7 @@ export function createPostgresSurfaceCache(
                name = COALESCE(EXCLUDED.name, channel_state.name),
                kind = COALESCE(EXCLUDED.kind, channel_state.kind),
                members = CASE WHEN EXCLUDED.members = '[]'::jsonb THEN channel_state.members ELSE EXCLUDED.members END,
-               source = COALESCE(CASE WHEN $11 THEN channel_state.source END, EXCLUDED.source, channel_state.source),
+               source = COALESCE(CASE WHEN EXCLUDED.source ? 'personaId' THEN channel_state.source END, EXCLUDED.source, channel_state.source),
                updated_at = EXCLUDED.updated_at`,
             [
               orgId,
@@ -197,7 +196,6 @@ export function createPostgresSurfaceCache(
               surface,
               account,
               e.source ? JSON.stringify(e.source) : null,
-              e.source ? isPersonaSlackAccount(e.source.account) : false,
             ],
           );
         }

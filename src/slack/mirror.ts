@@ -88,11 +88,14 @@ export function createMirror(deps: {
 }): Mirror {
   const { account, core, ids, directory, externalParticipantsEnabled } = deps;
   const ambientRoomGate = new Map<string, { allowed: boolean; at: number }>();
+  const personaApp = deps.personaId ? { personaId: deps.personaId } : {};
 
   async function pushSurfaceEvents(events: IngestEvent[]): Promise<void> {
     if (!events.length) return;
     const source =
-      ids.ownTeamId && ids.botUserId ? { account, workspace: ids.ownTeamId, assistant: ids.botUserId } : undefined;
+      ids.ownTeamId && ids.botUserId
+        ? { account, workspace: ids.ownTeamId, assistant: ids.botUserId, ...personaApp }
+        : undefined;
     await core.ingestSurfaceEvents(
       source ? events.map((e) => ({ ...e, source })) : events,
       deps.personaId ? undefined : { name: ids.botHandle, mentionId: ids.botUserId },

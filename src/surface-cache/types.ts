@@ -7,6 +7,7 @@ export interface SurfaceSource {
   account: string;
   workspace: string;
   assistant: string;
+  personaId?: string;
 }
 
 export interface CachedMessage extends SurfaceKey {
