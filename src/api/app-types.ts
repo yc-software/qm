@@ -728,6 +728,7 @@ export interface App {
   setAppAlwaysOn(id: string, alwaysOn: boolean): Promise<PublishedApp>;
   setAppEmbedAncestors(id: string, embedAncestors: string[]): Promise<PublishedApp>;
   setAppThumbnail(id: string, thumbnail: string, actor: string): Promise<PublishedApp>;
+  appThumbnail(id: string): Promise<string | null>;
   setAppPublic(idOrName: string, isPublic: boolean, actor: SigningAppActor): Promise<PublishedApp>;
   setAppConnectors(idOrName: string, connectors: string[], actor: SigningAppActor): Promise<PublishedApp>;
   ensureSeededApp(

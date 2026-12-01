@@ -68,8 +68,8 @@ app at a glance.
 - Show little data: the title and at most a couple of short real labels; everything else
   becomes simplified shapes/placeholder bars in the app's colors. Bigger type than the
   real app, since it renders at about 200px wide.
-- Start with `<style>` or `<body>`. The frame already supplies the doctype and
-  `body{margin:0;width:360px;height:220px;overflow:hidden}`.
+- Start with `<style>` or `<body>`. The frame already supplies the doctype, a white page
+  and a body that fills it with no margin and no scrolling.
 - A few KB of CSS and text is plenty; more than 32 KB is refused.
 
 A later publish that omits `thumbnail` keeps the stored one. Send a new one only when the

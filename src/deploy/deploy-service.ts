@@ -137,6 +137,7 @@ export interface DeployService {
   setAppAlwaysOn(id: string, alwaysOn: boolean): Promise<PublishedApp>;
   setAppEmbedAncestors(id: string, embedAncestors: string[]): Promise<PublishedApp>;
   setAppThumbnail(id: string, thumbnail: string, actor: string): Promise<PublishedApp>;
+  appThumbnail(id: string): Promise<string | null>;
   setAppPublic(idOrName: string, isPublic: boolean, actor: SigningAppActor): Promise<PublishedApp>;
   setAppConnectors(idOrName: string, connectors: string[], actor: SigningAppActor): Promise<PublishedApp>;
 
@@ -265,7 +266,7 @@ function validateThumbnail(thumbnail: string): void {
   const size = Buffer.byteLength(thumbnail);
   if (size > THUMBNAIL_MAX_BYTES)
     throw new Error(
-      `thumbnail is ${size} bytes; THUMBNAIL_MAX_BYTES allows ${THUMBNAIL_MAX_BYTES}, because it is stored in the app record that every app listing loads`,
+      `thumbnail is ${size} bytes; THUMBNAIL_MAX_BYTES allows ${THUMBNAIL_MAX_BYTES}, because the Apps page loads one for every card in view`,
     );
 }
 
@@ -756,6 +757,8 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       });
     },
 
+    appThumbnail: (id) => deps.deployStore.thumbnailOf(id),
+
     async setAppThumbnail(id, thumbnail, actor) {
       validateThumbnail(thumbnail);
       return withDeployLock(id, async () => {
@@ -1005,6 +1008,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
           resource: existing.id,
           scopeLabel: existing.ownerScopeId,
         });
+        await applyAppSettings(existing.id);
         let liveEdit: LiveEditSaved | undefined;
         if (input.files?.length) {
           const entrypoint = requiredEntrypoint(input.entrypoint, existing);
@@ -1018,7 +1022,6 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
             ...(input.stampEnv ? { stampEnv: input.stampEnv } : {}),
           }));
         } else if (input.alwaysOn !== undefined) await this.setAppAlwaysOn(existing.id, input.alwaysOn);
-        await applyAppSettings(existing.id);
         return { ...(await deps.deployStore.get(existing.id))!, ...(liveEdit ? { liveEdit } : {}) };
       }
 
@@ -1028,11 +1031,11 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         if (!existing) throw new Error(`no app named: ${input.name}`);
         if (!(await canManage(existing, caller, input.createdInScope)))
           throw new Error(`not authorized to manage app: ${input.name}`);
+        await applyAppSettings(existing.id);
         await this.rollbackApp(existing.id, input.rollbackTo, {
           actor: createdBy,
           ...(input.alwaysOn !== undefined ? { alwaysOn: input.alwaysOn } : {}),
         });
-        await applyAppSettings(existing.id);
         return (await deps.deployStore.get(existing.id))!;
       }
 
@@ -1045,6 +1048,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         if (!(await personOrOwningBot(caller, async () => samePerson(existing.createdBy, caller.actorId))))
           throw new Error(`not authorized to manage app: ${input.name}`);
         const entrypoint = requiredEntrypoint(input.entrypoint, existing);
+        await applyAppSettings(existing.id);
         const { liveEdit } = await this.redeploy(existing.id, {
           actor: createdBy,
           entrypoint,
@@ -1054,7 +1058,6 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
           ...(input.env ? { env: input.env } : {}),
           ...(input.stampEnv ? { stampEnv: input.stampEnv } : {}),
         });
-        await applyAppSettings(existing.id);
         return { ...(await deps.deployStore.get(existing.id))!, ...(liveEdit ? { liveEdit } : {}) };
       }
       const d = await this.deploy({

@@ -1556,7 +1556,7 @@ export async function renameApp(ctx: ApiCtx): Promise<void> {
   if (typeof b.name !== "string")
     return sendJson(res, 400, { error: "bad_request", message: "name (string) required" });
   try {
-    return sendJson(res, 200, { app: appView(await app.renameApp(id, b.name)) });
+    return sendJson(res, 200, { app: await app.renameApp(id, b.name) });
   } catch (e) {
     return sendJson(res, 400, { error: "rename_failed", message: errMessage(e) });
   }
@@ -1572,7 +1572,7 @@ export async function setAppDisplayName(ctx: ApiCtx): Promise<void> {
   if (typeof b.displayName !== "string")
     return sendJson(res, 400, { error: "bad_request", message: "displayName (string) required" });
   try {
-    return sendJson(res, 200, { app: appView(await app.setAppDisplayName(id, b.displayName)) });
+    return sendJson(res, 200, { app: await app.setAppDisplayName(id, b.displayName) });
   } catch (e) {
     return sendJson(res, 400, { error: "display_name_failed", message: errMessage(e) });
   }
@@ -1595,7 +1595,8 @@ async function setAppEmbedAncestors(ctx: ApiCtx): Promise<void> {
 }
 
 const THUMBNAIL_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";
-const THUMBNAIL_FRAME = "<!doctype html><style>body{margin:0;width:360px;height:220px;overflow:hidden}</style>";
+const THUMBNAIL_FRAME =
+  "<!doctype html><style>body{margin:0;height:100vh;overflow:hidden;box-sizing:border-box}</style>";
 
 async function getAppThumbnail(ctx: ApiCtx): Promise<void> {
   const { req, res, app, params, capability, actor, url } = ctx;
@@ -1603,11 +1604,12 @@ async function getAppThumbnail(ctx: ApiCtx): Promise<void> {
   if (!viewer) return sendJson(res, 401, { error: "capability_required" });
   if (req.headers["sec-fetch-dest"] === "document") return sendJson(res, 404, { error: "not_found" });
   const stored = await app.getApp(params.id!);
-  const [permission] = stored?.thumbnail
+  const [permission] = stored?.thumbnailAt
     ? await app.appGitPermissionsFor(tenantOf(ctx), [stored], capability ?? { actorId: viewer })
     : [];
-  if (!stored?.thumbnail || !permission) return sendJson(res, 404, { error: "not_found" });
-  const pinned = url.searchParams.get("at") === String(stored.thumbnailAt);
+  const html = permission ? await app.appThumbnail(stored!.id) : null;
+  if (html === null) return sendJson(res, 404, { error: "not_found" });
+  const pinned = url.searchParams.get("at") === String(stored!.thumbnailAt);
   res.writeHead(200, {
     "content-type": "text/html; charset=utf-8",
     "cache-control": pinned ? "private, max-age=31536000, immutable" : "no-store",
@@ -1617,7 +1619,7 @@ async function getAppThumbnail(ctx: ApiCtx): Promise<void> {
     "x-frame-options": "SAMEORIGIN",
     "x-content-type-options": "nosniff",
   });
-  res.end(THUMBNAIL_FRAME + stored.thumbnail);
+  res.end(THUMBNAIL_FRAME + html);
 }
 
 async function setAppThumbnail(ctx: ApiCtx): Promise<void> {

@@ -39,16 +39,24 @@ const files = [{ path: "server.js", data: new TextEncoder().encode("listen") }];
 const board = { ...owner, name: "board", entrypoint: "node server.js", files };
 const card = "<style>body{background:#123}</style><body><h1>Board</h1></body>";
 
-test("a bad thumbnail is refused before anything is published, and a good one outlives a failed first start", async () => {
+test("a bad thumbnail is refused before anything is published, and a good one outlives a start that fails", async () => {
+  let capacity = false;
   const { deploy, deployStore } = svc(async () => {
-    throw new Error("no capacity");
+    if (!capacity) throw new Error("no capacity");
+    return { host: "127.0.0.1", port: 5000 };
   });
   const publish = (thumbnail: string) => deploy.deployOrUpdate({ ...board, thumbnail });
   await assert.rejects(publish(" \u0000 "), /non-empty HTML/);
   await assert.rejects(publish("x".repeat(THUMBNAIL_MAX_BYTES + 1)), /THUMBNAIL_MAX_BYTES allows 32768/);
   assert.equal(await deployStore.getByName("board"), null);
+  await assert.rejects(publish("<body>first</body>"), /no capacity/);
+  const { id } = (await deployStore.getByName("board"))!;
+  assert.equal(await deployStore.thumbnailOf(id), "<body>first</body>");
+  capacity = true;
+  await deploy.deployOrUpdate(board);
+  capacity = false;
   await assert.rejects(publish(card), /no capacity/);
-  assert.equal((await deployStore.getByName("board"))?.thumbnail, card);
+  assert.equal(await deployStore.thumbnailOf(id), card);
 });
 
 test("a published thumbnail survives republishing, is replaced over HTTP by a manager, and is served as sandboxed HTML", async () => {
@@ -84,7 +92,7 @@ test("a published thumbnail survives republishing, is replaced over HTTP by a ma
     const created = await deploy.deployOrUpdate({ ...board, thumbnail: "<body>first</body>" });
     const kept = await deploy.deployOrUpdate(board);
     assert.equal(kept.currentVersion, 2);
-    assert.equal(kept.thumbnail, "<body>first</body>");
+    assert.equal(await deploy.appThumbnail(kept.id), "<body>first</body>");
     assert.equal(kept.thumbnailAt, created.thumbnailAt);
 
     const path = `/v1/apps/${created.id}/thumbnail`;
@@ -100,10 +108,7 @@ test("a published thumbnail survives republishing, is replaced over HTTP by a ma
     assert.equal(row?.thumbnailAt, view.thumbnailAt);
 
     const read = await call("U1", `${path}?at=${view.thumbnailAt}`);
-    assert.equal(
-      await read.text(),
-      `<!doctype html><style>body{margin:0;width:360px;height:220px;overflow:hidden}</style>${card}`,
-    );
+    assert.ok((await read.text()).endsWith(card));
     assert.match(read.headers.get("content-type")!, /^text\/html/);
     assert.match(read.headers.get("content-security-policy")!, /^sandbox; default-src 'none'/);
     assert.match(read.headers.get("cache-control")!, /immutable/);

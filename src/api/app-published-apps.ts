@@ -40,6 +40,7 @@ export function createAppMethods(
   | "setAppAlwaysOn"
   | "setAppEmbedAncestors"
   | "setAppThumbnail"
+  | "appThumbnail"
   | "setAppPublic"
   | "setAppConnectors"
   | "ensureSeededApp"
@@ -196,6 +197,9 @@ export function createAppMethods(
     },
     setAppThumbnail(id, thumbnail, actor) {
       return deps.deploy.setAppThumbnail(id, thumbnail, actor);
+    },
+    appThumbnail(id) {
+      return deps.deploy.appThumbnail(id);
     },
     setAppPublic(idOrName, isPublic, actor) {
       return deps.deploy.setAppPublic(idOrName, isPublic, actor);
