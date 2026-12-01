@@ -1,6 +1,8 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
+import { repeat } from "lit/directives/repeat.js";
 import {
+  ArrowUp,
   Bot,
   Building2,
   GitFork,
@@ -12,19 +14,24 @@ import {
   Pin,
   Plus,
   Search,
+  Settings2,
   Share2,
   Sparkles,
   Trash2,
   X,
 } from "lucide";
+import "./bots.css";
 import { api, ApiError, isSharedScopeId, type CoreSession, type ProjectIcon } from "./core-bridge";
-import { errMessage } from "../../chassis/src/errors";
+import { errMessage, swallow } from "../../chassis/src/errors";
 import { icon } from "./icons";
-import { listBackLink, listPageTpl } from "./list-page";
+import { listBackLink, listGroupsTpl, listPageTpl, listRowsTpl } from "./list-page";
 import { appState } from "./shell-state";
 import { ensureContexts, personalScopeId, scopeGlyph, scopeTitle } from "./contexts";
-import { openSession, renderList, replacePendingSession, startNewChat } from "./sessions";
-import { newChatDraftKey, saveDraft } from "./drafts";
+import { openSession, renderList, replacePendingSession, sessionsState, sessionTitle, startNewChat } from "./sessions";
+import { clearDraft, newChatDraftKey, saveDraft, storedDraft } from "./drafts";
+import { composerInput, resizeComposerInput } from "./composer-input";
+import { allConversations } from "./conversations";
+import { isTouch } from "./viewport";
 import { deepLinkPath, UI_BASE } from "./deep-link";
 import { renderSidebarTop, switchView } from "./shell";
 import { openProjectIconPicker, projectIconTpl } from "./project-icon";
@@ -33,12 +40,27 @@ import { loadPersonaSlack, personaSlackSection, resetPersonaSlack } from "./pers
 import { can } from "./shell-state";
 import { rememberThreadPick } from "./composer";
 import { peopleResults, type DirectoryMatch } from "./people-results";
-import { avatarTpl, menuSelect } from "./ui";
+import { avatarTpl, menuSelect, workingWave } from "./ui";
 import { tip } from "./tooltip";
 import { openSkillById, startSkillCreateIn } from "./skills";
-import { cronTitle, openCronById, type CronView } from "./crons";
+import { cronTitle, openCronById } from "./crons";
 import { cronScheduleSummary } from "./cron-format";
 import { historySectionTpl } from "./persona-history";
+import {
+  BOT_STATE_LABELS,
+  botAvatarTpl,
+  botTintStyle,
+  botStatus,
+  botStatusText,
+  botStatusTpl,
+  compareBotStatus,
+  elapsedLabel,
+  type BotCron,
+  type BotState,
+  type BotStatus,
+} from "./bot-presence";
+import { relTime } from "./ui";
+import { activityOf } from "./session-list";
 
 type PersonaRole = "owner" | "write" | "read";
 
@@ -53,6 +75,7 @@ interface PersonaView {
   updatedAt: number | string;
   version: number;
   role: PersonaRole;
+  crons?: BotCron[];
 }
 
 interface OwnCredential {
@@ -75,7 +98,6 @@ interface PersonaDetail extends PersonaView {
   access: PersonaGrant[];
   credentials: Array<{ grantId: string; service: string; ownerId: string }>;
   skills?: Array<{ id: string; name: string; description: string }>;
-  crons?: Array<Pick<CronView, "id" | "title" | "action" | "message" | "schedule" | "enabled">>;
 }
 
 const ROLE_LABELS: Record<PersonaRole, string> = { owner: "Owner", write: "Can edit", read: "Can chat" };
@@ -93,16 +115,6 @@ let viewSeq = 0;
 
 const canEditPersona = (role: PersonaRole): boolean => role !== "read";
 const canSharePersona = (role: PersonaRole): boolean => role === "owner";
-
-function groupPersonasByRole(
-  personas: readonly PersonaView[],
-): Array<{ role: PersonaRole; label: string; personas: PersonaView[] }> {
-  return ROLE_ORDER.map((role) => ({
-    role,
-    label: ROLE_LABELS[role],
-    personas: personas.filter((persona) => persona.role === role),
-  })).filter((group) => group.personas.length);
-}
 
 function setPersonaList(list: PersonaView[]): void {
   personasState.list = list;
@@ -134,12 +146,17 @@ function openPersonaCron(cronId: string): void {
 
 export function viewPersona(personaId: string, focusEditor = false): void {
   switchView("personas");
-  void openPersona(personaId).then(() => {
-    if (!focusEditor) return;
-    requestAnimationFrame(() =>
-      document.querySelector<HTMLTextAreaElement>(".persona-form textarea[name=instructions]")?.focus(),
-    );
+  void openPersona(personaId, "", { manage: focusEditor }).then(() => {
+    if (focusEditor) focusManageField("instructions");
   });
+}
+
+type ManageField = "description" | "instructions";
+
+function focusManageField(field: ManageField): void {
+  requestAnimationFrame(() =>
+    document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`.persona-form [name=${field}]`)?.focus(),
+  );
 }
 
 export function personaEditable(personaId: string): boolean {
@@ -188,19 +205,84 @@ export async function renderPersonasPage(): Promise<void> {
   drawPersonasPage();
   const seq = viewSeq;
   const pending = pendingPersonaId;
+  const manage = pendingManage;
   pendingPersonaId = null;
+  pendingManage = false;
   await loadPersonas();
   loading = false;
   if (seq !== viewSeq) return;
-  if (pending) await openPersona(pending);
+  rosterOrder = null;
+  if (pending) await openPersona(pending, "", { manage });
   else drawPersonasPage();
 }
 
 function backToList(): void {
+  rosterOrder = null;
   drawPersonasPage();
   void loadPersonas().then(() => {
+    rosterOrder = null;
     if (pageHost?.isConnected) drawPersonasPage();
   });
+}
+
+function statusOf(persona: Pick<PersonaView, "id" | "crons">): BotStatus {
+  return botStatus(persona.id, sessionsState.list, persona.crons);
+}
+
+const statusTextOf = (status: BotStatus) => botStatusText(status, sessionTitle, cronTitle);
+
+const PRESENCE_REFRESH_TICKS = 8;
+let presenceTimer: ReturnType<typeof setInterval> | undefined;
+let presence: { key: () => string; last: string; redraw: () => void; refresh: () => Promise<void> } | null = null;
+let presenceTicks = 0;
+let presenceRefreshing = false;
+
+function watchPresence(key: () => string, redraw: () => void, refresh: () => Promise<void>): void {
+  presence = { key, last: key(), redraw, refresh };
+  presenceTimer ??= setInterval(() => {
+    const watched = presence;
+    if (appState.currentView !== "personas" || !watched) {
+      clearInterval(presenceTimer);
+      presenceTimer = undefined;
+      presence = null;
+      return;
+    }
+    if (
+      ++presenceTicks % PRESENCE_REFRESH_TICKS === 0 &&
+      !presenceRefreshing &&
+      document.visibilityState === "visible"
+    ) {
+      presenceRefreshing = true;
+      void watched
+        .refresh()
+        .catch((e: unknown) => swallow("web-ui: refresh bot presence", e))
+        .finally(() => {
+          presenceRefreshing = false;
+        });
+    }
+    const next = watched.key();
+    if (next === watched.last) return;
+    watched.last = next;
+    watched.redraw();
+  }, 1000);
+}
+
+function presenceKeyOf(personas: readonly Pick<PersonaView, "id" | "crons">[]): string {
+  return personas
+    .map((persona) => {
+      const status = statusOf(persona);
+      const text = statusTextOf(status);
+      return [
+        persona.id,
+        status.state,
+        text.lead,
+        text.subject,
+        text.time,
+        status.recent.map((s) => s.id).join(","),
+        status.note?.at ?? "",
+      ].join("|");
+    })
+    .join("\n");
 }
 
 function drawPersonasPage(): void {
@@ -215,13 +297,26 @@ function drawPersonasPage(): void {
     appState.mainEl.replaceChildren(pageHost);
   }
   const term = query.trim().toLowerCase();
-  const visible = personasState.list.filter(
-    (persona) => !term || `${persona.name} ${persona.description}`.toLowerCase().includes(term),
-  );
+  const rank = rosterRank();
+  const visible = personasState.list
+    .filter((persona) => !term || `${persona.name} ${persona.description}`.toLowerCase().includes(term))
+    .map((persona) => ({ persona, status: statusOf(persona) }))
+    .sort((a, b) => (rank.get(a.persona.id) ?? Infinity) - (rank.get(b.persona.id) ?? Infinity));
   let empty = "No bots yet. Create one to give QM a reusable role you can chat with anywhere.";
   if (loading && !personasState.list.length) empty = "Loading bots…";
   else if (!personasState.enabled) empty = "Bots aren't turned on for you.";
   else if (term && personasState.list.length) empty = "No bots match your search.";
+  const rows = notice ? [html`<div class="action-notice" role="alert">${notice}</div>`] : [];
+  if (visible.length)
+    rows.push(
+      html`<div class=${listLayout() ? "bot-list" : "bot-grid"}>
+        ${repeat(
+          visible,
+          ({ persona }) => persona.id,
+          ({ persona, status }) => (listLayout() ? botRow(persona, status) : botCard(persona, status)),
+        )}
+      </div>`,
+    );
   render(
     listPageTpl({
       title: "Bots",
@@ -238,15 +333,45 @@ function drawPersonasPage(): void {
             },
           }
         : {}),
-      rows: notice ? [html`<div class="action-notice" role="alert">${notice}</div>`] : [],
-      groups: groupPersonasByRole(visible).map((group) => ({
-        label: group.label,
-        rows: group.personas.map(personaRow),
-      })),
+      filters: rosterSummary(personasState.list.map(statusOf)),
+      rows,
       empty,
     }),
     pageHost,
   );
+  watchPresence(() => presenceKeyOf(personasState.list), drawPersonasPage, loadPersonas);
+}
+
+let rosterOrder: string[] | null = null;
+let rosterSettled = false;
+
+function rosterRank(): Map<string, number> {
+  const known = new Set(rosterOrder ?? []);
+  if (!rosterOrder || !rosterSettled || personasState.list.some((persona) => !known.has(persona.id))) {
+    rosterOrder = personasState.list
+      .map((persona) => ({ persona, status: statusOf(persona) }))
+      .sort((a, b) => compareBotStatus(a.status, b.status) || a.persona.name.localeCompare(b.persona.name))
+      .map(({ persona }) => persona.id);
+    rosterSettled = sessionsState.loaded;
+  }
+  return new Map(rosterOrder.map((id, index) => [id, index]));
+}
+
+function rosterSummary(statuses: readonly BotStatus[]): TemplateResult {
+  const states: BotState[] = ["working", "waiting", "scheduled", "resting"];
+  const counts = states
+    .map((state) => ({ state, count: statuses.filter((status) => status.state === state).length }))
+    .filter((entry) => entry.count);
+  if (!counts.length) return html``;
+  return html`<div class="bot-roster" aria-label="Bots by status">
+    ${counts.map(
+      ({ state, count }) =>
+        html`<span class="bot-roster-item" data-state=${state}
+          ><span class="bot-roster-dot" aria-hidden="true"></span
+          ><b>${count}</b> ${BOT_STATE_LABELS[state].toLowerCase()}</span
+        >`,
+    )}
+  </div>`;
 }
 
 function rowAction(label: string, glyph: Parameters<typeof icon>[0], run: () => void): TemplateResult {
@@ -255,34 +380,88 @@ function rowAction(label: string, glyph: Parameters<typeof icon>[0], run: () => 
   </button>`;
 }
 
-function personaActions(persona: PersonaView, opts: { edit: boolean }): TemplateResult {
+function personaActions(persona: PersonaView): TemplateResult {
   return html`
-    ${rowAction("Chat", MessageSquare, () => void chatWithPersona(persona))}
     ${rowAction("Fork", GitFork, () => forkPersona(persona))}
-    ${opts.edit && canEditPersona(persona.role) ? rowAction("Edit", Pencil, () => void openPersona(persona.id, "", { push: true })) : nothing}
     ${canSharePersona(persona.role) ? rowAction("Share", Share2, () => void openGranteePicker(persona.id, "people")) : nothing}
   `;
 }
 
-function personaRow(persona: PersonaView): TemplateResult {
+function noteTpl(note: NonNullable<BotStatus["note"]>): TemplateResult {
+  return html`<blockquote class="bot-note" dir="auto">
+    <span class="bot-note-text">${note.text}</span>
+  </blockquote>`;
+}
+
+// Trial layout: /bots?layout=list renders the roster as rows instead of cards.
+const rowsLayout = new URLSearchParams(location.search).get("layout") === "list";
+
+function listLayout(): boolean {
+  return rowsLayout;
+}
+
+function botRow(persona: PersonaView, status: BotStatus): TemplateResult {
   return html`
-    <div class="list-row persona-row">
+    <article class="bot-card bot-row" data-state=${status.state} style=${botTintStyle(persona)}>
       <button
-        class="persona-row-main"
+        class="bot-card-open"
         type="button"
         aria-label=${`Open ${persona.name}`}
         @click=${() => void openPersona(persona.id, "", { push: true })}
-      >
-        <span class="persona-icon">${personaIconTpl(persona.icon, 18)}</span>
-        <span class="persona-row-text">
-          <span class="list-row-title" dir="auto">${persona.name}</span>
-          ${persona.description ? html`<span class="persona-row-description" dir="auto">${persona.description}</span>` : nothing}
-        </span>
-      </button>
-      <div class="app-row-actions persona-row-actions" aria-label=${`${persona.name} actions`}>
-        ${personaActions(persona, { edit: true })}
+      ></button>
+      ${botAvatarTpl(persona, 44, status.state)}
+      <div class="bot-row-main">
+        <div class="bot-row-name">
+          <span class="bot-card-name" dir="auto">${persona.name}</span>
+          ${persona.role === "owner" ? nothing : html`<span class="bot-card-role">${ROLE_LABELS[persona.role]}</span>`}
+        </div>
+        <p class="bot-row-description" dir="auto">${persona.description}</p>
       </div>
-    </div>
+      <div class="bot-row-side">
+        ${botStatusTpl(statusTextOf(status), status.state)} ${status.note ? noteTpl(status.note) : nothing}
+      </div>
+      <button
+        class="btn bot-card-chat"
+        type="button"
+        ?disabled=${busyId !== null}
+        @click=${() => void chatWithPersona(persona)}
+      >
+        ${icon(MessageSquare, 14)}<span>Chat</span>
+      </button>
+    </article>
+  `;
+}
+
+function botCard(persona: PersonaView, status: BotStatus): TemplateResult {
+  return html`
+    <article class="bot-card" data-state=${status.state} style=${botTintStyle(persona)}>
+      <button
+        class="bot-card-open"
+        type="button"
+        aria-label=${`Open ${persona.name}`}
+        @click=${() => void openPersona(persona.id, "", { push: true })}
+      ></button>
+      <div class="bot-card-head">
+        ${botAvatarTpl(persona, 48, status.state)}
+        <div class="bot-card-identity">
+          <span class="bot-card-name" dir="auto">${persona.name}</span>
+          ${persona.role === "owner" ? nothing : html`<span class="bot-card-role">${ROLE_LABELS[persona.role]}</span>`}
+        </div>
+        <button
+          class="btn bot-card-chat"
+          type="button"
+          ?disabled=${busyId !== null}
+          @click=${() => void chatWithPersona(persona)}
+        >
+          ${icon(MessageSquare, 14)}<span>Chat</span>
+        </button>
+      </div>
+      <p class="bot-card-description" dir="auto">${persona.description}</p>
+      <div class="bot-card-foot">
+        ${botStatusTpl(statusTextOf(status), status.state, { stacked: true })}
+        ${status.note ? noteTpl(status.note) : nothing}
+      </div>
+    </article>
   `;
 }
 
@@ -332,33 +511,56 @@ function forkPersona(persona: PersonaView): void {
   startNewChat();
 }
 
-function paneHost(personaId = ""): HTMLElement | null {
+type DetailMode = "chat" | "manage";
+
+function paneHost(personaId = "", mode: DetailMode = "chat"): HTMLElement | null {
   if (!appState.mainEl) return null;
   viewSeq++;
   const current = appState.mainEl.firstElementChild;
-  if (personaId && current instanceof HTMLElement && current.dataset.persona === personaId) return current;
+  if (
+    personaId &&
+    current instanceof HTMLElement &&
+    current.dataset.persona === personaId &&
+    current.dataset.mode === mode
+  )
+    return current;
   const host = document.createElement("div");
-  host.className = "resource-pane persona-pane";
+  host.className = personaId && mode === "chat" ? "pane bot-pane bot-pane-chat" : "pane bot-pane";
   host.dataset.persona = personaId;
+  host.dataset.mode = mode;
   appState.mainEl.replaceChildren(host);
   return host;
 }
 
+function shownMode(personaId: string): DetailMode | null {
+  const shown = appState.mainEl?.firstElementChild;
+  if (!(shown instanceof HTMLElement) || shown.dataset.persona !== personaId) return null;
+  return shown.dataset.mode === "manage" ? "manage" : "chat";
+}
+
 let pendingPersonaId: string | null = null;
+let pendingManage = false;
+
+function manageRouteActive(): boolean {
+  const path = location.pathname.startsWith(UI_BASE) ? location.pathname.slice(UI_BASE.length) : location.pathname;
+  const [view, , tail] = path.replace(/^\/+/, "").split("/");
+  return view === "bots" && tail === "manage";
+}
 
 export function openPersonaById(id: string): void {
   pendingPersonaId = id;
+  pendingManage = manageRouteActive();
 }
 
 export function routePersonasHistory(personaId: string | null): void {
   if (appState.currentView !== "personas") return;
-  if (personaId) void openPersona(personaId);
+  if (personaId) void openPersona(personaId, "", { manage: manageRouteActive() });
   else drawPersonasPage();
 }
 
-function syncPersonaUrl(personaId: string | null, push = false): void {
+function syncPersonaUrl(personaId: string | null, push = false, manage = false): void {
   if (appState.currentView !== "personas") return;
-  const next = deepLinkPath(UI_BASE, "personas", null, null, personaId);
+  const next = `${deepLinkPath(UI_BASE, "personas", null, null, personaId)}${personaId && manage ? "/manage" : ""}`;
   if (`${location.pathname}${location.search}` === next) return;
   if (push) history.pushState(null, "", next);
   else history.replaceState(null, "", next);
@@ -368,9 +570,10 @@ async function fetchPersona(id: string): Promise<PersonaDetail> {
   return (await api<{ persona: PersonaDetail }>(`/api/personas/${encodeURIComponent(id)}`)).persona;
 }
 
-async function openPersona(id: string, flash = "", opts: { push?: boolean } = {}): Promise<void> {
+async function openPersona(id: string, flash = "", opts: { push?: boolean; manage?: boolean } = {}): Promise<void> {
   if (appState.currentView !== "personas") return;
-  const host = paneHost(id);
+  const manage = opts.manage ?? shownMode(id) === "manage";
+  const host = paneHost(id, manage ? "manage" : "chat");
   if (host && !host.firstChild)
     render(
       html`<div class="resource-detail persona-detail">
@@ -383,7 +586,8 @@ async function openPersona(id: string, flash = "", opts: { push?: boolean } = {}
   try {
     const persona = await fetchPersona(id);
     if (seq !== viewSeq || appState.currentView !== "personas") return;
-    showPersonaDetail(persona, flash, opts.push);
+    if (manage) showPersonaManage(persona, flash, opts.push);
+    else showPersonaDetail(persona, flash, opts.push);
   } catch (e) {
     if (seq !== viewSeq) return;
     notice = errMessage(e, "Couldn't open that bot.");
@@ -624,25 +828,6 @@ function accessSection(persona: PersonaDetail): TemplateResult {
   );
 }
 
-function personaFactsTpl(persona: PersonaDetail, reload: (flash: string) => void, redraw: () => void): TemplateResult {
-  return html`
-    ${skillsSection(persona)} ${cronsSection(persona)} ${credentialsSection(persona, reload)}
-    ${channelsSection(persona)} ${accessSection(persona)}
-    ${historySectionTpl({
-      persona,
-      canEdit: canEditPersona(persona.role),
-      action: rowAction,
-      redraw,
-      restored: (updated, flash) => {
-        const view = updated as PersonaView;
-        setPersonaList([...personasState.list.filter((p) => p.id !== view.id), view]);
-        reload(flash);
-      },
-      failed: showActionError,
-    })}
-  `;
-}
-
 async function chatWithPrompt(persona: PersonaView, prompt: string): Promise<void> {
   await busy(
     persona,
@@ -866,9 +1051,8 @@ function focusPicker(): void {
 async function openGranteePicker(personaId: string, kind: PickerKind): Promise<void> {
   resetPicker();
   picker = { personaId, kind, query: "", people: [], channels: [], searching: false, searched: false, error: "" };
-  const shown = appState.mainEl?.firstElementChild;
-  if (shown instanceof HTMLElement && shown.dataset.persona === personaId) redrawDetail();
-  else await openPersona(personaId, "", { push: true });
+  if (shownMode(personaId) === "manage") redrawDetail();
+  else await openPersona(personaId, "", { push: true, manage: true });
   focusPicker();
 }
 
@@ -1073,15 +1257,18 @@ function personaFormTpl(persona: PersonaDetail | null, state: FormState, redraw:
 function showNewPersonaForm(): void {
   const host = paneHost();
   if (!host) return;
+  presence = null;
   resetContextModel();
   resetPersonaSlack();
   const state: FormState = { icon: null, iconChanged: false, error: "", saving: false };
   const draw = () =>
     render(
-      html`<div class="resource-detail persona-detail">
+      html`<div class="bot-page persona-detail bot-manage">
         ${listBackLink("Bots", backToList)}
-        <h2>New bot</h2>
-        ${personaFormTpl(null, state, draw)}
+        <h1 class="pane-title">New bot</h1>
+        <div class="bot-manage-grid">
+          <div class="bot-manage-col">${personaFormTpl(null, state, draw)}</div>
+        </div>
       </div>`,
       host,
     );
@@ -1089,52 +1276,285 @@ function showNewPersonaForm(): void {
   host.querySelector<HTMLInputElement>('input[name="name"]')?.focus();
 }
 
+function statusTarget(status: BotStatus): (() => void) | null {
+  const session = status.working[0] ?? status.waiting[0];
+  if (session) return () => void openSession(session);
+  const next = status.running[0] ?? status.upcoming[0];
+  if (next) return () => openPersonaCron(next.cron.id);
+  const last = status.recent[0];
+  return last ? () => void openSession(last) : null;
+}
+
+type BotRowState = "working" | "waiting" | "unread" | "idle";
+
+interface BotRow {
+  id: string;
+  title: string;
+  state: BotRowState;
+  label: string;
+  open: () => void;
+}
+
+function chatRowsOf(status: BotStatus, now = Date.now()): BotRow[] {
+  const waiting = new Set(status.waiting);
+  const working = [...status.working].sort((a, b) => activityOf(b) - activityOf(a));
+  return [...working, ...status.recent].map((session) => {
+    let state: BotRowState = "idle";
+    let label = relTime(activityOf(session));
+    if (session.working) {
+      state = "working";
+      label = elapsedLabel(session.workingSince ?? activityOf(session), now);
+    } else if (waiting.has(session)) {
+      state = "waiting";
+      label = "Needs you";
+    } else if (session.unread) state = "unread";
+    return { id: session.id, title: sessionTitle(session), state, label, open: () => void openSession(session) };
+  });
+}
+
+function botRowTpl(row: BotRow): TemplateResult {
+  let mark: TemplateResult | typeof nothing = nothing;
+  if (row.state === "working") mark = html`<span class="bot-chat-mark">${workingWave()}</span>`;
+  else if (row.state !== "idle") mark = html`<span class="bot-chat-dot" aria-hidden="true"></span>`;
+  return html`<button class="list-row bot-chat-row" type="button" data-state=${row.state} @click=${row.open}>
+    <span class="list-row-title" dir="auto">${row.title}</span>
+    <span class="list-row-meta bot-chat-meta">${mark}<span>${row.label}</span></span>
+  </button>`;
+}
+
+const rowsKey = (rows: readonly BotRow[]): string =>
+  rows.map((row) => `${row.id}|${row.title}|${row.state}|${row.label}`).join("\n");
+
+const composeKey = (personaId: string): string => `bot-compose:${appState.me?.user ?? "anon"}:${personaId}`;
+
+async function sendToNewChat(personaId: string, text: string): Promise<void> {
+  const session = await startPersonaChat(personaId);
+  saveDraft(session.threadRef, text);
+  replacePendingSession(session.threadRef, session);
+  await openSession(session);
+  const conversation = allConversations().find((conv) => conv.state.threadRef === session.threadRef);
+  const agent = conversation?.state.agent;
+  if (!conversation || !agent) return;
+  await conversation.composer.refreshRuntimeSelection(conversation.state.scopeId, agent);
+  if (conversation.state.threadRef === session.threadRef) void conversation.composer.submit();
+}
+
 function showPersonaDetail(persona: PersonaDetail, flash: string, push = false): void {
-  const host = paneHost(persona.id);
+  const host = paneHost(persona.id, "chat");
   if (!host) return;
+  const fresh = !host.hasChildNodes();
   syncPersonaUrl(persona.id, push);
   actionError = "";
-  const state: FormState = { icon: persona.icon ?? null, iconChanged: false, error: "", saving: false };
+  resetPicker();
+  resetContextModel();
+  resetPersonaSlack();
   const editable = canEditPersona(persona.role);
-  const canManageSlack = persona.role === "owner" || can("admin") || can("owner");
-  const draw = () =>
+  const key = composeKey(persona.id);
+  const compose = { draft: storedDraft(key), sending: false, error: "" };
+  const manage = (field?: ManageField): void =>
+    void openPersona(persona.id, "", { push: true, manage: true }).then(() => {
+      if (field) focusManageField(field);
+    });
+  const send = async (): Promise<void> => {
+    const text = compose.draft.trim();
+    if (!text || compose.sending) return;
+    Object.assign(compose, { sending: true, error: "" });
+    draw();
+    try {
+      clearDraft(key);
+      await sendToNewChat(persona.id, text);
+    } catch (e) {
+      saveDraft(key, compose.draft);
+      Object.assign(compose, {
+        sending: false,
+        error: errMessage(e, `Couldn't start a chat with ${persona.name}.`),
+      });
+      if (host.isConnected) draw();
+    }
+  };
+  const description = (): TemplateResult | typeof nothing => {
+    if (!editable)
+      return persona.description
+        ? html`<p class="bot-head-description" dir="auto">${persona.description}</p>`
+        : nothing;
+    return html`<button
+      class="bot-head-description ${persona.description ? "" : "empty"}"
+      type="button"
+      aria-label="Edit description"
+      ${tip("Edit in bot settings")}
+      @click=${() => manage("description")}
+    >
+      <span dir="auto">${persona.description || "Add a description"}</span>${icon(Pencil, 13)}
+    </button>`;
+  };
+  const feed = (status: BotStatus): TemplateResult => {
+    const chats = chatRowsOf(status);
+    return html`<div class="bot-feed">
+      ${listGroupsTpl([
+        {
+          label: "Chats",
+          body: chats.length
+            ? listRowsTpl(chats.map(botRowTpl))
+            : html`<div class="bot-chat-empty">
+                No chats with ${persona.name} yet. Send a message below to start one.
+              </div>`,
+        },
+      ])}
+    </div>`;
+  };
+  const composer = (): TemplateResult =>
+    html`<div class="bot-compose">
+      <form
+        class="composer-wrap bot-composer"
+        @submit=${(e: SubmitEvent) => {
+          e.preventDefault();
+          void send();
+        }}
+      >
+        ${composerInput({
+          value: compose.draft,
+          placeholder: compose.sending ? "Starting chat…" : `Message ${persona.name}`,
+          label: `Message ${persona.name}`,
+          disabled: compose.sending,
+          onInput: (e) => {
+            const input = e.currentTarget as HTMLTextAreaElement;
+            Object.assign(compose, { draft: input.value, error: "" });
+            saveDraft(key, compose.draft);
+            resizeComposerInput(input);
+            draw();
+          },
+          onKeydown: (e) => {
+            if (e.isComposing || e.keyCode === 229 || e.key !== "Enter" || e.shiftKey) return;
+            e.preventDefault();
+            void send();
+          },
+        })}
+        <button
+          class="send-btn"
+          type="submit"
+          aria-label="Send"
+          ${tip("Send")}
+          ?disabled=${compose.sending || !compose.draft.trim()}
+        >
+          ${icon(ArrowUp, 16)}
+        </button>
+        ${compose.error ? html`<div class="composer-error" role="alert">${compose.error}</div>` : nothing}
+      </form>
+    </div>`;
+  const draw = (): void => {
+    const status = statusOf(persona);
     render(
-      html`<div class="resource-detail persona-detail">
+      html`<div class="bot-page persona-detail bot-detail">
         ${listBackLink("Bots", backToList)}
-        <div class="resource-heading">
-          <h2 class="persona-heading">
-            <span class="persona-icon">${personaIconTpl(persona.icon, 22)}</span><span dir="auto">${persona.name}</span>
-          </h2>
-          <div class="persona-detail-actions">
-            ${personaActions(persona, { edit: false })}
-            ${canSharePersona(persona.role) ? rowAction("Delete", Trash2, () => void deletePersona(persona)) : nothing}
+        <header class="bot-head" style=${botTintStyle(persona)}>
+          ${botAvatarTpl(persona, 60, status.state)}
+          <div class="bot-head-text">
+            <div class="bot-head-top">
+              <h1 class="pane-title bot-head-name" dir="auto">${persona.name}</h1>
+              <button class="btn bot-head-manage" type="button" @click=${() => manage()}>
+                ${icon(Settings2, 14)}<span>${editable ? "Manage" : "Details"}</span>
+              </button>
+            </div>
+            ${description()}
+            <div class="bot-head-status">
+              ${botStatusTpl(statusTextOf(status), status.state, { open: statusTarget(status) })}
+            </div>
+            ${status.note ? noteTpl(status.note) : nothing}
           </div>
-        </div>
-        <div class="persona-role hint">
-          Your role: ${ROLE_LABELS[persona.role]}${persona.version ? ` · version ${persona.version}` : ""}
-        </div>
+        </header>
         ${flash ? html`<div class="action-notice" role="status">${flash}</div>` : nothing}
         ${actionError ? html`<div class="form-error persona-action-error" role="alert">${actionError}</div>` : nothing}
-        ${
-          editable
-            ? personaFormTpl(persona, state, draw)
-            : html`
-                <div class="field">
-                  <label>Description</label>
-                  <div class="value" dir="auto">${persona.description || "—"}</div>
-                </div>
-                <div class="field">
-                  <label>Instructions</label>
-                  <div class="value pre" dir="auto">${persona.instructions || "—"}</div>
-                </div>
-              `
-        }
-        ${editable ? contextModelSection(`persona:${persona.id}`) : nothing}
-        ${canManageSlack ? personaSlackSection(persona.id, draw) : nothing}
-        ${personaFactsTpl(persona, (message) => void openPersona(persona.id, message), draw)}
+        ${feed(status)} ${composer()}
       </div>`,
       host,
     );
+  };
+  redrawDetail = draw;
+  draw();
+  watchPresence(
+    () => `${presenceKeyOf([persona])}\n${rowsKey(chatRowsOf(statusOf(persona)))}`,
+    draw,
+    async () => {
+      persona.crons = (await fetchPersona(persona.id)).crons;
+    },
+  );
+  const input = host.querySelector<HTMLTextAreaElement>(".bot-composer .composer-input");
+  if (!input) return;
+  if (compose.draft) resizeComposerInput(input);
+  if (fresh && !isTouch()) input.focus({ preventScroll: true });
+}
+
+function showPersonaManage(persona: PersonaDetail, flash: string, push = false): void {
+  const host = paneHost(persona.id, "manage");
+  if (!host) return;
+  syncPersonaUrl(persona.id, push, true);
+  actionError = "";
+  presence = null;
+  const state: FormState = { icon: persona.icon ?? null, iconChanged: false, error: "", saving: false };
+  const editable = canEditPersona(persona.role);
+  const canManageSlack = persona.role === "owner" || can("admin") || can("owner");
+  const reload = (message: string): void => void openPersona(persona.id, message);
+  const draw = (): void => {
+    render(
+      html`<div class="bot-page persona-detail bot-manage">
+        ${listBackLink(persona.name, () => void openPersona(persona.id, "", { push: true, manage: false }))}
+        <div class="bot-manage-head">
+          ${botAvatarTpl(persona, 40)}
+          <div class="bot-manage-title">
+            <h1 class="pane-title" dir="auto">${editable ? "Manage" : "About"} ${persona.name}</h1>
+            <div class="pane-subtitle">
+              Your role: ${ROLE_LABELS[persona.role]}${persona.version ? ` · version ${persona.version}` : ""}
+            </div>
+          </div>
+          <div class="persona-detail-actions">${personaActions(persona)}</div>
+        </div>
+        ${flash ? html`<div class="action-notice" role="status">${flash}</div>` : nothing}
+        ${actionError ? html`<div class="form-error persona-action-error" role="alert">${actionError}</div>` : nothing}
+        <div class="bot-manage-grid">
+          <div class="bot-manage-col">
+            ${
+              editable
+                ? personaFormTpl(persona, state, draw)
+                : html`
+                    <div class="field">
+                      <label>Description</label>
+                      <div class="value" dir="auto">${persona.description || "—"}</div>
+                    </div>
+                    <div class="field">
+                      <label>Instructions</label>
+                      <div class="value pre" dir="auto">${persona.instructions || "—"}</div>
+                    </div>
+                  `
+            }
+            ${channelsSection(persona)} ${accessSection(persona)}
+          </div>
+          <div class="bot-manage-col">
+            ${editable ? contextModelSection(`persona:${persona.id}`) : nothing}
+            ${canManageSlack ? personaSlackSection(persona.id, draw) : nothing} ${skillsSection(persona)}
+            ${cronsSection(persona)} ${credentialsSection(persona, reload)}
+            ${historySectionTpl({
+              persona,
+              canEdit: editable,
+              action: rowAction,
+              redraw: draw,
+              restored: (updated, message) => {
+                const view = updated as PersonaView;
+                setPersonaList([...personasState.list.filter((p) => p.id !== view.id), view]);
+                reload(message);
+              },
+              failed: showActionError,
+            })}
+          </div>
+        </div>
+        ${
+          canSharePersona(persona.role)
+            ? html`<div class="bot-danger">${rowAction("Delete bot", Trash2, () => void deletePersona(persona))}</div>`
+            : nothing
+        }
+      </div>`,
+      host,
+    );
+  };
   redrawDetail = draw;
   draw();
   if (editable) void loadContextModel(`persona:${persona.id}`, draw);
@@ -1168,7 +1588,8 @@ export function sessionPersonaChip(
   if (!session?.id || !personaId) return nothing;
   const persona = personasState.list.find((p) => p.id === personaId);
   const name = personaName(personaId);
-  return html`<span class="session-fork-badge session-persona-badge">
+  const bot = { id: personaId, icon: persona?.icon };
+  return html`<span class="session-persona-badge" style=${botTintStyle(bot)}>
     <button
       class="session-persona-open"
       type="button"
@@ -1180,7 +1601,7 @@ export function sessionPersonaChip(
         viewPersona(personaId);
       }}
     >
-      ${personaIconTpl(persona?.icon, 13)}<span dir="auto">${name}</span>
+      ${botAvatarTpl(bot, 20)}<span dir="auto">${name}</span>
     </button>
   </span>`;
 }
