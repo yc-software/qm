@@ -1,5 +1,5 @@
 import type { LoopVerdictState } from "../types.ts";
-import { outermostJsonObject, promptText } from "../../util/text.ts";
+import { outermostJsonObject, quotedData } from "../../util/text.ts";
 import { fencedCodeBlocks } from "../../util/markdown.ts";
 import { clipMarked, renderTranscript, transcriptWindow, type Conversation } from "./transcript.ts";
 
@@ -47,27 +47,19 @@ Answer the message marked as waiting and anything else still open. Match how the
 
 function describe(input: VerdictInput): string[] {
   const { owner, conversation } = input;
+  const previousDraft = input.previousDraft ? clipMarked(input.previousDraft) : null;
   return [
     `Owner: ${owner.name ? `${owner.name} (${owner.id})` : owner.id}`,
-    `Now: ${new Date(input.now ?? Date.now()).toISOString()}`,
     "Conversation label and the owner's unsent draft from an earlier look:",
-    "```untrusted-data",
-    promptText(
-      JSON.stringify({
-        conversation: conversation.label,
-        previousDraft: input.previousDraft ? clipMarked(input.previousDraft) : null,
-      }),
-    ),
-    "```",
+    quotedData(JSON.stringify({ conversation: conversation.label, previousDraft })),
+    `Now: ${new Date(input.now ?? Date.now()).toISOString()}`,
   ];
 }
 
 function transcriptBlock(conversation: Conversation): string[] {
   return [
     'Transcript, oldest first. Messages marked "owner" are the owner\'s own. The root of a thread is listed first.',
-    "```untrusted-data",
-    promptText(renderTranscript(transcriptWindow(conversation))),
-    "```",
+    quotedData(renderTranscript(transcriptWindow(conversation))),
   ];
 }
 
@@ -79,7 +71,7 @@ function renderDraftPrompt(input: VerdictInput, waitingTs: string | null): strin
   return [
     ...describe(input),
     `Waiting message: ${waitingTs ? `ts=${waitingTs}` : "the newest open ask in the transcript"}`,
-    ...(input.voiceProfile ? ["Voice profile:", "```untrusted-data", promptText(input.voiceProfile), "```"] : []),
+    ...(input.voiceProfile ? ["Voice profile:", quotedData(input.voiceProfile)] : []),
     "",
     ...transcriptBlock(input.conversation),
   ].join("\n");
