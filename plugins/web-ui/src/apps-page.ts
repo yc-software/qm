@@ -228,11 +228,6 @@ function cardPin(d: AppView): TemplateResult | typeof nothing {
   return pinnable(d) || isPinned(d.id) ? pinButton(d.id, appTitle(d)) : nothing;
 }
 
-function pinnedAppIds(): string[] {
-  if (!pinnedAppsEnabled()) return [];
-  return [...pinsState.pins].sort((a, b) => a.position - b.position).flatMap((pin) => (pin.appId ? [pin.appId] : []));
-}
-
 onPinsChange(() => {
   if (!activeApp) drawAppsPage();
 });
@@ -304,7 +299,7 @@ function drawAppsPage(): void {
     thumbFrames = new IntersectionObserver(showThumbFrames, { root: appsPageHost, rootMargin: "100% 0px" });
   }
   const viewer = appState.me;
-  const pinned = pinnedAppIds();
+  const pinned = pinsState.pins.flatMap((pin) => (pin.appId ? [pin.appId] : []));
   const rows = filterApps(appList, {
     tab: selectedAppTab,
     scope: appScope,
