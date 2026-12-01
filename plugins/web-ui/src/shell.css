@@ -3539,7 +3539,7 @@ qm-markdown .tok-in {
 .empty-chat:has(.suggested-activities:not(.is-empty)) .composer-wrap {
   margin-bottom: 0;
 }
-.empty-chat:has(.suggested-activities:not(.is-empty)) .chat-cta {
+.empty-chat:has(.suggested-activities:not(.is-empty)) .chat-cta:not(.ephemeral-empty *) {
   transform: translateY(8px);
 }
 .custom-chat-shell.in-pane.empty-chat:has(.suggested-activities:not(.is-empty)) > .chat-scroll {

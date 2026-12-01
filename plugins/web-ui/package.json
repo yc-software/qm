@@ -9,7 +9,7 @@
   },
   "scripts": {
     "build": "vite build",
-    "test": "node --test \"test/**/*.test.ts\"",
+    "test": "node --test --test-global-setup=test/vite-server.ts \"test/**/*.test.ts\"",
     "typecheck": "tsrs -p tsconfig.json --noEmit && tsrs -p tsconfig.test.json --noEmit"
   },
   "dependencies": {
