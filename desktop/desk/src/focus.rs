@@ -339,6 +339,7 @@ impl Activation {
             if window == 0 {
                 return Err(Failure::new(ErrorCode::ActionFailed, "Background window has no ID; observe again"));
             }
+            crate::intervention::check_secure_input()?;
             send(target, window, 1)?;
             let mut activated = self.activated.borrow_mut();
             if let Some(current) = activated.iter_mut().find(|(pid, _)| *pid == target) {
@@ -353,7 +354,6 @@ impl Activation {
 }
 
 pub fn activate_target(target: i32, window: u32) -> Result<(), Failure> {
-    crate::intervention::check_secure_input()?;
     check_current()?;
     let activation = ACTIVATION
         .with(|current| current.borrow().upgrade())
