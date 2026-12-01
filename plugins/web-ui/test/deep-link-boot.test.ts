@@ -527,8 +527,8 @@ test("a sign-in link's row tells the connect request which conversation sent it"
     for (const button of document.querySelectorAll<HTMLButtonElement>(".kc-resource .btn")) button.click();
     await settle(() => sent.length === 2);
     assert.deepEqual(sent.sort(), [
-      ["/api/connectors/orders/start", JSON.stringify({ session: "sess-deep" })],
       ["/api/connectors/google/start", null],
+      ["/api/connectors/orders/start", JSON.stringify({ session: "sess-deep" })],
     ]);
   } finally {
     await h.close();
