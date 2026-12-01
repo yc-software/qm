@@ -40,7 +40,7 @@ export function adminStatusFromGrants(grants: readonly AdminGrant[], principalId
   for (const g of grants) {
     if (!samePerson(g.principalId, principalId)) continue;
     if (g.role === "org_admin") return { isAdmin: true, role: "org_admin", scopeId: g.scopeId };
-    if (g.role !== "owner" && g.role !== "developer") continue;
+    if (grantStanding(g.role) !== "owner") continue;
     ownerGrant ??= g;
     developer ||= g.role === "developer";
   }
@@ -236,13 +236,13 @@ export function createAdminService(grants: AdminGrantStore, opts: AdminServiceOp
       if (role === "org_admin" && matched.length > 0 && distinctOrgAdmins.size <= 1) {
         throw new AdminError(400, "cannot revoke the last org admin");
       }
-      if (role !== "org_admin" && matched.length > 0 && distinctOrgAdmins.size === 0) {
-        const distinctOwners = new Set(
-          list.filter((g) => grantStanding(g.role) === "owner").map((g) => personKey(g.principalId)),
-        );
-        if (distinctOwners.size <= 1) {
-          throw new AdminError(400, "cannot revoke the last owner");
-        }
+      if (
+        role !== "org_admin" &&
+        matched.length > 0 &&
+        distinctOrgAdmins.size === 0 &&
+        !list.some((g) => !matched.includes(g) && grantStanding(g.role) === "owner")
+      ) {
+        throw new AdminError(400, "cannot revoke the last owner");
       }
       for (const g of matched) await grants.revoke(tenant, g.principalId, scope, g.role);
       return matched;

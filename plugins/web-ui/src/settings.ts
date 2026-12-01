@@ -565,9 +565,11 @@ const PERSONAL_SECTIONS = ["general", "my-spend"];
 const NAV_VIEWS = new Set([...PERSONAL_SECTIONS, ...ADMIN_SECTIONS.flatMap((group) => group.views)]);
 
 function settingsSection(): string {
-  const view = settingsRoute(SETTINGS_BASE).view;
+  const { view, params, pathScope } = settingsRoute(SETTINGS_BASE);
   if (PERSONAL_SECTIONS.includes(view) || can("admin")) return view;
-  return can("owner") && (OWNER_VIEWS.has(view) || (can("developer") && view === "history")) ? view : "general";
+  const unlockable =
+    can("developer") && view === "history" && !(pathScope ?? params.get("scope") ?? "org:").startsWith("org:");
+  return can("owner") && (OWNER_VIEWS.has(view) || unlockable) ? view : "general";
 }
 
 function settingsGo(url: string, replace = false): void {
@@ -607,7 +609,7 @@ function navItem(view: string, section: string): TemplateResult {
   const active =
     view === section ||
     (view === "judgments" && section === "ackemoji") ||
-    (view === "users" && (section === "user" || section === "keychain"));
+    (view === "users" && (section === "user" || section === "keychain" || (section === "history" && !can("admin"))));
   return html`
     <a
       class="settings-nav-item ${active ? "active" : ""}"

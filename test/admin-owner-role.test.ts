@@ -453,7 +453,7 @@ test("owner offboards and reactivates members access-only while keeping org_admi
 });
 
 test("owner cannot offboard the last owner when no org_admin exists", async () => {
-  const s = await start({ adminGrants: "owner-pat:owner,owner-sam:owner" });
+  const s = await start({ adminGrants: "owner-pat:owner,owner-pat:developer,owner-sam:owner" });
   try {
     await s.built.identity.deactivate("owner-sam");
     assert.equal(
@@ -467,17 +467,16 @@ test("owner cannot offboard the last owner when no org_admin exists", async () =
         .status,
       200,
     );
-    assert.equal(
-      (
-        await req(
-          s.base,
-          "DELETE",
-          `/v1/admin/grants/owner-pat?scope=${encodeURIComponent(ORG)}&role=owner`,
-          "owner-pat@default-org",
-        )
-      ).status,
-      400,
-    );
+    const revokePat = (role: string) =>
+      req(
+        s.base,
+        "DELETE",
+        `/v1/admin/grants/owner-pat?scope=${encodeURIComponent(ORG)}&role=${role}`,
+        "owner-pat@default-org",
+      );
+    assert.equal((await revokePat("owner")).status, 400);
+    assert.equal((await revokePat("developer")).status, 200);
+    assert.equal((await revokePat("owner")).status, 400);
   } finally {
     await s.close();
   }

@@ -1,4 +1,3 @@
-import { isGrantRole } from "../../admin/admin-grant-store.ts";
 import { adminStatusFromGrants, type AdminGrant } from "../../admin/admin-service.ts";
 import { personKey, samePerson } from "../../directory/person.ts";
 import { principalDestination } from "../../reach/reach.ts";
@@ -37,7 +36,7 @@ export async function handleModelBudgetCap(
     const seen = new Set<string>();
     const targets: Array<{ id: string; key: string }> = [];
     for (const grant of grants) {
-      if (!isGrantRole(grant.role)) continue;
+      if (grant.role !== "org_admin" && grant.role !== "owner") continue;
       const key = personKey(grant.principalId);
       if (seen.has(key)) continue;
       seen.add(key);
