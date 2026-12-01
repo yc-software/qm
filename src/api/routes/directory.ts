@@ -201,10 +201,17 @@ async function resolveDirectory(ctx: ApiCtx): Promise<void> {
   return sendJson(res, 200, { matches });
 }
 
+async function audienceChannels(ctx: Pick<ApiCtx, "app" | "capability">, viewer: string) {
+  const { inOwnPrivate, roomScope } = selfReadAudience(ctx.capability, viewer);
+  return (await ctx.app.directoryChannelsFor(viewer)).filter(
+    (channel) => inOwnPrivate || !channel.isPrivate || scopeId("channel", channel.channelId) === roomScope,
+  );
+}
+
 async function channelsFor(ctx: ApiCtx): Promise<void> {
   const access = resolveSelfRead(ctx, { botMessage: "bot turns cannot list channels" });
   if (!access) return;
-  const { principalId, inOwnPrivate, roomScope } = access;
+  const { principalId } = access;
   const typed = (ctx.url.searchParams.get("q") ?? "").trim().toLowerCase();
   const term = typed.startsWith("#") ? typed.slice(1) : typed;
   const rank = (name: string) => {
@@ -212,12 +219,8 @@ async function channelsFor(ctx: ApiCtx): Promise<void> {
     if (lower === term) return 0;
     return lower.startsWith(term) ? 1 : 2;
   };
-  const channels = (await ctx.app.directoryChannelsFor(principalId))
-    .filter(
-      (channel) =>
-        channel.name.toLowerCase().includes(term) &&
-        (inOwnPrivate || !channel.isPrivate || scopeId("channel", channel.channelId) === roomScope),
-    )
+  const channels = (await audienceChannels(ctx, principalId))
+    .filter((channel) => channel.name.toLowerCase().includes(term))
     .sort((a, b) => rank(a.name) - rank(b.name) || Number(a.name > b.name) - Number(a.name < b.name))
     .map((channel) => ({
       scopeId: `channel:${channel.channelId}`,
@@ -236,12 +239,10 @@ export async function viewerScopeLabels(
   const labels: Record<string, string> = {};
   for (const scope of scopes) if (!scope.startsWith("channel:")) labels[scope] = scopeLabel(scope);
   if (!viewer || !scopes.some((scope) => scope.startsWith("channel:"))) return labels;
-  const { inOwnPrivate, roomScope } = selfReadAudience(ctx.capability, viewer);
-  const visible = await ctx.app.directoryChannelsFor(viewer).catch(swallowAs("scope labels: channel names", []));
+  const visible = await audienceChannels(ctx, viewer).catch(swallowAs("scope labels: channel names", []));
   for (const channel of visible) {
     const scope = scopeId("channel", channel.channelId);
-    if (scopes.includes(scope) && (inOwnPrivate || !channel.isPrivate || scope === roomScope))
-      labels[scope] = `#${channel.name}`;
+    if (scopes.includes(scope)) labels[scope] = `#${channel.name}`;
   }
   return labels;
 }
