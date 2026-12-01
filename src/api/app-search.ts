@@ -106,7 +106,12 @@ function fileBackend(deps: AppDeps, app: App, helpers: AppHelpers): SearchBacken
 }
 function slackBackend(deps: AppDeps, app: App): SearchBackend | null {
   if (!deps.surfaceCache) return null;
-  const canSee = async (principal: Principal, container: string, ownScopeBotWork: boolean): Promise<boolean> => {
+  const canSee = async (
+    principal: Principal,
+    container: string,
+    ownScopeBotWork: boolean,
+    channelsByPrincipal: Map<string, Promise<Map<string, boolean>>>,
+  ): Promise<boolean> => {
     const state = await deps.surfaceCache!.containerState(container);
     if (!state) return false;
     const home = conversationScope({ kind: state.kind ?? "channel", threadRef: container }, principal.id);
@@ -116,16 +121,26 @@ function slackBackend(deps: AppDeps, app: App): SearchBackend | null {
       const members = await deps.surfaceCache!.members(container);
       return members.some((member) => samePerson(member, principal.id));
     }
-    return app.channelVisibleTo(principal.id, container);
+    let channels = channelsByPrincipal.get(principal.id);
+    if (!channels) {
+      channels = app
+        .directoryChannelsFor(principal.id)
+        .then((list) => new Map(list.map((c) => [c.channelId, c.isExternal !== true])));
+      channelsByPrincipal.set(principal.id, channels);
+    }
+    return (await channels).get(container) === true;
   };
   return {
     name: "slack",
     async search(request) {
       const messages = await app.searchSurface(request.query, { limit: Math.min(100, request.limit * 4) });
+      const channelsByPrincipal = new Map<string, Promise<Map<string, boolean>>>();
       const hits: BackendSearchHit[] = [];
       for (const message of messages) {
         const visible = await Promise.all(
-          request.principals.map((p) => canSee(p, message.container, request.ownScopeBotWork === true)),
+          request.principals.map((p) =>
+            canSee(p, message.container, request.ownScopeBotWork === true, channelsByPrincipal),
+          ),
         );
         if (!visible.every(Boolean)) continue;
         hits.push({

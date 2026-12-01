@@ -108,6 +108,16 @@ export function createPostgresDirectoryStore(connectionString: string): Director
     );
   }
 
+  async function rosterPrincipalIds(kind: "channel" | "group", id: string): Promise<string[]> {
+    const rows = await q(
+      kind === "channel"
+        ? "SELECT principal_id FROM directory_channel_members WHERE org_id = $1 AND channel_id = $2 ORDER BY principal_id"
+        : "SELECT principal_id FROM directory_group_members WHERE org_id = $1 AND group_id = $2 ORDER BY principal_id",
+      [orgId, id],
+    );
+    return rows.map((row) => row.principal_id as string);
+  }
+
   async function groupMemberships(
     groupIds: readonly string[],
     principalId: string,
@@ -269,12 +279,10 @@ export function createPostgresDirectoryStore(connectionString: string): Director
         channelId,
       ]);
       if (known[0]?.roster_known !== true) return undefined;
-      const rows = await q(
-        "SELECT principal_id FROM directory_channel_members WHERE org_id = $1 AND channel_id = $2 ORDER BY principal_id",
-        [orgId, channelId],
-      );
-      return rows.map((row) => row.principal_id as string);
+      return rosterPrincipalIds("channel", channelId);
     },
+
+    rosterPrincipalIds,
 
     async channelMembership(channelId, principalId) {
       return (await channelMemberships([channelId], principalId)).get(channelId)?.membership;
@@ -388,13 +396,14 @@ export function createPostgresDirectoryStore(connectionString: string): Director
       return (await getMany([principalId])).get(principalId) ?? null;
     },
 
-    async getBySlackId(slackId) {
+    async getBySlackIds(slackIds) {
+      if (!slackIds.length) return new Map();
       const rows = await q(
         `SELECT ${MEMBER_COLS} FROM directory_members
-         WHERE org_id = $1 AND (slack_id = $2 OR (slack_id IS NULL AND principal_id = $2)) LIMIT 1`,
-        [orgId, slackId],
+         WHERE org_id = $1 AND (slack_id = ANY($2::text[]) OR (slack_id IS NULL AND principal_id = ANY($2::text[])))`,
+        [orgId, slackIds],
       );
-      return rows.length ? memberRow(rows[0]!) : null;
+      return new Map(rows.map(memberRow).map((member) => [member.slackId ?? member.principalId, member]));
     },
 
     async resolve(query) {

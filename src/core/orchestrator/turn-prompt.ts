@@ -8,6 +8,7 @@ import { personalScope, type ScopeId, type Session } from "../../types.ts";
 import { isAgentReply, isNarration, isShownReply, typedBy, type Item, type NewItem } from "../../sessions/items.ts";
 import type { FeatureName } from "../../feature-flags.ts";
 import { snippet } from "../../util/text.ts";
+import { conversationWebUrl } from "../../util/conversation-links.ts";
 import { adminStatusFromGrants } from "../../admin/admin-service.ts";
 import { swallowAs } from "../../util/errors.ts";
 import { SIDE_CHAT_GUIDANCE, sideChatContext } from "../side-chat-context.ts";
@@ -41,6 +42,7 @@ export async function appendTurnGuidance(turn: {
   actorAdminRole?: TurnCapabilities["actorAdminRole"];
   orgMemoryWritable: TurnCapabilities["orgMemoryWritable"];
   ephemeral?: boolean;
+  fireAndForgetSessionId?: string;
 }): Promise<string> {
   const {
     deps,
@@ -76,6 +78,9 @@ export async function appendTurnGuidance(turn: {
         ? ', and for plain "remember this org-wide" requests the lighter path is `"scope":"org"` on the memory self-API (memory skill)'
         : "") +
       ". Confirm before any mutation, and say exactly what you changed. Owners cannot read other people's private content (sessions, transcripts, personal memory, files, logs, keychain, sandboxes, or impersonation) — those require org_admin. Role changes and teammate invitations are portal-only.";
+    if (conversation.audience.some((p) => adminStatusFromGrants(adminGrants, p.id).developer))
+      systemPrompt +=
+        " One exception: a sender who is also a developer can open one person's or one conversation's sessions for an hour with an audited unlock they approve (`GET /v1/apis?q=unlock`).";
   } else if (hasOrgAdmin) {
     systemPrompt +=
       "\n\n## Acting for an org admin\n" +
@@ -89,6 +94,13 @@ export async function appendTurnGuidance(turn: {
   if (turn.ephemeral) {
     turnContextBlocks["Ephemeral session"] =
       "## Ephemeral session\nThis is a temporary chat: nothing from it is saved to history, memory, or files. Keep deliverables inline in your reply.";
+  }
+  if (turn.fireAndForgetSessionId) {
+    const link = conversationWebUrl(deps.publicWebUrl, turn.fireAndForgetSessionId);
+    turnContextBlocks["Fire-and-forget session"] =
+      "## Fire-and-forget session\nThe person sent this request and left; nobody is watching this conversation. Carry it through on your own judgment: make the reasonable call instead of asking, and take the request as approval for the steps it plainly covers (asked to ship a fix: merge it, deploy it, check it landed). Your reply here when the work is done is the report; send no progress or success messages elsewhere. If you are truly blocked, needing something only they can give (a login, an approval, a decision the request leaves open that would be costly to get wrong), send them one direct message through `POST /v1/reach` with their name as `recipient`: say exactly what you need" +
+      (link ? ` and link this conversation (${link})` : "") +
+      ", then end your turn.";
   }
   if (!turn.ephemeral && deps.signingSecret && deps.apiBaseUrl && (deps.crons || deps.webhooks || deps.monitors)) {
     const nowMs = Date.now();
@@ -116,7 +128,12 @@ export async function appendTurnGuidance(turn: {
       obligations ??
       "## Crons scheduled here\nScheduled-work status is unavailable; check the live inventories before scheduling.";
   }
-  if (actorAdminRole === "owner") turnEvents.push("The sender is an org owner.");
+  if (actorAdminRole === "owner")
+    turnEvents.push(
+      adminStatusFromGrants(adminGrants, input.actor.id).developer
+        ? "The sender is an org owner and a developer."
+        : "The sender is an org owner.",
+    );
   else if (actorIsOrgAdmin) turnEvents.push("The sender is an org admin.");
   if (input.origin.kind === "automation" && input.origin.destination && !input.surfaceTools) {
     turnEvents.push(

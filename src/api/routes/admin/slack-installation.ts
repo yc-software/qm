@@ -92,17 +92,15 @@ export async function putSlackInstallation(ctx: ApiCtx): Promise<void> {
   const scope = orgScope(ctx.deps);
   const actor = await authorizeAdmin(ctx, scope);
   if (!actor) return;
-  const body = ctx.body as { botToken?: unknown; appToken?: unknown; signingSecret?: unknown; appId?: unknown };
+  const body = ctx.body as { botToken?: unknown; appToken?: unknown; signingSecret?: unknown };
   const botToken = typeof body.botToken === "string" ? body.botToken.trim() : "";
   const appToken = typeof body.appToken === "string" ? body.appToken.trim() : "";
   const signingSecret = typeof body.signingSecret === "string" ? body.signingSecret.trim() : "";
-  const appId = typeof body.appId === "string" ? body.appId.trim() : undefined;
   try {
     if (signingSecret && !appToken) {
       const prov = await ctx.deps.slackInstallation.attachHttpApp({
         botToken,
         signingSecret,
-        ...(appId ? { appId } : {}),
         updatedBy: actor.id,
       });
       audit(ctx, {

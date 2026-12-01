@@ -43,8 +43,14 @@ interface ModalCreateOpts {
   image?: string;
 }
 
+export interface ModalShape {
+  appName: string;
+  environment?: string;
+}
+
 export interface ModalClient {
   readonly lifetimeMs?: number;
+  readonly baseShape?: ModalShape;
   create(opts: ModalCreateOpts): Promise<ModalSession>;
   fromId(sandboxId: string): Promise<ModalSession>;
   fromName(name: string): Promise<ModalSession | null>;

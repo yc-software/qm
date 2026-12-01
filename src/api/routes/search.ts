@@ -3,6 +3,7 @@ import { sendJson } from "../http.ts";
 import { isObj } from "./shared.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 import { isOwnScopeBotWork } from "../../resolution/context-filter.ts";
+import { internalDeliveryAudience } from "../../auth/self-read-audience.ts";
 function conversationPrincipals(ctx: ApiCtx): Principal[] | null {
   const capability = ctx.capability!;
   const { kind } = parseScopeId(capability.scopeId);
@@ -23,6 +24,11 @@ async function search(ctx: ApiCtx): Promise<void> {
     return sendJson(ctx.res, 409, {
       error: "principal_set_unavailable",
       message: "search requires the complete principal set for a shared conversation",
+    });
+  if (!internalDeliveryAudience(ctx.capability) || principals.some((p) => p.type !== "internal"))
+    return sendJson(ctx.res, 403, {
+      error: "internal_audience_required",
+      message: "search requires an all-internal conversation",
     });
   const result = await ctx.app.search({
     query,

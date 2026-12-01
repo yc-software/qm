@@ -1,5 +1,5 @@
-import { cleanupFailedProvision } from "./sandbox.ts";
-import { createHash, randomUUID } from "node:crypto";
+import { cleanupFailedProvision, visibleNotInstalled, visibleTools } from "./sandbox.ts";
+import { createHash } from "node:crypto";
 import { orgId as configOrgId } from "../config.ts";
 import { arch } from "node:os";
 import { join } from "node:path";
@@ -11,12 +11,16 @@ import { nonInteractiveShellPrefix } from "./sandbox-env.ts";
 import { createExecProcessSessions, type ExecProcessIo } from "./exec-process-session.ts";
 import { createExecExport, createExecFileOps, posixJoin } from "./exec-file-ops.ts";
 import { dockerContainerNetworks, ensureDockerNetwork, spawnDockerExec, type DockerExec } from "./docker-exec.ts";
-import { ephemeralCredLinkScript } from "../credentials/resident-paths.ts";
-import { ephemeralCredLinkPaths } from "../credentials/resident-paths.ts";
+import {
+  ephemeralCredLinkPaths,
+  ephemeralCredLinkScript,
+  type CredentialPathSpec,
+} from "../credentials/resident-paths.ts";
 import { hashId, shortHash } from "../util/crypto.ts";
 import { sandboxTenant } from "./tenant-sandbox-shape.ts";
-import { killableScript, killScript } from "./exec-kill.ts";
-import { execFailureDetail } from "./sandbox.ts";
+import type { LayerInstallFile } from "../deployment/load-layer.ts";
+import { createLayerToolInstaller } from "./layer-tool-install.ts";
+import { runAbortable } from "./exec-kill.ts";
 import type {
   AgentComputerProfile,
   ExecOptions,
@@ -34,7 +38,6 @@ const WORKSPACE_BASENAME = "workspace";
 const AGENT_PORT = 8080;
 const FINGERPRINT_LABEL = "qm.sandbox-fingerprint";
 const BUILD_HINT = "run `npm run sandbox:local:build`";
-const PREP_TIMEOUT_SEC = 30;
 
 export type { DockerExec };
 
@@ -49,6 +52,9 @@ export interface LocalSandboxOptions {
   repoRoot?: string;
   dockerExec?: DockerExec;
   fetchImpl?: typeof fetch;
+  extraTools?: string[];
+  credentialPaths?: CredentialPathSpec[];
+  layerToolFiles?: () => readonly LayerInstallFile[];
   onError?: (e: { category: string; code: string; message: string; scopeLabel?: string }) => void;
 }
 
@@ -378,8 +384,23 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
     spec: {
       os: `Debian 12 (bookworm), glibc — local Docker container on a ${arch()} host`,
       runtimes: ["Node 24", "Python 3 (venv on PATH — `pip install` just works)"],
-      tools: ["git", "curl", "wget", "jq", "unzip", "gnupg", "python3", "gh", "aws (CLI v2)"],
-      notInstalled: ["gcloud", "kubectl", "flyctl", "glab"],
+      get tools() {
+        return visibleTools([
+          "git",
+          "curl",
+          "wget",
+          "jq",
+          "unzip",
+          "gnupg",
+          "python3",
+          "gh",
+          "aws (CLI v2)",
+          ...(opts.extraTools ?? []),
+        ]);
+      },
+      get notInstalled() {
+        return visibleNotInstalled(["gcloud", "kubectl", "flyctl", "glab"], opts.extraTools ?? []);
+      },
       ...(opts.cpus ? { cpus: opts.cpus } : {}),
       homeDir,
       workdir: workspaceDir,
@@ -395,6 +416,8 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
   };
   const procSessions = createExecProcessSessions(procIo);
 
+  const installLayerTools = createLayerToolInstaller(opts.layerToolFiles ?? (() => []));
+
   const execFileOps = createExecFileOps({
     label: "local",
     exec: (id, script, t) => execRaw(id, script, t),
@@ -406,7 +429,7 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
     exec: (id, script, t) => execRaw(id, script, t),
     readAbsBytes,
     defaultHomeDir: homeDir,
-    ephemeralCredentialPrefixes: ephemeralCredLinkPaths().map(({ rel }) => rel),
+    ephemeralCredentialPrefixes: ephemeralCredLinkPaths(opts.credentialPaths ?? []).map(({ rel }) => rel),
   });
 
   const sandbox: Sandbox = {
@@ -434,15 +457,14 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
       };
 
       try {
-        const prep = await execRaw(
-          name,
-          `mkdir -p ${shq(workspaceDir)} && ${ephemeralCredLinkScript(homeDir)}`,
-          PREP_TIMEOUT_SEC,
+        const credLinks = scratch ? "" : ` && ${ephemeralCredLinkScript(homeDir, opts.credentialPaths ?? [])}`;
+        await installLayerTools(
+          {
+            exec: (script, t) => execRaw(name, script, t),
+            writeAbs: (abs, data) => writeAbsBytes(name, abs, data),
+          },
+          `mkdir -p ${shq(workspaceDir)}${credLinks}`,
         );
-        if (prep.code !== 0)
-          throw new Error(
-            `local sandbox provision prep failed: ${execFailureDetail(prep, PREP_TIMEOUT_SEC).slice(0, 200)}`,
-          );
 
         return handle;
       } catch (err) {
@@ -458,20 +480,13 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
         .map(([k, v]) => `export ${k}=${shq(v)}`)
         .join("; ");
       const script = `${nonInteractiveShellPrefix()}${exports ? exports + "; " : ""}cd ${handle.rootDir} 2>/dev/null; ${command}`;
-      const signal = execOpts?.signal;
-      if (!signal) return execRaw(handle.id, script, timeoutSec);
-      const killUid = randomUUID();
-      const fireKill = () => {
-        execRaw(handle.id, killScript(killUid), 15).catch(swallowAs("local-sandbox: kill in-flight exec", undefined));
-      };
-      const onAbort = () => fireKill();
-      signal.addEventListener("abort", onAbort, { once: true });
-      try {
-        signal.throwIfAborted();
-        return await execRaw(handle.id, killableScript(script, killUid), timeoutSec, signal);
-      } finally {
-        signal.removeEventListener("abort", onAbort);
-      }
+      return runAbortable(
+        execOpts?.signal,
+        script,
+        (s) => execRaw(handle.id, s, timeoutSec, execOpts?.signal),
+        (s) => execRaw(handle.id, s, 15),
+        "local-sandbox",
+      );
     },
 
     async writeFileBytes(handle, relPath, data): Promise<void> {

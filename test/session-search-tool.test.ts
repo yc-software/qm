@@ -41,7 +41,7 @@ test("session search reuses indexed search with participant intersection and bou
     sessions,
     runs,
     signals,
-    steerRun: async (run, signal) => ({ sent: await signals.send(run.id, signal) }),
+    steerRun: async (run, signal) => ({ sent: Boolean(await signals.send(run.id, signal)) }),
     mailbox: createSessionMailbox(testMap<SessionMessage>()),
     maxAttempts: 1,
     advisoryLock: testAdvisoryLock(),
@@ -79,4 +79,22 @@ test("session search reuses indexed search with participant intersection and bou
   assert.equal((await tools.search!({ query: "memo", limit: 1 })).hits.length, 1);
   members = [bob, { id: "outsider@example.com", type: "internal" }];
   assert.deepEqual((await tools.search!({ query: "memo" })).hits, []);
+  members = [alice, { id: "guest@ext.test", type: "guest" }];
+  await assert.rejects(() => tools.search!({ query: "memo" }), /all-internal/);
+  members = undefined;
+  const dmScope = scopeId("personal", alice.id);
+  const retargeted = factory.forTurn({
+    session: await sessions.getOrCreateByThread("cron:1", "dm", dmScope),
+    scopeId: dmScope,
+    request: {
+      surface: "cron",
+      actor: alice,
+      origin: {
+        kind: "automation",
+        destination: { type: "slack", target: "C-G", audienceScopeId: scopeId("channel", "C-G") },
+      },
+      conversation: { kind: "dm", threadRef: "cron:1", audience: [alice] },
+    },
+  });
+  await assert.rejects(() => retargeted.search!({ query: "memo" }), /all-internal/);
 });

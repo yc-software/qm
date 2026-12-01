@@ -13,6 +13,7 @@ interface PersonaSlackStatus {
   hasOrgConfigToken: boolean;
   publicUrlConfigured: boolean;
   manifestCreateUrl: string;
+  slackIconWarning?: string;
 }
 
 interface PersonaSlackUiState {
@@ -23,7 +24,7 @@ interface PersonaSlackUiState {
   showSetup: boolean;
   showManual: boolean;
   error: string;
-  notice: string;
+  notice: string | TemplateResult;
 }
 
 let state: PersonaSlackUiState | null = null;
@@ -60,7 +61,11 @@ export async function loadPersonaSlack(personaId: string, redraw: () => void): P
   redraw();
 }
 
-export function personaSlackSection(personaId: string, redraw: () => void): TemplateResult | typeof nothing {
+export function personaSlackSection(
+  personaId: string,
+  redraw: () => void,
+  iconNotice: (done: string, warning?: string) => string | TemplateResult,
+): TemplateResult | typeof nothing {
   if (!state || state.personaId !== personaId) return nothing;
   const current = state;
   const isOrgAdmin = can("admin") || can("owner");
@@ -77,7 +82,10 @@ export function personaSlackSection(personaId: string, redraw: () => void): Temp
       });
       current.status = next;
       current.showSetup = false;
-      current.notice = "Slack app created. Click Install in Slack to finish connecting.";
+      current.notice = iconNotice(
+        "Slack app created. Click Install in Slack to finish connecting.",
+        next.slackIconWarning,
+      );
       if (next.oauthAuthorizeUrl) window.open(next.oauthAuthorizeUrl, "_blank", "noopener");
     } catch (e) {
       current.error = errMessage(e, "Couldn't create Slack app.");
@@ -132,14 +140,13 @@ export function personaSlackSection(personaId: string, redraw: () => void): Temp
     const form = e.currentTarget as HTMLFormElement;
     const botToken = ((form.elements.namedItem("botToken") as HTMLInputElement | null)?.value ?? "").trim();
     const signingSecret = ((form.elements.namedItem("signingSecret") as HTMLInputElement | null)?.value ?? "").trim();
-    const appId = ((form.elements.namedItem("appId") as HTMLInputElement | null)?.value ?? "").trim();
     current.busy = true;
     current.error = "";
     redraw();
     try {
       current.status = await api<PersonaSlackStatus>(`/api/personas/${encodeURIComponent(personaId)}/slack`, {
         method: "PUT",
-        body: JSON.stringify({ botToken, signingSecret, ...(appId ? { appId } : {}) }),
+        body: JSON.stringify({ botToken, signingSecret }),
       });
       current.showSetup = false;
       current.showManual = false;
@@ -237,10 +244,6 @@ export function personaSlackSection(personaId: string, redraw: () => void): Temp
         /></label>
         <label class="bot-setup-field"
           ><span>Signing secret</span><input name="signingSecret" type="password" autocomplete="off" required
-        /></label>
-        <label class="bot-setup-field"
-          ><span>App ID <em>optional</em></span
-          ><input name="appId" autocomplete="off" placeholder="A0…"
         /></label>
         <div class="bot-setup-actions">
           <button class="btn primary small" type="submit" ?disabled=${current.busy}>

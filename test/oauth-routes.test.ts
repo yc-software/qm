@@ -85,8 +85,8 @@ test("OAuth start, unsigned callback, status, and revoke are principal-bound", a
     assert.equal(consent.searchParams.get("client_id"), "gid");
 
     const callbackPath = `/v1/connectors/oauth/google/callback?code=code-123&state=${encodeURIComponent(state)}`;
-    const callbackRes = await fetch(`${srv.base}${callbackPath}`);
-    assert.equal(callbackRes.status, 200);
+    const callbackRes = await fetch(`${srv.base}${callbackPath}`, { redirect: "manual" });
+    assert.equal(callbackRes.headers.get("location"), "/keychain/google?connector=google&status=connected");
     assert.equal(exchanged, true);
     const replay = await fetch(`${srv.base}${callbackPath}`);
     assert.equal(replay.status, 400);
@@ -280,7 +280,9 @@ test("OAuth status lists a linked per-user MCP sign-in under its display name", 
         providers: Record<string, { connected?: boolean; mcpLabel?: string; available?: boolean }>;
       };
     };
-    assert.equal((await read()).providers.orders, undefined, "unlinked MCP sign-ins stay out of the list");
+    const unlinked = (await read()).providers.orders;
+    assert.equal(unlinked?.connected, false);
+    assert.equal(unlinked?.available, true);
 
     await srv.built.connectorTokens.setConnectorToken("api.orders.example", "U1", {
       accessToken: "orders-token",
@@ -315,11 +317,11 @@ test("a signed-in browser starts OAuth for itself with this server's callback an
     const callback = `${browserSessionDeps.portalUrl}/v1/connectors/oauth/google/callback`;
     for (const [returnTo, landed] of [
       ["/s/chat?layout=single", "/s/chat?layout=single&connector=google&status=connected"],
-      ["https://evil.example/keychain", "/keychain?connector=google&status=connected"],
-      ["//evil.example/keychain", "/keychain?connector=google&status=connected"],
-      ["/.//evil.example/keychain", "/keychain?connector=google&status=connected"],
-      ["/a/..//evil.example", "/keychain?connector=google&status=connected"],
-      ["/\\evil.example", "/keychain?connector=google&status=connected"],
+      ["https://evil.example/keychain", "/keychain/google?connector=google&status=connected"],
+      ["//evil.example/keychain", "/keychain/google?connector=google&status=connected"],
+      ["/.//evil.example/keychain", "/keychain/google?connector=google&status=connected"],
+      ["/a/..//evil.example", "/keychain/google?connector=google&status=connected"],
+      ["/\\evil.example", "/keychain/google?connector=google&status=connected"],
     ]) {
       const started = await browserStart({ returnTo, principalId: "U1" });
       assert.equal(started.status, 200);

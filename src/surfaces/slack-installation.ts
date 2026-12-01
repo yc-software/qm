@@ -177,7 +177,6 @@ export interface SlackInstallationStore {
     personaId?: string;
     botToken: string;
     signingSecret: string;
-    appId?: string;
     updatedBy: string;
   }): Promise<SlackAppProvisionStatus>;
   deleteApp(input: {
@@ -209,6 +208,8 @@ interface SlackApiResult {
   team?: { id?: string; name?: string } | string;
   team_id?: string;
   oauth_authorize_url?: string;
+  bot_id?: string;
+  bot?: { app_id?: string };
 }
 
 function isInstallationRecord(
@@ -320,17 +321,28 @@ export function createSlackInstallationStore(
       signal: AbortSignal.timeout(15_000),
     });
     const data = (await res.json()) as SlackApiResult;
-    if (!res.ok || !data.ok) throw new Error(formatSlackError(method, data));
+    if (!res.ok || !data.ok) throw Object.assign(new Error(formatSlackError(method, data)), { code: data.error });
     return data;
   };
 
-  const applyAppIcon = async (accessToken: string, appId: string, iconUrl: string): Promise<string | undefined> => {
+  const formCall = (method: string, token: string, formBody?: string) =>
+    callSlack(method, token, formBody, formBody !== undefined);
+
+  const applyAppIcon = async (
+    accessToken: string | Promise<string>,
+    appId: string,
+    iconUrl: string,
+  ): Promise<string | undefined> => {
     try {
-      await callSlack("apps.icon.set", accessToken, { app_id: appId, url: iconUrl });
+      await callSlack("apps.icon.set", await accessToken, { app_id: appId, url: iconUrl });
       return undefined;
     } catch (error) {
       swallowAs("slack-app: set icon", undefined)(error);
-      return errMessage(error);
+      const sizeRule =
+        (error as { code?: string }).code === "invalid_icon_size"
+          ? " Slack app icons must be a public image between 512x512 and 2000x2000 pixels, which rules out custom emoji. Set an image icon in that range."
+          : "";
+      return `Slack app icon not set (${errMessage(error)}).${sizeRule}`;
     }
   };
 
@@ -816,14 +828,9 @@ export function createSlackInstallationStore(
       const rec = await map.get(keyFor(input.personaId));
       if (!isInstallationRecord(rec) || rec.disabled || !rec.appId) return null;
       if (!(await getStoredConfigToken())) return null;
-      try {
-        const accessToken = await resolveConfigAccessToken(undefined, false, input.updatedBy);
-        const error = await applyAppIcon(accessToken, rec.appId, input.iconUrl);
-        return error ? { ok: false, error } : { ok: true };
-      } catch (error) {
-        swallowAs("slack-app: set icon", undefined)(error);
-        return { ok: false, error: errMessage(error) };
-      }
+      const accessToken = resolveConfigAccessToken(undefined, false, input.updatedBy);
+      const error = await applyAppIcon(accessToken, rec.appId, input.iconUrl);
+      return error ? { ok: false, error } : { ok: true };
     },
 
     async completeOAuth(input) {
@@ -894,7 +901,9 @@ export function createSlackInstallationStore(
       const auth = await callSlack("auth.test", botToken);
       const teamId = auth.team_id;
       const teamName = typeof auth.team === "string" ? auth.team : undefined;
-      const appId = input.appId?.trim() || auth.app_id;
+      const appId = await slackBotAppId(formCall, botToken, auth).catch(
+        swallowAs("slack-app: app id for an attached bot", undefined),
+      );
       const updatedAt = Date.now();
       const [botTokenEnc, signingSecretEnc] = await Promise.all([
         secrets.put(secretName("bot", input.personaId), botToken),
@@ -1105,6 +1114,18 @@ async function readSlackSocketAppId(url: string): Promise<string> {
   });
 }
 
+type SlackBotIdentity = { app_id?: string; bot_id?: string; bot?: { app_id?: string } };
+
+async function slackBotAppId(
+  call: (method: string, token: string, formBody?: string) => Promise<SlackBotIdentity>,
+  botToken: string,
+  auth?: SlackBotIdentity,
+): Promise<string | undefined> {
+  const identity = auth ?? (await call("auth.test", botToken));
+  if (identity.app_id || !identity.bot_id) return identity.app_id;
+  return (await call("bots.info", botToken, new URLSearchParams({ bot: identity.bot_id }).toString())).bot?.app_id;
+}
+
 export async function validateSlackInstallation(
   botToken: string,
   appToken: string,
@@ -1156,11 +1177,7 @@ export async function validateSlackInstallation(
     return payload;
   };
   const auth = await call("auth.test", botToken);
-  let botAppId = auth.app_id;
-  if (!botAppId && auth.bot_id) {
-    const bot = await call("bots.info", botToken, new URLSearchParams({ bot: auth.bot_id }).toString());
-    botAppId = bot.bot?.app_id;
-  }
+  const botAppId = await slackBotAppId(call, botToken, auth);
   if (!botAppId) throw new Error("Slack bot identity returned no app_id");
   const connection = await call("apps.connections.open", appToken);
   if (!connection.url) throw new Error("apps.connections.open returned no WebSocket URL");

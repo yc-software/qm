@@ -36,6 +36,7 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
       {
         actorId,
         scopeId: scope,
+        audienceScopeId: scope,
         destination: { type: "slack", target: `D-${actorId}`, audienceScopeId: scope },
         exp: Date.now() + CAPABILITY_TTL_MS,
         internalAudience: true,
@@ -442,16 +443,40 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     for (const caller of [bot, roomBot])
       assert.equal((await post(`/v1/skills/${mySkill}/restore`, {}, caller)).status, 404);
     assert.equal(built.config.getSoul(own), "U5 private instruction.");
+    const roomFile = "f-room-bot-share";
+    await built.files.put({
+      id: roomFile,
+      ownerScopeId: room,
+      createdBy: "U5",
+      name: "room.txt",
+      path: `artifacts/${roomFile}/room.txt`,
+      mimetype: "text/plain",
+      data: Buffer.from("room"),
+      direction: "out",
+    });
     const shared = async (from: string, to = room, type: "file" | "skill" = "file", id = mine) => {
       const share = await createControlService(built.app).shareArtifact(
         { type, id, scope: to },
-        { actorId: "U5", scopeId: from, botActor: true, exp: Date.now() + CAPABILITY_TTL_MS },
+        {
+          actorId: "U5",
+          scopeId: from,
+          audienceScopeId: from,
+          internalAudience: true,
+          botActor: true,
+          exp: Date.now() + CAPABILITY_TTL_MS,
+        },
       );
       return share.ok ? "shared" : share.code;
     };
     assert.deepEqual(
-      [await shared(own), await shared(room), await shared(room, own), await shared(room, room, "skill", mySkill)],
-      ["forbidden", "shared", "forbidden", "forbidden"],
+      [
+        await shared(own),
+        await shared(room),
+        await shared(room, room, "file", roomFile),
+        await shared(room, own, "file", roomFile),
+        await shared(room, room, "skill", mySkill),
+      ],
+      ["forbidden", "not_found", "shared", "forbidden", "forbidden"],
     );
   });
 

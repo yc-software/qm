@@ -1,10 +1,10 @@
 import type { App } from "../../app.ts";
 import type { ServerDeps } from "../../deps.ts";
-import { parseScopeId, scopeId as makeScopeId, type Principal } from "../../../types.ts";
+import { parseScopeId, scopeId as makeScopeId } from "../../../types.ts";
 import type { Tenant } from "../../../tenants/context.ts";
 import { foldPrincipalId, personIds } from "../../../directory/person.ts";
 import { sendJson } from "../../http.ts";
-import { orgScope, requireScopedAdmin } from "../shared.ts";
+import { orgScope, requireScopedAdmin, type AuthorizedAdmin } from "../shared.ts";
 import { type ApiCtx } from "../route.ts";
 
 export async function requireScopedResource<T>(
@@ -13,7 +13,7 @@ export async function requireScopedResource<T>(
   scopeOf: (record: T) => string,
   noun: string,
   scopeMismatch: "forbid" | "fallback" = "forbid",
-): Promise<{ actor: Principal; scope: string; record: T } | null> {
+): Promise<{ actor: AuthorizedAdmin; scope: string; record: T } | null> {
   const authz = await requireScopedAdmin(ctx);
   if (!authz) return null;
   const record = await load();
@@ -22,7 +22,7 @@ export async function requireScopedResource<T>(
     return null;
   }
   if (parseScopeId(authz.scope).kind !== "org" && scopeOf(record) !== authz.scope) {
-    if (scopeMismatch === "forbid") {
+    if (scopeMismatch === "forbid" || authz.actor.role !== "org_admin") {
       sendJson(ctx.res, 403, { error: "forbidden", message: `${noun} is outside the requested scope` });
       return null;
     }

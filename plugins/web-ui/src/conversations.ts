@@ -9,8 +9,10 @@ import {
   openSessionInto,
   refreshOpenTrees,
   refreshSessions,
+  refreshSessionsFor,
   refreshTreesFor,
   renderList,
+  scheduleSessionsRefresh,
   sessionsState,
 } from "./sessions";
 import { appState } from "./shell-state";
@@ -155,7 +157,7 @@ export function ensureDeliveryStream(): void {
   subscribeDeliveries(
     (threadRef) => {
       refreshCachedThread(threadRef);
-      void refreshSessions({ silent: true });
+      refreshSessionsFor(threadRef);
       refreshTreesFor(threadRef);
       for (const conv of live) conv.onDelivery(threadRef);
     },
@@ -164,7 +166,7 @@ export function ensureDeliveryStream(): void {
         if (event.notice) showReplyNotice(event.notice);
         return;
       }
-      const ui = event.ui as { kind?: string; callId?: string; stop?: boolean } | undefined;
+      const ui = event.ui as { kind?: string; callId?: string; stop?: boolean; list?: boolean } | undefined;
       if (event.state === "ui" && ui?.kind === "desktop")
         return handleDesktopSignal(ui, (path, body) => api(path, { method: "POST", body: JSON.stringify(body) }));
       if (event.state === "ui") {
@@ -172,7 +174,7 @@ export function ensureDeliveryStream(): void {
         return;
       }
       if (event.state === "metadata") {
-        void refreshSessions({ silent: true });
+        scheduleSessionsRefresh();
         refreshTreesFor(event.threadRef);
         return;
       }
@@ -182,11 +184,11 @@ export function ensureDeliveryStream(): void {
         sessionsState.list = list;
         renderList();
         const parentId = list.find((session) => session.threadRef === event.threadRef)?.parentSessionId;
-        if (event.state === "idle" || parentId) void refreshSessions({ silent: true });
+        if (event.state === "idle" || parentId) scheduleSessionsRefresh();
         if (parentId) for (const conv of live) if (conv.state.sessionId === parentId) conv.redraw();
         refreshTreesFor(event.threadRef);
       } else {
-        void refreshSessions({ silent: true });
+        refreshSessionsFor(event.threadRef);
         refreshTreesFor(event.threadRef);
       }
       if (event.state === "working") for (const conv of live) conv.resumeIfIdle();

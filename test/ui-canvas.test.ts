@@ -41,6 +41,7 @@ describe("ui canvas and ui observe", () => {
       {
         actorId: "U1",
         scopeId: scopeId("personal", "U1"),
+        audienceScopeId: scopeId("personal", "U1"),
         aud: CONTROL_PLANE_AUD,
         exp: Date.now() + CAPABILITY_TTL_MS,
         internalAudience: true,
@@ -192,9 +193,41 @@ describe("ui canvas and ui observe", () => {
     }
   });
 
-  it("observes only in the person's own conversations", async () => {
-    const shared = await agent("POST", "/v1/ui/observe", {}, { scopeId: scopeId("channel", "C1") });
-    assert.equal(shared.status, 403);
+  it("restricts canvas and observe routes to the person's own web conversations", async () => {
+    await agent("POST", "/v1/ui/canvas", { alwaysOn: true, html: "<p>mine</p>", js: "1" });
+    await built.app.upsertDirectory([{ principalId: "U1", displayName: "U1", type: "internal" }]);
+    await built.app.upsertChannels([{ channelId: "C1", name: "shared", isPrivate: false }]);
+    const t = "web:C1:shared";
+    runs.set("run-shared", { ...liveRun("U1", t), id: "run-shared" });
+    const shared = await built.sessions.getOrCreateByThread(t, "channel", scopeId("channel", "C1"), "s", "web");
+    const calls: ReadonlyArray<[string, string, unknown?]> = [
+      ["POST", "/v1/ui/observe", {}],
+      ...["", "?alwaysOn=true"].flatMap((q): Array<[string, string, unknown?]> => [
+        ["GET", `/v1/ui/canvas${q}`],
+        ["POST", `/v1/ui/canvas${q}`, { html: "<p>x</p>" }],
+        ["DELETE", `/v1/ui/canvas${q}`],
+      ]),
+    ];
+    const signalsBefore = events.length;
+    for (const extra of [
+      { scopeId: scopeId("channel", "C1"), threadRef: t, runId: "run-shared" },
+      { scopeId: scopeId("personal", "U2") },
+      { audienceScopeId: scopeId("channel", "C1") },
+      { threadRef: t, runId: "run-shared" },
+    ])
+      for (const [m, p, d] of calls) {
+        const r = await agent(m, p, d, extra);
+        assert.deepEqual([r.status, (await body(r)).error], [403, "not_private"], `${m} ${p}`);
+      }
+    assert.equal(events.length, signalsBefore);
+    assert.equal((await body(agent("GET", "/v1/ui/canvas?alwaysOn=true"))).canvas.html, "<p>mine</p>");
+    assert.equal((await source("GET", "/v1/ui/canvases/always-on?principalId=U1")).status, 200);
+    await built.uiState.put(uiStateId("U1", `canvas:${shared.id}`), { value: { html: "x", rev: 1 }, updatedAt: 1 });
+    assert.equal((await source("GET", `/v1/ui/canvases/${shared.id}?principalId=U1`)).status, 404);
+    assert.equal((await source("GET", `/v1/ui/canvases/${shared.id}/script.js?principalId=U1&rev=1`)).status, 404);
+    const pin = await source("POST", `/v1/ui/canvases/${shared.id}`, { principalId: "U1", pinned: true });
+    assert.equal(pin.status, 404);
+    await agent("DELETE", "/v1/ui/canvas?alwaysOn=true");
   });
 
   it("returns the snapshot the owner's browser posts back", async () => {

@@ -27,6 +27,7 @@ export interface BaseCtx {
   method: string;
   params: Record<string, string>;
   tenant?: Tenant;
+  bootTenant?: string;
   capability?: CapabilityClaims | null;
   upgrade?: UpgradeTarget;
   adminAccess?: AdminAccess;
@@ -52,6 +53,7 @@ export interface AdminAccess {
   agent?: "anyone" | { portalOnly: string };
   privateRead?: "always" | "unless-org-scope";
   owner?: true;
+  unlock?: true;
 }
 
 export type Route<C extends BaseCtx = ApiCtx> = {

@@ -352,6 +352,16 @@ CREATE FUNCTION public.claim_deployment_identity_tenants() RETURNS TABLE(tenant_
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'deployment_identity'::text FROM deployment_identity WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
+CREATE FUNCTION public.claim_deployment_thumbnails() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT tenant_id, id FROM deployment_thumbnails WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) ORDER BY tenant_id, id $$;
+
+CREATE FUNCTION public.claim_deployment_thumbnails_tenants() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT DISTINCT tenant_id, 'deployment_thumbnails'::text FROM deployment_thumbnails WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
+
 CREATE FUNCTION public.claim_deployments() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -2403,6 +2413,12 @@ CREATE TABLE public.deployment_layer (
     json jsonb NOT NULL
 );
 
+CREATE TABLE public.deployment_thumbnails (
+    id text NOT NULL,
+    json jsonb NOT NULL,
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+);
+
 CREATE TABLE public.deployments (
     id text NOT NULL,
     json jsonb NOT NULL,
@@ -3013,7 +3029,8 @@ CREATE TABLE public.run_signals (
     created_at bigint NOT NULL,
     consumed_at bigint,
     dedupe_key text,
-    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    replay_outcome jsonb
 );
 
 CREATE SEQUENCE public.run_signals_id_seq
@@ -3211,6 +3228,7 @@ CREATE TABLE public.sessions (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     bot_work boolean GENERATED ALWAYS AS (public.session_bot_work(spawn_meta)) STORED NOT NULL,
     ephemeral boolean DEFAULT false NOT NULL,
+    fire_and_forget boolean DEFAULT false NOT NULL,
     CONSTRAINT sessions_fork_provenance_pair CHECK (((forked_from_session_id IS NULL) = (fork_boundary_seq IS NULL)))
 )
 WITH (fillfactor='70');
@@ -3602,6 +3620,9 @@ ALTER TABLE ONLY public.deployment_identity
 
 ALTER TABLE ONLY public.deployment_layer
     ADD CONSTRAINT deployment_layer_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.deployment_thumbnails
+    ADD CONSTRAINT deployment_thumbnails_pkey PRIMARY KEY (tenant_id, id);
 
 ALTER TABLE ONLY public.deployments
     ADD CONSTRAINT deployments_pkey PRIMARY KEY (tenant_id, id);
@@ -4189,6 +4210,8 @@ CREATE INDEX oauth_flows_inbound_id ON public.oauth_flows USING btree (id);
 
 CREATE INDEX participants_by_principal ON public.participants USING btree (principal_id, session_id);
 
+CREATE INDEX participants_pinned_or_archived_by_principal ON public.participants USING btree (principal_id, session_id) WHERE (pinned OR archived);
+
 CREATE INDEX persona_access_grantee ON public.persona_access USING btree (grantee_scope_id);
 
 CREATE UNIQUE INDEX persona_access_one_pin ON public.persona_access USING btree (tenant_id, grantee_scope_id) WHERE pinned;
@@ -4230,6 +4253,8 @@ CREATE INDEX sessions_by_scope_activity ON public.sessions USING btree (scope_id
 CREATE INDEX sessions_conversations_by_scope_activity ON public.sessions USING btree (scope_id, COALESCE(last_activity, created_at) DESC, id DESC) WHERE (origin = 'conversation'::text);
 
 CREATE INDEX sessions_other_background_by_scope_activity ON public.sessions USING btree (scope_id, COALESCE(last_activity, created_at) DESC, id DESC) WHERE (origin <> ALL (ARRAY['conversation'::text, 'cron'::text]));
+
+CREATE INDEX sessions_own_chats_by_user_activity ON public.sessions USING btree (tenant_id, COALESCE(last_user_activity, created_at) DESC, id DESC) WHERE ((parent_session_id IS NULL) AND (NOT ephemeral));
 
 CREATE INDEX sessions_side_chat_origin ON public.sessions USING btree (forked_from_session_id) WHERE (side_chat IS NOT NULL);
 
@@ -4472,6 +4497,9 @@ ALTER TABLE ONLY public.deployment_drafts
 
 ALTER TABLE ONLY public.deployment_identity
     ADD CONSTRAINT deployment_identity_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.deployment_thumbnails
+    ADD CONSTRAINT deployment_thumbnails_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.deployments
     ADD CONSTRAINT deployments_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -4933,6 +4961,8 @@ ALTER TABLE public.deployment_drafts ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.deployment_identity ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.deployment_thumbnails ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.deployments ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.directory_channel_members ENABLE ROW LEVEL SECURITY;
@@ -5227,6 +5257,8 @@ CREATE POLICY tenant_isolation ON public.deployment_drafts USING ((tenant_id = p
 
 CREATE POLICY tenant_isolation ON public.deployment_identity USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.deployment_thumbnails USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.deployments USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.directory_channel_members USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5466,3 +5498,9 @@ REVOKE ALL ON FUNCTION public.qm_self_serve_tenant(issuer text, org text, brand 
 INSERT INTO public.tenants DEFAULT VALUES;
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0001-mark-earlier-links', 'a6a108bdf7d224393a5fa175ff5416e14e22303e3d76503d8559ac96f145425f');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0002-app-pins', 'ad02acf9be149621f4205af894072d9d616fc41aa8cc3095e8984ffab784134a');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0003-fire-and-forget-sessions', 'a1984bed5933b7949874a437197a897f0116d754e5d555987cd78040e072fe24');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0004-own-chats-by-user-activity', 'd5fab192c10d7cc036ee7d554fc377e71af0c02e57fd6664d9e9b7c5dd901e0b');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0005-participants-pinned-or-archived', 'ca0fd49fe2102bba61255c784738e75df10c4de5860cdc7d7db774a21272d47e');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0006-deployment-thumbnails', '8e5b6c841575bf3f7af210e309d10be0e11f203e247511e8175181b1699e7a94');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0007-run-signal-replay-outcome', '5d1b2e5b746340169af76adb0189b25d40f137792580d23b016ae8f7241634ba');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0008-persona-slack-app-id-from-bot-token', '5a6e509958684fb854c920b8aae95b2f7dc8b402bee04fb1c2fc7208fd88db86');

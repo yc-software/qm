@@ -1,6 +1,6 @@
 import { sideChatExcerpt } from "./side-chat-excerpt";
 import { emojiCompletion } from "./emoji-completion";
-import { composerInput, resizeComposerInput } from "./composer-input";
+import { composerInput, imeComposing, onModifierHeld, resizeComposerInput } from "./composer-input";
 import { slackComposerForm, type SlackSkin } from "./composer-slack";
 import { reportHandledError } from "./browser-errors.ts";
 import { appEditSlug } from "../../chassis/src/app-edit";
@@ -13,7 +13,19 @@ import { FolderDropError, folderToZipFile, isFolderReadError, splitDropItems, ty
 import { html, nothing, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
-import { ArrowUp, Box, CornerDownRight, FileText, Ghost, ListEnd, Paperclip, Square, X, type IconNode } from "lucide";
+import {
+  ArrowUp,
+  Box,
+  ChevronsUp,
+  CornerDownRight,
+  FileText,
+  Ghost,
+  ListEnd,
+  Paperclip,
+  Square,
+  X,
+  type IconNode,
+} from "lucide";
 import {
   api,
   ApiError,
@@ -25,6 +37,7 @@ import {
   PENDING_APPROVAL_REASON,
   queueTurn,
   tooManyFilesNote,
+  fireTurn,
   uploadAttachments,
   userSendMessage,
   withdrawRun,
@@ -53,10 +66,11 @@ import {
 import { modelSupportsFastMode } from "./pi-models";
 import type { ComposerSurface, ConvCtx, SteeringRun } from "./conv-types";
 import { bumpSessionActivity, dropPendingSession, renderList } from "./sessions";
-import { appState } from "./shell";
+import { appState, can, freshThreadRef } from "./shell-state";
 import { base64ToBytes, base64ToText, bytesToBase64, insertIntoDraft, pasteChipLabel } from "./paste-text";
 import { dataUrl, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
 import { clearDraft, newChatDraftKey, saveDraft } from "./drafts";
+import { FIRE_AND_FORGET, launchFrom, sentFrom } from "./fire-and-forget";
 import { tip } from "./tooltip";
 import { isCompactLayout } from "./viewport";
 import {
@@ -201,6 +215,7 @@ export interface ComposerOptions {
   preferenceKey?: string;
   runtimeAccount?: "company";
   slack?: SlackSkin;
+  fire?: boolean;
 }
 
 export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {}): ComposerSurface {
@@ -234,6 +249,23 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       ctx.chat.state.sessionId === null &&
       !(ctx.chat.state.agent?.state.messages ?? []).some((m) => !(m as { opener?: boolean }).opener)
     );
+  }
+
+  function canFireAndForget(): boolean {
+    return (
+      can("fire_and_forget") &&
+      isUnsentNewChat() &&
+      !options.slack &&
+      !ctx.inbox &&
+      !ctx.chat.state.ephemeral &&
+      !ctx.chat.state.forkSession &&
+      (ctx.chat.state.scopeId ?? "personal:").startsWith("personal:") &&
+      !appEditSlug(ctx.chat.state.threadRef, appState.me?.user)
+    );
+  }
+
+  function fireArmed(): boolean {
+    return ctx.chat.state.fireAndForget && canFireAndForget();
   }
 
   function persistDraft(): void {
@@ -811,6 +843,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   function sendButton(label: string, glyph: IconNode = ctx.chat.state.ephemeral ? Ghost : ArrowUp): TemplateResult {
+    if (options.fire || fireArmed() || (flipHeld && canFireAndForget())) return fireButton();
     return html`<button
       class="send-btn"
       type="submit"
@@ -819,6 +852,18 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       ?disabled=${!composerCanSend()}
     >
       ${icon(glyph, 16)}
+    </button>`;
+  }
+
+  function fireButton(): TemplateResult {
+    return html`<button
+      class="send-btn fire-btn"
+      type="submit"
+      aria-label=${FIRE_AND_FORGET}
+      ${tip(options.fire || ctx.chat.state.fireAndForget ? FIRE_AND_FORGET : `${FIRE_AND_FORGET} (${modKey}↵)`)}
+      ?disabled=${!composerCanSend()}
+    >
+      ${icon(ChevronsUp, 16)}
     </button>`;
   }
 
@@ -869,16 +914,11 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   let flipHeld = false;
-  const trackFlipKey = (e: KeyboardEvent | FocusEvent): void => {
-    const held = e instanceof KeyboardEvent && (e.metaKey || e.ctrlKey);
-    if (held === flipHeld) return;
+  const stopTrackingFlip = onModifierHeld((held) => {
     flipHeld = held;
     const agent = ctx.chat.state.agent;
-    if (agent && canSteer(agent)) ctx.chat.drawActiveChat(agent);
-  };
-  window.addEventListener("keydown", trackFlipKey);
-  window.addEventListener("keyup", trackFlipKey);
-  window.addEventListener("blur", trackFlipKey);
+    if (agent && (canSteer(agent) || canFireAndForget())) ctx.chat.drawActiveChat(agent);
+  });
 
   function canSteer(agent: Agent): boolean {
     return agent.state.isStreaming && !ctx.chat.isStopping() && ctx.chat.hasLiveRun();
@@ -1415,7 +1455,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   function onComposerKeydown(e: KeyboardEvent, agent: Agent): void {
-    if (e.isComposing || e.keyCode === 229) return;
+    if (imeComposing(e)) return;
     const slash = currentSlashMenu();
     if (slash.open) {
       if (e.key === "Escape") {
@@ -1707,6 +1747,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     }
     const declining = declinedByReply(docked);
     if (declining.length) declineOnSend(agent, declining);
+    if (fireArmed() || (flipSteer && canFireAndForget())) return fireAway(agent, draft);
     const sideChat = ctx.chat.state.forkSession?.sideChat;
     const text =
       sideChat?.quote &&
@@ -1717,26 +1758,12 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
         : draft;
     const submit = options.prepareSubmit?.();
     if (submit) {
-      const selected = currentModelOption();
-      const attachments = [...composerState.attachments];
-      const selection: ComposerSubmission = selected
-        ? {
-            model: selected.model.id,
-            thinkingLevel: composerState.effortLevel,
-            fastMode: modelSupportsFastMode(scopeKey(), selected.model.id) && effectiveFastMode(),
-          }
-        : { model: "" };
+      const selection = submission();
       submitting = true;
-      clearActiveDraft();
-      resetComposer();
-      ctx.chat.drawActiveChat(agent);
       try {
-        const { uploaded, skipped } = await uploadAttachments(attachments);
-        if (skipped.length) throw new Error(skipped.map((file) => file.note).join(" "));
-        await submit(text, { ...selection, ...(uploaded.length ? { attachments: uploaded } : {}) });
-      } catch (error) {
-        restoreStagedOnFailure(draft, attachments, errMessage(error, "Could not send message."));
-        persistDraft();
+        await sendStaged(agent, draft, (uploaded) =>
+          submit(text, { ...selection, ...(uploaded.length ? { attachments: uploaded } : {}) }),
+        );
       } finally {
         submitting = false;
         ctx.chat.drawActiveChat(agent);
@@ -1754,6 +1781,45 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     } finally {
       ctx.chat.state.declineApprovalsOnSend = false;
     }
+  }
+
+  function submission(): ComposerSubmission {
+    const selected = currentModelOption();
+    if (!selected) return { model: "" };
+    return {
+      model: selected.model.id,
+      thinkingLevel: composerState.effortLevel,
+      fastMode: modelSupportsFastMode(scopeKey(), selected.model.id) && effectiveFastMode(),
+    };
+  }
+
+  async function sendStaged(
+    agent: Agent,
+    draft: string,
+    send: (uploaded: CoreAttachment[]) => Promise<void>,
+  ): Promise<void> {
+    const attachments = [...composerState.attachments];
+    clearActiveDraft();
+    resetComposer();
+    ctx.chat.drawActiveChat(agent);
+    try {
+      const { uploaded, skipped } = await uploadAttachments(attachments);
+      if (skipped.length) throw new Error(skipped.map((file) => file.note).join(" "));
+      await send(uploaded);
+    } catch (error) {
+      restoreStagedOnFailure(draft, attachments, errMessage(error, "Could not send message."));
+      persistDraft();
+    }
+  }
+
+  async function fireAway(agent: Agent, draft: string): Promise<void> {
+    const sendButton = (): HTMLElement | null => ctx.chat.state.host?.querySelector<HTMLElement>(".send-btn") ?? null;
+    launchFrom(sendButton());
+    await sendStaged(agent, draft, async (attachments) => {
+      await fireTurn(freshThreadRef(), draft, { ...submission(), attachments });
+      sentFrom(sendButton());
+    });
+    ctx.chat.drawActiveChat(agent);
   }
 
   function beginSend(): string | null {
@@ -2178,9 +2244,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   function dispose(): void {
     disposed = true;
-    window.removeEventListener("keydown", trackFlipKey);
-    window.removeEventListener("keyup", trackFlipKey);
-    window.removeEventListener("blur", trackFlipKey);
+    stopTrackingFlip();
     if (!pendingSubmissions) window.removeEventListener("qm:prepare-update", preventUnsafeUpdate);
     window.removeEventListener("model-account-changed", refreshAccount);
     document.removeEventListener("visibilitychange", revalidateRuntime);
@@ -2216,6 +2280,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     setQueuedRuns,
     resetComposer,
     focusComposerEnd,
+    canFireAndForget,
     fillSuggestedPrompt,
     addAnnotations: async (
       text: string,

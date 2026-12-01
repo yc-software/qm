@@ -11,6 +11,7 @@ import {
   Brain,
   CalendarDays,
   ChevronDown,
+  ChevronsUp,
   Clock,
   Files,
   Folder,
@@ -59,7 +60,17 @@ import { allConversations, ensureDeliveryStream, mainConversation, onExitCanvas 
 import { reloadIntoServedRelease } from "./stale-release";
 import { notificationPrompt, onNotificationStateChange, startNotifications } from "./notifications";
 import { clearAllDrafts, newChatDraftKey, saveDraft, storedDraft } from "./drafts";
-import { deepLinkPath, fileLinkTarget, isPlainLeftClick, parseDeepLink, sessionLinkTarget, UI_BASE } from "./deep-link";
+import { FIRE_AND_FORGET } from "./fire-and-forget";
+import { closeQuickFire, openQuickFire, quickFireOpen, quickFireShown, trackQuickFireKey } from "./quick-fire";
+import {
+  deepLinkPath,
+  fileLinkTarget,
+  hashTarget,
+  isPlainLeftClick,
+  parseDeepLink,
+  sessionLinkTarget,
+  UI_BASE,
+} from "./deep-link";
 import {
   adoptRemoteSplit,
   beginPaneKindDrag,
@@ -114,7 +125,14 @@ import { openChatSearch } from "./search";
 import { openSessionAtMessage, showLinkedSession } from "./open-message";
 import { closeBrowse, openBrowse, sidebarDestinations } from "./browse";
 import { attachTooltip, hideTooltip, tip } from "./tooltip";
-import { clearConnectorNotice, noteConnectorResult, renderConnectors, resetKeychainState } from "./connectors";
+import {
+  noteConnectorResult,
+  openKeychainItemById,
+  renderKeychain,
+  resetActiveKeychainItem,
+  resetKeychainState,
+  routeKeychainHistory,
+} from "./keychain";
 import { openAppById, renderApps } from "./apps-page";
 import { renderMemory, resetMemoryState } from "./memory";
 import { openPinnedApp, pinnedAppTarget, renderPinnedApp } from "./pinned-app";
@@ -174,6 +192,15 @@ function startHiddenChatFromMenu(): void {
   startTemporaryChat();
 }
 
+trackQuickFireKey(renderSidebarTop);
+
+function startFireAndForgetFromMenu(): void {
+  closeFormMenus();
+  closeSidebarOnNarrowView();
+  hideTooltip();
+  startNewChat()?.armFireAndForget();
+}
+
 function startPersonaChatFromMenu(personaId: string): void {
   closeFormMenus();
   closeSidebarOnNarrowView();
@@ -231,6 +258,10 @@ function openViewAt(view: View, item: string | null, historyMode: "push" | "repl
   if (view === "webhooks" && item) openWebhookById(item);
   if (view === "skills" && item) openSkillById(item);
   if (view === "personas" && item) openPersonaById(item);
+  if (view === "keychain") {
+    const target = item ?? hashTarget(location.hash);
+    if (target) openKeychainItemById(target);
+  }
   switchView(view, historyMode);
   if (view === "inbox") routeInboxHistory(item);
 }
@@ -683,15 +714,15 @@ export function renderSidebarTop(): void {
     >
       ${icon(glyph, 17)}<span>${label}</span>
     </a>`;
-  const actionRow = (glyph: IconNode, label: string, run: () => void) =>
+  const actionRow = (glyph: IconNode, label: string, run: (event: MouseEvent) => void, active = false) =>
     html`<button
-      class="navrow"
+      class="navrow ${active ? "active" : ""}"
       type="button"
       aria-label=${label}
       ${tip(sidebarOpen ? "" : label)}
-      @click=${() => {
+      @click=${(event: MouseEvent) => {
         closeSidebarOnNarrowView();
-        run();
+        run(event);
       }}
     >
       ${icon(glyph, 17)}<span>${label}</span>
@@ -729,11 +760,19 @@ export function renderSidebarTop(): void {
         })}
       </nav>
       <div class="nav new-chat-nav menu-control form-menu-control" data-align="right" data-drop="down">
-        ${actionRow(ICON.newChat, newChatLabel, () => {
-          closeFormMenus();
-          hideTooltip();
-          startNewChat();
-        })}
+        ${actionRow(
+          quickFireShown() ? ChevronsUp : ICON.newChat,
+          quickFireShown() ? FIRE_AND_FORGET : newChatLabel,
+          (event) => {
+            closeFormMenus();
+            hideTooltip();
+            if (can("fire_and_forget") && (event.metaKey || event.ctrlKey))
+              return openQuickFire(event.currentTarget as HTMLElement, renderSidebarTop);
+            closeQuickFire();
+            startNewChat();
+          },
+          quickFireOpen(),
+        )}
         <button
           class="navrow menu-button new-chat-menu-btn"
           type="button"
@@ -754,6 +793,14 @@ export function renderSidebarTop(): void {
             <span class="new-chat-menu-icon" aria-hidden="true">${icon(Ghost, 15)}</span>
             <span class="menu-option-copy"><span class="menu-option-label">Hidden chat</span></span>
           </button>
+          ${
+            can("fire_and_forget")
+              ? html`<button class="menu-option" type="button" role="menuitem" @click=${startFireAndForgetFromMenu}>
+                  <span class="new-chat-menu-icon" aria-hidden="true">${icon(ChevronsUp, 15)}</span>
+                  <span class="menu-option-copy"><span class="menu-option-label">${FIRE_AND_FORGET}</span></span>
+                </button>`
+              : nothing
+          }
           ${
             personas.length
               ? html`
@@ -924,7 +971,7 @@ function showView(v: View): void {
       void renderFiles();
       break;
     case "keychain":
-      void renderConnectors();
+      void renderKeychain();
       break;
     case "apps":
       void renderApps();
@@ -954,6 +1001,9 @@ function resetActiveDetail(v: View): void {
       break;
     case "crons":
       resetActiveCron();
+      break;
+    case "keychain":
+      resetActiveKeychainItem();
       break;
     case "loops":
       resetActiveLoop();
@@ -995,8 +1045,7 @@ function refreshActiveView(v: View): void {
       void renderFiles();
       break;
     case "keychain":
-      clearConnectorNotice();
-      void renderConnectors();
+      void renderKeychain();
       break;
     case "apps":
       void renderApps();
@@ -1163,7 +1212,7 @@ export function replacePanePreservingFocus(host: HTMLElement): void {
 window.addEventListener("popstate", () => {
   if (!appState.me) return;
   cancelNavigation();
-  const routed = ["crons", "webhooks", "inbox", "skills", "personas"];
+  const routed = ["crons", "webhooks", "inbox", "skills", "personas", "keychain"];
   const { view: linkedView, session, item } = parseDeepLink(UI_BASE, location.pathname, location.search);
   const view = isView(linkedView) ? linkedView : "chats";
   if (view === appState.currentView && routed.includes(view)) {
@@ -1171,6 +1220,7 @@ window.addEventListener("popstate", () => {
     else if (view === "webhooks") routeWebhooksHistory(item);
     else if (view === "skills") routeSkillsHistory(item);
     else if (view === "personas") routePersonasHistory(item);
+    else if (view === "keychain") routeKeychainHistory(item);
     else routeInboxHistory(item);
     return;
   }
@@ -1185,6 +1235,7 @@ window.addEventListener("focus", () => {
   if (!appState.me || reloadIntoServedRelease()) return;
   void refreshPins();
   if (appState.currentView === "contexts") void renderContexts();
+  else if (appState.currentView === "keychain") void renderKeychain();
   else if (appState.currentView === "chats") {
     void refreshSessions({ silent: true, refreshContexts: true });
     refreshOpenTrees();

@@ -15,6 +15,7 @@ import {
   Search,
   Settings2,
   Share2,
+  Sparkles,
   Trash2,
   X,
 } from "lucide";
@@ -428,10 +429,22 @@ function chatWithPersona(persona: PersonaView, prompt = ""): Promise<void> {
   );
 }
 
-function forkPersona(persona: PersonaView): void {
-  saveDraft(newChatDraftKey(appState.me?.user), `Fork the ${persona.name} bot for me.`);
+function askQm(prompt: string): void {
+  saveDraft(newChatDraftKey(appState.me?.user), prompt);
   switchView("chats");
   startNewChat();
+}
+
+function forkPersona(persona: PersonaView): void {
+  askQm(`Fork the ${persona.name} bot for me.`);
+}
+
+type Flash = string | TemplateResult;
+
+function iconNotice(done: string, persona: PersonaView, warning?: string): Flash {
+  if (!warning) return done;
+  const ask = () => askQm(`Fix the Slack app icon for the ${persona.name} bot. ${warning}`);
+  return html`${done} ${warning} ${rowAction("Ask QM", Sparkles, ask)}`;
 }
 
 type DetailMode = "chat" | "manage";
@@ -492,7 +505,11 @@ async function fetchPersona(id: string): Promise<PersonaDetail> {
   return (await api<{ persona: PersonaDetail }>(`/api/personas/${encodeURIComponent(id)}`)).persona;
 }
 
-async function openPersona(id: string, flash = "", opts: { push?: boolean; manage?: boolean } = {}): Promise<void> {
+async function openPersona(
+  id: string,
+  flash: Flash = "",
+  opts: { push?: boolean; manage?: boolean } = {},
+): Promise<void> {
   if (appState.currentView !== "personas") return;
   const manage = opts.manage ?? shownMode(id) === "manage";
   const host = paneHost(id, manage ? "manage" : "chat");
@@ -659,7 +676,7 @@ function cronsSection(persona: PersonaDetail): TemplateResult {
   );
 }
 
-function credentialsSection(persona: PersonaDetail, reload: (flash: string) => void): TemplateResult {
+function credentialsSection(persona: PersonaDetail, reload: (flash: Flash) => void): TemplateResult {
   const owner = canSharePersona(persona.role);
   const body = persona.credentials.length
     ? html`<div class="persona-skill-list">
@@ -1182,7 +1199,7 @@ function newBotFormTpl(state: NewBotState, redraw: () => void): TemplateResult {
     state.error = "";
     redraw();
     try {
-      const saved = await api<{ persona: PersonaView }>("/api/personas", {
+      const saved = await api<{ persona: PersonaView; slackIconWarning?: string }>("/api/personas", {
         method: "POST",
         body: JSON.stringify(body),
       });
@@ -1350,7 +1367,7 @@ function botRowTpl(row: BotRow): TemplateResult {
 const rowsKey = (rows: readonly BotRow[]): string =>
   rows.map((row) => `${row.id}|${row.title}|${row.state}|${row.label}`).join("\n");
 
-function showPersonaDetail(persona: PersonaDetail, flash: string, push = false): void {
+function showPersonaDetail(persona: PersonaDetail, flash: Flash, push = false): void {
   const host = paneHost(persona.id, "chat");
   if (!host) return;
   const fresh = !host.hasChildNodes();
@@ -1443,7 +1460,7 @@ function showPersonaDetail(persona: PersonaDetail, flash: string, push = false):
   if (fresh && input && !isTouch()) input.focus({ preventScroll: true });
 }
 
-function showPersonaManage(persona: PersonaDetail, flash: string, push = false): void {
+function showPersonaManage(persona: PersonaDetail, flash: Flash, push = false): void {
   const host = paneHost(persona.id, "manage");
   if (!host) return;
   syncPersonaUrl(persona.id, push, true);
@@ -1461,7 +1478,7 @@ function showPersonaManage(persona: PersonaDetail, flash: string, push = false):
   };
   const editable = canEditPersona(persona.role);
   const canManageSlack = persona.role === "owner" || can("admin") || can("owner");
-  const reload = (message: string): void => void openPersona(persona.id, message);
+  const reload = (message: Flash): void => void openPersona(persona.id, message);
 
   let dismissColors: (() => void) | null = null;
   const closeColors = (): void => {
@@ -1518,10 +1535,13 @@ function showPersonaManage(persona: PersonaDetail, flash: string, push = false):
     }
     draw();
     try {
-      const saved = await api<{ persona: PersonaView }>(`/api/personas/${encodeURIComponent(persona.id)}`, {
-        method: "PATCH",
-        body: JSON.stringify(body),
-      });
+      const saved = await api<{ persona: PersonaView; slackIconWarning?: string }>(
+        `/api/personas/${encodeURIComponent(persona.id)}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify(body),
+        },
+      );
       persona.name = saved.persona.name;
       persona.description = saved.persona.description;
       persona.instructions = saved.persona.instructions;
@@ -1532,6 +1552,7 @@ function showPersonaManage(persona: PersonaDetail, flash: string, push = false):
       state.instructions = saved.persona.instructions;
       state.icon = saved.persona.icon ?? null;
       setPersonaList([...personasState.list.filter((p) => p.id !== saved.persona.id), saved.persona]);
+      if (saved.slackIconWarning) flash = iconNotice("Saved.", saved.persona, saved.slackIconWarning);
       state.saveState = "saved";
       state.savedTimer = setTimeout(() => {
         state.saveState = "idle";
@@ -1704,8 +1725,8 @@ function showPersonaManage(persona: PersonaDetail, flash: string, push = false):
           <div class="bot-manage-col">${channelsSection(persona)} ${accessSection(persona)}</div>
           <div class="bot-manage-col">
             ${editable ? contextModelSection(`persona:${persona.id}`) : nothing}
-            ${canManageSlack ? personaSlackSection(persona.id, draw) : nothing} ${skillsSection(persona)}
-            ${cronsSection(persona)} ${credentialsSection(persona, reload)}
+            ${canManageSlack ? personaSlackSection(persona.id, draw, (done, warning) => iconNotice(done, persona, warning)) : nothing}
+            ${skillsSection(persona)} ${cronsSection(persona)} ${credentialsSection(persona, reload)}
           </div>
         </div>
         ${

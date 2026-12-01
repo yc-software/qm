@@ -114,7 +114,7 @@ async function suggestNextPrompt(ctx: ApiCtx): Promise<void> {
   if (typeof principalId !== "string" || !principalId) {
     return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
   }
-  const out = await app.suggestNextPrompt(ctx.params.id!, principalId);
+  const out = await app.suggestNextPrompt(tenantOf(ctx), ctx.params.id!, principalId);
   if (!out) return sendJson(res, 404, { error: "not_found" });
   return sendJson(res, 200, out);
 }
@@ -306,10 +306,10 @@ async function getAgentConversation(ctx: ApiCtx): Promise<void> {
       message: "tailTurns and beforeSeq must be positive integers, sinceSeq a non-negative one",
     });
   }
-  const { inOwnPrivate, roomScope } = selfReadAudience(capability, capability.actorId);
-  const fireScope = inOwnPrivate ? "accessible" : (roomScope ?? "none");
-  const found = await app.getSessionForViewer(ctx.params.id!, { ...capability, fireScope }, window);
-  if (!found) return sendJson(res, 404, { error: "not_found", message: "not a conversation you can see" });
+  const found = await app.getSessionForViewer(ctx.params.id!, capability, window);
+  if (!found) {
+    return sendJson(res, 404, { error: "not_found", message: "not a conversation you can see" });
+  }
   return sendJson(res, 200, {
     session: agentConversation(found.session),
     items: found.items.filter((item) => AGENT_TRANSCRIPT_KINDS.has(item.kind)).map(compactItem),
@@ -380,6 +380,7 @@ async function listFiles(ctx: ApiCtx): Promise<void> {
     },
     scope ? (scope as ScopeId) : undefined,
     isOwnScopeBotWork(capability),
+    capability,
   );
   return sendJson(res, 200, page);
 }
@@ -476,6 +477,9 @@ async function deleteAgentConversation(ctx: ApiCtx): Promise<void> {
     return sendJson(res, 401, { error: "capability_required", message: "this endpoint is for the agent self-API" });
   }
   if (!requirePersonAuthority(ctx)) return;
+  if (!selfReadAudience(capability, capability.actorId).inOwnPrivate) {
+    return sendJson(res, 404, { error: "not_found", message: "not a conversation in your own personal context" });
+  }
   const { signOff, held } = routeSignOff(ctx);
   const outcome = await app.deleteSession(tenantOf(ctx), ctx.params.id!, capability.actorId, signOff);
   if (held()) return;
@@ -692,7 +696,7 @@ async function selfMemory(ctx: ApiCtx): Promise<void> {
 async function listAgentApis(ctx: ApiCtx): Promise<void> {
   const { res, deps, capability } = ctx;
   if (!capability) return sendJson(res, 401, { error: "unauthorized", message: "agent capability token required" });
-  const admin: { isAdmin: boolean; role?: string } = deps.admin
+  const admin: { isAdmin: boolean; role?: string; developer?: true } = deps.admin
     ? await deps.admin
         .adminStatusOf(tenantOf(ctx), { id: capability.actorId, type: "internal" })
         .catch(() => ({ isAdmin: false }))
@@ -708,7 +712,11 @@ async function listAgentApis(ctx: ApiCtx): Promise<void> {
     200,
     renderAgentApis(
       capability,
-      { isAdmin: admin.isAdmin, ...(admin.role ? { role: admin.role } : {}) },
+      {
+        isAdmin: admin.isAdmin,
+        ...(admin.role ? { role: admin.role } : {}),
+        ...(admin.developer ? { developer: true } : {}),
+      },
       {
         swarmsEnabled: Boolean(await ctx.app.swarms?.authorizes(capability)),
         personasEnabled: Boolean(await ctx.app.personas?.enabledFor(capability.actorId)),

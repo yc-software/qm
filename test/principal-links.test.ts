@@ -22,6 +22,7 @@ import {
 } from "../src/directory/person.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
+import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../src/auth/portal-identity.ts";
 import { createKeychain, type KeychainCredential } from "../src/credentials/keychain.ts";
 import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
 import { adminStatusFromGrants } from "../src/admin/admin-service.ts";
@@ -353,27 +354,30 @@ describe("linked sign-ins across the HTTP surface", () => {
     assert.equal(minted.status, 200);
     const { dropId, formPath } = (await minted.json()) as { dropId: string; formPath: string };
     const t = new URL(formPath, "http://x").searchParams.get("t")!;
-    const owner = (id: string) => ({ "x-drop-owner": id, "x-drop-owner-org": "default-org" });
+    const owner = async (id: string) => ({
+      [PORTAL_IDENTITY_HEADER]: await mintPortalIdentity({ p: id, exp: Date.now() + 60_000 }, SECRET),
+    });
     assert.equal(
       (
         await signed(
           "GET",
           `/v1/keychain/drops/${dropId}/form?t=${encodeURIComponent(t)}`,
           "",
-          owner("casey@acme.test"),
+          await owner("casey@acme.test"),
         )
       ).status,
       403,
     );
     assert.equal(
-      (await signed("GET", `/v1/keychain/drops/${dropId}/form?t=${encodeURIComponent(t)}`, "", owner(OIDC))).status,
+      (await signed("GET", `/v1/keychain/drops/${dropId}/form?t=${encodeURIComponent(t)}`, "", await owner(OIDC)))
+        .status,
       200,
     );
     const redeemed = await signed(
       "POST",
       `/v1/keychain/drops/${dropId}?t=${encodeURIComponent(t)}`,
       JSON.stringify({ secret: "sk_live_x" }),
-      owner(OIDC),
+      await owner(OIDC),
     );
     assert.equal(redeemed.status, 200);
     const { credential } = (await redeemed.json()) as { credential: { id: string; ownerId: string } };

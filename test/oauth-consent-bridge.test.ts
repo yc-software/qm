@@ -8,6 +8,7 @@ import { type Core } from "../src/wiring.ts";
 import { buildApp } from "./support/build-app.ts";
 import { PROVIDERS, type FetchLike } from "../src/connectors/oauth.ts";
 import { signRequest } from "../src/auth/source-auth.ts";
+import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../src/auth/portal-identity.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS, OAUTH_CONSENT_AUD } from "../src/auth/capability-token.ts";
 import type { TurnRequest } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
@@ -78,12 +79,14 @@ const consentTok = async (actorId: string, opts: { scopeId?: string } = {}) => {
 const coreRedeemPath = (connectPath: string): string =>
   connectPath.replace(/^\/connect\/redeem\//, "/v1/connectors/oauth/consent/redeem/");
 
-function redeem(base: string, path: string, clicker?: string): Promise<Response> {
+async function redeem(base: string, path: string, clicker?: string): Promise<Response> {
   const ts = Math.floor(Date.now() / 1000);
   const headers: Record<string, string> = {
     "x-timestamp": String(ts),
     "x-signature": signRequest(SECRET, ts, `GET\n${path}\n`),
-    ...(clicker ? { "x-consent-clicker": clicker } : {}),
+    ...(clicker
+      ? { [PORTAL_IDENTITY_HEADER]: await mintPortalIdentity({ p: clicker, exp: Date.now() + 60_000 }, SECRET) }
+      : {}),
   };
   return fetch(`${base}${path}`, { headers });
 }
@@ -134,7 +137,7 @@ test("mint → intended teammate redeems → callback connects them; the link is
     const cb = `/v1/connectors/oauth/google/callback?code=code-1&state=${encodeURIComponent(consent.searchParams.get("state") ?? "")}`;
     const cbRes = await fetch(`${srv.base}${cb}`, { redirect: "manual" });
     assert.equal(cbRes.status, 302);
-    assert.match(cbRes.headers.get("location") ?? "", /^\/connectors\?connector=google&status=connected/);
+    assert.match(cbRes.headers.get("location") ?? "", /^\/keychain\/google\?connector=google&status=connected/);
     assert.equal(exchanged, 1);
     assert.equal(await srv.built.connectorTokens.connectorAccessToken("gmail.googleapis.com", "U1"), "at-google");
 

@@ -14,6 +14,7 @@ import {
   type OAuthState,
   ACCOUNT_TYPES,
   isAccountType,
+  keychainRowPath,
   oauthCallbackUrl,
 } from "../../connectors/oauth.ts";
 import { providerTokenStatuses } from "../../credentials/connector-status.ts";
@@ -217,7 +218,7 @@ async function principalHasProvider(deps: ServerDeps, provider: string, principa
 
 async function consentRedeem(ctx: ApiCtx): Promise<void> {
   const { res, deps, secret, url } = ctx;
-  const clicker = personKey(ctx.req.headers["x-consent-clicker"] as string | undefined);
+  const clicker = personKey(ctx.actor?.p);
   if (!clicker) return sendJson(res, 401, { error: "unauthorized", message: "sign in to complete this connection" });
   const linkId = decodeURIComponent(ctx.params.linkId ?? "");
   const peeked = await deps.consentLinks.peek(linkId);
@@ -337,7 +338,8 @@ async function consentMint(ctx: ApiCtx): Promise<void> {
     });
   }
   const returnTo =
-    safeReturnTo(typeof b.returnTo === "string" ? b.returnTo : null) ?? (deps.portalUrl ? "/connectors" : undefined);
+    safeReturnTo(typeof b.returnTo === "string" ? b.returnTo : null) ??
+    (deps.portalUrl ? keychainRowPath(provider) : undefined);
   const { linkId } = await deps.consentLinks.mint({
     principalId: capability.actorId,
     orgId: configOrgId(),
@@ -370,12 +372,14 @@ interface OAuthStart {
 }
 
 async function oauthStart(ctx: ApiCtx): Promise<void> {
-  const { url, pathname } = ctx;
+  const { url, pathname, deps } = ctx;
+  const provider = parseOAuthRoute(pathname)!.provider;
   return startOAuth(ctx, {
-    provider: parseOAuthRoute(pathname)!.provider,
+    provider,
     principalId: url.searchParams.get("principalId") ?? "",
     redirectUri: url.searchParams.get("redirectUri") ?? "",
-    returnTo: safeReturnTo(url.searchParams.get("returnTo")),
+    returnTo:
+      safeReturnTo(url.searchParams.get("returnTo")) ?? (deps.portalUrl ? keychainRowPath(provider) : undefined),
     accountType: parseAccountType(url.searchParams.get("accountType")),
   });
 }
@@ -386,7 +390,7 @@ async function browserOAuthStart(ctx: ApiCtx): Promise<void> {
   const base = ctx.deps.portalUrl.replace(/\/$/, "");
   const provider = ctx.params.provider!;
   const body = isObj(ctx.body) ? ctx.body : {};
-  const returnTo = appReturnPath(body, safeReturnTo(body.returnTo) ?? "/keychain");
+  const returnTo = appReturnPath(body, safeReturnTo(body.returnTo) ?? keychainRowPath(provider));
   if (!returnTo) return sendJson(ctx.res, 400, { error: "invalid_return_state" });
   return startOAuth(ctx, {
     provider,
@@ -617,8 +621,8 @@ export const connectorRoutes: ReadonlyArray<Route<ApiCtx>> = [
   {
     method: "GET",
     path: "/v1/connectors/oauth/consent/redeem/:linkId",
+    actor: "person",
     auth: "source",
-    tenant: { by: "consent_link", key: (params) => params.linkId },
     handle: consentRedeem,
   },
   {

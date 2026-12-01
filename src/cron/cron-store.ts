@@ -158,7 +158,7 @@ export function createCronStore(
       ]);
       return createDeduped(backing, contentId, (id) => ({
         ...buildTriggerBase(input, id, now),
-        enabled: input.enabled !== false,
+        enabled: input.sharedFrom ? false : input.enabled !== false,
         schedule,
         ...(nextFireAt !== undefined ? { nextFireAt } : {}),
         ...(title ? { title } : {}),
@@ -194,14 +194,53 @@ export function createCronStore(
       if (!before) return [];
       const own = cronFields(patch);
       assertCronRuntime({ ...before, ...own });
-      const copies = (await backing.select({ where: { field: "sharedFrom", anyOfFold: [id] } }))
-        .filter((c) => c.sharedFrom === id && !c.forkedAt)
-        .map((c) => c.id);
       const shared = cronFields(linked);
-      return backing.mutateMany([
-        { id, apply: (c) => ({ ...c!, ...own }) },
-        ...copies.map((copy) => ({ id: copy, apply: (c: Cron | null) => (c!.forkedAt ? c! : { ...c!, ...shared }) })),
+      const hasShared = Object.keys(shared).length > 0;
+      const copies = hasShared
+        ? (await backing.select({ where: { field: "sharedFrom", anyOfFold: [id] } }))
+            .filter((c) => c.sharedFrom === id && !c.forkedAt)
+            .map((c) => c.id)
+        : [];
+      let sourceNext: Cron | null = null;
+      const updated = await backing.mutateMany([
+        {
+          id,
+          apply: (c) => {
+            if (!c) return null;
+            const next = { ...c, ...own };
+            assertCronRuntime(next);
+            sourceNext = next;
+            return next;
+          },
+        },
+        ...copies.map((copy) => ({
+          id: copy,
+          apply: (c: Cron | null) => {
+            if (!sourceNext || !c || c.forkedAt || c.sharedFrom !== id) return null;
+            const next: Cron = { ...c, ...shared, schedule: sourceNext.schedule, enabled: false };
+            if (shared.schedule !== undefined) {
+              if (shared.nextFireAt !== undefined) next.nextFireAt = shared.nextFireAt;
+              else delete next.nextFireAt;
+            } else if (!isDeepStrictEqual(c.schedule, sourceNext.schedule)) {
+              const { nextFireAt } = normalizeSchedule(sourceNext.schedule, Date.now());
+              if (nextFireAt !== undefined) next.nextFireAt = nextFireAt;
+              else delete next.nextFireAt;
+            }
+            if (sourceNext.title !== undefined) next.title = sourceNext.title;
+            else delete next.title;
+            if (sourceNext.action !== undefined) next.action = sourceNext.action;
+            else delete next.action;
+            if (sourceNext.message !== undefined) next.message = sourceNext.message;
+            else delete next.message;
+            if (sourceNext.runtime !== undefined) next.runtime = sourceNext.runtime;
+            else delete next.runtime;
+            if (next.message !== undefined || !next.action?.trim()) delete next.runtime;
+            assertCronRuntime(next);
+            return next;
+          },
+        })),
       ]);
+      return sourceNext ? updated : [];
     },
     delete: (id) => backing.delete(id),
     async setEnabled(id, enabled) {

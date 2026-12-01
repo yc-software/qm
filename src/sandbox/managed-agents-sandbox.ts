@@ -21,7 +21,7 @@ import {
   ephemeralCredLinkPaths,
   type CredentialPathSpec,
 } from "../credentials/resident-paths.ts";
-import { killableScript, killScript } from "./exec-kill.ts";
+import { runAbortable } from "./exec-kill.ts";
 import { hasParentPathSegment, visibleNotInstalled, visibleTools } from "./sandbox.ts";
 import { sandboxScopeName } from "./exec-sandbox-base.ts";
 import {
@@ -509,22 +509,13 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
         .map(([k, v]) => `export ${k}=${shq(v)}`)
         .join("; ");
       const script = `${nonInteractiveShellPrefix()}${exports ? exports + "; " : ""}cd ${handle.rootDir} 2>/dev/null; ${command}`;
-      const signal = execOpts?.signal;
-      if (!signal) return execNetworked(handle.id, script, timeoutSec);
-      const killUid = randomUUID();
-      const fireKill = (): void => {
-        execRaw(handle.id, killScript(killUid), 15).catch(
-          swallowAs("managed-agents-sandbox: kill in-flight exec", undefined),
-        );
-      };
-      signal.throwIfAborted();
-      const onAbort = (): void => fireKill();
-      signal.addEventListener("abort", onAbort, { once: true });
-      try {
-        return await execNetworked(handle.id, killableScript(script, killUid), timeoutSec);
-      } finally {
-        signal.removeEventListener("abort", onAbort);
-      }
+      return runAbortable(
+        execOpts?.signal,
+        script,
+        (s) => execNetworked(handle.id, s, timeoutSec),
+        (s) => execRaw(handle.id, s, 15),
+        "managed-agents-sandbox",
+      );
     },
 
     async writeFileBytes(handle, relPath, data): Promise<void> {

@@ -171,7 +171,7 @@ export const sessionSharingRoutes: ReadonlyArray<Route> = [
   ...(["shared-sessions", "public-shares"] as const).flatMap((prefix): Route[] => {
     const shared = prefix === "shared-sessions";
     const actor = shared ? ("query.viewer" as const) : undefined;
-    const tenant = SHARE_TENANT;
+    const tenant = shared ? BROWSER_SHARE_TENANT : SHARE_TENANT;
     return [
       { method: "GET", path: `/v1/${prefix}/:token`, actor, auth: "source", tenant, handle: readShare },
       {
@@ -180,7 +180,7 @@ export const sessionSharingRoutes: ReadonlyArray<Route> = [
         ...(shared ? { browser: true as const } : {}),
         actor,
         auth: shared ? "source" : "public",
-        tenant: shared ? BROWSER_SHARE_TENANT : tenant,
+        tenant,
         handle: readShare,
       },
     ];

@@ -1,4 +1,5 @@
 import { swallowAs } from "../util/errors.ts";
+import { uuidSchema } from "../util/ids.ts";
 import { isSystemActor, parseScopeId } from "../types.ts";
 
 import { foldPrincipalId, principalLinks } from "./person-refs.ts";
@@ -89,6 +90,13 @@ export function attestedActorHeaders(actor: string): Record<string, string> {
 
 export function ownsWebThread(threadRef: string, id: string): boolean {
   return personIds(id).some((owner) => threadRef.startsWith(`web:${owner}:`));
+}
+
+export function freshWebThread(threadRef: string, id: string): boolean {
+  return personIds(id).some(
+    (owner) =>
+      threadRef.startsWith(`web:${owner}:`) && uuidSchema.safeParse(threadRef.slice(`web:${owner}:`.length)).success,
+  );
 }
 
 export function rosterIds(id: string): string[] {

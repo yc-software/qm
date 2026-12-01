@@ -1198,7 +1198,7 @@ test("the surface tool registers only when surfaceTools is on, and post/read_thr
   assert.equal(read.body.count, 0);
 });
 
-test("a surface whose posts are transcript messages records a post's size, runs its step's calls in order, and leaves mail unread", async () => {
+test("a surface whose posts are transcript messages records a post's size, runs its step's calls in order, and leaves mail unread, as finish_silently does on any surface", async () => {
   const emitted: Emitted[] = [];
   const current = fakeToolContext();
   const mail = {
@@ -1226,10 +1226,12 @@ test("a surface whose posts are transcript messages records a post's size, runs 
   const ends = (r: unknown) => (r as { terminate?: boolean }).terminate === true;
   assert.ok(ends(await call(web, { action: "post", text: "hello there" })), "a post ends the turn");
   assert.ok(ends(await call(web, { action: "edit", ref: "7", text: "hello" })), "an edit ends the turn");
-  await call(
-    tools.find((tool) => tool.name === "finish_silently")!,
-    {},
-  );
+  const slack = createAgentTools(ref, { surfaceTools: true, surfaceName: "slack" });
+  for (const surface of [tools, slack])
+    await call(
+      surface.find((tool) => tool.name === "finish_silently")!,
+      {},
+    );
   assert.ok(!emitted.some((e) => String(e.text).includes("child finding")));
   assert.ok(!ends(await call(web, { action: "post", text: "x", channel: "C1" })), "a refused post does not");
   assert.deepEqual(

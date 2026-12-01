@@ -48,6 +48,7 @@ async function openForViewer(ctx: ApiCtx, rangeHeader?: string) {
     viewer,
     isOwnScopeBotWork(ctx.capability),
     singleRange(rangeHeader),
+    ctx.capability,
   );
   if (!opened) sendJson(ctx.res, 404, { error: "not_found" });
   return opened;
@@ -63,7 +64,13 @@ function streamFile(ctx: ApiCtx, stream: NodeJS.ReadableStream): void {
 async function getFile(ctx: ApiCtx): Promise<void> {
   const viewer = viewerOf(ctx);
   if (!viewer) return;
-  const file = await ctx.app.fileForViewer(tenantOf(ctx), ctx.params.id!, viewer, isOwnScopeBotWork(ctx.capability));
+  const file = await ctx.app.fileForViewer(
+    tenantOf(ctx),
+    ctx.params.id!,
+    viewer,
+    isOwnScopeBotWork(ctx.capability),
+    ctx.capability,
+  );
   return file ? sendJson(ctx.res, 200, file) : sendJson(ctx.res, 404, { error: "not_found" });
 }
 
@@ -114,11 +121,18 @@ async function getFileByName(ctx: ApiCtx): Promise<void> {
   if (!viewer) return;
   let cursor: string | undefined;
   do {
-    const listed = await app.listFilesForViewer(tenantOf(ctx), viewer, {
-      limit: 200,
-      name,
-      ...(cursor ? { cursor } : {}),
-    });
+    const listed = await app.listFilesForViewer(
+      tenantOf(ctx),
+      viewer,
+      {
+        limit: 200,
+        name,
+        ...(cursor ? { cursor } : {}),
+      },
+      undefined,
+      isOwnScopeBotWork(ctx.capability),
+      ctx.capability,
+    );
     const newest = [...listed.owned, ...listed.shared]
       .filter((file) => file.openable)
       .sort((a, b) => b.createdAt - a.createdAt)[0];

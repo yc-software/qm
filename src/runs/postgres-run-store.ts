@@ -275,7 +275,7 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
          ), sent AS (
            INSERT INTO run_signals(run_id,kind,text,payload,created_at,dedupe_key)
            SELECT $2,$3,$4,$5,$6,$7 FROM moved RETURNING id
-         ) SELECT pg_notify('run_signals',$2) FROM sent`,
+         ) SELECT id, pg_notify('run_signals',$2) FROM sent`,
         [
           queuedRunId,
           targetRunId,
@@ -286,7 +286,7 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
           signal.dedupeKey ?? null,
         ],
       );
-      return rows.length > 0;
+      return rows[0] ? String(rows[0].id) : undefined;
     },
 
     async reapExpired(opts?: {
