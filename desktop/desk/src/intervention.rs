@@ -73,7 +73,7 @@ pub fn check_secure_input() -> Result<(), Failure> {
         return Ok(());
     }
     let holder = match secure_input_holder() {
-        Some(holder) => format!(" by {holder}"),
+        Some(holder) => format!(" (macOS reports {holder} as holding it)"),
         None => String::new(),
     };
     Err(Failure::new(
@@ -855,7 +855,7 @@ mod retained_tests {
         let result = check_secure_input();
         unsafe { DisableSecureEventInput() };
         let message = result.expect_err("Secure Input should stop keyboard input").message;
-        assert!(message.contains(" by ") && message.contains("(PID "), "{message}");
+        assert!(message.contains("macOS reports ") && message.contains("(PID "), "{message}");
     }
 
     #[test]
