@@ -150,8 +150,8 @@ connected waits for it and expires like any other undelivered message.
 The persona's app joins a channel without the welcome message or pinned header. When it shares
 a channel with another of the deployment's bots, each counts the other's posts as the
 deployment's own and leaves a thread reply the other wrote or is @mentioned in to that bot. The
-persona's app does not become the channel's default app or its ambient identity while another
-app holds the channel.
+persona's app does not become a channel's default app while another app holds the channel, and
+it never becomes the name the deployment answers to when nobody is addressed.
 
 Unlike a project, a persona is not a place conversations live. A conversation with a
 persona stays in the scope it started in (your DM, a channel, a group), so only the

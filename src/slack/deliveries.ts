@@ -33,8 +33,8 @@ import {
   applyReactions,
 } from "./lib.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
-import { isPersonaSlackAccount, personaSlackAccount, type Delivery } from "../types.ts";
-import type { SurfaceAccount } from "../surfaces/contract.ts";
+import type { Delivery } from "../types.ts";
+import { ownAppFirst, stepsAside } from "./own-app.ts";
 import { liveRunHoldsDelivery, runDeliveryId, type TurnFlow } from "../surfaces/turn-flow.ts";
 import { cleanAgentReplyForSlack, stripSlackDirectives } from "./messaging.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
@@ -61,15 +61,6 @@ const TERMINAL_POST_ERRORS = new Set([
 ]);
 
 const SETTLED_PIN_ERRORS = new Set(["already_pinned", "no_pin", "not_pinned"]);
-
-const OWN_APP_REFUSALS = new Set([
-  "not_in_channel",
-  "channel_not_found",
-  "cant_update_message",
-  "cant_delete_message",
-  "message_not_found",
-  "edit_target_not_found",
-]);
 
 const STATUS_PLACEHOLDER_LOOKBACK_MS = 6 * 3_600_000;
 
@@ -176,20 +167,11 @@ export function createSlackDeliverer(deps: {
     return account ? undefined : defaultClient;
   }
 
-  function ownApp(to: Delivery["destination"]): SurfaceAccount | undefined {
-    const inDm = to.type === "principal" ? to.threadTs : to.target.startsWith("D");
-    if (inDm || to.identity) return undefined;
-    if (to.account) return isPersonaSlackAccount(to.account.id) ? to.account : undefined;
-    if (to.react || to.pin || !to.persona) return undefined;
-    const id = personaSlackAccount(to.persona.id);
-    return deps.clientForAccount?.(id) ? { id } : undefined;
-  }
-
   const errorsOf =
     (d: Delivery, onRefused?: (code: string) => void) =>
     (stage: "post" | "ack", err: unknown, gaveUp: boolean): void => {
       const code = stage === "post" ? slackErrorCode(err) : undefined;
-      if (!code || !onRefused || !OWN_APP_REFUSALS.has(code)) return logDeliveryError(d.id)(stage, err, gaveUp);
+      if (!code || !onRefused || !stepsAside(d.destination, code)) return logDeliveryError(d.id)(stage, err, gaveUp);
       console.error(
         `[slack-plugin] delivery ${d.id} refused to the persona's own app, the shared bot takes it:`,
         errMessage(err),
@@ -275,7 +257,7 @@ export function createSlackDeliverer(deps: {
             } catch (err) {
               throwIfRateLimited(err);
               const code = slackErrorCode(err);
-              if (code && onRefused && OWN_APP_REFUSALS.has(code)) throw err;
+              if (code && onRefused) throw err;
               if (code !== "message_not_found")
                 console.error(
                   `[slack-plugin] delivery ${d.id} delete failed: ${code ?? errMessage(err)} (own messages only)`,
@@ -531,16 +513,11 @@ export function createSlackDeliverer(deps: {
   }
 
   return {
-    deliver: async (client, d) => {
-      const send = d.destination.type === "principal" ? deliverToPrincipal : deliverToConversation;
-      const account = ownApp(d.destination);
-      if (!account) return send(client, d);
-      let refused: string | undefined;
-      await send(client, { ...d, destination: { ...d.destination, account } }, (code) => (refused = code));
-      if (!refused) return;
-      const { account: _itsOwnApp, ...to } = d.destination;
-      const rewrites = to.edit ?? to.delete;
-      return send(client, { ...d, destination: rewrites ? to : { ...to, ownAppRefused: refused } });
-    },
+    deliver: (client, d) =>
+      ownAppFirst(
+        (id) => deps.clientForAccount?.(id),
+        (to, onRefused) =>
+          (to.destination.type === "principal" ? deliverToPrincipal : deliverToConversation)(client, to, onRefused),
+      )(d),
   };
 }
