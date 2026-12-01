@@ -2,6 +2,7 @@ import { isAgentReply, type Item, proseText } from "./items.ts";
 import { isSessionTurn, sessionTurnOrigin } from "../core/turn-origin.ts";
 import type { SessionMailbox, SessionMessage } from "./session-mailbox.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
+import { ownPrivateConversation } from "../directory/person.ts";
 import { sleep } from "../util/async.ts";
 import { pgTextSafe, snippet } from "../util/text.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
@@ -1206,10 +1207,20 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           const members = caller.conversation.publishMembers;
           if (caller.conversation.kind !== "dm" && !members?.length)
             throw new Error("search requires the complete principal set for a shared conversation");
+          const principals = [caller.actor, ...(members ?? caller.conversation.audience)];
+          const destination = caller.origin?.kind === "automation" ? caller.origin.destination : undefined;
+          if (
+            caller.surfaceOrigin?.audience === "external" ||
+            principals.some((p) => p.type !== "internal") ||
+            (destination !== undefined &&
+              destination.audienceScopeId !== binding.scopeId &&
+              !ownPrivateConversation(caller.actor.id, binding.scopeId, destination.audienceScopeId))
+          )
+            throw new Error("search requires an all-internal conversation");
           if (!input.query.trim()) throw new Error("search requires a query");
           return search({
             query: input.query,
-            principals: [caller.actor, ...(members ?? caller.conversation.audience)],
+            principals,
             ...(input.limit !== undefined ? { limit: input.limit } : {}),
             botActor: caller.botActor,
           });

@@ -422,6 +422,7 @@ describe("surface-context pulls", async () => {
       ["/v1/surface-file", { channel: "C-SECRET", ts: "1.0" }, extM, 403, aud],
       ["/v1/surface-context", {}, otherScope, 403, aud],
       ["/v1/surface-file", { ts: "1.0" }, noScope, 403, aud],
+      ["/v1/surface-context", { channel: "#eng" }, { origin: "cron" }, 403, aud],
     ] as const) {
       const res = await post(p, b, { "x-agent-capability": await cap(overrides) });
       assert.deepEqual([res.status, ((await res.json()) as any).error], [status, err]);

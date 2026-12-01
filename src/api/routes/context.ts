@@ -1,5 +1,6 @@
 import type { SurfaceContextQuery, SurfaceContextResult } from "../../reach/reach.ts";
 import { BLOB_TRANSFER_AUD, mintCapabilityToken, scopeAuthorizationClaims } from "../../auth/capability-token.ts";
+import { internalDeliveryAudience } from "../../auth/self-read-audience.ts";
 import { CAPABILITY_HEADER } from "../contract.ts";
 import { carriesPersonAuthority } from "../artifact-share.ts";
 import { sendJson } from "../http.ts";
@@ -48,7 +49,7 @@ async function resolveSurfaceTarget(
     return null;
   }
   if (typeof b.channel === "string" && b.channel.trim()) {
-    if (cap.internalAudience !== true)
+    if (!internalDeliveryAudience(cap))
       return rejectExternalAudience(
         res,
         "reading another channel requires an all-internal conversation — omit channel to read this conversation",
@@ -91,7 +92,7 @@ async function resolveSurfaceTarget(
     });
     return null;
   }
-  if (cap.internalAudience !== true && dest.audienceScopeId !== cap.scopeId)
+  if (!internalDeliveryAudience(cap) && dest.audienceScopeId !== cap.scopeId)
     return rejectExternalAudience(res, "reading another conversation requires an all-internal audience");
   return { source: dest.type, target: { conversationTarget: dest.target } };
 }

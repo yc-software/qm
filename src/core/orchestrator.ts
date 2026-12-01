@@ -572,6 +572,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           : undefined;
       const delegatedOrigin = delegated?.origin;
       const authorizationOrigin = sessionTurn ? (delegatedOrigin ?? { kind: "automation" as const }) : input.origin;
+      const internalAudience = allInternal && !external;
       const messageTs = humanInput && input.origin.kind === "human" ? input.origin.messageTs : undefined;
       const entryTs =
         !sessionTurn && (input.origin.kind === "human" || input.origin.kind === "ambient")
@@ -598,6 +599,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         isPersonFire({ origin: authorizationOrigin, botActor: input.botActor, actor, swarm: input.swarm });
       const personSpoke = !sessionTurn && (humanTurn || authoredDetection);
       const speakerTurn = personSpoke || (!!delegatedOrigin && delegatedOrigin.kind !== "automation");
+      const personAuthorityTurn = internalAudience && input.botActor !== true && (speakerTurn || personFireTurn);
       const spineDm = await webDmSpine(deps.featureFlags, input, storedSession);
       const spineWake = spineDm === true && sessionTurn && input.envelopeWrapped === true;
       if (spineDm !== undefined && spineDm !== (input.surfaceTools === true))
@@ -662,8 +664,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         ownPrivateConversation(actor.id, scopeId, automationDestination.audienceScopeId)
           ? scopeId
           : undefined;
-      const internalAudience = allInternal && !external && audienceScopeId !== undefined;
-      const personAuthorityTurn = internalAudience && input.botActor !== true && (speakerTurn || personFireTurn);
       const audit = (event: Omit<AuditEvent, "at" | "principalId" | "scopeLabel">) =>
         deps.auditLog.record(tenant, { at: Date.now(), principalId: actor.id, scopeLabel: scopeId, ...event });
       const { spendLimit, refusal: spendRefusal } = await checkSpendLimit(tenant, spendLimits, deps, scopeId, audit);
@@ -1780,7 +1780,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           conversation,
           session,
           scopeId,
-          internalAudience,
+          internalAudience: internalAudience && audienceScopeId !== undefined,
           strictReadOnly,
           defaultDestination,
           blobTransfer,
