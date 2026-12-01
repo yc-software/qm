@@ -93,7 +93,12 @@ import type { DirectoryStore, DirectoryMember } from "../directory/directory-sto
 import { resolveEnvironmentId } from "../environments/environment-store.ts";
 import type { SessionWriter } from "../sessions/session-store.ts";
 import { contextSummary, sessionOrigin } from "../sessions/session-store.ts";
-import { promptChanges, systemPromptSnapshot, turnFrameNote } from "./orchestrator/prompt-snapshot.ts";
+import {
+  promptChanges,
+  recordPromptBody,
+  systemPromptSnapshot,
+  turnFrameNote,
+} from "./orchestrator/prompt-snapshot.ts";
 import { appEditTurnPolicy } from "./orchestrator/app-edit.ts";
 import { currentModelRequestContext, withModelRequestContext } from "../model/request-context.ts";
 import { supportsScopeProfile } from "../sandbox/sandbox.ts";
@@ -2139,12 +2144,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               .join("\n\n");
         const freshPrompt = {
           epoch: history.findLast((item) => contextSummary(item))?.seq ?? 0,
+          external,
+          personaId: persona?.persona.id ?? null,
           frame: modeFrame,
           body: freshBody,
+          lastBody: freshBody,
         };
         const promptSnapshot = appEdit
           ? freshPrompt
           : await systemPromptSnapshot(deps.promptSnapshots, session.id, freshPrompt);
+        let promptBodyRecorded = appEdit || promptSnapshot.lastBody === freshBody;
         const turnEnvironmentContents = [
           sender,
           timeBlock,
@@ -2155,7 +2164,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           input.conversationHeader?.trim(),
           ...turnEvents,
           promptSnapshot.frame === modeFrame ? "" : turnFrameNote(modeFrame),
-          promptChanges(promptSnapshot.body, freshBody),
+          promptChanges(promptSnapshot.lastBody, freshBody),
           sessionTurn || automatedTurn || compactedSinceLastTurn(history) ? await liveNote() : "",
           deps.keychain
             ? await askResolutionEvents(
@@ -2413,7 +2422,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             const appended = persisted[0]!;
             emittedEntries.push(...persisted);
             for (const post of persisted.slice(1)) if (isAgentReply(post) && post.text) publishPosted(post.text);
-            if (mailbox && !continuation && appended.body.environment !== undefined) await mailbox.settle();
+            if (!continuation && appended.body.environment !== undefined) {
+              if (mailbox) await mailbox.settle();
+              if (!promptBodyRecorded) {
+                await recordPromptBody(deps.promptSnapshots, session.id, promptSnapshot, freshBody);
+                promptBodyRecorded = true;
+              }
+            }
             const userMessage = isUserItem(appended);
             if (userMessage && spine.turnUserEntrySeq === undefined) {
               spine.turnUserEntrySeq = appended.seq;
