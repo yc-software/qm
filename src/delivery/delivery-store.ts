@@ -17,8 +17,8 @@ export function logDeliveryExpiry(d: Delivery, now: number, reason = "overaged")
 export function ownAppRefusedNote(what: string, reason: string): string {
   return (
     `${what} was delivered by the shared Slack bot under the persona's name, because Slack refused the persona's own Slack app (${reason}). ` +
-    `That app can post in a channel or group only after someone there adds it, and never in another bot's direct message; a message addressed to the person reaches them in the app's own direct message instead. ` +
-    `Nothing was lost. Tell the people this concerns if it matters to them, unless they already know.`
+    `That app can post in a channel or group only once someone there has added it. ` +
+    `Nothing was lost. If this matters to the people it concerns and they have not been told, tell them once.`
   );
 }
 
