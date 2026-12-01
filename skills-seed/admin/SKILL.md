@@ -272,7 +272,8 @@ report what changed once the card is approved.
 ## Offboarding a user
 
 When someone leaves, `offboard_user` (`POST /v1/admin/users/<principal>/offboard`) stops what runs as them in
-one call. Run it from a DM with the admin; it reads private inventory.
+one call. Run it from a DM with the admin; it reads private inventory. It is refused while the person holds
+an admin role: revoke the role first (see [Admin grants](#admin-grants-promote--revoke)).
 
 1. Preview: call without `apply`. `changes` lists every step it would take, first to last: deactivate
    sign-in, disable and archive crons they own anywhere, pause their loops, disable their webhooks,
@@ -287,7 +288,6 @@ one call. Run it from a DM with the admin; it reads private inventory.
    - apps, skills and computers they created in shared scopes (`deployments`, `skills`, `sandboxes`
      filtered by creator) — others may rely on them;
    - their stored credentials (`keychain`) — they stay encrypted and unused once grants are revoked;
-   - an admin grant — revoke it as above;
    - computers whose provider can't retire them.
 
 Applying sets `offboardedAt`/`offboardedBy` on the person's row in the `users` table: the response's `user`
@@ -337,12 +337,14 @@ run with that person's standing, not the original admin's.
 - `403 … returns private content — ask the agent in a DM` — the shared room does not have effective Open access for this admin;
   tell the admin to ask again in a DM with you (or, for reads they want recurring
   on a schedule, to create the cron from their DM so it is homed there).
-- `403 this call does not change an external user's admin role …` — grant or revoke the
-  role first (see [Admin grants](#admin-grants-promote--revoke)).
+- `403 this call does not grant or remove an admin role …` — invite without `role`, then
+  grant it; if they hold a role, revoke it first (see [Admin grants](#admin-grants-promote--revoke)).
 - `409 that address already belongs to a member of the org …` — org email domain, Slack
   directory, sign-in allow-list, or someone who has already used the agent. They are not
   external; to promote them, grant the role with the email as the principal ID (see
   [Admin grants](#admin-grants-promote--revoke)). The person need not appear in Users first.
+- `409 that address holds an admin role and has no invite …` — it counts as a member. For an
+  outside collaborator, revoke the role, invite them, then grant it again.
 - `409 that address holds an org admin grant of its own …` — revoke that grant first
   (see [Admin grants](#admin-grants-promote--revoke)).
 - `403 capability token not valid for this route` — this core predates agent admin

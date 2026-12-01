@@ -22,11 +22,15 @@ import { personNamer } from "./common.ts";
 import { trimTrailingSlashes } from "../../../util/text.ts";
 
 const EXTERNAL_ROLE_BY_GRANT =
-  "this call does not change an external user's admin role for the agent — grant or revoke it with /v1/admin/grants, which asks the person to approve";
+  "this call does not grant or remove an admin role for the agent — invite them without a role, then grant it with /v1/admin/grants. If they hold a role, revoke it there first";
 const ALREADY_A_MEMBER =
   "that address already belongs to a member of the org and does not need an external invite. To make them an admin, grant the role to that address.";
+const UNINVITED_ROLE_HOLDER =
+  "that address holds an admin role and has no invite, so it counts as a member of the org. If they are an outside collaborator, revoke the role, invite them, then grant it again.";
 const HOLDS_OWN_GRANT =
   "that address holds an org admin grant of its own — revoke it first, or re-invite with role org_admin";
+const TEAMMATE_BY_OFFBOARD =
+  "Teammates are not removed with this call. Offboard them with /v1/admin/users/:principalId/offboard, or remove them in Admin.";
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 const FORGET_AFTER_MS = 24 * 60 * 60 * 1000;
 
@@ -161,7 +165,9 @@ async function inviteUser(ctx: ApiCtx, teammate: boolean): Promise<void> {
   const existingGrant = adminStatusFromGrants(grants, email);
   const holdsGrant = existingGrant.isAdmin;
   const ownsGrant = existing?.role === "org_admin" || existing?.role === "owner";
-  if (!teammate && ((!existing && holdsGrant) || (await orgMember(ctx, email, !existing))))
+  if (!teammate && !existing && holdsGrant)
+    return sendJson(res, 409, { error: "conflict", message: UNINVITED_ROLE_HOLDER });
+  if (!teammate && (await orgMember(ctx, email, !existing)))
     return sendJson(res, 409, { error: "conflict", message: ALREADY_A_MEMBER });
   if (
     actorRole === "owner" &&
@@ -283,7 +289,7 @@ export async function revokeExternalUser(ctx: ApiCtx): Promise<void> {
   if (actorRole === "owner" && (existingGrant.role === "org_admin" || existing.role === "org_admin"))
     return sendJson(res, 403, { error: "forbidden", message: "only an org admin may manage org_admin access" });
   if (ctx.capability && existing.kind === "teammate")
-    return sendJson(res, 403, { error: "forbidden", message: "Teammates must be removed in Admin." });
+    return sendJson(res, 403, { error: "forbidden", message: TEAMMATE_BY_OFFBOARD });
   if (ctx.capability && holdsGrant) return sendJson(res, 403, { error: "forbidden", message: EXTERNAL_ROLE_BY_GRANT });
   if (holdsGrant && !ownsGrant) return sendJson(res, 409, { error: "conflict", message: HOLDS_OWN_GRANT });
   if (holdsGrant && existingGrant.role) {
