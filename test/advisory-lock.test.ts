@@ -403,26 +403,32 @@ test("pg mutex: failed unlock destroys poisoned client and preserves inner error
   const pool = new Pool({ connectionString: URL, max: 1, connectionTimeoutMillis: 2_000 });
   const pg = createPgPool(URL!);
   const other = createPgPool(URL!);
-  let failUnlock = true;
+  let fault: (sql: string) => Promise<unknown> | undefined = (s) =>
+    s.includes("pg_advisory_unlock") ? Promise.reject(new Error("unlock timeout")) : undefined;
   const connect = async () => {
     const client = await pool.connect();
     const run = client.query.bind(client) as (...a: unknown[]) => unknown;
     return Object.assign(client, {
-      query: (...a: unknown[]) =>
-        failUnlock && typeof a[0] === "string" && a[0].includes("pg_advisory_unlock")
-          ? Promise.reject(new Error("unlock timeout"))
-          : run(...a),
+      query: (...a: unknown[]) => (typeof a[0] === "string" && fault(a[0])) || run(...a),
     });
   };
   const lock = createPostgresAdvisoryLock({ ...pg, sessionPool: async () => ({ connect }) } as never, { pollMs: 5 });
-  const contender = createPostgresAdvisoryLock(other, { pollMs: 5 });
+  const contender = createPostgresAdvisoryLock(other, { pollMs: 5, timeoutMs: 2_000 });
   const key = `unlock-poison:${crypto.randomUUID()}`;
   try {
     await assert.rejects(() => lock.withLock(key, async () => "ok"), /unlock timeout/);
-    assert.equal(await contender.tryWithLock!(key, async () => "free"), "free");
+    assert.equal(await contender.withLock(key, async () => "free"), "free");
     await assert.rejects(() => lock.withLock(key, () => Promise.reject(new Error("inner boom"))), /inner boom/);
-    assert.equal(await contender.tryWithLock!(key, async () => "free-again"), "free-again");
-    failUnlock = false;
+    assert.equal(await contender.withLock(key, async () => "free-again"), "free-again");
+    fault = (s) => (s.includes("pg_advisory_unlock") ? Promise.resolve({ rows: [{ unlocked: false }] }) : undefined);
+    await lock.withLock(key, async () => {
+      await lock.withLock(`${key}:in`, async () => "not-held");
+      await assert.rejects(() => lock.withLock(`${key}:after`, async () => "x"), /advisory lock session is broken/);
+    });
+    assert.equal(await contender.withLock(key, async () => "free-not-held"), "free-not-held");
+    fault = (s) => (s.includes("pg_try_advisory_lock") ? Promise.reject(new Error("lock err")) : undefined);
+    await assert.rejects(() => lock.withLock(key, async () => "never"), /lock err/);
+    fault = () => undefined;
     assert.equal(await lock.withLock(key, async () => "recovered"), "recovered");
   } finally {
     await Promise.all([pool.end(), pg.close(), other.close()]);

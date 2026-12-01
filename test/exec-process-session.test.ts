@@ -331,6 +331,7 @@ test("process probes throw on non-zero exit, timeout, or malformed output instea
     ["timeout", { stdout: "", stderr: "", code: 124, timedOut: true }, /timed out/],
   ] as const) {
     const proc = createExecProcessSessions({ run: async () => res });
+    await assert.rejects(proc.startProcess(handle, "echo hi"), pattern, `startProcess ${label}`);
     await assert.rejects(proc.listProcesses(handle), pattern, `listProcesses ${label}`);
     await assert.rejects(
       proc.readProcess(handle, id),
@@ -340,8 +341,13 @@ test("process probes throw on non-zero exit, timeout, or malformed output instea
     await assert.rejects(proc.signalProcess(handle, id, "TERM"), pattern, `signalProcess ${label}`);
     await assert.rejects(proc.writeStdin(handle, id, "x"), pattern, `writeStdin ${label}`);
   }
-  const garbled = createExecProcessSessions({
-    run: async () => ({ stdout: "", stderr: "", code: 0, timedOut: false }),
-  });
+  const empty = { stdout: "", stderr: "", code: 0, timedOut: false };
+  const garbled = createExecProcessSessions({ run: async () => empty });
+  await assert.rejects(garbled.startProcess(handle, "echo hi"), /missing OK/);
   await assert.rejects(garbled.readProcess(handle, id), /malformed probe output/);
+  const { proc: live, handle: lh, home } = fixture();
+  const { processId } = await live.startProcess(lh, "sleep 30");
+  writeFileSync(join(home, ".agent-proc", processId, "code"), "");
+  assert.deepEqual((await live.readProcess(lh, processId)).status, { state: "running" });
+  await live.signalProcess(lh, processId, "KILL");
 });

@@ -81,10 +81,10 @@ export function createPostgresAdvisoryLock(
   const sessions = new AsyncLocalStorage<{ context: Context; active: boolean }>();
   const withClient = async <T>(action: (context: Context) => Promise<T>): Promise<T> => {
     const parent = sessions.getStore();
-    const context =
-      parent?.active && !parent.context.broken
-        ? parent.context
-        : { client: await (await pg.sessionPool()).connect(), references: 0, broken: false, keys: new Map() };
+    if (parent?.active && parent.context.broken) throw new Error("advisory lock session is broken");
+    const context = parent?.active
+      ? parent.context
+      : { client: await (await pg.sessionPool()).connect(), references: 0, broken: false, keys: new Map() };
     context.references++;
     const lease = { context, active: true };
     try {
@@ -104,7 +104,7 @@ export function createPostgresAdvisoryLock(
         const reservation = held ?? { shared, count: 0 };
         reservation.count++;
         keys.set(key, reservation);
-        let unlocked = true;
+        let unlocked = false;
         try {
           let res: { rows: Array<{ locked?: boolean }> };
           try {
@@ -116,8 +116,10 @@ export function createPostgresAdvisoryLock(
             context.broken = true;
             throw lockErr;
           }
-          if (res.rows[0]?.locked !== true) return { acquired: false };
-          unlocked = false;
+          if (res.rows[0]?.locked !== true) {
+            unlocked = true;
+            return { acquired: false };
+          }
           let value!: T;
           let callbackErr: unknown;
           let callbackFailed = false;

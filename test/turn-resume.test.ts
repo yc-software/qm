@@ -392,6 +392,8 @@ test("turnAtSeq reads past another run's exchange that overtook the turn, to the
     item({ kind: "AgentMessage", text: "report done", turnId: RUN_1 }, 15),
   ];
   assert.deepEqual(turnAtSeq(entries, 10), { userSeq: 10, workEntries: 1, answer: { seq: 15, text: "report done" } });
+  const stopped = [user("stop me", 20), item({ kind: "Stop", turnId: RUN_1 }, 21)];
+  assert.deepEqual(turnAtSeq(stopped, 20)?.answer, { seq: 21, text: "", stopped: true });
 });
 
 test("a paused turn that answered after another run's exchange is finished", () => {

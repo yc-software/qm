@@ -1004,7 +1004,8 @@ export function createAgent(opts?: AgentOptions): Agent {
         }
         const freshStopReason = freshAssistantStopReason();
         const cancelStoppedCleanly =
-          turn.cancel?.aborted === true && (freshStopReason === "aborted" || freshStopReason === undefined);
+          turn.cancel?.aborted === true &&
+          (freshStopReason === "aborted" || freshStopReason === undefined || Boolean(entry.ref.runtimeHandoff));
         if (userAborted || cancelStoppedCleanly) {
           const freshMessages = entry.agentSession.messages.slice(messagesBefore);
           const lastFreshAssistant = [...freshMessages]
