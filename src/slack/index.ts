@@ -290,15 +290,15 @@ export async function startSlackPlugin(
     directory,
     threads,
     externalAccess: !!cfg.externalAccess,
-    ...(cfg.chatWebUrl ? { webUiPublicUrl: cfg.chatWebUrl } : {}),
+    ...(cfg.chatWebUrl ? { chatWebUrl: cfg.chatWebUrl } : {}),
   });
-  registerKeychainApprovalActions(app, { core, directory, webUiPublicUrl: cfg.chatWebUrl });
+  registerKeychainApprovalActions(app, { core, directory, chatWebUrl: cfg.chatWebUrl });
   registerDeployAccessActions(app, { core, directory });
   const ensureHeader = createSurfaceHeaderEnsurer({
     headerFacts: (scope) => core.surfaceHeaderFacts(scope as Parameters<typeof core.surfaceHeaderFacts>[0]),
     channelPinEnabled: (scope) =>
       core.channelHeaderPinEnabled(scope as Parameters<typeof core.channelHeaderPinEnabled>[0]),
-    webUiPublicUrl: cfg.chatWebUrl,
+    chatWebUrl: cfg.chatWebUrl,
     ids,
   });
   if (CORE_SINGLETON)
@@ -395,7 +395,7 @@ export async function startSlackPlugin(
     ...(devIntrospection ? { markEvent: () => devIntrospection.markEvent() } : {}),
     botToken: BOT_TOKEN,
     ...(TRUSTED_FILE_HOST ? { trustedFileHost: TRUSTED_FILE_HOST } : {}),
-    ...(cfg.chatWebUrl ? { webUiPublicUrl: cfg.chatWebUrl } : {}),
+    ...(cfg.chatWebUrl ? { chatWebUrl: cfg.chatWebUrl } : {}),
     ensureHeader,
   });
   approvals.registerActions(app);
@@ -441,7 +441,7 @@ export async function startSlackPlugin(
     ...(!cfg.externalAccess ? { inboxMessage } : {}),
     ...(allowActor ? { allowActor } : {}),
     ...(denyResponder ? { denyResponder } : {}),
-    ...(cfg.chatWebUrl ? { webUiPublicUrl: cfg.chatWebUrl } : {}),
+    ...(cfg.chatWebUrl ? { chatWebUrl: cfg.chatWebUrl } : {}),
     ...(!cfg.externalAccess
       ? { backfillHistory: (client: unknown, channel: string) => readHistory(client, channel) }
       : {}),

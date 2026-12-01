@@ -2455,7 +2455,7 @@ export function buildApp(
     sessionStatus: artifactMap<SlackSessionStatusState>("slack_session_status"),
     statusActivity: {
       work: createSessionWork({ runs, sessions, ...(processes ? { processes } : {}), monitors, deliveries }),
-      publicWebUrl: config.chatWebUrl,
+      chatWebUrl: config.chatWebUrl,
     },
     inboxEvent: (event) => inboxRealtime.onConversationEvent(event),
     app,

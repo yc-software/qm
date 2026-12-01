@@ -23,10 +23,6 @@ export function boolEnvStrict(name: string, value: string | undefined): boolean 
   return parsed;
 }
 
-export function chatWebUrl(env: Record<string, string | undefined>): string | undefined {
-  return boolEnvStrict("CHAT_WEB_LINKS", env.CHAT_WEB_LINKS) === false ? undefined : env.PUBLIC_WEB_URL;
-}
-
 export function optNum<K extends string>(env: NodeJS.ProcessEnv, name: string, key: K): { [P in K]?: number } {
   const value = numEnvStrict(name, env[name]);
   return value === undefined ? {} : ({ [key]: value } as { [P in K]?: number });

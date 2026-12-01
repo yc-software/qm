@@ -37,7 +37,7 @@ interface StatusClient {
 
 export interface SlackStatusActivity {
   work?: Pick<SessionWorkReader, "of">;
-  publicWebUrl?: string;
+  chatWebUrl?: string;
   persona?(runId: string): WornPersona | null;
 }
 
@@ -84,7 +84,7 @@ export function createSlackSessionStatus(
           const startedAt = current.startedAt ?? now();
           const cardId = current.cardId ?? randomUUID();
           const elapsed = now() - startedAt;
-          const followUrl = work?.sessionId ? conversationWebUrl(activity.publicWebUrl, work.sessionId) : undefined;
+          const followUrl = work?.sessionId ? conversationWebUrl(activity.chatWebUrl, work.sessionId) : undefined;
           const card = renderCard(work, { cardId, elapsed, followUrl });
           const blocks = current.host ? [...hostBlocks(current.host), ...card.blocks] : card.blocks;
           const quiet = now() - (current.host?.at ?? startedAt);

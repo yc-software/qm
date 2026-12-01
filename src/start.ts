@@ -155,6 +155,13 @@ export async function startQm(
   if (!config.backgroundWorkEnabled)
     console.log("[qm] background work disabled; scheduler and runtime loops will not start");
 
+  const startSlack = (desired: SlackPluginConfig, slackTenant: string) =>
+    startSlackPlugin(
+      { ...desired, ...(config.chatWebUrl ? { chatWebUrl: config.chatWebUrl } : {}) },
+      built.slackCore,
+      slackTenant,
+    );
+
   const slackRuntimeFor = (slackTenant: string) => {
     const base = createSlackRuntimeReconciler({
       startPaused: true,
@@ -187,7 +194,7 @@ export async function startQm(
         if (slackConfig && slackTenant === tenant) return { version: "environment", config: slackConfig };
         return null;
       },
-      startPlugin: (desired) => startSlackPlugin(desired, built.slackCore, slackTenant),
+      startPlugin: (desired) => startSlack(desired, slackTenant),
       onError: reportFailureAs("slack plugin reconciliation", undefined, `tenant=${slackTenant}`),
     });
 
@@ -207,17 +214,15 @@ export async function startQm(
       }
       for (const [personaId, app] of desired) {
         if (!running || personas.has(personaId)) continue;
-        const plugin = await startSlackPlugin(
+        const plugin = await startSlack(
           {
             botToken: app.botToken,
             accountId: `persona:${personaId}`,
             personaId,
             coreSingleton: false,
             ...(env.PUBLIC_WEB_URL ? { webUiPublicUrl: env.PUBLIC_WEB_URL } : {}),
-            ...(config.chatWebUrl ? { chatWebUrl: config.chatWebUrl } : {}),
             receiverFactory: (staging) => built.slackInstallation.receiver(personaId, app.signingSecret!, staging),
           },
-          built.slackCore,
           slackTenant,
         );
         if (!running) {
@@ -264,9 +269,7 @@ export async function startQm(
     () => void slackRuntime.reconcile().catch(reportFailureAs("slack install start", undefined)),
   );
 
-  const slackAccountRuntimes = envSlackAccountRuntimes(env, tenant, (desired, accountTenant) =>
-    startSlackPlugin(desired, built.slackCore, accountTenant),
-  );
+  const slackAccountRuntimes = envSlackAccountRuntimes(env, tenant, startSlack);
 
   const slackRuntimes = [slackRuntime, ...slackAccountRuntimes];
   inBootTenant(tenant, () =>

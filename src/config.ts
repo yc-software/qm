@@ -5,7 +5,7 @@ import {
   deploymentBrokerCredentialsFromEnv,
   type DeploymentBrokerCredential,
 } from "./credentials/deployment-credentials.ts";
-import { boolEnv, boolEnvStrict, chatWebUrl, numEnvStrict, optNum } from "./util/env.ts";
+import { boolEnv, boolEnvStrict, numEnvStrict, optNum } from "./util/env.ts";
 import { sandboxSettings, type SandboxSettings } from "./sandbox/sandbox-settings.ts";
 import { deploySettings, type DeploySettings } from "./deploy/deploy-settings.ts";
 import type { ExternalSlackPolicies } from "./resolution/external-slack.ts";
@@ -483,7 +483,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const claudeAuthCredential = env.CLAUDE_AUTH_CREDENTIAL?.trim() || undefined;
   const publicApiUrl = env.PUBLIC_API_URL ?? env.AGENT_API_URL;
   const publicUrl = env.PUBLIC_WEB_URL || publicApiUrl;
-  const chatLinkUrl = chatWebUrl(env);
   const deploy = deploySettings(env, publicUrl);
   const missingSecrets = validateCoreSecretEnv(env);
   if (missingSecrets.length) {
@@ -720,7 +719,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         }
       : {}),
     ...(env.PUBLIC_WEB_URL ? { publicWebUrl: env.PUBLIC_WEB_URL } : {}),
-    ...(chatLinkUrl ? { chatWebUrl: chatLinkUrl } : {}),
+    ...((boolEnvStrict("CHAT_WEB_LINKS", env.CHAT_WEB_LINKS) ?? true) && env.PUBLIC_WEB_URL
+      ? { chatWebUrl: env.PUBLIC_WEB_URL }
+      : {}),
     ...(slack ? { slack } : {}),
     externalSlackPolicies,
     ...(env.SKILL_SIGNING_SECRET ? { skillSigningSecret: env.SKILL_SIGNING_SECRET } : {}),

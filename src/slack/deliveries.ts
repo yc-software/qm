@@ -120,7 +120,7 @@ export function createSlackDeliverer(deps: {
     const continues = await personaContinues(core.readSurfaceMessages?.bind(core), at, d.destination.persona);
     const origin = originContext({
       ...(continues ? {} : { persona: d.destination.persona, project: d.destination.project }),
-      webUiPublicUrl: deps.chatWebUrl,
+      chatWebUrl: deps.chatWebUrl,
       ...(source ? { source } : {}),
     });
     return origin ? [...attribution, origin] : attribution;
@@ -293,7 +293,7 @@ export function createSlackDeliverer(deps: {
                 .postMessage(
                   slackPersonaReplyArgs(channel, uploadFailureNote(err), root, {
                     persona: d.destination.persona,
-                    webUiPublicUrl: deps.chatWebUrl,
+                    chatWebUrl: deps.chatWebUrl,
                   }),
                 )
                 .catch(swallowAs("slack: post upload-failure note", undefined));
@@ -459,7 +459,7 @@ export function createSlackDeliverer(deps: {
               .postMessage(
                 slackPersonaReplyArgs(channel, uploadFailureNote(uploadError), threadTs, {
                   persona: d.destination.persona,
-                  webUiPublicUrl: deps.chatWebUrl,
+                  chatWebUrl: deps.chatWebUrl,
                 }),
               )
               .catch(swallowAs("slack: post principal upload-failure note", undefined));
