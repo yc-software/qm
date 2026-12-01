@@ -2,6 +2,8 @@ import type { Tenant } from "../tenants/context.ts";
 import { isComposioHost } from "../credentials/keychain.ts";
 import { errMessage } from "../util/errors.ts";
 import { PrivateNetworkAddressError, publicFetch } from "../util/network.ts";
+import { createExactSecretValueMasker } from "../security/secret-masking.ts";
+import { redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
 import {
   ACTOR_HEADERS,
   attestableActor,
@@ -95,6 +97,11 @@ export const UPSTREAM_UNREACHABLE: BrokerResult = {
   status: 502,
   json: { error: "upstream_unreachable", message: "the credential's host could not be reached" },
 };
+
+export function brokerAuditError(err: unknown, secret: string): string {
+  const mask = createExactSecretValueMasker([secret, JSON.stringify(secret).slice(1, -1)]);
+  return redactSecrets(mask(errMessage(err)));
+}
 
 function brokerHostMatches(parsed: URL, pinnedHost: string): boolean {
   const p = pinnedHost.toLowerCase();
@@ -395,7 +402,7 @@ export async function brokerCredentialCall(opts: {
       resource: slug,
       scopeLabel: claims.scopeId,
       status: "error",
-      detail: errMessage(err),
+      detail: brokerAuditError(err, rec.secret),
     });
     return UPSTREAM_UNREACHABLE;
   }

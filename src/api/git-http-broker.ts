@@ -14,6 +14,7 @@ import { personalCredentialId, personalGitBasicCredential, personalGitRemote } f
 import { samePerson } from "../directory/person.ts";
 import {
   admitBrokerDailyCall,
+  brokerAuditError,
   brokerRequestDenial,
   brokerRequestHeaders,
   grantedCredential,
@@ -169,6 +170,21 @@ function isGitSmartHttpRequest(method: string, pathname: string, search: string)
   if (!suffix || !pathname.endsWith(suffix)) return false;
   const repoPath = pathname.slice(0, -suffix.length);
   if (!repoPath.startsWith("/") || repoPath.length <= 1 || !repoPath.slice(1).split("/").every(Boolean)) return false;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(repoPath);
+  } catch {
+    return false;
+  }
+  if (
+    decoded.includes("\0") ||
+    decoded.includes("?") ||
+    decoded.includes("#") ||
+    decoded.includes("\\") ||
+    decoded.split("/").length !== repoPath.split("/").length
+  ) {
+    return false;
+  }
   if (method === "GET") {
     return search === "" || search === "?service=git-upload-pack" || search === "?service=git-receive-pack";
   }
@@ -273,7 +289,7 @@ export async function brokerGitHttp(ctx: BaseCtx): Promise<void> {
       resource: slug,
       scopeLabel: claims.scopeId,
       status: "error",
-      detail: errMessage(err),
+      detail: brokerAuditError(err, rec.secret),
     });
     return sendJson(ctx.res, UPSTREAM_UNREACHABLE.status, UPSTREAM_UNREACHABLE.json);
   }

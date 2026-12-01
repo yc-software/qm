@@ -235,6 +235,9 @@ test("git HTTP broker allows only valid git smart-HTTP endpoints and query param
     ["GET", "/v1/credentials/git/gitlab/acme/repo.git/git-upload-pack"],
     ["POST", "/v1/credentials/git/gitlab/acme/repo.git/info/refs"],
     ["POST", "/v1/credentials/git/gitlab/acme/repo.git/git-upload-pack?extra=1"],
+    ["GET", "/v1/credentials/git/gitlab/%2F/info/refs?service=git-upload-pack"],
+    ["GET", "/v1/credentials/git/gitlab/acme/repo%3Ffoo=1/info/refs?service=git-upload-pack"],
+    ["GET", "/v1/credentials/git/gitlab/acme/repo%00/info/refs?service=git-upload-pack"],
   ];
   for (const [method, path] of rejected) {
     const seen: Array<{ url: string; headers: Record<string, string> }> = [];
@@ -337,4 +340,26 @@ test("git HTTP broker uses publicFetch and refuses private-network hosts before 
     assert.match(body, /PRIVATE_NETWORK_ALLOWED_ORIGINS/);
   }
   assert.equal(tcpHits, 0);
+  for (const host of ["", "bad host"]) {
+    const c = ctx(
+      "/v1/credentials/git/gitlab/acme/repo.git/info/refs?service=git-upload-pack",
+      "GET",
+      gitDeps({ host }),
+    );
+    await brokerGitHttp(c);
+    assert.equal(c.res.statusCode, 403, host);
+    assert.match(await text(c.res), /host_not_allowed/);
+  }
+  const audited: string[] = [];
+  const bad = ctx(
+    "/v1/credentials/git/gitlab/acme/repo.git/info/refs?service=git-upload-pack",
+    "GET",
+    gitDeps({ secret: "tok-newline\npart2" }, [], {
+      gitHttpFetch: undefined,
+      auditLog: { record: (_t: unknown, e: { detail?: string }) => audited.push(e.detail ?? "") } as never,
+    }),
+  );
+  await brokerGitHttp(bad);
+  assert.equal(bad.res.statusCode, 502);
+  assert.doesNotMatch(audited[0] ?? "", /tok-newline|part2/);
 });
