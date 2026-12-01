@@ -851,9 +851,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           : undefined;
       const conversationSurface = resumedSurface ?? input.surface;
       const inheritedContext =
-        storedSessionContext &&
-        (resumedSurface !== undefined ||
-          (storedSessionContext.surface ?? storedSession?.surface) === conversationSurface)
+        storedSessionContext && (resumedSurface !== undefined || storedSessionContext.surface === conversationSurface)
           ? storedSessionContext
           : undefined;
       const effectiveSurface = surface ?? (resumedSurface ? deps.surfaces.get(resumedSurface) : undefined);
@@ -2182,17 +2180,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           : [systemPrompt, connectorToolsNote(deferredMcpTools(mcpTools, strictReadOnly))]
               .filter((s) => s.trim())
               .join("\n\n");
-        const promptEpochFor = (windowed: readonly Item[], full: readonly Item[]): number => {
-          const compacted = windowed.findLast((item) => contextSummary(item))?.seq ?? 0;
+        const compactionEpoch = (windowed: readonly Item[]): number =>
+          windowed.findLast((item) => contextSummary(item))?.seq ?? 0;
+        const historyEvicted = (windowed: readonly Item[], full: readonly Item[]): boolean => {
           const firstWindowItem = windowed.find((item) => !contextSummary(item));
           const firstFullItem = full.find((item) => !contextSummary(item));
-          const evicted =
-            firstWindowItem && firstFullItem && firstWindowItem.seq > firstFullItem.seq ? firstWindowItem.seq : 0;
-          return Math.max(compacted, evicted);
+          return Boolean(firstWindowItem && firstFullItem && firstWindowItem.seq > firstFullItem.seq);
         };
         const resolvePromptState = async (windowed: readonly Item[], full: readonly Item[]) => {
           const freshPrompt: PromptSnapshot = {
-            epoch: promptEpochFor(windowed, full),
+            epoch: compactionEpoch(windowed),
             external,
             personaId: persona?.persona.id ?? null,
             frame: modeFrame,
@@ -2202,11 +2199,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             ? { snapshot: freshPrompt, changes: "" }
             : await systemPromptSnapshot(deps.promptSnapshots, session.id, freshPrompt, {
                 keepFrame: isResumedRootSession,
+                evicted: historyEvicted(windowed, full),
               });
-          const clientSurface = clientSurfaceEvent(input.clientSurface, windowed, session.id);
-          return { promptSnapshot, promptDelta, clientSurface };
+          return { promptSnapshot, promptDelta };
         };
-        const initialPromptState = await resolvePromptState(history, visibleHistory);
+        let currentPromptState = await resolvePromptState(history, visibleHistory);
         const initialLiveNote = sessionTurn || automatedTurn || compactedSinceLastTurn(history) ? await liveNote() : "";
         const initialAskEvents = deps.keychain
           ? await askResolutionEvents(
@@ -2388,7 +2385,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           },
         }).catch(swallowAs("orchestrator: reply check setup", undefined));
         const checkReply = replyCheck?.enforce ? replyCheck.check : undefined;
-        let currentPromptState = initialPromptState;
         const runAgentSegment = async (
           agentInput: string,
           extras: {
@@ -2400,14 +2396,18 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           continuation?: { history: Item[]; fullHistory?: Item[] },
         ) => {
           const segmentHistory = continuation?.history ?? history;
+          const segmentFullHistory = continuation?.fullHistory ?? segmentHistory;
           if (
             continuation &&
-            promptEpochFor(segmentHistory, continuation.fullHistory ?? segmentHistory) >
-              currentPromptState.promptSnapshot.epoch
+            (compactionEpoch(segmentHistory) > currentPromptState.promptSnapshot.epoch ||
+              (historyEvicted(segmentHistory, segmentFullHistory) &&
+                (currentPromptState.promptSnapshot.lastBody !== undefined ||
+                  currentPromptState.promptSnapshot.body !== freshBody)))
           ) {
-            currentPromptState = await resolvePromptState(segmentHistory, continuation.fullHistory ?? segmentHistory);
+            currentPromptState = await resolvePromptState(segmentHistory, segmentFullHistory);
           }
-          const { promptSnapshot, promptDelta, clientSurface } = currentPromptState;
+          const { promptSnapshot, promptDelta } = currentPromptState;
+          const clientSurface = clientSurfaceEvent(input.clientSurface, segmentHistory, session.id);
           let promptBodyRecorded = appEdit || snapshotLastBody(promptSnapshot) === freshBody;
           const turnEnvironmentContents = buildTurnEnvironmentContents(promptSnapshot, promptDelta, clientSurface.text);
           const appSource = await appSourceShown(baseTools.appFiles, segmentHistory);
@@ -2504,6 +2504,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 await recordPromptBody(deps.promptSnapshots, session.id, promptSnapshot, freshBody);
                 promptBodyRecorded = true;
               }
+              currentPromptState = {
+                promptSnapshot:
+                  promptSnapshot.body === freshBody ? promptSnapshot : { ...promptSnapshot, lastBody: freshBody },
+                promptDelta: "",
+              };
             }
             const userMessage = isUserItem(appended);
             if (userMessage && spine.turnUserEntrySeq === undefined) {

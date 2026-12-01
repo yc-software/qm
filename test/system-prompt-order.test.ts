@@ -1976,9 +1976,9 @@ test("consecutive automated resumes keep stored surface, gateway context, and cr
   assert.equal(resolved.delivery.candidates.length, 2);
 });
 
-test("prompt snapshots handle deeply nested Markdown without stack overflow, preserve epoch and legacy keepFrame, and refresh after boundRecent eviction", async () => {
+test("prompt snapshots handle deeply nested/setext/HTML Markdown, preserve keepFrame, refresh evicted deltas with zero steady-state writes, and avoid continuation duplicates", async () => {
   const store = testMap<PromptSnapshot>();
-  const deep = `## Org\n${">".repeat(5000)}x\n${"> - ".repeat(2000)}y\n\`\`\`md\n## fake\n\`\`\`\nkeep`;
+  const deep = `## Org\n${">".repeat(5000)}x\n${"> - ".repeat(2000)}y\n\`\`\`md\n## fake\n\`\`\`\n<!-- open\n## Next\nkeep`;
   await systemPromptSnapshot(store, "s-deep", {
     epoch: 5,
     external: false,
@@ -1991,54 +1991,85 @@ test("prompt snapshots handle deeply nested Markdown without stack overflow, pre
     external: false,
     personaId: null,
     frame: "human-frame",
-    body: `${deep}\nADDED_LINE`,
+    body: `${deep}\nADDED_SETEXT\n---`,
   });
-  assert.match(additive.changes, /Added to "Org":\nADDED_LINE/);
+  assert.match(additive.changes, /Added to "Next":\nADDED_SETEXT\n---/);
   assert.doesNotMatch(additive.changes, /fake/);
-  const narrowed = await systemPromptSnapshot(
+  const compactedResumed = await systemPromptSnapshot(
     store,
     "s-deep",
-    { epoch: 0, external: false, personaId: null, frame: "auto-frame", body: "## Org\nkeep" },
+    { epoch: 8, external: false, personaId: null, frame: "auto-frame", body: "## Next\nkeep" },
     { keepFrame: true },
   );
-  assert.equal(narrowed.snapshot.epoch, 5);
-  assert.equal(narrowed.snapshot.frame, "human-frame");
-  await store.put("s-legacy", { epoch: 0, frame: "human-frame", body: "## Org\nold" } as PromptSnapshot);
-  const legacyResumed = await systemPromptSnapshot(
-    store,
-    "s-legacy",
-    { epoch: 0, external: false, personaId: null, frame: "auto-frame", body: "## Org\nnew" },
-    { keepFrame: true },
-  );
-  assert.equal(legacyResumed.snapshot.frame, "human-frame");
+  assert.equal(compactedResumed.snapshot.epoch, 8);
+  assert.equal(compactedResumed.snapshot.frame, "human-frame");
   const baseAgent = createMockAgent();
-  const boundAgent: Agent = { ...baseAgent, compactHistory: undefined, contextTokenBudget: () => 2500 };
+  let handoffOnce = false;
+  const continuationEnvs: string[] = [];
+  const continuationSystems: string[] = [];
+  const boundAgent: Agent = {
+    ...baseAgent,
+    compactHistory: undefined,
+    contextTokenBudget: () => 2500,
+    async runTurn(input) {
+      if (handoffOnce) {
+        handoffOnce = false;
+        continuationSystems.push(input.systemPrompt);
+        continuationEnvs.push(input.environment ?? "");
+        const res = await baseAgent.runTurn(input);
+        return { ...res, runtimeHandoff: { choice: { modelId: "claude-sonnet-5" }, lifetime: "task" } };
+      }
+      if (continuationEnvs.length === 1) {
+        continuationSystems.push(input.systemPrompt);
+        continuationEnvs.push(input.environment ?? "");
+      }
+      return baseAgent.runTurn(input);
+    },
+  };
+  let snapshotUpdates = 0;
+  const rawSnapshots = testMap<PromptSnapshot>();
+  const promptSnapshots: typeof rawSnapshots = {
+    ...rawSnapshots,
+    update: async (key, fn) => {
+      snapshotUpdates += 1;
+      return rawSnapshots.update(key, fn);
+    },
+  };
   const { orchestrator, config } = buildOrchestrator({
     agent: boundAgent,
+    promptSnapshots,
     runtime: createRuntimeService(
       { config: testConfigStore(ORG), baseModelDefault: "claude-sonnet-5" },
       { authorizesCapabilityScope: async () => true },
     ),
   });
   const conv = { kind: "channel" as const, threadRef: "C_EVICT:1", channelRef: "C_EVICT", audience: [actor] };
-  const turn = async (text: string) => {
+  const turn = async (text: string, clientSurface?: "desktop" | "browser") => {
     const res = await orchestrator.handleTurn({
       surface: "slack",
       actor,
       conversation: conv,
       text,
       origin: { kind: "human" },
+      ...(clientSurface ? { clientSurface } : {}),
     });
     return (res.reply ?? "").split("\n\n<environment>")[0]!;
   };
-  const s1 = await turn("!sysprompt");
+  const s1 = await turn("!sysprompt", "desktop");
   assert.doesNotMatch(s1, /EVICT_SURVIVED_RULE/);
   await config.setSoul(scopeId("channel", "C_EVICT"), "EVICT_SURVIVED_RULE");
-  const s2 = await turn("!sysprompt");
-  assert.equal(s2, s1);
+  handoffOnce = true;
+  await turn("!sysprompt", "browser");
+  assert.deepEqual(continuationSystems, [s1, s1]);
+  assert.match(continuationEnvs[0] ?? "", /EVICT_SURVIVED_RULE/);
+  assert.match(continuationEnvs[0] ?? "", /Sent from a web browser/);
+  assert.doesNotMatch(continuationEnvs[1] ?? "", /EVICT_SURVIVED_RULE|Sent from a web browser/);
   for (let i = 0; i < 6; i++) await turn(`filler-${i}-${"x".repeat(2500)}`);
   const sAfter = await turn("!sysprompt");
   assert.match(sAfter, /EVICT_SURVIVED_RULE/);
+  snapshotUpdates = 0;
+  for (let i = 0; i < 3; i++) await turn(`steady-${i}-${"x".repeat(2500)}`);
+  assert.equal(snapshotUpdates, 0);
 });
 
 test("every turn declares the desktop tool, whichever app or trigger sent it", async (t) => {

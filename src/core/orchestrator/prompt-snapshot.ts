@@ -8,6 +8,12 @@ class FlatTokenizer extends Tokenizer {
   override list(): undefined {
     return undefined;
   }
+  override lheading(): undefined {
+    return undefined;
+  }
+  override html(): undefined {
+    return undefined;
+  }
 }
 
 export interface PromptSnapshot {
@@ -94,19 +100,24 @@ function formatChanges(before: ParsedPrompt, after: ParsedPrompt): string {
   return ["## Changed since the system prompt", ...removedNotes, ...addedNotes].join("\n");
 }
 
-function shouldReset(kept: PromptSnapshot, fresh: PromptSnapshot, parse: (body: string) => ParsedPrompt): boolean {
+function shouldReset(
+  kept: PromptSnapshot,
+  fresh: PromptSnapshot,
+  evicted: boolean,
+  parse: (body: string) => ParsedPrompt,
+): boolean {
   if (kept.epoch < fresh.epoch) return true;
   if (kept.external !== fresh.external) return true;
   if (kept.personaId !== fresh.personaId) return true;
+  if (evicted && (kept.lastBody !== undefined || kept.body !== fresh.body)) return true;
   const previousBody = snapshotLastBody(kept);
   if (previousBody === fresh.body) return false;
   return hasRemoved(parse(previousBody), parse(fresh.body));
 }
 
 function resetValue(current: PromptSnapshot, fresh: PromptSnapshot, keepFrame: boolean): PromptSnapshot {
-  const sameExternal = current.external === fresh.external || (current.external === undefined && !fresh.external);
   const epoch = Math.max(current.epoch, fresh.epoch);
-  const frame = keepFrame && current.epoch === epoch && sameExternal ? current.frame : fresh.frame;
+  const frame = keepFrame && current.external === fresh.external ? current.frame : fresh.frame;
   return {
     epoch,
     external: fresh.external,
@@ -120,7 +131,7 @@ export async function systemPromptSnapshot(
   store: DurableMap<PromptSnapshot>,
   sessionId: string,
   fresh: PromptSnapshot,
-  opts?: { keepFrame?: boolean },
+  opts?: { keepFrame?: boolean; evicted?: boolean },
 ): Promise<{ snapshot: PromptSnapshot; changes: string }> {
   const parsed = new Map<string, ParsedPrompt>();
   const parse = (body: string) => {
@@ -139,11 +150,12 @@ export async function systemPromptSnapshot(
     body: fresh.body,
   };
   const keepFrame = opts?.keepFrame === true;
+  const evicted = opts?.evicted === true;
   let snapshot = (await store.get(sessionId)) ?? (await store.putIfAbsent(sessionId, initial));
-  if (shouldReset(snapshot, initial, parse)) {
+  if (shouldReset(snapshot, initial, evicted, parse)) {
     snapshot =
       (await store.update(sessionId, (current) =>
-        shouldReset(current, initial, parse) ? resetValue(current, initial, keepFrame) : current,
+        shouldReset(current, initial, evicted, parse) ? resetValue(current, initial, keepFrame) : current,
       )) ?? (await store.putIfAbsent(sessionId, initial));
   }
   const previousBody = snapshotLastBody(snapshot);
