@@ -27,7 +27,6 @@ import type { Mirror } from "./mirror.ts";
 import type { TurnHandler } from "./turn-handler.ts";
 import { shouldMirrorMessage, isOwnSlackMessage, isOwnStatusEvent, isBotAuthored } from "./message-gating.ts";
 import { mentionsAny, writtenByAny } from "./message-gating.ts";
-import { isPersonaSlackAccount } from "../types.ts";
 
 interface EventArgs {
   event: unknown;
@@ -55,7 +54,7 @@ export function registerSlackEvents(
     ids: BotIdentity;
     deduper: ReturnType<typeof createDeduper>;
     allowActor?: (actor: ActorAssertion) => boolean;
-    account?: string;
+    personaId?: string;
     siblings?(): BotIdentity[];
     denyResponder?: DenyResponder;
     webUiPublicUrl?: string;
@@ -375,7 +374,7 @@ export function registerSlackEvents(
         await deps
           .backfillHistory(client, e.channel)
           .catch(swallowAs("slack: backfill history on bot join", undefined));
-      if (allowActor || (deps.account && isPersonaSlackAccount(deps.account))) {
+      if (allowActor || deps.personaId) {
         await forceDirectorySync(client);
         return;
       }

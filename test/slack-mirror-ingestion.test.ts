@@ -52,9 +52,11 @@ function fixture(
     }),
   };
   const account = options.account ?? "default";
+  const persona = options.account ? { personaId: "a" } : {};
   const twoBots = options.siblings ? { siblings: () => options.siblings! } : {};
   const mirror = createMirror({
     account,
+    ...persona,
     core: {
       ingestSurfaceEvents:
         options.ingest ??
@@ -80,7 +82,7 @@ function fixture(
   app.error(async () => {});
   registerSlackEvents(app, {
     ...twoBots,
-    account,
+    ...persona,
     inboxMessage: (...args: any[]) => {
       inbox.push(args);
     },

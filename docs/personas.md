@@ -125,13 +125,13 @@ edits those messages under the persona's name and icon, ahead of any deployment-
 `SLACK_BOT_DISPLAY_NAME`/`SLACK_BOT_ICON_EMOJI` override (needs `chat:write.customize`, which
 the app manifest requests) (a Unicode emoji maps to its Slack
 shortcode; a custom emoji is used by name; an image icon is sent as its URL; no icon keeps the default), and ends them with a
-`Persona: <name>` context line linking to the persona's page, next to the cron settings
+`Answered as <name>` context line linking to the persona's page, next to the cron settings
 link when there is one. The in-progress task card wears the persona too: it sits inside the
 persona's latest message, or is posted under its name and icon when it stands alone. File
 uploads still show the app's own identity, since Slack doesn't let an app rename those.
 
 A persona with its own Slack app speaks through that app. Posts from the app keep the app's own
-name and icon, with no name override and no `Persona:` line.
+name and icon, with no name override and no `Answered as` line.
 
 Which app posts is settled when a destination is made. A reply goes to the app the message came
 in on, and a destination saved from a conversation (the output of a cron, webhook or loop, a
@@ -149,8 +149,9 @@ connected waits for it and expires like any other undelivered message.
 
 The persona's app joins a channel without the welcome message or pinned header. When it shares
 a channel with another of the deployment's bots, each counts the other's posts as the
-deployment's own and leaves a thread reply the other wrote or is @mentioned in to that bot. The
-persona's app does not become a channel's default app while another app holds the channel, and
+deployment's own and leaves a thread reply the other wrote or is @mentioned in to that bot. A
+reply that @mentions an app which is not in the channel gets no answer until the app is added.
+The persona's app does not become a channel's default app while another app holds the channel, and
 it never becomes the name the deployment answers to when nobody is addressed.
 
 Unlike a project, a persona is not a place conversations live. A conversation with a

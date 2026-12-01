@@ -257,7 +257,7 @@ export function createSlackDeliverer(deps: {
             } catch (err) {
               throwIfRateLimited(err);
               const code = slackErrorCode(err);
-              if (code && onRefused) throw err;
+              if (code && onRefused && stepsAside(d.destination, code)) throw err;
               if (code !== "message_not_found")
                 console.error(
                   `[slack-plugin] delivery ${d.id} delete failed: ${code ?? errMessage(err)} (own messages only)`,

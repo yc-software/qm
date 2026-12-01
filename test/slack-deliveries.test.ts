@@ -101,20 +101,20 @@ async function deliver(
       },
     },
   };
+  const refusable =
+    <T>(id: string, call: (args: Record<string, unknown>) => Promise<T>) =>
+    async (args: Record<string, unknown>) => {
+      via.push(id);
+      if (id !== "default" && row.refuse)
+        throw Object.assign(new Error(row.refuse), {
+          code: "slack_webapi_platform_error",
+          data: { error: row.refuse },
+        });
+      return call(args);
+    };
   const as = (id: string) => ({
     ...client,
-    chat: {
-      ...client.chat,
-      postMessage: async (args: Record<string, unknown>) => {
-        via.push(id);
-        if (id !== "default" && row.refuse)
-          throw Object.assign(new Error(row.refuse), {
-            code: "slack_webapi_platform_error",
-            data: { error: row.refuse },
-          });
-        return client.chat.postMessage(args);
-      },
-    },
+    chat: { update: refusable(id, client.chat.update), postMessage: refusable(id, client.chat.postMessage) },
   });
   const accounts = ["default", ...(row.apps ?? [])];
   const deliverer = createSlackDeliverer({
@@ -311,7 +311,7 @@ test("a persona's message goes out through its own Slack app, and through the sh
       apps: ["persona:a"],
       ...row,
     });
-    return [out.via.join(">"), out.posts[0]?.username, out.ackBodies[0]?.ownAppRefused];
+    return [out.via.join(">"), (out.posts[0] ?? out.updates[0])?.username, out.ackBodies[0]?.ownAppRefused];
   };
   const refuse = "not_in_channel";
   const cases: [Record<string, unknown>, Parameters<typeof deliver>[4], unknown[]][] = [
@@ -320,6 +320,21 @@ test("a persona's message goes out through its own Slack app, and through the sh
     [{ target: "C1" }, { refuse }, ["persona:a>default", "Ada", refuse]],
     [{ type: "principal", target: "U1" }, { refuse }, ["persona:a>default", "Ada", refuse]],
     [{ target: "C1" }, { refuse: "token_revoked" }, ["persona:a", undefined, undefined]],
+    [
+      { target: "C1", edit: { messageTs: "9.9" } },
+      { refuse: "cant_update_message" },
+      ["persona:a>default", "Ada", undefined],
+    ],
+    [
+      { target: "C1", edit: { messageTs: "9.9" } },
+      { refuse: "edit_window_closed" },
+      ["persona:a", undefined, undefined],
+    ],
+    [
+      { target: "C1", persona: undefined, account: { id: "persona:a" } },
+      { refuse },
+      ["persona:a", undefined, undefined],
+    ],
     [{ target: "C1" }, { apps: [] }, ["default", "Ada", undefined]],
     [{ target: "C1", account: { id: "default" } }, {}, ["default", "Ada", undefined]],
     [{ target: "C1", account: { id: "persona:a" } }, { refuse }, ["persona:a>default", "Ada", refuse]],
