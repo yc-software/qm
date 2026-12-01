@@ -12,6 +12,7 @@ test("Slack message bubbles render Slack mrkdwn as Markdown", async () => {
       item("UserMessage", { seq: 1, createdAt: 1, text: lines }),
       item("UserMessage", { seq: 2, createdAt: 2, text: "see <https://example.com/x?y=1&amp;z=2> ok" }),
       item("UserMessage", { seq: 4, createdAt: 4, text: "# 1. _it_ ~st~ a_b_c" }),
+      item("UserMessage", { seq: 5, createdAt: 5, text: "devboxes (we do similar for t3), [see] <https://x.test|a [b] c>" }),
       item("UserMessage", {
         seq: 3,
         createdAt: 3,
@@ -35,6 +36,9 @@ test("Slack message bubbles render Slack mrkdwn as Markdown", async () => {
     assert.equal(quote?.querySelector("code")?.textContent, "*code*");
     assert.ok(quote?.textContent?.includes("2*3*4 stay"));
     assert.equal(paragraphs[2]?.innerHTML, "# 1. <em>it</em> <del>st</del> a_b_c");
+    assert.equal(paragraphs[3]?.textContent, "devboxes (we do similar for t3), [see] a [b] c");
+    assert.equal(paragraphs[3]?.querySelector("a")?.textContent, "a [b] c");
+    assert.equal(paragraphs[3]?.querySelector(".katex, .math-pending"), null);
   } finally {
     await h.close();
   }
