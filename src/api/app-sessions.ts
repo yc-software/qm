@@ -1461,7 +1461,7 @@ export function createSessionMethods(
         : null;
     },
 
-    async moveArtifactHome(type, id, toScope, movedBy) {
+    async moveArtifactHome(tenant, type, id, toScope, movedBy) {
       if (type === "deploy") {
         await deps.deploy.transferAppOwner(id, toScope, { callerId: movedBy });
         return;
@@ -1473,8 +1473,8 @@ export function createSessionMethods(
       else {
         const file = await deps.files.get(id);
         if (!file) throw new Error(`no Files record "${id}"`);
-        await deps.acl.rehome(ambientTenant(), id, file.ownerScopeId, toScope);
-        await deps.files.setOwnerScope(id, toScope);
+        await deps.acl.rehome(tenant, id, file.ownerScopeId, toScope);
+        await deps.files.setOwnerScope(tenant, id, toScope);
       }
       h.recordAudit({
         at: Date.now(),

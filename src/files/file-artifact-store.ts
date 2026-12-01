@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Readable } from "node:stream";
 import type { ScopeId } from "../types.ts";
+import type { Tenant } from "../tenants/context.ts";
 import type { ByteRange, ByteSource } from "./durable-byte-store.ts";
 
 export type FileDirection = "in" | "out";
@@ -87,7 +88,7 @@ export interface FileArtifactStore {
 
   setEnabled(id: string, enabled: boolean): Promise<void>;
 
-  setOwnerScope(id: string, ownerScopeId: ScopeId): Promise<void>;
+  setOwnerScope(tenant: Tenant, id: string, ownerScopeId: ScopeId): Promise<void>;
 
   delete(id: string): Promise<void>;
 }

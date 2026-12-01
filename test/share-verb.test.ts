@@ -99,7 +99,7 @@ function fakeApp(state: FakeState): App {
     async revokeGrant(t: Tenant, ownerScopeId: ScopeId, ref: string, granteeScopeId: ScopeId, revokedBy: string) {
       await state.acl.revoke(t, ownerScopeId, ref, granteeScopeId, revokedBy, authorOfGrant(state, ownerScopeId, ref));
     },
-    async moveArtifactHome(type: ArtifactType, id: string, toScope: ScopeId, movedBy: string) {
+    async moveArtifactHome(_tenant: Tenant, type: ArtifactType, id: string, toScope: ScopeId, movedBy: string) {
       state.moves.push({ type, id, toScope, movedBy });
     },
     async promoteSkill(id: string, targetScopeId: ScopeId, actorId: string, personAuthority: boolean) {
