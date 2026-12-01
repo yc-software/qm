@@ -597,7 +597,6 @@ fn key(pid: i32, code: u16, flags: CGEventFlags, text: Option<&str>, hold: u32) 
 }
 
 fn send_key_events(pid: i32, steps: Vec<crate::keys::Event>, text: Option<&str>, hold: u32) -> Result<(), Failure> {
-    crate::intervention::check_secure_input()?;
     crate::intervention::include_target(pid);
     active()?;
     let prepared = steps.into_iter().map(|step| key_event(step, text)).collect::<Result<Vec<_>, _>>()?;
@@ -631,6 +630,7 @@ fn send_key_events(pid: i32, steps: Vec<crate::keys::Event>, text: Option<&str>,
 }
 
 fn key_event(step: crate::keys::Event, text: Option<&str>) -> Result<(crate::keys::Event, CGEvent), Failure> {
+    crate::intervention::check_secure_input()?;
     let e = CGEvent::new_keyboard_event(source()?, step.code, step.down).map_err(|_| fail(ErrorCode::ActionFailed, "key event"))?;
     if step.modifier {
         e.set_type(CGEventType::FlagsChanged);

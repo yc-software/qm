@@ -353,6 +353,7 @@ impl Activation {
 }
 
 pub fn activate_target(target: i32, window: u32) -> Result<(), Failure> {
+    crate::intervention::check_secure_input()?;
     check_current()?;
     let activation = ACTIVATION
         .with(|current| current.borrow().upgrade())

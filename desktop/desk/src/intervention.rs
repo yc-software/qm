@@ -65,8 +65,9 @@ fn secure_input_holder() -> Option<String> {
     Some(format!("{name} (PID {pid})"))
 }
 
-/// Secure Input hides keystrokes from event taps, so keyboard input cannot be protected or delivered reliably.
-/// Pointer and accessibility actions do not depend on it and keep working.
+/// Secure Input hides keystrokes from event taps, so focus protection cannot catch a person's keystrokes while a target
+/// holds key focus. Keyboard input and key-focus leases (real clicks and drags) stop; scrolling, accessibility actions
+/// and observation do not take a lease and keep working.
 pub fn check_secure_input() -> Result<(), Failure> {
     if unsafe { IsSecureEventInputEnabled() } == 0 {
         return Ok(());
@@ -78,8 +79,9 @@ pub fn check_secure_input() -> Result<(), Failure> {
     Err(Failure::new(
         ErrorCode::ActionFailed,
         format!(
-            "macOS Secure Input is turned on{holder}, so keyboard input was stopped. Clicks, scrolling and accessibility actions still work; \
-turn off Secure Input in that app (for example Terminal > Secure Keyboard Entry, or leave the password field) before typing."
+            "macOS Secure Input is turned on{holder}, so keyboard input and real clicks or drags were stopped. \
+Scrolling and accessibility actions (pressing elements, menu items) still work. To type or click by position, turn off \
+Secure Input in the app holding it (for example Terminal > Secure Keyboard Entry, or leave the password field)."
         ),
     ))
 }
