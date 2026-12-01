@@ -80,7 +80,8 @@ export async function restoreReplayImages(
             : "over-budget",
         );
       const loaded = cached.get(artifactId)!;
-      if (loaded === "over-budget") restored.set(block, { type: "text", text: ELIDED_IMAGE_TEXT });
+      if (loaded === "over-budget" || (loaded && loaded.sizeBytes > remainingBytes))
+        restored.set(block, { type: "text", text: ELIDED_IMAGE_TEXT });
       else if (!loaded) restored.set(block, { type: "text", text: UNAVAILABLE_IMAGE_TEXT });
       else {
         remainingBytes -= loaded.sizeBytes;

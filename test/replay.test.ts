@@ -9,6 +9,7 @@ import {
   seedPriorTurns,
   selectOverheardToImport,
 } from "../src/agent/replay.ts";
+import { ELIDED_IMAGE_TEXT, restoreReplayImages } from "../src/agent/replay-images.ts";
 import type { ConversationTurn, OverheardMessage } from "../src/types.ts";
 import { type Item, type NewItem, storedItem } from "../src/sessions/items.ts";
 
@@ -26,6 +27,8 @@ function overheardEntry(ts: string, name: string, text: string, files?: string[]
     { sessionId: "s", seq: 0, createdAt: Number(ts) || 0 },
   );
 }
+
+const roles = (msgs: ReturnType<typeof reconstructMessagesFromHistory>) => msgs.map((m) => m.role);
 
 function assertValidWire(msgs: ReturnType<typeof reconstructMessagesFromHistory>): void {
   if (!msgs.length) return;
@@ -68,26 +71,16 @@ test("reconstructMessagesFromHistory rebuilds a faithful tool round — a fact i
   ];
   const msgs = reconstructMessagesFromHistory(history);
   assertValidWire(msgs);
-  assert.deepEqual(
-    msgs.map((m) => m.role),
-    ["user", "assistant", "toolResult", "assistant"],
-  );
-  const call = msgs[1] as {
-    role: "assistant";
-    content: Array<{ type: string; id?: string; name?: string; arguments?: unknown }>;
-  };
-  assert.equal(call.content[0]!.type, "toolCall");
-  assert.equal(call.content[0]!.id, "c1");
-  assert.equal(call.content[0]!.name, "execute");
-  assert.deepEqual(call.content[0]!.arguments, { command: "browse signup" });
-  const result = msgs[2] as {
-    role: "toolResult";
-    toolCallId: string;
-    content: Array<{ text: string }>;
-    isError: boolean;
-  };
+  assert.deepEqual(roles(msgs), ["user", "assistant", "toolResult", "assistant"]);
+  assert.deepEqual(msgs[1]!.content[0], {
+    type: "toolCall",
+    id: "c1",
+    name: "execute",
+    arguments: { command: "browse signup" },
+  });
+  const result = msgs[2] as Extract<(typeof msgs)[number], { role: "toolResult" }>;
   assert.equal(result.toolCallId, "c1");
-  assert.match(result.content[0]!.text, /password: hunter2/);
+  assert.match((result.content[0] as { text: string }).text, /password: hunter2/);
   assert.equal(result.isError, false);
 });
 
@@ -100,10 +93,7 @@ test("reconstructMessagesFromHistory SKIPS legacy tool entries with no callId (d
   ];
   const msgs = reconstructMessagesFromHistory(history);
   assertValidWire(msgs);
-  assert.deepEqual(
-    msgs.map((m) => m.role),
-    ["user", "assistant"],
-  );
+  assert.deepEqual(roles(msgs), ["user", "assistant"]);
   assert.ok(!msgs.some((m) => m.role === "assistant" && m.content.some((c) => c.type === "toolCall")));
 });
 
@@ -116,10 +106,7 @@ test("a tool call with no recorded result replays with a synthetic interrupted r
   ];
   const msgs = reconstructMessagesFromHistory(history);
   assertValidWire(msgs);
-  assert.deepEqual(
-    msgs.map((m) => m.role),
-    ["user", "assistant", "toolResult", "assistant", "toolResult"],
-  );
+  assert.deepEqual(roles(msgs), ["user", "assistant", "toolResult", "assistant", "toolResult"]);
   const synthetic = msgs[4] as {
     role: "toolResult";
     toolCallId: string;
@@ -140,10 +127,7 @@ test("a user turn that lands right after a tool result stays adjacent — no wor
   ];
   const msgs = reconstructMessagesFromHistory(history);
   assertValidWire(msgs);
-  assert.deepEqual(
-    msgs.map((m) => m.role),
-    ["user", "assistant", "toolResult", "user"],
-  );
+  assert.deepEqual(roles(msgs), ["user", "assistant", "toolResult", "user"]);
   const assistantText = msgs
     .filter((m) => m.role === "assistant")
     .flatMap((m) => m.content)
@@ -163,10 +147,7 @@ test("reconstructMessagesFromHistory replays a delivery as the agent's deliver c
   ];
   const msgs = reconstructMessagesFromHistory(history);
   assertValidWire(msgs);
-  assert.deepEqual(
-    msgs.map((m) => m.role),
-    ["user", "assistant", "user", "assistant", "toolResult", "user"],
-  );
+  assert.deepEqual(roles(msgs), ["user", "assistant", "user", "assistant", "toolResult", "user"]);
   assert.deepEqual(msgs[2]!.content, [
     { type: "text", text: "[files delivered to the conversation: flag.png (image/png, 100 bytes)]" },
   ]);
@@ -211,10 +192,7 @@ test("reconstructMessagesFromHistory coalesces consecutive assistant text entrie
   ];
   const msgs = reconstructMessagesFromHistory(history);
   assertValidWire(msgs);
-  assert.deepEqual(
-    msgs.map((m) => m.role),
-    ["user", "assistant", "user"],
-  );
+  assert.deepEqual(roles(msgs), ["user", "assistant", "user"]);
   const assistantText = (msgs[1] as { content: Array<{ text: string }> }).content.map((c) => c.text).join(" ");
   assert.match(assistantText, /part one/);
   assert.match(assistantText, /part two/);
@@ -664,10 +642,7 @@ test("reconstructMessagesFromHistory replays a stopped turn as a system note in 
   ];
   const msgs = reconstructMessagesFromHistory(history);
   assertValidWire(msgs);
-  assert.deepEqual(
-    msgs.map((m) => m.role),
-    ["user", "assistant", "user", "user"],
-  );
+  assert.deepEqual(roles(msgs), ["user", "assistant", "user", "user"]);
   assert.deepEqual(msgs[1]!.content, [{ type: "text", text: "Draft so far" }]);
   assert.deepEqual(msgs[2]!.content, [{ type: "text", text: "[system] Turn stopped by the parent agent." }]);
 });
@@ -681,10 +656,7 @@ test("a turn stopped while a tool call ran explains the stop in that call's resu
   ];
   const msgs = reconstructMessagesFromHistory(history);
   assertValidWire(msgs);
-  assert.deepEqual(
-    msgs.map((m) => m.role),
-    ["user", "assistant", "toolResult", "user"],
-  );
+  assert.deepEqual(roles(msgs), ["user", "assistant", "toolResult", "user"]);
   assert.match(JSON.stringify(msgs[2]!.content), /Turn stopped by user while this call was running/);
   assert.ok(!JSON.stringify(msgs).includes("[system] Turn stopped by user."), "no separate stop note");
 });
@@ -711,10 +683,7 @@ test("a call killed by a Stop keeps its output and carries the stop in its resul
   ];
   const msgs = reconstructMessagesFromHistory(history);
   assertValidWire(msgs);
-  assert.deepEqual(
-    msgs.map((m) => m.role),
-    ["user", "assistant", "toolResult", "user"],
-  );
+  assert.deepEqual(roles(msgs), ["user", "assistant", "toolResult", "user"]);
   const result = msgs[2] as { content: unknown[] };
   assert.deepEqual(
     result.content.map((c) => (c as { text: string }).text),
@@ -789,6 +758,33 @@ test("a scheduled task's post replays as a tagged message, never merged into the
       ["user", msgs[0]!.content.map((c) => (c as { text?: string }).text).join("")],
       ["assistant", "Will post once at 9:52."],
       ["user", '<message from="agent" via="cron">live check 2</message>'],
+    ],
+  );
+});
+
+test("restoreReplayImages enforces the history byte budget across repeated artifact references", async () => {
+  const image = (artifactId: string) => ({
+    role: "user" as const,
+    content: [{ type: "image" as const, ref: { artifactId, mimeType: "image/png" } }],
+    timestamp: 1,
+  });
+  let loads = 0;
+  const restored = await restoreReplayImages(
+    [image("small"), image("big"), image("big"), image("big")],
+    async (ref, remaining) => {
+      loads += 1;
+      const sizeBytes = ref.artifactId === "big" ? 4_000_000 : 1_000_000;
+      return sizeBytes > remaining ? "over-budget" : { data: ref.artifactId, sizeBytes };
+    },
+  );
+  assert.deepEqual(
+    [loads, ...restored.map((m) => m.content[0])],
+    [
+      2,
+      { type: "image", data: "small", mimeType: "image/png" },
+      { type: "text", text: ELIDED_IMAGE_TEXT },
+      { type: "image", data: "big", mimeType: "image/png" },
+      { type: "image", data: "big", mimeType: "image/png" },
     ],
   );
 });
