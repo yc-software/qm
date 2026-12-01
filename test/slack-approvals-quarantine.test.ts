@@ -104,3 +104,62 @@ test("an approved resume that is stopped before replying settles the card withou
     false,
   );
 });
+
+test("a recovered approval for a web-started turn settles on its card and posts nothing elsewhere", async () => {
+  const threadRef = "web:U1:7c1d2f4e-0b7a-4a51-9d0e-3f5c2b8a6e10";
+  const core = {
+    getApproval: async () => ({
+      command: "deploy",
+      reason: "needs approval",
+      request: {
+        surface: "web",
+        actor: { externalId: "U1" },
+        conversation: { kind: "dm", threadRef },
+        deliveryTarget: threadRef,
+        text: "ship it",
+      },
+    }),
+    submitTurn: async () => ({ status: "queued", runId: "R9" }),
+    waitRun: async () => ({ status: "ok", reply: "shipped" }),
+    ackRunDelivery: async () => {},
+    reportRunEditRef: async () => {},
+  } as unknown as SlackCoreClient;
+  const directory = { classifyActor: async () => ({ externalId: "U1", displayName: "Alice" }) } as never;
+  const approvals = createApprovals({
+    core,
+    flow: createTurnFlow(core, "slack"),
+    directory,
+    threads: createThreadTracker(),
+  });
+  const handlers: Array<{ pattern: RegExp; handler: ActionHandler }> = [];
+  approvals.registerActions({ action: (pattern, handler) => void handlers.push({ pattern, handler }) });
+  const calls: Array<[string, any]> = [];
+  const record = (name: string) => async (body: any) => (calls.push([name, body]), { ok: true, ts: "9.9" });
+  const client = {
+    chat: { update: record("update"), postMessage: record("post"), postEphemeral: record("ephemeral") },
+  };
+  const click = async (actionId: string, requestId: string) => {
+    calls.length = 0;
+    await handlers
+      .find((h) => h.pattern.test(actionId))!
+      .handler({
+        ack: async () => {},
+        body: { user: { id: "U1" }, channel: { id: "D1" }, message: { ts: "1.0" } },
+        action: { action_id: actionId, value: requestId },
+        client,
+      });
+    assert.deepEqual(
+      calls.map(([name, body]) => [name, body.channel]),
+      calls.map(([name]) => [name, "D1"]),
+    );
+    assert.equal(
+      calls.some(([name]) => name === "post"),
+      false,
+    );
+    assert.doesNotMatch(JSON.stringify(calls), /went wrong/);
+  };
+  await click("hilo_allow_once", "req-9");
+  assert.match(JSON.stringify(calls.at(-1)?.[1]), /Results will return to the original conversation\./);
+  await click("hilo_deny", "req-10");
+  assert.match(JSON.stringify(calls.at(-1)?.[1]), /denied/i);
+});

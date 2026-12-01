@@ -56,6 +56,7 @@ import { foldPrincipalId } from "../directory/person.ts";
 import { mentionedUserIds } from "../slack/mrkdwn.ts";
 import { ownAppRefusedNote, type DeliveryStore } from "../delivery/delivery-store.ts";
 import type { Item, NewItem } from "../sessions/items.ts";
+import { surfaceFiredSession } from "../sessions/session-syscalls.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "../core/orchestrator/types.ts";
 
 const SURFACE_READ_MAX = 200;
@@ -448,6 +449,8 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       const sending = postText.trim().length > 0 || (f.attachments?.length ?? 0) > 0;
       const d = await resolveDestination(target, { mayOpenGroup: sending });
       if (!d.ok) return { ok: false, message: d.message };
+      if (d.destination.type === "principal" && d.destination.target)
+        await surfaceFiredSession(deps.sessions, session, d.destination.target);
       const r0 = await enqueue(d.destination, postText, seq, f.attachments);
       if (!r0.ok) return r0;
       const r = f.attachments?.length ? { ...r0, attachments: postedFileMetas(f.attachments) } : r0;

@@ -176,6 +176,7 @@ export interface Session {
   title?: string | null;
   archived?: boolean;
   ephemeral?: true;
+  fireAndForget?: true;
   pinned?: boolean;
   color?: string;
   unread?: boolean;
@@ -449,6 +450,7 @@ export interface TurnRequest {
   fastMode?: boolean;
   readOnly?: boolean;
   ephemeral?: boolean;
+  fireAndForget?: boolean;
   skipMemory?: boolean;
   memoryNotebookOnly?: boolean;
   surfaceTools?: boolean;
