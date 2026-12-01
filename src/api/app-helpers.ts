@@ -847,7 +847,6 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     sent: boolean;
     terminal?: boolean;
     outcome?: "consumed" | "replayed" | "refused" | "pending";
-    replayRunId?: string;
   }> {
     const signalId = queuedRunId
       ? await deps.runs.steerQueued(queuedRunId, run.id, signal, deps.signals!)
@@ -858,13 +857,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     if (resolved.error) throw resolved.error;
     const outcome = resolved.outcome;
     if (outcome?.status === "consumed") return { sent: true, terminal: true, outcome: "consumed" };
-    if (outcome?.status === "replayed")
-      return {
-        sent: true,
-        terminal: true,
-        outcome: "replayed",
-        ...(outcome.runId ? { replayRunId: outcome.runId } : {}),
-      };
+    if (outcome?.status === "replayed") return { sent: true, terminal: true, outcome: "replayed" };
     if (outcome?.status === "pending") return { sent: true, terminal: true, outcome: "pending" };
     return { sent: true, terminal: true, outcome: "refused" };
   }

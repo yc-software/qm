@@ -405,32 +405,35 @@ test("orphaned signal replay stays durable across errors/OCC, deduplicates retri
     return { run, token: claimed!.leaseToken! };
   };
 
-  for (const mode of [
+  const modes = [
     "sync-refused",
     "async-refused",
     "async-replayed",
     "signal-refused",
     "signal-consumed",
-  ] as const) {
+    "pending-turn",
+    "pending-signal",
+  ] as const;
+  for (const mode of modes) {
     await built.app.upsertChannels(ch, bothMembers, Date.now() + 10, [cid]);
     const threadRef = `shared:${cid}:${crypto.randomUUID()}`;
     const { run: raceRun, token } = await makeChannelRun(threadRef);
     let sends = 0;
     built.signals.send = async (id, sig) => {
       const inserted = await send(id, sig);
-      if (id === raceRun.id) {
-        sends++;
-        if (mode === "signal-consumed") {
-          await ack(raceRun.id, inserted!);
-          await built.runs.complete(raceRun.id, token, { status: "ok", reply: "consumed" });
-        } else {
-          if (mode !== "async-replayed") {
-            await built.app.upsertChannels(ch, [{ channelId: cid, principalId: "U1" }], Date.now() + 20, [cid]);
-          }
-          await built.runs.complete(raceRun.id, token, { status: "ok", reply: "owner secret" });
-          await built.app.replayOrphanedRunSignals(raceRun.id);
-        }
+      if (id !== raceRun.id) return inserted;
+      sends++;
+      if (mode === "signal-consumed") {
+        await ack(raceRun.id, inserted!);
+        await built.runs.complete(raceRun.id, token, { status: "ok", reply: "consumed" });
+        return inserted;
       }
+      if (mode !== "async-replayed")
+        await built.app.upsertChannels(ch, [{ channelId: cid, principalId: "U1" }], Date.now() + 20, [cid]);
+      await built.runs.complete(raceRun.id, token, { status: "ok", reply: "owner secret" });
+      if (mode.startsWith("pending-"))
+        built.app.turn = async () => ({ status: "refused", reason: "occ", refusalKind: "project_version_changed" });
+      await built.app.replayOrphanedRunSignals(raceRun.id);
       return inserted;
     };
     const req = {
@@ -446,16 +449,19 @@ test("orphaned signal replay stays durable across errors/OCC, deduplicates retri
       assert.deepEqual([out.status, out.steered], ["refused", undefined]);
     } else if (mode === "async-replayed") {
       const out = await built.app.turn({ ...req, async: true });
-      assert.equal(out.status, "queued");
-      assert.ok(out.runId && out.runId !== raceRun.id);
-      assert.equal(out.steered, undefined);
-    } else if (mode === "signal-refused") {
-      const res = await built.app.signalRun(raceRun.id, { kind: "steer", text: "late" }, "web-eve");
-      assert.deepEqual(res, { accepted: false, reason: "terminal" });
+      assert.ok(out.status === "queued" && out.runId && out.runId !== raceRun.id && !out.steered);
+    } else if (mode === "pending-turn") {
+      const out = await turn({ ...req, async: true });
+      assert.deepEqual([out.status, out.runId, out.steered], ["queued", undefined, undefined]);
     } else {
-      const res = await built.app.signalRun(raceRun.id, { kind: "steer", text: "in time" }, "web-eve");
-      assert.deepEqual(res, { accepted: true });
+      const want = {
+        "pending-signal": { accepted: false, reason: "terminal", replayed: true },
+        "signal-refused": { accepted: false, reason: "terminal" },
+        "signal-consumed": { accepted: true },
+      }[mode];
+      assert.deepEqual(await built.app.signalRun(raceRun.id, { kind: "steer", text: mode }, "web-eve"), want);
     }
+    built.app.turn = turn;
     assert.equal(sends, 1, mode);
   }
 

@@ -261,12 +261,13 @@ export function createTurnMethods(
         const resolved = await resolveSteeredSignal(live.id, signalId ? { id: signalId } : { dedupeKey });
         if (!resolved.terminal) return { status: "queued", runId: live.id, steered: true };
         if (resolved.error) throw resolved.error;
-        if (resolved.outcome?.status === "consumed") return { status: "queued", runId: live.id, steered: true };
-        if (resolved.outcome?.status === "replayed")
-          return { status: "queued", runId: resolved.outcome.runId ?? live.id };
-        if (resolved.outcome?.status === "result") return resolved.outcome.result;
-        if (resolved.outcome?.status === "dropped") return { status: "refused", reason: "target run already ended" };
-        return resolved.deferred ?? rosterChanged();
+        if (!resolved.outcome || resolved.outcome.status === "dropped")
+          return { status: "refused", reason: "target run already ended" };
+        if (resolved.outcome.status === "consumed") return { status: "queued", runId: live.id, steered: true };
+        if (resolved.outcome.status === "replayed")
+          return { status: "queued", ...(resolved.outcome.runId ? { runId: resolved.outcome.runId } : {}) };
+        if (resolved.outcome.status === "result") return resolved.outcome.result;
+        return resolved.deferred?.status === "pending_approval" ? resolved.deferred : { status: "queued" };
       }
 
       const approvedRequest = req.approval ? (await deps.approvals?.get(req.approval.requestId))?.request : undefined;
@@ -540,14 +541,17 @@ export function createTurnMethods(
             const resolved = await resolveSteeredSignal(target.id, signalRef);
             if (resolved.terminal) {
               if (resolved.error) throw resolved.error;
-              if (resolved.outcome?.status === "replayed" && resolved.outcome.runId)
+              if (!resolved.outcome || resolved.outcome.status === "dropped")
+                return { status: "refused", reason: "target run already ended" };
+              if (resolved.outcome.status === "replayed") {
+                if (!resolved.outcome.runId) return { status: "queued" };
                 return req.async
                   ? { status: "queued", runId: resolved.outcome.runId }
                   : awaitRun(resolved.outcome.runId);
-              if (resolved.outcome?.status === "result") return resolved.outcome.result;
-              if (resolved.outcome?.status === "dropped")
-                return { status: "refused", reason: "target run already ended" };
-              if (resolved.outcome?.status !== "consumed") return resolved.deferred ?? rosterChanged();
+              }
+              if (resolved.outcome.status === "result") return resolved.outcome.result;
+              if (resolved.outcome.status === "pending")
+                return resolved.deferred?.status === "pending_approval" ? resolved.deferred : { status: "queued" };
             }
           }
           if (!req.async) return awaitRun(routedRunId);
@@ -883,7 +887,8 @@ export function createTurnMethods(
         return { accepted: false, reason: queued?.status === "pending" ? "queued_changed" : "queued_started" };
       }
       if (!steered.terminal || steered.outcome === "consumed") return { accepted: true };
-      if (steered.outcome === "replayed") return { accepted: false, reason: "terminal", replayed: true };
+      if (steered.outcome === "replayed" || steered.outcome === "pending")
+        return { accepted: false, reason: "terminal", replayed: true };
       return { accepted: false, reason: "terminal" };
     },
 

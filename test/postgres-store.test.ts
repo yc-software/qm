@@ -1427,7 +1427,7 @@ test("pg run store: Unicode stays jsonb-safe through enqueue, edit and both stee
     assert.equal(await runs.editPendingText(first.id, `edit ${unsafe}`, unsafe), true);
     assert.equal(await runs.editPendingText(first.id, "stale", unsafe), false);
     assert.equal((await runs.get(first.id))?.request.displayText, `edit ${safe}`);
-    assert.equal(
+    assert.ok(
       await runs.steerQueued(
         first.id,
         privateRun.id,
@@ -1439,19 +1439,17 @@ test("pg run store: Unicode stays jsonb-safe through enqueue, edit and both stee
         },
         signals,
       ),
-      true,
     );
     assert.equal(await runs.get(first.id), null);
     const queued = await takeSignals(signals, privateRun.id);
     assert.equal(queued[0]?.text, `edit ${safe}`);
     assert.equal(queued[0]?.request?.text, `edit ${safe}`);
-    assert.equal(
+    assert.ok(
       await signals.send(privateRun.id, {
         kind: "steer",
         text: unsafe,
         request: inbound,
       }),
-      true,
     );
     const direct = await takeSignals(signals, privateRun.id);
     assert.equal(direct[0]?.text, safe);

@@ -374,7 +374,6 @@ export interface App {
     sent: boolean;
     terminal?: boolean;
     outcome?: "consumed" | "replayed" | "refused" | "pending";
-    replayRunId?: string;
   }>;
   getSession(
     sessionId: string,
