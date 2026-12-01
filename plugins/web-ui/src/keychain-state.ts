@@ -81,6 +81,7 @@ export interface KeychainItem {
   detail: string;
   code: string;
   state: KeychainItemState;
+  connectable: boolean;
   access: KeychainAccess[];
   requests: KeychainRequest[];
   credential?: KeychainCredential;
@@ -277,6 +278,7 @@ export function keychainItems(data: KeychainData, at = Date.now()): KeychainItem
       detail: CONNECTOR_LABELS[id]?.hosts ?? [...hosts].join(", "),
       code: "",
       state,
+      connectable: Boolean(provider.available),
       access: access(ids, { id, kind: "connector" }),
       requests: requests(ids),
       refreshError: provider.refreshError,
@@ -291,6 +293,7 @@ export function keychainItems(data: KeychainData, at = Date.now()): KeychainItem
       detail: credential.accountLabel ?? "",
       code: credentialCode(credential),
       state: isExpiredCredential(credential, at) ? "expired" : "stored",
+      connectable: false,
       access: access(ids, credential),
       requests: requests(ids),
       credential,

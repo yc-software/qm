@@ -162,8 +162,8 @@ function itemRow(item: KeychainItem, q: string): TemplateResult {
       ><button class=${look} type="button" @click=${() => void startConnector(item.id)}>${label}</button></span
     >`;
   let action: TemplateResult | typeof nothing = nothing;
-  if (item.state === "available") action = connect("Connect", "btn compact");
-  else if (item.state === "reconnect") action = connect("Reconnect", "btn primary compact");
+  if (item.connectable && item.state === "available") action = connect("Connect", "btn compact");
+  else if (item.connectable && item.state === "reconnect") action = connect("Reconnect", "btn primary compact");
   const body = html`
     ${itemLogo(item)}
     <span class="list-row-title" dir="auto">${item.name}</span>
@@ -325,7 +325,7 @@ function detailTpl(item: KeychainItem): TemplateResult {
         </div>
         <div class="kc-detail-actions">
           ${
-            item.state === "reconnect"
+            item.connectable && item.state === "reconnect"
               ? html`<button class="btn primary" type="button" @click=${() => void startConnector(item.id)}>
                   Reconnect
                 </button>`
@@ -519,7 +519,7 @@ export async function renderKeychain(): Promise<void> {
   } else failures.push(errMessage(overview.reason, "Failed to load stored keys."));
   data = next;
   if (failures.length) notice = failures.join(" ");
-  if (pendingId) {
+  else if (pendingId) {
     const wanted = keychainItems(next).find((item) => item.id === pendingId);
     if (!wanted) notice = "That keychain entry wasn't found.";
     else if (wanted.state === "available") flashId = wanted.id;
@@ -531,7 +531,7 @@ export async function renderKeychain(): Promise<void> {
     if (connectResult.connected) {
       showToast(`${name} connected`);
       flashId = connectResult.provider;
-    } else notice = `Couldn't connect ${name}.`;
+    } else notice = [notice, `Couldn't connect ${name}.`].filter(Boolean).join(" ");
     connectResult = null;
   }
   const added = draft?.dropUrl ? next.credentials.find((credential) => !draft?.known.has(credential.id)) : undefined;
