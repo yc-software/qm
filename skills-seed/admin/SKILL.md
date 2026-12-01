@@ -343,8 +343,8 @@ run with that person's standing, not the original admin's.
   directory, sign-in allow-list, or someone who has already used the agent. They are not
   external; to promote them, grant the role with the email as the principal ID (see
   [Admin grants](#admin-grants-promote--revoke)). The person need not appear in Users first.
-- `409 that address holds an admin role and has no invite …` — it counts as a member. For an
-  outside collaborator, revoke the role, invite them, then grant it again.
+- `409 that address holds an admin role and has no invite …` — an outside address that was
+  given a role before it was invited. Revoke the role, invite them, then grant it again.
 - `409 that address holds an org admin grant of its own …` — revoke that grant first
   (see [Admin grants](#admin-grants-promote--revoke)).
 - `403 capability token not valid for this route` — this core predates agent admin

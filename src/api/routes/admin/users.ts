@@ -26,7 +26,7 @@ const EXTERNAL_ROLE_BY_GRANT =
 const ALREADY_A_MEMBER =
   "that address already belongs to a member of the org and does not need an external invite. To make them an admin, grant the role to that address.";
 const UNINVITED_ROLE_HOLDER =
-  "that address holds an admin role and has no invite, so it counts as a member of the org. If they are an outside collaborator, revoke the role, invite them, then grant it again.";
+  "that address holds an admin role and has no invite. Revoke the role, invite them, then grant it again.";
 const HOLDS_OWN_GRANT =
   "that address holds an org admin grant of its own — revoke it first, or re-invite with role org_admin";
 const TEAMMATE_BY_OFFBOARD =
@@ -165,10 +165,10 @@ async function inviteUser(ctx: ApiCtx, teammate: boolean): Promise<void> {
   const existingGrant = adminStatusFromGrants(grants, email);
   const holdsGrant = existingGrant.isAdmin;
   const ownsGrant = existing?.role === "org_admin" || existing?.role === "owner";
-  if (!teammate && !existing && holdsGrant)
-    return sendJson(res, 409, { error: "conflict", message: UNINVITED_ROLE_HOLDER });
   if (!teammate && (await orgMember(ctx, email, !existing)))
     return sendJson(res, 409, { error: "conflict", message: ALREADY_A_MEMBER });
+  if (!teammate && !existing && holdsGrant)
+    return sendJson(res, 409, { error: "conflict", message: UNINVITED_ROLE_HOLDER });
   if (
     actorRole === "owner" &&
     (role === "org_admin" || existingGrant.role === "org_admin" || existing?.role === "org_admin")

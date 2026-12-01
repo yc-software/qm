@@ -233,11 +233,8 @@ test("an address that already belongs to an org member cannot be invited", async
   try {
     const expiresAt = Date.now() + DAY_MS;
     const alice = s.built.admin.resolveActor(ALICE)!;
-    await s.built.admin.createGrant(tenant, alice, {
-      principalId: "ceo@other.example",
-      role: "org_admin",
-      scopeId: ORG,
-    });
+    for (const principalId of ["ceo@other.example", "anyone@corp.example"])
+      await s.built.admin.createGrant(tenant, alice, { principalId, role: "org_admin", scopeId: ORG });
     await s.built.directory.replace([{ principalId: "dana@slack.example", displayName: "Dana", type: "internal" }]);
     const dm: TurnRequest = {
       surface: "test",
@@ -256,7 +253,7 @@ test("an address that already belongs to an org member cannot be invited", async
     ]) {
       const r = await invite(s.base, { email, expiresAt });
       assert.equal(r.status, 409, email);
-      const expected = email.startsWith("ceo") ? /revoke the role, invite them/ : /already belongs to a member.*grant/s;
+      const expected = email.startsWith("ceo") ? /Revoke the role, invite them/ : /already belongs to a member.*grant/s;
       assert.match(((await r.json()) as any).message, expected);
       assert.equal(s.built.identity.externalMember(email), undefined, email);
     }
