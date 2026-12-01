@@ -1,4 +1,4 @@
-import { personaPrompt, routedPersonaTurn } from "../personas/persona-service.ts";
+import { personaPrompt, routedPersonaTurn, threadPersona } from "../personas/persona-service.ts";
 import { recordErrorInBinding } from "../admin/error-log.ts";
 import { personLabel } from "../identity/person-names.ts";
 import {
@@ -879,9 +879,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             },
           )
         : undefined;
-      const began = storedSession?.surfaceBinding?.author.account;
-      const onAnotherApp =
-        input.surface === "slack" && began && input.surfaceOrigin && began !== input.surfaceOrigin.author.account;
+      const thread = threadPersona(storedSession, input.surface === "slack" ? input.surfaceOrigin : undefined);
       const routed =
         external || ambientTurn || input.personaId || !deps.personas || !turnDecisions
           ? undefined
@@ -889,13 +887,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const { turn: personaTurn, note: personaNote } =
         external || !deps.personas
           ? { turn: null }
-          : await routedPersonaTurn(
-              deps.personas,
-              routed,
-              input.personaId ?? (onAnotherApp ? undefined : storedSession?.personaId),
-              actor.id,
-              scopeId,
-            );
+          : await routedPersonaTurn(deps.personas, routed, input.personaId ?? thread.kept, actor.id, scopeId);
       const persona = personaTurn && typeof personaTurn === "object" ? personaTurn : null;
       if (persona && !notebookOnly) resolution.readOnlyScopeIds.push(persona.scope);
       const credentialScopes = persona ? [scopeId, persona.scope] : [scopeId];
@@ -1128,11 +1120,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       );
       const adoptPersona =
         persona &&
-        (persona.routedBy ||
-          (input.surface === "slack" &&
-            input.personaId === persona.persona.id &&
-            !threadSession.personaId &&
-            !onAnotherApp));
+        (persona.routedBy || (input.surface === "slack" && input.personaId === persona.persona.id && thread.adopts));
       const session =
         persona && deps.personas
           ? await (adoptPersona ? deps.personas.adopt : deps.personas.startOnDefaultModel)(

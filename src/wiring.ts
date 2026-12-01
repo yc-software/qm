@@ -11,7 +11,7 @@ import { createDecisionBackend } from "./decisions/providers.ts";
 import { createPostgresDecisionStore, type DecisionStore } from "./decisions/store.ts";
 import type { SlackSessionStatusState } from "./slack/session-status.ts";
 import { availableRuntimeError, requestedRuntimeError, type RuntimeDeps } from "./api/runtime-config.ts";
-import { slackApprovalCardRoute } from "./slack/approval-cards.ts";
+import { slackApprovalCard, slackApprovalCardRoute } from "./slack/approval-cards.ts";
 import { createApprovalStore } from "./surfaces/approval-store.ts";
 import { createApprovalContinuation } from "./triggers/approval-continuation.ts";
 import { createRenderDeployProvider, type StoredRenderDeploy } from "./deploy/render-deploy-provider.ts";
@@ -383,7 +383,7 @@ import { createAdminGrantStore } from "./admin/admin-grant-store.ts";
 import { createPostgresAdminGrantStore } from "./admin/postgres-admin-grant-store.ts";
 import { createProjectStore, type Project } from "./projects/project-store.ts";
 import { createPersonaHandover } from "./personas/persona-handover.ts";
-import { createPersonaService, personaWornBy } from "./personas/persona-service.ts";
+import { createPersonaService } from "./personas/persona-service.ts";
 import { createPostgresPersonaStore } from "./personas/persona-store.ts";
 import { recordErrorInBinding, withErrorReporting, type ErrorEvent } from "./admin/error-log.ts";
 import { createPostgresReplayDedupe, type ReplayDedupe } from "./auth/replay-dedupe.ts";
@@ -2019,18 +2019,7 @@ export function buildApp(
       if (request.origin?.kind === "automation" && request.origin.destination?.type === "web") return undefined;
       const session = await sessions.get(sessionId);
       if (session?.surface === "web" || session?.surface === "swarm") return undefined;
-      const card = slackApprovalCardRoute(request);
-      const persona =
-        card &&
-        session &&
-        (await personaWornBy(
-          { personas, errors },
-          request.personaId,
-          request.actor.externalId,
-          session.scopeId,
-          `an approval card for session ${sessionId}`,
-        ));
-      return card && persona ? { ...card, persona } : card;
+      return slackApprovalCard({ personas, errors }, request, session);
     },
   );
   let securityScreener = overrides.securityScreener;

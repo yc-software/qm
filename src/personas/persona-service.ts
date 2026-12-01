@@ -4,7 +4,7 @@ import { validProjectIcon } from "../projects/project-store.ts";
 import type { FeatureFlagStore } from "../feature-flags.ts";
 import type { TeamStore } from "../teams/teams.ts";
 import type { Keychain } from "../credentials/keychain.ts";
-import { actsAsScope, isSharedScope, parseScopeId, scopeId, wornPersona } from "../types.ts";
+import { actsAsScope, isSharedScope, parseScopeId, personaSlackAccount, scopeId, wornPersona } from "../types.ts";
 import type { ScopeId, Session, WornPersona } from "../types.ts";
 import { recordErrorInBinding, type ErrorLog } from "../admin/error-log.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
@@ -398,6 +398,17 @@ export function personaPrompt({ persona, scope, pinned }: PersonaForTurn, shares
   if (persona.description.trim()) lines.push(`Purpose: ${persona.description.trim()}`);
   if (persona.instructions.trim()) lines.push("", persona.instructions.trim());
   return lines.join("\n");
+}
+
+export function threadPersona(
+  stored: Pick<Session, "personaId" | "surfaceBinding"> | null | undefined,
+  arrivedOn: Session["surfaceBinding"],
+): { kept: string | undefined; adopts: boolean } {
+  const began = stored?.surfaceBinding?.author.account;
+  const elsewhere = Boolean(began && arrivedOn && began !== arrivedOn.author.account);
+  const kept = stored?.personaId ?? undefined;
+  const broughtByItsApp = kept !== undefined && began === personaSlackAccount(kept);
+  return { kept: elsewhere && broughtByItsApp ? undefined : kept, adopts: !kept && !elsewhere };
 }
 
 export async function routedPersonaTurn(

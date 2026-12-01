@@ -815,6 +815,9 @@ test("in a thread two of the deployment's Slack apps share, a turn wears only wh
   };
   assert.deepEqual(await worn("ch:C1:1.0", ["default", own, "default"]), [null, ada.id, null]);
   assert.deepEqual(await worn("ch:C1:2.0", [own, "default", own]), [ada.id, null, ada.id]);
+  const bea = ok(await personas.create(ALICE, { name: "Bea" }));
+  await built.sessions.setPersona((await built.sessions.getByThread("ch:C1:2.0"))!.id, bea.id);
+  assert.deepEqual(await worn("ch:C1:2.0", ["default", own]), [bea.id, ada.id]);
 });
 
 test("wildcard persona turn_start rule offers only personas the sender can use in that scope", async () => {
