@@ -343,7 +343,7 @@ test("a signed-in browser starts OAuth for itself with this server's callback an
   }
 });
 
-test("finishing a sign-in link resumes the person's own conversation that sent it, with the news", async () => {
+test("connecting from a sign-in link resumes the person's own conversation that sent it, with the news", async () => {
   const srv = start(async () => ({
     ok: true,
     status: 200,
@@ -371,13 +371,21 @@ test("finishing a sign-in link resumes the person's own conversation that sent i
     const helper = await srv.built.sessions.getOrCreateByThread("subagent:lunch", "dm", session.scopeId);
     await srv.built.sessions.setParentSession(helper.id, session.id);
     const connect = async (principalId: string, from = helper.id) => {
-      const redirectUri = encodeURIComponent(`${srv.base}/v1/connectors/oauth/google/callback`);
-      const startPath = `/v1/connectors/oauth/google/start?principalId=${principalId}&redirectUri=${redirectUri}&session=${from}`;
-      const started = await fetch(`${srv.base}${startPath}`, { headers: sign("GET", startPath) });
+      const started = await fetch(`${srv.base}/api/connectors/google/start`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          cookie: browserSessionCookie(principalId),
+          origin: browserSessionDeps.portalUrl,
+        },
+        body: JSON.stringify({ session: from }),
+      });
       const { authorizeUrl } = (await started.json()) as { authorizeUrl: string };
       const state = encodeURIComponent(new URL(authorizeUrl).searchParams.get("state")!);
-      const done = await fetch(`${srv.base}/v1/connectors/oauth/google/callback?code=c&state=${state}`);
-      assert.equal(done.status, 200);
+      const done = await fetch(`${srv.base}/v1/connectors/oauth/google/callback?code=c&state=${state}`, {
+        redirect: "manual",
+      });
+      assert.equal(done.headers.get("location"), "/keychain/google?connector=google&status=connected");
     };
     const resumes = async (thread = threadRef) =>
       (await srv.built.runs.list({ threadRef: thread })).filter((run) => run.request.surface === "connect");

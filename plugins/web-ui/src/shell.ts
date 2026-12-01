@@ -128,6 +128,7 @@ import { attachTooltip, hideTooltip, tip } from "./tooltip";
 import {
   clearConnectorNotice,
   noteConnectorResult,
+  noteSignInLink,
   renderConnectors,
   resetKeychainState,
   targetKeychainRow,
@@ -1422,6 +1423,7 @@ export async function boot(): Promise<void> {
       const provider = params.get("connector");
       const status = params.get("status");
       if (provider && status) noteConnectorResult(provider, status);
+      noteSignInLink(wantedItem, params.get("session"));
     }
     if (wanted === "contexts" || wanted === "files" || wanted === "apps") {
       const scope =

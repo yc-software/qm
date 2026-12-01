@@ -16,7 +16,6 @@ import {
   isAccountType,
   keychainRowPath,
   oauthCallbackUrl,
-  selfConnectUrl,
 } from "../../connectors/oauth.ts";
 import { providerTokenStatuses } from "../../credentials/connector-status.ts";
 import type { ConnectorTokenStore, DerivedOAuthAuth, OAuthTokenStatus } from "../../credentials/keychain.ts";
@@ -313,7 +312,7 @@ async function consentMint(ctx: ApiCtx): Promise<void> {
   const intendedPrincipalId = personKey(typeof b.intendedPrincipalId === "string" ? b.intendedPrincipalId : "");
   if (intendedPrincipalId && !samePerson(intendedPrincipalId, capability.actorId)) {
     const selfConnect = deps.portalUrl
-      ? `send them ${selfConnectUrl(deps.portalUrl, provider)} (no token needed; signing in there is what identifies them)`
+      ? `send them ${deps.portalUrl.replace(/\/$/, "")}/connect/${encodeURIComponent(provider)}/self-connect (no token needed; signing in there is what identifies them)`
       : "tell them to open the Connectors page in the org's web UI and connect it themselves";
     return sendJson(res, 400, {
       error: "bad_request",
@@ -392,7 +391,6 @@ async function oauthStart(ctx: ApiCtx): Promise<void> {
     returnTo:
       safeReturnTo(url.searchParams.get("returnTo")) ?? (deps.portalUrl ? keychainRowPath(provider) : undefined),
     accountType: parseAccountType(url.searchParams.get("accountType")),
-    sessionId: url.searchParams.get("session") ?? undefined,
   });
 }
 
@@ -410,6 +408,7 @@ async function browserOAuthStart(ctx: ApiCtx): Promise<void> {
     redirectUri: `${base}/v1/connectors/oauth/${encodeURIComponent(provider)}/callback`,
     returnTo,
     accountType: "default",
+    ...(typeof body.session === "string" ? { sessionId: body.session } : {}),
   });
 }
 

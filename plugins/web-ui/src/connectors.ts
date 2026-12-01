@@ -76,6 +76,7 @@ let confirmationOpener: HTMLElement | null = null;
 const keychainOperations = new KeychainOperations();
 
 let targetRow: string | null = null;
+let signInLink: { row: string; session: string } | null = null;
 let connectorsLoading = false;
 let keysLoading = false;
 let connectorsEverLoaded = false;
@@ -100,6 +101,11 @@ export function resetKeychainState(): void {
   confirmation = null;
   confirmationOpener = null;
   targetRow = null;
+  signInLink = null;
+}
+
+export function noteSignInLink(row: string | null, session: string | null): void {
+  signInLink = row && session ? { row, session } : null;
 }
 
 export function targetKeychainRow(id: string | null): void {
@@ -714,6 +720,7 @@ async function startConnector(provider: string): Promise<void> {
   try {
     const r = await api<{ authorizeUrl?: string }>(`/api/connectors/${encodeURIComponent(provider)}/start`, {
       method: "POST",
+      ...(signInLink?.row === provider ? { body: JSON.stringify({ session: signInLink.session }) } : {}),
     });
     if (!keychainOperations.isCurrentEpoch(stateEpoch)) return;
     if (r.authorizeUrl) {
