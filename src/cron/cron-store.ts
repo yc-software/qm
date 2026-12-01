@@ -218,8 +218,14 @@ export function createCronStore(
           apply: (c: Cron | null) => {
             if (!sourceNext || !c || c.forkedAt || c.sharedFrom !== id) return null;
             const next: Cron = { ...c, ...shared, schedule: sourceNext.schedule, enabled: false };
-            if (sourceNext.nextFireAt !== undefined) next.nextFireAt = sourceNext.nextFireAt;
-            else delete next.nextFireAt;
+            if (shared.schedule !== undefined) {
+              if (shared.nextFireAt !== undefined) next.nextFireAt = shared.nextFireAt;
+              else delete next.nextFireAt;
+            } else if (!isDeepStrictEqual(c.schedule, sourceNext.schedule)) {
+              const { nextFireAt } = normalizeSchedule(sourceNext.schedule, Date.now());
+              if (nextFireAt !== undefined) next.nextFireAt = nextFireAt;
+              else delete next.nextFireAt;
+            }
             if (sourceNext.title !== undefined) next.title = sourceNext.title;
             else delete next.title;
             if (sourceNext.action !== undefined) next.action = sourceNext.action;

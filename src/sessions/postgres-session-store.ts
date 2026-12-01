@@ -144,22 +144,38 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
            SELECT id, thread_ref, scope_id, principal_id, origin, origin_id
            FROM jsonb_to_recordset($1::jsonb) AS x(id text, thread_ref text, scope_id text, principal_id text, origin text, origin_id text)
          ),
-         upserted AS (
+         existing AS (
+           SELECT id, thread_ref, surface
+           FROM sessions
+           WHERE thread_ref IN (SELECT thread_ref FROM input)
+         ),
+         healed AS (
+           UPDATE sessions
+           SET surface = 'web'
+           WHERE id IN (SELECT id FROM existing WHERE surface IS NULL)
+         ),
+         inserted AS (
            INSERT INTO sessions(id, type, scope_id, thread_ref, created_at, surface, last_activity, messages, turns, origin, origin_id, ephemeral, fire_and_forget)
-           SELECT id, 'dm', scope_id, thread_ref, $2, 'web', $2, 0, 0, origin, origin_id, false, false
-           FROM input
+           SELECT i.id, 'dm', i.scope_id, i.thread_ref, $2, 'web', $2, 0, 0, i.origin, i.origin_id, false, false
+           FROM input i
+           WHERE NOT EXISTS (SELECT 1 FROM existing e WHERE e.thread_ref = i.thread_ref)
            ON CONFLICT (tenant_id, thread_ref) DO UPDATE
              SET surface = COALESCE(sessions.surface, EXCLUDED.surface)
            RETURNING id, thread_ref
          ),
+         resolved AS (
+           SELECT id, thread_ref FROM existing
+           UNION ALL
+           SELECT id, thread_ref FROM inserted
+         ),
          linked AS (
            INSERT INTO participants(session_id, principal_id, title)
-           SELECT u.id, i.principal_id, NULL
-           FROM upserted u
-           JOIN input i ON i.thread_ref = u.thread_ref
+           SELECT r.id, i.principal_id, NULL
+           FROM resolved r
+           JOIN input i ON i.thread_ref = r.thread_ref
            ON CONFLICT (tenant_id, session_id, principal_id) DO NOTHING
          )
-         SELECT thread_ref FROM upserted`,
+         SELECT thread_ref FROM resolved`,
         [jsonbStringify(rows), now()],
       );
       return new Map(homes.map(({ principalId, threadRef }) => [principalId, threadRef]));

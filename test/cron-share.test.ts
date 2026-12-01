@@ -211,6 +211,31 @@ test("updateLinked handles concurrent copy or source deletion without throwing o
   assert.equal(healed?.message, "text-mode-2");
   assert.equal(healed?.action, undefined);
   assert.equal(healed?.runtime, undefined);
+
+  const calendar = { cron: "0 9 * * *", timezone: "America/Los_Angeles" };
+  const staleSrc = await crons.create({
+    ownerScopeId: personalScope("U1"),
+    owner: "U1",
+    createdBy: "U1",
+    schedule: calendar,
+    action: "daily digest",
+    enabled: false,
+  });
+  const activeCopy = await crons.create({
+    ownerScopeId: personalScope("U2"),
+    owner: "U2",
+    createdBy: "U2",
+    schedule: calendar,
+    action: "daily digest",
+    sharedFrom: staleSrc.id,
+  });
+  await crons.setEnabled(activeCopy.id, true);
+  const copyNextBefore = (await crons.get(activeCopy.id))!.nextFireAt!;
+  await backing.merge(staleSrc.id, { nextFireAt: copyNextBefore - 30 * 86_400_000 });
+  await crons.updateLinked(staleSrc.id, { title: "Daily digest" }, { title: "Daily digest" });
+  const copyAfterTitle = (await crons.get(activeCopy.id))!;
+  assert.equal(copyAfterTitle.enabled, false);
+  assert.equal(copyAfterTitle.nextFireAt, copyNextBefore);
 });
 
 test("unsharing a cron detaches each copy and leaves it with its owner", async () => {
