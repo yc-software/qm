@@ -293,11 +293,18 @@ function responsesReply(text: string, usage: Record<string, unknown>, serviceTie
   ]);
 }
 
-function anthropicReply(text: string, usage: Record<string, unknown>, stopReason = "end_turn"): Response {
+const ANTHROPIC_MESSAGE = { id: "msg_1", type: "message", role: "assistant", content: [], model: "claude" };
+
+function anthropicReply(
+  text: string,
+  usage: Record<string, unknown>,
+  stopReason = "end_turn",
+  drops: unknown[] = [],
+): Response {
   return sse([
     {
       type: "message_start",
-      message: { id: "msg_1", type: "message", role: "assistant", content: [], model: "claude", usage },
+      message: { ...ANTHROPIC_MESSAGE, usage, input_transformations: drops },
     },
     { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
     { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
@@ -434,13 +441,21 @@ test("an unsupported fast-mode request records the standard price", async () => 
   assertUsd(rows[0]!.usage!.costUsd, 0.03);
 });
 
-test("gateway-routed Claude requests carry the binding beta and drop_block but never the fast-mode beta", async () => {
+test("gateway-routed Claude requests carry the binding beta and drop_block but never the fast-mode beta, and log drops", async (t) => {
+  const logged = t.mock.method(console, "error", () => {});
+  const dropped = { type: "thinking_dropped", path: "messages.1.content.0", reason: "prefix_binding_mismatch" };
   const { payloads, betas } = await runTurn(
     "fable-gateway-bound",
     "claude-fable-5-2",
     true,
-    () => anthropicReply("routed", ANTHROPIC_WIRE_USAGE),
+    () => anthropicReply("routed", ANTHROPIC_WIRE_USAGE, "end_turn", [dropped, dropped]),
     true,
+  );
+  assert.deepEqual(
+    logged.mock.calls.map((c) => c.arguments[0]).filter((l) => String(l).includes("input_transformations")),
+    [
+      "[pi] input_transformations session=fable-gateway-bound model=claude-fable-5-2 thinking_dropped/prefix_binding_mismatch=2 first=messages.1.content.0",
+    ],
   );
   assert.equal(payloads.length, 1);
   assert.equal(payloads[0]?.model, "anthropic/claude-fable-5-2");
