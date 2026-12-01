@@ -867,17 +867,32 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
   const loginUrl = deps.deployAppsLoginUrl;
   const wantsHtml = ctx.method === "GET" && String(req.headers.accept ?? "").includes("text/html");
   const maxAgeSeconds = deps.portalSession?.maxAgeSeconds;
-  let session = sessionSecret ? portalSession(req.headers.cookie, sessionSecret, Date.now(), maxAgeSeconds) : null;
+  const matchesTenant = (s: { t?: string }) => (s.t ?? ctx.bootTenant) === ctx.tenant?.id;
+  let session = sessionSecret
+    ? portalSession(req.headers.cookie, sessionSecret, Date.now(), maxAgeSeconds, matchesTenant)
+    : null;
   const dest = req.headers["sec-fetch-dest"];
   const site = req.headers["sec-fetch-site"];
   const framed = dest === "iframe" || site === "same-origin";
   const embedAncestors = framed ? (publishedApp?.embedAncestors ?? []) : [];
-  if (!session && sessionSecret && embedAncestors.length) {
-    session = portalSessionFrom(req.headers.cookie, FRAME_SESSION_COOKIE, sessionSecret, Date.now(), maxAgeSeconds);
+  if ((!session || !matchesTenant(session)) && sessionSecret && embedAncestors.length) {
+    const frameSession = portalSessionFrom(
+      req.headers.cookie,
+      FRAME_SESSION_COOKIE,
+      sessionSecret,
+      Date.now(),
+      maxAgeSeconds,
+      matchesTenant,
+    );
+    if (frameSession && (!session || matchesTenant(frameSession))) session = frameSession;
   }
-  if (session && (session.t ?? ctx.bootTenant) !== ctx.tenant?.id) {
-    sendJson(res, 404, { error: "not_found" });
-    return true;
+  if (session && !matchesTenant(session)) {
+    if (isPublic) {
+      session = null;
+    } else {
+      sendJson(res, 404, { error: "not_found" });
+      return true;
+    }
   }
   const sub = session?.sub;
   if (embedAncestors.length) res.setHeader("content-security-policy", frameAncestorsDirective(embedAncestors));

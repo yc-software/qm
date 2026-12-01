@@ -14,7 +14,7 @@ import {
   type ModalShape,
 } from "../src/sandbox/tenant-sandbox-shape.ts";
 import { bindBootTenant } from "../src/tenants/boot.ts";
-import { withTenant } from "../src/tenants/context.ts";
+import { withTenant, withoutTenant } from "../src/tenants/context.ts";
 import { loadTenantSettings } from "../src/tenants/settings.ts";
 import { scopeId } from "../src/types.ts";
 import { installFakeSprites, FAKE_SPRITES_TOKEN } from "./support/fake-sprites.ts";
@@ -71,6 +71,13 @@ describeTwoTenants("per-tenant sandbox shape", (db) => {
       assert.notEqual(ha.id, hb.id);
       assert.equal((await withTenant(a, () => sandbox.run(ha, "echo a"))).stdout.trim(), "a");
       assert.equal((await withTenant(b, () => sandbox.run(hb, "echo b"))).stdout.trim(), "b");
+      const ac = new AbortController();
+      const execsBefore = fake.calls.filter((c) => c.path === `/v1/sprites/${ha.id}/exec`).length;
+      const aborted = withTenant(a, () => sandbox.run(ha, "sleep 5", { signal: ac.signal }));
+      await new Promise((r) => setTimeout(r, 100));
+      withoutTenant(() => ac.abort());
+      await aborted;
+      assert.ok(fake.calls.filter((c) => c.path === `/v1/sprites/${ha.id}/exec`).length >= execsBefore + 2);
       const tokensFor = (name: string) =>
         new Set(fake.calls.filter((c) => c.path.includes(`/sprites/${name}`) && c.token).map((c) => c.token));
       assert.deepEqual(tokensFor(ha.id), new Set([moved.spritesToken]));
@@ -140,7 +147,11 @@ describeTwoTenants("per-tenant sandbox shape", (db) => {
     const [, b] = db.tenants;
     await db.owner.q("UPDATE tenants SET settings = $2::jsonb WHERE id = $1", [
       b,
-      JSON.stringify({ modalNamePrefix: "qm-moved", spritesNamePrefix: "qm-moved-sandbox" }),
+      JSON.stringify({
+        modalNamePrefix: "qm-moved",
+        spritesToken: "shared-tok",
+        spritesNamePrefix: "qm-moved-sandbox",
+      }),
     ]);
     await withTenant(b, () => loadTenantSettings(db.app));
     assert.equal(await withTenant(b, () => tenantModalNamePrefix("qm-shared")), tenantNamePrefix("qm-shared", b));

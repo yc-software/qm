@@ -67,10 +67,11 @@ test("a <handle>-<app> host serves the handle's own app, refuses other companies
   const appPool = createPgPool(backings.databaseUrl);
   const stopLoad = onTenantLoad(() => loadTenantSettings(appPool));
   const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
+  const deployStore = createDeployStore(backings);
   const deploy = createDeployService({
     ...singleProcessDeps(),
     externalSharingAllowed: async () => true,
-    deployStore: createDeployStore(backings),
+    deployStore,
     provider: {
       profile: { managedScaleToZero: false },
       apply: async () => ({ host: "127.0.0.1", port: upstreamPort }),
@@ -100,7 +101,7 @@ test("a <handle>-<app> host serves the handle's own app, refuses other companies
       TEST_TENANT,
       handle,
     ]);
-    await app.deploy({
+    const deployed = await app.deploy({
       ownerScopeId: scopeId("personal", "alice@example.com"),
       createdBy: "alice@example.com",
       entrypoint: "x",
@@ -132,6 +133,11 @@ test("a <handle>-<app> host serves the handle's own app, refuses other companies
     const own = await get(port, host, "/reports", portalSession({ t: TEST_TENANT }));
     assert.equal(own.status, 200);
     assert.equal(own.body, "UPSTREAM OK");
+    assert.equal(
+      (await get(port, host, "/reports", `${portalSession({ t: randomUUID() })}; ${portalSession({ t: TEST_TENANT })}`))
+        .status,
+      200,
+    );
     assert.equal((await get(port, host, "/reports", portalSession({ t: randomUUID() }))).status, 404);
     await bindBootTenant(async () => undefined);
     try {
@@ -140,6 +146,8 @@ test("a <handle>-<app> host serves the handle's own app, refuses other companies
       await bindBootTenant(async () => TEST_TENANT);
     }
     assert.equal((await get(port, "sales-board.apps.example.com", "/", portalSession({ t: TEST_TENANT }))).status, 200);
+    await deployStore.setPublic(deployed.id, true);
+    assert.equal((await get(port, host, "/reports", portalSession({ t: randomUUID() }))).status, 200);
   } finally {
     server.close();
     upstream.close();

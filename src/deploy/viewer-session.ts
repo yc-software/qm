@@ -14,8 +14,9 @@ export function portalSession(
   secret: string,
   now = Date.now(),
   maxAgeSeconds = sessionLifetime().max,
+  match?: (session: PortalViewerSession) => boolean,
 ): PortalViewerSession | null {
-  return portalSessionFrom(cookieHeader, "portal_session", secret, now, maxAgeSeconds);
+  return portalSessionFrom(cookieHeader, "portal_session", secret, now, maxAgeSeconds, match);
 }
 
 export function portalSessionFrom(
@@ -24,20 +25,23 @@ export function portalSessionFrom(
   secret: string,
   now = Date.now(),
   maxAgeSeconds = sessionLifetime().max,
+  match?: (session: PortalViewerSession) => boolean,
 ): PortalViewerSession | null {
   const key = deriveKey(secret, "portal.session.v1");
   const expectedOrg = orgId();
+  let fallback: PortalViewerSession | null = null;
   for (const token of readCookies(cookieHeader, name)) {
     const session = openSession(token, key, now, expectedOrg, maxAgeSeconds);
-    if (session) {
-      return {
-        sub: session.sub,
-        appOnly: session.appOnly === true,
-        ...(session.t !== undefined ? { t: session.t } : {}),
-      };
-    }
+    if (!session) continue;
+    const viewer: PortalViewerSession = {
+      sub: session.sub,
+      appOnly: session.appOnly === true,
+      ...(session.t !== undefined ? { t: session.t } : {}),
+    };
+    if (!match || match(viewer)) return viewer;
+    fallback ??= viewer;
   }
-  return null;
+  return fallback;
 }
 
 function readCookies(header: string | undefined, name: string): string[] {

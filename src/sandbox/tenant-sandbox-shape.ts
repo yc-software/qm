@@ -49,7 +49,7 @@ export async function tenantSpritesShape(base: SpritesShape): Promise<SpritesSha
   return {
     token: settings.spritesToken ?? base.token,
     namePrefix:
-      settings.spritesToken && settings.spritesNamePrefix
+      settings.spritesToken && settings.spritesToken !== base.token && settings.spritesNamePrefix
         ? settings.spritesNamePrefix
         : tenantNamePrefix(base.namePrefix, tenant),
   };
@@ -126,7 +126,9 @@ async function tenantSuperserveShape(base: SuperserveShape): Promise<SuperserveS
   const shape = {
     ...(apiKey ? { apiKey } : {}),
     namePrefix:
-      superserveApiKey && superserveNamePrefix ? superserveNamePrefix : tenantNamePrefix(base.namePrefix, bound.tenant),
+      superserveApiKey && superserveApiKey !== base.apiKey && superserveNamePrefix
+        ? superserveNamePrefix
+        : tenantNamePrefix(base.namePrefix, bound.tenant),
   };
   return { ...shape, ...(template ? { template } : {}) };
 }

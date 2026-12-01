@@ -140,7 +140,10 @@ export function createSpritesSandbox(opts: SpritesSandboxOptions): Sandbox {
   const nameFor = async (scope: string, scratch = false): Promise<string> => {
     const shape = await tenantSpritesShape({ token: deploymentToken, namePrefix: prefix });
     const name = sandboxScopeName(scratch ? `${shape.namePrefix}-scratch` : shape.namePrefix, scope);
-    clientByName.set(name, clientFor(shape.token));
+    const next = clientFor(shape.token);
+    const prev = clientByName.get(name);
+    if (prev && prev !== next) forget(name);
+    clientByName.set(name, next);
     return name;
   };
   const client = (name: string): SpritesClient => {

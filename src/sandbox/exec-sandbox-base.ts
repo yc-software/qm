@@ -1,4 +1,5 @@
 import { cleanupFailedProvision } from "./sandbox.ts";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { createKeyedQueue } from "../util/async.ts";
 import { swallowAs, errMessage } from "../util/errors.ts";
@@ -220,7 +221,8 @@ export function createExecSandboxBase(deps: ExecSandboxBaseDeps): ExecSandboxBas
         .catch(swallowAs(`${label}-sandbox: kill in-flight exec`, undefined));
     };
     signal.throwIfAborted();
-    const onAbort = () => fireKill();
+    const inContext = AsyncLocalStorage.snapshot();
+    const onAbort = () => inContext(fireKill);
     signal.addEventListener("abort", onAbort, { once: true });
     try {
       return await deps.exec(handle.id, killableScript(script, killUid), timeoutSec);
