@@ -21,6 +21,7 @@ export interface SandboxSettings {
   sandboxImages: SandboxImages;
   porterSandbox: PorterSandboxEnv;
   renderSandbox: RenderSandboxEnv;
+  sandboxPlugins?: { specifiers: string; env: NodeJS.ProcessEnv };
 }
 
 interface AwsSandboxEnv {
@@ -618,5 +619,6 @@ export function sandboxSettings(env: NodeJS.ProcessEnv): SandboxSettings {
     managedAgentsSandbox: managedAgentsSandboxEnv(env),
     modalSandbox: modalSandboxEnv(env),
     sandboxImages: sandboxImagesEnv(env.SANDBOX_IMAGES),
+    ...(env.SANDBOX_PLUGINS?.trim() ? { sandboxPlugins: { specifiers: env.SANDBOX_PLUGINS.trim(), env } } : {}),
   };
 }

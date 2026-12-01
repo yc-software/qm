@@ -222,6 +222,7 @@ import { createLocalSandbox } from "./sandbox/local-sandbox.ts";
 import { createSpritesSandbox, type StoredSprite } from "./sandbox/sprites-sandbox.ts";
 import { createSmolmachinesSandbox, type StoredSmolmachinesSandbox } from "./sandbox/smolmachines-sandbox.ts";
 import { createAgent37Sandbox } from "./sandbox/agent37-sandbox.ts";
+import { loadSandboxPlugins } from "./sandbox/sandbox-plugins.ts";
 import {
   createConfigEpochResolver,
   createSuperserveSandbox,
@@ -1168,6 +1169,20 @@ export function buildApp(
   };
   for (const name of Object.keys(buildBackend) as Array<Config["sandboxBackend"]>) {
     if (name !== config.sandboxBackend && enabledBackends.has(name)) sandboxBackends[name] = buildBackend[name]();
+  }
+  for (const plugin of loadSandboxPlugins(config.sandboxPlugins?.specifiers, Object.keys(buildBackend))) {
+    const built = plugin.build({
+      env: config.sandboxPlugins?.env ?? {},
+      creatorOf: async (backingScopeId) =>
+        backingScopeId.startsWith("sandbox-")
+          ? (await sandboxRecords.get(backingScopeId.slice("sandbox-".length)))?.createdBy
+          : undefined,
+      credentialPaths: deploymentLayer.credentialPaths,
+      extraTools: deploymentLayer.advertisedTools,
+      layerToolFiles: () => deploymentLayer.installFiles,
+      onError: sandboxOnError,
+    });
+    if (built) sandboxBackends[plugin.backend as SandboxBackendName] = built;
   }
   const sandboxRecords = artifactMap<SandboxResource>("sandbox_resources");
   const sandboxDefaults = artifactMap<SandboxDefault>("sandbox_defaults");

@@ -891,6 +891,8 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
             const named = await deps.provisionResource(access, (current) => {
               if (current.crossScope && requestedCredentials.length)
                 throw new Error("command credentials cannot be copied to another scope's computer");
+              if (current.resource.actsAsCreator && requestedCredentials.length)
+                throw new Error("this computer already holds its creator's own credentials; run without credentials");
               authorizeExecution(command, current, executionPolicy());
             });
             return { handle: named, script: command };
@@ -1324,6 +1326,8 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
             const named = await deps.provisionResource(access, (current) => {
               if (current.crossScope && requestedCredentials.length)
                 throw new Error("command credentials cannot be copied to another scope's computer");
+              if (current.resource.actsAsCreator && requestedCredentials.length)
+                throw new Error("this computer already holds its creator's own credentials; run without credentials");
               authorizeExecution(command, current, policy());
             });
             return { handle: named, script: command };
