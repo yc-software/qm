@@ -10,7 +10,7 @@ test("the Slack thread view shows a running subagent's step under QM's ack", asy
     createdAt: 1,
     surface: "slack",
     canContinue: false,
-    channelName: "qm-infra",
+    channelName: "general",
     subagents: { running: 1, waiting: 0 },
   };
   const child = {
@@ -20,10 +20,10 @@ test("the Slack thread view shows a running subagent's step under QM's ack", asy
     threadRef: "subagent:child",
     createdAt: 2,
     parentSessionId: root.id,
-    title: "devbox provider",
+    title: "worker",
     working: true,
     workingSince: 2,
-    purpose: "Inspecting qm-fleet packages",
+    purpose: "Reading the config",
   };
   const h = await harness({
     path: `/s/${root.id}`,
@@ -33,8 +33,8 @@ test("the Slack thread view shows a running subagent's step under QM's ack", asy
       item("UserMessage", {
         seq: 1,
         createdAt: 1,
-        text: "please build it",
-        body: { name: "Regan", speakerId: "regan@example.com" },
+        text: "please do it",
+        body: { name: "Ada", speakerId: "ada@example.com" },
       }),
       item("AgentMessage", { seq: 2, createdAt: 2, text: "On it." }),
     ],
@@ -42,9 +42,9 @@ test("the Slack thread view shows a running subagent's step under QM's ack", asy
   try {
     h.releaseSessions();
     await h.boot();
-    const footer = () => document.querySelector(".assistant-row .slack-work .slack-live-footer");
+    const footer = () => document.querySelector(".assistant-row .slack-work .live-work-line");
     for (let i = 0; i < 400 && !footer(); i++) await new Promise((r) => setTimeout(r, 10));
-    assert.equal(footer()?.textContent?.trim(), "Still working: inspecting qm-fleet packages");
+    assert.equal(footer()?.textContent?.trim(), "Still working: reading the config");
   } finally {
     await h.close();
   }

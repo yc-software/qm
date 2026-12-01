@@ -409,39 +409,6 @@ export function createChatSurface(
     );
   }
 
-  let slackBranch: { label: string; sessionId: string } | null = null;
-  let slackFooterRow: AgentMessage | null = null;
-  let slackBranchRoot: string | null = null;
-  let slackBranchTimer: ReturnType<typeof setInterval> | null = null;
-
-  function syncSlackBranchStatus(roSession: CoreSession | null, agent: Agent, messages: readonly AgentMessage[]): void {
-    const rootId = roSession && isReadOnlySlackView() ? roSession.id : null;
-    const root = rootId ? sessionsState.list.find((s) => s.id === rootId) : undefined;
-    slackBranch = rootId && !agent.state.isStreaming ? slackBranchStatus(sessionsState.list, rootId) : null;
-    const last = messages.findLast((m) => !hiddenMessage(m) && !slackReactions.reactionRows.has(m));
-    slackFooterRow = slackBranch && last?.role === "assistant" ? last : null;
-    const polling = rootId && (slackBranch || (root?.subagents?.running ?? 0) > 0) ? rootId : null;
-    if (polling === slackBranchRoot) return;
-    if (slackBranchTimer) clearInterval(slackBranchTimer);
-    slackBranchTimer = polling ? setInterval(() => refreshTree(polling), 4000) : null;
-    slackBranchRoot = polling;
-    if (polling) refreshTree(polling);
-  }
-
-  function slackBranchLine(): TemplateResult | typeof nothing {
-    const branch = slackBranch;
-    if (!branch) return nothing;
-    return html`<button
-      type="button"
-      class="slack-live-footer"
-      aria-live="polite"
-      ${tip("Open the subagent doing this work")}
-      @click=${() => void openSessionById(branch.sessionId)}
-    >
-      ${workingMark()}<span class="slack-live-footer-label" dir="auto">${branch.label}</span>${icon(ChevronRight, 13)}
-    </button>`;
-  }
-
   function isSideChatSurface(): boolean {
     return Boolean(ctx.container()?.closest(".side-chat-panel"));
   }
@@ -1760,7 +1727,6 @@ export function createChatSurface(
     ];
     const messages = isReadOnlySlackView() ? slackRows(transcript) : transcript;
     prepareMessageRows(messages);
-    syncSlackBranchStatus(roSession, agent, messages);
     const isNewUser = sessionsState.list.filter((s) => s.id).length === 0;
     const editingApp = appEditSlug(chatState.threadRef, appState.me?.user);
     const welcome = welcomeLayout({
@@ -1861,8 +1827,7 @@ export function createChatSurface(
                   ? html`<div class="empty compact">No readable messages in this conversation.</div>`
                   : nothing
               }
-              ${liveWorkStatus(agent)}
-              ${slackBranch && !slackFooterRow ? html`<div class="slack-work">${slackBranchLine()}</div>` : nothing}
+              ${liveWorkStatus(agent)} ${slackBranchFooter(roSession, agent)}
               ${ctx.composer.state.error ? html`<div class="composer-error inline">${ctx.composer.state.error}</div>` : nothing}
             </div>
           </section>
@@ -2109,7 +2074,6 @@ export function createChatSurface(
     const work = msg.work;
     const cacheable =
       !isStreaming &&
-      slackFooterRow !== message &&
       !(message as { subagentMail?: SubagentMailRef }).subagentMail &&
       !versions.earlier.has(message) &&
       !activityItems(work?.activity ?? []).some(
@@ -2372,13 +2336,7 @@ export function createChatSurface(
             ${workBelow ? nothing : workView} ${assistantContent(msg, isStreaming, showWork)}
             ${assistantFileList(deliveredFiles)}
             ${msg.stopReason === "error" && msg.errorMessage ? html`<div class="composer-error inline">${msg.errorMessage}</div>` : nothing}
-            ${
-              workBelow && (workView !== nothing || slackFooterRow === message)
-                ? html`<div class="slack-work">
-                    ${workView} ${slackFooterRow === message ? slackBranchLine() : nothing}
-                  </div>`
-                : nothing
-            }
+            ${workBelow && workView !== nothing ? html`<div class="slack-work">${workView}</div>` : nothing}
             ${reactionChips(slackReactions.onMessage.get(message))}
             ${isStreaming ? nothing : messageMeta(message, index)} ${replyVersionsPanel(versions, message)}
           </div>
@@ -3218,6 +3176,29 @@ export function createChatSurface(
         }
       </section>
     `;
+  }
+
+  function slackBranchFooter(roSession: CoreSession, agent: Agent): TemplateResult | typeof nothing {
+    if (!isReadOnlySlackView()) return nothing;
+    const branch = slackBranchStatus(sessionsState.list, roSession.id);
+    const root = sessionsState.list.find((s) => s.id === roSession.id);
+    syncSubagentRowsRefresh(branch || root?.subagents?.running ? roSession.id : null);
+    if (!branch || agent.state.isStreaming) return nothing;
+    return html`<article class="message-row assistant-row continued-row">
+      <div class="assistant-body">
+        <div class="slack-work">
+          <button
+            type="button"
+            class="live-work-line"
+            aria-live="polite"
+            ${tip("Open the subagent doing this work")}
+            @click=${() => void openSessionById(branch.sessionId)}
+          >
+            ${workingMark()}<span class="live-work-label" dir="auto">${branch.label}</span>${icon(ChevronRight, 14)}
+          </button>
+        </div>
+      </div>
+    </article>`;
   }
 
   function liveWorkStatus(agent: Agent): TemplateResult | typeof nothing {

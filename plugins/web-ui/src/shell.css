@@ -4607,30 +4607,6 @@ summary.stopped-head:focus-visible {
   color: var(--muted-foreground);
   font-size: var(--font-13);
 }
-.slack-live-footer {
-  appearance: none;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  margin: 0;
-  padding: 2px 0;
-  border: none;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.slack-live-footer:hover {
-  color: var(--foreground);
-}
-.slack-live-footer-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .slack-where-slash {
   color: var(--muted-foreground);
   font-weight: 400;

@@ -1,3 +1,4 @@
+import { stillWorking, THINKING_STEP } from "../../plugins/chassis/src/still-working.ts";
 import { SLACK_STATUS_TASK_PREFIX } from "./message-gating.ts";
 import { botIdentityArgs } from "./delivery.ts";
 import { slackSectionBlocks } from "./mrkdwn.ts";
@@ -208,19 +209,13 @@ async function erase(client: StatusClient, row: SlackSessionStatusState) {
   else await client.apiCall("chat.delete", at);
 }
 
-function stillWorking(step: string): string {
-  const second = step.charAt(1);
-  const lower = second && second === second.toLowerCase() ? step.charAt(0).toLowerCase() + step.slice(1) : step;
-  return `Still working: ${lower}`;
-}
-
 function headlineOf(work: SessionWork | undefined): [string, string] {
-  if (work?.running) return [stillWorking(work.running.purpose ?? "Thinking it through"), "Working on it"];
+  if (work?.running) return [stillWorking(work.running.purpose ?? THINKING_STEP), "Working on it"];
   if (work?.queued) return [work.queued.purpose ?? "Queued", "Picking back up shortly"];
   const branch = work?.branches.find((b) => b.step) ?? work?.branches[0];
   if (branch)
     return [
-      stillWorking(branch.step ?? (branch.background ? BACKGROUND_STEP[branch.background] : "Thinking it through")),
+      stillWorking(branch.step ?? (branch.background ? BACKGROUND_STEP[branch.background] : THINKING_STEP)),
       "Working on it",
     ];
   if (work?.returning) return [stillWorking("Wrapping up"), "Working on it"];

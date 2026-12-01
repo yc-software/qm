@@ -1,4 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import { stillWorking, THINKING_STEP } from "../../chassis/src/still-working.ts";
 import { deliveredSilence, messageText, SILENCE_TOOLS, type AssistantWork, type CoreSession } from "./core-bridge.ts";
 import { activityItems } from "./items.ts";
 import { REACTION_PREFIX, splitOnce } from "./slack-text.ts";
@@ -157,12 +158,6 @@ export function collectReactions(
   return { onMessage, reactionRows };
 }
 
-function stillWorking(step: string): string {
-  const second = step.charAt(1);
-  const lower = second && second === second.toLowerCase() ? step.charAt(0).toLowerCase() + step.slice(1) : step;
-  return `Still working: ${lower}`;
-}
-
 export function slackBranchStatus(
   list: readonly CoreSession[],
   rootId: string,
@@ -170,5 +165,5 @@ export function slackBranchStatus(
   const working = subagentRows(list, rootId).filter((row) => row.state === "working");
   const row = working.find((r) => r.session.purpose?.trim()) ?? working[0];
   if (!row) return null;
-  return { label: stillWorking(row.session.purpose?.trim() || "Thinking it through"), sessionId: row.session.id };
+  return { label: stillWorking(row.session.purpose?.trim() || THINKING_STEP), sessionId: row.session.id };
 }
