@@ -62,6 +62,8 @@ export function createSurfaceContextFulfiller(deps: {
       const res = await userClient.search.messages({ query, count: Math.min(count, 100) });
       const matches = res.messages?.matches ?? [];
       const externalAllowed = await deps.externalParticipantsEnabled();
+      const dmPeerOf = (ch: { is_im?: boolean; user?: string; name?: string } | undefined): string | undefined =>
+        ch?.is_im ? ch.user || ch.name || undefined : undefined;
       const allowedChannels = new Map<string, boolean>();
       const allowedDmUsers = new Map<string, boolean>();
       if (!externalAllowed) {
@@ -69,7 +71,7 @@ export function createSurfaceContextFulfiller(deps: {
           ...new Set(
             matches.flatMap((m) => {
               const ch = m?.channel;
-              return ch && !isExternallyShared(ch) && !(ch.is_im && ch.user) && ch.id ? [ch.id] : [];
+              return ch && !isExternallyShared(ch) && !dmPeerOf(ch) && ch.id ? [ch.id] : [];
             }),
           ),
         ];
@@ -91,7 +93,8 @@ export function createSurfaceContextFulfiller(deps: {
           ...new Set(
             matches.flatMap((m) => {
               const ch = m?.channel;
-              return ch && !isExternallyShared(ch) && ch.is_im && ch.user ? [ch.user] : [];
+              const peer = ch && !isExternallyShared(ch) ? dmPeerOf(ch) : undefined;
+              return peer ? [peer] : [];
             }),
           ),
         ];
@@ -111,7 +114,8 @@ export function createSurfaceContextFulfiller(deps: {
           const ch = m?.channel;
           if (!ch || isExternallyShared(ch)) return false;
           if (externalAllowed) return true;
-          if (ch.is_im && ch.user) return allowedDmUsers.get(ch.user) === true;
+          const peer = dmPeerOf(ch);
+          if (peer) return allowedDmUsers.get(peer) === true;
           return Boolean(ch.id && allowedChannels.get(ch.id) === true);
         })
         .map((m) => ({
