@@ -11,7 +11,7 @@ const advisory = (id: string, severity = "critical") => ({
 const report: AuditReport = {
   vulnerabilities: {
     "cross-spawn": { via: [advisory("GHSA-listed"), advisory("GHSA-other", "moderate"), advisory("GHSA-low", "low")] },
-    "uses-cross-spawn": { via: ["cross-spawn", advisory("GHSA-listed")] },
+    "uses-cross-spawn": { severity: "critical", via: ["cross-spawn"] },
   },
 };
 const exceptions = [{ advisory: "GHSA-listed", until: "2026-12-05", reason: "not reachable" }];
@@ -22,28 +22,43 @@ test("the production audit lets a listed advisory through until its date and no 
   const onTheDay = auditFindings(report, exceptions, "2026-12-05");
   assert.deepEqual(ids(onTheDay.allowed), ["GHSA-listed"]);
   assert.deepEqual(ids(onTheDay.blocking), ["GHSA-other"]);
+  assert.deepEqual(onTheDay.ended, []);
 
   const dayAfter = auditFindings(report, exceptions, "2026-12-06");
   assert.deepEqual(ids(dayAfter.allowed), []);
   assert.deepEqual(ids(dayAfter.blocking), ["GHSA-listed", "GHSA-other"]);
-  assert.equal(dayAfter.blocking[0]!.exception, exceptions[0]);
+  assert.deepEqual(auditFindings({ vulnerabilities: {} }, exceptions, "2026-12-06").ended, exceptions);
+
+  const mistyped = [{ ...exceptions[0]!, until: "2026-12-5" }];
+  assert.deepEqual(auditFindings(report, mistyped, "2026-12-01").allowed, []);
 });
 
 test("the production audit blocks on anything it cannot read", () => {
-  const unreadable = {
-    vulnerabilities: { odd: { via: [{ name: "odd" }, { url: "https://example.com/GHSA-listed" }] } },
+  const unreadable: AuditReport = {
+    vulnerabilities: {
+      odd: { via: [{ name: "odd" }, { severity: "high", url: "not a link/GHSA-listed" }, null] },
+      bare: { severity: "critical", via: [] },
+    },
   };
-  assert.equal(auditFindings(unreadable, exceptions, "2026-12-06").blocking.length, 2);
+  assert.equal(auditFindings(unreadable, exceptions, "2026-12-01").blocking.length, 4);
 
   const run = (status: number | null, stdout: string) => ({ status, stdout, stderr: "npm error audit endpoint\n" });
   assert.deepEqual(auditReport(run(1, JSON.stringify(report))), report);
   assert.deepEqual(auditReport(run(0, '{"vulnerabilities":{}}')), { vulnerabilities: {} });
+  const showsNpm = (error: Error) => error.message.includes("npm error audit endpoint");
   for (const broken of [
     run(1, '{"vulnerabilities":{}}'),
     run(0, JSON.stringify(report)),
     run(2, "{}"),
     run(1, "not json"),
   ])
-    assert.throws(() => auditReport(broken), { message: /npm error audit endpoint/ });
-  assert.throws(() => auditReport({ ...run(null, ""), error: new Error("spawn npm ENOENT") }), { message: /ENOENT/ });
+    assert.throws(() => auditReport(broken), showsNpm);
+  assert.throws(
+    () => auditReport({ ...run(null, ""), signal: "SIGKILL" }),
+    (error: Error) => error.message.includes("exited SIGKILL"),
+  );
+  assert.throws(
+    () => auditReport({ ...run(null, ""), error: new Error("spawn npm ENOENT") }),
+    (error: Error) => error.message.includes("ENOENT"),
+  );
 });

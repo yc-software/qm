@@ -14,9 +14,10 @@ test("core deploy image includes git", () => {
     /\bapk\s+add\b[\s\S]*\bgit\b/,
     "core hosts deployment git repos over git http-backend, which needs git in the image",
   );
-  assert.match(
-    dockerfile,
-    /COPY scripts\/audit-prod\.ts \.\/scripts\/audit-prod\.ts\nRUN npm ci --omit=dev --ignore-scripts && npm run audit:prod/,
+  assert.ok(
+    dockerfile.includes(
+      "COPY scripts/audit-prod.ts ./scripts/audit-prod.ts\nRUN npm ci --omit=dev --ignore-scripts && npm run audit:prod",
+    ),
     "the production install skips dependency lifecycle scripts and the dependency audit is a build gate",
   );
   const packageJson = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")) as {
