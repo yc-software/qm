@@ -537,11 +537,8 @@ function grantLabel(grant: PersonaGrant): string {
   return grant.label ?? granteeLabel(grant.scopeId);
 }
 
-function flagOffNote(grant: PersonaGrant): string {
-  return grant.scopeId.startsWith("personal:")
-    ? "Can't use bots until an admin turns on the Bots feature flag for them in Admin → Customize → Feature flags."
-    : "Bots is off for the organization, so only people with the flag on can use this. An admin can turn it on for everyone in Admin → Customize → Feature flags.";
-}
+const FLAG_OFF_NOTE =
+  "Can't use bots until an admin turns on the Bots feature flag for them in Admin → Customize → Feature flags.";
 
 function accessRowTpl(persona: PersonaDetail, grant: PersonaGrant, lastOwner: boolean): TemplateResult {
   const label = grantLabel(grant);
@@ -554,7 +551,7 @@ function accessRowTpl(persona: PersonaDetail, grant: PersonaGrant, lastOwner: bo
         : avatarTpl({ key: grant.scopeId, name: avatarName })
     }
     <span class="permission-person-label" dir="auto"
-      >${label}${grant.personasEnabled ? nothing : html`<small>${flagOffNote(grant)}</small>`}</span
+      >${label}${grant.personasEnabled || !grant.scopeId.startsWith("personal:") ? nothing : html`<small>${FLAG_OFF_NOTE}</small>`}</span
     >
     ${
       editable
@@ -1675,9 +1672,6 @@ function showPersonaManage(persona: PersonaDetail, flash: string, push = false):
                 />`
               : html`${persona.description ? html`<div class="bot-inline-desc" dir="auto">${persona.description}</div>` : nothing}`
           }
-          <div class="bot-notion-meta">
-            Your role: ${ROLE_LABELS[persona.role]}${persona.version ? ` · version ${persona.version}` : ""}
-          </div>
         </div>
         ${flash ? html`<div class="action-notice" role="status">${flash}</div>` : nothing}
         ${state.error ? html`<div class="form-error persona-action-error" role="alert">${state.error}</div>` : nothing}
