@@ -12,6 +12,7 @@ import { orgScope } from "./shared.ts";
 import { modelAuthStatus } from "./user-model-auth.ts";
 import { adminPermissions } from "./admin/scope-config.ts";
 import { inboxPreviewEnabled } from "./loops.ts";
+import { fireAndForgetAllowed } from "./web-turns.ts";
 import { webNotificationsOn } from "../../notifications/reply-notifications.ts";
 import { personalScope } from "../../types.ts";
 
@@ -43,11 +44,7 @@ async function permissionsOf(ctx: ApiCtx, user: string): Promise<string[]> {
     ctx.deps.featureFlags
       .enabled("pinned_apps", personalScope(user))
       .catch(swallowAs("web: /me pinned apps flag", false)),
-    ctx.actor?.imp
-      ? false
-      : ctx.deps.featureFlags
-          .enabled("fire_and_forget", personalScope(user))
-          .catch(swallowAs("web: /me fire-and-forget flag", false)),
+    fireAndForgetAllowed(ctx, user).catch(swallowAs("web: /me fire-and-forget flag", false)),
   ]);
   const permissions = [...(admin?.permissions ?? [])];
   if (preview) permissions.push("loops", "inbox");

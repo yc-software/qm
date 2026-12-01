@@ -186,6 +186,12 @@ function trimmed(raw: unknown, max: number): string | undefined {
   return typeof raw === "string" && raw.trim() ? raw.trim().slice(0, max) : undefined;
 }
 
+const FRESH_THREAD = /:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+export async function fireAndForgetAllowed(ctx: ApiCtx, user: string): Promise<boolean> {
+  return !ctx.actor?.imp && (await ctx.deps.featureFlags.enabled("fire_and_forget", personalScope(user)));
+}
+
 async function webTurn(ctx: ApiCtx): Promise<void> {
   const user = ctx.actor?.p;
   if (!user) return sendJson(ctx.res, 401, { error: "unauthorized" });
@@ -214,8 +220,9 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     fireAndForget &&
     (!privateConversation ||
       ephemeral ||
-      ctx.actor?.imp ||
-      !(await ctx.deps.featureFlags.enabled("fire_and_forget", personalScope(user))))
+      !FRESH_THREAD.test(threadRef) ||
+      !(await fireAndForgetAllowed(ctx, user)) ||
+      (await ctx.deps.sessions.getByThread(threadRef)))
   )
     return sendJson(ctx.res, 403, { error: "forbidden", message: "fire and forget is not available for this chat" });
   const idempotencyKey = namespacedSendKey(user, p.idempotencyKey);

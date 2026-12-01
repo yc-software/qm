@@ -2009,6 +2009,7 @@ export function buildApp(
     artifactMap<PendingApprovalRecord>("approvals", ["sessionId", "cardTo"]),
     deliveries,
     { slack: slackApprovalCardRoute, [GENERIC_CHAT]: genericChatApprovalCardRoute },
+    sessions,
     async (request, sessionId) => {
       const generic = genericChatApprovalCardRoute(request);
       if (generic) return generic;
@@ -2017,7 +2018,6 @@ export function buildApp(
       if (home === "web" || home === "swarm") return undefined;
       return slackApprovalCardRoute(request);
     },
-    sessions,
   );
   let securityScreener = overrides.securityScreener;
   if (!securityScreener && config.securityScreen !== "off" && config.securityScreenProxy) {

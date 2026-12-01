@@ -1758,7 +1758,6 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const submit = options.prepareSubmit?.();
     if (submit) {
       const selected = currentModelOption();
-      const attachments = [...composerState.attachments];
       const selection: ComposerSubmission = selected
         ? {
             model: selected.model.id,
@@ -1767,16 +1766,10 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
           }
         : { model: "" };
       submitting = true;
-      clearActiveDraft();
-      resetComposer();
-      ctx.chat.drawActiveChat(agent);
       try {
-        const { uploaded, skipped } = await uploadAttachments(attachments);
-        if (skipped.length) throw new Error(skipped.map((file) => file.note).join(" "));
-        await submit(text, { ...selection, ...(uploaded.length ? { attachments: uploaded } : {}) });
-      } catch (error) {
-        restoreStagedOnFailure(draft, attachments, errMessage(error, "Could not send message."));
-        persistDraft();
+        await sendStaged(agent, draft, (uploaded) =>
+          submit(text, { ...selection, ...(uploaded.length ? { attachments: uploaded } : {}) }),
+        );
       } finally {
         submitting = false;
         ctx.chat.drawActiveChat(agent);
@@ -1796,25 +1789,33 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     }
   }
 
-  async function fireAway(agent: Agent, draft: string): Promise<void> {
+  async function sendStaged(
+    agent: Agent,
+    draft: string,
+    send: (uploaded: CoreAttachment[]) => Promise<void>,
+  ): Promise<void> {
     const attachments = [...composerState.attachments];
-    const sendButton = (): HTMLElement | null => ctx.chat.state.host?.querySelector<HTMLElement>(".send-btn") ?? null;
-    launchFrom(sendButton());
     clearActiveDraft();
     resetComposer();
     ctx.chat.drawActiveChat(agent);
-    clearComposerDom(agent);
     try {
       const { uploaded, skipped } = await uploadAttachments(attachments);
       if (skipped.length) throw new Error(skipped.map((file) => file.note).join(" "));
-      const from = { agent, getTurnOptions: ctx.chat.currentTurnOptions, attachments: uploaded };
-      await fireTurn(freshThreadRef(), draft, from);
-      sentFrom(sendButton());
+      await send(uploaded);
     } catch (error) {
       restoreStagedOnFailure(draft, attachments, errMessage(error, "Could not send message."));
       persistDraft();
-      ctx.chat.drawActiveChat(agent);
     }
+  }
+
+  async function fireAway(agent: Agent, draft: string): Promise<void> {
+    const sendButton = (): HTMLElement | null => ctx.chat.state.host?.querySelector<HTMLElement>(".send-btn") ?? null;
+    launchFrom(sendButton());
+    await sendStaged(agent, draft, async (attachments) => {
+      await fireTurn(freshThreadRef(), draft, { agent, getTurnOptions: ctx.chat.currentTurnOptions, attachments });
+      sentFrom(sendButton());
+    });
+    ctx.chat.drawActiveChat(agent);
   }
 
   function beginSend(): string | null {

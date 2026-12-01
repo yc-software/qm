@@ -442,7 +442,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       const d = await resolveDestination(target, { mayOpenGroup: sending });
       if (!d.ok) return { ok: false, message: d.message };
       if (d.destination.type === "principal" && d.destination.target)
-        await surfaceFiredSession(deps.sessions, session.id, d.destination.target);
+        await surfaceFiredSession(deps.sessions, session, d.destination.target);
       const r0 = await enqueue(d.destination, postText, seq, f.attachments);
       if (!r0.ok) return r0;
       const r = f.attachments?.length ? { ...r0, attachments: postedFileMetas(f.attachments) } : r0;

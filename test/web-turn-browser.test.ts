@@ -1,6 +1,7 @@
 import "./support/auto-fake-sprites.ts";
 import { test, after, type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { createServer } from "../src/api/server.ts";
 import type { ServerDeps } from "../src/api/deps.ts";
@@ -212,13 +213,26 @@ test("while impersonating someone, a new message reaches the agent as a direct t
   assert.equal((await post("/api/runs/r1/signal", { kind: "abort" }, { cookie })).status, 200);
 });
 
-test("a fire-and-forget send reaches the agent only from a flagged person's own chat, and is refused otherwise", async () => {
-  const fire = { text: "hello", threadRef: "web:alice:t1", fireAndForget: true };
+test("a fire-and-forget send reaches the agent only as a new session in a flagged person's own chat", async () => {
+  const fire = { text: "hello", threadRef: `web:alice:${randomUUID()}`, fireAndForget: true };
   assert.equal(await refused("/api/turn", fire, 403), "forbidden");
   await built.featureFlags.setEnabled("fire_and_forget", scopeId("personal", "alice"), true, "test");
   assert.equal((await sentTurn(fire)).fireAndForget, true);
-  assert.equal(await refused("/api/turn", { ...fire, threadRef: "web:bob:t1" }, 403, "bob"), "forbidden");
+  for (const threadRef of [`web:bob:${randomUUID()}`, "web:alice:default"])
+    assert.equal(await refused("/api/turn", { ...fire, threadRef }, 403), "forbidden", threadRef);
   assert.equal(await refused("/api/turn", { ...fire, ephemeral: true }, 403), "forbidden");
+  const session = await built.sessions.getOrCreateByThread(
+    fire.threadRef,
+    "dm",
+    scopeId("personal", "alice"),
+    undefined,
+    "web",
+    {
+      fireAndForget: true,
+    },
+  );
+  assert.equal(await refused("/api/turn", fire, 403), "forbidden");
+  assert.equal((await sentTurn({ threadRef: session.threadRef })).fireAndForget, undefined);
 });
 
 test("a turn with nothing to send is refused before it reaches the agent", async () => {

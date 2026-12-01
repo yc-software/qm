@@ -5,7 +5,7 @@ import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { principalDestination } from "../reach/reach.ts";
 import { approvalDeliveryKey } from "./approval-cards.ts";
-import { firedRoot } from "../sessions/session-syscalls.ts";
+import { surfaceFiredSession } from "../sessions/session-syscalls.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 
 export type ApprovalCardRoute = (
@@ -17,8 +17,8 @@ export function createApprovalStore(
   backing: DurableMap<PendingApprovalRecord>,
   deliveries: Pick<DeliveryStore, "enqueue">,
   routes: Readonly<Record<string, ApprovalCardRoute>>,
+  sessions: Pick<SessionStore, "get" | "updateParticipantView">,
   automationRoute?: ApprovalCardRoute,
-  sessions?: Pick<SessionStore, "get" | "updateParticipantView">,
 ) {
   async function routed(record: PendingApprovalRecord): Promise<Destination | undefined> {
     const req = record.request;
@@ -26,11 +26,13 @@ export function createApprovalStore(
     const route = routes[req.surface] ?? (req.origin?.kind === "automation" ? automationRoute : undefined);
     return await route?.(req, record.sessionId);
   }
-  async function withCardHome(record: PendingApprovalRecord, fired: boolean): Promise<PendingApprovalRecord> {
+  async function withCardHome(record: PendingApprovalRecord): Promise<PendingApprovalRecord> {
     const owner = record.request?.actor.externalId;
     if (!record.request || !owner || isSystemActor(owner)) return record;
-    if (record.request.surface === "web" ? !fired : await routed(record)) return record;
-    return { ...record, cardTo: owner };
+    const web = record.request.surface === "web";
+    if (!web && (await routed(record))) return record;
+    const fired = await surfaceFiredSession(sessions, record.sessionId, owner);
+    return web && !fired ? record : { ...record, cardTo: owner };
   }
   async function deliver(id: string, record: PendingApprovalRecord): Promise<void> {
     const destination =
@@ -46,14 +48,7 @@ export function createApprovalStore(
   return {
     ...backing,
     async put(id: string, record: PendingApprovalRecord): Promise<void> {
-      const root = sessions
-        ? await firedRoot(sessions, record.sessionId).catch(swallowAs("approvals: fired root", undefined))
-        : undefined;
-      const homed = await withCardHome(record, !!root).catch(swallowAs("approvals: home card", record));
-      if (homed.cardTo && root)
-        await sessions
-          ?.updateParticipantView(root, homed.cardTo, { archived: false })
-          .catch(swallowAs("approvals: surface session", undefined));
+      const homed = await withCardHome(record).catch(swallowAs("approvals: home card", record));
       await backing.put(id, homed);
       await deliver(id, homed).catch(swallowAs("approvals: enqueue delivery", undefined));
     },

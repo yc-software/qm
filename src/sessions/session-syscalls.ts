@@ -497,19 +497,16 @@ export async function sessionTreeRoot(sessions: Pick<SessionStore, "get">, sessi
   return (await sessionAncestors(sessions, session)).at(-1) ?? session;
 }
 
-export async function firedRoot(sessions: Pick<SessionStore, "get">, sessionId: string): Promise<string | undefined> {
-  const session = await sessions.get(sessionId);
-  const root = session && (await sessionTreeRoot(sessions, session));
-  return root?.fireAndForget ? root.id : undefined;
-}
-
 export async function surfaceFiredSession(
   sessions: Pick<SessionStore, "get" | "updateParticipantView">,
-  sessionId: string,
+  from: string | Session,
   principalId: string,
-): Promise<void> {
-  const root = await firedRoot(sessions, sessionId);
-  if (root) await sessions.updateParticipantView(root, principalId, { archived: false });
+): Promise<boolean> {
+  const session = typeof from === "string" ? await sessions.get(from) : from;
+  const root = session && (await sessionTreeRoot(sessions, session));
+  if (!root?.fireAndForget) return false;
+  await sessions.updateParticipantView(root.id, principalId, { archived: false });
+  return true;
 }
 
 export async function stoppableRoot(

@@ -1,7 +1,7 @@
 import { ChevronsUp } from "lucide";
 import { html, render } from "lit";
 import { fireTurn } from "./core-bridge";
-import { imeComposing, onModifierHeld } from "./composer-input";
+import { imeComposing, onModifierHeld, resizeComposerInput } from "./composer-input";
 import { FIRE_AND_FORGET, launchFrom, sentAt } from "./fire-and-forget";
 import { icon } from "./icons";
 import { can, freshThreadRef } from "./shell-state";
@@ -112,8 +112,7 @@ export function openQuickFire(anchor: HTMLElement, onToggle: () => void): void {
   };
   const onInput = (event: Event): void => {
     const input = event.currentTarget as HTMLTextAreaElement;
-    input.style.height = "auto";
-    if (input.scrollHeight) input.style.height = `${input.scrollHeight}px`;
+    resizeComposerInput(input, 0);
     panel.querySelector<HTMLButtonElement>(".send-btn")!.disabled = !input.value.trim();
     const note = panel.querySelector<HTMLElement>(".quick-fire-note")!;
     note.textContent = NOTE;
