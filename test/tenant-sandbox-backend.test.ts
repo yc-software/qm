@@ -203,4 +203,23 @@ describeTwoTenants("per-tenant sandbox backend", (db) => {
       await set(a, { sandboxBackend: "superserve", superserveApiKey: "moved-key", superserveTemplate: "moved-tpl" });
     }
   });
+
+  test("Superserve name prefix without a tenant key keeps the tenant hash and isolates cached backends per tenant", async () => {
+    const [a, b] = db.tenants;
+    await Promise.all([set(a, { superserveNamePrefix: "shared" }), set(b, { superserveNamePrefix: "shared" })]);
+    try {
+      const seen: string[] = [];
+      const sandbox = tenantSuperserveSandbox(
+        { apiKey: "deploy-key", namePrefix: "qm" },
+        (shape) => (seen.push(shape.namePrefix), fakeBackend("superserve", [])),
+      );
+      for (const id of [a, b]) await withTenant(id, () => sandbox.run({ id: "x", rootDir: "/w" }, "true"));
+      assert.deepEqual(seen.slice(1), [tenantNamePrefix("qm", a), tenantNamePrefix("qm", b)]);
+    } finally {
+      await Promise.all([
+        set(a, { sandboxBackend: "superserve", superserveApiKey: "moved-key", superserveTemplate: "moved-tpl" }),
+        set(b, {}),
+      ]);
+    }
+  });
 });

@@ -761,40 +761,34 @@ test("invitation redemption requires source authentication before consuming a va
       createdAt: now,
       updatedAt: now,
     });
-    const token = await mintSignedPayload(
-      {
-        purpose: "invite",
-        org: ORG,
-        aud: PORTAL,
-        email,
-        inviteId,
-        iat: now,
-        exp: now + DAY_MS,
-        jti: randomUUID(),
-      },
-      SECRET,
-    );
-    const body = JSON.stringify({ token });
-    const path = withSourceAuthNonce("/v1/auth/invitations/redeem", SECRET);
-    const unsigned = await fetch(`${s.base}${path}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body,
-    });
-    assert.equal(unsigned.status, 401);
-    const signed = await fetch(`${s.base}${path}`, {
-      method: "POST",
-      headers: signedHeaders(SECRET, "POST", path, body),
-      body,
-    });
+    const baseClaims = {
+      purpose: "invite",
+      org: ORG,
+      aud: PORTAL,
+      email,
+      inviteId,
+      iat: now,
+      exp: now + DAY_MS,
+      jti: randomUUID(),
+    };
+    const body = JSON.stringify({ token: await mintSignedPayload(baseClaims, SECRET) });
+    const post = (raw: string, sign = true) => {
+      const p = withSourceAuthNonce("/v1/auth/invitations/redeem", SECRET);
+      return fetch(`${s.base}${p}`, {
+        method: "POST",
+        headers: sign ? signedHeaders(SECRET, "POST", p, raw) : { "content-type": "application/json" },
+        body: raw,
+      });
+    };
+    assert.equal((await post(body, false)).status, 401);
+    const signed = await post(body);
     assert.equal(signed.status, 200);
-    assert.deepEqual(await signed.json(), { email });
-    const reusedPath = withSourceAuthNonce("/v1/auth/invitations/redeem", SECRET);
-    const reused = await fetch(`${s.base}${reusedPath}`, {
-      method: "POST",
-      headers: signedHeaders(SECRET, "POST", reusedPath, body),
-      body,
-    });
+    assert.deepEqual(await signed.json(), { email, tenant: tenant.id });
+    assert.equal(
+      (await post(JSON.stringify({ token: await mintSignedPayload({ ...baseClaims, t: "bad" }, SECRET) }))).status,
+      400,
+    );
+    const reused = await post(body);
     assert.equal(reused.status, 400);
     assert.deepEqual(await reused.json(), { error: "invitation_used" });
   } finally {

@@ -23,7 +23,7 @@ import {
   type SourceAuth,
 } from "../auth/source-auth.ts";
 import { CONTROL_PLANE_AUD, scopeAuthorizationClaims, type CapabilityClaims } from "../auth/capability-token.ts";
-import { bootTenant } from "../tenants/boot.ts";
+import { bootTenant, claimMatchesTenant } from "../tenants/boot.ts";
 import { capabilityToken, identityTenant, requestCapability, withRequestTenant } from "./request-tenant.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { inboundKey, withInboundTenant } from "./inbound-tenant.ts";
@@ -140,6 +140,10 @@ async function verifyCapability(
     sendJson(res, 401, { error: "unauthorized", message: "invalid or expired capability token" });
     return null;
   }
+  if (!claimMatchesTenant(capability.tenant, tenant?.id)) {
+    sendJson(res, 401, { error: "unauthorized", message: "capability token does not belong to this tenant" });
+    return null;
+  }
   if (
     capability.externalSlack &&
     !(
@@ -201,7 +205,7 @@ async function gate(
   pathname: string,
   url: URL,
   raw: string,
-  route: Pick<Route, "auth" | "actor" | "admin" | "allowedInStrict" | "browser"> | undefined,
+  route: Pick<Route, "auth" | "actor" | "admin" | "allowedInStrict" | "browser" | "tenant"> | undefined,
   params: Record<string, string>,
   tenant: Tenant | undefined,
 ): Promise<GateResult | null> {
@@ -301,7 +305,13 @@ async function gate(
       actor = signedIn;
       const release = await deps.web?.shell.release();
       if (release) res.setHeader("x-qm-release", release);
-    } else actor = token && psecret ? await verifyPortalIdentity(token, psecret, Date.now()) : null;
+    } else {
+      actor = token && psecret ? await verifyPortalIdentity(token, psecret, Date.now()) : null;
+      if (actor && route?.tenant !== "none" && !claimMatchesTenant(actor.t, tenant?.id)) {
+        sendJson(res, 401, { error: "unauthorized", message: "portal identity does not belong to this tenant" });
+        return null;
+      }
+    }
     if (actor && deps.identity) {
       const identity = deps.identity;
       const verified = ({ p, imp, authenticatedAs }: PortalIdentity) =>
@@ -359,7 +369,16 @@ function assertedActorValues(field: string, url: URL, body: unknown): unknown[] 
 
 const requestTenants = new WeakMap<IncomingMessage, Tenant>();
 
-const SCOPE_KEYS = new Set(["scope", "scopeId", "scopeIds", "toScope", "grantees", "granteeScopeId", "ownerScopeId"]);
+const SCOPE_KEYS = new Set([
+  "scope",
+  "scopeId",
+  "scopeIds",
+  "toScope",
+  "grantees",
+  "granteeScopeId",
+  "ownerScopeId",
+  "createdInScope",
+]);
 
 function canonicalScopes(value: unknown, scoped = false): unknown {
   if (typeof value === "string") return scoped ? canonicalScopeId(value as ScopeId) : value;
@@ -643,24 +662,23 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
       return then();
     };
     const inbound = inboundKey(req, deps, found, base.url);
+    const browserSession = usesBrowserSession(req, route);
+    const boot = bootTenant();
     if (inbound)
-      return withInboundTenant(
-        app,
-        inbound,
-        next,
-        async () =>
-          (await identityTenant(req, deps.portalIdentitySecret ?? deps.signingSecret)) ??
-          (usesBrowserSession(req, route) ? (browserSessionTenant(req, deps) ?? bootTenant()) : undefined),
+      return withInboundTenant(app, inbound, next, async () =>
+        browserSession
+          ? (browserSessionTenant(req, deps) ?? boot)
+          : await identityTenant(req, deps.portalIdentitySecret ?? deps.signingSecret, boot),
       );
     await withRequestTenant(
       req,
       res,
       route,
       capabilitySecret,
-      bootTenant(),
+      boot,
       next,
       deps.portalIdentitySecret ?? deps.signingSecret,
-      () => (usesBrowserSession(req, route) ? browserSessionTenant(req, deps) : undefined),
+      browserSession ? () => browserSessionTenant(req, deps) : undefined,
     );
   }
 

@@ -10,6 +10,7 @@ import {
   MAX_STAGE_BLOB_BYTES,
 } from "../../persistence/blob-transfer.ts";
 import { CAPABILITY_HEADER } from "../contract.ts";
+import { claimMatchesTenant } from "../../tenants/boot.ts";
 import { tenantOf, usesBrowserSession } from "./route.ts";
 import { canonicalPayload } from "../../../plugins/chassis/src/source-auth-sign.ts";
 import { extendBodyDeadline, headerValue, sendJson, verifyOrReject } from "../http.ts";
@@ -33,7 +34,7 @@ async function authorizeBlob(ctx: BaseCtx, dir: BlobDir, blobId: string | null):
       capSecret,
       dir === "read" ? { dir, id: blobId ?? "" } : { dir },
     );
-    if (!claims) {
+    if (!claims || !claimMatchesTenant(claims.tenant, ctx.tenant?.id)) {
       req.resume();
       sendJson(res, 403, { error: "forbidden", message: "blob-transfer capability token not valid for this transfer" });
       return null;

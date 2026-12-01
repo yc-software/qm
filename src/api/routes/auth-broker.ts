@@ -7,7 +7,7 @@ import { externalMemberActive, validEmail } from "../../identity/external-member
 import { isObj, authorizeAdmin, orgScope, audit, activePrincipal } from "./shared.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 import { inTenant } from "../../tenants/claim.ts";
-import { withTenant } from "../../tenants/context.ts";
+import { isTenantId, withTenant, type Tenant } from "../../tenants/context.ts";
 import { tenantAllowsEmail } from "../../tenants/settings.ts";
 import { bootTenant } from "../../tenants/boot.ts";
 import { labelOfAppHost } from "../../tenants/app-handle.ts";
@@ -311,6 +311,8 @@ async function redeemInvitation(ctx: ApiCtx): Promise<void> {
     !isObj(claims) ||
     claims.purpose !== "invite" ||
     claims.org !== orgScope(deps) ||
+    (claims.t !== undefined && !isTenantId(claims.t)) ||
+    (ctx.tenant !== undefined && claims.t !== undefined && claims.t !== ctx.tenant.id) ||
     claims.aud !== trimTrailingSlashes(deps.portalUrl) ||
     typeof claims.email !== "string" ||
     typeof claims.iat !== "number" ||
@@ -325,29 +327,47 @@ async function redeemInvitation(ctx: ApiCtx): Promise<void> {
     !/^[a-f0-9-]{36}$/.test(claims.jti)
   )
     return sendJson(res, 400, { error: "invalid_invitation" });
-  await deps.identity.refresh(true);
-  const member = deps.identity.externalMember(claims.email);
-  if (
-    !member ||
-    !member.inviteId ||
-    member.inviteId !== claims.inviteId ||
-    !externalMemberActive(member) ||
-    deps.identity.classify(claims.email).type !== "internal"
-  )
-    return sendJson(res, 403, { error: "invitation_revoked" });
-  if (!(await deps.replayDedupe.claim(`invite:${claims.jti}`, claims.exp)))
-    return sendJson(res, 400, { error: "invitation_used" });
-  audit(ctx, {
-    principalId: claims.email,
-    action: "user.invite.redeem",
-    resource: claims.email,
-    scopeLabel: orgScope(deps),
-  });
-  return sendJson(res, 200, { email: claims.email });
+  const email = claims.email;
+  const inviteId = claims.inviteId;
+  const jti = claims.jti;
+  const exp = claims.exp;
+  const finish = async (bound: Tenant): Promise<void> => {
+    await deps.identity.refresh(true);
+    const member = deps.identity.externalMember(email);
+    if (
+      !member ||
+      !member.inviteId ||
+      member.inviteId !== inviteId ||
+      !externalMemberActive(member) ||
+      deps.identity.classify(email).type !== "internal"
+    )
+      return sendJson(res, 403, { error: "invitation_revoked" });
+    if (!(await deps.replayDedupe.claim(`invite:${jti}`, exp))) return sendJson(res, 400, { error: "invitation_used" });
+    audit(
+      { deps, tenant: bound, actor: ctx.actor },
+      {
+        principalId: email,
+        action: "user.invite.redeem",
+        resource: email,
+        scopeLabel: orgScope(deps),
+      },
+    );
+    return sendJson(res, 200, { email, tenant: bound.id });
+  };
+  if (ctx.tenant) return finish(ctx.tenant);
+  if (typeof claims.t === "string") return inTenant(claims.t, finish);
+  return sendJson(res, 400, { error: "invalid_invitation" });
 }
 
 export const authBrokerRoutes: ReadonlyArray<Route<ApiCtx>> = [
-  { method: "POST", path: "/v1/auth/invitations/redeem", actor: "system", auth: "source", handle: redeemInvitation },
+  {
+    method: "POST",
+    path: "/v1/auth/invitations/redeem",
+    actor: "system",
+    auth: "source",
+    tenant: "optional",
+    handle: redeemInvitation,
+  },
   {
     method: "POST",
     path: "/v1/auth/trusted/admin",

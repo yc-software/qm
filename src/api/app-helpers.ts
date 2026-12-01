@@ -579,8 +579,9 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   const membershipControlsScope = createMembershipControlsScope(scopeMembershipDeps);
 
   async function authorizesCapabilityScope(claims: ScopeAuthorizationClaims): Promise<boolean> {
+    await deps.identity.refresh?.();
+    if (!deps.identity.isInternal(deps.identity.classify(claims.actorId))) return false;
     const { kind, ref } = parseScopeId(claims.scopeId);
-    if (kind === "channel" && !deps.identity.isInternal(deps.identity.classify(claims.actorId))) return false;
     const privateChannel =
       kind === "channel" && (await deps.directory.channelPrivacy?.(ref).catch(() => undefined)) === true;
     const capabilityMembership = privateChannel

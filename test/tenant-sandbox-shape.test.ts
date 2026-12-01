@@ -124,9 +124,13 @@ describeTwoTenants("per-tenant sandbox shape", (db) => {
     const [, b] = db.tenants;
     await db.owner.q("UPDATE tenants SET settings = $2::jsonb WHERE id = $1", [
       b,
-      JSON.stringify({ modalNamePrefix: "qm-moved" }),
+      JSON.stringify({ modalNamePrefix: "qm-moved", spritesNamePrefix: "qm-moved-sandbox" }),
     ]);
     await withTenant(b, () => loadTenantSettings(db.app));
     assert.equal(await withTenant(b, () => tenantModalNamePrefix("qm-shared")), tenantNamePrefix("qm-shared", b));
+    assert.equal(
+      (await withTenant(b, () => tenantSpritesShape({ token: "shared-tok", namePrefix: "qm" }))).namePrefix,
+      tenantNamePrefix("qm", b),
+    );
   });
 });

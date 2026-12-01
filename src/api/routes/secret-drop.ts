@@ -21,6 +21,7 @@ import {
 import { isSharedScope, parseScopeId } from "../../types.ts";
 import { canonicalPerson, samePerson } from "../../directory/person.ts";
 import { escapeHtml } from "../../../plugins/chassis/src/http.ts";
+import { claimMatchesTenant } from "../../tenants/boot.ts";
 import { sendJson } from "../http.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 import {
@@ -179,6 +180,7 @@ async function dropLinkClaims(
   const claims = await verifyCapabilityToken(token, capSecret);
   if (
     !claims ||
+    !claimMatchesTenant(claims.tenant, ctx.tenant?.id) ||
     claims.aud !== (rec.memoryBrain ? MEMORY_BRAIN_DROP_AUD : SECRET_DROP_AUD) ||
     claims.drop !== dropId ||
     !samePerson(claims.actorId, rec.ownerId) ||

@@ -86,6 +86,7 @@ export function scopeAuthorizationClaims(c: ScopeAuthorizationClaims): ScopeAuth
 type BlobTransferClaims = CapabilityClaims & { aud: typeof BLOB_TRANSFER_AUD; blob: BlobGrant };
 
 export interface CapabilityClaims {
+  orgId?: string;
   tenant?: string;
   externalSlack?: true;
   actorId: string;
@@ -183,6 +184,7 @@ export async function verifyCapabilityToken(
   const claims = await readCapabilityClaims(token, secret);
   if (
     !claims ||
+    claims.orgId !== configOrgId() ||
     (claims.tenant !== undefined && !isTenantId(claims.tenant)) ||
     typeof claims.actorId !== "string" ||
     typeof claims.scopeId !== "string" ||

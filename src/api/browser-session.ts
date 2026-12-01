@@ -6,7 +6,7 @@ import { isStrongSigningSecret, MIN_SIGNING_SECRET_LENGTH } from "../auth/source
 import { orgId } from "../config.ts";
 import { canonicalPerson, samePerson } from "../directory/person.ts";
 import { reportFailure } from "../util/errors.ts";
-import { bootTenant } from "../tenants/boot.ts";
+import { claimMatchesTenant } from "../tenants/boot.ts";
 import { labelOfAppHost } from "../tenants/app-handle.ts";
 import type { ServerDeps } from "./deps.ts";
 import { apiRoutes } from "./routes/index.ts";
@@ -300,7 +300,7 @@ export async function browserIdentity(
   );
   if (!session)
     return { status: 401, error: "unauthorized", message: "a sign-in session for this organization is required" };
-  if ((session.t ?? bootTenant()) !== tenant?.id)
+  if (!claimMatchesTenant(session.t, tenant?.id))
     return { status: 401, error: "unauthorized", message: "a sign-in session for this organization is required" };
   if (session.appOnly)
     return { status: 403, error: "app_only_session", message: "this sign-in only permits access to shared apps" };

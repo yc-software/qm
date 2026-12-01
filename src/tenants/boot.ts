@@ -17,6 +17,10 @@ export function bootTenant(): string | undefined {
   return booted;
 }
 
+export function claimMatchesTenant(claimTenant: string | undefined, tenantId: string | undefined): boolean {
+  return (claimTenant ?? bootTenant()) === tenantId;
+}
+
 export function tenancyBooted(): boolean {
   return bootRead;
 }
