@@ -114,7 +114,7 @@ async function suggestNextPrompt(ctx: ApiCtx): Promise<void> {
   if (typeof principalId !== "string" || !principalId) {
     return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
   }
-  const out = await app.suggestNextPrompt(ctx.params.id!, principalId);
+  const out = await app.suggestNextPrompt(tenantOf(ctx), ctx.params.id!, principalId);
   if (!out) return sendJson(res, 404, { error: "not_found" });
   return sendJson(res, 200, out);
 }
@@ -692,7 +692,7 @@ async function selfMemory(ctx: ApiCtx): Promise<void> {
 async function listAgentApis(ctx: ApiCtx): Promise<void> {
   const { res, deps, capability } = ctx;
   if (!capability) return sendJson(res, 401, { error: "unauthorized", message: "agent capability token required" });
-  const admin: { isAdmin: boolean; role?: string } = deps.admin
+  const admin: { isAdmin: boolean; role?: string; developer?: true } = deps.admin
     ? await deps.admin
         .adminStatusOf(tenantOf(ctx), { id: capability.actorId, type: "internal" })
         .catch(() => ({ isAdmin: false }))
@@ -708,7 +708,11 @@ async function listAgentApis(ctx: ApiCtx): Promise<void> {
     200,
     renderAgentApis(
       capability,
-      { isAdmin: admin.isAdmin, ...(admin.role ? { role: admin.role } : {}) },
+      {
+        isAdmin: admin.isAdmin,
+        ...(admin.role ? { role: admin.role } : {}),
+        ...(admin.developer ? { developer: true } : {}),
+      },
       {
         swarmsEnabled: Boolean(await ctx.app.swarms?.authorizes(capability)),
         personasEnabled: Boolean(await ctx.app.personas?.enabledFor(capability.actorId)),

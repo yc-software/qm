@@ -28,7 +28,9 @@ describe("surface-context pulls", async () => {
       {
         actorId: "U1",
         scopeId: scopeId("channel", "C9"),
+        audienceScopeId: scopeId("channel", "C9"),
         destination: { type: "slack", target: "C9:1700.0001", audienceScopeId: scopeId("channel", "C9") },
+        internalAudience: true,
         exp: Date.now() + CAPABILITY_TTL_MS,
         ...liveRunBinding("U1"),
         ...overrides,
@@ -398,9 +400,14 @@ describe("surface-context pulls", async () => {
     await built.app.deleteContextRequest(r.id);
   });
 
-  it("refuses directory-known externally shared channels before parking context or file requests", async () => {
+  it("refuses external channels, external accounts, and non-internal cross-channel or cross-scope pulls", async () => {
     const extDest = { type: "slack", target: "D1", account: { id: "partner" } };
     const otherDest = { type: "partner-chat", target: "R1", account: { id: "partner" } };
+    const ext = { internalAudience: undefined };
+    const extM = { actorId: "U-member", internalAudience: undefined };
+    const otherScope = { ...ext, destination: { type: "slack", target: "C-ENG:1", audienceScopeId: "channel:C-ENG" } };
+    const noScope = { ...ext, destination: { type: "slack", target: "C9:1" } };
+    const aud = "internal_audience_required";
     for (const [p, b, overrides, status, err] of [
       ["/v1/surface-context", { channel: "#partner-pub" }, { actorId: "U1" }, 403, "external_channel"],
       ["/v1/surface-context", { channel: "C0EXTPUB1" }, { actorId: "U1" }, 403, "external_channel"],
@@ -410,10 +417,20 @@ describe("surface-context pulls", async () => {
       ["/v1/surface-context", {}, { destination: extDest }, 403, "external_account"],
       ["/v1/surface-file", { ts: "1.0" }, { destination: extDest }, 403, "external_account"],
       ["/v1/surface-context", {}, { destination: otherDest }, 400, "no_conversation"],
+      ["/v1/surface-context", { channel: "#eng" }, ext, 403, aud],
+      ["/v1/surface-context", { channel: "C-SECRET" }, extM, 403, aud],
+      ["/v1/surface-context", { channel: "#missing" }, { internalAudience: false }, 403, aud],
+      ["/v1/surface-file", { channel: "C-SECRET", ts: "1.0" }, extM, 403, aud],
+      ["/v1/surface-context", {}, otherScope, 403, aud],
+      ["/v1/surface-file", { ts: "1.0" }, noScope, 403, aud],
+      ["/v1/surface-context", { channel: "#eng" }, { audienceScopeId: undefined }, 403, aud],
     ] as const) {
       const res = await post(p, b, { "x-agent-capability": await cap(overrides) });
       assert.deepEqual([res.status, ((await res.json()) as any).error], [status, err]);
     }
     assert.deepEqual(((await (await signedGet(pendingPath())).json()) as any).requests, []);
+    const own = post("/v1/surface-context", {}, { "x-agent-capability": await cap(ext) });
+    assert.equal((await fulfillNext(() => ({ messages: [] }))).conversationTarget, "C9:1700.0001");
+    assert.equal((await own).status, 200);
   });
 });

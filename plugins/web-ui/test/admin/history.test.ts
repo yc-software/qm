@@ -136,3 +136,46 @@ test("a session opens its transcript with paired tools, deliveries and session e
   assert.equal(doc.querySelector(".pane-subtitle")!.textContent!.startsWith("#eng"), true);
   page.close();
 });
+
+test("a developer reaches a person's sessions from Users and unlocks them with a reason", async () => {
+  const dana = { isAdmin: true, role: "owner", developer: true, scopeId: "org:acme" };
+  const roster = await mountPage(
+    "/settings/users",
+    {
+      "GET /users": { users: [{ principalId: "alice@example.com" }, { principalId: "dana@example.com", admin: dana }] },
+    },
+    { fullAdmin: false, developer: true },
+  );
+  await roster.settle();
+  const href = "/settings/history?scope=" + encodeURIComponent(SCOPE);
+  assert.equal(roster.document.querySelector("td a")!.getAttribute("href"), href);
+  assert.deepEqual(
+    [...roster.document.querySelectorAll("td .subline")].map((cell) => cell.textContent),
+    ["member", "developer"],
+  );
+  roster.close();
+
+  let unlocked: unknown;
+  const page = await mountPage(
+    href,
+    {
+      "/sessions": () =>
+        unlocked ? { sessions: [{ id: "s1", firstMessage: "hello" }] } : { status: 403, body: { error: "locked" } },
+      "POST /unlocks": ({ body }) => ((unlocked = body), {}),
+    },
+    { fullAdmin: false, developer: true },
+  );
+  await page.settle();
+  assert.match(page.host.textContent!, /Alice's sessions are locked/);
+  const form = page.document.querySelector("form")!;
+  form.querySelector("input")!.value = "stuck cron";
+  form.dispatchEvent(new page.window.Event("submit", { cancelable: true }));
+  await page.settle();
+  assert.deepEqual(unlocked, { scope: SCOPE, reason: "stuck cron" });
+  assert.equal(page.document.querySelector("select"), null);
+  assert.equal(
+    page.document.querySelector(".dense-row")!.getAttribute("href"),
+    "/settings/history/s/s1?scope=" + encodeURIComponent(SCOPE),
+  );
+  page.close();
+});

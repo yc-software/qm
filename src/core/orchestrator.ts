@@ -1,5 +1,4 @@
 import { personaPrompt, routedPersonaTurn } from "../personas/persona-service.ts";
-import { recordErrorInBinding } from "../admin/error-log.ts";
 import { personLabel } from "../identity/person-names.ts";
 import {
   isAgentReply,
@@ -148,6 +147,7 @@ import { createToolContext, NeedsApproval, CommandDenied, type CommandCredential
 import { artifactImageLoader } from "../agent/replay-images.ts";
 import { openSessionItem, searchSessionItems } from "../sessions/history-search.ts";
 import { createTranscriptSource } from "../sessions/transcript-source.ts";
+import { createNextPromptSuggester } from "./orchestrator/next-prompt.ts";
 import {
   inboundIssuesNote,
   materializeInbound,
@@ -192,7 +192,6 @@ import {
   resolveTurnDelivery,
   filterConnectorSkills,
   recentPrincipalDeliveryNote,
-  renderNextPromptTranscript,
   renderTitleTranscript,
   replayableRequest,
   stripAckPrefix,
@@ -302,8 +301,6 @@ const DEFAULT_APPROVAL_SUMMARY_TIMEOUT_MS = 6_000;
 
 const DIRECTORY_INDEX_CACHE_MAX_ENTRIES = 100;
 
-const NEXT_PROMPT_READ_ITEMS = 20;
-
 export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   const config = deps.config;
   const spendReport = deps.sessions.spendReport?.bind(deps.sessions);
@@ -312,6 +309,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     : undefined;
   const pending = deps.approvals;
   const transcripts = createTranscriptSource(deps.sessions);
+  const nextPrompts = createNextPromptSuggester({ ...deps, transcripts });
   const approvalGrants = deps.approvalGrants;
   const approvalGrantsFor = async (actorId: string) =>
     (await approvalGrants.select({ where: { field: "actorId", anyOfFold: rosterIds(actorId) } })).filter((grant) =>
@@ -498,39 +496,18 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       return { title: title ?? (personal ? null : (session.title ?? null)) };
     },
 
-    async suggestNextPrompt(sessionId, principalId) {
+    async suggestNextPrompt(tenant, sessionId, principalId) {
       if ((await deps.featureFlags?.enabled("next_prompt_suggestions", personalScope(principalId))) !== true)
         return { enabled: false, suggestion: null };
       const session = await deps.sessions.get(sessionId);
-      if (!session || !deps.agent.suggestNextPrompt) return { enabled: true, suggestion: null };
+      if (!session) return { enabled: true, suggestion: null };
       Object.assign(currentModelRequestContext(), {
         sessionId,
         actorId: principalId,
         scopeId: session.scopeId,
         origin: await originOf(session),
       });
-      const recent = await transcripts.forViewer(sessionId, principalId, {
-        messagesOnly: true,
-        limit: NEXT_PROMPT_READ_ITEMS,
-      });
-      const transcript = renderNextPromptTranscript(recent.items);
-      if (!transcript) return { enabled: true, suggestion: null };
-      try {
-        return { enabled: true, suggestion: (await deps.agent.suggestNextPrompt(transcript)) ?? null };
-      } catch (e) {
-        recordErrorInBinding(
-          deps.errors,
-          {
-            category: "next_prompt",
-            code: "generation_failed",
-            message: errMessage(e),
-            scopeLabel: session.scopeId,
-            sessionId,
-          },
-          e,
-        );
-        return { enabled: true, suggestion: null };
-      }
+      return { enabled: true, suggestion: await nextPrompts.suggest(tenant, session, principalId) };
     },
 
     async handleTurn(input: OrchestratorInput): Promise<TurnResult> {
@@ -1826,6 +1803,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           conversation,
           session,
           scopeId,
+          internalAudience: internalAudience && audienceScopeId !== undefined,
           strictReadOnly,
           defaultDestination,
           blobTransfer,

@@ -69,11 +69,11 @@ export function createPostgresAuditLog(connectionString: string): AuditLog {
         .q(`SELECT ${COLS} FROM audit_log WHERE tenant_id = $1 ORDER BY at DESC, id DESC LIMIT $2`, [tenant.id, MAX]);
       return rows.map(rowToEvent).reverse();
     },
-    async tail(tenant, { limit, scopeLabel, action, since, resourceContains }) {
+    async tail(tenant, { limit, scopeLabel, action, since, resourceContains, principalId }) {
       await Promise.allSettled(pendingWrites);
       if (Array.isArray(action) && action.length !== 1) {
         const batches = await Promise.all(
-          action.map((a) => log.tail(tenant, { limit, scopeLabel, action: a, since, resourceContains })),
+          action.map((a) => log.tail(tenant, { limit, scopeLabel, action: a, since, resourceContains, principalId })),
         );
         return batches
           .flat()
@@ -93,6 +93,10 @@ export function createPostgresAuditLog(connectionString: string): AuditLog {
       if (since !== undefined) {
         params.push(since);
         conds.push(`at >= $${params.length}`);
+      }
+      if (principalId !== undefined) {
+        params.push(principalId);
+        conds.push(`principal_id = $${params.length}`);
       }
       if (resourceContains !== undefined) {
         params.push(likeContains(resourceContains));

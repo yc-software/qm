@@ -16,6 +16,7 @@ import {
   listAdminSessions,
   listAdminShadowDeliveries,
   putAdminSessionPersona,
+  unlockSessions,
 } from "./admin/sessions.ts";
 import { downloadAdminFile, listAdminFiles, readAdminFile, uploadAdminFile } from "./admin/files.ts";
 import {
@@ -320,27 +321,24 @@ const routes: Route<ApiCtx>[] = [
       method: "GET",
       path: "/v1/admin/sessions",
       auth: "either",
-      admin: {
-        privateRead: "always",
-      },
+      admin: { privateRead: "always", unlock: true },
       handle: listAdminSessions,
     },
     {
       method: "GET",
       path: "/v1/admin/sessions/:id/llm",
       auth: "either",
-      admin: { privateRead: "always" },
+      admin: { privateRead: "always", unlock: true },
       handle: getAdminSessionLlm,
     },
     {
       method: "GET",
       path: "/v1/admin/sessions/:id",
       auth: "either",
-      admin: {
-        privateRead: "always",
-      },
+      admin: { privateRead: "always", unlock: true },
       handle: getAdminSession,
     },
+    { method: "POST", path: "/v1/admin/unlocks", auth: "either", handle: unlockSessions },
     {
       method: "PUT",
       path: "/v1/admin/sessions/:id/persona",
