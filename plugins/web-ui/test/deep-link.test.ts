@@ -1,6 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { deepLinkPath, fileLinkTarget, parseDeepLink, sessionLink, sessionLinkTarget } from "../src/deep-link.ts";
+import {
+  deepLinkPath,
+  fileLinkTarget,
+  hashTarget,
+  parseDeepLink,
+  sessionLink,
+  sessionLinkTarget,
+} from "../src/deep-link.ts";
 
 test("chats view with an active session is addressed by /s/<id>", () => {
   assert.equal(deepLinkPath("", "chats", "abc-123"), "/s/abc-123");
@@ -100,6 +107,12 @@ test("parseDeepLink still honors legacy ?view= links", () => {
 test("legacy connectors links resolve to the keychain view", () => {
   assert.deepEqual(parseDeepLink("", "/connectors", ""), { view: "keychain", session: null, item: null });
   assert.deepEqual(parseDeepLink("", "/", "?view=connectors"), { view: "keychain", session: null, item: null });
+});
+
+test("a keychain row is addressed by /keychain/<id> or #<id>", () => {
+  assert.deepEqual(parseDeepLink("", "/keychain/doordash", ""), { view: "keychain", session: null, item: "doordash" });
+  assert.equal(hashTarget("#cred%201"), "cred 1");
+  assert.equal(hashTarget(""), null);
 });
 
 test("a cron is addressed by /crons/<id>", () => {
