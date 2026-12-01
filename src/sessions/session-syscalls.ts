@@ -1207,7 +1207,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           const members = caller.conversation.publishMembers;
           if (caller.conversation.kind !== "dm" && !members?.length)
             throw new Error("search requires the complete principal set for a shared conversation");
-          const principals = [caller.actor, ...(members ?? caller.conversation.audience)];
+          const principals = [caller.actor, ...caller.conversation.audience, ...(members ?? [])];
           const destination = caller.origin?.kind === "automation" ? caller.origin.destination : undefined;
           if (
             caller.surfaceOrigin?.audience === "external" ||

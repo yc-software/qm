@@ -103,11 +103,13 @@ test("POST /v1/search derives principals from capability and shared scopes fail 
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const token = async (members?: any, dm?: { botActor?: true; internalAudience?: boolean; origin?: "cron" }) =>
-    mintCapabilityToken(
+  const token = async (members?: any, dm?: { botActor?: true; internalAudience?: boolean; audienceScopeId?: any }) => {
+    const scope = !members && dm ? scopeId("personal", principals[0]!.id) : scopeId("channel", "C1");
+    return mintCapabilityToken(
       {
         actorId: principals[0]!.id,
-        scopeId: !members && dm ? scopeId("personal", principals[0]!.id) : scopeId("channel", "C1"),
+        scopeId: scope,
+        audienceScopeId: scope,
         internalAudience: true,
         ...(members ? { members } : {}),
         ...dm,
@@ -115,6 +117,7 @@ test("POST /v1/search derives principals from capability and shared scopes fail 
       },
       secret,
     );
+  };
   const post = async (cap: string) =>
     fetch(`${base}/v1/search`, {
       method: "POST",
@@ -138,7 +141,7 @@ test("POST /v1/search derives principals from capability and shared scopes fail 
     for (const tok of [
       await token(principals, { internalAudience: false }),
       await token([principals[0]!, guest]),
-      await token(undefined, { origin: "cron" }),
+      await token(undefined, { audienceScopeId: undefined }),
     ]) {
       const denied = await post(tok);
       assert.deepEqual([denied.status, ((await denied.json()) as any).error], [403, "internal_audience_required"]);

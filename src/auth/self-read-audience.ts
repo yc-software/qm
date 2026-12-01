@@ -23,14 +23,5 @@ export function selfReadAudience(
 }
 
 export function internalDeliveryAudience(capability: CapabilityClaims): boolean {
-  if (capability.internalAudience !== true) return false;
-  if (capability.audienceScopeId !== undefined) return capability.audienceScopeId === capability.scopeId;
-  if (capability.origin !== undefined && capability.origin !== "conversation") return false;
-  if (
-    capability.destination &&
-    capability.destination.audienceScopeId !== capability.scopeId &&
-    !ownPrivateConversation(capability.actorId, capability.scopeId, capability.destination.audienceScopeId)
-  )
-    return false;
-  return true;
+  return capability.internalAudience === true && capability.audienceScopeId === capability.scopeId;
 }

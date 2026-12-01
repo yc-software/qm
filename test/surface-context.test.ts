@@ -28,6 +28,7 @@ describe("surface-context pulls", async () => {
       {
         actorId: "U1",
         scopeId: scopeId("channel", "C9"),
+        audienceScopeId: scopeId("channel", "C9"),
         destination: { type: "slack", target: "C9:1700.0001", audienceScopeId: scopeId("channel", "C9") },
         internalAudience: true,
         exp: Date.now() + CAPABILITY_TTL_MS,
@@ -422,7 +423,7 @@ describe("surface-context pulls", async () => {
       ["/v1/surface-file", { channel: "C-SECRET", ts: "1.0" }, extM, 403, aud],
       ["/v1/surface-context", {}, otherScope, 403, aud],
       ["/v1/surface-file", { ts: "1.0" }, noScope, 403, aud],
-      ["/v1/surface-context", { channel: "#eng" }, { origin: "cron" }, 403, aud],
+      ["/v1/surface-context", { channel: "#eng" }, { audienceScopeId: undefined }, 403, aud],
     ] as const) {
       const res = await post(p, b, { "x-agent-capability": await cap(overrides) });
       assert.deepEqual([res.status, ((await res.json()) as any).error], [status, err]);
