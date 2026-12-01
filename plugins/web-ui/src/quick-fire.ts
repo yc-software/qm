@@ -6,7 +6,7 @@ import { launchFrom, sentAt } from "./fire-and-forget";
 import { appState, can, freshThreadRef } from "./shell-state";
 
 const WIDTH = 560;
-const NOTE = "Runs without asking. You hear back only if it's blocked.";
+const NOTE = "Carry out a task to completion. You'll hear back only if truly blocked.";
 const MENUS = '.slash-popover, [role="menu"]';
 
 interface OpenPanel {
