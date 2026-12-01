@@ -7,6 +7,7 @@ import type { ClaimedRow } from "../tenants/claim.ts";
 import { NAME_INDEX } from "./page-views.ts";
 import { tenantAppHandle } from "../tenants/settings.ts";
 import { APP_HOSTS_KEY, appAddressTakenError, appHostLabel } from "../tenants/app-handle.ts";
+import { samePerson } from "../directory/person.ts";
 import {
   createDeployGitStore,
   type DeployGitBlobRef,
@@ -95,6 +96,8 @@ export interface PublishedApp {
   alwaysOn?: boolean;
   embedAncestors?: string[];
   connectors?: string[];
+  seed?: string;
+  seedHash?: string;
   public?: true;
   lastAccessAt?: number;
   appliedVersion?: number;
@@ -144,8 +147,12 @@ export interface DeployStore {
       name?: string;
       createdInScope?: ScopeId;
       alwaysOn?: boolean;
+      seed?: string;
+      seedHash?: string;
     } & VersionInput,
   ): Promise<PublishedApp>;
+  findSeeded(createdBy: string, seed: string): Promise<PublishedApp | null>;
+  setSeedHash(id: string, seedHash: string): Promise<void>;
   addVersion(id: string, input: VersionInput): Promise<AppVersion>;
   addVersionFromCommit(id: string, commit: string): Promise<AppVersion | null>;
   get(id: string): Promise<PublishedApp | null>;
@@ -310,6 +317,8 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
         ...(input.name ? { name: input.name } : {}),
         ...(input.createdInScope ? { createdInScope: input.createdInScope } : {}),
         ...(input.alwaysOn ? { alwaysOn: true } : {}),
+        ...(input.seed ? { seed: input.seed } : {}),
+        ...(input.seedHash ? { seedHash: input.seedHash } : {}),
         currentVersion: 1,
         status: "stopped",
         endpoint: null,
@@ -369,6 +378,11 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
         : ((await backingMap.all()).find((x) => x.name === name) ?? null);
       return d ? withAccess(d, await access.readOne(d.id)) : null;
     },
+    async findSeeded(createdBy, seed) {
+      const mine = await backingMap.select({ where: { field: "createdBy", anyOfFold: [createdBy] } });
+      const d = mine.find((x) => x.seed === seed && samePerson(x.createdBy, createdBy));
+      return d ? withAccess(d, await access.readOne(d.id)) : null;
+    },
     claimTenants() {
       return backingMap.claimTenants();
     },
@@ -411,6 +425,9 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
     },
     async setEmbedAncestors(id, embedAncestors) {
       await backingMap.merge(id, { embedAncestors } as Partial<PublishedApp>);
+    },
+    async setSeedHash(id, seedHash) {
+      await backingMap.merge(id, { seedHash });
     },
     async setConnectors(id, connectors) {
       await backingMap.merge(id, { connectors });

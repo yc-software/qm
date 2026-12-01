@@ -20,12 +20,12 @@ export function answerEmbedder(request: string, answer: () => void): void {
   });
 }
 
-export function tellEmbedderOfFinishedTools(): (work: WorkBlock) => void {
+export function afterFinishedTools(tell: () => void): (work: WorkBlock) => void {
   let toldThrough = 0;
   return (work) => {
     const finished = activityItems(work.activity).findLast((item) => item.kind === "ToolResult");
     if (!finished || finished.seq <= toldThrough) return;
     toldThrough = finished.seq;
-    tellEmbedder({ type: "qm:app-check" });
+    tell();
   };
 }

@@ -1,4 +1,5 @@
 import { swallowAs } from "../../chassis/src/errors.ts";
+import { fromAppOrigin } from "./app-page.ts";
 
 const MAX_ANNOTATION_TEXT = 20_000;
 const MAX_ANNOTATION_BYTES = 20 * 1024 * 1024;
@@ -27,13 +28,7 @@ export function watchAppAnnotations(
       (typeof data.annotationId !== "string" || !data.annotationId || data.annotationId.length > 256)
     )
       return;
-    let host: string;
-    try {
-      host = new URL(event.origin).hostname;
-    } catch {
-      return;
-    }
-    if (!host.startsWith(`${slug}.`)) return;
+    if (!fromAppOrigin(event.origin, slug)) return;
     const files = Array.isArray(data.files)
       ? data.files.filter(
           (f): f is File => f instanceof File && f.type === "image/png" && f.size <= MAX_ANNOTATION_BYTES,

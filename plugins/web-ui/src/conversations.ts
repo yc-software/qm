@@ -1,10 +1,18 @@
 import { createChatSurface } from "./chat";
 import { createComposerSurface, type ComposerOptions } from "./composer";
 import { densityTierFor, type DensityTier } from "./density";
-import { api, subscribeDeliveries } from "./core-bridge";
+import { reportHandledError } from "./browser-errors";
+import { api, fetchSessionRow, subscribeDeliveries } from "./core-bridge";
 import { handleDesktopSignal } from "./desktop-computer";
 import { applySessionState } from "./session-list";
-import { refreshOpenTrees, refreshSessions, refreshTreesFor, renderList, sessionsState } from "./sessions";
+import {
+  openSessionInto,
+  refreshOpenTrees,
+  refreshSessions,
+  refreshTreesFor,
+  renderList,
+  sessionsState,
+} from "./sessions";
 import { appState } from "./shell-state";
 import { clearTranscriptCache, refreshCachedTranscript } from "./transcript-cache";
 import { showReplyNotice } from "./notifications";
@@ -22,6 +30,50 @@ export function createConversation(host: ConvHost, composerOptions?: ComposerOpt
   conv.composer = ctx.composer;
   live.add(conv);
   return conv;
+}
+
+export function openThreadPane(
+  threadRef: string,
+  host: Pick<ConvHost, "container" | "visible" | "inbox" | "onState" | "onToolFinished">,
+  composerOptions?: ComposerOptions,
+  contextName: string | null = null,
+): Conversation {
+  const conv = createConversation(
+    {
+      pane: true,
+      ownsUrl: false,
+      outsideChats: true,
+      claimContainer: host.container,
+      density: () => "full",
+      onDensityChange: () => {},
+      ensureDeliveryStream,
+      ...host,
+    },
+    composerOptions,
+  );
+  const mount = async (): Promise<void> => {
+    const current = conv.mountLoadingPane();
+    try {
+      const session = await fetchSessionRow({ threadRef });
+      if (!live.has(conv) || !current()) return;
+      if (session) await openSessionInto(conv, session, undefined, undefined, false);
+      else conv.mountContinuable(threadRef, null, null, [], contextName);
+    } catch (cause) {
+      if (!live.has(conv) || !current()) return;
+      reportHandledError("web:thread_pane_open", cause);
+      conv.mountLoadError(() => void mount());
+    }
+  };
+  void mount();
+  return conv;
+}
+
+export function escapePane(event: KeyboardEvent, conv: Conversation | null, dismiss: () => void): void {
+  if (event.isComposing || event.key !== "Escape" || event.defaultPrevented) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (conv?.composer.closeMenus()) conv.drawActiveChat();
+  else dismiss();
 }
 
 export function disposeConversation(conv: Conversation): void {

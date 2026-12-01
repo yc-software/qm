@@ -2,6 +2,7 @@ import { shareButton } from "./share-dialog";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { AppWindow, Archive, Check, Copy, ExternalLink, Plus, RotateCcw, Trash2, X } from "lucide";
+import { isPinned, onPinsChange, pinButton, pinnedAppsEnabled, startAppDrag } from "./app-pins";
 import { api } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
 import { copyText, relTime } from "./ui";
@@ -32,7 +33,7 @@ import {
   type AppView,
 } from "./app-view";
 import { tip } from "./tooltip";
-import { listLayoutSelect, readListLayout, saveListLayout, type ListLayout } from "./list-layout";
+import { listLayoutToggle, readListLayout, saveListLayout, type ListLayout } from "./list-layout";
 import { deepLinkPath, UI_BASE } from "./deep-link";
 import { scopePerson } from "./scope-labels";
 
@@ -170,7 +171,11 @@ function appCard(d: AppView): TemplateResult {
   const running = d.status === "running";
   const thumb = html`<span class="app-card-thumb">${appThumb(d)}</span>`;
   return html`
-    <div class="file-card app-card ${d.status === "archived" ? "unavailable" : ""}">
+    <div
+      class="file-card app-card ${d.status === "archived" ? "unavailable" : ""}"
+      draggable=${pinnable(d) ? "true" : "false"}
+      @dragstart=${(event: DragEvent) => startAppDrag(event, { id: d.id, title: appTitle(d) })}
+    >
       ${
         running && d.webUrl
           ? html`<a
@@ -183,6 +188,7 @@ function appCard(d: AppView): TemplateResult {
             >`
           : thumb
       }
+      ${cardPin(d)}
       <div class="app-card-body">
         <span class="list-row-title" dir="auto" title=${appTitle(d)}>${appTitle(d)}</span>
         <div class="app-card-meta">
@@ -201,6 +207,18 @@ function appCard(d: AppView): TemplateResult {
   `;
 }
 
+function pinnable(d: AppView): boolean {
+  return pinnedAppsEnabled() && d.status !== "archived";
+}
+
+function cardPin(d: AppView): TemplateResult | typeof nothing {
+  return pinnable(d) || isPinned(d.id) ? pinButton(d.id, appTitle(d)) : nothing;
+}
+
+onPinsChange(() => {
+  if (!activeApp) drawAppsPage();
+});
+
 function appRow(d: AppView): TemplateResult {
   const running = d.status === "running";
   const title = html`
@@ -209,7 +227,11 @@ function appRow(d: AppView): TemplateResult {
     </span>
   `;
   return html`
-    <div class="list-row app-row ${d.status === "archived" ? "app-row-archived" : ""}">
+    <div
+      class="list-row app-row ${d.status === "archived" ? "app-row-archived" : ""}"
+      draggable=${pinnable(d) ? "true" : "false"}
+      @dragstart=${(event: DragEvent) => startAppDrag(event, { id: d.id, title: appTitle(d) })}
+    >
       ${
         running && d.webUrl
           ? html`<a
@@ -223,6 +245,7 @@ function appRow(d: AppView): TemplateResult {
           : html`<span class="app-row-main">${title}</span>`
       }
       <div class="app-row-actions" aria-label="App status and actions">
+        ${cardPin(d)}
         <span class="app-status ${statusClass(d)}"><span></span>${statusLabel(d)}</span>
         <button
           class="btn app-manage"
@@ -280,7 +303,7 @@ function drawAppsPage(): void {
       ${scopedViewTopbar("apps", drawAppsPage)}
       ${listPageTpl({
         title: "Apps",
-        controls: appList.length ? listLayoutSelect(appsLayout, setAppsLayout) : undefined,
+        controls: appList.length ? listLayoutToggle(appsLayout, setAppsLayout) : undefined,
         search: {
           value: appQuery,
           placeholder: "Search apps",
@@ -344,7 +367,7 @@ function drawAppDetail(d: AppView, loading = false): void {
               <h2 dir="auto">${appTitle(d)}</h2>
               <span class="app-status ${statusClass(d)}"><span></span>${statusLabel(d)}</span>
             </div>
-            <div class="app-detail-url">${d.webUrl ?? appSlug(d)}</div>
+            <div class="app-detail-url" title=${d.webUrl ?? appSlug(d)}>${d.webUrl ?? appSlug(d)}</div>
           </div>
           <div class="actions">
             ${running && d.webUrl ? html`<a class="btn primary" href=${d.webUrl} target="_blank" rel="noreferrer">Open app ${icon(ExternalLink, 14)}</a>` : nothing}
@@ -378,7 +401,7 @@ function drawAppDetail(d: AppView, loading = false): void {
                 </div>
                 <div class="app-setting-row">
                   <div><strong>App URL</strong><span>Changes the app URL. Existing links do not redirect.</span></div>
-                  ${editingSlug ? appEditForm(d, "name") : html`<div class="app-setting-value"><code>${d.webUrl ?? appSlug(d)}</code><button class="btn" type="button" @click=${() => startEditApp(d, "name")}>Change</button></div>`}
+                  ${editingSlug ? appEditForm(d, "name") : html`<div class="app-setting-value"><code title=${d.webUrl ?? appSlug(d)}>${d.webUrl ?? appSlug(d)}</code><button class="btn" type="button" @click=${() => startEditApp(d, "name")}>Change</button></div>`}
                 </div>
                 <div class="app-setting-row">
                   <div>
@@ -484,7 +507,9 @@ function cleanEmbedDraft(rows: readonly string[]): string[] {
 function embedAncestorsSummary(d: AppView): TemplateResult {
   const origins = d.embedAncestors ?? [];
   if (!origins.length) return html`<span class="app-embed-empty">Not embeddable</span>`;
-  return html`<span class="app-embed-origins">${origins.map((origin) => html`<code>${origin}</code>`)}</span>`;
+  return html`<span class="app-embed-origins"
+    >${origins.map((origin) => html`<code title=${origin}>${origin}</code>`)}</span
+  >`;
 }
 
 function appEditForm(d: AppView, field: AppEditField): TemplateResult {

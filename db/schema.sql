@@ -74,6 +74,16 @@ CREATE FUNCTION public.claim_ambient_cursors_tenants() RETURNS TABLE(tenant_id u
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'ambient_cursors'::text FROM ambient_cursors WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
+CREATE FUNCTION public.claim_app_pins() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT tenant_id, id FROM app_pins WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) ORDER BY tenant_id, id $$;
+
+CREATE FUNCTION public.claim_app_pins_tenants() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT DISTINCT tenant_id, 'app_pins'::text FROM app_pins WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
+
 CREATE FUNCTION public.claim_approval_grant_modes() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -1999,6 +2009,12 @@ CREATE SEQUENCE public.app_page_views_id_seq
 
 ALTER SEQUENCE public.app_page_views_id_seq OWNED BY public.app_page_views.id;
 
+CREATE TABLE public.app_pins (
+    id text NOT NULL,
+    json jsonb NOT NULL,
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+);
+
 CREATE TABLE public.approval_grant_modes (
     id text NOT NULL,
     json jsonb NOT NULL,
@@ -3467,6 +3483,9 @@ ALTER TABLE ONLY public.app_hosts
 ALTER TABLE ONLY public.app_page_views
     ADD CONSTRAINT app_page_views_pkey PRIMARY KEY (tenant_id, id);
 
+ALTER TABLE ONLY public.app_pins
+    ADD CONSTRAINT app_pins_pkey PRIMARY KEY (tenant_id, id);
+
 ALTER TABLE ONLY public.approval_grant_modes
     ADD CONSTRAINT approval_grant_modes_pkey PRIMARY KEY (tenant_id, id);
 
@@ -4337,6 +4356,9 @@ ALTER TABLE ONLY public.app_page_views
 ALTER TABLE ONLY public.app_page_views
     ADD CONSTRAINT app_page_views_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
+ALTER TABLE ONLY public.app_pins
+    ADD CONSTRAINT app_pins_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
 ALTER TABLE ONLY public.approval_grant_modes
     ADD CONSTRAINT approval_grant_modes_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
@@ -4837,6 +4859,8 @@ ALTER TABLE public.app_hosts ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.app_page_views ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.app_pins ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.approval_grant_modes ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.approval_grants ENABLE ROW LEVEL SECURITY;
@@ -5128,6 +5152,8 @@ CREATE POLICY tenant_isolation ON public.ambient_cursors USING ((tenant_id = pub
 CREATE POLICY tenant_isolation ON public.ambient_judgments USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.app_page_views USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
+CREATE POLICY tenant_isolation ON public.app_pins USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.approval_grant_modes USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
@@ -5439,3 +5465,4 @@ REVOKE ALL ON FUNCTION public.qm_self_serve_tenant(issuer text, org text, brand 
 
 INSERT INTO public.tenants DEFAULT VALUES;
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0001-mark-earlier-links', 'a6a108bdf7d224393a5fa175ff5416e14e22303e3d76503d8559ac96f145425f');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0002-app-pins', 'ad02acf9be149621f4205af894072d9d616fc41aa8cc3095e8984ffab784134a');
