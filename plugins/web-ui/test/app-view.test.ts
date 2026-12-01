@@ -239,6 +239,23 @@ test("sorting supports newest, name, and status without changing the filtered se
   );
 });
 
+test("pinned apps sort first, in pin order, ahead of any other sort", () => {
+  const publishedApps = [
+    publishedApp({ id: "new", displayName: "Newest", versions: [{ version: 1, createdAt: 300 }] }),
+    publishedApp({ id: "mid", displayName: "Middle", versions: [{ version: 1, createdAt: 200 }] }),
+    publishedApp({ id: "old", displayName: "Oldest", versions: [{ version: 1, createdAt: 100 }] }),
+  ];
+  const options = { tab: "yours" as const, scope: null, query: "", viewer: BLAIR, pinned: ["old", "mid", "gone"] };
+  assert.deepEqual(
+    filterApps(publishedApps, { ...options, sort: "newest" }).map((d) => d.id),
+    ["old", "mid", "new"],
+  );
+  assert.deepEqual(
+    filterApps(publishedApps, { ...options, query: "e", pinned: ["mid"] }).map((d) => d.id),
+    ["mid", "new", "old"],
+  );
+});
+
 test("delayed app actions re-check the active detail on resolve and reject", async () => {
   for (const action of ["edit", "archive", "restore"]) {
     for (const outcome of ["resolve", "reject"] as const) {

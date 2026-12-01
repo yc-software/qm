@@ -53,6 +53,7 @@ export interface AdminAccess {
   agent?: "anyone" | { portalOnly: string };
   privateRead?: "always" | "unless-org-scope";
   owner?: true;
+  unlock?: true;
 }
 
 export type Route<C extends BaseCtx = ApiCtx> = {

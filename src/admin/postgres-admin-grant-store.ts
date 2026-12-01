@@ -1,12 +1,12 @@
 import { createPgPool } from "../persistence/pg-pool.ts";
 import type { ScopeId } from "../types.ts";
-import type { AdminGrant, AdminGrantPersistence, AdminRole } from "./admin-grant-store.ts";
+import type { AdminGrant, AdminGrantPersistence, GrantRole } from "./admin-grant-store.ts";
 
 function rowToGrant(r: Record<string, unknown>): AdminGrant {
   return {
     principalId: r.principal_id as string,
     scopeId: r.scope_id as ScopeId,
-    role: r.role as AdminRole,
+    role: r.role as GrantRole,
     grantedBy: (r.granted_by as string | null) ?? undefined,
     createdAt: r.created_at == null ? undefined : Number(r.created_at),
   };
