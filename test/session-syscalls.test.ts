@@ -74,7 +74,7 @@ async function rig(opts?: {
   const mailbox = createSessionMailbox(testMap<SessionMessage>(["recipientId", "wake"]));
   const advisoryLock = testAdvisoryLock();
   const steerRun: SessionSyscallDeps["steerRun"] = async (run, signal) => ({
-    sent: await signals.send(run.id, signal),
+    sent: Boolean(await signals.send(run.id, signal)),
   });
   const factory = createSessionSyscalls({
     mailbox,
@@ -354,7 +354,7 @@ test("a message whose running turn ended before the steer landed is replayed as 
     ...r,
     steerRun: async (run, signal) => {
       steers.push([run.id, signal]);
-      return { sent: true, terminal: true, drained: true, replayRunId: "replayed-run" };
+      return { sent: true, terminal: true, outcome: "replayed", replayRunId: "replayed-run" };
     },
     maxAttempts: 3,
   }).forTurn({ session: r.room, scopeId: scope, request: { surface: "slack", conversation, actor } });
@@ -366,7 +366,7 @@ test("a message whose running turn ended before the steer landed is replayed as 
   );
   const refusing = createSessionSyscalls({
     ...r,
-    steerRun: async () => ({ sent: true, terminal: true, drained: true }),
+    steerRun: async () => ({ sent: true, terminal: true, outcome: "refused" }),
     maxAttempts: 3,
   }).forTurn({ session: r.room, scopeId: scope, request: { surface: "slack", conversation, actor } });
   const refused = await refusing.write({ target: target.session.id, wake: true, text: "keep going" });
@@ -3483,7 +3483,7 @@ test("stopping a session tree tells its root who stopped it and its descendants 
       signals: {
         send: async (runId: string, signal: unknown) => {
           sent.push({ runId, signal });
-          return true;
+          return String(sent.length);
         },
       },
     },

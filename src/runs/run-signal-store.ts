@@ -1,4 +1,4 @@
-import type { ClientToolResult, StopScope, TurnRequest } from "../types.ts";
+import type { ClientToolResult, StopScope, TurnRequest, TurnResult } from "../types.ts";
 import { swallowAs } from "../util/errors.ts";
 import type { ClaimedRow } from "../tenants/claim.ts";
 
@@ -17,11 +17,24 @@ export interface RunSignal {
   scope?: StopScope;
 }
 
+export type SignalReplayOutcome =
+  { kind: "replayed"; runId?: string } | { kind: "result"; result: TurnResult } | { kind: "dropped" };
+
+export type SignalLookupRef = { id: string } | { dedupeKey: string };
+
+export type SignalOutcome =
+  | { id: string; status: "pending" }
+  | { id: string; status: "consumed" }
+  | { id: string; status: "replayed"; runId?: string }
+  | { id: string; status: "result"; result: TurnResult }
+  | { id: string; status: "dropped" };
+
 export interface RunSignalStore {
-  send(runId: string, signal: RunSignal): Promise<boolean>;
+  send(runId: string, signal: RunSignal): Promise<string | undefined>;
   runForDedupeKey(dedupeKey: string): Promise<string | undefined>;
   pending(runId: string): Promise<Array<{ id: string; signal: RunSignal }>>;
-  acknowledge(runId: string, id: string): Promise<void>;
+  acknowledge(runId: string, id: string, replayOutcome?: SignalReplayOutcome): Promise<void>;
+  outcome(runId: string, ref: SignalLookupRef): Promise<SignalOutcome | undefined>;
   steerAuthors(runId: string): Promise<string[]>;
   pendingRuns(): Promise<ClaimedRow[]>;
   prune(olderThanMs: number): Promise<void>;

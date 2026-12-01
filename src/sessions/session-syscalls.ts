@@ -377,7 +377,12 @@ export interface SessionSyscallDeps {
   steerRun(
     run: Run,
     signal: RunSignal,
-  ): Promise<{ sent: boolean; terminal?: boolean; drained?: boolean; replayRunId?: string }>;
+  ): Promise<{
+    sent: boolean;
+    terminal?: boolean;
+    outcome?: "consumed" | "replayed" | "refused" | "pending";
+    replayRunId?: string;
+  }>;
   maxAttempts: number;
   advisoryLock: AdvisoryLock;
   prepareRequest?: (request: OrchestratorInput) => Promise<OrchestratorInput>;
@@ -670,8 +675,8 @@ async function steerRunningTurn(
     request: { ...replayableRequest(request), spawned: true },
     ...(message.dedupKey ? { dedupeKey: message.dedupKey } : {}),
   });
-  if (!steered.terminal) return "steered";
-  return steered.drained && !steered.replayRunId ? "refused" : "replayed";
+  if (!steered.terminal || steered.outcome === "consumed") return "steered";
+  return steered.outcome === "replayed" ? "replayed" : "refused";
 }
 
 export async function stopSessionTree(

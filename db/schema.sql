@@ -3013,7 +3013,8 @@ CREATE TABLE public.run_signals (
     created_at bigint NOT NULL,
     consumed_at bigint,
     dedupe_key text,
-    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    replay_outcome jsonb
 );
 
 CREATE SEQUENCE public.run_signals_id_seq
@@ -5474,3 +5475,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0002-a
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0003-fire-and-forget-sessions', 'a1984bed5933b7949874a437197a897f0116d754e5d555987cd78040e072fe24');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0004-own-chats-by-user-activity', 'd5fab192c10d7cc036ee7d554fc377e71af0c02e57fd6664d9e9b7c5dd901e0b');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0005-participants-pinned-or-archived', 'ca0fd49fe2102bba61255c784738e75df10c4de5860cdc7d7db774a21272d47e');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0006-run-signal-replay-outcome', '5d1b2e5b746340169af76adb0189b25d40f137792580d23b016ae8f7241634ba');

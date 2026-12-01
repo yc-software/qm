@@ -27,6 +27,7 @@ import {
 } from "../wake/route-incoming.ts";
 import type { OrchestratorInput } from "../core/orchestrator.ts";
 import { replayableRequest } from "../core/orchestrator/turn-helpers.ts";
+import { rosterChanged } from "../core/orchestrator/admit.ts";
 import { desktopClientForTurn, isPersonAuthored, isSessionTurn, spokenByPerson } from "../core/turn-origin.ts";
 import { isTerminal, leaseLapsed } from "../runs/run-store.ts";
 import type { SessionStateEvent } from "../runs/session-state-bus.ts";
@@ -80,15 +81,11 @@ export function createTurnMethods(
     pendingApprovalResultForThread,
     viewerMayUseRun,
     sessionForViewer,
+    resolveSteeredSignal,
     replayOrphanedRunSignals,
     steerRun,
   } = h;
   const { shouldRouteToSpine, markTriggerHandled, addressedWakeText } = ambient;
-  const PROJECT_VERSION_CHANGED: TurnResult = {
-    status: "refused",
-    refusalKind: "project_version_changed",
-    reason: "project membership changed; retry from the current project",
-  };
   async function viewerSteerRequest(run: Run, viewer: string, text: string): Promise<TurnRequest> {
     const displayName = (await deps.directory.get(viewer).catch(swallowAs("signal: steer author display name", null)))
       ?.displayName;
@@ -249,8 +246,9 @@ export function createTurnMethods(
         )
           return null;
         const dedupeKey = `approval:${decision.requestId}:${record.createdAt ?? 0}:${decision.approved}:${live.id}`;
+        let signalId: string | undefined;
         const routedRunId = await withCurrentProjectRoster(async () => {
-          await deps.signals!.send(live.id, {
+          signalId = await deps.signals!.send(live.id, {
             kind: "steer",
             text: APPROVAL_DECISION_SIGNAL_TEXT,
             ts: dedupeKey,
@@ -259,13 +257,16 @@ export function createTurnMethods(
           });
           return live.id;
         });
-        if (!routedRunId) return PROJECT_VERSION_CHANGED;
-        const after = await deps.runs.get(live.id);
-        if (after && !isTerminal(after.status)) return { status: "queued", runId: live.id, steered: true };
-        const own = (await replayOrphanedRunSignals(live.id)).find((d) => d.signal.dedupeKey === dedupeKey);
-        if (own?.replayRunId) return { status: "queued", runId: own.replayRunId };
-        if (own?.result && own.result.status !== "queued") return own.result;
-        return { status: "queued", runId: live.id, steered: true };
+        if (!routedRunId) return rosterChanged();
+        const resolved = await resolveSteeredSignal(live.id, signalId ? { id: signalId } : { dedupeKey });
+        if (!resolved.terminal) return { status: "queued", runId: live.id, steered: true };
+        if (resolved.error) throw resolved.error;
+        if (resolved.outcome?.status === "consumed") return { status: "queued", runId: live.id, steered: true };
+        if (resolved.outcome?.status === "replayed")
+          return { status: "queued", runId: resolved.outcome.runId ?? live.id };
+        if (resolved.outcome?.status === "result") return resolved.outcome.result;
+        if (resolved.outcome?.status === "dropped") return { status: "refused", reason: "target run already ended" };
+        return resolved.deferred ?? rosterChanged();
       }
 
       const approvedRequest = req.approval ? (await deps.approvals?.get(req.approval.requestId))?.request : undefined;
@@ -504,7 +505,7 @@ export function createTurnMethods(
                 any = (await stopRun(run, true, incoming.bot)) || any;
             return any;
           });
-          if (stopped === null) return PROJECT_VERSION_CHANGED;
+          if (stopped === null) return rosterChanged();
           if (!stopped)
             console.error(
               `[turn] stop in ${conversation.threadRef} found no live ${incoming.bot ? "bot " : ""}work to stop`,
@@ -519,30 +520,36 @@ export function createTurnMethods(
             (origin.kind === "human" ? (origin.messageTs ?? origin.entryTs) : undefined) ??
             (origin.kind === "ambient" ? origin.entryTs : undefined) ??
             freshSteerTs();
-          let sent = false;
+          let signalId: string | undefined;
+          const steerDedupeKey = redeliveryKey ?? dedupKey;
           const routedRunId = await withCurrentProjectRoster(async () => {
             if (route.kind === "steer") {
-              sent = await deps.signals!.send(target.id, {
+              signalId = await deps.signals!.send(target.id, {
                 kind: "steer",
                 ...(req.text ? { text: req.text } : {}),
                 ts: steerTs,
                 request: { ...req, origin },
-                ...((redeliveryKey ?? dedupKey) ? { dedupeKey: redeliveryKey ?? dedupKey } : {}),
+                ...(steerDedupeKey ? { dedupeKey: steerDedupeKey } : {}),
               });
             }
             return target.id;
           });
-          if (!routedRunId) return PROJECT_VERSION_CHANGED;
-          let replayed: { replayRunId?: string; result?: TurnResult } | undefined;
-          if (sent) {
-            const after = await deps.runs.get(target.id);
-            if (!after || isTerminal(after.status)) {
-              replayed = (await replayOrphanedRunSignals(target.id)).find((drained) => drained.signal.ts === steerTs);
+          if (!routedRunId) return rosterChanged();
+          if (route.kind === "steer" && (signalId || steerDedupeKey)) {
+            const signalRef = signalId ? { id: signalId } : { dedupeKey: steerDedupeKey! };
+            const resolved = await resolveSteeredSignal(target.id, signalRef);
+            if (resolved.terminal) {
+              if (resolved.error) throw resolved.error;
+              if (resolved.outcome?.status === "replayed" && resolved.outcome.runId)
+                return req.async
+                  ? { status: "queued", runId: resolved.outcome.runId }
+                  : awaitRun(resolved.outcome.runId);
+              if (resolved.outcome?.status === "result") return resolved.outcome.result;
+              if (resolved.outcome?.status === "dropped")
+                return { status: "refused", reason: "target run already ended" };
+              if (resolved.outcome?.status !== "consumed") return resolved.deferred ?? rosterChanged();
             }
           }
-          if (replayed?.replayRunId)
-            return req.async ? { status: "queued", runId: replayed.replayRunId } : awaitRun(replayed.replayRunId);
-          if (replayed?.result && replayed.result.status !== "queued") return replayed.result;
           if (!req.async) return awaitRun(routedRunId);
           const joined = live.turn.kind === "run" && live.turn.handlesThisMessage;
           return {
@@ -580,7 +587,7 @@ export function createTurnMethods(
           );
         return queued;
       });
-      if (!enqueued) return PROJECT_VERSION_CHANGED;
+      if (!enqueued) return rosterChanged();
       const { run, deduped } = enqueued;
       if (deduped && redeliveryKey && run.dedupKey === redeliveryKey) return { status: "silent" };
       if (spineRouted && !deduped) markTriggerHandled(input as OrchestratorInput);
@@ -875,13 +882,15 @@ export function createTurnMethods(
         const queued = await deps.runs.get(signal.queuedRunId);
         return { accepted: false, reason: queued?.status === "pending" ? "queued_changed" : "queued_started" };
       }
-      if (!steered.terminal) return { accepted: true };
-      if (steered.drained && !steered.replayRunId) return { accepted: false, reason: "terminal" };
-      return { accepted: false, reason: "terminal", replayed: true };
+      if (!steered.terminal || steered.outcome === "consumed") return { accepted: true };
+      if (steered.outcome === "replayed") return { accepted: false, reason: "terminal", replayed: true };
+      return { accepted: false, reason: "terminal" };
     },
 
-    replayOrphanedRunSignals(runId) {
-      return replayOrphanedRunSignals(runId).then(() => undefined);
+    async replayOrphanedRunSignals(runId) {
+      const { errors } = await replayOrphanedRunSignals(runId);
+      const first = errors.values().next();
+      if (!first.done) throw first.value;
     },
 
     steerRun(run, signal) {

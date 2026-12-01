@@ -478,9 +478,26 @@ test("store: a dedupe key collapses a redelivered steer to one row", async () =>
   const store = signalStore();
   const key = `slack:B:C1:${Date.now()}:steer`;
   try {
-    assert.equal(await store.send("r-dedupe", { kind: "steer", text: "go", dedupeKey: key }), true);
-    assert.equal(await store.send("r-dedupe", { kind: "steer", text: "go", dedupeKey: key }), false);
-    assert.equal((await takeSignals(store, "r-dedupe")).length, 1);
+    const id = await store.send("r-dedupe", { kind: "steer", text: "go", dedupeKey: key });
+    assert.ok(id);
+    assert.equal(await store.send("r-dedupe", { kind: "steer", text: "go", dedupeKey: key }), undefined);
+    assert.deepEqual(await store.outcome("r-dedupe", { id }), { id, status: "pending" });
+    await store.acknowledge("r-dedupe", id, { kind: "replayed", runId: "r-next" });
+    assert.deepEqual(await store.outcome("r-dedupe", { dedupeKey: key }), { id, status: "replayed", runId: "r-next" });
+    const liveId = await store.send("r-dedupe", { kind: "steer", text: "live" });
+    await store.acknowledge("r-dedupe", liveId!);
+    assert.deepEqual(await store.outcome("r-dedupe", { id: liveId! }), { id: liveId!, status: "consumed" });
+    const refId = await store.send("r-dedupe", { kind: "steer", text: "nope" });
+    await store.acknowledge("r-dedupe", refId!, { kind: "result", result: { status: "refused", reason: "denied" } });
+    assert.deepEqual(await store.outcome("r-dedupe", { id: refId! }), {
+      id: refId!,
+      status: "result",
+      result: { status: "refused", reason: "denied" },
+    });
+    const dropId = await store.send("r-dedupe", { kind: "abort" });
+    await store.acknowledge("r-dedupe", dropId!, { kind: "dropped" });
+    assert.deepEqual(await store.outcome("r-dedupe", { id: dropId! }), { id: dropId!, status: "dropped" });
+    assert.equal((await takeSignals(store, "r-dedupe")).length, 0);
   } finally {
     await store.close?.();
   }
@@ -685,8 +702,8 @@ test("a client_result dedupe key lets each call be answered at most once", async
   const store = signalStore();
   const answer = (content: string) =>
     store.send("r1", { kind: "client_result", callId: "c1", result: { content }, dedupeKey: "client:r1:c1" });
-  assert.equal(await answer("first"), true);
-  assert.equal(await answer("second"), false);
+  assert.ok(await answer("first"));
+  assert.equal(await answer("second"), undefined);
   assert.deepEqual(await waitForClientResult(store, "r1", "c1", { timeoutMs: 1_000 }), { content: "first" });
 });
 
@@ -724,8 +741,8 @@ test("store: a client_result round-trips, dedupes, and wakes a waiter", async ()
     await sleep(200);
     const send = () =>
       store.send(runId, { kind: "client_result", callId: "c1", result, dedupeKey: `client:${runId}:c1` });
-    assert.equal(await send(), true);
-    assert.equal(await send(), false, "the second answer to the same call is dropped");
+    assert.ok(await send());
+    assert.equal(await send(), undefined, "the second answer to the same call is dropped");
     assert.deepEqual(await waiting, result);
     assert.deepEqual(await store.pending(runId), [], "the waiter acknowledged the answer");
   } finally {

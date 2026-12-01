@@ -17,7 +17,7 @@ import { orgId as orgIdOf } from "../config.ts";
 import { isManageableCreationScope, parseScopeId, scopeId, personalScope } from "../types.ts";
 import { type ListOwnedOptions } from "../files/file-artifact-store.ts";
 import { isTerminal, RUN_WAIT_FALLBACK_MS, type Run, type SessionWatch } from "../runs/run-store.ts";
-import type { RunSignal } from "../runs/run-signal-store.ts";
+import type { RunSignal, SignalLookupRef, SignalOutcome, SignalReplayOutcome } from "../runs/run-signal-store.ts";
 import { deployRef, encodeRef, parseRef, skillRef } from "../acl/resource-ref.ts";
 import type { Skill } from "../skills/skill-store.ts";
 import type { CapabilityClaims, ScopeAuthorizationClaims } from "../auth/capability-token.ts";
@@ -35,7 +35,7 @@ import { samePerson } from "../directory/person.ts";
 import type { DirectoryMember } from "../directory/directory-store.ts";
 import { actorAssertionActive } from "../identity/identity-service.ts";
 import type { PublishedApp } from "../deploy/deploy-store.ts";
-import { reportFailureAs, swallow, swallowAs } from "../util/errors.ts";
+import { errMessage, reportFailureAs, swallow, swallowAs } from "../util/errors.ts";
 import { adminSessionUrl } from "../util/admin-links.ts";
 import { sessionTurnOrigin } from "../core/turn-origin.ts";
 import { loadsScopeContext } from "../resolution/context-filter.ts";
@@ -821,117 +821,164 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     }
   }
 
+  async function resolveSteeredSignal(
+    runId: string,
+    ref: SignalLookupRef,
+  ): Promise<
+    { terminal: false } | { terminal: true; outcome?: SignalOutcome; deferred?: TurnResult; error?: unknown }
+  > {
+    const after = await deps.runs.get(runId);
+    if (after && !isTerminal(after.status)) return { terminal: false };
+    const { deferred, errors } = await replayOrphanedRunSignals(runId);
+    const outcome = await deps.signals!.outcome(runId, ref);
+    const id = outcome?.id ?? ("id" in ref ? ref.id : undefined);
+    return {
+      terminal: true,
+      ...(outcome ? { outcome } : {}),
+      ...(id && deferred.has(id) ? { deferred: deferred.get(id) } : {}),
+      ...(id && errors.has(id) ? { error: errors.get(id) } : {}),
+    };
+  }
   async function steerRun(
     run: Run,
     signal: RunSignal,
     queuedRunId?: string,
-  ): Promise<{ sent: boolean; terminal?: boolean; drained?: boolean; replayRunId?: string }> {
-    const sent = queuedRunId
+  ): Promise<{
+    sent: boolean;
+    terminal?: boolean;
+    outcome?: "consumed" | "replayed" | "refused" | "pending";
+    replayRunId?: string;
+  }> {
+    const signalId = queuedRunId
       ? await deps.runs.steerQueued(queuedRunId, run.id, signal, deps.signals!)
       : await deps.signals!.send(run.id, signal);
-    if (!sent) return { sent };
-    const after = await deps.runs.get(run.id);
-    if (after && !isTerminal(after.status)) return { sent };
-    const own = (await replayOrphanedRunSignals(run.id)).find((drained) => drained.signal.ts === signal.ts);
-    return {
-      sent,
-      terminal: true,
-      drained: Boolean(own),
-      ...(own?.replayRunId ? { replayRunId: own.replayRunId } : {}),
-    };
+    if (!signalId) return { sent: false };
+    const resolved = await resolveSteeredSignal(run.id, { id: signalId });
+    if (!resolved.terminal) return { sent: true };
+    if (resolved.error) throw resolved.error;
+    const outcome = resolved.outcome;
+    if (outcome?.status === "consumed") return { sent: true, terminal: true, outcome: "consumed" };
+    if (outcome?.status === "replayed")
+      return {
+        sent: true,
+        terminal: true,
+        outcome: "replayed",
+        ...(outcome.runId ? { replayRunId: outcome.runId } : {}),
+      };
+    if (outcome?.status === "pending") return { sent: true, terminal: true, outcome: "pending" };
+    return { sent: true, terminal: true, outcome: "refused" };
   }
   async function replayOrphanedRunSignals(
     runId: string,
-  ): Promise<Array<{ signal: RunSignal; replayRunId?: string; result?: TurnResult }>> {
-    if (!deps.signals) return [];
+  ): Promise<{ deferred: Map<string, TurnResult>; errors: Map<string, unknown> }> {
+    const empty = { deferred: new Map<string, TurnResult>(), errors: new Map<string, unknown>() };
+    if (!deps.signals) return empty;
     const signals = deps.signals;
-    if ((await signals.pending(runId)).length === 0) return [];
+    if ((await signals.pending(runId)).length === 0) return empty;
     return deps.advisoryLock.withLock(`run-signal-replay:${runId}`, async () => {
-      const drained: Array<{ signal: RunSignal; replayRunId?: string; result?: TurnResult }> = [];
+      const deferred = new Map<string, TurnResult>();
+      const errors = new Map<string, unknown>();
       const pending = await signals.pending(runId);
-      if (pending.length === 0) return drained;
+      if (pending.length === 0) return { deferred, errors };
       const completed = await deps.runs.get(runId);
       for (const { id, signal } of pending) {
-        if (
-          signal.kind === "abort" ||
-          signal.kind === "client_result" ||
-          (!signal.text?.trim() && !signal.request?.attachments?.length && !signal.request?.approval)
-        ) {
-          await signals.acknowledge(runId, id);
-          continue;
-        }
-        const dedupKey = `signal-replay:${runId}:${id}`;
-        let replayRunId: string | undefined;
-        let result: TurnResult | undefined;
-        if (signal.request) {
-          const {
-            approval,
-            redeliveryKey: _redeliveryKey,
-            clientTools: _clientTools,
-            desktopClientId: _desktopClientId,
-            ...base
-          } = signal.request;
-          const prior = completed?.request;
-          const turnRequest = approval
-            ? { ...base, approval, async: true }
-            : {
-                ...base,
-                ...(base.model === undefined && prior?.model !== undefined ? { model: prior.model } : {}),
-                ...(base.thinkingLevel === undefined && prior?.thinkingLevel !== undefined
-                  ? { thinkingLevel: prior.thinkingLevel }
-                  : {}),
-                ...(base.fastMode === undefined && prior?.fastMode !== undefined ? { fastMode: prior.fastMode } : {}),
-                ...(base.timezone === undefined && prior?.timezone !== undefined ? { timezone: prior.timezone } : {}),
-                async: true,
-                idempotencyKey: dedupKey,
-              };
-          const replayed = await app.turn(turnRequest, { signalDedupKey: dedupKey });
+        try {
           if (
-            replayed.refusalKind === "project_version_changed" ||
-            (!approval && replayed.status === "pending_approval")
-          )
+            signal.kind === "abort" ||
+            signal.kind === "client_result" ||
+            (!signal.text?.trim() && !signal.request?.attachments?.length && !signal.request?.approval)
+          ) {
+            await signals.acknowledge(runId, id, { kind: "dropped" });
             continue;
-          result = replayed;
-          replayRunId = replayed.runId;
-          if (!replayRunId && replayed.status !== "queued") {
-            console.warn(
-              `[signals] orphaned ${signal.kind} for run ${runId} not replayed (${replayed.status}): ${replayed.reason ?? ""}`,
-            );
           }
-        } else if (completed && signal.text?.trim()) {
-          const {
-            approval: _approval,
-            attachments: _attachments,
-            displayText: _display,
-            clientTools: _clientTools,
-            desktopClientId: _desktopClientId,
-            ...request
-          } = completed.request;
-          const { run } = await deps.runs.enqueue({
-            sessionId: completed.sessionId,
-            request: {
-              ...request,
-              text: signal.text,
-              ...(isSubagentThreadRef(completed.sessionId)
-                ? {
-                    origin: sessionTurnOrigin(
-                      completed.request.origin?.kind === "automation" ? completed.request.origin : undefined,
-                      signal.text,
-                    ),
-                  }
-                : {}),
-            },
-            dedupKey,
-            maxAttempts: deps.maxAttempts,
-          });
-          replayRunId = run.id;
-        } else {
-          console.warn(`[signals] orphaned requestless ${signal.kind} for missing run ${runId} dropped`);
+          const dedupKey = `signal-replay:${runId}:${id}`;
+          let outcome: SignalReplayOutcome;
+          if (signal.request) {
+            const {
+              approval,
+              redeliveryKey: _redeliveryKey,
+              clientTools: _clientTools,
+              desktopClientId: _desktopClientId,
+              ...base
+            } = signal.request;
+            const prior = completed?.request;
+            const turnRequest = approval
+              ? { ...base, approval, async: true }
+              : {
+                  ...base,
+                  ...(base.model === undefined && prior?.model !== undefined ? { model: prior.model } : {}),
+                  ...(base.thinkingLevel === undefined && prior?.thinkingLevel !== undefined
+                    ? { thinkingLevel: prior.thinkingLevel }
+                    : {}),
+                  ...(base.fastMode === undefined && prior?.fastMode !== undefined ? { fastMode: prior.fastMode } : {}),
+                  ...(base.timezone === undefined && prior?.timezone !== undefined ? { timezone: prior.timezone } : {}),
+                  async: true,
+                  idempotencyKey: dedupKey,
+                };
+            let replayed = await app.turn(turnRequest, { signalDedupKey: dedupKey });
+            if (replayed.refusalKind === "project_version_changed") {
+              replayed = await app.turn(turnRequest, { signalDedupKey: dedupKey });
+              if (replayed.refusalKind === "project_version_changed") {
+                console.warn(
+                  `[signals] orphaned ${signal.kind} ${id} for run ${runId} deferred (project_version_changed)`,
+                );
+                deferred.set(id, replayed);
+                break;
+              }
+            }
+            if (!approval && replayed.status === "pending_approval") {
+              console.warn(`[signals] orphaned ${signal.kind} ${id} for run ${runId} deferred (pending_approval)`);
+              deferred.set(id, replayed);
+              continue;
+            }
+            if (replayed.status === "queued") {
+              outcome = { kind: "replayed", ...(replayed.runId ? { runId: replayed.runId } : {}) };
+            } else {
+              outcome = { kind: "result", result: replayed };
+              console.warn(
+                `[signals] orphaned ${signal.kind} for run ${runId} not replayed (${replayed.status}): ${replayed.reason ?? ""}`,
+              );
+            }
+          } else if (completed && signal.text?.trim()) {
+            const {
+              approval: _approval,
+              attachments: _attachments,
+              displayText: _display,
+              clientTools: _clientTools,
+              desktopClientId: _desktopClientId,
+              ...request
+            } = completed.request;
+            const { run } = await deps.runs.enqueue({
+              sessionId: completed.sessionId,
+              request: {
+                ...request,
+                text: signal.text,
+                ...(isSubagentThreadRef(completed.sessionId)
+                  ? {
+                      origin: sessionTurnOrigin(
+                        completed.request.origin?.kind === "automation" ? completed.request.origin : undefined,
+                        signal.text,
+                      ),
+                    }
+                  : {}),
+              },
+              dedupKey,
+              maxAttempts: deps.maxAttempts,
+            });
+            outcome = { kind: "replayed", runId: run.id };
+          } else {
+            console.warn(
+              `[signals] orphaned requestless ${signal.kind} for missing run ${runId} dropped: ${signal.text?.slice(0, 120) ?? ""}`,
+            );
+            outcome = { kind: "dropped" };
+          }
+          await signals.acknowledge(runId, id, outcome);
+        } catch (error) {
+          errors.set(id, error);
+          console.warn(`[signals] orphaned ${signal.kind} ${id} for run ${runId} replay failed: ${errMessage(error)}`);
         }
-        await signals.acknowledge(runId, id);
-        drained.push({ signal, ...(replayRunId ? { replayRunId } : {}), ...(result ? { result } : {}) });
       }
-      return drained;
+      return { deferred, errors };
     });
   }
 
@@ -982,6 +1029,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     reconcileProjectMember,
     syncProjectChannelRoster,
     syncLinkedProjectRosters,
+    resolveSteeredSignal,
     replayOrphanedRunSignals,
     steerRun,
   };

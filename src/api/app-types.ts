@@ -370,7 +370,12 @@ export interface App {
   steerRun(
     run: Run,
     signal: RunSignal,
-  ): Promise<{ sent: boolean; terminal?: boolean; drained?: boolean; replayRunId?: string }>;
+  ): Promise<{
+    sent: boolean;
+    terminal?: boolean;
+    outcome?: "consumed" | "replayed" | "refused" | "pending";
+    replayRunId?: string;
+  }>;
   getSession(
     sessionId: string,
     window?: TranscriptWindow,

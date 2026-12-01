@@ -49,7 +49,10 @@ test("queued steering transfers files once or leaves the original queue intact",
     assert.deepEqual(pending[0]?.request?.attachments, attachments);
     const { run: edited } = await runs.enqueue({ sessionId, request: { ...request, attachments } });
     assert.equal(await runs.editPendingText(edited.id, "new caption", ""), true);
-    assert.equal(await runs.steerQueued(edited.id, target.id, { ...signal, dedupeKey: randomUUID() }, signals), false);
+    assert.equal(
+      await runs.steerQueued(edited.id, target.id, { ...signal, dedupeKey: randomUUID() }, signals),
+      undefined,
+    );
     assert.equal((await runs.get(edited.id))?.request.text, "new caption");
     assert.equal((await signals.pending(target.id)).length, 0);
     await runs.withdraw(edited.id);
@@ -57,7 +60,10 @@ test("queued steering transfers files once or leaves the original queue intact",
     assert.ok(lease?.leaseToken);
     await runs.complete(target.id, lease.leaseToken, { status: "ok", reply: "done" });
     const { run: late } = await runs.enqueue({ sessionId, request: { ...request, attachments } });
-    assert.equal(await runs.steerQueued(late.id, target.id, { ...signal, dedupeKey: randomUUID() }, signals), false);
+    assert.equal(
+      await runs.steerQueued(late.id, target.id, { ...signal, dedupeKey: randomUUID() }, signals),
+      undefined,
+    );
     assert.deepEqual((await runs.get(late.id))?.request.attachments, attachments);
     await runs.withdraw(late.id);
   } finally {
@@ -97,7 +103,7 @@ test("steering a queued run into the running one wakes that session's waiters", 
         text: "follow-up",
       },
     };
-    assert.equal(await runs.steerQueued(queued.id, target.id, signal, signals), true);
+    assert.ok(await runs.steerQueued(queued.id, target.id, signal, signals));
     await woke;
     const wokeAfterMs = performance.now() - steeredAt;
     assert.ok(wokeAfterMs < 1_000, `woke ${Math.round(wokeAfterMs)}ms after the queued run was steered`);
