@@ -879,6 +879,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             },
           )
         : undefined;
+      const began = storedSession?.surfaceBinding?.author.account;
+      const onAnotherApp =
+        input.surface === "slack" && began && input.surfaceOrigin && began !== input.surfaceOrigin.author.account;
       const routed =
         external || ambientTurn || input.personaId || !deps.personas || !turnDecisions
           ? undefined
@@ -889,7 +892,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           : await routedPersonaTurn(
               deps.personas,
               routed,
-              input.personaId ?? storedSession?.personaId,
+              input.personaId ?? (onAnotherApp ? undefined : storedSession?.personaId),
               actor.id,
               scopeId,
             );
@@ -1126,7 +1129,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const adoptPersona =
         persona &&
         (persona.routedBy ||
-          (input.surface === "slack" && input.personaId === persona.persona.id && !threadSession.personaId));
+          (input.surface === "slack" &&
+            input.personaId === persona.persona.id &&
+            !threadSession.personaId &&
+            !onAnotherApp));
       const session =
         persona && deps.personas
           ? await (adoptPersona ? deps.personas.adopt : deps.personas.startOnDefaultModel)(

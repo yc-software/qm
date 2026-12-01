@@ -151,6 +151,8 @@ The persona's app joins a channel without the welcome message or pinned header. 
 a channel with another of the deployment's bots, each counts the other's posts as the
 deployment's own and leaves a thread reply the other wrote or is @mentioned in to that bot. A
 reply that @mentions an app which is not in the channel gets no answer until the app is added.
+In a thread both apps answer in, the persona's app answers as the persona and the other app
+answers as itself: a thread keeps a persona only for the app it began on.
 The persona's app does not become a channel's default app while another app holds the channel, and
 it never becomes the name the deployment answers to when nobody is addressed.
 

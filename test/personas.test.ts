@@ -792,6 +792,31 @@ test("a channel's grant follows its members, and a persona's own Slack app answe
   assert.equal((await dm(BOB, stop)).stopped, true);
 });
 
+test("in a thread two of the deployment's Slack apps share, a turn wears only what its own app brought", async () => {
+  const { built, personas, enable } = setup();
+  await enable(ALICE);
+  const ada = ok(await personas.create(ALICE, { name: "Ada" }));
+  const own = `persona:${ada.id}`;
+  const worn = async (threadRef: string, apps: string[]) => {
+    const out: (string | null)[] = [];
+    for (const account of apps) {
+      const author = { id: "U_APP", account, surface: "slack" as const };
+      const turn = await built.app.turn({
+        surface: "slack",
+        actor: { externalId: ALICE },
+        text: "hi",
+        conversation: { kind: "channel", threadRef },
+        surfaceOrigin: { author, workspace: "T1", audience: "internal" },
+        ...(account === own ? { personaId: ada.id } : {}),
+      });
+      out.push(turn.persona?.id ?? null);
+    }
+    return out;
+  };
+  assert.deepEqual(await worn("ch:C1:1.0", ["default", own, "default"]), [null, ada.id, null]);
+  assert.deepEqual(await worn("ch:C1:2.0", [own, "default", own]), [ada.id, null, ada.id]);
+});
+
 test("wildcard persona turn_start rule offers only personas the sender can use in that scope", async () => {
   const offered: Record<string, string>[] = [];
   const decisionBackend: DecisionBackend = {
