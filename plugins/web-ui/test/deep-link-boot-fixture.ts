@@ -309,7 +309,7 @@ export async function harness(opts: HarnessOptions): Promise<Harness> {
       releaseApprovals();
       releaseRuntimeConfig();
       releaseRemoteSplit();
-      for (let drain = 0; drain < 5 && inFlight.size; drain++) {
+      for (let drain = 0; drain === 0 || (drain < 5 && inFlight.size); drain++) {
         await Promise.allSettled(inFlight);
         await new Promise((resolve) => setTimeout(resolve, 0));
       }
