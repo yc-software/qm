@@ -702,9 +702,12 @@ test("realBrokerFetch uses publicFetch and refuses private addresses before conn
   assert.equal(conn.status, 403);
   assert.equal((conn.json as { error: string }).error, "host_not_allowed");
   assert.equal(tcpHits, 0);
+  const withUserinfo = new URL("https://api.x.com/2/tweets/search/recent");
+  withUserinfo.username = "u";
+  withUserinfo.password = "p";
   const userinfo = await brokerCredentialCall(
     base({
-      body: { credential: "x-firehose", method: "GET", url: "https://user:pass@api.x.com/2/tweets/search/recent" },
+      body: { credential: "x-firehose", method: "GET", url: withUserinfo.toString() },
       fetchImpl: captureFetch().fetch,
     }),
   );
