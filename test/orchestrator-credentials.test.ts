@@ -709,4 +709,16 @@ test("the egress claim keeps the control-plane host reachable under an allowlist
 
   const withoutControlPlane = egressClaimAllowingControlPlane({ allowedHosts: [] }, "", true)!;
   assert.deepEqual(withoutControlPlane, { allowedHosts: [], denyPrivateNetworks: true });
+
+  const fromPolicy = egressClaimAllowingControlPlane({ allowedHosts: [], denyPrivateNetworks: true }, core, false)!;
+  assert.equal(fromPolicy.denyPrivateNetworks, true);
+  assert.deepEqual(fromPolicy.privateNetworkAllowedHosts, ["core.example.com"]);
+  const closed = egressClaimAllowingControlPlane({ allowedHosts: [], denyAll: true }, core, false)!;
+  assert.deepEqual(closed, { allowedHosts: ["core.example.com"] });
+  assert.equal(egressDecision("core.example.com", closed).allow, true);
+  assert.equal(egressDecision("evil.com", closed).allow, false);
+  assert.deepEqual(egressClaimAllowingControlPlane({ allowedHosts: [], denyAll: true }, "", false), {
+    allowedHosts: [],
+    denyAll: true,
+  });
 });
