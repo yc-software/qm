@@ -709,3 +709,10 @@ button.bot-head-description:focus-visible svg {
     animation: none;
   }
 }
+
+.new-bot-form .new-bot-hint {
+  min-height: 1.4em;
+  margin-top: -4px;
+  font-size: var(--font-12);
+  color: var(--muted-foreground);
+}
