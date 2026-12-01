@@ -484,19 +484,19 @@ test("store: a dedupe key collapses a redelivered steer to one row", async () =>
     assert.deepEqual(await store.outcome("r-dedupe", { id }), { id, status: "pending" });
     await store.acknowledge("r-dedupe", id, { kind: "replayed", runId: "r-next" });
     assert.deepEqual(await store.outcome("r-dedupe", { dedupeKey: key }), { id, status: "replayed", runId: "r-next" });
-    const liveId = await store.send("r-dedupe", { kind: "steer", text: "live" });
-    await store.acknowledge("r-dedupe", liveId!);
-    assert.deepEqual(await store.outcome("r-dedupe", { id: liveId! }), { id: liveId!, status: "consumed" });
-    const refId = await store.send("r-dedupe", { kind: "steer", text: "nope" });
-    await store.acknowledge("r-dedupe", refId!, { kind: "result", result: { status: "refused", reason: "denied" } });
-    assert.deepEqual(await store.outcome("r-dedupe", { id: refId! }), {
-      id: refId!,
-      status: "result",
-      result: { status: "refused", reason: "denied" },
-    });
-    const dropId = await store.send("r-dedupe", { kind: "abort" });
-    await store.acknowledge("r-dedupe", dropId!, { kind: "dropped" });
-    assert.deepEqual(await store.outcome("r-dedupe", { id: dropId! }), { id: dropId!, status: "dropped" });
+    for (const [sig, out, want] of [
+      [{ kind: "steer" as const, text: "live" }, undefined, { status: "consumed" }],
+      [
+        { kind: "steer" as const, text: "no" },
+        { kind: "result" as const, result: { status: "refused" as const, reason: "no" } },
+        { status: "result", result: { status: "refused", reason: "no" } },
+      ],
+      [{ kind: "abort" as const }, { kind: "dropped" as const }, { status: "dropped" }],
+    ] as const) {
+      const sid = (await store.send("r-dedupe", sig))!;
+      await store.acknowledge("r-dedupe", sid, out);
+      assert.deepEqual(await store.outcome("r-dedupe", { id: sid }), { id: sid, ...want });
+    }
     assert.equal((await takeSignals(store, "r-dedupe")).length, 0);
   } finally {
     await store.close?.();
