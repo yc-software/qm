@@ -42,7 +42,9 @@ async function personaHome(
           : `couldn't look up your personas (${listed?.status ?? "personas unavailable"})`,
     };
   const named = listed.value.filter((p) => p.name.trim().toLowerCase() === ref.trim().toLowerCase());
-  const persona = listed.value.find((p) => p.id === ref) ?? (named.length === 1 ? named[0] : undefined);
+  const persona =
+    listed.value.find((p) => p.id === ref || scopeId("persona", p.id) === ref) ??
+    (named.length === 1 ? named[0] : undefined);
   if (!persona)
     return {
       ok: false,

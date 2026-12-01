@@ -1190,13 +1190,15 @@ test("a persona's writers give it a webhook and a file; its readers get them and
   assert.equal(made.webhook.ownerScopeId, home);
   assert.equal((await create("U3")).ok, false);
   const bea = ((await built.app.personas!.create("U2", { name: "Bea" })) as { value: { id: string } }).value.id;
+  const cards: string[] = [];
   const other = await control.createWebhook(
-    { ...hook, action: "sum", persona: bea },
+    { ...hook, title: "Sums", action: "sum", persona: scopeId("persona", bea) },
     person("U2"),
     undefined,
-    approved,
+    async (card) => (cards.push(card.summary), true),
   );
   assert.ok(other.ok, JSON.stringify(other));
+  assert.deepEqual(cards, [`Register webhook "Sums" for persona:${bea}`]);
   const roles = built.app.personas!.roles.bind(built.app.personas!);
   let roleCalls = 0;
   built.app.personas!.roles = (id) => (roleCalls++, roles(id));
