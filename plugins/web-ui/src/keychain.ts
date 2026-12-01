@@ -332,8 +332,12 @@ function detailTpl(item: KeychainItem): TemplateResult {
         </div>
         <div class="kc-detail-actions">
           ${
-            item.connectable && (item.state === "reconnect" || item.state === "available")
-              ? html`<button class="btn primary" type="button" @click=${() => void startConnector(item.id)}>
+            item.connectable
+              ? html`<button
+                  class=${item.state === "connected" ? "btn" : "btn primary"}
+                  type="button"
+                  @click=${() => void startConnector(item.id)}
+                >
                   ${item.state === "available" ? "Connect" : "Reconnect"}
                 </button>`
               : nothing
