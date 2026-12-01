@@ -12,6 +12,12 @@ export const AUDIT_EXCEPTIONS: AuditException[] = [
     reason:
       "cross-spawn's command injection needs a batch file spawned on Windows and core runs on Linux; the patched releases (7.1.0 and later) are younger than min-release-age allows until this date",
   },
+  {
+    advisory: "GHSA-25mm-r35j-6hgm",
+    until: "2026-12-05",
+    reason:
+      "tar's hang is in synchronous extraction, and its only production user here is the e2b SDK, which calls tar only to create archives; the patched release (8.0.0) is younger than min-release-age allows until this date",
+  },
 ];
 
 const BELOW_THE_GATE = new Set(["info", "low"]);
