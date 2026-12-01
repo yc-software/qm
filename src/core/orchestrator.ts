@@ -785,7 +785,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           scopeId,
           conversation.channelName,
           input.surface,
-          input.ephemeral ? { ephemeral: true } : undefined,
+          {
+            ...(input.ephemeral ? { ephemeral: true as const } : {}),
+            ...(input.fireAndForget ? { fireAndForget: true as const } : {}),
+          },
         );
         screenSession.id = session.id;
         if (!input.sessionParticipantIds?.length && !automatedTurn)

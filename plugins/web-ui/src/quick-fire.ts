@@ -1,7 +1,8 @@
 import { ChevronsUp } from "lucide";
+import { errMessage } from "../../chassis/src/errors";
 import { html, render } from "lit";
 import { fireTurn } from "./core-bridge";
-import { imeComposing, onModifierHeld, resizeComposerInput } from "./composer-input";
+import { composerInput, imeComposing, onModifierHeld, resizeComposerInput } from "./composer-input";
 import { FIRE_AND_FORGET, launchFrom, sentAt } from "./fire-and-forget";
 import { icon } from "./icons";
 import { can, freshThreadRef } from "./shell-state";
@@ -94,7 +95,7 @@ async function fire(panel: HTMLElement): Promise<void> {
     panel.classList.remove("sending");
     input.readOnly = false;
     const note = panel.querySelector<HTMLElement>(".quick-fire-note")!;
-    note.textContent = error instanceof Error ? error.message : "Could not send.";
+    note.textContent = errMessage(error, "Could not send message.");
     note.classList.add("error");
     input.focus();
   }
@@ -120,16 +121,16 @@ export function openQuickFire(anchor: HTMLElement, onToggle: () => void): void {
   };
   render(
     html`<form @submit=${submit}>
-      <textarea
-        dir="auto"
-        rows="1"
-        placeholder="What should get done?"
-        aria-label=${FIRE_AND_FORGET}
-        @input=${onInput}
-        @keydown=${(event: KeyboardEvent) => {
+      ${composerInput({
+        value: "",
+        placeholder: "What should get done?",
+        disabled: false,
+        label: FIRE_AND_FORGET,
+        onInput,
+        onKeydown: (event: KeyboardEvent) => {
           if (event.key === "Enter" && !event.shiftKey && !imeComposing(event)) submit(event);
-        }}
-      ></textarea>
+        },
+      })}
       <div class="quick-fire-foot">
         <span class="quick-fire-note">${NOTE}</span>
         <button class="send-btn fire-btn" type="submit" disabled aria-label=${FIRE_AND_FORGET}>
