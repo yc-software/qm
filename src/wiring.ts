@@ -281,7 +281,13 @@ import {
   type FeatureFlagRecord,
   type FeatureFlagStore,
 } from "./feature-flags.ts";
-import { makeRefresh, withPublicOAuthClients, type OAuthClientResolver, type OAuthState } from "./connectors/oauth.ts";
+import {
+  keychainRowPath,
+  makeRefresh,
+  withPublicOAuthClients,
+  type OAuthClientResolver,
+  type OAuthState,
+} from "./connectors/oauth.ts";
 import {
   createConnectorClientResolver,
   deriveConnectorKey,
@@ -1323,7 +1329,7 @@ export function buildApp(
     ...(keychain ? { userTokens: keychain } : {}),
     ...(config.publicWebUrl
       ? {
-          signInUrl: (id: string) => `${config.publicWebUrl!.replace(/\/$/, "")}/keychain/${encodeURIComponent(id)}`,
+          signInUrl: (id: string) => `${config.publicWebUrl!.replace(/\/$/, "")}${keychainRowPath(id)}`,
         }
       : {}),
   });

@@ -14,6 +14,7 @@ import {
   type OAuthState,
   ACCOUNT_TYPES,
   isAccountType,
+  keychainRowPath,
   oauthCallbackUrl,
 } from "../../connectors/oauth.ts";
 import { providerTokenStatuses } from "../../credentials/connector-status.ts";
@@ -282,10 +283,6 @@ async function consentRedeem(ctx: ApiCtx): Promise<void> {
   }
 }
 
-function keychainRow(provider: string): string {
-  return `/keychain/${encodeURIComponent(provider)}`;
-}
-
 async function consentMint(ctx: ApiCtx): Promise<void> {
   const { res, deps, body, capability } = ctx;
   if (!capability)
@@ -342,7 +339,7 @@ async function consentMint(ctx: ApiCtx): Promise<void> {
   }
   const returnTo =
     safeReturnTo(typeof b.returnTo === "string" ? b.returnTo : null) ??
-    (deps.portalUrl ? keychainRow(provider) : undefined);
+    (deps.portalUrl ? keychainRowPath(provider) : undefined);
   const { linkId } = await deps.consentLinks.mint({
     principalId: capability.actorId,
     orgId: configOrgId(),
@@ -391,7 +388,7 @@ async function browserOAuthStart(ctx: ApiCtx): Promise<void> {
   const base = ctx.deps.portalUrl.replace(/\/$/, "");
   const provider = ctx.params.provider!;
   const body = isObj(ctx.body) ? ctx.body : {};
-  const returnTo = appReturnPath(body, safeReturnTo(body.returnTo) ?? keychainRow(provider));
+  const returnTo = appReturnPath(body, safeReturnTo(body.returnTo) ?? keychainRowPath(provider));
   if (!returnTo) return sendJson(ctx.res, 400, { error: "invalid_return_state" });
   return startOAuth(ctx, {
     provider,
