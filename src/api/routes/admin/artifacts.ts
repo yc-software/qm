@@ -80,6 +80,7 @@ export async function listAdminArtifacts(ctx: ApiCtx): Promise<void> {
         createdByName: named(d.createdBy),
         createdAt: d.versions[0]?.createdAt,
         lastAccessAt: d.lastAccessAt,
+        thumbnailAt: d.thumbnailAt,
         publicUrl: app.appUrl(d),
       }));
     return sendJson(res, 200, { scopeId: scope, apps: publishedApps });

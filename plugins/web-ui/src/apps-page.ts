@@ -1,13 +1,15 @@
 import { shareButton } from "./share-dialog";
 import { html, nothing, render, type TemplateResult } from "lit";
+import { keyed } from "lit/directives/keyed.js";
 import { live } from "lit/directives/live.js";
+import { repeat } from "lit/directives/repeat.js";
 import { AppWindow, Archive, Check, Copy, ExternalLink, Plus, RotateCcw, Trash2, X } from "lucide";
 import { isPinned, onPinsChange, pinButton, pinnedAppsEnabled, startAppDrag } from "./app-pins";
-import { api } from "./core-bridge";
+import { api, withBase } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
 import { copyText, relTime } from "./ui";
 import { icon } from "./icons";
-import { listBackLink, listPageTpl } from "./list-page";
+import { listBackLink, listDivider, listPageTpl } from "./list-page";
 import { contextsState, ensureContexts, scopeChip } from "./contexts";
 import { scopedSession, scopedViewTopbar } from "./session-scope";
 import { appState } from "./shell";
@@ -150,44 +152,55 @@ function appTabs(): TemplateResult {
   `;
 }
 
-function appThumb(d: AppView): TemplateResult {
-  return html`<span class="app-card-screen" aria-hidden="true">
-    <span class="app-card-fallback">${icon(AppWindow, 20)}</span>
-    ${
-      d.thumbnailUrl
-        ? html`<img
-            src=${d.thumbnailUrl}
-            alt=""
-            loading="lazy"
-            decoding="async"
-            @error=${(e: Event) => (e.currentTarget as HTMLElement).remove()}
-          />`
-        : nothing
-    }
-  </span>`;
+let thumbFrames: IntersectionObserver | undefined;
+
+function showThumbFrames(entries: IntersectionObserverEntry[]): void {
+  for (const { isIntersecting, target } of entries) {
+    if (!isIntersecting) continue;
+    thumbFrames?.unobserve(target);
+    const src = target.getAttribute("src")!;
+    render(html`<iframe sandbox="" scrolling="no" tabindex="-1" src=${src}></iframe>`, target as HTMLElement);
+  }
 }
 
-function appCard(d: AppView): TemplateResult {
-  const running = d.status === "running";
-  const thumb = html`<span class="app-card-thumb">${appThumb(d)}</span>`;
+class AppThumb extends HTMLElement {
+  connectedCallback(): void {
+    if (!this.firstElementChild) thumbFrames?.observe(this);
+  }
+
+  disconnectedCallback(): void {
+    thumbFrames?.unobserve(this);
+  }
+}
+
+if (!customElements.get("qm-app-thumb")) customElements.define("qm-app-thumb", AppThumb);
+
+function appThumb(d: AppView): TemplateResult {
+  const src = d.thumbnailAt && withBase(`/api/apps/${encodeURIComponent(d.id)}/thumbnail?at=${d.thumbnailAt}`);
+  return src
+    ? html`${keyed(src, html`<qm-app-thumb class="app-card-screen" aria-hidden="true" src=${src}></qm-app-thumb>`)}`
+    : html`<span class="app-card-screen" aria-hidden="true">
+        <span class="app-card-fallback">${icon(AppWindow, 20)}</span>
+      </span>`;
+}
+
+function appCard(d: AppView, shown: boolean): TemplateResult {
+  const opens = d.status === "running" && d.webUrl;
   return html`
     <div
       class="file-card app-card ${d.status === "archived" ? "unavailable" : ""}"
+      ?hidden=${!shown}
       draggable=${pinnable(d) ? "true" : "false"}
       @dragstart=${(event: DragEvent) => startAppDrag(event, { id: d.id, title: appTitle(d) })}
     >
-      ${
-        running && d.webUrl
-          ? html`<a
-              class="app-card-link"
-              href=${d.webUrl}
-              target="_blank"
-              rel="noreferrer"
-              aria-label=${`Open ${appTitle(d)}`}
-              >${thumb}</a
-            >`
-          : thumb
-      }
+      <a
+        class="app-card-link"
+        href=${opens ? d.webUrl : nothing}
+        target="_blank"
+        rel="noreferrer"
+        aria-label=${opens ? `Open ${appTitle(d)}` : nothing}
+        ><span class="app-card-thumb">${appThumb(d)}</span></a
+      >
       ${cardPin(d)}
       <div class="app-card-body">
         <span class="list-row-title" dir="auto" title=${appTitle(d)}>${appTitle(d)}</span>
@@ -260,9 +273,19 @@ function appRow(d: AppView): TemplateResult {
   `;
 }
 
-function appRows(rows: AppView[]): TemplateResult[] {
-  if (appsLayout === "grid") return [html`<div class="file-grid app-grid">${rows.map(appCard)}</div>`];
-  return rows.map(appRow);
+function appRows(inTab: AppView[], rows: AppView[], none: TemplateResult): TemplateResult[] {
+  if (appsLayout !== "grid" || !inTab.length) return rows.length ? rows.map(appRow) : [none];
+  const matches = new Set(rows);
+  return [
+    html`<div class="file-grid app-grid" ?hidden=${!rows.length}>
+        ${repeat(
+          inTab,
+          (d) => d.id,
+          (d) => appCard(d, matches.has(d)),
+        )}
+      </div>
+      ${rows.length ? nothing : none}`,
+  ];
 }
 
 function drawAppsPage(): void {
@@ -272,6 +295,8 @@ function drawAppsPage(): void {
     appsPageHost = document.createElement("div");
     appsPageHost.className = "pane apps-page";
     appState.mainEl.replaceChildren(appsPageHost);
+    thumbFrames?.disconnect();
+    thumbFrames = new IntersectionObserver(showThumbFrames, { root: appsPageHost, rootMargin: "100% 0px" });
   }
   const viewer = appState.me;
   const rows = filterApps(appList, {
@@ -281,19 +306,22 @@ function drawAppsPage(): void {
     viewer,
     sort: "newest",
   });
-  const allForTab = appList.filter((d) => appTab(d, viewer) === selectedAppTab && appInScope(d, appScope));
+  const inTab = filterApps(appList, { tab: selectedAppTab, scope: appScope, query: "", viewer, sort: "newest" });
   let empty = appTabEmptyMessage(selectedAppTab);
   if (!appList.length && appNotices.list) empty = appNotices.list;
   else if (appLoading && appList.length === 0) empty = "Loading apps…";
-  else if (appQuery && allForTab.length) empty = "No apps match your search.";
+  else if (appQuery && inTab.length) empty = "No apps match your search.";
   else if (appScope) empty = "No apps in this context.";
+  const none = html`<div class="empty compact cron-filter-empty">${empty}</div>`;
   const content = appList.length
     ? [
-        appTabs(),
-        ...(appNotices.list
-          ? [html`<div class="status app-list-notice" role="status" aria-live="polite">${appNotices.list}</div>`]
-          : []),
-        ...(rows.length ? appRows(rows) : [html`<div class="empty compact cron-filter-empty">${empty}</div>`]),
+        html`${appTabs()}${
+          appNotices.list
+            ? html`${listDivider}
+                <div class="status app-list-notice" role="status" aria-live="polite">${appNotices.list}</div>`
+            : nothing
+        }`,
+        ...appRows(inTab, rows, none),
       ]
     : [];
   const scoped = Boolean(scopedSession.active);
