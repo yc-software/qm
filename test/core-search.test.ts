@@ -70,6 +70,7 @@ test("POST /v1/search derives principals from capability and shared scopes fail 
     ],
     [
       ...principals.map((p) => ({ channelId: "C1", principalId: p.id })),
+      { channelId: "C1", principalId: "guest@ext.test" },
       { channelId: "C-ALICE", principalId: principals[0]!.id },
       ...principals.map((p) => ({ channelId: "C-EXT", principalId: p.id })),
     ],
@@ -102,17 +103,21 @@ test("POST /v1/search derives principals from capability and shared scopes fail 
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const token = async (members?: typeof principals, dm?: { botActor?: true }) =>
-    mintCapabilityToken(
+  const token = async (members?: any, dm?: { botActor?: true; internalAudience?: boolean; audienceScopeId?: any }) => {
+    const scope = !members && dm ? scopeId("personal", principals[0]!.id) : scopeId("channel", "C1");
+    return mintCapabilityToken(
       {
         actorId: principals[0]!.id,
-        scopeId: dm ? scopeId("personal", principals[0]!.id) : scopeId("channel", "C1"),
+        scopeId: scope,
+        audienceScopeId: scope,
+        internalAudience: true,
         ...(members ? { members } : {}),
         ...dm,
         exp: Date.now() + CAPABILITY_TTL_MS,
       },
       secret,
     );
+  };
   const post = async (cap: string) =>
     fetch(`${base}/v1/search`, {
       method: "POST",
@@ -132,6 +137,16 @@ test("POST /v1/search derives principals from capability and shared scopes fail 
     const missing = await post(await token());
     assert.equal(missing.status, 409);
     assert.equal(((await missing.json()) as { error: string }).error, "principal_set_unavailable");
+    const guest = { id: "guest@ext.test", type: "guest" as const };
+    for (const tok of [
+      await token(principals, { internalAudience: false }),
+      await token([principals[0]!, guest]),
+      await token(undefined, { audienceScopeId: undefined }),
+    ]) {
+      const denied = await post(tok);
+      assert.deepEqual([denied.status, ((await denied.json()) as any).error], [403, "internal_audience_required"]);
+    }
+    assert.deepEqual((await built.app.search({ query: "pelican", principals: [principals[0]!, guest] })).hits, []);
 
     const events = (await built.auditLog.events(tenant)).filter((e) => e.action === "search.query");
     assert.equal(events.length, 1, "a fail-closed request runs no search and records none");

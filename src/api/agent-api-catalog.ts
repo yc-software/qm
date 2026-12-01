@@ -233,7 +233,7 @@ const FAMILIES: AgentApiFamily[] = [
   },
   {
     guidance:
-      "Search uses this conversation's complete principal set as its visibility floor. Shared conversations without a complete roster fail closed.",
+      "Search requires an all-internal conversation and uses its complete principal set as its visibility floor. Shared conversations without a complete roster or with external guests fail closed.",
     routes: [
       {
         method: "POST",
@@ -660,13 +660,13 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/surface-context",
         summary:
-          "fetch recent messages from a channel/DM YOU can see (count/before/match) — a private channel only if you're a member; live:true reads Slack directly for current reaction counts (reactions:[] means none), with no mirror fallback on failure; omitted uses configured history; directory-resolved, never a raw address",
+          "fetch recent messages from this conversation, or another channel/DM YOU can see in an all-internal conversation (count/before/match) — a private channel only if you're a member; live:true reads Slack directly for current reaction counts (reactions:[] means none), with no mirror fallback on failure; omitted uses configured history; directory-resolved, never a raw address",
       },
       {
         method: "POST",
         path: "/v1/surface-file",
         summary:
-          "fetch a file someone posted in a channel/DM the asking person can see — body {ts, channel?, threadTs?, name?} (ts from /v1/surface-context; threadTs for a thread reply; name when the message carries several files) → file metadata plus a short-lived download: curl it with the returned header+token to save the bytes into your workspace, then use or deliver them (attach that path, or name it in post's files)",
+          "fetch a file someone posted in this conversation, or another channel/DM the asking person can see in an all-internal conversation — body {ts, channel?, threadTs?, name?} (ts from /v1/surface-context; threadTs for a thread reply; name when the message carries several files) → file metadata plus a short-lived download: curl it with the returned header+token to save the bytes into your workspace, then use or deliver them (attach that path, or name it in post's files)",
       },
     ],
   },

@@ -1780,6 +1780,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           conversation,
           session,
           scopeId,
+          internalAudience: internalAudience && audienceScopeId !== undefined,
           strictReadOnly,
           defaultDestination,
           blobTransfer,
