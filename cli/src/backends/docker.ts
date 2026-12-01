@@ -1,3 +1,4 @@
+import { deploymentBuildContextArgs } from "../deployment-build-context.ts";
 import { spawnSync } from "node:child_process";
 import { httpDeploymentLayerTransport, type DeploymentLayerTransport } from "../deployment-layer.ts";
 
@@ -232,7 +233,7 @@ function resolveImage(ctx: DockerCtx, service: ServiceName): string {
     if (!existsSync(dockerfile)) throw new CliError(`no Dockerfile at ${dockerfile}`);
     const tag = `qm-${service}:local`;
     step(`building ${service} from ${dockerfile}`);
-    dockerInherit(["build", "-f", dockerfile, "-t", tag, root]);
+    dockerInherit(["build", "-f", dockerfile, "-t", tag, ...deploymentBuildContextArgs(ctx.configDir, service), root]);
     return tag;
   }
   const ref = imageRef(ctx, service);

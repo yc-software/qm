@@ -1,8 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { CapabilityUnsupportedError } from "../src/sandbox/sandbox.ts";
 import { loadSandboxPlugins } from "../src/sandbox/sandbox-plugins.ts";
 
 const pluginFile = (source: string): string => {
@@ -20,4 +22,18 @@ test("sandbox plugins load by path and must name an unused backend", () => {
   assert.throws(() => loadSandboxPlugins(`${ok},${ok}`, []), /invalid or taken/);
   const bad = pluginFile(`export default { name: "x" };`);
   assert.throws(() => loadSandboxPlugins(bad, []), /must default-export/);
+});
+
+test("a plugin in the core image layout imports the running core's modules", () => {
+  const deployment = mkdtempSync(join(tmpdir(), "qm-deployment-"));
+  symlinkSync(join(dirname(fileURLToPath(import.meta.url)), ".."), join(deployment, "qm"));
+  const dir = join(deployment, "layer", "sandbox-plugins", "probe");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, "index.ts"),
+    `import { CapabilityUnsupportedError } from "../../../qm/src/sandbox/sandbox.ts";
+export default { backend: "probe", build: () => undefined, errorClass: CapabilityUnsupportedError };`,
+  );
+  const [plugin] = loadSandboxPlugins(join(dir, "index.ts"), []);
+  assert.equal((plugin as unknown as { errorClass: unknown }).errorClass, CapabilityUnsupportedError);
 });

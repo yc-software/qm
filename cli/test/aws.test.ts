@@ -2237,7 +2237,7 @@ test("AWS source builds honor configured build args and record git provenance", 
   }
 });
 
-test("AWS source builds honor a per-service dockerfile override and stamp GIT_SHA, suffixed -dirty on a dirty checkout", async () => {
+test("AWS source builds honor a per-service dockerfile override, stamp GIT_SHA (suffixed -dirty on a dirty checkout), and pass sandbox-plugins/ as a build context", async () => {
   const dir = mkdtempSync(join(tmpdir(), "qm-aws-dockerfile-override-"));
   const sourceDir = join(dir, "source");
   const dockerLog = join(dir, "docker.log");
@@ -2286,6 +2286,8 @@ test("AWS source builds honor a per-service dockerfile override and stamp GIT_SH
       `core build uses the override: ${coreBuild}`,
     );
     assert.ok(coreBuild?.includes(`--build-arg GIT_SHA=${head}`), `core build stamps GIT_SHA: ${coreBuild}`);
+    assert.ok(!coreBuild?.includes("--build-context"), `no sandbox-plugins/ means no extra context: ${coreBuild}`);
+    mkdirSync(join(dir, "sandbox-plugins"));
     const dirtySource = join(dir, "dirty-source");
     mkdirSync(join(dirtySource, "deploy", "core"), { recursive: true });
     writeFileSync(join(dirtySource, "deploy", "core", "Dockerfile"), "FROM scratch\nLABEL service=core\n");
@@ -2312,6 +2314,10 @@ test("AWS source builds honor a per-service dockerfile override and stamp GIT_SH
     assert.ok(
       dirtyCoreBuild?.includes(`--build-arg GIT_SHA=${dirtyHead}-dirty`),
       `a dirty checkout stamps a distinct build sha so lame-duck supersession can tell it from the clean build: ${dirtyCoreBuild}`,
+    );
+    assert.ok(
+      dirtyCoreBuild?.includes(`--build-context sandbox-plugins=${join(dir, "sandbox-plugins")}`),
+      `core builds carry the deployment's sandbox plugins: ${dirtyCoreBuild}`,
     );
     const missingConfig: QmConfig = {
       ...layeredConfig,

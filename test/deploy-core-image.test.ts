@@ -26,6 +26,11 @@ test("core deploy image includes git", () => {
   assert.equal(packageJson.scripts["audit:prod"], "node scripts/audit-prod.ts");
   const workflow = readFileSync(join(repoRoot, ".github/workflows/cicd.yml"), "utf8");
   assert.match(workflow, /run: npm run audit:prod/, "CI runs the same audit as the core image build");
+  assert.match(
+    dockerfile,
+    /^FROM scratch AS sandbox-plugins$[\s\S]*^COPY --from=sandbox-plugins \/ \/deployment\/layer\/sandbox-plugins\/$\nRUN ln -s \/app \/deployment\/qm$/m,
+    "deployment sandbox plugins land beside a qm link to core, mirroring a deployment repo",
+  );
   assert.doesNotMatch(dockerfile, /patch-pi-shrinkwrap/, "the dependency layer should be lockfile-only");
   assert.match(
     dockerfile,
