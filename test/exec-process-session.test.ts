@@ -322,3 +322,26 @@ test("redactCommand hides exported secrets and stays fast on a keyword-flooded e
   const elapsed = performance.now() - started;
   assert.ok(elapsed < 1_000, `keyword flood took ${Math.round(elapsed)}ms`);
 });
+
+test("process probes throw on non-zero exit, timeout, or malformed output instead of fabricating state", async () => {
+  const id = "00000000-0000-0000-0000-000000000001";
+  const handle: SandboxHandle = { id: "t", rootDir: "/workspace" };
+  for (const [label, res, pattern] of [
+    ["non-zero", { stdout: "", stderr: "transport error", code: 1, timedOut: false }, /code 1.*transport error/],
+    ["timeout", { stdout: "", stderr: "", code: 124, timedOut: true }, /timed out/],
+  ] as const) {
+    const proc = createExecProcessSessions({ run: async () => res });
+    await assert.rejects(proc.listProcesses(handle), pattern, `listProcesses ${label}`);
+    await assert.rejects(
+      proc.readProcess(handle, id),
+      (err) => !(err instanceof ProcessSessionGoneError) && err instanceof Error && pattern.test(err.message),
+      `readProcess ${label}`,
+    );
+    await assert.rejects(proc.signalProcess(handle, id, "TERM"), pattern, `signalProcess ${label}`);
+    await assert.rejects(proc.writeStdin(handle, id, "x"), pattern, `writeStdin ${label}`);
+  }
+  const garbled = createExecProcessSessions({
+    run: async () => ({ stdout: "", stderr: "", code: 0, timedOut: false }),
+  });
+  await assert.rejects(garbled.readProcess(handle, id), /malformed probe output/);
+});

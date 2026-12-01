@@ -50,6 +50,17 @@ function assertId(processId: string): void {
   if (!ID_RE.test(processId)) throw new Error(`invalid process id: ${processId}`);
 }
 
+const hasMarker = (stdout: string, marker: string): boolean =>
+  stdout.split("\n").some((line) => line.trim() === marker);
+
+function assertExecOk(op: string, r: ExecResult, timeoutMs: number, subject?: string): void {
+  if (!r.timedOut && r.code === 0) return;
+  const output = r.stderr.trim() || r.stdout.trim();
+  const reason = r.timedOut ? `timed out after ${Math.ceil(timeoutMs / 1000)}s` : `code ${r.code}`;
+  const label = subject ? `${op} failed for ${subject}` : `${op} failed`;
+  throw new Error(output ? `${label} (${reason}): ${output}` : `${label} (${reason})`);
+}
+
 function parseStatus(raw: string): ProcessState {
   if (raw.startsWith("exited:")) return { state: "exited", code: Number.parseInt(raw.slice(7), 10) || 0 };
   return { state: "running" };
@@ -106,9 +117,11 @@ export function createExecProcessSessions(io: ExecProcessIo): ExecProcessSession
         `echo $! > "$P/pid"`,
         `echo OK`,
       ].join("\n");
-      const r = await io.run(handle, script, { timeoutMs: 20_000 });
-      if (r.code !== 0 || !r.stdout.includes("OK")) {
-        throw new Error(`startProcess failed (code ${r.code}): ${r.stderr.trim() || r.stdout.trim()}`);
+      const timeoutMs = 20_000;
+      const r = await io.run(handle, script, { timeoutMs });
+      assertExecOk("startProcess", r, timeoutMs);
+      if (!r.stdout.includes("OK")) {
+        throw new Error(`startProcess failed: ${r.stderr.trim() || r.stdout.trim() || "missing OK"}`);
       }
       return { processId };
     },
@@ -141,17 +154,24 @@ export function createExecProcessSessions(io: ExecProcessIo): ExecProcessSession
         `if [ "$n" -gt 0 ]; then tail -c +$((cur+1)) "$P/out" | head -c "$n" | base64 | tr -d '\\n'; fi`,
         `echo ""`,
       ].join("\n");
-      const r = await io.run(handle, script, { timeoutMs: waitMs + 20_000 });
+      const timeoutMs = waitMs + 20_000;
+      const r = await io.run(handle, script, { timeoutMs });
+      assertExecOk("readProcess", r, timeoutMs, processId);
       const out = r.stdout;
-      if (/MISSING=1/.test(out)) throw new ProcessSessionGoneError(processId);
+      if (hasMarker(out, "MISSING=1")) throw new ProcessSessionGoneError(processId);
       const cur = /CURSOR=(\d+)/.exec(out);
       const st = /STATUS=(running|exited:-?\d+)/.exec(out);
       const dataIdx = out.indexOf("DATA=");
-      const dataLine = dataIdx >= 0 ? out.slice(out.indexOf("\n", dataIdx) + 1).trim() : "";
+      if (!cur || !st || dataIdx < 0) {
+        const detail = out.trim() || r.stderr.trim();
+        throw new Error(`readProcess failed for ${processId}: malformed probe output${detail ? `: ${detail}` : ""}`);
+      }
+      const nl = out.indexOf("\n", dataIdx);
+      const dataLine = nl >= 0 ? out.slice(nl + 1).trim() : "";
       return {
         chunks: dataLine ? fromB64(dataLine) : "",
-        cursor: cur ? Number.parseInt(cur[1]!, 10) : cursor,
-        status: st ? parseStatus(st[1]!) : { state: "running" },
+        cursor: Number.parseInt(cur[1]!, 10),
+        status: parseStatus(st[1]!),
       };
     },
 
@@ -162,8 +182,12 @@ export function createExecProcessSessions(io: ExecProcessIo): ExecProcessSession
         `[ -p "$P/in" ] || { echo "MISSING=1"; exit 1; }`,
         `printf '%s' '${b64(data)}' | base64 -d > "$P/in"`,
       ].join("\n");
-      const r = await io.run(handle, script, { timeoutMs: 15_000 });
-      if (r.code !== 0) throw new Error(`writeStdin failed for ${processId}: ${r.stderr.trim() || "no such session"}`);
+      const timeoutMs = 15_000;
+      const r = await io.run(handle, script, { timeoutMs });
+      if (!r.timedOut && r.code !== 0 && hasMarker(r.stdout, "MISSING=1")) {
+        throw new Error(`writeStdin failed for ${processId}: no such session`);
+      }
+      assertExecOk("writeStdin", r, timeoutMs, processId);
     },
 
     async signalProcess(handle, processId, signal): Promise<void> {
@@ -180,7 +204,9 @@ export function createExecProcessSessions(io: ExecProcessIo): ExecProcessSession
         `kill -${sig} -"$pid" 2>/dev/null || kill -${sig} "$pid" 2>/dev/null || true`,
         sentinelLine,
       ].join("\n");
-      await io.run(handle, script, { timeoutMs: 15_000 });
+      const timeoutMs = 15_000;
+      const r = await io.run(handle, script, { timeoutMs });
+      assertExecOk("signalProcess", r, timeoutMs, processId);
     },
 
     async listProcesses(handle): Promise<ProcessSession[]> {
@@ -198,7 +224,9 @@ export function createExecProcessSessions(io: ExecProcessIo): ExecProcessSession
         `  echo "$id|$st|$status|$cmd"`,
         `done`,
       ].join("\n");
-      const r = await io.run(handle, script, { timeoutMs: 15_000 });
+      const timeoutMs = 15_000;
+      const r = await io.run(handle, script, { timeoutMs });
+      assertExecOk("listProcesses", r, timeoutMs);
       const sessions: ProcessSession[] = [];
       for (const line of r.stdout.split("\n")) {
         const parts = line.split("|");

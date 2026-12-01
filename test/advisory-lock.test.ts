@@ -397,3 +397,34 @@ test("multi-key locks retain unawaited nested work until it finishes", async () 
   await outer;
   assert.equal(await lock.tryWithLock!("nested", async () => true), true);
 });
+
+test("pg mutex: failed unlock destroys poisoned client and preserves inner errors", { skip }, async () => {
+  const { Pool } = await import("pg");
+  const pool = new Pool({ connectionString: URL, max: 1, connectionTimeoutMillis: 2_000 });
+  const pg = createPgPool(URL!);
+  const other = createPgPool(URL!);
+  let failUnlock = true;
+  const connect = async () => {
+    const client = await pool.connect();
+    const run = client.query.bind(client) as (...a: unknown[]) => unknown;
+    return Object.assign(client, {
+      query: (...a: unknown[]) =>
+        failUnlock && typeof a[0] === "string" && a[0].includes("pg_advisory_unlock")
+          ? Promise.reject(new Error("unlock timeout"))
+          : run(...a),
+    });
+  };
+  const lock = createPostgresAdvisoryLock({ ...pg, sessionPool: async () => ({ connect }) } as never, { pollMs: 5 });
+  const contender = createPostgresAdvisoryLock(other, { pollMs: 5 });
+  const key = `unlock-poison:${crypto.randomUUID()}`;
+  try {
+    await assert.rejects(() => lock.withLock(key, async () => "ok"), /unlock timeout/);
+    assert.equal(await contender.tryWithLock!(key, async () => "free"), "free");
+    await assert.rejects(() => lock.withLock(key, () => Promise.reject(new Error("inner boom"))), /inner boom/);
+    assert.equal(await contender.tryWithLock!(key, async () => "free-again"), "free-again");
+    failUnlock = false;
+    assert.equal(await lock.withLock(key, async () => "recovered"), "recovered");
+  } finally {
+    await Promise.all([pool.end(), pg.close(), other.close()]);
+  }
+});

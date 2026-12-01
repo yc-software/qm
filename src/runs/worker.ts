@@ -72,9 +72,13 @@ export async function processRun(
         "qm.tenant": run.tenantId,
       },
       () => attemptRun(tenant, deps, { ...run, request }, opts),
-      (result) => opts?.shutdown?.aborted === true || result.stopped === true || result.status === "queued",
+      (result) => result.stopped === true || result.status === "queued",
     ),
   );
+}
+
+function isInterruptedResult(result: TurnResult, stranded: boolean): boolean {
+  return stranded || result.status === "queued" || (result.status === "silent" && result.stopped === true);
 }
 
 async function attemptRun(
@@ -133,6 +137,7 @@ async function attemptRun(
     beatStopped = true;
     clearInterval(beat);
   };
+  let settled = false;
   try {
     if (opts?.shutdown?.aborted) return { status: "queued", sessionId: run.sessionId, runId: run.id };
     if (run.request.swarm && countedClaims(run) > 3) throw new NonRetryableTurnError("swarm claim budget exhausted");
@@ -155,14 +160,18 @@ async function attemptRun(
     shutdown?.removeEventListener("abort", onShutdown);
     if (stranded) turn.catch((e: unknown) => swallow(`worker: stranded run=${run.id} failed after hand-back`, e));
     stopBeat();
-    if (opts?.shutdown?.aborted) return result;
+    if (opts?.shutdown?.aborted && isInterruptedResult(result, stranded)) return result;
+    settled = true;
     if (!(await deps.runs.complete(run.id, token, result))) {
       throw new Error(`run ${run.id} lost its lease before completion`);
     }
     return result;
   } catch (err) {
     stopBeat();
-    if (opts?.shutdown?.aborted) throw err;
+    if (opts?.shutdown?.aborted) {
+      if (settled) swallow(`worker: completion failed during shutdown run=${run.id}`, err);
+      throw err;
+    }
     if (err instanceof HeldTurnError) {
       console.warn(`[worker] run ${run.id} held: ${err.message}`);
       if (!(await deps.runs.releaseLease(run.id, token, undefined, Date.now() + err.retryAfterMs)))
@@ -191,12 +200,14 @@ async function attemptRun(
     stopBeat();
     clearTimeout(strandTimer);
     opts?.shutdown?.removeEventListener("abort", onShutdown);
-    if (shutdown?.reason === CRASHED)
-      console.warn(`[worker] run ${run.id} held by a crashing process; leaving its lease to expire`);
-    else if (shutdown?.aborted)
-      await handBack(deps, run, token, started ? handbackStop(shutdown) : undefined, stranded).catch((e) =>
-        swallow(`worker: shutdown handback failed run=${run.id}; lease will expire after exit`, e),
-      );
+    if (!settled) {
+      if (shutdown?.reason === CRASHED)
+        console.warn(`[worker] run ${run.id} held by a crashing process; leaving its lease to expire`);
+      else if (shutdown?.aborted)
+        await handBack(deps, run, token, started ? handbackStop(shutdown) : undefined, stranded).catch((e) =>
+          swallow(`worker: shutdown handback failed run=${run.id}; lease will expire after exit`, e),
+        );
+    }
   }
 }
 

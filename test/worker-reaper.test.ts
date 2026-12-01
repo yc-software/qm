@@ -977,3 +977,31 @@ test("a deploy during a park wait stops the turn as a deploy", async () => {
   assert.deepEqual(handedBack.lastStop, { kind: "shutdown" });
   assert.equal(handedBack.preemptions, 0);
 });
+
+test("shutdown racing a settled turn completes the run instead of handing it back to run twice", async () => {
+  const { runs } = createPostgresRunStore(testDatabaseUrl());
+  for (const settled of [{ status: "ok" as const, reply: "already delivered" }, { status: "silent" as const }]) {
+    const enq = (await runs.enqueue({ sessionId: `t-${settled.status}`, request: turn, maxAttempts: 3 })).run;
+    let calls = 0;
+    const ready = Promise.withResolvers<void>();
+    const worker = createWorker({
+      runs,
+      orchestrator: {
+        async handleTurn(input: OrchestratorInput) {
+          calls++;
+          ready.resolve();
+          await new Promise((resolve) => input.shutdown!.addEventListener("abort", resolve, { once: true }));
+          return settled;
+        },
+      } as unknown as Orchestrator,
+      leaseTtlMs: 5_000,
+      pollMs: 5,
+    });
+    worker.start();
+    await ready.promise;
+    await worker.releaseInFlight();
+    const after = (await runs.get(enq.id))!;
+    assert.deepEqual([after.status, after.attempts, after.handbacks, calls], ["done", 1, 0, 1]);
+    assert.equal((await runs.claim("replacement", 5_000))[0] ?? null, null);
+  }
+});

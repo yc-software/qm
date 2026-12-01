@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { PgPool, PoolClient } from "./pg-pool.ts";
 import { sleep } from "../util/async.ts";
+import { swallow } from "../util/errors.ts";
 
 export interface AdvisoryLock {
   withLock<T>(key: string, fn: () => Promise<T>): Promise<T>;
@@ -74,21 +75,23 @@ export function createPostgresAdvisoryLock(
   type Context = {
     client: PoolClient;
     references: number;
+    broken: boolean;
     keys: Map<string, { shared: boolean; count: number }>;
   };
   const sessions = new AsyncLocalStorage<{ context: Context; active: boolean }>();
   const withClient = async <T>(action: (context: Context) => Promise<T>): Promise<T> => {
     const parent = sessions.getStore();
-    const context = parent?.active
-      ? parent.context
-      : { client: await (await pg.sessionPool()).connect(), references: 0, keys: new Map() };
+    const context =
+      parent?.active && !parent.context.broken
+        ? parent.context
+        : { client: await (await pg.sessionPool()).connect(), references: 0, broken: false, keys: new Map() };
     context.references++;
     const lease = { context, active: true };
     try {
       return await sessions.run(lease, () => action(context));
     } finally {
       lease.active = false;
-      if (--context.references === 0) context.client.release();
+      if (--context.references === 0) context.client.release(context.broken);
     }
   };
   const run = async <T>(key: string, fn: () => Promise<T>, shared: boolean, wait: boolean): Promise<T | null> => {
@@ -101,19 +104,55 @@ export function createPostgresAdvisoryLock(
         const reservation = held ?? { shared, count: 0 };
         reservation.count++;
         keys.set(key, reservation);
+        let unlocked = true;
         try {
-          const res = await client.query<{ locked: boolean }>(
-            `SELECT pg_try_advisory_lock${shared ? "_shared" : ""}(hashtextextended($1, 0)) AS locked`,
-            [key],
-          );
-          if (res.rows[0]?.locked !== true) return { acquired: false };
+          let res: { rows: Array<{ locked?: boolean }> };
           try {
-            return { acquired: true, value: await fn() };
-          } finally {
-            await client.query(`SELECT pg_advisory_unlock${shared ? "_shared" : ""}(hashtextextended($1, 0))`, [key]);
+            res = await client.query<{ locked: boolean }>(
+              `SELECT pg_try_advisory_lock${shared ? "_shared" : ""}(hashtextextended($1, 0)) AS locked`,
+              [key],
+            );
+          } catch (lockErr) {
+            context.broken = true;
+            throw lockErr;
           }
+          if (res.rows[0]?.locked !== true) return { acquired: false };
+          unlocked = false;
+          let value!: T;
+          let callbackErr: unknown;
+          let callbackFailed = false;
+          try {
+            value = await fn();
+          } catch (err) {
+            callbackFailed = true;
+            callbackErr = err;
+          }
+          let unlockErr: unknown;
+          let unlockFailed = false;
+          try {
+            const unlock = await client.query<{ unlocked: boolean }>(
+              `SELECT pg_advisory_unlock${shared ? "_shared" : ""}(hashtextextended($1, 0)) AS unlocked`,
+              [key],
+            );
+            if (unlock.rows[0]?.unlocked === true) {
+              unlocked = true;
+            } else {
+              context.broken = true;
+              console.error(`[advisory-lock] unlock of ${key} reported not-held; destroying session`);
+            }
+          } catch (err) {
+            context.broken = true;
+            unlockFailed = true;
+            unlockErr = err;
+          }
+          if (callbackFailed) {
+            if (unlockFailed) swallow(`advisory-lock: unlock failed for ${key}; destroying session`, unlockErr);
+            throw callbackErr;
+          }
+          if (unlockFailed) throw unlockErr;
+          return { acquired: true, value };
         } finally {
-          if (--reservation.count === 0) keys.delete(key);
+          if (unlocked && --reservation.count === 0) keys.delete(key);
         }
       });
       if (attempt.acquired) return attempt.value;
