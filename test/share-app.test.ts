@@ -735,26 +735,18 @@ test("a signed-in person reads and changes their app's sharing as themselves, wi
 });
 
 test("share view names channel grantees the viewer can see, and leaves other channels as bare ids", async () => {
-  const directory = {
+  const listChannelsFor = async () => [{ channelId: "CSEEN1", name: "qm-infra" }];
+  const { app } = apiHarness({
     resolve: async () => ({ kind: "none" }),
-    listChannelsFor: async () => [{ channelId: "CSEEN1", name: "qm-infra" }],
+    listChannelsFor,
     channelMember: async () => true,
-  } as unknown as Dir;
-  const { app } = apiHarness(directory);
-  await app.deploy({
-    ownerScopeId: personalScope("U1"),
-    createdBy: "U1",
-    entrypoint: "x",
-    files: [],
-    name: "channel-labels",
-  });
-  const asOwner = (handle: (ctx: ApiCtx) => Promise<void>, body: unknown) =>
-    callManage(handle, app, null, "channel-labels", body, externalSharingOn, "U1");
-  assert.equal((await asOwner(shareApp, { scope: "channel:CSEEN1", access: "view" })).status, 200);
-  assert.equal((await asOwner(shareApp, { scope: "channel:CHIDDEN", access: "view" })).status, 200);
-  const shares = await asOwner(getAppShares, {});
-  assert.equal(shares.body.labels["channel:CSEEN1"], "#qm-infra");
-  assert.equal(shares.body.labels["channel:CHIDDEN"], "channel:CHIDDEN");
+  } as Dir);
+  await app.deploy({ ownerScopeId: personalScope("U1"), createdBy: "U1", entrypoint: "x", files: [], name: "labels" });
+  const call = (handle: (ctx: ApiCtx) => Promise<void>, body: unknown) =>
+    callManage(handle, app, null, "labels", body, externalSharingOn, "U1");
+  for (const scope of ["channel:CSEEN1", "channel:CHIDDEN"]) await call(shareApp, { scope, access: "view" });
+  const { labels } = (await call(getAppShares, {})).body;
+  assert.deepEqual([labels["channel:CSEEN1"], labels["channel:CHIDDEN"]], ["#qm-infra", "channel:CHIDDEN"]);
 });
 
 test("app email grants normalize, dedupe, revoke, and reject external manage without changing the grant", async () => {

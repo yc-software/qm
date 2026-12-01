@@ -1,6 +1,6 @@
 import { externalAppSharingAllowed } from "../../feature-flags.ts";
 import { DeployAccessError, type DeployAccessErrorCode } from "../../deploy/deploy-service.ts";
-import { errMessage } from "../../util/errors.ts";
+import { errMessage, swallowAs } from "../../util/errors.ts";
 import { sendJson } from "../http.ts";
 import { isObj, requirePersonAuthority } from "./shared.ts";
 import { scopeId, scopeLabel } from "../../types.ts";
@@ -52,7 +52,9 @@ async function shareView(ctx: ApiCtx, type: ArtifactType, id: string, claims: Ca
   const scopes = [r.owner, ...r.access.map((g) => g.scope)];
   const labels: Record<string, string> = Object.fromEntries(scopes.map((s) => [s, scopeLabel(s)]));
   if (scopes.some((s) => s.startsWith("channel:"))) {
-    const visible = await ctx.app.directoryChannelsFor(claims.actorId).catch(() => []);
+    const visible = await ctx.app
+      .directoryChannelsFor(claims.actorId)
+      .catch(swallowAs("share view: channel names", []));
     for (const channel of visible) {
       const scope = `channel:${channel.channelId}`;
       if (scope in labels) labels[scope] = `#${channel.name.replace(/^#/, "")}`;
