@@ -11,7 +11,7 @@ import { cronIdOf } from "../sessions/session-store.ts";
 import { samePerson } from "../directory/person.ts";
 import { withTenant } from "../tenants/context.ts";
 import { storedDestination } from "../core/orchestrator/turn-helpers.ts";
-import { storedContext } from "../sessions/session-syscalls.ts";
+import { sessionTreeRoot, storedContext } from "../sessions/session-syscalls.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 
 function resolutionInput(ask: KeychainAsk, grant?: KeychainGrant): string {
@@ -168,11 +168,12 @@ export async function fireConnectResolution(
   deps: TriggerDeps & { sessions: Pick<SessionStore, "get"> },
   connect: ConnectResolution,
 ): Promise<TriggerOutcome | undefined> {
-  let session = await deps.sessions.get(connect.sessionId);
-  while (session?.parentSessionId) session = await deps.sessions.get(session.parentSessionId);
-  if (session?.scopeId !== scopeId("personal", connect.principalId)) return undefined;
-  const context = storedContext(session);
-  const destination = context && storedDestination(context, session.scopeId);
+  const sent = await deps.sessions.get(connect.sessionId);
+  const session = sent && (await sessionTreeRoot(deps.sessions, sent));
+  const context = session && storedContext(session);
+  if (session?.scopeId !== scopeId("personal", connect.principalId) || context?.origin?.kind !== "human")
+    return undefined;
+  const destination = storedDestination(context, session.scopeId);
   return runTrigger(deps, {
     owner: connect.principalId,
     ownerScopeId: session.scopeId,

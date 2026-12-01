@@ -1,5 +1,4 @@
 import type { Tenant } from "../tenants/context.ts";
-import { selfConnectUrl } from "../connectors/oauth.ts";
 import { isSessionTurn } from "../core/turn-origin.ts";
 import type {
   Conversation,
@@ -603,7 +602,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
               "Reading this conversation's history needs no personal login, so read it before concluding anything is missing; " +
               "only if the message is elsewhere, and a person asked, point them at " +
               (deps.publicWebUrl
-                ? selfConnectUrl(deps.publicWebUrl, "slack", session.id)
+                ? `${deps.publicWebUrl.replace(/\/$/, "")}/connect/slack/self-connect`
                 : "the web UI's Connectors page") +
               " to connect their Slack (signing in there identifies them; no link needs minting) " +
               "instead of concluding the message doesn't exist; " +

@@ -355,27 +355,38 @@ test("finishing a sign-in link resumes the person's own conversation that sent i
       conversation: { kind: "dm", threadRef },
       text: "order lunch",
       deliveryTarget: "D1:1.0",
+      origin: { kind: "human" },
+    });
+    const fire = "cron:lunch:fire:1";
+    await srv.built.app.turn({
+      surface: "cron",
+      actor: { externalId: "U1" },
+      conversation: { kind: "dm", threadRef: fire },
+      text: "order lunch",
+      origin: { kind: "automation", fire: true },
     });
     const session = (await srv.built.sessions.getByThread(threadRef))!;
     const helper = await srv.built.sessions.getOrCreateByThread("subagent:lunch", "dm", session.scopeId);
     await srv.built.sessions.setParentSession(helper.id, session.id);
-    const connect = async (principalId: string) => {
+    const connect = async (principalId: string, from = helper.id) => {
       const redirectUri = encodeURIComponent(`${srv.base}/v1/connectors/oauth/google/callback`);
-      const startPath = `/v1/connectors/oauth/google/start?principalId=${principalId}&redirectUri=${redirectUri}&session=${helper.id}`;
+      const startPath = `/v1/connectors/oauth/google/start?principalId=${principalId}&redirectUri=${redirectUri}&session=${from}`;
       const started = await fetch(`${srv.base}${startPath}`, { headers: sign("GET", startPath) });
       const { authorizeUrl } = (await started.json()) as { authorizeUrl: string };
       const state = encodeURIComponent(new URL(authorizeUrl).searchParams.get("state")!);
       const done = await fetch(`${srv.base}/v1/connectors/oauth/google/callback?code=c&state=${state}`);
       assert.equal(done.status, 200);
     };
-    const resumes = async () =>
-      (await srv.built.runs.list({ threadRef })).filter((run) => run.request.surface === "connect");
+    const resumes = async (thread = threadRef) =>
+      (await srv.built.runs.list({ threadRef: thread })).filter((run) => run.request.surface === "connect");
 
+    await connect("U1", (await srv.built.sessions.getByThread(fire))!.id);
     await connect("U2");
     await connect("U1");
     await settle(async () => (await resumes())[0]?.status === "done");
     const [resume, ...others] = await resumes();
     assert.equal(others.length, 0, "someone else finishing the link does not wake a conversation that is not theirs");
+    assert.equal((await resumes(fire)).length, 0, "a link sent by a scheduled run does not resume that run's thread");
     assert.equal(resume!.request.actor.id, "U1");
     assert.match(resume!.request.text, /just finished signing in to Google/);
     const posted = (await srv.built.deliveries.pending("slack")).filter((d) => d.destination.target === "D1:1.0");
