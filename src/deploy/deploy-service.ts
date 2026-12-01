@@ -31,6 +31,7 @@ import type { LeaderLease } from "../persistence/leader-lease.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { createKeyedQueue } from "../util/async.ts";
 import { errMessage, reportFailure, swallow } from "../util/errors.ts";
+import { pgTextSafe } from "../util/text.ts";
 import { uuidSchema } from "../util/ids.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { assertAppLabelFits } from "../tenants/settings.ts";
@@ -57,6 +58,7 @@ export interface DeployInput extends RedeployInput {
   createdBy: string;
   createdInScope?: ScopeId;
   name?: string;
+  thumbnail?: string;
   seed?: string;
   seedHash?: string;
 }
@@ -134,7 +136,7 @@ export interface DeployService {
   setAppDisplayName(id: string, displayName: string): Promise<PublishedApp>;
   setAppAlwaysOn(id: string, alwaysOn: boolean): Promise<PublishedApp>;
   setAppEmbedAncestors(id: string, embedAncestors: string[]): Promise<PublishedApp>;
-  setAppThumbnail(id: string, thumbnail: string): Promise<PublishedApp>;
+  setAppThumbnail(id: string, thumbnail: string, actor: string): Promise<PublishedApp>;
   setAppPublic(idOrName: string, isPublic: boolean, actor: SigningAppActor): Promise<PublishedApp>;
   setAppConnectors(idOrName: string, connectors: string[], actor: SigningAppActor): Promise<PublishedApp>;
 
@@ -259,10 +261,12 @@ function validateDisplayName(displayName: string): void {
 
 export const THUMBNAIL_MAX_BYTES = 32 * 1024;
 function validateThumbnail(thumbnail: string): void {
-  if (!thumbnail.trim()) throw new Error("thumbnail must be a non-empty HTML document");
+  if (!pgTextSafe(thumbnail).trim()) throw new Error("thumbnail must be a non-empty HTML document");
   const size = Buffer.byteLength(thumbnail);
   if (size > THUMBNAIL_MAX_BYTES)
-    throw new Error(`thumbnail is ${size} bytes; THUMBNAIL_MAX_BYTES allows ${THUMBNAIL_MAX_BYTES}`);
+    throw new Error(
+      `thumbnail is ${size} bytes; THUMBNAIL_MAX_BYTES allows ${THUMBNAIL_MAX_BYTES}, because it is stored in the app record that every app listing loads`,
+    );
 }
 
 export function appEntrypoint(d: PublishedApp | null): string | undefined {
@@ -520,6 +524,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         validateName(input.name);
         if (await deps.deployStore.getByName(input.name)) throw new Error(`app name taken: ${input.name}`);
       }
+      if (input.thumbnail !== undefined) validateThumbnail(input.thumbnail);
       const id = randomUUID();
       if (input.name === undefined) assertAppLabelFits(id);
       assertAppSize(fileSizes(input.files), deps.provider.profile.maxAppBytes);
@@ -550,6 +555,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         ...(input.seed ? { seed: input.seed } : {}),
         ...(input.seedHash ? { seedHash: input.seedHash } : {}),
       });
+      if (input.thumbnail !== undefined) await this.setAppThumbnail(d.id, input.thumbnail, input.createdBy);
       const endpoint = await applyVersion(d.id, d.versions[0]!);
       await markVersionRunning(d.id, d.versions[0]!.version, endpoint);
       recordAudit({
@@ -750,7 +756,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       });
     },
 
-    async setAppThumbnail(id, thumbnail) {
+    async setAppThumbnail(id, thumbnail, actor) {
       validateThumbnail(thumbnail);
       return withDeployLock(id, async () => {
         const d = await deps.deployStore.get(id);
@@ -758,7 +764,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         await deps.deployStore.setThumbnail(id, thumbnail, Date.now());
         recordAudit({
           at: Date.now(),
-          principalId: d.createdBy,
+          principalId: actor,
           action: "deploy_thumbnail",
           resource: id,
           scopeLabel: d.ownerScopeId,
@@ -979,7 +985,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       if (input.thumbnail !== undefined) validateThumbnail(input.thumbnail);
       const applyAppSettings = async (id: string): Promise<void> => {
         if (input.embedAncestors !== undefined) await this.setAppEmbedAncestors(id, input.embedAncestors);
-        if (input.thumbnail !== undefined) await this.setAppThumbnail(id, input.thumbnail);
+        if (input.thumbnail !== undefined) await this.setAppThumbnail(id, input.thumbnail, createdBy);
       };
 
       if (input.renameFrom !== undefined) {
@@ -1062,8 +1068,9 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         ...(input.env ? { env: input.env } : {}),
         ...(input.stampEnv ? { stampEnv: input.stampEnv } : {}),
         ...(input.alwaysOn !== undefined ? { alwaysOn: input.alwaysOn } : {}),
+        ...(input.thumbnail !== undefined ? { thumbnail: input.thumbnail } : {}),
       });
-      await applyAppSettings(d.id);
+      if (input.embedAncestors !== undefined) await this.setAppEmbedAncestors(d.id, input.embedAncestors);
       return (await deps.deployStore.get(d.id))!;
     },
 

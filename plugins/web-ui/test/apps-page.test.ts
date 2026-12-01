@@ -63,6 +63,7 @@ test("grid cards frame an app's stored thumbnail in a sandboxed frame and keep t
     apps: [
       { id: "drawn", ownerScopeId: "personal:tester", thumbnailAt: 5 },
       { id: "plain", ownerScopeId: "personal:tester" },
+      { id: "later", ownerScopeId: "personal:tester", thumbnailAt: 6 },
     ],
   });
   await rendering;
@@ -70,13 +71,21 @@ test("grid cards frame an app's stored thumbnail in a sandboxed frame and keep t
   layout.value = "grid";
   layout.dispatchEvent(new Event("change", { bubbles: true }));
   localStorage.removeItem("qm.apps.layout");
-  const [drawn, plain] = [...main.querySelectorAll(".app-card")];
-  const frame = drawn!.querySelector("iframe")!;
+  const card = (id: string) => [...main.querySelectorAll(".app-card")].find((el) => el.textContent?.includes(id))!;
+  const [drawn, plain] = [card("drawn"), card("plain")];
+  const frame = drawn.querySelector("iframe")!;
   assert.equal(frame.getAttribute("sandbox"), "");
   assert.equal(frame.getAttribute("src"), "/api/apps/drawn/thumbnail?at=5");
-  assert.equal(drawn!.querySelector(".app-card-fallback"), null);
-  assert.equal(plain!.querySelector("iframe"), null);
-  assert.ok(plain!.querySelector(".app-card-fallback svg"));
+  assert.equal(drawn.querySelector(".app-card-fallback"), null);
+  assert.equal(plain.querySelector("iframe"), null);
+  assert.ok(plain.querySelector(".app-card-fallback svg"));
+
+  const search = main.querySelector<HTMLInputElement>(".list-search input")!;
+  search.value = "later";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  const filtered = main.querySelector("iframe")!;
+  assert.equal(filtered.getAttribute("src"), "/api/apps/later/thumbnail?at=6");
+  assert.notEqual(filtered, frame);
 });
 
 test("the initial list refresh leaves an opened detail and its loading state untouched", async () => {

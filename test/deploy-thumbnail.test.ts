@@ -19,39 +19,40 @@ import { testDatabaseUrl, testDeployBackings, testMap } from "./support/test-dat
 import { testTenant as tenant } from "./support/test-tenant.ts";
 import { testCore } from "./support/build-app.ts";
 
-function svc() {
+function svc(apply = async () => ({ host: "127.0.0.1", port: 5000 })) {
+  const audited: Array<{ action: string; principalId: string }> = [];
   const deployStore = createDeployStore(testDeployBackings());
   const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
   const deploy = createDeployService({
     ...singleProcessDeps(),
     deployStore,
-    provider: {
-      profile: { managedScaleToZero: false },
-      apply: async () => ({ host: "127.0.0.1", port: 5000 }),
-      destroy: async () => {},
-    },
-    auditLog: { record() {}, events: async () => [], tail: async () => [] },
+    provider: { profile: { managedScaleToZero: false }, apply, destroy: async () => {} },
+    auditLog: { record: (_tenant, e) => void audited.push(e), events: async () => [], tail: async () => [] },
     acl,
     deployDir: mkdtempSync(join(tmpdir(), "thumbnail-")),
   });
-  return { deploy, deployStore, acl };
+  return { deploy, deployStore, acl, audited };
 }
 
 const owner = { ownerScopeId: scopeId("personal", "U1"), createdBy: "U1" };
 const files = [{ path: "server.js", data: new TextEncoder().encode("listen") }];
-const card = "<style>body{width:360px;height:220px;margin:0;background:#123}</style><body><h1>Board</h1></body>";
+const board = { ...owner, name: "board", entrypoint: "node server.js", files };
+const card = "<style>body{background:#123}</style><body><h1>Board</h1></body>";
 
-test("an empty or oversized thumbnail is refused before anything is published", async () => {
-  const { deploy, deployStore } = svc();
-  const publish = (thumbnail: string) =>
-    deploy.deployOrUpdate({ ...owner, name: "board", entrypoint: "node server.js", files, thumbnail });
-  await assert.rejects(publish("  "), /non-empty HTML/);
+test("a bad thumbnail is refused before anything is published, and a good one outlives a failed first start", async () => {
+  const { deploy, deployStore } = svc(async () => {
+    throw new Error("no capacity");
+  });
+  const publish = (thumbnail: string) => deploy.deployOrUpdate({ ...board, thumbnail });
+  await assert.rejects(publish(" \u0000 "), /non-empty HTML/);
   await assert.rejects(publish("x".repeat(THUMBNAIL_MAX_BYTES + 1)), /THUMBNAIL_MAX_BYTES allows 32768/);
   assert.equal(await deployStore.getByName("board"), null);
+  await assert.rejects(publish(card), /no capacity/);
+  assert.equal((await deployStore.getByName("board"))?.thumbnail, card);
 });
 
 test("a published thumbnail survives republishing, is replaced over HTTP by a manager, and is served as sandboxed HTML", async () => {
-  const { deploy, acl } = svc();
+  const { deploy, acl, audited } = svc();
   const app = createApp({
     deploy,
     acl,
@@ -66,11 +67,12 @@ test("a published thumbnail survives republishing, is replaced over HTTP by a ma
   });
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  const call = async (person: string, path: string, body?: unknown) =>
+  const call = async (person: string, path: string, body?: unknown, dest = "iframe") =>
     fetch(base + path, {
       method: body ? "POST" : "GET",
       headers: {
         "content-type": "application/json",
+        "sec-fetch-dest": dest,
         "x-portal-identity": await mintSignedPayload({ p: person, exp: Date.now() + 60_000 }, identitySecret),
       },
       ...(body ? { body: JSON.stringify(body) } : {}),
@@ -79,9 +81,8 @@ test("a published thumbnail survives republishing, is replaced over HTTP by a ma
     const bare = await deploy.deploy({ ...owner, entrypoint: "node server.js", files });
     assert.equal((await call("U1", `/v1/apps/${bare.id}/thumbnail`)).status, 404);
 
-    const published = { ...owner, name: "board", entrypoint: "node server.js", files };
-    const created = await deploy.deployOrUpdate({ ...published, thumbnail: "<body>first</body>" });
-    const kept = await deploy.deployOrUpdate(published);
+    const created = await deploy.deployOrUpdate({ ...board, thumbnail: "<body>first</body>" });
+    const kept = await deploy.deployOrUpdate(board);
     assert.equal(kept.currentVersion, 2);
     assert.equal(kept.thumbnail, "<body>first</body>");
     assert.equal(kept.thumbnailAt, created.thumbnailAt);
@@ -99,12 +100,26 @@ test("a published thumbnail survives republishing, is replaced over HTTP by a ma
     assert.equal(row?.thumbnailAt, view.thumbnailAt);
 
     const read = await call("U1", `${path}?at=${view.thumbnailAt}`);
-    assert.equal(await read.text(), card);
+    assert.equal(
+      await read.text(),
+      `<!doctype html><style>body{margin:0;width:360px;height:220px;overflow:hidden}</style>${card}`,
+    );
     assert.match(read.headers.get("content-type")!, /^text\/html/);
     assert.match(read.headers.get("content-security-policy")!, /^sandbox; default-src 'none'/);
     assert.match(read.headers.get("cache-control")!, /immutable/);
     assert.equal((await call("U1", path)).headers.get("cache-control"), "no-store");
+    assert.equal((await call("U1", path, undefined, "document")).status, 404);
     assert.equal((await call("U2", path)).status, 404);
+
+    await acl.grant(tenant, {
+      ...owner,
+      grantedBy: "U1",
+      ref: `deployment:${created.id}`,
+      granteeScopeId: scopeId("personal", "U3"),
+      permission: "write",
+    });
+    assert.equal((await call("U3", path, { thumbnail: card })).status, 200);
+    assert.equal(audited.findLast((e) => e.action === "deploy_thumbnail")?.principalId, "U3");
   } finally {
     await new Promise<void>((r) => server.close(() => r()));
   }

@@ -63,7 +63,13 @@ function isRedeployInput(b: unknown): b is RedeployInput {
 }
 
 function isDeployInput(b: unknown): b is DeployInput {
-  return isObj(b) && typeof b.ownerScopeId === "string" && typeof b.createdBy === "string" && isRedeployInput(b);
+  return (
+    isObj(b) &&
+    typeof b.ownerScopeId === "string" &&
+    typeof b.createdBy === "string" &&
+    (b.thumbnail === undefined || typeof b.thumbnail === "string") &&
+    isRedeployInput(b)
+  );
 }
 
 async function proxyApp(ctx: BaseCtx): Promise<void> {
@@ -1589,11 +1595,13 @@ async function setAppEmbedAncestors(ctx: ApiCtx): Promise<void> {
 }
 
 const THUMBNAIL_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";
+const THUMBNAIL_FRAME = "<!doctype html><style>body{margin:0;width:360px;height:220px;overflow:hidden}</style>";
 
 async function getAppThumbnail(ctx: ApiCtx): Promise<void> {
-  const { res, app, params, capability, actor, url } = ctx;
+  const { req, res, app, params, capability, actor, url } = ctx;
   const viewer = capability?.actorId ?? actor?.p;
   if (!viewer) return sendJson(res, 401, { error: "capability_required" });
+  if (req.headers["sec-fetch-dest"] === "document") return sendJson(res, 404, { error: "not_found" });
   const stored = await app.getApp(params.id!);
   const [permission] = stored?.thumbnail
     ? await app.appGitPermissionsFor(tenantOf(ctx), [stored], capability ?? { actorId: viewer })
@@ -1603,25 +1611,27 @@ async function getAppThumbnail(ctx: ApiCtx): Promise<void> {
   res.writeHead(200, {
     "content-type": "text/html; charset=utf-8",
     "cache-control": pinned ? "private, max-age=31536000, immutable" : "no-store",
+    vary: "sec-fetch-dest",
     "content-security-policy": THUMBNAIL_CSP,
     "referrer-policy": "no-referrer",
     "x-frame-options": "SAMEORIGIN",
     "x-content-type-options": "nosniff",
   });
-  res.end(stored.thumbnail);
+  res.end(THUMBNAIL_FRAME + stored.thumbnail);
 }
 
 async function setAppThumbnail(ctx: ApiCtx): Promise<void> {
   const { res, app, params, body } = ctx;
   const id = await appId(app, params.id!);
   if (!id) return sendJson(res, 404, { error: "not_found" });
-  if (!(await callerMayManageApp(ctx, id)))
+  const manager = ctx.capability?.actorId ?? ctx.actor?.p;
+  if (!manager || !(await callerMayManageApp(ctx, id)))
     return sendJson(res, 403, { error: "forbidden", message: "only someone who manages this app can change this" });
   const b = body as { thumbnail?: unknown };
   if (typeof b.thumbnail !== "string")
     return sendJson(res, 400, { error: "bad_request", message: "thumbnail (HTML string) required" });
   try {
-    return sendJson(res, 200, { app: appView(await app.setAppThumbnail(id, b.thumbnail)) });
+    return sendJson(res, 200, { app: appView(await app.setAppThumbnail(id, b.thumbnail, manager)) });
   } catch (e) {
     return sendJson(res, 400, { error: "thumbnail_failed", message: errMessage(e) });
   }
@@ -1763,6 +1773,13 @@ export const appRoutes: ReadonlyArray<Route<ApiCtx>> = [
     auth: "either",
     handle: setAppEmbedAncestors,
   },
-  { method: "GET", path: "/v1/apps/:id/thumbnail", browser: true, auth: "either", handle: getAppThumbnail },
+  {
+    method: "GET",
+    path: "/v1/apps/:id/thumbnail",
+    browser: true,
+    actor: "person",
+    auth: "either",
+    handle: getAppThumbnail,
+  },
   { method: "POST", path: "/v1/apps/:id/thumbnail", auth: "either", handle: setAppThumbnail },
 ];

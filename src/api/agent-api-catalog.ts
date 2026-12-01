@@ -544,7 +544,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "GET",
         path: "/v1/apps/:id/thumbnail",
         summary:
-          "the stored thumbnail HTML of an app you can reach; 404 when it has none (GET /v1/apps rows carry thumbnailAt when one is stored)",
+          "the thumbnail document of an app you can reach, as its card frames it; 404 when it has none (GET /v1/apps rows carry thumbnailAt when one is stored)",
       },
       {
         method: "POST",

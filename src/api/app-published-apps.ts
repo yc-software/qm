@@ -194,8 +194,8 @@ export function createAppMethods(
     setAppEmbedAncestors(id, embedAncestors) {
       return deps.deploy.setAppEmbedAncestors(id, embedAncestors);
     },
-    setAppThumbnail(id, thumbnail) {
-      return deps.deploy.setAppThumbnail(id, thumbnail);
+    setAppThumbnail(id, thumbnail, actor) {
+      return deps.deploy.setAppThumbnail(id, thumbnail, actor);
     },
     setAppPublic(idOrName, isPublic, actor) {
       return deps.deploy.setAppPublic(idOrName, isPublic, actor);

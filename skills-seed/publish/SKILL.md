@@ -67,9 +67,10 @@ app at a glance.
   (header, signature card, chart, chat bubble, etc.), with its real title text.
 - Show little data: the title and at most a couple of short real labels; everything else
   becomes simplified shapes/placeholder bars in the app's colors. Bigger type than the
-  real app, since it renders at ~250px wide.
-- Start with `<style>` or `<body>`, and set body
-  `width:360px;height:220px;overflow:hidden;margin:0`.
+  real app, since it renders at about 200px wide.
+- Start with `<style>` or `<body>`. The frame already supplies the doctype and
+  `body{margin:0;width:360px;height:220px;overflow:hidden}`.
+- A few KB of CSS and text is plenty; more than 32 KB is refused.
 
 A later publish that omits `thumbnail` keeps the stored one. Send a new one only when the
 app's look or purpose changed substantially. To replace it without publishing,

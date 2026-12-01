@@ -370,7 +370,7 @@ export function workspaceTools(kit: ToolKit) {
       thumbnail: Type.Optional(
         Type.String({
           description:
-            "Self-contained HTML miniature of the app for its Apps-page card, drawn at 360x220 with no scripts or network: its real title, colors and most recognizable element (rules in the publish skill). Send on first publish; later omit to keep it unless the look or purpose changed substantially.",
+            "Self-contained HTML miniature of the app for its Apps-page card, drawn in a 360x220 frame with no scripts or network: its real title in large type, its colors and most recognizable element (rules in the publish skill). Send on first publish; later omit to keep it unless the look or purpose changed substantially.",
         }),
       ),
       sandbox_id: sandboxSelector("Sandbox holding `dir`; omit for the default."),

@@ -1,5 +1,6 @@
 import { shareButton } from "./share-dialog";
 import { html, nothing, render, type TemplateResult } from "lit";
+import { keyed } from "lit/directives/keyed.js";
 import { live } from "lit/directives/live.js";
 import { AppWindow, Archive, Check, Copy, ExternalLink, Plus, RotateCcw, Trash2, X } from "lucide";
 import { isPinned, onPinsChange, pinButton, pinnedAppsEnabled, startAppDrag } from "./app-pins";
@@ -151,16 +152,11 @@ function appTabs(): TemplateResult {
 }
 
 function appThumb(d: AppView): TemplateResult {
+  const src = d.thumbnailAt && withBase(`/api/apps/${encodeURIComponent(d.id)}/thumbnail?at=${d.thumbnailAt}`);
   return html`<span class="app-card-screen" aria-hidden="true">
     ${
-      d.thumbnailAt
-        ? html`<iframe
-            sandbox=""
-            loading="lazy"
-            scrolling="no"
-            tabindex="-1"
-            src=${withBase(`/api/apps/${encodeURIComponent(d.id)}/thumbnail?at=${d.thumbnailAt}`)}
-          ></iframe>`
+      src
+        ? keyed(src, html`<iframe sandbox="" loading="lazy" scrolling="no" tabindex="-1" src=${src}></iframe>`)
         : html`<span class="app-card-fallback">${icon(AppWindow, 20)}</span>`
     }
   </span>`;
