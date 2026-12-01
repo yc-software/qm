@@ -5334,6 +5334,15 @@ a.connector-widget:focus-visible {
   padding: 12px 14px;
   border-bottom: 1px solid var(--kc-line);
 }
+.kc-resource.kc-targeted {
+  animation: kc-targeted 2.4s ease-out;
+}
+@keyframes kc-targeted {
+  from,
+  40% {
+    background: var(--secondary);
+  }
+}
 .kc-resource:last-child {
   border-bottom: 0;
 }

@@ -137,7 +137,7 @@ test("mint → intended teammate redeems → callback connects them; the link is
     const cb = `/v1/connectors/oauth/google/callback?code=code-1&state=${encodeURIComponent(consent.searchParams.get("state") ?? "")}`;
     const cbRes = await fetch(`${srv.base}${cb}`, { redirect: "manual" });
     assert.equal(cbRes.status, 302);
-    assert.match(cbRes.headers.get("location") ?? "", /^\/connectors\?connector=google&status=connected/);
+    assert.match(cbRes.headers.get("location") ?? "", /^\/keychain\/google\?connector=google&status=connected/);
     assert.equal(exchanged, 1);
     assert.equal(await srv.built.connectorTokens.connectorAccessToken("gmail.googleapis.com", "U1"), "at-google");
 
