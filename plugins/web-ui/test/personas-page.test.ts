@@ -102,15 +102,10 @@ const { vite, dom, close } = await browserEnv({
       });
     }
     if (path.startsWith("/api/directory/resolve")) {
-      const found = () =>
-        json({
-          matches: [
-            { principalId: "bo@acme.com", scopeId: "personal:bo@acme.com", displayName: "Bo Person", type: "internal" },
-          ],
-        });
-      if (!holdDirectory) return found();
-      return new Promise<Response>((resolve) => {
-        releaseDirectory = () => void found().then(resolve);
+      return json({
+        matches: [
+          { principalId: "bo@acme.com", scopeId: "personal:bo@acme.com", displayName: "Bo Person", type: "internal" },
+        ],
       });
     }
     if (path.startsWith("/api/directory/channels"))

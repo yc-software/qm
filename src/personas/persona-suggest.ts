@@ -33,7 +33,7 @@ const MAX_NAME_CHARS = 40;
 const MAX_DESCRIPTION_CHARS = 90;
 const DEFAULT_EMOJI = "✨";
 
-export const PERSONA_SUGGEST_PROMPT = [
+const PERSONA_SUGGEST_PROMPT = [
   "You set up a new bot from a short description of what it should do.",
   'Reply with ONLY a JSON object: {"name": "...", "description": "...", "emoji": "..."}',
   "name: 1–2 words in Title Case naming a character, role or thing that fits the job, the way a crew member or a tool has a name. When <house_style> gives the organization, its assistant or its existing bots, keep in line with that brand: same theme, same flavor. Never use the words Agent, Bot, Assistant or AI, never reuse the assistant's or an existing bot's name, and never just restate the task (not \"Weekly Report Sender\").",

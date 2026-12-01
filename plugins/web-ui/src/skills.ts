@@ -182,11 +182,6 @@ function closeFocusedFlow(): void {
 
 let pendingCreateScope: { scopeId: string; name: string } | null = null;
 
-export function startSkillCreateIn(scopeId: string, name: string): void {
-  pendingCreateScope = { scopeId, name };
-  switchView("skills");
-}
-
 function startCreate(preset?: { scopeId: string; name: string }): void {
   if (creating) return;
   flowFocusTarget = document.activeElement instanceof HTMLElement ? document.activeElement : null;
