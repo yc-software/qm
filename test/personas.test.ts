@@ -295,7 +295,9 @@ test("credentials attached by an owner reach every turn that uses the persona, a
   assert.ok(!(await sysprompt(BOB, dm)).reply.includes(handle));
 });
 
-test("an org credential and a file a persona holds reach the turns that wear it, and nobody else's", async () => {
+const ownerOf = (who: string) => ({ scopeId: scopeId("personal", who), role: "owner" as const });
+
+test("what a persona holds reaches the turns that wear it, and only its writers can give it a computer", async () => {
   const { built, personas, enable, sysprompt, say } = setup();
   await enable(ALICE);
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));
@@ -318,6 +320,11 @@ test("an org credential and a file a persona holds reach the turns that wear it,
     direction: "in",
     data: Buffer.from("tag it"),
   });
+  await enable(BOB);
+  ok(await personas.setAccess(ALICE, ada.id, [ownerOf(ALICE), { scopeId: scopeId("personal", BOB), role: "read" }]));
+  const backend = await built.sandboxResources.defaultBackend();
+  await assert.rejects(built.sandboxResources.create(BOB, home, backend), /permission/);
+  assert.equal((await built.sandboxResources.create(ALICE, home, backend)).ownerScopeId, home);
   const dm = { kind: "dm" as const, threadRef: "dm:U_ALICE:org-cred" };
   const reads = async () => [
     (await sysprompt(ALICE, dm)).reply.includes("ada-search"),
