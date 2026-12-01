@@ -226,6 +226,7 @@ export function recoveredApprovalContext(
         actor?: { externalId?: unknown };
         conversation?: { kind?: unknown };
         deliveryTarget?: unknown;
+        surface?: unknown;
       })
     | undefined;
   if (!req || typeof req.actor?.externalId !== "string" || typeof req.text !== "string") return null;
@@ -233,7 +234,7 @@ export function recoveredApprovalContext(
   if (kind !== "dm" && kind !== "channel" && kind !== "group") return null;
   const turn = replayableTurn(req);
   const origin =
-    typeof req.deliveryTarget === "string" && req.deliveryTarget
+    req.surface !== "web" && typeof req.deliveryTarget === "string" && req.deliveryTarget
       ? parseDeliveryTarget(req.deliveryTarget)
       : { channel: click.channel, ...(click.threadTs ? { threadTs: click.threadTs } : {}) };
   return {

@@ -10,7 +10,7 @@ import { inboxView } from "./inbox.ts";
 import { inboxPreviewEnabled } from "./loops.ts";
 import { CLIENT_RESULT_MAX_BODY_BYTES, postRunSignal, postTurn } from "./turns.ts";
 import { isObj } from "./shared.ts";
-import { ownsWebThread, samePerson } from "../../directory/person.ts";
+import { freshWebThread, ownsWebThread, samePerson } from "../../directory/person.ts";
 import { type ApiCtx, type Route, tenantOf } from "./route.ts";
 
 type WebConversation = TurnRequest["conversation"];
@@ -186,8 +186,6 @@ function trimmed(raw: unknown, max: number): string | undefined {
   return typeof raw === "string" && raw.trim() ? raw.trim().slice(0, max) : undefined;
 }
 
-const FRESH_THREAD = /:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
 export async function fireAndForgetAllowed(ctx: ApiCtx, user: string): Promise<boolean> {
   return !ctx.actor?.imp && (await ctx.deps.featureFlags.enabled("fire_and_forget", personalScope(user)));
 }
@@ -215,17 +213,18 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     const existing = await ctx.deps.sessions.getByThread(threadRef);
     if (existing && !existing.ephemeral) return sendJson(ctx.res, 409, { error: "not_ephemeral" });
   }
+  const idempotencyKey = namespacedSendKey(user, p.idempotencyKey);
   const fireAndForget = p.fireAndForget === true;
   if (
     fireAndForget &&
     (!privateConversation ||
       ephemeral ||
-      !FRESH_THREAD.test(threadRef) ||
+      !freshWebThread(threadRef, user) ||
       !(await fireAndForgetAllowed(ctx, user)) ||
-      (await ctx.deps.sessions.getByThread(threadRef)))
+      ((await ctx.deps.sessions.getByThread(threadRef)) &&
+        !(idempotencyKey && (await ctx.deps.runs.getByDedupKey(idempotencyKey)))))
   )
     return sendJson(ctx.res, 403, { error: "forbidden", message: "fire and forget is not available for this chat" });
-  const idempotencyKey = namespacedSendKey(user, p.idempotencyKey);
   const desktopClientId =
     typeof p.desktopClientId === "string" && p.desktopClientId.length === 36 ? p.desktopClientId : undefined;
   const surfaceBriefing = isObj(p.surfaceBriefing) && !Array.isArray(p.surfaceBriefing) ? p.surfaceBriefing : undefined;

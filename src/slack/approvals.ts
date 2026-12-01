@@ -295,6 +295,7 @@ export function createApprovals(deps: {
 
     const delegated = isSubagentThreadRef(ctx.turn.conversation.threadRef);
     const deliversElsewhere = Boolean(automationDestination(ctx.turn));
+    const webTurn = ctx.turn.surface === "web";
     const cardChannel = ctx.approvalChannel;
     const cardIsRemote = cardChannel !== ctx.channel;
     const decided: ApprovalDecisionRecord = { decision: selected, by: clickerId, at: Date.now(), state: "done" };
@@ -307,7 +308,7 @@ export function createApprovals(deps: {
     try {
       const approver = await directory.classifyActor(client, clickerId);
       const onQueued =
-        messageTs && !cardIsRemote && !delegated && !deliversElsewhere
+        messageTs && !cardIsRemote && !delegated && !deliversElsewhere && !webTurn
           ? (runId: string): void => {
               void core
                 .reportRunEditRef(runId, messageTs)
@@ -352,7 +353,7 @@ export function createApprovals(deps: {
 
       const outcome = await runTurn(
         { ...ctx.turn, actor: approver, approval },
-        { ...(onQueued ? { onQueued } : {}), ...(deliversElsewhere ? { deferDeliveryAck: true } : {}) },
+        { ...(onQueued ? { onQueued } : {}), ...(deliversElsewhere || webTurn ? { deferDeliveryAck: true } : {}) },
       );
       const result = outcome.result;
       settle();
@@ -364,7 +365,7 @@ export function createApprovals(deps: {
         return;
       }
 
-      if (delegated) {
+      if (delegated || (webTurn && result.status === "ok")) {
         await updateCard(
           decisionCard([
             result.status === "failed" || result.status === "refused"

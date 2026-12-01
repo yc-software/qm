@@ -217,8 +217,9 @@ test("a fire-and-forget send reaches the agent only as a new session in a flagge
   const fire = { text: "hello", threadRef: `web:alice:${randomUUID()}`, fireAndForget: true };
   assert.equal(await refused("/api/turn", fire, 403), "forbidden");
   await built.featureFlags.setEnabled("fire_and_forget", scopeId("personal", "alice"), true, "test");
-  assert.equal((await sentTurn(fire)).fireAndForget, true);
-  for (const threadRef of [`web:bob:${randomUUID()}`, "web:alice:default"])
+  const first = await sentTurn(fire);
+  assert.equal(first.fireAndForget, true);
+  for (const threadRef of [`web:bob:${randomUUID()}`, "web:alice:default", `web:alice:welcome:${randomUUID()}`])
     assert.equal(await refused("/api/turn", { ...fire, threadRef }, 403), "forbidden", threadRef);
   assert.equal(await refused("/api/turn", { ...fire, ephemeral: true }, 403), "forbidden");
   const session = await built.sessions.getOrCreateByThread(
@@ -232,6 +233,9 @@ test("a fire-and-forget send reaches the agent only as a new session in a flagge
     },
   );
   assert.equal(await refused("/api/turn", fire, 403), "forbidden");
+  const key = randomUUID();
+  await built.runs.enqueue({ sessionId: session.id, request: first as never, dedupKey: `web:alice:${key}` });
+  assert.equal((await sentTurn({ ...fire, idempotencyKey: key })).fireAndForget, true);
   assert.equal((await sentTurn({ threadRef: session.threadRef })).fireAndForget, undefined);
 });
 
