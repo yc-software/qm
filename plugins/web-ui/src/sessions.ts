@@ -91,6 +91,7 @@ import {
 import { tip } from "./tooltip";
 import { chatWithPersonaId, personaEditable, personaGlyph, personaName, personaSeeds, viewPersona } from "./personas";
 import { errMessage, swallow, swallowAs } from "../../chassis/src/errors";
+import { UNLISTED_SESSION_SURFACES } from "../../chassis/src/session-surfaces.ts";
 import { copyText, menuSelect, relTime, sheenLabel, workingWave } from "./ui";
 import { chatSurfaceMark } from "./surface-mark";
 import { icon } from "./icons";
@@ -2050,8 +2051,6 @@ async function runSessionsRefresh(
 }
 
 const LIST_REFRESH_MS = 2_000;
-const UNLISTED_SURFACES = new Set(["cron", "webhook", "loop", "swarm"]);
-const UNSEEN_THREAD_CACHE = 2_000;
 let listRefreshAt = 0;
 let listRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 const unseenThreadRows = new Map<string, Promise<CoreSession | null>>();
@@ -2076,14 +2075,13 @@ export function refreshSessionsFor(threadRef: string): void {
 }
 
 function mayList(row: CoreSession): boolean {
-  if (row.parentSessionId || (row.surface && UNLISTED_SURFACES.has(row.surface))) return false;
+  if (row.parentSessionId || (row.surface && UNLISTED_SESSION_SURFACES.has(row.surface))) return false;
   return !sessionsState.webOnly || row.surface === "web";
 }
 
 function unseenThreadRow(threadRef: string): Promise<CoreSession | null> {
   const cached = unseenThreadRows.get(threadRef);
   if (cached) return cached;
-  if (unseenThreadRows.size >= UNSEEN_THREAD_CACHE) unseenThreadRows.clear();
   const lookup: Promise<CoreSession | null> = fetchSessionRow({ threadRef }).then(
     (found) => {
       if (!found) forgetUnseenThread(threadRef, lookup);
