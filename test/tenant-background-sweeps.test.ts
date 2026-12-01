@@ -19,7 +19,7 @@ import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts
 import { createPostgresMap, createPostgresMapFactory } from "../src/persistence/durable-map.ts";
 import { createNoopLeaderLease } from "../src/persistence/leader-lease.ts";
 import { createPostgresAdvisoryLock } from "../src/persistence/advisory-lock.ts";
-import { createDeployStore, type PublishedApp, type AppDraft } from "../src/deploy/deploy-store.ts";
+import { createDeployStore, type PublishedApp, type AppDraft, type AppThumbnail } from "../src/deploy/deploy-store.ts";
 import { createDeployService } from "../src/deploy/deploy-service.ts";
 import type { DeployProvider } from "../src/deploy/deploy-provider.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
@@ -313,6 +313,7 @@ describeTwoTenants("background sweeps claim across tenants and work each row und
     const deployStore = createDeployStore({
       deployments: maps.map<PublishedApp>("deployments"),
       drafts: maps.map<AppDraft>("deployment_drafts"),
+      thumbnails: maps.map<AppThumbnail>("deployment_thumbnails"),
       pg: maps.pool,
     });
     const destroyed: string[] = [];

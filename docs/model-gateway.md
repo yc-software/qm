@@ -71,22 +71,20 @@ browser model uses, returning a non-streamed completion. Other paths and streami
 that says so, and provider errors come back with their text. Calls billed to the organization are charged to the
 actor's QM budget, since no gateway meters them.
 
-For gateway models, core forwards any JSON request under the prefix to the same path on the gateway, so
-`$MODEL_GATEWAY_URL/v1/...` behaves as an OpenAI-compatible base URL. It accepts the token as `Authorization: Bearer`,
+For gateway models, core exposes only `GET /v1/models` and `POST` to `/v1/chat/completions`, `/v1/messages`,
+`/v1/responses`, and `/v1/embeddings`, with no query parameters. It accepts the token as `Authorization: Bearer`,
 `x-api-key`, or `x-agent-capability`, only on these routes, and passes on `accept`, `content-type`,
-`anthropic-version` and `anthropic-beta`. A body naming a `model` must use a listed ID; core rewrites it to the
-gateway's upstream ID. Every JSON object body gets its end user (`user`, or `metadata.user_id` for `/v1/messages`)
-replaced with a keyed hash of the actor, so the gateway can attribute spend without receiving identities and the client
-cannot name someone else. Requests also carry the request context headers above with purpose `sandbox`, and
+`anthropic-version` and `anthropic-beta`. Every `POST` body must be a JSON object naming a listed string `model`;
+core rewrites it to the gateway's upstream ID and replaces the end user (`user`, or `metadata.user_id` for
+`/v1/messages`) with a keyed hash of the actor, so the gateway can attribute spend without receiving identities and the
+client cannot name someone else. Requests also carry the request context headers above with purpose `sandbox`, and
 `x-qm-actor` is that same hash. Core adds the gateway key and streams the response back; a client disconnect cancels
 the upstream call. Strict posture and an exhausted per-actor QM budget refuse requests; the budget is checked but not
-charged. Upstream 401, 403 and 5xx responses are reported as 502; other errors keep their status and `retry-after`,
-with the gateway key redacted.
+charged. Upstream 401 and 403 responses are reported as 502; other errors keep their status and `retry-after`, with
+the gateway key redacted.
 
-The gateway key's permissions are the only control over which gateway endpoints and models sandbox code can reach,
-since every path under the prefix is forwarded with that key. Give the gateway a key scoped to inference on the offered
-models, never a master or admin key, and keep client-side credentials and endpoint overrides disabled on it
-(LiteLLM's default).
+In addition to core's route and model allowlists, give the gateway a key scoped to inference on the offered models,
+never a master or admin key, and keep client-side credentials and endpoint overrides disabled on it (LiteLLM's default).
 
 ## Ultrafast
 

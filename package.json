@@ -61,7 +61,7 @@
     "dev-instance:doctor": "bash scripts/dev-instance.sh doctor",
     "lint:knip": "knip",
     "lint:tenancy": "node scripts/tenant-ratchet.ts",
-    "audit:prod": "npm audit --omit=dev --audit-level=moderate",
+    "audit:prod": "node scripts/audit-prod.ts",
     "build:app-annotations": "node scripts/build-app-devbar.mjs"
   },
   "lint-staged": {
@@ -136,8 +136,8 @@
     "ip-address": "10.7.4",
     "protobufjs": "7.6.5",
     "@earendil-works/pi-ai": "$@earendil-works/pi-ai",
-    "glob": "14.0.3",
-    "minimatch": "11.0.3"
+    "glob": "14.0.6",
+    "minimatch": "11.0.5"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

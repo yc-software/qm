@@ -537,6 +537,18 @@ const FAMILIES: AgentApiFamily[] = [
       },
       {
         method: "POST",
+        path: "/v1/apps/:id/thumbnail",
+        summary:
+          "set or replace the Apps-page card thumbnail of an app you manage, without publishing — body {thumbnail}: self-contained HTML for a 360x220 frame, no scripts or external resources (the publish skill has the rules)",
+      },
+      {
+        method: "GET",
+        path: "/v1/apps/:id/thumbnail",
+        summary:
+          "the thumbnail document of an app you can reach, as its card frames it; 404 when it has none (GET /v1/apps rows carry thumbnailAt when one is stored)",
+      },
+      {
+        method: "POST",
         path: "/v1/apps/:id/connectors",
         summary:
           "publisher only, after they ask: lend an app they published their connected apps — body {connectors:[hosts]}; [] withdraws; broker use is in the publish skill",

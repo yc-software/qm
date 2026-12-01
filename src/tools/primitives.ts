@@ -108,6 +108,7 @@ export interface PublishInput {
   rollbackTo?: number;
   alwaysOn?: boolean;
   embedAncestors?: string[];
+  thumbnail?: string;
   public?: boolean;
   share?: Array<{ scope: ScopeId; permission: Permission }>;
   sandboxId?: string;
@@ -492,6 +493,7 @@ export interface ToolContextDeps {
     authorize?: (access: SandboxAccessPlan) => void,
   ) => Promise<SandboxHandle>;
   accessSandboxResource?: (id: string) => Promise<SandboxAccessPlan>;
+  usableSandboxResources?: (records: readonly SandboxResource[]) => Promise<SandboxResource[]>;
   defaultComputer?: () => Promise<SandboxResource | undefined>;
   boundSandboxId?: string;
   workdir?: string;
@@ -779,19 +781,9 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
           ): Promise<unknown> {
             const resources = deps.sandboxResources!;
             if (action === "list") {
+              if (!deps.usableSandboxResources) throw new Error("sandbox inventory unavailable");
               const listed = await resources.list(deps.createdBy, writableScopeId);
-              return {
-                ...listed,
-                sandboxes: (
-                  await Promise.all(
-                    listed.sandboxes.map(async (record) =>
-                      deps.accessSandboxResource!(record.id)
-                        .then((access) => access.resource)
-                        .catch(() => null),
-                    ),
-                  )
-                ).filter((record) => record !== null),
-              };
+              return { ...listed, sandboxes: await deps.usableSandboxResources(listed.sandboxes) };
             }
             if (action === "retire") {
               if (!input?.sandboxId) throw new Error("retire requires sandbox_id");
@@ -1145,6 +1137,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         ...(input.rollbackTo !== undefined ? { rollbackTo: input.rollbackTo } : {}),
         ...(input.alwaysOn !== undefined ? { alwaysOn: input.alwaysOn } : {}),
         ...(input.embedAncestors !== undefined ? { embedAncestors: input.embedAncestors } : {}),
+        ...(input.thumbnail !== undefined ? { thumbnail: input.thumbnail } : {}),
       });
       const ref = d.name ?? d.id;
       const grantees = await deps.deploy.appGrantees(d.id);
