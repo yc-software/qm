@@ -30,8 +30,9 @@
   width: fit-content;
   margin: 8px 0 0 12px;
   padding: 4px 10px;
+  border: 1px solid var(--border);
   border-radius: 999px;
-  background: var(--background);
+  background: var(--muted);
   font-size: 12px;
   color: var(--muted-foreground);
 }

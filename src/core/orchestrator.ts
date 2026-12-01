@@ -775,6 +775,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         audit,
         approvalGrantsFor,
       });
+      const sessionMode = {
+        ...(input.ephemeral ? { ephemeral: true as const } : {}),
+        ...(input.fireAndForget ? { fireAndForget: true as const } : {}),
+      };
       if (flaggedScreenedInput) {
         let type: SessionType = "channel";
         if (conversation.kind === "dm") type = "dm";
@@ -785,10 +789,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           scopeId,
           conversation.channelName,
           input.surface,
-          {
-            ...(input.ephemeral ? { ephemeral: true as const } : {}),
-            ...(input.fireAndForget ? { fireAndForget: true as const } : {}),
-          },
+          sessionMode,
         );
         screenSession.id = session.id;
         if (!input.sessionParticipantIds?.length && !automatedTurn)
@@ -1119,8 +1120,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ...(ownsSessionContext(conversation.threadRef, input)
             ? { context: sessionContextOf({ ...input, botActor: botRequest }) }
             : {}),
-          ...(input.ephemeral ? { ephemeral: true as const } : {}),
-          ...(input.fireAndForget ? { fireAndForget: true as const } : {}),
+          ...sessionMode,
         },
       );
       const adoptPersona =

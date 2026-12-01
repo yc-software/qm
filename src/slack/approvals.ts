@@ -37,6 +37,8 @@ import type { CoreTurnBody, TurnFlow } from "../surfaces/turn-flow.ts";
 import type { Directory } from "./directory.ts";
 import { applyAndLogReactions, cleanAgentReplyForSlack, updateSlackMessage } from "./messaging.ts";
 
+const RESULTS_RETURN = "Results will return to the original conversation.";
+
 interface ActionArgs {
   ack: () => Promise<void>;
   body: unknown;
@@ -370,7 +372,7 @@ export function createApprovals(deps: {
           decisionCard([
             result.status === "failed" || result.status === "refused"
               ? `The delegated task could not continue: ${result.reason ?? "execution failed"}`
-              : "Results will return to the original conversation.",
+              : RESULTS_RETURN,
           ]),
         );
         return;
@@ -379,11 +381,7 @@ export function createApprovals(deps: {
       if (result.status === "ok") {
         if (deliversElsewhere) {
           await updateCard(
-            decisionCard([
-              automated
-                ? "Results will be delivered to the destination."
-                : "Results will return to the original conversation.",
-            ]),
+            decisionCard([automated ? "Results will be delivered to the destination." : RESULTS_RETURN]),
           );
           return;
         }
