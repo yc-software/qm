@@ -136,22 +136,28 @@ export function disclosedMemory(memory: MemoryService, access: MemoryDisclosure)
     };
   }
   let shared: { policy: ReturnType<typeof memoryDisclosurePolicy>; readers: number } | undefined;
-  async function visible(scope: ScopeId): Promise<MemoryFact[]> {
+  async function sorted(scope: ScopeId): Promise<{ shown: MemoryFact[]; veiledPages: Set<string> }> {
     const slot = (shared ??= { policy: memoryDisclosurePolicy(access), readers: 0 });
     slot.readers++;
     try {
       const facts = await listed!(scope);
       const allowed = await Promise.all(facts.map((fact) => slot.policy.allows(scope, fact)));
-      return facts.filter((_, index) => allowed[index]);
+      return {
+        shown: facts.filter((_, index) => allowed[index]),
+        veiledPages: new Set(facts.flatMap((fact, index) => (fact.pageId && !allowed[index] ? [fact.pageId] : []))),
+      };
     } finally {
       if (--slot.readers === 0 && shared === slot) shared = undefined;
     }
   }
-  async function editable(scope: ScopeId, ids: readonly string[]): Promise<void> {
+  const visible = async (scope: ScopeId): Promise<MemoryFact[]> => (await sorted(scope)).shown;
+  async function editable(scope: ScopeId, ids: readonly string[]): Promise<Set<string>> {
     if (!(await memoryDisclosurePolicy(access).narrow(scope))) throw new MemoryDisclosureDenied();
-    const shown = new Set((await visible(scope)).map((fact) => fact.id));
-    const hidden = [...new Set(ids.map(parseFactId))].filter((id) => !shown.has(id));
+    const { shown, veiledPages } = await sorted(scope);
+    const seen = new Set(shown.map((fact) => fact.id));
+    const hidden = [...new Set(ids.map(parseFactId))].filter((id) => !seen.has(id));
     if (hidden.length) throw new MemoryFactsMissing(hidden);
+    return veiledPages;
   }
   return {
     ...memory,
@@ -167,6 +173,35 @@ export function disclosedMemory(memory: MemoryService, access: MemoryDisclosure)
       await editable(scope, ids);
       await memory.delete!(scope, ids, by, context);
     },
+    ...(memory.pages && memory.changePages
+      ? {
+          async pages(scope) {
+            const [pages, { shown, veiledPages }] = await Promise.all([memory.pages!(scope), sorted(scope)]);
+            const filled = new Set(shown.map((fact) => fact.pageId));
+            return pages.flatMap((page) => {
+              if (!veiledPages.has(page.id)) return [page];
+              return filled.has(page.id) ? [{ ...page, summary: "" }] : [];
+            });
+          },
+          async changePages(scope, changes, by, context) {
+            const veiledPages = await editable(
+              scope,
+              changes.flatMap((change) => {
+                if (change.type === "edit") return [change.id];
+                return change.type === "move" || change.type === "remove" ? change.ids : [];
+              }),
+            );
+            const rewritesVeiled = changes.some(
+              (change) =>
+                (change.type === "page" || change.type === "removePage") &&
+                change.id !== undefined &&
+                veiledPages.has(change.id),
+            );
+            if (rewritesVeiled) throw new MemoryDisclosureDenied();
+            return memory.changePages!(scope, changes, by, context);
+          },
+        }
+      : {}),
     read: async (scope) => renderFacts(await visible(scope)),
     async recall(scope, context) {
       const shown = new Set((await visible(scope)).map((fact) => fact.id));

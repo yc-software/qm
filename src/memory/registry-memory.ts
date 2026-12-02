@@ -137,6 +137,12 @@ export function createRegistryMemoryService(opts: {
         if (!service.delete) throw new Error(`memory for ${scopeId} is not directly editable`);
         await service.delete(scopeId, ids, by, context);
       },
+      pages: async (scopeId) => (await (await serve()).service.pages?.(scopeId)) ?? [],
+      async changePages(scopeId, changes, by, context) {
+        const { service } = await serve();
+        if (!service.changePages) throw new Error(`memory for ${scopeId} has no pages to change`);
+        return service.changePages(scopeId, changes, by, context);
+      },
       metadata: async () => (await (await serve()).service.metadata?.()) ?? new Map(),
     };
   }

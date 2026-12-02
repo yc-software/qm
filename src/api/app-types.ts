@@ -1,6 +1,7 @@
 import type { PersonaHandover } from "../personas/persona-handover.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { PersonaService } from "../personas/persona-service.ts";
+import type { PageModel } from "../memory/page-proposal.ts";
 import type { TeamStore } from "../teams/teams.ts";
 import type { CronScriptTrial } from "../cron/script.ts";
 import type { ExternalSlackPolicies } from "../resolution/external-slack.ts";
@@ -810,6 +811,7 @@ interface AppGitPrincipals {
 export interface AppDeps {
   isOrgAdmin?: (principalId: string) => Promise<boolean>;
   personas?: PersonaService;
+  memoryPageModel?: PageModel;
   personaHandover?: PersonaHandover;
   externalSlackPolicies?: ExternalSlackPolicies;
   admittedWork?: AdmittedWork;

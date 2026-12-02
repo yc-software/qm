@@ -29,6 +29,7 @@ import { brokerGitHttp, GIT_HTTP_BROKER_PREFIX } from "../git-http-broker.ts";
 import { keychainRoutes } from "./keychain.ts";
 import { secretDropRoutes } from "./secret-drop.ts";
 import { memoryBrainRoutes } from "./memory-brain.ts";
+import { memoryPageRoutes } from "./memory-pages.ts";
 import { adminRoutes } from "./admin.ts";
 import { spendExport } from "./admin/spend.ts";
 import { skillPackRoutes } from "./skill-packs.ts";
@@ -140,6 +141,7 @@ export const apiRoutes: ReadonlyArray<Route<ApiCtx>> = [
   ...keychainRoutes,
   ...secretDropRoutes,
   ...memoryBrainRoutes,
+  ...memoryPageRoutes,
   ...connectorRoutes,
   ...composioRoutes,
   ...composioAuthorizeRoutes,

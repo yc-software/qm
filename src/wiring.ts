@@ -2427,6 +2427,7 @@ export function buildApp(
           ambientJudge: (s: string, pr: string, signal?: AbortSignal) => agent.judge!(s, pr, signal, "ambient_judge"),
         }
       : {}),
+    ...(agent.oneShot ? { memoryPageModel: (s: string, pr: string) => agent.oneShot!(s, pr, "memory_pages") } : {}),
     ambientCursors: artifactMap<{ lastJudgedAt: number }>("ambient_cursors"),
     ambientJudgments,
     ackEmojiPicks,

@@ -278,6 +278,16 @@ export function createRoutedMemoryService(opts: {
       await manager.edit(scopeId, edits, by, context);
     },
 
+    async pages(scopeId) {
+      return (await managerFor(scopeId)?.pages?.(scopeId)) ?? [];
+    },
+
+    async changePages(scopeId, changes, by, context) {
+      const manager = managerFor(scopeId);
+      if (!manager?.changePages) throw new Error(`memory for ${scopeId} has no pages to change`);
+      return manager.changePages(scopeId, changes, by, context);
+    },
+
     async delete(scopeId, ids, by, context) {
       const refs = ids.flatMap((ref) => {
         const parsed = parseProviderRef(ref);

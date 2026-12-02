@@ -75,6 +75,8 @@ export function createMemoryTidyService(deps: {
 }
 
 export function withMemoryTidy(memory: MemoryService, ensure: (scope: ScopeId) => Promise<void>): MemoryService {
+  const tidied = (scope: ScopeId) =>
+    ensure(scope).catch((e: unknown) => reportFailure(`memory tidy: ensure ${scope}`, e));
   return {
     ...memory,
     ...(memory.withDisclosure
@@ -82,8 +84,17 @@ export function withMemoryTidy(memory: MemoryService, ensure: (scope: ScopeId) =
       : {}),
     async capture(scope, ...rest) {
       const added = await memory.capture(scope, ...rest);
-      if (added > 0) await ensure(scope).catch((e: unknown) => reportFailure(`memory tidy: ensure ${scope}`, e));
+      if (added > 0) await tidied(scope);
       return added;
     },
+    ...(memory.changePages
+      ? {
+          async changePages(scope, changes, ...rest) {
+            const undo = await memory.changePages!(scope, changes, ...rest);
+            if (changes.some((change) => change.type === "add")) await tidied(scope);
+            return undo;
+          },
+        }
+      : {}),
   };
 }

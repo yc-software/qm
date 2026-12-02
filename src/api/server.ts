@@ -1,6 +1,6 @@
 import { externalSlackCapabilityAllowed } from "./external-slack-capability.ts";
 import { MemoryDisclosureDenied } from "../memory/disclosure.ts";
-import { MemoryFactsMissing, MemoryForgetRefused } from "../memory/facts.ts";
+import { MemoryFactsMissing, MemoryForgetRefused, MemoryPageRefused } from "../memory/facts.ts";
 import { nameRequest, reportBackendError, withRequestContext } from "../../plugins/chassis/src/error-reporting.ts";
 import {
   createServer as createHttpServer,
@@ -425,11 +425,13 @@ function respondError(req: IncomingMessage, res: ServerResponse, err: unknown): 
   if (
     err instanceof MemoryDisclosureDenied ||
     err instanceof MemoryFactsMissing ||
-    err instanceof MemoryForgetRefused
+    err instanceof MemoryForgetRefused ||
+    err instanceof MemoryPageRefused
   ) {
-    const status = err instanceof MemoryFactsMissing ? 404 : 403;
-    if (!res.headersSent)
-      sendJson(res, status, { error: status === 404 ? "not_found" : "forbidden", message: err.message });
+    let refusal: [number, string] = [403, "forbidden"];
+    if (err instanceof MemoryFactsMissing) refusal = [404, "not_found"];
+    else if (err instanceof MemoryPageRefused) refusal = [409, "conflict"];
+    if (!res.headersSent) sendJson(res, refusal[0], { error: refusal[1], message: err.message });
     else res.destroy();
     return;
   }
