@@ -151,3 +151,47 @@
   align-items: center;
   gap: 8px;
 }
+.pane.pinned-app-page {
+  position: relative;
+  padding: 0;
+  scrollbar-gutter: auto;
+}
+.pinned-app-page > .pane-head {
+  position: absolute;
+  top: 10px;
+  right: 14px;
+  z-index: 6;
+  width: auto;
+  margin: 0;
+  padding: 4px;
+  gap: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 10px);
+  background: color-mix(in srgb, var(--background) 92%, transparent);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.08);
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+.pinned-app-page:hover > .pane-head,
+.pinned-app-page > .pane-head:focus-within {
+  opacity: 1;
+}
+.pinned-app-page > .pane-head .pane-title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.pinned-app-page > .pane-head .btn {
+  padding: 3px 8px;
+  font-size: var(--font-12);
+}
+.pinned-app-main {
+  width: 100%;
+  margin: 0;
+  gap: 0;
+}
+.pinned-app-main > .pinned-app-notice {
+  margin: 12px 16px 0;
+}
