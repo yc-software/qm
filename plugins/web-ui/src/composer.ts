@@ -1083,9 +1083,8 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       let left = [...approvals];
       for (let first = left.shift(); first; first = left.shift()) {
         if (resolving.has(first.requestId)) continue;
-        const agent = ctx.chat.state.agent;
-        const own = (a: PendingApproval): boolean => !!a.executesOnApprove && a.sessionId === ctx.chat.state.sessionId;
-        const also = agent && !agent.state.isStreaming && own(first) ? left.filter(own).map((a) => a.requestId) : [];
+        const together = ctx.chat.decidedTogether;
+        const also = together(first) ? left.filter(together).map((a) => a.requestId) : [];
         left = left.filter((a) => !also.includes(a.requestId));
         const submitted = resolve({
           requestId: first.requestId,

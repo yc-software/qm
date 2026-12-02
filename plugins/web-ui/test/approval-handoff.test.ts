@@ -331,6 +331,14 @@ test("approval handoff unlocks queue and steer without losing pending decisions"
         [{ path: "/api/approvals/c1", body: { approved: true, scope: "once", also: ["c2", "c3"] } }],
       );
     });
+    await t.test("a conversation that is read-only here still sends each call on its own", async () => {
+      chat.mountReadOnly(row as never, []);
+      await until(() => host.querySelectorAll(".ac-item").length === 3);
+      requests.length = 0;
+      (host.querySelector<HTMLButtonElement>(".ac-confirm, .ac-approve") as HTMLButtonElement).click();
+      await until(() => requests.some((r) => r.path === "/api/approvals/c3"));
+      assert.ok(requests.every((r) => !r.body?.also));
+    });
     await t.test("a failed continuation does not leave the composer locked", async () => {
       submitted = false;
       pending = [approval];

@@ -990,6 +990,11 @@ export function createChatSurface(
     else if (chatState.agent) await approveCommand(chatState.agent, decision);
   }
 
+  function decidedTogether(a: PendingApproval): boolean {
+    if (readOnly.session() || chatState.agent?.state.isStreaming) return false;
+    return !!a.executesOnApprove && a.sessionId === chatState.sessionId;
+  }
+
   function activePendingApprovals(): PendingApproval[] {
     const agent = chatState.agent;
     if (!agent) return [];
@@ -3994,6 +3999,7 @@ export function createChatSurface(
     setTurnRuntime,
     requestBackgroundPanel,
     activePendingApprovals,
+    decidedTogether,
     resolveCommandApproval,
     notePendingSessionOnSend,
     syncPaneState: postCurrentPaneState,
