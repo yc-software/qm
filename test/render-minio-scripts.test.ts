@@ -46,6 +46,9 @@ test(
   "MinIO scripts initialize, re-run, enable, and scope app access on the pinned image",
   { skip, timeout: 900_000 },
   async (t) => {
+    const runnerContext = fileURLToPath(new URL("../deploy/render-runner", import.meta.url));
+    const runnerImage = docker("build", "--quiet", runnerContext).then((id) => id.trim());
+    runnerImage.catch(() => {});
     const image = (await docker("build", "--quiet", "--file", `${minioContext}/Dockerfile`, minioContext)).trim();
     const tools = await run([
       "run",
@@ -185,8 +188,6 @@ test(
     assert.equal(commands.length, 1);
 
     await t.test("SQLite retains local data and restores its scoped Litestream backup", async () => {
-      const runnerContext = fileURLToPath(new URL("../deploy/render-runner", import.meta.url));
-      const runnerImage = (await docker("build", "--quiet", runnerContext)).trim();
       const program = `
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -286,7 +287,7 @@ console.log("SQLite retained local data and restored its scoped Litestream backu
         ...Object.entries(credentials).flatMap(([key, value]) => ["--env", `${key}=${value}`]),
         "--entrypoint",
         "node",
-        runnerImage,
+        await runnerImage,
         "--input-type=module",
         "--eval",
         program,
