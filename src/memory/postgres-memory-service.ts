@@ -153,9 +153,11 @@ export function createPostgresMemoryService(connectionString: string): MemorySer
     };
   }
 
+  const read = async <T>(sql: string, scopeId: ScopeId, row: (found: Row) => T): Promise<T[]> =>
+    (await q(sql, [scopeId])).map(row);
   const store: FactStore = {
-    list: async (scopeId) => (await q(LIVE, [scopeId])).map(fact),
-    pages: async (scopeId) => (await q(PAGES, [scopeId])).map(page),
+    list: (scopeId) => read(LIVE, scopeId, fact),
+    pages: (scopeId) => read(PAGES, scopeId, page),
     transact: async (scopeId, fn) =>
       withPgTransaction(await pool(), async (client) => {
         await client.query("SELECT pg_advisory_xact_lock(hashtext('memory'), hashtext($1))", [scopeId]);

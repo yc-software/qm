@@ -17,7 +17,7 @@ import {
   type MemoryService,
 } from "./memory-service.ts";
 
-export const PAGE_KINDS = ["profile", "topic", "area", "person"] as const;
+const PAGE_KINDS = ["profile", "topic", "area", "person"] as const;
 export type PageKind = (typeof PAGE_KINDS)[number];
 
 export const isPageKind = (value: unknown): value is PageKind => PAGE_KINDS.includes(value as PageKind);
@@ -259,14 +259,14 @@ export function notebookPages(store: FactStore): Required<Pick<MemoryService, "p
   };
 }
 
-export interface NotebookFact {
+interface NotebookFact {
   id: string;
   text: string;
   createdAt: number;
   updatedAt: number;
 }
 
-export interface NotebookPage extends MemoryPage {
+interface NotebookPage extends MemoryPage {
   facts: NotebookFact[];
 }
 

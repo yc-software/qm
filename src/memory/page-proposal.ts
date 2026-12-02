@@ -14,7 +14,7 @@ export const ORGANIZE_REQUEST = [
   "Pages are shown without the facts they already hold, so when you file facts onto an existing page, extend its summary instead of replacing it.",
 ].join(" ");
 
-export const pagePrompt = (subject: string): string =>
+const pagePrompt = (subject: string): string =>
   [
     `You keep the memory notebook about ${subject}. It is a set of pages. Each page has a kind, a title, a one-sentence summary and facts. Facts not yet on a page are listed under "unfiled".`,
     `Page kinds: "profile" is who ${subject} is (identity, role, standing preferences); "topic" is a general subject; "area" is a continuing project or responsibility; "person" is one other person.`,
