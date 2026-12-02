@@ -151,12 +151,6 @@ jobs:
       - name: Build connector SDK
         if: needs.reuse.outputs.reusable != 'true'
         run: npm run build:connector-sdk
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        if: needs.reuse.outputs.reusable != 'true'
-        with:
-          path: node_modules/.cache/node-compile-cache
-          key: node-compile-cache-${{ hashFiles('.node-version', 'package-lock.json') }}-${{ matrix.shard }}-${{ github.sha }}
-          restore-keys: node-compile-cache-${{ hashFiles('.node-version', 'package-lock.json') }}-${{ matrix.shard }}-
       - name: Install Helm for chart tests
         if: needs.reuse.outputs.reusable != 'true'
         run: |
@@ -181,11 +175,6 @@ jobs:
           CORE_TESTS: ${{ needs.select.outputs.core-tests }}
           DATABASE_URL: postgres://postgres:postgres@localhost:5432/qm
         run: npm run test:root:shard
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        if: needs.reuse.outputs.reusable != 'true' && github.ref == 'refs/heads/main'
-        with:
-          path: node_modules/.cache/node-compile-cache
-          key: node-compile-cache-${{ hashFiles('.node-version', 'package-lock.json') }}-${{ matrix.shard }}-${{ github.sha }}
       - name: Render runner tests as root
         if: needs.reuse.outputs.reusable != 'true' && needs.select.outputs.render-runner == 'true' && matrix.shard == fromJSON(needs.select.outputs.shard-count)
         env:
