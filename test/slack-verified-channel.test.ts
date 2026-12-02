@@ -113,7 +113,7 @@ test("removed speakers and failed member classification do not publish", async (
     if (failure === "members") state.failMembers = true;
     if (failure === "user") state.failUser = true;
     assert.equal((await observe()).publishMembers, undefined);
-    assert.equal(await store.channelMemberIds("C_ONE"), undefined);
+    assert.deepEqual(await store.channelMemberIds("C_ONE"), []);
     assert.deepEqual(await store.rosterPrincipalIds("channel", "C_ONE"), []);
   }
 });

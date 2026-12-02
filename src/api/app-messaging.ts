@@ -478,8 +478,8 @@ export function createMessagingMethods(
     async upsertGroups(groupMembers, syncedAt, groupIds, groupRosterIds) {
       return deps.directory.replaceGroups(groupMembers, syncedAt, groupIds, groupRosterIds);
     },
-    registerGroupRoster(groupId, principalIds) {
-      return deps.directory.upsertGroup(groupId, principalIds, SLACK);
+    registerGroupRoster(groupId, principalIds, observedAt) {
+      return deps.directory.upsertGroup(groupId, principalIds, SLACK, observedAt);
     },
     async setDirectoryWorkspace(meta) {
       await deps.directory.setWorkspace(meta);

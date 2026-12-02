@@ -102,7 +102,7 @@ export interface SlackCoreClient {
   reportRunEditRef(runId: string, editRef: string): Promise<void>;
   getApproval(requestId: string): Promise<StoredApprovalView | null>;
   pushDirectory(body: DirectoryPush): Promise<boolean>;
-  registerGroupRoster(groupId: string, principalIds: readonly string[]): Promise<void>;
+  registerGroupRoster(groupId: string, principalIds: readonly string[] | undefined, observedAt: number): Promise<void>;
   ackDelivery(
     id: string,
     body?: { recipientThreadRef?: string; slackApiMs?: number; messageTs?: string },
@@ -345,8 +345,8 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
       return applied;
     },
 
-    registerGroupRoster(groupId, principalIds) {
-      return deps.app.registerGroupRoster(groupId, principalIds);
+    registerGroupRoster(groupId, principalIds, observedAt) {
+      return deps.app.registerGroupRoster(groupId, principalIds, observedAt);
     },
 
     serveDeliveries(tenant, lane) {

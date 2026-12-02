@@ -397,6 +397,7 @@ export function createDirectory(deps: {
     targetChannelIds?: ReadonlySet<string>,
   ): Promise<{
     channels: ChannelRow[];
+    listing?: ChannelRow[];
     partialChannels: boolean;
     channelMembers?: ChannelMembershipRow[];
     channelRosterIds?: string[];
@@ -418,18 +419,17 @@ export function createDirectory(deps: {
     }
     const refs = [...listed.publicChannels, ...listed.privateChannels];
     const targets = targetChannelIds && refs.filter((c) => targetChannelIds.has(c.id));
-    const partialChannels = !!targets?.length && targets.length === targetChannelIds?.size;
-    const channels: ChannelRow[] = (partialChannels ? targets : refs).map((channel) => ({
+    const missingTargets = targets && targets.length !== targetChannelIds?.size;
+    const partialChannels = !!targets?.length;
+    const listing = refs.map((channel) => ({
       channelId: channel.id,
       name: channel.name,
       ...(channel.info.is_private ? { isPrivate: true } : {}),
       ...(isExternallyShared(channel.info) ? { isExternal: true } : {}),
     }));
     const fullRefresh =
-      !partialChannels &&
-      (targetChannelIds !== undefined ||
-        lastFullRosterFetchAt === undefined ||
-        fetchedAt - lastFullRosterFetchAt >= CHANNEL_MEMBERS_TTL_MS);
+      !targetChannelIds?.size &&
+      (lastFullRosterFetchAt === undefined || fetchedAt - lastFullRosterFetchAt >= CHANNEL_MEMBERS_TTL_MS);
     const computed =
       fullRefresh || partialChannels
         ? await computeChannelMembership(
@@ -447,10 +447,12 @@ export function createDirectory(deps: {
           groupsFetchedAt: number;
         }
       | undefined;
-    if (fullRefresh) {
+    if (fullRefresh || missingTargets) {
       try {
         const groupsFetchedAt = Date.now();
-        const listedGroups = await listBotGroupDms(client);
+        const listedGroups = (await listBotGroupDms(client)).filter(
+          (group) => fullRefresh || targetChannelIds?.has(group.id),
+        );
         const groupIds = listedGroups.map((group) => group.id);
         for (const id of groupIds) seenGroupIds.add(id);
         groups = { ...(await computeGroupMembership(client, listedGroups)), groupIds, groupsFetchedAt };
@@ -459,7 +461,8 @@ export function createDirectory(deps: {
       }
     }
     return {
-      channels,
+      channels: partialChannels ? listing.filter((c) => targetChannelIds!.has(c.channelId)) : listing,
+      listing: partialChannels && missingTargets ? listing : undefined,
       ...computed,
       partialChannels,
       fetchedAt,
@@ -539,7 +542,7 @@ export function createDirectory(deps: {
               channelRosterIds: fetched.channelRosterIds,
               channelRevocations: fetched.channelRevocations,
               channelsSyncedAt: fetched.fetchedAt,
-              ...(fetched.groupMembers
+              ...(fetched.groupMembers && fetched.fullRosterFetchedAt !== undefined
                 ? {
                     groupMembers: fetched.groupMembers,
                     groupIds: fetched.groupIds,
@@ -552,6 +555,22 @@ export function createDirectory(deps: {
         ...(ids.ownWorkspaceUrl ? { workspaceUrl: ids.ownWorkspaceUrl } : {}),
         ...(appIconUrl ? { appIconUrl } : {}),
       });
+      if (
+        applied &&
+        fetched?.listing &&
+        !(await core.pushDirectory({ channels: fetched.listing, channelsSyncedAt: fetched.fetchedAt }))
+      )
+        return false;
+      if (applied && fetched?.groupIds && fetched.fullRosterFetchedAt === undefined) {
+        const rosters = Map.groupBy(fetched.groupMembers ?? [], (m) => m.groupId);
+        const known = new Set(fetched.groupRosterIds);
+        for (const id of fetched.groupIds)
+          await core.registerGroupRoster(
+            id,
+            known.has(id) ? (rosters.get(id) ?? []).map((m) => m.principalId) : undefined,
+            fetched.groupsFetchedAt!,
+          );
+      }
       if (applied && fetched?.fullRosterFetchedAt !== undefined) lastFullRosterFetchAt = fetched.fullRosterFetchedAt;
       if (!applied) console.warn("[slack-plugin] directory push refused by the store (stale stamp) — will retry");
       return fetched !== null && applied;
@@ -680,10 +699,11 @@ export function createDirectory(deps: {
   }
 
   async function classifyUserCached(client: any, userId: string | undefined): Promise<CachedUser & { ok: boolean }> {
+    const cached = userId === undefined ? undefined : userCache.get(userId);
+    if (!userSnapshot && cached) return { ...cached, ok: true };
     const snapshot = await getUserSnapshot(client);
     const fromSnapshot = userId === undefined ? undefined : snapshot?.byId.get(userId);
     if (fromSnapshot) return { ...fromSnapshot, ok: true };
-    const cached = userId === undefined ? undefined : userCache.get(userId);
     if (cached) return { ...cached, ok: true };
     try {
       const user = (await client.users.info({ user: userId })).user as SlackUser | undefined;
@@ -724,6 +744,7 @@ export function createDirectory(deps: {
     publishMembers?: ActorAssertion[];
     slackIdsByPrincipal?: Map<string, string>;
   }> {
+    const groupObservedAt = observedAt ?? Date.now();
     let membership: Awaited<ReturnType<typeof resolveChannelMembership>>;
     try {
       const memberIds = await fetchChannelMemberIds(client, channel);
@@ -740,7 +761,7 @@ export function createDirectory(deps: {
     if (CORE_SINGLETON && !deps.externalAccess && !actor.isBot) {
       const internalIds = membership.publishMembers?.map((member) => member.externalId);
       if (info?.is_mpim) {
-        await core.registerGroupRoster(channel, internalIds ?? []);
+        await core.registerGroupRoster(channel, internalIds, groupObservedAt);
         return membership;
       }
       if (!info?.name || typeof info.is_private !== "boolean" || info.is_member === false || observedAt === undefined)

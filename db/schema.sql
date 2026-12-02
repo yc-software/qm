@@ -2440,7 +2440,8 @@ CREATE TABLE public.directory_groups (
     group_id text NOT NULL,
     roster_known boolean DEFAULT false NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
-    surface text NOT NULL
+    surface text NOT NULL,
+    observed_at bigint
 );
 
 CREATE TABLE public.directory_members (
@@ -5482,3 +5483,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0007-r
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0008-persona-slack-app-id-from-bot-token', '5a6e509958684fb854c920b8aae95b2f7dc8b402bee04fb1c2fc7208fd88db86');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0009-trigger-bots-by-id', 'ecc275f9d59c55a78d511bfdca34efeb0398d6aa57d53cb9d450c1a4d0cfe813');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0010-channel-bots-index', 'cb4124e6ddaae703694d10a098a21e614f0f6f0f897ef8244b2d051e58434a22');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0011-directory-groups-observed-at', '1181e1e64871654c7afecf06a547141edc04f46bea9a2f9540fd1435eecdcce8');

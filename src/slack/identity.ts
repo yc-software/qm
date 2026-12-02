@@ -208,7 +208,7 @@ export async function resolveChannelMembership(opts: {
   return {
     audience,
     ...(publishMembers ? { publishMembers } : {}),
-    ...(complete && isExternallyShared(info) ? { sharedChannelMemberIds: [...slackIdsByPrincipal.keys()] } : {}),
+    ...(isExternallyShared(info) ? { sharedChannelMemberIds: internalChannelMembers(members, complete) } : {}),
     slackIdsByPrincipal,
   };
 }

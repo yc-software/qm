@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
 
 const URL = process.env.DATABASE_URL;
 const skip = URL ? false : "set DATABASE_URL (a Postgres) to run the Postgres directory-store tests";
@@ -411,10 +412,10 @@ test("pg directory: a membership refresh clears channels whose roster is unknown
     { channelId: "C-two", principalId: "U-old-two" },
   ]);
   await store.replaceChannels(channels, [{ channelId: "C-two", principalId: "U-new-two" }], undefined, ["C-two"]);
-  assert.equal(await store.channelMembership("C-one", "U-old-one"), undefined);
+  assert.equal(await store.channelMembership("C-one", "U-old-one"), false);
   assert.equal(await store.channelMembership("C-two", "U-old-two"), false);
   assert.equal(await store.channelMembership("C-two", "U-new-two"), true);
-  assert.equal(await store.channelMembership("C-new", "U-new"), undefined);
+  assert.equal(await store.channelMembership("C-new", "U-new"), false);
 });
 
 test("pg directory: removals leave a failed channel roster unknown", { skip }, async () => {
@@ -433,8 +434,8 @@ test("pg directory: removals leave a failed channel roster unknown", { skip }, a
     [],
     [{ channelId: "C-one", principalId: "U-leaving" }],
   );
-  assert.equal(await store.channelMembership("C-one", "U-leaving"), undefined);
-  assert.equal(await store.channelMembership("C-one", "U-keep"), undefined);
+  assert.equal(await store.channelMembership("C-one", "U-leaving"), false);
+  assert.equal(await store.channelMembership("C-one", "U-keep"), false);
 });
 
 test(
@@ -459,7 +460,7 @@ test(
     const room = { channelId: "C-connect", name: "connect", isPrivate: true };
     for (const isExternal of [false, true]) {
       await store.replaceChannels([{ ...room, isExternal }]);
-      assert.equal(await store.channelMemberIds(room.channelId), undefined);
+      assert.deepEqual(await store.channelMemberIds(room.channelId), []);
       assert.deepEqual(await store.rosterPrincipalIds("channel", room.channelId), []);
       await store.replaceChannels([{ ...room, isExternal }], [{ channelId: room.channelId, principalId: "U-member" }]);
       assert.equal(await store.channelMember(room.channelId, "U-member"), true);
@@ -485,11 +486,27 @@ test("pg directory: an unknown group roster clears the previous membership", { s
     ["G-one", "G-two", "G-new"],
     ["G-two"],
   );
-  assert.equal(await store.groupMembership("G-one", "U-old-one"), undefined);
+  assert.equal(await store.groupMembership("G-one", "U-old-one"), false);
   assert.deepEqual(await store.rosterPrincipalIds("group", "G-one"), []);
   assert.equal(await store.groupMembership("G-two", "U-old-two"), false);
   assert.equal(await store.groupMembership("G-two", "U-new-two"), true);
-  assert.equal(await store.groupMembership("G-new", "U-new"), undefined);
+  assert.equal(await store.groupMembership("G-new", "U-new"), false);
+});
+
+test("pg directory: group observations are ordered per room", { skip }, async () => {
+  const store = createPostgresDirectoryStore(testDatabaseUrl());
+  const group = "G-fresh";
+  await store.upsertGroup(group, ["U-one"], "slack", 100);
+  await store.upsertGroup(group, undefined, "slack", 300);
+  await store.upsertGroup(group, ["U-one"], "slack", 200);
+  await store.replaceGroups([{ groupId: group, principalId: "U-one" }], 250);
+  assert.deepEqual(await store.rosterPrincipalIds("group", group), []);
+  assert.equal(await store.groupMembership(group, "U-one"), false);
+  await store.replaceGroups([], 400);
+  await store.upsertGroup(group, ["U-one"], "slack", 350);
+  assert.equal(await store.groupMember(group, "U-one"), false);
+  await store.upsertGroup(group, ["U-two"], "slack", 450);
+  assert.equal(await store.groupMember(group, "U-two"), true);
 });
 
 test(

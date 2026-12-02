@@ -256,11 +256,11 @@ describe("group-DM (mpim) membership (addressed by participant set, §10)", () =
       ["G-one", "G-two", "G-new"],
       ["G-two"],
     );
-    assert.equal(await d.groupMembership("G-one", "U-old-one"), undefined);
+    assert.equal(await d.groupMembership("G-one", "U-old-one"), false);
     assert.deepEqual(await d.rosterPrincipalIds("group", "G-one"), []);
     assert.equal(await d.groupMembership("G-two", "U-old-two"), false);
     assert.equal(await d.groupMembership("G-two", "U-new-two"), true);
-    assert.equal(await d.groupMembership("G-new", "U-new"), undefined);
+    assert.equal(await d.groupMembership("G-new", "U-new"), false);
   });
 
   it("members and channels swaps are stale-guarded the same way", async () => {
@@ -338,10 +338,10 @@ describe("private-channel membership (authorizes private-channel sends, §10)", 
       { channelId: "C-two", principalId: "U-old-two" },
     ]);
     await d.replaceChannels(channels, [{ channelId: "C-two", principalId: "U-new-two" }], undefined, ["C-two"]);
-    assert.equal(await d.channelMembership("C-one", "U-old-one"), undefined);
+    assert.equal(await d.channelMembership("C-one", "U-old-one"), false);
     assert.equal(await d.channelMembership("C-two", "U-old-two"), false);
     assert.equal(await d.channelMembership("C-two", "U-new-two"), true);
-    assert.equal(await d.channelMembership("C-new", "U-new"), undefined);
+    assert.equal(await d.channelMembership("C-new", "U-new"), false);
   });
 
   it("leaves a failed channel roster unknown after a removal", async () => {
@@ -360,8 +360,8 @@ describe("private-channel membership (authorizes private-channel sends, §10)", 
       [],
       [{ channelId: "C-one", principalId: "U-leaving" }],
     );
-    assert.equal(await d.channelMembership("C-one", "U-leaving"), undefined);
-    assert.equal(await d.channelMembership("C-one", "U-keep"), undefined);
+    assert.equal(await d.channelMembership("C-one", "U-leaving"), false);
+    assert.equal(await d.channelMembership("C-one", "U-keep"), false);
   });
 
   it("treats a private Slack Connect room like any private room for its own members", async () => {
@@ -392,10 +392,10 @@ describe("private-channel membership (authorizes private-channel sends, §10)", 
       { channelId: "C-two", principalId: "U-old-two" },
     ]);
     await d.replaceChannels(channels, [{ channelId: "C-two", principalId: "U-new-two" }], undefined, ["C-two"]);
-    assert.equal(await d.channelMembership("C-one", "U-old-one"), undefined);
+    assert.equal(await d.channelMembership("C-one", "U-old-one"), false);
     assert.equal(await d.channelMembership("C-two", "U-old-two"), false);
     assert.equal(await d.channelMembership("C-two", "U-new-two"), true);
-    assert.equal(await d.channelMembership("C-new", "U-new"), undefined);
+    assert.equal(await d.channelMembership("C-new", "U-new"), false);
   });
 
   it("leaves a failed channel roster unknown after a removal", async () => {
@@ -414,8 +414,8 @@ describe("private-channel membership (authorizes private-channel sends, §10)", 
       [],
       [{ channelId: "C-one", principalId: "U-leaving" }],
     );
-    assert.equal(await d.channelMembership("C-one", "U-leaving"), undefined);
-    assert.equal(await d.channelMembership("C-one", "U-keep"), undefined);
+    assert.equal(await d.channelMembership("C-one", "U-leaving"), false);
+    assert.equal(await d.channelMembership("C-one", "U-keep"), false);
   });
 });
 
