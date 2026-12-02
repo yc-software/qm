@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { realpathSync, statSync } from "node:fs";
 import os from "node:os";
 
-const OUTPUT_LIMIT = 100_000;
+const RESULT_TEXT_LIMIT = 100_000;
 const PROFILE = `(version 1)
 (allow default)
 (deny network-outbound (remote ip))
@@ -20,7 +20,7 @@ function kill(child) {
 }
 
 function capture(stream) {
-  const half = OUTPUT_LIMIT / 2;
+  const half = RESULT_TEXT_LIMIT / 2;
   let head = "";
   let tail = "";
   let total = 0;
@@ -36,7 +36,9 @@ function capture(stream) {
   });
   return () => {
     const dropped = total - head.length - tail.length;
-    return dropped > 0 ? `${head}\n[${dropped} characters omitted]\n${tail}` : head + tail;
+    return dropped > 0
+      ? `${head}\n[${dropped} characters omitted: computer.run keeps the first and last ${half}]\n${tail}`
+      : head + tail;
   };
 }
 
@@ -58,7 +60,7 @@ export function runShell(command, cwd, deadline) {
   return new Promise((resolve, reject) => {
     const child = spawn(
       "/usr/bin/sandbox-exec",
-      ["-D", `TMP=${realpathSync(os.tmpdir())}`, "-p", PROFILE, shell || "/bin/zsh", "-lc", command],
+      ["-D", `TMP=${realpathSync(os.tmpdir())}`, "-p", PROFILE, shell, "-lc", command],
       { cwd: cwd ?? homedir, env, detached: true, stdio: ["ignore", "pipe", "pipe"] },
     );
     running.add(child);

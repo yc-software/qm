@@ -10,7 +10,7 @@ Computer use could only see and drive apps, so the simplest check on the person'
 
 - The person's login shell runs `-lc command` under `sandbox-exec` with a read-only profile: everything is allowed except file writes outside the temporary folder, outbound IP connections and Apple Events.
 - The environment is rebuilt from the account, not inherited from the app.
-- Output is captured head and tail, at most 50,000 characters per stream per side.
+- Output is captured head and tail, at most 50,000 characters per stream per side. This bounds main-process memory for commands like `yes` or a large `cat`, sized to the runtime's existing 100,000-character result text limit.
 - The command runs in its own process group, killed at the desktop call's deadline (about 50 seconds), on reset, and when the turn ends.
 - It reuses the existing turn binding: only person-initiated desktop turns, one owner at a time, the same sender checks as `desk` requests.
 
@@ -22,6 +22,7 @@ No server, protocol or schema change beyond the `desktop` tool description.
 - **No way to write.** Fixing something on the Mac still means driving an app or asking the person.
 - **No approvals.** The read-only sandbox is the only guard. There is no allowlist and no way to ask for more.
 - **The profile is permissive by default.** `(allow default)` keeps ordinary tools working, but mach services stay reachable. Launch Services can still open apps outside the sandbox. A child also inherits QM's privacy grants (Accessibility, Screen Recording), so read-only commands that use them still succeed and are attributed to QM.
+- **`sandbox-exec` is deprecated by Apple.** It still ships and Codex and Chromium rely on it, but a future macOS could remove it; stage B should watch for that.
 - **Commands are only visible in the transcript,** as the `desktop` tool's code. There is no per-command card in the UI.
 
 ## Stage B: Codex-style sessions
@@ -35,4 +36,4 @@ Model it on Codex's `exec_command` / `write_stdin` and macOS Seatbelt sandboxing
 5. **Visibility.** Show each command and its exit status in the session view as it runs, not only in the tool code.
 6. **Environment parity.** Capture the login shell's environment once per session, like Codex's shell snapshot, instead of paying login-shell startup on every command.
 
-When stage B lands, `computer.run` should become a thin wrapper over a read-only `mac_exec` call, or be removed in favour of it, so there is one shell path.
+When stage B lands, remove `computer.run` rather than keeping it as a wrapper, so there is one shell path.
