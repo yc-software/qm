@@ -3,6 +3,7 @@ import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
 import { AudioLines, Plus } from "lucide";
 import "./meeting-note.css";
+import { reportHandledError } from "./browser-errors";
 import { api, type CoreSession } from "./core-bridge";
 import { QM_MAC_DOWNLOAD_URL } from "./desktop-computer";
 import { icon } from "./icons";
@@ -71,7 +72,10 @@ export function meetingsReady(): Promise<boolean> {
       if (enabled) changed();
       return enabled;
     })
-    .catch(() => false);
+    .catch((error: unknown) => {
+      reportHandledError("web:meetings_check", error);
+      return false;
+    });
   return flag;
 }
 
