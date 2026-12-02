@@ -670,7 +670,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       options.placeholder ??
       (appEditSlug(ctx.chat.state.threadRef, appState.me?.user) ? "Describe a change…" : "Ask anything");
     if (inputBlocked) placeholder = runtimePending ? "Loading runtime…" : "Sending your decision…";
-    else if (docked.length) placeholder = approvalPlaceholder(docked.length);
+    else if (docked.length) placeholder = "Or say what to change";
     else if (agent.state.isStreaming) placeholder = "Queue a message for after this turn…";
     suggestedNext = inputBlocked || docked.length ? null : nextPromptFor(agent);
     if (suggestedNext) placeholder = suggestedNext;
@@ -1129,12 +1129,6 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   function declinedByReply(approvals: PendingApproval[]): PendingApproval[] {
     return approvals.filter((a) => a.blocksInput !== false);
-  }
-
-  function approvalPlaceholder(count: number): string {
-    return count > 1
-      ? `${approveKey} to approve all ${count}, or say what to change`
-      : `${approveKey} to approve, or say what to change`;
   }
 
   function approveDocked(approvals: PendingApproval[]): void {

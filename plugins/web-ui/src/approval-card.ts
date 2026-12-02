@@ -115,7 +115,6 @@ function scopeLinks(a: PendingApproval, o: ApprovalCardOptions): TemplateResult 
 function footer(count: number, o: ApprovalCardOptions): TemplateResult | typeof nothing {
   if (o.docked) return nothing;
   return html`<div class="ac-actions">
-    <button type="button" class="ac-link" ?disabled=${o.busy} @click=${o.declineAll}>Decline</button>
     <button type="button" class="ac-approve" ?disabled=${o.busy} @click=${o.approveAll}>
       ${count > 1 ? `Approve all ${count}` : "Approve"}
     </button>
@@ -197,7 +196,7 @@ function rowView(row: Row, i: number, o: ApprovalCardOptions, titled: boolean): 
                 >`
               : nothing
           }
-          <span class="ac-preview" dir="auto">${row.preview}</span>
+          ${row.preview ? html`<span class="ac-preview" dir="auto">${row.preview}</span>` : nothing}
         </span>
       </summary>
       <div class="ac-item-body">${approvalBody(row.approval)}</div>
@@ -222,10 +221,12 @@ function batchCard(approvals: PendingApproval[], o: ApprovalCardOptions): Templa
   const rows = approvals.map((a, i): Row => {
     const call = approvalCall(a);
     const own = batch ? previewOf(batch.differing[i]!) : "";
+    const heading = approvalHeading(a, call);
+    const preview = own || (call ? previewOf(argView(call.args)) : a.command);
     return {
       approval: a,
-      heading: approvalHeading(a, call),
-      preview: own || (call ? previewOf(argView(call.args)) : a.command),
+      heading,
+      preview: heading.includes(preview) ? "" : preview,
       ...(batch || !call ? {} : { tool: call.tool }),
     };
   });

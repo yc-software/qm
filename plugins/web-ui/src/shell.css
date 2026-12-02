@@ -14371,8 +14371,7 @@ button:disabled .qm-switch {
   font-size: 0.93em;
 }
 .ac-scopes button,
-.ac-dismiss,
-.ac-link {
+.ac-dismiss {
   padding: 4px 6px;
   border: 0;
   border-radius: 6px;
@@ -14386,8 +14385,7 @@ button:disabled .qm-switch {
   text-underline-offset: 3px;
 }
 .ac-scopes button:hover:not(:disabled),
-.ac-dismiss:hover:not(:disabled),
-.ac-link:hover:not(:disabled) {
+.ac-dismiss:hover:not(:disabled) {
   color: var(--foreground);
 }
 .ac-actions {

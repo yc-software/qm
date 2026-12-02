@@ -371,6 +371,13 @@ test("approval handoff unlocks queue and steer without losing pending decisions"
       decision.resolve(Response.json({ error: "new request failed" }, { status: 503 }));
       await until(() => chat.state.resolvingApprovals.size === 0);
     });
+    await t.test("a card holding several calls says each thing once", async () => {
+      pending = ["ada", "bo"].map((who) => ({ ...approval, requestId: who, purpose: `echo test for ${who}` }));
+      mount();
+      assert.equal(host.querySelector(".ac-summary")?.textContent?.trim(), "echo test for ada");
+      assert.equal(host.querySelector("textarea")?.placeholder, "Or say what to change");
+      assert.equal([...host.querySelectorAll("button")].filter((b) => /^\s*Decline/.test(b.textContent!)).length, 1);
+    });
     await t.test("deleted selection blocks sends, renders transcript and offers explicit replacement", async () => {
       submitted = false;
       pending = [];
