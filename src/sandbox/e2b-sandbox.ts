@@ -70,7 +70,7 @@ export interface StoredE2bSandbox extends SnapshotBookkeeping {
   createdAtMs: number;
 }
 
-export const E2B_TEMPLATE_TOOLS = ["wget", "unzip", "gh", "aws", "x-api"];
+export const E2B_TEMPLATE_TOOLS = ["wget", "unzip", "gh", "aws", "x-api", "postgres", "chromium"];
 
 export interface E2bSandboxOptions extends BlobStagingOptions {
   imageFor?: ImageFor;
