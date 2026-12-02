@@ -17,6 +17,7 @@ interface McpMemoryAuthConfig {
 
 export interface McpMemoryOperationConfig {
   tool: string;
+  pagesTool?: string;
   auth: McpMemoryAuthConfig;
   queryArg?: string;
   contentArg?: string;

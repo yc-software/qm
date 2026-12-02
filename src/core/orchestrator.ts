@@ -844,10 +844,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const editingApp = modeName === "mode-conversation" ? appEditSlug(conversation.threadRef, actor.id) : null;
       const appEdit = appEditTurnPolicy(editingApp !== null);
       const connectorTurn = !external && !appEdit;
-      const mcpToolsReady =
+      const listConnectorTools = () =>
         connectorTurn && deps.mcp
           ? deps.mcp.toolDefsFor(actor.id, audienceScopeId, { actAsActor, botActor: input.botActor })
           : undefined;
+      const mcpToolsReady = listConnectorTools();
       const useMemory = !external && input.skipMemory !== true && !ownScopeBotWork;
       const environmentId = external ? scopeId : await resolveEnvironmentId(deps.environments, scopeId);
       resolution.writableScopeId = environmentId;
@@ -1176,7 +1177,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         (!!input.swarmGoal || !!openGoal((await deps.sessions.goals([session.id])).get(session.id)));
       if (!input.sessionParticipantIds?.length && !automatedTurn)
         await deps.sessions.addParticipant(session.id, actor.id);
-      if (input.fireAndForget && session.fireAndForget && (await deps.sessions.latestItemSeq(session.id)) < 0)
+      if (input.fireAndForget && session.fireAndForget)
         await deps.sessions.updateParticipantView(session.id, actor.id, { archived: true });
       if (introducesUser(input.origin, input)) await recordUser(deps.users, actor.id, botRequest);
 
@@ -1901,6 +1902,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           memoryScopeId: notebookScopeId,
           ...(memoryAccess ? { memoryAccess } : {}),
           ...(!external && deps.mcp ? { mcp: deps.mcp, actAsActor } : {}),
+          ...(turnMcpTools ? { mcpTools: () => context.mcpTools(personAuthority, listConnectorTools()) } : {}),
           ...(audienceScopeId ? { audienceScopeId } : {}),
           ...(surface?.capabilities.nativeActor ? { actingSlackUserId: actor.id } : {}),
           ...(deps.deploymentLayer

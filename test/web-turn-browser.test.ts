@@ -213,7 +213,7 @@ test("while impersonating someone, a new message reaches the agent as a direct t
   assert.equal((await post("/api/runs/r1/signal", { kind: "abort" }, { cookie })).status, 200);
 });
 
-test("a fire-and-forget send reaches the agent only as a new session in a flagged person's own chat", async () => {
+test("a fire-and-forget send reaches the agent only in a flagged person's own chat, new or existing", async () => {
   const fire = { text: "hello", threadRef: `web:alice:${randomUUID()}`, fireAndForget: true };
   assert.equal(await refused("/api/turn", fire, 403), "forbidden");
   await built.featureFlags.setEnabled("fire_and_forget", scopeId("personal", "alice"), true, "test");
@@ -232,10 +232,7 @@ test("a fire-and-forget send reaches the agent only as a new session in a flagge
       fireAndForget: true,
     },
   );
-  assert.equal(await refused("/api/turn", fire, 403), "forbidden");
-  const key = randomUUID();
-  await built.runs.enqueue({ sessionId: session.id, request: first as never, dedupKey: `web:alice:${key}` });
-  assert.equal((await sentTurn({ ...fire, idempotencyKey: key })).fireAndForget, true);
+  assert.equal((await sentTurn(fire)).fireAndForget, true, "an existing chat can be handed off too");
   assert.equal((await sentTurn({ threadRef: session.threadRef })).fireAndForget, undefined);
 });
 

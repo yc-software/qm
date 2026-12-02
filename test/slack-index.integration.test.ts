@@ -337,7 +337,9 @@ class FakeCore implements SlackCoreClient {
     this.directories.push(body);
     return true;
   }
-  async registerGroupRoster(): Promise<void> {}
+  async registerGroupRoster(): Promise<boolean> {
+    return true;
+  }
   holdDirectorySync<T>(_team: string, fn: (lost: Promise<void>) => Promise<T>): Promise<T | null> {
     return fn(new Promise<void>(() => {}));
   }

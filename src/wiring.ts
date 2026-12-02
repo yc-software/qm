@@ -364,6 +364,7 @@ import { createTurnStream } from "./runs/turn-stream.ts";
 import type { SessionStateBus } from "./runs/session-state-bus.ts";
 import { createPostgresSessionStateBus } from "./runs/postgres-session-state-bus.ts";
 import { watchReplyNotices } from "./notifications/reply-notifications.ts";
+import { createApnsPush, type ApnsDeviceRecord, type ApnsPush } from "./notifications/apns.ts";
 import type { RunActivityStore } from "./runs/run-activity-store.ts";
 import { createPostgresRunActivityStore } from "./runs/postgres-run-activity-store.ts";
 import { createApp, type App } from "./api/app.ts";
@@ -519,6 +520,7 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   uiState: UiStateStore;
   sessionShares: SessionShareStore;
   sessionShareBytes: DurableByteStore;
+  apns?: ApnsPush;
   slackCore: SlackCoreClient;
 }
 
@@ -2452,6 +2454,7 @@ export function buildApp(
       })
     : undefined;
   const slackCore = createSlackCoreClient({
+    shutdown: () => turnWaitShutdown.signal,
     identity,
     memory,
     ...(keychainApprovals ? { keychainApprovals } : {}),
@@ -2515,10 +2518,14 @@ export function buildApp(
       if (root) await settle(root);
     })().catch(swallowAs("session-state: terminal emit", undefined));
   });
+  const apns = config.apns
+    ? createApnsPush({ devices: artifactMap<ApnsDeviceRecord>("apns_devices", ["principalId"]), key: config.apns })
+    : undefined;
   watchReplyNotices({
     bus: sessionStateBus,
     sessions,
     notifiable: () => enabledPeople(featureFlags, "web_notifications"),
+    ...(apns ? { send: apns.send } : {}),
   });
   let lastSignalPrune = 0;
   const returnSessionRun = (run: Run) =>
@@ -2551,6 +2558,7 @@ export function buildApp(
         runs,
         turnStream,
         pickAckEmoji: slackCore.pickAckEmoji,
+        shutdown: () => turnWaitShutdown.signal,
       })
     : null;
   const genericChatInbound =
@@ -3213,6 +3221,7 @@ export function buildApp(
     ...(config.suggestedActivitiesEnabled && config.backgroundWorkEnabled ? { suggestedActivities } : {}),
     drain,
     uiState,
+    ...(apns ? { apns } : {}),
     sessionShares: artifactMap<SessionShare>("session_shares"),
     sessionShareBytes:
       config.snapshotStore === "s3" && config.s3Bucket

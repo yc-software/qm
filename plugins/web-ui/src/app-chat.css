@@ -1,6 +1,3 @@
-.pinned-app-main:has(> qm-app-chat) {
-  position: relative;
-}
 qm-app-chat {
   position: absolute;
   inset: 0;

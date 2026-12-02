@@ -197,7 +197,7 @@ body.resizing-sidebar .sidebar {
 .layout.sidebar-closed #sidebar-footer .user-menu {
   display: none;
 }
-.layout.sidebar-closed #sidebar-top .navrow span,
+.layout.sidebar-closed #sidebar-top .navrow span:not(.project-icon),
 .layout.sidebar-closed #sidebar-top .section-label {
   display: none;
 }
@@ -14371,8 +14371,7 @@ button:disabled .qm-switch {
   font-size: 0.93em;
 }
 .ac-scopes button,
-.ac-dismiss,
-.ac-link {
+.ac-dismiss {
   padding: 4px 6px;
   border: 0;
   border-radius: 6px;
@@ -14386,8 +14385,7 @@ button:disabled .qm-switch {
   text-underline-offset: 3px;
 }
 .ac-scopes button:hover:not(:disabled),
-.ac-dismiss:hover:not(:disabled),
-.ac-link:hover:not(:disabled) {
+.ac-dismiss:hover:not(:disabled) {
   color: var(--foreground);
 }
 .ac-actions {
@@ -14431,7 +14429,7 @@ button:disabled .qm-switch {
 }
 .ac-item {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 26px;
+  grid-template-columns: minmax(0, 1fr) 26px 26px;
   column-gap: 6px;
   align-items: start;
   border-top: 1px solid var(--ac-rule);
