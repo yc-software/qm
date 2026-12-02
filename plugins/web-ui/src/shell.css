@@ -8059,7 +8059,6 @@ h3.ambient-field-label {
   line-height: 1.5;
 }
 .ambient-orders:focus-visible,
-.ambient-bot-hours input:focus-visible,
 .ambient-bot-add input:focus-visible {
   border-color: var(--foreground);
   outline: 2px solid color-mix(in srgb, var(--foreground) 65%, transparent);
@@ -8088,7 +8087,6 @@ h3.ambient-field-label {
   white-space: nowrap;
   font-size: var(--font-13);
 }
-.ambient-bot-hours input,
 .ambient-bot-add input {
   box-sizing: border-box;
   border: 1px solid var(--border);
@@ -8099,19 +8097,9 @@ h3.ambient-field-label {
   font: inherit;
   font-size: var(--font-12-5);
 }
-.ambient-bot-mode {
-  max-width: 150px;
-}
-.ambient-bot-hours {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+.ambient-bot-id {
   color: var(--muted-foreground);
-  font-size: 12px;
-}
-.ambient-bot-hours input {
-  width: 54px;
-  padding: 5px 6px;
+  font-size: var(--font-12);
 }
 .ambient-bot-add {
   display: flex;
@@ -8143,19 +8131,6 @@ h3.ambient-field-label {
 }
 .ambient-policy-status.error {
   color: var(--destructive);
-}
-@media (max-width: 430px) {
-  .ambient-bot-row {
-    align-items: flex-start;
-    flex-wrap: wrap;
-  }
-  .ambient-bot-name {
-    flex-basis: calc(100% - 38px);
-  }
-  .ambient-bot-mode {
-    flex: 1;
-    max-width: none;
-  }
 }
 
 .split-canvas {

@@ -119,6 +119,7 @@ export interface SurfaceCache {
   members(container: string, key?: SurfaceKey): Promise<string[]>;
   isMember(container: string, principalId: string, key?: SurfaceKey): Promise<boolean>;
   containerState(container: string, key?: SurfaceKey): Promise<ContainerState | null>;
+  bots(container: string, key?: SurfaceKey): Promise<Array<{ id: string; name?: string }>>;
   listContainers(opts?: SurfaceKey & { limit?: number }): Promise<ContainerSummary[]>;
   close(): Promise<void>;
 }
