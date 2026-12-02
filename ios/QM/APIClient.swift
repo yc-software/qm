@@ -19,6 +19,7 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
   private let redirects = SameOriginRedirects()
   private var token: String?
   private(set) var generation = UUID()
+  private static let serverTranscriptionDeadline: TimeInterval = 600
 
   init(baseURL: URL, configuration: URLSessionConfiguration = .ephemeral) {
     self.baseURL = baseURL
@@ -96,6 +97,18 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     let (data, response) = try await session.data(for: request, delegate: redirects)
     try check(response, generation: current, accepting: statusCodes, data: data)
     return try JSONDecoder().decode(T.self, from: data)
+  }
+
+  func transcribe(file: URL) async throws -> String {
+    let current = generation
+    var request = try request("api/dictation", method: "POST")
+    request.setValue("audio/mp4", forHTTPHeaderField: "Content-Type")
+    request.timeoutInterval = Self.serverTranscriptionDeadline
+    let (data, response) = try await session.upload(
+      for: request, fromFile: file, delegate: redirects)
+    try check(response, generation: current, data: data)
+    struct Transcript: Decodable { let text: String }
+    return try JSONDecoder().decode(Transcript.self, from: data).text
   }
 
   func redeemSignIn(code: String, verifier: String, state: String) async throws -> String {

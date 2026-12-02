@@ -37,7 +37,12 @@ import {
   type OpenStoredFile,
   type ArtifactRegistration,
 } from "../core/attachments.ts";
-import { parseBotLedger, type BotPolicy, type ChannelPolicy } from "../surface-cache/channel-policy-store.ts";
+import {
+  parseTriggerBots,
+  otherBots,
+  type ChannelPolicy,
+  type TriggerBot,
+} from "../surface-cache/channel-policy-store.ts";
 import { isoFromTs } from "../util/message-tag.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
 import { adminSessionUrl } from "../util/admin-links.ts";
@@ -348,6 +353,12 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
     const base = adminSessionUrl(deps.publicWebUrl, session.id);
     const contextUrl = spine.turnUserEntrySeq !== undefined ? `${base}?turn=${spine.turnUserEntrySeq}` : base;
     return `<${base}|session>   <${contextUrl}|context>`;
+  };
+  const channelBots = async (container: string) => {
+    if (!surfaceCache) return [];
+    return mirroredHome
+      ? surfaceCache.bots(mirroredHome.containerOf(container), { surface: mirroredHome.kind })
+      : surfaceCache.bots(container);
   };
   let coverageChecked = false;
   let coverageSince: string | undefined;
@@ -663,17 +674,22 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       if (!deps.channelPolicy) return { ok: false, message: "standing orders aren't available on this turn" };
       if (conversation.kind === "dm" || !conversation.channelRef)
         return { ok: false, message: "standing orders are per-channel — there isn't one for a DM." };
-      const p = await deps.channelPolicy.get(conversation.channelRef);
+      const [p, seen] = await Promise.all([
+        deps.channelPolicy.get(conversation.channelRef),
+        channelBots(conversation.channelRef),
+      ]);
+      const others = otherBots(seen, p?.bots);
       return {
         ok: true,
         orders: p?.orders ?? "",
         ...(p?.bots && Object.keys(p.bots).length ? { bots: p.bots } : {}),
+        ...(others.length ? { otherBots: others } : {}),
         ...(p?.ambientEnabled !== undefined ? { ambientEnabled: p.ambientEnabled } : {}),
       };
     },
     setStandingOrder: async (
       orders: string | undefined,
-      bots?: Record<string, BotPolicy>,
+      bots?: Record<string, boolean>,
       ambientEnabled?: boolean | null,
       expectedOrders?: string,
     ) => {
@@ -681,9 +697,20 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       if (conversation.kind === "dm" || !conversation.channelRef)
         return { ok: false, message: "standing orders are per-channel — you can only set one from inside a channel." };
       if (input.botActor) return { ok: false, message: "a Slack bot's turn cannot change this channel's guidance" };
-      let parsedBots: Record<string, BotPolicy> | undefined;
+      let parsedBots: Record<string, TriggerBot> | undefined;
       if (bots !== undefined) {
-        const parsed = parseBotLedger(bots);
+        const [current, seen] = await Promise.all([
+          deps.channelPolicy.get(conversation.channelRef),
+          channelBots(conversation.channelRef),
+        ]);
+        const names = new Map(seen.map((b) => [b.id, b.name]));
+        const next: Record<string, TriggerBot> = Object.assign(Object.create(null), current?.bots);
+        for (const [id, on] of Object.entries(bots)) {
+          const name = next[id]?.name || names.get(id);
+          if (!on) delete next[id];
+          else next[id] = name ? { name } : {};
+        }
+        const parsed = parseTriggerBots(next);
         if ("error" in parsed) return { ok: false, message: parsed.error };
         parsedBots = parsed.bots;
       }

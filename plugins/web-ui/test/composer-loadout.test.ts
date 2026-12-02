@@ -173,7 +173,7 @@ test("native reasoning choices require model metadata and always offer Default",
   assert.deepEqual(parseLoadout(JSON.stringify(saved)), saved);
 });
 
-for (const modelId of ["gpt-6-astra", "gpt-6.1-sol"]) {
+for (const modelId of ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra"]) {
   test(`${modelId} speed variants share a preset and preserve a saved tier`, () => {
     const base = option(modelId);
     const ultra = option(`${modelId}-ultrafast`);

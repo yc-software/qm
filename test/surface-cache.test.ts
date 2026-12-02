@@ -153,9 +153,9 @@ test("channel policy store: every set appends a provenance revision to history",
   assert.equal(h[1]?.sessionId, "sess-1");
 });
 
-test("channel policy store: bot ledger round-trips and an omitted `bots` leaves it unchanged", async () => {
+test("channel policy store: trigger bots round-trip and an omitted `bots` leaves them unchanged", async () => {
   const store = createPostgresChannelPolicyStore(testDatabaseUrl());
-  const ledger = { newsbot: { mode: "rollup" as const, rollupHours: 6 }, deploybot: { mode: "action" as const } };
+  const ledger = { B01NEWS: { name: "newsbot" }, U02DEPLOY: {} };
   await store.set("C1", "watch the launch", { setBy: "U-admin", bots: ledger });
   const p = await store.get("C1");
   assert.deepEqual(p?.bots, ledger, "the bot ledger persists verbatim");

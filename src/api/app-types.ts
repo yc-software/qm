@@ -85,7 +85,7 @@ import type {
   SearchOpts,
   SurfaceCache,
 } from "../surface-cache/surface-cache.ts";
-import { type BotPolicy, type ChannelPolicy, type ChannelPolicyStore } from "../surface-cache/channel-policy-store.ts";
+import { type TriggerBot, type ChannelPolicy, type ChannelPolicyStore } from "../surface-cache/channel-policy-store.ts";
 import { type AmbientDecision } from "../surface-cache/ambient-judge.ts";
 import type { SurfaceRegistry } from "../surfaces/registry.ts";
 import type { AmbientJudgmentStore } from "../surface-cache/ambient-judgment-store.ts";
@@ -625,7 +625,7 @@ export interface App {
     container: string,
     orders: string,
     setBy?: string,
-    bots?: Record<string, BotPolicy>,
+    bots?: Record<string, TriggerBot>,
     sessionId?: string,
     ambientEnabled?: boolean | null,
   ): Promise<ChannelPolicy | null>;
@@ -876,7 +876,6 @@ export interface AppDeps {
   surfaces: SurfaceRegistry;
   channelPolicy: ChannelPolicyStore;
   ambientJudge?: (systemPrompt: string, prompt: string, signal?: AbortSignal) => Promise<string | undefined>;
-  ambientCursors?: DurableMap<{ lastJudgedAt: number }>;
   ambientJudgments?: AmbientJudgmentStore;
   errors: ErrorLog;
   ackEmojiPicks?: AckEmojiPickStore;
