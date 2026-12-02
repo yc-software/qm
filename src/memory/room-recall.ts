@@ -12,21 +12,20 @@ import type { Tenant } from "../tenants/context.ts";
 
 export type RecallRooms = ReadonlyMap<ScopeId, MemberRecallRoom>;
 
-export async function readRoomItems(input: {
-  tenant: Tenant;
-  rooms: RecallRooms;
-  memory: MemoryService;
-  surfaceCache?: Pick<SurfaceCache, "recallRoomMessages">;
-  disclosure: MemoryDisclosure;
-  context: MemoryRecallContext;
-  query?: string;
-  limit: number;
-  scope?: ScopeId;
-  history?: readonly Item[];
-  tool?: "search" | "read";
-  held?: Map<ScopeId, Map<string, MemoryFact>>;
-  heldMessages?: Map<ScopeId, Map<string, string>>;
-}): Promise<RecalledFact[]> {
+export async function readRoomItems(
+  input: {
+    tenant: Tenant;
+    rooms: RecallRooms;
+    memory: MemoryService;
+    surfaceCache?: Pick<SurfaceCache, "recallRoomMessages">;
+    disclosure: MemoryDisclosure;
+    context: MemoryRecallContext;
+    query?: string;
+    history?: readonly Item[];
+    held?: Map<ScopeId, Map<string, MemoryFact>>;
+    heldMessages?: Map<ScopeId, Map<string, string>>;
+  } & ({ tool: "read"; scope: ScopeId; limit?: never } | { tool?: "search"; scope?: ScopeId; limit: number }),
+): Promise<RecalledFact[]> {
   const { rooms, context, scope, disclosure, limit } = input;
   const query = input.query ?? context.query ?? "";
   if (scope !== undefined && !rooms.has(scope)) return [];
@@ -52,27 +51,31 @@ export async function readRoomItems(input: {
   const prior = previous.flatMap((s) =>
     s.container && s.ts && containers.get(s.container) === s.scope ? [{ container: s.container, ts: s.ts }] : [],
   );
-  const [notes, messages] = await Promise.all([
-    input.memory
-      .roomNotes?.(
-        {
-          tenant: input.tenant,
-          scopes,
-          allowed,
-          query,
-          limit,
-          priorIds: previous.flatMap((s) => (s.id && !s.provider ? [s.id] : [])),
-          ...(context.sessionId ? { sessionId: context.sessionId } : {}),
-          ...(input.tool === "read" ? { readScope: scope } : {}),
-        },
-        context,
-      )
-      .catch(swallowAs("member room note recall", [])) ?? [],
+  const noteQuery = input.memory.roomNotes?.(
+    {
+      tenant: input.tenant,
+      scopes,
+      allowed,
+      query,
+      ...(limit === undefined ? {} : { limit }),
+      priorIds: previous.flatMap((s) => (s.id && !s.provider ? [s.id] : [])),
+      ...(context.sessionId ? { sessionId: context.sessionId } : {}),
+      ...(input.tool === "read" ? { readScope: scope } : {}),
+    },
+    context,
+  );
+  const messageQuery =
     containers.size && input.tool !== "read" && input.surfaceCache
-      ? input.surfaceCache
-          .recallRoomMessages(input.tenant, { containers: [...containers.keys()], query, limit, prior })
-          .catch(swallowAs("member room message recall", []))
-      : [],
+      ? input.surfaceCache.recallRoomMessages(input.tenant, {
+          containers: [...containers.keys()],
+          query,
+          limit: input.limit,
+          prior,
+        })
+      : undefined;
+  const [notes, messages] = await Promise.all([
+    (input.tool ? noteQuery : noteQuery?.catch(swallowAs("member room note recall", []))) ?? [],
+    (input.tool ? messageQuery : messageQuery?.catch(swallowAs("member room message recall", []))) ?? [],
   ]);
   for (const id of scopes) input.held?.set(id, new Map());
   const facts: RecalledFact[] = [];
@@ -83,6 +86,7 @@ export async function readRoomItems(input: {
       facts.push({
         scope,
         id: fact.id,
+        claim: fact.text,
         text: input.tool ? factLine(fact) : renderFacts([fact]),
         sources: fact.sources,
       });

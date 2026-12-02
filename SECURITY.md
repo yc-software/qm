@@ -113,7 +113,9 @@ outside memory providers for those rooms, read one-to-one DM containers, or add 
 to sandbox API tokens. The deployment default does not veto these reads; saving Isolated
 for the organization, person or room does. Membership is checked again on the next DM turn
 and in-process memory tool read; revocation does not erase earlier conversation history.
-Captures inherit room sources shown on that turn, not inferred sources from earlier
+Captures and edits, including signed API writes, inherit room sources shown on that
+turn. The server records these sources alongside the input and tool results so a
+resumed turn keeps its restrictions. It does not infer sources from earlier
 DM replies or compacted summaries. Those remain subject to the retained-context rule;
 personal memory is not carried into shared rooms.
 An audited developer unlock of a person's DM shows its transcript and captured model requests, including recalled room content; the durable recall record identifies the rooms shown to each turn.

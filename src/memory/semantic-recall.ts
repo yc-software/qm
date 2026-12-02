@@ -96,7 +96,8 @@ export function createSemanticMemoryService(
               if (input.readScope !== undefined || !input.scopes.length || !input.allowed.length) {
                 return notebook.roomNotes!(input, context);
               }
-              const limit = Number.isFinite(input.limit) ? Math.max(0, Math.floor(input.limit)) : 0;
+              const limit =
+                input.limit !== undefined && Number.isFinite(input.limit) ? Math.max(0, Math.floor(input.limit)) : 0;
               if (!index?.searchRoomNotes || limit <= 0 || !input.query.trim()) {
                 return notebook.roomNotes!(input, context);
               }

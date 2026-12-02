@@ -70,7 +70,10 @@ team facts. In the turn's recall record, a shown message has `scope`, `container
 A fresh lookup uses the current message text and excludes deleted messages. Editing
 or deleting a message does not retract a separate note. Personal notes captured on
 a turn that showed room material, including through the memory tool, inherit those
-room sources. Once the roster reflects a departure, a new read withholds any note
+room sources. QM records those scopes in the optional `roomSources` list on the turn's
+input and tool results before delivery. A worker resuming the turn uses the same list,
+as do memory writes through the sandbox API; the list grants no read access.
+Once the roster reflects a departure, a new read withholds any note
 that carries that room as a source. Earlier DM replies and compacted summaries remain
 in retained context. A later capture does not infer new source labels from that
 history alone. Personal notes still never follow the person into a shared room.

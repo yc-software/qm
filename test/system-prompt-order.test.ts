@@ -27,6 +27,11 @@ import {
   type TurnRequest,
   personalScope,
 } from "../src/types.ts";
+import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
+import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
+import { createPostgresMapFactory } from "../src/persistence/durable-map.ts";
+import { configStoreMaps, createConfigStore } from "../src/resolution/config-store.ts";
+import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { testConfigStore, testDatabaseUrl, testAdvisoryLock, testMap } from "./support/test-database.ts";
 import { createPostgresCronFireStore } from "../src/cron/fire-store.ts";
 import { USER_ITEM_KINDS } from "../src/sessions/items.ts";
@@ -247,11 +252,29 @@ test("Open advertises the source and audits a carried skill read without grantin
 
 test("Open keeps unclassified personal memory out of rooms, loads room memory in DMs, and capture stays in the room", async () => {
   let member = true;
+  const databaseUrl = testDatabaseUrl();
+  const maps = createPostgresMapFactory(databaseUrl);
+  const directory = createPostgresDirectoryStore(databaseUrl);
   const { orchestrator, config, memory, files } = buildOrchestrator({
     sandbox: readSandbox(),
+    config: createConfigStore(
+      ORG,
+      configStoreMaps((table) => maps.map(table)),
+    ),
+    directory,
+    memory: createPostgresMemoryService(databaseUrl),
+    sessions: createPostgresSessionStore(databaseUrl),
     isCurrentSharedScopeMember: async (principalId, sourceScope) =>
       member && principalId === actor.id && sourceScope === scopeId("channel", "C1"),
   });
+  const setMember = async (present: boolean) => {
+    member = present;
+    await directory.replaceChannels(
+      [{ channelId: "C1", name: "room", isPrivate: true }],
+      present ? [{ channelId: "C1", principalId: actor.id }] : [],
+    );
+  };
+  await setMember(true);
   const personal = scopeId("personal", actor.id);
   const channelScope = scopeId("channel", "C1");
   await config.setSharingPosture(scopeId("org", ORG), "open");
@@ -306,15 +329,15 @@ test("Open keeps unclassified personal memory out of rooms, loads room memory in
   assert.equal(sharedFile.reply, "ROOM_DECISION_FILE");
 
   const dmPrompt = await orchestrator.handleTurn(
-    dm("dm:U1:search-only", "!sysprompt", {
+    dm("dm:U1:search-only", "!sysprompt\nROOM_ONLY_MEMORY", {
       origin: { kind: "human" },
     }),
   );
-  assert.match(dmPrompt.reply ?? "", /### channel:C1[\s\S]*ROOM_ONLY_MEMORY/);
+  assert.match(dmPrompt.reply ?? "", /### #room[\s\S]*ROOM_ONLY_MEMORY/);
   assert.match(dmPrompt.reply ?? "", /<environment>[^]*## What you remember\n/);
   assert.doesNotMatch(dmPrompt.reply ?? "", /apply it only if that tag matches here/);
 
-  member = false;
+  await setMember(false);
   const revoked = await orchestrator.handleTurn(
     dm("dm:U1:revoked", "!memorysearch ROOM_ONLY_MEMORY", {
       origin: { kind: "human" },
@@ -326,7 +349,7 @@ test("Open keeps unclassified personal memory out of rooms, loads room memory in
   );
   assert.doesNotMatch(revokedFile.reply ?? "", /ROOM_DECISION_FILE/);
 
-  member = true;
+  await setMember(true);
   await config.setSharingPosture(channelScope, "isolated");
   const vetoed = await orchestrator.handleTurn(
     dm("dm:U1:vetoed", "!memorysearch ROOM_ONLY_MEMORY", {

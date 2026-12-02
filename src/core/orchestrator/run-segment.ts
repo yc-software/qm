@@ -16,7 +16,10 @@ export function segmentEnvironment(segment: {
   continuation: { history: Item[] } | undefined;
   history: Item[];
   memoryView: { held: Parameters<typeof memoryRecallDelta>[2]; heldMessages?: Parameters<typeof memoryRecallDelta>[6] };
-  context: { memoryLabels: Parameters<typeof memoryRecallDelta>[3] };
+  context: {
+    memoryLabels: Parameters<typeof memoryRecallDelta>[3];
+    remember(scope: ScopeId, sources?: readonly ScopeId[]): void;
+  };
   recallOutcomes: MemoryProviderOutcome[];
   rosterMembers: Parameters<typeof membershipEvent>[0];
   rawEntries: Item[];
@@ -67,6 +70,7 @@ export function segmentEnvironment(segment: {
     cards,
     memoryView.heldMessages,
   );
+  for (const row of recall.added) context.remember(row.scope, row.sources);
   const snapshot = membershipEvent(rosterMembers, continuation?.history ?? rawEntries, session.id);
   const guidance = soulScopeId
     ? guidanceUpdateEvent(

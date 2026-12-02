@@ -28,6 +28,7 @@ interface MemoryVectorSearch {
 }
 
 interface RoomVectorSearch extends Omit<RoomNotesInput, "readScope"> {
+  limit: number;
   model: string;
   vector: number[];
   minSimilarity?: number;

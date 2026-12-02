@@ -6,7 +6,13 @@ import type { SurfaceCache } from "../surface-cache/types.ts";
 import type { DirectoryStore } from "../directory/directory-store.ts";
 import type { ProjectStore } from "../projects/project-store.ts";
 import { disclosedMemory, type MemoryDisclosure } from "../memory/disclosure.ts";
-import { recallAcrossScopes, recallLabel, searchNotebooks } from "../memory/cross-scope.ts";
+import {
+  notebookSearchLimit,
+  readNotebook,
+  recallAcrossScopes,
+  recallLabel,
+  searchNotebooks,
+} from "../memory/cross-scope.ts";
 import { deliveredCards, shownFacts } from "../memory/recall-delta.ts";
 import { brainCards } from "../memory/brain-card.ts";
 import type { Item } from "../sessions/items.ts";
@@ -27,7 +33,7 @@ import {
   type MemoryService,
 } from "../memory/memory-service.ts";
 import { connectorTool, uniqueTools, type McpToolDescriptor } from "../mcp/mcp-tool-service.ts";
-import { factLine, type MemoryFact } from "../memory/facts.ts";
+import type { MemoryFact } from "../memory/facts.ts";
 import { recallMemoryScopes, type MemoryPolicy } from "../memory/policy.ts";
 import type { SkillStore, GrantedSkillRef } from "../skills/skill-store.ts";
 import { isSharedScope, parseScopeId, type Resolution, type ScopeId, type Principal } from "../types.ts";
@@ -116,19 +122,16 @@ export async function resolveTurnContext(input: ContextInput) {
   let roomSessionId: string | undefined;
   const freshRooms = async (): Promise<RecallRooms> =>
     ownDm && input.directory?.memberRecallRooms
-      ? await input.directory
-          .memberRecallRooms(input.tenant, input.actor.id, roomSessionId)
-          .catch(swallowAs("DM room membership", new Map()))
+      ? await input.directory.memberRecallRooms(input.tenant, input.actor.id, roomSessionId)
       : new Map();
   let snapshotRooms: Promise<RecallRooms> | undefined;
-  const turnRooms = () => (snapshotRooms ??= freshRooms());
+  const turnRooms = () => (snapshotRooms ??= freshRooms().catch(swallowAs("DM room membership", new Map())));
   const shownRoomSources = new Set<ScopeId>();
   const remember = (scope: ScopeId, sources: readonly ScopeId[] = []) => {
     if (!ownDm) return;
     for (const source of [scope, ...sources]) if (isSharedScope(source)) shownRoomSources.add(source);
   };
   const recordRead = (scope: ScopeId, resource: string) => {
-    if (!sharingSources.includes(scope)) return;
     input.auditLog?.record(input.tenant, {
       at: Date.now(),
       principalId: input.actor.id,
@@ -179,6 +182,7 @@ export async function resolveTurnContext(input: ContextInput) {
     memory,
     memoryLabels,
     shownRoomSources,
+    remember,
     mcpTools: async (personAuthority: boolean, connectors: Promise<McpToolDescriptor[]> | undefined) => {
       const [listed, bound] = await Promise.all([connectors, brainAuthority(personAuthority) ? boundBrains() : []]);
       return withBrainTools(listed, bound);
@@ -234,7 +238,7 @@ export async function resolveTurnContext(input: ContextInput) {
             heldMessages,
             limit: RECALL_LIMIT,
           });
-          const candidates = await recallAcrossScopes(
+          return recallAcrossScopes(
             turnMemory,
             read,
             context,
@@ -244,8 +248,6 @@ export async function resolveTurnContext(input: ContextInput) {
               return rows;
             }),
           );
-          for (const row of candidates) remember(row.scope, row.sources);
-          return candidates;
         },
         { attributes: (recalled) => ({ "qm.recalled": recalled.length }) },
       ),
@@ -283,7 +285,7 @@ export async function resolveTurnContext(input: ContextInput) {
         ...(report ? { report } : {}),
         ...(sessionId ? { sessionId } : {}),
       };
-      const count = Number.isFinite(limit) ? Math.max(1, Math.min(50, Math.floor(limit))) : 20;
+      const count = notebookSearchLimit(limit);
       const [base, roomHits] = await Promise.all([
         searchNotebooks(
           forRooms(async () => rooms),
@@ -311,7 +313,7 @@ export async function resolveTurnContext(input: ContextInput) {
         remember(row.scope, row.sources);
         hits.push(`[${row.scope}] ${row.text}`);
       }
-      if (scope && hits.length) recordRead(scope, "memory");
+      if (scope && hits.length && (rooms.has(scope) || sharingSources.includes(scope))) recordRead(scope, "memory");
       return hits.length || read.length || rooms.size ? hits : null;
     },
     readMemory: async (scope: ScopeId): Promise<string | null> => {
@@ -326,16 +328,16 @@ export async function resolveTurnContext(input: ContextInput) {
           context: reader,
           scope,
           tool: "read",
-          limit: RECALL_LIMIT,
         });
         for (const row of rows) remember(row.scope, row.sources);
         if (rows.length) recordRead(scope, "memory");
         return rows.map((row) => row.text).join("\n");
       }
-      const service = forRooms(async () => rooms);
-      const facts = await service.facts?.(scope);
-      for (const fact of facts ?? []) remember(scope, fact.sources);
-      return facts ? facts.map(factLine).join("\n") : service.read(scope);
+      return readNotebook(
+        forRooms(async () => rooms),
+        scope,
+        remember,
+      );
     },
     listFiles: () => handles,
     listSkills: async (sources?: readonly string[]) => {

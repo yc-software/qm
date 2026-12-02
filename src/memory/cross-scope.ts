@@ -1,5 +1,5 @@
 import type { ScopeId } from "../types.ts";
-import type { MemoryService, MemoryRecallContext } from "./memory-service.ts";
+import { readMemoryNotebook, type MemoryService, type MemoryRecallContext } from "./memory-service.ts";
 import { RECALL_MAX_CHARS } from "./notebook.ts";
 import { factLine, fromOtherSession, normalizeClaim, type MemoryCandidate, type MemorySource } from "./facts.ts";
 import { quotedData, untrustedText } from "../util/text.ts";
@@ -9,6 +9,7 @@ export interface RecalledFact {
   scope: ScopeId;
   id?: string;
   text: string;
+  claim?: string;
   source?: MemorySource;
   container?: string;
   ts?: string;
@@ -48,14 +49,14 @@ const blockKey = ({ scope, source }: Block) => JSON.stringify([scope, source?.pr
 
 const claimOf = (row: ScopedRow) => normalizeClaim(row.claim ?? row.text);
 
-function copiesInTurn(rows: readonly ScopedRow[]): ScopedRow[][] {
+function copyRounds(rows: readonly ScopedRow[]): ScopedRow[][][] {
   const copies = Map.groupBy(rows, claimOf);
   const kept = new Set([...copies.values()].map((same) => same.find((row) => row.id !== undefined) ?? same[0]!));
   const keptRows = rows.filter((row) => kept.has(row));
   const lists = [...Map.groupBy(keptRows, blockKey).values()];
   const rounds = Math.max(0, ...lists.map((list) => list.length));
   const turns = Array.from({ length: rounds }, (_, i) => lists.flatMap((list) => list.slice(i, i + 1)));
-  return turns.flat().map((row) => [row, ...copies.get(claimOf(row))!.filter((copy) => copy !== row)]);
+  return turns.map((round) => round.map((row) => [row, ...copies.get(claimOf(row))!.filter((copy) => copy !== row)]));
 }
 
 export const recallLabel = (text: string) => untrustedText(text).replace(/\s+/g, " ");
@@ -96,12 +97,15 @@ export async function recallAcrossScopes(
   const picked: RecalledFact[] = [];
   const blocks = new Set<string>();
   const seen = new Set<string>();
+  const placedClaims = new Set<string>();
   let size = 0;
   const place = (row: ScopedRow, allowClip: boolean): boolean => {
     const { scope, id, claim, text: full, source, container, ts, sources } = row;
     if (!full.trim()) return false;
     const identity = itemIdentity(row);
     if (identity !== undefined && seen.has(identity)) return false;
+    const key = container === undefined ? claimOf(row) : undefined;
+    if (key !== undefined && placedClaims.has(key)) return false;
     const overhead = blocks.has(blockKey(row))
       ? 1
       : (blocks.size ? 2 : 0) + heading(row, labels).length + 1 + BLOCK_FRAME;
@@ -114,6 +118,7 @@ export async function recallAcrossScopes(
     size += cost;
     blocks.add(blockKey(row));
     if (identity !== undefined) seen.add(identity);
+    if (key !== undefined) placedClaims.add(key);
     picked.push({
       scope,
       ...(id !== undefined ? { id } : {}),
@@ -125,8 +130,12 @@ export async function recallAcrossScopes(
     });
     return true;
   };
-  for (const copies of copiesInTurn(batches.flat())) copies.some((row) => place(row, true));
-  for (const row of rooms) place(row, false);
+  const roomItems = rooms.values();
+  for (const round of copyRounds(batches.flat())) {
+    for (const copies of round) copies.some((row) => place(row, true));
+    for (const row of roomItems) if (place(row, false)) break;
+  }
+  for (const row of roomItems) place(row, false);
   return picked;
 }
 
@@ -146,6 +155,9 @@ export function renderRecall(facts: readonly RecalledFact[], labels: ReadonlyMap
 export const renderCards = (cards: readonly BrainCard[]): string =>
   cards.length ? `### Brain cards\n${quotedData(cards.map(({ text }) => text).join("\n"))}` : "";
 
+export const notebookSearchLimit = (limit = 20) =>
+  Number.isFinite(limit) ? Math.max(1, Math.min(50, Math.floor(limit))) : 20;
+
 export async function searchAcrossScopes(
   memory: MemoryService,
   scopes: readonly ScopeId[],
@@ -154,14 +166,15 @@ export async function searchAcrossScopes(
   context?: MemoryRecallContext,
   onHit?: (scope: ScopeId, sources: readonly ScopeId[]) => void,
 ): Promise<Array<{ scopeId: ScopeId; fact: string }>> {
-  const count = Number.isFinite(limit) ? Math.max(1, Math.min(50, Math.floor(limit))) : 20;
+  const count = notebookSearchLimit(limit);
   const unique = [...new Set(scopes)];
   const settled = await Promise.allSettled(unique.map((scope) => memory.query(scope, query, count, context)));
   const rows: ScopedRow[] = settled.flatMap((result, j) => {
     if (result.status === "rejected") throw result.reason;
     return result.value.map((row): ScopedRow => ({ ...row, scope: unique[j]! }));
   });
-  return copiesInTurn(rows)
+  return copyRounds(rows)
+    .flat()
     .slice(0, count)
     .map(([kept, ...others]) => {
       if (onHit && !kept!.source && (kept!.id !== undefined || kept!.sources !== undefined))
@@ -191,9 +204,15 @@ export async function searchNotebooks(
   return hits.map((hit) => (readable.length > 1 || scope !== undefined ? `[${hit.scopeId}] ${hit.fact}` : hit.fact));
 }
 
-export async function readNotebook(memory: MemoryService, scope: ScopeId): Promise<string> {
-  const facts = await memory.facts?.(scope);
-  return facts ? facts.map(factLine).join("\n") : memory.read(scope);
+export async function readNotebook(
+  memory: MemoryService,
+  scope: ScopeId,
+  onHit?: (scope: ScopeId, sources: readonly ScopeId[]) => void,
+): Promise<string> {
+  const result = await readMemoryNotebook(memory, scope);
+  if ("content" in result) return result.content;
+  for (const fact of result.facts) onHit?.(scope, fact.sources);
+  return result.facts.map(factLine).join("\n");
 }
 
 export const canReadNotebook = (

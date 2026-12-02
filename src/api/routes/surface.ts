@@ -854,9 +854,14 @@ const writeMemory = (handle: (...args: [...Parameters<AgentMemoryHandler>, write
     return handle(ctx, memory, capability, write);
   });
 
-const captureFacts = writeMemory(async ({ res, deps, tenant, body }, memory, capability, write) => {
+const writeRoomSources = (ctx: ApiCtx, { sessionId, runId }: CapabilityClaims) =>
+  sessionId && runId ? ctx.deps.sessions.turnRoomSources(tenantOf(ctx), sessionId, runId) : [];
+
+const captureFacts = writeMemory(async (ctx, memory, capability, write) => {
+  const { res, deps, tenant, body } = ctx;
   const facts = parseFacts(body);
   if (typeof facts === "string") return sendJson(res, 400, { error: "bad_request", message: facts });
+  const sources = await writeRoomSources(ctx, capability);
   const { added, outcomes, problems } = await writeFacts(
     memory,
     write,
@@ -867,6 +872,7 @@ const captureFacts = writeMemory(async ({ res, deps, tenant, body }, memory, cap
       ...(capability.audienceScopeId ? { audienceScopeId: capability.audienceScopeId } : {}),
       conversationScopeId: capability.scopeId,
       ...(capability.sessionId ? { sessionId: capability.sessionId } : {}),
+      ...(sources.length ? { sources } : {}),
     },
     capability.runId,
   );
@@ -883,11 +889,15 @@ const captureFacts = writeMemory(async ({ res, deps, tenant, body }, memory, cap
   return sendJson(res, 200, { ok: true, added, scopeId: write, ...(outcomes.length ? { outcomes } : {}) });
 });
 
-const editFacts = writeMemory(async ({ res, deps, tenant, body }, memory, capability, write) => {
+const editFacts = writeMemory(async (ctx, memory, capability, write) => {
+  const { res, deps, tenant, body } = ctx;
   const edits = parseEdits(body);
   if (typeof edits === "string") return sendJson(res, 400, { error: "bad_request", message: edits });
+  const sources = await writeRoomSources(ctx, capability);
   await memory.edit?.(write, edits, turnAuthority(capability.actorId, capability.memory), {
     conversationScopeId: capability.scopeId,
+    ...(capability.sessionId ? { sessionId: capability.sessionId } : {}),
+    ...(sources.length ? { sources } : {}),
   });
   audit(
     { deps, tenant },

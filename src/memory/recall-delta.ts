@@ -76,7 +76,7 @@ export function memoryRecallDelta(
   outcomes: readonly MemoryProviderOutcome[] = [],
   brainCards: readonly BrainCard[] = [],
   heldMessages?: ReadonlyMap<string, ReadonlyMap<string, string>>,
-): { text: string; record: RecallRecord } {
+): { text: string; record: RecallRecord; added: readonly RecalledFact[] } {
   const { previous, anchorSeq } = retainedSnapshot(history, recordOf);
   const current = recalled.map(shownOf);
   const record: RecallRecord = { shown: current, ...(anchorSeq !== undefined ? { anchorSeq } : {}) };
@@ -105,13 +105,11 @@ export function memoryRecallDelta(
     else cards.push(card);
   }
   if (cards.length) record.cards = cards;
-  if (!previous) return { text: [renderRecall(recalled, labels), newCards].filter(Boolean).join("\n\n"), record };
+  if (!previous)
+    return { text: [renderRecall(recalled, labels), newCards].filter(Boolean).join("\n\n"), record, added: recalled };
   const before = new Map(previous.shown.map((shown) => [keyOf(shown), shown]));
   const now = new Set(current.map(keyOf));
-  const added = renderRecall(
-    recalled.filter((_, index) => !before.has(keyOf(current[index]!))),
-    labels,
-  );
+  const added = recalled.filter((_, index) => !before.has(keyOf(current[index]!)));
   const withdrawn = new Map<string, number>();
   const answered = new Map<string, number>();
   for (const shown of current)
@@ -142,7 +140,7 @@ export function memoryRecallDelta(
   }
   return {
     text: [
-      added ? `New or updated memory facts:\n\n${added}` : "",
+      added.length ? `New or updated memory facts:\n\n${renderRecall(added, labels)}` : "",
       newCards,
       [...withdrawn]
         .map(
@@ -157,5 +155,6 @@ export function memoryRecallDelta(
       .filter(Boolean)
       .join("\n\n"),
     record,
+    added,
   };
 }

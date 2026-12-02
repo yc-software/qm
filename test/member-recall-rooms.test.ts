@@ -63,9 +63,9 @@ test("memberRecallRooms snapshots rooms, aliases, guards, projects, and cross-te
         `INSERT INTO directory_members(org_id,principal_id,display_name,display_name_lc,type,slack_id,is_bot) VALUES ('${org}','alice@a','A','a','internal','U-A',FALSE),('${org}','u-a','LC','lc','internal','U-O',FALSE),('${org}','bot@a','B','b','internal',NULL,TRUE);
 INSERT INTO directory_channels(org_id,channel_id,name,name_lc,is_private,roster_known) VALUES ('${org}','C-Sh','a-sh','a-sh',TRUE,TRUE),('${org}','D-Bad','dm','dm',TRUE,TRUE),('${org}','C-Dm','dmst','dmst',TRUE,TRUE),('${org}','C-Lc','lc','lc',TRUE,TRUE),('${org}','G-Sh','a-grp','a-grp',TRUE,FALSE);
 INSERT INTO directory_channel_members(org_id,channel_id,principal_id) VALUES ('${org}','C-Sh','U-A'),('${org}','D-Bad','U-A'),('${org}','C-Dm','U-A'),('${org}','C-Lc','u-a');
-INSERT INTO directory_groups(org_id,group_id,surface,roster_known) VALUES ('${org}','G-Sh','slack',TRUE),('${org}','G-Raw','partner-chat',TRUE),('${org}','D-Grp','slack',TRUE),('${org}','web-project-x','slack',TRUE);
-INSERT INTO directory_group_members(org_id,group_id,principal_id) VALUES ('${org}','G-Sh','U-A'),('${org}','G-Raw','alice@a'),('${org}','D-Grp','U-A'),('${org}','web-project-x','U-A');
-INSERT INTO channel_state(org_id,container,kind,updated_at,surface,account) VALUES ('${org}','C-Dm','dm',1,'slack','');
+INSERT INTO directory_groups(org_id,group_id,surface,roster_known) VALUES ('${org}','G-Sh','slack',TRUE),('${org}','C-Dm','partner-chat',TRUE),('${org}','G-PcDm','partner-chat',TRUE),('${org}','D-Grp','slack',TRUE),('${org}','web-project-x','slack',TRUE);
+INSERT INTO directory_group_members(org_id,group_id,principal_id) VALUES ('${org}','G-Sh','U-A'),('${org}','C-Dm','alice@a'),('${org}','G-PcDm','alice@a'),('${org}','D-Grp','U-A'),('${org}','web-project-x','U-A');
+INSERT INTO channel_state(org_id,container,kind,updated_at,surface,account) VALUES ('${org}','C-Dm','dm',1,'slack',''),('${org}','G-PcDm','dm',1,'partner-chat','');
 INSERT INTO projects(id,json) VALUES ('p-sh','{"id":"p-sh","orgId":"${org}","name":"Proj A","ownerId":"o@a","memberIds":["alice@a"]}'::jsonb),('p-ch','{"id":"p-ch","orgId":"${org}","name":"Sync A","ownerId":"o@a","memberIds":["o@a"],"channelMemberIds":["U-A"]}'::jsonb),('p-dead','{"id":"p-dead","orgId":"${org}","name":"Dead","ownerId":"dead@a","memberIds":["alice@a"]}'::jsonb);
 INSERT INTO sessions(id,type,scope_id,thread_ref,created_at,spawn_meta) VALUES ('s-sh','dm','${aP}','dm:a',1,NULL),('s-ch','channel','channel:C-Sh','ch:1',1,NULL),('s-bot','dm','${aP}','dm:b',1,'{"botActor":true}');
 INSERT INTO participants(session_id,principal_id) VALUES ('s-sh','U-A');`,
@@ -90,7 +90,7 @@ INSERT INTO session_shares(id,json) VALUES ('sh-b','{"sessionId":"s-sh"}'::jsonb
       assert.equal(dup?.n, 2);
       const expA = new Map([
         ["channel:C-Sh", { label: "#a-sh", container: "C-Sh" }],
-        ["group:G-Raw", { label: "group:G-Raw" }],
+        ["group:C-Dm", { label: "group:C-Dm" }],
         ["group:G-Sh", { label: "a-grp", container: "G-Sh" }],
         [projectScopeId("p-ch"), { label: "Sync A (web project)" }],
         [projectScopeId("p-sh"), { label: "Proj A (web project)" }],

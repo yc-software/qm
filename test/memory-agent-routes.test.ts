@@ -2,6 +2,7 @@ import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -367,6 +368,74 @@ describe("agent memory self-API (/v1/memory/self|search|facts)", () => {
       (await post("/v1/memory/facts", { recipient: "U2", facts: ["x"] }, { "x-agent-capability": cap })).status,
       400,
     );
+  });
+
+  it("binds durable exact-turn roomSources to POST and PATCH /v1/memory/facts without cross-turn bleed or read expansion", async () => {
+    const UP = scopeId("personal", "U-prov");
+    const ENG = scopeId("channel", "C-ENG");
+    const OPS = scopeId("group", "G-OPS");
+    await built.memory.capture(UP, ["Baseline personal note"], Date.parse("2026-10-01T12:00:00Z"));
+    const baselineId = (await built.memory.facts!(UP))[0]!.id;
+    const session = await built.sessions.getOrCreateByThread("web:U-prov:turn-bound", "dm", UP);
+    const [turn1, turn2] = [randomUUID(), randomUUID()];
+    await built.sessions.appendMany({ sessionId: session.id, turnId: turn1 }, [
+      { kind: "UserMessage", text: "What did eng say?", body: { roomSources: [ENG] } },
+      { kind: "ToolResult", tool: "memory", callId: "c1", text: "ops note", body: { roomSources: [OPS] } },
+    ]);
+    await built.sessions.append({ sessionId: session.id, turnId: turn2 }, { kind: "UserMessage", text: "Save coffee" });
+    const hdr = async (runId: string) => ({
+      "x-agent-capability": await capFor("U-prov", { write: UP, read: [UP] }, { sessionId: session.id, runId }),
+    });
+    const h1 = await hdr(turn1);
+    assert.equal(
+      (
+        await post(
+          "/v1/memory/facts",
+          { facts: ["Launch moved to Friday"], sources: ["channel:ignored"], roomSources: [] },
+          h1,
+        )
+      ).status,
+      200,
+    );
+    assert.equal(
+      (
+        await send(
+          "PATCH",
+          "/v1/memory/facts",
+          { facts: [{ id: baselineId, text: "Baseline updated" }], sources: [] },
+          h1,
+        )
+      ).status,
+      200,
+    );
+    const afterTurn1 = await built.memory.facts!(UP);
+    assert.deepEqual(
+      new Set(afterTurn1.find((f) => f.text === "Launch moved to Friday")?.sources),
+      new Set([UP, ENG, OPS]),
+    );
+    assert.deepEqual(new Set(afterTurn1.find((f) => f.id === baselineId)?.sources), new Set([UP, ENG, OPS]));
+    assert.equal((await get(`/v1/memory/self?scope=${ENG}`, h1)).status, 403);
+    assert.equal((await post("/v1/memory/search", { query: "launch", scope: ENG }, h1)).status, 403);
+
+    const h2 = await hdr(turn2);
+    assert.equal(
+      (await post("/v1/memory/facts", { facts: ["Prefers pour-over coffee"], sources: [ENG] }, h2)).status,
+      200,
+    );
+    const coffee = (await built.memory.facts!(UP)).find((f) => f.text === "Prefers pour-over coffee")!;
+    assert.deepEqual(coffee.sources, [UP]);
+    assert.equal(
+      (
+        await send(
+          "PATCH",
+          "/v1/memory/facts",
+          { facts: [{ id: coffee.id, text: "Prefers black pour-over" }], sources: [ENG] },
+          h2,
+        )
+      ).status,
+      200,
+    );
+    assert.deepEqual((await built.memory.facts!(UP)).find((f) => f.id === coffee.id)?.sources, [UP]);
   });
 });
 

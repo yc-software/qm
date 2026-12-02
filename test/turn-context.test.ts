@@ -187,6 +187,20 @@ test("fresh turn re-resolves membership after an earlier successful read", async
   assert.equal(await next.readFile("shared/open-channel-eng/plan.txt"), null);
 });
 
+test("automatic room enrichment degrades while explicit notebook operations report a storage failure", async () => {
+  const { input } = await fixture();
+  input.memory = {
+    ...input.memory,
+    roomNotes: async () => {
+      throw new Error("notes offline");
+    },
+  };
+  const dm = await resolveTurnContext(input);
+  assert.match(renderRecall(await dm.recallMemory("LAST"), dm.memoryLabels), /LOCAL_FACT/);
+  await assert.rejects(dm.searchMemory("LAST", 10, "channel:eng"), /notes offline/);
+  await assert.rejects(dm.readMemory("channel:eng"), /notes offline/);
+});
+
 test("Open room turns exclude the owner's personal copy of a room fact", async () => {
   const { input, memory } = await fixture();
   const dm = await resolveTurnContext(input);

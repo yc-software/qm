@@ -75,7 +75,7 @@ export interface RoomNotesInput {
   query: string;
   priorIds: readonly string[];
   sessionId?: string;
-  limit: number;
+  limit?: number;
   readScope?: ScopeId;
 }
 
@@ -84,6 +84,8 @@ export interface RoomNoteRow {
   fact: MemoryFact;
   matched: boolean;
 }
+
+export type NotebookRead = { facts: MemoryFact[] } | { content: string };
 
 export interface MemoryAuthority {
   actorId: string;
@@ -155,11 +157,18 @@ export interface MemoryService {
   ): Promise<number>;
   query(scopeId: ScopeId, q: string, limit?: number, context?: MemoryRecallContext): Promise<MemoryCandidate[]>;
   read(scopeId: ScopeId): Promise<string>;
+  readNotebook?(scopeId: ScopeId): Promise<NotebookRead>;
   facts?(scopeId: ScopeId): Promise<MemoryFact[]>;
   roomNotes?(input: RoomNotesInput, context?: MemoryRecallContext): Promise<RoomNoteRow[]>;
   edit?(scopeId: ScopeId, edits: MemoryEdit[], by?: MemoryAuthority, context?: MemoryCaptureMetadata): Promise<void>;
   delete?(scopeId: ScopeId, ids: string[], by?: MemoryAuthority, context?: MemoryForgetContext): Promise<void>;
   metadata?(): Promise<Map<ScopeId, { bytes: number; updatedAt?: number }>>;
+}
+
+export async function readMemoryNotebook(memory: MemoryService, scopeId: ScopeId): Promise<NotebookRead> {
+  if (memory.readNotebook) return memory.readNotebook(scopeId);
+  if (memory.facts) return { facts: await memory.facts(scopeId) };
+  return { content: await memory.read(scopeId) };
 }
 
 export function queryFacts(

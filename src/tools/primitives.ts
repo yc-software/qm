@@ -67,7 +67,13 @@ import { quotedData, trimTrailingSlashes, tryDecodeUtf8 } from "../util/text.ts"
 import type { FileArtifactStore } from "../files/file-artifact-store.ts";
 import type { ScopedConfigStore } from "../resolution/config-store.ts";
 import { renderFacts } from "../memory/facts.ts";
-import { MEMORY_FILE, turnAuthority, type MemoryEdit, type MemoryService } from "../memory/memory-service.ts";
+import {
+  MEMORY_FILE,
+  readMemoryNotebook,
+  turnAuthority,
+  type MemoryEdit,
+  type MemoryService,
+} from "../memory/memory-service.ts";
 import { brainRefused, providerRef } from "../memory/provider-router.ts";
 import {
   forgetFacts,
@@ -988,11 +994,12 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         if (!deps.memoryAccess?.read.includes(deps.memoryScopeId)) {
           throw new Error("memory recall is not enabled for this conversation; use the `memory` tool when enabled");
         }
-        if (deps.context && memory.facts && parseScopeId(writableScopeId).kind === "personal") {
-          const facts = await withAbort(() => memory.facts!(deps.memoryScopeId!), signal);
-          for (const fact of facts)
+        if (deps.context && parseScopeId(writableScopeId).kind === "personal") {
+          const result = await withAbort(() => readMemoryNotebook(memory, deps.memoryScopeId!), signal);
+          if ("content" in result) return { content: result.content, sourceScopeId: deps.memoryScopeId };
+          for (const fact of result.facts)
             for (const source of fact.sources) if (isSharedScope(source)) deps.context.shownRoomSources.add(source);
-          return { content: renderFacts(facts), sourceScopeId: deps.memoryScopeId };
+          return { content: renderFacts(result.facts), sourceScopeId: deps.memoryScopeId };
         }
         const content = await withAbort(() => memory.read(deps.memoryScopeId!), signal);
         return { content, sourceScopeId: deps.memoryScopeId };

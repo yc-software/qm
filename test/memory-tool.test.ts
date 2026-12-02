@@ -544,6 +544,20 @@ test("memoryRead authorizes dynamic rooms via context while retaining write-only
     memory,
     deps: { context, memoryAccess: { write: dm, orgWrite: org, read: [dm] } },
   });
+  const managed = createRoutedMemoryService({
+    providers: {
+      default: memory,
+      remote: {
+        recall: async () => [],
+        query: async () => [],
+        capture: async () => 0,
+        read: async () => "Remote notebook",
+      },
+    },
+    routes: [{ provider: "remote", scopes: ["personal"] }],
+  });
+  const opaque = ctxFor({ scope: dm, memory, deps: { context: { ...context, memory: managed } } });
+  assert.equal((await opaque.read(MEMORY_FILE)).content, "Remote notebook");
   assert.match((await ctx.memoryRead("channel:eng")) ?? "", /Room fact/);
   allowRoom = false;
   assert.equal(await ctx.memoryRead("channel:eng"), null);

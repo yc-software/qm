@@ -58,29 +58,24 @@ export async function queryRoomNotes(
 ): Promise<RoomNoteRow[]> {
   const scopes = [...new Set(input.scopes)];
   const allowed = [...new Set(input.allowed)];
-  const limit = Number.isFinite(input.limit) ? Math.max(0, Math.floor(input.limit)) : 0;
   if (!scopes.length || !allowed.length) return [];
   const queryOpts = opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : undefined;
   if (input.readScope !== undefined) {
-    if (limit <= 0 || !scopes.includes(input.readScope)) return [];
+    if (!scopes.includes(input.readScope)) return [];
     const rows = await q(
       `SELECT ${ROOM_FACT_COLUMNS}
-       FROM (
-         SELECT ${ROOM_FACT_COLUMNS}
-         FROM memory_facts f
-         WHERE f.tenant_id = qm_bound_tenant()
-           AND f.scope_id = $1
-           AND f.deleted_at IS NULL
-           AND ${ROOM_DISCLOSURE}
-         ORDER BY f.created_at DESC, f.id DESC
-         LIMIT $3
-       ) bounded
-       ORDER BY id ASC`,
-      [input.readScope, allowed, limit],
+       FROM memory_facts f
+       WHERE f.tenant_id = qm_bound_tenant()
+         AND f.scope_id = $1
+         AND f.deleted_at IS NULL
+         AND ${ROOM_DISCLOSURE}
+       ORDER BY f.id ASC`,
+      [input.readScope, allowed],
       queryOpts,
     );
     return toRoomRows(rows, true);
   }
+  const limit = input.limit !== undefined && Number.isFinite(input.limit) ? Math.max(0, Math.floor(input.limit)) : 0;
   const query = input.query.trim();
   const priorIds = [...new Set(input.priorIds)];
   if (limit <= 0 || !query) {
@@ -134,7 +129,6 @@ export async function queryRoomNotes(
       ORDER BY distance ASC, fts_rank DESC, created_at DESC, id DESC
       LIMIT $6`;
   } else if (opts.boundedPerRoom) {
-    params.push(Math.max(1, Math.ceil(limit / scopes.length)));
     rankedSql = `SELECT f.scope_id, f.id, f.text, f.sensitivity, f.sources, f.source_unknown,
         f.author, f.session_id, f.created_at, f.updated_at,
         row_number() OVER (ORDER BY ts_rank(tv.v, sq.tsq) DESC, f.created_at DESC, f.id DESC) AS rn
@@ -148,7 +142,7 @@ export async function queryRoomNotes(
           AND ${ROOM_DISCLOSURE}
           AND ($5::text IS NULL OR f.session_id IS DISTINCT FROM $5)
         ORDER BY f.created_at DESC, f.id DESC
-        LIMIT $7
+        LIMIT $6
       ) f
       CROSS JOIN search_query sq
       CROSS JOIN LATERAL (SELECT to_tsvector('english', f.text) AS v) tv

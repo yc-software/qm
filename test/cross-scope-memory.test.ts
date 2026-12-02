@@ -270,7 +270,15 @@ test("roomRows pack after base recall unclipped and searchNotebooks reports sele
   const mem = { capture: async () => 0, read: async () => "", recall, query };
   const note = { scope: r, id: "7", text: "- n", source: { provider: "p", label: "P" }, sources: [r] };
   const dup = { scope: a, id: "1", text: "#1 base" };
-  const rooms = [dup, m("1.0", "x".repeat(300)), m("1.1", "y"), m("1.1", "y"), m("1.2", "y"), note];
+  const rooms = [
+    dup,
+    m("1.0", "x".repeat(300)),
+    m("1.1", "y"),
+    m("1.1", "y"),
+    m("1.2", "y"),
+    note,
+    { ...c("22", " BASE ", [r]), scope: r },
+  ];
   const picked = await recallAcrossScopes(mem, [a], { query: "q", maxChars: 220 }, labels, Promise.resolve(rooms));
   assert.deepEqual(picked, [{ ...dup, sources: [a, "channel:o"] }, rooms[2], rooms[4], note]);
   assert.ok(renderRecall(picked, labels).length <= 220);
