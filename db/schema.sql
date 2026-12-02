@@ -10,6 +10,8 @@ SET LOCAL row_security = off;
 
 CREATE EXTENSION IF NOT EXISTS btree_gin WITH SCHEMA public;
 
+CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;
+
 CREATE TYPE public.item_kind AS ENUM (
     'UserMessage',
     'SteeringMessage',
@@ -4035,6 +4037,8 @@ CREATE UNIQUE INDEX audit_log_by_idempotency_key ON public.audit_log USING btree
 
 CREATE INDEX audit_log_by_scope_at ON public.audit_log USING btree (scope_label, at DESC);
 
+CREATE INDEX audit_log_resource_trgm ON public.audit_log USING gin (tenant_id, resource public.gin_trgm_ops);
+
 CREATE INDEX auth_broker_sessions_email ON public.auth_broker_sessions USING btree (email);
 
 CREATE INDEX auth_broker_sessions_expiry ON public.auth_broker_sessions USING btree (expires_at);
@@ -5526,3 +5530,5 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0010-c
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0011-apns-devices', '67d4061b7a1df7185c13be039ff88e2bb0ba66bde0e19e7150d0a8da01d3229b');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0012-directory-groups-observed-at', '1181e1e64871654c7afecf06a547141edc04f46bea9a2f9540fd1435eecdcce8');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0013-directory-channel-members-principal', '4ce8ab998ed61ec8cb2db291bf7c758e5e3c389234abaf3bb072276e7121ce69');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0014-pg-trgm', '1f7309074c0c2a1a618f6d18c5c647a2d87a40c89d4617534f402646f556f508');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0015-audit-log-resource-trgm', '6813bd2df2196eb260b01661bd54ff72494188a19d29fdcdfce8b573c3882e78');
