@@ -6,6 +6,7 @@ import type { Destination, TurnResult } from "../../types.ts";
 
 import { AWAITING_APPROVAL } from "../approval-cards.ts";
 import { drivenLive } from "../turn-flow.ts";
+import { IMESSAGE } from "../imessage/provider.ts";
 import { GENERIC_CHAT } from "./protocol.ts";
 
 function noticeText(result: Partial<TurnResult>, cards = false): string | undefined {
@@ -18,7 +19,7 @@ function noticeText(result: Partial<TurnResult>, cards = false): string | undefi
 
 export function genericChatRunNotice(run: Run): string | undefined {
   if (
-    run.request.surface !== GENERIC_CHAT ||
+    (run.request.surface !== GENERIC_CHAT && run.request.surface !== IMESSAGE) ||
     run.request.origin.kind !== "human" ||
     drivenLive(run.request) ||
     !run.result

@@ -416,6 +416,24 @@ test("generic-chat events reach the core with only their body and signature head
   assert.equal((await fetch(`${base}/v1/surfaces/generic-chat/events`)).status, 404);
 });
 
+test("iMessage provider webhooks reach the core with their secret header or token query and nothing else", async () => {
+  const r = await fetch(`${base}/v1/surfaces/imessage/events?token=t1`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "sb-signing-secret": "s1",
+      cookie: sessionCookie("U1"),
+      "x-extra": "1",
+    },
+    body: "{}",
+  });
+  assert.equal(r.status, 200);
+  const body = (await r.json()) as { url: string; cookie: string | null; headers: Record<string, string> };
+  assert.equal(body.url, "/v1/surfaces/imessage/events?token=t1");
+  assert.equal(body.cookie, null);
+  assert.deepEqual([body.headers["sb-signing-secret"], body.headers["x-extra"]], ["s1", undefined]);
+});
+
 test("the webhook passthrough is exact-shape + POST-only (no widening of /v1)", async () => {
   assert.equal((await fetch(`${base}/v1/webhooks/incoming/abc`)).status, 404);
   assert.equal((await fetch(`${base}/v1/webhooks/incoming/a/b`, { method: "POST" })).status, 404);

@@ -125,6 +125,7 @@ export interface Config extends SandboxSettings, DeploySettings {
   connectorSecretKey?: string;
   slackEventsPort?: number;
   genericChat?: { url: string; secret: string; issuer: string; label?: string; mark?: string };
+  imessage?: IMessageConfig;
   secretsBackend: "env" | "aws";
   secretsPrefix: string;
   apiBaseUrl?: string;
@@ -302,6 +303,38 @@ function choiceEnvStrict<T extends string>(name: string, value: string | undefin
   const choice = value.trim().toLowerCase();
   if ((choices as readonly string[]).includes(choice)) return choice as T;
   throw new Error(`${name}=${JSON.stringify(value)} is not recognized — use ${choices.join(", ")}, or unset it.`);
+}
+
+export type IMessageConfig =
+  | { provider: "bluebubbles"; url: string; apiKey: string; webhookSecret: string }
+  | { provider: "sendblue"; url?: string; apiKey: string; apiSecret: string; webhookSecret: string }
+  | { provider: "loopmessage"; url?: string; apiKey: string; webhookSecret: string };
+
+const IMESSAGE_PROVIDERS = ["bluebubbles", "sendblue", "loopmessage"] as const;
+
+function imessageConfigFromEnv(env: NodeJS.ProcessEnv): IMessageConfig | undefined {
+  const value = (name: string) => env[`IMESSAGE_${name}`]?.trim() || undefined;
+  const required = (name: string) => {
+    const v = value(name);
+    if (!v) throw new Error(`IMESSAGE_${name} is required when IMESSAGE_PROVIDER is set`);
+    return v;
+  };
+  const provider = value("PROVIDER");
+  if (!provider) {
+    const stray = ["API_URL", "API_KEY", "API_SECRET", "WEBHOOK_SECRET"].find(value);
+    if (stray) throw new Error(`IMESSAGE_${stray} is set without IMESSAGE_PROVIDER`);
+    return undefined;
+  }
+  const base = { apiKey: required("API_KEY"), webhookSecret: required("WEBHOOK_SECRET") };
+  const url = value("API_URL");
+  switch (choiceEnvStrict("IMESSAGE_PROVIDER", provider, IMESSAGE_PROVIDERS)) {
+    case "bluebubbles":
+      return { provider: "bluebubbles", url: required("API_URL"), ...base };
+    case "sendblue":
+      return { provider: "sendblue", ...(url ? { url } : {}), apiSecret: required("API_SECRET"), ...base };
+    case "loopmessage":
+      return { provider: "loopmessage", ...(url ? { url } : {}), ...base };
+  }
 }
 
 function csvPaths(value: string | undefined): string[] | undefined {
@@ -566,6 +599,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   );
   if (new Set(genericChatSet).size > 1)
     throw new Error("GENERIC_CHAT_URL, GENERIC_CHAT_SECRET and GENERIC_CHAT_ISSUER must be set together");
+  const imessage = imessageConfigFromEnv(env);
   const genericChatMark = env.GENERIC_CHAT_MARK?.trim();
   if (genericChatMark && !isSvgPathData(genericChatMark))
     throw new Error(`GENERIC_CHAT_MARK must be SVG path data of at most ${SVG_PATH_MAX} characters`);
@@ -692,6 +726,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     requireSignedPortalIdentity: env.REQUIRE_SIGNED_PORTAL_IDENTITY === "1",
     ...(env.CONNECTOR_SECRET_KEY ? { connectorSecretKey: env.CONNECTOR_SECRET_KEY } : {}),
     ...(slackEventsPort !== undefined ? { slackEventsPort } : {}),
+    ...(imessage ? { imessage } : {}),
     ...(env.GENERIC_CHAT_URL?.trim() && env.GENERIC_CHAT_SECRET?.trim() && env.GENERIC_CHAT_ISSUER?.trim()
       ? {
           genericChat: {
