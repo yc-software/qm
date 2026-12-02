@@ -175,6 +175,13 @@ setInterval(() => {}, 1000);
     const { startedAt, ...state } = await main.webContents.executeJavaScript("qmDesktop.meetings.state()");
     assert.ok(startedAt <= Date.now());
     assert.deepEqual(state, { recording: true, stopping: false, path: notesPath });
+    assert.deepEqual(
+      ["Transcribe on This Mac", "Transcribe with OpenAI", "Record Meetings Automatically"].map(
+        (label) => menuItem(label).checked,
+      ),
+      [true, false, true],
+      "the menu ticks the transcription that is in use",
+    );
     const pillWindow = () =>
       BrowserWindow.getAllWindows().find((window) => window.webContents.getURL().endsWith("/pill.html"));
     await waitFor(pillWindow);

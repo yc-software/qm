@@ -112,7 +112,7 @@ function render() {
       Object.assign(live, {
         visible: item.visible,
         enabled: item.enabled,
-        ...(item.type && { checked: item.checked }),
+        ...((item.type === "checkbox" || item.checked) && { checked: item.checked }),
       });
   }
   publish?.(meetingState());
