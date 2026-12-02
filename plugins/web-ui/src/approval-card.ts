@@ -169,17 +169,18 @@ interface Row {
   tool?: string;
 }
 
-function dropButton(row: Row, o: ApprovalCardOptions): TemplateResult {
-  const decline = () => o.decide({ requestId: row.approval.requestId, approved: false });
+function rowButton(row: Row, o: ApprovalCardOptions, approved: boolean): TemplateResult {
+  const label = approved ? "Approve this one" : "Decline this one";
+  const scope = approved ? { scope: "once" as const } : {};
   return html`<button
     type="button"
     class="ac-drop"
-    aria-label="Leave this one out"
-    title="Leave this one out"
+    aria-label=${label}
+    title=${label}
     ?disabled=${o.busy}
-    @click=${decline}
+    @click=${() => o.decide({ requestId: row.approval.requestId, approved, ...scope })}
   >
-    ${icon(X, 14)}
+    ${icon(approved ? Check : X, 14)}
   </button>`;
 }
 
@@ -202,7 +203,7 @@ function rowView(row: Row, i: number, o: ApprovalCardOptions, titled: boolean): 
       </summary>
       <div class="ac-item-body">${approvalBody(row.approval)}</div>
     </details>
-    ${dropButton(row, o)}
+    ${rowButton(row, o, true)} ${rowButton(row, o, false)}
   </li>`;
 }
 
