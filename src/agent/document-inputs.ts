@@ -178,38 +178,6 @@ function trailingSyntheticCarrierCount(model: DocumentModel, sourceMessages: rea
   return 0;
 }
 
-function isToolImageCarrier(
-  items: readonly Record<string, unknown>[],
-  index: number,
-  model: DocumentModel,
-  key: "parts" | "content",
-): boolean {
-  const content = items[index]?.[key];
-  if (!Array.isArray(content) || content.length < 2 || !isRecord(content[0])) return false;
-  const prev = items[index - 1];
-  const prev2 = items[index - 2];
-  if (model.api?.startsWith("google-") && key === "parts") {
-    return (
-      googleUsesSeparateToolImages(model) &&
-      content[0].text === "Tool result image:" &&
-      content.slice(1).every((part) => isRecord(part) && "inlineData" in part) &&
-      isRecord(prev) &&
-      prev.role === "user" &&
-      hasToolResultBlock(prev, "parts")
-    );
-  }
-  if (model.api !== "openai-completions") return false;
-  const afterTool =
-    (isRecord(prev) && prev.role === "tool") ||
-    (isRecord(prev) && prev.role === "assistant" && isRecord(prev2) && prev2.role === "tool");
-  return (
-    afterTool &&
-    content[0].type === "text" &&
-    content[0].text === "Attached image(s) from tool result:" &&
-    content.slice(1).every((block) => isRecord(block) && block.type === "image_url" && isRecord(block.image_url))
-  );
-}
-
 function isUserWireItem(item: unknown, key: "parts" | "content"): boolean {
   return isRecord(item) && item.role === "user" && !hasToolResultBlock(item, key);
 }
@@ -220,19 +188,16 @@ function targetPromptUserIndex(
   key: "parts" | "content",
   sourceMessages?: readonly SourceMessage[],
 ): number {
-  if (sourceMessages) {
-    let skip = trailingSyntheticCarrierCount(model, sourceMessages);
-    for (let index = items.length - 1; index >= 0; index--) {
-      if (!isUserWireItem(items[index], key)) continue;
-      if (skip > 0 && isToolImageCarrier(items, index, model, key)) {
-        skip--;
-        continue;
-      }
-      return index;
+  let skip = sourceMessages ? trailingSyntheticCarrierCount(model, sourceMessages) : 0;
+  for (let index = items.length - 1; index >= 0; index--) {
+    if (!isUserWireItem(items[index], key)) continue;
+    if (skip > 0) {
+      skip--;
+      continue;
     }
-    return -1;
+    return index;
   }
-  return items.findLastIndex((item, idx) => isUserWireItem(item, key) && !isToolImageCarrier(items, idx, model, key));
+  return -1;
 }
 
 function isBedrockCachePoint(block: unknown): boolean {
@@ -358,19 +323,7 @@ export function createTurnDocumentInputs(): DocumentInputApplier {
         added = [...previous.documents, ...added];
       }
       for (const anchor of nextAnchors) applyAnchor(items, model, key, anchor);
-      const prefix = items.slice(0, targetIndex + 1);
-      const target = prefix[targetIndex]!;
-      const normalizedTarget = userContentBlocks(model, target[key])
-        .filter((block) => !isBedrockCachePoint(block))
-        .map((block) => {
-          if (isRecord(block) && block.cache_control !== undefined) {
-            const { cache_control: _cache, ...rest } = block;
-            return rest;
-          }
-          return block;
-        });
-      prefix[targetIndex] = { ...target, [key]: normalizedTarget };
-      const promptTokens = payloadTokensWithoutBinary({ ...p, [listKey]: prefix });
+      const promptTokens = payloadTokensWithoutBinary({ ...p, [listKey]: items.slice(0, targetIndex + 1) });
       const remainingTokens = Math.max(0, contextWindow - promptTokens - 8192);
       const priorTextChars = nextAnchors.reduce((sum, anchor) => sum + anchor.textCharsUsed, 0);
       const budget = { remaining: Math.max(0, Math.min(100_000 - priorTextChars, remainingTokens)) };
