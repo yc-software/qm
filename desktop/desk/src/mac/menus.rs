@@ -15,7 +15,12 @@ fn menu_bar(query: &str) -> Result<(El, Vec<El>), Failure> {
     let ax = app_element(app.pid);
     unsafe { AXUIElementSetMessagingTimeout(ax.as_CFTypeRef(), 1.5) };
     let bar = attr(&ax, "AXMenuBar").ok_or_else(|| fail(ErrorCode::ActionFailed, format!("{} has no menu bar", app.name)))?;
-    let menus = attr(&bar, "AXChildren").map(list).unwrap_or_default().into_iter().filter(|m| str_attr(m, "AXTitle").as_deref() != Some("Apple")).collect();
+    let menus = attr(&bar, "AXChildren")
+        .map(list)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|m| str_attr(m, "AXTitle").as_deref() != Some("Apple"))
+        .collect();
     Ok((ax, menus))
 }
 
@@ -80,7 +85,7 @@ fn pick(level: &[El], wanted: &str, found: &[String]) -> Result<(El, MenuItem, V
     let (e, item, submenu) =
         picked.ok_or_else(|| fail(ErrorCode::ActionFailed, format!("{place} has no item \"{wanted}\"; it has: {titles}")))?;
     if !item.enabled {
-        return Err(fail(ErrorCode::ActionFailed, format!("{} is disabled", [found, &[item.title.clone()]].concat().join(" → "))));
+        return Err(fail(ErrorCode::ActionFailed, format!("{} is disabled", [found, std::slice::from_ref(&item.title)].concat().join(" → "))));
     }
     Ok((e, item, submenu))
 }
