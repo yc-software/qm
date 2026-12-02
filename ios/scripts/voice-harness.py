@@ -38,6 +38,7 @@ SPOKEN_NOTE = (
 )
 GREETING = "Greet the user briefly and ask what they want to work on."
 STARTED = "I've started on it. The result arrives as an update; do not state any result before that."
+TURN_DETECTION = {"audio": {"input": {"turn_detection": {"type": "semantic_vad", "eagerness": "high"}}}}
 
 
 def log(t0, what, detail=""):
@@ -196,6 +197,7 @@ class Harness:
         kind = event.get("type", "")
         if kind == "session.started":
             log(self.t0, "session started")
+            self.send("session.update", session=TURN_DETECTION)
             if not self.args.no_greeting:
                 self.send("session.commentary.append", delegation_id=None, content=GREETING)
         elif kind == "session.input_transcript.delta":

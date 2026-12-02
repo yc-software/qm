@@ -95,6 +95,7 @@ final class NativeVoiceModel: NSObject {
   private var threadRef = ""
   private var scopeID = ""
   private var user = ""
+  private var turnDetectionEvent: String?
   private let microphonePermission: @MainActor () async -> Bool
   init(
     client: APIClient, conversation: Conversation?,
@@ -385,11 +386,19 @@ final class NativeVoiceModel: NSObject {
         }
         tasks.append(Task { await tick(revision: current) })
         tasks.append(Task { await watchThread(revision: current) })
+        var turns = bridge.event("session.update")
+        turns["session"] = Self.turnDetection
+        turnDetectionEvent = turns["event_id"] as? String
+        send(turns)
         bridge.say(NativeVoiceBridge.greeting, delegation: nil)
         flushEvents()
       case "error":
-        guard (event["error"] as? [String: Any])?["client_event_id"] is String else {
+        guard let rejected = (event["error"] as? [String: Any])?["client_event_id"] as? String else {
           return fail("Voice reported an error. Check QM before retrying a task.")
+        }
+        if rejected == turnDetectionEvent {
+          return Log.background.error(
+            "Voice turn detection rejected: \(String(describing: event["error"]), privacy: .public)")
         }
         Log.background.error(
           "Voice update rejected: \(String(describing: event["error"]), privacy: .public)")
@@ -415,6 +424,9 @@ final class NativeVoiceModel: NSObject {
     if peer.iceGatheringState == .complete { return true }
     if elapsed >= 10 { return true }
     return elapsed >= 1 && peer.localDescription?.sdp.contains("a=candidate:") == true
+  }
+  static var turnDetection: [String: Any] {
+    ["audio": ["input": ["turn_detection": ["type": "semantic_vad", "eagerness": "high"]]]]
   }
   static let voiceModelKey = "voiceModel"
   static let defaultVoiceModel = "gpt-6.1-sol-ultrafast"
