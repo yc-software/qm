@@ -185,7 +185,9 @@
   background: var(--secondary);
 }
 .pinned-app-identity .session-rename-input {
-  width: 22ch;
+  flex: 0 1 22ch;
+  min-width: 0;
+  width: auto;
   padding: 2px 6px;
   font-size: inherit;
   font-weight: inherit;
