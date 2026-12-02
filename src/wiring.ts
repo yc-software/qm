@@ -2257,7 +2257,10 @@ export function buildApp(
     sessions,
     genericChatRunNotice,
   );
-  const idempotency = createIdempotencyStore(artifactMap<IdempotencyRecord>("idempotency"));
+  const idempotency = createIdempotencyStore(
+    pgArtifactMap.map<IdempotencyRecord>("idempotency", [], { versioned: false }),
+    { leaseTtlMs: config.leaseTtlMs, heartbeatIntervalMs: config.heartbeatIntervalMs },
+  );
   const gitSkillFetcher = createGitFetcher(
     keychain
       ? {

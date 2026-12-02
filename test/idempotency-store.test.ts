@@ -1,6 +1,6 @@
 import { it, test } from "node:test";
 import assert from "node:assert/strict";
-import { CONFIG_DEFAULTS } from "../src/config.ts";
+import { CONFIG_DEFAULTS, defaultHeartbeatIntervalMs } from "../src/config.ts";
 import { createIdempotencyStore, type IdempotencyRecord } from "../src/idempotency/idempotency-store.ts";
 import { withTenant } from "../src/tenants/context.ts";
 import { testMap } from "./support/test-database.ts";
@@ -109,7 +109,7 @@ test("multi-instance: concurrent once() runs fn once, committed() stays false in
   await entered.promise;
   const initialExpiry = (await backing.get("evt-1"))!.claim!.expiresAt;
   assert.deepEqual([await podB.committed("evt-1"), await podB.once("evt-1", async () => void runs++)], [false, false]);
-  const beatMs = Math.max(1_000, Math.floor(CONFIG_DEFAULTS.leaseTtlMs / 3));
+  const beatMs = defaultHeartbeatIntervalMs(CONFIG_DEFAULTS.leaseTtlMs);
   now += beatMs;
   t.mock.timers.tick(beatMs);
   for (let i = 0; i < 40 && ((await backing.get("evt-1"))?.claim?.expiresAt ?? 0) <= initialExpiry; i++)

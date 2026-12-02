@@ -179,6 +179,21 @@ test("pg map: a caller mutating an all() result cannot poison the cache", { skip
   assert.equal(again.nested.n, 1);
 });
 
+test("pg map: no-op writes and versioned: false skip durable_map_versions bumps", { skip }, async () => {
+  const factory = createPostgresMapFactory(URL!);
+  const versioned = factory.map<Widget>("map_widgets");
+  const unversioned = factory.map<Widget>("map_wide_widgets", [], { versioned: false });
+  const vOf = async (tbl: string) =>
+    (await factory.pool.q("SELECT v::text FROM durable_map_versions WHERE tbl = $1", [tbl]))[0]?.v;
+  await versioned.put("nv1", { name: "nv1", tags: [], nested: { n: 1 } });
+  const v1 = await vOf("map_widgets");
+  assert.equal(await versioned.insertIfAbsent("nv1", { name: "dup", tags: [], nested: { n: 2 } }), false);
+  await versioned.update!("nv1", (w) => w);
+  assert.equal(await vOf("map_widgets"), v1);
+  await unversioned.put("uv1", { name: "uv1", tags: [], nested: { n: 1 } });
+  assert.equal(await vOf("map_wide_widgets"), undefined);
+});
+
 test("pg map: update transforms a row under a lock", { skip }, async () => {
   const m = createPostgresMapFactory(URL!).map<Widget>("map_widgets");
   await m.put("upd", { name: "upd", tags: [], nested: { n: 0 } });

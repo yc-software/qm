@@ -51,27 +51,29 @@ export function createPostgresMap<T>(
   pg: PgPool,
   table: string,
   indexedFields: readonly Extract<keyof T, string>[] = [],
-  { tenanted = true }: { tenanted?: boolean } = {},
+  { tenanted = true, versioned = true }: { tenanted?: boolean; versioned?: boolean } = {},
 ): DurableMap<T> {
   assertTableName(table);
   const key = tenanted ? "tenant_id, id" : "id";
+  const trackVersion = tenanted && versioned;
   const bumpSql = `INSERT INTO ${VERSIONS_TABLE} (tbl, v) VALUES ('${table}', 1)
      ON CONFLICT (tenant_id, tbl) DO UPDATE SET v = ${VERSIONS_TABLE}.v + 1`;
-  async function withBump<R>(fn: (client: PoolClient) => Promise<R>): Promise<R> {
+  async function withWrite<R>(fn: (client: PoolClient) => Promise<{ value: R; changed: boolean }>): Promise<R> {
     return withPgTransaction(await pg.pool(), async (client) => {
-      if (tenanted) await client.query(bumpSql);
-      return fn(client);
+      const { value, changed } = await fn(client);
+      if (trackVersion && changed) await client.query(bumpSql);
+      return value;
     });
   }
   const CACHE_MAX_AGE_MS = 15_000;
   const caches = perTenant<{ last?: { v: string; fetchedAt: number; entries: Array<[string, T]> } }>(() => ({}));
   async function version(): Promise<string> {
-    if (!tenanted) return randomUUID();
+    if (!trackVersion) return randomUUID();
     const vRows = await pg.q(`SELECT v FROM ${VERSIONS_TABLE} WHERE tbl = '${table}'`);
     return vRows.length ? String(vRows[0]!.v) : "";
   }
   async function snapshot(): Promise<Array<[string, T]>> {
-    if (!tenanted) {
+    if (!trackVersion) {
       const rows = await pg.q(`SELECT id, json FROM ${table} ORDER BY id`);
       return rows.map((row) => [row.id as string, row.json as T]);
     }
@@ -140,9 +142,13 @@ export function createPostgresMap<T>(
       return claimRows(pg, `claim_${table}_tenants`);
     },
     async deleteBefore(field, cutoff) {
-      await withBump((client) =>
-        client.query(`DELETE FROM ${table} WHERE (json->>$2)::double precision < $1`, [cutoff, field]),
-      );
+      await withWrite(async (client) => {
+        const res = await client.query(`DELETE FROM ${table} WHERE (json->>$2)::double precision < $1`, [
+          cutoff,
+          field,
+        ]);
+        return { value: undefined, changed: (res.rowCount ?? 0) > 0 };
+      });
     },
     async claimTenantsWhere(field, value) {
       if (!indexedFields.includes(field)) throw new Error(`${table}.${field} is not an indexed field`);
@@ -158,60 +164,65 @@ export function createPostgresMap<T>(
       return (await pg.q(`SELECT json FROM ${table} WHERE id = ANY($1::text[])`, [ids])).map((row) => row.json as T);
     },
     async put(id, value) {
-      await withBump((client) =>
-        client.query(
+      await withWrite(async (client) => {
+        await client.query(
           `INSERT INTO ${table} (id, json) VALUES ($1, $2)
            ON CONFLICT (${key}) DO UPDATE SET json = EXCLUDED.json`,
           [id, jsonbStringify(value)],
-        ),
-      );
+        );
+        return { value: undefined, changed: true };
+      });
     },
     async putIfAbsent(id, value) {
-      const res = await withBump((client) =>
-        client.query(
+      return withWrite(async (client) => {
+        const res = await client.query(
           `INSERT INTO ${table} (id, json) VALUES ($1, $2)
            ON CONFLICT (${key}) DO UPDATE SET json = ${table}.json
-           RETURNING json`,
+           RETURNING json, (xmax = 0) AS inserted`,
           [id, jsonbStringify(value)],
-        ),
-      );
-      return res.rows[0]!.json as T;
+        );
+        return { value: res.rows[0]!.json as T, changed: res.rows[0]!.inserted === true };
+      });
     },
     async insertIfAbsent(id, value) {
-      const inserted = await withBump((client) =>
-        client.query(
+      return withWrite(async (client) => {
+        const inserted = await client.query(
           `INSERT INTO ${table} (id, json) VALUES ($1, $2)
            ON CONFLICT (${key}) DO NOTHING`,
           [id, jsonbStringify(value)],
-        ),
-      );
-      return (inserted.rowCount ?? 0) > 0;
+        );
+        const ok = (inserted.rowCount ?? 0) > 0;
+        return { value: ok, changed: ok };
+      });
     },
     async merge(id, patch) {
       const entries = Object.entries(patch);
       const removeKeys = entries.filter(([, v]) => v === undefined).map(([k]) => k);
       const set = Object.fromEntries(entries.filter(([, v]) => v !== undefined));
-      const res = await withBump((client) =>
-        client.query(`UPDATE ${table} SET json = (json - $2::text[]) || $3::jsonb WHERE id = $1 RETURNING json`, [
-          id,
-          removeKeys,
-          jsonbStringify(set),
-        ]),
-      );
-      return res.rows.length ? (res.rows[0]!.json as T) : null;
+      return withWrite(async (client) => {
+        const res = await client.query(
+          `UPDATE ${table} SET json = (json - $2::text[]) || $3::jsonb WHERE id = $1 RETURNING json`,
+          [id, removeKeys, jsonbStringify(set)],
+        );
+        return { value: res.rows.length ? (res.rows[0]!.json as T) : null, changed: res.rows.length > 0 };
+      });
     },
     async update(id, fn) {
-      return withBump(async (client) => {
+      return withWrite(async (client) => {
         const current = await client.query(`SELECT json FROM ${table} WHERE id = $1 FOR UPDATE`, [id]);
-        if (!current.rows[0]) return null;
-        const next = fn(current.rows[0].json as T);
-        await client.query(`UPDATE ${table} SET json = $2 WHERE id = $1`, [id, jsonbStringify(next)]);
-        return next;
+        if (!current.rows[0]) return { value: null, changed: false };
+        const existing = current.rows[0].json as T;
+        const before = jsonbStringify(existing);
+        const next = fn(existing);
+        const after = jsonbStringify(next);
+        if (after === before) return { value: existing, changed: false };
+        await client.query(`UPDATE ${table} SET json = $2 WHERE id = $1`, [id, after]);
+        return { value: next, changed: true };
       });
     },
     async mutateMany(updates) {
       if (!updates.length) return [];
-      return withBump(async (client) => {
+      return withWrite(async (client) => {
         const rows = await client.query(
           `SELECT id, json FROM ${table} WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE`,
           [updates.map(({ id }) => id)],
@@ -232,37 +243,49 @@ export function createPostgresMap<T>(
             [jsonbStringify([...pending].map(([id, json]) => ({ id, json })))],
           );
         }
-        return results;
+        return { value: results, changed: pending.size > 0 };
       });
     },
     async deleteIf(id, predicate) {
-      return withBump(async (client) => {
+      return withWrite(async (client) => {
         const current = await client.query(`SELECT json FROM ${table} WHERE id = $1 FOR UPDATE`, [id]);
-        if (!current.rows[0] || !predicate(current.rows[0].json as T)) return false;
+        if (!current.rows[0] || !predicate(current.rows[0].json as T)) return { value: false, changed: false };
         await client.query(`DELETE FROM ${table} WHERE id = $1`, [id]);
-        return true;
+        return { value: true, changed: true };
       });
     },
     async delete(id) {
-      await withBump((client) => client.query(`DELETE FROM ${table} WHERE id = $1`, [id]));
+      await withWrite(async (client) => {
+        const res = await client.query(`DELETE FROM ${table} WHERE id = $1`, [id]);
+        return { value: undefined, changed: (res.rowCount ?? 0) > 0 };
+      });
     },
     async take(id) {
-      const res = await withBump((client) => client.query(`DELETE FROM ${table} WHERE id = $1 RETURNING json`, [id]));
-      return res.rows.length ? (res.rows[0]!.json as T) : null;
+      return withWrite(async (client) => {
+        const res = await client.query(`DELETE FROM ${table} WHERE id = $1 RETURNING json`, [id]);
+        return { value: res.rows.length ? (res.rows[0]!.json as T) : null, changed: res.rows.length > 0 };
+      });
     },
   };
 }
 
 export interface PostgresArtifactMaps {
-  map<T>(table: string, indexedFields?: readonly Extract<keyof T, string>[]): DurableMap<T>;
+  map<T>(
+    table: string,
+    indexedFields?: readonly Extract<keyof T, string>[],
+    opts?: { tenanted?: boolean; versioned?: boolean },
+  ): DurableMap<T>;
   pool: PgPool;
 }
 
 export function createPostgresMapFactory(connectionString: string): PostgresArtifactMaps {
   const pg = createPgPool(connectionString);
   return {
-    map: <T>(table: string, indexedFields?: readonly Extract<keyof T, string>[]): DurableMap<T> =>
-      createPostgresMap<T>(pg, table, indexedFields),
+    map: <T>(
+      table: string,
+      indexedFields?: readonly Extract<keyof T, string>[],
+      opts?: { tenanted?: boolean; versioned?: boolean },
+    ): DurableMap<T> => createPostgresMap<T>(pg, table, indexedFields, opts),
     pool: pg,
   };
 }
