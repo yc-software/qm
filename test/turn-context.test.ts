@@ -85,13 +85,13 @@ test("one context recalls capped, source-labelled memory and shares authority wi
   assert.match(full ?? "", /SHARED_FACT[\s\S]*LAST_FACT/);
   assert.ok(full!.length > 12000, "explicit reads still return the whole notebook");
   assert.match(
-    (await context.searchMemory("SHARED_FACT", 20, "channel:eng"))!.join(),
+    (await context.searchMemory("SHARED_FACT", 20, "channel:eng"))!.hits.join(),
     /^\[channel:eng\] #\d+ \(\d{4}-\d\d-\d\d\) SHARED_FACT$/,
   );
   assert.equal(await context.readMemory(personalScope("other")), null);
   assert.equal(await context.searchMemory("SHARED_FACT", 20, personalScope("other")), null);
   assert.match(
-    (await context.searchMemory("LAST_FACT"))!.join(),
+    (await context.searchMemory("LAST_FACT"))!.hits.join(),
     /^\[channel:eng\] #\d+ \(\d{4}-\d\d-\d\d\) LAST_FACT$/,
   );
   assert.deepEqual(context.memoryAccess?.read, [personalScope("alice"), "org:test", "channel:eng"]);
@@ -133,7 +133,7 @@ for (const mode of [
     if (mode === "memory-skip") input.useMemory = false;
     const context = await resolveTurnContext(input);
     assert.doesNotMatch(renderRecall(await context.recallMemory(""), new Map()), /SHARED_FACT|LAST_FACT/);
-    assert.deepEqual((await context.searchMemory("LAST_FACT")) ?? [], []);
+    assert.deepEqual((await context.searchMemory("LAST_FACT"))?.hits ?? [], []);
     assert.equal(await context.readMemory("channel:eng"), null);
     assert.equal(await context.searchMemory("LAST_FACT", 20, "channel:eng"), null);
     if (!mode.startsWith("memory-")) {
@@ -171,7 +171,7 @@ test("Open room turns exclude the owner's personal copy of a room fact", async (
       resolution: { ...input.resolution, writableScopeId: targetScope },
     });
     assert.equal(await room.readMemory(input.targetScope), null);
-    assert.deepEqual(await room.searchMemory("SHARED_FACT"), []);
+    assert.deepEqual((await room.searchMemory("SHARED_FACT"))?.hits, []);
   }
 });
 

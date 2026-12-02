@@ -63,7 +63,6 @@ export function segmentEnvironment(segment: {
     recalled.filter((fact) => fact.source?.turnLocal),
     context.memoryLabels,
   );
-  const turnLocalMemory = shared ? environmentNote(memoryHeading + shared) : "";
   const recall = memoryRecallDelta(
     recalled.filter((fact) => !fact.source?.turnLocal),
     continuation?.history ?? history,
@@ -72,6 +71,7 @@ export function segmentEnvironment(segment: {
     recallOutcomes,
     cards,
   );
+  const turnLocalMemory = shared ? environmentNote((recall.text ? "" : memoryHeading) + shared) : "";
   const snapshot = membershipEvent(rosterMembers, continuation?.history ?? rawEntries, session.id);
   const guidance = soulScopeId
     ? guidanceUpdateEvent(

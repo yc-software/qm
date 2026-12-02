@@ -284,7 +284,8 @@ export function createMcpMemoryProvider(
   return {
     attestActor: opts.attestActor ?? false,
     async recall(scopeId, context) {
-      if (opts.scopeRead && !context?.input?.trim()) throw new MemoryRecallWithheld(scopeId);
+      if ((opts.scopeRead || context?.input !== undefined) && !context?.input?.trim())
+        throw new MemoryRecallWithheld(scopeId);
       const result = await read(scopeId, context?.query ?? "", context);
       return rows(result, context?.maxChars, "- ");
     },

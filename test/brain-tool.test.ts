@@ -4,11 +4,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
+import { zeroUsage } from "../src/model/model-runtime.ts";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { Agent } from "../src/agent/agent.ts";
 import { createAgentTools } from "../src/agent/agent-tools.ts";
 import { openTurnPrompt, turnToolRef } from "../src/agent/turn-open.ts";
 import { createGrindMeter } from "../src/agent/goal.ts";
+import { createStepRecorder, recordingTools } from "../src/agent/step-recorder.ts";
 import { reconstructMessagesFromHistory } from "../src/agent/replay.ts";
 import { createInsecureTestServer } from "../src/api/server.ts";
 import { NonRetryableTurnError } from "../src/core/turn-error.ts";
@@ -31,7 +33,12 @@ import { createPostgresEnvironmentStore } from "../src/environments/environment-
 import { testDatabaseUrl } from "./support/test-database.ts";
 
 type Row = Record<string, unknown>;
-type Step = { search: string } | { call: { server?: string; tool: string; args?: Row } } | "revoke" | "crash";
+type Step =
+  | { search: string }
+  | { memory: string }
+  | { call: { server?: string; tool: string; args?: Row } }
+  | "revoke"
+  | "crash";
 interface Call {
   tool: string;
   args: Row;
@@ -103,7 +110,16 @@ async function brainApp(t: { after(fn: () => Promise<void>): void }, config = te
   const agent: Agent = {
     ...mock,
     async runTurn(input) {
-      const tools = createAgentTools(turnToolRef(input), input.mcpTools?.length ? { mcpTools: input.mcpTools } : {});
+      const ref = turnToolRef(input);
+      const writes: Promise<unknown>[] = [];
+      const recorder = createStepRecorder(input, (write) => {
+        writes.push(write());
+      });
+      ref.emit = recorder.emit;
+      const tools = recordingTools(
+        createAgentTools(ref, { controlTools: true, ...(input.mcpTools?.length ? { mcpTools: input.mcpTools } : {}) }),
+        () => recorder,
+      );
       const { modelPrompt } = await openTurnPrompt({
         entry: { ref: turnToolRef(input) },
         turn: input,
@@ -125,13 +141,37 @@ async function brainApp(t: { after(fn: () => Promise<void>): void }, config = te
           await admin("DELETE", "/v1/admin/memory-registry/bindings/acme");
           continue;
         }
-        const tool = tools.find(({ name }) => name === ("search" in step ? "tool_search" : "mcp_call"));
+        let name: string;
+        let params: Row;
+        if ("memory" in step) {
+          name = "memory";
+          params = { action: "search", query: step.memory };
+        } else if ("search" in step) {
+          name = "tool_search";
+          params = { query: step.search };
+        } else {
+          name = "mcp_call";
+          params = step.call;
+        }
+        const tool = tools.find((candidate) => candidate.name === name);
         if (!tool) {
           run.texts.push("[no connector tools]");
           continue;
         }
-        const params = "search" in step ? { query: step.search } : step.call;
-        const result = await tool.execute(randomUUID(), params as never, undefined, undefined, {} as never);
+        const id = randomUUID();
+        if ("memory" in step)
+          recorder.assistant({
+            role: "assistant",
+            content: [{ type: "toolCall", id, name: tool.name, arguments: params }],
+            api: "anthropic-messages",
+            model: "test",
+            provider: "anthropic",
+            usage: zeroUsage(),
+            stopReason: "toolUse",
+            timestamp: Date.now(),
+          });
+        const result = await tool.execute(id, params as never, undefined, undefined, {} as never);
+        await Promise.all(writes);
         run.texts.push(result.content.map((block) => ("text" in block ? block.text : "")).join("\n"));
       }
       await input.emit({ kind: "AgentMessage", text: "done" });
@@ -201,6 +241,18 @@ const MENTION = { text: "Lunch with <@U2>?" };
 const U2 = [{ principalId: "U2", displayName: "Priya Raman", type: "internal" as const }];
 const WIDGET = "acme:default:companies/widget-co — Widget Co";
 const asks = (brain: { calls: Call[] }, tool: string) => brain.calls.filter((call) => call.tool === tool);
+
+test("a captionless personal turn keeps the earlier conversation out of automatic MCP reads", async (t) => {
+  const { acme, turn } = await brainApp(t);
+  const conversation = { kind: "dm" as const, threadRef: "dm:U1:captionless" };
+  await turn([], { conversation, text: "Remember the previous fixture message" });
+  const before = acme.calls.length;
+  await turn([], { conversation, text: "Attachment envelope", envelopeWrapped: true, displayText: "" });
+  assert.deepEqual(
+    acme.calls.slice(before).filter(({ tool }) => tool === "query" || tool === "memory_recall"),
+    [],
+  );
+});
 
 test("the same member recalls only the room and company sources in an internal channel turn", async (t) => {
   const { acme, beta, turn, admin, built, base } = await brainApp(t);
@@ -329,6 +381,20 @@ test("the same member recalls only the room and company sources in an internal c
   });
   assert.match(await search(), /Atlas room milestone/);
   unavailable.mock.restore();
+  await built.memory.capture(
+    "channel:C1",
+    ["Atlas notebook milestone"],
+    Date.now(),
+    { actorId: "U1", context: "conversation" },
+    { mode: "explicit" },
+  );
+  const explicit = (await turn([{ memory: "milestone" }], {
+    conversation: { ...room, threadRef: "internal-room" },
+    text: "milestone",
+  }))!;
+  assert.match(explicit.texts.join("\n"), /Atlas room milestone/);
+  assert.match(explicit.texts.join("\n"), /Atlas notebook milestone/);
+  assert.equal(explicit.environment.split("## What you remember").length - 1, 1);
   await admin("PUT", "/v1/admin/memory-registry/bindings/atlas", {
     brain: "beta",
     scope: "channel:C1",
@@ -338,6 +404,8 @@ test("the same member recalls only the room and company sources in an internal c
   const rebound = (await turn([], { conversation: { ...room, threadRef: "internal-room" } }))!;
   assert.match(rebound.environment, /Revised room milestone/);
   assert.match(rebound.history, /Prep me for Priya/);
+  const searches = JSON.parse(rebound.history).filter((message: { role: string }) => message.role === "toolResult");
+  assert.match(JSON.stringify(searches), /Atlas notebook milestone/);
   assert.doesNotMatch(rebound.history + rebound.environment, /Atlas room milestone/);
   const environments = createPostgresEnvironmentStore(testDatabaseUrl());
   await environments.create({ id: "channel:C2" });

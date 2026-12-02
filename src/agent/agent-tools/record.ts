@@ -18,6 +18,7 @@ import {
 } from "../../security/security-posture.ts";
 import type { ToolContextRef } from "../agent-tools.ts";
 import type { RetryMark } from "./wrappers.ts";
+import { replayText } from "../replay.ts";
 
 function isPolicyNotice(summary: Record<string, unknown>): boolean {
   return summary.blocked !== undefined || summary.denied !== undefined;
@@ -148,7 +149,9 @@ export function createRecorder(ref: ToolContextRef) {
     return { text: appended, delivered };
   };
 
-  const recordResultNow = async <T extends { content: Array<{ type: string; text?: string }>; details?: unknown }>(
+  const recordResultNow = async <
+    T extends { content: Array<{ type: string; text?: string }>; details?: unknown; [replayText]?: string },
+  >(
     callId: string,
     summary: Record<string, unknown>,
     ret: T,
@@ -165,7 +168,8 @@ export function createRecorder(ref: ToolContextRef) {
         .filter((c) => c.type === "text")
         .map((c) => c.text ?? "")
         .join("\n");
-      const toolOutput = ref.current?.toolOutput;
+      const turnLocal = ret[replayText] !== undefined;
+      const toolOutput = turnLocal ? undefined : ref.current?.toolOutput;
       const cut = toolOutput ? await cutIfOverCap(toolOutput, t, callId) : null;
       let output: ToolOutputRef | undefined;
       let quarantined = false;
@@ -194,15 +198,16 @@ export function createRecorder(ref: ToolContextRef) {
         const screen = await ref
           .screenToolResult({
             tool,
-            result,
+            result: turnLocal && resultTruncated ? `${result}\n${capResultText(ret[replayText]!)}` : result,
             unscreenable: ret.content.some((c) => c.type !== "text"),
             provenance,
+            ...(turnLocal ? { turnLocal: true } : {}),
             ...(sourceScopeId ? { sourceScopeId } : {}),
             ...(screenAs?.source ? { source: screenAs.source } : {}),
           })
           .catch((): ToolResultScreen => ({ outcome: "unscreened" }));
         if (screen.outcome === "quarantine") {
-          const releaseRequested = !!ref.pendingApprovals && !ref.approvalUnavailable;
+          const releaseRequested = !turnLocal && !!ref.pendingApprovals && !ref.approvalUnavailable;
           const from = screenAs?.source ? ` (${screenAs.source})` : "";
           result = releaseRequested
             ? `[tool output quarantined by the security screen${from} — release requested, awaiting human approval]`
@@ -219,6 +224,7 @@ export function createRecorder(ref: ToolContextRef) {
             ...(screen.reason ? { securityReason: screen.reason } : {}),
           };
           quarantined = true;
+          if (turnLocal) ret[replayText] = result;
           isError = true;
           if (releaseRequested) {
             if (!screen.approvalRequested)
@@ -239,6 +245,7 @@ export function createRecorder(ref: ToolContextRef) {
               { type: "text", text: result },
               ...ret.content.filter((c) => c.type !== "text"),
             ];
+            if (turnLocal) ret[replayText] = `${unscreenedNotice("tool output")}\n${ret[replayText]}`;
           }
           persistedSummary = {
             tool: summary.tool,
@@ -260,6 +267,7 @@ export function createRecorder(ref: ToolContextRef) {
         }
       }
       if (stopped()) return ret;
+      if (turnLocal) result = capResultText(ret[replayText]!);
       const mail =
         (ret as { terminate?: boolean }).terminate === true ? { text: "", delivered: [] } : await deliverMessages(ret);
       result += mail.text;
@@ -284,6 +292,7 @@ export function createRecorder(ref: ToolContextRef) {
         result += `\n\n${arrived}`;
       }
       if (stopped()) return ret;
+      if (turnLocal) ret[replayText] = result;
       await logResult({
         ...(capPayloadStrings(persistedSummary) as Record<string, unknown>),
         callId,

@@ -114,7 +114,7 @@ export async function searchAcrossScopes(
   query: string,
   limit = 20,
   context?: MemoryRecallContext,
-): Promise<Array<{ scopeId: ScopeId; fact: string }>> {
+): Promise<Array<{ scopeId: ScopeId; fact: string; turnLocal?: true }>> {
   const count = Number.isFinite(limit) ? Math.max(1, Math.min(50, Math.floor(limit))) : 20;
   const unique = [...new Set(scopes)];
   const settled = await withBoundSourceEvidence(() =>
@@ -134,6 +134,7 @@ export async function searchAcrossScopes(
       return {
         scopeId: kept!.scope,
         fact: `${address}${kept!.text}${also.length ? ` (also ${also.join(", ")})` : ""}`,
+        ...(kept!.source?.turnLocal ? { turnLocal: true as const } : {}),
       };
     });
 }
@@ -145,10 +146,15 @@ export async function searchNotebooks(
   limit: number | undefined,
   scope: ScopeId | undefined,
   context: MemoryRecallContext,
-): Promise<string[] | null> {
+) {
   if (!readable.length || (scope !== undefined && !readable.includes(scope))) return null;
   const hits = await searchAcrossScopes(memory, scope === undefined ? readable : [scope], query, limit, context);
-  return hits.map((hit) => (readable.length > 1 || scope !== undefined ? `[${hit.scopeId}] ${hit.fact}` : hit.fact));
+  const line = (hit: (typeof hits)[number]) =>
+    readable.length > 1 || scope !== undefined ? `[${hit.scopeId}] ${hit.fact}` : hit.fact;
+  return {
+    hits: hits.map(line),
+    ...(hits.some((hit) => hit.turnLocal) ? { replayHits: hits.filter((hit) => !hit.turnLocal).map(line) } : {}),
+  };
 }
 
 export async function readNotebook(memory: MemoryService, scope: ScopeId): Promise<string> {

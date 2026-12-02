@@ -598,6 +598,7 @@ export function createToolResultScreen(turn: ToolResultScreenTurn) {
     result,
     unscreenable,
     provenance,
+    turnLocal,
     sourceScopeId,
     source,
   }: ToolResultScreenInput): Promise<ToolResultScreen> => {
@@ -651,6 +652,7 @@ export function createToolResultScreen(turn: ToolResultScreenTurn) {
         }),
       });
       if (
+        !turnLocal &&
         input.botActor !== true &&
         !quarantineReleaseApprovals.some(
           (qa) =>

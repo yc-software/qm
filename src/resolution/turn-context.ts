@@ -189,7 +189,7 @@ export async function resolveTurnContext(input: ContextInput) {
             read,
             {
               query,
-              ...(text ? { input: text } : {}),
+              ...(text !== undefined ? { input: text } : {}),
               ...reader,
               maxChars: RECALL_MAX_CHARS,
               ...(disclosedFacts ? { disclosedFacts } : {}),
@@ -226,7 +226,7 @@ export async function resolveTurnContext(input: ContextInput) {
       scope?: ScopeId,
       report?: MemoryRecallContext["report"],
       sessionId?: string,
-    ): Promise<string[] | null> => {
+    ) => {
       const hits = await searchNotebooks(memory, read, query, limit, scope, {
         ...reader,
         ...(report ? { report } : {}),
