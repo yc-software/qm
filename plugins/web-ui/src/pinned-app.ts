@@ -4,7 +4,7 @@ import { ExternalLink, History, PinOff, RotateCcw } from "lucide";
 import { api, ApiError } from "./core-bridge";
 import { appState, replacePanePreservingFocus, switchView } from "./shell";
 import { icon } from "./icons";
-import { tip } from "./tooltip";
+import { hideTooltip, tip } from "./tooltip";
 import { renameField, waveLoader } from "./ui";
 import { errMessage, swallow, swallowAs } from "../../chassis/src/errors";
 import { openAppById, saveAppSetting } from "./apps-page";
@@ -229,6 +229,7 @@ function changeIcon(event: Event, app: FramedApp): void {
     },
     onClose: () => {
       page.pickingIcon = false;
+      hideTooltip();
       draw();
     },
   });
