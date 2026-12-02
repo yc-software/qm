@@ -539,7 +539,9 @@ test("fireAskResolution: a turn that fires but doesn't land falls back to a plai
   assert.match(prompts[0]!, /until revoked/, "mode comes from the looked-up grant");
   assert.match(prompts[1]!, /for one credential use/);
   for (const prompt of prompts) {
-    assert.match(prompt, /Re-run the blocked command/);
+    assert.match(prompt, /^<wake reason="credential-access" surface="keychain-ask" status="approved"/);
+    assert.match(prompt, /a notification, not an order to resume/);
+    assert.ok(!/re-run|rerun/i.test(prompt), "the wake reports the decision and never replays a command");
     assert.ok(!/fa11bacc|g-standing|g-once/.test(prompt), "no ask or grant ids in the resume prompt");
     assert.ok(!prompt.includes(ask.purpose) && !prompt.includes("payments work"), "no purpose text");
   }
@@ -547,6 +549,53 @@ test("fireAskResolution: a turn that fires but doesn't land falls back to a plai
   const ok = mkDeps(async () => ({ status: "ok", reply: "done" }) as TurnResult);
   await fireAskResolution(ok, ask);
   assert.deepEqual(await texts(ok), ["done"], "just the turn's reply, no fallback");
+});
+
+test("fireAskResolution: a subagent's decision wakes the subagent's own session, never the Slack thread", async () => {
+  const threadRef = "agent:main:subagent:cred-wake";
+  const ask: KeychainAsk = {
+    id: "5ubagent0000",
+    credentialId: "c1",
+    ownerId: "U_ALICE",
+    requesterId: "U_BOB",
+    requesterScopeId: "channel:C1",
+    requesterDestination: { type: "slack", target: "C1", threadTs: "1.2", audienceScopeId: "channel:C1" },
+    requesterThreadRef: threadRef,
+    purpose: "push the branch",
+    status: "approved",
+    createdAt: 1,
+    expiresAt: 2,
+    resolvedAt: 1,
+    grantId: "g1",
+  };
+  for (const [status, result] of [
+    ["approved", { status: "ok", reply: "pushed" }],
+    ["declined", { status: "ok", reply: "noted" }],
+    ["approved", { status: "refused", reason: "subagent session access is no longer current" }],
+  ] as const) {
+    const current = { ...ask, id: `${ask.id}${status}${result.status}`, status };
+    const deliveries = createDeliveryStore();
+    const seen: TurnRequest[] = [];
+    await fireAskResolution(
+      {
+        deliveries,
+        idempotency: createIdempotencyStore(testMap<IdempotencyRecord>()),
+        identity: createIdentityService(testMap(), { externalMembers: testMap() }),
+        run: async (req) => (seen.push(req), result as TurnResult),
+        getAsk: async () => current,
+      },
+      current,
+    );
+    assert.equal(seen.length, 1, "one wake");
+    assert.equal(seen[0]!.conversation.threadRef, threadRef, "the wake runs in the subagent's own session");
+    assert.equal(seen[0]!.origin?.kind, "automation");
+    assert.ok(
+      !(seen[0]!.origin as { destination?: unknown }).destination,
+      "no Slack destination: the subagent's report returns to its parent",
+    );
+    assert.match(seen[0]!.text ?? "", /<wake reason="credential-access"/);
+    assert.deepEqual(await deliveries.pending("slack"), [], "nothing posts to the requester's Slack thread");
+  }
 });
 
 test("an ask's resolution is one event line, shown only to the first turn after it resolved", async () => {
@@ -820,9 +869,11 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
       await bobInInfra(),
     );
     assert.equal(res.status, 200);
-    const { ask, existing } = (await res.json()) as any;
+    const { ask, existing, message } = (await res.json()) as any;
     assert.equal(existing, false);
     assert.equal(ask.status, "pending");
+    assert.match(message, /Don't wait for it/, "the request returns at once; nothing is suspended");
+    assert.match(message, /woken in this session when the owner approves or denies/);
     assert.equal(ask.ownerId, "U_ALICE");
     assert.equal(ask.requesterScopeId, "channel:C_INFRA", "scope comes from the token, not the body");
     assert.equal(ask.requesterThreadRef, "ch:C_INFRA-thread");
