@@ -14,6 +14,7 @@ const EXCLUDED_BUNDLES: &[&str] = &[
 
 const PRIVATE_WINDOW_MARKERS: &[&str] = &["private browsing", "incognito", "inprivate"];
 
+#[cfg(test)]
 const SPARSE_A11Y_CHARS: usize = 80;
 
 pub fn is_excluded(app_name: &str, bundle_id: Option<&str>, window_title: &str, extra: &[String]) -> bool {
@@ -67,6 +68,7 @@ pub fn content_hash(app: &str, window: &str, text: &str) -> String {
     out
 }
 
+#[cfg(test)]
 pub fn needs_ocr(a11y_text: &str, image_hash: Option<&str>, last_ocr_hash: Option<&str>) -> bool {
     let Some(current) = image_hash else {
         return false;

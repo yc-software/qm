@@ -3,6 +3,7 @@ use crate::mac::Desk;
 use crate::protocol::{Command, Reply};
 use crate::screen_filter::{content_hash, extract_url, is_excluded};
 use base64::Engine;
+use core_foundation::runloop::{kCFRunLoopDefaultMode, CFRunLoop};
 use serde::Serialize;
 use std::io::Write;
 use std::path::Path;
@@ -86,7 +87,7 @@ pub fn watch(interval_ms: Option<u64>, snapshots_dir: Option<&str>) -> Result<()
         let mut slept = Duration::ZERO;
         while slept < step && !cancellation::cancelled() {
             let chunk = Duration::from_millis(100).min(step - slept);
-            std::thread::sleep(chunk);
+            CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, chunk, false);
             slept += chunk;
         }
     }
