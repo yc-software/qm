@@ -67,6 +67,7 @@ interface DirectoryPush {
   groupMembers?: Array<{ groupId: string; principalId: string }>;
   groupIds?: string[];
   groupRosterIds?: string[];
+  groupObservedIds?: string[];
   workspaceUrl?: string;
   appIconUrl?: string;
   membersSyncedAt?: number;
@@ -102,7 +103,11 @@ export interface SlackCoreClient {
   reportRunEditRef(runId: string, editRef: string): Promise<void>;
   getApproval(requestId: string): Promise<StoredApprovalView | null>;
   pushDirectory(body: DirectoryPush): Promise<boolean>;
-  registerGroupRoster(groupId: string, principalIds: readonly string[]): Promise<void>;
+  registerGroupRoster(
+    groupId: string,
+    principalIds: readonly string[] | undefined,
+    observedAt: number,
+  ): Promise<boolean>;
   ackDelivery(
     id: string,
     body?: { recipientThreadRef?: string; slackApiMs?: number; messageTs?: string },
@@ -339,14 +344,19 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
       }
       if (body.groupMembers) {
         applied =
-          (await deps.app.upsertGroups(body.groupMembers, body.groupsSyncedAt, body.groupIds, body.groupRosterIds)) &&
-          applied;
+          (await deps.app.upsertGroups(
+            body.groupMembers,
+            body.groupsSyncedAt,
+            body.groupIds,
+            body.groupRosterIds,
+            body.groupObservedIds,
+          )) && applied;
       }
       return applied;
     },
 
-    registerGroupRoster(groupId, principalIds) {
-      return deps.app.registerGroupRoster(groupId, principalIds);
+    registerGroupRoster(groupId, principalIds, observedAt) {
+      return deps.app.registerGroupRoster(groupId, principalIds, observedAt);
     },
 
     serveDeliveries(tenant, lane) {

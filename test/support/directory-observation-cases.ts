@@ -46,7 +46,15 @@ export async function directoryObservationCases(store: DirectoryStore): Promise<
   assert.equal(await store.channelMembership(room.channelId, member.principalId), true);
   await store.replaceChannels([other], [{ ...member, principalId: "U_TWO" }], 1200, [room.channelId], [], true);
   assert.equal(await store.channelMembership(room.channelId, "U_TWO"), false);
-  await store.replaceChannels([room, other], [], 1300, [other.channelId]);
+  await store.replaceChannels([room, other], undefined, 1300);
   await store.replaceChannels([room], [{ ...member, principalId: "U_TWO" }], 1250, [room.channelId], [], true);
   assert.equal(await store.channelMembership(room.channelId, "U_TWO"), true);
+  await store.replaceChannels([room], [], 1400, []);
+  await store.replaceChannels([room], [], 1500, []);
+  await patch(1450);
+  assert.deepEqual(await store.channelMemberIds(room.channelId), []);
+  await store.replaceChannels([{ ...room, isPrivate: false }], [member], 1600);
+  await store.replaceChannels([room], undefined, 1800);
+  await store.replaceChannels([{ ...room, isPrivate: false }], [member], 1700, [room.channelId], [], true);
+  assert.equal(await store.channelPrivacy(room.channelId), true);
 }

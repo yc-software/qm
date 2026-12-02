@@ -68,6 +68,7 @@ async function pushDirectory(ctx: ApiCtx): Promise<void> {
     groupMembers?: unknown;
     groupIds?: unknown;
     groupRosterIds?: unknown;
+    groupObservedIds?: unknown;
     workspaceUrl?: unknown;
     appIconUrl?: unknown;
     membersSyncedAt?: unknown;
@@ -168,7 +169,10 @@ async function pushDirectory(ctx: ApiCtx): Promise<void> {
     const groupRosterIds = Array.isArray(b.groupRosterIds)
       ? b.groupRosterIds.filter((groupId): groupId is string => typeof groupId === "string")
       : undefined;
-    await app.upsertGroups(groupMembers, numOrUndef(b.groupsSyncedAt), groupIds, groupRosterIds);
+    const observed = Array.isArray(b.groupObservedIds)
+      ? b.groupObservedIds.filter((id): id is string => typeof id === "string")
+      : undefined;
+    await app.upsertGroups(groupMembers, numOrUndef(b.groupsSyncedAt), groupIds, groupRosterIds, observed);
     groupMemberCount = groupMembers.length;
   }
   return sendJson(res, 200, {

@@ -31,7 +31,7 @@ export {
   computeChannelAudience,
   computePublishMembers,
   allInternalChannelMembers,
-  internalChannelMembers,
+  directoryChannelMembers,
   resolveChannelMembership,
 } from "./identity.ts";
 export {

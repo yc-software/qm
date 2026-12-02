@@ -1020,9 +1020,10 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     });
   }
 
-  async function syncLinkedProjectRosters(): Promise<void> {
+  async function syncLinkedProjectRosters(channelIds?: ReadonlySet<string>): Promise<void> {
     if (!deps.projects) return;
     for (const project of await deps.projects.listLinked().catch(() => [])) {
+      if (channelIds && (!project.slackChannel || !channelIds.has(project.slackChannel.channelId))) continue;
       await syncProjectChannelRoster(project, "directory-sync").catch((err) =>
         swallow(`projects: channel roster sync for ${project.id}`, err),
       );
