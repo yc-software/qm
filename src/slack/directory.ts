@@ -153,6 +153,20 @@ export function createDirectory(deps: {
   let userSnapshot: UserSnapshot | undefined;
   let userSnapshotInFlight: Promise<UserSnapshot> | undefined;
 
+  function classify(user: SlackUser | undefined): CachedUser {
+    const actor = deps.externalAccess
+      ? companySlackActor(user, deps.externalAccess)
+      : classifyUser(user, ids.ownTeamId, ids.identityMode, core.invitedExternal);
+    const timezone = slackUserTimezone(user);
+    const avatarUrl = user?.profile?.image_72;
+    return {
+      actor,
+      ...(user?.is_restricted || user?.is_ultra_restricted ? { restricted: true } : {}),
+      ...(timezone ? { timezone } : {}),
+      ...(avatarUrl ? { avatarUrl } : {}),
+    };
+  }
+
   async function refreshUserSnapshot(client: any): Promise<UserSnapshot> {
     const fetchedAt = Date.now();
     const byId = new Map<string, CachedUser>();
@@ -173,14 +187,11 @@ export function createDirectory(deps: {
     for await (const res of client.paginate("users.list", { limit: 1000 }) as AsyncIterable<any>) {
       for (const u of (res.members ?? []) as SlackUser[]) {
         if (!u?.id || u.id === ids.botUserId) continue;
-        const actor = deps.externalAccess
-          ? companySlackActor(u, deps.externalAccess)
-          : classifyUser(u, ids.ownTeamId, ids.identityMode, core.invitedExternal);
+        const classified = classify(u);
+        const { actor } = classified;
         if (ids.identityMode === "email" && !u.is_bot && actor.externalId === u.id && u.team_id === ids.ownTeamId)
           missingEmails++;
-        const timezone = slackUserTimezone(u);
-        const avatarUrl = u.profile?.image_72;
-        byId.set(u.id, { actor, ...(timezone ? { timezone } : {}), ...(avatarUrl ? { avatarUrl } : {}) });
+        byId.set(u.id, classified);
         if (!u.deleted) {
           indexName(u.name, u.id);
           indexName(u.profile?.display_name, u.id);
@@ -240,7 +251,8 @@ export function createDirectory(deps: {
       channel,
       limit: MEMBERS_PAGE_LIMIT,
     }) as AsyncIterable<any>) {
-      for (const id of res.members ?? []) if (id !== ids.botUserId) memberIds.push(id);
+      if (!Array.isArray(res.members)) throw new Error("Slack member list unavailable");
+      for (const id of res.members) if (id !== ids.botUserId) memberIds.push(id);
     }
     return memberIds;
   }
@@ -292,7 +304,7 @@ export function createDirectory(deps: {
           const actors: ActorAssertion[] = [];
           let complete = true;
           for (const id of memberIds) {
-            const { actor, ok } = await classifyUserCached(client, id);
+            const { actor, ok } = await classifyRosterMember(client, id);
             actors.push(actor);
             if (!ok) {
               if (kind.requireComplete) throw new Error("Slack mirror member classification unavailable");
@@ -331,7 +343,11 @@ export function createDirectory(deps: {
     });
     for (const channel of refs) {
       const roster = rosters.get(channel.id);
-      const internalIds = roster && internalChannelMembers(roster.actors, roster.complete);
+      const internalIds =
+        roster &&
+        (isExternallyShared(channel.info)
+          ? internalChannelMembers(roster.actors, roster.complete)
+          : allInternalChannelMembers(roster.actors, roster.complete, channel.info));
       if (!internalIds) continue;
       const revoked = invalidations.get(channel.id);
       channelRosterIds.push(channel.id);
@@ -342,33 +358,31 @@ export function createDirectory(deps: {
     return { channelMembers, channelRosterIds, channelRevocations };
   }
 
-  async function listBotGroupDms(client: any): Promise<string[]> {
-    const groupIds: string[] = [];
+  async function listBotGroupDms(client: any) {
+    const groups: Array<{ id: string; info: ChannelMeta }> = [];
     for await (const res of client.paginate("conversations.list", {
       types: "mpim",
       exclude_archived: true,
       limit: 1000,
     }) as AsyncIterable<any>) {
-      for (const c of (res.channels ?? []) as Array<{ id?: string; is_member?: boolean }>) {
-        if (c?.id && c.is_member) groupIds.push(c.id);
+      for (const c of (res.channels ?? []) as Array<ChannelMeta & { id?: string }>) {
+        if (c?.id && c.is_member) groups.push({ id: c.id, info: c });
       }
     }
-    return groupIds;
+    return groups;
   }
 
   async function computeGroupMembership(
     client: any,
-    groupIds: string[],
+    groups: Array<{ id: string; info: ChannelMeta }>,
   ): Promise<{ groupMembers: GroupMembershipRow[]; groupRosterIds: string[] }> {
     const groupMembers: GroupMembershipRow[] = [];
-    const rosters = await allInternalRosters(
-      client,
-      groupIds.map((id) => ({ id })),
-      { plural: "group DMs", authz: "group-DM-send", item: "group DM", limit: groupIds.length },
-    );
-    for (const id of groupIds) {
-      const internalIds = rosters.get(id);
-      if (!internalIds) continue;
+    const rosters = await allInternalRosters(client, groups, {
+      plural: "group DMs",
+      authz: "group-DM-send",
+      item: "group DM",
+    });
+    for (const [id, internalIds] of rosters) {
       for (const pid of internalIds) groupMembers.push({ groupId: id, principalId: pid });
     }
     return { groupMembers, groupRosterIds: [...rosters.keys()] };
@@ -383,9 +397,10 @@ export function createDirectory(deps: {
     targetChannelIds?: ReadonlySet<string>,
   ): Promise<{
     channels: ChannelRow[];
-    channelMembers: ChannelMembershipRow[];
-    channelRosterIds: string[];
-    channelRevocations: ChannelMembershipRow[];
+    partialChannels: boolean;
+    channelMembers?: ChannelMembershipRow[];
+    channelRosterIds?: string[];
+    channelRevocations?: ChannelMembershipRow[];
     groupMembers?: GroupMembershipRow[];
     groupIds?: string[];
     groupRosterIds?: string[];
@@ -401,21 +416,29 @@ export function createDirectory(deps: {
       console.error("[slack-plugin] channel list failed:", errMessage(err));
       return null;
     }
-    const channels = [...listed.publicChannels, ...listed.privateChannels].map((channel) => ({
+    const refs = [...listed.publicChannels, ...listed.privateChannels];
+    const targets = targetChannelIds && refs.filter((c) => targetChannelIds.has(c.id));
+    const partialChannels = !!targets?.length && targets.length === targetChannelIds?.size;
+    const channels: ChannelRow[] = (partialChannels ? targets : refs).map((channel) => ({
       channelId: channel.id,
       name: channel.name,
       ...(channel.info.is_private ? { isPrivate: true } : {}),
       ...(isExternallyShared(channel.info) ? { isExternal: true } : {}),
     }));
     const fullRefresh =
-      !targetChannelIds?.size &&
-      (lastFullRosterFetchAt === undefined || fetchedAt - lastFullRosterFetchAt >= CHANNEL_MEMBERS_TTL_MS);
-    const computed = await computeChannelMembership(
-      client,
-      listed.publicChannels.filter((channel) => fullRefresh || targetChannelIds?.has(channel.id)),
-      listed.privateChannels.filter((channel) => fullRefresh || targetChannelIds?.has(channel.id)),
-      invalidations,
-    );
+      !partialChannels &&
+      (targetChannelIds !== undefined ||
+        lastFullRosterFetchAt === undefined ||
+        fetchedAt - lastFullRosterFetchAt >= CHANNEL_MEMBERS_TTL_MS);
+    const computed =
+      fullRefresh || partialChannels
+        ? await computeChannelMembership(
+            client,
+            listed.publicChannels.filter((channel) => fullRefresh || targetChannelIds?.has(channel.id)),
+            listed.privateChannels.filter((channel) => fullRefresh || targetChannelIds?.has(channel.id)),
+            invalidations,
+          )
+        : undefined;
     let groups:
       | {
           groupMembers: GroupMembershipRow[];
@@ -427,14 +450,22 @@ export function createDirectory(deps: {
     if (fullRefresh) {
       try {
         const groupsFetchedAt = Date.now();
-        const groupIds = await listBotGroupDms(client);
+        const listedGroups = await listBotGroupDms(client);
+        const groupIds = listedGroups.map((group) => group.id);
         for (const id of groupIds) seenGroupIds.add(id);
-        groups = { ...(await computeGroupMembership(client, groupIds)), groupIds, groupsFetchedAt };
+        groups = { ...(await computeGroupMembership(client, listedGroups)), groupIds, groupsFetchedAt };
       } catch (err) {
         console.error("[slack-plugin] group-DM list failed:", errMessage(err));
       }
     }
-    return { channels, ...computed, fetchedAt, ...groups, fullRosterFetchedAt: fullRefresh ? fetchedAt : undefined };
+    return {
+      channels,
+      ...computed,
+      partialChannels,
+      fetchedAt,
+      ...groups,
+      fullRosterFetchedAt: fullRefresh ? fetchedAt : undefined,
+    };
   }
 
   async function pushDirectory(
@@ -503,6 +534,7 @@ export function createDirectory(deps: {
         ...(fetched
           ? {
               channels: fetched.channels,
+              partialChannels: fetched.partialChannels,
               channelMembers: fetched.channelMembers,
               channelRosterIds: fetched.channelRosterIds,
               channelRevocations: fetched.channelRevocations,
@@ -648,18 +680,14 @@ export function createDirectory(deps: {
   }
 
   async function classifyUserCached(client: any, userId: string | undefined): Promise<CachedUser & { ok: boolean }> {
-    const cached = userId === undefined ? undefined : userCache.get(userId);
-    if (cached) return { ...cached, ok: true };
     const snapshot = await getUserSnapshot(client);
     const fromSnapshot = userId === undefined ? undefined : snapshot?.byId.get(userId);
     if (fromSnapshot) return { ...fromSnapshot, ok: true };
+    const cached = userId === undefined ? undefined : userCache.get(userId);
+    if (cached) return { ...cached, ok: true };
     try {
       const user = (await client.users.info({ user: userId })).user as SlackUser | undefined;
-      const actor = deps.externalAccess
-        ? companySlackActor(user, deps.externalAccess)
-        : classifyUser(user, ids.ownTeamId, ids.identityMode, core.invitedExternal);
-      const timezone = slackUserTimezone(user);
-      const classified = { actor, ...(timezone ? { timezone } : {}) };
+      const classified = classify(user);
       if (ids.ownTeamId && userId !== undefined) userCache.set(userId, classified);
       return { ...classified, ok: true };
     } catch {
@@ -669,6 +697,11 @@ export function createDirectory(deps: {
 
   async function classifyActor(client: any, userId: string): Promise<ActorAssertion> {
     return (await classifyUserCached(client, userId)).actor;
+  }
+
+  async function classifyRosterMember(client: any, id: string) {
+    const member = await classifyUserCached(client, id);
+    return member.restricted ? { actor: { ...member.actor, isExternalGuest: true }, ok: member.ok } : member;
   }
 
   async function getChannelInfo(client: any, channel: string): Promise<ChannelMeta | undefined> {
@@ -699,35 +732,30 @@ export function createDirectory(deps: {
         actor,
         actorSlackId,
         info,
-        classify: (id) => classifyUserCached(client, id),
+        classify: (id) => classifyRosterMember(client, id),
       });
     } catch {
-      return { audience: [actor, externalMarker()] };
-    }
-    if (CORE_SINGLETON && !deps.externalAccess && !actor.isBot && info?.is_mpim) {
-      if (membership.publishMembers)
-        await core.registerGroupRoster(
-          channel,
-          membership.publishMembers.map((member) => member.externalId),
-        );
-      return membership;
+      membership = { audience: [actor, externalMarker()] };
     }
     if (CORE_SINGLETON && !deps.externalAccess && !actor.isBot) {
+      const internalIds = membership.publishMembers?.map((member) => member.externalId);
+      if (info?.is_mpim) {
+        await core.registerGroupRoster(channel, internalIds ?? []);
+        return membership;
+      }
       if (!info?.name || typeof info.is_private !== "boolean" || info.is_member === false || observedAt === undefined)
         return { audience: [actor, externalMarker()] };
-      if (membership.publishMembers) {
-        const applied = await core.pushDirectory({
-          channels: [{ channelId: channel, name: info.name, isPrivate: info.is_private }],
-          channelMembers: membership.publishMembers.map((member) => ({
-            channelId: channel,
-            principalId: member.externalId,
-          })),
-          channelRosterIds: [channel],
-          channelsSyncedAt: observedAt,
-          partialChannels: true,
-        });
-        if (!applied) throw new Error("Slack channel membership was not persisted before admission");
-      }
+      const memberIds = internalIds ?? membership.sharedChannelMemberIds;
+      const applied = await core.pushDirectory({
+        channels: [
+          { channelId: channel, name: info.name, isPrivate: info.is_private, isExternal: isExternallyShared(info) },
+        ],
+        channelMembers: (memberIds ?? []).map((principalId) => ({ channelId: channel, principalId })),
+        channelRosterIds: memberIds ? [channel] : [],
+        channelsSyncedAt: observedAt,
+        partialChannels: true,
+      });
+      if (!applied) throw new Error("Slack channel membership was not persisted before admission");
     }
     return membership;
   }

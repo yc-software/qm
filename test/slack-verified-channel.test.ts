@@ -107,12 +107,14 @@ test("failed persistence propagates to envelope recovery instead of declaring an
 
 test("removed speakers and failed member classification do not publish", async () => {
   for (const failure of ["removed", "members", "user"]) {
-    const { state, observe } = fixture();
+    const { state, store, observe } = fixture();
+    await store.replaceChannels([{ channelId: "C_ONE", name: "room" }], [{ channelId: "C_ONE", principalId: "U_ONE" }]);
     if (failure === "removed") state.memberIds = [];
     if (failure === "members") state.failMembers = true;
     if (failure === "user") state.failUser = true;
     assert.equal((await observe()).publishMembers, undefined);
-    assert.equal(state.writes, 0);
+    assert.equal(await store.channelMemberIds("C_ONE"), undefined);
+    assert.deepEqual(await store.rosterPrincipalIds("channel", "C_ONE"), []);
   }
 });
 
@@ -121,13 +123,16 @@ test("unknown, external and group metadata never publish an ordinary channel", a
     {},
     { name: "room" },
     { name: "room", is_private: true, is_member: false },
-    { name: "room", is_private: true, is_ext_shared: true },
     { name: "room", is_private: true, is_mpim: true },
   ]) {
     const { state, observe } = fixture();
     await observe(info);
     assert.equal(state.writes, 0);
   }
+  const { store, observe } = fixture();
+  assert.equal((await observe({ name: "room", is_private: true, is_ext_shared: true })).publishMembers, undefined);
+  assert.equal(await store.channelMember("C_ONE", "U_ONE"), true);
+  assert.equal(await store.rosterCoversAudience("C_ONE"), false);
 });
 
 test("a group DM records its verified roster as a group, not a channel", async () => {

@@ -21,10 +21,10 @@ export async function directoryObservationCases(store: DirectoryStore): Promise<
   assert.equal(await store.replaceChannels([room, other], [], 475, [], [member]), true);
   assert.equal(await store.channelMembership(room.channelId, member.principalId), true);
   assert.equal(await store.replaceChannels([room, other], [], 600, [], [member]), true);
-  assert.equal(await store.channelMembership(room.channelId, member.principalId), false);
+  assert.equal(await store.channelMembership(room.channelId, member.principalId), undefined);
   assert.equal(await patch(550), true);
   assert.equal(await patch(600), true);
-  assert.equal(await store.channelMembership(room.channelId, member.principalId), false);
+  assert.equal(await store.channelMembership(room.channelId, member.principalId), undefined);
   assert.equal(await patch(650), true);
   assert.equal(await patch(650), true);
   assert.equal(await store.replaceChannels([room, other], [], 650, [], [member]), true);
@@ -46,7 +46,11 @@ export async function directoryObservationCases(store: DirectoryStore): Promise<
   assert.equal(await store.channelMembership(room.channelId, member.principalId), true);
   await store.replaceChannels([other], [{ ...member, principalId: "U_TWO" }], 1200, [room.channelId], [], true);
   assert.equal(await store.channelMembership(room.channelId, "U_TWO"), false);
-  await store.replaceChannels([room, other], [], 1300, [other.channelId]);
+  await store.replaceChannels([room, other], undefined, 1300);
   await store.replaceChannels([room], [{ ...member, principalId: "U_TWO" }], 1250, [room.channelId], [], true);
   assert.equal(await store.channelMembership(room.channelId, "U_TWO"), true);
+  await store.replaceChannels([room], [], 1400, []);
+  await store.replaceChannels([room], [], 1500, []);
+  await patch(1450);
+  assert.equal(await store.channelMemberIds(room.channelId), undefined);
 }

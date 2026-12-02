@@ -26,6 +26,7 @@ function fixture(t: TestContext) {
     const state = {
       channels,
       memberIds: ["U_ONE"],
+      groups: [] as ReturnType<typeof channel>[],
       failMembers: false,
       failList: false,
       memberCalls: 0,
@@ -36,10 +37,11 @@ function fixture(t: TestContext) {
     const user = { id: "U_ONE", team_id: "T_TEST", profile: { email: "one@example.test" } };
     const client = {
       async *paginate(method: string, args: { types?: string }) {
-        if (method === "users.list") yield { members: [user, ...state.apps] };
+        if (method === "users.list")
+          yield { members: [user, ...state.apps, { id: "U_GUEST", team_id: "T_TEST", is_ultra_restricted: true }] };
         else if (method === "conversations.list") {
           if (state.failList) throw Error("list unavailable");
-          yield { channels: args.types === "mpim" ? [] : state.channels };
+          yield { channels: args.types === "mpim" ? state.groups : state.channels };
         } else if (method === "conversations.members") {
           state.memberCalls++;
           if (state.failMembers) throw Error("members unavailable");
@@ -66,6 +68,7 @@ function fixture(t: TestContext) {
                 body.channelsSyncedAt,
                 body.channelRosterIds,
                 body.channelRevocations,
+                body.partialChannels,
               )
             : true;
           const groups = body.groupMembers
@@ -106,8 +109,8 @@ test("a fresh listing discovers channels without replaying cached rosters", asyn
   const pushed = await a.refresh();
   assert.equal(await store.channelPrivacy("C_NEW"), false);
   assert.equal(pushed.channelsSyncedAt, Date.now());
-  assert.deepEqual(pushed.channelRosterIds, []);
-  assert.deepEqual(pushed.channelMembers, []);
+  assert.equal(pushed.channelRosterIds, undefined);
+  assert.equal(pushed.channelMembers, undefined);
   assert.equal(pushed.groupMembers, undefined);
   assert.equal(pushed.appIconUrl, "https://avatars.slack-edge.com/app_72.png");
   assert.equal(await store.channelMember("C_ONE", "U_ONE"), true);
@@ -179,7 +182,7 @@ test("targeted refresh does not postpone the next full roster refresh", async (t
   assert.equal(await store.channelMember("C_ONE", "U_ONE"), false);
 });
 
-test("API errors preserve stored rosters and metadata but successful omissions remove them", async (t) => {
+test("unavailable member lists clear membership without removing the room", async (t) => {
   const { core, advance, store } = fixture(t);
   const a = core();
   await a.refresh();
@@ -188,18 +191,40 @@ test("API errors preserve stored rosters and metadata but successful omissions r
   a.state.channels = [channel("C_ONE", true)];
   await a.directory.forceDirectorySync(a.client, "C_ONE");
   assert.equal(await store.channelPrivacy("C_ONE"), true);
-  assert.equal(await store.channelMember("C_ONE", "U_ONE"), true);
+  assert.equal(await store.channelMemberIds("C_ONE"), undefined);
   advance();
   a.state.failList = true;
   await a.refresh();
   assert.equal(await store.channelPrivacy("C_ONE"), true);
-  assert.equal(await store.channelMember("C_ONE", "U_ONE"), true);
+  assert.deepEqual(await store.rosterPrincipalIds("channel", "C_ONE"), []);
   advance();
   a.state.failList = false;
   a.state.channels = [];
   await a.refresh();
   assert.equal(await store.channelPrivacy("C_ONE"), undefined);
   assert.equal(await store.channelMember("C_ONE", "U_ONE"), false);
+});
+
+test("channel and group membership reflect the latest local roster", async (t) => {
+  const { core, store, advance } = fixture(t);
+  const a = core();
+  a.state.groups.push(channel("G_ONE"));
+  await a.refresh();
+  for (const [kind, id] of [
+    ["channel", "C_ONE"],
+    ["group", "G_ONE"],
+  ] as const)
+    assert.deepEqual(await store.rosterPrincipalIds(kind, id), ["U_ONE"]);
+  advance();
+  a.state.memberIds.push("U_GUEST");
+  await a.directory.forceDirectorySync(a.client);
+  for (const [kind, id] of [
+    ["channel", "C_ONE"],
+    ["group", "G_ONE"],
+  ] as const) {
+    assert.equal(await store.conversationMembers(kind, id), undefined);
+    assert.deepEqual(await store.rosterPrincipalIds(kind, id), []);
+  }
 });
 
 test("a rejected full crawl is retried instead of throttling unpublished rosters", async (t) => {

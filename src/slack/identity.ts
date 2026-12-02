@@ -31,6 +31,7 @@ export interface UserCache {
 
 export interface CachedUser {
   actor: ActorAssertion;
+  restricted?: boolean;
   timezone?: string;
   avatarUrl?: string;
 }
@@ -186,6 +187,7 @@ export async function resolveChannelMembership(opts: {
 }): Promise<{
   audience: ActorAssertion[];
   publishMembers?: ActorAssertion[];
+  sharedChannelMemberIds?: string[];
   slackIdsByPrincipal?: Map<string, string>;
 }> {
   const { memberIds, actor, info } = opts;
@@ -203,5 +205,10 @@ export async function resolveChannelMembership(opts: {
   }
   const audience = computeChannelAudience(actor, members, info);
   const publishMembers = computePublishMembers(actor, members, complete, info);
-  return { audience, ...(publishMembers ? { publishMembers } : {}), slackIdsByPrincipal };
+  return {
+    audience,
+    ...(publishMembers ? { publishMembers } : {}),
+    ...(complete && isExternallyShared(info) ? { sharedChannelMemberIds: [...slackIdsByPrincipal.keys()] } : {}),
+    slackIdsByPrincipal,
+  };
 }

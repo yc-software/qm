@@ -37,7 +37,8 @@ function channelRow(r: Record<string, unknown>): DirectoryChannel {
   };
 }
 
-const rosterCoversAudience = (channel: { is_external?: unknown }) => channel.is_external !== true;
+const rosterCoversAudience = (channel: { roster_known?: unknown; is_external?: unknown }) =>
+  channel.roster_known === true && channel.is_external !== true;
 
 function channelMembershipOf(row: Record<string, unknown>): boolean | undefined {
   if (row.roster_known !== true) return undefined;
@@ -266,10 +267,10 @@ export function createPostgresDirectoryStore(connectionString: string): Director
     },
 
     async rosterCoversAudience(channelId) {
-      const rows = await q("SELECT is_external FROM directory_channels WHERE org_id = $1 AND channel_id = $2", [
-        orgId,
-        channelId,
-      ]);
+      const rows = await q(
+        "SELECT roster_known, is_external FROM directory_channels WHERE org_id = $1 AND channel_id = $2",
+        [orgId, channelId],
+      );
       return rows.length ? rosterCoversAudience(rows[0]!) : undefined;
     },
 
@@ -345,7 +346,7 @@ export function createPostgresDirectoryStore(connectionString: string): Director
          ORDER BY roster.principal_id`,
         [orgId, id],
       );
-      if (!rows.length || rows[0]?.roster_known !== true || !rosterCoversAudience(rows[0])) return undefined;
+      if (!rows.length || !rosterCoversAudience(rows[0]!)) return undefined;
       if (rows.some((row) => !row.roster_principal_id || !row.principal_id)) return undefined;
       return rows.map(memberRow);
     },
