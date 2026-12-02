@@ -196,3 +196,9 @@ test("legacy /sessions/<id> links resolve to the session", () => {
     item: null,
   });
 });
+
+test("bot manage deep link round-trips through deepLinkPath and parseDeepLink", () => {
+  const path = deepLinkPath("", "personas", null, null, "p-ada", "manage");
+  assert.equal(path, "/bots/p-ada/manage");
+  assert.deepEqual(parseDeepLink("", path, ""), { view: "personas", session: null, item: "p-ada", sub: "manage" });
+});

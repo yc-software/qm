@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { connectWidget, harness, settle } from "./deep-link-boot-fixture.ts";
+import { item } from "./item-fixture.ts";
 
 test("a card for one app asks for that app alone and never shows the person's other apps", async () => {
   let release = (): void => {};
@@ -8,6 +9,7 @@ test("a card for one app asks for that app alone and never shows the person's ot
   const asked: string[] = [];
   const h = await harness({
     path: "/s/sess-deep",
+    items: [item("UserMessage", { seq: 1, text: "Check my email" })],
     api: (path) => {
       if (path.startsWith("/api/composio/connections"))
         return held.then(() =>

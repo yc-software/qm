@@ -206,7 +206,8 @@ export async function offboardUser(ctx: ApiCtx): Promise<void> {
   if (ctx.capability && governance.grants.length > 0)
     return sendJson(res, 403, {
       error: "portal_only",
-      message: "offboarding an admin or owner must be done in the admin portal",
+      message:
+        "this person holds an admin role: revoke it with /v1/admin/grants first, or offboard them in the admin portal",
     });
   if (governance.isOrgAdmin && governance.otherActiveOrgAdmins === 0)
     return sendJson(res, 400, { error: "bad_request", message: "cannot offboard the last org admin" });

@@ -180,6 +180,22 @@ test("canAdminister agrees with adminStatusOf: a cased grant admits the canonica
   assert.equal(await svc.canAdminister(tenant, { id: "casey@acme.test", type: "internal" }, "org:default-org"), false);
 });
 
+test("granting a new role replaces the old one, under the rules for the role that leaves", async () => {
+  const s = start();
+  try {
+    await post(s.base, ALICE, { principalId: "user-uma", role: "owner" });
+    const demote = await post(s.base, NOBODY, { principalId: "admin-bob", role: "owner" });
+    assert.equal(demote.status, 403);
+    assert.match(((await demote.json()) as any).message, /only an org admin may revoke org_admin/);
+    assert.equal((await whoami(s.base, BOB)).role, "org_admin");
+    const swap = await post(s.base, ALICE, { principalId: "user-uma", role: "developer" });
+    assert.deepEqual(((await swap.json()) as any).replaced, ["owner"]);
+    assert.deepEqual((await whoami(s.base, NOBODY)).permissions, ["owner", "developer"]);
+  } finally {
+    await s.close();
+  }
+});
+
 test("a non-admin cannot revoke (403)", async () => {
   const s = start();
   try {

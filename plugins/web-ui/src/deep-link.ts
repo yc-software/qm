@@ -11,6 +11,7 @@ export function deepLinkPath(
   sessionId: string | null,
   contextScope?: string | null,
   itemId?: string | null,
+  sub?: string | null,
 ): string {
   const b = base.replace(/\/$/, "");
   if (view === "contexts" && contextScope) {
@@ -19,7 +20,9 @@ export function deepLinkPath(
   }
   if (view !== "chats") {
     const segment = view === "personas" ? "bots" : view;
-    return `${b}/${encodeURIComponent(segment)}${itemId ? `/${encodeURIComponent(itemId)}` : ""}`;
+    const itemPart = itemId ? `/${encodeURIComponent(itemId)}` : "";
+    const subPart = itemId && sub ? `/${encodeURIComponent(sub)}` : "";
+    return `${b}/${encodeURIComponent(segment)}${itemPart}${subPart}`;
   }
   if (itemId) throw new Error("the chats view is addressed by session, not by item id");
   return sessionId ? `${b}/s/${encodeURIComponent(sessionId)}` : `${b}/`;
@@ -42,7 +45,7 @@ export function parseDeepLink(
   base: string,
   pathname: string,
   search: string,
-): { view: string | null; session: string | null; item: string | null } {
+): { view: string | null; session: string | null; item: string | null; sub?: string } {
   const params = new URLSearchParams(search);
   const b = base.replace(/\/$/, "");
   const rel = pathname.startsWith(b) ? pathname.slice(b.length) : pathname;
@@ -69,10 +72,12 @@ export function parseDeepLink(
     if (pathView === "projects" && projectKind && projectItem) return `${projectKind}:${projectItem}`;
     return projectItem ?? decodeSegment(segments[1] ?? "");
   };
+  const sub = pathView === "bots" && segments[2] === "manage" ? "manage" : undefined;
   return {
     view,
     session: sessionSeg ?? params.get("session"),
     item: itemFor(),
+    ...(sub ? { sub } : {}),
   };
 }
 

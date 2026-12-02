@@ -54,7 +54,9 @@ function findLegacyNames(
   if (options.generatedJavaScript) return matches;
 
   for (const [index, line] of text.split(/\r?\n/).entries()) {
-    const searchableLine = line.replace(/(["']integrity["']\s*:\s*["'])[^"'\r\n]*(["'])/gi, "$1$2");
+    const searchableLine = line
+      .replace(/(["']integrity["']\s*:\s*["'])[^"'\r\n]*(["'])/gi, "$1$2")
+      .replace(/GHSA(?:-[23456789cfghjmpqrvwx]{4}){3}/gi, "");
 
     camelShortPattern.lastIndex = 0;
     if (shortPrefixPattern.test(searchableLine) || camelShortPattern.test(searchableLine)) {
