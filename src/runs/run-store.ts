@@ -149,6 +149,11 @@ export interface RunStore {
 
   noteTurnUserSeq(runId: string, seq: number): Promise<boolean>;
   markBotLimited(tenant: Tenant, runId: string): Promise<void>;
+  rehome(
+    tenant: Tenant,
+    runId: string,
+    request: Pick<OrchestratorInput, "conversation" | "sessionParticipantIds" | "scopeVersion">,
+  ): Promise<void>;
 
   activeForThreads(threadRefs: readonly string[]): Promise<Map<string, Run>>;
   lastFinishedForThreads(threadRefs: readonly string[]): Promise<Map<string, Run>>;

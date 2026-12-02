@@ -126,6 +126,8 @@ test("a colleague added while the agent replies reads at once and their message 
       assert.equal((await built.runs.waitFor(run.runId!)).result?.status, "ok");
     assert.equal((await current()).scopeId, sharedChatScope(threadRef));
     assert.equal((await built.sessions.listLlmRequests(session.id)).at(-1)!.scopeLabel, sharedChatScope(threadRef));
+    assert.equal((await built.runs.get(earlier.runId!))?.request.conversation.kind, "group");
+    assert.equal((await built.app.getRun(earlier.runId!, "member"))?.status, "done");
   } finally {
     resume();
     built.sessions.recordLlmRequest = record;

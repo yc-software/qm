@@ -2377,8 +2377,9 @@ export function createChatSurface(
     const pendingRef = `web:fork:${crypto.randomUUID()}`;
     pendingFork = { index };
     ctx.composer.state.error = "";
-    const shared = Boolean(listedSession()?.sharedScopeId);
-    addPendingSession(pendingRef, shared ? null : chatState.scopeId, shared ? null : chatState.contextName, true);
+    const source = listedSession();
+    const scope = source ? contextScope(source) : chatState.scopeId;
+    addPendingSession(pendingRef, scope, scope ? chatState.contextName : null, true);
     if (chatState.scopeId) sessionsState.collapsedProjectScopes.delete(chatState.scopeId);
     renderList();
     drawActiveChat();

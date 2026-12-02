@@ -536,7 +536,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const webSession = isWebThread(input.conversation.threadRef)
         ? await deps.sessions.getByThread(input.conversation.threadRef)
         : undefined;
-      input = await sharedChatInput(deps, input, webSession);
+      input = await sharedChatInput(tenant, deps, input, webSession);
       const { actor, conversation } = input;
       const automatedTurn = input.origin.kind === "automation";
       const ambientTurn = input.origin.kind === "ambient";

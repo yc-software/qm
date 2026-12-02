@@ -239,6 +239,16 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
         ]);
     },
 
+    async rehome(tenant, runId, request): Promise<void> {
+      await pg
+        .forTenant(tenant)
+        .q("UPDATE runs SET request = (request::jsonb || $3::jsonb)::text WHERE tenant_id = $1 AND id = $2", [
+          tenant.id,
+          runId,
+          pgTextSafe(JSON.stringify(request)),
+        ]);
+    },
+
     onTerminal(listener): void {
       terminalListeners.push(listener);
     },

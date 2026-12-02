@@ -84,6 +84,11 @@ import { personLabel } from "../identity/person-names.ts";
 
 type AppAccess = Pick<PublishedApp, "id" | "ownerScopeId" | "createdBy" | "createdInScope">;
 
+function once(decided: Map<string, Promise<boolean>>, key: string, decide: () => Promise<boolean>): Promise<boolean> {
+  if (!decided.has(key)) decided.set(key, decide());
+  return decided.get(key)!;
+}
+
 export function createAppHelpers(deps: AppDeps, app: App) {
   const adminBase = deps.publicWebUrl?.replace(/\/$/, "");
   const adminLink = (sessionId: string): string | undefined =>
@@ -122,20 +127,28 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return { ...result, sessionId, ...(adminUrl ? { adminUrl } : {}) };
   }
 
-  async function approvalCurrentForSession(session: Session, record: PendingApprovalRecord): Promise<boolean> {
+  async function approvalCurrentForSession(
+    session: Session,
+    record: PendingApprovalRecord,
+    decided = new Map<string, Promise<boolean>>(),
+  ): Promise<boolean> {
     if (!actorAssertionActive(deps.identity, record.request?.actor)) return false;
     const parsed = parseScopeId(session.scopeId);
     if (parsed.kind !== "group" || !deps.managedGroups.recognizes(parsed.ref)) return true;
-    return authorizesCapabilityScope({
-      actorId: record.request!.actor.externalId,
-      scopeId: session.scopeId,
-      scopeVersion: record.request?.scopeVersion,
-    });
+    const actorId = record.request!.actor.externalId;
+    const scopeVersion = record.request?.scopeVersion;
+    return once(decided, `${actorId} ${session.scopeId} ${scopeVersion}`, () =>
+      authorizesCapabilityScope({ actorId, scopeId: session.scopeId, scopeVersion }),
+    );
   }
 
-  async function approvalRecordIsCurrent(record: PendingApprovalRecord, knownSession?: Session): Promise<boolean> {
+  async function approvalRecordIsCurrent(
+    record: PendingApprovalRecord,
+    knownSession?: Session,
+    decided?: Map<string, Promise<boolean>>,
+  ): Promise<boolean> {
     const session = knownSession ?? (await deps.sessions.get(record.sessionId));
-    return !!session && approvalCurrentForSession(session, record);
+    return !!session && approvalCurrentForSession(session, record, decided);
   }
 
   async function approvalsVisibleToViewer<T extends { record: PendingApprovalRecord }>(
@@ -260,19 +273,34 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return principalCanAccessCurrentScope(actor.id, scopeId(kind, ref));
   }
 
-  async function viewerMayUseRun(run: Run, viewer: string): Promise<boolean> {
-    const conversation = run.request.conversation;
-    if (conversation.kind === "dm") return samePerson(run.request.actor.id, viewer);
-    if (!conversation.channelRef) return false;
-    const scope = scopeId(conversation.kind, conversation.channelRef);
+  async function viewerMayUseRoom(
+    kind: "channel" | "group",
+    ref: string,
+    scopeVersion: string | undefined,
+    viewer: string,
+  ): Promise<boolean> {
+    const scope = scopeId(kind, ref);
     if (await principalIsCurrentSharedScopeMember(viewer, scope)) {
-      if (conversation.kind !== "group" || !deps.managedGroups.recognizes(conversation.channelRef)) return true;
-      return run.request.scopeVersion === (await deps.managedGroups.version(conversation.channelRef));
+      if (kind !== "group" || !deps.managedGroups.recognizes(ref)) return true;
+      return scopeVersion === (await deps.managedGroups.version(ref));
     }
-    if (conversation.kind !== "channel") return false;
-    const isPublic = (await deps.directory.channelPrivacy?.(conversation.channelRef).catch(() => undefined)) === false;
+    if (kind !== "channel") return false;
+    const isPublic = (await deps.directory.channelPrivacy?.(ref).catch(() => undefined)) === false;
     const active = deps.identity.isInternal(deps.identity.classify(viewer));
     return isPublic && active && principalCanReadScope(viewer, scope);
+  }
+
+  async function viewerMayUseRun(
+    run: Run,
+    viewer: string,
+    decided = new Map<string, Promise<boolean>>(),
+  ): Promise<boolean> {
+    const { kind, channelRef } = run.request.conversation;
+    if (kind === "dm") return samePerson(run.request.actor.id, viewer);
+    if (!channelRef) return false;
+    return once(decided, `${kind} ${channelRef} ${run.request.scopeVersion}`, () =>
+      viewerMayUseRoom(kind, channelRef, run.request.scopeVersion, viewer),
+    );
   }
 
   async function memberViews(ids: readonly string[]) {
@@ -759,9 +787,9 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     if (kind !== "channel" && kind !== "group") return false;
     const subagent = isSubagentThreadRef(session.threadRef);
     const key = subagent ? `subagent ${scope}` : scope;
-    if (!sharedAccess.has(key))
-      sharedAccess.set(key, subagent ? principalCanWriteScope(actor.id, scope) : mayUseSharedScope(kind, ref, actor));
-    return sharedAccess.get(key)!;
+    return once(sharedAccess, key, () =>
+      subagent ? principalCanWriteScope(actor.id, scope) : mayUseSharedScope(kind, ref, actor),
+    );
   }
 
   async function canContinueOnWeb(

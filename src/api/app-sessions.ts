@@ -374,12 +374,13 @@ export function createSessionMethods(
     const approvals = approvalIds.length
       ? await deps.approvals?.selectEntries({ where: { field: "sessionId", anyOfFold: approvalIds } })
       : [];
+    const current = new Map<string, Promise<boolean>>();
     for (const [, record] of approvals ?? []) {
       const session = visibleById.get(record.sessionId);
       if (
         session
-          ? await approvalRecordIsCurrent(record, session)
-          : descendantIds.has(record.sessionId) && (await approvalRecordIsCurrent(record))
+          ? await approvalRecordIsCurrent(record, session, current)
+          : descendantIds.has(record.sessionId) && (await approvalRecordIsCurrent(record, undefined, current))
       )
         approvalRows.push(record);
     }

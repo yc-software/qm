@@ -844,7 +844,8 @@ export function createTurnMethods(
     async activeRunForThread(threadRef, viewer) {
       const inFlight = await deps.runs.inFlightForThread(threadRef);
       const visible: typeof inFlight = [];
-      for (const run of inFlight) if (!viewer || (await viewerMayUseRun(run, viewer))) visible.push(run);
+      const decided = new Map<string, Promise<boolean>>();
+      for (const run of inFlight) if (!viewer || (await viewerMayUseRun(run, viewer, decided))) visible.push(run);
       const live = visible[0];
       if (!live) return null;
       const queued = visible

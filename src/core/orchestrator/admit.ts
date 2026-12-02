@@ -119,6 +119,7 @@ export async function admitSharedChat(
 }
 
 export async function sharedChatInput(
+  tenant: Tenant,
   deps: OrchestratorDeps,
   input: OrchestratorInput,
   session: Session | null | undefined,
@@ -131,12 +132,13 @@ export async function sharedChatInput(
   ]);
   if (!members || !scopeVersion) return input;
   const audience = await rosterAudience(deps, members, input.actor);
-  return {
-    ...input,
-    conversation: { kind: "group", channelRef: ref, threadRef: ref, audience, publishMembers: audience },
+  const rehomed = {
+    conversation: { kind: "group" as const, channelRef: ref, threadRef: ref, audience, publishMembers: audience },
     sessionParticipantIds: members,
     scopeVersion,
   };
+  if (input.runId) await deps.runs?.rehome(tenant, input.runId, rehomed);
+  return { ...input, ...rehomed };
 }
 
 export async function admitAudienceAndBudget(
