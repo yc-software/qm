@@ -144,7 +144,7 @@ test("an app you can only view, or one opened without pinned apps, has no chat",
 });
 
 test("the bar over a pinned app you manage opens its chat, renames it and changes its icon", async () => {
-  const saved: { displayName?: string; icon?: { kind: string } } = {};
+  const saved: { name?: string; displayName?: string | undefined; icon?: { kind: string } } = {};
   const mine = () => ({ ...app("app-1", "demo", "write"), ...saved });
   const h = await harness({
     path: "/app/app-1",
@@ -181,9 +181,13 @@ test("the bar over a pinned app you manage opens its chat, renames it and change
     assert.ok(bar.querySelector(".project-icon"), "the bar shows the new icon too");
     assert.deepEqual([saved.displayName, saved.icon?.kind], ["Board", "emoji"]);
 
-    saved.displayName = "Renamed elsewhere";
+    Object.assign(saved, { name: "board", displayName: undefined });
     await h.refreshPins();
-    await until(() => bar.querySelector(".pinned-app-title")?.textContent?.trim() === "Renamed elsewhere");
+    await until(() => bar.querySelector(".pinned-app-title")?.textContent?.trim() === "board");
+    assert.ok(
+      bar.querySelector(".project-icon"),
+      "a change made elsewhere replaces the page's copy and keeps the icon",
+    );
   } finally {
     h.switchView("chats");
     await h.close();

@@ -247,17 +247,19 @@
   }
   .pinned-app-page.full-bleed > .pane-head > * {
     flex: none;
-    visibility: var(--pinned-bar-controls, hidden);
+    opacity: var(--pinned-bar-open, 0);
+    pointer-events: var(--pinned-bar-pointer, none);
   }
   .pinned-app-page.full-bleed:hover > .pane-head {
     opacity: 1;
   }
-  .pinned-app-page.full-bleed > .pane-head:is(:hover, :focus, :has(:focus-visible), .held) {
+  .pinned-app-page.full-bleed > .pane-head:is(:hover, :has(:focus-visible), .held) {
     max-width: calc(100% - 28px);
     max-height: none;
     background-image: none;
     opacity: 1;
-    --pinned-bar-controls: visible;
+    --pinned-bar-open: 1;
+    --pinned-bar-pointer: auto;
   }
   .full-bleed .pinned-app-identity {
     flex-direction: row-reverse;

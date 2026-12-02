@@ -6,7 +6,7 @@ import { appState, replacePanePreservingFocus, switchView } from "./shell";
 import { icon } from "./icons";
 import { tip } from "./tooltip";
 import { renameField, waveLoader } from "./ui";
-import { errMessage, swallowAs } from "../../chassis/src/errors";
+import { errMessage, swallow, swallowAs } from "../../chassis/src/errors";
 import { openAppById, saveAppSetting } from "./apps-page";
 import { appTitle, type AppView } from "./app-view";
 import { appChat, appChatButton, toggleAppChat } from "./app-chat";
@@ -181,9 +181,10 @@ function confirmUpdate(): void {
 
 const owns = (app: FramedApp | null): boolean => app?.permission === "write";
 
-function follow(saved: AppView | undefined): void {
+function follow(saved: FramedApp | undefined): void {
   if (!saved || page.app?.id !== saved.id) return;
-  page.app = { ...page.app, displayName: saved.displayName, icon: saved.icon };
+  const { permission, webUrl } = page.app;
+  page.app = { ...(permission ? { permission } : {}), ...(webUrl ? { webUrl } : {}), ...saved };
   page.title = appTitle(page.app);
 }
 
@@ -192,6 +193,7 @@ async function saveApp(app: FramedApp, setting: string, body: object, failed: st
     follow(await saveAppSetting(app.id, setting, body));
     return null;
   } catch (cause) {
+    swallow(`save app ${setting}`, cause);
     return errMessage(cause, failed);
   }
 }
@@ -281,7 +283,6 @@ function headTpl(app: FramedApp | null, framed: boolean, chats: boolean): Templa
   return html`<div
     class="pane-head ${page.resetting || page.pickingIcon ? "held" : ""}"
     role=${framed ? "toolbar" : nothing}
-    tabindex=${framed ? "0" : nothing}
     aria-label=${framed ? "App controls" : nothing}
   >
     ${identityTpl(app)}
