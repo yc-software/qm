@@ -66,8 +66,7 @@ import {
 } from "./model-options";
 import { modelSupportsFastMode } from "./pi-models";
 import type { ComposerSurface, ConvCtx, SteeringRun } from "./conv-types";
-import { bumpSessionActivity, dropPendingSession, openSession, refreshSessions, renderList } from "./sessions";
-import { allConversations } from "./conversations";
+import { bumpSessionActivity, dropPendingSession, refreshSessions, renderList } from "./sessions";
 import { appState, can, freshThreadRef } from "./shell-state";
 import { closeSessionSurfaces } from "./split";
 import { base64ToBytes, base64ToText, bytesToBase64, insertIntoDraft, pasteChipLabel } from "./paste-text";
@@ -92,6 +91,7 @@ import {
 import { createModelPicker } from "./model-picker";
 import { createMentionAdds } from "./mention-add";
 import { addToChat, chatScope, peopleNames, type ChatMember } from "./members";
+import { sendInStartedChat } from "./new-chat";
 import { nextPromptSuggestion } from "./next-prompt";
 
 export type ComposerMenu = "effort" | "model" | "settings" | "loadout";
@@ -1848,13 +1848,8 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     mentionAdds.forget();
     if (!started) return sendPromptNow(agent, flipSteer, fromKey);
     clearActiveDraft();
-    saveDraft(started.threadRef, draft);
     void refreshSessions();
-    await openSession(started);
-    const moved = allConversations().find((conv) => conv.state.threadRef === started.threadRef);
-    if (!moved) return;
-    moved.composer.state.attachments = attachments;
-    await moved.composer.submit();
+    await sendInStartedChat(started, draft, attachments);
   }
 
   function submission(): ComposerSubmission {

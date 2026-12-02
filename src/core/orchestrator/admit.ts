@@ -1,7 +1,7 @@
 import type { AuditEvent } from "../../audit/audit-log.ts";
 import { orgId } from "../../config.ts";
 import { createSpendLimits, spendLimitRefusal } from "../../ratelimit/spend-limits.ts";
-import { createCanWriteScope, rosterAdmits } from "../../resolution/scope-membership.ts";
+import { createCanWriteScope, rosterAdmits, rosterAudience } from "../../resolution/scope-membership.ts";
 import { withAmbientWakes } from "../../resolution/ambient-wake.ts";
 import { isSubagentThreadRef } from "../../sessions/session-syscalls.ts";
 import { sharedChatState } from "../../sessions/shared-chat.ts";
@@ -11,6 +11,8 @@ import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 import type { Tenant } from "../../tenants/context.ts";
 
 export class ProjectRosterChanged extends Error {}
+
+export const AWAITS_OTHERS_APPROVAL = "This conversation is waiting for someone else to resolve a pending approval.";
 
 type SpendLimitStatus = Awaited<ReturnType<ReturnType<typeof createSpendLimits>["status"]>>;
 type Actor = OrchestratorInput["actor"];
@@ -104,11 +106,36 @@ export async function admitSharedChat(
   const state = session && sharedChatState(session);
   if (!state) return undefined;
   if (conversation.kind !== "group") return state === "open" ? rosterChanged(session.id) : undefined;
-  if (state === "open" || (await deps.sharedChats?.open(tenant, session.id, runId))) return undefined;
+  const hold = state === "open" ? state : await deps.sharedChats?.open(tenant, session.id, runId);
+  if (hold === "open") return undefined;
   return {
     status: "refused",
     sessionId: session.id,
-    reason: "QM hasn't finished earlier work in this chat yet. Send that again once it has.",
+    reason:
+      hold === "approval"
+        ? AWAITS_OTHERS_APPROVAL
+        : "QM hasn't finished earlier work in this chat yet. Send that again once it has.",
+  };
+}
+
+export async function sharedChatInput(
+  deps: OrchestratorDeps,
+  input: OrchestratorInput,
+  session: Session | null | undefined,
+): Promise<OrchestratorInput> {
+  if (input.conversation.kind !== "dm" || !session || sharedChatState(session) !== "open") return input;
+  const ref = session.threadRef;
+  const [members, scopeVersion] = await Promise.all([
+    deps.managedGroups?.members(ref),
+    deps.managedGroups?.version(ref),
+  ]);
+  if (!members || !scopeVersion) return input;
+  const audience = await rosterAudience(deps, members, input.actor);
+  return {
+    ...input,
+    conversation: { kind: "group", channelRef: ref, threadRef: ref, audience, publishMembers: audience },
+    sessionParticipantIds: members,
+    scopeVersion,
   };
 }
 

@@ -25,10 +25,21 @@ export function sharedChatState(session: Pick<Session, "type" | "scopeId" | "thr
   return parseScopeId(session.scopeId).kind === "personal" ? "pending" : null;
 }
 
+export function isSharedChatScope(scope: ScopeId): boolean {
+  const { kind, ref } = parseScopeId(scope);
+  return kind === "group" && isWebThread(ref);
+}
+
+export function inSharedChat(session: Pick<Session, "type" | "scopeId">): boolean {
+  return (
+    isSharedChatScope(session.scopeId) ||
+    (session.type === "group" && parseScopeId(session.scopeId).kind === "personal")
+  );
+}
+
 export function sharedScopeOf(session: Pick<Session, "type" | "scopeId" | "threadRef">): ScopeId | undefined {
   if (sharedChatState(session)) return sharedChatScope(session.threadRef);
-  const { kind, ref } = parseScopeId(session.scopeId);
-  return kind === "group" && isWebThread(ref) ? session.scopeId : undefined;
+  return isSharedChatScope(session.scopeId) ? session.scopeId : undefined;
 }
 
 export function managedGroupsOf(...directories: ManagedGroups[]): ManagedGroups {
@@ -104,7 +115,7 @@ export function createSharedChats(deps: SharedChatDeps) {
       rosterLock(ref, async () => (expected && (await version(ref)) === expected ? fn() : undefined)),
   };
 
-  async function settled(tree: readonly Session[], admittedRunId?: string): Promise<boolean> {
+  async function held(tree: readonly Session[], admittedRunId?: string): Promise<"work" | "approval" | undefined> {
     const root = tree[0]!;
     const [ahead, work, awaiting] = await Promise.all([
       admittedRunId ? [] : deps.runs.inFlightForThread(root.threadRef),
@@ -114,23 +125,29 @@ export function createSharedChats(deps: SharedChatDeps) {
     const privateRun = ahead.some(
       (run) => conversationScope(run.request.conversation, run.request.actor.id) !== sharedChatScope(root.threadRef),
     );
-    return !privateRun && !worksBeyondRuns(work) && !awaiting.size;
+    if (privateRun || worksBeyondRuns(work)) return "work";
+    return awaiting.size ? "approval" : undefined;
   }
 
   return {
     directory,
     rosterLock,
-    async open(tenant: Tenant, sessionId: string, admittedRunId?: string): Promise<boolean> {
+    async open(
+      tenant: Tenant,
+      sessionId: string,
+      admittedRunId?: string,
+    ): Promise<"open" | "private" | "work" | "approval"> {
       const chat = await deps.sessions.get(sessionId);
-      if (!chat) return false;
+      if (!chat) return "private";
       return rosterLock(chat.threadRef, () => deps.advisoryLock.withLock("session-tree-admission", moved));
-      async function moved(): Promise<boolean> {
+      async function moved(): Promise<"open" | "private" | "work" | "approval"> {
         const root = await deps.sessions.get(sessionId);
         const state = root && sharedChatState(root);
-        if (state !== "pending") return state === "open";
+        if (state !== "pending") return state ?? "private";
         const below = (await deps.sessions.descendantsOf([root!.id])).map((descendant) => descendant.id);
         const tree = [root!, ...(below.length ? await deps.sessions.getMany({ ids: below, threadRefs: [] }) : [])];
-        if (!(await settled(tree, admittedRunId))) return false;
+        const hold = await held(tree, admittedRunId);
+        if (hold) return hold;
         const ref = root!.threadRef;
         const ids = (await members(ref)) ?? [];
         const audience = ids.flatMap((id) => deps.member(id) ?? []);
@@ -147,7 +164,7 @@ export function createSharedChats(deps: SharedChatDeps) {
             ),
           ),
         );
-        return true;
+        return "open";
       }
     },
   };

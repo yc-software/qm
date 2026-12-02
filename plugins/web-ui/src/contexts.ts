@@ -1,6 +1,6 @@
 import { reportHandledError } from "./browser-errors";
 import { previewFile } from "./file-open.ts";
-import { peopleResults, searchInternalPeople, type DirectoryMatch } from "./people-results";
+import { memberRowTpl, peopleResults, searchInternalPeople, type DirectoryMatch } from "./people-results";
 import { html, nothing, render, type TemplateResult } from "lit";
 import {
   ArrowLeft,
@@ -29,7 +29,7 @@ import {
 } from "./core-bridge";
 import { UI_BASE } from "./deep-link";
 import { errMessage, swallowAs } from "../../chassis/src/errors";
-import { actionSnippet, avatarTpl, fieldSelect, formatBytes, menuSelect, relTime } from "./ui";
+import { actionSnippet, fieldSelect, formatBytes, menuSelect, relTime } from "./ui";
 import { chatSurfaceMark } from "./surface-mark";
 import { icon } from "./icons";
 import { appState, renderSidebarTop, replacePanePreservingFocus, switchView, syncUrlFromState } from "./shell";
@@ -739,37 +739,30 @@ function projectMembersSection(context: CoreContext): TemplateResult {
       </div>
       <div class="project-member-list">
         ${projectPeople(context).map((principalId) => {
-          const label = memberLabel(context, principalId);
           const member = project.members.find((m) => m.principalId === principalId);
+          const displayName = member?.displayName || principalId;
           const viaChannel = Boolean(member?.viaChannel);
-          return html`
-            <div class="project-member-row">
-              ${avatarTpl({ key: principalId, name: label, avatarUrl: member?.avatarUrl })}
-              <span class="project-member-name" dir="auto">${label}</span>
-              ${principalId === project.ownerId ? html`<span class="badge">Owner</span>` : nothing}
-              ${
-                viaChannel && project.slackChannel
-                  ? html`<span class="badge" ${tip("Joined via the linked Slack channel")}
-                      ><bdi>#${project.slackChannel.channelName}</bdi></span
-                    >`
-                  : nothing
-              }
-              ${
-                isProjectOwner(context) && principalId !== project.ownerId && !viaChannel
-                  ? html`<button
-                      class="project-icon-button danger"
-                      type="button"
-                      aria-label=${`Remove ${label}`}
-                      ${tip(`Remove ${label}`)}
-                      ?disabled=${contextsState.memberSearching || contextsState.memberBusy}
-                      @click=${() => void removeProjectMember(context, principalId)}
-                    >
-                      ${icon(X, 15)}
-                    </button>`
-                  : nothing
-              }
-            </div>
-          `;
+          return memberRowTpl({
+            principalId,
+            displayName,
+            avatarUrl: member?.avatarUrl,
+            self: principalId === appState.me?.user,
+            owner: principalId === project.ownerId,
+            badge:
+              viaChannel && project.slackChannel
+                ? html`<span class="badge" ${tip("Joined via the linked Slack channel")}
+                    ><bdi>#${project.slackChannel.channelName}</bdi></span
+                  >`
+                : nothing,
+            remove:
+              isProjectOwner(context) && principalId !== project.ownerId && !viaChannel
+                ? {
+                    label: `Remove ${displayName}`,
+                    disabled: contextsState.memberSearching || contextsState.memberBusy,
+                    run: () => void removeProjectMember(context, principalId),
+                  }
+                : undefined,
+          });
         })}
       </div>
       ${pickerOpen ? memberPicker(context) : nothing}

@@ -283,6 +283,20 @@ export function rosterAdmits(roster: readonly string[], principalId: string, sco
   return actsAsScope(principalId, scope) || roster.includes(principalId);
 }
 
+export async function rosterAudience(
+  deps: { identity: { classify(principalId: string): Principal }; directory: Pick<DirectoryStore, "getMany"> },
+  memberIds: readonly string[],
+  actor: Principal,
+): Promise<Principal[]> {
+  const known = await deps.directory.getMany(memberIds.filter((memberId) => memberId !== actor.id));
+  return memberIds.map((memberId) => {
+    if (memberId === actor.id) return actor;
+    const principal = deps.identity.classify(memberId);
+    const displayName = known.get(memberId)?.displayName;
+    return displayName ? { ...principal, displayName } : principal;
+  });
+}
+
 type ScopeMembershipSources = Omit<ScopeMembershipDeps, "directory" | "managedGroups" | "personas" | "teams"> & {
   directory: Pick<DirectoryStore, "getMany" | "channelMemberships" | "groupMemberships">;
   managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "members"> & {

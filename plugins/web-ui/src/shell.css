@@ -1689,9 +1689,6 @@ a.chat-row-open {
 .members-add-row .project-member-name {
   font-weight: 600;
 }
-.members-you {
-  color: var(--muted-foreground);
-}
 .members-picked {
   display: flex;
   flex-wrap: wrap;

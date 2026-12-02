@@ -137,7 +137,8 @@ export function createParticipantMethods(
       const session = await deps.sessions.getByThread(threadRef);
       const state = session && sharedChatState(session);
       if (!state) return false;
-      return state === "open" || !ownsWebThread(threadRef, principalId) || deps.sharedChats.open(tenant, session.id);
+      if (state === "open" || !ownsWebThread(threadRef, principalId)) return true;
+      return (await deps.sharedChats.open(tenant, session.id)) === "open";
     },
   };
 }

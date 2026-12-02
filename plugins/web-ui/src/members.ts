@@ -3,11 +3,13 @@ import { live } from "lit/directives/live.js";
 import { Search, UserPlus, X } from "lucide";
 import { reportHandledError } from "./browser-errors";
 import { api, ApiError, type CoreSession } from "./core-bridge";
-import { contextsState, ensureContexts } from "./contexts";
+import { contextsState, ensureContexts, scopeTitle } from "./contexts";
 import { errMessage } from "../../chassis/src/errors";
 import { restoreDialogFocus } from "./dialog-focus";
 import { icon } from "./icons";
-import { peopleResults, peopleSearch, searchInternalPeople, type DirectoryMatch } from "./people-results";
+import { groupAvatarStackTpl } from "./group-avatars";
+import { startPrivateChat } from "./new-chat";
+import { memberRowTpl, peopleResults, peopleSearch, searchInternalPeople, type DirectoryMatch } from "./people-results";
 import { appState } from "./shell-state";
 import { tip } from "./tooltip";
 import { avatarTpl } from "./ui";
@@ -92,10 +94,7 @@ export async function addToChat(sessionId: string | null, people: readonly ChatM
     await addChatMembers(sessionId, people);
     return null;
   }
-  const { session } = await api<{ session: CoreSession }>("/api/sessions", {
-    method: "POST",
-    body: JSON.stringify({ scopeId: appState.me?.personalScope }),
-  });
+  const session = await startPrivateChat();
   await addChatMembers(session.id, people);
   return session;
 }
@@ -144,9 +143,14 @@ export function chatRoom(scopeId: string | null, sessionId: string | null): Chat
     contextsRequested = true;
     void ensureContexts().then(() => changed());
   }
-  const fixed = { canAdd: false, canRemove: false, name: context?.name };
-  if (context?.project)
-    return { ...fixed, members: context.project.members, note: "Everyone here can see and join this project's chats." };
+  const fixed = { canAdd: false, canRemove: false, name: context && scopeTitle(context.scopeId, context.name) };
+  const project = context?.project;
+  if (project)
+    return {
+      ...fixed,
+      members: project.members.map((member) => ({ ...member, owner: member.principalId === project.ownerId })),
+      note: "Everyone here can see and join this project's chats.",
+    };
   const self = { principalId: me.user, displayName: me.displayName || me.user };
   if (context?.groupMembers?.length)
     return { ...fixed, members: [self, ...context.groupMembers], note: "Members of this Slack conversation." };
@@ -172,11 +176,7 @@ export function membersButtonTpl(scopeId: string | null, chat: Chat): TemplateRe
     ${tip(action)}
     @click=${() => openMembersDialog(scopeId, chat)}
   >
-    <span class="group-avatar-stack">
-      ${room.members
-        .slice(0, 3)
-        .map((m) => avatarTpl({ key: m.principalId, name: m.displayName, avatarUrl: m.avatarUrl }))}
-    </span>
+    ${groupAvatarStackTpl(room.members.slice(0, 3))}
     <span class="members-count">${count}</span>
     ${count === 1 && room.canAdd ? icon(UserPlus, 15) : nothing}
   </button>`;
@@ -340,33 +340,28 @@ function openMembersDialog(scopeId: string | null, chat: Chat): void {
                 </button>`
               : nothing
           }
-          ${room.members.map(
-            (m) =>
-              html`<div class="project-member-row">
-                ${avatarTpl({ key: m.principalId, name: m.displayName, avatarUrl: m.avatarUrl })}
-                <span class="project-member-name" dir="auto"
-                  >${m.displayName}${m.principalId === me ? html` <span class="members-you">(you)</span>` : nothing}</span
-                >
-                ${m.owner ? html`<span class="badge">Owner</span>` : nothing}
-                ${
-                  sessionId && removable(m)
-                    ? html`<button
-                        class="btn"
-                        type="button"
-                        aria-label=${m.principalId === me ? "Leave this chat" : `Remove ${m.displayName}`}
-                        ?disabled=${busy}
-                        @click=${() =>
-                          void change(
-                            () => removeChatMember(sessionId, m.principalId),
-                            `Couldn't remove ${m.displayName}.`,
-                          )}
-                      >
-                        ${m.principalId === me ? "Leave" : "Remove"}
-                      </button>`
-                    : nothing
-                }
-              </div>`,
-          )}
+          ${room.members.map((m) => {
+            const leaving = m.principalId === me;
+            const label = leaving ? "Leave this chat" : `Remove ${m.displayName}`;
+            return memberRowTpl({
+              ...m,
+              self: leaving,
+              remove:
+                sessionId && removable(m)
+                  ? {
+                      label,
+                      disabled: busy,
+                      run: () => {
+                        if (!window.confirm(leaving ? "Leave this chat?" : `${label} from this chat?`)) return;
+                        void change(
+                          () => removeChatMember(sessionId, m.principalId),
+                          `Couldn't remove ${m.displayName}.`,
+                        );
+                      },
+                    }
+                  : undefined,
+            });
+          })}
         </div>
         ${error ? html`<div class="project-member-status error" aria-live="polite">${error}</div>` : nothing}
       `,

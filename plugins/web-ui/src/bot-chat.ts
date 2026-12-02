@@ -1,18 +1,10 @@
 import { rememberThreadPick } from "./composer";
-import { ensureContexts, personalScopeId } from "./contexts";
-import { allConversations } from "./conversations";
 import { api, type CoreSession } from "./core-bridge";
-import { saveDraft } from "./drafts";
-import { openSession, replacePendingSession } from "./sessions";
+import { openStartedChat, sendInStartedChat, startPrivateChat } from "./new-chat";
 import { appState } from "./shell-state";
 
 async function startPersonaChat(personaId: string): Promise<CoreSession> {
-  await ensureContexts();
-  const scopeId = personalScopeId() ?? appState.me?.personalScope ?? "";
-  const { session } = await api<{ session: CoreSession }>("/api/sessions", {
-    method: "POST",
-    body: JSON.stringify({ scopeId }),
-  });
+  const session = await startPrivateChat();
   const { persona } = await api<{ persona: { sessionModelId?: string } | null }>(
     `/api/sessions/${encodeURIComponent(session.id)}/persona`,
     { method: "PUT", body: JSON.stringify({ personaId }) },
@@ -23,19 +15,12 @@ async function startPersonaChat(personaId: string): Promise<CoreSession> {
 
 export async function openPersonaChat(personaId: string, draft = ""): Promise<CoreSession> {
   const session = await startPersonaChat(personaId);
-  if (draft) saveDraft(session.threadRef, draft);
-  replacePendingSession(session.threadRef, session);
-  await openSession(session);
+  await openStartedChat(session, draft);
   return session;
 }
 
 export const composeKey = (personaId: string): string => `bot-compose:${appState.me?.user ?? "anon"}:${personaId}`;
 
 export async function sendToNewChat(personaId: string, text: string): Promise<void> {
-  const session = await openPersonaChat(personaId, text);
-  const conversation = allConversations().find((conv) => conv.state.threadRef === session.threadRef);
-  const agent = conversation?.state.agent;
-  if (!conversation || !agent) return;
-  await conversation.composer.refreshRuntimeSelection(conversation.state.scopeId, agent);
-  if (conversation.state.threadRef === session.threadRef) void conversation.composer.submit();
+  await sendInStartedChat(await startPersonaChat(personaId), text);
 }

@@ -92,7 +92,7 @@ import { turnDeliveryProvenance } from "../delivery/delivery-store.ts";
 import type { DirectoryStore, DirectoryMember } from "../directory/directory-store.ts";
 import { resolveEnvironmentId } from "../environments/environment-store.ts";
 import type { SessionWriter } from "../sessions/session-store.ts";
-import { contextSummary, sessionOrigin } from "../sessions/session-store.ts";
+import { contextSummary, isWebThread, sessionOrigin } from "../sessions/session-store.ts";
 import {
   recordPromptBody,
   type PromptSnapshot,
@@ -214,6 +214,7 @@ import { mintTurnCapabilities } from "./orchestrator/capability-tokens.ts";
 import {
   admitAudienceAndBudget,
   admitSharedChat,
+  sharedChatInput,
   admitSubagentSession,
   checkSpendLimit,
   createManagedRoster,
@@ -532,6 +533,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const swarmEntryProvenance = input.swarm ? { origin: "automation", swarm: input.swarm } : {};
       await deps.refreshModels?.();
       input = await scopeTeamsToTurn(tenant, input, deps, external);
+      const webSession = isWebThread(input.conversation.threadRef)
+        ? await deps.sessions.getByThread(input.conversation.threadRef)
+        : undefined;
+      input = await sharedChatInput(deps, input, webSession);
       const { actor, conversation } = input;
       const automatedTurn = input.origin.kind === "automation";
       const ambientTurn = input.origin.kind === "ambient";
@@ -568,7 +573,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       }
       const { delegatedSession, refusal: subagentRefusal } = await admitSubagentSession(deps, conversation, actor);
       if (subagentRefusal) return subagentRefusal;
-      const storedSession = delegatedSession ?? (await deps.sessions.getByThread(conversation.threadRef));
+      const storedSession =
+        delegatedSession ??
+        (webSession === undefined ? await deps.sessions.getByThread(conversation.threadRef) : webSession);
       const botRequest = input.botActor;
       if (doesBotWork(delegatedSession, input) || (await forkOfBotWork(tenant, storedSession, deps)))
         input = { ...input, botActor: true };
@@ -687,7 +694,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             .filter((principalId) => !desired.has(principalId))
             .map((principalId) => deps.sessions.removeParticipant(sessionId, principalId)),
         );
-        await Promise.all(participantIds.map((principalId) => deps.sessions.addParticipant(sessionId, principalId)));
+        await Promise.all(
+          participantIds
+            .filter((principalId) => !existing.includes(principalId))
+            .map((principalId) => deps.sessions.addParticipant(sessionId, principalId)),
+        );
       };
       const securityPolicy = resolution.securityPolicy;
       const enforceScreen = securityPolicy.screening === "enforce";

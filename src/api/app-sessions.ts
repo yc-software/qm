@@ -8,7 +8,7 @@ import { notifyAppShared } from "../deploy/share-notice.ts";
 import { appShareScope } from "../deploy/email-access.ts";
 import { DeployAccessError } from "../deploy/deploy-service.ts";
 import { isSubagentThreadRef, workingSessionThreadRefs } from "../sessions/session-syscalls.ts";
-import { sharedChatState } from "../sessions/shared-chat.ts";
+import { inSharedChat, isSharedChatScope } from "../sessions/shared-chat.ts";
 import { sessionVisibleTo } from "../sessions/session-rows.ts";
 import type { ParticipantPageQuery, ToolStep } from "../sessions/session-store.ts";
 import type { Grant, PendingApprovalRecord, ScopeId, Session } from "../types.ts";
@@ -1305,7 +1305,7 @@ export function createSessionMethods(
         )
           throw new SideChatAnchorError();
         const threadRef = `web:${principalId}:${randomUUID()}`;
-        const own = sharedChatState(source) !== null;
+        const own = inSharedChat(source);
         const forked = await deps.sessions.getOrCreateByThread(
           threadRef,
           own ? "dm" : source.type,
@@ -1355,7 +1355,7 @@ export function createSessionMethods(
     },
 
     async spawnSession(principalId, opts) {
-      const scope = opts.scopeId;
+      const scope = isSharedChatScope(opts.scopeId) ? scopeId("personal", principalId) : opts.scopeId;
       const parsed = parseScopeId(scope);
       const create = async (projectMembers?: readonly string[], channelName?: string) => {
         const threadRef = `web:${principalId}:${randomUUID()}`;

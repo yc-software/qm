@@ -70,7 +70,10 @@ test("adding a colleague turns a private chat into a group chat in place, after 
   assert.match(JSON.stringify(request.messages), /SOLO_TOPIC/);
   assert.equal((await say("owner", shared, "and the owner again")).status, "ok");
   assert.equal((await say("outsider", shared, "let me in")).status, "refused");
-  assert.equal((await say("owner", solo, "a stale private send")).status, "refused");
+  const second = { ...shared, threadRef: "web:member:0b6d2f4a-8c1e-4f73-a5d9-3e7c1b2a9f60" };
+  assert.equal((await say("member", second, "a second chat in this one's scope")).status, "refused");
+  assert.equal((await say("owner", solo, "a send built before the switch")).status, "ok");
+  assert.equal((await built.sessions.listLlmRequests(session.id)).at(-1)!.scopeLabel, sharedChatScope(threadRef));
   const fork = await built.app.forkSession(session.id, "member");
   assert.deepEqual([fork?.session.type, fork?.session.scopeId], ["dm", personalScope("member")]);
 
@@ -115,15 +118,52 @@ test("a colleague added while the agent replies reads at once and their message 
     assert.deepEqual([queued.status, queued.steered], ["queued", undefined]);
     assert.notEqual(queued.runId, (await built.runs.activeForThread(threadRef))?.id);
     const next = await say("member", shared, "and one more thing", true);
-    const stale = await say("owner", solo, "a private follow-up", true);
+    const earlier = await say("owner", solo, "a follow-up queued before the switch", true);
 
     resume();
     assert.equal((await replying).status, "ok");
-    for (const run of [queued, next]) assert.equal((await built.runs.waitFor(run.runId!)).result?.status, "ok");
+    for (const run of [queued, next, earlier])
+      assert.equal((await built.runs.waitFor(run.runId!)).result?.status, "ok");
     assert.equal((await current()).scopeId, sharedChatScope(threadRef));
-    assert.equal((await built.runs.waitFor(stale.runId!)).result?.status, "refused");
+    assert.equal((await built.sessions.listLlmRequests(session.id)).at(-1)!.scopeLabel, sharedChatScope(threadRef));
   } finally {
     resume();
     built.sessions.recordLlmRequest = record;
   }
+});
+
+test("a subagent's pending approval holds the switch, and sessions started from a shared chat are private", async () => {
+  const { built, say, session, current } = await chatWith("shared-chat-held-");
+  const child = await built.sessions.getOrCreateByThread(
+    "subagent:held",
+    "group",
+    personalScope("owner"),
+    undefined,
+    "web",
+  );
+  await built.sessions.setParentSession(child.id, session.id);
+  await built.sessions.addParticipant(child.id, "owner");
+  const request = { surface: "web", actor: { externalId: "owner" }, conversation: solo, text: "run it" };
+  await built.approvals.put("HELD", { sessionId: child.id, command: "echo hi", createdAt: Date.now(), request });
+  assert.equal(
+    (await built.app.addSessionParticipants(tenant, session.id, "owner", ["member"], ["member"])).status,
+    "ok",
+  );
+  assert.equal(sharedChatState(await current()), "pending");
+  assert.deepEqual(
+    await say("member", shared, "hello?").then((turn) => [turn.status, "reason" in turn && turn.reason]),
+    ["refused", "This conversation is waiting for someone else to resolve a pending approval."],
+  );
+  const early = await built.app.forkSession(child.id, "owner");
+  assert.deepEqual([early?.session.type, early?.session.scopeId], ["dm", personalScope("owner")]);
+
+  await built.approvals.delete("HELD");
+  assert.equal((await say("member", shared, "hello again")).status, "ok");
+  assert.equal((await built.sessions.get(child.id))!.scopeId, sharedChatScope(threadRef));
+  const fork = await built.app.forkSession(child.id, "owner");
+  const spawned = await built.app.spawnSession("member", { scopeId: sharedChatScope(threadRef) });
+  assert.deepEqual(
+    [fork?.session.type, fork?.session.scopeId, spawned?.session.type, spawned?.session.scopeId],
+    ["dm", personalScope("owner"), "dm", personalScope("member")],
+  );
 });

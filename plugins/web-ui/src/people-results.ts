@@ -1,8 +1,9 @@
 import { html, nothing, type TemplateResult } from "lit";
-import { Plus } from "lucide";
+import { Plus, X } from "lucide";
 import { api } from "./core-bridge.ts";
 import { avatarTpl } from "./ui.ts";
 import { icon } from "./icons.ts";
+import { tip } from "./tooltip.ts";
 
 export interface DirectoryMatch {
   principalId: string;
@@ -26,6 +27,36 @@ export function peopleResults(
           <span class="project-member-name" dir="auto">${person.displayName}</span>${icon(Plus, 15)}
         </button>`,
     )}
+  </div>`;
+}
+
+export function memberRowTpl(row: {
+  principalId: string;
+  displayName: string;
+  avatarUrl?: string;
+  self: boolean;
+  owner?: boolean;
+  badge?: TemplateResult | typeof nothing;
+  remove?: { label: string; disabled: boolean; run: () => void };
+}): TemplateResult {
+  return html`<div class="project-member-row">
+    ${avatarTpl({ key: row.principalId, name: row.displayName, avatarUrl: row.avatarUrl })}
+    <span class="project-member-name" dir="auto">${row.self ? "You" : row.displayName}</span>
+    ${row.owner ? html`<span class="badge">Owner</span>` : nothing} ${row.badge ?? nothing}
+    ${
+      row.remove
+        ? html`<button
+            class="project-icon-button danger"
+            type="button"
+            aria-label=${row.remove.label}
+            ${tip(row.remove.label)}
+            ?disabled=${row.remove.disabled}
+            @click=${row.remove.run}
+          >
+            ${icon(X, 15)}
+          </button>`
+        : nothing
+    }
   </div>`;
 }
 

@@ -1,6 +1,7 @@
 import { recordAuditInBinding, type AuditEvent } from "../audit/audit-log.ts";
 import { recordErrorInBinding, type ErrorEvent } from "../admin/error-log.ts";
 import { type Tenant, ambientTenant } from "../tenants/context.ts";
+import { AWAITS_OTHERS_APPROVAL } from "../core/orchestrator/admit.ts";
 import { executesOnApprove, visibleCall } from "../core/orchestrator/approvals.ts";
 import { replayableRequest } from "../core/orchestrator/turn-helpers.ts";
 import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
@@ -218,7 +219,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       return {
         status: "pending_approval",
         sessionId: session.id,
-        reason: "This conversation is waiting for someone else to resolve a pending approval.",
+        reason: AWAITS_OTHERS_APPROVAL,
       };
     }
     return {

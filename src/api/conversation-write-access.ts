@@ -2,10 +2,11 @@ import type { Principal, TurnRequest } from "../types.ts";
 import { isSystemActor, scopeId } from "../types.ts";
 import { orgId as orgIdOf } from "../config.ts";
 import { ownsWebThread } from "../directory/person.ts";
-import { rosterAdmits } from "../resolution/scope-membership.ts";
+import { rosterAdmits, rosterAudience } from "../resolution/scope-membership.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
-import { sharedChatScope, sharedChatState } from "../sessions/shared-chat.ts";
+import { isWebThread } from "../sessions/session-store.ts";
+import { isSharedChatScope, sharedChatScope, sharedChatState } from "../sessions/shared-chat.ts";
 import { isProjectGroupRef, projectIdFromGroupRef } from "../projects/project-store.ts";
 import type { AppDeps } from "./app-types.ts";
 import type { AppHelpers } from "./app-helpers.ts";
@@ -35,13 +36,7 @@ async function rosterAccess(deps: AppDeps, ref: string, actor: Principal): Promi
   );
   if (!roster || !rosterAdmits(memberIds, actor.id, scopeId("group", ref))) return NOT_A_MEMBER;
   const version = roster.version;
-  const known = await deps.directory.getMany(memberIds.filter((memberId) => memberId !== actor.id));
-  const audience = memberIds.map((memberId) => {
-    if (memberId === actor.id) return actor;
-    const principal = deps.identity.classify(memberId);
-    const displayName = known.get(memberId)?.displayName;
-    return displayName ? { ...principal, displayName } : principal;
-  });
+  const audience = await rosterAudience(deps, memberIds, actor);
   return { ok: true, roster: { audience, ...(project ? { name: project.name } : {}), version, memberIds } };
 }
 
@@ -84,11 +79,14 @@ export async function conversationWriteAccess(
   }
   if (req.surface !== "web") return access;
   const threadRef = req.conversation.threadRef;
+  const elsewhere = { ok: false as const, reason: "that conversation lives in a different context" };
+  if (isSharedChatScope(claimed) && isWebThread(threadRef) && claimed !== sharedChatScope(threadRef)) return elsewhere;
   const existing = await deps.sessions.getByThread(threadRef);
   if (existing) {
-    const opening = sharedChatState(existing) === "pending" && claimed === sharedChatScope(threadRef);
-    if (existing.scopeId !== claimed && !opening)
-      return { ok: false, reason: "that conversation lives in a different context" };
+    const state = sharedChatState(existing);
+    const entering =
+      state === "pending" ? claimed === sharedChatScope(threadRef) : state === "open" && req.conversation.kind === "dm";
+    if (existing.scopeId !== claimed && !entering) return elsewhere;
     if (!(await h.mayWriteSession(actor.id, existing)))
       return { ok: false, reason: "you can't continue that conversation from the web" };
   } else if (threadRef.startsWith("web:") && !ownsWebThread(threadRef, actor.id)) {
