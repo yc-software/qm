@@ -515,7 +515,6 @@ final class NativeVoiceModel: NSObject {
         "text": text, "threadRef": threadRef, "scopeId": scopeID,
         "timezone": TimeZone.current.identifier,
         "idempotencyKey": Self.submissionKey(revision: current, delegation: delegation),
-        "voice": true,
       ]
       body.merge(Self.voiceModelOption) { _, voice in voice }
       let submission: Submission = try await client.fetch("api/turn", body: body)

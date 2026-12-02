@@ -1,6 +1,5 @@
 import { clientSurfaceOf } from "../../../plugins/chassis/src/client-surface.ts";
 import { appEditSlug } from "../../../plugins/chassis/src/app-edit.ts";
-import { modelSupported, modelUnavailableReason } from "../../model/pi-models.ts";
 import { LIVE_EDIT_PUBLISH_DELAY_MS } from "../../deploy/live-edits.ts";
 
 const FAILURE_HEADER_LINES = 5;
@@ -191,12 +190,6 @@ export async function fireAndForgetAllowed(ctx: ApiCtx, user: string): Promise<b
   return !ctx.actor?.imp && (await ctx.deps.featureFlags.enabled("fire_and_forget", personalScope(user)));
 }
 
-function voiceModelUsable(model: string): boolean {
-  const reason = modelSupported(model) ? modelUnavailableReason(model) : "unsupported model";
-  if (reason) console.warn("[voice] requested voice model unusable; using the conversation model", { model, reason });
-  return reason === undefined;
-}
-
 async function webTurn(ctx: ApiCtx): Promise<void> {
   const user = ctx.actor?.p;
   if (!user) return sendJson(ctx.res, 401, { error: "unauthorized" });
@@ -238,10 +231,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
   const timezone = trimmed(p.timezone, 64);
   return submitTurn(ctx, {
     ...(await webTurnBase(ctx, user, resolved.conversation, threadRef, text)),
-    ...(typeof p.model === "string" && p.model && (p.voice !== true || voiceModelUsable(p.model))
-      ? { model: p.model }
-      : {}),
-    ...(p.voice === true ? { voice: true } : {}),
+    ...(typeof p.model === "string" && p.model ? { model: p.model } : {}),
     ...(typeof p.thinkingLevel === "string" && p.thinkingLevel ? { thinkingLevel: p.thinkingLevel } : {}),
     ...(typeof p.fastMode === "boolean" ? { fastMode: p.fastMode } : {}),
     ...(timezone ? { timezone } : {}),

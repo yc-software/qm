@@ -342,7 +342,7 @@ final class VoiceTaskProtocol: URLProtocol, @unchecked Sendable {
       let key = object["idempotencyKey"] as? String
     {
       Self.turnKeys.withLock { $0.append(key) }
-      if object["voice"] as? Bool == true, let model = object["model"] as? String {
+      if let model = object["model"] as? String {
         Self.turnModels.withLock { $0.append(model) }
       }
     }

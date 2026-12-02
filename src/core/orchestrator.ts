@@ -197,7 +197,6 @@ import {
   stripAckPrefix,
   turnPostKeys,
   visibleTitleEntryText,
-  voiceRecall,
 } from "./orchestrator/turn-helpers.ts";
 import {
   clientSurfaceEvent,
@@ -2025,7 +2024,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const rawEntries = (await turnWindow()).items;
         const priorTurns = input.priorTurns;
         let visibleHistory = filterHistory(forModelContext(rawEntries));
-        const { recalled, cards } = await voiceRecall(earlyRecall ?? recallFor(visibleHistory), input.voice);
+        const { recalled, cards } = await (earlyRecall ?? recallFor(visibleHistory));
         const partial = isRetry ? (recordedTurn ?? findTrailingPartialTurn(visibleHistory, input.runId)) : null;
         const reconciled = partial ? reconcile(visibleHistory, partial, input.resumeCause) : null;
         if (reconciled?.settleItems.length) {
