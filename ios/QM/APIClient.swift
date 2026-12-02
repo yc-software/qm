@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
   func urlSession(
@@ -97,6 +98,28 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     let (data, response) = try await session.data(for: request, delegate: redirects)
     try check(response, generation: current, accepting: statusCodes, data: data)
     return try JSONDecoder().decode(T.self, from: data)
+  }
+
+  func sendDetached(_ path: String, query: [URLQueryItem] = [], method: String) {
+    let request: URLRequest
+    do {
+      request = try self.request(path, query: query, method: method)
+    } catch {
+      Log.background.failure("\(method) \(path)", error)
+      return
+    }
+    let session = session
+    let redirects = redirects
+    Task {
+      do {
+        let (_, response) = try await session.data(for: request, delegate: redirects)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if !(200..<300).contains(status) {
+          Log.background.error(
+            "\(method, privacy: .public) \(path, privacy: .public) answered \(status)")
+        }
+      } catch { Log.background.failure("\(method) \(path)", error) }
+    }
   }
 
   func transcribe(file: URL) async throws -> String {

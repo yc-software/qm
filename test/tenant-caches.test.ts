@@ -238,6 +238,7 @@ function mcpStore(servers: Record<string, McpServer[]>): McpServerStore & { list
     async put() {
       for (const listener of listeners) listener();
     },
+    async merge() {},
     async delete() {},
     onChange(listener) {
       listeners.add(listener);
