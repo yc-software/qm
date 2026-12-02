@@ -20,10 +20,16 @@ const resources = { ...(cpuCount ? { cpuCount } : {}), ...(memoryMB ? { memoryMB
 const dockerfile = readFileSync(new URL("../deploy/e2b/e2b.Dockerfile", import.meta.url), "utf8");
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
-const base = await Template.build(Template({ fileContextPath: repoRoot }).fromDockerfile(dockerfile), baseName, {
-  ...resources,
-  onBuildLogs: defaultBuildLogger(),
-});
+const base = await Template.build(
+  Template({ fileContextPath: repoRoot })
+    .fromDockerfile(dockerfile)
+    .setStartCmd("sudo service postgresql start", "pg_isready -h 127.0.0.1 -q"),
+  baseName,
+  {
+    ...resources,
+    onBuildLogs: defaultBuildLogger(),
+  },
+);
 console.log(`E2B_TEMPLATE_ID=${base.name} (templateId ${base.templateId}, build ${base.buildId})`);
 
 const layerDir = process.env.DEPLOYMENT_LAYER;
