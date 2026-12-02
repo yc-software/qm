@@ -83,7 +83,6 @@ export function slackMessageToIngestEvent(
 
 export function createMirror(deps: {
   account: string;
-  personaId?: string;
   core: SlackCoreClient;
   ids: BotIdentity;
   directory: Directory;
@@ -101,10 +100,10 @@ export function createMirror(deps: {
     if (!events.length) return;
     const source =
       ids.ownTeamId && ids.botUserId ? { account, workspace: ids.ownTeamId, assistant: ids.botUserId } : undefined;
-    await core.ingestSurfaceEvents(
-      source ? events.map((e) => ({ ...e, source })) : events,
-      deps.personaId ? undefined : { name: ids.botHandle, mentionId: ids.botUserId },
-    );
+    await core.ingestSurfaceEvents(source ? events.map((e) => ({ ...e, source })) : events, {
+      name: ids.botHandle,
+      mentionId: ids.botUserId,
+    });
   }
 
   async function resolveMentionNames(client: any, text: string): Promise<Record<string, string>> {

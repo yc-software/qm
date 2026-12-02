@@ -250,7 +250,6 @@ export async function startSlackPlugin(
     ? { mirrorMessageEvent: async () => {}, mirrorDeletionEvent: async () => {}, present: async () => {} }
     : createMirror({
         account: ACCOUNT_LABEL,
-        personaId: cfg.personaId,
         core,
         ids,
         directory,

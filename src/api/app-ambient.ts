@@ -140,7 +140,7 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
       });
       return { act: false };
     }
-    const self = ambientSelf.get(`${orgIdOf()}:${surface}`);
+    const self = ambientSelf.get(`${orgIdOf()}:${surface}:${state?.source?.account ?? ""}`);
     const unmentioned = delta.filter((m) => !m.mentionsSelf);
     const forJudge = unmentioned.filter((m) => hasContent(m.text, m.files ?? []));
     if (unmentioned.length < delta.length)
