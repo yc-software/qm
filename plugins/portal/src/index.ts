@@ -266,9 +266,8 @@ const companyInstall = createCompanyInstall({
   signInErrorHtml,
   noCompanyHtml,
 });
-const trustedSubjectPrefix = trustedOidc
-  ? `oidc:${createHash("sha256").update(trustedOidc.principalIssuer).digest("hex")}:`
-  : undefined;
+const trustedIssuerHash = trustedOidc && createHash("sha256").update(trustedOidc.principalIssuer).digest("hex");
+const trustedSubjectPrefix = trustedIssuerHash && `oidc:${trustedIssuerHash}:`;
 const trustedSignInLabel = trustedOidc ? process.env.PORTAL_TRUSTED_OIDC_LABEL?.trim() || undefined : undefined;
 const trustedAssertions = Boolean(
   trustedOidc &&
@@ -724,11 +723,10 @@ function isSourceSignedPassthrough(method: string, pathname: string): boolean {
 }
 
 function loginProviderCookie(sub: string): string[] {
-  if (!trustedOidc || !trustedSignInLabel) return [];
-  const issuerHash = createHash("sha256").update(trustedOidc.principalIssuer).digest("hex");
+  if (!trustedSubjectPrefix || !trustedSignInLabel) return [];
   return [
-    sub.startsWith(`oidc:${issuerHash}:`)
-      ? setCookie("portal_login_provider", issuerHash, {
+    sub.startsWith(trustedSubjectPrefix)
+      ? setCookie("portal_login_provider", trustedIssuerHash!, {
           path: "/",
           maxAge: 365 * 24 * 60 * 60,
           secure: SECURE_COOKIES,
@@ -1638,9 +1636,7 @@ function authLogin(req: IncomingMessage, res: ServerResponse, url: URL): void {
     trustedOidc &&
     url.searchParams.get("provider") !== "primary" &&
     (companyInstall.requestedCompany(returnTo) !== undefined ||
-      (trustedSignInLabel &&
-        readCookie(req.headers.cookie, "portal_login_provider") ===
-          createHash("sha256").update(trustedOidc.principalIssuer).digest("hex")))
+      (trustedSignInLabel && readCookie(req.headers.cookie, "portal_login_provider") === trustedIssuerHash))
   ) {
     res.writeHead(302, {
       location: `/auth/trusted/login?returnTo=${encodeURIComponent(returnTo)}`,
