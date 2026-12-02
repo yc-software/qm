@@ -26,7 +26,7 @@ import { connectorTool, uniqueTools, type McpToolDescriptor } from "../mcp/mcp-t
 import type { MemoryFact } from "../memory/facts.ts";
 import { recallMemoryScopes, type MemoryPolicy } from "../memory/policy.ts";
 import type { SkillStore, GrantedSkillRef } from "../skills/skill-store.ts";
-import { type Resolution, type ScopeId, type Principal } from "../types.ts";
+import { isSharedScope, type Resolution, type ScopeId, type Principal } from "../types.ts";
 import { carriedFileHandles, sharingSourcesForTurn } from "./sharing-access.ts";
 
 import type { CurrentScopeMembers } from "./scope-membership.ts";
@@ -89,7 +89,10 @@ export async function resolveTurnContext(input: ContextInput) {
     ? recallMemoryScopes(memoryPolicy, notebookScopeId, resolution.readOnlyScopeIds)
     : [];
   const read = [
-    ...new Set([...baseRecallScopes, ...(useMemory && memoryPolicy.recall === "visible" ? sharingSources : [])]),
+    ...new Set([
+      ...baseRecallScopes,
+      ...(useMemory && memoryPolicy.recall === "visible" ? sharingSources.filter(isSharedScope) : []),
+    ]),
   ];
   const memoryAccess =
     (useMemory && memoryPolicy.capture !== "off") || read.length

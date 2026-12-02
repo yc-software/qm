@@ -86,8 +86,8 @@ the resulting behavior is safe.
 
 Sharing posture defaults to Isolated. Open is a deliberate disclosure tradeoff for
 authenticated internal turns that carry a person's authority: core may expose the speaker's opted-in personal files,
-artifacts, skills, and memory to an opted-in shared conversation, and may expose files and
-skills from up to 25 recent shared contexts in that speaker's DM after rechecking current
+artifacts, and skills to an opted-in shared conversation, but not their personal memory.
+Core may expose files, skills, and memory from up to 25 recent shared contexts in that speaker's DM after rechecking current
 membership. Included memories are loaded in full with source-scope labels and searchable through the active
 turn's memory tool; they are not added to reusable sandbox API tokens. Candidate discovery
 is limited to 100 recent sessions and 200 files, and binary files require explicit sharing

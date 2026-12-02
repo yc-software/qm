@@ -1,5 +1,5 @@
 import type { Principal, ScopeId } from "../types.ts";
-import { parseScopeId, personalScope } from "../types.ts";
+import { isSharedScope, parseScopeId, personalScope } from "../types.ts";
 import { samePerson } from "../directory/person.ts";
 import type { ScopedConfigStore } from "../resolution/config-store.ts";
 import type { CurrentScopeMembers, IsCurrentSharedScopeMember } from "../resolution/scope-membership.ts";
@@ -40,11 +40,12 @@ function memoryDisclosurePolicy(input: MemoryDisclosure) {
             .then((members) => members ?? [])
             .catch(swallowAs("memory disclosure: audience", [])) ?? Promise.resolve([])));
   const native = (scope: ScopeId) => input.nativeScopes.includes(scope);
+  const sharedRoom = isSharedScope(input.targetScope);
   function entitled(person: Principal, scope: ScopeId): Promise<boolean> {
     return once(`member:${person.id}:${scope}`, async () => {
       const { kind, ref } = parseScopeId(scope);
       if (person.type !== "internal") return false;
-      if (kind === "personal") return samePerson(person.id, ref);
+      if (kind === "personal") return !sharedRoom && samePerson(person.id, ref);
       if (kind === "org" || kind === "persona") return native(scope);
       if (kind === "team") return native(scope) && person.teamIds?.includes(ref) === true;
       if (scope === input.targetScope && native(scope)) return true;
@@ -57,8 +58,8 @@ function memoryDisclosurePolicy(input: MemoryDisclosure) {
   async function narrow(scope: ScopeId): Promise<boolean> {
     return native(scope) && (await entitled(input.actor, scope)) && (await allEntitled(scope));
   }
-  function sourceAllowed(source: ScopeId, sensitivity: MemoryProvenance["sensitivity"]): Promise<boolean> {
-    return once(`source:${source}:${sensitivity}`, async () => {
+  function sourceAllowed(source: ScopeId): Promise<boolean> {
+    return once(`source:${source}`, async () => {
       if (!(await entitled(input.actor, source))) return false;
       if (
         source === input.targetScope ||
@@ -69,14 +70,7 @@ function memoryDisclosurePolicy(input: MemoryDisclosure) {
       const personal = personalScope(input.actor.id);
       if ((await input.config.resolveSharingPostureDurable(personal, input.targetScope)) !== "open") return false;
       if ((await input.config.resolveSharingPostureDurable(personal, source)) !== "open") return false;
-      const members = await audience();
-      if (await allEntitled(source, [...members])) return true;
-      return (
-        sensitivity === "ordinary" &&
-        source === personal &&
-        members.length > 0 &&
-        members.every((person) => person.type === "internal")
-      );
+      return allEntitled(source, [...(await audience())]);
     });
   }
   return {
@@ -91,10 +85,11 @@ function memoryDisclosurePolicy(input: MemoryDisclosure) {
     allows(home: ScopeId, record: MemoryProvenance): Promise<boolean> {
       const { sensitivity, sourceUnknown, sources } = record;
       return once(`allows:${home}:${JSON.stringify([sensitivity, sourceUnknown, sources])}`, async () => {
-        const homeAllowed = async () => (await narrow(home)) || (await sourceAllowed(home, "unknown"));
+        if (sharedRoom && parseScopeId(home).kind === "personal") return false;
+        const homeAllowed = async () => (await narrow(home)) || (await sourceAllowed(home));
         if ((sourceUnknown || sensitivity === "unknown") && !(await homeAllowed())) return false;
         if (!sources.length) return sourceUnknown && (await homeAllowed());
-        return (await Promise.all(sources.map((source) => sourceAllowed(source, sensitivity)))).every(Boolean);
+        return (await Promise.all(sources.map(sourceAllowed))).every(Boolean);
       });
     },
   };
