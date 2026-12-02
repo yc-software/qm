@@ -176,7 +176,7 @@ export async function resolveTurnContext(input: ContextInput) {
   let heldPersonas: Promise<ScopeId[]> | undefined;
   const personaSkillScopes = () =>
     (heldPersonas ??=
-      input.external || input.notebookOnly || !input.personas
+      !input.personAuthority || input.notebookOnly || !input.personas
         ? Promise.resolve([])
         : input.personas
             .summaries(input.tenant, input.actor.id, input.targetScope)

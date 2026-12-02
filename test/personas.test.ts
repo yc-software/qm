@@ -188,7 +188,7 @@ test("a persona conversation stays private to the people in it, even from the pe
 });
 
 test("skills written into a persona show for everyone with a role on it, and nobody else", async () => {
-  const { built, personas, enable, say } = setup();
+  const { built, personas, enable } = setup();
   for (const who of [ALICE, BOB, CAROL]) await enable(who);
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));
   ok(
@@ -212,11 +212,25 @@ test("skills written into a persona show for everyone with a role on it, and nob
   assert.equal(await sees(CAROL), false);
   await built.app.updateOwnedSkill(skill!.id, ALICE, { body: "Check tests last." }, { personAuthority: true });
   assert.equal(await sees(BOB), true);
-  const dm = (who: string) => ({ kind: "dm" as const, threadRef: `dm:${who}:plain` });
-  assert.match(await say(BOB, dm(BOB), "!skills"), /review-checklist/);
-  assert.equal(await say(BOB, dm(BOB), "!skill review-checklist"), "Check tests last.");
-  assert.doesNotMatch(await say(CAROL, dm(CAROL), "!skills"), /review-checklist/);
-  assert.match(await say(CAROL, dm(CAROL), "!skill review-checklist"), /no skill file/);
+  const person = { origin: { kind: "human" as const } };
+  const ask = async (who: string, text: string, as: Partial<TurnRequest> = person, thread = "plain") =>
+    (
+      await built.app.turn({
+        surface: "test",
+        actor: { externalId: who },
+        text,
+        ...as,
+        conversation: { kind: "dm", threadRef: `dm:${who}:${thread}` },
+      })
+    ).reply ?? "";
+  assert.match(await ask(BOB, "!skills"), /review-checklist/);
+  assert.equal(await ask(BOB, "!skill review-checklist"), "Check tests last.");
+  assert.doesNotMatch(await ask(CAROL, "!skills"), /review-checklist/);
+  assert.match(await ask(CAROL, "!skill review-checklist"), /no skill file/);
+  const fire = { surface: "cron", origin: { kind: "automation" as const } };
+  assert.equal(await ask(BOB, "!skill review-checklist", fire, "cron"), "Check tests last.");
+  assert.match(await ask(BOB, "!skill review-checklist", { ...person, botActor: true }, "bot"), /no skill file/);
+  assert.match(await ask(BOB, "!skill review-checklist", { ...fire, botActor: true }, "botcron"), /no skill file/);
 });
 
 test("a persona's page lists its skills and the crons from conversations with it or channels it is pinned in, to people who can see them", async () => {
