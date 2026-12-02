@@ -132,7 +132,8 @@ export async function completeChatRequest(
     });
     systems.push("Return your result by calling structured_result exactly once.");
   }
-  const choice = schema && !tools.length ? { function: { name: "structured_result" } } : body.tool_choice;
+  const structuredChoice = { type: "function", function: { name: "structured_result" } };
+  const choice = schema && !tools.length ? structuredChoice : body.tool_choice;
   context.systemPrompt = systems.join("\n\n");
   const limit = body.max_completion_tokens ?? body.max_tokens ?? model.maxTokens;
   if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit <= 0)
@@ -157,7 +158,9 @@ export async function completeChatRequest(
       `${routeLabel(route)} could not complete the ${purpose} request: ${result.errorMessage ?? result.stopReason}`,
       502,
     );
-  const structured = result.content.find((part) => part.type === "toolCall" && part.name === "structured_result");
+  const structured = schema
+    ? result.content.find((part) => part.type === "toolCall" && part.name === "structured_result")
+    : undefined;
   const toolCalls = result.content.flatMap((part) =>
     part.type === "toolCall" && part !== structured
       ? [{ id: part.id, type: "function", function: { name: part.name, arguments: JSON.stringify(part.arguments) } }]

@@ -309,13 +309,10 @@ test("sandbox code reaches a company's own provider through core's chat completi
     res.writeHead(200, { "content-type": "text/event-stream" });
     const chunk = (delta: object, finish: string | null) =>
       `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", model: "gpt-6-astra", choices: [{ index: 0, delta, finish_reason: finish }], usage: finish ? { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 } : undefined })}\n\n`;
-    const called = {
-      index: 0,
-      id: "call_1",
-      type: "function",
-      function: { name: "lookup", arguments: '{"q":"moat"}' },
-    };
-    const tooled = Boolean(seen.at(-1)!.body.tools);
+    const [tool] = (seen.at(-1)!.body.tools ?? []) as Array<{ function: { name: string } }>;
+    const fn = { name: tool?.function.name, arguments: '{"q":"moat"}' };
+    const called = { index: 0, id: "call_1", type: "function", function: fn };
+    const tooled = Boolean(tool);
     res.write(chunk({ role: "assistant", ...(tooled ? { tool_calls: [called] } : { content: "a castle" }) }, null));
     res.write(chunk({}, tooled ? "tool_calls" : "stop"));
     res.end("data: [DONE]\n\n");
@@ -417,6 +414,11 @@ test("sandbox code reaches a company's own provider through core's chat completi
     [wire.tools[0]!.function.name, seen.at(-1)!.body.tool_choice, seen.at(-1)!.body.parallel_tool_calls],
     ["lookup", "required", false],
   );
+
+  const format = { type: "json_schema", json_schema: { schema: { type: "object" } } };
+  const structured = await call("/v1/chat/completions", { ...chat, response_format: format });
+  assert.match(await structured.text(), /"content":"{\\"q\\":\\"moat\\"}"/);
+  assert.deepEqual(seen.at(-1)!.body.tool_choice, { type: "function", function: { name: "structured_result" } });
 
   const before = seen.length;
   assert.equal((await call("/v1/chat/completions", { ...chat, stream: true })).status, 400);
