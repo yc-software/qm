@@ -110,7 +110,7 @@ export function registerSlackEvents(
     }
   };
   const { dispatch, handleReactionEvent, botHasStakeInThread } = handler;
-  const { mirrorMessageEvent, mirrorDeletionEvent } = mirror;
+  const { mirrorMessageEvent, mirrorDeletionEvent, memberLeft } = mirror;
   const { syncForUnseenGroup, forceDirectorySync } = directory;
   const eventIdentity = async (
     client: any,
@@ -415,6 +415,7 @@ export function registerSlackEvents(
   app.event("member_left_channel", async ({ event, body, client }: EventArgs) => {
     const e = parseLifecycleEvent(event);
     if (deduper.seen(dedupeKey({ event_id: parseEventId(body), channel: e.channel, ts: e.eventTs }))) return;
+    if (e.channel && e.user) await memberLeft(e.channel, e.user);
     const principalId = e.user ? (await directory.classifyUserCached(client, e.user)).actor.externalId : undefined;
     await forceDirectorySync(client, e.channel, principalId);
   });

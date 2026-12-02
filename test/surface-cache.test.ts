@@ -473,12 +473,20 @@ test("channel history includes broadcasts while exact roots exclude them", async
   }
 });
 
-test("a room keeps the app that holds it when a persona's app mirrors it too", async () => {
+test("a room is held by the first app to see it and passes to the app that sees it leave", async () => {
   const cache = createPostgresSurfaceCache(testDatabaseUrl());
-  const from = (account: string, personaId?: string) => ({ account, workspace: "T1", assistant: "UBOT", personaId });
-  const holder = async (room: string) => (await cache.containerState(room))?.source?.account;
-  await cache.ingest([{ container: "C8", ts: "1", source: from("default") }]);
-  await cache.ingest([{ container: "C8", ts: "2", source: from("persona:a", "a") }]);
-  await cache.ingest([{ container: "D8", ts: "1", source: from("persona:a", "a") }]);
-  assert.deepEqual([await holder("C8"), await holder("D8")], ["default", "persona:a"]);
+  const app = (account: string, assistant: string) => ({ account, workspace: "T1", assistant });
+  const [ada, shared] = [app("persona:a", "UADA"), app("default", "UBOT")];
+  const held: unknown[] = [];
+  const then = async (event: { ts?: string; left?: string; source: typeof ada }) => {
+    await cache.ingest([{ container: "C8", ts: "", ...event }]);
+    held.push((await cache.containerState("C8"))?.source?.assistant);
+  };
+  await then({ ts: "1", source: ada });
+  await then({ ts: "2", source: shared });
+  await then({ left: "UBOT", source: ada });
+  await then({ left: "UADA", source: shared });
+  await then({ ts: "3", source: ada });
+  await then({ ts: "4", source: app("default", "UNEW") });
+  assert.deepEqual(held, ["UADA", "UADA", "UADA", "UBOT", "UBOT", "UNEW"]);
 });

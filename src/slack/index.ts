@@ -247,7 +247,7 @@ export async function startSlackPlugin(
       a.ids && a.ids !== ids && a.teamId === ids.ownTeamId && (a.personaId || cfg.personaId) ? [a.ids] : [],
     );
   const mirror = cfg.externalAccess
-    ? { mirrorMessageEvent: async () => {}, mirrorDeletionEvent: async () => {} }
+    ? { mirrorMessageEvent: async () => {}, mirrorDeletionEvent: async () => {}, memberLeft: async () => {} }
     : createMirror({
         account: ACCOUNT_LABEL,
         personaId: cfg.personaId,

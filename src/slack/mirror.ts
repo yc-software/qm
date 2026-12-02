@@ -26,6 +26,7 @@ export interface Mirror {
     client: any,
     event: { container: string; ts: string; sub?: string; self?: boolean },
   ): Promise<void>;
+  memberLeft(container: string, member: string): Promise<void>;
 }
 
 export function slackMessageToIngestEvent(
@@ -90,7 +91,6 @@ export function createMirror(deps: {
   externalParticipantsEnabled(): Promise<boolean>;
 }): Mirror {
   const { account, core, ids, directory, externalParticipantsEnabled } = deps;
-  const personaApp = deps.personaId ? { personaId: deps.personaId } : {};
 
   async function canMirrorRoom(client: any, container: string): Promise<boolean> {
     if (await externalParticipantsEnabled()) return true;
@@ -100,9 +100,7 @@ export function createMirror(deps: {
   async function pushSurfaceEvents(events: IngestEvent[]): Promise<void> {
     if (!events.length) return;
     const source =
-      ids.ownTeamId && ids.botUserId
-        ? { account, workspace: ids.ownTeamId, assistant: ids.botUserId, ...personaApp }
-        : undefined;
+      ids.ownTeamId && ids.botUserId ? { account, workspace: ids.ownTeamId, assistant: ids.botUserId } : undefined;
     await core.ingestSurfaceEvents(
       source ? events.map((e) => ({ ...e, source })) : events,
       deps.personaId ? undefined : { name: ids.botHandle, mentionId: ids.botUserId },
@@ -169,5 +167,7 @@ export function createMirror(deps: {
     }
   }
 
-  return { mirrorMessageEvent, mirrorDeletionEvent };
+  const memberLeft = (container: string, member: string) => pushSurfaceEvents([{ container, ts: "", left: member }]);
+
+  return { mirrorMessageEvent, mirrorDeletionEvent, memberLeft };
 }

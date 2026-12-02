@@ -92,6 +92,11 @@ export function createPostgresSurfaceCache(
       await withPgTransaction(await pool(), async (client) => {
         for (const event of events) {
           const e = normalizeEvent(event);
+          if (e.container && e.left && e.source)
+            await client.query(
+              "UPDATE channel_state SET source = $6::jsonb WHERE org_id = $1 AND container = $2 AND surface = $3 AND account = $4 AND source->>'assistant' = $5",
+              [orgId, e.container, ...keyOf(e), e.left, JSON.stringify(e.source)],
+            );
           if (!e.container || !e.ts) continue;
           const [surface, account] = keyOf(e);
           const res = await client.query(
@@ -183,7 +188,9 @@ export function createPostgresSurfaceCache(
                name = COALESCE(EXCLUDED.name, channel_state.name),
                kind = COALESCE(EXCLUDED.kind, channel_state.kind),
                members = CASE WHEN EXCLUDED.members = '[]'::jsonb THEN channel_state.members ELSE EXCLUDED.members END,
-               source = COALESCE(CASE WHEN EXCLUDED.source ? 'personaId' THEN channel_state.source END, EXCLUDED.source, channel_state.source),
+               source = CASE
+                 WHEN channel_state.source->>'account' IS DISTINCT FROM EXCLUDED.source->>'account'
+                 THEN COALESCE(channel_state.source, EXCLUDED.source) ELSE EXCLUDED.source END,
                updated_at = EXCLUDED.updated_at`,
             [
               orgId,

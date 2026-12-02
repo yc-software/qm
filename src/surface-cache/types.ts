@@ -7,7 +7,6 @@ export interface SurfaceSource {
   account: string;
   workspace: string;
   assistant: string;
-  personaId?: string;
 }
 
 export interface CachedMessage extends SurfaceKey {
@@ -76,6 +75,7 @@ export interface IngestEvent extends SurfaceKey {
   containerName?: string;
   kind?: "channel" | "dm" | "group";
   source?: SurfaceSource;
+  left?: string;
 }
 
 export interface ContainerSummary extends ContainerState {
