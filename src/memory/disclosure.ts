@@ -14,6 +14,7 @@ export interface MemoryDisclosure {
   audience: readonly Principal[];
   open: boolean;
   scopeReadAudience?: readonly Principal[];
+  membershipControlsScope?: (scope: ScopeId) => Promise<boolean>;
   notebookOnly?: boolean;
   config?: Pick<ScopedConfigStore, "resolveSharingPostureDurable">;
   isCurrentSharedScopeMember?: IsCurrentSharedScopeMember;

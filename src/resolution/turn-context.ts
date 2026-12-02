@@ -29,7 +29,7 @@ import type { SkillStore, GrantedSkillRef } from "../skills/skill-store.ts";
 import { isSharedScope, type Resolution, type ScopeId, type Principal } from "../types.ts";
 import { carriedFileHandles, sharingSourcesForTurn } from "./sharing-access.ts";
 
-import type { CurrentScopeMembers } from "./scope-membership.ts";
+import { createMembershipControlsScope, type CurrentScopeMembers } from "./scope-membership.ts";
 import type { Tenant } from "../tenants/context.ts";
 
 type ContextInput = Omit<Parameters<typeof sharingSourcesForTurn>[0], "posture"> & {
@@ -120,6 +120,7 @@ export async function resolveTurnContext(input: ContextInput) {
     audience: input.audience,
     open: resolution.sharingPosture === "open" && input.personAuthority,
     scopeReadAudience: input.personAuthority && !input.external ? input.publishMembers : undefined,
+    membershipControlsScope: createMembershipControlsScope({ directory: input.directory }),
     ...(input.notebookOnly ? { notebookOnly: true } : {}),
     config: input.config,
     isCurrentSharedScopeMember: input.isCurrentSharedScopeMember,

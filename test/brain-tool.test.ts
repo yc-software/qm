@@ -243,15 +243,6 @@ test("the same member recalls only the room and company sources in an internal c
   await admin("PUT", "/v1/admin/memory-registry/bindings/eng", { brain: "beta", scope: "team:eng", sourceId: "eng" });
   beta.facts.set("eng", "Engineering team handbook");
   const teamRoom = { ...room, audience: [members[0]!], threadRef: "team-room" };
-  assert.match((await turn([], { conversation: teamRoom }))!.environment!, /Engineering team handbook/);
-  const outsider = { ...teamRoom, threadRef: "not-all-engineers", publishMembers: [...members, { externalId: "U3" }] };
-  assert.doesNotMatch((await turn([], { conversation: outsider }))!.environment!, /Engineering team handbook/);
-  await built.directory.replaceChannels(
-    [{ channelId: "C1", name: "atlas" }],
-    members.map(({ externalId }) => ({ channelId: "C1", principalId: externalId })),
-    undefined,
-    ["C1"],
-  );
   const token = await mintCapabilityToken(
     {
       actorId: "U1",
@@ -265,14 +256,33 @@ test("the same member recalls only the room and company sources in an internal c
     },
     TEST_CAPABILITY_SECRET,
   );
-  const searched = await fetch(`${base}/v1/memory/search`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-agent-capability": token },
-    body: JSON.stringify({ query: "handbook" }),
-  });
-  const response = await searched.text();
-  assert.equal(searched.status, 200, response);
-  assert.match(response, /Engineering team handbook/);
+  for (const isPrivate of [false, true]) {
+    await built.directory.replaceChannels(
+      [{ channelId: "C1", name: "atlas", isPrivate }],
+      members.map(({ externalId }) => ({ channelId: "C1", principalId: externalId })),
+      undefined,
+      ["C1"],
+    );
+    const automatic = await turn([], { conversation: { ...teamRoom, isPrivate, threadRef: `team-${isPrivate}` } });
+    const searched = await fetch(`${base}/v1/memory/search`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-agent-capability": token },
+      body: JSON.stringify({ query: "handbook" }),
+    });
+    const response = await searched.text();
+    assert.equal(searched.status, 200, response);
+    assert.deepEqual(
+      [automatic!.environment!, response].map((text) => text.includes("Engineering team handbook")),
+      [isPrivate, isPrivate],
+    );
+  }
+  const outsider = {
+    ...teamRoom,
+    isPrivate: true,
+    threadRef: "not-all-engineers",
+    publishMembers: [...members, { externalId: "U3" }],
+  };
+  assert.doesNotMatch((await turn([], { conversation: outsider }))!.environment!, /Engineering team handbook/);
   const before = beta.calls.length;
   const blob = await built.blobTransfer.put(Buffer.from("Attached notes"));
   const attachmentOnly = await turn([], {

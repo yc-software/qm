@@ -41,6 +41,7 @@ export async function memoryForRequest(ctx: ApiCtx, sourcePrincipal?: string): P
     audience: targetScope === personalScope(id) ? [actor] : (ctx.capability?.members ?? []),
     open: !ctx.capability || carriesPersonAuthority(ctx.capability),
     scopeReadAudience,
+    membershipControlsScope: ctx.app.membershipControlsScope,
     ...(ctx.capability?.memory?.notebookOnly ? { notebookOnly: true } : {}),
     config: ctx.deps.config,
     isCurrentSharedScopeMember: (person, scope) => ctx.app.isCurrentSharedScopeMember(person, scope),
