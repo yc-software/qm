@@ -101,7 +101,7 @@ export function chatRoom(scopeId: string | null, sessionId: string | null, redra
   const self = { principalId: me.user, displayName: me.displayName || me.user };
   if (context?.groupMembers?.length)
     return { ...fixed, members: [self, ...context.groupMembers], note: "Members of this Slack conversation." };
-  if (!sessionId || context) return null;
+  if (!sessionId || (context && context.kind !== "personal")) return null;
   redraws.set(sessionId, redraw);
   if (!asked.has(sessionId)) {
     asked.add(sessionId);
