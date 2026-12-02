@@ -70,11 +70,10 @@ export function renderPinnedApp(): void {
 function draw(): void {
   if (!host || !viewing()) return;
   const instead = insteadOfApp();
+  const chats = !instead && owns(page.app) && pinnedAppsEnabled();
   render(
-    instead
-      ? html`${headTpl(page.app, false)}
-          <section class="pinned-app-main">${instead}</section>`
-      : framedTpl(page.app!),
+    html`${headTpl(page.app, !instead, chats)}
+      <section class="pinned-app-main">${instead ?? framedTpl(page.app!, chats)}</section>`,
     host,
   );
   host.classList.toggle("full-bleed", !instead);
@@ -277,7 +276,7 @@ function action(label: string, glyph: TemplateResult, run: () => void): Template
   </button>`;
 }
 
-function headTpl(app: FramedApp | null, framed: boolean, chats = false): TemplateResult {
+function headTpl(app: FramedApp | null, framed: boolean, chats: boolean): TemplateResult {
   const pinned = pinnedAppsEnabled() && Boolean(findPin(page.target));
   return html`<div
     class="pane-head ${page.resetting || page.pickingIcon ? "held" : ""}"
@@ -365,10 +364,8 @@ function insteadOfApp(): TemplateResult | null {
   return null;
 }
 
-function framedTpl(app: FramedApp): TemplateResult {
-  const chats = owns(app) && pinnedAppsEnabled();
-  return html`<section class="pinned-app-main">
-    ${page.error ? notice(page.error) : nothing}
+function framedTpl(app: FramedApp, chats: boolean): TemplateResult {
+  return html`${page.error ? notice(page.error) : nothing}
     ${
       page.updateAvailable
         ? notice(
@@ -378,10 +375,9 @@ function framedTpl(app: FramedApp): TemplateResult {
         : nothing
     }
     <div class="pinned-app-stage">
-      ${headTpl(app, true, chats)} ${chats ? appChat(app, checkFrame, chatChanged) : nothing}
+      ${chats ? appChat(app, checkFrame, chatChanged) : nothing}
       <iframe class="pinned-app-frame" src=${frameSrc(app)} title=${`${appTitle(app)} app`}></iframe>
-    </div>
-  </section>`;
+    </div>`;
 }
 
 let frameChecks = Promise.resolve();

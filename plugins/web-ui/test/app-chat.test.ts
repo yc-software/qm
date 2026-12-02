@@ -161,7 +161,7 @@ test("the bar over a pinned app you manage opens its chat, renames it and change
     h.releaseSessions();
     await h.boot();
     await until(() => Boolean(frame()));
-    const bar = document.querySelector<HTMLElement>(".pinned-app-page.full-bleed .pinned-app-stage > .pane-head")!;
+    const bar = document.querySelector<HTMLElement>(".pinned-app-page.full-bleed > .pane-head")!;
     const chat = bar.querySelector<HTMLButtonElement>('[aria-label^="Chat with"]')!;
     chat.click();
     await until(() => panel().hidden === false && chat.getAttribute("aria-expanded") === "true");

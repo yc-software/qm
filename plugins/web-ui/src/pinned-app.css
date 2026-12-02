@@ -214,59 +214,63 @@
 .pinned-app-page.full-bleed .pinned-app-notice {
   margin: 10px 14px;
 }
-.pinned-app-stage > .pane-head {
-  position: absolute;
-  top: 0;
-  right: 14px;
-  z-index: 4;
+.full-bleed > .pane-head {
   box-sizing: border-box;
-  width: auto;
-  max-width: 40px;
-  min-height: 0;
-  max-height: 8px;
-  overflow: hidden;
+  width: 100%;
   margin: 0;
-  padding: 3px;
-  gap: 4px;
-  border: 1px solid var(--border);
-  border-top: 0;
-  border-radius: 0 0 10px 10px;
-  background: var(--background) linear-gradient(var(--muted-foreground), var(--muted-foreground)) center 2px / 16px 2px
-    no-repeat;
-  box-shadow: var(--chat-surface-shadow);
-  opacity: 0;
-  transition: opacity 120ms ease-out;
+  padding: 6px 14px;
 }
-.pinned-app-stage > .pane-head,
-.pinned-app-stage .pinned-app-identity {
-  flex-direction: row-reverse;
-}
-.pinned-app-stage > .pane-head > * {
-  flex: none;
-  visibility: var(--pinned-bar-controls, hidden);
-}
-.pinned-app-stage:hover > .pane-head {
-  opacity: 1;
-}
-.pinned-app-stage > .pane-head:is(:hover, :focus, :has(:focus-visible), .held) {
-  max-width: calc(100% - 28px);
-  max-height: none;
-  background-image: none;
-  opacity: 1;
-  --pinned-bar-controls: visible;
-}
-@media (hover: none) {
-  .pinned-app-stage > .pane-head {
+@media (min-width: 861px) and (hover: hover) {
+  .pinned-app-page.full-bleed {
+    position: relative;
+  }
+  .pinned-app-page.full-bleed > .pane-head {
+    position: absolute;
+    top: 0;
+    right: 14px;
+    z-index: 4;
+    width: auto;
+    max-width: 40px;
+    max-height: 8px;
+    overflow: hidden;
+    padding: 3px;
+    gap: 4px;
+    flex-direction: row-reverse;
+    border: 1px solid var(--border);
+    border-top: 0;
+    border-radius: 0 0 10px 10px;
+    background: var(--background) linear-gradient(var(--muted-foreground), var(--muted-foreground)) center 2px / 16px
+      2px no-repeat;
+    box-shadow: var(--chat-surface-shadow);
+    opacity: 0;
+    transition: opacity 120ms ease-out;
+  }
+  .pinned-app-page.full-bleed > .pane-head > * {
+    flex: none;
+    visibility: var(--pinned-bar-controls, hidden);
+  }
+  .pinned-app-page.full-bleed:hover > .pane-head {
     opacity: 1;
   }
-}
-.pinned-app-stage .pinned-app-identity {
-  font-size: var(--font-13);
-  font-weight: 500;
-}
-.pinned-app-stage .pinned-app-identity > :not(:first-child) {
-  max-width: min(28ch, 40vw);
-}
-.pinned-app-stage .pane-head-actions {
-  gap: 0;
+  .pinned-app-page.full-bleed > .pane-head:is(:hover, :focus, :has(:focus-visible), .held) {
+    max-width: calc(100% - 28px);
+    max-height: none;
+    background-image: none;
+    opacity: 1;
+    --pinned-bar-controls: visible;
+  }
+  .full-bleed .pinned-app-identity {
+    flex-direction: row-reverse;
+    font-size: var(--font-13);
+    font-weight: 500;
+  }
+  .full-bleed .pinned-app-identity > :not(:first-child) {
+    max-width: min(28ch, 40vw);
+  }
+  .full-bleed .pane-head-actions {
+    gap: 0;
+  }
+  .full-bleed qm-app-chat {
+    padding-top: 44px;
+  }
 }
