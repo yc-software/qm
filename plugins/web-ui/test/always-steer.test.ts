@@ -111,6 +111,7 @@ test("a mid-run send with the steer preference asks core to steer and queues onl
         },
         isStopping: () => false,
         hasLiveRun: () => live,
+        currentSession: () => null,
         activePendingApprovals: () => [],
         turnRuntime: () => null,
         notePendingSessionOnSend() {},

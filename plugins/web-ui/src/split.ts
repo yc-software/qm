@@ -40,7 +40,7 @@ import { tip } from "./tooltip";
 import { personaName, sessionPersonaChip } from "./personas";
 import { fireAndForgetMark } from "./fire-and-forget";
 import { icon } from "./icons";
-import { contextsState, scopeCrumb } from "./contexts";
+import { contextScope, contextsState, scopeCrumb } from "./contexts";
 import type { DensityTier } from "./density";
 import { appState } from "./shell-state";
 import { renderSidebarTop, switchView, syncDocumentTitle, syncUrlFromState } from "./shell";
@@ -879,9 +879,10 @@ function paneScopeId(panel: IDockviewPanel): string | null {
 }
 
 function paneCrumb(panel: IDockviewPanel): string | null {
-  const scope = paneScopeId(panel);
+  const session = paneSession(panel);
+  const scope = session ? contextScope(session) : paneScopeId(panel);
   const context = contextsState.list.find((c) => c.scopeId === scope);
-  return scopeCrumb(scope, paneSession(panel)?.sharedScopeId, context?.name ?? null);
+  return scopeCrumb(scope, context?.name ?? null);
 }
 
 function paneIsWorking(panel: IDockviewPanel): boolean {

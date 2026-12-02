@@ -276,12 +276,12 @@ export function scopeTitle(scopeId: string | null, fallbackName?: string | null)
   return metaForScope(scopeId, fallbackName).title;
 }
 
-export function scopeCrumb(
-  scopeId: string | null,
-  sharedScopeId: string | undefined,
-  fallbackName?: string | null,
-): string | null {
-  if (!scopeId || scopeId.startsWith("personal:") || scopeId === sharedScopeId) return null;
+export function contextScope(session: Pick<CoreSession, "scopeId" | "sharedScopeId">): string | null {
+  return session.sharedScopeId ? null : session.scopeId;
+}
+
+export function scopeCrumb(scopeId: string | null, fallbackName?: string | null): string | null {
+  if (!scopeId || scopeId.startsWith("personal:")) return null;
   return scopeTitle(scopeId, fallbackName);
 }
 

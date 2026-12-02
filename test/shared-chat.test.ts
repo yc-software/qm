@@ -25,7 +25,13 @@ async function chatWith(name: string) {
     })),
   );
   const say = (who: string, conversation: typeof solo | typeof shared, text: string, async = false) =>
-    built.app.turn({ surface: "web", actor: { externalId: who }, conversation, text, ...(async ? { async } : {}) });
+    built.app.turn({
+      surface: "web",
+      actor: { externalId: who },
+      conversation,
+      text,
+      ...(async ? { async, midTurn: "queue" as const } : {}),
+    });
   assert.equal((await say("owner", solo, "SOLO_TOPIC")).status, "ok");
   const session = (await built.sessions.getByThread(threadRef))!;
   return { built, say, session, current: async () => (await built.sessions.get(session.id))! };
@@ -65,6 +71,8 @@ test("adding a colleague turns a private chat into a group chat in place, after 
   assert.equal((await say("owner", shared, "and the owner again")).status, "ok");
   assert.equal((await say("outsider", shared, "let me in")).status, "refused");
   assert.equal((await say("owner", solo, "a stale private send")).status, "refused");
+  const fork = await built.app.forkSession(session.id, "member");
+  assert.deepEqual([fork?.session.type, fork?.session.scopeId], ["dm", personalScope("member")]);
 
   assert.equal((await built.app.removeSessionParticipant(tenant, session.id, "member", "owner")).status, "forbidden");
   assert.equal((await built.app.removeSessionParticipant(tenant, session.id, "owner", "member")).status, "ok");
@@ -107,11 +115,13 @@ test("a colleague added while the agent replies reads at once and their message 
     assert.deepEqual([queued.status, queued.steered], ["queued", undefined]);
     assert.notEqual(queued.runId, (await built.runs.activeForThread(threadRef))?.id);
     const next = await say("member", shared, "and one more thing", true);
+    const stale = await say("owner", solo, "a private follow-up", true);
 
     resume();
     assert.equal((await replying).status, "ok");
     for (const run of [queued, next]) assert.equal((await built.runs.waitFor(run.runId!)).result?.status, "ok");
     assert.equal((await current()).scopeId, sharedChatScope(threadRef));
+    assert.equal((await built.runs.waitFor(stale.runId!)).result?.status, "refused");
   } finally {
     resume();
     built.sessions.recordLlmRequest = record;

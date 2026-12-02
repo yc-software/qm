@@ -8,6 +8,7 @@ import { notifyAppShared } from "../deploy/share-notice.ts";
 import { appShareScope } from "../deploy/email-access.ts";
 import { DeployAccessError } from "../deploy/deploy-service.ts";
 import { isSubagentThreadRef, workingSessionThreadRefs } from "../sessions/session-syscalls.ts";
+import { sharedChatState } from "../sessions/shared-chat.ts";
 import { sessionVisibleTo } from "../sessions/session-rows.ts";
 import type { ParticipantPageQuery, ToolStep } from "../sessions/session-store.ts";
 import type { Grant, PendingApprovalRecord, ScopeId, Session } from "../types.ts";
@@ -19,7 +20,7 @@ import { ambientTenant, type Tenant } from "../tenants/context.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { reportFailure } from "../util/errors.ts";
 import { fileArtifactId, artifactPath, type FileArtifact } from "../files/file-artifact-store.ts";
-import { isWebThread, windowedTranscript, type SessionOrigin } from "../sessions/session-store.ts";
+import { windowedTranscript, type SessionOrigin } from "../sessions/session-store.ts";
 import { createTranscriptSource } from "../sessions/transcript-source.ts";
 import { cancelGoal, goalCancelledItem, openGoal, resumeGoal } from "../agent/goal.ts";
 import { goalView } from "../runs/turn-stream.ts";
@@ -387,11 +388,10 @@ export function createSessionMethods(
     const sharedAccess = new Map<string, Promise<boolean>>(
       all
         .flatMap((s) => {
+          if (s.sharedScopeId)
+            return [isSubagentThreadRef(s.threadRef) ? `subagent ${s.sharedScopeId}` : s.sharedScopeId];
           const { kind, ref } = parseScopeId(s.scopeId);
-          if (s.sharedScopeId) return [s.sharedScopeId];
-          if (kind !== "group") return [];
-          if (projectIdFromGroupRef(ref)) return [s.scopeId];
-          return isWebThread(ref) && isSubagentThreadRef(s.threadRef) ? [`subagent ${s.scopeId}`] : [];
+          return kind === "group" && projectIdFromGroupRef(ref) ? [s.scopeId] : [];
         })
         .map((key) => [key, Promise.resolve(true)]),
     );
@@ -1305,10 +1305,11 @@ export function createSessionMethods(
         )
           throw new SideChatAnchorError();
         const threadRef = `web:${principalId}:${randomUUID()}`;
+        const own = sharedChatState(source) !== null;
         const forked = await deps.sessions.getOrCreateByThread(
           threadRef,
-          source.type,
-          source.scopeId,
+          own ? "dm" : source.type,
+          own ? scopeId("personal", principalId) : source.scopeId,
           source.channelName,
           "web",
         );

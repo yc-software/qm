@@ -532,7 +532,12 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       const { kind, ref } = parseScopeId(scope.scopeId);
       if (scope.scopeId !== personal && kind !== "channel" && kind !== "group") continue;
       let ctx = byScope.get(scope.scopeId);
-      if (!ctx && kind === "group" && (await deps.directory.groupMember(ref, principalId))) {
+      if (
+        !ctx &&
+        kind === "group" &&
+        !deps.managedGroups.recognizes(ref) &&
+        (await deps.directory.groupMember(ref, principalId))
+      ) {
         ctx = {
           scopeId: scope.scopeId,
           kind: "group",

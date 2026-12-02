@@ -291,6 +291,11 @@ function openMembersDialog(scopeId: string | null, chat: Chat): void {
                   dialog.querySelector<HTMLInputElement>("#members-search")?.focus();
                 })}
                 ${people.searching ? html`<div class="project-member-status">Searching…</div>` : nothing}
+                ${
+                  people.searched && !people.searching && !fresh.length
+                    ? html`<div class="project-member-status">No additional people found.</div>`
+                    : nothing
+                }
               </form>`
             : nothing
         }

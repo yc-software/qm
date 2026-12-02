@@ -1,3 +1,4 @@
+import { reportHandledError } from "./browser-errors";
 import {
   generalAccessOf,
   isOrgScope,
@@ -216,6 +217,7 @@ export async function openShare(
     },
     () => draw(),
     (e) => {
+      reportHandledError("web:people_search", e);
       error = errMessage(e, "Could not find people.");
     },
   );

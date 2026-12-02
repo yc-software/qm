@@ -1,7 +1,7 @@
 import type { ScopeId, Session, SessionType } from "../types.ts";
 import type { SessionOrigin } from "./session-store.ts";
 import { isWebThread } from "./session-store.ts";
-import { sharedChatScope, sharedChatState } from "./shared-chat.ts";
+import { sharedScopeOf } from "./shared-chat.ts";
 import { UNLISTED_SESSION_SURFACES } from "../../plugins/chassis/src/session-surfaces.ts";
 
 export const LIST_COLUMNS = `s.id, s.type, s.scope_id, s.thread_ref, s.surface, s.created_at, s.title, s.channel_name,
@@ -50,7 +50,8 @@ export function rowToSession(r: Record<string, unknown>): Session {
     ...(r.runtime != null ? { runtime: r.runtime as Session["runtime"] } : {}),
     ...(r.persona_id != null ? { personaId: r.persona_id as string } : {}),
   };
-  return sharedChatState(session) ? { ...session, sharedScopeId: sharedChatScope(session.threadRef) } : session;
+  const sharedScopeId = sharedScopeOf(session);
+  return sharedScopeId ? { ...session, sharedScopeId } : session;
 }
 
 export function rowToParticipantSession(r: Record<string, unknown>): Session {

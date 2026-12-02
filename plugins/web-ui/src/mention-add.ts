@@ -4,6 +4,7 @@ import { reportHandledError } from "./browser-errors";
 import type { MentionRow, MentionSource } from "./emoji-completion";
 import { icon } from "./icons";
 import { chatRoom, pickedChip, readsWholeChat, type ChatMember, type ChatRoom } from "./members";
+import { mentions } from "./mention-wire";
 import { searchInternalPeople } from "./people-results";
 import { appState } from "./shell-state";
 import { avatarTpl } from "./ui";
@@ -19,20 +20,6 @@ export interface MentionAdds {
   pending(draft: string): ChatMember[];
   strip(people: ChatMember[], busy: boolean): TemplateResult | typeof nothing;
   forget(): void;
-}
-
-const OPENERS = "([{\"'";
-
-function mentioned(draft: string, labels: Iterable<string>): string[] {
-  const longestFirst = [...labels].sort((a, b) => b.length - a.length);
-  const found = new Set<string>();
-  for (let at = draft.indexOf("@"); at >= 0; at = draft.indexOf("@", at + 1)) {
-    const before = draft[at - 1] ?? " ";
-    if (before.trim() && !OPENERS.includes(before)) continue;
-    const label = longestFirst.find((candidate) => draft.startsWith(candidate, at + 1));
-    if (label) found.add(label);
-  }
-  return [...found];
 }
 
 export function createMentionAdds(chat: () => MentionChat, redraw: () => void, refocus: () => void): MentionAdds {
@@ -97,7 +84,7 @@ export function createMentionAdds(chat: () => MentionChat, redraw: () => void, r
       const here = room();
       if (!here) return [];
       const skip = new Set([...here.members.map((member) => member.principalId), ...declined]);
-      return mentioned(draft, known.keys()).flatMap((label) => {
+      return mentions(draft, known.keys()).flatMap(({ label }) => {
         const person = known.get(label)!;
         if (skip.has(person.principalId)) return [];
         skip.add(person.principalId);

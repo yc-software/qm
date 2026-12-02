@@ -101,12 +101,14 @@ export async function admitSharedChat(
   session: Session | null,
   runId: string | undefined,
 ): Promise<TurnResult | undefined> {
-  if (!session || conversation.kind !== "group" || sharedChatState(session) !== "pending") return undefined;
-  if (await deps.sharedChats?.open(tenant, session.id, runId)) return undefined;
+  const state = session && sharedChatState(session);
+  if (!state) return undefined;
+  if (conversation.kind !== "group") return state === "open" ? rosterChanged(session.id) : undefined;
+  if (state === "open" || (await deps.sharedChats?.open(tenant, session.id, runId))) return undefined;
   return {
     status: "refused",
     sessionId: session.id,
-    reason: "QM is still finishing work that began before this chat was shared. Send that again when it's done.",
+    reason: "QM hasn't finished earlier work in this chat yet. Send that again once it has.",
   };
 }
 

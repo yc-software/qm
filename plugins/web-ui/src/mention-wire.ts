@@ -7,12 +7,33 @@ export function mentionToken(value: string, caret: number): { start: number; end
   return { start, end: caret, query: value.slice(start + 1, caret) };
 }
 
+const OPENERS = "([{\"'";
+const WORD = /[\p{L}\p{N}_]/u;
+
+export function mentions(text: string, labels: Iterable<string>): Array<{ at: number; label: string }> {
+  const longestFirst = [...labels].sort((a, b) => b.length - a.length);
+  const found: Array<{ at: number; label: string }> = [];
+  let at = text.indexOf("@");
+  while (at >= 0) {
+    const before = text[at - 1] ?? " ";
+    const label =
+      !before.trim() || OPENERS.includes(before)
+        ? longestFirst.find(
+            (candidate) => text.startsWith(candidate, at + 1) && !WORD.test(text[at + 1 + candidate.length] ?? ""),
+          )
+        : undefined;
+    if (label) found.push({ at, label });
+    at = text.indexOf("@", at + 1 + (label?.length ?? 0));
+  }
+  return found;
+}
+
 export function toSlackWire(text: string, wires: Map<string, string>): string {
-  const labels = [...wires.keys()].sort((a, b) => b.length - a.length);
-  if (!labels.length) return text;
-  const escaped = labels.map((l) => l.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
-  return text.replace(
-    new RegExp(`(^|[\\s([{"'])@(${escaped})(?![\\p{L}\\p{N}_])`, "gu"),
-    (_m, lead: string, label: string) => `${lead}${wires.get(label)}`,
-  );
+  let wire = "";
+  let from = 0;
+  for (const { at, label } of mentions(text, wires.keys())) {
+    wire += text.slice(from, at) + wires.get(label);
+    from = at + 1 + label.length;
+  }
+  return wire + text.slice(from);
 }

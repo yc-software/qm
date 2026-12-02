@@ -35,14 +35,13 @@ async function rosterAccess(deps: AppDeps, ref: string, actor: Principal): Promi
   );
   if (!roster || !rosterAdmits(memberIds, actor.id, scopeId("group", ref))) return NOT_A_MEMBER;
   const version = roster.version;
-  const audience = await Promise.all(
-    memberIds.map(async (memberId) => {
-      if (memberId === actor.id) return actor;
-      const principal = deps.identity.classify(memberId);
-      const member = await deps.directory.get(memberId).catch(() => null);
-      return member?.displayName ? { ...principal, displayName: member.displayName } : principal;
-    }),
-  );
+  const known = await deps.directory.getMany(memberIds.filter((memberId) => memberId !== actor.id));
+  const audience = memberIds.map((memberId) => {
+    if (memberId === actor.id) return actor;
+    const principal = deps.identity.classify(memberId);
+    const displayName = known.get(memberId)?.displayName;
+    return displayName ? { ...principal, displayName } : principal;
+  });
   return { ok: true, roster: { audience, ...(project ? { name: project.name } : {}), version, memberIds } };
 }
 

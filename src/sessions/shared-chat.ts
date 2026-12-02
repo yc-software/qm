@@ -25,6 +25,12 @@ export function sharedChatState(session: Pick<Session, "type" | "scopeId" | "thr
   return parseScopeId(session.scopeId).kind === "personal" ? "pending" : null;
 }
 
+export function sharedScopeOf(session: Pick<Session, "type" | "scopeId" | "threadRef">): ScopeId | undefined {
+  if (sharedChatState(session)) return sharedChatScope(session.threadRef);
+  const { kind, ref } = parseScopeId(session.scopeId);
+  return kind === "group" && isWebThread(ref) ? session.scopeId : undefined;
+}
+
 export function managedGroupsOf(...directories: ManagedGroups[]): ManagedGroups {
   const of = (ref: string) => directories.find((directory) => directory.recognizes(ref));
   return {
@@ -100,24 +106,25 @@ export function createSharedChats(deps: SharedChatDeps) {
 
   async function settled(tree: readonly Session[], admittedRunId?: string): Promise<boolean> {
     const root = tree[0]!;
-    const [own, work, awaiting] = await Promise.all([
-      deps.runs.inFlightForThread(root.threadRef),
+    const [ahead, work, awaiting] = await Promise.all([
+      admittedRunId ? [] : deps.runs.inFlightForThread(root.threadRef),
       deps.work.of(root.threadRef, root.surface ?? "web"),
       deps.awaitingApproval(tree.map((session) => session.id)),
     ]);
-    const ahead = own.filter(
-      (run) =>
-        run.id !== admittedRunId &&
-        conversationScope(run.request.conversation, run.request.actor.id) !== sharedChatScope(root.threadRef),
+    const privateRun = ahead.some(
+      (run) => conversationScope(run.request.conversation, run.request.actor.id) !== sharedChatScope(root.threadRef),
     );
-    return !ahead.length && !worksBeyondRuns(work) && !awaiting.size;
+    return !privateRun && !worksBeyondRuns(work) && !awaiting.size;
   }
 
   return {
     directory,
     rosterLock,
-    open: (tenant: Tenant, sessionId: string, admittedRunId?: string): Promise<boolean> =>
-      deps.advisoryLock.withLock("session-tree-admission", async () => {
+    async open(tenant: Tenant, sessionId: string, admittedRunId?: string): Promise<boolean> {
+      const chat = await deps.sessions.get(sessionId);
+      if (!chat) return false;
+      return rosterLock(chat.threadRef, () => deps.advisoryLock.withLock("session-tree-admission", moved));
+      async function moved(): Promise<boolean> {
         const root = await deps.sessions.get(sessionId);
         const state = root && sharedChatState(root);
         if (state !== "pending") return state === "open";
@@ -141,7 +148,8 @@ export function createSharedChats(deps: SharedChatDeps) {
           ),
         );
         return true;
-      }),
+      }
+    },
   };
 }
 

@@ -98,6 +98,7 @@ test("stopping holds a disabled Stopping… button beside Send and queues every 
         turnRuntime: () => null,
         isStopping: () => stopping,
         hasLiveRun: () => true,
+        currentSession: () => null,
         drawActiveChat: draw,
         stopLiveRun: async () => {
           stops++;

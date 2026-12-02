@@ -194,7 +194,7 @@ import { audioPlayer, dataUrl, mediaFeed, mediaKind, openMediaViewer, videoThumb
 import { checkedReplyStep, createLiveStepLine, currentStep, preStepWork } from "./live-step";
 import { appState, renderSidebarTop, syncUrlFromState } from "./shell";
 import { freshThreadRef } from "./shell-state";
-import { contextsState, scopeCrumb } from "./contexts";
+import { contextScope, contextsState, scopeCrumb } from "./contexts";
 import { openProjectPage, sessionTopbarTpl } from "./session-scope";
 import { setPaneHeaderExtra } from "./pane-header-extras";
 import { chatScope, membersButtonTpl } from "./members";
@@ -1915,7 +1915,7 @@ export function createChatSurface(
     const parentId = currentSession?.parentSessionId;
     const parent = parentId ? sessionsState.list.find((row) => row.id === parentId) : undefined;
     const title = currentSession?.title?.trim() ?? "";
-    const crumb = scopeCrumb(scope, currentSession?.sharedScopeId, chatState.contextName);
+    const crumb = scopeCrumb(currentSession ? contextScope(currentSession) : scope, chatState.contextName);
     const forkedFrom =
       chatState.forkSession && chatState.sessionId === chatState.forkSession.id
         ? chatState.forkSession.forkedFrom
