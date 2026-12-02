@@ -33,6 +33,22 @@ export const AUDIT_EXCEPTIONS: AuditException[] = [
     reason:
       "tar's symlink escapes and async deadlock are all in extraction, and its only production user here is the e2b SDK, which calls tar only to create archives; the patched release (8.0.0) is younger than min-release-age allows until this date",
   })),
+  ...[
+    "GHSA-wpwg-r92p-fjjh",
+    "GHSA-rgjp-p5j7-w36x",
+    "GHSA-qv2w-fc3h-pm27",
+    "GHSA-p96f-8xj2-g85p",
+    "GHSA-mpg7-vg3p-wc3m",
+    "GHSA-ffhw-4r4q-5cwv",
+    "GHSA-7c32-79xj-j3jp",
+    "GHSA-72fp-85cc-g945",
+    "GHSA-ph3c-p786-j4rp",
+  ].map((advisory) => ({
+    advisory,
+    until: "2026-12-05",
+    reason:
+      "tar's header, PAX, path-reservation and zstd findings all need an attacker-supplied archive to be parsed or extracted, and its only production user here is the e2b SDK, which calls tar only to create archives; the patched releases (up to 8.0.2) are younger than min-release-age allows until this date",
+  })),
 ];
 
 const BELOW_THE_GATE = new Set(["info", "low"]);
