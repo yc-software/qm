@@ -9,7 +9,7 @@ import { disposeConversation, escapePane, openThreadPane } from "./conversations
 import { icon } from "./icons";
 import { storedFlag, storeFlag } from "./sessions";
 import { appState } from "./shell-state";
-import { hideTooltip, tip } from "./tooltip";
+import { tip } from "./tooltip";
 import { brandName, workingWave } from "./ui";
 
 const OPEN_KEY = "web-ui:app-chat-open:";
@@ -97,10 +97,7 @@ class AppChat extends LitElement {
     this.open = open;
     storeFlag(OPEN_KEY + this.app.id, open);
     void this.updateComplete.then(() => {
-      if (!open) {
-        this.querySelector<HTMLElement>(".app-chat-launcher")?.focus();
-        return hideTooltip();
-      }
+      if (!open) return this.querySelector<HTMLElement>(".app-chat-launcher")?.focus();
       this.conversation?.scrollToBottom();
       this.conversation?.composer.focusComposerEnd();
     });

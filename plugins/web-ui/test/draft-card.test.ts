@@ -67,7 +67,7 @@ test("draft copy retains original clipboard failure reporting", async (t) => {
   assert.equal(button.querySelector("svg")!.innerHTML, originalIcon);
 });
 
-test("draft copy uses the shared tooltip on hover and focus without a native title", async (t) => {
+test("draft copy uses the shared tooltip on hover and keyboard focus without a native title", async (t) => {
   const { card, button } = await mount();
   t.after(() => card.remove());
   assert.equal(button.getAttribute("aria-label"), "Copy draft");
@@ -78,6 +78,7 @@ test("draft copy uses the shared tooltip on hover and focus without a native tit
   assert.equal(tooltip.textContent, "Copy draft");
   assert.ok(tooltip.classList.contains("visible"));
   button.dispatchEvent(new dom.window.MouseEvent("mouseleave"));
+  document.body.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
   button.focus();
   assert.ok(tooltip.classList.contains("visible"));
   card.remove();
