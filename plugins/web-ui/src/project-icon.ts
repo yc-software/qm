@@ -186,7 +186,7 @@ export function openProjectIconPicker(options: PickerOptions): void {
   document.body.append(host);
   document.addEventListener("pointerdown", onOutside, true);
   window.addEventListener("resize", closeProjectIconPicker);
-  window.addEventListener("blur", leftWindow);
+  window.addEventListener("blur", enteredFrame);
   onCustomEmojiLoaded(draw);
   void loadCustomEmoji();
   draw();
@@ -196,8 +196,8 @@ export function openProjectIconPicker(options: PickerOptions): void {
   });
 }
 
-function leftWindow(): void {
-  dismiss(false);
+function enteredFrame(): void {
+  if (document.activeElement instanceof HTMLIFrameElement) dismiss(false);
 }
 
 function closeProjectIconPicker(): void {
@@ -208,7 +208,7 @@ function dismiss(refocus: boolean): void {
   if (!host) return;
   document.removeEventListener("pointerdown", onOutside, true);
   window.removeEventListener("resize", closeProjectIconPicker);
-  window.removeEventListener("blur", leftWindow);
+  window.removeEventListener("blur", enteredFrame);
   customListeners.delete(draw);
   const closed = state;
   render(nothing, host);
