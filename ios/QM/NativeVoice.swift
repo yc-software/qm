@@ -393,12 +393,15 @@ final class NativeVoiceModel: NSObject {
         bridge.say(NativeVoiceBridge.greeting, delegation: nil)
         flushEvents()
       case "error":
-        guard let rejected = (event["error"] as? [String: Any])?["client_event_id"] as? String else {
+        guard
+          let rejected = (event["error"] as? [String: Any])?["client_event_id"] as? String
+        else {
           return fail("Voice reported an error. Check QM before retrying a task.")
         }
         if rejected == turnDetectionEvent {
           return Log.background.error(
-            "Voice turn detection rejected: \(String(describing: event["error"]), privacy: .public)")
+            "Voice turn detection rejected: \(String(describing: event["error"]), privacy: .public)"
+          )
         }
         Log.background.error(
           "Voice update rejected: \(String(describing: event["error"]), privacy: .public)")
@@ -819,7 +822,9 @@ struct VoiceView: View {
           type, options: notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
       }
     }
-    .onReceive(NotificationCenter.default.publisher(for: UIDevice.proximityStateDidChangeNotification)) {
+    .onReceive(
+      NotificationCenter.default.publisher(for: UIDevice.proximityStateDidChangeNotification)
+    ) {
       _ in model.routeForProximity()
     }
     .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) {
