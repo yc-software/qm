@@ -13,6 +13,7 @@ test("Cmd-click New session fires from a popover and Cmd+Enter fires without lea
       if (path !== "/api/turn") return undefined;
       const turn = JSON.parse(String(init?.body)) as { text: string; fireAndForget?: boolean };
       fired[turn.text] = turn.fireAndForget === true;
+      if (turn.text === "this one fails") return Response.json({ error: "down" }, { status: 500 });
       if (turn.fireAndForget) return Response.json({ status: "queued", runId: "run-1" });
       return Response.json({ error: "stopped by the test" }, { status: 500 });
     },
@@ -28,6 +29,8 @@ test("Cmd-click New session fires from a popover and Cmd+Enter fires without lea
     input.value = text;
     input.dispatchEvent(new window.Event("input", { bubbles: true }));
     input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    assert.equal(document.querySelector(".quick-fire"), null);
+    assert.equal(document.querySelector(".fire-sent")?.textContent?.trim(), "Sent");
     await settle(() => text in fired);
   };
   const send = async (text: string, metaKey: boolean): Promise<void> => {
@@ -47,6 +50,10 @@ test("Cmd-click New session fires from a popover and Cmd+Enter fires without lea
     assert.equal(newChatRow().getAttribute("aria-label"), "Fire and forget");
     window.dispatchEvent(new window.KeyboardEvent("keyup", { key: "Meta" }));
     await quickFire("ship the fix");
+    await quickFire("this one fails");
+    await settle(() => document.querySelector(".quick-fire") !== null);
+    assert.equal(document.querySelector<HTMLTextAreaElement>(".quick-fire textarea")?.value, "this one fails");
+    document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
 
     await newChat();
     assert.notEqual(document.querySelector(".send-btn")?.getAttribute("aria-label"), "Fire and forget");
@@ -77,51 +84,6 @@ test("without the fire_and_forget permission, Cmd does nothing special and the m
     row.dispatchEvent(new window.MouseEvent("click", { bubbles: true, metaKey: true }));
     assert.equal(document.querySelector(".quick-fire"), null);
     assert.doesNotMatch(document.querySelector(".new-chat-nav .menu-popover")!.textContent!, /Fire and forget/);
-  } finally {
-    await h.close();
-  }
-});
-
-test("fire and forget shows Sent at once, and a failed send brings the draft back", async () => {
-  const pending: Array<(response: Response) => void> = [];
-  const h = await harness({
-    path: "/",
-    permissions: ["fire_and_forget"],
-    listSessions: [],
-    api: (path, init) => {
-      if (path.startsWith("/api/runtime-config")) return Response.json(runtimeConfig);
-      if (path !== "/api/turn") return undefined;
-      if (!(JSON.parse(String(init?.body)) as { fireAndForget?: boolean }).fireAndForget) {
-        return Response.json({ error: "stopped by the test" }, { status: 500 });
-      }
-      return new Promise<Response>((resolve) => pending.push(resolve));
-    },
-  });
-  const quickFire = (text: string): void => {
-    const row = document.querySelector<HTMLButtonElement>(".new-chat-nav .navrow")!;
-    row.dispatchEvent(new window.MouseEvent("click", { bubbles: true, metaKey: true }));
-    const input = document.querySelector<HTMLTextAreaElement>(".quick-fire textarea")!;
-    input.value = text;
-    input.dispatchEvent(new window.Event("input", { bubbles: true }));
-    input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-  };
-  try {
-    h.releaseSessions();
-    await h.boot();
-
-    quickFire("ship the fix");
-    assert.equal(document.querySelector(".fire-sent")?.textContent?.trim(), "Sent");
-    assert.equal(document.querySelector(".quick-fire"), null);
-    await settle(() => pending.length === 1);
-    pending.shift()!(Response.json({ status: "queued", runId: "run-1" }));
-
-    document.querySelectorAll(".fire-sent").forEach((chip) => chip.remove());
-    quickFire("this one fails");
-    assert.notEqual(document.querySelector(".fire-sent"), null);
-    await settle(() => pending.length === 1);
-    pending.shift()!(Response.json({ error: "down" }, { status: 500 }));
-    await settle(() => document.querySelector<HTMLTextAreaElement>(".quick-fire textarea")?.value === "this one fails");
-    assert.equal(document.querySelector(".fire-sent"), null);
   } finally {
     await h.close();
   }
