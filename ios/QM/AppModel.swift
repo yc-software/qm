@@ -45,14 +45,17 @@ final class AppModel {
     configuration: URLSessionConfiguration = .ephemeral
   ) {
     self.defaults = defaults
-    let raw =
-      defaults.string(forKey: "workspaceOrigin") ?? configuredURL
-      ?? (Bundle.main.object(forInfoDictionaryKey: "QMBaseURL") as? String ?? "")
-    if let url = Self.workspaceURL(raw) {
-      client = APIClient(baseURL: url, configuration: configuration)
-    } else {
-      client = nil
+    client = Self.savedWorkspaceURL(defaults: defaults, configuredURL: configuredURL).map {
+      APIClient(baseURL: $0, configuration: configuration)
     }
+  }
+
+  static func savedWorkspaceURL(defaults: UserDefaults, configuredURL: String? = nil)
+    -> URL?
+  {
+    workspaceURL(
+      defaults.string(forKey: "workspaceOrigin") ?? configuredURL
+        ?? (Bundle.main.object(forInfoDictionaryKey: "QMBaseURL") as? String ?? ""))
   }
 
   func selectWorkspace(_ raw: String) throws {

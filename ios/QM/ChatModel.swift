@@ -533,17 +533,9 @@ final class ChatModel {
         .init(
           text: draft, pending: submission, conversation: conversation, attachments: attachments,
           runtime: runtimeSelection))
-      var body: [String: Any] = [
-        "text": submission.text, "idempotencyKey": submission.idempotencyKey,
-        "threadRef": conversation.threadRef, "scopeId": conversation.scopeId,
-        "timezone": TimeZone.current.identifier, "midTurn": "queue",
-        "attachments": staged.map { attachment -> [String: Any] in
-          [
-            "name": attachment.name, "mimetype": attachment.mimetype,
-            "sizeBytes": attachment.sizeBytes, "blobId": attachment.blobId,
-          ]
-        },
-      ]
+      var body = Submission.turnBody(
+        text: submission.text, idempotencyKey: submission.idempotencyKey,
+        conversation: conversation, attachments: staged)
       if let runtime = submission.runtime {
         body.merge(runtime.turnOptions) { _, selected in selected }
       }
@@ -551,13 +543,8 @@ final class ChatModel {
       let result: Submission = try await client.fetch("api/turn", body: body)
       if result.runId == nil, result.status == "pending_approval" {
         approvals = result.pendingApprovals ?? approvals
-        throw QMError.rejected(
-          result.reason ?? "This conversation is waiting on a pending approval.")
       }
-      guard result.runId != nil || result.isTerminalResult else {
-        throw QMError.message(
-          "QM did not confirm this submission. Retry with the saved message key.")
-      }
+      try result.requireAccepted()
       if let id = result.runId, let accepted = pending {
         if activeRunID == nil || activeRunID == id || result.isTerminalResult {
           updatePresentation(id: id) { presentation in
