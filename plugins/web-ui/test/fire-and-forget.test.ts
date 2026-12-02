@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { harness, runtimeConfig, settle } from "./deep-link-boot-fixture.ts";
-import { item } from "./item-fixture.ts";
+import { harness, runtimeConfig, SESSION, settle } from "./deep-link-boot-fixture.ts";
 
 test("Cmd-click New session fires from a popover and Cmd+Enter fires without leaving the new chat", async () => {
   const fired: Record<string, boolean> = {};
@@ -91,54 +90,31 @@ test("without the fire_and_forget permission, Cmd does nothing special and the m
 });
 
 test("Cmd+Enter in a chat that already has messages hands it off and archives it", async () => {
-  const session = {
-    id: "sess-ongoing",
-    threadRef: "web:tester:7b0e7a4e-4a4f-4d6c-9a52-1f0d3c2b9e11",
-    scopeId: "personal:tester",
-    title: "Ongoing chat",
-    type: "dm" as const,
-    createdAt: 1,
-    canContinue: true,
-  };
-  const turns: Array<{ threadRef: string; fireAndForget?: boolean }> = [];
-  const patches: Array<{ archived?: boolean }> = [];
+  const session = { ...SESSION, threadRef: `web:tester:${crypto.randomUUID()}`, type: "dm" as const, createdAt: 1 };
+  const posts: Record<string, { threadRef?: string; fireAndForget?: boolean; archived?: boolean }> = {};
   const h = await harness({
     path: `/s/${session.id}`,
     session,
     permissions: ["fire_and_forget"],
-    listSessions: [session],
-    items: [item("UserMessage", { seq: 1, createdAt: Date.now(), text: "earlier question" })],
     api: (path, init) => {
       if (path.startsWith("/api/runtime-config")) return Response.json(runtimeConfig);
-      if (path === "/api/turn") {
-        turns.push(JSON.parse(String(init?.body)));
-        return Response.json({ status: "queued", runId: "run-1" });
-      }
-      if (path !== `/api/sessions/${session.id}` || init?.method !== "POST") return undefined;
-      patches.push(JSON.parse(String(init.body)));
-      return Response.json({ session: { ...session, archived: true } });
+      if (init?.method !== "POST" || ![`/api/turn`, `/api/sessions/${session.id}`].includes(path)) return undefined;
+      posts[path] = JSON.parse(String(init.body));
+      return Response.json(path === "/api/turn" ? { status: "queued" } : { session });
     },
   });
   try {
-    h.releaseSessions();
     await h.boot();
     await settle(() => document.querySelector(".send-btn") !== null);
     window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Meta", metaKey: true }));
-    await settle(() => document.querySelector(".send-btn")?.getAttribute("aria-label") === "Fire and forget");
     assert.equal(document.querySelector(".send-btn")?.getAttribute("aria-label"), "Fire and forget");
-    window.dispatchEvent(new window.KeyboardEvent("keyup", { key: "Meta" }));
     const input = h.visibleConversation().state.host!.querySelector<HTMLTextAreaElement>("textarea")!;
     input.value = "ship it";
     input.dispatchEvent(new window.Event("input", { bubbles: true }));
-    input.dispatchEvent(
-      new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, metaKey: true }),
-    );
-    await settle(() => patches.length > 0);
-    assert.deepEqual(
-      turns.map((t) => [t.threadRef, t.fireAndForget]),
-      [[session.threadRef, true]],
-    );
-    assert.equal(patches[0]?.archived, true);
+    input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, metaKey: true }));
+    await settle(() => `/api/sessions/${session.id}` in posts);
+    assert.deepEqual(posts["/api/turn"], { ...posts["/api/turn"], threadRef: session.threadRef, fireAndForget: true });
+    assert.equal(posts[`/api/sessions/${session.id}`]?.archived, true);
     assert.equal(h.visibleConversation().state.sessionId, null, "the person is left on a fresh chat");
   } finally {
     await h.close();

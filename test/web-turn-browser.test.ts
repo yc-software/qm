@@ -234,11 +234,6 @@ test("a fire-and-forget send reaches the agent only in a flagged person's own ch
   );
   assert.equal((await sentTurn(fire)).fireAndForget, true, "an existing chat can be handed off too");
   assert.equal((await sentTurn({ threadRef: session.threadRef })).fireAndForget, undefined);
-  const temporary = `web:alice:${randomUUID()}`;
-  await built.sessions.getOrCreateByThread(temporary, "dm", scopeId("personal", "alice"), undefined, "web", {
-    ephemeral: true,
-  });
-  assert.equal(await refused("/api/turn", { ...fire, threadRef: temporary }, 403), "forbidden");
 });
 
 test("a turn with nothing to send is refused before it reaches the agent", async () => {

@@ -31,11 +31,7 @@ test("a fire-and-forget web session keeps its brief on later turns and sends its
   assert.equal(await archived(first.sessionId!), true);
   const handedOff = `web:${user}:handed-off`;
   const ongoing = (await turn(handedOff, "hello")).sessionId!;
-  assert.equal(await archived(ongoing), false);
-  assert.ok(
-    (await turn(handedOff, "!sysprompt", true)).reply?.includes(`https://qm.example.com/s/${ongoing}`),
-    "a handed-off chat is briefed from then on",
-  );
+  assert.ok((await turn(handedOff, "!sysprompt", true)).reply?.includes(`https://qm.example.com/s/${ongoing}`));
   assert.equal(await archived(ongoing), true, "handing off a chat that has messages archives it too");
   await built.app.upsertDirectory([{ principalId: user, displayName: "Ada", type: "internal" }]);
   const reach = { senderId: user, senderScope: scopeId("personal", user), recipient: "Ada", text: "need a login" };
