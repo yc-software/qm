@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { Principal, ScopeId } from "../types.ts";
 import { isSharedScope, parseScopeId, personalScope } from "../types.ts";
 import { samePerson } from "../directory/person.ts";
@@ -112,6 +113,18 @@ export class MemoryDisclosureDenied extends Error {
   }
 }
 
+interface BoundSourceEvidence {
+  readers?: Promise<string[] | undefined>;
+  teams?: Promise<TurnTeam[] | undefined>;
+}
+
+const readEvidence = new AsyncLocalStorage<Map<MemoryDisclosure, BoundSourceEvidence>>();
+
+export function withBoundSourceEvidence<T>(read: () => Promise<T>): Promise<T> {
+  const evidence = new Map<MemoryDisclosure, BoundSourceEvidence>();
+  return readEvidence.run(evidence, read).finally(() => evidence.clear());
+}
+
 async function mayReadBoundSource(access: MemoryDisclosure, scope: ScopeId): Promise<boolean> {
   const { sharedRead, targetScope, actor } = access;
   const { kind, ref } = parseScopeId(scope);
@@ -123,12 +136,24 @@ async function mayReadBoundSource(access: MemoryDisclosure, scope: ScopeId): Pro
     !(scope === targetScope || kind === "org" || kind === "team")
   )
     return false;
-  const current = await access.currentScopeMembers?.(targetScope);
-  if (!current?.length || current.some((p) => p.type !== "internal")) return false;
+  const operation = readEvidence.getStore();
+  const evidence = operation?.get(access) ?? {};
+  if (!evidence.readers) {
+    operation?.set(access, evidence);
+    evidence.readers = (async () => {
+      const current = await access.currentScopeMembers?.(targetScope);
+      if (!current?.length || current.some((p) => p.type !== "internal")) return undefined;
+      return [...new Set([actor.id, ...sharedRead.members.map((p) => p.id), ...current.map((p) => p.id)])];
+    })();
+  }
+  const readers = await evidence.readers;
+  if (!readers) return false;
   if (kind !== "team") return true;
-  if (!(await sharedRead.membershipControlsScope(targetScope))) return false;
-  const readers = [...new Set([actor.id, ...sharedRead.members.map((p) => p.id), ...current.map((p) => p.id)])];
-  const team = (await sharedRead.teams(readers))?.find((row) => row.id === ref);
+  evidence.teams ??= (async () => {
+    if (!(await sharedRead.membershipControlsScope(targetScope))) return undefined;
+    return sharedRead.teams(readers);
+  })();
+  const team = (await evidence.teams)?.find((row) => row.id === ref);
   return !!team && readers.every((id) => onTeam(team, id));
 }
 

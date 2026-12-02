@@ -1,5 +1,6 @@
 import type { ScopeId } from "../types.ts";
 import type { MemoryService, MemoryRecallContext } from "./memory-service.ts";
+import { withBoundSourceEvidence } from "./disclosure.ts";
 import { RECALL_MAX_CHARS } from "./notebook.ts";
 import { factLine, fromOtherSession, normalizeClaim, type MemoryCandidate, type MemorySource } from "./facts.ts";
 import { quotedData, untrustedText } from "../util/text.ts";
@@ -59,11 +60,13 @@ export async function recallAcrossScopes(
   const budget = Math.max(0, Math.min(RECALL_MAX_CHARS, Math.floor(context.maxChars ?? RECALL_MAX_CHARS)));
   if (!budget) return [];
   const unique = [...new Set(scopes)];
-  const batches = await Promise.all(
-    unique.map(async (scope) =>
-      (await memory.recall(scope, context))
-        .filter((row) => fromOtherSession(row, context.sessionId))
-        .map((row) => ({ ...row, scope })),
+  const batches = await withBoundSourceEvidence(() =>
+    Promise.all(
+      unique.map(async (scope) =>
+        (await memory.recall(scope, context))
+          .filter((row) => fromOtherSession(row, context.sessionId))
+          .map((row) => ({ ...row, scope })),
+      ),
     ),
   );
   const picked: RecalledFact[] = [];
@@ -114,7 +117,9 @@ export async function searchAcrossScopes(
 ): Promise<Array<{ scopeId: ScopeId; fact: string }>> {
   const count = Number.isFinite(limit) ? Math.max(1, Math.min(50, Math.floor(limit))) : 20;
   const unique = [...new Set(scopes)];
-  const settled = await Promise.allSettled(unique.map((scope) => memory.query(scope, query, count, context)));
+  const settled = await withBoundSourceEvidence(() =>
+    Promise.allSettled(unique.map((scope) => memory.query(scope, query, count, context))),
+  );
   const rows = settled.flatMap((result, j) => {
     if (result.status === "rejected") throw result.reason;
     return result.value.map((row) => ({ ...row, scope: unique[j]! }));

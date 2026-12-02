@@ -270,7 +270,7 @@ test("the same member recalls only the room and company sources in an internal c
       exp: Date.now() + 60_000,
       internalAudience: true,
       personAuthority: true,
-      memory: { read: ["team:eng", "channel:C1"] },
+      memory: { read: ["team:eng", "team:ops", "channel:C1"] },
       members: members.map(({ externalId }) => ({ id: externalId, type: "internal", teamIds: ["eng"] })),
     },
     TEST_CAPABILITY_SECRET,
@@ -301,8 +301,16 @@ test("the same member recalls only the room and company sources in an internal c
     publishMembers: [...members, { externalId: "U3" }],
   };
   assert.doesNotMatch((await turn([], { conversation: outsider }))!.environment!, /Engineering team handbook/);
+  await built.teams!.apply(testTenant, { id: "ops", addMembers: ["U1", "U2"] }, "admin");
+  await admin("PUT", "/v1/admin/memory-registry/bindings/ops", { brain: "beta", scope: "team:ops", sourceId: "ops" });
+  const rosters = t.mock.method(built.directory, "conversationMembers");
+  const teamReads = t.mock.method(built.teams!, "forTurn");
+  assert.match(await search(), /Engineering team handbook/);
   await built.teams!.apply(testTenant, { id: "eng", drop: ["U2"] }, "admin");
   assert.doesNotMatch(await search(), /Engineering team handbook/);
+  assert.deepEqual([rosters.mock.callCount(), teamReads.mock.callCount()], [2, 2]);
+  teamReads.mock.restore();
+  rosters.mock.restore();
   const unavailable = t.mock.method(built.teams!, "forTurn", async () => {
     throw new Error("team store unavailable");
   });
