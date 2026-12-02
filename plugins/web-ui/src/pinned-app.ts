@@ -195,7 +195,7 @@ async function saveApp(
 async function rename(app: FramedApp, displayName: string): Promise<void> {
   if (!page.renaming) return;
   page.renaming = false;
-  if (displayName !== (app.displayName ?? ""))
+  if (displayName !== appTitle(app))
     page.error = (await saveApp(app, "display-name", { displayName }, "Couldn't rename this app.")) ?? "";
   draw();
 }
@@ -231,7 +231,7 @@ function changeIcon(event: Event, app: FramedApp): void {
 }
 
 function identityTpl(app: FramedApp | null): TemplateResult {
-  const title = app?.displayName ?? page.title;
+  const title = app ? appTitle(app) : page.title;
   const glyph = appGlyph(app?.icon, page.seed);
   if (!app || !owns(app))
     return html`<h1 class="pane-title pinned-app-identity" dir="auto">${glyph}<span>${title}</span></h1>`;
@@ -250,8 +250,7 @@ function identityTpl(app: FramedApp | null): TemplateResult {
         ? html`<input
             class="session-rename-input"
             aria-label="Rename app"
-            .value=${app.displayName ?? ""}
-            placeholder=${app.name ?? app.id}
+            .value=${title}
             @keydown=${(event: KeyboardEvent) => renameKey(event, app)}
             @blur=${(event: FocusEvent) => void rename(app, (event.currentTarget as HTMLInputElement).value.trim())}
           />`
