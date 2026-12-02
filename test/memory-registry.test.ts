@@ -236,6 +236,7 @@ test("each binding QM can't serve names its reason", () => {
       bindings: [
         alice,
         { ...alice, id: "bob", brain: "future", scope: personalScope("U2") },
+        { ...alice, id: "future-room", brain: "future", scope: "channel:C1" },
         { ...alice, id: "gone", brain: "deleted-brain" },
         { ...alice, id: "room", scope: "group:web-project-1" },
         { ...alice, id: "carol", brain: "rekeyed", scope: personalScope("U3") },
@@ -249,6 +250,7 @@ test("each binding QM can't serve names its reason", () => {
     [
       ["alice", "secret_missing", undefined],
       ["bob", "preset_unknown", undefined],
+      ["future-room", "preset_unknown", undefined],
       ["gone", "invalid_config", "brain deleted-brain isn't registered"],
       ["room", "invalid_config", "group:web-project-1 isn't a personal scope"],
       [

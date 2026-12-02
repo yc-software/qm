@@ -23,6 +23,8 @@ import { withBrainTools } from "../src/resolution/turn-context.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { TEST_CAPABILITY_SECRET, testConfig } from "./support/test-config.ts";
 import { personalScope } from "../src/types.ts";
+import { testTenant } from "./support/test-tenant.ts";
+import { mintCapabilityToken } from "../src/auth/capability-token.ts";
 
 type Row = Record<string, unknown>;
 type Step = { search: string } | { call: { server?: string; tool: string; args?: Row } } | "revoke" | "crash";
@@ -165,7 +167,7 @@ async function brainApp(t: { after(fn: () => Promise<void>): void }, config = te
     });
     return runs.length > before ? runs.at(-1)! : undefined;
   };
-  return { built, acme, beta, admin, bind, turn };
+  return { built, acme, beta, admin, bind, turn, base: `http://localhost:${(server.address() as AddressInfo).port}` };
 }
 
 const lookups = (brain: { calls: Call[] }) => {
@@ -186,7 +188,7 @@ const WIDGET = "acme:default:companies/widget-co — Widget Co";
 const asks = (brain: { calls: Call[] }, tool: string) => brain.calls.filter((call) => call.tool === tool);
 
 test("the same member recalls only the room and company sources in an internal channel turn", async (t) => {
-  const { acme, beta, turn, admin } = await brainApp(t);
+  const { acme, beta, turn, admin, built, base } = await brainApp(t);
   acme.facts.set("dm", "Private train ticket");
   beta.facts.set("atlas", "Atlas room milestone");
   beta.facts.set("company", "Company picnic timetable");
@@ -235,6 +237,51 @@ test("the same member recalls only the room and company sources in an internal c
   const asMember = await turn([], { conversation: { ...room, threadRef: "wrong-client" } });
   assert.doesNotMatch(asMember!.environment ?? "", /Atlas room milestone|Company picnic timetable/);
   assert.equal(beta.calls.length, 4);
+  beta.access.member = null;
+  await built.featureFlags.setEnabled("team_scopes", "org:default-org", true, "admin");
+  await built.teams!.apply(testTenant, { id: "eng", addMembers: ["U1", "U2"] }, "admin");
+  await admin("PUT", "/v1/admin/memory-registry/bindings/eng", { brain: "beta", scope: "team:eng", sourceId: "eng" });
+  beta.facts.set("eng", "Engineering team handbook");
+  const teamRoom = { ...room, audience: [members[0]!], threadRef: "team-room" };
+  assert.match((await turn([], { conversation: teamRoom }))!.environment!, /Engineering team handbook/);
+  const outsider = { ...teamRoom, threadRef: "not-all-engineers", publishMembers: [...members, { externalId: "U3" }] };
+  assert.doesNotMatch((await turn([], { conversation: outsider }))!.environment!, /Engineering team handbook/);
+  await built.directory.replaceChannels(
+    [{ channelId: "C1", name: "atlas" }],
+    members.map(({ externalId }) => ({ channelId: "C1", principalId: externalId })),
+    undefined,
+    ["C1"],
+  );
+  const token = await mintCapabilityToken(
+    {
+      actorId: "U1",
+      scopeId: "channel:C1",
+      audienceScopeId: "channel:C1",
+      exp: Date.now() + 60_000,
+      internalAudience: true,
+      personAuthority: true,
+      memory: { read: ["team:eng"] },
+      members: members.map(({ externalId }) => ({ id: externalId, type: "internal", teamIds: ["eng"] })),
+    },
+    TEST_CAPABILITY_SECRET,
+  );
+  const searched = await fetch(`${base}/v1/memory/search`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-agent-capability": token },
+    body: JSON.stringify({ query: "handbook" }),
+  });
+  const response = await searched.text();
+  assert.equal(searched.status, 200, response);
+  assert.match(response, /Engineering team handbook/);
+  const before = beta.calls.length;
+  const blob = await built.blobTransfer.put(Buffer.from("Attached notes"));
+  const attachmentOnly = await turn([], {
+    conversation: { ...room, threadRef: "wrapped-empty" },
+    text: "",
+    attachments: [{ name: "notes.txt", mimetype: "text/plain", blobId: blob.blobId, sizeBytes: blob.sizeBytes }],
+  });
+  assert.ok(attachmentOnly);
+  assert.equal(beta.calls.length, before);
 });
 
 test("the person's own DM gets each brain's read-only tools through the connector bridge, called as them with the arguments as sent and acting_user pinned to them", async (t) => {

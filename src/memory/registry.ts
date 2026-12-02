@@ -21,6 +21,7 @@ const RECORD_ID = "org";
 
 const PERSONAL_PRESET = "gbrain-v1";
 const SCOPE_PRESET = "gbrain-scope-v5";
+const knownPreset = (preset: unknown): preset is string => preset === PERSONAL_PRESET || preset === SCOPE_PRESET;
 
 export interface RegistryBrain {
   id: string;
@@ -159,7 +160,6 @@ function brainBlock(
   record: MemoryRegistry,
   overlayIds: ReadonlySet<string>,
 ): RegistryDisabledCode | undefined {
-  if (brain.preset !== PERSONAL_PRESET && brain.preset !== SCOPE_PRESET) return "preset_unknown";
   if (brain.preset === SCOPE_PRESET && (record.schema !== 3 || brain.owner !== undefined)) return "invalid_config";
   if (brain.owner && !memberBrainsOn(record)) return "member_brains_off";
   if (overlayIds.has(brain.id)) return "id_taken";
@@ -239,6 +239,10 @@ export function resolveMemoryRegistry(
       });
     if (!brain) {
       disable("invalid_config", `brain ${binding.brain} isn't registered`);
+      continue;
+    }
+    if (!knownPreset(brain.preset)) {
+      disable("preset_unknown");
       continue;
     }
     try {
@@ -332,8 +336,7 @@ export function putBrain(
   const existing = record.brains.find((brain) => brain.id === id);
   const brainOwner = existing ? existing.owner : owner;
   const preset = body.preset ?? existing?.preset;
-  if (preset !== PERSONAL_PRESET && preset !== SCOPE_PRESET)
-    throw invalid(`preset must be one of: ${PERSONAL_PRESET}, ${SCOPE_PRESET}`);
+  if (!knownPreset(preset)) throw invalid(`preset must be one of: ${PERSONAL_PRESET}, ${SCOPE_PRESET}`);
   if (preset === SCOPE_PRESET && (brainOwner !== undefined || body.owner !== undefined))
     throw invalid("a scope brain cannot have a personal owner");
   if (existing && existing.preset !== preset && record.bindings.some((binding) => binding.brain === id))

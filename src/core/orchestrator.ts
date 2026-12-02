@@ -1193,7 +1193,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         (input.proactiveOpener && !input.text.trim()) ||
         ((automatedTurn || (sessionTurn && input.envelopeWrapped)) && !delegatedTask);
       const titleText = input.displayText?.trim() || input.text;
-      const memberText = isPersonAuthored(input.origin.kind) && !sessionTurn ? titleText : undefined;
+      const speakerText = input.envelopeWrapped ? input.displayText?.trim() : titleText;
+      const memberText = isPersonAuthored(input.origin.kind) && !sessionTurn ? speakerText : undefined;
       let firstMessageTitle: ReturnType<typeof titles.titleFromFirstMessage>;
       const assignSessionTitle = () => {
         if (!ephemeral && !session.title && !syntheticInput && !input.approval)
