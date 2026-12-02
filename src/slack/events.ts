@@ -369,10 +369,8 @@ export function registerSlackEvents(
   app.event("member_joined_channel", async ({ event, body, client }: EventArgs) => {
     const e = parseLifecycleEvent(event);
     if (deduper.seen(dedupeKey({ event_id: parseEventId(body), channel: e.channel, ts: e.eventTs }))) return;
-    const invitedByOurs = [ids, ...(deps.siblings?.() ?? [])].some((app) => app.botUserId === e.inviter);
-    if (e.channel && (invitedByOurs ? e.inviter : e.user) === ids.botUserId)
-      await present(client, e.channel).catch(swallowAs("slack: hold room on app join", undefined));
     if (e.user === ids.botUserId) {
+      if (e.channel) await present(client, e.channel).catch(swallowAs("slack: hold room on app join", undefined));
       if (e.channel && deps.backfillHistory) {
         const channel = e.channel;
         await (async () => {

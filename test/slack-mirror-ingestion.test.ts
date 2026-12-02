@@ -56,7 +56,6 @@ function fixture(
   const twoBots = options.siblings ? { siblings: () => options.siblings! } : {};
   const mirror = createMirror({
     account,
-    ...persona,
     core: {
       ingestSurfaceEvents:
         options.ingest ??
@@ -112,14 +111,13 @@ function fixture(
   return { mirror, events, dispatches, refreshes, inbox, fire };
 }
 
-test("an app records a room it joins or brings another of the deployment's apps into, and one a member leaves", async () => {
-  const f = fixture({ account: "persona:a", siblings: [{ ...ids, botUserId: "USHARED" }] });
-  const joins = [["UBOT"], ["UBOT", "USHARED"], ["USHARED", "UBOT"], ["U1", "U2"]];
-  for (const [i, [user, inviter]] of joins.entries())
-    await f.fire({ type: "member_joined_channel", channel: "C1", user, inviter, event_ts: `9.${i}` });
-  await f.fire({ type: "member_left_channel", channel: "C1", user: "USHARED", event_ts: "9.9" });
+test("an app records a room when it joins and when it sees a member leave", async () => {
+  const f = fixture({ account: "persona:a" });
+  for (const user of ["UBOT", "U1"])
+    await f.fire({ type: "member_joined_channel", channel: "C1", user, event_ts: `9.${user}` });
+  await f.fire({ type: "member_left_channel", channel: "C1", user: "U2", event_ts: "9.9" });
   const seen = f.events.map((e) => [e.ts, e.left, e.source.assistant].join());
-  assert.deepEqual(seen, [",,UBOT", ",,UBOT", ",USHARED,UBOT"]);
+  assert.deepEqual(seen, [",,UBOT", ",U2,UBOT"]);
 });
 
 test("visible Slack system messages and their edits mirror without agent dispatch", async () => {
