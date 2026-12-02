@@ -70,7 +70,7 @@ export function renderPinnedApp(): void {
 function draw(): void {
   if (!host || !viewing()) return;
   const instead = insteadOfApp();
-  const chats = !instead && owns(page.app) && pinnedAppsEnabled();
+  const chats = !instead && edits(page.app);
   render(
     html`${headTpl(page.app, !instead, chats)}
       <section class="pinned-app-main">${instead ?? framedTpl(page.app!, chats)}</section>`,
@@ -180,6 +180,7 @@ function confirmUpdate(): void {
 }
 
 const owns = (app: FramedApp | null): boolean => app?.permission === "write";
+const edits = (app: FramedApp | null): boolean => owns(app) && pinnedAppsEnabled();
 
 function follow(saved: FramedApp | undefined): void {
   if (!saved || page.app?.id !== saved.id) return;
@@ -238,7 +239,7 @@ function changeIcon(event: Event, app: FramedApp): void {
 function identityTpl(app: FramedApp | null): TemplateResult {
   const title = app ? appTitle(app) : page.title;
   const glyph = appGlyph(app?.icon, page.seed);
-  if (!app || !owns(app))
+  if (!app || !edits(app))
     return html`<h1 class="pane-title pinned-app-identity" dir="auto">
       <span class="pinned-app-glyph">${glyph}</span><span>${title}</span>
     </h1>`;

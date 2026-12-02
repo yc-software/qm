@@ -117,7 +117,7 @@ test("a pinned app you manage has a chat that opens over it, edits it, and stays
   }
 });
 
-test("an app you can only view, or one opened without pinned apps, has no chat", async () => {
+test("an app you can only view, or one opened without pinned apps, has no chat, rename or icon control", async () => {
   for (const [path, permissions] of [
     ["/app/app-1", ["pinned_apps"]],
     ["/calendar", ["inbox", "loops"]],
@@ -137,6 +137,7 @@ test("an app you can only view, or one opened without pinned apps, has no chat",
       await h.boot();
       await until(() => Boolean(frame()));
       assert.equal(document.querySelector("qm-app-chat"), null, path);
+      assert.equal(document.querySelector(".pinned-app-identity button"), null, path);
     } finally {
       await h.close();
     }
