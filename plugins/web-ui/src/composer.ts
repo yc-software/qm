@@ -44,6 +44,7 @@ import {
   type ApprovalDecision,
   type AssistantWork,
   type CoreAttachment,
+  type CoreSession,
   type PendingApproval,
   type QueuedRun,
   alwaysSteer,
@@ -65,14 +66,7 @@ import {
 } from "./model-options";
 import { modelSupportsFastMode } from "./pi-models";
 import type { ComposerSurface, ConvCtx, SteeringRun } from "./conv-types";
-import {
-  bumpSessionActivity,
-  dropPendingSession,
-  openSession,
-  refreshSessions,
-  renderList,
-  sessionsState,
-} from "./sessions";
+import { bumpSessionActivity, dropPendingSession, openSession, refreshSessions, renderList } from "./sessions";
 import { allConversations } from "./conversations";
 import { appState, can, freshThreadRef } from "./shell-state";
 import { closeSessionSurfaces } from "./split";
@@ -96,8 +90,8 @@ import {
 } from "./composer-loadout";
 
 import { createModelPicker } from "./model-picker";
-import { createMentionAdds, peopleNames } from "./mention-add";
-import type { ChatMember } from "./members";
+import { createMentionAdds } from "./mention-add";
+import { addChatMembers, peopleNames, type ChatMember } from "./members";
 import { nextPromptSuggestion } from "./next-prompt";
 
 export type ComposerMenu = "effort" | "model" | "settings" | "loadout";
@@ -1839,15 +1833,21 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   async function addThenSend(agent: Agent, people: ChatMember[], flipSteer: boolean, fromKey: boolean): Promise<void> {
     const draft = composerState.draft;
     const attachments = [...composerState.attachments];
-    const sessionId = ctx.chat.state.sessionId;
-    const title = sessionsState.list.find((session) => session.id === sessionId)?.title?.trim() ?? "";
-    let added: Awaited<ReturnType<typeof mentionAdds.add>>;
+    const here = ctx.chat.state.sessionId;
+    let started: CoreSession | undefined;
     submitting = true;
     composerState.error = "";
     composerState.note = `Adding ${peopleNames(people)}…`;
     ctx.chat.drawActiveChat(agent);
     try {
-      added = await mentionAdds.add(people, title);
+      if (!here)
+        started = (
+          await api<{ session: CoreSession }>("/api/sessions", {
+            method: "POST",
+            body: JSON.stringify({ scopeId: appState.me?.personalScope }),
+          })
+        ).session;
+      await addChatMembers(here ?? started!.id, people);
     } catch (error) {
       reportHandledError("web:mention_add", error);
       composerState.error = errMessage(error, `Couldn't add ${peopleNames(people)}.`);
@@ -1858,19 +1858,14 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       ctx.chat.drawActiveChat();
     }
     mentionAdds.forget();
-    const { project, forked } = added;
-    if (!project) return sendPromptNow(agent, flipSteer, fromKey);
+    if (!started) return sendPromptNow(agent, flipSteer, fromKey);
     clearActiveDraft();
-    const threadRef = forked?.threadRef ?? freshThreadRef();
-    saveDraft(threadRef, draft);
-    if (forked) {
-      void refreshSessions();
-      await openSession(forked);
-    } else ctx.chat.newChat({ scopeId: project.scopeId, name: project.name }, threadRef);
-    const moved = allConversations().find((conv) => conv.state.threadRef === threadRef);
+    saveDraft(started.threadRef, draft);
+    void refreshSessions();
+    await openSession(started);
+    const moved = allConversations().find((conv) => conv.state.threadRef === started.threadRef);
     if (!moved) return;
     moved.composer.state.attachments = attachments;
-    await moved.composer.refreshRuntimeSelection(project.scopeId, moved.state.agent ?? undefined);
     await moved.composer.submit();
   }
 

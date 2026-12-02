@@ -1915,7 +1915,10 @@ export function createChatSurface(
     const parentId = currentSession?.parentSessionId;
     const parent = parentId ? sessionsState.list.find((row) => row.id === parentId) : undefined;
     const title = currentSession?.title?.trim() ?? "";
-    const crumb = scope && !scope.startsWith("personal:") ? scopeTitle(scope, chatState.contextName) : null;
+    const crumb =
+      scope && !scope.startsWith("personal:") && scope !== `group:${chatState.threadRef}`
+        ? scopeTitle(scope, chatState.contextName)
+        : null;
     const forkedFrom =
       chatState.forkSession && chatState.sessionId === chatState.forkSession.id
         ? chatState.forkSession.forkedFrom

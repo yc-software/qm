@@ -1,8 +1,7 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { UserPlus, X } from "lucide";
 import { reportHandledError } from "./browser-errors";
-import { addMemberToProject, postProject, searchInternalPeople } from "./contexts";
-import { forkSession, type CoreProject, type CoreSession } from "./core-bridge";
+import { searchInternalPeople } from "./contexts";
 import type { MentionRow, MentionSource } from "./emoji-completion";
 import { icon } from "./icons";
 import { chatRoom, type ChatMember, type ChatRoom } from "./members";
@@ -21,14 +20,7 @@ export interface MentionAdds {
   source: MentionSource;
   pending(draft: string): ChatMember[];
   strip(people: ChatMember[], busy: boolean): TemplateResult | typeof nothing;
-  add(people: ChatMember[], title: string): Promise<{ project?: CoreProject; forked?: CoreSession }>;
   forget(): void;
-}
-
-export function peopleNames(people: readonly { displayName: string }[]): string {
-  const names = people.map((person) => person.displayName);
-  if (names.length < 3) return names.join(" and ");
-  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
 function mentionedOutsiders<T extends { principalId: string }>(
@@ -52,22 +44,26 @@ export function createMentionAdds(chat: () => MentionChat, redraw: () => void, r
   const known = new Map<string, ChatMember>();
   const declined = new Set<string>();
   let thread: string | null = null;
-  let shared: CoreProject | null = null;
 
   const forget = () => {
     known.clear();
     declined.clear();
-    shared = null;
-  };
-  const followThread = () => {
-    if (chat().threadRef === thread) return;
-    thread = chat().threadRef;
-    forget();
   };
   const room = (): ChatRoom | null => {
-    followThread();
-    const found = chatRoom(chat().scopeId, redraw);
-    return found && (!found.context || found.context.project) ? found : null;
+    if (chat().threadRef !== thread) {
+      thread = chat().threadRef;
+      forget();
+    }
+    const me = appState.me;
+    const { scopeId, sessionId } = chat();
+    if (!me) return null;
+    if (sessionId) {
+      const found = chatRoom(scopeId, sessionId, redraw);
+      return found?.canAdd ? found : null;
+    }
+    if (scopeId && scopeId !== me.personalScope) return null;
+    const self = { principalId: me.user, displayName: me.displayName || me.user };
+    return { scopeId, members: [self], canAdd: true, canRemove: false };
   };
 
   const source: MentionSource = async (query) => {
@@ -102,18 +98,12 @@ export function createMentionAdds(chat: () => MentionChat, redraw: () => void, r
     source,
     forget,
     pending(draft) {
-      followThread();
-      const here = known.size ? room() : null;
-      if (!here) return [];
+      const here = room();
+      if (!here || !known.size) return [];
       return mentionedOutsiders(draft, known, new Set(here.members.map((member) => member.principalId)), declined);
     },
     strip(people, busy) {
-      const here = people.length ? room() : null;
-      if (!here) return nothing;
-      const project = here.context?.project;
-      let tail = "to a new shared project for this chat.";
-      if (project) tail = `to ${project.name}. They'll see all of its chats.`;
-      else if (chat().sessionId) tail = "to a copy of this chat in a new shared project. Your original stays private.";
+      if (!people.length) return nothing;
       return html`<div class="mention-add" role="status">
         ${icon(UserPlus, 15)}<span>Sending adds</span>
         ${people.map(
@@ -137,18 +127,8 @@ export function createMentionAdds(chat: () => MentionChat, redraw: () => void, r
               </button>
             </span>`,
         )}
-        <span dir="auto">${tail}</span>
+        <span>to this chat. They'll be able to read all of it, including earlier messages.</span>
       </div>`;
-    },
-    async add(people, title) {
-      const here = room();
-      const existing = here?.context?.project;
-      const project = existing ?? (shared ??= await postProject(title || "Shared chat"));
-      for (const person of people) await addMemberToProject(project.id, person.principalId);
-      if (existing) return {};
-      const sessionId = chat().sessionId;
-      if (!sessionId) return { project };
-      return { project, forked: (await forkSession(sessionId, undefined, undefined, project.id)).session };
     },
   };
 }

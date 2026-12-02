@@ -1171,7 +1171,7 @@ export async function setProjectIcon(project: CoreProject, value: ProjectIcon | 
   }
 }
 
-export function projectFromResponse(response: unknown): CoreProject | null {
+function projectFromResponse(response: unknown): CoreProject | null {
   const project = (response as { project?: CoreProject } | null)?.project;
   if (
     !project ||
@@ -1187,7 +1187,7 @@ export function projectFromResponse(response: unknown): CoreProject | null {
   return project;
 }
 
-export function upsertProject(project: CoreProject): CoreContext {
+function upsertProject(project: CoreProject): CoreContext {
   const loaded = contextsState.loaded;
   contextsFetchSeq++;
   const scopeId = project.scopeId;
@@ -1208,12 +1208,6 @@ export function upsertProject(project: CoreProject): CoreContext {
   return next;
 }
 
-export async function postProject(name: string): Promise<CoreProject> {
-  const project = projectFromResponse(await api("/api/projects", { method: "POST", body: JSON.stringify({ name }) }));
-  if (!project) throw new Error("Core returned an invalid project");
-  return project;
-}
-
 async function createProject(event: SubmitEvent): Promise<void> {
   event.preventDefault();
   if (contextsState.createSaving) return;
@@ -1229,8 +1223,9 @@ async function createProject(event: SubmitEvent): Promise<void> {
   contextsState.createSaving = true;
   drawContexts();
   try {
-    const project = await postProject(name);
+    const project = projectFromResponse(await api("/api/projects", { method: "POST", body: JSON.stringify({ name }) }));
     if (resetSeq !== contextsResetSeq) return;
+    if (!project) throw new Error("Core returned an invalid project");
     const loaded = contextsState.loaded;
     let context = upsertProject(project);
     if (!loaded) {
@@ -1340,18 +1335,6 @@ export async function searchInternalPeople(query: string): Promise<DirectoryMatc
   return (response.matches ?? []).filter((match) => match.type === "internal");
 }
 
-export async function addMemberToProject(projectId: string, memberId: string): Promise<CoreProject> {
-  const project = projectFromResponse(
-    await api(`/api/projects/${encodeURIComponent(projectId)}/members`, {
-      method: "POST",
-      body: JSON.stringify({ memberId }),
-    }),
-  );
-  if (!project) throw new Error("Core returned an invalid project");
-  upsertProject(project);
-  return project;
-}
-
 async function runMemberSearch(context: CoreContext, query: string): Promise<void> {
   if (!context.project || contextsState.memberBusy) return;
   if (contextsState.memberProjectId !== context.project.id) return;
@@ -1386,8 +1369,14 @@ async function addProjectMember(context: CoreContext, member: DirectoryMatch): P
   contextsState.memberError = "";
   drawContexts();
   try {
-    await addMemberToProject(context.project.id, member.principalId);
+    const response = await api(`/api/projects/${encodeURIComponent(context.project.id)}/members`, {
+      method: "POST",
+      body: JSON.stringify({ memberId: member.principalId }),
+    });
     if (resetSeq !== contextsResetSeq) return;
+    const project = projectFromResponse(response);
+    if (!project) throw new Error("Core returned an invalid project");
+    upsertProject(project);
     contextsState.memberQuery = "";
     contextsState.memberMatches = [];
     contextsState.memberSearchedQuery = "";

@@ -5,6 +5,7 @@ import { reportHandledError } from "./browser-errors";
 import { api, fetchSessionRow, subscribeDeliveries } from "./core-bridge";
 import { handleDesktopSignal } from "./desktop-computer";
 import { applySessionState } from "./session-list";
+import { refreshChatMembers } from "./members";
 import {
   openSessionInto,
   refreshOpenTrees,
@@ -174,6 +175,7 @@ export function ensureDeliveryStream(): void {
         return;
       }
       if (event.state === "metadata") {
+        refreshChatMembers(event.sessionId);
         scheduleSessionsRefresh();
         refreshTreesFor(event.threadRef);
         return;

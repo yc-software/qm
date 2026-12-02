@@ -1,8 +1,8 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { Search, UserPlus, X } from "lucide";
-import { forkSession, type CoreContext } from "./core-bridge";
-import { addMemberToProject, contextsState, ensureContexts, postProject, searchInternalPeople } from "./contexts";
+import { api } from "./core-bridge";
+import { contextsState, ensureContexts, searchInternalPeople } from "./contexts";
 import { errMessage } from "../../chassis/src/errors";
 import { restoreDialogFocus } from "./dialog-focus";
 import { icon } from "./icons";
@@ -15,42 +15,108 @@ export interface ChatMember {
   principalId: string;
   displayName: string;
   avatarUrl?: string;
+  owner?: boolean;
 }
 
 export interface ChatRoom {
-  context: CoreContext | null;
+  scopeId: string | null;
   members: ChatMember[];
+  canAdd: boolean;
+  canRemove: boolean;
+  name?: string | null;
+  note?: string;
 }
 
+interface Chat {
+  sessionId: string | null;
+  title: string;
+}
+
+const rosters = new Map<string, ChatRoom>();
+const loading = new Map<string, Promise<ChatRoom | null>>();
+const redraws = new Map<string, () => void>();
+const asked = new Set<string>();
 let contextsRequested = false;
 
-export function chatRoom(scopeId: string | null, redraw: () => void): ChatRoom | null {
+const path = (sessionId: string, memberId = ""): string =>
+  `/api/sessions/${encodeURIComponent(sessionId)}/participants${memberId && `/${encodeURIComponent(memberId)}`}`;
+
+function keep(sessionId: string, chat: ChatRoom | null): ChatRoom | null {
+  if (chat) rosters.set(sessionId, chat);
+  else rosters.delete(sessionId);
+  redraws.get(sessionId)?.();
+  return chat;
+}
+
+export function loadChatMembers(sessionId: string): Promise<ChatRoom | null> {
+  const started =
+    loading.get(sessionId) ??
+    api<{ chat: ChatRoom }>(path(sessionId))
+      .then(
+        (response) => keep(sessionId, response.chat),
+        () => rosters.get(sessionId) ?? null,
+      )
+      .finally(() => loading.delete(sessionId));
+  loading.set(sessionId, started);
+  return started;
+}
+
+export function refreshChatMembers(sessionId: string | undefined): void {
+  if (sessionId && rosters.has(sessionId)) void loadChatMembers(sessionId);
+}
+
+export async function addChatMembers(sessionId: string, people: readonly ChatMember[]): Promise<ChatRoom> {
+  const memberIds = people.map((person) => person.principalId);
+  const response = await api<{ chat: ChatRoom }>(path(sessionId), {
+    method: "POST",
+    body: JSON.stringify({ memberIds, audience: memberIds }),
+  });
+  return keep(sessionId, response.chat)!;
+}
+
+async function removeChatMember(sessionId: string, memberId: string): Promise<ChatRoom | null> {
+  const response = await api<{ chat: ChatRoom | null }>(path(sessionId, memberId), { method: "DELETE" });
+  return keep(sessionId, response.chat);
+}
+
+export function peopleNames(people: readonly { displayName: string }[]): string {
+  return new Intl.ListFormat("en", { type: "conjunction" }).format(people.map((person) => person.displayName));
+}
+
+export function whoWillRead(people: readonly { displayName: string }[]): string {
+  return `${peopleNames(people)} will be able to read this whole chat, including its earlier messages.`;
+}
+
+export function chatRoom(scopeId: string | null, sessionId: string | null, redraw: () => void): ChatRoom | null {
   const me = appState.me;
   if (!me) return null;
-  const self = { principalId: me.user, displayName: me.displayName || me.user };
-  if (!scopeId || scopeId === me.personalScope) return { context: null, members: [self] };
-  const context = contextsState.list.find((c) => c.scopeId === scopeId);
-  if (!context && !contextsRequested && !contextsState.loaded) {
+  const context = scopeId ? contextsState.list.find((c) => c.scopeId === scopeId) : undefined;
+  if (scopeId && scopeId !== me.personalScope && !context && !contextsRequested && !contextsState.loaded) {
     contextsRequested = true;
     void ensureContexts().then(redraw);
   }
-  if (context?.project) return { context, members: context.project.members };
-  if (context?.groupMembers?.length) return { context, members: [self, ...context.groupMembers] };
-  return null;
-}
-
-function canAdd(room: ChatRoom, sessionId: string | null): boolean {
-  if (room.context?.project) return room.context.project.ownerId === appState.me?.user;
-  return !room.context && Boolean(sessionId);
+  const fixed = { scopeId, canAdd: false, canRemove: false, name: context?.name };
+  if (context?.project)
+    return { ...fixed, members: context.project.members, note: "Everyone here can see and join this project's chats." };
+  const self = { principalId: me.user, displayName: me.displayName || me.user };
+  if (context?.groupMembers?.length)
+    return { ...fixed, members: [self, ...context.groupMembers], note: "Members of this Slack conversation." };
+  if (!sessionId || context) return null;
+  redraws.set(sessionId, redraw);
+  if (!asked.has(sessionId)) {
+    asked.add(sessionId);
+    void loadChatMembers(sessionId);
+  }
+  return rosters.get(sessionId) ?? null;
 }
 
 export function membersButtonTpl(
   scopeId: string | null,
-  chat: { sessionId: string | null; title: string },
+  chat: Chat,
   redraw: () => void,
 ): TemplateResult | typeof nothing {
-  const room = chatRoom(scopeId, redraw);
-  if (!room || (!room.context && !chat.sessionId)) return nothing;
+  const room = chatRoom(scopeId, chat.sessionId, redraw);
+  if (!room) return nothing;
   const count = room.members.length;
   const label = count === 1 ? "1 member" : `${count} members`;
   return html`<button
@@ -67,20 +133,17 @@ export function membersButtonTpl(
         .map((m) => avatarTpl({ key: m.principalId, name: m.displayName, avatarUrl: m.avatarUrl }))}
     </span>
     <span class="members-count">${count}</span>
-    ${count === 1 && canAdd(room, chat.sessionId) ? icon(UserPlus, 15) : nothing}
+    ${count === 1 && room.canAdd ? icon(UserPlus, 15) : nothing}
   </button>`;
 }
 
-function openMembersDialog(
-  scopeId: string | null,
-  chat: { sessionId: string | null; title: string },
-  redraw: () => void,
-): void {
+function openMembersDialog(scopeId: string | null, chat: Chat, redraw: () => void): void {
   const opener = document.activeElement as HTMLElement | null;
   const dialog = document.createElement("dialog");
   dialog.className = "project-dialog members-dialog";
   dialog.setAttribute("aria-labelledby", "members-heading");
   document.body.append(dialog);
+  const me = appState.me?.user;
   let adding = false;
   let query = "";
   let matches: DirectoryMatch[] = [];
@@ -94,6 +157,7 @@ function openMembersDialog(
     clearTimeout(timer);
     dialog.close();
     dialog.remove();
+    redraw();
     restoreDialogFocus(opener, () => document.querySelector<HTMLElement>(".members-button"));
   };
   dialog.addEventListener("cancel", (event) => {
@@ -129,68 +193,45 @@ function openMembersDialog(
       }
     }
   };
-  const resetSearch = () => {
-    query = "";
-    matches = [];
-    searchSeq++;
-  };
-  const addToProject = async (projectId: string, person: DirectoryMatch) => {
+  const change = async (work: () => Promise<ChatRoom | null>, failed: string) => {
     busy = true;
     error = "";
     draw();
     try {
-      await addMemberToProject(projectId, person.principalId);
-      resetSearch();
-      redraw();
+      const room = await work();
+      picked = [];
+      adding = false;
+      query = "";
+      matches = [];
+      searchSeq++;
+      if (!room) {
+        close();
+        const { refreshSessions, startNewChat } = await import("./sessions");
+        startNewChat();
+        return void refreshSessions();
+      }
     } catch (e) {
-      error = errMessage(e, "Couldn't add that person.");
-    } finally {
-      busy = false;
-      draw();
+      error = errMessage(e, failed);
     }
-  };
-  const startSharedChat = async () => {
-    if (!chat.sessionId || !picked.length) return;
-    busy = true;
-    error = "";
+    busy = false;
     draw();
-    try {
-      const project = await postProject(chat.title || "Shared chat");
-      for (const person of picked) await addMemberToProject(project.id, person.principalId);
-      const forked = await forkSession(chat.sessionId, undefined, undefined, project.id);
-      const { openSession, refreshSessions } = await import("./sessions");
-      void refreshSessions();
-      await openSession(forked.session);
-      close();
-    } catch (e) {
-      error = errMessage(e, "Couldn't start the shared chat.");
-      busy = false;
-      draw();
-    }
   };
   const draw = () => {
-    const room = chatRoom(scopeId, draw);
+    const room = chatRoom(scopeId, chat.sessionId, draw);
     if (!room) return close();
-    const project = room.context?.project;
-    const addable = canAdd(room, chat.sessionId);
+    const sessionId = chat.sessionId;
     const present = new Set([...room.members, ...picked].map((m) => m.principalId));
     const fresh = matches.filter((m) => !present.has(m.principalId));
-    let sub = "Only you can see this chat.";
-    if (project) sub = "Everyone here can see and join this project's chats.";
-    else if (room.context) sub = "Members of this Slack conversation.";
-    const pick = (person: DirectoryMatch) => {
-      if (project) return void addToProject(project.id, person);
-      picked = [...picked, person];
-      resetSearch();
-      draw();
-      dialog.querySelector<HTMLInputElement>("#members-search")?.focus();
-    };
+    const shared =
+      room.members.length > 1 ? "Everyone here can read and reply in this chat." : "Only you can see this chat.";
+    const removable = (m: ChatMember) =>
+      !m.owner && (room.canRemove || m.principalId === me) && room.note === undefined;
     render(
       html`
         <div class="project-dialog-head">
           <div>
-            <h2 id="members-heading" dir="auto">${project?.name || room.context?.name || chat.title || "This chat"}</h2>
-            <p class="members-sub">${sub}</p>
+            <h2 id="members-heading" dir="auto">${room.name || chat.title || "This chat"}</h2>
+            <p class="members-sub">${room.note ?? shared}</p>
           </div>
           <button class="project-icon-button" type="button" aria-label="Close" ${tip("Close")} @click=${close}>
             ${icon(X, 16)}
@@ -222,13 +263,20 @@ function openMembersDialog(
                     }}
                   />
                 </div>
-                ${peopleResults(fresh, busy, pick)}
+                ${peopleResults(fresh, busy, (person) => {
+                  picked = [...picked, person];
+                  query = "";
+                  matches = [];
+                  searchSeq++;
+                  draw();
+                  dialog.querySelector<HTMLInputElement>("#members-search")?.focus();
+                })}
                 ${searching ? html`<div class="project-member-status">Searching…</div>` : nothing}
               </form>`
             : nothing
         }
         ${
-          picked.length
+          picked.length && sessionId
             ? html`<div class="members-picked">
                   ${picked.map(
                     (person) =>
@@ -238,7 +286,7 @@ function openMembersDialog(
                         <button
                           class="chip-x"
                           type="button"
-                          aria-label=${`Remove ${person.displayName}`}
+                          aria-label=${`Don't add ${person.displayName}`}
                           ?disabled=${busy}
                           @click=${() => {
                             picked = picked.filter((p) => p.principalId !== person.principalId);
@@ -250,19 +298,23 @@ function openMembersDialog(
                       </span>`,
                   )}
                 </div>
-                <p class="members-sub">
-                  They'll get a copy of this chat in a new shared project. Your original stays private.
-                </p>
+                <p class="members-sub">${whoWillRead(picked)}</p>
                 <div class="project-dialog-actions">
-                  <button class="btn primary" type="button" ?disabled=${busy} @click=${() => void startSharedChat()}>
-                    ${busy ? "Starting…" : "Start shared chat"}
+                  <button
+                    class="btn primary"
+                    type="button"
+                    ?disabled=${busy}
+                    @click=${() =>
+                      void change(() => addChatMembers(sessionId, picked), `Couldn't add ${peopleNames(picked)}.`)}
+                  >
+                    ${busy ? "Adding…" : "Add to chat"}
                   </button>
                 </div>`
             : nothing
         }
         <div class="project-member-list members-list">
           ${
-            addable && !adding
+            room.canAdd && !adding
               ? html`<button
                   class="project-member-row members-add-row"
                   type="button"
@@ -282,9 +334,25 @@ function openMembersDialog(
               html`<div class="project-member-row">
                 ${avatarTpl({ key: m.principalId, name: m.displayName, avatarUrl: m.avatarUrl })}
                 <span class="project-member-name" dir="auto"
-                  >${m.displayName}${m.principalId === appState.me?.user ? html` <span class="members-you">(you)</span>` : nothing}</span
+                  >${m.displayName}${m.principalId === me ? html` <span class="members-you">(you)</span>` : nothing}</span
                 >
-                ${project?.ownerId === m.principalId ? html`<span class="badge">Owner</span>` : nothing}
+                ${m.owner ? html`<span class="badge">Owner</span>` : nothing}
+                ${
+                  sessionId && removable(m)
+                    ? html`<button
+                        class="btn"
+                        type="button"
+                        ?disabled=${busy}
+                        @click=${() =>
+                          void change(
+                            () => removeChatMember(sessionId, m.principalId),
+                            `Couldn't remove ${m.displayName}.`,
+                          )}
+                      >
+                        ${m.principalId === me ? "Leave" : "Remove"}
+                      </button>`
+                    : nothing
+                }
               </div>`,
           )}
         </div>
@@ -295,4 +363,5 @@ function openMembersDialog(
   };
   draw();
   dialog.showModal();
+  if (chat.sessionId) void loadChatMembers(chat.sessionId);
 }
