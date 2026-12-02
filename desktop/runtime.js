@@ -423,9 +423,10 @@ computer.getApp(nameOrBundleIdOrFullPath) -> App. Opens an installed app in the 
 All apps are available subject to macOS permissions.
 computer.run(command, {cwd}) -> {exitCode, signal, timedOut, stdout, stderr} runs a command in the person's login shell
   (cwd defaults to their home folder) without opening a window, and emits its output. Prefer it over driving Terminal
-  to inspect the Mac: ls, cat, ps, lsof, defaults read, log show, mdfind, git status. It is sandboxed: it can read files
-  and run programs, but cannot write outside the temporary folder, reach the network or send Apple Events; those fail
-  with "Operation not permitted", so ask the person instead of retrying. It is killed when this call's deadline
+  to inspect the Mac: ls, cat, pgrep, lsof, defaults read, mdfind, git status. It is sandboxed: it can read files and
+  run programs, but cannot write outside the temporary folder, reach the network, send Apple Events, launch apps or use
+  the clipboard, and setuid tools (ps, top) and log show refuse to run; those fail with "Operation not permitted" or
+  similar, so ask the person instead of retrying. It is killed when this call's deadline
   passes, so keep commands short and bounded.
 
 Observation (each emits into the result; pass {emit: false} to only return the data):
