@@ -216,18 +216,23 @@
 }
 .pinned-app-stage > .pane-head {
   position: absolute;
-  top: 10px;
+  top: 0;
   right: 14px;
   z-index: 4;
+  box-sizing: border-box;
   width: auto;
-  max-width: 36px;
+  max-width: 40px;
+  min-height: 0;
+  max-height: 8px;
   overflow: hidden;
   margin: 0;
   padding: 3px;
   gap: 4px;
   border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--background);
+  border-top: 0;
+  border-radius: 0 0 10px 10px;
+  background: var(--background) linear-gradient(var(--muted-foreground), var(--muted-foreground)) center 2px / 16px 2px
+    no-repeat;
   box-shadow: var(--chat-surface-shadow);
   opacity: 0;
   transition: opacity 120ms ease-out;
@@ -238,15 +243,17 @@
 }
 .pinned-app-stage > .pane-head > * {
   flex: none;
-  pointer-events: var(--pinned-bar-controls, none);
+  visibility: var(--pinned-bar-controls, hidden);
 }
 .pinned-app-stage:hover > .pane-head {
   opacity: 1;
 }
 .pinned-app-stage > .pane-head:is(:hover, :focus, :has(:focus-visible), .held) {
   max-width: calc(100% - 28px);
+  max-height: none;
+  background-image: none;
   opacity: 1;
-  --pinned-bar-controls: auto;
+  --pinned-bar-controls: visible;
 }
 @media (hover: none) {
   .pinned-app-stage > .pane-head {

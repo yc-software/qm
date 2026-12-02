@@ -1,5 +1,5 @@
 import "./app-chat.css";
-import { html, LitElement, type PropertyValues, type TemplateResult } from "lit";
+import { html, LitElement, nothing, type PropertyValues, type TemplateResult } from "lit";
 import { ref } from "lit/directives/ref.js";
 import { ChevronDown, MessageSquare } from "lucide";
 import { appEditThreadRef } from "../../chassis/src/app-edit";
@@ -53,18 +53,15 @@ class AppChat extends LitElement {
   }
 
   render(): TemplateResult {
-    const label = `Chat with ${brandName()} about this app`;
-    return html`<button
-        class="btn app-chat-launcher"
-        type="button"
-        aria-expanded="false"
-        aria-label=${label}
-        ?hidden=${this.open}
-        ${tip(label)}
-        @click=${() => this.setOpen(true)}
-      >
-        ${this.working ? workingWave() : icon(MessageSquare, 14)}<span>Chat</span>
-      </button>
+    const label = chatLabel();
+    return html`${appChatButton({
+        cls: "btn app-chat-launcher",
+        open: this.open,
+        working: this.working,
+        hidden: this.open,
+        text: "Chat",
+        press: () => this.setOpen(true),
+      })}
       <aside
         class="app-chat-panel"
         aria-label=${label}
@@ -133,6 +130,30 @@ class AppChat extends LitElement {
 }
 
 if (!customElements.get("qm-app-chat")) customElements.define("qm-app-chat", AppChat);
+
+const chatLabel = (): string => `Chat with ${brandName()} about this app`;
+
+export function appChatButton(opts: {
+  cls: string;
+  open: boolean;
+  working: boolean;
+  press: () => void;
+  hidden?: boolean;
+  text?: string;
+}): TemplateResult {
+  const label = chatLabel();
+  return html`<button
+    class=${opts.cls}
+    type="button"
+    aria-expanded=${opts.open}
+    aria-label=${label}
+    ?hidden=${opts.hidden ?? false}
+    ${tip(label)}
+    @click=${opts.press}
+  >
+    ${opts.working ? workingWave() : icon(MessageSquare, 15)}${opts.text ? html`<span>${opts.text}</span>` : nothing}
+  </button>`;
+}
 
 export function toggleAppChat(within: ParentNode): void {
   within.querySelector<AppChat>("qm-app-chat")?.toggle();

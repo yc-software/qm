@@ -1,15 +1,15 @@
 import "./pinned-app.css";
 import { html, nothing, render, type TemplateResult } from "lit";
-import { ExternalLink, History, MessageSquare, PinOff, RotateCcw } from "lucide";
+import { ExternalLink, History, PinOff, RotateCcw } from "lucide";
 import { api, ApiError } from "./core-bridge";
 import { appState, replacePanePreservingFocus, switchView } from "./shell";
 import { icon } from "./icons";
 import { tip } from "./tooltip";
-import { brandName, renameField, waveLoader, workingWave } from "./ui";
+import { renameField, waveLoader } from "./ui";
 import { errMessage, swallowAs } from "../../chassis/src/errors";
 import { openAppById, saveAppSetting } from "./apps-page";
 import { appTitle, type AppView } from "./app-view";
-import { appChat, toggleAppChat } from "./app-chat";
+import { appChat, appChatButton, toggleAppChat } from "./app-chat";
 import { appGlyph, findPin, onPinsChange, pinnedAppsEnabled, pinsState, refreshPins, unpinApp } from "./app-pins";
 import { openProjectIconPicker } from "./project-icon";
 
@@ -182,13 +182,15 @@ function confirmUpdate(): void {
 
 const owns = (app: FramedApp | null): boolean => app?.permission === "write";
 
+function follow(saved: AppView | undefined): void {
+  if (!saved || page.app?.id !== saved.id) return;
+  page.app = { ...page.app, displayName: saved.displayName, icon: saved.icon };
+  page.title = appTitle(page.app);
+}
+
 async function saveApp(app: FramedApp, setting: string, body: object, failed: string): Promise<string | null> {
   try {
-    const saved = await saveAppSetting(app.id, setting, body);
-    if (page.app?.id === app.id) {
-      page.app = { ...page.app, displayName: saved.displayName, icon: saved.icon };
-      page.title = appTitle(page.app);
-    }
+    follow(await saveAppSetting(app.id, setting, body));
     return null;
   } catch (cause) {
     return errMessage(cause, failed);
@@ -305,16 +307,12 @@ function headTpl(app: FramedApp | null, framed: boolean, chats = false): Templat
             ${page.customized && !page.resetting ? action("Reset", icon(RotateCcw, 15), confirmReset) : nothing}
             ${
               chats
-                ? html`<button
-                    class="icon-btn subtle compact"
-                    type="button"
-                    aria-label=${`Chat with ${brandName()} about this app`}
-                    aria-expanded=${chat.open}
-                    ${tip(`Chat with ${brandName()} about this app`)}
-                    @click=${() => toggleAppChat(host!)}
-                  >
-                    ${chat.working ? workingWave() : icon(MessageSquare, 15)}
-                  </button>`
+                ? appChatButton({
+                    cls: "icon-btn subtle compact",
+                    open: chat.open,
+                    working: chat.working,
+                    press: () => toggleAppChat(host!),
+                  })
                 : nothing
             }`
           : nothing
@@ -410,7 +408,10 @@ function reloadFrame(frame: HTMLIFrameElement): void {
   }
 }
 
-onPinsChange(draw);
+onPinsChange(() => {
+  follow(findPin(page.target)?.app);
+  draw();
+});
 
 window.addEventListener("message", (event: MessageEvent) => {
   const frame = host?.querySelector<HTMLIFrameElement>(".pinned-app-frame");

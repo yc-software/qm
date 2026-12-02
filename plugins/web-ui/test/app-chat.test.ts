@@ -180,6 +180,10 @@ test("the bar over a pinned app you manage opens its chat, renames it and change
     await until(() => Boolean(document.querySelector('.navrow[data-pin="app-1"] .project-icon')));
     assert.ok(bar.querySelector(".project-icon"), "the bar shows the new icon too");
     assert.deepEqual([saved.displayName, saved.icon?.kind], ["Board", "emoji"]);
+
+    saved.displayName = "Renamed elsewhere";
+    await h.refreshPins();
+    await until(() => bar.querySelector(".pinned-app-title")?.textContent?.trim() === "Renamed elsewhere");
   } finally {
     h.switchView("chats");
     await h.close();

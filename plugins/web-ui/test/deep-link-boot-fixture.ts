@@ -16,6 +16,7 @@ export interface Harness {
   releaseRemoteSplit: () => void;
   sessionsReady: () => Promise<void>;
   refreshSessions: () => Promise<boolean>;
+  refreshPins: () => Promise<void>;
   boot: () => Promise<void>;
   openChatSearch: () => void;
   switchView: (view: "chats" | "settings") => void;
@@ -270,6 +271,7 @@ export async function harness(opts: HarnessOptions): Promise<Harness> {
   const conversations = await vite.ssrLoadModule("/src/conversations.ts");
   const split = await vite.ssrLoadModule("/src/split.ts");
   const search = await vite.ssrLoadModule("/src/search.ts");
+  const pins = await vite.ssrLoadModule("/src/app-pins.ts");
   return {
     requests,
     setTranscriptStatus: (status) => {
@@ -288,6 +290,7 @@ export async function harness(opts: HarnessOptions): Promise<Harness> {
     releaseRemoteSplit,
     sessionsReady: sessions.sessionsReady as () => Promise<void>,
     refreshSessions: sessions.refreshSessions as () => Promise<boolean>,
+    refreshPins: pins.refreshPins as () => Promise<void>,
     boot: shell.boot as () => Promise<void>,
     openChatSearch: search.openChatSearch as () => void,
     switchView: shell.switchView as Harness["switchView"],
