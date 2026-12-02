@@ -199,9 +199,10 @@ async function saveApp(app: FramedApp, setting: string, body: object, failed: st
 }
 
 async function rename(app: FramedApp): Promise<void> {
-  const displayName = page.renaming?.trim();
+  if (page.renaming === null) return;
+  const displayName = page.renaming.trim();
   page.renaming = null;
-  if (displayName !== undefined && displayName !== appTitle(app)) {
+  if (displayName !== appTitle(app)) {
     const error = await saveApp(app, "display-name", { displayName }, "Couldn't rename this app.");
     if (page.app?.id === app.id) page.error = error ?? "";
   }
