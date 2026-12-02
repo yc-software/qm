@@ -38,7 +38,6 @@ interface NewBotState {
 }
 
 const DRAFT_BOT_ID = "new-bot";
-const NEW_BOT_ICON: ProjectIcon = { kind: "emoji", value: "🤖" };
 const SUGGEST_MIN_CHARS = 12;
 const SUGGEST_DELAY_MS = 700;
 
@@ -103,7 +102,7 @@ function avatarState(state: NewBotState): BotState | null {
 function suggestionNote(state: NewBotState): TemplateResult | string {
   if (!awaitsSuggestion(state)) return "";
   if (state.suggesting) return sheenLabel("Reading the job…", true);
-  if (state.suggestedFor) return "Suggested a name, icon and one-liner. Edit them above.";
+  if (state.suggestedFor) return "Suggested from the job. Edit anything above.";
   return "A name, icon and one-liner are suggested as you type.";
 }
 
@@ -163,7 +162,7 @@ function newBotFormTpl(
   const pickIcon = (e: Event) =>
     openProjectIconPicker({
       anchor: e.currentTarget as HTMLElement,
-      current: state.icon ?? NEW_BOT_ICON,
+      current: state.icon ?? undefined,
       onPick: async (value) => {
         state.icon = value;
         state.touched.icon = true;
@@ -255,7 +254,7 @@ function newBotFormTpl(
               ${state.error ? nothing : html`<span>This becomes its instructions. You can edit it later.</span>`}
             </div>
             <button class="btn primary" type="submit" ?disabled=${state.saving || !state.brief.trim()}>
-              ${state.saving ? "Creating…" : html`Create bot<kbd>${modKeyLabel()}↵</kbd>`}
+              ${state.saving ? "Creating…" : html`Create bot<kbd aria-hidden="true">${modKeyLabel()}↵</kbd>`}
             </button>
           </div>
         </div>

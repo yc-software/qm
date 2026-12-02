@@ -443,6 +443,8 @@ button.bot-status:hover .bot-status-subject {
   flex-direction: column;
 }
 .bot-page > .context-back {
+  display: flex;
+  width: fit-content;
   align-self: flex-start;
 }
 
@@ -867,6 +869,12 @@ button.bot-head-description:focus-visible svg {
 @media (max-width: 860px) {
   .pane .bot-new .bot-head .bot-new-name.bot-inline-field {
     font-size: 20px;
+  }
+}
+@media (max-width: 560px) {
+  .bot-new-note {
+    flex-basis: 100%;
+    min-height: 1.45em;
   }
 }
 @media (prefers-reduced-motion: reduce) {
