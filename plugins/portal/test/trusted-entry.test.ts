@@ -28,6 +28,7 @@ test("trusted entry is opt-in and cannot inherit primary provider credentials", 
   assert.equal(parsed.redirectUri, "https://portal.example.com/auth/trusted/callback");
   assert.equal(parsed.scopes, "openid profile");
   assert.equal(parsed.prompt, "login");
+  assert.equal(parsed.principalIssuer, config.issuer);
 });
 
 test("trusted provider refuses insecure endpoints in production", () => {

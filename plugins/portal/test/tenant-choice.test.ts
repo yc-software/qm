@@ -111,6 +111,7 @@ const upstream = createServer((req, res) => {
 });
 await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
 const upstreamUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+const principalIssuer = "https://previous-provider.test";
 Object.assign(process.env, {
   NODE_ENV: "test",
   PUBLIC_WEB_URL: origin,
@@ -140,6 +141,7 @@ Object.assign(process.env, {
     userinfoEndpoint: `${upstreamUrl}/userinfo`,
     jwksUri: `${upstreamUrl}/keys`,
     clientId: "trusted-client",
+    principalIssuer,
   }),
   PORTAL_TRUSTED_OIDC_CLIENT_SECRET: "trusted-client-secret-0123456789abcdef",
 });
@@ -314,7 +316,7 @@ async function trustedCallback(as: string | null): Promise<Response> {
 test("a trusted sign-in on a shared host picks the tenant by the provider's email but keeps its own principal", async () => {
   shared = true;
   principalTenants = [];
-  const principal = trustedPrincipal(upstreamUrl, "idp-subject");
+  const principal = trustedPrincipal(principalIssuer, "idp-subject");
 
   tenants = [{ id: alpha, brandName: "Alpha" }];
   const one = await trustedCallback("founder@alpha.test");
@@ -356,7 +358,7 @@ test("a trusted founder with no workspace opens or joins their company's, and pi
   selfServed.length = 0;
   Object.assign(orgTenants, { "42": alpha, "43": beta });
   selfServe = true;
-  const principal = trustedPrincipal(upstreamUrl, "idp-subject");
+  const principal = trustedPrincipal(principalIssuer, "idp-subject");
   try {
     orgs = [{ id: "42", name: "Acme", partnerChatAccount: "4242" }, { id: "" }, "junk"];
     const one = await trustedCallback("founder@acme.test");
@@ -365,7 +367,7 @@ test("a trusted founder with no workspace opens or joins their company's, and pi
     assert.equal(selfServed.length, 1);
     assert.deepEqual(
       [selfServed[0]!.purpose, selfServed[0]!.issuer, selfServed[0]!.subject, selfServed[0]!.email, selfServed[0]!.org],
-      ["trusted-self-serve", upstreamUrl, "idp-subject", "founder@acme.test", "org:acme"],
+      ["trusted-self-serve", principalIssuer, "idp-subject", "founder@acme.test", "org:acme"],
     );
     assert.deepEqual(selfServed[0]!.externalOrg, { id: "42", name: "Acme" });
 
@@ -428,7 +430,7 @@ test("a trusted sign-in on a single-tenant install stays untenanted when the dir
 
 test("a trusted provider that sends no email picks the tenant from the principal's links", async () => {
   shared = true;
-  const principal = trustedPrincipal(upstreamUrl, "idp-subject");
+  const principal = trustedPrincipal(principalIssuer, "idp-subject");
   principalLookups.length = 0;
 
   principalTenants = [
@@ -465,7 +467,7 @@ test("a trusted provider that sends no email picks the tenant from the principal
 
 test("a trusted sign-in with an email also counts the companies that know its principal, each listed once", async () => {
   shared = true;
-  const principal = trustedPrincipal(upstreamUrl, "idp-subject");
+  const principal = trustedPrincipal(principalIssuer, "idp-subject");
   principalLookups.length = 0;
 
   tenants = [];
