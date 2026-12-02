@@ -28,7 +28,8 @@ fn read(e: &El) -> (MenuItem, Vec<El>) {
     let v = ITEM_NAMES.with(|names| fetch_attributes(e, names));
     let text = |i: usize| v[i].as_ref().and_then(text_of);
     let number = |i: usize| v[i].as_ref().and_then(|x| x.downcast::<CFNumber>()).and_then(|n| n.to_i64());
-    let submenu = v[6].clone().map(list).unwrap_or_default().iter().flat_map(|menu| attr(menu, "AXChildren").map(list).unwrap_or_default()).collect();
+    let submenu =
+        v[6].clone().map(list).unwrap_or_default().iter().flat_map(|menu| attr(menu, "AXChildren").map(list).unwrap_or_default()).collect();
     let item = MenuItem {
         title: text(0).map(|t| t.trim().to_string()).unwrap_or_default(),
         enabled: v[1].as_ref().and_then(|x| x.downcast::<CFBoolean>()).map(bool::from).unwrap_or(true),
@@ -85,7 +86,8 @@ fn pick(level: &[El], wanted: &str, found: &[String]) -> Result<(El, MenuItem, V
     let (e, item, submenu) =
         picked.ok_or_else(|| fail(ErrorCode::ActionFailed, format!("{place} has no item \"{wanted}\"; it has: {titles}")))?;
     if !item.enabled {
-        return Err(fail(ErrorCode::ActionFailed, format!("{} is disabled", [found, std::slice::from_ref(&item.title)].concat().join(" → "))));
+        let path = [found, std::slice::from_ref(&item.title)].concat().join(" → ");
+        return Err(fail(ErrorCode::ActionFailed, format!("{path} is disabled")));
     }
     Ok((e, item, submenu))
 }
