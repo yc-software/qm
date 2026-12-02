@@ -143,6 +143,15 @@
     return `[${w.id}] ${kind} "${w.title}"${size}${tags.length ? ` (${tags.join(", ")})` : ""}`;
   }
 
+  function menuLines(items, depth = 0) {
+    return items.flatMap((m) => {
+      const tags = [!m.enabled && "disabled", m.checked && "checked"].filter(Boolean);
+      const shortcut = m.shortcut ? `  ${m.shortcut}` : "";
+      const line = `${"  ".repeat(depth)}${m.title}${shortcut}${tags.length ? ` [${tags.join(", ")}]` : ""}`;
+      return [line, ...menuLines(m.items, depth + 1)];
+    });
+  }
+
   const MODIFIERS = {
     cmd: "command",
     command: "command",
@@ -233,6 +242,22 @@
         this.#window = previous;
         throw error;
       }
+    }
+
+    async getMenuBar({ emit = true } = {}) {
+      const { menus } = await desk({ type: "menu_bar", app: this.name });
+      if (emit) {
+        say(menuLines(menus).join("\n") || "(no menus)");
+        emitted.add(menus);
+      }
+      return menus;
+    }
+
+    async pressMenuItem(path, { emit = true } = {}) {
+      if (!Array.isArray(path) || path.length < 2 || !path.every((t) => typeof t === "string" && t))
+        throw new TypeError('pressMenuItem takes menu titles from the menu bar down, e.g. ["File", "Save"]');
+      const { path: pressed } = await desk({ type: "press_menu", app: this.name, path });
+      if (emit) say(`Pressed ${pressed.join(" → ")}`);
     }
 
     getAXState({ disableDiffing = false, emit = true } = {}) {
@@ -401,6 +426,12 @@ app.listWindows() -> [{id, title, role, subrole, frame, focused, main, minimized
   the window it belongs to as parent.
 app.useWindow(id | null) targets that window for later observations and actions on this App and emits its tree; null
   returns to the focused window.
+app.getMenuBar() -> [{title, enabled, checked, shortcut, items}] the app's menu bar: every menu with its items and
+  submenus, read without opening a menu, so it works while the app is in the background. Emits one line per item,
+  indented by level, with its shortcut and [disabled] or [checked].
+app.pressMenuItem(["File", "Save"]) presses a menu item by its titles from the menu bar down (case-insensitive; "..."
+  matches "…") without opening the menu or raising the window. It fails if a title is missing (naming what is
+  there), or if the item is disabled or opens a submenu. Observe afterwards to confirm the effect.
 
 Work in the background by default: the person is usually using their Mac while you act. setValue (navigate Chrome by
 setting its address bar with submit: true) and performSecondaryAction(id, "AXPress") on buttons and checkboxes do not
