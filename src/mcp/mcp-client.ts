@@ -11,8 +11,7 @@ import { reportFailure, swallowAs } from "../util/errors.ts";
 import { publicFetch, type AddressFetch } from "../util/network.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
 
-const MAX_TOOLS = 64;
-export const CATALOG_MAX_TOOLS = 5_000;
+const MAX_TOOLS = 5_000;
 const LISTING_TTL_MS = 60_000;
 const LISTING_CACHE_MAX = 1_000;
 const CALL_TIMEOUT_MS = 300_000;
@@ -206,7 +205,7 @@ export type McpAuth =
 export type McpCallResult = CallToolResult & { toolsChanged?: true };
 
 export interface McpClient {
-  listTools(opts?: { headers?: Record<string, string>; maxTools?: number; signal?: AbortSignal }): Promise<McpListing>;
+  listTools(opts?: { headers?: Record<string, string>; signal?: AbortSignal }): Promise<McpListing>;
   callTool(
     name: string,
     args: Record<string, unknown>,
@@ -311,8 +310,8 @@ export function createMcpClient(opts: {
       session(
         "tools/list",
         async (client, signal) => {
-          const max = opts?.maxTools ?? MAX_TOOLS;
           const tools: McpRemoteTool[] = [];
+          const cursors = new Set<string>();
           let cursor: string | undefined;
           let bytes = 0;
           do {
@@ -330,12 +329,17 @@ export function createMcpClient(opts: {
             if (maxResponseBytes !== undefined && bytes > maxResponseBytes)
               throw new Error(`${endpoint.origin} listed tools larger than ${maxResponseBytes} bytes in all`);
             cursor = page.nextCursor;
-          } while (cursor && tools.length < max);
-          if (cursor || tools.length > max)
-            console.warn(`[mcp] ${endpoint.origin} lists more than ${max} tools; QM keeps the first ${max}`);
+            if (cursor && cursors.has(cursor))
+              throw new Error(`${endpoint.origin} sent the same tool list cursor twice`);
+            if (cursor) cursors.add(cursor);
+          } while (cursor && tools.length < MAX_TOOLS);
+          if (cursor || tools.length > MAX_TOOLS)
+            console.warn(
+              `[mcp] ${endpoint.origin} lists more than ${MAX_TOOLS} tools; QM keeps the first ${MAX_TOOLS}`,
+            );
           const about = (client.getServerVersion()?.description || client.getInstructions() || "").trim();
           return {
-            tools: tools.slice(0, max),
+            tools: tools.slice(0, MAX_TOOLS),
             ...(about ? { about } : {}),
           };
         },

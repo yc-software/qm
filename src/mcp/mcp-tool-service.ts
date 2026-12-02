@@ -5,7 +5,6 @@ import { setPublicOAuthClientSource, setPublicOAuthClients, type PublicOAuthClie
 import { LRUCache } from "lru-cache";
 import { onTenantLoad, perTenant } from "../tenants/cache.ts";
 import {
-  CATALOG_MAX_TOOLS,
   createMcpClient,
   mcpResultText,
   toolListings,
@@ -354,8 +353,7 @@ export function createMcpToolService(opts: {
       allowStale: false,
       context: {
         label: `mcp ${server.id}: tools/list`,
-        list: async () =>
-          (await client.listTools({ headers: headersFor(server, principalId), maxTools: CATALOG_MAX_TOOLS })).tools,
+        list: async () => (await client.listTools({ headers: headersFor(server, principalId) })).tools,
       },
     });
     return listing ?? [];
@@ -624,7 +622,6 @@ export function createMcpToolService(opts: {
     async probe(server, principalId) {
       return createMcpClient({ url: server.url, auth: await serverAuth(server), fetch: opts.fetch }).listTools({
         headers: headersFor(server, principalId),
-        ...(server.catalog ? { maxTools: CATALOG_MAX_TOOLS } : {}),
       });
     },
     async appConnections(principalId, servers) {

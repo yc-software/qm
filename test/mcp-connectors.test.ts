@@ -63,16 +63,24 @@ test("mcp client keeps the server's own description, else its instructions", asy
   assert.equal(about, "Call search first.\nThen update.");
 });
 
-test("mcp client caps a server's tool list and says so", async (t) => {
+test("mcp client reads up to 5,000 tools a server pages through and says when it keeps the first 5,000", async (t) => {
   const warned = t.mock.method(console, "warn", () => {});
-  const tools = Array.from({ length: 100 }, (_, i) => ({ name: `t${i}`, inputSchema: { type: "object" as const } }));
-  const mcp = await startMcpTestServer(t, { tools, pageSize: 40 });
+  const tools = Array.from({ length: 5_001 }, (_, i) => ({ name: `t${i}`, inputSchema: { type: "object" as const } }));
+  const mcp = await startMcpTestServer(t, { tools, pageSize: 2_000 });
   const listed = (await createMcpClient({ fetch: loopbackFetch, url: mcp.url, auth: { mode: "none" } }).listTools())
     .tools;
-  assert.equal(listed.length, 64);
-  assert.equal(listed.at(-1)?.name, "t63");
-  assert.equal(mcp.requests.filter((r) => r.rpc === "tools/list").length, 2);
-  assert.match(String(warned.mock.calls[0]?.arguments[0]), /lists more than 64 tools; QM keeps the first 64$/);
+  assert.equal(listed.length, 5_000);
+  assert.equal(listed.at(-1)?.name, "t4999");
+  assert.equal(mcp.requests.filter((r) => r.rpc === "tools/list").length, 3);
+  assert.match(String(warned.mock.calls[0]?.arguments[0]), /lists more than 5000 tools; QM keeps the first 5000$/);
+});
+
+test("mcp client refuses a server that sends the same tool list cursor twice", async (t) => {
+  const mcp = await startMcpTestServer(t, { pageSize: 0 });
+  const client = createMcpClient({ fetch: loopbackFetch, url: mcp.url, auth: { mode: "none" } });
+  await assert.rejects(client.listTools(), (error: Error) =>
+    String(error.cause).includes("same tool list cursor twice"),
+  );
 });
 
 test("a failed brain listing keeps an old list stale and fails a caller that needs it fresh, even one joining a refresh already asked", async (t) => {
