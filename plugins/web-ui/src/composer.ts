@@ -244,11 +244,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   let fastSelectionRevision = 0;
 
   function isUnsentNewChat(): boolean {
-    return (
-      !options.prepareSubmit &&
-      ctx.chat.state.sessionId === null &&
-      !(ctx.chat.state.agent?.state.messages ?? []).some((m) => !(m as { opener?: boolean }).opener)
-    );
+    return !options.prepareSubmit && ctx.chat.state.sessionId === null && !ctx.chat.state.agent?.state.messages.length;
   }
 
   function canFireAndForget(): boolean {
@@ -2264,7 +2260,11 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       if (submitting || !getRuntimeConfig(scopeKey())) return;
       const agent = ctx.chat.state.agent;
       if (!agent) return;
-      if (instruction) composerState.draft = [composerState.draft.trim(), instruction].filter(Boolean).join("\n\n");
+      if (instruction) {
+        const existing = composerState.draft.trim();
+        composerState.draft =
+          existing === instruction.trim() ? existing : [existing, instruction].filter(Boolean).join("\n\n");
+      }
       await sendPrompt(agent);
     },
     restageAttachments,

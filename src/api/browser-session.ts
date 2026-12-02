@@ -67,6 +67,7 @@ export const API_ALIASES: ReadonlyMap<string, string> = new Map([
   ["PUT /api/projects/:id/slack-channel", "/v1/projects/:id/slack-channel"],
   ["DELETE /api/projects/:id/slack-channel", "/v1/projects/:id/slack-channel"],
   ["POST /api/personas", "/v1/personas"],
+  ["POST /api/personas/suggest", "/v1/personas/suggest"],
   ["PATCH /api/personas/:id", "/v1/personas/:id"],
   ["DELETE /api/personas/:id", "/v1/personas/:id"],
   ["PUT /api/personas/:id/access", "/v1/personas/:id/access"],
