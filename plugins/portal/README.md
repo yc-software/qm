@@ -52,10 +52,11 @@ existing `/auth/login` provider. Configure `PORTAL_TRUSTED_OIDC` as JSON with
 `issuer`, `authEndpoint`, `tokenEndpoint`, `userinfoEndpoint`, `jwksUri`, and
 `clientId`; supply its distinct `PORTAL_TRUSTED_OIDC_CLIENT_SECRET` separately.
 Register the exact `${PUBLIC_WEB_URL}/auth/trusted/callback` URL at that provider.
-Optional `principalIssuer` sets the issuer hashed into principal ids,
-workspace keys, admin grants and the remembered-provider cookie (default: `issuer`),
-so a deployment can move to a new provider that issues the same subjects without
-orphaning existing accounts.
+Optional `principalIssuer` names the identity namespace hashed into principal ids,
+workspace keys, admin grants and the remembered-provider cookie (default: `issuer`).
+It is a permanent name for the subjects' namespace, like `GENERIC_CHAT_ISSUER`, not a
+provider URL: a deployment that moves to another provider issuing the same subjects
+keeps it, so existing accounts are unchanged.
 Endpoints must use HTTPS in production. This is an operator-configured trust
 relationship: the additional provider must enforce the destination company's
 admission policy before issuing tokens. Primary-provider email and workspace

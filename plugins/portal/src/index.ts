@@ -229,9 +229,8 @@ const sessionKey = deriveKey(SESSION_SECRET ?? DEV_SECRET, "portal.session.v1");
 const tmpKey = deriveKey(SESSION_SECRET ?? DEV_SECRET, "portal.tmp.v1");
 const impersonateKey = deriveKey(SESSION_SECRET ?? DEV_SECRET, "portal.impersonate.v1");
 const trustedOidc = trustedEntryConfig(process.env, PUBLIC_URL);
-const trustedSubjectPrefix = trustedOidc
-  ? `oidc:${createHash("sha256").update(trustedOidc.principalIssuer).digest("hex")}:`
-  : undefined;
+const trustedIssuerHash = trustedOidc && createHash("sha256").update(trustedOidc.principalIssuer).digest("hex");
+const trustedSubjectPrefix = trustedIssuerHash && `oidc:${trustedIssuerHash}:`;
 const trustedSignInLabel = trustedOidc ? process.env.PORTAL_TRUSTED_OIDC_LABEL?.trim() || undefined : undefined;
 const trustedAssertions = Boolean(
   trustedOidc &&
@@ -642,11 +641,10 @@ function isSourceSignedPassthrough(method: string, pathname: string): boolean {
 }
 
 function loginProviderCookie(sub: string): string[] {
-  if (!trustedOidc || !trustedSignInLabel) return [];
-  const issuerHash = createHash("sha256").update(trustedOidc.principalIssuer).digest("hex");
+  if (!trustedSubjectPrefix || !trustedSignInLabel) return [];
   return [
-    sub.startsWith(`oidc:${issuerHash}:`)
-      ? setCookie("portal_login_provider", issuerHash, {
+    sub.startsWith(trustedSubjectPrefix)
+      ? setCookie("portal_login_provider", trustedIssuerHash!, {
           path: "/",
           maxAge: 365 * 24 * 60 * 60,
           secure: SECURE_COOKIES,
@@ -1463,8 +1461,7 @@ function authLogin(req: IncomingMessage, res: ServerResponse, url: URL): void {
     trustedOidc &&
     trustedSignInLabel &&
     url.searchParams.get("provider") !== "primary" &&
-    readCookie(req.headers.cookie, "portal_login_provider") ===
-      createHash("sha256").update(trustedOidc.principalIssuer).digest("hex")
+    readCookie(req.headers.cookie, "portal_login_provider") === trustedIssuerHash
   ) {
     const returnTo = sanitizeReturnTo(url.searchParams.get("returnTo"), PUBLIC_URL, APPS_DOMAIN);
     res.writeHead(302, {
