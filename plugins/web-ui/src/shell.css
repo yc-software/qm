@@ -4569,6 +4569,24 @@ summary.stopped-head:focus-visible {
   background: var(--secondary);
   box-sizing: border-box;
 }
+/* Read-only (Slack-origin) chats have no composer to dock approvals into, so the
+   panel sits in the shell: give it the content column and card chrome. */
+.readonly-chat .custom-chat-shell > .composer-approval-panel {
+  flex: none;
+  display: block;
+  width: min(var(--content-w), calc(100% - 32px));
+  max-height: min(55dvh, 520px);
+  margin: 14px auto 0;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--background);
+  box-shadow:
+    0 2px 6px rgb(0 0 0 / 0.05),
+    0 16px 44px rgb(0 0 0 / 0.08);
+  box-sizing: border-box;
+  scrollbar-width: thin;
+}
 .slack-thread-chat .chat-title {
   display: flex;
   gap: 8px;
