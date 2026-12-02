@@ -1,7 +1,7 @@
 import { rosterIds } from "../directory/person.ts";
 import { canonicalJson } from "../../cli/src/canonical-json.ts";
 import { randomUUID } from "node:crypto";
-import { createPgPool, withPgTransaction } from "../persistence/pg-pool.ts";
+import { createPgPool, createPgReadPool, withPgTransaction } from "../persistence/pg-pool.ts";
 import type { Session, SessionType, ScopeId } from "../types.ts";
 import type {
   NewSessionPin,
@@ -60,6 +60,8 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
 
   const db = createPgPool(connectionString);
   const { pool, q } = db;
+  const replica = createPgReadPool(connectionString);
+  const { spendRollup, spendReport } = createSessionSpend({ db: replica, now });
 
   return {
     tenantLookup: tenantLookup(db),
@@ -483,7 +485,9 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
     ...createLlmCaptures({ db, now }),
     ...createSessionItems({ db, now }),
     ...createSessionParticipants(q),
-    ...createSessionAdminReads(q),
+    ...createSessionAdminReads(replica.q),
     ...createSessionSpend({ db, now }),
+    spendRollup,
+    spendReport,
   };
 }

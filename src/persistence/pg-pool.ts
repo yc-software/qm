@@ -16,6 +16,7 @@ export type Rows = Record<string, unknown>[];
 interface PgPoolingConfig {
   databaseUrl?: string;
   poolUrl?: string;
+  readUrl?: string;
   caCert?: string;
   queryMax?: number;
   sessionMax?: number;
@@ -27,6 +28,12 @@ let poolingConfig: PgPoolingConfig = {};
 
 export function configurePgPooling(config: PgPoolingConfig): void {
   if (config.poolUrl && !config.databaseUrl) throw new Error("DATABASE_POOL_URL requires DATABASE_URL");
+  if (config.readUrl) {
+    if (!config.databaseUrl) throw new Error("DATABASE_READ_URL requires DATABASE_URL");
+    if (new URL(config.readUrl).pathname !== new URL(config.databaseUrl).pathname) {
+      throw new Error("DATABASE_READ_URL must name the same database as DATABASE_URL");
+    }
+  }
   poolingConfig = { ...config };
 }
 
@@ -525,6 +532,11 @@ export function migrateDatabase(connectionString: string, { vector = false } = {
       await releasePool(connectionString, pool, "migration");
     }
   });
+}
+
+export function createPgReadPool(connectionString: string): PgPool {
+  const replica = poolingConfig.readUrl;
+  return createPgPool(replica && connectionString === poolingConfig.databaseUrl ? replica : connectionString);
 }
 
 export function createPgPool(connectionString: string): PgPool {

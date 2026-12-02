@@ -17,3 +17,7 @@ Pools open connections on demand, so a pool's maximum is a ceiling, not a reserv
 Set DATABASE_POOL_PROCESSES to the most core processes connected to the database at the same time, counting old and new tasks during a deploy. It defaults to 2, one process plus its replacement; a deployment that runs more processes than this can open more connections than the server allows, so set it on any deployment with several replicas or tasks. Pools are per database URL, so when several databases share one server, count each process once per database.
 
 A query pool behind DATABASE_POOL_URL keeps 20 connections, because the transaction pooler enforces its own client and backend limits. If the server's settings can't be read, a pool keeps 20 query or 64 session connections.
+
+## Read replica
+
+Set DATABASE_READ_URL to a read replica of DATABASE_URL (same database name) to move lag-tolerant reads off the primary. `createPgReadPool` returns a pool on the replica, or the primary's own shared pool when DATABASE_READ_URL is unset, so the setting is optional and removing it rolls routing back. Today the replica serves spend and usage reports (including spend-limit checks), admin session listings and counts, user activity for the retention and users reports, and the admin error, egress and credential-usage listings. Writes, transactions, locks, notifications and any read of a row the caller just wrote stay on the primary. Replica reads can trail the primary by replication lag, so admin listings may briefly omit the newest events.

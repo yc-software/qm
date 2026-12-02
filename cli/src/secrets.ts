@@ -257,6 +257,13 @@ export const FIRST_PARTY_SECRET_SPECS: readonly SecretSpec[] = [
     description: "Transaction-mode PgBouncer URL using the direct database's company credentials and database name.",
   },
   {
+    name: "DATABASE_READ_URL",
+    service: "core",
+    required: false,
+    description:
+      "Read replica of DATABASE_URL (same database name) for lag-tolerant reads such as spend, usage and admin listings. Falls back to DATABASE_URL when unset.",
+  },
+  {
     name: "DATABASE_POOL_CA_CERT",
     service: "core",
     required: false,
