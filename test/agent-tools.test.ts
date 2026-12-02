@@ -360,6 +360,9 @@ function fakeToolContext(sink?: { lastExecOpts?: Parameters<ToolContext["execute
     async callMcpTool() {
       return "";
     },
+    async mcpTools() {
+      return undefined;
+    },
     async lookupBrain() {
       return "";
     },
@@ -5079,6 +5082,40 @@ test("tool_search ranks name matches first, lists every tool for an empty query 
     (t) => t.name === "tool_search",
   );
   assert.equal(textOut(await call(readOnlySearch, { query: "*" })), "- shop get_cart: Show the cart contents.");
+});
+
+test("tool_search and mcp_call reach a connector tool the server added during the turn", async () => {
+  const listed = [connectorTool("unlock", "Unlock more tools.")];
+  const calls: string[] = [];
+  let reads = 0;
+  const ref: ToolContextRef = {
+    current: {
+      ...fakeToolContext(),
+      mcpTools: async () => (reads++, listed),
+      callMcpTool: async (name, _args, _approval, toolsChanged) => {
+        calls.push(name);
+        if (name === "shop_unlock") {
+          listed.push(connectorTool("refund", "Refund an order."));
+          toolsChanged?.();
+        }
+        return "ok";
+      },
+    },
+    emit: sink([]),
+    scopeLabel: personalScope("U1"),
+  };
+  const tools = createAgentTools(ref, { mcpTools: [...listed] });
+  const run = (name: string, params: Record<string, unknown>) =>
+    call(
+      tools.find((t) => t.name === name),
+      params,
+    );
+  await run("mcp_call", { server: "shop", tool: "unlock" });
+  assert.match(textOut(await run("tool_search", { query: "refund" })), /"tool":"refund"/);
+  assert.equal(textOut(await run("mcp_call", { server: "shop", tool: "refund" })), "ok");
+  await run("tool_search", { query: "refund" });
+  assert.deepEqual(calls, ["shop_unlock", "shop_refund"]);
+  assert.equal(reads, 1);
 });
 
 test("mcp_call runs a connector tool named by server and tool, still takes the old single name, and records both alike", async () => {

@@ -65,6 +65,7 @@ export async function startMcpTestServer(
       args: Record<string, unknown>,
       authorization?: string,
       actor?: string,
+      toolsChanged?: () => Promise<void>,
     ) => CallToolResult | Promise<CallToolResult>;
     description?: string;
     serverInfo?: { name: string; version: string };
@@ -90,7 +91,10 @@ export async function startMcpTestServer(
         ...opts.serverInfo,
         ...(opts.description ? { description: opts.description } : {}),
       },
-      { capabilities: { tools: {} }, ...(opts.instructions ? { instructions: opts.instructions } : {}) },
+      {
+        capabilities: { tools: { listChanged: true } },
+        ...(opts.instructions ? { instructions: opts.instructions } : {}),
+      },
     );
     server.setRequestHandler(ListToolsRequestSchema, (req) => {
       const start = Number(req.params?.cursor ?? 0);
@@ -109,6 +113,7 @@ export async function startMcpTestServer(
           args,
           typeof authorization === "string" ? authorization : undefined,
           typeof actor === "string" ? actor : undefined,
+          () => extra.sendNotification({ method: "notifications/tools/list_changed" }),
         ) ?? {
           content: [{ type: "text", text: `ran ${name}` }],
         }
