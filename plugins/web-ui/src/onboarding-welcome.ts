@@ -17,6 +17,7 @@ import { connectionActions, connectionCard, type ConnectionOutcome } from "./con
 import { suggestedActivities } from "./suggested-activities";
 import { welcomeActivities } from "./welcome-ideas";
 import { errMessage } from "../../chassis/src/errors.ts";
+import { captureConnection, captureWelcomeIdea } from "./product-analytics";
 
 interface ConnectedAccount {
   id: string;
@@ -398,6 +399,13 @@ export class OnboardingWelcome extends LitElement {
         if (verified && (!this.returnAccount || this.returnAccount === attempt.accountId))
           this.connectionOutcome = "success";
         else this.connectionOutcome = this.returnError === "access_denied" ? "cancelled" : "failed";
+        if (this.connectionOutcome === "success") captureConnection("connect_completed", attempt);
+        else
+          captureConnection(
+            "connect_failed",
+            attempt,
+            this.connectionOutcome === "cancelled" ? "cancelled" : "unverified",
+          );
         clearConnectionAttempt(this.previewUser());
         if (this.connectionOutcome === "success") {
           completeConnectionReturn(this.previewUser(), attempt.state);
@@ -483,11 +491,12 @@ export class OnboardingWelcome extends LitElement {
     }
     this.authorizing = service.name;
     this.authorizationError = "";
+    let attempt: ConnectionAttempt | undefined;
     try {
       const handoff = new URLSearchParams({ connect: service.id, ...(replaces ? { replaces } : {}) });
       if (await openDesktopBrowser(`${this.base}settings?${handoff}`)) return;
       const state = crypto.randomUUID();
-      const attempt: ConnectionAttempt = {
+      attempt = {
         state,
         user: this.previewUser(),
         service: { id: service.id, name: service.name },
@@ -500,6 +509,7 @@ export class OnboardingWelcome extends LitElement {
         scrollTop: this.closest(".chat-scroll")?.scrollTop ?? 0,
       };
       saveConnectionAttempt(attempt);
+      captureConnection("connect_started", attempt);
       const response = await fetch(`${this.base}api/composio/authorize`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -512,6 +522,7 @@ export class OnboardingWelcome extends LitElement {
       saveConnectionAttempt({ ...attempt, accountId: result.accountId });
       window.location.assign(result.url);
     } catch (error) {
+      if (attempt) captureConnection("connect_failed", attempt, "authorize_error");
       this.authorizationError = errMessage(error, "Could not open authorization. Please try again.");
     } finally {
       this.authorizing = "";
@@ -552,7 +563,13 @@ export class OnboardingWelcome extends LitElement {
         <h2>Where to start</h2>
         ${this.me?.companyName?.trim() ? html`<h3>Ideas for ${this.me.companyName.trim()}</h3>` : nothing}
         ${suggestedActivities(activities, {
-          onSelect: (activity) => this.onIdea?.(activity.prompt),
+          onSelect: (activity) => {
+            captureWelcomeIdea(
+              activities.indexOf(activity),
+              seeds.activities.some((seed) => seed.id === activity.id) ? "seed" : "app",
+            );
+            this.onIdea?.(activity.prompt);
+          },
           redraw: () => this.requestUpdate(),
           count: activities.length,
           fresh,

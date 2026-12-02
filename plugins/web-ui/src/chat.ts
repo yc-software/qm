@@ -11,6 +11,7 @@ import { isConnectionReturn } from "./connection-return";
 import "./onboarding-welcome";
 import { setupCardsIn, type SetupCard } from "./setup-cards";
 import { welcomeLayout } from "./welcome-session";
+import { captureWelcomeShown } from "./product-analytics";
 import { connectorCard } from "./connector-widget";
 import {
   activityDescription,
@@ -1706,6 +1707,7 @@ export function createChatSurface(
       draft: Boolean(ctx.composer.state.draft),
     });
     const showWelcome = !chatState.ephemeral && !ctx.inbox && !editingApp && welcome.show;
+    if (showWelcome) captureWelcomeShown(chatState.threadRef ?? "", welcome.variant, welcome.entry);
     let messageContent: Array<TemplateResult | typeof nothing> | TemplateResult | typeof nothing = nothing;
     const inheritedOffset = chatState.inheritedExpanded ? chatState.inheritedMessages.length : 0;
     if (messages.length) {
