@@ -38,6 +38,7 @@ interface Note {
 
 const POLL_MS = 3_000;
 const SAVE_MS = 800;
+const MEETINGS_SHOWN = 3;
 
 let enabled = false;
 let flag: Promise<boolean> | null = null;
@@ -112,8 +113,8 @@ export function meetingsSidebar(
   if (starting) label = "Starting…";
   else if (recorder.recording) label = "Recording";
   return html`<div class="meetings-group">
-    <div class="recents-group pinned-head meetings-head">
-      <span class="pinned-head-glyph">${icon(AudioLines, 11)}</span><span>Meetings</span>
+    <div class="navrow meetings-row">
+      ${icon(AudioLines, 17)}<span>Meetings</span>
       <button
         class="meetings-new ${recorder.recording ? "recording" : ""}"
         type="button"
@@ -132,7 +133,7 @@ export function meetingsSidebar(
         : nothing
     }
     ${startError ? html`<p class="meetings-hint" role="alert">${startError}</p>` : nothing}
-    <div class="pinned-children">${rows}</div>
+    ${rows.length ? html`<div class="meetings-children">${rows.slice(0, MEETINGS_SHOWN)}</div>` : nothing}
   </div>`;
 }
 

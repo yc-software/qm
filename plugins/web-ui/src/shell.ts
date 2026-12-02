@@ -701,6 +701,7 @@ export function renderSidebarTop(): void {
           openChatSearch();
         })}
         ${sidebarDestinations().map((d) => navRow(d.view, d.glyph, d.label))}
+        <div class="meetings-nav"></div>
         ${actionRow(ICON.browse, "Browse", () => {
           hideTooltip();
           openBrowse();
