@@ -103,7 +103,12 @@ const FAMILIES: AgentApiFamily[] = [
       {
         method: "POST",
         path: "/v1/personas",
-        summary: "{name,description?,instructions?,icon?} creates one you own",
+        summary: "{name,description?,instructions?,icon?} creates one you own; without an icon it picks an emoji",
+      },
+      {
+        method: "POST",
+        path: "/v1/personas/suggest",
+        summary: "{brief} suggests a {name,description,icon} for a persona that does what the brief says",
       },
       {
         method: "PATCH",

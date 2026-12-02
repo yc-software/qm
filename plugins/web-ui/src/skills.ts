@@ -3,7 +3,7 @@ import { api, type CoreContext } from "./core-bridge";
 import type { SkillItem } from "./composer";
 import { errMessage } from "../../chassis/src/errors";
 import { fieldSelect } from "./ui";
-import { appState, switchView } from "./shell";
+import { appState } from "./shell";
 import { skillActions } from "./skill-actions";
 import {
   createReviewMatches,
@@ -181,11 +181,6 @@ function closeFocusedFlow(): void {
 }
 
 let pendingCreateScope: { scopeId: string; name: string } | null = null;
-
-export function startSkillCreateIn(scopeId: string, name: string): void {
-  pendingCreateScope = { scopeId, name };
-  switchView("skills");
-}
 
 function startCreate(preset?: { scopeId: string; name: string }): void {
   if (creating) return;
