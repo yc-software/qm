@@ -1,0 +1,44 @@
+{
+  "name": "noseeds_retpersonal_savedempty",
+  "user": "ret-personal@acme.test",
+  "route": "/s/a79ce137-3b32-4c58-91ff-c89c00023537",
+  "meWelcome": "ABSENT",
+  "turns": 0,
+  "proactive": 0,
+  "url": "/s/a79ce137-3b32-4c58-91ff-c89c00023537",
+  "welcome": false,
+  "seeded": false,
+  "generic": false,
+  "welcomeText": "",
+  "cta": null,
+  "fireHint": false,
+  "composer": true,
+  "suggestions": 0,
+  "suggText": "",
+  "me": {
+    "user": "ret-personal@acme.test",
+    "personalScope": "personal:d14b6bfd-7f85-8cd2-acab-67d0eb1b1216",
+    "org": "acme",
+    "companyName": null,
+    "workspace": null,
+    "mode": "portal",
+    "slackWorkspaceUrl": null,
+    "slackAppIconUrl": null,
+    "chatSurfaces": [
+      {
+        "kind": "slack",
+        "label": "Slack"
+      }
+    ],
+    "individualModelAuth": false,
+    "modelAuthConnected": false,
+    "impersonatedBy": null,
+    "displayName": null,
+    "teammate": "fresh-a",
+    "suggestedActivitiesGeneration": true,
+    "permissions": [
+      "fire_and_forget"
+    ]
+  },
+  "turnBodies": []
+}

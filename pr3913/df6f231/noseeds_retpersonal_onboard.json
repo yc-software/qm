@@ -1,0 +1,44 @@
+{
+  "name": "noseeds_retpersonal_onboard",
+  "user": "ret-personal@acme.test",
+  "route": "onboard",
+  "meWelcome": "ABSENT",
+  "turns": 0,
+  "proactive": 0,
+  "url": "/",
+  "welcome": true,
+  "seeded": false,
+  "generic": true,
+  "welcomeText": "Welcome to QM, your agent harness. Use it to research customers, build tools, and automate the everyday work of running your company. The easiest way to get up and running: Connect your apps App conne",
+  "cta": null,
+  "fireHint": false,
+  "composer": true,
+  "suggestions": 0,
+  "suggText": "",
+  "me": {
+    "user": "ret-personal@acme.test",
+    "personalScope": "personal:d14b6bfd-7f85-8cd2-acab-67d0eb1b1216",
+    "org": "acme",
+    "companyName": null,
+    "workspace": null,
+    "mode": "portal",
+    "slackWorkspaceUrl": null,
+    "slackAppIconUrl": null,
+    "chatSurfaces": [
+      {
+        "kind": "slack",
+        "label": "Slack"
+      }
+    ],
+    "individualModelAuth": false,
+    "modelAuthConnected": false,
+    "impersonatedBy": null,
+    "displayName": null,
+    "teammate": "fresh-a",
+    "suggestedActivitiesGeneration": true,
+    "permissions": [
+      "fire_and_forget"
+    ]
+  },
+  "turnBodies": []
+}

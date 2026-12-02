@@ -1,0 +1,65 @@
+{
+  "name": "seeds_retpersonal_savedempty",
+  "user": "ret-personal@acme.test",
+  "route": "/s/ec0eab76-610e-41cc-973f-ae758f9c0b03",
+  "meWelcome": {
+    "apps": {},
+    "activities": [
+      {
+        "id": "acme-pipeline",
+        "icon": "\ud83d\udcc8",
+        "title": "Acme seeded: review the pipeline",
+        "prompt": "Review our sales pipeline"
+      }
+    ]
+  },
+  "turns": 0,
+  "proactive": 0,
+  "url": "/s/ec0eab76-610e-41cc-973f-ae758f9c0b03",
+  "welcome": false,
+  "seeded": false,
+  "generic": false,
+  "welcomeText": "",
+  "cta": null,
+  "fireHint": false,
+  "composer": true,
+  "suggestions": 0,
+  "suggText": "",
+  "me": {
+    "user": "ret-personal@acme.test",
+    "personalScope": "personal:d14b6bfd-7f85-8cd2-acab-67d0eb1b1216",
+    "org": "acme",
+    "companyName": null,
+    "workspace": null,
+    "mode": "portal",
+    "slackWorkspaceUrl": null,
+    "slackAppIconUrl": null,
+    "chatSurfaces": [
+      {
+        "kind": "slack",
+        "label": "Slack"
+      }
+    ],
+    "individualModelAuth": false,
+    "modelAuthConnected": false,
+    "impersonatedBy": null,
+    "displayName": null,
+    "teammate": "fresh-a",
+    "suggestedActivitiesGeneration": true,
+    "welcome": {
+      "apps": {},
+      "activities": [
+        {
+          "id": "acme-pipeline",
+          "icon": "\ud83d\udcc8",
+          "title": "Acme seeded: review the pipeline",
+          "prompt": "Review our sales pipeline"
+        }
+      ]
+    },
+    "permissions": [
+      "fire_and_forget"
+    ]
+  },
+  "turnBodies": []
+}

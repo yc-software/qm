@@ -1,0 +1,63 @@
+{
+  "name": "seeds_retshared_newchat",
+  "user": "ret-shared@acme.test",
+  "route": "root",
+  "meWelcome": {
+    "apps": {},
+    "activities": [
+      {
+        "id": "acme-pipeline",
+        "icon": "\ud83d\udcc8",
+        "title": "Acme seeded: review the pipeline",
+        "prompt": "Review our sales pipeline"
+      }
+    ]
+  },
+  "turns": 0,
+  "proactive": 0,
+  "url": "/",
+  "welcome": true,
+  "seeded": true,
+  "generic": false,
+  "welcomeText": "Welcome to QM! What is this? Where to start \ud83d\udcc8 Acme seeded: review the pipeline Connect your accounts It\u2019s many times more useful with maximal context. App connections aren\u2019t available for your accoun",
+  "cta": null,
+  "fireHint": false,
+  "composer": false,
+  "suggestions": 0,
+  "suggText": "",
+  "me": {
+    "user": "ret-shared@acme.test",
+    "personalScope": "personal:5a5194af-0dca-81c9-ab71-20839ea3234b",
+    "org": "acme",
+    "companyName": null,
+    "workspace": null,
+    "mode": "portal",
+    "slackWorkspaceUrl": null,
+    "slackAppIconUrl": null,
+    "chatSurfaces": [
+      {
+        "kind": "slack",
+        "label": "Slack"
+      }
+    ],
+    "individualModelAuth": false,
+    "modelAuthConnected": false,
+    "impersonatedBy": null,
+    "displayName": null,
+    "teammate": "fresh-a",
+    "suggestedActivitiesGeneration": true,
+    "welcome": {
+      "apps": {},
+      "activities": [
+        {
+          "id": "acme-pipeline",
+          "icon": "\ud83d\udcc8",
+          "title": "Acme seeded: review the pipeline",
+          "prompt": "Review our sales pipeline"
+        }
+      ]
+    },
+    "permissions": []
+  },
+  "turnBodies": []
+}
