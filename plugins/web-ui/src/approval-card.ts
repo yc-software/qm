@@ -207,11 +207,13 @@ function rowView(row: Row, i: number, o: ApprovalCardOptions, titled: boolean): 
 
 function rowsView(rows: Row[], o: ApprovalCardOptions): TemplateResult {
   const titled = new Set(rows.map((r) => r.heading)).size > 1 || rows.some((r) => !r.preview);
+  const said = (r: Row): boolean =>
+    rows.filter((x) => x.heading === r.heading).length === 1 && ` ${r.heading} `.includes(` ${r.preview} `);
   return html`<ol class="ac-items">
     ${repeat(
       rows,
       (r) => r.approval.requestId,
-      (r, i) => rowView(r, i, o, titled),
+      (r, i) => rowView(said(r) ? { ...r, preview: "" } : r, i, o, titled),
     )}
   </ol>`;
 }
@@ -228,8 +230,6 @@ function batchCard(approvals: PendingApproval[], o: ApprovalCardOptions): Templa
       ...(batch || !call ? {} : { tool: call.tool }),
     };
   });
-  if (new Set(rows.map((r) => r.heading)).size === rows.length)
-    for (const r of rows) if (r.heading.includes(r.preview)) r.preview = "";
   const purpose = approvals[0]!.purpose?.trim();
   const common = purpose && rows.every((r) => r.heading === purpose) ? purpose : null;
   return card(
