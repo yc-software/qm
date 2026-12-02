@@ -419,8 +419,32 @@ test("a concurrent duplicate intake is silent and does not record a failed fire"
   const duplicate = await s.fire.fire(loop.id, "concurrent");
   release();
   await owner;
-  assert.deepEqual(duplicate, { status: "silent", note: "duplicate fire key" });
+  assert.deepEqual(duplicate, { status: "silent", note: "duplicate fire key", inFlight: true });
   assert.equal((await s.loops.get(loop.id))?.consecutiveFailedFires, undefined);
+});
+
+test("an in-flight work stage claim is treated as a transient failure", async () => {
+  const s = service(HAPPY);
+  const loop = await makeLoop(s.loops);
+  const { item } = await s.items.enqueue({ loopId: loop.id, sourceKey: "ext-1" });
+  let claimed!: () => void;
+  let release!: () => void;
+  const isClaimed = new Promise<void>((resolve) => {
+    claimed = resolve;
+  });
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const owner = s.idempotency.once(`in-flight-work:work:${item.id}:1`, async () => {
+    claimed();
+    return blocked;
+  });
+  await isClaimed;
+  const result = await s.fire.fire(loop.id, "in-flight-work", undefined, { enumerate: false });
+  release();
+  await owner;
+  assert.equal(result.status, "failed");
+  assert.equal(result.summary?.persistentFailures, 0);
 });
 
 test("the scheduler sweep pings a stale loop without waiting for another fire", async () => {

@@ -67,6 +67,7 @@ interface LoopFireResult {
   status: TurnResult["status"];
   note?: string;
   summary?: FireSummary;
+  inFlight?: boolean;
 }
 
 interface ItemTurnResult {
@@ -638,11 +639,13 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
         error: new Error(`${stage}: authorization failed — ${outcome.note ?? "owner check"}`),
         userMessage: outcome.note ?? "the turn was not authorized to run",
       };
-    if (!outcome.ran)
+    if (!outcome.ran) {
+      const message = `${stage}: turn did not run${outcome.note ? ` — ${outcome.note}` : ""}`;
       return {
-        error: new Error(`${stage}: turn did not run${outcome.note ? ` — ${outcome.note}` : ""}`),
+        error: outcome.inFlight ? new TransientTurnFailure(message) : new Error(message),
         userMessage: outcome.note ?? "the turn did not run",
       };
+    }
     if (outcome.status !== "ok" && outcome.status !== "silent") {
       const message = `${stage}: turn ${outcome.status ?? "failed"}${outcome.note ? ` — ${outcome.note}` : ""}`;
       return {
@@ -784,7 +787,8 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
           enumerate: async () => {
             if (options?.enumerate === false) return [];
             const outcome = await stageTurn(loop, `${fireKey}:intake`, threadRef, intakePrompt(loop));
-            if (!outcome.ran && !outcome.authzFailed) throw new DuplicateLoopFireError("duplicate fire key");
+            if (!outcome.ran && !outcome.authzFailed)
+              throw new DuplicateLoopFireError("duplicate fire key", Boolean(outcome.inFlight));
             const failure = stageFailure("intake", outcome);
             if (failure) throw failure.error;
             return parseIntake(outcome.reply ?? "");
@@ -857,7 +861,8 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
         grants,
       );
     } catch (e) {
-      if (e instanceof DuplicateLoopFireError) return { status: "silent", note: "duplicate fire key" };
+      if (e instanceof DuplicateLoopFireError)
+        return { status: "silent", note: "duplicate fire key", ...(e.inFlight ? { inFlight: true } : {}) };
       return recordFailedFire(loopId, e);
     }
 

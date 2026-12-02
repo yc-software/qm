@@ -180,11 +180,12 @@ export function createMonitorPoller(deps: MonitorPollerDeps): MonitorPoller {
     });
   }
 
-  async function reportLost(m: Monitor): Promise<void> {
+  async function reportLost(m: Monitor): Promise<boolean> {
     const outcome = await fire(m, `monitor:${m.id}:lost`, renderEvent(m, m.tail ?? "", { kind: "lost" }));
-    if (outcome.inFlight) return;
+    if (outcome.inFlight) return false;
     if (!outcome.authzFailed && outcome.note) await deps.monitors.recordError(m.id, outcome.note);
     await deps.monitors.setEnabled(m.id, false);
+    return true;
   }
 
   async function stillLive(m: Monitor): Promise<boolean> {
@@ -203,8 +204,7 @@ export function createMonitorPoller(deps: MonitorPollerDeps): MonitorPoller {
       });
     } catch (e) {
       if (e instanceof ProcessSessionGoneError) {
-        await reportLost(m);
-        return true;
+        return reportLost(m);
       }
       await deps.monitors.recordError(m.id, errMessage(e));
       return false;
@@ -290,8 +290,7 @@ export function createMonitorPoller(deps: MonitorPollerDeps): MonitorPoller {
   ): Promise<number> {
     const rec = await deps.processes.get(m.processId);
     if (!rec?.sandboxId) {
-      await reportLost(m);
-      return 1;
+      return (await reportLost(m)) ? 1 : 0;
     }
     try {
       await assertBotMayUseComputer(

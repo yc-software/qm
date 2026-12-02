@@ -97,7 +97,7 @@ export interface SchedulerDeps {
     loopId: string,
     fireKey: string,
     cronId: string,
-  ) => Promise<{ status?: TurnResult["status"]; note?: string }>;
+  ) => Promise<{ status?: TurnResult["status"]; note?: string; inFlight?: boolean }>;
   runtimeError?: (scope: ScopeId, runtime: RuntimeChoice) => Promise<string | null>;
 }
 
@@ -279,7 +279,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     };
     if (cron.loopId) {
       await deps.crons.beginFire(cron.id, runningEntry);
-      let result: { status?: TurnResult["status"]; note?: string };
+      let result: { status?: TurnResult["status"]; note?: string; inFlight?: boolean };
       if (!deps.fireLoop) {
         result = { status: "failed", note: "loop service unavailable" };
       } else
@@ -288,6 +288,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         } catch (e) {
           result = { status: "failed", note: errMessage(e) };
         }
+      if (result.inFlight) return { authzFailed: false, inFlight: true };
       await deps.crons.recordFire(cron.id, {
         fireKey,
         threadRef,
@@ -461,7 +462,8 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
               `cron:${cron.id}:${cron.scheduledAt}`,
               cron.scheduledAt,
             );
-            if (!authzFailed && !inFlight) await deps.crons.markFired(cron, t, cron.scheduledAt);
+            if (inFlight) await deps.crons.defer(cron.id, now() + BUSY_DEFER_MS);
+            else if (!authzFailed) await deps.crons.markFired(cron, t, cron.scheduledAt);
           }),
         );
       } catch (e) {
