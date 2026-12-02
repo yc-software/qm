@@ -399,6 +399,21 @@
       await app.getAXState({ disableDiffing: true, emit });
       return app;
     },
+    async run(command, { cwd, emit = true } = {}) {
+      const result = await host.shell({ command: String(command), ...(cwd === undefined ? {} : { cwd: String(cwd) }) });
+      if (emit) {
+        let status = `exit ${result.exitCode}`;
+        if (result.signal) status = `killed by ${result.signal}`;
+        if (result.timedOut) status = "timed out";
+        say(
+          [`$ ${command} (${status})`, result.stdout, result.stderr && `[stderr]\n${result.stderr}`]
+            .filter(Boolean)
+            .join("\n"),
+        );
+        emitted.add(result);
+      }
+      return result;
+    },
   });
 
   window.__docs = `computer API (JavaScript, top-level await; bindings persist within this turn; reset with desktop {code: "", reset: true}):
@@ -406,6 +421,11 @@ computer.docs() emits this API documentation again without resetting app objects
 computer.listApps() -> [{name, bundle_id, pid, active}]
 computer.getApp(nameOrBundleIdOrFullPath) -> App. Opens an installed app in the background if needed and emits its UI tree.
 All apps are available subject to macOS permissions.
+computer.run(command, {cwd}) -> {exitCode, signal, timedOut, stdout, stderr} runs a command in the person's login shell
+  (cwd defaults to their home folder) without opening a window, and emits its output. Prefer it over driving Terminal
+  to inspect the Mac: ls, cat, ps, lsof, defaults read, log show, mdfind, git status. It is sandboxed: it can read files
+  and run programs, but cannot write outside the temporary folder, reach the network or send Apple Events. It is
+  killed when this call's deadline passes, so keep commands short and bounded.
 
 Observation (each emits into the result; pass {emit: false} to only return the data):
 app.getAXState({disableDiffing}) the visible part of the targeted window's accessibility tree (the focused window unless

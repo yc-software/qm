@@ -1,0 +1,38 @@
+# Desktop shell: one-shot commands now, sessions with approvals next
+
+## Context
+
+Computer use could only see and drive apps, so the simplest check on the person's Mac (a `ps`, a `defaults read`, a log tail) meant opening Terminal through accessibility and typing into it. Each investigation left windows behind and was slow, fragile and hard for the person to follow.
+
+## Decision: stage A (shipped)
+
+`computer.run(command, {cwd})` in the desktop runtime, implemented in `desktop/shell.mjs` in the Electron main process rather than in `desk`, which serves one accessibility request at a time.
+
+- The person's login shell runs `-lc command` under `sandbox-exec` with a read-only profile: everything is allowed except file writes outside the temporary folder, outbound IP connections and Apple Events.
+- The environment is rebuilt from the account, not inherited from the app.
+- Output is captured head and tail, at most 50,000 characters per stream per side.
+- The command runs in its own process group, killed at the desktop call's deadline (about 50 seconds), on reset, and when the turn ends.
+- It reuses the existing turn binding: only person-initiated desktop turns, one owner at a time, the same sender checks as `desk` requests.
+
+No server, protocol or schema change beyond the `desktop` tool description.
+
+## Known gaps in stage A
+
+- **No long-running or interactive commands.** Everything must finish within one `desktop` call; there is no stdin, no TTY and no way to poll a running process.
+- **No way to write.** Fixing something on the Mac still means driving an app or asking the person.
+- **No approvals.** The read-only sandbox is the only guard. There is no allowlist and no way to ask for more.
+- **The profile is permissive by default.** `(allow default)` keeps ordinary tools working, but mach services stay reachable. Launch Services can still open apps outside the sandbox. A child also inherits QM's privacy grants (Accessibility, Screen Recording), so read-only commands that use them still succeed and are attributed to QM.
+- **Commands are only visible in the transcript,** as the `desktop` tool's code. There is no per-command card in the UI.
+
+## Stage B: Codex-style sessions
+
+Model it on Codex's `exec_command` / `write_stdin` and macOS Seatbelt sandboxing (`codex-rs/core/src/tools/handlers/shell_spec.rs`, `codex-rs/core/src/unified_exec`, `codex-rs/sandboxing/src/seatbelt.rs`, `codex-rs/execpolicy`).
+
+1. **Separate tools.** Add `mac_exec {cmd, workdir, tty, yield_ms, max_output}` and `mac_stdin {session, chars, yield_ms}` alongside `desktop`. Both relay through the same client-relay path, so a command can outlive one call. `mac_exec` returns output so far plus a session id when the process is still running.
+2. **PTY sessions.** Run them in the main process (`node-pty`, rebuilt for Electron) or in `desk` (`portable-pty`). Sessions are keyed by turn owner and killed with the turn. Cap the number of live sessions per owner and their idle lifetime.
+3. **Sandbox levels.** Read-only stays the default. Add a workspace-write level scoped to named writable roots, passed as `-D` parameters like Codex. Switch from `(allow default)` to a deny-default base profile, borrowing Codex's Apache-2.0 profiles, and deny Launch Services and other escape paths.
+4. **Approvals.** A command that needs more than the default level (writes, network, full access) raises QM's existing approval card with the exact command, working directory and requested level. Approved prefixes can be remembered per person, in Postgres, in the spirit of Codex `execpolicy` rules.
+5. **Visibility.** Show each command and its exit status in the session view as it runs, not only in the tool code.
+6. **Environment parity.** Capture the login shell's environment once per session, like Codex's shell snapshot, instead of paying login-shell startup on every command.
+
+When stage B lands, `computer.run` should become a thin wrapper over a read-only `mac_exec` call, or be removed in favour of it, so there is one shell path.

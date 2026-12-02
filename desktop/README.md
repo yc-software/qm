@@ -65,6 +65,10 @@ New chats started in desktop have a stable `desktop` tool. Send a request such a
 
 Computer requests are bound to the submitting desktop turn. Calls run one at a time; when a different turn calls, it takes over and starts with fresh JavaScript state. A closed window, disconnected stream, stopped run, or helper deadline cancels native execution; reconnecting does not replay actions. After an interrupted action, observe the app before retrying because it may have partially completed. Screenshots return as image content, without base64 duplicated in model-visible text.
 
+### Shell commands
+
+`computer.run(command, {cwd})` runs a command on the Mac without opening Terminal and returns `{exitCode, signal, timedOut, stdout, stderr}`. The main process starts the person's login shell (`-lc`) under `sandbox-exec` with a read-only profile: it can read files and run programs, but cannot write outside the temporary folder, reach IP networks, or send Apple Events. The environment is rebuilt from the account (`HOME`, `USER`, `SHELL`, `TMPDIR`, `LANG`, a system `PATH`) so the app's own variables never reach the command; the login shell restores the person's `PATH`. Each command runs in its own process group, which is killed at the call's deadline, on reset, or when the turn ends. Stdout and stderr each keep their first and last 50,000 characters. Commands share the turn binding and permission checks of other computer calls. See [`adrs/desktop-shell.md`](../adrs/desktop-shell.md) for the planned move to interactive sessions with approvals.
+
 ### Guided computer access
 
 On macOS, missing computer permissions open a local setup window before the workspace.
