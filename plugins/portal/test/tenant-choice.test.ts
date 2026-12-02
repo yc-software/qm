@@ -111,7 +111,7 @@ const upstream = createServer((req, res) => {
 });
 await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
 const upstreamUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
-const principalIssuer = "https://previous-provider.test";
+const principalIssuer = "https://people.test";
 Object.assign(process.env, {
   NODE_ENV: "test",
   PUBLIC_WEB_URL: origin,
