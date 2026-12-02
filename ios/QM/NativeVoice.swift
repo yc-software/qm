@@ -238,6 +238,25 @@ final class NativeVoiceModel: NSObject {
       (receiver.track as? RTCAudioTrack)?.source.volume = gain
     }
   }
+  func routeForProximity() {
+    guard connected, !stopping else { return }
+    let audio = AVAudioSession.sharedInstance()
+    let external = audio.currentRoute.outputs.contains {
+      $0.portType != .builtInSpeaker && $0.portType != .builtInReceiver
+    }
+    guard !external else { return }
+    let atEar = UIDevice.current.proximityState
+    var options: AVAudioSession.CategoryOptions = [.allowBluetoothHFP]
+    if !atEar { options.insert(.defaultToSpeaker) }
+    let rtcAudio = RTCAudioSessionConfiguration.webRTC()
+    rtcAudio.categoryOptions = options
+    RTCAudioSessionConfiguration.setWebRTC(rtcAudio)
+    do {
+      try audio.setCategory(.playAndRecord, mode: .voiceChat, options: options)
+      try audio.overrideOutputAudioPort(atEar ? .none : .speaker)
+    } catch { Log.background.failure("Voice proximity route", error) }
+    updatePlaybackVolume()
+  }
   func toggleMute() {
     guard !audioInterrupted else { return }
     do {
@@ -787,6 +806,9 @@ struct VoiceView: View {
         model.interruptAudio(
           type, options: notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
       }
+    }
+    .onReceive(NotificationCenter.default.publisher(for: UIDevice.proximityStateDidChangeNotification)) {
+      _ in model.routeForProximity()
     }
     .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) {
       notification in
