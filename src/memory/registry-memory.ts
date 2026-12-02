@@ -127,6 +127,9 @@ export function createRegistryMemoryService(opts: {
         return service.lookup(scopeId, tool, args, by, context);
       },
       facts: async (scopeId) => (await (await serve()).service.facts?.(scopeId)) ?? [],
+      ...(opts.defaultMemory.roomNotes
+        ? { roomNotes: (input, context) => disclose(opts.defaultMemory).roomNotes!(input, context) }
+        : {}),
       async edit(scopeId, edits, by, context) {
         const { service } = await serve();
         if (!service.edit) throw new Error(`memory for ${scopeId} is not directly editable`);

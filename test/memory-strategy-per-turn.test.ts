@@ -8,6 +8,8 @@ import { createPostgresMemoryService } from "../src/memory/postgres-memory-servi
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { settle } from "./support/settle.ts";
 import { personalScope } from "../src/types.ts";
+import { startMemoryCapture } from "../src/core/orchestrator/settle.ts";
+import { testTenant } from "./support/test-tenant.ts";
 
 const SCOPE = "user:U1";
 
@@ -146,4 +148,56 @@ test("turns of one session answered to different audiences are captured apart, e
       { input: "question answered to a channel", audienceScopeId: undefined },
     ],
   );
+});
+
+test("automatic capture unions shown room sources across bursts, dedupes, and snapshots at turn end", async () => {
+  const { memory } = freshMemory();
+  const dm = personalScope("U1");
+  await memory.capture(dm, ["Yard lead is Sam"], Date.now(), undefined, {
+    mode: "explicit",
+    sensitivities: ["ordinary"],
+  });
+  const strategy = createPerTurnStrategy({
+    agent: {
+      oneShot: async () =>
+        JSON.stringify([
+          { text: "Yard lead is Sam", sensitivity: "ordinary" },
+          { text: "New room note", sensitivity: "ordinary" },
+        ]),
+    },
+    memory,
+    captureQuietMs: 25,
+  });
+  const pendingCaptures = new Map<string, Promise<void>>();
+  const shown = new Set(["channel:eng", "channel:lineage"]);
+  const base = {
+    tenant: testTenant,
+    deps: { errors: { record() {} } } as never,
+    actor: { id: "U1", type: "internal" as const },
+    session: { id: "s1" } as never,
+    scopeId: dm,
+    memoryScopeId: dm,
+    audienceScopeId: dm,
+    memoryPolicy: { recall: "visible" as const, capture: "writable" as const, card: "on" as const },
+    pendingCaptures,
+    onTurnEnd: strategy.onTurnEnd,
+    pausing: false,
+    cancelStopped: false,
+    personConversationTurn: true,
+    useMemory: true,
+    reply: "ok",
+    spine: {} as never,
+  };
+  startMemoryCapture({ ...base, input: { runId: "t1" } as never, turnInput: "t1", shownRoomSources: shown });
+  shown.add("channel:after");
+  startMemoryCapture({
+    ...base,
+    input: { runId: "t2" } as never,
+    turnInput: "t2",
+    shownRoomSources: new Set(["group:ops"]),
+  });
+  await settle(async () => (await memory.facts!(dm)).length === 2);
+  const byText = new Map((await memory.facts!(dm)).map((fact) => [fact.text, fact.sources]));
+  assert.deepEqual(byText.get("Yard lead is Sam"), [dm, "channel:eng", "channel:lineage", "group:ops"]);
+  assert.deepEqual(byText.get("New room note"), [dm, "channel:eng", "channel:lineage", "group:ops"]);
 });

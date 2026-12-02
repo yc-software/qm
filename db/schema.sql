@@ -4055,6 +4055,8 @@ CREATE UNIQUE INDEX deployments_name_unique ON public.deployments USING btree (t
 
 CREATE INDEX deployments_resource_search_gin ON public.deployments USING gin (to_tsvector('simple'::regconfig, ((COALESCE((json ->> 'displayName'::text), (json ->> 'name'::text), ''::text) || ' '::text) || COALESCE((json ->> 'name'::text), ''::text))));
 
+CREATE INDEX directory_channel_members_principal ON public.directory_channel_members USING btree (org_id, principal_id, channel_id);
+
 CREATE INDEX directory_channels_lower_cid ON public.directory_channels USING btree (org_id, lower(channel_id));
 
 CREATE INDEX directory_channels_name ON public.directory_channels USING btree (org_id, name_lc);
@@ -5482,3 +5484,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0007-r
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0008-persona-slack-app-id-from-bot-token', '5a6e509958684fb854c920b8aae95b2f7dc8b402bee04fb1c2fc7208fd88db86');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0009-trigger-bots-by-id', 'ecc275f9d59c55a78d511bfdca34efeb0398d6aa57d53cb9d450c1a4d0cfe813');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0010-channel-bots-index', 'cb4124e6ddaae703694d10a098a21e614f0f6f0f897ef8244b2d051e58434a22');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0011-directory-channel-members-principal', '4ce8ab998ed61ec8cb2db291bf7c758e5e3c389234abaf3bb072276e7121ce69');

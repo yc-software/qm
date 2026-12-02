@@ -10,6 +10,9 @@ export interface RecalledFact {
   id?: string;
   text: string;
   source?: MemorySource;
+  container?: string;
+  ts?: string;
+  sources?: readonly ScopeId[];
 }
 
 export interface BrainCard {
@@ -20,7 +23,24 @@ export interface BrainCard {
   text: string;
 }
 
-type ScopedRow = MemoryCandidate & { scope: ScopeId };
+type ScopedRow = MemoryCandidate & {
+  scope: ScopeId;
+  container?: string;
+  ts?: string;
+  sources?: readonly ScopeId[];
+};
+
+const itemIdentity = ({
+  scope,
+  id,
+  source,
+  container,
+  ts,
+}: Pick<RecalledFact, "scope" | "id" | "source" | "container" | "ts">): string | undefined => {
+  if (id !== undefined) return JSON.stringify(["fact", scope, source?.provider ?? null, id]);
+  if (container !== undefined && ts !== undefined) return JSON.stringify(["message", scope, container, ts]);
+  return undefined;
+};
 
 type Block = Pick<RecalledFact, "scope" | "source">;
 
@@ -55,37 +75,58 @@ export async function recallAcrossScopes(
   scopes: readonly ScopeId[],
   context: MemoryRecallContext,
   labels: ReadonlyMap<string, string> = new Map(),
+  roomRows?: Promise<readonly RecalledFact[]>,
 ): Promise<RecalledFact[]> {
   const budget = Math.max(0, Math.min(RECALL_MAX_CHARS, Math.floor(context.maxChars ?? RECALL_MAX_CHARS)));
-  if (!budget) return [];
+  if (!budget) {
+    await roomRows;
+    return [];
+  }
   const unique = [...new Set(scopes)];
-  const batches = await Promise.all(
-    unique.map(async (scope) =>
-      (await memory.recall(scope, context))
-        .filter((row) => fromOtherSession(row, context.sessionId))
-        .map((row) => ({ ...row, scope })),
+  const [batches, rooms] = await Promise.all([
+    Promise.all(
+      unique.map(async (scope) =>
+        (await memory.recall(scope, context))
+          .filter((row) => fromOtherSession(row, context.sessionId))
+          .map((row): ScopedRow => ({ ...row, scope })),
+      ),
     ),
-  );
+    roomRows ?? Promise.resolve<readonly RecalledFact[]>([]),
+  ]);
   const picked: RecalledFact[] = [];
   const blocks = new Set<string>();
+  const seen = new Set<string>();
   let size = 0;
-  const place = (row: ScopedRow): boolean => {
-    const { scope, id, claim, text: full, source } = row;
+  const place = (row: ScopedRow, allowClip: boolean): boolean => {
+    const { scope, id, claim, text: full, source, container, ts, sources } = row;
     if (!full.trim()) return false;
+    const identity = itemIdentity(row);
+    if (identity !== undefined && seen.has(identity)) return false;
     const overhead = blocks.has(blockKey(row))
       ? 1
       : (blocks.size ? 2 : 0) + heading(row, labels).length + 1 + BLOCK_FRAME;
     const room = Math.max(0, budget - size - overhead);
     const clipped = full.slice(0, room);
-    const text = claim === undefined ? clipped.slice(0, room - (quotedLength(clipped) - clipped.length)) : full;
+    const clip = allowClip && claim === undefined && container === undefined && ts === undefined;
+    const text = clip ? clipped.slice(0, room - (quotedLength(clipped) - clipped.length)) : full;
     const cost = quotedLength(text) + overhead;
     if (!text.trim() || size + cost > budget) return false;
     size += cost;
     blocks.add(blockKey(row));
-    picked.push({ scope, ...(id !== undefined ? { id } : {}), text, ...(source ? { source } : {}) });
+    if (identity !== undefined) seen.add(identity);
+    picked.push({
+      scope,
+      ...(id !== undefined ? { id } : {}),
+      text,
+      ...(source ? { source } : {}),
+      ...(container !== undefined ? { container } : {}),
+      ...(ts !== undefined ? { ts } : {}),
+      ...(sources !== undefined ? { sources } : {}),
+    });
     return true;
   };
-  for (const copies of copiesInTurn(batches.flat())) copies.some(place);
+  for (const copies of copiesInTurn(batches.flat())) copies.some((row) => place(row, true));
+  for (const row of rooms) place(row, false);
   return picked;
 }
 
@@ -111,17 +152,20 @@ export async function searchAcrossScopes(
   query: string,
   limit = 20,
   context?: MemoryRecallContext,
+  onHit?: (scope: ScopeId, sources: readonly ScopeId[]) => void,
 ): Promise<Array<{ scopeId: ScopeId; fact: string }>> {
   const count = Number.isFinite(limit) ? Math.max(1, Math.min(50, Math.floor(limit))) : 20;
   const unique = [...new Set(scopes)];
   const settled = await Promise.allSettled(unique.map((scope) => memory.query(scope, query, count, context)));
-  const rows = settled.flatMap((result, j) => {
+  const rows: ScopedRow[] = settled.flatMap((result, j) => {
     if (result.status === "rejected") throw result.reason;
-    return result.value.map((row) => ({ ...row, scope: unique[j]! }));
+    return result.value.map((row): ScopedRow => ({ ...row, scope: unique[j]! }));
   });
   return copiesInTurn(rows)
     .slice(0, count)
     .map(([kept, ...others]) => {
+      if (onHit && !kept!.source && (kept!.id !== undefined || kept!.sources !== undefined))
+        onHit(kept!.scope, kept!.sources ?? []);
       const also = [
         ...new Set(others.flatMap(({ ref, id, scope }) => ref ?? (id === undefined ? [] : [`[${scope}] #${id}`]))),
       ].filter((address) => address !== kept!.ref);
@@ -140,9 +184,10 @@ export async function searchNotebooks(
   limit: number | undefined,
   scope: ScopeId | undefined,
   context: MemoryRecallContext,
+  onHit?: (scope: ScopeId, sources: readonly ScopeId[]) => void,
 ): Promise<string[] | null> {
   if (!readable.length || (scope !== undefined && !readable.includes(scope))) return null;
-  const hits = await searchAcrossScopes(memory, scope === undefined ? readable : [scope], query, limit, context);
+  const hits = await searchAcrossScopes(memory, scope === undefined ? readable : [scope], query, limit, context, onHit);
   return hits.map((hit) => (readable.length > 1 || scope !== undefined ? `[${hit.scopeId}] ${hit.fact}` : hit.fact));
 }
 

@@ -1,13 +1,15 @@
 import type { Principal, ScopeId } from "../types.ts";
 import { atLeast, type PersonaRole } from "../personas/persona-schema.ts";
-import { actsAsScope, parseScopeId, scopeId } from "../types.ts";
+import { actsAsScope, isSystemActor, parseScopeId, scopeId } from "../types.ts";
 import { canonicalPerson, rosterIds, samePerson } from "../directory/person.ts";
 import type {
   ChannelMembershipFacts,
   DirectoryMember,
   DirectoryStore,
+  MemberRecallRoom,
   ScopeMembershipFacts,
 } from "../directory/directory-store.ts";
+import { activeMemberIds, PROJECT_GROUP_PREFIX, projectScopeId, type Project } from "../projects/project-store.ts";
 import { swallowAs } from "../util/errors.ts";
 import { type Tenant, ambientTenant } from "../tenants/context.ts";
 
@@ -377,4 +379,57 @@ export async function scopeMembershipSnapshot(
       : {}),
     ...(personas ? { personas: { role: async (_id: string, persona: string) => roles?.get(persona) ?? null } } : {}),
   } satisfies ScopeMembershipDeps;
+}
+
+export interface MemberRecallRow {
+  kind: "channel" | "group" | "project";
+  ref: string;
+  label: string;
+  container: string | null;
+  project: Project | null;
+  matched_members: string[] | null;
+}
+
+function isSlackDmContainer(id: string): boolean {
+  const trimmed = id.trim();
+  return trimmed.length > 0 && (trimmed[0] === "D" || trimmed[0] === "d");
+}
+
+export function memberRecallActorActive(actorId: string, isActiveMember?: (principalId: string) => boolean): boolean {
+  const trimmed = actorId.trim();
+  if (!trimmed || isSystemActor(trimmed)) return false;
+  const canonical = canonicalPerson(trimmed);
+  if (!canonical || isSystemActor(canonical)) return false;
+  return !isActiveMember || (isActiveMember(trimmed) && isActiveMember(canonical));
+}
+
+export function buildMemberRecallRooms(
+  rows: readonly MemberRecallRow[],
+  isActiveMember?: (principalId: string) => boolean,
+): Map<ScopeId, MemberRecallRoom> {
+  const isActive = (id: string) => memberRecallActorActive(id, isActiveMember);
+  const rooms = new Map<ScopeId, MemberRecallRoom>();
+  for (const row of rows) {
+    const ref = row.ref.trim();
+    if (!ref) continue;
+    const name = row.label.trim();
+    if (row.kind === "channel") {
+      const container = row.container ?? "";
+      if (!container.trim() || isSlackDmContainer(container)) continue;
+      const scope = scopeId("channel", container);
+      rooms.set(scope, { label: name ? `#${name}` : scope, container });
+    } else if (row.kind === "group") {
+      if (ref.startsWith(PROJECT_GROUP_PREFIX)) continue;
+      const container = row.container ?? undefined;
+      if (container !== undefined && (!container.trim() || isSlackDmContainer(container))) continue;
+      const scope = scopeId("group", ref);
+      rooms.set(scope, container ? { label: name || scope, container } : { label: name || scope });
+    } else if (row.kind === "project" && row.project && row.matched_members?.length) {
+      const active = activeMemberIds(row.project, isActive);
+      if (!row.matched_members.some((id) => active.includes(id))) continue;
+      const scope = projectScopeId(row.project.id);
+      rooms.set(scope, { label: name ? `${name} (web project)` : scope });
+    }
+  }
+  return rooms;
 }

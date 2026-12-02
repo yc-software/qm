@@ -23,6 +23,7 @@ export function startMemoryCapture(turn: {
   scopeId: ScopeId;
   memoryScopeId: ScopeId;
   audienceScopeId: ScopeId | undefined;
+  shownRoomSources?: ReadonlySet<ScopeId>;
   memoryPolicy: MemoryPolicy;
   pendingCaptures: Map<ScopeId, Promise<void>>;
   onTurnEnd: MemoryStrategy["onTurnEnd"];
@@ -43,6 +44,7 @@ export function startMemoryCapture(turn: {
     scopeId,
     memoryScopeId,
     audienceScopeId,
+    shownRoomSources,
     memoryPolicy,
     pendingCaptures,
     onTurnEnd,
@@ -62,6 +64,7 @@ export function startMemoryCapture(turn: {
     memoryPolicy.capture !== "off" &&
     onTurnEnd
   ) {
+    const sources = shownRoomSources?.size ? [...shownRoomSources] : undefined;
     const prior = pendingCaptures.get(memoryScopeId);
     const capture = (async () => {
       if (prior) await prior.catch(swallowAs("prior memory capture", undefined));
@@ -69,6 +72,7 @@ export function startMemoryCapture(turn: {
         await onTurnEnd({
           scopeId: memoryScopeId,
           conversationScopeId: scopeId,
+          ...(sources ? { sources } : {}),
           ...(audienceScopeId ? { audienceScopeId } : {}),
           input: turnInput,
           reply,

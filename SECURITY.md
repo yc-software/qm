@@ -87,9 +87,8 @@ the resulting behavior is safe.
 Sharing posture defaults to Isolated. Open is a deliberate disclosure tradeoff for
 authenticated internal turns that carry a person's authority: core may expose the speaker's opted-in personal files,
 artifacts, and skills to an opted-in shared conversation, but not their personal memory.
-Core may expose files, skills, and memory from up to 25 recent shared contexts in that speaker's DM after rechecking current
-membership. Included memories are loaded in full with source-scope labels and searchable through the active
-turn's memory tool; they are not added to reusable sandbox API tokens. Candidate discovery
+Core may expose files and skills from up to 25 recent shared contexts in that speaker's DM after rechecking current
+membership. For these resources, candidate discovery
 is limited to 100 recent sessions and 200 files, and binary files require explicit sharing
 before being copied into a different conversation's computer. Organization, personal, room, and source-room policy compose fail-closed, with
 Isolated winning. These reads are labelled and audited, but model output is not a disclosure
@@ -107,6 +106,17 @@ automation or ambient turns, tenant boundaries, another
 person's entitlement, command approvals, content screening, or egress. In Auto, carried
 skills and their bundled files must pass screening before prompt inclusion or materialization;
 flagged, oversized, or unavailable screening leaves the carried skill inaccessible.
+
+An internal person's own DM can recall built-in notes from current member rooms and projects,
+and stored, non-deleted Slack messages from member channels and group DMs. It does not consult
+outside memory providers for those rooms, read one-to-one DM containers, or add the rooms
+to sandbox API tokens. The deployment default does not veto these reads; saving Isolated
+for the organization, person or room does. Membership is checked again on the next DM turn
+and in-process memory tool read; revocation does not erase earlier conversation history.
+Captures inherit room sources shown on that turn, not inferred sources from earlier
+DM replies or compacted summaries. Those remain subject to the retained-context rule;
+personal memory is not carried into shared rooms.
+An audited developer unlock of a person's DM shows its transcript and captured model requests, including recalled room content; the durable recall record identifies the rooms shown to each turn.
 
 ### Deliberately portal-only actions
 

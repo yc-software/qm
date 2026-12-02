@@ -15,7 +15,7 @@ export function segmentEnvironment(segment: {
   cards: Parameters<typeof memoryRecallDelta>[5];
   continuation: { history: Item[] } | undefined;
   history: Item[];
-  memoryView: { held: Parameters<typeof memoryRecallDelta>[2] };
+  memoryView: { held: Parameters<typeof memoryRecallDelta>[2]; heldMessages?: Parameters<typeof memoryRecallDelta>[6] };
   context: { memoryLabels: Parameters<typeof memoryRecallDelta>[3] };
   recallOutcomes: MemoryProviderOutcome[];
   rosterMembers: Parameters<typeof membershipEvent>[0];
@@ -65,6 +65,7 @@ export function segmentEnvironment(segment: {
     context.memoryLabels,
     recallOutcomes,
     cards,
+    memoryView.heldMessages,
   );
   const snapshot = membershipEvent(rosterMembers, continuation?.history ?? rawEntries, session.id);
   const guidance = soulScopeId

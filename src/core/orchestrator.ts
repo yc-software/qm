@@ -924,6 +924,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         external,
         actor,
         audience: conversation.audience,
+        sessionParticipantIds: input.sessionParticipantIds,
         acl: deps.acl,
         personAuthority: personAuthorityTurn,
         targetScope: scopeId,
@@ -946,6 +947,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         auditLog: deps.auditLog,
         directory: deps.directory,
         projects: deps.projects,
+        surfaceCache: deps.surfaceCache,
       });
       const { memoryScopeId, notebookScopeId, baseRecallScopes, memoryAccess } = context;
       resolution.grantedHandles = context.listFiles();
@@ -1241,7 +1243,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         );
 
       const contextWindow = deps.sessions.getContextWindow(session.id);
-      const snapshot = context.memorySnapshot();
+      const snapshot = context.memorySnapshot(session.id);
       void contextWindow.catch(() => undefined);
       const recallOutcomes: MemoryProviderOutcome[] = [];
       const loadedFacts = snapshot.then((view) => view.loaded);
@@ -1257,6 +1259,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             memberText,
             session.id,
             startedAt,
+            { history, message: input.text },
           ),
           context.recallCards(memberText, personAuthorityTurn, history, startedAt),
         ]);
@@ -2832,6 +2835,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           scopeId,
           memoryScopeId: notebookScopeId,
           audienceScopeId,
+          shownRoomSources: context.shownRoomSources,
           memoryPolicy,
           pendingCaptures,
           onTurnEnd,

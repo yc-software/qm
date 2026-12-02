@@ -15,7 +15,7 @@ import { MaskedExecutionError, executionSecretEnv, createExactSecretValueMasker 
 import { withAbort, withTimeout } from "../util/async.ts";
 import type { RuntimeRequest, RuntimeResult } from "../agent/runtime-types.ts";
 import { readContextFile } from "../resolution/context-files.ts";
-import { type TurnContext } from "../resolution/turn-context.ts";
+import type { TurnContext } from "../resolution/turn-context.ts";
 import { canReadNotebook, readNotebook, searchNotebooks } from "../memory/cross-scope.ts";
 import type { SandboxAccessPlan, SandboxResource, SandboxResources } from "../sandbox/sandbox-resources.ts";
 import { posix } from "node:path";
@@ -37,7 +37,7 @@ import type {
   Principal,
   ScopeId,
 } from "../types.ts";
-import { parseScopeId, scopeId } from "../types.ts";
+import { isSharedScope, parseScopeId, scopeId } from "../types.ts";
 import { type PublishAudienceKind } from "../resolution/publish-audience.ts";
 import type { TriggerBot } from "../surface-cache/channel-policy-store.ts";
 import type { SessionSyscalls } from "../sessions/session-syscalls.ts";
@@ -66,6 +66,7 @@ import { tracePhase } from "../../plugins/chassis/src/error-reporting.ts";
 import { quotedData, trimTrailingSlashes, tryDecodeUtf8 } from "../util/text.ts";
 import type { FileArtifactStore } from "../files/file-artifact-store.ts";
 import type { ScopedConfigStore } from "../resolution/config-store.ts";
+import { renderFacts } from "../memory/facts.ts";
 import { MEMORY_FILE, turnAuthority, type MemoryEdit, type MemoryService } from "../memory/memory-service.ts";
 import { brainRefused, providerRef } from "../memory/provider-router.ts";
 import {
@@ -512,7 +513,7 @@ export interface ToolContextDeps {
   authorizeCommand: (command: string, approvalKey?: string, exactApprovalKey?: boolean) => boolean;
   restoreCommand?: (command: string) => void;
   grantedHandles: GrantedHandle[];
-  context?: TurnContext;
+  context?: Pick<TurnContext, "memory" | "readFile" | "searchMemory" | "readMemory" | "shownRoomSources">;
   sandboxResources?: SandboxResources;
   invalidateProvision?: () => void;
   deploy: DeployService;
@@ -533,7 +534,7 @@ export interface ToolContextDeps {
   config?: ScopedConfigStore;
   memory?: MemoryService;
   memoryScopeId?: ScopeId;
-  memoryAccess?: { write?: ScopeId; read: ScopeId[]; notebookOnly?: true };
+  memoryAccess?: { write?: ScopeId; orgWrite?: ScopeId; read: ScopeId[]; notebookOnly?: true };
   mcp?: McpToolService;
   audienceScopeId?: ScopeId;
   actAsActor?: boolean;
@@ -987,6 +988,12 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         if (!deps.memoryAccess?.read.includes(deps.memoryScopeId)) {
           throw new Error("memory recall is not enabled for this conversation; use the `memory` tool when enabled");
         }
+        if (deps.context && memory.facts && parseScopeId(writableScopeId).kind === "personal") {
+          const facts = await withAbort(() => memory.facts!(deps.memoryScopeId!), signal);
+          for (const fact of facts)
+            for (const source of fact.sources) if (isSharedScope(source)) deps.context.shownRoomSources.add(source);
+          return { content: renderFacts(facts), sourceScopeId: deps.memoryScopeId };
+        }
         const content = await withAbort(() => memory.read(deps.memoryScopeId!), signal);
         return { content, sourceScopeId: deps.memoryScopeId };
       }
@@ -1195,11 +1202,14 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
 
     async memoryRead(scope?: ScopeId): Promise<string | null> {
       const target = scope ?? deps.memoryAccess?.write ?? deps.memoryScopeId;
-      if (!memory || !target || !canReadNotebook(deps.memoryAccess ?? { read: [] }, target)) return null;
-      const body =
-        deps.context && deps.memoryAccess?.read.includes(target)
-          ? await deps.context.readMemory(target)
-          : await readNotebook(memory, target);
+      if (!memory || !target) return null;
+      const access = deps.memoryAccess ?? { read: [] };
+      const allowed = canReadNotebook(access, target);
+      if (!deps.context && !allowed) return null;
+      const body = deps.context
+        ? ((await deps.context.readMemory(target)) ??
+          (allowed && !access.read.includes(target) ? await readNotebook(memory, target) : null))
+        : await readNotebook(memory, target);
       if (body === null || !body.trim()) return body;
       return scope !== undefined ? `### ${target}\n${quotedData(body)}` : quotedData(body);
     },
@@ -1207,6 +1217,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     async memoryAdd(facts: string[]) {
       const write = deps.memoryAccess?.write;
       if (!memory || !write) return null;
+      const sources = deps.context?.shownRoomSources.size ? [...deps.context.shownRoomSources] : undefined;
       return writeFacts(
         memory,
         write,
@@ -1217,6 +1228,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
           mode: "explicit",
           ...(deps.audienceScopeId ? { audienceScopeId: deps.audienceScopeId } : {}),
           conversationScopeId: writableScopeId,
+          ...(sources ? { sources } : {}),
         },
         deps.runId,
       );
@@ -1225,9 +1237,11 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     async memoryEdit(edits: MemoryEdit[]): Promise<true | null> {
       const write = deps.memoryAccess?.write;
       if (!memory?.edit || !write) return null;
+      const sources = deps.context?.shownRoomSources.size ? [...deps.context.shownRoomSources] : undefined;
       await memory.edit(write, edits, turnAuthority(deps.createdBy, deps.memoryAccess), {
         ...(deps.sessionId ? { sessionId: deps.sessionId } : {}),
         conversationScopeId: writableScopeId,
+        ...(sources ? { sources } : {}),
       });
       return true;
     },

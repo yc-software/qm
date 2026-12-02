@@ -166,7 +166,8 @@ export function createRoutedMemoryService(opts: {
       const routes = routesFor(scopeId).filter((route) => captureAllowed(route.capture, mode));
       const notebookOnly =
         changesNotebookOnly(by) ||
-        (context?.conversationScopeId !== undefined && context.conversationScopeId !== scopeId);
+        (context?.conversationScopeId !== undefined && context.conversationScopeId !== scopeId) ||
+        (context?.sources?.some((source) => source !== scopeId) ?? false);
       const counts = strict(
         await Promise.all(
           routes.map((route) => {
@@ -271,6 +272,10 @@ export function createRoutedMemoryService(opts: {
     async facts(scopeId) {
       return (await managerFor(scopeId)?.facts?.(scopeId)) ?? [];
     },
+
+    ...(opts.providers.default?.roomNotes
+      ? { roomNotes: (input, context) => opts.providers.default!.roomNotes!(input, context) }
+      : {}),
 
     async edit(scopeId, edits, by, context) {
       const manager = managerFor(scopeId);
