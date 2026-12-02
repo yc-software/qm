@@ -1,7 +1,8 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { AppWindow, CalendarDays, Pin, PinOff } from "lucide";
-import { api, ApiError } from "./core-bridge";
+import { api, ApiError, type ProjectIcon } from "./core-bridge";
 import { icon } from "./icons";
+import { onCustomEmojiLoaded, projectIconTpl } from "./project-icon";
 import { tip, hideTooltip } from "./tooltip";
 import { deepLinkPath, UI_BASE } from "./deep-link";
 import { can } from "./shell-state";
@@ -171,9 +172,15 @@ function drawReplaceDialog(): void {
   );
 }
 
-function pinGlyph(pin: AppPinRow): TemplateResult {
-  return icon(pin.seed === "calendar" ? CalendarDays : AppWindow, 17);
+export function appGlyph(chosen: ProjectIcon | undefined, seed: string | null | undefined): TemplateResult {
+  return projectIconTpl(chosen, 17) ?? icon(seed === "calendar" ? CalendarDays : AppWindow, 17);
 }
+
+function pinGlyph(pin: AppPinRow): TemplateResult {
+  return appGlyph(pin.app?.icon, pin.seed);
+}
+
+onCustomEmojiLoaded(emit);
 
 function unavailableReason(pin: AppPinRow): string {
   if (pin.state === "no_access") return "You no longer have access to this app. Ask its owner to share it again.";
@@ -193,7 +200,7 @@ export function pinnedRows(opts: { activeId: string | null; collapsed: boolean }
       aria-label=${pin.title}
       ${tip(reason || (opts.collapsed ? pin.title : ""))}
     >
-      ${pinGlyph(pin)}<span dir="auto">${pin.title}</span>
+      ${pinGlyph(pin)}<span class="pinned-app-name" dir="auto">${pin.title}</span>
       ${pinButton(pin.id, pin.title)}
     </a>`;
   })}${pinsState.error ? html`<div class="status pinned-app-error" role="alert">${pinsState.error}</div>` : nothing}`;

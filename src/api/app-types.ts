@@ -126,6 +126,7 @@ export interface AppView {
   createdInScope?: ScopeId;
   name?: string;
   displayName?: string;
+  icon?: ProjectIcon;
   currentVersion: number;
   appliedVersion?: number;
   status: PublishedApp["status"];
@@ -160,6 +161,7 @@ export function appView(d: PublishedApp): AppView {
     ...(d.createdInScope ? { createdInScope: d.createdInScope } : {}),
     ...(d.name ? { name: d.name } : {}),
     ...(d.displayName ? { displayName: d.displayName } : {}),
+    ...(d.icon ? { icon: d.icon } : {}),
     currentVersion: d.currentVersion,
     ...(d.appliedVersion !== undefined ? { appliedVersion: d.appliedVersion } : {}),
     status: d.status,
@@ -742,6 +744,7 @@ export interface App {
   ): Promise<boolean>;
   renameApp(id: string, name: string): Promise<PublishedApp>;
   setAppDisplayName(id: string, displayName: string): Promise<PublishedApp>;
+  setAppIcon(id: string, icon: ProjectIcon | null, actorId?: string): Promise<PublishedApp>;
   setAppAlwaysOn(id: string, alwaysOn: boolean): Promise<PublishedApp>;
   setAppEmbedAncestors(id: string, embedAncestors: string[]): Promise<PublishedApp>;
   setAppThumbnail(id: string, thumbnail: string, actor: string): Promise<PublishedApp>;

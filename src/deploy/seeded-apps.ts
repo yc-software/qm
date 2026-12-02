@@ -81,7 +81,7 @@ export async function ensureSeededApp(
             })
           ).id;
       if (current) await deps.deploy.setAppSeedHash(id, latest);
-      await deps.deploy.setAppDisplayName(id, spec.displayName);
+      if (!current?.displayName) await deps.deploy.setAppDisplayName(id, spec.displayName);
       const origins = webUiOrigins(deps.publicWebUrl);
       if (origins.length) await deps.deploy.setAppEmbedAncestors(id, origins);
       const app = await deps.deploy.setAppConnectors(id, spec.connectors, lend);

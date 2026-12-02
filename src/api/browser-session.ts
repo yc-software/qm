@@ -157,6 +157,7 @@ export const API_ALIASES: ReadonlyMap<string, string> = new Map([
   ["GET /api/shares/:type/:id", "/v1/shares/:type/:id"],
   ["POST /api/shares/:type/:id", "/v1/shares/:type/:id"],
   ["POST /api/apps/:id/display-name", "/v1/apps/:id/display-name"],
+  ["POST /api/apps/:id/icon", "/v1/apps/:id/icon"],
   ["POST /api/apps/:id/name", "/v1/apps/:id/name"],
   ["POST /api/apps/:id/embed-ancestors", "/v1/apps/:id/embed-ancestors"],
   ["POST /api/apps/:id/archive", "/v1/apps/:id/archive"],

@@ -106,6 +106,9 @@ function validIconKeys(icon: Record<string, unknown>, key: string): boolean {
   return Object.keys(icon).every((k) => k === "kind" || k === key || k === "bg") && validIconBg(icon);
 }
 
+export const PROJECT_ICON_HINT =
+  'icon must be {kind:"emoji",value:<one emoji>}, {kind:"custom",name:<workspace custom emoji>}, {kind:"image",url:<https image URL>}, or null';
+
 export function validProjectIcon(value: unknown): value is ProjectIcon | null {
   if (value === null) return true;
   if (typeof value !== "object" || !value) return false;
