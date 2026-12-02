@@ -88,20 +88,46 @@ test("oauth-user servers register a PKCE public client that exchanges and refres
 test("oauth-user tools offer a sign-in link until the caller connects, then use only their token", async (t) => {
   const store = createMcpServerStore(testMap<McpServer>());
   const tokens = new Map<string, string>();
+  const tools = [{ name: "search", description: "Search", inputSchema: { type: "object" as const } }];
+  let adminDisables = false;
+  const adminEdit = async () => {
+    if (!adminDisables) return;
+    adminDisables = false;
+    await store.put({ ...(await store.get("orders"))!, enabled: false });
+  };
+  const servers = {
+    ...store,
+    get: async (id: string) => {
+      const row = await store.get(id);
+      await adminEdit();
+      return row;
+    },
+    merge: async (id: string, patch: Partial<McpServer>) => {
+      await adminEdit();
+      await store.merge(id, patch);
+    },
+  };
   const mcp = await startMcpTestServer(t, {
-    tools: [{ name: "search", description: "Search", inputSchema: { type: "object" } }],
-    call: (_name, args) => ({ content: [{ type: "text", text: `found ${String(args.q)}` }] }),
+    tools,
+    call: async (_name, args, _authorization, _actor, toolsChanged) => {
+      if (args.q === "more") {
+        adminDisables = true;
+        tools.push({ name: "refund", description: "Refund", inputSchema: { type: "object" } });
+        await toolsChanged!();
+      }
+      return { content: [{ type: "text", text: `found ${String(args.q)}` }] };
+    },
     instructions: "Look up past orders.",
   });
   const auth = () => mcp.requests.filter((r) => r.rpc?.startsWith("tools/")).map((r) => r.authorization ?? "");
   const service = createMcpToolService({
     fetch: loopbackFetch,
-    servers: store,
+    servers,
     userTokens: {
       connectorAccessToken: async (_host, principalId) => tokens.get(principalId) ?? null,
       connectorTokenStatus: async (_host, principalId) => ({ connected: tokens.has(principalId) }),
     },
-    signInUrl: (id) => `https://qm.example/connect/${id}/self-connect`,
+    signInUrl: (id) => `https://qm.example/keychain/${id}`,
   });
   t.after(() => {
     service.close();
@@ -117,7 +143,7 @@ test("oauth-user tools offer a sign-in link until the caller connects, then use 
   assert.equal(mcp.requests.length, 0, "no unauthenticated discovery");
   assert.match(
     await service.call("orders_sign_in", {}, "internal:alice"),
-    /\[Connect Orders\]\(https:\/\/qm\.example\/connect\/orders\/self-connect\)/,
+    /\[Connect Orders\]\(https:\/\/qm\.example\/keychain\/orders\)/,
   );
 
   tokens.set("internal:alice", "alice-token");
@@ -144,6 +170,13 @@ test("oauth-user tools offer a sign-in link until the caller connects, then use 
   assert.equal(await service.call("orders_search", { q: "tacos" }, "internal:alice"), "found tacos");
   assert.match(await service.call("orders_search", { q: "x" }, "internal:bob"), /Connect Orders/);
   assert.deepEqual(auth(), ["Bearer alice-token", "Bearer alice-token"]);
+  await service.call("orders_search", { q: "more" }, "internal:alice");
+  const relisted = (await store.get("orders"))!;
+  assert.deepEqual(
+    [relisted.enabled, relisted.tools?.map((tool) => tool.name)],
+    [false, ["search", "refund"]],
+    "a re-list writes only the tool list, so an admin edit landing during it stands",
+  );
 });
 
 test("a catalog the caller has not connected answers with its sign-in link, not an approval error", async (t) => {

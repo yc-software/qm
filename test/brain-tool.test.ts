@@ -158,7 +158,12 @@ async function brainApp(t: { after(fn: () => Promise<void>): void }, config = te
   return { built, acme, beta, admin, bind, turn };
 }
 
-const lookups = (brain: { calls: Call[] }) => brain.calls.filter(({ tool }) => tool !== "memory_recall");
+const lookups = (brain: { calls: Call[] }) => {
+  const recalled = new Set(asks(brain, "memory_recall").map(({ args }) => args.query));
+  return brain.calls.filter(
+    ({ tool, args }) => tool !== "memory_recall" && !(tool === "query" && recalled.has(args.query)),
+  );
+};
 const listings = (brain: { requests: Array<{ rpc?: string }> }) =>
   brain.requests.filter(({ rpc }) => rpc === "tools/list").length;
 const whois = { call: { server: "brain.acme", tool: "whois", args: { query: "Priya Raman" } } };

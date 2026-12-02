@@ -1,4 +1,5 @@
 import type { Core } from "../wiring.ts";
+import type { ApnsPush } from "../notifications/apns.ts";
 import type { WebEvents } from "./routes/web-events.ts";
 import type { WebShell } from "../web/shell.ts";
 import type { WebMeConfig } from "./routes/web-me.ts";
@@ -22,6 +23,7 @@ export interface ServerDeps extends Core {
     apiOrigins?: ReadonlySet<string>;
   };
   web?: { events: WebEvents; me: WebMeConfig; shell: WebShell };
+  apns?: ApnsPush;
   control: ControlService;
   managedSlack?: ManagedSlack;
   slackInstallationFetch?: typeof fetch;

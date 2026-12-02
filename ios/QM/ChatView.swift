@@ -28,7 +28,7 @@ struct ChatView: View {
   @State private var dictationLift: CGFloat = 0
   // The last open panel's lift, so the next open can start moving the text on the tap
   // instead of a layout pass later. The first open uses a typical panel height.
-  @State private var expectedDictationLift: CGFloat = 160
+  @State private var expectedDictationLift: CGFloat = 120
   @State private var liftsTranscript = false
   @State private var previewingAttachment: UploadAttachment?
   @State private var stopping = false
@@ -45,7 +45,8 @@ struct ChatView: View {
   ) {
     _model = State(initialValue: model)
     _dictation = State(
-      initialValue: NativeDictationModel(provider: OnDeviceSpeechToTextProvider()))
+      initialValue: NativeDictationModel(
+        provider: WorkspaceSpeechToTextProvider(client: model.client)))
     _suggestions = State(initialValue: NativeSuggestedActivitiesModel(client: model.client))
     self.initialSequence = initialSequence
     _targetSequence = State(initialValue: initialSequence)
@@ -936,7 +937,7 @@ struct ChatView: View {
       open ? .impact(flexibility: .soft, intensity: 0.7) : nil
     }
     // Dictated text joins the draft; the send button also sends it, while tapping the
-    // transcript leaves it in the field to edit.
+    // waveform leaves it in the field to edit.
     .onChange(of: dictation.completedText) { _, text in
       guard let text else { return }
       model.draft = NativeDictationModel.appending(text, to: model.draft)

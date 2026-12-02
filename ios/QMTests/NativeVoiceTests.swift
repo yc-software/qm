@@ -1,5 +1,4 @@
 import AVFAudio
-import Speech
 import XCTest
 import os
 
@@ -18,32 +17,31 @@ final class NativeVoiceTests: XCTestCase {
   @MainActor
   func testDictationAudioTapProcessesBuffersOffMainActor() async throws {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(
-      "qm-dictation-tap-\(UUID().uuidString).caf")
+      "qm-dictation-tap-\(UUID().uuidString).m4a")
     defer { try? FileManager.default.removeItem(at: url) }
     let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
     nonisolated(unsafe) let buffer = try XCTUnwrap(
-      AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 128))
-    buffer.frameLength = 128
+      AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4_800))
+    buffer.frameLength = 4_800
     let samples = try XCTUnwrap(buffer.floatChannelData?.pointee)
     for index in 0..<Int(buffer.frameLength) { samples[index] = 0.25 }
-    let recording = try AVAudioFile(forWriting: url, settings: format.settings)
-    let request = SFSpeechAudioBufferRecognitionRequest()
+    let recording = try DictationRecording(url: url, format: format)
     let meter = DictationLevel()
     let errors = OSAllocatedUnfairLock(initialState: [String]())
-    nonisolated(unsafe) let tap = dictationAudioTap(
-      request: request, recording: recording, meter: meter
-    ) { message in errors.withLock { $0.append(message) } }
+    nonisolated(unsafe) let tap = dictationAudioTap(recording: recording, meter: meter) {
+      message in errors.withLock { $0.append(message) }
+    }
     let calledOnMainThread = await withCheckedContinuation { continuation in
       DispatchQueue.global(qos: .userInitiated).async {
         tap(buffer, AVAudioTime(sampleTime: 0, atRate: 48_000))
         continuation.resume(returning: Thread.isMainThread)
       }
     }
-    request.endAudio()
+    recording.finish()
     XCTAssertFalse(calledOnMainThread)
     XCTAssertTrue(errors.withLock { $0.isEmpty })
-    XCTAssertEqual(recording.length, 128)
-    XCTAssertEqual(meter.read(), (20 * log10(0.25) + 50) / 50, accuracy: 0.0001)
+    XCTAssertGreaterThan(try AVAudioFile(forReading: url).length, 0)
+    XCTAssertEqual(meter.read(last: 2).count, 2)
   }
 
   @MainActor
@@ -118,14 +116,65 @@ final class NativeVoiceTests: XCTestCase {
     transcript.appendResult("One result")
     XCTAssertEqual(transcript.items.count, 4)
     guard case .speech(let first) = transcript.items[0].content,
-      case .activity(let activity) = transcript.items[1].content,
+      case .activity(let activity, _) = transcript.items[1].content,
       case .speech(let second) = transcript.items[2].content,
       case .result(let result) = transcript.items[3].content
     else { return XCTFail("Events must retain arrival order") }
     XCTAssertEqual(first.text, "Checking.")
-    XCTAssertEqual(activity.tool, "search")
+    XCTAssertEqual(activity.entry.tool, "search")
     XCTAssertEqual(second.text, " Found it.")
     XCTAssertEqual(result, "One result")
+  }
+
+  func testVoiceShowsEachToolOnceWithItsResult() throws {
+    var transcript = NativeVoiceTranscript()
+    func item(_ json: String) throws -> Item {
+      try JSONDecoder().decode(Item.self, from: Data(json.utf8))
+    }
+    let call = try item(
+      #"{"createdAt":1,"seq":2,"kind":"ToolCall","callId":"c1","tool":"search","body":{}}"#)
+    let result = try item(
+      #"{"createdAt":2,"seq":3,"kind":"ToolResult","callId":"c1","tool":"search","body":{}}"#)
+    transcript.appendActivity([call], runID: "run")
+    transcript.appendActivity([call, result], runID: "run")
+    transcript.appendActivity([call, result], runID: "run")
+    XCTAssertEqual(transcript.items.count, 1)
+    guard case .activity(let work, let run) = transcript.items[0].content else {
+      return XCTFail("The tool call must stay one row")
+    }
+    XCTAssertEqual(run, "run")
+    XCTAssertEqual(work.entry.kind, "ToolCall")
+    XCTAssertEqual(work.result?.kind, "ToolResult")
+  }
+
+  @MainActor
+  func testRestartingVoiceContinuesTheSameConversationAndTranscript() async {
+    VoiceTaskProtocol.turnThreads.withLock { $0 = [] }
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [VoiceTaskProtocol.self]
+    let client = APIClient(
+      baseURL: URL(string: "https://voice-resume.example")!, configuration: configuration)
+    let model = NativeVoiceModel(
+      client: client, conversation: nil, microphonePermission: { false })
+    model.available = true
+    model.transcript.appendStatus("Earlier")
+    for text in ["One", "Two"] {
+      await model.start()
+      model.connected = true
+      await model.submit(text, delegation: text, revision: model.revision)
+      model.finish()
+    }
+    let threads = VoiceTaskProtocol.turnThreads.withLock { $0 }
+    XCTAssertEqual(threads.count, 2)
+    XCTAssertEqual(threads.first, threads.last)
+    XCTAssertTrue(
+      model.transcript.items.contains {
+        if case .status("Earlier") = $0.content { return true }
+        return false
+      })
+    XCTAssertTrue(model.canStartOver)
+    model.startOver()
+    XCTAssertTrue(model.transcript.items.isEmpty)
   }
 
   @MainActor
@@ -139,7 +188,6 @@ final class NativeVoiceTests: XCTestCase {
     XCTAssertFalse(model.connected)
     XCTAssertFalse(model.stopping)
     XCTAssertEqual(model.permissionError, .microphoneDenied)
-    XCTAssertEqual(model.permissionError?.canOpenSettings, true)
     XCTAssertEqual(model.status, NativeAudioPermissionError.microphoneDenied.localizedDescription)
   }
 
@@ -221,7 +269,7 @@ final class NativeVoiceTests: XCTestCase {
     XCTAssertEqual(model.taskStatus, "Verified result")
     XCTAssertTrue(
       model.transcript.items.contains {
-        if case .activity(let entry) = $0.content { return entry.tool == "search" }
+        if case .activity(let work, _) = $0.content { return work.entry.tool == "search" }
         return false
       })
   }
@@ -256,6 +304,7 @@ final class NativeVoiceTests: XCTestCase {
   @MainActor
   func testRetriedHandOffReusesItsIdempotencyKey() async throws {
     VoiceTaskProtocol.turnKeys.withLock { $0 = [] }
+    VoiceTaskProtocol.turnModels.withLock { $0 = [] }
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [VoiceTaskProtocol.self]
     let client = APIClient(
@@ -267,6 +316,9 @@ final class NativeVoiceTests: XCTestCase {
     await model.submit("Read my mail", delegation: "other", revision: model.revision)
     let keys = VoiceTaskProtocol.turnKeys.withLock { $0 }
     XCTAssertEqual(keys.count, 3)
+    XCTAssertEqual(
+      VoiceTaskProtocol.turnModels.withLock { $0 },
+      Array(repeating: NativeVoiceModel.handOffModel, count: 3))
     XCTAssertEqual(keys[0], keys[1])
     XCTAssertNotEqual(keys[0], keys[2])
     for key in keys {
@@ -326,15 +378,13 @@ private final class DelayedDictationProvider: SpeechToTextProvider {
     try await withCheckedThrowingContinuation { continuation = $0 }
   }
   func transcribe(file: URL) async throws -> String { "Unused" }
-  func recognizeLive(
-    request: SFSpeechAudioBufferRecognitionRequest,
-    onResult: @escaping @Sendable (String?, Bool, String?) -> Void
-  ) throws -> SFSpeechRecognitionTask? { nil }
 }
 
 final class VoiceTaskProtocol: URLProtocol, @unchecked Sendable {
   static let counts = OSAllocatedUnfairLock(initialState: [String: Int]())
   static let turnKeys = OSAllocatedUnfairLock(initialState: [String]())
+  static let turnModels = OSAllocatedUnfairLock(initialState: [String]())
+  static let turnThreads = OSAllocatedUnfairLock(initialState: [String]())
   override class func canInit(with request: URLRequest) -> Bool { true }
   override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
   override func startLoading() {
@@ -344,6 +394,12 @@ final class VoiceTaskProtocol: URLProtocol, @unchecked Sendable {
       let key = object["idempotencyKey"] as? String
     {
       Self.turnKeys.withLock { $0.append(key) }
+      if let model = object["model"] as? String {
+        Self.turnModels.withLock { $0.append(model) }
+      }
+      if let thread = object["threadRef"] as? String {
+        Self.turnThreads.withLock { $0.append(thread) }
+      }
     }
     var body =
       failed

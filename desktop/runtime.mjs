@@ -2,10 +2,13 @@ import { BrowserWindow, ipcMain, session } from "electron";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { desk } from "./desk.mjs";
+import { runShell, stopShell } from "./shell.mjs";
+
+const SHELL_RESULT_HANDOFF_MS = 1_000;
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const page = path.join(directory, "runtime.html");
-const commands = new Set(["apps", "windows", "observe", "act"]);
+const commands = new Set(["apps", "windows", "menu_bar", "press_menu", "observe", "act"]);
 const cancelled = new Set();
 let window;
 let ready;
@@ -25,6 +28,7 @@ function close() {
   fresh = true;
   if (current && !current.isDestroyed()) current.destroy();
   desk.stop();
+  stopShell();
 }
 
 export function stopComputer(client) {
@@ -36,20 +40,43 @@ export function stopComputer(client) {
   close();
 }
 
+function activeExecution(event) {
+  const active = execution;
+  if (
+    !window ||
+    window.isDestroyed() ||
+    event.sender !== window.webContents ||
+    event.senderFrame !== window.webContents.mainFrame ||
+    event.senderFrame.url !== pathToFileURL(page).href ||
+    !active ||
+    cancelled.has(active.owner) ||
+    Date.now() >= active.deadline
+  )
+    throw new Error("Computer execution is no longer active");
+  return active;
+}
+
 export function registerComputerRuntime(onReply) {
-  ipcMain.handle("qm:runtime-desk", (event, cmd) => {
-    const active = execution;
+  ipcMain.handle("qm:runtime-shell", (event, request) => {
+    const active = activeExecution(event);
+    const { command, cwd, timeoutMs } = request ?? {};
     if (
-      !window ||
-      window.isDestroyed() ||
-      event.sender !== window.webContents ||
-      event.senderFrame !== window.webContents.mainFrame ||
-      event.senderFrame.url !== pathToFileURL(page).href ||
-      !active ||
-      cancelled.has(active.owner) ||
-      Date.now() >= active.deadline
+      typeof command !== "string" ||
+      (cwd !== undefined && typeof cwd !== "string") ||
+      (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs < 0))
     )
-      throw new Error("Computer execution is no longer active");
+      throw new Error("Invalid shell request");
+    const handoff = active.deadline - SHELL_RESULT_HANDOFF_MS;
+    const result = runShell(
+      command,
+      cwd,
+      timeoutMs === undefined ? handoff : Math.min(handoff, Date.now() + timeoutMs),
+    );
+    active.calls.push(result);
+    return result;
+  });
+  ipcMain.handle("qm:runtime-desk", (event, cmd) => {
+    const active = activeExecution(event);
     if (!commands.has(cmd?.type)) throw new Error("Unsupported desk command");
     if (cmd.type === "act" && (!Array.isArray(cmd.actions) || cmd.actions.length > 20))
       throw new Error("Invalid action batch");
@@ -112,7 +139,7 @@ async function evaluate(args, client, deadline) {
         const outcome = await cdp("Runtime.evaluate", { expression: args.code, replMode: true, awaitPromise: true });
         if (execution !== active || expected !== generation) throw new Error("Desktop turn has ended");
         execution = undefined;
-        await Promise.all(active.calls);
+        await Promise.allSettled(active.calls);
         if (expected !== generation) throw new Error("Desktop turn has ended");
         let value;
         if (!outcome.exceptionDetails && outcome.result.type !== "undefined") {

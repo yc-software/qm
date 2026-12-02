@@ -1,11 +1,15 @@
 import { orgId as configOrgId } from "../config.ts";
+import { ftsAnyWordSql } from "../persistence/full-text.ts";
 import { createPgPool, withPgTransaction } from "../persistence/pg-pool.ts";
-import { jsonbStringify } from "../util/text.ts";
+import type { Tenant } from "../tenants/context.ts";
+import { jsonbStringify, pgTextSafe } from "../util/text.ts";
 import type {
   CachedMessage,
   ContainerState,
   LiveFallback,
   IngestEvent,
+  RecalledRoomMessage,
+  RecallRoomMessagesInput,
   SurfaceCache,
   SurfaceKey,
   SurfaceSource,
@@ -39,9 +43,25 @@ function clampLimit(limit: number | undefined, fallback: number): number {
 const REVISION_SCAN_LIMIT = 500;
 
 const DEFAULT_SURFACE = "slack";
+const DEFAULT_ACCOUNT = "";
 
 function keyOf(key: SurfaceKey | undefined): [string, string] {
-  return [key?.surface ?? DEFAULT_SURFACE, key?.account ?? ""];
+  return [key?.surface ?? DEFAULT_SURFACE, key?.account ?? DEFAULT_ACCOUNT];
+}
+
+function isSlackRoomContainer(container: string): boolean {
+  const prefix = container[0];
+  return (
+    container.length > 1 &&
+    (prefix === "C" || prefix === "G") &&
+    container.trim() === container &&
+    !container.includes("\u0000") &&
+    container.toWellFormed() === container
+  );
+}
+
+function isValidPriorTs(ts: string): boolean {
+  return ts.length > 0 && !ts.includes("\u0000") && ts.toWellFormed() === ts;
 }
 
 const MESSAGE_COLUMNS =
@@ -52,7 +72,8 @@ export function createPostgresSurfaceCache(
   opts: { liveFallback?: LiveFallback } = {},
 ): SurfaceCache {
   const orgId = configOrgId();
-  const { q, pool, close } = createPgPool(connectionString);
+  const pg = createPgPool(connectionString);
+  const { q, pool, close } = pg;
 
   const liveFallback = opts.liveFallback;
 
@@ -323,6 +344,93 @@ export function createPostgresSurfaceCache(
       return rows.map(rowToMessage);
     },
 
+    async recallRoomMessages(tenant: Tenant, input: RecallRoomMessagesInput): Promise<RecalledRoomMessage[]> {
+      const containers = [...new Set(input.containers.filter(isSlackRoomContainer))];
+      if (!containers.length) return [];
+      const limit = Number.isFinite(input.limit) ? Math.max(0, Math.min(MAX_READ_LIMIT, Math.floor(input.limit))) : 0;
+      const allowed = new Set(containers);
+      const priorByKey = new Map<string, { container: string; ts: string }>();
+      for (const ref of input.prior) {
+        if (!allowed.has(ref.container) || !isValidPriorTs(ref.ts)) continue;
+        priorByKey.set(`${ref.container}\u0000${ref.ts}`, { container: ref.container, ts: ref.ts });
+      }
+      const priorContainers = [...priorByKey.values()].map((r) => r.container);
+      const priorTimestamps = [...priorByKey.values()].map((r) => r.ts);
+      const queryText = pgTextSafe(input.query.replaceAll("\u0000", " ")).trim();
+      const searchActive = limit > 0 && queryText.length > 0;
+      if (!searchActive && !priorContainers.length) return [];
+      const rows = await pg.forTenant(tenant).q(
+        `WITH search_query AS MATERIALIZED (
+           SELECT ${ftsAnyWordSql("$6")} AS tsq
+         ),
+         eligible AS NOT MATERIALIZED (
+           SELECT m.container, m.ts, m.text, m.tsv, m.created_at
+           FROM channel_messages m
+           LEFT JOIN channel_state s
+             ON s.tenant_id = m.tenant_id
+            AND s.org_id = m.org_id
+            AND s.surface = m.surface
+            AND s.account = m.account
+            AND s.container = m.container
+           WHERE m.tenant_id = $1::uuid
+             AND m.org_id = $2
+             AND m.surface = $3
+             AND m.account = $4
+             AND m.container = ANY($5::text[])
+             AND m.deleted = FALSE
+             AND (s.kind IS NULL OR s.kind IN ('channel', 'group'))
+         ),
+         hits AS (
+           SELECT
+             e.container,
+             e.ts,
+             e.text,
+             ts_rank(e.tsv, (SELECT tsq FROM search_query)) AS rank,
+             e.created_at
+           FROM eligible e
+           WHERE (SELECT tsq FROM search_query) IS NOT NULL
+             AND e.tsv @@ (SELECT tsq FROM search_query)
+           ORDER BY rank DESC, e.created_at DESC, e.ts DESC, e.container ASC
+           LIMIT $9
+         ),
+         prior_only AS (
+           SELECT e.container, e.ts, e.text, e.created_at
+           FROM unnest($7::text[], $8::text[]) AS p(container, ts)
+           JOIN eligible e
+             ON e.container = p.container
+            AND e.ts = p.ts
+           WHERE NOT EXISTS (
+             SELECT 1 FROM hits h
+             WHERE h.container = e.container AND h.ts = e.ts
+           )
+         )
+         SELECT container, ts, text, matched
+         FROM (
+           SELECT container, ts, text, TRUE AS matched, rank, created_at FROM hits
+           UNION ALL
+           SELECT container, ts, text, FALSE AS matched, 0::real AS rank, created_at FROM prior_only
+         ) combined
+         ORDER BY matched DESC, rank DESC, created_at DESC, ts DESC, container ASC`,
+        [
+          tenant.id,
+          orgId,
+          DEFAULT_SURFACE,
+          DEFAULT_ACCOUNT,
+          containers,
+          searchActive ? queryText : "",
+          priorContainers,
+          priorTimestamps,
+          limit,
+        ],
+      );
+      return rows.map((r) => ({
+        container: r.container as string,
+        ts: r.ts as string,
+        text: (r.text as string) ?? "",
+        matched: r.matched === true,
+      }));
+    },
+
     async activeThreads(o = {}) {
       const limit = clampLimit(o.limit, DEFAULT_THREADS_LIMIT);
       const conds = ["org_id = $1", "sub IS NOT NULL", "deleted = FALSE", "surface = $2", "account = $3"];
@@ -383,6 +491,26 @@ export function createPostgresSurfaceCache(
         ...(r.source != null ? { source: r.source as SurfaceSource } : {}),
         updatedAt: Number(r.updated_at),
       };
+    },
+
+    async bots(container, key) {
+      const scope =
+        "org_id = $1 AND container = $2 AND surface = $3 AND account = $4 AND bot AND NOT self AND COALESCE(bot_id, author_id)";
+      const rows = await q(
+        `WITH RECURSIVE ids AS (
+           (SELECT COALESCE(bot_id, author_id) AS id FROM channel_messages WHERE ${scope} IS NOT NULL ORDER BY 1 LIMIT 1)
+           UNION ALL
+           SELECT (SELECT COALESCE(bot_id, author_id) FROM channel_messages WHERE ${scope} > ids.id ORDER BY 1 LIMIT 1)
+             FROM ids WHERE ids.id IS NOT NULL
+         )
+         SELECT ids.id, latest.author_name FROM ids
+         CROSS JOIN LATERAL (
+           SELECT author_name, ts FROM channel_messages WHERE ${scope} = ids.id ORDER BY ts DESC LIMIT 1
+         ) latest
+         ORDER BY latest.ts DESC`,
+        [orgId, container, ...keyOf(key)],
+      );
+      return rows.map((r) => ({ id: r.id as string, ...(r.author_name ? { name: r.author_name as string } : {}) }));
     },
 
     async listContainers(opts = {}) {

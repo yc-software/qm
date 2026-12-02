@@ -71,5 +71,3 @@ export function canView(view: View): boolean {
   if (view === "app") return can("pinned_apps");
   return true;
 }
-
-export const hasWelcomeScreen = (me: Me | null | undefined): boolean => Boolean(me?.welcome);

@@ -334,17 +334,28 @@ async function start() {
     await writeFile(`${configPath}.tmp`, JSON.stringify({ url }), { mode: 0o600 });
     await rename(`${configPath}.tmp`, configPath);
   };
-  const checkForUpdates = startUpdates(
-    async () => {
-      for (const page of workspaceWindows) if (!page.isDestroyed()) page.setEnabled(false);
-      for (const page of workspaceWindows) {
-        if (page.isDestroyed()) continue;
-        const ready = await page.webContents.executeJavaScript(`(() => {
+  const pagesReady = async () => {
+    for (const page of workspaceWindows) {
+      if (page.isDestroyed()) continue;
+      const ready = await page.webContents.executeJavaScript(`(() => {
         const event = new CustomEvent("qm:prepare-update", { cancelable: true, detail: { ready: false } });
         return window.dispatchEvent(event) && event.detail.ready;
       })()`);
-        if (!ready) return false;
-      }
+      if (!ready) return false;
+    }
+    return true;
+  };
+  let locked = false;
+  const lockWindows = (value) => {
+    if (locked === value) return;
+    locked = value;
+    for (const page of workspaceWindows) if (!page.isDestroyed()) page.setEnabled(!value);
+  };
+  const checkForUpdates = startUpdates(
+    async () => {
+      if (!(await pagesReady())) return false;
+      lockWindows(true);
+      if (!(await pagesReady())) return false;
       for (const page of workspaceWindows) {
         if (page.isDestroyed()) continue;
         await page.webContents.executeJavaScript('window.dispatchEvent(new Event("pagehide"))');
@@ -357,9 +368,7 @@ async function start() {
       }
       return true;
     },
-    () => {
-      for (const page of workspaceWindows) if (!page.isDestroyed()) page.setEnabled(true);
-    },
+    () => lockWindows(false),
   );
   const assertSetup = (event) => {
     if (event.sender !== setupWindow?.webContents || event.senderFrame?.url !== setupUrl) {

@@ -27,6 +27,20 @@ interface AgentApiFamily {
 const CONVERSATION_UPDATE =
   "update one of the asking person's conversations — body {archived?, pinned?, title?, color?, unread?}; archive/unarchive, pin/unpin, rename (null title clears), set the sidebar color (#rrggbb; null clears), or mark read/unread. These are per-person.";
 
+const GRANT_ROUTES: AgentApiRoute[] = [
+  {
+    method: "POST",
+    path: "/v1/admin/grants",
+    summary:
+      "set a person's admin role — {principalId, role: org_admin|developer|owner}; it replaces any role they hold, so a role change is this one call; an owner grants only owner. Raises an approval card",
+  },
+  {
+    method: "DELETE",
+    path: "/v1/admin/grants/:principalId?role=",
+    summary: "revoke the admin role a person holds; an owner cannot revoke org_admin. Raises an approval card",
+  },
+];
+
 const FAMILIES: AgentApiFamily[] = [
   {
     guidance:
@@ -89,7 +103,12 @@ const FAMILIES: AgentApiFamily[] = [
       {
         method: "POST",
         path: "/v1/personas",
-        summary: "{name,description?,instructions?,icon?} creates one you own",
+        summary: "{name,description?,instructions?,icon?} creates one you own; without an icon it picks an emoji",
+      },
+      {
+        method: "POST",
+        path: "/v1/personas/suggest",
+        summary: "{brief} suggests a {name,description,icon} for a persona that does what the brief says",
       },
       {
         method: "PATCH",
@@ -141,8 +160,7 @@ const FAMILIES: AgentApiFamily[] = [
       {
         method: "PUT",
         path: "/v1/personas/:id/slack",
-        summary:
-          "{botToken,signingSecret,appId?} attaches an existing Slack app to this persona (org admin or persona owner)",
+        summary: "{botToken,signingSecret} attaches an existing Slack app to this persona (org admin or persona owner)",
       },
       {
         method: "DELETE",
@@ -429,7 +447,7 @@ const FAMILIES: AgentApiFamily[] = [
     ],
   },
   {
-    when: (v) => carriesPersonAuthority(v.claims),
+    when: (v) => carriesPersonAuthority(v.claims) && selfReadAudience(v.claims, v.claims.actorId).inOwnPrivate,
     routes: [
       {
         method: "DELETE",
@@ -522,6 +540,12 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/apps/:id/display-name",
         summary: "set an app's human-friendly display name — body {displayName} (empty clears it)",
+      },
+      {
+        method: "POST",
+        path: "/v1/apps/:id/icon",
+        summary:
+          'set the icon of an app you manage, shown where the app is pinned in the web sidebar — body {icon}: {kind:"emoji",value}, {kind:"custom",name}, {kind:"image",url} or null to clear',
       },
       {
         method: "POST",
@@ -824,7 +848,7 @@ const FAMILIES: AgentApiFamily[] = [
   {
     when: (v) => v.role === "owner" && carriesPersonAuthority(v.claims),
     guidance:
-      "Admin plane (org owner): you act AS this org owner — authorized per call under their standing, audited under their name; confirm before any mutation. You can inspect and configure org-wide settings, models, connectors, org memory, the org memory-brain registry, spend, retention, and the user roster/external invites. Reading other people's private content (sessions, transcripts, personal memory, member-owned memory brains, files, logs, keychain, sandboxes, impersonation) requires org_admin. Admin-role changes and teammate invitations are portal-only.",
+      "Admin plane (org owner): you act AS this org owner — authorized per call under their standing, audited under their name; confirm before any mutation. You can inspect and configure org-wide settings, models, connectors, org memory, the org memory-brain registry, spend, retention, and the user roster/external invites. Reading other people's private content (sessions, transcripts, personal memory, member-owned memory brains, files, logs, keychain, sandboxes, impersonation) requires org_admin. Role changes raise an approval card to the owner; teammate invitations are portal-only.",
     routes: [
       { method: "GET", path: "/v1/admin/whoami", summary: "this user's admin status" },
       { method: "GET", path: "/v1/admin/resources", summary: "list configurable org resources" },
@@ -873,7 +897,7 @@ const FAMILIES: AgentApiFamily[] = [
       {
         method: "POST",
         path: "/v1/admin/external-users",
-        summary: "invite an outside collaborator by email ({email, expiresAt}); role changes are portal-only",
+        summary: "invite an outside collaborator by email ({email, expiresAt})",
       },
       {
         method: "DELETE",
@@ -896,6 +920,7 @@ const FAMILIES: AgentApiFamily[] = [
         path: "/v1/admin/directory?q=",
         summary: "resolve a name or principal id to org-directory candidates",
       },
+      ...GRANT_ROUTES,
     ],
   },
   {
@@ -920,7 +945,7 @@ const FAMILIES: AgentApiFamily[] = [
   {
     when: (v) => v.isAdmin && v.role !== "owner" && carriesPersonAuthority(v.claims),
     guidance:
-      "Admin plane: you act AS this org admin — authorized per call under their own standing (every turn carries its owner's authority, typed or fired), audited under their name; confirm before any mutation (bodies/params in the admin skill). Enforced limits: content reads require a DM or effective Open sharing for the admin (organization, personal, and conversation restrictions all apply); configuration mutations raise an approval card to the admin, and approving it runs that exact change; admin grant changes, impersonation, and identity links are portal-only. Open admin reads can expose private data to the conversation; retrieve and report only what the request needs.",
+      "Admin plane: you act AS this org admin — authorized per call under their own standing (every turn carries its owner's authority, typed or fired), audited under their name; confirm before any mutation (bodies/params in the admin skill). Enforced limits: content reads require a DM or effective Open sharing for the admin (organization, personal, and conversation restrictions all apply); configuration mutations and role changes raise an approval card to the admin, and approving it runs that exact change; impersonation and identity links are portal-only. Open admin reads can expose private data to the conversation; retrieve and report only what the request needs.",
     routes: [
       { method: "GET", path: "/v1/admin/whoami", summary: "this user's admin status" },
       {
@@ -985,19 +1010,20 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/admin/external-users",
         summary:
-          "invite an outside collaborator by email — {email, role?: member|org_admin, expiresAt (ISO date-time, a bare YYYY-MM-DD meaning end of that day UTC, or epoch ms)}; until expiry they count as members everywhere, including as guests in the org's own Slack, and the invitation email carries a single-use sign-in link; 409 if the address already belongs to an org member (org email domain, Slack directory, sign-in allow-list, or anyone who has used the agent). The invitation email needs Resend on core (RESEND_API_KEY + AUTH_EMAIL_FROM); when the response says emailSent:false, relay emailProblem; the signInUrl you get is the plain portal address, so once email works, re-invite with resendInvite:true to send a link. org_admin role is portal-only",
+          "invite an outside collaborator by email — {email, expiresAt (ISO date-time, a bare YYYY-MM-DD meaning end of that day UTC, or epoch ms)}; until expiry they count as members everywhere, including as guests in the org's own Slack, and the invitation email carries a single-use sign-in link; 409 if the address already belongs to an org member (org email domain, Slack directory, sign-in allow-list, or anyone who has used the agent). The invitation email needs Resend on core (RESEND_API_KEY + AUTH_EMAIL_FROM); when the response says emailSent:false, relay emailProblem; the signInUrl you get is the plain portal address, so once email works, re-invite with resendInvite:true to send a link. An admin role is set with /v1/admin/grants",
       },
       {
         method: "DELETE",
         path: "/v1/admin/external-users/:email",
         summary:
-          "revoke an external user's access now — they stay listed as expired, and a DELETE a day after expiry removes the row (externals holding org_admin: portal-only)",
+          "revoke an external user's access now — they stay listed as expired, and a DELETE a day after expiry removes the row (an external holding an admin role: revoke the role first)",
       },
       {
         method: "GET",
         path: "/v1/admin/directory?q=",
         summary: "resolve a name or principal id to org-directory candidates (incl. members who've never messaged)",
       },
+      ...GRANT_ROUTES,
       {
         method: "GET",
         path: "/v1/admin/keychain",

@@ -1,7 +1,6 @@
 import { openSessionShare } from "./session-share";
 import { onCustomEmojiLoaded, openProjectIconPicker, projectIconTpl } from "./project-icon";
 import { html, nothing, render, type TemplateResult } from "lit";
-import { live } from "lit/directives/live.js";
 import { ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
 import {
@@ -92,7 +91,7 @@ import { tip } from "./tooltip";
 import { chatWithPersonaId, personaEditable, personaGlyph, personaName, personaSeeds, viewPersona } from "./personas";
 import { errMessage, swallow, swallowAs } from "../../chassis/src/errors";
 import { UNLISTED_SESSION_SURFACES } from "../../chassis/src/session-surfaces.ts";
-import { copyText, menuSelect, relTime, sheenLabel, workingWave } from "./ui";
+import { copyText, menuSelect, relTime, renameField, sheenLabel, workingWave } from "./ui";
 import { chatSurfaceMark } from "./surface-mark";
 import { icon } from "./icons";
 import { listPageTpl } from "./list-page";
@@ -1499,28 +1498,15 @@ function renameRow(s: CoreSession): TemplateResult {
 }
 
 function renameInput(menuKey: string, ariaLabel: string, commit: () => Promise<void>): TemplateResult {
-  return html`
-    <input
-      class="session-rename-input"
-      aria-label=${ariaLabel}
-      .value=${live(renameDraft)}
-      @input=${(e: InputEvent) => {
-        renameDraft = (e.currentTarget as HTMLInputElement).value;
-      }}
-      @keydown=${(e: KeyboardEvent) => {
-        if (e.isComposing || e.keyCode === 229) return;
-        if (e.key === "Enter") {
-          e.preventDefault();
-          void commit();
-        } else if (e.key === "Escape") {
-          e.preventDefault();
-          cancelRename(menuKey);
-        }
-      }}
-      @blur=${() => void commit()}
-      @click=${(e: Event) => e.stopPropagation()}
-    />
-  `;
+  return renameField({
+    label: ariaLabel,
+    value: renameDraft,
+    input: (value) => {
+      renameDraft = value;
+    },
+    commit: () => void commit(),
+    cancel: () => cancelRename(menuKey),
+  });
 }
 
 function toggleShowArchived(): void {

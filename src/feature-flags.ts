@@ -23,10 +23,6 @@ export const FEATURES = {
     personalOnly: true,
     hint: "Lets the selected people pin up to two apps to the top of their web sidebar and open them inside QM. With Inbox Loops also on, their Calendar app is pinned once by default. Applies on their next page load.",
   },
-  company_welcome: {
-    label: "Company welcome",
-    hint: "Shows the selected people their organization's activity seeds: the seeded welcome screen and the company's starting suggestions. Seeds can be stored while this is off.",
-  },
   next_prompt_suggestions: {
     label: "Next-message suggestions (experimental)",
     personalOnly: true,
@@ -53,7 +49,7 @@ export const FEATURES = {
   web_notifications: {
     label: "Reply notifications (experimental)",
     personalOnly: true,
-    hint: "Offers the selected people desktop app notifications for replies in web conversations they aren't viewing. Turning it off stops their notifications at the next reply; the prompt and setting disappear on their next page load.",
+    hint: "Offers the selected people desktop app and iPhone app notifications for replies in web conversations they aren't viewing. Turning it off stops their notifications at the next reply; the prompt and setting disappear on their next page load.",
   },
 } as const satisfies Record<string, { label: string; personalOnly?: boolean; hint?: string }>;
 export type FeatureName = keyof typeof FEATURES;

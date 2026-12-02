@@ -7,6 +7,7 @@ import {
   isUserItem,
   type Item,
   type NewItem,
+  ROOM_SOURCES_FIELD,
   stepMessage,
 } from "../sessions/items.ts";
 import type { ItemKind } from "../sessions/items-schema.ts";
@@ -854,7 +855,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             await Promise.all(pendingScreenRequests.splice(0).map((rec) => recordScreenRequest(rec)));
             if (noApprover)
               return unavailableApprovalRefusal(audit, session.id, "security-screen", heldReason, botRequester);
-            const approval = await issueApproval(inputApprovalId(session.id, replayableRequest(input)), {
+            const held = replayableRequest(input);
+            const heldId = inputApprovalId(session.id, { ...held, origin: { ...held.origin, id: undefined } });
+            const approval = await issueApproval(heldId, {
               sessionId: session.id,
               command: "security-screen",
               summary: "Let through a message held by the security screen",
@@ -907,10 +910,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const editingApp = modeName === "mode-conversation" ? appEditSlug(conversation.threadRef, actor.id) : null;
       const appEdit = appEditTurnPolicy(editingApp !== null);
       const connectorTurn = !external && !appEdit;
-      const mcpToolsReady =
+      const listConnectorTools = () =>
         connectorTurn && deps.mcp
           ? deps.mcp.toolDefsFor(actor.id, audienceScopeId, { actAsActor, botActor: input.botActor })
           : undefined;
+      const mcpToolsReady = listConnectorTools();
       const useMemory = !external && input.skipMemory !== true && !ownScopeBotWork;
       const environmentId = external ? scopeId : await resolveEnvironmentId(deps.environments, scopeId);
       resolution.writableScopeId = environmentId;
@@ -974,6 +978,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         external,
         actor,
         audience: conversation.audience,
+        sessionParticipantIds: input.sessionParticipantIds,
         acl: deps.acl,
         personAuthority: personAuthorityTurn,
         targetScope: scopeId,
@@ -996,6 +1001,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         auditLog: deps.auditLog,
         directory: deps.directory,
         projects: deps.projects,
+        surfaceCache: deps.surfaceCache,
       });
       const { memoryScopeId, notebookScopeId, baseRecallScopes, memoryAccess } = context;
       resolution.grantedHandles = context.listFiles();
@@ -1221,7 +1227,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         (!!input.swarmGoal || !!openGoal((await deps.sessions.goals([session.id])).get(session.id)));
       if (!input.sessionParticipantIds?.length && !automatedTurn)
         await deps.sessions.addParticipant(session.id, actor.id);
-      if (input.fireAndForget && session.fireAndForget && (await deps.sessions.latestItemSeq(session.id)) < 0)
+      if (input.fireAndForget && session.fireAndForget)
         await deps.sessions.updateParticipantView(session.id, actor.id, { archived: true });
       if (introducesUser(input.origin, input)) await recordUser(deps.users, actor.id, botRequest);
 
@@ -1286,7 +1292,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         );
 
       const contextWindow = deps.sessions.getContextWindow(session.id);
-      const snapshot = context.memorySnapshot();
+      const snapshot = context.memorySnapshot(session.id);
       void contextWindow.catch(() => undefined);
       const recallOutcomes: MemoryProviderOutcome[] = [];
       const loadedFacts = snapshot.then((view) => view.loaded);
@@ -1302,6 +1308,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             memberText,
             session.id,
             startedAt,
+            { history, message: input.text },
           ),
           context.recallCards(memberText, personAuthorityTurn, history, startedAt),
         ]);
@@ -1945,6 +1952,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           memoryScopeId: notebookScopeId,
           ...(memoryAccess ? { memoryAccess } : {}),
           ...(!external && deps.mcp ? { mcp: deps.mcp, actAsActor } : {}),
+          ...(turnMcpTools ? { mcpTools: () => context.mcpTools(personAuthority, listConnectorTools()) } : {}),
           ...(audienceScopeId ? { audienceScopeId } : {}),
           ...(surface?.capabilities.nativeActor ? { actingSlackUserId: actor.id } : {}),
           ...(deps.deploymentLayer
@@ -2164,16 +2172,19 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         );
         const lastUserAt = visibleHistory.findLast((e) => isUserItem(e) && !isOverheard(e))?.createdAt;
         const principalDelivered = await recentPrincipalDeliveryNote(deps.deliveries, session.threadRef, lastUserAt);
-        const speakerLine = (speaker: Speaker) =>
-          senderLine({ conversationKind: conversation.kind, ownerId: actor.id }, speaker, nameOf);
-        const sender = input.text.trim()
-          ? speakerLine({
-              id: actor.id,
-              ...(actor.displayName ? { name: actor.displayName } : {}),
-              origin: input.origin,
-              fromSession: sessionTurn,
-            })
-          : "";
+        const speakerLine = (speaker: Speaker, said: string) =>
+          senderLine({ conversationKind: conversation.kind, ownerId: actor.id }, speaker, nameOf, said);
+        const sender = syntheticInput
+          ? ""
+          : speakerLine(
+              {
+                id: actor.id,
+                ...(actor.displayName ? { name: actor.displayName } : {}),
+                origin: input.origin,
+                fromSession: sessionTurn,
+              },
+              input.text,
+            );
         const unscreenedNote =
           inputUnscreened || inboundUnscreened || documentInputs.unscreened ? unscreenedNotice("inbound content") : "";
         const screenSwarmMessage = async (text: string): Promise<string | null> => {
@@ -2303,6 +2314,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const turnStart = Date.now();
         let dispatchTrace: DispatchTrace | undefined;
         const emittedEntries: Item[] = [];
+        const persistedRoomSources = new Set<ScopeId>();
+        if (isRetry && input.runId) {
+          for (const source of await deps.sessions.turnRoomSources(tenant, session.id, input.runId)) {
+            context.shownRoomSources.add(source);
+            persistedRoomSources.add(source);
+          }
+        }
         let turnRuntime: TurnRuntime | undefined;
         const syntheticPrompt = syntheticInput || partial || approvalReplay || !!releasedToolOutput;
         failureUserItem =
@@ -2466,7 +2484,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               if (rewrites && replacesReply(entry)) Object.assign(body, supersedeMarker(rewrites, emittedEntries));
               return { ...entry, body };
             };
-            const stored = ((): NewItem => {
+            const baseStored = ((): NewItem => {
               if (
                 isAgentReply(entry) ||
                 entry.kind === "Elicitation" ||
@@ -2507,6 +2525,18 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 ...((syntheticPrompt || continuation) && !steered ? { hidden: true } : {}),
               };
             })();
+            const carriesRoomSources =
+              baseStored.kind === "ToolResult" ||
+              (baseStored.kind === "UserMessage" && baseStored.body?.overheard !== true);
+            const freshRoomSources = carriesRoomSources
+              ? [...context.shownRoomSources].filter((source) => !persistedRoomSources.has(source))
+              : [];
+            let stored = baseStored;
+            if (freshRoomSources.length || (baseStored.body && ROOM_SOURCES_FIELD in baseStored.body)) {
+              const { [ROOM_SOURCES_FIELD]: _untrusted, ...body } = baseStored.body ?? {};
+              if (freshRoomSources.length) body[ROOM_SOURCES_FIELD] = freshRoomSources;
+              stored = { ...baseStored, body };
+            }
             const posted = spine.transcript ? postedWith(spine.transcript, stored).map(stamped) : [];
             const persisted = await tracePhase("step.persist", () =>
               withManagedRosterVersion(async () =>
@@ -2515,6 +2545,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                   : [await deps.sessions.append(writer, stored)],
               ),
             );
+            for (const source of freshRoomSources) persistedRoomSources.add(source);
             const appended = persisted[0]!;
             emittedEntries.push(...persisted);
             for (const post of persisted.slice(1)) if (isAgentReply(post) && post.text) publishPosted(post.text);
@@ -2875,6 +2906,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           scopeId,
           memoryScopeId: notebookScopeId,
           audienceScopeId,
+          shownRoomSources: context.shownRoomSources,
           memoryPolicy,
           pendingCaptures,
           onTurnEnd,

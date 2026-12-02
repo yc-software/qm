@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { scoredMemoryIndex } from "./support/scored-memory-index.ts";
 import { createSemanticMemoryService } from "../src/memory/semantic-recall.ts";
 import { createRoutedMemoryService } from "../src/memory/provider-router.ts";
-import { recallAcrossScopes, renderRecall, searchAcrossScopes } from "../src/memory/cross-scope.ts";
+import { recallAcrossScopes, renderRecall, searchAcrossScopes, searchNotebooks } from "../src/memory/cross-scope.ts";
 import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { personalScope } from "../src/types.ts";
@@ -259,4 +259,37 @@ test("facts captured in a session are not recalled or searched back into that se
     );
   assert.deepEqual(await searched("S"), ["(2026-10-01) 0.8 said elsewhere"]);
   assert.deepEqual(await searched("T"), ["(2026-10-01) 0.9 said in session S", "(2026-10-01) 0.8 said elsewhere"]);
+});
+
+test("roomRows pack after base recall unclipped and searchNotebooks reports selected builtin sources", async () => {
+  const [a, r, labels] = [personalScope("a"), "channel:r1", new Map([["channel:r1", "#ops"]])];
+  const m = (ts: string, text: string) => ({ scope: r, container: "C1", ts, text, sources: [r] });
+  const c = (id: string, claim: string, sources: string[]) => ({ id, claim, text: `#${id} ${claim}`, sources });
+  const recall = async (s: string) => (s === a ? [c("1", "base", [a, "channel:o"])] : []);
+  const query = async (s: string) => (s === a ? [c("1", "h", [a, "channel:x"]), c("2", "c", [a])] : [c("9", "h", [s])]);
+  const mem = { capture: async () => 0, read: async () => "", recall, query };
+  const note = { scope: r, id: "7", text: "- n", source: { provider: "p", label: "P" }, sources: [r] };
+  const dup = { scope: a, id: "1", text: "#1 base" };
+  const rooms = [
+    dup,
+    m("1.0", "x".repeat(300)),
+    m("1.1", "y"),
+    m("1.1", "y"),
+    m("1.2", "y"),
+    note,
+    { ...c("22", " BASE ", [r]), scope: r },
+  ];
+  const picked = await recallAcrossScopes(mem, [a], { query: "q", maxChars: 220 }, labels, Promise.resolve(rooms));
+  assert.deepEqual(picked, [{ ...dup, sources: [a, "channel:o"] }, rooms[2], rooms[4], note]);
+  assert.ok(renderRecall(picked, labels).length <= 220);
+  assert.deepEqual(await recallAcrossScopes(mem, [a], { query: "q", maxChars: 0 }, labels, Promise.resolve(rooms)), []);
+  const ext = { ...mem, recall: async () => [], query: async () => [{ ref: "e1", claim: "e", text: "e" }] };
+  const r1 = { provider: "default", scopes: ["personal" as const, "channel" as const] };
+  const routed = createRoutedMemoryService({
+    providers: { default: mem, ext },
+    routes: [r1, { provider: "ext", scopes: ["personal"], manage: false }],
+  });
+  const hits: Array<[string, readonly string[]]> = [];
+  const res = await searchNotebooks(routed, [a, "channel:b"], "h", 2, undefined, {}, (s, x) => void hits.push([s, x]));
+  assert.deepEqual([res?.length, hits], [2, [[a, [a, "channel:x"]]]]);
 });

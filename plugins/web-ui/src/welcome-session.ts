@@ -1,5 +1,5 @@
 import type { CoreSession } from "./core-bridge";
-import { hasWelcomeScreen, type Me } from "./shell-state.ts";
+import type { Me } from "./shell-state.ts";
 
 export const welcomeThreadRef = (user: string): string => `web:${user}:welcome:${crypto.randomUUID()}`;
 
@@ -34,17 +34,13 @@ export function welcomeLayout(view: {
   sessions: readonly CoreSession[];
   threadRef: string | null;
   scopeId: string | null;
-  isNewUser: boolean;
   empty: boolean;
   draft: boolean;
 }): { show: boolean; hideSuggestions: boolean; hideComposer: boolean } {
   const { me, threadRef, empty } = view;
-  const first = Boolean(me && isWelcomeConversation(view.sessions, me, threadRef, view.scopeId));
-  const seeded = Boolean(me?.welcome) && empty && (first || Boolean(threadRef?.startsWith(`web:${me?.user}:welcome:`)));
-  const show = me?.welcome ? seeded : view.isNewUser && empty;
-  return {
-    show,
-    hideSuggestions: (view.isNewUser && hasWelcomeScreen(me)) || seeded,
-    hideComposer: seeded && !view.draft,
-  };
+  if (!me) return { show: false, hideSuggestions: false, hideComposer: false };
+  const requested = Boolean(threadRef?.startsWith(`web:${me.user}:welcome:`));
+  const first = isWelcomeConversation(view.sessions, me, threadRef, view.scopeId);
+  const show = (requested || first) && empty;
+  return { show, hideSuggestions: show, hideComposer: show && Boolean(me.welcome) && !view.draft };
 }

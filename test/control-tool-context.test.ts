@@ -224,11 +224,11 @@ test("channel guidance metadata updates preserve intervening edits and initializ
     await surface.setStandingOrder("Concurrent edit.");
     return snapshot;
   };
-  await replace({ ambientEnabled: false, bots: { news: { mode: "ignore" } } });
+  await replace({ ambientEnabled: false, bots: { B01NEWS: true } });
   const stored = (await channelPolicy.get("C1"))!;
   assert.equal(stored.orders, "Concurrent edit.");
   assert.equal(stored.ambientEnabled, false);
-  assert.deepEqual(stored.bots, { news: { mode: "ignore" } });
+  assert.deepEqual(stored.bots, { B01NEWS: {} });
   assert.equal((await channelPolicy.history("C1"))[0]!.orders, stored.orders);
   await replace({ content: "Explicit replacement." });
   assert.equal((await channelPolicy.get("C1"))!.orders, "Explicit replacement.");

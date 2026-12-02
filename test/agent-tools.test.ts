@@ -360,6 +360,9 @@ function fakeToolContext(sink?: { lastExecOpts?: Parameters<ToolContext["execute
     async callMcpTool() {
       return "";
     },
+    async mcpTools() {
+      return undefined;
+    },
     async lookupBrain() {
       return "";
     },
@@ -1198,7 +1201,7 @@ test("the surface tool registers only when surfaceTools is on, and post/read_thr
   assert.equal(read.body.count, 0);
 });
 
-test("a surface whose posts are transcript messages records a post's size, runs its step's calls in order, and leaves mail unread", async () => {
+test("a surface whose posts are transcript messages records a post's size, runs its step's calls in order, and leaves mail unread, as finish_silently does on any surface", async () => {
   const emitted: Emitted[] = [];
   const current = fakeToolContext();
   const mail = {
@@ -1226,10 +1229,12 @@ test("a surface whose posts are transcript messages records a post's size, runs 
   const ends = (r: unknown) => (r as { terminate?: boolean }).terminate === true;
   assert.ok(ends(await call(web, { action: "post", text: "hello there" })), "a post ends the turn");
   assert.ok(ends(await call(web, { action: "edit", ref: "7", text: "hello" })), "an edit ends the turn");
-  await call(
-    tools.find((tool) => tool.name === "finish_silently")!,
-    {},
-  );
+  const slack = createAgentTools(ref, { surfaceTools: true, surfaceName: "slack" });
+  for (const surface of [tools, slack])
+    await call(
+      surface.find((tool) => tool.name === "finish_silently")!,
+      {},
+    );
   assert.ok(!emitted.some((e) => String(e.text).includes("child finding")));
   assert.ok(!ends(await call(web, { action: "post", text: "x", channel: "C1" })), "a refused post does not");
   assert.deepEqual(
@@ -2398,7 +2403,7 @@ test("guidance defaults to channel scope when a channel is available, and rewrit
     /channel guidance updated/,
   );
   assert.match(
-    textOut(await call(tool("guidance"), { action: "replace", bots: { newsbot: { mode: "ignore" } } })),
+    textOut(await call(tool("guidance"), { action: "replace", bots: { B01NEWS: true } })),
     /channel guidance updated/,
   );
   assert.match(
@@ -2462,11 +2467,11 @@ test("guidance edit swaps one exact passage in either scope and refuses ambiguou
   assert.match(textOut(await edit({ content: "everything" })), /\[error\].*requires `old`/);
   assert.equal(orders, "reply piratey\nwatch tweets\nwatch tweets");
   assert.match(
-    textOut(await edit({ old: "piratey", new: "plainly", bots: { newsbot: { mode: "ignore" } } })),
+    textOut(await edit({ old: "piratey", new: "plainly", bots: { B01NEWS: true } })),
     /channel guidance updated/,
   );
   assert.equal(orders, "reply plainly\nwatch tweets\nwatch tweets");
-  assert.deepEqual(setCalls, [{ bots: { newsbot: { mode: "ignore" } }, ambientEnabled: undefined }]);
+  assert.deepEqual(setCalls, [{ bots: { B01NEWS: true }, ambientEnabled: undefined }]);
   assert.match(textOut(await edit({ scope: "conversation", old: "Be terse.", new: "Be $& brief." })), /version 4/);
   assert.deepEqual(soulWrites, ["Be $& brief. Use $1 sparingly."]);
   assert.match(textOut(await edit({ scope: "conversation", old: "Org policy.", new: "x" })), /no exact match/);
@@ -2487,11 +2492,16 @@ test("guidance rejects ambient replies at conversation scope", async () => {
   );
 });
 
-test("guidance surfaces the channel bot ledger and cross-scope note on read", async () => {
+test("guidance read lists trigger bots, other bots seen here, and the cross-scope note", async () => {
   const tc: ToolContext = {
     ...fakeToolContext(),
     async getStandingOrder() {
-      return { ok: true, orders: "watch the Q3 launch", bots: { newsbot: { mode: "rollup", rollupHours: 6 } } };
+      return {
+        ok: true,
+        orders: "watch the Q3 launch",
+        bots: { B01NEWS: { name: "newsbot" } },
+        otherBots: [{ id: "B02DEPLOY", name: "deploybot" }],
+      };
     },
     soulRead() {
       return { effectiveSoul: "Org policy.\n\nBe terse.", soul: "Be terse.", soulVersion: 3 };
@@ -2499,7 +2509,11 @@ test("guidance surfaces the channel bot ledger and cross-scope note on read", as
   };
   const out = textOut(await call(tool("guidance", tc), { action: "read" }));
   assert.match(out, /watch the Q3 launch/);
-  assert.match(out, /newsbot: rollup \(every 6h\)/);
+  assert.match(out, /Trigger bots \(their posts can wake you here\):\n- B01NEWS \(newsbot\)/);
+  assert.match(
+    out,
+    /Other bots posting here recently \(context only; enable with `bots`\):\n- B02DEPLOY \(deploybot\)$/m,
+  );
   assert.match(out, /conversation-scope guidance also exists/);
 });
 
@@ -5039,6 +5053,40 @@ test("tool_search ranks name matches first, lists every tool for an empty query 
     (t) => t.name === "tool_search",
   );
   assert.equal(textOut(await call(readOnlySearch, { query: "*" })), "- shop get_cart: Show the cart contents.");
+});
+
+test("tool_search and mcp_call reach a connector tool the server added during the turn", async () => {
+  const listed = [connectorTool("unlock", "Unlock more tools.")];
+  const calls: string[] = [];
+  let reads = 0;
+  const ref: ToolContextRef = {
+    current: {
+      ...fakeToolContext(),
+      mcpTools: async () => (reads++, listed),
+      callMcpTool: async (name, _args, _approval, toolsChanged) => {
+        calls.push(name);
+        if (name === "shop_unlock") {
+          listed.push(connectorTool("refund", "Refund an order."));
+          toolsChanged?.();
+        }
+        return "ok";
+      },
+    },
+    emit: sink([]),
+    scopeLabel: personalScope("U1"),
+  };
+  const tools = createAgentTools(ref, { mcpTools: [...listed] });
+  const run = (name: string, params: Record<string, unknown>) =>
+    call(
+      tools.find((t) => t.name === name),
+      params,
+    );
+  await run("mcp_call", { server: "shop", tool: "unlock" });
+  assert.match(textOut(await run("tool_search", { query: "refund" })), /"tool":"refund"/);
+  assert.equal(textOut(await run("mcp_call", { server: "shop", tool: "refund" })), "ok");
+  await run("tool_search", { query: "refund" });
+  assert.deepEqual(calls, ["shop_unlock", "shop_refund"]);
+  assert.equal(reads, 1);
 });
 
 test("mcp_call runs a connector tool named by server and tool, still takes the old single name, and records both alike", async () => {

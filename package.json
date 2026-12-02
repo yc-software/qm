@@ -61,6 +61,7 @@
     "dev-instance:doctor": "bash scripts/dev-instance.sh doctor",
     "lint:knip": "knip",
     "lint:tenancy": "node scripts/tenant-ratchet.ts",
+    "lint:ci": "node scripts/ci-lint.ts",
     "audit:prod": "node scripts/audit-prod.ts",
     "build:app-annotations": "node scripts/build-app-devbar.mjs"
   },
@@ -89,6 +90,7 @@
     "@slack/web-api": "^7.19.0",
     "@smithy/signature-v4": "^5.6.6",
     "@superserve/sdk": "^0.8.3",
+    "apns2": "14.0.0",
     "croner": "^10.0.1",
     "cronstrue": "3.29.0",
     "e2b": "^2.51.0",
@@ -112,7 +114,7 @@
     "typebox": "^1.1.38",
     "undici": "8.12.3",
     "web-tree-sitter": "^0.27.0",
-    "ws": "^8.21.1",
+    "ws": "^8.23.0",
     "yaml": "^2.9.0",
     "zod": "4.6.7"
   },
@@ -137,7 +139,7 @@
     "protobufjs": "7.6.5",
     "@earendil-works/pi-ai": "$@earendil-works/pi-ai",
     "glob": "14.0.6",
-    "minimatch": "11.0.5"
+    "minimatch": "11.0.9"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

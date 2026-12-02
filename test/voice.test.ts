@@ -34,6 +34,10 @@ test("session creation keeps credentials and authoritative configuration on serv
     assert.equal(body.session.model, "gpt-live-1");
     assert.equal(body.session.store, false);
     assert.deepEqual(body.session.delegation, { type: "client", acknowledgement_delay_ms: 800 });
+    assert.deepEqual(body.session.audio, {
+      input: { turn_detection: { type: "semantic_vad", eagerness: "high" } },
+      output: { voice: "marin" },
+    });
     assert.equal(body.transport.sdp, "v=0\r\no=offer");
     assert.equal(String(init?.body).includes("private-user"), false);
     return Response.json({
@@ -44,6 +48,18 @@ test("session creation keeps credentials and authoritative configuration on serv
   });
   const result = await createLiveVoice("v=0\r\no=offer", caller);
   assert.deepEqual(result, { session: { id: "live_123" }, transport: { type: "webrtc", sdp: "v=0\r\no=answer" } });
+});
+
+test("the conversation briefing reaches the live voice instructions", async (t) => {
+  const sent: string[] = [];
+  stubFetch(t, async (_url, init) => {
+    sent.push(JSON.parse(String(init?.body)).session.instructions);
+    return Response.json({ session: { id: "live_1" }, transport: { type: "webrtc", sdp: "v=0\r\no=answer" } });
+  });
+  await createLiveVoice("v=0", caller, "Recent messages in this QM conversation:\n- User: hi");
+  await createLiveVoice("v=0", caller);
+  assert.ok(sent[0]!.endsWith("\n\nRecent messages in this QM conversation:\n- User: hi"));
+  assert.ok(sent[1]!.endsWith("Explain this when relevant."));
 });
 
 test("provider failures keep diagnostic evidence for error reporting", async (t) => {
