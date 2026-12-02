@@ -65,8 +65,9 @@ import {
 } from "./model-options";
 import { modelSupportsFastMode } from "./pi-models";
 import type { ComposerSurface, ConvCtx, SteeringRun } from "./conv-types";
-import { archiveSessionById, bumpSessionActivity, dropPendingSession, renderList } from "./sessions";
+import { bumpSessionActivity, dropPendingSession, renderList } from "./sessions";
 import { appState, can, freshThreadRef } from "./shell-state";
+import { closeSessionSurfaces } from "./split";
 import { base64ToBytes, base64ToText, bytesToBase64, insertIntoDraft, pasteChipLabel } from "./paste-text";
 import { dataUrl, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
 import { clearDraft, newChatDraftKey, saveDraft } from "./drafts";
@@ -132,8 +133,6 @@ export function rememberThreadPick(threadRef: string, value: ModelOptionValue): 
   threadModelPicks = merged;
   persistPreference(THREAD_PICKS_STORAGE_KEY, JSON.stringify([...merged]));
 }
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function forgetThreadPick(threadRef: string): void {
   threadModelPicks = loadThreadPicks();
@@ -250,16 +249,16 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   function isOwnIdleSession(): boolean {
-    const { sessionId, threadRef, agent } = ctx.chat.state;
-    const own = `web:${appState.me?.user ?? ""}:`;
+    const session = ctx.chat.state.forkSession;
     return (
       !options.prepareSubmit &&
-      sessionId !== null &&
-      !!threadRef?.startsWith(own) &&
-      UUID.test(threadRef.slice(own.length)) &&
-      !agent?.state.isStreaming &&
-      !ctx.chat.hasLiveRun() &&
-      !ctx.chat.state.forkSession?.sideChat
+      session?.id === ctx.chat.state.sessionId &&
+      session.type === "dm" &&
+      session.surface === "web" &&
+      session.scopeId === appState.me?.personalScope &&
+      !session.sideChat &&
+      !ctx.chat.state.agent?.state.isStreaming &&
+      !ctx.chat.hasLiveRun()
     );
   }
 
@@ -1840,7 +1839,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
         throw error;
       }
     });
-    if (sent && existing) archiveSessionById(existing);
+    if (sent && existing) closeSessionSurfaces(existing);
     else ctx.chat.drawActiveChat(agent);
   }
 

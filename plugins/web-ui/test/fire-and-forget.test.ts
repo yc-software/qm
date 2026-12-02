@@ -89,18 +89,18 @@ test("without the fire_and_forget permission, Cmd does nothing special and the m
   }
 });
 
-test("Cmd+Enter in a chat that already has messages hands it off and archives it", async () => {
-  const session = { ...SESSION, threadRef: `web:tester:${crypto.randomUUID()}`, type: "dm" as const, createdAt: 1 };
-  const posts: Record<string, { threadRef?: string; fireAndForget?: boolean; archived?: boolean }> = {};
+test("Cmd+Enter in a chat that already has messages hands it off and leaves a fresh chat", async () => {
+  const session = { ...SESSION, type: "dm" as const, surface: "web", createdAt: 1 };
+  let turn: { threadRef?: string; fireAndForget?: boolean } = {};
   const h = await harness({
     path: `/s/${session.id}`,
     session,
     permissions: ["fire_and_forget"],
     api: (path, init) => {
       if (path.startsWith("/api/runtime-config")) return Response.json(runtimeConfig);
-      if (init?.method !== "POST" || ![`/api/turn`, `/api/sessions/${session.id}`].includes(path)) return undefined;
-      posts[path] = JSON.parse(String(init.body));
-      return Response.json(path === "/api/turn" ? { status: "queued" } : { session });
+      if (path !== "/api/turn") return undefined;
+      turn = JSON.parse(String(init?.body));
+      return Response.json({ status: "queued" });
     },
   });
   try {
@@ -112,9 +112,8 @@ test("Cmd+Enter in a chat that already has messages hands it off and archives it
     input.value = "ship it";
     input.dispatchEvent(new window.Event("input", { bubbles: true }));
     input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, metaKey: true }));
-    await settle(() => `/api/sessions/${session.id}` in posts);
-    assert.deepEqual(posts["/api/turn"], { ...posts["/api/turn"], threadRef: session.threadRef, fireAndForget: true });
-    assert.equal(posts[`/api/sessions/${session.id}`]?.archived, true);
+    await settle(() => h.visibleConversation().state.sessionId === null);
+    assert.deepEqual([turn.threadRef, turn.fireAndForget], [session.threadRef, true]);
     assert.equal(h.visibleConversation().state.sessionId, null, "the person is left on a fresh chat");
   } finally {
     await h.close();
