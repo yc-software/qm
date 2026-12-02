@@ -612,7 +612,13 @@ test("multi-step tool turns keep attachments anchored with byte-identical blocks
     },
     {
       name: "google",
-      model: { api: "google-generative-ai", provider: "google", input: ["text", "image"], contextWindow: 64_000 },
+      model: {
+        api: "google-generative-ai",
+        provider: "google",
+        id: "gemini-2.5-pro",
+        input: ["text", "image"],
+        contextWindow: 64_000,
+      },
       listKey: "contents",
       u1: { role: "user", parts: [{ text: "Analyze" }] },
       u2: { role: "user", parts: [{ text: "Analyze" }] },
@@ -742,6 +748,45 @@ test("multi-step tool turns keep attachments anchored with byte-identical blocks
   );
   assert.equal(nvOut.messages![0]!.content, "old");
   assert.ok(JSON.stringify(nvOut.messages![2]).includes("conversation attachments"));
+  const imgBlk = { type: "image", mimeType: "image/png", data: "AA==" };
+  const twoToolSrc = [
+    u0,
+    { role: "assistant" },
+    { role: "toolResult", content: [{ type: "text", text: "ok" }] },
+    { role: "user", content: [{ type: "text", text: "steer" }, imgBlk] },
+    { role: "assistant" },
+    { role: "toolResult", content: [imgBlk] },
+  ];
+  const [, gCase, , , oaiCase] = cases;
+  const [cp, gp] = [oaiCase.pair("c1"), gCase.pair()];
+  const bridge = { role: "assistant", content: "I have processed the tool results." };
+  const chatSteer = { role: "user", content: [{ type: "text", text: "steer" }, imgUrl] };
+  const gImg = { inlineData: { mimeType: "image/png", data: "AA==" } };
+  const gSteer = { role: "user", parts: [{ text: "steer" }, gImg] };
+  const g3Resp = {
+    role: "user",
+    parts: [{ functionResponse: { name: "r", response: { output: "ok" }, parts: [gImg] } }],
+  };
+  const vision = ["text", "image"];
+  const steerCases = [
+    [oaiCase.model, "messages", [u0, ...cp, chatSteer, ...cp, chatImg], 3],
+    [oaiCase.model, "messages", [u0, ...cp, bridge, chatSteer, ...cp, bridge, chatImg], 4],
+    [gCase.model, "contents", [gCase.u1, ...gp, gSteer, ...gp, ...gCase.step3], 3],
+    [{ ...gCase.model, id: "gemini-3-pro" }, "contents", [gCase.u1, ...gp, gSteer, gp[0], g3Resp], 3],
+    [
+      { api: "mistral-conversations", provider: "mistral", id: "mistral-large", input: vision },
+      "messages",
+      [u0, ...cp, chatSteer, ...cp],
+      3,
+    ],
+  ] as const;
+  for (const [model, key, items, want] of steerCases) {
+    for (const src of [twoToolSrc, undefined]) {
+      const res = await run(applyOnce, { [key]: items }, model, src);
+      assert.ok(JSON.stringify(res[key]![want]).includes("conversation attachments"));
+      assert.ok(!JSON.stringify(res[key]![0]).includes("conversation attachments"));
+    }
+  }
 });
 
 test("mid-turn steering, stubText, and model fallback anchor and invalidate cleanly", async () => {

@@ -135,45 +135,78 @@ function hasToolResultBlock(item: unknown, key: "parts" | "content"): boolean {
 export interface SourceMessage {
   role?: string;
   content?: unknown;
+  stopReason?: string;
 }
 
-function hasTrailingToolImage(sourceMessages: readonly SourceMessage[]): boolean {
+function hasImageBlock(content: unknown): boolean {
+  return Array.isArray(content) && content.some((block) => isRecord(block) && block.type === "image");
+}
+
+function googleUsesSeparateToolImages(model: DocumentModel): boolean {
+  const id = model.id?.toLowerCase() ?? "";
+  let rest = "";
+  if (id.startsWith("gemini-live-")) rest = id.slice(12);
+  else if (id.startsWith("gemini-")) rest = id.slice(7);
+  if (!rest || rest[0]! < "0" || rest[0]! > "9") return false;
+  return Number.parseInt(rest, 10) < 3;
+}
+
+function trailingSyntheticCarrierCount(model: DocumentModel, sourceMessages: readonly SourceMessage[]): number {
+  if (!model.input?.includes("image")) return 0;
   const lastUser = sourceMessages.findLastIndex((message) => message.role === "user");
-  return sourceMessages
-    .slice(lastUser + 1)
-    .some(
-      (message) =>
-        message.role === "toolResult" &&
-        Array.isArray(message.content) &&
-        message.content.some((block) => isRecord(block) && block.type === "image"),
-    );
+  const tail = sourceMessages.slice(lastUser + 1);
+  if (model.api?.startsWith("google-")) {
+    if (!googleUsesSeparateToolImages(model)) return 0;
+    return tail.filter((message) => message.role === "toolResult" && hasImageBlock(message.content)).length;
+  }
+  if (model.api === "openai-completions") {
+    let count = 0;
+    let inRunWithImage = false;
+    for (const message of tail) {
+      if (message.role === "assistant" && (message.stopReason === "error" || message.stopReason === "aborted")) {
+        continue;
+      }
+      if (message.role === "toolResult") {
+        if (hasImageBlock(message.content)) inRunWithImage = true;
+      } else {
+        if (inRunWithImage) count++;
+        inRunWithImage = false;
+      }
+    }
+    return count + (inRunWithImage ? 1 : 0);
+  }
+  return 0;
 }
 
 function isToolImageCarrier(
   items: readonly Record<string, unknown>[],
   index: number,
+  model: DocumentModel,
   key: "parts" | "content",
 ): boolean {
   const content = items[index]?.[key];
   if (!Array.isArray(content) || content.length < 2 || !isRecord(content[0])) return false;
   const prev = items[index - 1];
   const prev2 = items[index - 2];
-  if (key === "parts") {
+  if (model.api?.startsWith("google-") && key === "parts") {
     return (
-      typeof content[0].text === "string" &&
+      googleUsesSeparateToolImages(model) &&
+      content[0].text === "Tool result image:" &&
       content.slice(1).every((part) => isRecord(part) && "inlineData" in part) &&
       isRecord(prev) &&
       prev.role === "user" &&
       hasToolResultBlock(prev, "parts")
     );
   }
+  if (model.api !== "openai-completions") return false;
   const afterTool =
     (isRecord(prev) && prev.role === "tool") ||
     (isRecord(prev) && prev.role === "assistant" && isRecord(prev2) && prev2.role === "tool");
   return (
     afterTool &&
     content[0].type === "text" &&
-    content.slice(1).every((block) => isRecord(block) && block.type === "image_url")
+    content[0].text === "Attached image(s) from tool result:" &&
+    content.slice(1).every((block) => isRecord(block) && block.type === "image_url" && isRecord(block.image_url))
   );
 }
 
@@ -183,13 +216,23 @@ function isUserWireItem(item: unknown, key: "parts" | "content"): boolean {
 
 function targetPromptUserIndex(
   items: readonly Record<string, unknown>[],
+  model: DocumentModel,
   key: "parts" | "content",
   sourceMessages?: readonly SourceMessage[],
 ): number {
-  if (sourceMessages && !hasTrailingToolImage(sourceMessages)) {
-    return items.findLastIndex((item) => isUserWireItem(item, key));
+  if (sourceMessages) {
+    let skip = trailingSyntheticCarrierCount(model, sourceMessages);
+    for (let index = items.length - 1; index >= 0; index--) {
+      if (!isUserWireItem(items[index], key)) continue;
+      if (skip > 0 && isToolImageCarrier(items, index, model, key)) {
+        skip--;
+        continue;
+      }
+      return index;
+    }
+    return -1;
   }
-  return items.findLastIndex((item, idx) => isUserWireItem(item, key) && !isToolImageCarrier(items, idx, key));
+  return items.findLastIndex((item, idx) => isUserWireItem(item, key) && !isToolImageCarrier(items, idx, model, key));
 }
 
 function isBedrockCachePoint(block: unknown): boolean {
@@ -307,7 +350,7 @@ export function createTurnDocumentInputs(): DocumentInputApplier {
     if (!valid) covered = 0;
 
     if (covered < documents.length || nextAnchors.length === 0) {
-      const targetIndex = targetPromptUserIndex(items, key, sourceMessages);
+      const targetIndex = targetPromptUserIndex(items, model, key, sourceMessages);
       if (targetIndex < 0) throw new Error("Document input requires a user message");
       let added = documents.slice(covered);
       if (nextAnchors.at(-1)?.index === targetIndex) {
