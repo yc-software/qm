@@ -4,6 +4,7 @@ import { createSpendLimits, spendLimitRefusal } from "../../ratelimit/spend-limi
 import { createCanWriteScope, rosterAdmits } from "../../resolution/scope-membership.ts";
 import { withAmbientWakes } from "../../resolution/ambient-wake.ts";
 import { isSubagentThreadRef } from "../../sessions/session-syscalls.ts";
+import { sharedChatState } from "../../sessions/shared-chat.ts";
 import { scopeId as toScopeId, type ScopeId, type Session, type TurnResult } from "../../types.ts";
 import { errMessage, swallowAs } from "../../util/errors.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
@@ -90,8 +91,23 @@ export const rosterChanged = (sessionId?: string): TurnResult => ({
   status: "refused",
   refusalKind: "project_version_changed",
   ...(sessionId ? { sessionId } : {}),
-  reason: "project membership changed; retry from the current project",
+  reason: "membership changed while this was sending; send it again",
 });
+
+export async function admitSharedChat(
+  deps: OrchestratorDeps,
+  conversation: Conversation,
+  session: Session | null,
+  runId: string | undefined,
+): Promise<TurnResult | undefined> {
+  if (!session || conversation.kind !== "group" || sharedChatState(session) !== "pending") return undefined;
+  if (await deps.sharedChats?.open(session.id, runId)) return undefined;
+  return {
+    status: "refused",
+    sessionId: session.id,
+    reason: "QM is still finishing work that began before this chat was shared. Send that again when it's done.",
+  };
+}
 
 export async function admitAudienceAndBudget(
   tenant: Tenant,

@@ -109,6 +109,7 @@ import type { Environment, EnvironmentAttachment, EnvironmentStore } from "../en
 import type { ModelProviderAvailability } from "../model/pi-models.ts";
 import type { RuntimeChoice } from "../agent/agent.ts";
 import { type Project, type ProjectIcon, type ProjectStore } from "../projects/project-store.ts";
+import type { ManagedGroups, SharedChats } from "../sessions/shared-chat.ts";
 import type { CoreSearch } from "../search/core-search.ts";
 import type { ErrorLog } from "../admin/error-log.ts";
 
@@ -221,6 +222,18 @@ export type VisibleCron = Cron & { scopeName?: string; copies?: CronCopy[]; shar
 export type CronEditor = Pick<CapabilityClaims, "actorId" | "runId" | "botActor">;
 
 export type SessionViewer = Pick<CapabilityClaims, "actorId" | "botActor"> | CapabilityClaims;
+
+export interface ChatMembers {
+  scopeId: ScopeId;
+  members: Array<{ principalId: string; displayName: string; avatarUrl?: string; owner?: true }>;
+  canAdd: boolean;
+  canRemove: boolean;
+}
+
+export type ChatMembersMutation =
+  | { status: "ok"; chat: ChatMembers | null }
+  | { status: "confirm_audience"; gains: Array<{ principalId: string; displayName: string }> }
+  | { status: "not_found" | "forbidden" | "invalid_member" };
 
 export type ProjectView = Project & {
   scopeId: ScopeId;
@@ -474,14 +487,19 @@ export interface App {
     principalId: string,
   ): Promise<{ deleted: true } | { deleted: false; reason: "not_found" | "in_flight" }>;
   purgeExpiredEphemeralSessions(cutoffMs: number, opts?: { deadline?: number; stop?: () => boolean }): Promise<number>;
+  sessionParticipants(sessionId: string, principalId: string): Promise<ChatMembers | null>;
+  addSessionParticipants(
+    sessionId: string,
+    principalId: string,
+    memberIds: readonly string[],
+    audience?: readonly string[],
+  ): Promise<ChatMembersMutation>;
+  removeSessionParticipant(sessionId: string, principalId: string, memberId: string): Promise<ChatMembersMutation>;
+  entersSharedChat(threadRef: string, principalId: string): Promise<boolean>;
   forkSession(
     sessionId: string,
     principalId: string,
-    opts?: {
-      upToSeq?: number;
-      sideChat?: { entrySeq: number; quote: string; occurrence: number };
-      projectId?: string;
-    },
+    opts?: { upToSeq?: number; sideChat?: { entrySeq: number; quote: string; occurrence: number } },
   ): Promise<{ session: Session; items: Item[] } | null>;
   listFilesForViewer(
     tenant: Tenant,
@@ -863,6 +881,8 @@ export interface AppDeps {
   teams?: TeamStore;
   emailAuthMembers?: DirectoryMember[];
   projects: ProjectStore;
+  managedGroups: ManagedGroups;
+  sharedChats: SharedChats;
   deploy: DeployService;
   deployAppsDomain?: string;
   appGitPrincipals?: AppGitPrincipals;

@@ -213,6 +213,7 @@ import { createCompaction } from "./orchestrator/compaction.ts";
 import { mintTurnCapabilities } from "./orchestrator/capability-tokens.ts";
 import {
   admitAudienceAndBudget,
+  admitSharedChat,
   admitSubagentSession,
   checkSpendLimit,
   createManagedRoster,
@@ -624,6 +625,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           if (step) deps.turnStream.settleReasoning(input.runId, step.id, step.index);
         }
       };
+      const stillPrivate = await admitSharedChat(deps, conversation, storedSession, input.runId);
+      if (stillPrivate) return stillPrivate;
       if (!(await managedRosterIsCurrent())) return rosterChanged();
       const surface = input.surface ? deps.surfaces.get(input.surface) : undefined;
       const capabilities = turnCapabilities(surface, input);

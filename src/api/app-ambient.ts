@@ -29,6 +29,7 @@ import { withModelRequestContext } from "../model/request-context.ts";
 
 import type { App, AppDeps } from "./app-types.ts";
 import { ambientActorId } from "../resolution/ambient-wake.ts";
+import { conversationScope } from "../resolution/resolution-service.ts";
 
 type Asker = { message: CachedMessage; member: DirectoryMember };
 
@@ -405,6 +406,7 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
       text: req.text,
       hasFiles: Boolean(req.attachments?.length),
       actorId: req.actor.externalId,
+      scopeId: conversationScope(req.conversation, ambientActorId()),
       modelAccount: "company",
       ...(req.botActor ? { bot: true } : {}),
       ...(req.idempotencyKey ? { dedupKey: req.idempotencyKey } : {}),

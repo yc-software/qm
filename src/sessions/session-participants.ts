@@ -49,6 +49,9 @@ export function createSessionParticipants(
   | "listParticipants"
   | "distinctParticipants"
   | "participantsOf"
+  | "sharedChatRosters"
+  | "shareChat"
+  | "rehomeSharedChat"
   | "claimReplyNotifications"
 > {
   const participantSessions: SessionStore["listByParticipant"] = async (principalId, opts) => {
@@ -215,6 +218,56 @@ export function createSessionParticipants(
     async participantsOf(sessionId): Promise<string[]> {
       const rows = await q("SELECT principal_id FROM participants WHERE session_id = $1", [sessionId]);
       return rows.map((r) => r.principal_id as string);
+    },
+
+    async sharedChatRosters(threadRefs): Promise<Map<string, string[]>> {
+      const rows = await q(
+        `SELECT s.thread_ref, p.principal_id FROM sessions s JOIN participants p ON p.session_id = s.id
+          WHERE s.thread_ref = ANY($1::text[]) AND s.type = 'group'
+            AND (s.scope_id = 'group:' || s.thread_ref OR starts_with(s.scope_id, 'personal:'))`,
+        [[...threadRefs]],
+      );
+      const rosters = new Map<string, string[]>();
+      for (const row of rows) {
+        const ref = row.thread_ref as string;
+        rosters.set(ref, [...(rosters.get(ref) ?? []), row.principal_id as string]);
+      }
+      return rosters;
+    },
+
+    async shareChat(sessionIds, memberIds): Promise<void> {
+      await q(
+        `WITH shared AS (
+           UPDATE sessions SET type = 'group' WHERE id = ANY($1::text[]) RETURNING id
+         )
+         INSERT INTO participants(session_id, principal_id)
+         SELECT shared.id, member FROM shared CROSS JOIN unnest($2::text[]) AS member
+         ON CONFLICT (tenant_id, session_id, principal_id) DO NOTHING`,
+        [[...sessionIds], [...memberIds]],
+      );
+    },
+
+    async rehomeSharedChat(rootId, sessionIds, scopeId, spawnMeta): Promise<void> {
+      await q(
+        `WITH moved AS (
+           UPDATE sessions s SET type = 'group', scope_id = $3, spawn_meta = COALESCE(m.meta, s.spawn_meta)
+             FROM unnest($2::text[], $4::text[]) AS m(id, meta)
+            WHERE s.id = m.id
+           RETURNING s.id
+         )
+         INSERT INTO participants(session_id, principal_id)
+         SELECT moved.id, p.principal_id FROM moved CROSS JOIN participants p WHERE p.session_id = $1
+         ON CONFLICT (tenant_id, session_id, principal_id) DO NOTHING`,
+        [
+          rootId,
+          [...sessionIds],
+          scopeId,
+          sessionIds.map((id) => {
+            const meta = spawnMeta.get(id);
+            return meta ? JSON.stringify(meta) : null;
+          }),
+        ],
+      );
     },
 
     async claimReplyNotifications(sessionId, people): Promise<ReplyNotificationClaim[]> {

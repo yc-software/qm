@@ -525,6 +525,17 @@ export interface SessionStore {
 
   participantsOf(sessionId: string): Promise<string[]>;
 
+  sharedChatRosters(threadRefs: readonly string[]): Promise<Map<string, string[]>>;
+
+  shareChat(sessionIds: readonly string[], memberIds: readonly string[]): Promise<void>;
+
+  rehomeSharedChat(
+    rootId: string,
+    sessionIds: readonly string[],
+    scopeId: ScopeId,
+    spawnMeta: ReadonlyMap<string, SpawnMeta>,
+  ): Promise<void>;
+
   claimReplyNotifications(sessionId: string, people: readonly string[] | "everyone"): Promise<ReplyNotificationClaim[]>;
 }
 

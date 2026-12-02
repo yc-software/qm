@@ -8,6 +8,7 @@ const person: Incoming = {
   text: "make it green",
   hasFiles: false,
   actorId: "U1",
+  scopeId: "channel:C1",
   modelAccount: "company",
   routed: false,
 };
@@ -15,6 +16,7 @@ const live: LiveTurn = {
   kind: "run",
   origin: "human",
   actorId: "U1",
+  scopeId: "channel:C1",
   modelAccount: "company",
   handlesThisMessage: false,
 };

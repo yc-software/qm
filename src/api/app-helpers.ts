@@ -71,14 +71,9 @@ import {
   type ReachDirectory,
 } from "../reach/reach.ts";
 import { createSurfaceContextPuller } from "./surface-context-puller.ts";
+import { sharedChatState } from "../sessions/shared-chat.ts";
 import { authorPublishesSkill } from "./artifact-share.ts";
-import {
-  isProjectGroupRef,
-  projectGroupRef,
-  projectIdFromGroupRef,
-  projectScopeId,
-  type Project,
-} from "../projects/project-store.ts";
+import { projectGroupRef, projectIdFromGroupRef, projectScopeId, type Project } from "../projects/project-store.ts";
 
 import type { ParticipantScope } from "../sessions/session-store.ts";
 import type { App, AppDeps, ContextSummary, ProjectView, FileListPage, SessionViewer } from "./app-types.ts";
@@ -129,7 +124,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   async function approvalCurrentForSession(session: Session, record: PendingApprovalRecord): Promise<boolean> {
     if (!actorAssertionActive(deps.identity, record.request?.actor)) return false;
     const parsed = parseScopeId(session.scopeId);
-    if (parsed.kind !== "group" || !isProjectGroupRef(parsed.ref)) return true;
+    if (parsed.kind !== "group" || !deps.managedGroups.recognizes(parsed.ref)) return true;
     return authorizesCapabilityScope({
       actorId: record.request!.actor.externalId,
       scopeId: session.scopeId,
@@ -151,7 +146,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     if (!own.length) return [];
     if ((await managedProjectMembership(session.scopeId, viewer)) === false) return [];
     const parsed = parseScopeId(session.scopeId);
-    if (parsed.kind !== "group" || !isProjectGroupRef(parsed.ref)) return own;
+    if (parsed.kind !== "group" || !deps.managedGroups.recognizes(parsed.ref)) return own;
     const participants = await deps.sessions.participantsOf(session.id);
     return participants.some((principalId) => samePerson(principalId, viewer)) ? own : [];
   }
@@ -270,8 +265,8 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     if (!conversation.channelRef) return false;
     const scope = scopeId(conversation.kind, conversation.channelRef);
     if (await principalIsCurrentSharedScopeMember(viewer, scope)) {
-      if (conversation.kind !== "group" || !isProjectGroupRef(conversation.channelRef)) return true;
-      return run.request.scopeVersion === (await deps.projects?.version(conversation.channelRef));
+      if (conversation.kind !== "group" || !deps.managedGroups.recognizes(conversation.channelRef)) return true;
+      return run.request.scopeVersion === (await deps.managedGroups.version(conversation.channelRef));
     }
     if (conversation.kind !== "channel") return false;
     const isPublic = (await deps.directory.channelPrivacy?.(conversation.channelRef).catch(() => undefined)) === false;
@@ -279,29 +274,36 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return isPublic && active && principalCanReadScope(viewer, scope);
   }
 
+  async function memberViews(ids: readonly string[]) {
+    const [users, directory] = await Promise.all([
+      deps.users?.resolve([...ids]).catch(swallowAs("members: user lookup", undefined)),
+      deps.directory
+        .getMany([...ids])
+        .catch(swallowAs("members: directory lookup", new Map<string, DirectoryMember>())),
+    ]);
+    return (principalId: string) => {
+      const member = directory.get(principalId);
+      return {
+        principalId,
+        displayName: personLabel(principalId, { displayName: member?.displayName, user: users?.get(principalId) }),
+        ...(member?.avatarUrl ? { avatarUrl: member.avatarUrl } : {}),
+      };
+    };
+  }
+
   async function projectViews(projects: Project[]): Promise<ProjectView[]> {
     const rosters = await deps.projects?.membersMany(projects.map((project) => projectGroupRef(project.id)));
     const ids = [
       ...new Set(projects.flatMap((project) => rosters?.get(projectGroupRef(project.id)) ?? project.memberIds)),
     ];
-    const [users, directory] = await Promise.all([
-      deps.users?.resolve(ids).catch(swallowAs("project members: user lookup", undefined)),
-      deps.directory
-        .getMany(ids)
-        .catch(swallowAs("project members: directory lookup", new Map<string, DirectoryMember>())),
-    ]);
+    const viewOf = await memberViews(ids);
     return projects.map((project) => {
       const memberIds = rosters?.get(projectGroupRef(project.id)) ?? project.memberIds;
       const manual = new Set([project.ownerId, ...project.memberIds]);
-      const members = memberIds.map((principalId) => {
-        const member = directory.get(principalId);
-        return {
-          principalId,
-          displayName: personLabel(principalId, { displayName: member?.displayName, user: users?.get(principalId) }),
-          ...(member?.avatarUrl ? { avatarUrl: member.avatarUrl } : {}),
-          ...(manual.has(principalId) ? {} : { viaChannel: true }),
-        };
-      });
+      const members = memberIds.map((principalId) => ({
+        ...viewOf(principalId),
+        ...(manual.has(principalId) ? {} : { viaChannel: true }),
+      }));
       return { ...project, memberIds, scopeId: projectScopeId(project.id), members };
     });
   }
@@ -408,7 +410,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
         }
         if (kind === "group") {
           const knownIncomplete =
-            deps.projects?.recognizes(ref) === true ||
+            deps.managedGroups.recognizes(ref) ||
             ((await deps.directory.rosterPrincipalIds?.("group", ref))?.length ?? 0) > 0;
           return { internalRoom: !knownIncomplete, audienceSets: [] };
         }
@@ -667,7 +669,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   }
 
   const scopeMembershipDeps = {
-    ...(deps.projects ? { managedGroups: deps.projects } : {}),
+    managedGroups: deps.managedGroups,
     ...(deps.directory ? { directory: deps.directory } : {}),
     ...(deps.identity ? { identity: deps.identity } : {}),
     ...(deps.teams ? { teams: deps.teams } : {}),
@@ -740,13 +742,17 @@ export function createAppHelpers(deps: AppDeps, app: App) {
 
   async function mayWriteSession(
     principalId: string,
-    session: Pick<Session, "threadRef" | "scopeId">,
+    session: Pick<Session, "threadRef" | "scopeId" | "type">,
     sharedAccess = new Map<string, Promise<boolean>>(),
   ): Promise<boolean> {
     const actor = deps.identity.classify(principalId);
     if (!deps.identity.isInternal(actor)) return false;
     const { kind, ref } = parseScopeId(session.scopeId);
-    if (kind === "personal") return session.scopeId === scopeId("personal", actor.id);
+    if (kind === "personal")
+      return (
+        session.scopeId === scopeId("personal", actor.id) ||
+        (sharedChatState(session) === "pending" && mayUseSharedScope("group", session.threadRef, actor))
+      );
     if (kind !== "channel" && kind !== "group") return false;
     const subagent = isSubagentThreadRef(session.threadRef);
     const key = subagent ? `subagent ${session.scopeId}` : session.scopeId;
@@ -760,7 +766,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
 
   async function canContinueOnWeb(
     principalId: string,
-    session: Pick<Session, "threadRef" | "scopeId">,
+    session: Pick<Session, "threadRef" | "scopeId" | "type">,
     sharedAccess?: Map<string, Promise<boolean>>,
   ): Promise<boolean> {
     if (!session.threadRef.startsWith("web:") && !isSubagentThreadRef(session.threadRef)) return false;
@@ -799,10 +805,10 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     ) {
       return false;
     }
-    if (kind !== "group" || deps.projects?.recognizes(ref) !== true) return true;
+    if (kind !== "group" || !deps.managedGroups.recognizes(ref)) return true;
     return (
       (await principalCanManageScope(claims.actorId, claims.scopeId)) &&
-      claims.scopeVersion === (await deps.projects.version(ref))
+      claims.scopeVersion === (await deps.managedGroups.version(ref))
     );
   }
 
@@ -931,7 +937,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
         {
           directory: deps.directory,
           ...(deps.identity ? { identity: deps.identity } : {}),
-          ...(deps.projects ? { managedGroups: deps.projects } : {}),
+          managedGroups: deps.managedGroups,
           ...(deps.personas ? { personas: deps.personas } : {}),
           ...(deps.teams
             ? {
@@ -1251,6 +1257,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     awaitRun,
     mayUseSharedScope,
     viewerMayUseRun,
+    memberViews,
     projectView,
     projectsForViewer,
     managedProjectMembership,

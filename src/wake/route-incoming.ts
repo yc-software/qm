@@ -1,6 +1,7 @@
 import { samePerson } from "../directory/person.ts";
 import type { Run } from "../runs/run-store.ts";
-import type { TurnOrigin } from "../types.ts";
+import { conversationScope } from "../resolution/resolution-service.ts";
+import type { ScopeId, TurnOrigin } from "../types.ts";
 
 export function isHalt(text: string, selfHandle = ""): boolean {
   const trimmed = text.trim();
@@ -17,6 +18,7 @@ export interface Incoming {
   selfHandle?: string;
   hasFiles: boolean;
   actorId: string;
+  scopeId: ScopeId;
   modelAccount?: string;
   dedupKey?: string;
   routed: boolean;
@@ -28,6 +30,7 @@ export type LiveTurn =
       kind: "run";
       origin: TurnOrigin["kind"];
       actorId: string;
+      scopeId: ScopeId;
       modelAccount?: string;
       dedupKey?: string | null;
       handlesThisMessage: boolean;
@@ -44,6 +47,7 @@ type TurnReason =
   | "nothing-live"
   | "only-subagents-live"
   | "duplicate"
+  | "other-context"
   | "account"
   | "automation-live"
   | "unprompted-live"
@@ -70,6 +74,7 @@ export function liveTurnOf(run: Run, handlesThisMessage = false): LiveTurn {
     kind: "run",
     origin: run.request.origin.kind,
     actorId: run.request.actor.id,
+    scopeId: conversationScope(run.request.conversation, run.request.actor.id),
     ...(run.request.modelAccount ? { modelAccount: run.request.modelAccount } : {}),
     dedupKey: run.dedupKey ?? null,
     handlesThisMessage,
@@ -82,6 +87,7 @@ export function routeIncoming(message: Incoming, live: LiveTurn | null, prefs: I
   if (!live) return { kind: "turn", reason: "nothing-live" };
   if (live.kind === "run" && message.dedupKey && message.dedupKey === live.dedupKey)
     return { kind: "turn", reason: "duplicate" };
+  if (live.kind === "run" && live.scopeId !== message.scopeId) return { kind: "turn", reason: "other-context" };
   const starters = live.kind === "run" ? [live.actorId] : live.actorIds;
   const botIntoPersonsWork = message.bot && !(live.kind === "run" && live.bot);
   if (

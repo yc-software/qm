@@ -83,7 +83,7 @@ export async function cronAdministration(
     {
       directory: deps.directory,
       identity: deps.identity,
-      ...(deps.projects ? { managedGroups: deps.projects } : {}),
+      managedGroups: deps.managedGroups,
       ...(deps.personas ? { personas: deps.personas } : {}),
       ...(deps.teams
         ? {

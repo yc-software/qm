@@ -48,7 +48,9 @@ async function resolveWebConversation(
   const inbox = `web:${user}:inbox`;
   if (/^web:.+:inbox$/.test(threadRef) && threadRef !== inbox)
     return { error: "forbidden_thread", message: "this conversation can only be continued from its own context" };
-  const conversation = conversationForScope(threadRef, scope, channelName);
+  const conversation: WebConversation | null = (await ctx.app.entersSharedChat(threadRef, user))
+    ? { kind: "group", channelRef: threadRef, threadRef }
+    : conversationForScope(threadRef, scope, channelName);
   if (!conversation || (threadRef === inbox && conversation.kind !== "dm"))
     return {
       error: "forbidden_scope",

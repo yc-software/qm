@@ -5,30 +5,33 @@ import { ownsWebThread } from "../directory/person.ts";
 import { rosterAdmits } from "../resolution/scope-membership.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
+import { sharedChatScope, sharedChatState } from "../sessions/shared-chat.ts";
 import { isProjectGroupRef, projectIdFromGroupRef } from "../projects/project-store.ts";
 import type { AppDeps } from "./app-types.ts";
 import type { AppHelpers } from "./app-helpers.ts";
 
-interface ProjectAccess {
+interface RosterAccess {
   audience: Principal[];
-  name: string;
+  name?: string;
   version: string;
   memberIds: string[];
 }
 
-export type WriteAccess = { ok: true; project?: ProjectAccess } | { ok: false; reason: string };
+export type WriteAccess = { ok: true; roster?: RosterAccess } | { ok: false; reason: string };
 
 const NOT_A_MEMBER: WriteAccess = { ok: false, reason: "you're not a member of that context" };
 
-async function projectAccess(deps: AppDeps, ref: string, actor: Principal): Promise<WriteAccess> {
+async function rosterAccess(deps: AppDeps, ref: string, actor: Principal): Promise<WriteAccess> {
   const id = projectIdFromGroupRef(ref);
-  if (!id) return NOT_A_MEMBER;
-  const project = await deps.projects?.get(id);
-  if (!project || project.orgId !== orgIdOf() || !deps.identity.isInternal(deps.identity.classify(project.ownerId)))
+  const project = id ? await deps.projects?.get(id) : null;
+  if (
+    isProjectGroupRef(ref) &&
+    (!project || project.orgId !== orgIdOf() || !deps.identity.isInternal(deps.identity.classify(project.ownerId)))
+  )
     return NOT_A_MEMBER;
-  const roster = (await deps.projects?.members(ref)) ?? [];
-  const memberIds = roster.filter((memberId) => deps.identity.isInternal(deps.identity.classify(memberId)));
-  if (!rosterAdmits(memberIds, actor.id, scopeId("group", ref))) return NOT_A_MEMBER;
+  const [roster, version] = await Promise.all([deps.managedGroups.members(ref), deps.managedGroups.version(ref)]);
+  const memberIds = (roster ?? []).filter((memberId) => deps.identity.isInternal(deps.identity.classify(memberId)));
+  if (!version || !rosterAdmits(memberIds, actor.id, scopeId("group", ref))) return NOT_A_MEMBER;
   const audience = await Promise.all(
     memberIds.map(async (memberId) => {
       if (memberId === actor.id) return actor;
@@ -37,7 +40,7 @@ async function projectAccess(deps: AppDeps, ref: string, actor: Principal): Prom
       return member?.displayName ? { ...principal, displayName: member.displayName } : principal;
     }),
   );
-  return { ok: true, project: { audience, name: project.name, version: String(project.updatedAt), memberIds } };
+  return { ok: true, roster: { audience, ...(project ? { name: project.name } : {}), version, memberIds } };
 }
 
 export async function conversationWriteAccess(
@@ -49,8 +52,8 @@ export async function conversationWriteAccess(
 ): Promise<WriteAccess> {
   const ref = req.conversation.channelRef;
   let access: WriteAccess = { ok: true };
-  if (req.conversation.kind === "group" && ref && isProjectGroupRef(ref)) {
-    access = await projectAccess(deps, ref, actor);
+  if (req.conversation.kind === "group" && ref && deps.managedGroups.recognizes(ref)) {
+    access = await rosterAccess(deps, ref, actor);
   } else if (
     req.conversation.kind !== "dm" &&
     (req.surface === "web" || (replay && !isSystemActor(actor.id) && req.surfaceOrigin?.audience !== "external"))
@@ -81,7 +84,9 @@ export async function conversationWriteAccess(
   const threadRef = req.conversation.threadRef;
   const existing = await deps.sessions.getByThread(threadRef);
   if (existing) {
-    if (existing.scopeId !== claimed) return { ok: false, reason: "that conversation lives in a different context" };
+    const opening = sharedChatState(existing) === "pending" && claimed === sharedChatScope(threadRef);
+    if (existing.scopeId !== claimed && !opening)
+      return { ok: false, reason: "that conversation lives in a different context" };
     if (!(await h.mayWriteSession(actor.id, existing)))
       return { ok: false, reason: "you can't continue that conversation from the web" };
   } else if (threadRef.startsWith("web:") && !ownsWebThread(threadRef, actor.id)) {
