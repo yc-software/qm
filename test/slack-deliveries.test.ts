@@ -125,7 +125,6 @@ async function deliver(
     chat: {
       update: refusable(id, client.chat.update),
       postMessage: refusable(id, client.chat.postMessage),
-      delete: refusable(id, async () => ({ ok: true })),
     },
   });
   const accounts = ["default", ...(row.apps ?? [])];
@@ -340,31 +339,15 @@ test("a persona's message goes out through its own Slack app, which the shared b
       [
         "persona:a>default invites UADA to C1",
         undefined,
-        "not_in_channel: the persona's own Slack app is not in that conversation and the shared bot could not add it (channel_not_found). If the conversation still exists, someone in it can add the app with /invite.",
+        "not_in_channel: the persona's own Slack app is not in that conversation and the shared bot could not add it (channel_not_found). If the conversation still exists, someone in it can add the app with /invite, unless it is a group DM, which takes no new members.",
       ],
-    ],
-    [
-      { target: "C1" },
-      { refuse: "channel_not_found", invite: "method_not_supported_for_channel_type" },
-      ["persona:a>default invites UADA to C1>default", "Ada", undefined],
     ],
     [{ type: "principal", target: "U1" }, { refuse }, ["persona:a", undefined, undefined]],
     [{ target: "C1" }, { refuse: "token_revoked" }, ["persona:a", undefined, undefined]],
     [
       { target: "C1", edit: { messageTs: "9.9" } },
       { refuse: "cant_update_message" },
-      ["persona:a>default", "Ada", undefined],
-    ],
-    [{ target: "C1", edit: { messageTs: "9.9" } }, { refuse }, ["persona:a>default", "Ada", undefined]],
-    [
-      { target: "C1", delete: { messageTs: "9.9" } },
-      { refuse: "cant_delete_message" },
-      ["persona:a>default", undefined, undefined],
-    ],
-    [
-      { target: "C1", edit: { messageTs: "9.9" } },
-      { refuse: "edit_window_closed" },
-      ["persona:a", undefined, "edit_window_closed"],
+      ["persona:a", undefined, "cant_update_message"],
     ],
     [
       { target: "C1", persona: undefined, account: { id: "persona:a" } },
