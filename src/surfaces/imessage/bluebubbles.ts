@@ -10,6 +10,7 @@ const event = z.object({
     guid: z.string().min(1),
     text: z.string().nullish(),
     isFromMe: z.boolean(),
+    associatedMessageGuid: z.string().nullish(),
     handle: z.object({ address: z.string().min(1) }).nullish(),
     chats: z.array(z.object({ guid: z.string().min(1) })).default([]),
   }),
@@ -25,6 +26,7 @@ export function blueBubblesProvider(config: { url: string; password: string }): 
       const { type, data } = parsed.data;
       if (type !== "new-message") return `a ${type} event`;
       if (data.isFromMe) return "the line's own message";
+      if (data.associatedMessageGuid) return "a tapback";
       const [chat, ...more] = data.chats;
       if (!chat || more.length || !chat.guid.includes(";-;")) return "not a one-to-one chat";
       if (!data.handle || !data.text?.trim()) return "no sender or text";
