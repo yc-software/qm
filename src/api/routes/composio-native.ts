@@ -1,23 +1,13 @@
-import { ACCOUNT_TYPES, PROVIDERS } from "../../connectors/oauth.ts";
-import { isUsableComposioKey, type OAuthTokenStatus } from "../../credentials/keychain.ts";
+import { PROVIDERS, selfConnectUrl } from "../../connectors/oauth.ts";
+import { APP_CONNECTION_ROUTES } from "../../connectors/app-connection-routes.ts";
+import { configuredConnectorProviders, providerTokenStatuses } from "../../credentials/connector-status.ts";
+import { isUsableComposioKey } from "../../credentials/keychain.ts";
 import { orgId } from "../../config.ts";
 import { scopeId } from "../../types.ts";
-import { personIds } from "../../directory/person.ts";
 import { swallowAs } from "../../util/errors.ts";
 import { sendJson } from "../http.ts";
 import { isOrgAdmin } from "./shared.ts";
 import type { ApiCtx } from "./route.ts";
-
-const TOOLKIT_PROVIDERS: Readonly<Record<string, string>> = {
-  gmail: "google",
-  googlecalendar: "google",
-  googletasks: "google",
-  googledrive: "google",
-  googledocs: "google",
-  googlesheets: "google",
-  googleslides: "google",
-  twitter: "x",
-};
 
 export interface NativeConnector {
   toolkit: string;
@@ -28,44 +18,36 @@ export interface NativeConnector {
 
 function providerFor(toolkit: string): string | undefined {
   if (toolkit === "slack") return undefined;
-  return TOOLKIT_PROVIDERS[toolkit] ?? (Object.hasOwn(PROVIDERS, toolkit) ? toolkit : undefined);
+  if (Object.hasOwn(PROVIDERS, toolkit)) return toolkit;
+  const hosts = (APP_CONNECTION_ROUTES[toolkit] ?? []).map(([host]) => host);
+  return Object.keys(PROVIDERS).find((name) => PROVIDERS[name]!.hosts.some((host) => hosts.includes(host)));
 }
 
-async function configured(ctx: ApiCtx, provider: string): Promise<boolean> {
-  if (!ctx.deps.connectorTokens) return false;
-  try {
-    await ctx.deps.resolveClient(provider, {});
-    return true;
-  } catch {
-    return false;
-  }
+async function configuredProviders(ctx: ApiCtx): Promise<string[]> {
+  if (!ctx.deps.connectorTokens || !ctx.deps.resolveClient) return [];
+  return (await configuredConnectorProviders(ctx.deps.resolveClient)).filter((name) => name !== "slack");
 }
 
 function connector(ctx: ApiCtx, toolkit: string, provider: string): NativeConnector {
-  const portal = ctx.deps.portalUrl?.replace(/\/$/, "");
   return {
     toolkit,
     provider,
     name: PROVIDERS[provider]!.label,
-    ...(portal ? { connectUrl: `${portal}/connect/${encodeURIComponent(provider)}/self-connect` } : {}),
+    ...(ctx.deps.portalUrl ? { connectUrl: selfConnectUrl(ctx.deps.portalUrl, provider) } : {}),
   };
 }
 
 export async function nativeConnector(ctx: ApiCtx, toolkits: readonly string[]): Promise<NativeConnector | null> {
+  const configured = await configuredProviders(ctx);
   for (const toolkit of toolkits) {
     const provider = providerFor(toolkit);
-    if (provider && (await configured(ctx, provider))) return connector(ctx, toolkit, provider);
+    if (provider && configured.includes(provider)) return connector(ctx, toolkit, provider);
   }
   return null;
 }
 
 export async function nativeConnectors(ctx: ApiCtx): Promise<NativeConnector[]> {
-  const found = await Promise.all(
-    Object.keys(PROVIDERS).map(async (provider) =>
-      provider !== "slack" && (await configured(ctx, provider)) ? connector(ctx, provider, provider) : null,
-    ),
-  );
-  return found.filter((item): item is NativeConnector => item !== null);
+  return (await configuredProviders(ctx)).map((provider) => connector(ctx, provider, provider));
 }
 
 export async function nativeCatalog(ctx: ApiCtx, only: string | null): Promise<NativeConnector[]> {
@@ -75,15 +57,10 @@ export async function nativeCatalog(ctx: ApiCtx, only: string | null): Promise<N
 }
 
 export async function nativelyConnected(ctx: ApiCtx, provider: string, principal: string): Promise<boolean> {
-  for (const id of personIds(principal))
-    for (const host of PROVIDERS[provider]?.hosts ?? [])
-      for (const accountType of ACCOUNT_TYPES) {
-        const status = await ctx.deps.connectorTokens
-          .connectorTokenStatus(host, id, accountType)
-          .catch(swallowAs<OAuthTokenStatus>("composio: native connector status", { connected: false }));
-        if (status.connected && !status.needsReconnect) return true;
-      }
-  return false;
+  const statuses = await providerTokenStatuses(ctx.deps.connectorTokens, principal).catch(
+    swallowAs("composio: native connector status", []),
+  );
+  return !!statuses.find((status) => status.name === provider)?.hosts.some((h) => h.connected && !h.needsReconnect);
 }
 
 export function sendConnectNatively(ctx: ApiCtx, native: NativeConnector, error: string, connected: boolean): void {
