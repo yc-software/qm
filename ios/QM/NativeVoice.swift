@@ -191,13 +191,18 @@ final class NativeVoiceModel: NSObject {
           if let error { continuation.resume(throwing: error) } else { continuation.resume() }
         }
       }
+      async let briefingText = briefing()
       let deadline = Date().addingTimeInterval(10)
-      while peer.iceGatheringState != .complete && Date() < deadline {
+      while peer.iceGatheringState != .complete
+        && peer.localDescription?.sdp.contains("a=candidate:") != true && Date() < deadline
+      {
         try await Task.sleep(for: .milliseconds(50))
         guard current == revision else { return }
       }
       guard current == revision && !Task.isCancelled else { return }
-      guard peer.iceGatheringState == .complete, let sdp = peer.localDescription?.sdp else {
+      guard let sdp = peer.localDescription?.sdp,
+        peer.iceGatheringState == .complete || sdp.contains("a=candidate:")
+      else {
         throw QMError.message("Voice connection timed out. Try again.")
       }
       struct Session: Decodable {
@@ -205,7 +210,7 @@ final class NativeVoiceModel: NSObject {
         let transport: Transport
       }
       var body = ["sdp": sdp]
-      if let briefing = await briefing() { body["briefing"] = briefing }
+      if let briefing = await briefingText { body["briefing"] = briefing }
       guard current == revision && !Task.isCancelled else { return }
       let result: Session = try await client.fetch("api/voice/sessions", body: body)
       guard current == revision && !Task.isCancelled else { return }
@@ -234,6 +239,25 @@ final class NativeVoiceModel: NSObject {
     for receiver in peer?.receivers ?? [] {
       (receiver.track as? RTCAudioTrack)?.source.volume = gain
     }
+  }
+  func routeForProximity() {
+    guard connected, !stopping else { return }
+    let audio = AVAudioSession.sharedInstance()
+    let external = audio.currentRoute.outputs.contains {
+      $0.portType != .builtInSpeaker && $0.portType != .builtInReceiver
+    }
+    guard !external else { return }
+    let atEar = UIDevice.current.proximityState
+    var options: AVAudioSession.CategoryOptions = [.allowBluetoothHFP]
+    if !atEar { options.insert(.defaultToSpeaker) }
+    let rtcAudio = RTCAudioSessionConfiguration.webRTC()
+    rtcAudio.categoryOptions = options
+    RTCAudioSessionConfiguration.setWebRTC(rtcAudio)
+    do {
+      try audio.setCategory(.playAndRecord, mode: .voiceChat, options: options)
+      try audio.overrideOutputAudioPort(atEar ? .none : .speaker)
+    } catch { Log.background.failure("Voice proximity route", error) }
+    updatePlaybackVolume()
   }
   func toggleMute() {
     guard !audioInterrupted else { return }
@@ -325,6 +349,7 @@ final class NativeVoiceModel: NSObject {
     connecting = false
     connected = false
     stopping = false
+    holdCall(false)
     try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
   }
   private func send(_ event: [String: Any]) {
@@ -352,6 +377,7 @@ final class NativeVoiceModel: NSObject {
         updatePlaybackVolume()
         connecting = false
         connected = true
+        holdCall(true)
         status = ""
         monitor?.cancel()
         let current = revision
@@ -386,6 +412,11 @@ final class NativeVoiceModel: NSObject {
     return "voice-" + SHA256.hash(data: Data(source.utf8)).hex
   }
   private static var clock: Double { ProcessInfo.processInfo.systemUptime }
+  static let handOffModel = "gpt-6.1-sol-ultrafast"
+  private func holdCall(_ live: Bool) {
+    UIApplication.shared.isIdleTimerDisabled = live
+    UIDevice.current.isProximityMonitoringEnabled = live
+  }
   var canSpeak: Bool { connected && !stopping && !audioPaused }
   private func flushEvents() {
     for event in bridge.takeOutgoing(canSend: canSpeak) { send(event) }
@@ -462,6 +493,7 @@ final class NativeVoiceModel: NSObject {
           "text": text, "threadRef": threadRef, "scopeId": scopeID,
           "timezone": TimeZone.current.identifier,
           "idempotencyKey": Self.submissionKey(revision: current, delegation: delegation),
+          "model": Self.handOffModel,
         ])
       guard current == revision, !Task.isCancelled else { return }
       if let id = submission.runId {
@@ -650,7 +682,6 @@ struct VoiceView: View {
   @State private var confirmingAgentVoice = false
   @State private var followsLatest = true
   @State private var transcriptPosition = ScrollPosition(edge: .bottom)
-  @Environment(\.scenePhase) private var phase
   @Environment(\.shellNavHeight) private var navHeight
   init(client: APIClient, conversation: Conversation? = nil) {
     self.init(model: NativeVoiceModel(client: client, conversation: conversation))
@@ -760,18 +791,17 @@ struct VoiceView: View {
     }
     .task { await model.load() }
     .onDisappear { model.finish() }
-    .onChange(of: phase) {
-      if phase == .background {
-        model.finish(
-          reason: "Voice ended when QM moved to the background. Tasks continue in your history.")
-      }
-    }
     .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) {
       notification in
       if let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt {
         model.interruptAudio(
           type, options: notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
       }
+    }
+    .onReceive(
+      NotificationCenter.default.publisher(for: UIDevice.proximityStateDidChangeNotification)
+    ) {
+      _ in model.routeForProximity()
     }
     .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) {
       notification in

@@ -136,10 +136,11 @@ export async function transcribe(file: string, size: number, mimeType: string, c
 export async function createLiveVoice(
   sdp: string,
   caller: Caller,
+  briefing?: string,
 ): Promise<{ session: { id: string }; transport: { type: "webrtc"; sdp: string } }> {
   const data = (await openai(
     "live/sessions",
-    JSON.stringify({ session: liveVoiceConfiguration(), transport: { type: "webrtc", sdp } }),
+    JSON.stringify({ session: liveVoiceConfiguration(briefing), transport: { type: "webrtc", sdp } }),
     { "content-type": "application/json" },
     caller,
   )) as { session?: { id?: unknown }; transport?: { type?: unknown; sdp?: unknown } } | null;
@@ -159,12 +160,14 @@ export async function createLiveVoice(
   return { session: { id: data.session.id }, transport: { type: "webrtc", sdp: answer } };
 }
 
-function liveVoiceConfiguration() {
+function liveVoiceConfiguration(briefing?: string) {
   return {
     model: LIVE_MODEL,
     store: false,
     delegation: { type: "client", acknowledgement_delay_ms: 800 },
+    audio: { input: { turn_detection: { type: "semantic_vad", eagerness: "high" } } },
     instructions:
-      "You are QM's AI voice. Start with a brief greeting and ask what the user wants to work on. Be warm, concise, and conversational. Delegate requests requiring reasoning, current facts, workspace information, or actions to QM. Ask for clarification when speech is unclear. Never claim a task is complete until QM returns a confirmed result. Approvals must be handled in the QM conversation; spoken agreement does not grant tool permissions. Interrupting speech does not cancel a QM task. Explain this when relevant.",
+      "You are QM's AI voice. Start with a brief greeting and ask what the user wants to work on. Be warm, concise, and conversational. Delegate requests requiring reasoning, current facts, workspace information, or actions to QM. Ask for clarification when speech is unclear. Never claim a task is complete until QM returns a confirmed result. Approvals must be handled in the QM conversation; spoken agreement does not grant tool permissions. Interrupting speech does not cancel a QM task. Explain this when relevant." +
+      (briefing?.trim() ? `\n\n${briefing.trim()}` : ""),
   };
 }

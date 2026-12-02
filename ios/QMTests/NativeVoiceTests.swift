@@ -253,6 +253,7 @@ final class NativeVoiceTests: XCTestCase {
   @MainActor
   func testRetriedHandOffReusesItsIdempotencyKey() async throws {
     VoiceTaskProtocol.turnKeys.withLock { $0 = [] }
+    VoiceTaskProtocol.turnModels.withLock { $0 = [] }
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [VoiceTaskProtocol.self]
     let client = APIClient(
@@ -264,6 +265,9 @@ final class NativeVoiceTests: XCTestCase {
     await model.submit("Read my mail", delegation: "other", revision: model.revision)
     let keys = VoiceTaskProtocol.turnKeys.withLock { $0 }
     XCTAssertEqual(keys.count, 3)
+    XCTAssertEqual(
+      VoiceTaskProtocol.turnModels.withLock { $0 },
+      Array(repeating: NativeVoiceModel.handOffModel, count: 3))
     XCTAssertEqual(keys[0], keys[1])
     XCTAssertNotEqual(keys[0], keys[2])
     for key in keys {
@@ -328,6 +332,7 @@ private final class DelayedDictationProvider: SpeechToTextProvider {
 final class VoiceTaskProtocol: URLProtocol, @unchecked Sendable {
   static let counts = OSAllocatedUnfairLock(initialState: [String: Int]())
   static let turnKeys = OSAllocatedUnfairLock(initialState: [String]())
+  static let turnModels = OSAllocatedUnfairLock(initialState: [String]())
   override class func canInit(with request: URLRequest) -> Bool { true }
   override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
   override func startLoading() {
@@ -337,6 +342,9 @@ final class VoiceTaskProtocol: URLProtocol, @unchecked Sendable {
       let key = object["idempotencyKey"] as? String
     {
       Self.turnKeys.withLock { $0.append(key) }
+      if let model = object["model"] as? String {
+        Self.turnModels.withLock { $0.append(model) }
+      }
     }
     var body =
       failed

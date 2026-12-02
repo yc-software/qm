@@ -80,7 +80,7 @@ struct NativeVoiceBridge {
       if let waiting, end >= waiting.offset { return release() }
       return []
     case "session.output_transcript.delta":
-      guard let text = event["delta"] as? String else { return [] }
+      guard let text = event["delta"] as? String, !heard.isEmpty else { return [] }
       said.append(.init(text: text, start: Self.number(event["start_ms"]) ?? heard.last?.end ?? 0))
       if said.count > 200 { said.removeFirst(said.count - 200) }
       return []
@@ -304,7 +304,7 @@ struct NativeVoiceBridge {
     for (user, text) in merged.reversed() {
       let words = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
       guard !words.isEmpty else { continue }
-      let line = "- \(user ? "User" : "You (voice)"): \(words)"
+      let line = "- \(user ? "Me" : "QM voice"): \(words)"
       guard count + line.count <= 2000 else { break }
       kept.insert(line, at: 0)
       count += line.count

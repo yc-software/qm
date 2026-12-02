@@ -171,9 +171,12 @@ async function liveVoice(ctx: ApiCtx): Promise<void> {
   const { req, res } = ctx;
   const apiKey = voiceKey(ctx);
   if (!apiKey) return sendJson(res, 404, { error: "voice_disabled" });
-  let offer: { sdp?: unknown } | null;
+  let offer: { sdp?: unknown; briefing?: unknown } | null;
   try {
-    offer = JSON.parse((await readBodyBytes(req, 65_536)).toString("utf8")) as { sdp?: unknown } | null;
+    offer = JSON.parse((await readBodyBytes(req, 65_536)).toString("utf8")) as {
+      sdp?: unknown;
+      briefing?: unknown;
+    } | null;
   } catch (error) {
     if (error instanceof PayloadTooLargeError) {
       res.setHeader("connection", "close");
@@ -185,7 +188,15 @@ async function liveVoice(ctx: ApiCtx): Promise<void> {
   if (typeof sdp !== "string" || !sdp.startsWith("v=0") || sdp.length > 60_000)
     return sendJson(res, 400, { error: "invalid_offer" });
   return callProvider(ctx, apiKey, false, async (caller) =>
-    sendJson(res, 201, await createLiveVoice(sdp, caller(LIVE_SESSION_TIMEOUT_MS))),
+    sendJson(
+      res,
+      201,
+      await createLiveVoice(
+        sdp,
+        caller(LIVE_SESSION_TIMEOUT_MS),
+        typeof offer?.briefing === "string" ? offer.briefing : undefined,
+      ),
+    ),
   );
 }
 
