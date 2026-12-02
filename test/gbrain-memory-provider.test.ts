@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { Errors } from "typebox/value";
 import { installPrincipalLinks } from "../src/directory/person.ts";
 import type { MemoryProviderOutcome, MemoryService } from "../src/memory/memory-service.ts";
@@ -13,33 +13,9 @@ import { createPerTurnStrategy } from "../src/memory/strategies/per-turn.ts";
 import { recallAcrossScopes } from "../src/memory/cross-scope.ts";
 import { memoryRecallQuery } from "../src/memory/semantic-recall.ts";
 import { type NewItem, storedItem } from "../src/sessions/items.ts";
+import { contract, contractListing, contractTools } from "./support/gbrain-contract.ts";
 import { routedTo, startMcpTestServer } from "./support/mcp-test-server.ts";
 import { emptyMemoryRegistry } from "./support/memory-registry.ts";
-
-interface ContractTool {
-  name: string;
-  description: string;
-  mutating: boolean;
-  input_schema: Tool["inputSchema"] & { properties: Record<string, unknown> };
-}
-
-const contract = JSON.parse(
-  readFileSync(new URL("./fixtures/gbrain/qm-memory-provider-v3.json", import.meta.url), "utf8"),
-) as {
-  tools: ContractTool[];
-  personal_tools: { tools: ContractTool[] };
-  actor: { header: string; argument: string; actor_id: { pattern: string } };
-  memory_recall: { limits: { max_chars: { min: number; max: number } } };
-  unlinked_recall: CallToolResult;
-  memory_write: {
-    limits: { facts: { min: number; max: number }; provenance_chars: number; idempotency_key: { pattern: string } };
-    committed: { content: string };
-    pending: { content: string };
-  };
-  errors: { codes: Array<{ code: string; class: string; summary: string; reasons?: Array<{ reason: string }> }> };
-};
-
-const contractTools = [...contract.tools, ...contract.personal_tools.tools];
 
 const guide = readFileSync(new URL("../docs/memory-providers.md", import.meta.url), "utf8");
 const recipe = JSON.parse(/```json\n([\s\S]*?)\n```/.exec(guide.split("\n## gbrain\n")[1] ?? "")?.[1] ?? "null") as {
@@ -70,15 +46,13 @@ async function gbrain(
   installPrincipalLinks({
     canonical: (key) => (key === "jordan@acme.example" || key === "U0JORDAN" ? "U0JORDAN" : undefined),
     aliases: () => [],
+    userId: () => undefined,
+    claim: () => {},
   });
   t.after(async () => installPrincipalLinks(null));
   const calls: Call[] = [];
   const server = await startMcpTestServer(t, {
-    tools: contractTools.map(({ name, description, input_schema }) => ({
-      name,
-      description,
-      inputSchema: input_schema,
-    })),
+    tools: contractListing,
     clients: { ro: "x", rw: "y" },
     stateless: true,
     json: true,
@@ -337,7 +311,7 @@ test("a registry gbrain brain forgets a member's fact with the contract's forget
     memory,
     JORDAN,
     ["jordan-brain:41", "jordan-brain:42"],
-    { actorId: "U0JORDAN", context: "conversation", personTurn: true },
+    { actorId: "U0JORDAN", context: "conversation", personAuthority: true },
     { audienceScopeId: JORDAN },
     "session:call",
   );
@@ -351,6 +325,55 @@ test("a registry gbrain brain forgets a member's fact with the contract's forget
   );
   assert.deepEqual(calls.flatMap(violations), []);
   assert.ok(calls.every(({ actor }) => actor === "U0JORDAN"));
+});
+
+test("a registry gbrain brain recalls the conversation page that answers a member when no saved fact does", async (t) => {
+  const change = { actor: "admin", now: 1, overlayIds: new Set<string>(), key: emptyMemoryRegistry.key };
+  const brain = { preset: "gbrain-v1", url: "https://brain.acme.example/mcp", clientId: "rw", clientSecret: "y" };
+  const record = putBinding(
+    putBrain(EMPTY_MEMORY_REGISTRY, "jordan-brain", { ...brain, label: "Jordan's brain" }, change),
+    "jordan",
+    { brain: "jordan-brain", scope: JORDAN, capture: "explicit" },
+    change,
+  );
+  const page = { source_id: "default", slug: "conversations/sessions/billing", title: "Billing outage", score: 0.8 };
+  const results = [
+    { result_type: "fact", fact_id: "9", source_id: "default", title: "", chunk_text: "Likes tea", score: 0.9 },
+    { ...page, chunk_text: "Pool sizing:\nWe settled on a pool max of 37 for billing-sync." },
+  ];
+  let pages: CallToolResult = { content: [], structuredContent: { results } };
+  const facts = {
+    content: [],
+    structuredContent: { facts: [{ id: "1", text: "Prefers short replies" }], truncated: false },
+  };
+  const { calls, memory } = await gbrain(t, (name) => (name === "query" ? pages : facts), [], record);
+  const message = "What pool max did we settle on for billing-sync?";
+  const recall = (audienceScopeId: string, maxChars = 6000) =>
+    recallAcrossScopes(memory, [JORDAN], {
+      query: message,
+      input: message,
+      actorId: "U0JORDAN",
+      audienceScopeId,
+      maxChars,
+    });
+  const brainRows = async (maxChars?: number) =>
+    (await recall(JORDAN, maxChars))
+      .filter(({ source }) => source?.provider === "jordan-brain")
+      .map(({ text }) => text);
+  assert.deepEqual(await brainRows(), [
+    "- Prefers short replies",
+    "- default:conversations/sessions/billing — Pool sizing: We settled on a pool max of 37 for billing-sync.",
+  ]);
+  await recall("channel:C0ROOM");
+  assert.deepEqual(calls.map(({ name, args, actor }) => [name, args.query, actor]).sort(), [
+    ["memory_recall", message, "U0JORDAN"],
+    ["query", message, "U0JORDAN"],
+  ]);
+  assert.deepEqual(calls.find(({ name }) => name === "query")?.args, { query: message, return_unit: "chunk" });
+  assert.deepEqual(calls.flatMap(violations), []);
+  assert.deepEqual(await brainRows(160), ["- Prefers short replies"]);
+  pages = refusal("actor_not_attested");
+  assert.deepEqual(await brainRows(), ["- Prefers short replies"]);
 });
 
 test("an attested gbrain write never speaks for anyone but the turn's member", async (t) => {
@@ -383,6 +406,8 @@ test("a gbrain write's provenance stays within the contract's limit for a long s
   installPrincipalLinks({
     canonical: (key) => (key === signIn || key === "U0JORDAN" ? "U0JORDAN" : undefined),
     aliases: () => [],
+    userId: () => undefined,
+    claim: () => {},
   });
   const scope = `personal:${signIn}` as const;
   const { outcomes } = await writeFacts(

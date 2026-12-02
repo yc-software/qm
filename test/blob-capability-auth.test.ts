@@ -7,7 +7,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "../src/api/server.ts";
-import { buildApp } from "./support/build-app.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { mintCapabilityToken, BLOB_TRANSFER_AUD } from "../src/auth/capability-token.ts";
 import { CAPABILITY_HEADER } from "../src/api/contract.ts";
@@ -17,16 +17,16 @@ import { testDatabaseUrl } from "./support/test-database.ts";
 
 const SECRET = "blob-auth-secret".repeat(3);
 
-function start(): { base: string; close: () => Promise<void> } {
+function start() {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "blobauth-")), signingSecret: SECRET }));
   const server = createServer(built.app, {
+    ...testCore(built),
     replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
     signingSecret: SECRET,
-    blobTransfer: built.blobTransfer,
   });
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  return { base, close: () => new Promise<void>((r) => server.close(() => r()).closeAllConnections()) };
+  return { base, built, close: () => new Promise<void>((r) => server.close(() => r()).closeAllConnections()) };
 }
 
 const tok = (blob: { dir: "read" | "write"; id?: string }) =>
@@ -56,11 +56,12 @@ test("a read token pinned to a blob id can fetch exactly that blob", async () =>
   const s = start();
   try {
     const id = await stageBlob(s.base);
-    const res = await fetch(`${s.base}/v1/blobs/${id}`, {
-      headers: { [CAPABILITY_HEADER]: await tok({ dir: "read", id }) },
-    });
+    const readTok = await tok({ dir: "read", id });
+    const res = await fetch(`${s.base}/v1/blobs/${id}`, { headers: { [CAPABILITY_HEADER]: readTok } });
     assert.equal(res.status, 200);
     assert.ok(Buffer.from(await res.arrayBuffer()).length > 0);
+    await s.built.identity.deactivate("fly-sandbox");
+    assert.equal((await fetch(`${s.base}/v1/blobs/${id}`, { headers: { [CAPABILITY_HEADER]: readTok } })).status, 403);
   } finally {
     await s.close();
   }

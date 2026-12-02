@@ -82,6 +82,16 @@ export function safeAttachmentName(name: string): string {
   return base;
 }
 
+export const attachmentMetadata = (
+  attachment: Pick<IncomingAttachment, "name" | "mimetype" | "author">,
+  sharer?: string,
+): string =>
+  JSON.stringify({
+    name: safeAttachmentName(attachment.name),
+    mimetype: attachment.mimetype,
+    author: attachment.author ?? sharer,
+  });
+
 export function mimeFromName(name: string): string {
   const ext = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : "";
   return MIME_BY_EXT[ext] ?? "application/octet-stream";
@@ -227,6 +237,7 @@ export async function materializeInbound(
     content: string;
     name: string;
     mimetype: string;
+    bytes: Buffer;
   }) => Promise<SecurityScreenVerdict | undefined>,
 ): Promise<{
   metas: AttachmentMeta[];
@@ -265,7 +276,7 @@ export async function materializeInbound(
     const mimetype = baseMime(a.mimetype || mimeFromName(name));
     const textContent = screenText ? decodeText(bytes, name, mimetype) : null;
     if (screenText && textContent !== null) {
-      const verdict = await screenText({ content: textContent, name, mimetype });
+      const verdict = await screenText({ content: textContent, name, mimetype, bytes });
       if (verdict?.decision === "strict") {
         blocked.push(withheldName(name, verdict));
         continue;

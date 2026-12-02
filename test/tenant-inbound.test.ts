@@ -6,14 +6,12 @@ import { boundTenant, withoutTenant, withTenant } from "../src/tenants/context.t
 import { tenantLookup, type TenantKey, type TenantLookup } from "../src/tenants/lookup.ts";
 import { twoTenants, type TwoTenants } from "./support/two-tenants.ts";
 
-type RowKey = Exclude<TenantKey, "slack_team" | "slack_bridge" | "partner_chat" | "deployment" | "app_host">;
+type RowKey = Exclude<TenantKey, "slack_team" | "slack_bridge" | "deployment" | "app_host">;
 const TABLES: Record<RowKey, string> = {
   webhook: "webhooks",
   loop_ingress: "loop_ingress",
   oauth_flow: "oauth_flows",
-  consent_link: "consent_links",
   share: "session_shares",
-  secret_drop: "secret_drops",
 };
 
 const request = (host = "core.test") => ({ headers: { host }, resume() {} }) as unknown as IncomingMessage;

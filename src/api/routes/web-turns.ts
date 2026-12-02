@@ -4,14 +4,13 @@ import { LIVE_EDIT_PUBLISH_DELAY_MS } from "../../deploy/live-edits.ts";
 
 const FAILURE_HEADER_LINES = 5;
 import { isSubagentThreadRef } from "../../sessions/session-syscalls.ts";
-import { samePerson } from "../../directory/person.ts";
-import type { TurnRequest } from "../../types.ts";
+import { personalScope, type TurnRequest } from "../../types.ts";
 import { refuseImpersonated, sendJson } from "../http.ts";
 import { inboxView } from "./inbox.ts";
 import { inboxPreviewEnabled } from "./loops.ts";
 import { CLIENT_RESULT_MAX_BODY_BYTES, postRunSignal, postTurn } from "./turns.ts";
 import { isObj } from "./shared.ts";
-import { ownsWebThread } from "../../directory/person.ts";
+import { freshWebThread, ownsWebThread, samePerson } from "../../directory/person.ts";
 import { type ApiCtx, type Route, tenantOf } from "./route.ts";
 
 type WebConversation = TurnRequest["conversation"];
@@ -195,6 +194,10 @@ function trimmed(raw: unknown, max: number): string | undefined {
   return typeof raw === "string" && raw.trim() ? raw.trim().slice(0, max) : undefined;
 }
 
+export async function fireAndForgetAllowed(ctx: ApiCtx, user: string): Promise<boolean> {
+  return !ctx.actor?.imp && (await ctx.deps.featureFlags.enabled("fire_and_forget", personalScope(user)));
+}
+
 async function webTurn(ctx: ApiCtx): Promise<void> {
   const user = ctx.actor?.p;
   if (!user) return sendJson(ctx.res, 401, { error: "unauthorized" });
@@ -215,10 +218,20 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
   if (ephemeral && (!privateConversation || ctx.actor?.imp))
     return sendJson(ctx.res, 403, { error: "forbidden", message: "ephemeral chats are only available in your own DM" });
   if (ephemeral) {
-    const existing = await ctx.deps.sessions?.getByThread(threadRef);
+    const existing = await ctx.deps.sessions.getByThread(threadRef);
     if (existing && !existing.ephemeral) return sendJson(ctx.res, 409, { error: "not_ephemeral" });
   }
   const idempotencyKey = namespacedSendKey(user, p.idempotencyKey);
+  const fireAndForget = p.fireAndForget === true;
+  if (
+    fireAndForget &&
+    (!privateConversation ||
+      ephemeral ||
+      !freshWebThread(threadRef, user) ||
+      !(await fireAndForgetAllowed(ctx, user)) ||
+      (await ctx.deps.sessions.getByThread(threadRef).then((s) => s?.ephemeral || s?.sideChat)))
+  )
+    return sendJson(ctx.res, 403, { error: "forbidden", message: "fire and forget is not available for this chat" });
   const desktopClientId =
     typeof p.desktopClientId === "string" && p.desktopClientId.length === 36 ? p.desktopClientId : undefined;
   const surfaceBriefing = isObj(p.surfaceBriefing) && !Array.isArray(p.surfaceBriefing) ? p.surfaceBriefing : undefined;
@@ -233,7 +246,9 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     ...(privateConversation && surfaceBriefing ? { surfaceBriefing } : {}),
     ...(attachments.length ? { attachments } : {}),
     ...(approval ? { approval } : {}),
+    ...(p.declinePendingApprovals === true && !approval && !ctx.actor?.imp ? { declinePendingApprovals: true } : {}),
     ...(ephemeral ? { ephemeral: true } : {}),
+    ...(fireAndForget ? { fireAndForget: true } : {}),
     ...(proactiveOpener ? { proactiveOpener: true } : {}),
     ...(desktopClientId && !proactiveOpener ? { desktopClientId } : {}),
     ...(idempotencyKey ? { idempotencyKey } : {}),
@@ -276,7 +291,7 @@ async function webApproval(ctx: ApiCtx): Promise<void> {
     if ("error" in resolved) return sendJson(res, 403, resolved);
     if (request.conversation.kind !== "dm") return sendJson(res, 403, { error: "forbidden_scope" });
   }
-  if (!(await visibleApprovalThread(ctx, user, threadRef, record.sessionId)))
+  if (!samePerson(record.cardTo, user) && !(await visibleApprovalThread(ctx, user, threadRef, record.sessionId)))
     return sendJson(res, 404, { error: "not_found" });
   const { idempotencyKey: _stored, ...replay } = request;
   const idempotencyKey = namespacedSendKey(user, p.idempotencyKey);

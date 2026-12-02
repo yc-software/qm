@@ -31,7 +31,7 @@ export {
   computeChannelAudience,
   computePublishMembers,
   allInternalChannelMembers,
-  internalChannelMembers,
+  directoryChannelMembers,
   resolveChannelMembership,
 } from "./identity.ts";
 export {
@@ -112,6 +112,8 @@ export {
   botIdentityFromEnv,
   botIdentityArgs,
   originContext,
+  personaContinues,
+  type SurfaceMessageReader,
   slackPersonaReplyArgs,
   slackReplyArgs,
   channelSurfaceUrl,

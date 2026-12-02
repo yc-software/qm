@@ -13,12 +13,13 @@ import { DuplicateCallError } from "../src/sessions/session-store.ts";
 import type { ToolContext } from "../src/tools/primitives.ts";
 import type { ScopeId, TurnRequest } from "../src/types.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
-import { testDatabaseUrl } from "./support/test-database.ts";
+import { testDatabaseUrl, createTestMapTables } from "./support/test-database.ts";
+import { personalScope } from "../src/types.ts";
 
 type Sink = Item[];
 type ProviderMessage = { role: string; content: Array<Record<string, unknown>> | string };
 
-const scope = "personal:tester" as ScopeId;
+const scope = personalScope("tester") as ScopeId;
 
 function sse(events: Array<Record<string, unknown>>): Response {
   const body = events.map((event) => `event: ${event.type as string}\ndata: ${JSON.stringify(event)}\n\n`).join("");
@@ -259,7 +260,7 @@ for (const approved of [true, false]) {
     }
     assert.equal(decided.length, 1, "the decision is resolved once");
     assert.deepEqual(queries, approved ? ["push"] : [], approved ? "the approved call ran once" : "nothing ran");
-    assert.deepEqual(await signals.takePending(runId), [], "the decision signal is acknowledged");
+    assert.deepEqual(await signals.pending(runId), [], "the decision signal is acknowledged");
     assert.equal(requests.length, 2);
     const followUp = JSON.stringify(requests[1]);
     if (approved) {
@@ -310,6 +311,7 @@ test(
         call: { tool: "example_send", input: {} },
         request: { actor: { id: "internal:U1", externalId: "U1" } },
       } as unknown as PendingApprovalRecord;
+      await createTestMapTables(process.env.DATABASE_URL!, { withdraw_race_approvals: ["sessionId"] });
       const pending = createPostgresMap<PendingApprovalRecord>(withdrawCore, "withdraw_race_approvals", ["sessionId"]);
       const clicked = createPostgresMap<PendingApprovalRecord>(clickCore, "withdraw_race_approvals", ["sessionId"]);
       await pending.put("r1", record);

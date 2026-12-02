@@ -31,7 +31,10 @@ export interface ConvHost {
   onDensityChange(handler: () => void): void;
   ensureDeliveryStream(): void;
   inbox?: { context(): AssistantSidebarContext };
+  outsideChats?: boolean;
+  composerOnly?: boolean;
   onState?(state: PaneState): void;
+  onToolFinished?(): void;
   onExpand?(): void;
 }
 
@@ -47,6 +50,7 @@ interface ChatState {
   host: HTMLElement | null;
   threadRef: string | null;
   ephemeral: boolean;
+  fireAndForget: boolean;
   sessionId: string | null;
   scopeId: string | null;
   contextName: string | null;
@@ -56,6 +60,7 @@ interface ChatState {
   rememberedContextName: string | null;
   pendingSend: string | null;
   resolvingApprovals: Set<string>;
+  declineApprovalsOnSend: boolean;
   transcriptAnchorSeq: number | null;
   earlierCount: number;
   loadingEarlier: boolean;
@@ -67,6 +72,7 @@ interface ChatState {
 
 export interface ChatSurface {
   state: ChatState;
+  currentSession(): CoreSession | null;
   hasLiveRun(): boolean;
   signalLiveRun(
     kind: "abort" | "steer",
@@ -79,6 +85,7 @@ export interface ChatSurface {
   turnRuntime(): TurnRuntime | null;
   newChat(context?: { scopeId: string; name: string | null }, threadRef?: string): string;
   newTemporaryChat(): string;
+  armFireAndForget(): void;
   teardown(): void;
   resetChatState(): void;
   mountContinuable(
@@ -110,8 +117,7 @@ export interface ChatSurface {
   setTurnRuntime(runtime: TurnRuntime | null): void;
   requestBackgroundPanel(sessionId: string | null, threadRef: string | null): void;
   activePendingApprovals(): PendingApproval[];
-  resolveCommandApproval(decision: ApprovalDecision): void;
-  approvalSummaryView(a: PendingApproval, expanded?: boolean): TemplateResult;
+  resolveCommandApproval(decision: ApprovalDecision): Promise<void>;
   notePendingSessionOnSend(): void;
   syncPaneState(): void;
   onDelivery(threadRef: string): void;
@@ -145,7 +151,11 @@ interface ComposerState {
 export type SteeringRun = QueuedRun & { attachments?: Attachment[] };
 
 export interface ComposerSurface {
-  composerApprovalPanel(approvals: PendingApproval[], resolve?: (decision: ApprovalDecision) => void): TemplateResult;
+  composerApprovalPanel(
+    approvals: PendingApproval[],
+    resolve?: (decision: ApprovalDecision) => void | Promise<void>,
+    docked?: boolean,
+  ): TemplateResult;
   submit(instruction?: string): Promise<void>;
   restageAttachments(attachments: Attachment[], note: string): void;
   state: ComposerState;
@@ -156,6 +166,7 @@ export interface ComposerSurface {
   setQueuedRuns(threadRef: string, runs: QueuedRun[]): void;
   resetComposer(): void;
   focusComposerEnd(): void;
+  canFireAndForget(): boolean;
   fillSuggestedPrompt(prompt: string, agent: Agent): void;
   addAnnotations(text: string, files: File[], annotationId?: string, remove?: boolean): Promise<boolean>;
   sendSuggestedPrompt(prompt: string, agent: Agent): Promise<void>;

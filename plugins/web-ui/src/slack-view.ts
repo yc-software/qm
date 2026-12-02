@@ -1,6 +1,9 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { CoreSession } from "./core-bridge";
+import { stillWorking, THINKING_STEP } from "../../chassis/src/still-working.ts";
+import { deliveredSilence, messageText, SILENCE_TOOLS, type AssistantWork, type CoreSession } from "./core-bridge.ts";
+import { activityItems } from "./items.ts";
 import { REACTION_PREFIX, splitOnce } from "./slack-text.ts";
+import { subagentRows } from "./subagent-activity.ts";
 
 export function hiddenMessage(message: AgentMessage): boolean {
   const { opener, resumeAnchor } = message as { opener?: boolean; resumeAnchor?: boolean };
@@ -26,13 +29,66 @@ export function continuedSpeakers(agents: boolean, rows: readonly AgentMessage[]
   return continued;
 }
 
-export function slackAppIcon(
-  session: CoreSession | null,
-  message: AgentMessage,
-  iconUrl: string | null | undefined,
-): string | undefined {
-  const wornPersona = Boolean((message as { personaId?: string }).personaId);
-  return session?.surface === "slack" && !wornPersona ? iconUrl || undefined : undefined;
+type WorkRow = AssistantWork & { entrySeqs?: number[]; work: NonNullable<AssistantWork["work"]> };
+
+function plainReply(message: AgentMessage): message is AssistantWork {
+  const row = message as AssistantWork;
+  return (
+    row.role === "assistant" &&
+    row.persisted === true &&
+    row.stopReason === "stop" &&
+    !row.continuing &&
+    !row.via &&
+    row.supersedes === undefined
+  );
+}
+
+function workOnlyRow(message: AgentMessage): message is WorkRow {
+  return (
+    plainReply(message) && Boolean(message.work) && !message.deliveredFiles?.length && !messageText(message).trim()
+  );
+}
+
+function silentRow(row: WorkRow): boolean {
+  const items = activityItems(row.work.activity);
+  return (
+    items.some(deliveredSilence) &&
+    items.every((item) => item.kind === "Reasoning" || SILENCE_TOOLS.has(item.tool ?? ""))
+  );
+}
+
+const foldedRows = new WeakMap<WorkRow, { into: AssistantWork; merged: AssistantWork }>();
+
+function foldInto(into: AssistantWork & { entrySeqs?: number[] }, row: WorkRow): AssistantWork {
+  const hit = foldedRows.get(row);
+  if (hit?.into === into) return hit.merged;
+  const work = into.work;
+  const merged = {
+    ...into,
+    entrySeqs: [...(into.entrySeqs ?? []), ...(row.entrySeqs ?? [])],
+    work: work
+      ? {
+          ...work,
+          startedAt: work.startedAt ?? row.work.startedAt,
+          finishedAt: row.work.finishedAt ?? work.finishedAt,
+          activity: [...work.activity, ...row.work.activity],
+        }
+      : row.work,
+  };
+  foldedRows.set(row, { into, merged });
+  return merged;
+}
+
+export function slackRows(messages: readonly AgentMessage[]): AgentMessage[] {
+  const rows: AgentMessage[] = [];
+  for (const message of messages) {
+    const previous = rows.at(-1);
+    if (!workOnlyRow(message)) rows.push(message);
+    else if (previous && plainReply(previous) && previous.runId && previous.runId === message.runId)
+      rows[rows.length - 1] = foldInto(previous, message) as AgentMessage;
+    else if (!silentRow(message)) rows.push(message);
+  }
+  return rows;
 }
 
 export function fromSomeoneElse(message: AgentMessage, viewer: string | undefined): boolean {
@@ -100,4 +156,14 @@ export function collectReactions(
     onMessage.set(target, tally);
   });
   return { onMessage, reactionRows };
+}
+
+export function slackBranchStatus(
+  list: readonly CoreSession[],
+  rootId: string,
+): { label: string; sessionId: string } | null {
+  const working = subagentRows(list, rootId).filter((row) => row.state === "working");
+  const row = working.find((r) => r.session.purpose?.trim()) ?? working[0];
+  if (!row) return null;
+  return { label: stillWorking(row.session.purpose?.trim() || THINKING_STEP), sessionId: row.session.id };
 }

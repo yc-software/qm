@@ -2,6 +2,8 @@ import { isAgentReply, type Item, proseText } from "./items.ts";
 import { isSessionTurn, sessionTurnOrigin } from "../core/turn-origin.ts";
 import type { SessionMailbox, SessionMessage } from "./session-mailbox.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
+import { ambientActorId } from "../resolution/ambient-wake.ts";
+import { ownPrivateConversation } from "../directory/person.ts";
 import { sleep } from "../util/async.ts";
 import { pgTextSafe, snippet } from "../util/text.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
@@ -19,6 +21,7 @@ import type {
   StopScope,
   TurnOrigin,
 } from "../types.ts";
+import { isSystemActor } from "../types.ts";
 import { childIsolation } from "./child-isolation.ts";
 import { sessionVisibleTo } from "./session-rows.ts";
 import { openRuntime, parentRuntime } from "./subagent-runtime.ts";
@@ -26,7 +29,13 @@ import type { RuntimeChoice } from "../agent/agent.ts";
 import type { OrchestratorInput } from "../core/orchestrator/types.ts";
 import type { Run, RunStore } from "../runs/run-store.ts";
 import { replayableRequest } from "../core/orchestrator/turn-helpers.ts";
-import type { RunSignal, RunSignalStore } from "../runs/run-signal-store.ts";
+import {
+  classifySteerResult,
+  type RunSignal,
+  type RunSignalStore,
+  type SteerDelivery,
+  type SteerResult,
+} from "../runs/run-signal-store.ts";
 import type { SessionStore } from "./session-store.ts";
 import type { SwarmService } from "../swarms/swarm-service.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -61,21 +70,21 @@ export function requiresDelegation(
   );
 }
 
-export function isOwnerFire(request: Pick<OrchestratorInput, "origin" | "botActor">): boolean {
-  return request.origin.kind === "automation" && request.origin.ownerFire === true && !request.botActor;
+export function isPersonFire(request: Pick<OrchestratorInput, "origin" | "botActor" | "actor" | "swarm">): boolean {
+  return (
+    request.origin.kind === "automation" && !request.botActor && !request.swarm && !isSystemActor(request.actor.id)
+  );
 }
 
 export async function delegatedAuthorization(
   request: OrchestratorInput,
   deps: { runs: Pick<RunStore, "get">; sessions: Pick<SessionStore, "get" | "getByThread"> },
-): Promise<{ origin: OrchestratorInput["origin"]; attended: boolean } | undefined> {
+): Promise<{ origin: OrchestratorInput["origin"] } | undefined> {
   const seen = new Set<string>();
-  const startedAt = request.runStartedAt ?? Date.now();
-  let attended = true;
   let current = request;
   for (let depth = 0; depth < 32; depth++) {
     if (
-      (current.origin.kind === "automation" && !isOwnerFire(current)) ||
+      (current.origin.kind === "automation" && !isPersonFire(current)) ||
       current.readOnly ||
       current.privateSessionMessage ||
       current.swarm ||
@@ -103,7 +112,6 @@ export async function delegatedAuthorization(
       !isSubagentThreadRef(child.threadRef) &&
       source.sessionId === sender.threadRef;
     if (!delegated && !continued && !started) return;
-    attended &&= source.finishedAt === null || source.finishedAt > startedAt;
     const parent = source.request;
     const audience = new Set([parent.actor.id, ...parent.conversation.audience.map((person) => person.id)]);
     if (
@@ -127,10 +135,10 @@ export async function delegatedAuthorization(
       !isSessionTurn(parent) &&
       internal &&
       (parent.origin.kind === "human" ||
-        isOwnerFire(parent) ||
+        isPersonFire(parent) ||
         (parent.origin.kind === "ambient" && parent.origin.live === true && parent.conversation.kind !== "dm"))
     )
-      return { origin: parent.origin, attended };
+      return { origin: parent.origin };
     current = parent;
   }
 }
@@ -195,6 +203,7 @@ export function sessionContextOf(input: OrchestratorInput): SpawnMeta {
     origin,
     ...(input.surfaceTools ? { surfaceTools: true } : {}),
     ...(input.liveReplies ? { liveReplies: true } : {}),
+    ...(input.gatewayContext ? { gatewayContext: input.gatewayContext } : {}),
     ...(input.deliveryCandidates ? { deliveryCandidates: input.deliveryCandidates } : {}),
     ...(input.surfaceOrigin?.audience === "external" ? { surfaceOrigin: input.surfaceOrigin } : {}),
     ...(input.scopeVersion ? { scopeVersion: input.scopeVersion } : {}),
@@ -307,7 +316,6 @@ export interface SessionSyscallBinding {
   session: Session;
   scopeId: ScopeId;
   orgScopeId?: ScopeId;
-  liveTurn?: boolean;
   request: Pick<
     OrchestratorInput,
     | "cancel"
@@ -374,11 +382,9 @@ export interface SessionSyscallDeps {
     SubagentActivityDeps["sessions"];
   runs: Pick<RunStore, "enqueue" | "inFlightForThread" | "getByDedupKey" | "get" | "withdraw"> &
     SubagentActivityDeps["runs"];
-  signals: Pick<RunSignalStore, "send" | "pending" | "runForDedupeKey">;
-  steerRun(
-    run: Run,
-    signal: RunSignal,
-  ): Promise<{ sent: boolean; terminal?: boolean; drained?: boolean; replayRunId?: string }>;
+  signals: Pick<RunSignalStore, "send" | "pending">;
+  steerRun(run: Run, signal: RunSignal): Promise<SteerResult>;
+  resolveDedupedSteer?: (dedupeKey: string, threadRef: string) => Promise<SteerResult | { mismatch: true } | undefined>;
   maxAttempts: number;
   advisoryLock: AdvisoryLock;
   prepareRequest?: (request: OrchestratorInput) => Promise<OrchestratorInput>;
@@ -496,6 +502,18 @@ async function sessionAncestors(sessions: Pick<SessionStore, "get">, session: Se
 
 export async function sessionTreeRoot(sessions: Pick<SessionStore, "get">, session: Session): Promise<Session> {
   return (await sessionAncestors(sessions, session)).at(-1) ?? session;
+}
+
+export async function surfaceFiredSession(
+  sessions: Pick<SessionStore, "get" | "updateParticipantView">,
+  from: string | Session,
+  principalId: string,
+): Promise<boolean> {
+  const session = typeof from === "string" ? await sessions.get(from) : from;
+  const root = session && (await sessionTreeRoot(sessions, session));
+  if (!root?.fireAndForget) return false;
+  await sessions.updateParticipantView(root.id, principalId, { archived: false });
+  return true;
 }
 
 export async function stoppableRoot(
@@ -638,12 +656,15 @@ async function acceptedFollowup(
 }
 
 async function steerRunningTurn(
-  deps: Pick<SessionSyscallDeps, "signals" | "steerRun">,
+  deps: Pick<SessionSyscallDeps, "steerRun" | "resolveDedupedSteer">,
   inFlight: Run[],
   request: OrchestratorInput,
   message: { text: string; dedupKey: string | undefined },
-): Promise<"steered" | "replayed" | "refused" | undefined> {
-  if (message.dedupKey && (await deps.signals.runForDedupeKey(message.dedupKey))) return "steered";
+): Promise<SteerDelivery | "mismatch" | undefined> {
+  if (message.dedupKey && deps.resolveDedupedSteer) {
+    const prior = await deps.resolveDedupedSteer(message.dedupKey, request.conversation.threadRef);
+    if (prior) return "mismatch" in prior ? "mismatch" : classifySteerResult(prior);
+  }
   const live = inFlight.find((run) => run.status === "running");
   if (
     !live ||
@@ -659,8 +680,7 @@ async function steerRunningTurn(
     request: { ...replayableRequest(request), spawned: true },
     ...(message.dedupKey ? { dedupeKey: message.dedupKey } : {}),
   });
-  if (!steered.terminal) return "steered";
-  return steered.drained && !steered.replayRunId ? "refused" : "replayed";
+  return steered.sent ? classifySteerResult(steered) : "mismatch";
 }
 
 export async function stopSessionTree(
@@ -767,7 +787,9 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           );
         if (deps.authorize && !(await deps.authorize(current, binding.request)))
           throw new Error(
-            `${binding.request.actor.id} can't currently be confirmed as a member of ${binding.scopeId}, so helpers can't run here; nothing was started or sent.`,
+            binding.request.actor.id === ambientActorId()
+              ? `an unprompted channel run can start helpers only in its own channel (${binding.scopeId} here), with an internal audience that external Slack policy allows, and this run doesn't meet that; nothing was started or sent.`
+              : `${binding.request.actor.id} can't currently be confirmed as a member of ${binding.scopeId}, so helpers can't run here; nothing was started or sent.`,
           );
         const request: OrchestratorInput = {
           ...binding.request,
@@ -1071,6 +1093,8 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                         dedupKey,
                       },
                     );
+              if (steered === "mismatch")
+                return { ok: false, message: "the requestId was already used for different work" };
               if (steered === "steered")
                 return { ok: true, sessionId: target.id, title, delivered: "steered", busy: true };
               if (steered === "replayed") return { ok: true, sessionId: target.id, title, delivered: "queued_turn" };
@@ -1186,10 +1210,20 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           const members = caller.conversation.publishMembers;
           if (caller.conversation.kind !== "dm" && !members?.length)
             throw new Error("search requires the complete principal set for a shared conversation");
+          const principals = [caller.actor, ...caller.conversation.audience, ...(members ?? [])];
+          const destination = caller.origin?.kind === "automation" ? caller.origin.destination : undefined;
+          if (
+            caller.surfaceOrigin?.audience === "external" ||
+            principals.some((p) => p.type !== "internal") ||
+            (destination !== undefined &&
+              destination.audienceScopeId !== binding.scopeId &&
+              !ownPrivateConversation(caller.actor.id, binding.scopeId, destination.audienceScopeId))
+          )
+            throw new Error("search requires an all-internal conversation");
           if (!input.query.trim()) throw new Error("search requires a query");
           return search({
             query: input.query,
-            principals: [caller.actor, ...(members ?? caller.conversation.audience)],
+            principals,
             ...(input.limit !== undefined ? { limit: input.limit } : {}),
             botActor: caller.botActor,
           });
@@ -1236,12 +1270,6 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           if (!conversations) return { ok: false, message: "sessions aren't available on this deployment." };
           const refusal = sidebarRefusal();
           if (refusal) return { ok: false, message: refusal };
-          const verb = input.fork ? "fork" : "new";
-          if (binding.liveTurn !== true)
-            return {
-              ok: false,
-              message: `${verb} needs a person attending this turn — not a cron, trigger, subagent, or other automation.`,
-            };
           if (binding.request.readOnly) return { ok: false, message: "a read-only turn cannot create sessions." };
           if (binding.request.botActor)
             return { ok: false, message: "a turn doing a Slack bot's work cannot create sessions." };

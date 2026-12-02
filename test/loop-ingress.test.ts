@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createHmac } from "node:crypto";
+import { createInsecureTestServer } from "../src/api/server.ts";
+import { testCore } from "./support/build-app.ts";
 import {
   conversationChanged,
   createLoopIngress,
@@ -15,6 +17,7 @@ import { loopIngressRoutes } from "../src/api/routes/loop-ingress.ts";
 import type { ApiCtx } from "../src/api/routes/route.ts";
 import { testAdvisoryLock, testMap } from "./support/test-database.ts";
 import { TEST_TENANT } from "./support/test-tenant.ts";
+import { personalScope } from "../src/types.ts";
 
 async function world() {
   const sources = testMap<LoopIngress>();
@@ -24,7 +27,7 @@ async function world() {
   const { loop } = await loops.create({
     owner: "alice",
     createdBy: "alice",
-    ownerScopeId: "personal:alice",
+    ownerScopeId: personalScope("alice"),
     name: "Event review",
     playbook: "Review",
     successCondition: "Reviewed",
@@ -201,7 +204,7 @@ const gmailConfig = {
   serviceAccount: "push@test.iam.gserviceaccount.com",
 };
 
-test("Gmail routes verified mailbox notifications and retains cursor across renewal", async () => {
+test("Gmail routes verified mailbox notifications over HTTP and retains cursor across renewal", async (t) => {
   const w = await world();
   let cursor: GmailCursor = { email: "alice@example.com", historyId: "10", expiresAt: Date.now() + 100_000 };
   let changes = 0;
@@ -211,31 +214,33 @@ test("Gmail routes verified mailbox notifications and retains cursor across rene
     verifyGoogle: async (auth) => auth === "Bearer trusted",
     gmailClient: {
       watch: async () => cursor,
-      changes: async () => {
-        changes++;
-        return "20";
-      },
+      changes: async () => (++changes, "20"),
     },
   });
+  const server = createInsecureTestServer(
+    { tenantFor: async () => TEST_TENANT } as never,
+    testCore({ loopIngress: ingress } as never),
+  ).listen(0);
+  t.after(() => new Promise<void>((r) => server.close(() => r())));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   const source = await ingress.create(w.loop, { kind: "gmail" });
-  const notification = (emailAddress: string, historyId: string) => ({
-    rawBody: JSON.stringify({
-      message: { data: Buffer.from(JSON.stringify({ emailAddress, historyId })).toString("base64") },
-    }),
-    headers: { authorization: "Bearer trusted" },
-  });
-  assert.equal(
-    (await ingress.receive("gmail", { ...notification("alice@example.com", "20"), headers: {} })).status,
-    401,
-  );
-  await ingress.receive("gmail", notification("other@example.com", "20"));
+  const post = (emailAddress: string, historyId: string, authorization = "Bearer trusted") =>
+    fetch(`${base}/v1/loop-ingress/gmail`, {
+      method: "POST",
+      headers: authorization ? { authorization } : {},
+      body: JSON.stringify({
+        message: { data: Buffer.from(JSON.stringify({ emailAddress, historyId })).toString("base64") },
+      }),
+    });
+  assert.equal((await post("alice@example.com", "20", "")).status, 401);
+  assert.equal((await post("other@example.com", "20")).status, 202);
   assert.equal((await w.deliveries.all()).length, 0);
-  await ingress.receive("gmail", notification("alice@example.com", "20"));
+  assert.equal((await post("alice@example.com", "20")).status, 202);
   await w.sources.merge(source.id, { nextWorkAt: 0 });
   await ingress.process(source.id);
   assert.equal(changes, 1);
   assert.equal((await w.sources.get(source.id))?.gmail?.historyId, "20");
-  await ingress.receive("gmail", notification("alice@example.com", "11"));
+  assert.equal((await post("alice@example.com", "11")).status, 202);
   await w.sources.merge(source.id, { nextWorkAt: 0 });
   await ingress.process(source.id);
   assert.equal(changes, 1);
@@ -243,6 +248,11 @@ test("Gmail routes verified mailbox notifications and retains cursor across rene
   await w.sources.merge(source.id, { nextWatchAt: 0 });
   await ingress.maintain();
   assert.equal((await w.sources.get(source.id))?.gmail?.historyId, "20");
+  const webhook = await ingress.create(w.loop, { kind: "webhook" });
+  const { headers, rawBody: body } = request("webhook", webhook.secret!, { title: "Via HTTP" });
+  assert.equal((await fetch(`${base}/v1/loop-ingress/${webhook.id}`, { method: "POST", headers, body })).status, 202);
+  await ingress.process(webhook.id);
+  assert.equal(w.fires.length, 1);
 });
 
 test("Gmail is opt in, personal-only, and never uses a company credential", async () => {
@@ -321,12 +331,13 @@ test("Gmail history pagination advances only after durable ingestion, and expire
   assert.equal((entries.at(-1) as any).sourcePayload.gmail.rfcMessageId, "<original>");
 });
 
-test("ingestion configuration rejects nonowners and unattended callers", async () => {
+test("ingestion configuration rejects nonowners and accepts its owner", async () => {
   const w = await world();
   const route = loopIngressRoutes.find((route) => "method" in route && route.method === "POST")!;
   for (const [actor, expected] of [
     ["mallory", 403],
     [null, 403],
+    ["alice", 201],
   ] as const) {
     let status = 0;
     await route.handle({
@@ -351,7 +362,7 @@ test("ingestion configuration rejects nonowners and unattended callers", async (
     } as unknown as ApiCtx);
     assert.equal(status, expected);
   }
-  assert.equal((await w.sources.all()).length, 0);
+  assert.equal((await w.sources.all()).length, 1);
 });
 
 test("new conversation input supersedes held outputs and preserves an edited draft", async () => {

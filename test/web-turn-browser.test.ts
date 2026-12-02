@@ -1,6 +1,7 @@
 import "./support/auto-fake-sprites.ts";
 import { test, after, type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { createServer } from "../src/api/server.ts";
 import type { ServerDeps } from "../src/api/deps.ts";
@@ -8,7 +9,6 @@ import type { App } from "../src/api/app-types.ts";
 import { ensureDefaultInboxLoops } from "../src/loops/inbox-loop.ts";
 import type { RunSignal } from "../src/runs/run-signal-store.ts";
 import { scopeId, type TurnRequest } from "../src/types.ts";
-import { serverDeps } from "../src/wiring.ts";
 import { buildApp, stopAtEnd } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { browserImpersonationCookie, browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
@@ -89,7 +89,7 @@ const admin = {
 
 async function serve(deps: Partial<ServerDeps> = {}, t?: TestContext): Promise<string> {
   const server = createServer(app, {
-    ...serverDeps(config, built),
+    ...built,
     ...browserSessionDeps,
     portalSession,
     admin,
@@ -211,6 +211,29 @@ test("while impersonating someone, a new message reaches the agent as a direct t
     assert.equal((await post(path, body, { cookie })).status, 403, path);
   assert.deepEqual([turns.length, signals.length], counts);
   assert.equal((await post("/api/runs/r1/signal", { kind: "abort" }, { cookie })).status, 200);
+});
+
+test("a fire-and-forget send reaches the agent only in a flagged person's own chat, new or existing", async () => {
+  const fire = { text: "hello", threadRef: `web:alice:${randomUUID()}`, fireAndForget: true };
+  assert.equal(await refused("/api/turn", fire, 403), "forbidden");
+  await built.featureFlags.setEnabled("fire_and_forget", scopeId("personal", "alice"), true, "test");
+  const first = await sentTurn(fire);
+  assert.equal(first.fireAndForget, true);
+  for (const threadRef of [`web:bob:${randomUUID()}`, "web:alice:default", `web:alice:welcome:${randomUUID()}`])
+    assert.equal(await refused("/api/turn", { ...fire, threadRef }, 403), "forbidden", threadRef);
+  assert.equal(await refused("/api/turn", { ...fire, ephemeral: true }, 403), "forbidden");
+  const session = await built.sessions.getOrCreateByThread(
+    fire.threadRef,
+    "dm",
+    scopeId("personal", "alice"),
+    undefined,
+    "web",
+    {
+      fireAndForget: true,
+    },
+  );
+  assert.equal((await sentTurn(fire)).fireAndForget, true, "an existing chat can be handed off too");
+  assert.equal((await sentTurn({ threadRef: session.threadRef })).fireAndForget, undefined);
 });
 
 test("a turn with nothing to send is refused before it reaches the agent", async () => {
@@ -427,19 +450,13 @@ test("inbox turns, steers and approvals need the inbox feature flag", async () =
   });
 });
 
-test("inbox chat fails closed when the flag service is missing or the inbox cannot be read", async (t) => {
-  const unflagged = await serve({ featureFlags: undefined }, t);
+test("inbox chat fails closed when the inbox cannot be read", async (t) => {
   const unreadable = await serve({ loops: undefined }, t);
   await withInbox(["alice"], async () => {
-    for (const [at, status] of [
-      [unflagged, 403],
-      [unreadable, 500],
-    ] as const) {
-      const count = turns.length;
-      const response = await post("/api/turn", { text: "Summarize", threadRef: "web:alice:inbox" }, { at });
-      assert.equal(response.status, status);
-      assert.equal(turns.length, count);
-    }
+    const count = turns.length;
+    const response = await post("/api/turn", { text: "Summarize", threadRef: "web:alice:inbox" }, { at: unreadable });
+    assert.equal(response.status, 500);
+    assert.equal(turns.length, count);
   });
 });
 

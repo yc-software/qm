@@ -7,11 +7,12 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join, dirname, resolve, relative, isAbsolute } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { Grant, Permission, ScopeId } from "../types.ts";
-import { isManageableCreationScope, parseScopeId, scopeId } from "../types.ts";
+import { isManageableCreationScope, parseScopeId, scopeId, personalScope } from "../types.ts";
 import type { AclStore } from "../acl/acl-store.ts";
 import { deployRef, encodeRef } from "../acl/resource-ref.ts";
 import { bytes, normalizeRelPath } from "./deploy-fs.ts";
 import { samePerson } from "../directory/person.ts";
+import type { ProjectIcon } from "../projects/project-store.ts";
 import { asOrgAdmin, personOrOwningBot, type CapabilityClaims } from "../auth/capability-token.ts";
 import { CONNECTOR_HOSTS } from "../connectors/oauth.ts";
 import { recordAuditInBinding, type AuditEvent, type AuditLog } from "../audit/audit-log.ts";
@@ -31,6 +32,7 @@ import type { LeaderLease } from "../persistence/leader-lease.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { createKeyedQueue } from "../util/async.ts";
 import { errMessage, reportFailure, swallow } from "../util/errors.ts";
+import { pgTextSafe } from "../util/text.ts";
 import { uuidSchema } from "../util/ids.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { assertAppLabelFits } from "../tenants/settings.ts";
@@ -57,6 +59,9 @@ export interface DeployInput extends RedeployInput {
   createdBy: string;
   createdInScope?: ScopeId;
   name?: string;
+  thumbnail?: string;
+  seed?: string;
+  seedHash?: string;
 }
 
 export type Reach =
@@ -102,12 +107,15 @@ export interface DeployOrUpdateInput {
   createdInScope?: ScopeId;
   alwaysOn?: boolean;
   embedAncestors?: string[];
+  thumbnail?: string;
 }
 
 export interface AppActor {
   createdBy: string;
   botActor?: boolean;
 }
+
+export type SigningAppActor = AppActor & { signOff: (summary: string) => Promise<boolean> };
 
 export interface ReachOptions {
   bypassAcl?: boolean;
@@ -118,6 +126,8 @@ export interface DeployService {
   deploy(input: DeployInput): Promise<PublishedApp>;
   redeploy(id: string, input: RedeployInput): Promise<PublishedAppWithLiveEdit>;
   getApp(idOrName: string): Promise<PublishedApp | null>;
+  seededApp(createdBy: string, seed: string): Promise<PublishedApp | null>;
+  setAppSeedHash(id: string, seedHash: string): Promise<void>;
   appUrl?(d: PublishedApp): string | undefined;
   listApps(): Promise<PublishedApp[]>;
   rollbackApp(id: string, version: number, options?: { alwaysOn?: boolean; actor?: string }): Promise<void>;
@@ -125,14 +135,13 @@ export interface DeployService {
   restoreApp(id: string, actorId?: string): Promise<PublishedApp>;
   renameApp(id: string, name: string): Promise<PublishedApp>;
   setAppDisplayName(id: string, displayName: string): Promise<PublishedApp>;
+  setAppIcon(id: string, icon: ProjectIcon | null, actorId?: string): Promise<PublishedApp>;
   setAppAlwaysOn(id: string, alwaysOn: boolean): Promise<PublishedApp>;
   setAppEmbedAncestors(id: string, embedAncestors: string[]): Promise<PublishedApp>;
-  setAppPublic(
-    idOrName: string,
-    isPublic: boolean,
-    actor: AppActor & { personAtKeyboard: boolean },
-  ): Promise<PublishedApp>;
-  setAppConnectors(idOrName: string, connectors: string[], actor: { createdBy: string }): Promise<PublishedApp>;
+  setAppThumbnail(id: string, thumbnail: string, actor: string): Promise<PublishedApp>;
+  appThumbnail(id: string): Promise<string | null>;
+  setAppPublic(idOrName: string, isPublic: boolean, actor: SigningAppActor): Promise<PublishedApp>;
+  setAppConnectors(idOrName: string, connectors: string[], actor: SigningAppActor): Promise<PublishedApp>;
 
   maintainApps(): Promise<number>;
   publishDueLiveEdits(): Promise<number>;
@@ -190,12 +199,7 @@ const PUBLIC_LINKS_UNAVAILABLE =
   "This instance serves apps at /d/<app>/ on its own domain, which always requires sign-in, so a public link would still ask visitors to sign in. Public links need an apps domain: set DEPLOY_APPS_DOMAIN to a domain with a wildcard DNS record routed to the portal, and AWS_DEPLOY_GATE_SECRET.";
 
 export type DeployAccessErrorCode =
-  | "not_found"
-  | "forbidden"
-  | "external_sharing_disabled"
-  | "public_links_unavailable"
-  | "unknown_connector"
-  | "human_consent_required";
+  "not_found" | "forbidden" | "external_sharing_disabled" | "public_links_unavailable" | "unknown_connector";
 
 export class DeployAccessError extends Error {
   readonly code: DeployAccessErrorCode;
@@ -256,6 +260,16 @@ const DISPLAY_NAME_MAX = 60;
 function validateDisplayName(displayName: string): void {
   if (/[\u0000-\u001f\u007f]/.test(displayName)) throw new Error("invalid display name: no control characters");
   if (displayName.length > DISPLAY_NAME_MAX) throw new Error(`display name too long (max ${DISPLAY_NAME_MAX} chars)`);
+}
+
+export const THUMBNAIL_MAX_BYTES = 32 * 1024;
+function validateThumbnail(thumbnail: string): void {
+  if (!pgTextSafe(thumbnail).trim()) throw new Error("thumbnail must be a non-empty HTML document");
+  const size = Buffer.byteLength(thumbnail);
+  if (size > THUMBNAIL_MAX_BYTES)
+    throw new Error(
+      `thumbnail is ${size} bytes; THUMBNAIL_MAX_BYTES allows ${THUMBNAIL_MAX_BYTES}, because the Apps page loads one for every card in view`,
+    );
 }
 
 export function appEntrypoint(d: PublishedApp | null): string | undefined {
@@ -474,11 +488,11 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
 
   async function canWriteScope(callerId: string, scope: ScopeId, actingScopeId?: ScopeId): Promise<boolean> {
     if (deps.canWriteScope) return deps.canWriteScope(callerId, scope);
-    return scope === `personal:${callerId}` || scope === actingScopeId;
+    return scope === personalScope(callerId) || scope === actingScopeId;
   }
 
   async function managesHome(d: PublishedApp, callerId: string, actingScopeId?: ScopeId): Promise<boolean> {
-    if (d.ownerScopeId === `personal:${callerId}`) return true;
+    if (d.ownerScopeId === personalScope(callerId)) return true;
     if (deps.managesArtifactHome && (await deps.managesArtifactHome(d.ownerScopeId, d.createdBy, callerId)))
       return true;
     if (
@@ -513,6 +527,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         validateName(input.name);
         if (await deps.deployStore.getByName(input.name)) throw new Error(`app name taken: ${input.name}`);
       }
+      if (input.thumbnail !== undefined) validateThumbnail(input.thumbnail);
       const id = randomUUID();
       if (input.name === undefined) assertAppLabelFits(id);
       assertAppSize(fileSizes(input.files), deps.provider.profile.maxAppBytes);
@@ -540,7 +555,10 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         ...(input.createdInScope !== undefined ? { createdInScope: input.createdInScope } : {}),
         ...(env ? { env } : {}),
         ...(input.alwaysOn !== undefined ? { alwaysOn: input.alwaysOn } : {}),
+        ...(input.seed ? { seed: input.seed } : {}),
+        ...(input.seedHash ? { seedHash: input.seedHash } : {}),
       });
+      if (input.thumbnail !== undefined) await this.setAppThumbnail(d.id, input.thumbnail, input.createdBy);
       const endpoint = await applyVersion(d.id, d.versions[0]!);
       await markVersionRunning(d.id, d.versions[0]!.version, endpoint);
       recordAudit({
@@ -597,6 +615,8 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     },
 
     getApp,
+    seededApp: (createdBy, seed) => deps.deployStore.findSeeded(createdBy, seed),
+    setAppSeedHash: (id, seedHash) => deps.deployStore.setSeedHash(id, seedHash),
 
     listApps() {
       return deps.deployStore.list();
@@ -704,6 +724,20 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       });
     },
 
+    async setAppIcon(id, icon, actorId) {
+      await deps.deployStore.setIcon(id, icon ?? undefined);
+      const d = await deps.deployStore.get(id);
+      if (!d) throw new Error(`unknown app: ${id}`);
+      recordAudit({
+        at: Date.now(),
+        principalId: actorId ?? d.createdBy,
+        action: "deploy_icon",
+        resource: id,
+        scopeLabel: d.ownerScopeId,
+      });
+      return d;
+    },
+
     async setAppAlwaysOn(id, alwaysOn) {
       return withDeployLock(id, async () => {
         const d = await deps.deployStore.get(id);
@@ -739,6 +773,25 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       });
     },
 
+    appThumbnail: (id) => deps.deployStore.thumbnailOf(id),
+
+    async setAppThumbnail(id, thumbnail, actor) {
+      validateThumbnail(thumbnail);
+      return withDeployLock(id, async () => {
+        const d = await deps.deployStore.get(id);
+        if (!d) throw new Error(`unknown app: ${id}`);
+        await deps.deployStore.setThumbnail(id, thumbnail, Date.now());
+        recordAudit({
+          at: Date.now(),
+          principalId: actor,
+          action: "deploy_thumbnail",
+          resource: id,
+          scopeLabel: d.ownerScopeId,
+        });
+        return (await deps.deployStore.get(id))!;
+      });
+    },
+
     async setAppConnectors(idOrName, connectors, actor) {
       const d = (await deps.deployStore.get(idOrName)) ?? (await deps.deployStore.getByName(idOrName));
       if (!d) throw new DeployAccessError("not_found", `no such app: ${idOrName}`);
@@ -758,6 +811,8 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
           "forbidden",
           "an app outside its publisher's own library cannot borrow connectors; move it back there first",
         );
+      const lend = `Lend app ${d.name ?? d.id} your connected apps: ${hosts.join(", ")}`;
+      if (hosts.length && !(await actor.signOff(lend))) return d;
       await deps.deployStore.setConnectors(d.id, hosts.length ? hosts : undefined);
       recordAudit({
         at: Date.now(),
@@ -774,11 +829,6 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       const d = (await deps.deployStore.get(idOrName)) ?? (await deps.deployStore.getByName(idOrName));
       if (!d) throw new DeployAccessError("not_found", `no such app: ${idOrName}`);
       await this.assertAppOwner(d, actor);
-      if (!actor.personAtKeyboard)
-        throw new DeployAccessError(
-          "human_consent_required",
-          `Only the person can change who can open "${d.name ?? d.id}" by link. Ask them to do it themselves.`,
-        );
       if (isPublic && !(await externalSharingAllowed(d.ownerScopeId)))
         throw new DeployAccessError("external_sharing_disabled", EXTERNAL_APP_SHARING_OFF);
       if (isPublic && deps.publicLinksAvailable === false)
@@ -788,6 +838,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
           "forbidden",
           "an app that borrows connectors cannot be public; withdraw them first",
         );
+      if (isPublic && !(await actor.signOff(`Make app ${d.name ?? d.id} public`))) return d;
       await deps.deployStore.setPublic(d.id, isPublic);
       recordAudit({
         at: Date.now(),
@@ -950,6 +1001,11 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       const caller = { actorId: createdBy, botActor: input.botActor };
       if (input.embedAncestors !== undefined && !parseEmbedAncestors(input.embedAncestors))
         throw new Error(`embedAncestors must be an ${EMBED_ANCESTORS_HINT}`);
+      if (input.thumbnail !== undefined) validateThumbnail(input.thumbnail);
+      const applyAppSettings = async (id: string): Promise<void> => {
+        if (input.embedAncestors !== undefined) await this.setAppEmbedAncestors(id, input.embedAncestors);
+        if (input.thumbnail !== undefined) await this.setAppThumbnail(id, input.thumbnail, createdBy);
+      };
 
       if (input.renameFrom !== undefined) {
         if (input.name === undefined) throw new Error("rename requires a target name");
@@ -968,6 +1024,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
           resource: existing.id,
           scopeLabel: existing.ownerScopeId,
         });
+        await applyAppSettings(existing.id);
         let liveEdit: LiveEditSaved | undefined;
         if (input.files?.length) {
           const entrypoint = requiredEntrypoint(input.entrypoint, existing);
@@ -981,7 +1038,6 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
             ...(input.stampEnv ? { stampEnv: input.stampEnv } : {}),
           }));
         } else if (input.alwaysOn !== undefined) await this.setAppAlwaysOn(existing.id, input.alwaysOn);
-        if (input.embedAncestors !== undefined) await this.setAppEmbedAncestors(existing.id, input.embedAncestors);
         return { ...(await deps.deployStore.get(existing.id))!, ...(liveEdit ? { liveEdit } : {}) };
       }
 
@@ -991,11 +1047,11 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         if (!existing) throw new Error(`no app named: ${input.name}`);
         if (!(await canManage(existing, caller, input.createdInScope)))
           throw new Error(`not authorized to manage app: ${input.name}`);
+        await applyAppSettings(existing.id);
         await this.rollbackApp(existing.id, input.rollbackTo, {
           actor: createdBy,
           ...(input.alwaysOn !== undefined ? { alwaysOn: input.alwaysOn } : {}),
         });
-        if (input.embedAncestors !== undefined) await this.setAppEmbedAncestors(existing.id, input.embedAncestors);
         return (await deps.deployStore.get(existing.id))!;
       }
 
@@ -1008,6 +1064,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         if (!(await personOrOwningBot(caller, async () => samePerson(existing.createdBy, caller.actorId))))
           throw new Error(`not authorized to manage app: ${input.name}`);
         const entrypoint = requiredEntrypoint(input.entrypoint, existing);
+        await applyAppSettings(existing.id);
         const { liveEdit } = await this.redeploy(existing.id, {
           actor: createdBy,
           entrypoint,
@@ -1017,7 +1074,6 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
           ...(input.env ? { env: input.env } : {}),
           ...(input.stampEnv ? { stampEnv: input.stampEnv } : {}),
         });
-        if (input.embedAncestors !== undefined) await this.setAppEmbedAncestors(existing.id, input.embedAncestors);
         return { ...(await deps.deployStore.get(existing.id))!, ...(liveEdit ? { liveEdit } : {}) };
       }
       const d = await this.deploy({
@@ -1031,6 +1087,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         ...(input.env ? { env: input.env } : {}),
         ...(input.stampEnv ? { stampEnv: input.stampEnv } : {}),
         ...(input.alwaysOn !== undefined ? { alwaysOn: input.alwaysOn } : {}),
+        ...(input.thumbnail !== undefined ? { thumbnail: input.thumbnail } : {}),
       });
       if (input.embedAncestors !== undefined) await this.setAppEmbedAncestors(d.id, input.embedAncestors);
       return (await deps.deployStore.get(d.id))!;

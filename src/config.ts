@@ -1,3 +1,4 @@
+import type { VaultSettings } from "./credentials/vault-secret-store.ts";
 import { isClaudeSubscriptionToken } from "./model/claude-subscription.ts";
 import { isDnsLabel } from "../plugins/chassis/src/dns-label.ts";
 import {
@@ -24,8 +25,10 @@ import {
 import { join, resolve } from "node:path";
 import {
   parseMemoryCaptureMode,
+  parseMemoryCardMode,
   parseMemoryRecallMode,
   type MemoryCaptureMode,
+  type MemoryCardMode,
   type MemoryRecallMode,
 } from "./memory/policy.ts";
 import { parseMemoryStrategyKind, type MemoryStrategyKind } from "./memory/strategy.ts";
@@ -67,6 +70,7 @@ export interface Config extends SandboxSettings, DeploySettings {
   databaseCaCert?: string;
   databaseCaCertFile?: string;
   databasePoolUrl?: string;
+  databasePoolProcesses?: number;
   databasePoolCaCert?: string;
   securityPosture: SecurityPosture;
   sharingPosture: SharingPosture;
@@ -120,7 +124,8 @@ export interface Config extends SandboxSettings, DeploySettings {
   requireSignedPortalIdentity?: boolean;
   connectorSecretKey?: string;
   slackEventsPort?: number;
-  genericChat?: { url: string; secret: string; label?: string; mark?: string };
+  genericChat?: { url: string; secret: string; issuer: string; label?: string; mark?: string };
+  apns?: { keyId: string; teamId: string; privateKey: string };
   secretsBackend: "env" | "aws";
   secretsPrefix: string;
   apiBaseUrl?: string;
@@ -139,6 +144,7 @@ export interface Config extends SandboxSettings, DeploySettings {
   transferStore: "local" | "s3";
   s3Bucket?: string;
   s3Region?: string;
+  vault?: VaultSettings;
   s3Endpoint?: string;
   s3Prefix?: string;
   deployIdleTtlMs?: number;
@@ -149,6 +155,7 @@ export interface Config extends SandboxSettings, DeploySettings {
   cronFireConcurrency: number;
   memoryRecall: MemoryRecallMode;
   memoryCapture: MemoryCaptureMode;
+  memoryCard: MemoryCardMode;
   memoryStrategy: MemoryStrategyKind;
   memoryProviderConfig?: MemoryProviderConfig;
   memoryCaptureQuietMs: number;
@@ -387,6 +394,48 @@ function modelProviderEnvStrict(env: NodeJS.ProcessEnv): ModelProvider | undefin
   return declared;
 }
 
+const KUBERNETES_SERVICE_ACCOUNT_TOKEN = "/var/run/secrets/kubernetes.io/serviceaccount/token";
+
+function stripTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value[end - 1] === "/") end--;
+  return value.slice(0, end);
+}
+
+function vaultEnv(env: NodeJS.ProcessEnv): Pick<Config, "vault"> {
+  if (!env.VAULT_ADDR) return {};
+  const method = env.VAULT_AUTH_METHOD || "token";
+  const base = {
+    addr: stripTrailingSlashes(env.VAULT_ADDR),
+    kvMount: env.VAULT_KV_MOUNT || "secret",
+    ...(env.VAULT_NAMESPACE ? { namespace: env.VAULT_NAMESPACE } : {}),
+  };
+  if (method === "token") {
+    if (!env.VAULT_TOKEN && !env.VAULT_TOKEN_FILE) {
+      throw new Error("VAULT_AUTH_METHOD=token needs VAULT_TOKEN or VAULT_TOKEN_FILE");
+    }
+    return {
+      vault: {
+        ...base,
+        auth: {
+          method,
+          ...(env.VAULT_TOKEN ? { token: env.VAULT_TOKEN } : {}),
+          ...(env.VAULT_TOKEN_FILE ? { tokenFile: env.VAULT_TOKEN_FILE } : {}),
+        },
+      },
+    };
+  }
+  if (method !== "kubernetes" && method !== "jwt") {
+    throw new Error(`VAULT_AUTH_METHOD=${JSON.stringify(method)} is not recognized — use token, kubernetes or jwt`);
+  }
+  if (!env.VAULT_AUTH_ROLE) throw new Error(`VAULT_AUTH_METHOD=${method} needs VAULT_AUTH_ROLE`);
+  const jwtFile = env.VAULT_AUTH_JWT_FILE || (method === "kubernetes" ? KUBERNETES_SERVICE_ACCOUNT_TOKEN : undefined);
+  if (!jwtFile) throw new Error("VAULT_AUTH_METHOD=jwt needs VAULT_AUTH_JWT_FILE");
+  return {
+    vault: { ...base, auth: { method, mount: env.VAULT_AUTH_MOUNT || method, role: env.VAULT_AUTH_ROLE, jwtFile } },
+  };
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const s3Endpoint = env.AWS_ENDPOINT_URL_S3?.trim();
   if (s3Endpoint) {
@@ -513,8 +562,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   );
   const slackEventsPort =
     env.SLACK_EVENTS_MODE?.trim() === "http" ? numEnvStrict("SLACK_EVENTS_PORT", env.SLACK_EVENTS_PORT) : undefined;
-  if (Boolean(env.GENERIC_CHAT_URL?.trim()) !== Boolean(env.GENERIC_CHAT_SECRET?.trim()))
-    throw new Error("GENERIC_CHAT_URL and GENERIC_CHAT_SECRET must be set together");
+  const genericChatSet = [env.GENERIC_CHAT_URL, env.GENERIC_CHAT_SECRET, env.GENERIC_CHAT_ISSUER].map(
+    (v) => !!v?.trim(),
+  );
+  if (new Set(genericChatSet).size > 1)
+    throw new Error("GENERIC_CHAT_URL, GENERIC_CHAT_SECRET and GENERIC_CHAT_ISSUER must be set together");
+  const [apnsKeyId, apnsTeamId, apnsPrivateKey] = [env.APNS_KEY_ID, env.APNS_TEAM_ID, env.APNS_PRIVATE_KEY].map((v) =>
+    v?.trim(),
+  );
+  if (new Set([apnsKeyId, apnsTeamId, apnsPrivateKey].map(Boolean)).size > 1)
+    throw new Error("APNS_KEY_ID, APNS_TEAM_ID and APNS_PRIVATE_KEY must be set together");
   const genericChatMark = env.GENERIC_CHAT_MARK?.trim();
   if (genericChatMark && !isSvgPathData(genericChatMark))
     throw new Error(`GENERIC_CHAT_MARK must be SVG path data of at most ${SVG_PATH_MAX} characters`);
@@ -539,6 +596,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     orgId: env.ORG_ID ?? DEFAULT_ORG_ID,
     ...(env.DATABASE_URL ? { databaseUrl: env.DATABASE_URL } : {}),
     ...(env.DATABASE_POOL_URL ? { databasePoolUrl: env.DATABASE_POOL_URL } : {}),
+    ...optNum(env, "DATABASE_POOL_PROCESSES", "databasePoolProcesses"),
     ...(env.DATABASE_POOL_CA_CERT ? { databasePoolCaCert: env.DATABASE_POOL_CA_CERT } : {}),
     ...(env.DATABASE_CA_CERT ? { databaseCaCert: env.DATABASE_CA_CERT } : {}),
     ...(env.DATABASE_CA_CERT_FILE ? { databaseCaCertFile: env.DATABASE_CA_CERT_FILE } : {}),
@@ -640,15 +698,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     requireSignedPortalIdentity: env.REQUIRE_SIGNED_PORTAL_IDENTITY === "1",
     ...(env.CONNECTOR_SECRET_KEY ? { connectorSecretKey: env.CONNECTOR_SECRET_KEY } : {}),
     ...(slackEventsPort !== undefined ? { slackEventsPort } : {}),
-    ...(env.GENERIC_CHAT_URL?.trim() && env.GENERIC_CHAT_SECRET?.trim()
+    ...(env.GENERIC_CHAT_URL?.trim() && env.GENERIC_CHAT_SECRET?.trim() && env.GENERIC_CHAT_ISSUER?.trim()
       ? {
           genericChat: {
             url: env.GENERIC_CHAT_URL.trim(),
             secret: env.GENERIC_CHAT_SECRET.trim(),
+            issuer: env.GENERIC_CHAT_ISSUER.trim(),
             ...(env.GENERIC_CHAT_LABEL?.trim() ? { label: env.GENERIC_CHAT_LABEL.trim() } : {}),
             ...(genericChatMark ? { mark: genericChatMark } : {}),
           },
         }
+      : {}),
+    ...(apnsKeyId && apnsTeamId && apnsPrivateKey
+      ? { apns: { keyId: apnsKeyId, teamId: apnsTeamId, privateKey: apnsPrivateKey } }
       : {}),
     secretsBackend: secretsBackendEnvStrict(env.SECRETS_BACKEND, env.SECRETS_PREFIX ?? ""),
     secretsPrefix: env.SECRETS_PREFIX ?? "",
@@ -674,6 +736,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ...(env.DEPLOYMENT_LAYER ? { deploymentLayerDir: resolve(env.DEPLOYMENT_LAYER) } : {}),
     memoryRecall: parseMemoryRecallMode(env.MEMORY_RECALL),
     memoryCapture: parseMemoryCaptureMode(env.MEMORY_CAPTURE),
+    memoryCard: parseMemoryCardMode(env.MEMORY_CARD),
     memoryStrategy: parseMemoryStrategyKind(env.MEMORY_STRATEGY),
     ...(memoryProviderConfig ? { memoryProviderConfig } : {}),
     privateNetworkAllowedOrigins,
@@ -683,6 +746,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     snapshotStore: env.SNAPSHOT_STORE === "s3" ? "s3" : "local",
     transferStore: env.TRANSFER_STORE === "s3" ? "s3" : "local",
     ...(env.S3_BUCKET ? { s3Bucket: env.S3_BUCKET } : {}),
+    ...vaultEnv(env),
     ...(env.S3_REGION ? { s3Region: env.S3_REGION } : {}),
     ...(s3Endpoint ? { s3Endpoint } : {}),
     ...(env.S3_PREFIX ? { s3Prefix: env.S3_PREFIX } : {}),

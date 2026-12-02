@@ -2,10 +2,15 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createPgPool, type Rows } from "../persistence/pg-pool.ts";
 import { jsonbStringify, pgTextSafe } from "../util/text.ts";
 import { subscribePostgresChannel } from "../persistence/postgres-listener.ts";
-import type { RunSignal, RunSignalKind, RunSignalStore } from "./run-signal-store.ts";
+import type {
+  RunSignal,
+  RunSignalKind,
+  RunSignalStore,
+  SignalOutcome,
+  SignalReplayOutcome,
+} from "./run-signal-store.ts";
 import { spokenByPerson } from "../core/turn-origin.ts";
-import { tenantTables } from "../tenants/migrations.ts";
-import { claimFunction, claimRows, servingTenant } from "../tenants/claim.ts";
+import { claimRows } from "../tenants/claim.ts";
 
 const CHANNEL = "run_signals";
 
@@ -23,63 +28,7 @@ function toSignals(rows: Rows): RunSignal[] {
 }
 
 export function createPostgresRunSignalStore(connectionString: string): RunSignalStore {
-  const pg = createPgPool(connectionString, [
-    {
-      id: "runs/signals/0001",
-      statements: [
-        `CREATE TABLE IF NOT EXISTS run_signals(
-        id BIGSERIAL PRIMARY KEY,
-        run_id TEXT NOT NULL,
-        kind TEXT NOT NULL,
-        text TEXT,
-        payload JSONB,
-        created_at BIGINT NOT NULL,
-        consumed_at BIGINT
-      )`,
-        `ALTER TABLE run_signals ADD COLUMN IF NOT EXISTS payload JSONB`,
-        `CREATE INDEX IF NOT EXISTS idx_run_signals_pending ON run_signals(run_id) WHERE consumed_at IS NULL`,
-      ],
-    },
-    {
-      id: "runs/signals/0002",
-      statements: [
-        `ALTER TABLE run_signals ADD COLUMN IF NOT EXISTS dedupe_key TEXT`,
-        `CREATE UNIQUE INDEX IF NOT EXISTS run_signals_by_dedupe_key ON run_signals(dedupe_key) WHERE dedupe_key IS NOT NULL`,
-      ],
-    },
-    ...tenantTables("runs/signals/0003-tenants", [
-      {
-        table: "run_signals",
-        primaryKey: "id",
-        unique: [{ name: "run_signals_by_dedupe_key", columns: "dedupe_key", where: "dedupe_key IS NOT NULL" }],
-      },
-    ]),
-    {
-      id: "runs/signals/0004-claims",
-      statements: [
-        claimFunction(
-          "claim_signaled_runs",
-          "",
-          "SELECT DISTINCT tenant_id, run_id FROM run_signals WHERE consumed_at IS NULL ORDER BY tenant_id, run_id",
-        ),
-        claimFunction(
-          "claim_pruned_signals",
-          "before bigint",
-          "DELETE FROM run_signals WHERE consumed_at IS NOT NULL AND consumed_at < $1 RETURNING tenant_id, id::text",
-        ),
-      ],
-    },
-    {
-      id: "runs/signals/0005-serving-claim-signaled",
-      statements: [
-        claimFunction(
-          "claim_signaled_runs",
-          "",
-          `SELECT DISTINCT tenant_id, run_id FROM run_signals WHERE consumed_at IS NULL${servingTenant("tenant_id")} ORDER BY tenant_id, run_id`,
-        ),
-      ],
-    },
-  ]);
+  const pg = createPgPool(connectionString);
   const q = pg.query;
 
   const listeners = new Map<string, Set<() => void>>();
@@ -112,7 +61,7 @@ export function createPostgresRunSignalStore(connectionString: string): RunSigna
            ON CONFLICT (tenant_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
            RETURNING id
          )
-         SELECT pg_notify('${CHANNEL}', $1) FROM ins`,
+         SELECT id, pg_notify('${CHANNEL}', $1) FROM ins`,
         [
           runId,
           signal.kind,
@@ -122,7 +71,7 @@ export function createPostgresRunSignalStore(connectionString: string): RunSigna
           signal.dedupeKey ?? null,
         ],
       );
-      return rows.length > 0;
+      return rows[0] ? String(rows[0].id) : undefined;
     },
 
     async runForDedupeKey(dedupeKey) {
@@ -150,21 +99,31 @@ export function createPostgresRunSignalStore(connectionString: string): RunSigna
       );
       return rows.map((row) => ({ id: String(row.id), signal: toSignals([row])[0]! }));
     },
-    async acknowledge(runId, id) {
-      await q("UPDATE run_signals SET consumed_at=$3 WHERE run_id=$1 AND id=$2 AND consumed_at IS NULL", [
-        runId,
-        id,
-        Date.now(),
-      ]);
-    },
-    async takePending(runId) {
-      const { rows } = await q(
-        `UPDATE run_signals SET consumed_at=$2
-         WHERE run_id=$1 AND consumed_at IS NULL
-         RETURNING id, kind, text, payload`,
-        [runId, Date.now()],
+    async acknowledge(runId, id, replayOutcome) {
+      await q(
+        "UPDATE run_signals SET consumed_at=$3, replay_outcome=COALESCE($4::jsonb, replay_outcome) WHERE run_id=$1 AND id=$2 AND consumed_at IS NULL",
+        [runId, id, Date.now(), replayOutcome ? jsonbStringify(replayOutcome) : null],
       );
-      return toSignals(rows);
+    },
+
+    async outcome(runId, ref): Promise<SignalOutcome | undefined> {
+      const { rows } = await q(
+        "id" in ref
+          ? "SELECT id, consumed_at, replay_outcome, payload->'request'->'conversation'->>'threadRef' AS thread_ref FROM run_signals WHERE run_id=$1 AND id=$2"
+          : "SELECT id, consumed_at, replay_outcome, payload->'request'->'conversation'->>'threadRef' AS thread_ref FROM run_signals WHERE run_id=$1 AND dedupe_key=$2",
+        [runId, "id" in ref ? ref.id : ref.dedupeKey],
+      );
+      const row = rows[0];
+      if (!row) return undefined;
+      const id = String(row.id);
+      const threadRef = typeof row.thread_ref === "string" && row.thread_ref ? { threadRef: row.thread_ref } : {};
+      if (row.consumed_at == null) return { id, status: "pending", ...threadRef };
+      if (row.replay_outcome == null) return { id, status: "consumed", ...threadRef };
+      const stored = row.replay_outcome as SignalReplayOutcome;
+      if (stored.kind === "replayed")
+        return { id, status: "replayed", ...(stored.runId ? { runId: stored.runId } : {}), ...threadRef };
+      if (stored.kind === "result") return { id, status: "result", result: stored.result, ...threadRef };
+      return { id, status: "dropped", ...threadRef };
     },
 
     pendingRuns: () => claimRows(pg, "claim_signaled_runs"),

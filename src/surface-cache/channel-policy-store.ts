@@ -1,56 +1,67 @@
 import { orgId as configOrgId } from "../config.ts";
 import { createPgPool } from "../persistence/pg-pool.ts";
-import { tenantTables } from "../tenants/migrations.ts";
 
-export const BOT_MODES = ["ignore", "rollup", "action", "user"] as const;
-export const DEFAULT_ROLLUP_HOURS = 24;
-export type BotPolicy = { mode: (typeof BOT_MODES)[number]; rollupHours?: number };
+import type { CachedMessage } from "./types.ts";
 
-const MAX_LEDGER_BOTS = 200;
+export type TriggerBot = { name?: string };
 
-export function parseBotLedger(input: unknown): { bots: Record<string, BotPolicy> } | { error: string } {
+const BOT_ID = /^\S+$/;
+
+export function parseTriggerBots(input: unknown): { bots: Record<string, TriggerBot> } | { error: string } {
   if (typeof input !== "object" || input === null || Array.isArray(input))
-    return { error: "bots must be an object keyed by bot author name" };
-  const entries = Object.entries(input as Record<string, unknown>);
-  if (entries.length > MAX_LEDGER_BOTS) return { error: `bot ledger is capped at ${MAX_LEDGER_BOTS} entries` };
-  const bots: Record<string, BotPolicy> = Object.create(null);
-  const seen = new Set<string>();
-  for (const [name, v] of entries) {
-    const key = name.trim();
-    if (!key) return { error: "bot name must be non-empty" };
-    if (seen.has(key.toLowerCase())) return { error: `duplicate bot "${key}" — names match case-insensitively` };
-    seen.add(key.toLowerCase());
-    const pv = (v ?? {}) as { mode?: unknown; rollupHours?: unknown };
-    if (!BOT_MODES.includes(pv.mode as (typeof BOT_MODES)[number])) {
-      return { error: `bot "${key}": mode must be one of ${BOT_MODES.join(" | ")}` };
-    }
-    if (
-      pv.rollupHours !== undefined &&
-      (typeof pv.rollupHours !== "number" || !Number.isFinite(pv.rollupHours) || pv.rollupHours <= 0)
-    ) {
-      return { error: `bot "${key}": rollupHours must be a positive number` };
-    }
-    bots[key] = {
-      mode: pv.mode as BotPolicy["mode"],
-      ...(pv.mode === "rollup" && pv.rollupHours !== undefined ? { rollupHours: pv.rollupHours as number } : {}),
-    };
+    return { error: "bots must be an object keyed by bot ID" };
+  const bots: Record<string, TriggerBot> = Object.create(null);
+  for (const [key, v] of Object.entries(input as Record<string, unknown>)) {
+    const id = key.trim();
+    if (!BOT_ID.test(id))
+      return {
+        error: `bot "${id}": keys are bot IDs (like B0123456789), not names; guidance read lists bots seen here`,
+      };
+    const name = (v as { name?: unknown } | null)?.name;
+    if (name !== undefined && typeof name !== "string") return { error: `bot "${id}": name must be a string` };
+    bots[id] = name?.trim() ? { name: name.trim() } : {};
   }
   return { bots: { ...bots } };
+}
+
+export function isTriggerBot(
+  bots: Record<string, TriggerBot> | undefined,
+  m: Pick<CachedMessage, "bot" | "botId" | "authorId">,
+): boolean {
+  if (!m.bot || !bots) return false;
+  return Boolean((m.botId && Object.hasOwn(bots, m.botId)) || (m.authorId && Object.hasOwn(bots, m.authorId)));
+}
+
+export function otherBots(
+  seen: ReadonlyArray<{ id: string; name?: string }>,
+  triggers: Record<string, TriggerBot> | undefined,
+): Array<{ id: string; name?: string }> {
+  return seen.filter((b) => !Object.hasOwn(triggers ?? {}, b.id));
 }
 
 export interface ChannelPolicy {
   container: string;
   orders: string;
-  bots: Record<string, BotPolicy>;
+  bots: Record<string, TriggerBot>;
   ambientEnabled?: boolean;
   setBy?: string;
   updatedAt: number;
 }
 
+export function policyView(p: ChannelPolicy | null | undefined, seen: ReadonlyArray<{ id: string; name?: string }>) {
+  return {
+    orders: p?.orders ?? "",
+    bots: p?.bots ?? {},
+    otherBots: otherBots(seen, p?.bots),
+    ambientEnabled: p?.ambientEnabled ?? null,
+    updatedAt: p?.updatedAt ?? 0,
+  };
+}
+
 interface ChannelPolicyRevision {
   container: string;
   orders: string;
-  bots?: Record<string, BotPolicy>;
+  bots?: Record<string, TriggerBot>;
   ambientEnabled?: boolean;
   setBy?: string;
   sessionId?: string;
@@ -64,7 +75,7 @@ export interface ChannelPolicyStore {
     orders: string | undefined,
     opts?: {
       setBy?: string;
-      bots?: Record<string, BotPolicy>;
+      bots?: Record<string, TriggerBot>;
       sessionId?: string;
       ambientEnabled?: boolean | null;
       expectedOrders?: string;
@@ -79,41 +90,11 @@ const HISTORY_DEFAULT_LIMIT = 50;
 
 export function createPostgresChannelPolicyStore(connectionString: string): ChannelPolicyStore {
   const orgId = configOrgId();
-  const { q, close } = createPgPool(connectionString, [
-    {
-      id: "surface-cache/channel-policy/0001",
-      statements: [
-        `CREATE TABLE IF NOT EXISTS channel_policy(
-        org_id TEXT NOT NULL, container TEXT NOT NULL,
-        orders TEXT NOT NULL DEFAULT '', bots JSONB NOT NULL DEFAULT '{}'::jsonb,
-        set_by TEXT, updated_at BIGINT NOT NULL,
-        PRIMARY KEY(org_id, container)
-      )`,
-        `ALTER TABLE channel_policy ADD COLUMN IF NOT EXISTS bots JSONB NOT NULL DEFAULT '{}'::jsonb`,
-        `ALTER TABLE channel_policy ADD COLUMN IF NOT EXISTS ambient_enabled BOOLEAN`,
-        `ALTER TABLE channel_policy ALTER COLUMN ambient_enabled DROP NOT NULL`,
-        `ALTER TABLE channel_policy ALTER COLUMN ambient_enabled DROP DEFAULT`,
-        `CREATE TABLE IF NOT EXISTS channel_policy_history(
-        id BIGSERIAL PRIMARY KEY,
-        org_id TEXT NOT NULL, container TEXT NOT NULL,
-        orders TEXT NOT NULL, set_by TEXT, session_id TEXT,
-        created_at BIGINT NOT NULL
-      )`,
-        `ALTER TABLE channel_policy_history ADD COLUMN IF NOT EXISTS bots JSONB`,
-        `ALTER TABLE channel_policy_history ADD COLUMN IF NOT EXISTS ambient_enabled BOOLEAN`,
-        `CREATE INDEX IF NOT EXISTS channel_policy_history_container
-        ON channel_policy_history(org_id, container, id DESC)`,
-      ],
-    },
-    ...tenantTables("surface-cache/channel-policy/0002-tenants", [
-      { table: "channel_policy", primaryKey: "org_id, container" },
-      { table: "channel_policy_history", primaryKey: "id" },
-    ]),
-  ]);
+  const { q, close } = createPgPool(connectionString);
   const row = (r: Record<string, unknown>): ChannelPolicy => ({
     container: r.container as string,
     orders: (r.orders as string) ?? "",
-    bots: (r.bots as Record<string, BotPolicy>) ?? {},
+    bots: (r.bots as Record<string, TriggerBot>) ?? {},
     ...(r.ambient_enabled != null ? { ambientEnabled: r.ambient_enabled as boolean } : {}),
     ...(r.set_by != null ? { setBy: r.set_by as string } : {}),
     updatedAt: Number(r.updated_at),
@@ -121,7 +102,7 @@ export function createPostgresChannelPolicyStore(connectionString: string): Chan
   const revision = (r: Record<string, unknown>): ChannelPolicyRevision => ({
     container: r.container as string,
     orders: (r.orders as string) ?? "",
-    ...(r.bots != null ? { bots: r.bots as Record<string, BotPolicy> } : {}),
+    ...(r.bots != null ? { bots: r.bots as Record<string, TriggerBot> } : {}),
     ...(r.ambient_enabled != null ? { ambientEnabled: r.ambient_enabled as boolean } : {}),
     ...(r.set_by != null ? { setBy: r.set_by as string } : {}),
     ...(r.session_id != null ? { sessionId: r.session_id as string } : {}),

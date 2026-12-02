@@ -1,9 +1,22 @@
 import { type PgPool, type PoolClient, withPgTransaction } from "../persistence/pg-pool.ts";
 import { jsonbStringify, pgTextSafe } from "../util/text.ts";
 import type { GoalRecord } from "../agent/goal.ts";
+import { isSharedScope } from "../types.ts";
 import type { GetItemsOptions, SessionStore, SessionWriter } from "./session-store.ts";
 import { DuplicateCallError, userMessagePreview } from "./session-store.ts";
-import { ITEM_COLUMNS, type Item, isUserItem, msOf, type NewItem, storedItem, TENANT, userTurn } from "./items.ts";
+import {
+  authoredUserTurn,
+  ITEM_COLUMNS,
+  type Item,
+  isUserItem,
+  msOf,
+  type NewItem,
+  normalizeTurnId,
+  ROOM_SOURCES_FIELD,
+  storedItem,
+  TENANT,
+  userTurn,
+} from "./items.ts";
 
 function rowToGoal(r: Record<string, unknown>): GoalRecord {
   return {
@@ -77,11 +90,13 @@ export function createSessionItems(deps: {
   | "setGoal"
   | "appendDelivery"
   | "getItems"
+  | "turnRoomSources"
   | "userItemSeqs"
   | "getContextWindow"
   | "getItem"
   | "visibleItems"
   | "latestVisiblePromptAt"
+  | "recentPrompts"
 > {
   const { db, now } = deps;
   const { pool, q } = db;
@@ -332,6 +347,26 @@ export function createSessionItems(deps: {
     },
 
     getItems: (sessionId, opts) => readItems(sessionId, opts),
+    async turnRoomSources(tenant, sessionId, turnId) {
+      const id = normalizeTurnId(turnId);
+      if (!id) return [];
+      const rows = await db.forTenant(tenant).q(
+        `SELECT body->'${ROOM_SOURCES_FIELD}' AS sources FROM items
+         WHERE tenant_id = $1 AND session_id = $2 AND turn_id = $3::uuid
+           AND kind IN ('UserMessage', 'ToolResult') AND NOT (body @> '{"overheard":true}')
+           AND body ? '${ROOM_SOURCES_FIELD}' ORDER BY seq`,
+        [tenant.id, sessionId, id],
+      );
+      return [
+        ...new Set(
+          rows.flatMap(({ sources }) =>
+            Array.isArray(sources)
+              ? sources.filter((source): source is string => typeof source === "string" && isSharedScope(source))
+              : [],
+          ),
+        ),
+      ];
+    },
 
     async getContextWindow(sessionId) {
       const [meta, summary] = await Promise.all([
@@ -378,5 +413,28 @@ export function createSessionItems(deps: {
     },
 
     visibleItems: (sessionId, principalId, opts) => readItems(sessionId, opts, principalId),
+
+    async recentPrompts(tenant, principalIds, limit) {
+      const rows = await db.forTenant(tenant).q(
+        `SELECT p.text, reply.text AS replied_to
+           FROM (
+             SELECT i.tenant_id, i.session_id, i.created_at, COALESCE(i.body->>'display', i.text) AS text
+               FROM items i
+               JOIN sessions s ON s.id = i.session_id AND s.origin = 'conversation'
+              WHERE i.tenant_id = $1 AND i.author = ANY($2::text[]) AND ${authoredUserTurn("i")}
+                AND i.body->>'speakerId' = i.author AND i.hidden IS DISTINCT FROM true
+              ORDER BY i.created_at DESC LIMIT $3
+           ) p
+           LEFT JOIN LATERAL (
+             SELECT a.text FROM items a
+              WHERE a.tenant_id = p.tenant_id AND a.session_id = p.session_id AND a.kind = 'AgentMessage'
+                AND a.variant IS NULL AND a.hidden IS DISTINCT FROM true AND a.created_at < p.created_at
+              ORDER BY a.created_at DESC LIMIT 1
+           ) reply ON true
+          ORDER BY p.created_at DESC`,
+        [tenant.id, principalIds, limit],
+      );
+      return rows.map((r) => ({ text: String(r.text ?? ""), repliedTo: (r.replied_to as string | null) ?? null }));
+    },
   };
 }

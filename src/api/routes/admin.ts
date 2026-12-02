@@ -10,7 +10,14 @@ import {
   whoami,
 } from "./admin/scope-config.ts";
 import { egress, listAdminAudit, listAdminErrors } from "./admin/observability.ts";
-import { getAdminSession, getAdminSessionLlm, listAdminSessions, listAdminShadowDeliveries } from "./admin/sessions.ts";
+import {
+  getAdminSession,
+  getAdminSessionLlm,
+  listAdminSessions,
+  listAdminShadowDeliveries,
+  putAdminSessionPersona,
+  unlockSessions,
+} from "./admin/sessions.ts";
 import { downloadAdminFile, listAdminFiles, readAdminFile, uploadAdminFile } from "./admin/files.ts";
 import {
   archiveAdminSkill,
@@ -45,9 +52,14 @@ import {
 } from "./admin/slack-mirror.ts";
 import {
   deleteSlackInstallation,
+  getSlackConfigToken,
+  putSlackConfigToken,
+  deleteSlackConfigToken,
   getSlackEmojiList,
   getSlackInstallation,
   putSlackInstallation,
+  createSlackInstallation,
+  slackOAuthCallback,
   startSlackInstallation,
   managedSlackEvent,
   managedSlackRequest,
@@ -87,7 +99,6 @@ const timed =
     }
   };
 
-const GRANTS = "admin grant changes (promote/revoke) are portal-only — the agent cannot manage who governs the org";
 const IMPERSONATE = "impersonating a user is portal-only — the agent cannot act as another person";
 const MCP_SERVERS =
   "registering or changing an MCP server is portal-only — the agent cannot change which tools it can call or which calls need approval";
@@ -111,6 +122,7 @@ const routes: Route<ApiCtx>[] = [
     handle: managedSlackRequest,
   },
   { method: "POST", path: "/v1/slack/managed/events", auth: "public", tenant: "none", handle: managedSlackEvent },
+  { method: "GET", path: "/v1/slack/oauth/callback", auth: "public", handle: slackOAuthCallback },
   ...withAdmin([
     {
       method: "POST",
@@ -118,6 +130,13 @@ const routes: Route<ApiCtx>[] = [
       auth: "either",
       admin: { owner: true },
       handle: startSlackInstallation,
+    },
+    {
+      method: "POST",
+      path: "/v1/admin/slack-installation/create",
+      auth: "either",
+      admin: { owner: true },
+      handle: createSlackInstallation,
     },
     {
       method: "GET",
@@ -140,6 +159,27 @@ const routes: Route<ApiCtx>[] = [
       auth: "either",
       admin: { owner: true },
       handle: deleteSlackInstallation,
+    },
+    {
+      method: "GET",
+      path: "/v1/admin/slack-config-token",
+      auth: "either",
+      admin: { owner: true },
+      handle: getSlackConfigToken,
+    },
+    {
+      method: "PUT",
+      path: "/v1/admin/slack-config-token",
+      auth: "either",
+      admin: { owner: true },
+      handle: putSlackConfigToken,
+    },
+    {
+      method: "DELETE",
+      path: "/v1/admin/slack-config-token",
+      auth: "either",
+      admin: { owner: true },
+      handle: deleteSlackConfigToken,
     },
     {
       method: "GET",
@@ -280,26 +320,29 @@ const routes: Route<ApiCtx>[] = [
       method: "GET",
       path: "/v1/admin/sessions",
       auth: "either",
-      admin: {
-        privateRead: "always",
-      },
+      admin: { privateRead: "always", unlock: true },
       handle: listAdminSessions,
     },
     {
       method: "GET",
       path: "/v1/admin/sessions/:id/llm",
       auth: "either",
-      admin: { privateRead: "always" },
+      admin: { privateRead: "always", unlock: true },
       handle: getAdminSessionLlm,
     },
     {
       method: "GET",
       path: "/v1/admin/sessions/:id",
       auth: "either",
-      admin: {
-        privateRead: "always",
-      },
+      admin: { privateRead: "always", unlock: true },
       handle: getAdminSession,
+    },
+    { method: "POST", path: "/v1/admin/unlocks", auth: "either", handle: unlockSessions },
+    {
+      method: "PUT",
+      path: "/v1/admin/sessions/:id/persona",
+      auth: "either",
+      handle: putAdminSessionPersona,
     },
     {
       method: "GET",
@@ -529,14 +572,14 @@ const routes: Route<ApiCtx>[] = [
       method: "POST",
       path: "/v1/admin/grants",
       auth: "either",
-      admin: { agent: { portalOnly: GRANTS }, owner: true },
+      admin: { owner: true },
       handle: createAdminGrant,
     },
     {
       method: "DELETE",
       path: "/v1/admin/grants/:principalId",
       auth: "either",
-      admin: { agent: { portalOnly: GRANTS }, owner: true },
+      admin: { owner: true },
       handle: revokeAdminGrant,
     },
     { method: "POST", path: "/v1/admin/users/invite", auth: "either", admin: { owner: true }, handle: inviteTeammate },

@@ -39,14 +39,13 @@ export interface CreateCronInput extends CreateTriggerInput {
 export interface CronPatch {
   runtime?: Cron["runtime"];
   title?: string;
-  action?: string;
-  message?: string;
+  action?: string | null;
+  message?: string | null;
   schedule?: CronSchedule;
   enabled?: boolean;
   archived?: boolean;
   destination?: Destination;
   owner?: string;
-  taskAuthor?: "automation" | null;
   sessionRef?: string | null;
   script?: CronScript | null;
   forkedAt?: number;
@@ -112,8 +111,8 @@ function cronFields(patch: CronPatch): Partial<Cron> {
   const fields: Partial<Cron> = {};
   if (patch.runtime !== undefined) fields.runtime = patch.runtime;
   if (patch.title !== undefined) fields.title = normalizeTitle(patch.title);
-  if (patch.action !== undefined) fields.action = patch.action;
-  if (patch.message !== undefined) fields.message = patch.message;
+  if (patch.action !== undefined) fields.action = patch.action ?? undefined;
+  if (patch.message !== undefined) fields.message = patch.message ?? undefined;
   if (patch.schedule !== undefined) {
     const normalized = normalizeSchedule(patch.schedule, Date.now());
     fields.schedule = normalized.schedule;
@@ -124,7 +123,6 @@ function cronFields(patch: CronPatch): Partial<Cron> {
   if (patch.destination !== undefined) fields.destination = patch.destination;
   if (patch.archived === true) fields.enabled = false;
   if (patch.owner !== undefined) fields.owner = patch.owner;
-  if (patch.taskAuthor !== undefined) fields.taskAuthor = patch.taskAuthor ?? undefined;
   if (patch.sessionRef !== undefined) fields.sessionRef = patch.sessionRef ?? undefined;
   if (patch.script !== undefined) fields.script = patch.script ?? undefined;
   if (patch.forkedAt !== undefined) fields.forkedAt = patch.forkedAt;
@@ -160,7 +158,7 @@ export function createCronStore(
       ]);
       return createDeduped(backing, contentId, (id) => ({
         ...buildTriggerBase(input, id, now),
-        enabled: input.enabled !== false,
+        enabled: input.sharedFrom ? false : input.enabled !== false,
         schedule,
         ...(nextFireAt !== undefined ? { nextFireAt } : {}),
         ...(title ? { title } : {}),
@@ -187,22 +185,62 @@ export function createCronStore(
     async update(id, patch) {
       const before = await backing.get(id);
       if (!before) return null;
-      assertCronRuntime({ ...before, ...patch });
-      return backing.merge(id, cronFields(patch));
+      const own = cronFields(patch);
+      assertCronRuntime({ ...before, ...own });
+      return backing.merge(id, own);
     },
     async updateLinked(id, patch, linked) {
       const before = await backing.get(id);
       if (!before) return [];
-      assertCronRuntime({ ...before, ...patch });
-      const copies = (await backing.select({ where: { field: "sharedFrom", anyOfFold: [id] } }))
-        .filter((c) => c.sharedFrom === id && !c.forkedAt)
-        .map((c) => c.id);
       const own = cronFields(patch);
+      assertCronRuntime({ ...before, ...own });
       const shared = cronFields(linked);
-      return backing.mutateMany([
-        { id, apply: (c) => ({ ...c!, ...own }) },
-        ...copies.map((copy) => ({ id: copy, apply: (c: Cron | null) => (c!.forkedAt ? c! : { ...c!, ...shared }) })),
+      const hasShared = Object.keys(shared).length > 0;
+      const copies = hasShared
+        ? (await backing.select({ where: { field: "sharedFrom", anyOfFold: [id] } }))
+            .filter((c) => c.sharedFrom === id && !c.forkedAt)
+            .map((c) => c.id)
+        : [];
+      let sourceNext: Cron | null = null;
+      const updated = await backing.mutateMany([
+        {
+          id,
+          apply: (c) => {
+            if (!c) return null;
+            const next = { ...c, ...own };
+            assertCronRuntime(next);
+            sourceNext = next;
+            return next;
+          },
+        },
+        ...copies.map((copy) => ({
+          id: copy,
+          apply: (c: Cron | null) => {
+            if (!sourceNext || !c || c.forkedAt || c.sharedFrom !== id) return null;
+            const next: Cron = { ...c, ...shared, schedule: sourceNext.schedule, enabled: false };
+            if (shared.schedule !== undefined) {
+              if (shared.nextFireAt !== undefined) next.nextFireAt = shared.nextFireAt;
+              else delete next.nextFireAt;
+            } else if (!isDeepStrictEqual(c.schedule, sourceNext.schedule)) {
+              const { nextFireAt } = normalizeSchedule(sourceNext.schedule, Date.now());
+              if (nextFireAt !== undefined) next.nextFireAt = nextFireAt;
+              else delete next.nextFireAt;
+            }
+            if (sourceNext.title !== undefined) next.title = sourceNext.title;
+            else delete next.title;
+            if (sourceNext.action !== undefined) next.action = sourceNext.action;
+            else delete next.action;
+            if (sourceNext.message !== undefined) next.message = sourceNext.message;
+            else delete next.message;
+            if (sourceNext.runtime !== undefined) next.runtime = sourceNext.runtime;
+            else delete next.runtime;
+            if (next.message !== undefined || !next.action?.trim()) delete next.runtime;
+            assertCronRuntime(next);
+            return next;
+          },
+        })),
       ]);
+      return sourceNext ? updated : [];
     },
     delete: (id) => backing.delete(id),
     async setEnabled(id, enabled) {
@@ -299,15 +337,3 @@ export function createCronStore(
     },
   };
 }
-
-export const DROP_RUN_AS_MIGRATION = {
-  id: "durable-map/crons/0001-drop-run-as",
-  statements: [
-    ...["crons", "loops"].map(
-      (table) => `CREATE TABLE IF NOT EXISTS ${table} (id TEXT PRIMARY KEY, json JSONB NOT NULL)`,
-    ),
-    `UPDATE crons SET json = jsonb_set(json, '{owner}', to_jsonb('system:' || (json ->> 'ownerScopeId'))) WHERE json ->> 'runAs' = 'scopeFloor' AND json ->> 'loopId' IS NULL AND json ->> 'ownerScopeId' NOT LIKE 'personal:%'`,
-    "UPDATE crons SET json = json - 'runAs' - 'ownerResourcesRequireOpen' - 'members' WHERE json ?| array['runAs', 'ownerResourcesRequireOpen', 'members']",
-    "UPDATE loops SET json = json - 'runAs' WHERE json ? 'runAs'",
-  ],
-};

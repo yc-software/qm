@@ -2,7 +2,7 @@ import type { DurableMap } from "../persistence/durable-map.ts";
 import { tenantListeners } from "../tenants/cache.ts";
 import type { AttestAudience } from "../directory/person.ts";
 
-export type McpServerAuthMode = "none" | "bearer" | "client-credentials" | "oauth-user";
+export type McpServerAuthMode = "none" | "bearer" | "client-credentials" | "oauth-user" | "organization";
 
 export type McpApprovalPolicy = "annotations" | "all" | "none";
 
@@ -54,6 +54,7 @@ export interface McpServerStore {
   list(): Promise<McpServer[]>;
   get(id: string): Promise<McpServer | null>;
   put(server: McpServer): Promise<void>;
+  merge(id: string, patch: Partial<McpServer>): Promise<void>;
   delete(id: string): Promise<void>;
   onChange(listener: () => void): () => void;
   version(): Promise<string>;
@@ -69,6 +70,10 @@ export function createMcpServerStore(backing: DurableMap<McpServer>): McpServerS
     get: (id) => backing.get(id),
     put: async (server) => {
       await backing.put(server.id, server);
+      listeners.emit();
+    },
+    merge: async (id, patch) => {
+      await backing.merge(id, patch);
       listeners.emit();
     },
     delete: async (id) => {

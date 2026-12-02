@@ -2,10 +2,14 @@ import { tenantListeners } from "../tenants/cache.ts";
 import { randomUUID } from "node:crypto";
 import { createPgPool } from "../persistence/pg-pool.ts";
 import type { Delivery, DeliveryProvenance, Destination, OutgoingAttachment } from "../types.ts";
-import { DELIVERY_MAX_AGE_MS, logDeliveryExpiry, type DeliveryStore } from "./delivery-store.ts";
-import { pgTextSafe } from "../util/text.ts";
-import { tenantTables } from "../tenants/migrations.ts";
-import { claimFunction, claimRows, claimThenLoad, servingTenant } from "../tenants/claim.ts";
+import {
+  DELIVERY_MAX_AGE_MS,
+  logDeliveryExpiry,
+  type DeliveryStore,
+  type EnqueueDeliveryInput,
+} from "./delivery-store.ts";
+import { jsonbStringify, pgTextSafe } from "../util/text.ts";
+import { claimRows, claimThenLoad } from "../tenants/claim.ts";
 
 const NOW_MS_SQL = "(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT";
 const CLAIMABLE = `delivered_at IS NULL AND expired_at IS NULL AND NOT shadow
@@ -33,179 +37,9 @@ function rowToDelivery(r: Record<string, unknown>): Delivery {
   };
 }
 
-const claimDeliveries = (gate: (column: string) => string, order: string[]) =>
-  claimFunction(
-    "claim_deliveries",
-    "text, bigint",
-    `SELECT pg_advisory_xact_lock(hashtext('deliveries:claim:' || $1));
-          UPDATE deliveries SET claim_expires_at = ${NOW_MS_SQL} + $2
-            WHERE (tenant_id, id) IN (
-              SELECT tenant_id, id FROM deliveries d
-               WHERE ${CLAIMABLE} AND destination->>'type' = $1${gate("d.tenant_id")}
-                 AND NOT EXISTS (
-                   SELECT 1 FROM deliveries o
-                    WHERE o.tenant_id = d.tenant_id AND o.destination->>'type' = $1
-                      AND o.destination->>'target' = d.destination->>'target'
-                      AND o.delivered_at IS NULL AND o.expired_at IS NULL AND NOT o.shadow
-                      AND (o.claim_expires_at > ${NOW_MS_SQL} OR (${order.map((c) => `o.${c}`).join(", ")}) < (${order.map((c) => `d.${c}`).join(", ")})))
-               ORDER BY created_at
-               FOR UPDATE SKIP LOCKED)
-            RETURNING tenant_id, id::text`,
-  );
-
-const undeliveredTenants = (gate: (column: string) => string) =>
-  claimFunction(
-    "undelivered_delivery_tenants",
-    "text",
-    `SELECT DISTINCT tenant_id, $1 FROM deliveries
-            WHERE delivered_at IS NULL AND expired_at IS NULL AND NOT shadow AND destination->>'type' = $1${gate("tenant_id")}`,
-  );
-
 export function createPostgresDeliveryStore(connectionString: string, opts?: { maxAgeMs?: number }): DeliveryStore {
   const maxAgeMs = opts?.maxAgeMs ?? DELIVERY_MAX_AGE_MS;
-  const pg = createPgPool(connectionString, [
-    {
-      id: "delivery/store/0001",
-      statements: [
-        `CREATE TABLE IF NOT EXISTS deliveries(
-        id TEXT PRIMARY KEY,
-        idempotency_key TEXT NOT NULL UNIQUE,
-        destination JSONB NOT NULL,
-        text TEXT NOT NULL,
-        created_at BIGINT NOT NULL,
-        delivered_at BIGINT
-      )`,
-        `CREATE INDEX IF NOT EXISTS idx_deliveries_pending
-        ON deliveries ((destination->>'type'), created_at) WHERE delivered_at IS NULL`,
-        `ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS attachments JSONB`,
-        `ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS provenance JSONB`,
-        `ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS recipient_thread_ref TEXT`,
-        `ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS shadow BOOLEAN NOT NULL DEFAULT FALSE`,
-        `ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS deliver_latency_ms INT`,
-        `ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS slack_api_ms INT`,
-        `ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS claim_expires_at BIGINT`,
-        `CREATE INDEX IF NOT EXISTS idx_deliveries_recipient_thread
-        ON deliveries (recipient_thread_ref, created_at) WHERE recipient_thread_ref IS NOT NULL`,
-        `CREATE INDEX IF NOT EXISTS idx_deliveries_shadow
-        ON deliveries (created_at) WHERE shadow AND delivered_at IS NULL`,
-        `CREATE INDEX IF NOT EXISTS idx_deliveries_source_session
-        ON deliveries ((provenance->>'sourceSessionId'), created_at) WHERE provenance IS NOT NULL`,
-        `CREATE INDEX IF NOT EXISTS idx_deliveries_source_thread
-        ON deliveries ((provenance->>'sourceThreadRef'), created_at) WHERE provenance IS NOT NULL`,
-      ],
-    },
-    {
-      id: "delivery/store/0004",
-      statements: [`ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS expired_at BIGINT`],
-    },
-    {
-      id: "delivery/store/0005",
-      statements: [
-        `CREATE INDEX IF NOT EXISTS idx_deliveries_pending_live
-        ON deliveries ((destination->>'type'), created_at) WHERE delivered_at IS NULL AND expired_at IS NULL`,
-      ],
-    },
-    {
-      id: "delivery/store/0006",
-      statements: [
-        `SET LOCAL lock_timeout = '3s'`,
-        `ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS source_cron_id TEXT`,
-      ],
-    },
-    {
-      id: "delivery/store/0007",
-      statements: [
-        `SET LOCAL lock_timeout = '3s'`,
-        `ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS failed_reason TEXT`,
-      ],
-    },
-    ...tenantTables("delivery/store/0008-tenants", [
-      {
-        table: "deliveries",
-        primaryKey: "id",
-        unique: [{ name: "deliveries_idempotency_key_key", columns: "idempotency_key", constraint: true }],
-      },
-    ]),
-    {
-      id: "delivery/store/0009-claims",
-      statements: [
-        claimFunction(
-          "expire_deliveries",
-          "bigint",
-          `UPDATE deliveries SET expired_at = ${NOW_MS_SQL}
-            WHERE (tenant_id, id) IN (SELECT tenant_id, id FROM deliveries WHERE ${OVERAGED} FOR UPDATE SKIP LOCKED)
-            RETURNING tenant_id, id::text`,
-        ),
-        claimDeliveries(() => "", ["created_at", "id"]),
-      ],
-    },
-    {
-      id: "delivery/store/0010-undelivered-claims",
-      statements: [
-        claimFunction(
-          "undelivered_deliveries",
-          "text",
-          `SELECT tenant_id, id::text FROM deliveries
-            WHERE delivered_at IS NULL AND expired_at IS NULL AND NOT shadow AND destination->>'type' = $1
-            ORDER BY created_at LIMIT 200`,
-        ),
-      ],
-    },
-    {
-      id: "delivery/store/0011-undelivered-uncapped",
-      statements: [
-        claimFunction(
-          "undelivered_deliveries",
-          "text",
-          `SELECT tenant_id, id::text FROM deliveries
-            WHERE delivered_at IS NULL AND expired_at IS NULL AND NOT shadow AND destination->>'type' = $1
-            ORDER BY created_at`,
-        ),
-      ],
-    },
-    {
-      id: "delivery/store/0012-undelivered-tenants",
-      statements: ["DROP FUNCTION IF EXISTS undelivered_deliveries(text)", undeliveredTenants(() => "")],
-    },
-    {
-      id: "delivery/store/0013-serving-claims",
-      statements: [claimDeliveries(servingTenant, ["created_at", "id"]), undeliveredTenants(servingTenant)],
-    },
-    {
-      id: "delivery/store/0014-pending-heads",
-      statements: [
-        `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_deliveries_pending_heads
-        ON deliveries (tenant_id, (destination->>'type'), (destination->>'target'), created_at, id)
-        WHERE delivered_at IS NULL AND expired_at IS NULL AND NOT shadow`,
-      ],
-    },
-    {
-      id: "delivery/store/0015-pending-head-claims",
-      statements: [
-        claimFunction(
-          "pending_delivery_heads",
-          "text[]",
-          `SELECT DISTINCT tenant_id, jsonb_build_array(destination->>'type', destination->>'target')::text
-             FROM deliveries
-            WHERE ${PENDING} AND destination->>'type' = ANY($1)${servingTenant("tenant_id")}`,
-        ),
-      ],
-    },
-    {
-      id: "delivery/store/0016-message-ts",
-      statements: [`ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS message_ts TEXT`],
-    },
-    {
-      id: "delivery/store/0017-creation-order",
-      statements: [
-        `SET LOCAL lock_timeout = '3s'`,
-        `ALTER TABLE deliveries ADD COLUMN seq BIGINT NOT NULL DEFAULT 0`,
-        `ALTER TABLE deliveries ALTER COLUMN seq DROP DEFAULT`,
-        `ALTER TABLE deliveries ALTER COLUMN seq ADD GENERATED BY DEFAULT AS IDENTITY`,
-        claimDeliveries(servingTenant, ["created_at", "seq", "id"]),
-      ],
-    },
-  ]);
+  const pg = createPgPool(connectionString);
   const { q, query } = pg;
 
   const enqueueListeners = tenantListeners<[string, string, string]>("delivery enqueue");
@@ -232,44 +66,74 @@ export function createPostgresDeliveryStore(connectionString: string, opts?: { m
     }
   }
 
-  return {
-    async enqueue(input) {
-      const inserted = await q(
-        `INSERT INTO deliveries (id, idempotency_key, destination, text, attachments, provenance, created_at, shadow)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-         ON CONFLICT (tenant_id, idempotency_key) DO UPDATE
-           SET destination = EXCLUDED.destination,
-               text = EXCLUDED.text,
-               attachments = EXCLUDED.attachments,
-               provenance = EXCLUDED.provenance,
-               created_at = EXCLUDED.created_at,
-               seq = DEFAULT,
-               shadow = EXCLUDED.shadow,
-               expired_at = NULL,
-               claim_expires_at = NULL
-           WHERE deliveries.delivered_at IS NULL AND deliveries.expired_at IS NOT NULL
-             AND deliveries.failed_reason IS NULL
-         RETURNING *`,
-        [
-          randomUUID(),
-          input.idempotencyKey,
-          JSON.stringify(input.destination),
-          pgTextSafe(input.text),
-          input.attachments?.length ? JSON.stringify(input.attachments) : null,
-          input.provenance ? JSON.stringify(input.provenance) : null,
-          Date.now(),
-          input.shadow === true,
-        ],
-      );
-      if (inserted[0]) {
-        if (input.shadow !== true)
-          enqueueListeners.emit(input.destination.type, input.destination.target, String(inserted[0].tenant_id));
-        return rowToDelivery(inserted[0]);
+  async function enqueueMany(inputs: readonly EnqueueDeliveryInput[]): Promise<Delivery[]> {
+    if (!inputs.length) return [];
+    const unique = new Map<string, EnqueueDeliveryInput>();
+    for (const input of inputs) if (!unique.has(input.idempotencyKey)) unique.set(input.idempotencyKey, input);
+    const now = Date.now();
+    const payload = [...unique.values()].map((input) => ({
+      id: randomUUID(),
+      idempotency_key: input.idempotencyKey,
+      destination: input.destination,
+      text: pgTextSafe(input.text),
+      attachments: input.attachments?.length ? input.attachments : null,
+      provenance: input.provenance ?? null,
+      created_at: now,
+      shadow: input.shadow === true,
+    }));
+    const inserted = await q(
+      `INSERT INTO deliveries (id, idempotency_key, destination, text, attachments, provenance, created_at, shadow)
+       SELECT id, idempotency_key, destination, text, attachments, provenance, created_at, shadow
+       FROM jsonb_to_recordset($1::jsonb) AS batch(
+         id text,
+         idempotency_key text,
+         destination jsonb,
+         text text,
+         attachments jsonb,
+         provenance jsonb,
+         created_at bigint,
+         shadow boolean
+       )
+       ON CONFLICT (tenant_id, idempotency_key) DO UPDATE
+         SET destination = EXCLUDED.destination,
+             text = EXCLUDED.text,
+             attachments = EXCLUDED.attachments,
+             provenance = EXCLUDED.provenance,
+             created_at = EXCLUDED.created_at,
+             seq = DEFAULT,
+             shadow = EXCLUDED.shadow,
+             expired_at = NULL,
+             claim_expires_at = NULL
+         WHERE deliveries.delivered_at IS NULL AND deliveries.expired_at IS NOT NULL
+           AND deliveries.failed_reason IS NULL
+       RETURNING *`,
+      [jsonbStringify(payload)],
+    );
+    const byKey = new Map<string, Delivery>();
+    for (const row of inserted) {
+      const delivery = rowToDelivery(row);
+      byKey.set(delivery.idempotencyKey, delivery);
+      if (!delivery.shadow)
+        enqueueListeners.emit(delivery.destination.type, delivery.destination.target, String(row.tenant_id));
+    }
+    const missing = [...unique.keys()].filter((key) => !byKey.has(key));
+    if (missing.length) {
+      const existing = await q("SELECT * FROM deliveries WHERE idempotency_key = ANY($1::text[])", [missing]);
+      for (const row of existing) {
+        const delivery = rowToDelivery(row);
+        byKey.set(delivery.idempotencyKey, delivery);
       }
-      const existing = await q("SELECT * FROM deliveries WHERE idempotency_key = $1", [input.idempotencyKey]);
-      if (!existing[0]) throw new Error(`delivery enqueue lost a race for key ${input.idempotencyKey}`);
-      return rowToDelivery(existing[0]);
-    },
+    }
+    return inputs.map((input) => {
+      const delivery = byKey.get(input.idempotencyKey);
+      if (!delivery) throw new Error(`delivery enqueue lost a race for key ${input.idempotencyKey}`);
+      return delivery;
+    });
+  }
+
+  return {
+    enqueue: async (input) => (await enqueueMany([input]))[0]!,
+    enqueueMany,
     async pending(type, sourceThreadRef) {
       const rows = await q(
         `SELECT * FROM deliveries

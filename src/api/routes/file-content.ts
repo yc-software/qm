@@ -48,6 +48,7 @@ async function openForViewer(ctx: ApiCtx, rangeHeader?: string) {
     viewer,
     isOwnScopeBotWork(ctx.capability),
     singleRange(rangeHeader),
+    ctx.capability,
   );
   if (!opened) sendJson(ctx.res, 404, { error: "not_found" });
   return opened;
@@ -58,6 +59,19 @@ function streamFile(ctx: ApiCtx, stream: NodeJS.ReadableStream): void {
   relayStream(stream, ctx.res, {
     onError: (error) => console.warn(`[files] file ${id} stream ended early: ${errMessage(error)}`),
   });
+}
+
+async function getFile(ctx: ApiCtx): Promise<void> {
+  const viewer = viewerOf(ctx);
+  if (!viewer) return;
+  const file = await ctx.app.fileForViewer(
+    tenantOf(ctx),
+    ctx.params.id!,
+    viewer,
+    isOwnScopeBotWork(ctx.capability),
+    ctx.capability,
+  );
+  return file ? sendJson(ctx.res, 200, file) : sendJson(ctx.res, 404, { error: "not_found" });
 }
 
 async function getFileContent(ctx: ApiCtx): Promise<void> {
@@ -107,11 +121,18 @@ async function getFileByName(ctx: ApiCtx): Promise<void> {
   if (!viewer) return;
   let cursor: string | undefined;
   do {
-    const listed = await app.listFilesForViewer(tenantOf(ctx), viewer, {
-      limit: 200,
-      name,
-      ...(cursor ? { cursor } : {}),
-    });
+    const listed = await app.listFilesForViewer(
+      tenantOf(ctx),
+      viewer,
+      {
+        limit: 200,
+        name,
+        ...(cursor ? { cursor } : {}),
+      },
+      undefined,
+      isOwnScopeBotWork(ctx.capability),
+      ctx.capability,
+    );
     const newest = [...listed.owned, ...listed.shared]
       .filter((file) => file.openable)
       .sort((a, b) => b.createdAt - a.createdAt)[0];
@@ -123,6 +144,7 @@ async function getFileByName(ctx: ApiCtx): Promise<void> {
 
 export const fileContentRoutes: Route[] = withActor("query.viewer", [
   { method: "GET", path: "/v1/files/by-name/content", browser: true, auth: "source", handle: getFileByName },
+  { method: "GET", path: "/v1/files/:id", browser: true, auth: "either", handle: getFile },
   { method: "GET", path: "/v1/files/:id/content", browser: true, auth: "either", handle: getFileContent },
   { method: "GET", path: "/v1/playgrounds/:id", browser: true, auth: "source", handle: getPlayground },
 ]);

@@ -19,13 +19,15 @@ import { createAclStore } from "../src/acl/acl-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { PORTAL_IDENTITY_HEADER } from "../src/auth/portal-identity.ts";
 import { portalSession } from "../src/deploy/viewer-session.ts";
-import { scopeId } from "../src/types.ts";
+import { scopeId, personalScope } from "../src/types.ts";
 import type { FeatureFlagStore } from "../src/feature-flags.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { testDatabaseUrl, testDeployBackings, testMap } from "./support/test-database.ts";
 import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
+import { orgId } from "../src/config.ts";
+import { testCore } from "./support/build-app.ts";
 
 let externalSharing = true;
 const externalSharingOn = { enabled: async () => externalSharing } as unknown as FeatureFlagStore;
@@ -47,7 +49,7 @@ function mintPortalSession(
     JSON.stringify({
       k: "session",
       sub,
-      org: "acme",
+      org: orgId(),
       iat: now,
       exp: now + expInSeconds,
       ...(appOnly ? { appOnly } : {}),
@@ -83,11 +85,28 @@ test("portalSession: verifies, and rejects tampering, expiry, wrong kind, wrong 
   assert.deepEqual(portalSession(undefined, SESSION_SECRET), null);
   assert.deepEqual(portalSession("portal_session=", SESSION_SECRET), null);
   const key = createHmac("sha256", SESSION_SECRET).update("portal.session.v1").digest();
-  const body = Buffer.from(
-    JSON.stringify({ k: "impersonate", sub: "eve", exp: Math.floor(Date.now() / 1000) + 60 }),
-  ).toString("base64url");
-  const sig = createHmac("sha256", key).update(body).digest("base64url");
-  assert.deepEqual(portalSession(`portal_session=${body}.${sig}`, SESSION_SECRET), null, "non-session claims");
+  const nowSec = Math.floor(Date.now() / 1000);
+  const okBase = { k: "session", sub: "alice@example.com", org: orgId(), iat: nowSec, exp: nowSec + 60 };
+  for (const bad of [
+    { k: "impersonate", sub: "eve", exp: nowSec + 60 },
+    { ...okBase, org: "other-org" },
+    { ...okBase, iat: 1 },
+    { ...okBase, t: "bad" },
+  ]) {
+    const b = Buffer.from(JSON.stringify(bad)).toString("base64url");
+    assert.equal(
+      portalSession(`portal_session=${b}.${createHmac("sha256", key).update(b).digest("base64url")}`, SESSION_SECRET),
+      null,
+    );
+  }
+  const tid = "00000000-0000-4000-8000-00000000000a";
+  assert.deepEqual(
+    portalSession(
+      `portal_session=${mintPortalSession("alice@example.com", 3600, SESSION_SECRET, undefined, tid)}`,
+      SESSION_SECRET,
+    ),
+    { sub: "alice@example.com", appOnly: false, t: tid },
+  );
 });
 
 test("forwarded app hosts fail closed before core routes when gateway configuration is absent", async () => {
@@ -96,7 +115,10 @@ test("forwarded app hosts fail closed before core routes when gateway configurat
     { deployAppsDomain: "apps.example.com" },
     { deployAppsDomain: "apps.example.com", deployGateSecret: "gate" },
   ]) {
-    const server = createInsecureTestServer({} as Parameters<typeof createInsecureTestServer>[0], config);
+    const server = createInsecureTestServer({} as Parameters<typeof createInsecureTestServer>[0], {
+      ...testCore(),
+      ...config,
+    });
     server.listen(0);
     try {
       const result = await httpGet((server.address() as AddressInfo).port, "/healthz", {
@@ -133,6 +155,7 @@ test("app sign-in uses the configured trusted entry and preserves the app return
       getApp: async () => null,
     } as unknown as Parameters<typeof createInsecureTestServer>[0],
     {
+      ...testCore(),
       deployAppsDomain: "apps.example.com",
       deployGateSecret: "gate",
       deployAppsSessionSecret: SESSION_SECRET,
@@ -223,6 +246,7 @@ test("subdomain ingress: portal sign-in admits the owner, denies strangers, boun
     deliveries.push(input);
   };
   const server = createInsecureTestServer(app, {
+    ...testCore(),
     featureFlags: externalSharingOn,
     deployAppsDomain: "apps.example.com",
     deployGateSecret: "gate-secret",
@@ -253,7 +277,7 @@ test("subdomain ingress: portal sign-in admits the owner, denies strangers, boun
     assert.equal(xhr.status, 401, "a non-HTML request never gets a login redirect");
     assert.match(xhr.body, /loginUrl/, "…but is told where sign-in lives");
 
-    await app.setAppPublic("mysite", true, { createdBy: "alice@example.com", personAtKeyboard: true });
+    await app.setAppPublic("mysite", true, { createdBy: "alice@example.com", signOff: async () => true });
     const publicVisitor = await httpGet(port, "/consultants?x=1", { Host: host, Accept: "text/html,*/*" });
     assert.equal(publicVisitor.status, 200, "a public app is reachable without a portal session");
     assert.equal(publicVisitor.body, "UPSTREAM OK");
@@ -277,7 +301,7 @@ test("subdomain ingress: portal sign-in admits the owner, denies strangers, boun
     const lockedXhr = await httpGet(port, "/api/data", { Host: host, Accept: "application/json" });
     assert.equal(lockedXhr.status, 401);
     externalSharing = true;
-    await app.setAppPublic("mysite", false, { createdBy: "alice@example.com", personAtKeyboard: true });
+    await app.setAppPublic("mysite", false, { createdBy: "alice@example.com", signOff: async () => true });
 
     const backFromLogin = await httpGet(port, "/consultants?x=1&dpl_signin=1", {
       Host: host,
@@ -368,7 +392,7 @@ test("subdomain ingress: portal sign-in admits the owner, denies strangers, boun
     assert.deepEqual(deliveries[0]!.destination, {
       type: "principal",
       target: "alice@example.com",
-      audienceScopeId: "personal:alice@example.com",
+      audienceScopeId: personalScope("alice@example.com"),
       onBehalfOf: "mallory@example.com",
       deploymentAccess: { deploymentId: (await app.getApp("mysite"))!.id, requesterId: "mallory@example.com" },
     });
@@ -430,6 +454,7 @@ test("org-wide app access admits only signed-in org members", async () => {
     name: "teamsite",
   });
   const server = createInsecureTestServer(app, {
+    ...testCore(),
     featureFlags: { enabled: async () => false } as unknown as FeatureFlagStore,
     identity,
     deployAppsDomain: "apps.example.com",
@@ -514,6 +539,7 @@ test("subdomain ingress: without the session config the domain has no door — a
     name: site,
   });
   const server = createInsecureTestServer(app, {
+    ...testCore(),
     featureFlags: externalSharingOn,
     deployAppsDomain: "apps.example.com",
     deployGateSecret: "gate-secret",

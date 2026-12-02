@@ -14,6 +14,8 @@ import { type DirectoryStore } from "../src/directory/directory-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { createCanReadScope, createCanWriteScope } from "../src/resolution/scope-membership.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS, CONTROL_PLANE_AUD } from "../src/auth/capability-token.ts";
+import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../src/auth/portal-identity.ts";
+import { signedHeaders, withSourceAuthNonce } from "../plugins/chassis/src/core-client.ts";
 import { scopeId } from "../src/types.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
@@ -22,6 +24,7 @@ import { testDatabaseUrl, testDeployBackings, testMap } from "./support/test-dat
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
+import { testCore } from "./support/build-app.ts";
 
 const SECRET = "deploy-createdin-secret".repeat(3);
 const CH = "CBUILT";
@@ -55,6 +58,7 @@ async function fixture() {
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
   } as unknown as Parameters<typeof createApp>[0]);
   const server: Server = createServer(app, {
+    ...testCore(),
     replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
     signingSecret: SECRET,
   });
@@ -78,7 +82,7 @@ const capFor = (actorId: string) =>
       scopeId: scopeId("personal", actorId),
       aud: CONTROL_PLANE_AUD,
       internalAudience: true,
-      liveActor: true,
+      personAuthority: true,
       exp: Date.now() + CAPABILITY_TTL_MS,
     },
     SECRET,
@@ -358,7 +362,7 @@ test("a Slack bot's turn in the creation channel gets neither git write nor mana
           scopeId: scopeId("channel", CH),
           aud: CONTROL_PLANE_AUD,
           internalAudience: true,
-          liveActor: true,
+          personAuthority: true,
           botActor: true,
           exp: Date.now() + CAPABILITY_TTL_MS,
         },
@@ -426,7 +430,10 @@ test("bot work that runs as a shared system actor cannot republish, open up or s
       name: "ambient-app",
     });
     await assert.rejects(republish, /not authorized/);
-    await assert.rejects(f.deploy.setAppPublic(own.id, true, { ...asBot, personAtKeyboard: true }), /only the owner/);
+    await assert.rejects(
+      f.deploy.setAppPublic(own.id, true, { ...asBot, signOff: async () => true }),
+      /only the owner/,
+    );
     await assert.rejects(f.deploy.shareApp(own.id, scopeId("personal", "U2"), "read", asBot), /only the owner/);
     assert.equal((await f.deploy.getApp(own.id))?.currentVersion, own.currentVersion);
     assert.deepEqual(await f.deploy.appGrantees(own.id), []);
@@ -460,6 +467,37 @@ test("authority follows the person: a creation-channel member manages the app fr
       f.deploy.shareApp(d.id, scopeId("org", "default-org"), "read", { createdBy: "U3" }),
       /only the owner/,
     );
+  } finally {
+    await f.close();
+  }
+});
+
+test("POST /v1/apps rejects another person's personal ownerScopeId and non-member createdInScope", async () => {
+  const { f } = await setup();
+  const pid = await mintPortalIdentity({ p: "U3", exp: Date.now() + 60_000 }, SECRET);
+  const postApp = (owner: string, createdIn?: string) => {
+    const p = withSourceAuthNonce("/v1/apps", SECRET);
+    const raw = JSON.stringify({
+      createdBy: "U3",
+      ownerScopeId: owner,
+      ...(createdIn ? { createdInScope: createdIn } : {}),
+      entrypoint: "node s.js",
+      files: [{ path: "s.js", data: "1" }],
+    });
+    return fetch(`${f.base}${p}`, {
+      method: "POST",
+      headers: {
+        ...signedHeaders(SECRET, "POST", p, raw),
+        [PORTAL_IDENTITY_HEADER]: pid,
+        "content-type": "application/json",
+      },
+      body: raw,
+    });
+  };
+  try {
+    assert.equal((await postApp(scopeId("personal", "U1"))).status, 403);
+    assert.equal((await postApp(scopeId("personal", "U3"), scopeId("channel", CH))).status, 403);
+    assert.equal((await postApp(scopeId("personal", "U3"), scopeId("channel", CH_OTHER))).status, 200);
   } finally {
     await f.close();
   }

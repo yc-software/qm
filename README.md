@@ -139,9 +139,15 @@ every posture, Dangerous included.
 
 Sharing posture is independent:
 
-- **Isolated** (default) — resources stay in their scope unless explicitly shared.
-- **Open** — on a live authenticated internal human turn, the speaker's opted-in personal
-  files, artifacts, skills, and memory may be read in an opted-in shared room.
+- **Isolated** — saving this posture for an organization, person or room prevents recall from that room in the person's DM. The deployment default alone does not.
+- **Open** — on an authenticated internal turn that carries a person's authority, that
+  person's opted-in personal files, artifacts, and skills may be read in an opted-in
+  shared room. Shared rooms cannot read personal memory.
+
+Ask QM in your own DM about a room you belong to. It can recall its notes from that
+room or project, and messages it saw in a Slack channel or group DM. It never searches
+another person's DM. Once QM's roster records that you left, new searches stop finding
+the room's content; earlier replies stay in the conversation.
 
 [`SECURITY.md`](./SECURITY.md) has the threat model, the operator assumptions, and the
 known limitations.

@@ -102,7 +102,7 @@ test("subagents a Slack bot's turns open and message keep the bot marker and its
       runs,
       mailbox: createSessionMailbox(testMap<SessionMessage>()),
       signals,
-      steerRun: async (run, signal) => ({ sent: await signals.send(run.id, signal) }),
+      steerRun: async (run, signal) => ({ sent: Boolean(await signals.send(run.id, signal)) }),
       maxAttempts: 1,
     }),
     mcp: {
@@ -163,6 +163,6 @@ test("subagents a Slack bot's turns open and message keep the bot marker and its
   for (const ref of [threadRef, child.threadRef])
     assert.deepEqual(await runtimes.get(ref)!(active, { action: "set", model: "Astra", lifetime: "task" }), {
       ok: false,
-      error: "live_actor_required",
+      error: "authority_required",
     });
 });

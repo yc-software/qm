@@ -61,7 +61,8 @@ export function createMemoryProviders(
       ...(provider.forget
         ? { forget: operation(provider.url, provider.forget, MAX_PROVIDER_TIMEOUT_MS, fetchFn) }
         : {}),
-      attestActor: provider.attestActor,
+      label: provider.id,
+      ...(provider.attestActor ? { attestActor: true as const, url: provider.url } : { attestActor: false as const }),
     });
   }
   return providers;

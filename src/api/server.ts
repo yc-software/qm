@@ -29,7 +29,7 @@ import type { Tenant } from "../tenants/context.ts";
 import { inboundKey, withInboundTenant } from "./inbound-tenant.ts";
 import { verifyPortalIdentity, PORTAL_IDENTITY_HEADER, type PortalIdentity } from "../auth/portal-identity.ts";
 import { errMessage } from "../util/errors.ts";
-import { parseScopeId, scopeId } from "../types.ts";
+import { canonicalScopeId, parseScopeId, scopeId, type ScopeId } from "../types.ts";
 import { canonicalPayload } from "../../plugins/chassis/src/source-auth-sign.ts";
 import { KEEP_ALIVE_TIMEOUT_MS, destroyIfRequestFailed, logUnansweredCloses } from "../../plugins/chassis/src/http.ts";
 import {
@@ -51,9 +51,8 @@ import {
 } from "./routes/route.ts";
 import { apiRoutes, rawRoutes } from "./routes/index.ts";
 import { proxyAppSubdomain } from "./routes/apps.ts";
-import { runIsActive } from "./routes/shared.ts";
 import { CAPABILITY_HEADER } from "./contract.ts";
-import { internalLivePerson, internalPerson } from "./artifact-share.ts";
+import { carriesPersonAuthority } from "./artifact-share.ts";
 import { canonicalPerson, samePerson } from "../directory/person.ts";
 import { apiAlias, appHostRequest, browserIdentity, browserSessionTenant, withRouteActor } from "./browser-session.ts";
 
@@ -68,8 +67,8 @@ async function capabilityAdminDenied(
 ): Promise<string | null> {
   if (access.agent === "anyone") return null;
   if (claims.aud !== CONTROL_PLANE_AUD) return "admin routes require the per-turn agent token";
-  if (!internalLivePerson(claims)) {
-    return "admin actions through the agent carry a person's own authority — this turn runs with none (e.g. a bot actor, an external audience, a task an automated turn wrote or a conversation owns, a background-job or swarm wake, a loop follow-up someone other than its owner sent, or a session message whose authorization chain could not be verified). Report this failure where the run delivers instead of finishing silently.";
+  if (!carriesPersonAuthority(claims)) {
+    return "admin actions through the agent carry a person's own authority — this turn runs with none (e.g. a bot actor, an external audience, a task a conversation owns, a swarm wake, or a session message whose authorization chain could not be verified). Report this failure where the run delivers instead of finishing silently.";
   }
   if (typeof access.agent === "object") return access.agent.portalOnly;
   if (access.privateRead && parseScopeId(claims.scopeId).kind !== "personal") {
@@ -77,8 +76,8 @@ async function capabilityAdminDenied(
       access.privateRead === "unless-org-scope" ? (params.scope ?? url.searchParams.get("scope") ?? "") : "";
     if (
       parseScopeId(target).kind !== "org" &&
-      (!internalLivePerson(claims) ||
-        (await config?.resolveSharingPostureDurable(scopeId("personal", claims.actorId), claims.scopeId)) !== "open")
+      (!carriesPersonAuthority(claims) ||
+        (await config.resolveSharingPostureDurable(scopeId("personal", claims.actorId), claims.scopeId)) !== "open")
     ) {
       return "this admin read returns private content — ask the agent in a DM";
     }
@@ -141,6 +140,10 @@ async function verifyCapability(
     sendJson(res, 401, { error: "unauthorized", message: "invalid or expired capability token" });
     return null;
   }
+  if (!tenant || capability.tenant !== tenant.id) {
+    sendJson(res, 401, { error: "unauthorized", message: "capability token does not belong to this tenant" });
+    return null;
+  }
   if (
     capability.externalSlack &&
     !(
@@ -189,13 +192,7 @@ async function verifyCapability(
     });
     return null;
   }
-  return internalPerson(capability) && !(await runIsActive({ deps, capability }))
-    ? {
-        ...capability,
-        triggered: true,
-        ...(capability.memory ? { memory: { ...capability.memory, orgWrite: undefined } } : {}),
-      }
-    : capability;
+  return capability;
 }
 
 const EPHEMERAL_READ_POST_PATHS = new Set(["/v1/search", "/v1/memory/search"]);
@@ -208,9 +205,10 @@ async function gate(
   pathname: string,
   url: URL,
   raw: string,
-  route: Pick<Route, "auth" | "actor" | "admin" | "allowedInStrict" | "browser"> | undefined,
+  route: Pick<Route, "auth" | "actor" | "admin" | "allowedInStrict" | "browser" | "tenant"> | undefined,
   params: Record<string, string>,
   tenant: Tenant | undefined,
+  boot: string | undefined,
 ): Promise<GateResult | null> {
   const routeAuth = route?.auth;
   const { deps, secret, auth, requirePortalIdentity, allowUnsignedSourceAuth } = wiring;
@@ -248,7 +246,7 @@ async function gate(
       res,
       secret,
       auth,
-      canonicalPayload(method, pathname + url.search, raw),
+      canonicalPayload(method, pathname + new URL(req.url ?? "/", "http://localhost").search, raw),
       method !== "GET",
       allowUnsignedSourceAuth,
     ))
@@ -259,7 +257,7 @@ async function gate(
   let body: unknown = {};
   if (raw) {
     try {
-      body = JSON.parse(raw);
+      body = canonicalScopes(JSON.parse(raw));
     } catch {
       sendJson(res, 400, {
         error: "bad_request",
@@ -308,7 +306,13 @@ async function gate(
       actor = signedIn;
       const release = await deps.web?.shell.release();
       if (release) res.setHeader("x-qm-release", release);
-    } else actor = token && psecret ? await verifyPortalIdentity(token, psecret, Date.now()) : null;
+    } else {
+      actor = token && psecret ? await verifyPortalIdentity(token, psecret, Date.now()) : null;
+      if (actor && route?.tenant !== "none" && (actor.t ?? boot) !== tenant?.id) {
+        sendJson(res, 401, { error: "unauthorized", message: "portal identity does not belong to this tenant" });
+        return null;
+      }
+    }
     if (actor && deps.identity) {
       const identity = deps.identity;
       const verified = ({ p, imp, authenticatedAs }: PortalIdentity) =>
@@ -364,11 +368,45 @@ function assertedActorValues(field: string, url: URL, body: unknown): unknown[] 
   return body && typeof body === "object" && Object.hasOwn(body, name) ? [(body as Record<string, unknown>)[name]] : [];
 }
 
-const requestTenants = new WeakMap<IncomingMessage, Tenant>();
+const requestTenants = new WeakMap<IncomingMessage, { tenant?: Tenant; boot?: string }>();
 
-function baseCtx(req: IncomingMessage, res: ServerResponse, wiring: Wiring): BaseCtx {
-  const url = new URL(req.url ?? "/", "http://localhost");
-  const tenant = requestTenants.get(req);
+const SCOPE_KEYS = new Set([
+  "scope",
+  "scopeId",
+  "scopeIds",
+  "toScope",
+  "grantees",
+  "granteeScopeId",
+  "ownerScopeId",
+  "createdInScope",
+]);
+
+function canonicalScopes(value: unknown, scoped = false): unknown {
+  if (typeof value === "string") return scoped ? canonicalScopeId(value as ScopeId) : value;
+  if (Array.isArray(value)) return value.map((item) => canonicalScopes(item, scoped));
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [key, canonicalScopes(item, SCOPE_KEYS.has(key))]),
+  );
+}
+
+function rawUrl(req: IncomingMessage): URL {
+  return new URL(req.url ?? "/", "http://localhost");
+}
+
+function requestUrl(req: IncomingMessage): URL {
+  const url = rawUrl(req);
+  for (const key of ["scope", "scopeId"]) {
+    if (!url.searchParams.has(key)) continue;
+    const values = url.searchParams.getAll(key);
+    url.searchParams.delete(key);
+    for (const value of values) url.searchParams.append(key, canonicalScopeId(value as ScopeId));
+  }
+  return url;
+}
+
+function baseCtx(req: IncomingMessage, res: ServerResponse, wiring: Wiring, url = requestUrl(req)): BaseCtx {
+  const bound = requestTenants.get(req);
   return {
     req,
     res,
@@ -377,7 +415,8 @@ function baseCtx(req: IncomingMessage, res: ServerResponse, wiring: Wiring): Bas
     pathname: url.pathname,
     method: req.method ?? "GET",
     params: {},
-    ...(tenant ? { tenant } : {}),
+    ...(bound?.tenant ? { tenant: bound.tenant } : {}),
+    ...(bound?.boot ? { bootTenant: bound.boot } : {}),
   };
 }
 
@@ -441,6 +480,7 @@ function buildFastify(wiring: Wiring, server: Server): { fastify: FastifyInstanc
         found?.route,
         found?.params ?? {},
         base.tenant,
+        requestTenants.get(req)?.boot,
       );
       if (!g) return;
       if (found) {
@@ -489,7 +529,7 @@ function buildFastify(wiring: Wiring, server: Server): { fastify: FastifyInstanc
   });
 
   const gateHook = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
-    const url = new URL(request.raw.url ?? "/", "http://localhost");
+    const url = requestUrl(request.raw);
     const raw = rawBodies.get(request.raw) ?? "";
     const result = await gate(
       request.raw,
@@ -501,7 +541,8 @@ function buildFastify(wiring: Wiring, server: Server): { fastify: FastifyInstanc
       raw,
       request.routeOptions.config.route,
       request.params as Record<string, string>,
-      requestTenants.get(request.raw),
+      requestTenants.get(request.raw)?.tenant,
+      requestTenants.get(request.raw)?.boot,
     );
     if (!result) {
       reply.hijack();
@@ -587,7 +628,7 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
   async function upgradeFront(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
     const res = isWebSocketUpgrade(req) ? responseOnSocket(req, socket) : null;
     if (!res) return void socket.destroy();
-    const base: BaseCtx = { ...baseCtx(req, res, wiring), upgrade: { socket, head } };
+    const base: BaseCtx = { ...baseCtx(req, res, wiring, rawUrl(req)), upgrade: { socket, head } };
     await withRequestContext("core", req, res, () =>
       inRequestTenant(req, res, base, null, async () => {
         if (await proxyAppSubdomain(base)) return nameRequest(base.method, "/deployment-proxy/websocket");
@@ -597,11 +638,11 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
   }
 
   async function front(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    let base = baseCtx(req, res, wiring);
+    let base = baseCtx(req, res, wiring, rawUrl(req));
     const alias = appHostRequest(req, deps) ? null : apiAlias(base.method, base.pathname);
     if (alias && canonicalPath(req, base.pathname)) {
       req.url = `${alias}${base.url.search}`;
-      base = baseCtx(req, res, wiring);
+      base = baseCtx(req, res, wiring, rawUrl(req));
     }
     const raw = findRoute(rawRoutes, base.method, base.pathname);
     const matched = raw ? null : findRoute(apiRoutes, base.method, base.pathname);
@@ -616,32 +657,31 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
     then: () => Promise<void>,
   ): Promise<void> {
     const route = found?.route;
+    const boot = bootTenant();
     const next = (tenant: Tenant | undefined): Promise<void> => {
-      if (tenant) {
-        requestTenants.set(req, tenant);
-        base.tenant = tenant;
-      }
+      requestTenants.set(req, { tenant, boot });
+      if (tenant) base.tenant = tenant;
+      if (boot) base.bootTenant = boot;
+      base.url = requestUrl(req);
       return then();
     };
     const inbound = inboundKey(req, deps, found, base.url);
+    const browserSession = usesBrowserSession(req, route);
     if (inbound)
-      return withInboundTenant(
-        app,
-        inbound,
-        next,
-        async () =>
-          (await identityTenant(req, deps.portalIdentitySecret ?? deps.signingSecret)) ??
-          (usesBrowserSession(req, route) ? (browserSessionTenant(req, deps) ?? bootTenant()) : undefined),
+      return withInboundTenant(app, inbound, next, async () =>
+        browserSession
+          ? (browserSessionTenant(req, deps) ?? boot)
+          : await identityTenant(req, deps.portalIdentitySecret ?? deps.signingSecret, boot),
       );
     await withRequestTenant(
       req,
       res,
       route,
       capabilitySecret,
-      bootTenant(),
+      boot,
       next,
       deps.portalIdentitySecret ?? deps.signingSecret,
-      () => (usesBrowserSession(req, route) ? browserSessionTenant(req, deps) : undefined),
+      browserSession ? () => browserSessionTenant(req, deps) : undefined,
     );
   }
 
@@ -707,7 +747,7 @@ export function loggablePath(url: string | undefined): string {
   return query < 0 ? url : `${url.slice(0, query)}?<query omitted>`;
 }
 
-export function createServer(app: App, deps: ServerOptions = {}): Server {
+export function createServer(app: App, deps: ServerOptions): Server {
   if (!deps.signingSecret && deps.allowUnauthenticatedCore) {
     console.warn(
       "[server] ALLOW_UNAUTHENTICATED_CORE=1 — HTTP ingress is UNAUTHENTICATED (intentionally isolated deployments only).",
@@ -738,7 +778,7 @@ export function createServer(app: App, deps: ServerOptions = {}): Server {
   return buildServer(app, deps, false);
 }
 
-export function createInsecureTestServer(app: App, deps: ServerOptions = {}): Server {
+export function createInsecureTestServer(app: App, deps: ServerOptions): Server {
   if (deps.signingSecret) throw new Error("createInsecureTestServer must not receive a signing secret");
   return buildServer(app, deps, true);
 }

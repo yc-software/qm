@@ -1,8 +1,15 @@
+import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { isIP } from "node:net";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { EGRESS_PROXY_AUD, verifyCapabilityToken, type CapabilityClaims } from "./auth/capability-token.ts";
-import { egressDecision, hostMatches, isHostDenied, type EgressVerdict } from "./resolution/egress-policy.ts";
+import {
+  DENY_ALL_EGRESS,
+  egressDecision,
+  hostMatches,
+  isHostDenied,
+  type EgressVerdict,
+} from "./resolution/egress-policy.ts";
 import {
   createEgressAuditSink,
   type EgressAuditRecord,
@@ -20,8 +27,6 @@ import { isNeverAllowedHost, isNeverAllowedIp, isPrivateNetworkIp } from "./util
 import { withTenant } from "./tenants/context.ts";
 
 const OPEN: EgressPolicy = { allowedHosts: [], deniedHosts: [] };
-
-const DENY_ALL: EgressPolicy = { allowedHosts: ["deny.invalid"], deniedHosts: [] };
 
 export function tokenFromRequest(req: IncomingMessage): string | null {
   const raw = req.headers["proxy-authorization"] as string | undefined;
@@ -62,9 +67,16 @@ function defaultLookup(host: string): Promise<string[]> {
   return dnsLookup(host, { all: true, verbatim: true }).then((rs) => rs.map((r) => r.address));
 }
 
+function configuredOrgId(): string | null {
+  const org = process.env.ORG_ID?.trim() || process.env.CORE_ORG_ID?.trim();
+  return org || null;
+}
+
 async function claimsFor(token: string | null, deps: EgressAuthzDeps): Promise<CapabilityClaims | null> {
   const claims =
-    token && deps.capabilitySecret ? await verifyCapabilityToken(token, deps.capabilitySecret, deps.now?.()) : null;
+    token && deps.capabilitySecret
+      ? await verifyCapabilityToken(token, deps.capabilitySecret, deps.now?.(), configuredOrgId())
+      : null;
   return claims && claims.aud === EGRESS_PROXY_AUD ? claims : null;
 }
 
@@ -113,7 +125,7 @@ export function buildEgressAuthzServer(deps: EgressAuthzDeps): Server {
     const token = tokenFromRequest(req);
     const challenge = !token && deps.tokenless !== "open";
     const claims = challenge ? undefined : await claimsFor(token, deps);
-    let policy: EgressPolicy | undefined = DENY_ALL;
+    let policy: EgressPolicy | undefined = DENY_ALL_EGRESS;
     if (claims) policy = claims.egress;
     else if (!token) policy = OPEN;
     const d: { allow: boolean; verdict: EgressVerdict; address?: string } = challenge
@@ -171,7 +183,7 @@ export function createRelayAuditSink(
     flushing = true;
     try {
       const batch = buffer.slice(0, RELAY_MAX_BATCH);
-      const body = JSON.stringify({ records: batch });
+      const body = JSON.stringify({ records: batch, nonce: randomUUID() });
       const res = await fetchImpl(url, {
         method: "POST",
         headers: signedRequestHeaders(signingSecret, "POST", pathWithQuery, body, {

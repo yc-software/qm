@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { createInsecureTestServer } from "../src/api/server.ts";
-import { buildApp } from "./support/build-app.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { testAdminGrantStore, testDatabaseUrl, testUsers } from "./support/test-database.ts";
 import { createPostgresUserStore } from "../src/identity/user-store.ts";
@@ -15,11 +15,7 @@ import { testTenant as tenant } from "./support/test-tenant.ts";
 
 function start() {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "admin-grants-")) }));
-  const server = createInsecureTestServer(built.app, {
-    admin: built.admin,
-    sessions: built.sessions,
-    auditLog: built.auditLog,
-  });
+  const server = createInsecureTestServer(built.app, testCore(built));
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
   return { base, built, close: () => new Promise<void>((r) => server.close(() => r())) };
@@ -182,6 +178,22 @@ test("canAdminister agrees with adminStatusOf: a cased grant admits the canonica
   );
   assert.equal(await svc.canAdminister(tenant, { id: "jordan@acme.test", type: "internal" }, "org:default-org"), true);
   assert.equal(await svc.canAdminister(tenant, { id: "casey@acme.test", type: "internal" }, "org:default-org"), false);
+});
+
+test("granting a new role replaces the old one, under the rules for the role that leaves", async () => {
+  const s = start();
+  try {
+    await post(s.base, ALICE, { principalId: "user-uma", role: "owner" });
+    const demote = await post(s.base, NOBODY, { principalId: "admin-bob", role: "owner" });
+    assert.equal(demote.status, 403);
+    assert.match(((await demote.json()) as any).message, /only an org admin may revoke org_admin/);
+    assert.equal((await whoami(s.base, BOB)).role, "org_admin");
+    const swap = await post(s.base, ALICE, { principalId: "user-uma", role: "developer" });
+    assert.deepEqual(((await swap.json()) as any).replaced, ["owner"]);
+    assert.deepEqual((await whoami(s.base, NOBODY)).permissions, ["owner", "developer"]);
+  } finally {
+    await s.close();
+  }
 });
 
 test("a non-admin cannot revoke (403)", async () => {

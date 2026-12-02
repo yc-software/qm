@@ -21,7 +21,7 @@ import {
 import { DROPPED_PROXY_ENV, forceThroughProxyEnv } from "./sandbox-env.ts";
 import type { BlobTransferStore } from "../persistence/blob-transfer.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
-import { killableScript, killScript } from "./exec-kill.ts";
+import { runAbortable } from "./exec-kill.ts";
 import { visibleNotInstalled, visibleTools } from "./sandbox.ts";
 import { sandboxScopeName } from "./exec-sandbox-base.ts";
 import type {
@@ -32,6 +32,7 @@ import type {
   Sandbox,
   SandboxHandle,
   TeardownOptions,
+  ImageFor,
 } from "./sandbox.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
 
@@ -105,6 +106,7 @@ interface InstanceExecResponse {
 }
 
 export interface Agent37SandboxOptions {
+  imageFor?: ImageFor;
   apiKey?: string;
   baseUrl?: string;
   namePrefix?: string;
@@ -202,14 +204,14 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
     }
   }
 
-  async function createInstance(name: string, memoryGb?: number): Promise<InstanceInfo> {
+  async function createInstance(name: string, memoryGb?: number, chosen?: string): Promise<InstanceInfo> {
     const sized = memoryGb ? { ...resources, memory: memoryGb } : resources;
     const res = await fetchWithRetry(
       (signal) =>
         send(
           "POST",
           "/v1/instances",
-          { template, name, resources: sized, auto_sleep: true },
+          { template: chosen ?? template, name, resources: sized, auto_sleep: true },
           CREATE_TIMEOUT_MS,
           signal,
         ),
@@ -430,7 +432,7 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
           return { coldStart: false };
         }
         onStatus?.("Creating the sandbox…");
-        const info = await createInstance(name, memoryGb);
+        const info = await createInstance(name, memoryGb, await opts.imageFor?.(key));
         idByName.set(name, info.id);
         return { coldStart: true };
       }),
@@ -554,20 +556,13 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
         .map(([k, v]) => `export ${k}=${shq(v)}`)
         .join("; ");
       const script = `${nonInteractiveShellPrefix()}${exports ? exports + "; " : ""}cd ${handle.rootDir} 2>/dev/null; ${command}`;
-      const signal = execOpts?.signal;
-      if (!signal) return execRaw(handle.id, script, timeoutSec);
-      const killUid = randomUUID();
-      const fireKill = () => {
-        execRaw(handle.id, killScript(killUid), 15).catch(swallowAs("agent37-sandbox: kill in-flight exec", undefined));
-      };
-      const onAbort = () => fireKill();
-      signal.addEventListener("abort", onAbort, { once: true });
-      try {
-        signal.throwIfAborted();
-        return await execRaw(handle.id, killableScript(script, killUid), timeoutSec);
-      } finally {
-        signal.removeEventListener("abort", onAbort);
-      }
+      return runAbortable(
+        execOpts?.signal,
+        script,
+        (s) => execRaw(handle.id, s, timeoutSec),
+        (s) => execRaw(handle.id, s, 15),
+        "agent37-sandbox",
+      );
     },
 
     async writeFileBytes(handle, relPath, data): Promise<void> {

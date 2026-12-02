@@ -12,10 +12,14 @@ import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 
 export function segmentEnvironment(segment: {
   recalled: Parameters<typeof memoryRecallDelta>[0];
+  cards: Parameters<typeof memoryRecallDelta>[5];
   continuation: { history: Item[] } | undefined;
   history: Item[];
-  memoryView: { held: Parameters<typeof memoryRecallDelta>[2] };
-  context: { memoryLabels: Parameters<typeof memoryRecallDelta>[3] };
+  memoryView: { held: Parameters<typeof memoryRecallDelta>[2]; heldMessages?: Parameters<typeof memoryRecallDelta>[6] };
+  context: {
+    memoryLabels: Parameters<typeof memoryRecallDelta>[3];
+    remember(scope: ScopeId, sources?: readonly ScopeId[]): void;
+  };
   recallOutcomes: MemoryProviderOutcome[];
   rosterMembers: Parameters<typeof membershipEvent>[0];
   rawEntries: Item[];
@@ -30,9 +34,12 @@ export function segmentEnvironment(segment: {
   documentInputs: { notices: readonly string[] };
   appSource: string;
   continueTurn: boolean;
+  promptDelta?: string;
+  clientSurfaceNote?: string;
 }) {
   const {
     recalled,
+    cards,
     continuation,
     history,
     memoryView,
@@ -51,6 +58,8 @@ export function segmentEnvironment(segment: {
     documentInputs,
     appSource,
     continueTurn,
+    promptDelta,
+    clientSurfaceNote,
   } = segment;
   const recall = memoryRecallDelta(
     recalled,
@@ -58,7 +67,10 @@ export function segmentEnvironment(segment: {
     memoryView.held,
     context.memoryLabels,
     recallOutcomes,
+    cards,
+    memoryView.heldMessages,
   );
+  for (const row of recall.added) context.remember(row.scope, row.sources);
   const snapshot = membershipEvent(rosterMembers, continuation?.history ?? rawEntries, session.id);
   const guidance = soulScopeId
     ? guidanceUpdateEvent(
@@ -84,7 +96,14 @@ export function segmentEnvironment(segment: {
       .join("\n\n"),
   );
   const environment = [turnEnvironment, ...documentInputs.notices, appSource].filter(Boolean).join("\n");
-  const silentResume = continueTurn && !continuation && !snapshot.text && !guidance?.text && !recall.text;
+  const silentResume =
+    continueTurn &&
+    !continuation &&
+    !snapshot.text &&
+    !guidance?.text &&
+    !recall.text &&
+    !promptDelta &&
+    !clientSurfaceNote;
   return { recall, snapshot, guidance, environment, silentResume };
 }
 

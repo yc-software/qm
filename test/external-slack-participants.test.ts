@@ -5,7 +5,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
-import { buildApp } from "./support/build-app.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { createInsecureTestServer } from "../src/api/server.ts";
 import { type PersistedScopedFlag } from "../src/resolution/config-store.ts";
 import { scopeId, type TurnRequest } from "../src/types.ts";
@@ -64,6 +64,9 @@ test("with the toggle on, an internal actor may drive a Slack turn in a room wit
   const res = await built.app.turn(externalChannelTurn("slack"));
   assert.equal(res.status, "ok");
   assert.match(res.reply ?? "", /You said: hello channel/);
+  await built.app.upsertChannels([{ channelId: "C1", name: "c1" }], [{ channelId: "C1", principalId: "U1" }]);
+  const runId = (await built.runs.list())[0]!.id;
+  assert.equal(await built.app.swarms!.authorizes({ actorId: "U1", scopeId: scopeId("channel", "C1"), runId }), false);
 });
 
 test("the toggle relaxes only Slack: a non-Slack surface with an external audience stays refused", async () => {
@@ -103,13 +106,7 @@ test("a bot assertion can enter the turn pipeline", async () => {
 
 test("admin resource: org-only PUT, read-back, and the surface-config echo", async () => {
   const built = freshApp();
-  const server = createInsecureTestServer(built.app, {
-    config: built.config,
-    admin: built.admin,
-    auditLog: built.auditLog,
-    acl: built.acl,
-    serviceCreds: built.serviceCreds,
-  });
+  const server = createInsecureTestServer(built.app, testCore(built));
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
   const ADMIN = { "content-type": "application/json", "x-admin-actor": "admin-alice@default-org" };

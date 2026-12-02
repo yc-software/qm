@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { createCoreSearch, type SearchBackend } from "../src/search/core-search.ts";
 import { createIntersectionBackend } from "../src/search/backends.ts";
 import { createServer } from "../src/api/server.ts";
-import { buildApp } from "./support/build-app.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { CAPABILITY_TTL_MS, mintCapabilityToken } from "../src/auth/capability-token.ts";
 import { scopeId } from "../src/types.ts";
@@ -66,16 +66,20 @@ test("POST /v1/search derives principals from capability and shared scopes fail 
     [
       { channelId: "C1", name: "private", isPrivate: true },
       { channelId: "C-ALICE", name: "alice-only", isPrivate: true },
+      { channelId: "C-EXT", name: "partner-shared", isPrivate: false, isExternal: true },
     ],
     [
       ...principals.map((p) => ({ channelId: "C1", principalId: p.id })),
+      { channelId: "C1", principalId: "guest@ext.test" },
       { channelId: "C-ALICE", principalId: principals[0]!.id },
+      ...principals.map((p) => ({ channelId: "C-EXT", principalId: p.id })),
     ],
   );
   await built.app.ingestSurfaceEvents([
     { container: "C1", ts: "1", text: "pelican launch shared", kind: "channel" },
     { container: "C-ALICE", ts: "2", text: "pelican launch private", kind: "channel" },
     { container: "D-ALICE", ts: "3", text: "pelican launch dm", kind: "dm", members: [principals[0]!.id] },
+    { container: "C-EXT", ts: "4", text: "pelican launch external", kind: "channel" },
   ]);
   const [fileId, orgFileId] = ["0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"];
   for (const [id, ownerScopeId] of [
@@ -93,23 +97,27 @@ test("POST /v1/search derives principals from capability and shared scopes fail 
       direction: "in",
     });
   const server = createServer(built.app, {
+    ...testCore(built),
     replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
     signingSecret: secret,
-    auditLog: built.auditLog,
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const token = async (members?: typeof principals, dm?: { botActor?: true }) =>
-    mintCapabilityToken(
+  const token = async (members?: any, dm?: { botActor?: true; internalAudience?: boolean; audienceScopeId?: any }) => {
+    const scope = !members && dm ? scopeId("personal", principals[0]!.id) : scopeId("channel", "C1");
+    return mintCapabilityToken(
       {
         actorId: principals[0]!.id,
-        scopeId: dm ? scopeId("personal", principals[0]!.id) : scopeId("channel", "C1"),
+        scopeId: scope,
+        audienceScopeId: scope,
+        internalAudience: true,
         ...(members ? { members } : {}),
         ...dm,
         exp: Date.now() + CAPABILITY_TTL_MS,
       },
       secret,
     );
+  };
   const post = async (cap: string) =>
     fetch(`${base}/v1/search`, {
       method: "POST",
@@ -129,6 +137,16 @@ test("POST /v1/search derives principals from capability and shared scopes fail 
     const missing = await post(await token());
     assert.equal(missing.status, 409);
     assert.equal(((await missing.json()) as { error: string }).error, "principal_set_unavailable");
+    const guest = { id: "guest@ext.test", type: "guest" as const };
+    for (const tok of [
+      await token(principals, { internalAudience: false }),
+      await token([principals[0]!, guest]),
+      await token(undefined, { audienceScopeId: undefined }),
+    ]) {
+      const denied = await post(tok);
+      assert.deepEqual([denied.status, ((await denied.json()) as any).error], [403, "internal_audience_required"]);
+    }
+    assert.deepEqual((await built.app.search({ query: "pelican", principals: [principals[0]!, guest] })).hits, []);
 
     const events = (await built.auditLog.events(tenant)).filter((e) => e.action === "search.query");
     assert.equal(events.length, 1, "a fail-closed request runs no search and records none");

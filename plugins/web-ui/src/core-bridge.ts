@@ -1,4 +1,5 @@
 import { desktopTurnId, webClientSurface } from "./desktop-computer.ts";
+import { appPageTurnFields } from "./app-page.ts";
 import { CLIENT_SURFACE_HEADER } from "../../chassis/src/client-surface.ts";
 import { reportHandledError, reportRequestTiming, stopBrowserErrors } from "./browser-errors.ts";
 import { captureMessage, stopAnalytics } from "./product-analytics.ts";
@@ -26,6 +27,7 @@ import { base64ToBytes } from "./paste-text.ts";
 import { SIGNIN_REQUIRED_EVENT, signinRedirect } from "./signin-return.ts";
 import { messageEntrySeqs } from "./message-link.ts";
 import type { GoalStripState } from "./goal-strip.ts";
+import type { ComposerSubmission } from "./composer.ts";
 import {
   activityCreatedAt,
   activityItems,
@@ -175,9 +177,11 @@ export interface CoreSession {
   surface?: string;
   subagents?: { running: number; waiting: number };
   workingSince?: number;
+  workingRun?: string;
   purpose?: string;
   personaId?: string;
   meetingId?: string;
+  fireAndForget?: boolean;
 }
 
 export interface SessionPageQuery {
@@ -323,7 +327,9 @@ export interface CoreContext {
 }
 
 export type ProjectIcon =
-  { kind: "emoji"; value: string } | { kind: "custom"; name: string } | { kind: "image"; url: string };
+  | { kind: "emoji"; value: string; bg?: string }
+  | { kind: "custom"; name: string; bg?: string }
+  | { kind: "image"; url: string; bg?: string };
 
 export interface CoreProject {
   id: string;
@@ -395,8 +401,8 @@ export function forkCutSeq(
   floorSeq = -1,
 ): number | undefined {
   const isUser = (message: unknown): boolean => {
-    const m = message as { role?: string; opener?: boolean; resumeAnchor?: boolean } | undefined;
-    return (m?.role === "user" || m?.role === "user-with-attachments") && !m.opener && !m.resumeAnchor;
+    const m = message as { role?: string; resumeAnchor?: boolean } | undefined;
+    return (m?.role === "user" || m?.role === "user-with-attachments") && !m.resumeAnchor;
   };
   let base = floorSeq;
   let unsaved = 0;
@@ -456,12 +462,16 @@ function withItems<T extends { items: Item[] }>(page: T): T {
 
 const resolvedCredentialApprovals = new Set<string>();
 
-const decidedDuringRunApprovals = new Set<string>();
+const decidedApprovals = new Set<string>();
+
+export function hideDecidedApproval(requestId: string): () => void {
+  decidedApprovals.add(requestId);
+  return () => decidedApprovals.delete(requestId);
+}
 
 export function unresolvedApprovals(approvals: PendingApproval[]): PendingApproval[] {
   const pending = approvals.filter(
-    (approval) =>
-      !resolvedCredentialApprovals.has(approval.requestId) && !decidedDuringRunApprovals.has(approval.requestId),
+    (approval) => !resolvedCredentialApprovals.has(approval.requestId) && !decidedApprovals.has(approval.requestId),
   );
   return pending.length === approvals.length ? approvals : pending;
 }
@@ -554,6 +564,7 @@ export interface PendingApproval {
   grantModes?: { session: boolean; always: boolean };
   blocksInput?: boolean;
   executesOnApprove?: boolean;
+  call?: { tool: string; input: Record<string, unknown> };
 }
 
 export function approvalDecidableDuringRun(approval: PendingApproval): boolean {
@@ -580,7 +591,8 @@ export type AssistantWork = AssistantMessage & {
   viaTitle?: string;
   viaId?: string;
   personaId?: string;
-  supersedes?: number;
+  supersedes?: number[];
+  runId?: string;
 };
 
 function tagPersona(item: Item, turnRows: AgentMessage[]): void {
@@ -627,6 +639,7 @@ export interface TurnOptions {
   scopeId?: string | null;
   channelName?: string | null;
   ephemeral?: boolean;
+  declinePendingApprovals?: boolean;
 }
 
 export async function deleteEphemeralSession(threadRef: string, keepalive = false): Promise<void> {
@@ -675,6 +688,7 @@ export function resumeAnchor(): AgentMessage {
 export function continuableMessages(
   messages: AgentMessage[],
   input?: RunPoll["input"],
+  runId = input?.runId,
 ): { messages: AgentMessage[]; popped: AgentMessage[] } {
   const kept = messages.slice();
   const popped: AgentMessage[] = [];
@@ -709,7 +723,8 @@ export function continuableMessages(
   }
   while (kept.length && (kept[kept.length - 1] as { role?: string }).role === "assistant") {
     const last = kept.at(-1) as AssistantWork;
-    if (last.stopReason === "aborted" || (!input && last.work && workPausedForApproval(last.work))) {
+    const earlierRun = Boolean(runId && last.runId && last.runId !== runId);
+    if (earlierRun || last.stopReason === "aborted" || (!input && last.work && workPausedForApproval(last.work))) {
       kept.push(resumeAnchor());
       break;
     }
@@ -1114,7 +1129,7 @@ export function makeCoreStreamFn(
     options?: { signal?: AbortSignal },
   ): AssistantMessageEventStream => {
     const stream = createAssistantMessageEventStream();
-    void drive(stream, model, threadRef, agent, getTurnOptions, options?.signal, onWork, false, slot, onSendIssues);
+    void drive(stream, model, threadRef, agent, getTurnOptions, options?.signal, onWork, slot, onSendIssues);
     return stream;
   };
   return fn as unknown as StreamFn;
@@ -1129,7 +1144,7 @@ export async function activeRunForThread(threadRef: string): Promise<ActiveRun> 
   return { ...live, queued: r.queued ?? [] };
 }
 
-export const PENDING_APPROVAL_REASON = "Approve or deny the pending command to continue.";
+export const PENDING_APPROVAL_REASON = "Approve or decline the pending call to continue.";
 
 export async function queueTurn(
   threadRef: string,
@@ -1145,7 +1160,7 @@ export async function queueTurn(
     {
       method: "POST",
       body: JSON.stringify({
-        ...turnRequestBody(threadRef, text, agent.state.model, agent, getTurnOptions, { idempotencyKey, attachments }),
+        ...turnRequestBody(threadRef, text, agent.state.model?.id, getTurnOptions, { idempotencyKey, attachments }),
         midTurn,
       }),
     },
@@ -1195,9 +1210,12 @@ export interface LocatedRun {
   run: RunPoll;
 }
 
-export async function resolveApproval(decision: ApprovalDecision): Promise<string | null> {
+export type ApprovalSubmission =
+  { status: "gone" } | { status: "settled" } | { status: "queued" } | { status: "resumed"; runId: string };
+
+export async function resolveApproval(decision: ApprovalDecision): Promise<ApprovalSubmission> {
   if (decision.requestId.startsWith("keychain:")) {
-    if (resolvedCredentialApprovals.has(decision.requestId)) return "";
+    if (resolvedCredentialApprovals.has(decision.requestId)) return { status: "settled" };
     const id = decision.requestId.slice("keychain:".length);
     let choice = "deny";
     if (decision.approved) choice = decision.scope === "always" ? "standing" : "once";
@@ -1208,9 +1226,9 @@ export async function resolveApproval(decision: ApprovalDecision): Promise<strin
     if (!["approved", "declined", "expired"].includes(result.ask?.status))
       throw new Error("The credential request is still pending. Please try again.");
     resolvedCredentialApprovals.add(decision.requestId);
-    return "";
+    return { status: "settled" };
   }
-  const submit = await api<{ runId?: string; steered?: boolean }>(
+  const submit = await api<{ status?: string; runId?: string; steered?: boolean }>(
     `/api/approvals/${encodeURIComponent(decision.requestId)}`,
     {
       method: "POST",
@@ -1220,10 +1238,11 @@ export async function resolveApproval(decision: ApprovalDecision): Promise<strin
     if (err instanceof ApiError && err.status === 404) return null;
     throw err;
   });
-  if (!submit) return null;
+  if (!submit) return { status: "gone" };
+  if (!submit.runId && submit.status === "queued") return { status: "queued" };
   if (!submit.runId) throw new Error("Could not continue after the approval.");
-  if (submit.steered) decidedDuringRunApprovals.add(decision.requestId);
-  return submit.runId;
+  if (submit.steered) decidedApprovals.add(decision.requestId);
+  return { status: "resumed", runId: submit.runId };
 }
 
 export async function runApprovalTurn(
@@ -1304,30 +1323,10 @@ function approvalFailureMessage(e: unknown): string {
   return errMessage(e);
 }
 
-export function makeOpenerStreamFn(
-  threadRef: string,
-  agent: Agent,
-  getTurnOptions: (() => TurnOptions) | undefined,
-  onWork: WorkObserver | undefined,
-  slot?: RunSlot,
-): StreamFn {
-  const fn = (
-    model: Model<Api>,
-    _context: Context,
-    options?: { signal?: AbortSignal },
-  ): AssistantMessageEventStream => {
-    const stream = createAssistantMessageEventStream();
-    void drive(stream, model, threadRef, agent, getTurnOptions, options?.signal, onWork, true, slot);
-    return stream;
-  };
-  return fn as unknown as StreamFn;
-}
-
 function turnRequestBody(
   threadRef: string,
   text: string,
-  model: Model<Api>,
-  agent: Agent,
+  model: string | undefined,
   getTurnOptions?: () => TurnOptions,
   send: { idempotencyKey?: string; attachments?: CoreAttachment[] } = {},
 ): Record<string, unknown> {
@@ -1339,15 +1338,26 @@ function turnRequestBody(
     desktopClientId: desktopTurnId(),
     text,
     threadRef,
-    ...(thinkingLevel ? { model: model.id, thinkingLevel } : {}),
+    ...(thinkingLevel && model ? { model, thinkingLevel } : {}),
     ...(typeof turnOptions.fastMode === "boolean" ? { fastMode: turnOptions.fastMode } : {}),
     ...(timezone ? { timezone } : {}),
     ...(turnOptions.scopeId ? { scopeId: turnOptions.scopeId } : {}),
     ...(turnOptions.channelName ? { channelName: turnOptions.channelName } : {}),
     ...(turnOptions.ephemeral ? { ephemeral: true } : {}),
+    ...(turnOptions.declinePendingApprovals ? { declinePendingApprovals: true } : {}),
     ...(attachments.length ? { attachments } : {}),
     ...(idempotencyKey ? { idempotencyKey } : {}),
+    ...appPageTurnFields(threadRef),
   };
+}
+
+export async function fireTurn(threadRef: string, text: string, selection: ComposerSubmission): Promise<void> {
+  const { model, thinkingLevel, fastMode, attachments } = selection;
+  const turn = turnRequestBody(threadRef, text, model, () => ({ effortLevel: thinkingLevel, fastMode }), {
+    idempotencyKey: mintSendKey(),
+    attachments,
+  });
+  await api("/api/turn", { method: "POST", body: JSON.stringify({ ...turn, fireAndForget: true }) });
 }
 
 interface SendKeyed {
@@ -1378,7 +1388,6 @@ async function drive(
   getTurnOptions?: () => TurnOptions,
   signal?: AbortSignal,
   onWork?: WorkObserver,
-  opener?: boolean,
   slot?: RunSlot,
   onSendIssues?: SendIssueObserver,
 ): Promise<void> {
@@ -1392,17 +1401,8 @@ async function drive(
     stream.push({ type: "start", partial });
     stream.push({ type: "text_start", contentIndex: 0, partial });
 
-    const { text, attachments, idempotencyKey, issues, droppedIds, retryable } = opener
-      ? {
-          text: "",
-          attachments: [] as CoreAttachment[],
-          idempotencyKey: undefined,
-          issues: [] as string[],
-          droppedIds: [] as string[],
-          retryable: [] as Attachment[],
-        }
-      : await latestUserTurn(agent);
-    if (!opener && ((!text.trim() && attachments.length === 0) || retryable.length > 0)) {
+    const { text, attachments, idempotencyKey, issues, droppedIds, retryable } = await latestUserTurn(agent);
+    if ((!text.trim() && attachments.length === 0) || retryable.length > 0) {
       work.status = "failed";
       work.finishedAt = Date.now();
       notify();
@@ -1418,21 +1418,16 @@ async function drive(
     const submit = await api<{ status?: string; runId?: string; reply?: string; reason?: string }>("/api/turn", {
       method: "POST",
       body: JSON.stringify({
-        ...turnRequestBody(threadRef, text, model, agent, getTurnOptions, { idempotencyKey, attachments }),
+        ...turnRequestBody(threadRef, text, model?.id, getTurnOptions, { idempotencyKey, attachments }),
         midTurn: "queue",
-        ...(opener ? { proactiveOpener: true, desktopClientId: undefined } : {}),
       }),
     });
 
     if (submit.runId) {
-      if (!opener) {
-        const userMessages = agent.state.messages.filter(
-          (message) =>
-            (message.role === "user" || message.role === "user-with-attachments") &&
-            !(message as { opener?: boolean }).opener,
-        );
-        captureMessage(submit.runId, userMessages.length === 1);
-      }
+      const userMessages = agent.state.messages.filter(
+        (message) => message.role === "user" || message.role === "user-with-attachments",
+      );
+      captureMessage(submit.runId, userMessages.length === 1);
       const message = agent.state.messages.find((message) => idempotencyKey && sendKeyOf(message) === idempotencyKey);
       if (message) (message as unknown as HistoryUserMessage).runId = submit.runId;
       await followRun(stream, partial, submit.runId, signal, notify, undefined, slot, gen);
@@ -1697,7 +1692,7 @@ function applyRun(
   }
   if (approvalDenied) {
     (partial as AssistantWork & { approvalDecision?: "denied" }).approvalDecision = "denied";
-    finish(stream, partial, st, "Denied.");
+    finish(stream, partial, st, "Declined.");
     return "terminal";
   }
   if (!paused && !quiet && (run.status === "failed" || (res && res.status !== "ok"))) {
@@ -2089,12 +2084,16 @@ export interface HistoryApprovalDecision {
   command: string;
   scope?: string;
   declined?: string;
+  purpose?: string;
+  summary?: string;
+  call?: { tool: string; input: Record<string, unknown> };
   timestamp: number;
 }
 
 function approvalDecisionMessage(item: Item): HistoryApprovalDecision | null {
   if (item.kind !== "ElicitationResponse") return null;
-  const { command, scope, declined } = item.body;
+  const { command, scope, declined, purpose, summary } = item.body;
+  const call = item.body.call as { tool?: unknown; input?: unknown } | undefined;
   if (typeof item.approved !== "boolean" || typeof command !== "string") return null;
   return {
     role: "approval-decision",
@@ -2104,6 +2103,11 @@ function approvalDecisionMessage(item: Item): HistoryApprovalDecision | null {
     requestId: item.elicitId,
     ...(typeof scope === "string" ? { scope } : {}),
     ...(typeof declined === "string" ? { declined } : {}),
+    ...(typeof purpose === "string" ? { purpose } : {}),
+    ...(typeof summary === "string" ? { summary } : {}),
+    ...(typeof call?.tool === "string" && call.input && typeof call.input === "object" && !Array.isArray(call.input)
+      ? { call: { tool: call.tool, input: call.input as Record<string, unknown> } }
+      : {}),
     timestamp: item.createdAt,
   };
 }
@@ -2227,9 +2231,9 @@ export function appendConsumedSteers(messages: AgentMessage[], work: WorkBlock):
   }
 }
 
-const SILENCE_TOOLS = new Set(["finish_silently", "stay_silent"]);
+export const SILENCE_TOOLS = new Set(["finish_silently", "stay_silent"]);
 
-function deliveredSilence(item: Item): boolean {
+export function deliveredSilence(item: Item): boolean {
   if (item.kind !== "ToolResult") return false;
   return (
     (item.tool === "finish_silently" && item.body.silent === true) ||
@@ -2271,6 +2275,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
   let posted = false;
   let stoppedShown = false;
   let hiddenPrompt = false;
+  let turn = { id: null as string | null, start: 0 };
   const heldPosts = new Map<string, { text: string; item: Item }>();
   const spillHeldPosts = (): void => {
     for (const held of heldPosts.values()) pending.push(held.item);
@@ -2329,6 +2334,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
     }
     const msg: AssistantWork = {
       persisted: true,
+      ...(turn.id !== null ? { runId: turn.id } : {}),
       ...(entrySeqs.length ? { entrySeqs } : {}),
       role: "assistant",
       content: [{ type: "text", text }],
@@ -2354,7 +2360,6 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
     pending = [];
     deliveryFiles = [];
   };
-  let turn = { id: null as string | null, start: 0 };
   for (const e of items) {
     if (e.turnId !== turn.id) turn = { id: e.turnId, start: out.length };
     const text = e.text ?? "";
@@ -2450,8 +2455,8 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
         }
       }
       tagPersona(e, out.slice(turn.start));
-      if (typeof e.body.supersedes === "number" && out.length > before)
-        (out.at(-1) as AssistantWork).supersedes = e.body.supersedes;
+      if (Array.isArray(e.body.supersedes) && out.length > before)
+        (out.at(-1) as AssistantWork).supersedes = e.body.supersedes.filter(Number.isSafeInteger);
       posted = false;
     } else if (e.kind === "AgentMessage" && e.variant === "files_delivered") {
       appendDeliveryFiles(deliveredFilesFromAttachments(e.body.files as UserAttachment[] | undefined));

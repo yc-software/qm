@@ -12,6 +12,8 @@ export interface LoadoutEntry {
 const ULTRAFAST_BASE_MODELS = new Map([
   ["gpt-6-astra-ultrafast", "gpt-6-astra"],
   ["gpt-6.1-sol-ultrafast", "gpt-6.1-sol"],
+  ["gpt-6.2-sol-ultrafast", "gpt-6.2-sol"],
+  ["gpt-6.2-astra-ultrafast", "gpt-6.2-astra"],
 ]);
 
 export function isUltrafastModel(modelId: string): boolean {

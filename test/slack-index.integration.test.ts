@@ -3,6 +3,7 @@ import { mock, test } from "node:test";
 import type { SlackCoreClient } from "../src/slack/index.ts";
 import type { TurnResult } from "../src/types.ts";
 import { withTenant } from "../src/tenants/context.ts";
+import { personalScope } from "../src/types.ts";
 
 type Handler = (args: any) => Promise<void>;
 
@@ -237,6 +238,7 @@ class FakeCore implements SlackCoreClient {
   invitedExternal = () => false;
   readonly turns: any[] = [];
   readonly ingests: any[][] = [];
+  readonly remembered: any[][] = [];
   readonly directories: any[] = [];
   readonly ackPicks: Array<{ text: string; candidates: readonly string[] }> = [];
   externalParticipants = false;
@@ -292,6 +294,9 @@ class FakeCore implements SlackCoreClient {
   async ingestSurfaceEvents(events: any[]): Promise<void> {
     this.ingests.push(events);
   }
+  async rememberSurfaceHistory(events: any[]): Promise<void> {
+    this.remembered.push(events);
+  }
   async submitTurn(body: any): Promise<TurnResult> {
     this.turns.push(body);
     if (this.submitError) throw this.submitError;
@@ -332,7 +337,9 @@ class FakeCore implements SlackCoreClient {
     this.directories.push(body);
     return true;
   }
-  async registerGroupRoster(): Promise<void> {}
+  async registerGroupRoster(): Promise<boolean> {
+    return true;
+  }
   holdDirectorySync<T>(_team: string, fn: (lost: Promise<void>) => Promise<T>): Promise<T | null> {
     return fn(new Promise<void>(() => {}));
   }
@@ -352,11 +359,16 @@ class FakeCore implements SlackCoreClient {
     return [];
   }
   contextSubscriptions = 0;
-  onContextRequest(): () => void {
+  contextListener?: (r: any) => void;
+  readonly fulfilled = new Map<string, any>();
+  onContextRequest(listener: (r: any) => void): () => void {
     this.contextSubscriptions++;
+    this.contextListener = listener;
     return () => {};
   }
-  async fulfillContextRequest(): Promise<void> {}
+  async fulfillContextRequest(id: string, outcome: any): Promise<void> {
+    this.fulfilled.set(id, outcome);
+  }
 }
 
 const internalUser = (id: string, name: string) => ({
@@ -387,6 +399,7 @@ async function fixture(
     allowFrom?: string[];
     denyMessage?: string;
     coreSingleton?: boolean;
+    externalAccess?: import("../src/slack/external-access.ts").ExternalSlackAccess;
   } = {},
 ) {
   const core = new FakeCore();
@@ -400,6 +413,7 @@ async function fixture(
         ...(options.allowFrom ? { allowFrom: options.allowFrom } : {}),
         ...(options.denyMessage ? { denyMessage: options.denyMessage } : {}),
         ...(options.coreSingleton === undefined ? {} : { coreSingleton: options.coreSingleton }),
+        ...(options.externalAccess ? { externalAccess: options.externalAccess } : {}),
         ...(options.webUiPublicUrl ? { webUiPublicUrl: options.webUiPublicUrl } : {}),
       },
       core,
@@ -666,7 +680,7 @@ test("a DM reply wearing a persona posts under its name and icon", async () => {
       assert.equal(post.icon_emoji, ":art:");
       assert.deepEqual(post.blocks?.at(-1), {
         type: "context",
-        elements: [{ type: "mrkdwn", text: "From Ada", verbatim: true }],
+        elements: [{ type: "mrkdwn", text: "Answered as Ada", verbatim: true }],
       });
     }
   } finally {
@@ -902,7 +916,7 @@ test("a human's DM sets the conversation header to the serving model + web surfa
     assert.deepEqual(f.client.topics, [
       {
         channel: "D1",
-        topic: "Using Claude Opus 4.8 here. <https://claw.example.dev/contexts?scope=personal%3AU1|More settings>",
+        topic: `Using Claude Opus 4.8 here. <https://claw.example.dev/contexts?scope=${encodeURIComponent(personalScope("U1"))}|More settings>`,
       },
     ]);
     await f.app.emitMessage({ channel: "D1", channel_type: "im", user: "U1", text: "again", ts: "100.2" });
@@ -1002,7 +1016,7 @@ test("a scope's model change rewrites its channel's pinned header without waitin
       ],
     );
     for (const listener of f.core.modelChangeListeners)
-      withTenant(TENANT, () => listener("personal:alice@example.com"));
+      withTenant(TENANT, () => listener(personalScope("alice@example.com")));
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.deepEqual(f.client.topics, [], "a DM's topic settles on the person's next message, not on a push");
   } finally {
@@ -1731,6 +1745,7 @@ test("thread status is detached from reply delivery and steering cannot take own
       await network;
     },
     reconcile: async () => {},
+    card: () => ({ posted: async () => {}, release: async () => {} }),
   };
   f.core.engageRun = true;
   f.core.holdRun("r1");
@@ -1763,6 +1778,7 @@ test("top-level DM replies remain top-level and never start native thread status
       starts++;
     },
     reconcile: async () => {},
+    card: () => ({ posted: async () => {}, release: async () => {} }),
   };
   f.core.engageRun = true;
   f.core.holdRun("r1");
@@ -1851,7 +1867,128 @@ test("own task-card status events never enter the mirror, but ordinary bot edits
       ts: "202.1",
     });
     assert.ok(f.core.ingests.flat().some((event: any) => event.ts === "202.1"));
+    const ack = { user: "UBOT", bot_id: "BBOT", text: "On it.", ts: "203.1", blocks: [{ type: "section" }] };
+    const carrying = { ...ack, blocks: [...ack.blocks, ...status.blocks] };
+    const changed = (message: object, previous_message: object, ts: string) =>
+      f.app.emitMessage({
+        channel: "C1",
+        channel_type: "channel",
+        subtype: "message_changed",
+        message,
+        previous_message,
+        ts,
+      });
+    await changed(carrying, ack, "203.2");
+    await changed(ack, carrying, "203.3");
+    assert.equal(f.core.ingests.flat().filter((event: any) => event.ts === "203.1").length, 0);
+    await changed({ ...carrying, text: "The answer." }, carrying, "203.4");
+    assert.equal(f.core.ingests.flat().find((event: any) => event.ts === "203.1")?.text, "The answer.");
   } finally {
     await f.stop();
   }
+});
+
+test("bot join, thread stake, surface-context, and externalAccess gate external and guest rooms", async (t) => {
+  const ask = async (f: Awaited<ReturnType<typeof fixture>>, id: string, query: Record<string, unknown>) => {
+    f.core.contextListener!({ id, source: "slack", createdAt: Date.now(), status: "pending", query });
+    await waitFor(() => f.core.fulfilled.has(id));
+    return f.core.fulfilled.get(id);
+  };
+  const setup = async (opts?: Parameters<typeof fixture>[0]) => {
+    const f = await fixture(opts);
+    t.after(() => f.stop());
+    f.client.usersById.set("UG1", { id: "UG1", team_id: "T1", is_ultra_restricted: true, name: "g1" });
+    f.client.usersById.set("UG2", { id: "UG2", team_id: "T1", is_restricted: true, name: "g2" });
+    for (const [id, g] of Object.entries({ CG1: "UG1", CG2: "UG2" })) {
+      f.client.channelsById.set(id, { id, name: id, is_member: true, is_private: false });
+      f.client.membersByChannel.set(id, ["U1", g, "UBOT"]);
+    }
+    const msg = { ts: "1.0", user: "U1", text: "secret", files: [{ id: "F1", name: "a.txt" }] };
+    for (const ch of ["C1", "CX", "CG1", "CG2"]) f.client.messagesByChannel.set(ch, [msg]);
+    return f;
+  };
+  const f = await setup();
+  for (const ch of ["CX", "CG1", "CG2"])
+    await f.app.emitEvent("member_joined_channel", { channel: ch, user: "UBOT", event_ts: ch });
+  const del = (ch: string, ct: string, dts: string, ts: string) =>
+    f.app.emitMessage({ channel: ch, channel_type: ct, subtype: "message_deleted", deleted_ts: dts, ts });
+  await f.app.emitMessage({
+    channel: "CG1",
+    channel_type: "channel",
+    user: "U1",
+    text: "r",
+    ts: "2.0",
+    thread_ts: "1.0",
+  });
+  await del("CG1", "channel", "1.0", "2.1");
+  await f.app.emitMessage({
+    channel: "CX",
+    channel_type: "channel",
+    subtype: "message_changed",
+    ts: "2.2",
+    message: { subtype: "tombstone", ts: "1.0" },
+  });
+  const qs = [
+    { channelId: "CG1" },
+    { channelId: "CG2", file: { ts: "1.0" } },
+    { channelId: "CG1", fileIds: ["F1"] },
+    { conversationTarget: "CG1:1.0" },
+  ];
+  for (const [i, q] of qs.entries()) assert.match((await ask(f, `g${i}`, q)).error, /external participants or guests/);
+  assert.deepEqual([f.core.remembered, f.core.ingests], [[], []]);
+  f.client.membershipFailures.add("C1");
+  assert.match((await ask(f, "err", { channelId: "C1" })).error, /missing conversations:read/);
+  f.client.membershipFailures.delete("C1");
+  const beforeC1 = f.client.membershipListings.get("C1") ?? 0;
+  assert.equal((await ask(f, "ok", { channelId: "C1" })).result.messages.length, 1);
+  assert.equal((f.client.membershipListings.get("C1") ?? 0) - beforeC1, 1);
+  const mpim = (id: string, extra?: object) => ({
+    id,
+    name: "",
+    is_member: true,
+    is_private: true,
+    is_mpim: true,
+    ...extra,
+  });
+  f.client.channelsById.set("GM2", mpim("GM2", { is_ext_shared: true }));
+  f.client.membersByChannel.set("GM2", ["U1", "UBOT"]);
+  await f.app.emitMessage({ channel: "GM2", channel_type: "mpim", user: "U1", text: "ext-mpim", ts: "2.9" });
+  await del("GM2", "mpim", "2.9", "2.91");
+  assert.equal(f.core.ingests.length, 0);
+  assert.match((await ask(f, "gm2-ext", { conversationTarget: "GM2" })).error, /external participants or guests/);
+  f.client.channelsById.set("GM1", mpim("GM1"));
+  f.client.membersByChannel.set("GM1", ["U1", "UBOT"]);
+  await f.app.emitMessage({ channel: "GM1", channel_type: "mpim", user: "U1", text: "warm", ts: "3.0" });
+  const ingestsAfterWarm = f.core.ingests.length;
+  (f.core as any).readSurfaceMessages = async (c: string, o?: { at?: string }) =>
+    f.core.ingests.flat().filter((e: any) => e.container === c && (!o?.at || e.ts === o.at));
+  f.client.membersByChannel.set("GM1", ["U1", "UG1", "UBOT"]);
+  await f.app.emitMessage({ channel: "GM1", channel_type: "mpim", subtype: "group_join", ts: "3.1" });
+  await f.app.emitMessage({ channel: "GM1", channel_type: "mpim", user: "U1", text: "after-guest", ts: "3.2" });
+  assert.equal(f.core.ingests.length, ingestsAfterWarm);
+  f.client.membershipFailures.add("GM1");
+  await del("GM1", "mpim", "3.0", "3.3");
+  assert.ok(f.core.ingests.flat().some((e: any) => e.container === "GM1" && e.ts === "3.0" && e.deleted));
+  await f.stop();
+  const on = await setup({ externalParticipants: true });
+  assert.match((await ask(on, "ext", { channelId: "CX" })).error, /externally shared/);
+  assert.equal((await ask(on, "guest", { channelId: "CG1" })).result.messages.length, 1);
+  await on.stop();
+  const extCfg = { companyDomains: ["a.co"], companyTeamIds: ["T1"], serviceCredentials: [] };
+  const ext = await setup({ externalAccess: extCfg });
+  assert.equal(ext.core.contextSubscriptions, 1);
+  assert.deepEqual((await ask(ext, "sync", { syncDirectory: true })).result, { messages: [] });
+  for (const [i, q] of [
+    { openGroup: { participants: ["U1", "U2"] } },
+    { searchAll: "hi" },
+    { channelId: "C1" },
+    { conversationTarget: "D1" },
+    { conversationTarget: "D1", file: { ts: "1.0" } },
+    { conversationTarget: "D1", fileIds: ["F1"] },
+  ].entries())
+    assert.match((await ask(ext, `e${i}`, q)).error, /external Slack accounts/);
+  await ext.app.emitEvent("member_joined_channel", { channel: "C1", user: "UBOT", event_ts: "je" });
+  const hi = { channel: "C1", channel_type: "channel", user: "U1", text: "<@UBOT> hi", ts: "2.0" };
+  await ext.app.emitEvent("app_mention", hi);
+  assert.deepEqual([ext.core.remembered, ext.core.ingests], [[], []]);
 });

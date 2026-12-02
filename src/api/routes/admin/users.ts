@@ -3,9 +3,9 @@ import { gatewayActorId } from "../../../model/provider-endpoints.ts";
 import { mintSignedPayload } from "../../../auth/signed-token.ts";
 import { parseScopeId, scopeId as makeScopeId, type ScopeId } from "../../../types.ts";
 import { KeychainError } from "../../../credentials/keychain.ts";
-import { adminStatusFromGrants, AdminError } from "../../../admin/admin-service.ts";
+import { adminStatusFromGrants, AdminError, type AdminGrant } from "../../../admin/admin-service.ts";
 import { foldPrincipalId, personKey, samePerson } from "../../../directory/person.ts";
-import { isAdminRole, type AdminRole } from "../../../admin/admin-grant-store.ts";
+import { isAdminRole, isGrantRole, type AdminRole, type GrantRole } from "../../../admin/admin-grant-store.ts";
 import type { DirectoryMember } from "../../../directory/directory-store.ts";
 import { computeUsers } from "../../../admin/users.ts";
 import { INVITE_EMAIL_NOT_CONFIGURED, renderInviteEmail } from "../../../admin/invite-email.ts";
@@ -15,17 +15,22 @@ import { errMessage } from "../../../util/errors.ts";
 import { normalizeInboundExpiresAt } from "../../expiry.ts";
 import { detectOnboardingStatus, setOnboardingStatus, type OnboardingStatus } from "../../../onboarding/onboarding.ts";
 import { sendJson } from "../../http.ts";
+import { routeSignOff } from "../../action-approval.ts";
 import { audit, authorizeAdmin, isObj, orgScope } from "../shared.ts";
 import { tenantOf, type ApiCtx } from "../route.ts";
 import { personNamer } from "./common.ts";
 import { trimTrailingSlashes } from "../../../util/text.ts";
 
-const EXTERNAL_ORG_ADMIN_PORTAL_ONLY =
-  "granting or removing org admin for an external user is portal-only — the agent cannot manage who governs the org";
+const EXTERNAL_ROLE_BY_GRANT =
+  "this call does not grant or remove an admin role for the agent — invite them without a role, then grant it with /v1/admin/grants. If they hold a role, revoke it there first";
 const ALREADY_A_MEMBER =
-  "that address already belongs to a member of the org and does not need an external invite. To make them an admin, use Make admin on their row in the admin Users page.";
+  "that address already belongs to a member of the org and does not need an external invite. To make them an admin, grant the role to that address.";
+const UNINVITED_ROLE_HOLDER =
+  "that address holds an admin role and has no invite. Revoke the role, invite them, then grant it again.";
 const HOLDS_OWN_GRANT =
-  "that address holds an org admin grant of its own — revoke it under Admins first, or re-invite with role org_admin";
+  "that address holds an org admin grant of its own — revoke it first, or re-invite with role org_admin";
+const TEAMMATE_BY_OFFBOARD =
+  "Teammates are not removed with this call. Offboard them with /v1/admin/users/:principalId/offboard, or remove them in Admin.";
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 const FORGET_AFTER_MS = 24 * 60 * 60 * 1000;
 
@@ -36,12 +41,12 @@ export async function listUsers(ctx: ApiCtx): Promise<void> {
   if (!actor) return;
   audit(ctx, { principalId: actor.id, action: "users.read", resource: "users", scopeLabel: scope });
   const [roster, activity, grants] = await Promise.all([
-    deps.admin!.users.list(),
-    deps.admin!.users.activity(),
-    deps.admin?.listGrants(tenantOf(ctx)) ?? [],
+    deps.admin.users.list(),
+    deps.admin.users.activity(),
+    deps.admin.listGrants(tenantOf(ctx)),
   ]);
   const now = Date.now();
-  const externalUsers = ((await deps.identity?.listExternalMembers()) ?? [])
+  const externalUsers = (await deps.identity.listExternalMembers())
     .map((m) => ({ ...m, status: externalMemberActive(m, now) ? ("active" as const) : ("expired" as const) }))
     .sort(
       (a, b) =>
@@ -50,7 +55,7 @@ export async function listUsers(ctx: ApiCtx): Promise<void> {
     );
   const rows = computeUsers({ roster, activity, grants }).map((u) => ({
     ...u,
-    deactivated: deps.identity?.deactivationSource(u.principalId) !== undefined,
+    deactivated: deps.identity.deactivationSource(u.principalId) !== undefined,
   }));
   const signInUrl = signInUrlOf(deps);
   const inviteEmail = {
@@ -98,9 +103,19 @@ async function orgMember(ctx: ApiCtx, email: string, uninvited: boolean): Promis
   if (deps.emailAuthDomain && email.endsWith(`@${deps.emailAuthDomain}`)) return true;
   if ((deps.emailAuthPrincipals ?? []).some((principal) => samePerson(principal, email))) return true;
   if (!uninvited) return false;
-  if (await deps.directory?.get(email)) return true;
-  const participants = (await deps.sessions?.listParticipants()) ?? [];
+  if (await deps.directory.get(email)) return true;
+  const participants = await deps.sessions.listParticipants();
   return participants.some((participant) => samePerson(participant.principalId, email));
+}
+
+function auditRevoked(ctx: ApiCtx, actorId: string, principalId: string, scope: ScopeId, revoked: AdminGrant[]): void {
+  for (const grant of revoked)
+    audit(ctx, {
+      principalId: actorId,
+      action: "grant.revoke",
+      resource: `${principalId}/${grant.role}`,
+      scopeLabel: scope,
+    });
 }
 
 export async function inviteExternalUser(ctx: ApiCtx): Promise<void> {
@@ -116,7 +131,6 @@ async function inviteUser(ctx: ApiCtx, teammate: boolean): Promise<void> {
   const scope = orgScope(deps);
   const actor = await authorizeAdmin(ctx, scope);
   if (!actor) return;
-  if (!deps.identity) return sendJson(res, 404, { error: "not_found" });
   if (teammate && ctx.capability)
     return sendJson(res, 403, { error: "forbidden", message: "Teammate invitations must be made in Admin." });
   const bad = (message: string) => sendJson(res, 400, { error: "bad_request", message });
@@ -130,7 +144,7 @@ async function inviteUser(ctx: ApiCtx, teammate: boolean): Promise<void> {
     return bad("role must be member, owner, or org_admin");
   const expiry = normalizeInboundExpiresAt(endOfDayUtc(b.expiresAt));
   if (!expiry.ok) return bad(expiry.message);
-  if (!deps.portalUrl || !deps.portalIdentitySecret || !deps.replayDedupe)
+  if (!deps.portalUrl || !deps.portalIdentitySecret)
     return sendJson(res, 503, {
       error: "not_configured",
       message: "Invitation sign-in requires a portal and durable token storage.",
@@ -146,20 +160,22 @@ async function inviteUser(ctx: ApiCtx, teammate: boolean): Promise<void> {
     });
   const existing = deps.identity.externalMember(email);
   if (!teammate && existing?.kind === "teammate") return bad("Manage this teammate in Users.");
-  const grants = await deps.admin!.listGrants(tenantOf(ctx));
+  const grants = await deps.admin.listGrants(tenantOf(ctx));
   const actorRole = adminStatusFromGrants(grants, actor.id).role;
   const existingGrant = adminStatusFromGrants(grants, email);
   const holdsGrant = existingGrant.isAdmin;
   const ownsGrant = existing?.role === "org_admin" || existing?.role === "owner";
-  if (!teammate && ((!existing && holdsGrant) || (await orgMember(ctx, email, !existing))))
+  if (!teammate && (await orgMember(ctx, email, !existing)))
     return sendJson(res, 409, { error: "conflict", message: ALREADY_A_MEMBER });
+  if (!teammate && !existing && holdsGrant)
+    return sendJson(res, 409, { error: "conflict", message: UNINVITED_ROLE_HOLDER });
   if (
     actorRole === "owner" &&
     (role === "org_admin" || existingGrant.role === "org_admin" || existing?.role === "org_admin")
   )
     return sendJson(res, 403, { error: "forbidden", message: "only an org admin may manage org_admin access" });
-  if (ctx.capability && (role !== "member" || ownsGrant || holdsGrant)) {
-    return sendJson(res, 403, { error: "forbidden", message: EXTERNAL_ORG_ADMIN_PORTAL_ONLY });
+  if (ctx.capability && (role !== "member" || holdsGrant)) {
+    return sendJson(res, 403, { error: "forbidden", message: EXTERNAL_ROLE_BY_GRANT });
   }
   if (!teammate && role === "member" && holdsGrant && !ownsGrant)
     return sendJson(res, 409, { error: "conflict", message: HOLDS_OWN_GRANT });
@@ -168,10 +184,12 @@ async function inviteUser(ctx: ApiCtx, teammate: boolean): Promise<void> {
     !teammate && existingGrant.role && (role === "member" || (ownsGrant && existingGrant.role !== role))
       ? existingGrant.role
       : null;
+  let revoked: AdminGrant[] = [];
   try {
-    if (createRole)
-      await deps.admin!.createGrant(tenantOf(ctx), actor, { principalId: email, role: createRole, scopeId: scope });
-    if (revokeRole) await deps.admin!.revokeGrant(tenantOf(ctx), actor, email, scope, revokeRole);
+    if (createRole) {
+      const grant = { principalId: email, role: createRole, scopeId: scope, replace: revokeRole !== null };
+      revoked = (await deps.admin.createGrant(tenantOf(ctx), actor, grant)).replaced;
+    } else if (revokeRole) revoked = await deps.admin.revokeGrant(tenantOf(ctx), actor, email, scope, revokeRole);
   } catch (e) {
     return grantError(res, "grant_failed", e);
   }
@@ -182,13 +200,7 @@ async function inviteUser(ctx: ApiCtx, teammate: boolean): Promise<void> {
       resource: `${email}/${createRole}`,
       scopeLabel: scope,
     });
-  if (revokeRole)
-    audit(ctx, {
-      principalId: actor.id,
-      action: "grant.revoke",
-      resource: `${email}/${revokeRole}`,
-      scopeLabel: scope,
-    });
+  auditRevoked(ctx, actor.id, email, scope, revoked);
   const created = existing === undefined;
   const readmitted = existing !== undefined && !externalMemberActive(existing, now);
   const sendInvite = teammate || created || readmitted || b.resendInvite === true;
@@ -202,7 +214,7 @@ async function inviteUser(ctx: ApiCtx, teammate: boolean): Promise<void> {
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
   };
-  if (member.kind === "teammate") await deps.admin!.users.record({ id: email, source: "invite", at: member.createdAt });
+  if (member.kind === "teammate") await deps.admin.users.record({ id: email, source: "invite", at: member.createdAt });
   await deps.identity.putExternalMember(member);
   const action = created || readmitted ? "external_user.invite" : "external_user.update";
   audit(ctx, {
@@ -218,6 +230,7 @@ async function inviteUser(ctx: ApiCtx, teammate: boolean): Promise<void> {
         inviteId: member.inviteId,
         email,
         org: scope,
+        t: tenantOf(ctx).id,
         aud: trimTrailingSlashes(deps.portalUrl),
         iat: now,
         exp: now + 24 * 60 * 60 * 1000,
@@ -265,33 +278,32 @@ export async function revokeExternalUser(ctx: ApiCtx): Promise<void> {
   const scope = orgScope(deps);
   const actor = await authorizeAdmin(ctx, scope);
   if (!actor) return;
-  if (!deps.identity) return sendJson(res, 404, { error: "not_found" });
   await deps.identity.refresh(true);
   const existing = deps.identity.externalMember(params.email ?? "");
   if (!existing) return sendJson(res, 404, { error: "not_found", message: "external user not found" });
-  const grants = await deps.admin!.listGrants(tenantOf(ctx));
+  const grants = await deps.admin.listGrants(tenantOf(ctx));
   const actorRole = adminStatusFromGrants(grants, actor.id).role;
   const existingGrant = adminStatusFromGrants(grants, existing.email);
   const holdsGrant = existingGrant.isAdmin;
   const ownsGrant = existing.role === "org_admin" || existing.role === "owner";
   if (actorRole === "owner" && (existingGrant.role === "org_admin" || existing.role === "org_admin"))
     return sendJson(res, 403, { error: "forbidden", message: "only an org admin may manage org_admin access" });
-  if (ctx.capability && (existing.kind === "teammate" || ownsGrant || holdsGrant)) {
-    return sendJson(res, 403, { error: "forbidden", message: EXTERNAL_ORG_ADMIN_PORTAL_ONLY });
-  }
+  if (ctx.capability && existing.kind === "teammate")
+    return sendJson(res, 403, { error: "forbidden", message: TEAMMATE_BY_OFFBOARD });
+  if (ctx.capability && holdsGrant) return sendJson(res, 403, { error: "forbidden", message: EXTERNAL_ROLE_BY_GRANT });
   if (holdsGrant && !ownsGrant) return sendJson(res, 409, { error: "conflict", message: HOLDS_OWN_GRANT });
   if (holdsGrant && existingGrant.role) {
     try {
-      await deps.admin!.revokeGrant(tenantOf(ctx), actor, existing.email, scope, existingGrant.role);
+      auditRevoked(
+        ctx,
+        actor.id,
+        existing.email,
+        scope,
+        await deps.admin.revokeGrant(tenantOf(ctx), actor, existing.email, scope, existingGrant.role),
+      );
     } catch (e) {
       return grantError(res, "revoke_failed", e);
     }
-    audit(ctx, {
-      principalId: actor.id,
-      action: "grant.revoke",
-      resource: `${existing.email}/${existingGrant.role}`,
-      scopeLabel: scope,
-    });
   }
   const now = Date.now();
   const tombstone: ExternalMember = {
@@ -316,7 +328,7 @@ export async function searchDirectory(ctx: ApiCtx): Promise<void> {
   const actor = await authorizeAdmin(ctx, orgScope(deps));
   if (!actor) return;
   const q = (url.searchParams.get("q") ?? "").trim();
-  if (!q || !deps.directory) return sendJson(res, 200, { members: [] });
+  if (!q) return sendJson(res, 200, { members: [] });
   const r = await app.resolveRecipient(q);
   let members: DirectoryMember[] = [];
   if (r.kind === "one") members = [r.member];
@@ -361,8 +373,8 @@ export async function listKeychainStatus(ctx: ApiCtx): Promise<void> {
     deps.keychain.listAllMetadata(),
     deps.keychain.listGrants({}),
     deps.keychain.listAsks({}),
-    deps.admin!.users.list(),
-    deps.admin?.listGrants(tenantOf(ctx)) ?? Promise.resolve([]),
+    deps.admin.users.list(),
+    deps.admin.listGrants(tenantOf(ctx)),
   ]);
   const ids = [
     ...roster.map((u) => u.principalId),
@@ -374,7 +386,7 @@ export async function listKeychainStatus(ctx: ApiCtx): Promise<void> {
     ...adminGrants.map((g) => g.principalId),
   ];
   const members = await app.directoryMembers();
-  const users = await deps.admin!.users.resolve([...ids, ...members.map((m) => m.principalId)]);
+  const users = await deps.admin.users.resolve([...ids, ...members.map((m) => m.principalId)]);
   const keyOf = (id: string) => users.get(id)?.id ?? foldPrincipalId(id);
   const byKey = new Map<string, { userId: string | null; principalId: string }>();
   for (const id of ids) {
@@ -410,8 +422,8 @@ export async function listKeychainStatus(ctx: ApiCtx): Promise<void> {
 }
 
 export async function resolveAdminUser(deps: ApiCtx["deps"], requested: string) {
-  const user = (await deps.admin?.users.get(requested)) ?? null;
-  const member = await deps.directory?.get(user?.principalId ?? requested);
+  const user = (await deps.admin.users.get(requested)) ?? null;
+  const member = await deps.directory.get(user?.principalId ?? requested);
   return { member, user, principalId: member?.principalId ?? user?.principalId ?? personKey(requested) };
 }
 
@@ -425,9 +437,9 @@ export async function getUserDetail(ctx: ApiCtx): Promise<void> {
   audit(ctx, { principalId: actor.id, action: "user.read", resource: principalId, scopeLabel: org });
 
   const [grants, stats, onboarding] = await Promise.all([
-    deps.admin?.listGrants(tenantOf(ctx)) ?? [],
-    deps.sessions?.scopeConversationCount(personal),
-    deps.memory ? deps.memory.read(personal).then(detectOnboardingStatus) : null,
+    deps.admin.listGrants(tenantOf(ctx)),
+    deps.sessions.scopeConversationCount(personal),
+    deps.memory.read(personal).then(detectOnboardingStatus),
   ]);
   const config = deps.config
     ? {
@@ -447,7 +459,7 @@ export async function getUserDetail(ctx: ApiCtx): Promise<void> {
     scopeId: personal,
     ...(member?.displayName ? { displayName: member.displayName } : {}),
     admin: adminStatusFromGrants(grants, principalId),
-    deactivated: deps.identity?.deactivationSource(principalId) !== undefined,
+    deactivated: deps.identity.deactivationSource(principalId) !== undefined,
     user,
     stats: { sessions: stats ?? 0 },
     config,
@@ -484,7 +496,6 @@ export async function setUserOnboarding(ctx: ApiCtx): Promise<void> {
   const { res, deps, body, params } = ctx;
   const actor = await authorizeAdmin(ctx, orgScope(deps));
   if (!actor) return;
-  if (!deps.memory) return sendJson(res, 404, { error: "not_found" });
   const { principalId } = await resolveAdminUser(deps, params.principalId!);
   const status = (body as { status?: unknown }).status;
   if (typeof status !== "string" || !ONBOARDING_STATUSES.has(status as OnboardingStatus)) {
@@ -512,7 +523,6 @@ export async function resetUserToBrandNew(ctx: ApiCtx): Promise<void> {
   const { res, deps, params } = ctx;
   const actor = await authorizeAdmin(ctx, orgScope(deps));
   if (!actor) return;
-  if (!deps.memory) return sendJson(res, 404, { error: "not_found" });
   const { principalId } = await resolveAdminUser(deps, params.principalId!);
   const personal = makeScopeId("personal", principalId);
   const today = new Date().toISOString().slice(0, 10);
@@ -539,19 +549,28 @@ export async function createAdminGrant(ctx: ApiCtx): Promise<void> {
   const actor = await authorizeAdmin(ctx, orgScope(deps));
   if (!actor) return;
   const b = body as { principalId?: string; role?: string; scopeId?: string };
+  const { signOff, held } = routeSignOff(ctx);
   try {
-    const grant = await deps.admin!.createGrant(tenantOf(ctx), actor, {
-      principalId: String(b.principalId ?? ""),
-      role: b.role as AdminRole,
-      scopeId: String(b.scopeId ?? ""),
-    });
+    const { grant, replaced } = await deps.admin.createGrant(
+      tenantOf(ctx),
+      actor,
+      {
+        principalId: String(b.principalId ?? ""),
+        role: b.role as GrantRole,
+        scopeId: String(b.scopeId ?? orgScope(deps)),
+        replace: true,
+      },
+      signOff,
+    );
+    if (held()) return;
     audit(ctx, {
       principalId: actor.id,
       action: "grant.create",
       resource: `${grant.principalId}/${grant.role}`,
       scopeLabel: grant.scopeId,
     });
-    return sendJson(res, 200, { ok: true, grant });
+    auditRevoked(ctx, actor.id, grant.principalId, grant.scopeId, replaced);
+    return sendJson(res, 200, { ok: true, grant, replaced: replaced.map((g) => g.role) });
   } catch (e) {
     if (e instanceof AdminError) return sendJson(res, e.status, { error: "grant_failed", message: e.message });
     throw e;
@@ -563,23 +582,20 @@ export async function revokeAdminGrant(ctx: ApiCtx): Promise<void> {
   const actor = await authorizeAdmin(ctx, orgScope(deps));
   if (!actor) return;
   const principalId = params.principalId!;
-  const scope = url.searchParams.get("scope") ?? "";
+  const scope = url.searchParams.get("scope") ?? orgScope(deps);
   const role = url.searchParams.get("role") ?? "";
-  if (!principalId || !scope || !isAdminRole(role)) {
+  if (!principalId || !isGrantRole(role)) {
     return sendJson(res, 400, {
       error: "bad_request",
-      message: "principalId (path), and scope + role=org_admin|owner (query) required",
+      message: "principalId (path) and role=org_admin|developer|owner (query) required",
     });
   }
+  const { signOff, held } = routeSignOff(ctx);
   try {
-    await deps.admin!.revokeGrant(tenantOf(ctx), actor, principalId, scope, role);
-    audit(ctx, {
-      principalId: actor.id,
-      action: "grant.revoke",
-      resource: `${principalId}/${role}`,
-      scopeLabel: scope,
-    });
-    return sendJson(res, 200, { ok: true });
+    const revoked = await deps.admin.revokeGrant(tenantOf(ctx), actor, principalId, scope, role, { signOff });
+    if (held()) return;
+    auditRevoked(ctx, actor.id, principalId, scope, revoked);
+    return sendJson(res, 200, { ok: true, revoked: revoked.map((g) => g.role) });
   } catch (e) {
     if (e instanceof AdminError) return sendJson(res, e.status, { error: "revoke_failed", message: e.message });
     throw e;

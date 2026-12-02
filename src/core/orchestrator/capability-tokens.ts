@@ -1,7 +1,9 @@
-import { SANDBOX_MODEL_PREFIX } from "../../api/contract.ts";
+import { maxHeaderSize } from "node:http";
+import { CAPABILITY_HEADER, SANDBOX_MODEL_PREFIX } from "../../api/contract.ts";
 import {
   BROWSER_MODEL_AUD,
   CAPABILITY_TTL_MS,
+  CapabilityClaimsTooLarge,
   CONTROL_PLANE_AUD,
   EGRESS_PROXY_AUD,
   OAUTH_CONSENT_AUD,
@@ -23,6 +25,16 @@ import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 
 type TurnContext = Awaited<ReturnType<typeof resolveTurnContext>>;
 
+const REQUEST_HEAD_ALLOWANCE = 1024;
+
+function withoutRoster<T extends Pick<CapabilityClaims, "members" | "keychainMembers">>({
+  members: _members,
+  keychainMembers: _keychainMembers,
+  ...claims
+}: T) {
+  return claims;
+}
+
 export interface CapabilityTurn {
   deps: OrchestratorDeps;
   input: OrchestratorInput;
@@ -36,9 +48,7 @@ export interface CapabilityTurn {
   strictReadOnly: boolean;
   allInternal: boolean;
   internalAudience: boolean;
-  liveTurn: boolean;
-  liveAuthorTurn: boolean;
-  triggeredTurn: boolean;
+  personAuthorityTurn: boolean;
   actAsActor: boolean;
   useMemory: boolean;
   memoryPolicy: MemoryPolicy;
@@ -68,12 +78,12 @@ export async function mintTurnCapabilities(turn: CapabilityTurn) {
     external,
     strictReadOnly,
     internalAudience,
-    liveTurn,
+    personAuthorityTurn,
     actAsActor,
   } = turn;
   const sandboxTokenTtlMs = deps.sandboxCapabilityTtlMs ?? SANDBOX_CAPABILITY_TTL_MS;
   const sandboxTokenExpiry = sandboxTokenTtlMs === 0 ? 0 : Date.now() + sandboxTokenTtlMs;
-  const scopeAttestation = {
+  const attestation = {
     ...(external ? { externalSlack: true as const } : {}),
     actorId: actor.id,
     scopeId,
@@ -81,18 +91,14 @@ export async function mintTurnCapabilities(turn: CapabilityTurn) {
     ...(input.scopeVersion ? { scopeVersion: input.scopeVersion } : {}),
     ...(conversation.publishMembers ? { members: conversation.publishMembers } : {}),
     ...(internalAudience ? { internalAudience: true } : {}),
-    ...(liveTurn ? { liveActor: true } : {}),
+    ...(personAuthorityTurn ? { personAuthority: true } : {}),
     ...(turn.session.ephemeral ? { ephemeral: true as const } : {}),
     ...(input.botActor ? { botActor: true } : {}),
     ...(actAsActor ? { actAsActor: true } : {}),
   };
   const tenant = ambientTenant();
-  const { actorIsOrgAdmin, actorAdminRole, orgMemoryWritable, controlClaims } = await mintControlPlaneTokens(
-    tenant,
-    turn,
-    scopeAttestation,
-    sandboxTokenExpiry,
-  );
+  const { actorIsOrgAdmin, actorAdminRole, orgMemoryWritable, controlClaims, scopeAttestation } =
+    await mintControlPlaneTokens(tenant, turn, attestation, sandboxTokenExpiry);
   const securityPolicy = resolution.securityPolicy;
   const egressSecret = deps.capabilitySecret ?? deps.signingSecret;
   const egressTokenForPolicy = async (egress: EgressPolicy): Promise<string | undefined> => {
@@ -123,7 +129,7 @@ export async function mintTurnCapabilities(turn: CapabilityTurn) {
 async function mintControlPlaneTokens(
   tenant: ReturnType<typeof ambientTenant>,
   turn: CapabilityTurn,
-  scopeAttestation: Omit<CapabilityClaims, "exp">,
+  attestation: Omit<CapabilityClaims, "exp">,
   sandboxTokenExpiry: number,
 ) {
   const {
@@ -137,9 +143,7 @@ async function mintControlPlaneTokens(
     strictReadOnly,
     allInternal,
     internalAudience,
-    liveTurn,
-    liveAuthorTurn,
-    triggeredTurn,
+    personAuthorityTurn,
     useMemory,
     memoryPolicy,
     memoryScopeId,
@@ -161,7 +165,7 @@ async function mintControlPlaneTokens(
   let orgMemoryWrite: ScopeId | undefined;
   const orgMemoryWritable = useMemory && memoryPolicy.capture !== "off" && resolution.orgScopeId !== memoryScopeId;
   let controlClaims: CapabilityClaims | undefined;
-  const presence = { ...(liveAuthorTurn ? { liveAuthor: true } : {}), ...(triggeredTurn ? { triggered: true } : {}) };
+  let scopeAttestation = attestation;
   const runBinding = {
     ...(input.runId ? { runId: input.runId } : {}),
     runAttempt: input.attempt,
@@ -171,7 +175,7 @@ async function mintControlPlaneTokens(
   if (!strictReadOnly && deps.signingSecret && deps.apiBaseUrl) {
     const destination = defaultDestination;
     connectorEnv.AGENT_API_URL = deps.apiBaseUrl;
-    if (deps.admin && input.botActor !== true && internalAudience && (liveAuthorTurn || liveTurn)) {
+    if (deps.admin && personAuthorityTurn) {
       try {
         const status = await deps.admin.adminStatusOf(tenant, actor);
         actorIsOrgAdmin = status.isAdmin;
@@ -179,7 +183,7 @@ async function mintControlPlaneTokens(
       } catch (e) {
         swallow("orchestrator: admin status for turn", e);
       }
-      if (actorIsOrgAdmin && liveTurn && !triggeredTurn && orgMemoryWritable) orgMemoryWrite = resolution.orgScopeId;
+      if (actorIsOrgAdmin && orgMemoryWritable) orgMemoryWrite = resolution.orgScopeId;
     }
     const fullMemoryClaim = memoryAccess
       ? { ...memoryAccess, read: baseRecallScopes, ...(orgMemoryWrite ? { orgWrite: orgMemoryWrite } : {}) }
@@ -199,18 +203,31 @@ async function mintControlPlaneTokens(
         ? { keychainMembers: conversation.audience.filter((p) => p.type === "internal") }
         : {}),
       ...(memoryClaim ? { memory: memoryClaim } : {}),
-      ...presence,
       ...runBinding,
       sessionId: session.id,
       origin,
       ...(turnSurface ? { surface: turnSurface } : {}),
       ...(input.liveReplies ? { liveReplies: true } : {}),
     };
-    connectorEnv.AGENT_API_TOKEN = await mintCapabilityToken(
-      controlClaims,
-      deps.capabilitySecret ?? deps.signingSecret,
-      deps.capabilityTokenCompression,
-    );
+    const secret = deps.capabilitySecret ?? deps.signingSecret;
+    const mintControl = (claims: CapabilityClaims) =>
+      mintCapabilityToken(claims, secret, deps.capabilityTokenCompression);
+    const rosterToken = await mintControl(controlClaims).catch((e: unknown) => {
+      if (e instanceof CapabilityClaimsTooLarge) return e;
+      throw e;
+    });
+    const fits =
+      typeof rosterToken === "string" &&
+      Buffer.byteLength(`${CAPABILITY_HEADER}: ${rosterToken}\r\n`) <= maxHeaderSize - REQUEST_HEAD_ALLOWANCE;
+    if (fits) connectorEnv.AGENT_API_TOKEN = rosterToken;
+    else {
+      console.warn(
+        `[capability] ${conversation.threadRef}: turn tokens carry no member list (${controlClaims.members?.length ?? 0} members, ${controlClaims.keychainMembers?.length ?? 0} keychain members): ${typeof rosterToken === "string" ? `a ${rosterToken.length}-byte token leaves too little of core's ${maxHeaderSize}-byte header limit` : rosterToken.message}`,
+      );
+      scopeAttestation = withoutRoster(attestation);
+      controlClaims = withoutRoster(controlClaims);
+      connectorEnv.AGENT_API_TOKEN = await mintControl(controlClaims);
+    }
     if (browserModel) {
       connectorEnv.BROWSE_LAB_BASE_URL = `${trimTrailingSlashes(deps.apiBaseUrl)}/v1/browser-model`;
       connectorEnv.BROWSE_LAB_MODEL_TOKEN = await mintCapabilityToken(
@@ -224,6 +241,7 @@ async function mintControlPlaneTokens(
           exp: Date.now() + CAPABILITY_TTL_MS,
         },
         deps.capabilitySecret ?? deps.signingSecret,
+        deps.capabilityTokenCompression,
       );
     }
     if (allInternal && securityPolicy.posture !== "strict" && (sessionAuth?.account ?? "company") === "company") {
@@ -240,7 +258,6 @@ async function mintControlPlaneTokens(
       connectorEnv.AGENT_OAUTH_CONSENT_TOKEN = await mintCapabilityToken(
         {
           ...scopeAttestation,
-          ...presence,
           ...runBinding,
           aud: OAUTH_CONSENT_AUD,
           exp: sandboxTokenExpiry,
@@ -249,5 +266,5 @@ async function mintControlPlaneTokens(
         deps.capabilityTokenCompression,
       );
   }
-  return { actorIsOrgAdmin, actorAdminRole, orgMemoryWritable, controlClaims };
+  return { actorIsOrgAdmin, actorAdminRole, orgMemoryWritable, controlClaims, scopeAttestation };
 }

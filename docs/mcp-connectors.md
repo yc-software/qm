@@ -81,6 +81,16 @@ check each caller's permissions when executing a tool. A public catalog can use
 `auth: "none"`; a private catalog can use a dedicated shared discovery credential.
 Do not put user-specific data into names, descriptions, or schemas.
 
+QM lists a server's tools when it is registered or changed, and again in the background once
+its list is five minutes old. A server can also change its list while it answers a call, as
+gbrain's `request_tools` does when it unlocks more of its tools. When a call's response
+carries `notifications/tools/list_changed`, QM lists that server's tools again before it
+returns the call's result, so `tool_search` and `mcp_call` reach the new tools in the same turn.
+
+QM reads up to 5,000 tools from each server, page by page, and keeps the first 5,000 when a
+server lists more. A server that sends the same page cursor twice fails its listing with an
+error naming the server.
+
 `credentialHost` explicitly authorizes sending that connector's user token to the
 registered server. Only register a trusted service permitted to receive those
 tokens. Per-user endpoints require HTTPS. Core refuses MCP server, OAuth discovery,

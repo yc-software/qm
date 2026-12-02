@@ -1,4 +1,3 @@
-import { QM_MAC_DOWNLOAD_URL } from "./desktop-computer";
 import { settingsSection as titledSection } from "./settings-layout";
 import "./onboarding-welcome";
 import "./slack-account";
@@ -528,7 +527,12 @@ function desktopRow(): TemplateResult {
         <div class="settings-row-title">Desktop app</div>
         <div class="settings-row-note">QM for Mac. Requires Apple Silicon and macOS 13 or later.</div>
       </div>
-      <a class="btn settings-row-action" href=${QM_MAC_DOWNLOAD_URL} target="_blank" rel="noreferrer noopener">
+      <a
+        class="btn settings-row-action"
+        href=${withBase("/api/desktop/download")}
+        target="_blank"
+        rel="noreferrer noopener"
+      >
         ${icon(Download, 15)}<span>Download for Mac</span>
       </a>
     </div>
@@ -561,9 +565,11 @@ const PERSONAL_SECTIONS = ["general", "my-spend"];
 const NAV_VIEWS = new Set([...PERSONAL_SECTIONS, ...ADMIN_SECTIONS.flatMap((group) => group.views)]);
 
 function settingsSection(): string {
-  const view = settingsRoute(SETTINGS_BASE).view;
+  const { view, params, pathScope } = settingsRoute(SETTINGS_BASE);
   if (PERSONAL_SECTIONS.includes(view) || can("admin")) return view;
-  return can("owner") && OWNER_VIEWS.has(view) ? view : "general";
+  const unlockable =
+    can("developer") && view === "history" && !(pathScope || params.get("scope") || "org:").startsWith("org:");
+  return can("owner") && (OWNER_VIEWS.has(view) || unlockable) ? view : "general";
 }
 
 function settingsGo(url: string, replace = false): void {
@@ -584,6 +590,7 @@ const mountAdmin = adminMounter({
   apiBase: withBase("/api/admin"),
   org: () => appState.me?.org ?? "",
   fullAdmin: () => can("admin"),
+  developer: () => can("developer"),
   go: settingsGo,
   host: (view) => {
     if (view !== adminView || !adminHost) {
@@ -602,7 +609,7 @@ function navItem(view: string, section: string): TemplateResult {
   const active =
     view === section ||
     (view === "judgments" && section === "ackemoji") ||
-    (view === "users" && (section === "user" || section === "keychain"));
+    (view === "users" && (section === "user" || section === "keychain" || (section === "history" && !can("admin"))));
   return html`
     <a
       class="settings-nav-item ${active ? "active" : ""}"

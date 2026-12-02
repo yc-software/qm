@@ -1,6 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { deepLinkPath, parseDeepLink, sessionLink, sessionLinkTarget } from "../src/deep-link.ts";
+import {
+  deepLinkPath,
+  fileLinkTarget,
+  hashTarget,
+  parseDeepLink,
+  sessionLink,
+  sessionLinkTarget,
+} from "../src/deep-link.ts";
 
 test("chats view with an active session is addressed by /s/<id>", () => {
   assert.equal(deepLinkPath("", "chats", "abc-123"), "/s/abc-123");
@@ -76,6 +83,13 @@ test("project paths open the contexts view with a resolvable project identifier"
   });
 });
 
+test("bot paths open the personas view, and personas links are written as bot paths", () => {
+  assert.equal(deepLinkPath("", "personas", null), "/bots");
+  assert.equal(deepLinkPath("/web-ui", "personas", null, null, "p-ada"), "/web-ui/bots/p-ada");
+  assert.deepEqual(parseDeepLink("", "/bots/p-ada", ""), { view: "personas", session: null, item: "p-ada" });
+  assert.deepEqual(parseDeepLink("", "/personas/p-ada", ""), { view: "personas", session: null, item: "p-ada" });
+});
+
 test("parseDeepLink degrades a malformed percent-escape to no view instead of throwing", () => {
   assert.deepEqual(parseDeepLink("", "/%E0%A4%A", ""), { view: null, session: null, item: null });
 });
@@ -93,6 +107,12 @@ test("parseDeepLink still honors legacy ?view= links", () => {
 test("legacy connectors links resolve to the keychain view", () => {
   assert.deepEqual(parseDeepLink("", "/connectors", ""), { view: "keychain", session: null, item: null });
   assert.deepEqual(parseDeepLink("", "/", "?view=connectors"), { view: "keychain", session: null, item: null });
+});
+
+test("a keychain row is addressed by /keychain/<id> or #<id>", () => {
+  assert.deepEqual(parseDeepLink("", "/keychain/doordash", ""), { view: "keychain", session: null, item: "doordash" });
+  assert.equal(hashTarget("#cred%201"), "cred 1");
+  assert.equal(hashTarget(""), null);
 });
 
 test("a cron is addressed by /crons/<id>", () => {
@@ -158,6 +178,15 @@ test("other links are not treated as session links", () => {
   assert.equal(sessionLinkTarget("not a url", "null", ""), null);
 });
 
+test("in-app file links resolve to the file id", () => {
+  const origin = "https://qm.example.com";
+  assert.equal(fileLinkTarget(`${origin}/files?file=doc1`, origin, ""), "doc1");
+  assert.equal(fileLinkTarget("/ui/files?file=doc1", origin, "/ui"), "doc1");
+  assert.equal(fileLinkTarget(`${origin}/files`, origin, ""), null);
+  assert.equal(fileLinkTarget(`${origin}/s/abc?file=doc1`, origin, ""), null);
+  assert.equal(fileLinkTarget("https://elsewhere.example.com/files?file=doc1", origin, ""), null);
+});
+
 test("legacy /sessions/<id> links resolve to the session", () => {
   const uuid = "98e9f742-698f-4bd4-aaaa-4f474019fec6";
   assert.deepEqual(parseDeepLink("", `/sessions/${uuid}`, ""), { view: "chats", session: uuid, item: null });
@@ -166,4 +195,10 @@ test("legacy /sessions/<id> links resolve to the session", () => {
     session: uuid,
     item: null,
   });
+});
+
+test("bot manage deep link round-trips through deepLinkPath and parseDeepLink", () => {
+  const path = deepLinkPath("", "personas", null, null, "p-ada", "manage");
+  assert.equal(path, "/bots/p-ada/manage");
+  assert.deepEqual(parseDeepLink("", path, ""), { view: "personas", session: null, item: "p-ada", sub: "manage" });
 });

@@ -149,12 +149,30 @@ const CLIENT_LINES: Record<ClientSurface, string> = {
   ios: "Sent from the QM iOS app.",
 };
 
-export function renderGatewayContext(
-  surface: string | undefined,
-  ctx?: GatewayContext,
-  dmWith?: string,
-  client?: ClientSurface,
-): string {
+interface ClientSurfaceSnapshot {
+  client: ClientSurface;
+  sessionId: string;
+}
+
+export function clientSurfaceEvent(
+  client: ClientSurface | undefined,
+  history: readonly Item[],
+  sessionId: string,
+): { text: string; record?: ClientSurfaceSnapshot } {
+  if (!client) return { text: "" };
+  const { previous } = retainedSnapshot(history, clientSurfaceOf);
+  if (previous?.client === client) return { text: "" };
+  return { text: CLIENT_LINES[client], record: { client, sessionId } };
+}
+
+function clientSurfaceOf(item: Item): ClientSurfaceSnapshot | undefined {
+  const snapshot = item.body.clientSurface as Partial<ClientSurfaceSnapshot> | undefined;
+  return snapshot?.client && snapshot.client in CLIENT_LINES && typeof snapshot.sessionId === "string"
+    ? (snapshot as ClientSurfaceSnapshot)
+    : undefined;
+}
+
+export function renderGatewayContext(surface: string | undefined, ctx?: GatewayContext, dmWith?: string): string {
   const gateway = (surface ?? "").trim();
   const { location } = shownPlace(surface, ctx, dmWith !== undefined);
   const details = trimmedEntries({ ...ctx?.hostIds, ...ctx?.details });
@@ -167,7 +185,6 @@ export function renderGatewayContext(
   else if (place && location) lines.push(`${place}, in ${location}.`);
   else if (place) lines.push(`${place} conversation.`);
   else if (location) lines.push(`In ${location}.`);
-  if (client) lines.push(CLIENT_LINES[client]);
   if (details.length) {
     lines.push("Identifiers for this conversation (use these if you need to act on it directly):");
     for (const [k, v] of details) lines.push(`- ${k}: ${v}`);
@@ -188,9 +205,11 @@ export function environmentNote(text: string): string {
   return `<environment>\n${text.trim()}\n</environment>`;
 }
 
-export function senderNote(name: string | undefined): string {
+export function senderNote(name: string | undefined, messageId?: string): string {
   const n = name?.trim();
-  return n ? `This message is from @${n}.` : "";
+  return [n ? `This message is from @${n}.` : "", messageId ? `QM message id: ${messageId}.` : ""]
+    .filter(Boolean)
+    .join(" ");
 }
 
 export function deliveryMenu(candidates: CandidateDestination[], defaultKey: string | undefined): string {
@@ -332,6 +351,7 @@ export function currentTimeBlock(timezone: string, nowMs: number): string {
 const SYSTEM_CONTEXT_ORDER = [
   "Where you are",
   "Ephemeral session",
+  "Fire-and-forget session",
   "Project home channel",
   "Where scheduled tasks post",
   "Who's in this conversation",

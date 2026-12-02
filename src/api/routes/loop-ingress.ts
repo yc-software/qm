@@ -1,5 +1,5 @@
 import { sendJson, readRawBody, PayloadTooLargeError } from "../http.ts";
-import { forInboxLoopsPeople, inboxPreviewEnabled, loadAdministrable, requireLiveHuman } from "./loops.ts";
+import { forInboxLoopsPeople, inboxPreviewEnabled, loadAdministrable, requireSignOff } from "./loops.ts";
 import { isObj } from "./shared.ts";
 import { withActor, type ApiCtx, type BaseCtx, type Route } from "./route.ts";
 import type { LoopIngress, IngressSetup } from "../../loops/ingress.ts";
@@ -31,7 +31,7 @@ async function change(ctx: ApiCtx) {
     return sendJson(ctx.res, 403, { error: "feature_disabled" });
   const ingress = ctx.deps.loopIngress;
   if (!ingress) return sendJson(ctx.res, 404, { error: "unavailable" });
-  if (!(await requireLiveHuman(ctx, loaded.acting))) return;
+  if (!(await requireSignOff(ctx, `Change inbox sources for loop "${loaded.loop.name}"`, true))) return;
   if (loaded.loop.state === "archived") return sendJson(ctx.res, 409, { error: "archived" });
   if (!isObj(ctx.body)) return sendJson(ctx.res, 400, { error: "bad_request" });
   try {
@@ -60,14 +60,10 @@ async function change(ctx: ApiCtx) {
   }
 }
 
-async function receive(ctx: BaseCtx) {
-  if (!ctx.deps.loopIngress) {
-    ctx.req.resume();
-    return sendJson(ctx.res, 404, { error: "not_found" });
-  }
+async function receive(ctx: BaseCtx, sourceId: string) {
   try {
     const rawBody = await readRawBody(ctx.req);
-    const result = await ctx.deps.loopIngress.receive(ctx.params.id!, { headers: ctx.req.headers, rawBody });
+    const result = await ctx.deps.loopIngress.receive(sourceId, { headers: ctx.req.headers, rawBody });
     ctx.res.writeHead(result.status, { "content-type": "text/plain", "cache-control": "no-store" });
     ctx.res.end(result.body);
   } catch (error) {
@@ -88,12 +84,18 @@ export const loopIngressRoutes: ReadonlyArray<Route<ApiCtx>> = [
 ];
 
 export const loopIngressRawRoutes: ReadonlyArray<Route<BaseCtx>> = [
-  { method: "POST", path: "/v1/loop-ingress/gmail", auth: "public", tenant: "none", handle: receive },
+  {
+    method: "POST",
+    path: "/v1/loop-ingress/gmail",
+    auth: "public",
+    tenant: "none",
+    handle: (ctx) => receive(ctx, "gmail"),
+  },
   {
     method: "POST",
     path: "/v1/loop-ingress/:id",
     auth: "public",
     tenant: { by: "loop_ingress", key: (params) => params.id },
-    handle: receive,
+    handle: (ctx) => receive(ctx, ctx.params.id!),
   },
 ];

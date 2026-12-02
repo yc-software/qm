@@ -3,9 +3,8 @@ import { selectDefaultSandbox } from "./support/default-sandbox.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { createServer as httpServer, type IncomingHttpHeaders } from "node:http";
+import { createServer as httpServer, request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
-import { serverDeps } from "../src/wiring.ts";
 import { buildApp } from "./support/build-app.ts";
 import { createServer } from "../src/api/server.ts";
 import { configurePublicFetch } from "../src/util/network.ts";
@@ -17,6 +16,7 @@ import {
 } from "../src/auth/capability-token.ts";
 import { testConfig, TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
 import type { ProvisionOptions } from "../src/sandbox/sandbox.ts";
+import { personalScope } from "../src/types.ts";
 
 const key = "company-gateway-secret";
 const endUser = createHmac("sha256", TEST_CAPABILITY_SECRET).update("U1").digest("hex").slice(0, 32);
@@ -36,7 +36,7 @@ test("sandbox SDK calls reach the company gateway with the sandbox token as thei
   const upstream = httpServer(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
-    calls.push({ url: req.url!, headers: req.headers, body: JSON.parse(raw) });
+    calls.push({ url: req.url!, headers: req.headers, body: raw ? JSON.parse(raw) : {} });
     if (status !== 200) {
       res.writeHead(status, { "content-type": "application/json", "retry-after": "7" });
       return void res.end(JSON.stringify({ error: { message: `rejected key ${key}` } }));
@@ -58,7 +58,7 @@ test("sandbox SDK calls reach the company gateway with the sandbox token as thei
   const built = buildApp(config, { modelCredentialFetch: async () => new Response("unavailable", { status: 503 }) });
   let overBudget = false;
   const server = createServer(built.app, {
-    ...serverDeps(config, built),
+    ...built,
     modelGatewayTransport: {
       url: `${upstreamUrl}/v1`,
       apiKey: key,
@@ -73,14 +73,20 @@ test("sandbox SDK calls reach the company gateway with the sandbox token as thei
   });
   const base = `${await listen(server as unknown as ReturnType<typeof httpServer>)}/v1/sandbox-model`;
   t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
-  const claims = { actorId: "U1", scopeId: "personal:U1" as const, aud: SANDBOX_MODEL_AUD, exp: Date.now() + 60_000 };
+  const claims = {
+    actorId: "U1",
+    scopeId: personalScope("U1"),
+    aud: SANDBOX_MODEL_AUD,
+    exp: Date.now() + 60_000,
+  };
   const token = await mintCapabilityToken(claims, TEST_CAPABILITY_SECRET);
-  const openai = (body: unknown, credential = token) =>
-    fetch(`${base}/v1/chat/completions`, {
+  const post = (path: string, body: unknown, credential = token) =>
+    fetch(`${base}${path}`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${credential}` },
       body: JSON.stringify(body),
     });
+  const openai = (body: unknown, credential = token) => post("/v1/chat/completions", body, credential);
 
   const chat = { model: "gpt-6-luna", messages: [{ role: "user", content: "score this" }], user: "spoofed" };
   const response = await openai(chat);
@@ -123,27 +129,59 @@ test("sandbox SDK calls reach the company gateway with the sandbox token as thei
     Object.keys(routes).map((id) => [id, "gateway"]),
   );
 
-  const embeddings = await fetch(`${base}/v1/embeddings?encoding_format=float`, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-    body: JSON.stringify({ model: "gpt-6-luna", input: "x" }),
-  });
-  assert.equal(embeddings.status, 200);
-  assert.equal(calls[2]!.url, "/v1/embeddings?encoding_format=float");
-  assert.deepEqual(calls[2]!.body, { model: "openai/gpt-6-luna", input: "x", user: endUser });
+  assert.equal(
+    (await post("/v1/embeddings", { model: "gpt-6-luna", input: "x", encoding_format: "float" })).status,
+    200,
+  );
+  assert.equal(calls[2]!.url, "/v1/embeddings");
+  assert.deepEqual(calls[2]!.body, { model: "openai/gpt-6-luna", input: "x", encoding_format: "float", user: endUser });
 
-  const bare = await fetch(`${base}/v1/responses/compact`, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-    body: JSON.stringify({ input: "x", user: "spoofed" }),
-  });
-  assert.equal(bare.status, 200);
-  assert.deepEqual(calls[3]!.body, { input: "x", user: endUser });
+  assert.equal((await post("/v1/responses", { model: "gpt-6-luna", input: "x", user: "spoofed" })).status, 200);
+  assert.equal(calls[3]!.url, "/v1/responses");
+  assert.deepEqual(calls[3]!.body, { model: "openai/gpt-6-luna", input: "x", user: endUser });
 
-  assert.equal((await openai({ ...chat, model: "gpt-4o" })).status, 400);
-  assert.equal((await openai({ ...chat, model: "constructor" })).status, 400);
-  assert.equal((await openai({ ...chat, model: "__proto__" })).status, 400);
-  assert.equal((await openai({ model: 7, messages: [] })).status, 400);
+  const port = (server.address() as AddressInfo).port;
+  const rawReq = (method: string, suffix: string, rawBody?: string, cap = false) =>
+    new Promise<number>((resolve, reject) => {
+      const headers: Record<string, string> = cap
+        ? { "x-agent-capability": token }
+        : { authorization: `Bearer ${token}` };
+      if (rawBody !== undefined) headers["content-type"] = "application/json";
+      const r = httpRequest({ host: "127.0.0.1", port, method, path: `/v1/sandbox-model${suffix}`, headers }, (res) => {
+        res.resume();
+        res.once("end", () => resolve(res.statusCode!));
+      });
+      r.once("error", reject).end(rawBody);
+    });
+  const chatJson = JSON.stringify(chat);
+  const blocked =
+    "GET /v1/files,DELETE /v1/files/f1,POST /v1/batches,GET /v1/organization/admin,POST /key/generate,POST /v1/responses/compact,GET /v1/responses/r1,POST /v1/models,GET /v1/chat/completions,PUT /v1/chat/completions,PATCH /v1/messages,GET /v1/../files,GET /v1/%2e%2e/files,POST //v1/chat/completions,POST /v1/chat%2fcompletions,POST /v1/chat/completions/".split(
+      ",",
+    );
+  for (const entry of blocked) {
+    const [method, suffix] = entry.split(" ") as [string, string];
+    const body = method === "POST" ? chatJson : undefined;
+    assert.ok([401, 404].includes(await rawReq(method, suffix, body)), entry);
+    assert.equal(await rawReq(method, suffix, body, true), 404, entry);
+  }
+  assert.equal(await rawReq("GET", "/v1/models?foo=bar"), 400);
+  assert.equal(await rawReq("POST", "/v1/embeddings?encoding_format=float", chatJson), 400);
+  assert.equal(await rawReq("POST", "/v1/chat/completions?", chatJson), 400);
+  const badBodies = [
+    "",
+    "{bad",
+    "null",
+    "[]",
+    '"x"',
+    "{}",
+    '{"input":"x"}',
+    '{"model":""}',
+    '{"model":"  "}',
+    '{"model":7}',
+  ];
+  for (const b of badBodies) assert.equal(await rawReq("POST", "/v1/chat/completions", b), 400, b);
+  for (const model of ["gpt-4o", "constructor", "__proto__"])
+    assert.equal((await openai({ ...chat, model })).status, 400, model);
   assert.equal(
     (await openai(chat, await mintCapabilityToken({ ...claims, aud: CONTROL_PLANE_AUD }, TEST_CAPABILITY_SECRET)))
       .status,
@@ -170,7 +208,7 @@ test("sandbox SDK calls reach the company gateway with the sandbox token as thei
   overBudget = true;
   assert.equal((await openai(chat)).status, 429);
   overBudget = false;
-  await built.config.setSecurityPosture("personal:U1", "strict");
+  await built.config.setSecurityPosture(personalScope("U1"), "strict");
   assert.equal((await openai(chat)).status, 403);
   assert.equal(calls.length, 9);
 });
@@ -178,15 +216,15 @@ test("sandbox SDK calls reach the company gateway with the sandbox token as thei
 test("a sandbox-model token is refused on every other route", async (t) => {
   const config = testConfig({ signingSecret: "ingress-secret".repeat(3) });
   const built = buildApp(config);
-  const server = createServer(built.app, serverDeps(config, built));
+  const server = createServer(built.app, built);
   const base = await listen(server as unknown as ReturnType<typeof httpServer>);
   t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
   const token = await mintCapabilityToken(
-    { actorId: "U1", scopeId: "personal:U1", aud: SANDBOX_MODEL_AUD, exp: Date.now() + 60_000 },
+    { actorId: "U1", scopeId: personalScope("U1"), aud: SANDBOX_MODEL_AUD, exp: Date.now() + 60_000 },
     TEST_CAPABILITY_SECRET,
   );
   const control = await mintCapabilityToken(
-    { actorId: "U1", scopeId: "personal:U1", aud: CONTROL_PLANE_AUD, exp: Date.now() + 60_000 },
+    { actorId: "U1", scopeId: personalScope("U1"), aud: CONTROL_PLANE_AUD, exp: Date.now() + 60_000 },
     TEST_CAPABILITY_SECRET,
   );
   const browser = (headers: Record<string, string>) =>
@@ -209,7 +247,7 @@ test("gateway deployments hand the sandbox a gateway URL and turn token, never t
     modelGateway: { url: "https://models.invalid", apiKey: key, apiKeyHeader: "api-key", models: routes },
   });
   const built = buildApp(config, { modelCredentialFetch: async () => new Response("unavailable", { status: 503 }) });
-  await selectDefaultSandbox(built, "U1", "personal:U1");
+  await selectDefaultSandbox(built, "U1", personalScope("U1"));
   let captured: ProvisionOptions | undefined;
   const provision = built.sandbox.provision.bind(built.sandbox);
   built.sandbox.provision = (owner, opts) => {
@@ -230,17 +268,17 @@ test("gateway deployments hand the sandbox a gateway URL and turn token, never t
   const claims = await verifyCapabilityToken(env.MODEL_GATEWAY_TOKEN!, TEST_CAPABILITY_SECRET);
   assert.equal(claims?.aud, SANDBOX_MODEL_AUD);
   assert.equal(claims?.actorId, "U1");
-  assert.equal(claims?.scopeId, "personal:U1");
+  assert.equal(claims?.scopeId, personalScope("U1"));
   assert.match((await turn("!sysprompt", "prompt")).reply ?? "", /MODEL_GATEWAY_TOKEN/);
 
-  await built.config.setSecurityPosture("personal:U1", "strict");
+  await built.config.setSecurityPosture(personalScope("U1"), "strict");
   assert.doesNotMatch((await turn("!sysprompt", "strict-prompt")).reply ?? "", /MODEL_GATEWAY/);
 });
 
 test("deployments without a gateway still hand the sandbox the model URL and a turn token", async () => {
   const config = testConfig({ signingSecret: "ingress-secret".repeat(3), apiBaseUrl: "https://core.example.test" });
   const built = buildApp(config);
-  await selectDefaultSandbox(built, "U1", "personal:U1");
+  await selectDefaultSandbox(built, "U1", personalScope("U1"));
   let captured: ProvisionOptions | undefined;
   const provision = built.sandbox.provision.bind(built.sandbox);
   built.sandbox.provision = (owner, opts) => {
@@ -271,8 +309,12 @@ test("sandbox code reaches a company's own provider through core's chat completi
     res.writeHead(200, { "content-type": "text/event-stream" });
     const chunk = (delta: object, finish: string | null) =>
       `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", model: "gpt-6-astra", choices: [{ index: 0, delta, finish_reason: finish }], usage: finish ? { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 } : undefined })}\n\n`;
-    res.write(chunk({ role: "assistant", content: "a castle" }, null));
-    res.write(chunk({}, "stop"));
+    const [tool] = (seen.at(-1)!.body.tools ?? []) as Array<{ function: { name: string } }>;
+    const fn = { name: tool?.function.name, arguments: '{"q":"moat"}' };
+    const called = { index: 0, id: "call_1", type: "function", function: fn };
+    const tooled = Boolean(tool);
+    res.write(chunk({ role: "assistant", ...(tooled ? { tool_calls: [called] } : { content: "a castle" }) }, null));
+    res.write(chunk({}, tooled ? "tool_calls" : "stop"));
     res.end("data: [DONE]\n\n");
   });
   const upstreamUrl = `${await listen(upstream)}/v1`;
@@ -281,7 +323,7 @@ test("sandbox code reaches a company's own provider through core's chat completi
   const built = buildApp(config, { modelCredentialFetch: fetch });
   configurePublicFetch(new Set([new URL(upstreamUrl).origin]), () => false);
   t.after(() => configurePublicFetch(new Set()));
-  const server = createServer(built.app, { ...serverDeps(config, built), modelCredentialFetch: fetch });
+  const server = createServer(built.app, { ...built, modelCredentialFetch: fetch });
   const root = await listen(server as unknown as ReturnType<typeof httpServer>);
   t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
   await built.customProviders.upsert(
@@ -298,7 +340,7 @@ test("sandbox code reaches a company's own provider through core's chat completi
   await built.refreshCustomProviders();
   const base = `${root}/v1/sandbox-model`;
   const token = await mintCapabilityToken(
-    { actorId: "U1", scopeId: "personal:U1", aud: SANDBOX_MODEL_AUD, exp: Date.now() + 60_000 },
+    { actorId: "U1", scopeId: personalScope("U1"), aud: SANDBOX_MODEL_AUD, exp: Date.now() + 60_000 },
     TEST_CAPABILITY_SECRET,
   );
   const call = (path: string, body: unknown) =>
@@ -344,9 +386,45 @@ test("sandbox code reaches a company's own provider through core's chat completi
   assert.equal(sent.body.model, "gpt-6-astra");
   assert.match(JSON.stringify(sent.body.messages), /iVBORw0KGgo=/);
 
+  const lookup = { id: "call_0", type: "function", function: { name: "lookup", arguments: '{"q":"keep"}' } };
+  const turns = [
+    { role: "assistant", content: null, tool_calls: [lookup] },
+    { role: "tool", tool_call_id: "call_0", content: "a keep" },
+  ];
+  const tooled = await call("/v1/chat/completions", {
+    ...chat,
+    messages: [{ role: "user", content: "look it up" }, ...turns],
+    tools: [{ type: "function", function: { name: "lookup", parameters: { type: "object" } } }],
+    tool_choice: "required",
+    parallel_tool_calls: false,
+  });
+  const choice = ((await tooled.json()) as { choices: Array<{ finish_reason: string; message: object }> }).choices[0]!;
+  assert.deepEqual(choice, {
+    index: 0,
+    message: {
+      role: "assistant",
+      content: "",
+      tool_calls: [{ ...lookup, id: "call_1", function: { name: "lookup", arguments: '{"q":"moat"}' } }],
+    },
+    finish_reason: "tool_calls",
+  });
+  const wire = seen.at(-1)!.body as { messages: unknown[]; tools: Array<{ function: { name: string } }> };
+  assert.deepEqual(wire.messages.slice(-2), turns);
+  assert.deepEqual(
+    [wire.tools[0]!.function.name, seen.at(-1)!.body.tool_choice, seen.at(-1)!.body.parallel_tool_calls],
+    ["lookup", "required", false],
+  );
+
+  const format = { type: "json_schema", json_schema: { schema: { type: "object" } } };
+  const structured = await call("/v1/chat/completions", { ...chat, response_format: format });
+  assert.match(await structured.text(), /"content":"{\\"q\\":\\"moat\\"}"/);
+  assert.deepEqual(seen.at(-1)!.body.tool_choice, { type: "function", function: { name: "structured_result" } });
+
   const before = seen.length;
   assert.equal((await call("/v1/chat/completions", { ...chat, stream: true })).status, 400);
-  assert.equal((await call("/v1/chat/completions", { ...chat, tools: [{ type: "function" }] })).status, 400);
+  const unparsed = { ...turns[0], tool_calls: [{ ...lookup, function: { name: "lookup", arguments: "{" } }] };
+  for (const messages of [[unparsed], [turns[1]]])
+    assert.equal((await call("/v1/chat/completions", { ...chat, messages })).status, 400);
   assert.equal((await call("/v1/embeddings", { model: "custom/acme/gpt-6-astra", input: "x" })).status, 400);
   assert.equal((await call("/v1/chat/completions", { ...chat, model: "custom/acme/other" })).status, 400);
   assert.equal(seen.length, before);

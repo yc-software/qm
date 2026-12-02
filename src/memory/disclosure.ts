@@ -1,5 +1,5 @@
 import type { Principal, ScopeId } from "../types.ts";
-import { parseScopeId, personalScope } from "../types.ts";
+import { isSharedScope, parseScopeId, personalScope } from "../types.ts";
 import { samePerson } from "../directory/person.ts";
 import type { ScopedConfigStore } from "../resolution/config-store.ts";
 import type { CurrentScopeMembers, IsCurrentSharedScopeMember } from "../resolution/scope-membership.ts";
@@ -13,13 +13,14 @@ export interface MemoryDisclosure {
   nativeScopes: readonly ScopeId[];
   audience: readonly Principal[];
   open: boolean;
+  memberRooms?: () => Promise<ReadonlyMap<ScopeId, unknown>>;
   notebookOnly?: boolean;
   config?: Pick<ScopedConfigStore, "resolveSharingPostureDurable">;
   isCurrentSharedScopeMember?: IsCurrentSharedScopeMember;
   currentScopeMembers?: CurrentScopeMembers;
 }
 
-function memoryDisclosurePolicy(input: MemoryDisclosure) {
+export function memoryDisclosurePolicy(input: MemoryDisclosure) {
   const decisions = new Map<string, Promise<boolean>>();
   const once = (key: string, read: () => Promise<boolean>) => {
     let decision = decisions.get(key);
@@ -30,6 +31,7 @@ function memoryDisclosurePolicy(input: MemoryDisclosure) {
     return decision;
   };
   let currentAudience: Promise<readonly Principal[]> | undefined;
+  let memberRooms: Promise<ReadonlyMap<ScopeId, unknown>> | undefined;
   const audience = () =>
     (currentAudience ??=
       input.targetScope === personalScope(input.actor.id)
@@ -39,11 +41,12 @@ function memoryDisclosurePolicy(input: MemoryDisclosure) {
             .then((members) => members ?? [])
             .catch(swallowAs("memory disclosure: audience", [])) ?? Promise.resolve([])));
   const native = (scope: ScopeId) => input.nativeScopes.includes(scope);
+  const sharedRoom = isSharedScope(input.targetScope);
   function entitled(person: Principal, scope: ScopeId): Promise<boolean> {
     return once(`member:${person.id}:${scope}`, async () => {
       const { kind, ref } = parseScopeId(scope);
       if (person.type !== "internal") return false;
-      if (kind === "personal") return samePerson(person.id, ref);
+      if (kind === "personal") return !sharedRoom && samePerson(person.id, ref);
       if (kind === "org" || kind === "persona") return native(scope);
       if (kind === "team") return native(scope) && person.teamIds?.includes(ref) === true;
       if (scope === input.targetScope && native(scope)) return true;
@@ -56,8 +59,9 @@ function memoryDisclosurePolicy(input: MemoryDisclosure) {
   async function narrow(scope: ScopeId): Promise<boolean> {
     return native(scope) && (await entitled(input.actor, scope)) && (await allEntitled(scope));
   }
-  function sourceAllowed(source: ScopeId, sensitivity: MemoryProvenance["sensitivity"]): Promise<boolean> {
-    return once(`source:${source}:${sensitivity}`, async () => {
+  function sourceAllowed(source: ScopeId): Promise<boolean> {
+    return once(`source:${source}`, async () => {
+      if (input.memberRooms && isSharedScope(source)) return (await (memberRooms ??= input.memberRooms())).has(source);
       if (!(await entitled(input.actor, source))) return false;
       if (
         source === input.targetScope ||
@@ -68,14 +72,7 @@ function memoryDisclosurePolicy(input: MemoryDisclosure) {
       const personal = personalScope(input.actor.id);
       if ((await input.config.resolveSharingPostureDurable(personal, input.targetScope)) !== "open") return false;
       if ((await input.config.resolveSharingPostureDurable(personal, source)) !== "open") return false;
-      const members = await audience();
-      if (await allEntitled(source, [...members])) return true;
-      return (
-        sensitivity === "ordinary" &&
-        source === personal &&
-        members.length > 0 &&
-        members.every((person) => person.type === "internal")
-      );
+      return allEntitled(source, [...(await audience())]);
     });
   }
   return {
@@ -90,10 +87,11 @@ function memoryDisclosurePolicy(input: MemoryDisclosure) {
     allows(home: ScopeId, record: MemoryProvenance): Promise<boolean> {
       const { sensitivity, sourceUnknown, sources } = record;
       return once(`allows:${home}:${JSON.stringify([sensitivity, sourceUnknown, sources])}`, async () => {
-        const homeAllowed = async () => (await narrow(home)) || (await sourceAllowed(home, "unknown"));
+        if (sharedRoom && parseScopeId(home).kind === "personal") return false;
+        const homeAllowed = async () => (await narrow(home)) || (await sourceAllowed(home));
         if ((sourceUnknown || sensitivity === "unknown") && !(await homeAllowed())) return false;
         if (!sources.length) return sourceUnknown && (await homeAllowed());
-        return (await Promise.all(sources.map((source) => sourceAllowed(source, sensitivity)))).every(Boolean);
+        return (await Promise.all(sources.map(sourceAllowed))).every(Boolean);
       });
     },
   };
@@ -135,11 +133,17 @@ export function disclosedMemory(memory: MemoryService, access: MemoryDisclosure)
       read: async (scope) => ((await narrow(scope)) ? memory.read(scope) : ""),
     };
   }
+  let shared: { policy: ReturnType<typeof memoryDisclosurePolicy>; readers: number } | undefined;
   async function visible(scope: ScopeId): Promise<MemoryFact[]> {
-    const facts = await listed!(scope);
-    const policy = memoryDisclosurePolicy(access);
-    const allowed = await Promise.all(facts.map((fact) => policy.allows(scope, fact)));
-    return facts.filter((_, index) => allowed[index]);
+    const slot = (shared ??= { policy: memoryDisclosurePolicy(access), readers: 0 });
+    slot.readers++;
+    try {
+      const facts = await listed!(scope);
+      const allowed = await Promise.all(facts.map((fact) => slot.policy.allows(scope, fact)));
+      return facts.filter((_, index) => allowed[index]);
+    } finally {
+      if (--slot.readers === 0 && shared === slot) shared = undefined;
+    }
   }
   async function editable(scope: ScopeId, ids: readonly string[]): Promise<void> {
     if (!(await memoryDisclosurePolicy(access).narrow(scope))) throw new MemoryDisclosureDenied();

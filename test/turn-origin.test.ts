@@ -1,6 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { desktopClientForTurn, introducesUser, mayDriveDesktop } from "../src/core/turn-origin.ts";
+import {
+  desktopClientForTurn,
+  introducesUser,
+  mayDriveDesktop,
+  runStarter,
+  sessionTurnOrigin,
+} from "../src/core/turn-origin.ts";
 
 test("desktop execution requires a human web turn with a live desktop binding", () => {
   const human = { origin: { kind: "human" as const }, surface: "web", desktopClientId: "desktop-turn" };
@@ -39,4 +45,29 @@ test("only messages a person sent may drive their desktop, from any client", () 
     assert.equal(mayDriveDesktop({ origin: { kind } }), false);
   for (const patch of [{ botActor: true }, { proactiveOpener: true }, { surfaceOrigin: { audience: "external" } }])
     assert.equal(mayDriveDesktop({ origin: { kind: "human" }, ...patch } as never), false);
+});
+
+test("a session message from a fire does not carry the fire marker", () => {
+  assert.deepEqual(sessionTurnOrigin({ kind: "automation", fire: true }, "hi"), {
+    kind: "automation",
+    screenData: "hi",
+  });
+});
+
+test("a session message does not carry the id of the message its sender was answering", () => {
+  for (const kind of ["human", "ambient", "direct"] as const)
+    assert.deepEqual(sessionTurnOrigin({ kind, id: "first" }, "hi"), { kind });
+});
+
+test("a run says whether a person, its parent session or another session started it", () => {
+  assert.equal(runStarter({ origin: { kind: "human" } }, false), "person");
+  assert.equal(
+    runStarter({ origin: { kind: "human" }, sessionSenderId: "parent", delegatingRunId: "r1" }, true),
+    "subagent",
+  );
+  assert.equal(
+    runStarter({ origin: { kind: "human" }, sessionSenderId: "child", delegatingRunId: "r0" }, false),
+    "wake",
+  );
+  assert.equal(runStarter({ origin: { kind: "automation" } }, false), undefined);
 });

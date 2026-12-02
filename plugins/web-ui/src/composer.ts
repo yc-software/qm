@@ -1,6 +1,7 @@
 import { sideChatExcerpt } from "./side-chat-excerpt";
 import { emojiCompletion } from "./emoji-completion";
-import { composerInput, resizeComposerInput } from "./composer-input";
+import { composerInput, imeComposing, onModifierHeld, resizeComposerInput } from "./composer-input";
+import { slackComposerForm, type SlackSkin } from "./composer-slack";
 import { reportHandledError } from "./browser-errors.ts";
 import { appEditSlug } from "../../chassis/src/app-edit";
 import { runtimeConfigKey, loadRuntimeConfig, saveRuntimeConfig, subscribeRuntimeConfig } from "./runtime-config-store";
@@ -12,7 +13,19 @@ import { FolderDropError, folderToZipFile, isFolderReadError, splitDropItems, ty
 import { html, nothing, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
-import { ArrowUp, Box, CornerDownRight, FileText, Ghost, ListEnd, Paperclip, Square, X, type IconNode } from "lucide";
+import {
+  ArrowUp,
+  Box,
+  ChevronsUp,
+  CornerDownRight,
+  FileText,
+  Ghost,
+  ListEnd,
+  Paperclip,
+  Square,
+  X,
+  type IconNode,
+} from "lucide";
 import {
   api,
   ApiError,
@@ -24,16 +37,20 @@ import {
   PENDING_APPROVAL_REASON,
   queueTurn,
   tooManyFilesNote,
+  fireTurn,
   uploadAttachments,
   userSendMessage,
   withdrawRun,
   type ApprovalDecision,
+  type AssistantWork,
   type CoreAttachment,
   type PendingApproval,
   type QueuedRun,
   alwaysSteer,
   switchedDefault,
 } from "./core-bridge";
+import { approvalCall, approvalHeading } from "./approval-call";
+import { approvalCard, approvalReceipt, type ApprovalReceipt } from "./approval-card";
 import { errMessage } from "../../chassis/src/errors";
 import { fieldSelect } from "./ui";
 import { icon } from "./icons";
@@ -49,10 +66,12 @@ import {
 import { modelSupportsFastMode } from "./pi-models";
 import type { ComposerSurface, ConvCtx, SteeringRun } from "./conv-types";
 import { bumpSessionActivity, dropPendingSession, renderList } from "./sessions";
-import { appState } from "./shell";
+import { appState, can, freshThreadRef } from "./shell-state";
+import { closeSessionSurfaces } from "./split";
 import { base64ToBytes, base64ToText, bytesToBase64, insertIntoDraft, pasteChipLabel } from "./paste-text";
 import { dataUrl, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
 import { clearDraft, newChatDraftKey, saveDraft } from "./drafts";
+import { FIRE_AND_FORGET, nextPaint, sentFrom } from "./fire-and-forget";
 import { tip } from "./tooltip";
 import { isCompactLayout } from "./viewport";
 import {
@@ -97,8 +116,7 @@ function loadThreadPicks(): Map<string, ModelOptionValue> {
 let threadModelPicks = loadThreadPicks();
 function runtimeScopeKey(scopeId: string | null): string | null {
   if (scopeId) return scopeId;
-  const user = appState.me?.user;
-  return user ? `personal:${user}` : null;
+  return appState.me?.personalScope ?? null;
 }
 
 if (typeof window !== "undefined") {
@@ -197,6 +215,8 @@ export interface ComposerOptions {
   placeholder?: string;
   preferenceKey?: string;
   runtimeAccount?: "company";
+  slack?: SlackSkin;
+  fire?: boolean;
 }
 
 export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {}): ComposerSurface {
@@ -225,11 +245,38 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   let fastSelectionRevision = 0;
 
   function isUnsentNewChat(): boolean {
+    return !options.prepareSubmit && ctx.chat.state.sessionId === null && !ctx.chat.state.agent?.state.messages.length;
+  }
+
+  function isOwnIdleSession(): boolean {
+    const session = ctx.chat.currentSession();
     return (
       !options.prepareSubmit &&
-      ctx.chat.state.sessionId === null &&
-      !(ctx.chat.state.agent?.state.messages ?? []).some((m) => !(m as { opener?: boolean }).opener)
+      !!session &&
+      session.id === ctx.chat.state.sessionId &&
+      session.type === "dm" &&
+      session.surface === "web" &&
+      session.scopeId === appState.me?.personalScope &&
+      !session.sideChat &&
+      !ctx.chat.state.agent?.state.isStreaming &&
+      !ctx.chat.hasLiveRun()
     );
+  }
+
+  function canFireAndForget(): boolean {
+    return (
+      can("fire_and_forget") &&
+      (isUnsentNewChat() ? !ctx.chat.state.forkSession : isOwnIdleSession()) &&
+      !options.slack &&
+      !ctx.inbox &&
+      !ctx.chat.state.ephemeral &&
+      (ctx.chat.state.scopeId ?? "personal:").startsWith("personal:") &&
+      !appEditSlug(ctx.chat.state.threadRef, appState.me?.user)
+    );
+  }
+
+  function fireArmed(): boolean {
+    return ctx.chat.state.fireAndForget && canFireAndForget();
   }
 
   function persistDraft(): void {
@@ -519,14 +566,77 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     }
   }
 
+  function attachmentStrip(agent: Agent): TemplateResult | typeof nothing {
+    return composerState.attachments.length
+      ? html`
+          <div class="attachment-strip">
+            ${repeat(
+              composerState.attachments,
+              (a) => a.id,
+              (a) => html`
+                <span class=${stagedMedia(a) ? "file-chip composer-image" : "file-chip"}>
+                  ${stagedThumb(a)}
+                  ${
+                    pastedTextIds.has(a.id)
+                      ? html`
+                          <button
+                            type="button"
+                            class="chip-open"
+                            aria-label="View pasted text"
+                            ${tip("View pasted text")}
+                            @click=${() => openPasteView(a.id, agent)}
+                          >
+                            ${icon(FileText, 14)}
+                            <span>${pasteChipLabel(a.extractedText?.length ?? 0)}</span>
+                          </button>
+                        `
+                      : html`${stagedMedia(a) ? nothing : icon(Paperclip, 14)}<span dir="auto" title=${a.fileName}
+                            >${a.fileName}</span
+                          >`
+                  }
+                  <button
+                    type="button"
+                    class="chip-x"
+                    aria-label="Remove attachment"
+                    ${tip("Remove")}
+                    @click=${() => removeAttachment(a.id, agent)}
+                  >
+                    ${icon(X, 13)}
+                  </button>
+                </span>
+              `,
+            )}
+          </div>
+        `
+      : nothing;
+  }
+
+  function slackForm(agent: Agent, slack: NonNullable<ComposerOptions["slack"]>): TemplateResult {
+    return slackComposerForm({
+      ...slack,
+      draft: composerState.draft,
+      status: composerState.processingFiles ? "Preparing files..." : "",
+      error: composerState.error,
+      attachments: attachmentStrip(agent),
+      send: sendButton("Send to Slack"),
+      pasteView: pasteViewDialog(agent),
+      onSubmit: (e) => submitComposer(e, agent),
+      onInput: (e) => onDraftInput(e, agent),
+      onKeydown: (e) => onComposerKeydown(e, agent),
+      onPaste: (e) => void onComposerPaste(e, agent),
+    });
+  }
+
   function composerForm(agent: Agent, header: TemplateResult | typeof nothing = nothing): TemplateResult {
+    if (options.slack) return slackForm(agent, options.slack);
     const activeRuntimeConfig = getRuntimeConfig(scopeKey());
     const selectedModel = currentModelOption();
     if (!selectedModel) {
+      const pausedApprovals = ctx.chat.activePendingApprovals();
       const selected =
         (ctx.chat.state.threadRef ? threadModelPicks.get(ctx.chat.state.threadRef) : undefined) ?? defaultModelId();
       return html`<div class="composer-wrap">
-        ${header} ${composerApprovalPanel(ctx.chat.activePendingApprovals())}
+        ${header} ${pausedApprovals.length ? composerApprovalPanel(pausedApprovals) : nothing}
         <p role="status">
           ${composerState.error || activeRuntimeConfig?.unavailableReason || "Selected model is unavailable. Choose a replacement to continue."}
           ${selected}
@@ -551,16 +661,18 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
         </button>
       </div>`;
     }
-    const approvalPauses = ctx.chat.activePendingApprovals();
+    const approvalPauses = ctx.chat.activePendingApprovals().filter((a) => !settling.has(a.requestId));
+    const docked = dockedApprovals(agent);
     const runtimePending = activeRuntimeConfig === null;
     const inputBlocked = runtimePending || ctx.chat.state.resolvingApprovals.size > 0;
     const attachingDisabled = inputBlocked;
     let placeholder =
       options.placeholder ??
       (appEditSlug(ctx.chat.state.threadRef, appState.me?.user) ? "Describe a change…" : "Ask anything");
-    if (inputBlocked) placeholder = runtimePending ? "Loading runtime…" : "Approve or deny to continue";
+    if (inputBlocked) placeholder = runtimePending ? "Loading runtime…" : "Sending your decision…";
+    else if (docked.length) placeholder = "Or say what to change";
     else if (agent.state.isStreaming) placeholder = "Queue a message for after this turn…";
-    suggestedNext = inputBlocked ? null : nextPromptFor(agent);
+    suggestedNext = inputBlocked || docked.length ? null : nextPromptFor(agent);
     if (suggestedNext) placeholder = suggestedNext;
     let composerNotice: TemplateResult | typeof nothing = nothing;
     if (composerState.processingFiles) {
@@ -589,7 +701,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const runtimeControls = modelPicker.render(agent, selectedModel, inputBlocked, routed);
     return html`
       <form
-        class="composer-wrap ${compact ? "compact" : ""}"
+        class="composer-wrap ${compact ? "compact" : ""} ${docked.length ? "has-approval" : ""}"
         @submit=${(e: Event) => submitComposer(e, agent)}
         @keydown=${(e: KeyboardEvent) => composerShortcut(e, agent, inputBlocked)}
       >
@@ -614,51 +726,9 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
               </div>`
             : nothing
         }
-        ${
-          composerState.attachments.length
-            ? html`
-                <div class="attachment-strip">
-                  ${repeat(
-                    composerState.attachments,
-                    (a) => a.id,
-                    (a) => html`
-                      <span class=${stagedMedia(a) ? "file-chip composer-image" : "file-chip"}>
-                        ${stagedThumb(a)}
-                        ${
-                          pastedTextIds.has(a.id)
-                            ? html`
-                                <button
-                                  type="button"
-                                  class="chip-open"
-                                  aria-label="View pasted text"
-                                  ${tip("View pasted text")}
-                                  @click=${() => openPasteView(a.id, agent)}
-                                >
-                                  ${icon(FileText, 14)}
-                                  <span>${pasteChipLabel(a.extractedText?.length ?? 0)}</span>
-                                </button>
-                              `
-                            : html`${stagedMedia(a) ? nothing : icon(Paperclip, 14)}<span dir="auto" title=${a.fileName}
-                                  >${a.fileName}</span
-                                >`
-                        }
-                        <button
-                          type="button"
-                          class="chip-x"
-                          aria-label="Remove attachment"
-                          ${tip("Remove")}
-                          @click=${() => removeAttachment(a.id, agent)}
-                        >
-                          ${icon(X, 13)}
-                        </button>
-                      </span>
-                    `,
-                  )}
-                </div>
-              `
-            : nothing
-        }
-        ${approvalPauses.length ? composerApprovalPanel(approvalPauses) : nothing}
+        ${attachmentStrip(agent)}
+        ${approvalPauses.length ? composerApprovalPanel(approvalPauses, ctx.chat.resolveCommandApproval, docked.length > 0) : nothing}
+        ${!approvalPauses.length && receipt ? approvalReceipt(receipt) : nothing}
         ${composerInput({
           value: composerState.draft,
           placeholder,
@@ -704,7 +774,11 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       <div
         class="project-dialog-backdrop"
         @click=${(e: MouseEvent) => e.target === e.currentTarget && closePasteView(agent)}
-        @keydown=${(e: KeyboardEvent) => e.key === "Escape" && closePasteView(agent)}
+        @keydown=${(e: KeyboardEvent) => {
+          if (e.key !== "Escape") return;
+          e.preventDefault();
+          closePasteView(agent);
+        }}
       >
         <div class="project-dialog paste-dialog" role="dialog" aria-modal="true" aria-labelledby="paste-dialog-title">
           <div class="project-dialog-head">
@@ -780,6 +854,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   function sendButton(label: string, glyph: IconNode = ctx.chat.state.ephemeral ? Ghost : ArrowUp): TemplateResult {
+    if (options.fire || fireArmed() || (flipHeld && canFireAndForget())) return fireButton();
     return html`<button
       class="send-btn"
       type="submit"
@@ -791,7 +866,36 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     </button>`;
   }
 
+  function fireButton(): TemplateResult {
+    return html`<button
+      class="send-btn fire-btn"
+      type="submit"
+      aria-label=${FIRE_AND_FORGET}
+      ${tip(options.fire || ctx.chat.state.fireAndForget ? FIRE_AND_FORGET : `${FIRE_AND_FORGET} (${modKey}↵)`)}
+      ?disabled=${!composerCanSend()}
+    >
+      ${icon(ChevronsUp, 16)}
+    </button>`;
+  }
+
   function sendControls(agent: Agent): TemplateResult {
+    const docked = dockedApprovals(agent);
+    if (docked.length && !composerState.draft.trim() && !composerState.attachments.length)
+      return html`<button
+        class="send-btn ac-confirm"
+        type="submit"
+        ?disabled=${!readyToSend()}
+        aria-label=${docked.length > 1 ? `Approve all ${docked.length}` : "Approve"}
+      >
+        <span>${docked.length > 1 ? `Approve all ${docked.length}` : "Approve"}</span
+        ><kbd aria-hidden="true">${approveKey}</kbd>
+      </button>`;
+    const declining = declinedByReply(docked);
+    if (declining.length)
+      return html`<button class="send-btn ac-confirm ac-decline" type="submit" ?disabled=${!composerCanSend()}>
+        <span>${declining.length > 1 ? `Decline all ${declining.length}, send reply` : "Decline, send reply"}</span
+        ><kbd aria-hidden="true">↵</kbd>
+      </button>`;
     if (!agent.state.isStreaming) return sendButton("Send");
     if (ctx.chat.isStopping())
       return html`
@@ -811,24 +915,21 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     return alwaysSteer() !== flip && canSteer(agent);
   }
 
+  const modKey = ["Mac", "iPhone", "iPad", "iPod"].some((p) => navigator.platform.startsWith(p)) ? "⌘" : "Ctrl+";
+  const approveKey = `${modKey}↵`;
+
   function sendWhileWorkingLabel(agent: Agent, steer: boolean): string {
     const action = steer ? "Steer the running task" : "Queue for after this turn";
     if (!canSteer(agent) || flipHeld) return action;
-    const flipKey = ["Mac", "iPhone", "iPad", "iPod"].some((p) => navigator.platform.startsWith(p)) ? "⌘" : "Ctrl+";
-    return `${action} (${flipKey}↵ to ${steer ? "queue" : "steer"})`;
+    return `${action} (${modKey}↵ to ${steer ? "queue" : "steer"})`;
   }
 
   let flipHeld = false;
-  const trackFlipKey = (e: KeyboardEvent | FocusEvent): void => {
-    const held = e instanceof KeyboardEvent && (e.metaKey || e.ctrlKey);
-    if (held === flipHeld) return;
+  const stopTrackingFlip = onModifierHeld((held) => {
     flipHeld = held;
     const agent = ctx.chat.state.agent;
-    if (agent && canSteer(agent)) ctx.chat.drawActiveChat(agent);
-  };
-  window.addEventListener("keydown", trackFlipKey);
-  window.addEventListener("keyup", trackFlipKey);
-  window.addEventListener("blur", trackFlipKey);
+    if (agent && (canSteer(agent) || canFireAndForget())) ctx.chat.drawActiveChat(agent);
+  });
 
   function canSteer(agent: Agent): boolean {
     return agent.state.isStreaming && !ctx.chat.isStopping() && ctx.chat.hasLiveRun();
@@ -950,63 +1051,99 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     `;
   }
 
+  let receipt: ApprovalReceipt | null = null;
+  let receiptTimer: ReturnType<typeof setTimeout> | undefined;
+  const settling = new Set<string>();
+
+  function showReceipt(verdict: ApprovalReceipt["verdict"], approvals: PendingApproval[]): void {
+    const first = approvals[0];
+    const text =
+      approvals.length === 1 && first ? approvalHeading(first, approvalCall(first)) : `${approvals.length} calls`;
+    receipt = { key: Date.now(), verdict, text };
+    clearTimeout(receiptTimer);
+    receiptTimer = setTimeout(() => {
+      receipt = null;
+      ctx.chat.drawActiveChat();
+    }, 2600);
+  }
+
+  function dockedApprovals(agent: Agent | null = ctx.chat.state.agent): PendingApproval[] {
+    if (!agent || agent.state.isStreaming || options.prepareSubmit) return [];
+    return ctx.chat.activePendingApprovals().filter((a) => !settling.has(a.requestId));
+  }
+
+  async function decideEach(
+    approvals: PendingApproval[],
+    approved: boolean,
+    resolve: (decision: ApprovalDecision) => void | Promise<void>,
+  ): Promise<void> {
+    const resolving = ctx.chat.state.resolvingApprovals;
+    for (const a of approvals) settling.add(a.requestId);
+    try {
+      for (const a of approvals) {
+        if (resolving.has(a.requestId)) continue;
+        const submitted = resolve({
+          requestId: a.requestId,
+          approved,
+          ...(approved ? { scope: "once" as const } : {}),
+        });
+        settling.delete(a.requestId);
+        await submitted;
+      }
+    } finally {
+      for (const a of approvals) settling.delete(a.requestId);
+      ctx.chat.drawActiveChat();
+    }
+  }
+
   function composerApprovalPanel(
     approvals: PendingApproval[],
-    resolve: (decision: ApprovalDecision) => void = ctx.chat.resolveCommandApproval,
+    resolve: (decision: ApprovalDecision) => void | Promise<void> = ctx.chat.resolveCommandApproval,
+    docked = false,
   ): TemplateResult {
+    const resolving = ctx.chat.state.resolvingApprovals;
+    const busy = resolving.size > 0;
     const decide = (decision: ApprovalDecision): void => {
-      if (!ctx.chat.state.resolvingApprovals.has(decision.requestId)) resolve(decision);
+      if (resolving.has(decision.requestId)) return;
+      const target = approvals.filter((a) => a.requestId === decision.requestId);
+      if (docked && approvals.length === 1) showReceipt(decision.approved ? "approved" : "declined", target);
+      void resolve(decision);
     };
-    return html`<div class="composer-approval-panel" role="group" aria-label="Command approval">
-      ${approvals.map(
-        (a) =>
-          html`<div class="composer-approval">
-            <div class="composer-approval-copy">${ctx.chat.approvalSummaryView(a, true)}</div>
-            <div class="approval-actions">
-              <button
-                class="approval-btn deny"
-                type="button"
-                ?disabled=${ctx.chat.state.resolvingApprovals.has(a.requestId)}
-                @click=${() => decide({ requestId: a.requestId, approved: false })}
-              >
-                Deny
-              </button>
-              <button
-                class="approval-btn"
-                type="button"
-                ?disabled=${ctx.chat.state.resolvingApprovals.has(a.requestId)}
-                @click=${() => decide({ requestId: a.requestId, approved: true, scope: "once" })}
-              >
-                Allow once
-              </button>
-              ${
-                a.grantModes?.session === false
-                  ? nothing
-                  : html`<button
-                      class="approval-btn primary"
-                      type="button"
-                      ?disabled=${ctx.chat.state.resolvingApprovals.has(a.requestId)}
-                      @click=${() => decide({ requestId: a.requestId, approved: true, scope: "session" })}
-                    >
-                      Allow for session
-                    </button>`
-              }
-              ${
-                a.grantModes?.always === false
-                  ? nothing
-                  : html`<button
-                      class="approval-btn"
-                      type="button"
-                      ?disabled=${ctx.chat.state.resolvingApprovals.has(a.requestId)}
-                      @click=${() => decide({ requestId: a.requestId, approved: true, scope: "always" })}
-                    >
-                      Allow always
-                    </button>`
-              }
-            </div>
-          </div>`,
-      )}
+    return html`<div class="composer-approval-panel ${docked ? "docked" : ""}">
+      ${approvalCard(approvals, {
+        docked,
+        typing: docked && !!composerState.draft.trim() && declinedByReply(approvals).length > 0,
+        busy,
+        decide,
+        approveAll: () => {
+          if (docked) showReceipt("approved", approvals);
+          void decideEach(approvals, true, resolve);
+        },
+        declineAll: () => {
+          if (docked) showReceipt("declined", approvals);
+          void decideEach(approvals, false, resolve);
+        },
+      })}
     </div>`;
+  }
+
+  function declinedByReply(approvals: PendingApproval[]): PendingApproval[] {
+    return approvals.filter((a) => a.blocksInput !== false);
+  }
+
+  function approveDocked(approvals: PendingApproval[]): void {
+    showReceipt("approved", approvals);
+    void decideEach(approvals, true, ctx.chat.resolveCommandApproval);
+  }
+
+  function declineOnSend(agent: Agent, approvals: PendingApproval[]): void {
+    const ids = new Set(approvals.map((a) => a.requestId));
+    for (const message of agent.state.messages) {
+      const work = (message as AssistantWork).work;
+      if (work?.pendingApprovals) work.pendingApprovals = work.pendingApprovals.filter((a) => !ids.has(a.requestId));
+    }
+    ctx.chat.state.declineApprovalsOnSend = true;
+    showReceipt("declined", approvals);
   }
 
   let loadout = loadLoadout(loadoutKey);
@@ -1119,7 +1256,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   function currentSlashMenu(): { open: boolean; loading: boolean; matches: SkillMatch[] } {
-    const query = slashQuery(composerState.draft);
+    const query = options.slack ? null : slashQuery(composerState.draft);
     if (query === null || composerState.slashDismissed) return { open: false, loading: false, matches: [] };
     const loading = skillsLoading;
     const matches = skillsCache ? matchSkills(query, skillsCache) : [];
@@ -1256,7 +1393,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   function submitComposer(e: Event, agent: Agent): void {
     e.preventDefault();
-    void sendPrompt(agent, flipHeld);
+    void sendPrompt(agent, flipHeld, false);
   }
 
   function onDraftInput(e: InputEvent, agent: Agent): void {
@@ -1268,14 +1405,15 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     composerState.note = "";
     composerState.slashDismissed = false;
     slashActiveIndex = 0;
-    const armed = slashQuery(composerState.draft) !== null;
+    const armed = !options.slack && slashQuery(composerState.draft) !== null;
     if (armed && skillsCache === null && !skillsLoading) void loadSkills(agent);
     const popoverShown = Boolean(ctx.chat.state.host?.querySelector(".slash-popover"));
     if (
       armed ||
       popoverShown ||
       hadError ||
-      (Boolean(appState.me?.suggestedActivities?.length) && wasEmpty !== !composerState.draft)
+      ((Boolean(appState.me?.suggestedActivities?.length) || dockedApprovals(agent).length > 0) &&
+        wasEmpty !== !composerState.draft)
     ) {
       ctx.chat.drawActiveChat(agent);
       return;
@@ -1285,10 +1423,14 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   function composerCanSend(): boolean {
-    return Boolean(composerState.draft.trim() || composerState.attachments.length) && readyToSend();
+    return (
+      Boolean(composerState.draft.trim() || composerState.attachments.length || dockedApprovals().length) &&
+      readyToSend()
+    );
   }
 
   function readyToSend(): boolean {
+    if (options.slack) return !composerState.processingFiles && !submitting;
     if (!currentModelOption()) return false;
     return (
       !composerState.processingFiles &&
@@ -1318,7 +1460,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   function onComposerKeydown(e: KeyboardEvent, agent: Agent): void {
-    if (e.isComposing || e.keyCode === 229) return;
+    if (imeComposing(e)) return;
     const slash = currentSlashMenu();
     if (slash.open) {
       if (e.key === "Escape") {
@@ -1352,7 +1494,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     }
     if (e.key !== "Enter" || e.shiftKey) return;
     e.preventDefault();
-    void sendPrompt(agent, e.metaKey || e.ctrlKey);
+    void sendPrompt(agent, e.metaKey || e.ctrlKey, true);
   }
 
   function stopStreaming(agent: Agent): void {
@@ -1588,22 +1730,29 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   };
   window.addEventListener("qm:prepare-update", preventUnsafeUpdate);
 
-  async function sendPrompt(agent: Agent, flipSteer = false): Promise<void> {
+  async function sendPrompt(agent: Agent, flipSteer = false, fromKey = false): Promise<void> {
     pendingSubmissions++;
     try {
-      await sendPromptNow(agent, flipSteer);
+      await sendPromptNow(agent, flipSteer, fromKey);
     } finally {
       pendingSubmissions--;
       if (disposed && !pendingSubmissions) window.removeEventListener("qm:prepare-update", preventUnsafeUpdate);
     }
   }
 
-  async function sendPromptNow(agent: Agent, flipSteer = false): Promise<void> {
+  async function sendPromptNow(agent: Agent, flipSteer = false, fromKey = false): Promise<void> {
     if (!composerCanSend()) return;
     if (composerState.pasteView) closePasteView(agent);
     if (agent.state.isStreaming) return queueDraft(agent, flipSteer);
     const draft = composerState.draft.trim();
-    if (!draft && composerState.attachments.length === 0) return;
+    const docked = dockedApprovals(agent);
+    if (!draft && composerState.attachments.length === 0) {
+      if (docked.length && (!fromKey || flipSteer)) approveDocked(docked);
+      return;
+    }
+    const declining = declinedByReply(docked);
+    if (declining.length) declineOnSend(agent, declining);
+    if (fireArmed() || (flipSteer && canFireAndForget())) return fireAway(agent, draft);
     const sideChat = ctx.chat.state.forkSession?.sideChat;
     const text =
       sideChat?.quote &&
@@ -1614,24 +1763,12 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
         : draft;
     const submit = options.prepareSubmit?.();
     if (submit) {
-      const selected = currentModelOption()!;
-      const attachments = [...composerState.attachments];
-      const selection: ComposerSubmission = {
-        model: selected.model.id,
-        thinkingLevel: composerState.effortLevel,
-        fastMode: modelSupportsFastMode(scopeKey(), selected.model.id) && effectiveFastMode(),
-      };
+      const selection = submission();
       submitting = true;
-      clearActiveDraft();
-      resetComposer();
-      ctx.chat.drawActiveChat(agent);
       try {
-        const { uploaded, skipped } = await uploadAttachments(attachments);
-        if (skipped.length) throw new Error(skipped.map((file) => file.note).join(" "));
-        await submit(text, { ...selection, ...(uploaded.length ? { attachments: uploaded } : {}) });
-      } catch (error) {
-        restoreStagedOnFailure(draft, attachments, errMessage(error, "Could not send message."));
-        persistDraft();
+        await sendStaged(agent, draft, (uploaded) =>
+          submit(text, { ...selection, ...(uploaded.length ? { attachments: uploaded } : {}) }),
+        );
       } finally {
         submitting = false;
         ctx.chat.drawActiveChat(agent);
@@ -1644,7 +1781,61 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     resetComposer();
     ctx.chat.drawActiveChat(agent);
     clearComposerDom(agent);
-    await deliver(agent, sentFromThread, text, draft, attachments);
+    try {
+      await deliver(agent, sentFromThread, text, draft, attachments);
+    } finally {
+      ctx.chat.state.declineApprovalsOnSend = false;
+    }
+  }
+
+  function submission(): ComposerSubmission {
+    const selected = currentModelOption();
+    if (!selected) return { model: "" };
+    return {
+      model: selected.model.id,
+      thinkingLevel: composerState.effortLevel,
+      fastMode: modelSupportsFastMode(scopeKey(), selected.model.id) && effectiveFastMode(),
+    };
+  }
+
+  async function sendStaged(
+    agent: Agent,
+    draft: string,
+    send: (uploaded: CoreAttachment[]) => Promise<void>,
+  ): Promise<void> {
+    const attachments = [...composerState.attachments];
+    clearActiveDraft();
+    resetComposer();
+    ctx.chat.drawActiveChat(agent);
+    try {
+      const { uploaded, skipped } = await uploadAttachments(attachments);
+      if (skipped.length) throw new Error(skipped.map((file) => file.note).join(" "));
+      await send(uploaded);
+    } catch (error) {
+      restoreStagedOnFailure(draft, attachments, errMessage(error, "Could not send message."));
+      persistDraft();
+    }
+  }
+
+  async function fireAway(agent: Agent, draft: string): Promise<void> {
+    const sendButton = (): HTMLElement | null => ctx.chat.state.host?.querySelector<HTMLElement>(".send-btn") ?? null;
+    const existing = isUnsentNewChat() ? null : ctx.chat.state.sessionId;
+    const threadRef = existing ? ctx.chat.state.threadRef! : freshThreadRef();
+    const chip = sentFrom(sendButton());
+    clearComposerDom(agent);
+    await nextPaint();
+    let sent = false;
+    await sendStaged(agent, draft, async (attachments) => {
+      try {
+        await fireTurn(threadRef, draft, { ...submission(), attachments });
+        sent = true;
+      } catch (error) {
+        chip?.remove();
+        throw error;
+      }
+    });
+    if (sent && existing) closeSessionSurfaces(existing);
+    else ctx.chat.drawActiveChat(agent);
   }
 
   function beginSend(): string | null {
@@ -2048,7 +2239,8 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       }
       if (ta.value === autosizedValue) return;
       autosizedValue = ta.value;
-      resizeComposerInput(ta, ctx.pane ? 0 : 48);
+      const minHeight = ctx.pane ? 0 : 48;
+      resizeComposerInput(ta, options.slack ? 32 : minHeight);
     });
   }
 
@@ -2068,9 +2260,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   function dispose(): void {
     disposed = true;
-    window.removeEventListener("keydown", trackFlipKey);
-    window.removeEventListener("keyup", trackFlipKey);
-    window.removeEventListener("blur", trackFlipKey);
+    stopTrackingFlip();
     if (!pendingSubmissions) window.removeEventListener("qm:prepare-update", preventUnsafeUpdate);
     window.removeEventListener("model-account-changed", refreshAccount);
     document.removeEventListener("visibilitychange", revalidateRuntime);
@@ -2090,7 +2280,11 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       if (submitting || !getRuntimeConfig(scopeKey())) return;
       const agent = ctx.chat.state.agent;
       if (!agent) return;
-      if (instruction) composerState.draft = [composerState.draft.trim(), instruction].filter(Boolean).join("\n\n");
+      if (instruction) {
+        const existing = composerState.draft.trim();
+        composerState.draft =
+          existing === instruction.trim() ? existing : [existing, instruction].filter(Boolean).join("\n\n");
+      }
       await sendPrompt(agent);
     },
     restageAttachments,
@@ -2102,6 +2296,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     setQueuedRuns,
     resetComposer,
     focusComposerEnd,
+    canFireAndForget,
     fillSuggestedPrompt,
     addAnnotations: async (
       text: string,

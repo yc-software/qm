@@ -8,6 +8,7 @@ import type { RunSignal, RunSignalStore } from "../src/runs/run-signal-store.ts"
 import { reconstructMessagesFromHistory } from "../src/agent/replay.ts";
 import { forModelContext } from "../src/agent/context-compaction.ts";
 import { TEST_TENANT } from "./support/test-tenant.ts";
+import { personalScope } from "../src/types.ts";
 
 type Sink = { entries: Item[] };
 
@@ -21,7 +22,7 @@ function turnInput(sessionId: string, sink: Sink, overrides: Partial<AgentTurnIn
     systemPrompt: "BASE",
     history: [],
     tools: {} as AgentTurnInput["tools"],
-    scopeLabel: "personal:tester" as AgentTurnInput["scopeLabel"],
+    scopeLabel: personalScope("tester") as AgentTurnInput["scopeLabel"],
     orgScopeId: "org:test" as AgentTurnInput["orgScopeId"],
     emit: async (item) => {
       const stored = storedItem(item, { sessionId, seq: seq++, createdAt: Date.now() });
@@ -84,15 +85,16 @@ const userText = (message: { content: unknown }) =>
 const emDashVerdict: ReplyVerdict = { action: "retry", reason: "em dash", message: "Rewrite it without em dashes." };
 const emDash = async (draft: string) => (draft.includes("\u2014") ? emDashVerdict : undefined);
 
-function memorySignals(): RunSignalStore & { send(runId: string, signal: RunSignal): Promise<boolean> } {
+function memorySignals(): RunSignalStore {
   const queued = new Map<string, Array<{ id: string; signal: RunSignal }>>();
   const listeners = new Map<string, Set<() => void>>();
   let next = 0;
   return {
     async send(runId, signal) {
-      queued.set(runId, [...(queued.get(runId) ?? []), { id: String(next++), signal }]);
+      const id = String(next++);
+      queued.set(runId, [...(queued.get(runId) ?? []), { id, signal }]);
       for (const cb of listeners.get(runId) ?? []) cb();
-      return true;
+      return id;
     },
     runForDedupeKey: async () => undefined,
     pending: async (runId) => [...(queued.get(runId) ?? [])],
@@ -101,11 +103,7 @@ function memorySignals(): RunSignalStore & { send(runId: string, signal: RunSign
         runId,
         (queued.get(runId) ?? []).filter((s) => s.id !== id),
       ),
-    async takePending(runId) {
-      const taken = queued.get(runId) ?? [];
-      queued.delete(runId);
-      return taken.map((s) => s.signal);
-    },
+    outcome: async () => undefined,
     steerAuthors: async () => [],
     pendingRuns: async () => [...queued.keys()].map((id) => ({ tenantId: TEST_TENANT, id })),
     prune: async () => {},

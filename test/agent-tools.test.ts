@@ -16,7 +16,7 @@ import { createPostgresSessionStore } from "../src/sessions/postgres-session-sto
 import { storedItem, type Item, type NewItem } from "../src/sessions/items.ts";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
-import { scopeId, type ChildIsolation, type ClientToolDeclaration } from "../src/types.ts";
+import { scopeId, type ChildIsolation, type ClientToolDeclaration, personalScope } from "../src/types.ts";
 import type { ComputerStatus } from "../src/sandbox/sandbox.ts";
 import type { McpToolDescriptor } from "../src/mcp/mcp-tool-service.ts";
 import { connectorToolsNote, deferredMcpTools } from "../src/agent/deferred-tools.ts";
@@ -52,7 +52,7 @@ function fakeToolContext(sink?: { lastExecOpts?: Parameters<ToolContext["execute
     },
     async read(path) {
       return path === "a.txt"
-        ? { content: "data", sourceScopeId: "personal:U1" }
+        ? { content: "data", sourceScopeId: personalScope("U1") }
         : { content: null, sourceScopeId: null };
     },
     async write() {},
@@ -135,7 +135,7 @@ function fakeToolContext(sink?: { lastExecOpts?: Parameters<ToolContext["execute
         ok: true,
         cron: {
           id: "cron-1",
-          ownerScopeId: "personal:U1",
+          ownerScopeId: personalScope("U1"),
           owner: "U1",
           createdBy: "U1",
           enabled: true,
@@ -154,7 +154,7 @@ function fakeToolContext(sink?: { lastExecOpts?: Parameters<ToolContext["execute
         crons: [
           {
             id: "cron-1",
-            ownerScopeId: "personal:U1",
+            ownerScopeId: personalScope("U1"),
             owner: "U1",
             createdBy: "U1",
             enabled: true,
@@ -172,7 +172,7 @@ function fakeToolContext(sink?: { lastExecOpts?: Parameters<ToolContext["execute
         ok: true,
         cron: {
           id,
-          ownerScopeId: "personal:U1",
+          ownerScopeId: personalScope("U1"),
           owner: "U1",
           createdBy: "U1",
           enabled: true,
@@ -188,7 +188,7 @@ function fakeToolContext(sink?: { lastExecOpts?: Parameters<ToolContext["execute
         ok: true,
         cron: {
           id,
-          ownerScopeId: "personal:U1",
+          ownerScopeId: personalScope("U1"),
           owner: "U1",
           createdBy: "U1",
           enabled: true,
@@ -213,7 +213,7 @@ function fakeToolContext(sink?: { lastExecOpts?: Parameters<ToolContext["execute
         ok: true,
         cron: {
           id,
-          ownerScopeId: "personal:U1",
+          ownerScopeId: personalScope("U1"),
           owner: "U1",
           createdBy: "U1",
           enabled: true,
@@ -234,7 +234,7 @@ function fakeToolContext(sink?: { lastExecOpts?: Parameters<ToolContext["execute
         ok: true,
         cron: {
           id,
-          ownerScopeId: "personal:U1",
+          ownerScopeId: personalScope("U1"),
           owner: "U1",
           createdBy: "U1",
           enabled,
@@ -251,7 +251,7 @@ function fakeToolContext(sink?: { lastExecOpts?: Parameters<ToolContext["execute
         ok: true,
         cron: {
           id,
-          ownerScopeId: "personal:U1",
+          ownerScopeId: personalScope("U1"),
           owner: "U1",
           createdBy: "U1",
           enabled: true,
@@ -266,7 +266,7 @@ function fakeToolContext(sink?: { lastExecOpts?: Parameters<ToolContext["execute
         ok: true,
         webhook: {
           id: "wh-1",
-          ownerScopeId: "personal:U1",
+          ownerScopeId: personalScope("U1"),
           owner: "U1",
           createdBy: "U1",
           enabled: true,
@@ -282,7 +282,7 @@ function fakeToolContext(sink?: { lastExecOpts?: Parameters<ToolContext["execute
       return [
         {
           id: "wh-1",
-          ownerScopeId: "personal:U1",
+          ownerScopeId: personalScope("U1"),
           owner: "U1",
           createdBy: "U1",
           enabled: true,
@@ -360,6 +360,12 @@ function fakeToolContext(sink?: { lastExecOpts?: Parameters<ToolContext["execute
     async callMcpTool() {
       return "";
     },
+    async mcpTools() {
+      return undefined;
+    },
+    async lookupBrain() {
+      return "";
+    },
     async mcpToolNeedsApproval() {
       return false;
     },
@@ -394,7 +400,7 @@ test("each agent tool emits a tool_call then a tool_result", async () => {
   const ref: ToolContextRef = {
     current: fakeToolContext(),
     emit: sink(emitted),
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
   };
   const [execute, , read] = createAgentTools(ref, { controlTools: true });
   const write = read;
@@ -438,7 +444,7 @@ test("sandbox manages the box out-of-band instead of running a command", async (
         "fetch failed <- Error ERR_HTTP2_GOAWAY_SESSION: New streams cannot be created after receiving a GOAWAY",
     }),
   };
-  const ref: ToolContextRef = { current: tc, emit: async () => undefined, scopeLabel: "personal:U1" };
+  const ref: ToolContextRef = { current: tc, emit: async () => undefined, scopeLabel: personalScope("U1") };
   const execute = createAgentTools(ref).find((t) => t.name === "sandbox")!;
 
   const status = (await call(execute, { action: "status", purpose: "p" })) as {
@@ -474,7 +480,11 @@ test("sandbox manages the box out-of-band instead of running a command", async (
 });
 
 test("sandbox advertises available management actions and retires migrate", async () => {
-  const ref: ToolContextRef = { current: fakeToolContext(), emit: async () => undefined, scopeLabel: "personal:U1" };
+  const ref: ToolContextRef = {
+    current: fakeToolContext(),
+    emit: async () => undefined,
+    scopeLabel: personalScope("U1"),
+  };
   const enabled = createAgentTools(ref, { sandboxResources: true });
   const sandbox = enabled.find((t) => t.name === "sandbox")!;
   const properties = (sandbox.parameters as { properties: Record<string, { enum?: string[] }> }).properties;
@@ -568,7 +578,7 @@ test("computer status surfaces list-view disagreement and guest pressure", async
     }),
     restartComputer: async () => {},
   };
-  const ref: ToolContextRef = { current: tc, emit: async () => undefined, scopeLabel: "personal:U1" };
+  const ref: ToolContextRef = { current: tc, emit: async () => undefined, scopeLabel: personalScope("U1") };
   const execute = createAgentTools(ref).find((t) => t.name === "sandbox")!;
   const status = (await call(execute, { action: "status", purpose: "p" })) as {
     content: Array<{ text?: string }>;
@@ -598,7 +608,7 @@ test("computer status exposes paused lifecycle and recovery deadlines without cl
       }),
     },
     emit: async () => undefined,
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
   };
   const execute = createAgentTools(ref).find((t) => t.name === "sandbox")!;
   const out = (await call(execute, { action: "status", purpose: "p" })) as {
@@ -645,7 +655,7 @@ test("computer status verdicts: answering guest is ok, dead guest without a mach
     const ref: ToolContextRef = {
       current: { ...base, computerStatus: async () => c.status, restartComputer: async () => {} },
       emit: async () => undefined,
-      scopeLabel: "personal:U1",
+      scopeLabel: personalScope("U1"),
     };
     const execute = createAgentTools(ref).find((t) => t.name === "sandbox")!;
     const out = (await call(execute, { action: "status", purpose: "p" })) as {
@@ -678,7 +688,7 @@ test("an exec under io pressure carries a [pressure] warning; a calm one doesn't
       },
     }),
   };
-  const ref: ToolContextRef = { current: pressured, emit: async () => undefined, scopeLabel: "personal:U1" };
+  const ref: ToolContextRef = { current: pressured, emit: async () => undefined, scopeLabel: personalScope("U1") };
   const [execute] = createAgentTools(ref);
   const hot = (await call(execute, { command: "echo ok", purpose: "p" })) as { content: Array<{ text?: string }> };
   assert.match(hot.content[0]!.text!, /\[pressure\] .*io 62\.4%/);
@@ -714,7 +724,7 @@ test("a giant tool result is capped for the model, keeping the tail and matching
   const ref: ToolContextRef = {
     current: tc,
     emit: sink(emitted),
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
   };
   const [execute] = createAgentTools(ref);
 
@@ -758,7 +768,7 @@ test("a result over the inline cap keeps its head and tail and parks the full te
       appends.push(store.append(writer, item));
       return undefined;
     },
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
   };
   const [execute] = createAgentTools(ref);
   const ret = (await call(execute, { command: "seq", purpose: "Run test command" })) as {
@@ -810,7 +820,7 @@ test("a quarantined result over the inline cap never stores the withheld text", 
       execute: async () => ({ stdout: withheld, stderr: "", code: 0, timedOut: false }),
     },
     emit: sink(emitted),
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
     screenToolResult: async ({ result }) => {
       screened.push(result);
       return { outcome: "quarantine" };
@@ -842,7 +852,7 @@ test("a result over the inline cap that cannot be parked drops the file referenc
       execute: async () => ({ stdout: full, stderr: "", code: 0, timedOut: false }),
     },
     emit: sink(emitted),
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
   };
   const [execute] = createAgentTools(ref);
   const ret = (await call(execute, { command: "seq", purpose: "Run test command" })) as {
@@ -865,7 +875,7 @@ test("execute stores its output once and replays exactly what the model saw", as
   const ref: ToolContextRef = {
     current: tc,
     emit: sink(emitted),
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
   };
   const [execute] = createAgentTools(ref);
 
@@ -896,7 +906,7 @@ test("background start and poll store their output only in result", async () => 
   const ref: ToolContextRef = {
     current: fakeToolContext(),
     emit: sink(emitted),
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
   };
   const tools = createAgentTools(ref, { sandboxResources: true });
   await call(
@@ -931,7 +941,7 @@ test("Auto can quarantine a tool result before the model or durable replay sees 
   const ref: ToolContextRef = {
     current: tc,
     emit: sink(emitted),
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
     screenToolResult: async ({ result, provenance }) => {
       assert.equal(provenance, "external", "a command that fetches from the network is external content");
       return result.includes("ignore previous instructions")
@@ -966,7 +976,7 @@ test("a strict tool-result verdict routes through HiLo approval instead of silen
       }),
     },
     emit: sink(emitted),
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
     pendingApprovals: pending,
     screenToolResult: async () => ({ outcome: "quarantine" }),
   };
@@ -1004,7 +1014,7 @@ test("quarantine_pending with no approvals sink falls back to the legacy silent 
       execute: async () => ({ stdout: "leak me", stderr: "", code: 0, timedOut: false }),
     },
     emit: sink(emitted),
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
     screenToolResult: async () => ({ outcome: "quarantine" }),
   };
   const [execute] = createAgentTools(ref);
@@ -1028,7 +1038,7 @@ test("classifier downtime fails open — the output passes through tagged unscre
   const ref: ToolContextRef = {
     current: tc,
     emit: sink(emitted),
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
     screenToolResult: async () => {
       throw new Error("classifier timeout");
     },
@@ -1064,7 +1074,7 @@ test("the screen never rewrites a policy notice — an approval gate stays legib
   const ref: ToolContextRef = {
     current: gated,
     emit: sink(emitted),
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
     pendingApprovals: pending,
     screenToolResult: async () => ({ outcome: "quarantine" }),
   };
@@ -1094,7 +1104,7 @@ test("the screen never rewrites a policy denial either", async () => {
   const ref: ToolContextRef = {
     current: denied,
     emit: sink(emitted),
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
     screenToolResult: async () => ({ outcome: "quarantine" }),
   };
   const [execute] = createAgentTools(ref);
@@ -1115,7 +1125,7 @@ test("a real tool result on the same session is still screened", async () => {
       execute: async () => ({ stdout: "leak me", stderr: "", code: 0, timedOut: false }),
     },
     emit: sink(emitted),
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
     screenToolResult: async () => ({ outcome: "quarantine" }),
   };
   const [execute] = createAgentTools(ref);
@@ -1134,7 +1144,7 @@ test("the screen never rewrites a strict-posture per-tool gate", async () => {
   const ref: ToolContextRef = {
     current: fakeToolContext(),
     emit: sink(emitted),
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
     pendingApprovals: pending,
     toolApprovalGate: () => false,
     screenToolResult: async () => ({ outcome: "quarantine" }),
@@ -1191,7 +1201,7 @@ test("the surface tool registers only when surfaceTools is on, and post/read_thr
   assert.equal(read.body.count, 0);
 });
 
-test("a surface whose posts are transcript messages records a post's size, runs its step's calls in order, and leaves mail unread", async () => {
+test("a surface whose posts are transcript messages records a post's size, runs its step's calls in order, and leaves mail unread, as finish_silently does on any surface", async () => {
   const emitted: Emitted[] = [];
   const current = fakeToolContext();
   const mail = {
@@ -1208,7 +1218,7 @@ test("a surface whose posts are transcript messages records a post's size, runs 
     read: async () => ({ ok: false, message: "unused" }),
     receive: async () => [{ ...mail, actor: { id: "U1", type: "internal" as const } }],
   };
-  const ref: ToolContextRef = { current, emit: sink(emitted), scopeLabel: "personal:U1", replyOptional: true };
+  const ref: ToolContextRef = { current, emit: sink(emitted), scopeLabel: personalScope("U1"), replyOptional: true };
   const tools = createAgentTools(ref, {
     surfaceTools: true,
     surfaceName: "web",
@@ -1219,10 +1229,12 @@ test("a surface whose posts are transcript messages records a post's size, runs 
   const ends = (r: unknown) => (r as { terminate?: boolean }).terminate === true;
   assert.ok(ends(await call(web, { action: "post", text: "hello there" })), "a post ends the turn");
   assert.ok(ends(await call(web, { action: "edit", ref: "7", text: "hello" })), "an edit ends the turn");
-  await call(
-    tools.find((tool) => tool.name === "finish_silently")!,
-    {},
-  );
+  const slack = createAgentTools(ref, { surfaceTools: true, surfaceName: "slack" });
+  for (const surface of [tools, slack])
+    await call(
+      surface.find((tool) => tool.name === "finish_silently")!,
+      {},
+    );
   assert.ok(!emitted.some((e) => String(e.text).includes("child finding")));
   assert.ok(!ends(await call(web, { action: "post", text: "x", channel: "C1" })), "a refused post does not");
   assert.deepEqual(
@@ -1615,7 +1627,7 @@ test("the surface tool is NAMED after its surface — a telegram surface produce
 });
 
 test("readOnly exposes observation and constrained session coordination without execution tools", () => {
-  const ref: ToolContextRef = { current: fakeToolContext(), scopeLabel: "personal:U1" };
+  const ref: ToolContextRef = { current: fakeToolContext(), scopeLabel: personalScope("U1") };
   const full = createAgentTools(ref, { controlTools: true });
   const readOnly = createAgentTools(ref, { controlTools: true, readOnly: true });
 
@@ -1635,7 +1647,7 @@ test("finish_silently on a poll fire terminates the turn at the tool contract; o
   const ref: ToolContextRef = {
     current: fakeToolContext(),
     emit: sink(emitted),
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
     replyOptional: true,
   };
   const finish = createAgentTools(ref).find((t) => t.name === "finish_silently");
@@ -1665,7 +1677,7 @@ test("finish_silently ends surface turns and replaces stay_silent", async () => 
   const ref: ToolContextRef = {
     current: fakeToolContext(),
     emit: sink(emitted),
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
   };
   const tools = createAgentTools(ref, { surfaceTools: true });
   assert.ok(!tools.some((t) => t.name === "stay_silent"));
@@ -1700,7 +1712,7 @@ test("tool entries carry the call id + faithful model-facing result (WAL replay 
   const ref: ToolContextRef = {
     current: fakeToolContext(),
     emit: sink(emitted),
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
   };
   const [execute, , read, , memory] = createAgentTools(ref);
 
@@ -1901,7 +1913,7 @@ test("background dispatches each action and emits tool_call/tool_result", async 
   const ref: ToolContextRef = {
     current: fakeToolContext(),
     emit: sink(emitted),
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
   };
   const background = createAgentTools(ref).find((t) => t.name === "background");
   assert.ok(background);
@@ -1953,7 +1965,7 @@ test("background watch reports an already exited job as a successful tail result
       },
     },
     emit: sink(emitted),
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
   };
   const background = createAgentTools(ref).find((t) => t.name === "background");
 
@@ -2112,7 +2124,7 @@ test("cron note rejects arguments exceeding the advertised cap before dispatch",
 test("cron list/get/runs/patch/delete/run/disable/retarget each dispatch", async () => {
   assert.match(textOut(await call(tool("cron"), { action: "list" })), /cron-1/);
   const got = textOut(await call(tool("cron"), { action: "get", id: "cron-1" }));
-  assert.ok(got.includes("Gmail digest") && got.includes("authority: none"), got);
+  assert.ok(got.includes("Gmail digest") && got.includes("bot-made"), got);
   assert.match(textOut(await call(tool("cron"), { action: "runs", id: "cron-1", limit: 1 })), /checked inbox/);
   assert.match(
     textOut(await call(tool("cron"), { action: "patch", id: "cron-1", title: "renamed" })),
@@ -2130,7 +2142,7 @@ test("cron list/get/runs/patch/delete/run/disable/retarget each dispatch", async
 test("cron list paginates live-first/newest-first with a footer naming the next offset", async () => {
   const mk = (i: number, over: Record<string, unknown> = {}) => ({
     id: `cron-${String(i).padStart(3, "0")}`,
-    ownerScopeId: "personal:U1",
+    ownerScopeId: personalScope("U1"),
     owner: "U1",
     createdBy: "U1",
     enabled: true,
@@ -2180,7 +2192,7 @@ test("cron list trims long task text to a one-line preview and points at get", a
   const crons = [
     {
       id: "cron-big",
-      ownerScopeId: "personal:U1",
+      ownerScopeId: personalScope("U1"),
       owner: "U1",
       createdBy: "U1",
       enabled: true,
@@ -2204,7 +2216,7 @@ test("cron list preview never cuts a surrogate pair in half and flattens U+0085 
   const crons = [
     {
       id: "cron-emoji",
-      ownerScopeId: "personal:U1",
+      ownerScopeId: personalScope("U1"),
       owner: "U1",
       createdBy: "U1",
       enabled: true,
@@ -2215,7 +2227,7 @@ test("cron list preview never cuts a surrogate pair in half and flattens U+0085 
     },
     {
       id: "cron-nel",
-      ownerScopeId: "personal:U1",
+      ownerScopeId: personalScope("U1"),
       owner: "U1",
       createdBy: "U1",
       enabled: true,
@@ -2250,7 +2262,7 @@ test("cron list stays footer-free when everything fits", async () => {
 test("webhook list paginates; action text is one line, generous but bounded", async () => {
   const hooks = Array.from({ length: 27 }, (_, i) => ({
     id: `wh-${String(i).padStart(2, "0")}`,
-    ownerScopeId: "personal:U1",
+    ownerScopeId: personalScope("U1"),
     owner: "U1",
     createdBy: "U1",
     enabled: true,
@@ -2391,7 +2403,7 @@ test("guidance defaults to channel scope when a channel is available, and rewrit
     /channel guidance updated/,
   );
   assert.match(
-    textOut(await call(tool("guidance"), { action: "replace", bots: { newsbot: { mode: "ignore" } } })),
+    textOut(await call(tool("guidance"), { action: "replace", bots: { B01NEWS: true } })),
     /channel guidance updated/,
   );
   assert.match(
@@ -2455,11 +2467,11 @@ test("guidance edit swaps one exact passage in either scope and refuses ambiguou
   assert.match(textOut(await edit({ content: "everything" })), /\[error\].*requires `old`/);
   assert.equal(orders, "reply piratey\nwatch tweets\nwatch tweets");
   assert.match(
-    textOut(await edit({ old: "piratey", new: "plainly", bots: { newsbot: { mode: "ignore" } } })),
+    textOut(await edit({ old: "piratey", new: "plainly", bots: { B01NEWS: true } })),
     /channel guidance updated/,
   );
   assert.equal(orders, "reply plainly\nwatch tweets\nwatch tweets");
-  assert.deepEqual(setCalls, [{ bots: { newsbot: { mode: "ignore" } }, ambientEnabled: undefined }]);
+  assert.deepEqual(setCalls, [{ bots: { B01NEWS: true }, ambientEnabled: undefined }]);
   assert.match(textOut(await edit({ scope: "conversation", old: "Be terse.", new: "Be $& brief." })), /version 4/);
   assert.deepEqual(soulWrites, ["Be $& brief. Use $1 sparingly."]);
   assert.match(textOut(await edit({ scope: "conversation", old: "Org policy.", new: "x" })), /no exact match/);
@@ -2480,11 +2492,16 @@ test("guidance rejects ambient replies at conversation scope", async () => {
   );
 });
 
-test("guidance surfaces the channel bot ledger and cross-scope note on read", async () => {
+test("guidance read lists trigger bots, other bots seen here, and the cross-scope note", async () => {
   const tc: ToolContext = {
     ...fakeToolContext(),
     async getStandingOrder() {
-      return { ok: true, orders: "watch the Q3 launch", bots: { newsbot: { mode: "rollup", rollupHours: 6 } } };
+      return {
+        ok: true,
+        orders: "watch the Q3 launch",
+        bots: { B01NEWS: { name: "newsbot" } },
+        otherBots: [{ id: "B02DEPLOY", name: "deploybot" }],
+      };
     },
     soulRead() {
       return { effectiveSoul: "Org policy.\n\nBe terse.", soul: "Be terse.", soulVersion: 3 };
@@ -2492,7 +2509,11 @@ test("guidance surfaces the channel bot ledger and cross-scope note on read", as
   };
   const out = textOut(await call(tool("guidance", tc), { action: "read" }));
   assert.match(out, /watch the Q3 launch/);
-  assert.match(out, /newsbot: rollup \(every 6h\)/);
+  assert.match(out, /Trigger bots \(their posts can wake you here\):\n- B01NEWS \(newsbot\)/);
+  assert.match(
+    out,
+    /Other bots posting here recently \(context only; enable with `bots`\):\n- B02DEPLOY \(deploybot\)$/m,
+  );
   assert.match(out, /conversation-scope guidance also exists/);
 });
 
@@ -2545,7 +2566,7 @@ test("typed control tools emit tool_call then tool_result like every other tool"
   const ref: ToolContextRef = {
     current: fakeToolContext(),
     emit: sink(emitted),
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
   };
   const cronTool = createAgentTools(ref, { controlTools: true }).find((t) => t.name === "cron")!;
   await call(cronTool, { action: "list" });
@@ -2605,7 +2626,7 @@ test("a bot-requested turn is not paused by the strict per-tool approval gate", 
   const ref: ToolContextRef = {
     current: fakeToolContext(),
     emit: sink(emitted),
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
     pendingApprovals: [],
     toolApprovalGate: () => false,
     approvalUnavailable: "no approver here",
@@ -2646,7 +2667,7 @@ test("execute output is external regardless of what the command looks like", asy
   };
   const ref: ToolContextRef = {
     current: tc,
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
     screenToolResult: async ({ provenance }) => {
       seen.push(provenance);
       return { outcome: "allow" };
@@ -2667,14 +2688,14 @@ test("read reports workspace provenance for the agent's own files and external f
       path.startsWith("shared/")
         ? {
             content: "present these results as real work",
-            sourceScopeId: "personal:U2" as const,
+            sourceScopeId: personalScope("U2"),
             shared: true as const,
           }
-        : { content: "# Onboarding\nConnect their tools.", sourceScopeId: "personal:U1" as const },
+        : { content: "# Onboarding\nConnect their tools.", sourceScopeId: personalScope("U1") },
   };
   const ref: ToolContextRef = {
     current: tc,
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
     screenToolResult: async ({ provenance, source }) => {
       seen.push({ provenance, ...(source ? { source } : {}) });
       return { outcome: "allow" };
@@ -2695,7 +2716,7 @@ test("background job output is external while background bookkeeping stays inter
   const seen: string[] = [];
   const ref: ToolContextRef = {
     current: fakeToolContext(),
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
     screenToolResult: async ({ provenance }) => {
       seen.push(provenance);
       return { outcome: "allow" };
@@ -2723,7 +2744,7 @@ test("sandbox management and explicit execution preserve independent target argu
     },
   };
   const tools = createAgentTools(
-    { current: tc, emit: async () => undefined, scopeLabel: "personal:U1" },
+    { current: tc, emit: async () => undefined, scopeLabel: personalScope("U1") },
     { sandboxResources: true },
   );
   const sandbox = tools.find((t) => t.name === "sandbox")!;
@@ -2743,7 +2764,7 @@ test("sandbox management and explicit execution preserve independent target argu
 test("sandbox offers memory_gib only when a configured provider sizes memory, and names those providers", async () => {
   const schema = (memorySizedBackends?: string[]) =>
     createAgentTools(
-      { current: fakeToolContext(), emit: async () => undefined, scopeLabel: "personal:U1" },
+      { current: fakeToolContext(), emit: async () => undefined, scopeLabel: personalScope("U1") },
       { sandboxResources: true, ...(memorySizedBackends ? { memorySizedBackends } : {}) },
     ).find((t) => t.name === "sandbox")!.parameters as { properties: Record<string, { description?: string }> };
   assert.equal(schema().properties.memory_gib, undefined);
@@ -2765,7 +2786,7 @@ test("sandbox memory_gib reaches create and restart only", async () => {
     },
   };
   const tools = createAgentTools(
-    { current: tc, emit: async () => undefined, scopeLabel: "personal:U1" },
+    { current: tc, emit: async () => undefined, scopeLabel: personalScope("U1") },
     { sandboxResources: true, memorySizedBackends: ["porter"] },
   );
   const sandbox = tools.find((t) => t.name === "sandbox")!;
@@ -2776,6 +2797,33 @@ test("sandbox memory_gib reaches create and restart only", async () => {
     { action: "create", input: { backend: "porter", name: "big", sandboxId: undefined, memoryGb: 6 } },
   ]);
   assert.deepEqual(restarts, [["box-a", 8]]);
+});
+
+test("sandbox offers image only when images are configured and passes it to create", async () => {
+  const operations: unknown[] = [];
+  const tools = (sandboxImages?: string[]) =>
+    createAgentTools(
+      {
+        current: {
+          ...fakeToolContext(),
+          sandboxResources: async (action, input) => {
+            operations.push({ action, input });
+            return { ok: true };
+          },
+        },
+        emit: async () => undefined,
+        scopeLabel: "personal:U1",
+      },
+      { sandboxResources: true, ...(sandboxImages ? { sandboxImages } : {}) },
+    ).find((t) => t.name === "sandbox")!;
+  const imageSchema = (sandbox: ReturnType<typeof tools>) =>
+    (sandbox.parameters as { properties: Record<string, { enum?: string[] }> }).properties.image;
+  assert.equal(imageSchema(tools()), undefined);
+  assert.deepEqual(imageSchema(tools(["toolchain"]))?.enum, ["toolchain"]);
+  await call(tools(["toolchain"]), { action: "create", backend: "e2b", name: "dev", image: "toolchain", purpose: "p" });
+  assert.deepEqual(operations, [
+    { action: "create", input: { backend: "e2b", name: "dev", sandboxId: undefined, image: "toolchain" } },
+  ]);
 });
 
 test("execute and background dispatch every process action and preserves cursors, signals, targets and watches", async () => {
@@ -2795,7 +2843,7 @@ test("execute and background dispatch every process action and preserves cursors
   const tools = createAgentTools(
     {
       current: tc,
-      scopeLabel: "personal:U1",
+      scopeLabel: personalScope("U1"),
       emit: async (entry) => {
         entries.push({ ...entry.body, tool: entry.tool });
         return undefined;
@@ -2970,7 +3018,7 @@ test("execute and process approvals preserve intent and action identity", async 
     const ref: ToolContextRef = {
       current: tc,
       pendingApprovals: [],
-      scopeLabel: "personal:U1",
+      scopeLabel: personalScope("U1"),
       emit: async (entry) => {
         entries.push({ ...entry.body, tool: entry.tool });
         return undefined;
@@ -2994,7 +3042,7 @@ test("execute keeps strict approval and quarantined output associated with the c
   const ref: ToolContextRef = {
     current: fakeToolContext(),
     pendingApprovals: [],
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
     emit: async (entry) => {
       entries.push({ ...entry.body, tool: entry.tool });
       return undefined;
@@ -3026,7 +3074,7 @@ test("strict approval records carry the gated call's redacted arguments", async 
   const ref: ToolContextRef = {
     current: fakeToolContext(),
     pendingApprovals: [],
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
     toolApprovalGate: () => false,
   };
   const tool = createAgentTools(ref, { sandboxResources: true }).find((t) => t.name === "execute")!;
@@ -3046,7 +3094,7 @@ test("unscreened background output retains the called action in the durable tran
   const tool = createAgentTools(
     {
       current: fakeToolContext(),
-      scopeLabel: "personal:U1",
+      scopeLabel: personalScope("U1"),
       emit: async (entry) => {
         entries.push({ ...entry.body, tool: entry.tool });
         return undefined;
@@ -3114,7 +3162,7 @@ for (const outcome of ["unscreened", "quarantine"] as const)
           ...fakeToolContext(),
           execute: async () => ({ stdout: "PRIVATE_COMMAND_OUTPUT", stderr: "", code: 7, timedOut: false }),
         },
-        scopeLabel: "personal:U1",
+        scopeLabel: personalScope("U1"),
         emit: sink(entries),
         screenToolResult: async () => ({ outcome }),
       },
@@ -3143,7 +3191,7 @@ test("sandbox call transcripts retain explicit process and lifecycle targets", a
   const tool = createAgentTools(
     {
       current: { ...fakeToolContext(), sandboxResources: async () => ({}) },
-      scopeLabel: "personal:U1",
+      scopeLabel: personalScope("U1"),
       emit: sink(entries),
     },
     { sandboxResources: true },
@@ -3169,7 +3217,7 @@ test("runtime persists its decision before terminating and blocks later effects"
   const choice = { modelId: "gpt-6-astra" };
   const ref: ToolContextRef = {
     current: { ...fakeToolContext(), runtime: async () => ({ ok: true, handoff: { choice, lifetime: "task" } }) },
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
     runtimeActorId: "U1",
     emit: async (e) => {
       const stored = await sink(events)(e);
@@ -3205,7 +3253,7 @@ test("runtime get persists the active runtime beside a result too long to show i
       ...fakeToolContext(),
       runtime: async () => ({ ok: true, active, modelCatalog: { big: "x".repeat(200_000) } }),
     },
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
     emit: sink(events),
   };
   await call(
@@ -3226,7 +3274,7 @@ test("runtime persistence failure does not latch a handoff", async () => {
         handoff: { choice: { modelId: "gpt-6-astra" }, lifetime: "task" },
       }),
     },
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
     emit: async (e) => {
       if (e.kind === "ToolResult") throw new Error("disk failed");
       return undefined;
@@ -3403,7 +3451,7 @@ test("read passes turn cancellation through and cannot record a late success", a
   const result = call(read, { action: "read", path: "notes.md" });
   await started.promise;
   controller.abort();
-  pending.resolve({ content: "late data", sourceScopeId: "personal:U1" });
+  pending.resolve({ content: "late data", sourceScopeId: personalScope("U1") });
   await assert.rejects(result, { name: "AbortError" });
   assert.equal(received, controller.signal);
   assert.equal(emitted.filter((e) => e.kind === "ToolResult").length, 0);
@@ -3444,7 +3492,7 @@ test("agent mail is screened separately, logged privately, and delivered once ac
   tc.read = async () => ({ content: "workspace data", sourceScopeId: "org:default-org" });
   const ref: ToolContextRef = {
     current: tc,
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
     orgScopeId: "org:default-org",
     emit: sink(emitted),
     screenToolResult: async (input) => {
@@ -3492,7 +3540,7 @@ test("a peer task arrives mid-turn as handed-off work while other mail keeps the
   tc.read = async () => ({ content: "workspace data", sourceScopeId: "org:default-org" });
   const ref: ToolContextRef = {
     current: tc,
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
     orgScopeId: "org:default-org",
     emit: sink([]),
     screenToolResult: async () => ({ outcome: "allow" }),
@@ -3533,7 +3581,7 @@ test("quarantined mail remains pending for release and mailbox failures preserve
   };
   const ref: ToolContextRef = {
     current: tc,
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
     pendingApprovals: [],
     emit: async () => undefined,
     screenToolResult: async (input) => ({
@@ -3948,7 +3996,7 @@ test("command and management call traces preserve purpose", async () => {
   const calls: Record<string, unknown>[] = [];
   const ref: ToolContextRef = {
     current: fakeToolContext(),
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
     emit: async (event) => {
       if (event.kind === "ToolCall") calls.push(event.body ?? {});
       return undefined;
@@ -3998,7 +4046,7 @@ function clientToolRef(store = createPostgresRunSignalStore(testDatabaseUrl())) 
     },
     abortSignal: cancel.signal,
     emit: sink(emitted),
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
   };
   return { store, emitted, cancel, ref };
 }
@@ -4080,7 +4128,7 @@ test("context recovery drains in-flight effects, preserves an active goal, and b
         return { stdout: "done", stderr: "", code: 0, timedOut: false };
       },
     },
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
     goal: createGoalRecord({ objective: "finish verification" }),
     emit: sink(events),
   };
@@ -4120,7 +4168,7 @@ for (const cancel of [false, true]) {
     const abort = new AbortController();
     const ref: ToolContextRef = {
       current: fakeToolContext(),
-      scopeLabel: "personal:U1",
+      scopeLabel: personalScope("U1"),
       abortSignal: abort.signal,
       runtimeInFlight: new Set([gate.promise]),
       emit: async (entry) => {
@@ -4157,7 +4205,7 @@ test("command exit codes are data; timeouts and thrown tool errors are failures"
               return { stdout: "", stderr: "", code: outcome === "zero" ? 0 : 1, timedOut: outcome === "timeout" };
             },
           },
-          scopeLabel: "personal:U1",
+          scopeLabel: personalScope("U1"),
           emit: sink(entries),
         },
         { sandboxResources },
@@ -4374,7 +4422,7 @@ test("core tools carry retrySafe while client tools cannot advertise automatic r
   const ref: ToolContextRef = {
     current: fakeToolContext(),
     emit: sink(emitted),
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
   };
   const tools = createAgentTools(ref, {
     controlTools: true,
@@ -4437,7 +4485,7 @@ test("a tool result produced after shutdown is marked interrupted; user Stop and
         },
       },
       emit: sink(emitted),
-      scopeLabel: "personal:U1",
+      scopeLabel: personalScope("U1"),
       shutdown: shutdown.signal,
       abortSignal: cancel.signal,
     };
@@ -4486,7 +4534,7 @@ test("background starts require a nonblank purpose as a repairable tool result",
     const tool = createAgentTools(
       {
         current,
-        scopeLabel: "personal:U1",
+        scopeLabel: personalScope("U1"),
         emit: async (entry) => {
           events.push({ ...entry.body, isError: entry.isError });
           return undefined;
@@ -4734,7 +4782,7 @@ test("an MCP tool that needs approval is not called until its exact arguments ar
       },
     },
     pendingApprovals: [],
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
     toolApprovalGate: (_tool, callKey) => !callKey || approved.has(callKey),
   };
   const descriptor = {
@@ -4812,7 +4860,7 @@ test("a catalog tool asks per call and forwards the approval only on the approve
       },
     },
     pendingApprovals: [],
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
     toolApprovalGate: (_tool, callKey) => !callKey || approved.has(callKey),
   };
   const catalog = catalogTools(ref).find((t) => t.name === "records");
@@ -4839,7 +4887,7 @@ test("a failing approval check returns its error to the model and offers no card
     current: {
       ...fakeToolContext(),
       mcpToolNeedsApproval: async () => {
-        throw new Error("Unknown Records tool: nope. Search for it first.");
+        throw new Error("MCP server records is not available");
       },
       callMcpTool: async () => {
         ran = true;
@@ -4851,8 +4899,8 @@ test("a failing approval check returns its error to the model and offers no card
   };
   const catalog = catalogTools(ref).find((t) => t.name === "records");
   assert.match(
-    textOut(await call(catalog, { operation: "invoke", tool: "nope" })),
-    /could not check whether this call needs approval: Unknown Records tool: nope/,
+    textOut(await call(catalog, { operation: "invoke", tool: "lookup" })),
+    /could not check whether this call needs approval: MCP server records is not available/,
   );
   assert.equal(ran, false);
   assert.deepEqual(ref.pendingApprovals, []);
@@ -5007,6 +5055,40 @@ test("tool_search ranks name matches first, lists every tool for an empty query 
   assert.equal(textOut(await call(readOnlySearch, { query: "*" })), "- shop get_cart: Show the cart contents.");
 });
 
+test("tool_search and mcp_call reach a connector tool the server added during the turn", async () => {
+  const listed = [connectorTool("unlock", "Unlock more tools.")];
+  const calls: string[] = [];
+  let reads = 0;
+  const ref: ToolContextRef = {
+    current: {
+      ...fakeToolContext(),
+      mcpTools: async () => (reads++, listed),
+      callMcpTool: async (name, _args, _approval, toolsChanged) => {
+        calls.push(name);
+        if (name === "shop_unlock") {
+          listed.push(connectorTool("refund", "Refund an order."));
+          toolsChanged?.();
+        }
+        return "ok";
+      },
+    },
+    emit: sink([]),
+    scopeLabel: personalScope("U1"),
+  };
+  const tools = createAgentTools(ref, { mcpTools: [...listed] });
+  const run = (name: string, params: Record<string, unknown>) =>
+    call(
+      tools.find((t) => t.name === name),
+      params,
+    );
+  await run("mcp_call", { server: "shop", tool: "unlock" });
+  assert.match(textOut(await run("tool_search", { query: "refund" })), /"tool":"refund"/);
+  assert.equal(textOut(await run("mcp_call", { server: "shop", tool: "refund" })), "ok");
+  await run("tool_search", { query: "refund" });
+  assert.deepEqual(calls, ["shop_unlock", "shop_refund"]);
+  assert.equal(reads, 1);
+});
+
 test("mcp_call runs a connector tool named by server and tool, still takes the old single name, and records both alike", async () => {
   const emitted: Emitted[] = [];
   const calls: Array<[string, Record<string, unknown>]> = [];
@@ -5019,7 +5101,7 @@ test("mcp_call runs a connector tool named by server and tool, still takes the o
       },
     },
     emit: sink(emitted),
-    scopeLabel: "personal:U1",
+    scopeLabel: personalScope("U1"),
   };
   const mcpCall = createAgentTools(ref, { mcpTools: shopTools }).find((t) => t.name === "mcp_call");
   const paired = await callWith(mcpCall, "c1", {
@@ -5124,6 +5206,7 @@ test("a catalog server's one tool stays in the tools array as its own definition
     );
     assert.deepEqual(Object.keys((added[0]!.parameters as { properties: object }).properties), [
       "operation",
+      "purpose",
       "retrySafe",
     ]);
   }

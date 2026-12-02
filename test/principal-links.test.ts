@@ -7,8 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
-import { type BuiltApp } from "../src/wiring.ts";
-import { buildApp } from "./support/build-app.ts";
+import { type Core } from "../src/wiring.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer, createInsecureTestServer } from "../src/api/server.ts";
 import { createPrincipalLinkService, PrincipalLinkError } from "../src/identity/principal-links.ts";
 import type { UserLink } from "../src/identity/user-store.ts";
@@ -22,6 +22,7 @@ import {
 } from "../src/directory/person.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
+import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../src/auth/portal-identity.ts";
 import { createKeychain, type KeychainCredential } from "../src/credentials/keychain.ts";
 import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
 import { adminStatusFromGrants } from "../src/admin/admin-service.ts";
@@ -247,7 +248,7 @@ describe("linked sign-ins across the HTTP surface", () => {
   const SECRET = "principal-links-source-secret".repeat(2);
   let server: Server;
   let base: string;
-  let built: BuiltApp;
+  let built: Core;
   let nonce = 0;
 
   const signed = (method: string, rawPath: string, body = "", headers: Record<string, string> = {}) => {
@@ -273,18 +274,9 @@ describe("linked sign-ins across the HTTP surface", () => {
       { principalId: "U0LISTED", displayName: "Listed bot", type: "internal", isBot: true },
     ]);
     server = createServer(built.app, {
+      ...testCore(built),
       replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
       signingSecret: SECRET,
-      admin: built.admin,
-      auditLog: built.auditLog,
-      keychain: built.keychain,
-      secretDrops: built.secretDrops,
-      deliveries: built.deliveries,
-      runs: built.runs,
-      signals: built.signals,
-      identity: built.identity,
-      principalLinks: built.principalLinks,
-      directory: built.directory,
     });
     await new Promise<void>((resolve) => server.listen(0, resolve));
     base = `http://localhost:${(server.address() as AddressInfo).port}`;
@@ -362,27 +354,30 @@ describe("linked sign-ins across the HTTP surface", () => {
     assert.equal(minted.status, 200);
     const { dropId, formPath } = (await minted.json()) as { dropId: string; formPath: string };
     const t = new URL(formPath, "http://x").searchParams.get("t")!;
-    const owner = (id: string) => ({ "x-drop-owner": id, "x-drop-owner-org": "default-org" });
+    const owner = async (id: string) => ({
+      [PORTAL_IDENTITY_HEADER]: await mintPortalIdentity({ p: id, exp: Date.now() + 60_000 }, SECRET),
+    });
     assert.equal(
       (
         await signed(
           "GET",
           `/v1/keychain/drops/${dropId}/form?t=${encodeURIComponent(t)}`,
           "",
-          owner("casey@acme.test"),
+          await owner("casey@acme.test"),
         )
       ).status,
       403,
     );
     assert.equal(
-      (await signed("GET", `/v1/keychain/drops/${dropId}/form?t=${encodeURIComponent(t)}`, "", owner(OIDC))).status,
+      (await signed("GET", `/v1/keychain/drops/${dropId}/form?t=${encodeURIComponent(t)}`, "", await owner(OIDC)))
+        .status,
       200,
     );
     const redeemed = await signed(
       "POST",
       `/v1/keychain/drops/${dropId}?t=${encodeURIComponent(t)}`,
       JSON.stringify({ secret: "sk_live_x" }),
-      owner(OIDC),
+      await owner(OIDC),
     );
     assert.equal(redeemed.status, 200);
     const { credential } = (await redeemed.json()) as { credential: { id: string; ownerId: string } };
@@ -406,18 +401,16 @@ describe("the portal identity gate accepts a linked sign-in for the canonical vi
   const PID = "portal-only-identity-secret-for-tests-02";
   let server: Server;
   let base: string;
-  let built: BuiltApp;
+  let built: Core;
 
   before(async () => {
     built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "principal-links-gate-")) }));
     await built.principalLinks.link({ principalId: OIDC, canonicalId: EMAIL, evidence: EVIDENCE, linkedBy: "test" });
     await built.identity.refresh(true);
     server = createInsecureTestServer(built.app, {
+      ...testCore(built),
       portalIdentitySecret: PID,
       requireSignedPortalIdentity: true,
-      scheduler: built.scheduler,
-      identity: built.identity,
-      sessionShares: built.sessionShares,
     });
     await new Promise<void>((resolve) => server.listen(0, resolve));
     base = `http://localhost:${(server.address() as AddressInfo).port}`;
@@ -528,6 +521,7 @@ describe("canonical portal claims retain proof of the original sign-in", () => {
     installPrincipalLinks(links);
     await identity.refresh(true);
     const server = createInsecureTestServer(app.app, {
+      ...testCore(app),
       portalIdentitySecret: secret,
       requireSignedPortalIdentity: true,
       identity,
@@ -566,9 +560,9 @@ describe("canonical portal claims retain proof of the original sign-in", () => {
     await app.principalLinks.link({ principalId: OIDC, canonicalId: EMAIL, evidence: EVIDENCE, linkedBy: "qa" });
     await app.identity.refresh(true);
     const server = createInsecureTestServer(app.app, {
+      ...testCore(app),
       portalIdentitySecret: secret,
       requireSignedPortalIdentity: true,
-      identity: app.identity,
     });
     await new Promise<void>((resolve) => server.listen(0, resolve));
     const base = `http://localhost:${(server.address() as AddressInfo).port}`;

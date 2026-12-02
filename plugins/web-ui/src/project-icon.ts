@@ -49,11 +49,16 @@ function customUrl(name: string): string | null {
   return customEmoji?.[name] ?? null;
 }
 
+export function projectIconUrl(value: ProjectIcon): string | null {
+  if (value.kind === "emoji") return null;
+  return value.kind === "image" ? value.url : customUrl(value.name);
+}
+
 export function projectIconTpl(value: ProjectIcon | undefined, size = 16): TemplateResult | null {
   if (!value) return null;
   const style = `--project-icon-size:${size}px`;
   if (value.kind !== "emoji") {
-    const url = value.kind === "image" ? value.url : customUrl(value.name);
+    const url = projectIconUrl(value);
     return html`<span class="project-icon" style=${style} aria-hidden="true"
       >${url ? html`<img src=${url} alt="" draggable="false" />` : nothing}</span
     >`;
@@ -159,6 +164,7 @@ interface PickerOptions {
   anchor: HTMLElement;
   current: ProjectIcon | undefined;
   onPick: (value: ProjectIcon | null) => Promise<string | null>;
+  onClose?: () => void;
 }
 
 interface PickerState extends PickerOptions {
@@ -180,6 +186,7 @@ export function openProjectIconPicker(options: PickerOptions): void {
   document.body.append(host);
   document.addEventListener("pointerdown", onOutside, true);
   window.addEventListener("resize", closeProjectIconPicker);
+  window.addEventListener("blur", focusLeft);
   onCustomEmojiLoaded(draw);
   void loadCustomEmoji();
   draw();
@@ -189,17 +196,29 @@ export function openProjectIconPicker(options: PickerOptions): void {
   });
 }
 
+function focusLeft(): void {
+  setTimeout(() => {
+    if (document.activeElement instanceof HTMLIFrameElement) dismiss(false);
+  });
+}
+
 function closeProjectIconPicker(): void {
+  dismiss(true);
+}
+
+function dismiss(refocus: boolean): void {
   if (!host) return;
   document.removeEventListener("pointerdown", onOutside, true);
   window.removeEventListener("resize", closeProjectIconPicker);
+  window.removeEventListener("blur", focusLeft);
   customListeners.delete(draw);
-  const anchor = state?.anchor;
+  const closed = state;
   render(nothing, host);
   host.remove();
   host = null;
   state = null;
-  if (anchor?.isConnected) anchor.focus({ preventScroll: true });
+  if (refocus && closed?.anchor.isConnected) closed.anchor.focus({ preventScroll: true });
+  closed?.onClose?.();
 }
 
 function onOutside(event: PointerEvent): void {
@@ -317,7 +336,7 @@ function draw(): void {
     html`<div
       class="project-icon-picker"
       role="dialog"
-      aria-label="Choose a project icon"
+      aria-label="Choose an icon"
       @keydown=${onKey}
       ${ref((el) => el && requestAnimationFrame(place))}
     >

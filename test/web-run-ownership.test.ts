@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { createServer } from "../src/api/server.ts";
-import { buildApp } from "./support/build-app.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
@@ -18,6 +18,7 @@ const SECRET = "web-run-ownership-secret".repeat(2);
 
 const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "web-run-owner-")) }));
 const core = createServer(built.app, {
+  ...testCore(built),
   ...browserSessionDeps,
   replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
   signingSecret: SECRET,
@@ -77,7 +78,7 @@ test("another user cannot see a run's queued text, or edit, withdraw or answer i
     (await fetch(`${coreBase}/api/runs/${live}/signal`, browser("bob", { method: "POST", body: answer }))).status,
     404,
   );
-  assert.deepEqual(await built.signals.takePending(live), []);
+  assert.deepEqual(await built.signals.pending(live), []);
   const untouched = await built.runs.get(queued);
   assert.equal(untouched?.status, "pending");
   assert.equal(untouched?.request.text, "alice private second");

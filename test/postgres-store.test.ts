@@ -1,5 +1,6 @@
 import "./run-availability.ts";
-import { test, before } from "node:test";
+import { takeSignals } from "./support/build-app.ts";
+import { test } from "node:test";
 import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 import { PARALLEL_EXCEPTION_QUERY } from "../src/deployment/postdeploy-smoke.ts";
@@ -8,25 +9,15 @@ import { createPostgresSessionStore } from "../src/sessions/postgres-session-sto
 import { rowToSession } from "../src/sessions/session-rows.ts";
 import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
-import { scopeId, type Principal, type TurnRequest, type TurnResult } from "../src/types.ts";
+import { scopeId, type Principal, type TurnRequest, type TurnResult, personalScope } from "../src/types.ts";
 import type { OrchestratorInput } from "../src/core/orchestrator.ts";
 import { assertLateJoinerScopes, assertLeanListing } from "./support/participant-scopes.ts";
 import { assertParticipantSessionParity } from "./support/participant-session-parity.ts";
 import { assertSpendRollupParity } from "./support/spend-rollup-parity.ts";
-import { seedTestTenant } from "./support/test-tenant.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
 
 const URL = process.env.DATABASE_URL;
 const skip = URL ? false : "set DATABASE_URL (a Postgres) to run the Postgres store tests";
-
-before(async () => {
-  if (!URL) return;
-  const pg = (await import("pg")).default;
-  const p = new pg.Pool({ connectionString: URL });
-  await p.query("DROP SCHEMA public CASCADE");
-  await p.query("CREATE SCHEMA public");
-  await p.end();
-  await seedTestTenant(URL);
-});
 
 const actor: Principal = { id: "internal:U1", type: "internal" };
 const turn = (text: string): OrchestratorInput => ({
@@ -59,7 +50,7 @@ test("pg session row mapping ignores incomplete fork provenance", () => {
   const session = rowToSession({
     id: "fork",
     type: "dm",
-    scope_id: "personal:U1",
+    scope_id: personalScope("U1"),
     thread_ref: "thread",
     created_at: 1,
     forked_from_session_id: "source",
@@ -164,16 +155,20 @@ test("pg saved spend refreshes changed days and preserves live attribution", { s
     await store.refreshSpendRollup!();
     await check();
     assert.ok((await read()).every((r) => r.origin === "cron"));
-    await raw.query("UPDATE sessions SET scope_id = $2 WHERE id = $1", [session.id, "personal:saved-moved"]);
+    await raw.query("UPDATE sessions SET scope_id = $2 WHERE id = $1", [session.id, personalScope("saved-moved")]);
     await store.refreshSpendRollup!();
     await check();
-    assert.ok((await read()).every((r) => r.scopeId === "personal:saved-moved"));
+    assert.ok((await read()).every((r) => r.scopeId === personalScope("saved-moved")));
     await store.deleteSession(parent.id);
     await store.refreshSpendRollup!();
     await check();
     assert.ok((await read()).every((r) => r.origin === "conversation"));
     const partial = { from: base + 124, to: base + day };
     assert.deepEqual((await store.spendReport!(partial)).rows, await store.spendRollup(partial));
+    const unsaved = { from: base, to: base + 3 * day };
+    at = base + 2 * day;
+    await bill();
+    assert.deepEqual((await store.spendReport!(unsaved)).rows, await store.spendRollup(unsaved));
     await store.deleteSession(session.id);
     await store.refreshSpendRollup!();
     assert.deepEqual(await read(), []);
@@ -275,12 +270,7 @@ test(
   { skip },
   async (t) => {
     const pg = (await import("pg")).default;
-    const admin = new pg.Pool({ connectionString: URL });
-    const schema = `spend_order_${randomUUID().replaceAll("-", "")}`;
-    await admin.query(`CREATE SCHEMA ${schema}`);
-    const url = new globalThis.URL(URL!);
-    url.searchParams.set("options", `${url.searchParams.get("options") ?? ""} -c search_path=${schema}`.trim());
-    await seedTestTenant(url.toString());
+    const url = testDatabaseUrl();
     const day = 86_400_000;
     const base = Date.UTC(2025, 5, 1);
     let clock = base + 3 * day;
@@ -340,8 +330,6 @@ test(
       assert.deepEqual(await pending(), [1]);
     } finally {
       await raw.end();
-      await admin.query(`DROP SCHEMA ${schema} CASCADE`);
-      await admin.end();
     }
   },
 );
@@ -468,8 +456,8 @@ test("pg spend rollup handles unusual usage rows and later writes", { skip }, as
       (await read()).reduce((sum, row) => sum + row.costUsd, 0),
       3,
     );
-    await raw.query("UPDATE sessions SET scope_id = 'personal:USPENDMOVED' WHERE id = $1", [session.id]);
-    const moved = (await store.spendRollup(range)).filter((r) => r.scopeId === "personal:USPENDMOVED");
+    await raw.query("UPDATE sessions SET scope_id = $2 WHERE id = $1", [session.id, personalScope("USPENDMOVED")]);
+    const moved = (await store.spendRollup(range)).filter((r) => r.scopeId === personalScope("USPENDMOVED"));
     assert.equal(
       moved.reduce((sum, row) => sum + row.calls, 0),
       4,
@@ -1443,7 +1431,7 @@ test("pg run store: Unicode stays jsonb-safe through enqueue, edit and both stee
     assert.equal(await runs.editPendingText(first.id, `edit ${unsafe}`, unsafe), true);
     assert.equal(await runs.editPendingText(first.id, "stale", unsafe), false);
     assert.equal((await runs.get(first.id))?.request.displayText, `edit ${safe}`);
-    assert.equal(
+    assert.ok(
       await runs.steerQueued(
         first.id,
         privateRun.id,
@@ -1455,21 +1443,19 @@ test("pg run store: Unicode stays jsonb-safe through enqueue, edit and both stee
         },
         signals,
       ),
-      true,
     );
     assert.equal(await runs.get(first.id), null);
-    const queued = await signals.takePending(privateRun.id);
+    const queued = await takeSignals(signals, privateRun.id);
     assert.equal(queued[0]?.text, `edit ${safe}`);
     assert.equal(queued[0]?.request?.text, `edit ${safe}`);
-    assert.equal(
+    assert.ok(
       await signals.send(privateRun.id, {
         kind: "steer",
         text: unsafe,
         request: inbound,
       }),
-      true,
     );
-    const direct = await signals.takePending(privateRun.id);
+    const direct = await takeSignals(signals, privateRun.id);
     assert.equal(direct[0]?.text, safe);
     assert.equal(direct[0]?.request?.text, safe);
   } finally {
@@ -2497,6 +2483,7 @@ test("pg session pages sort by the person's last message, which appends keep", {
     await s.addParticipant(session.id, me, `Chat ${i}`);
     ids.push(session.id);
   }
+  await s.addParticipant((await s.getOrCreateByThread(`swarm:${me}`, "dm", personal, undefined, "swarm")).id, me, "W");
   const say = async (sessionId: string, kind: "UserMessage" | "AgentMessage") => {
     const writer = { sessionId: sessionId };
     await s.append(writer, { kind, text: kind });

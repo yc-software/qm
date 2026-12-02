@@ -48,8 +48,8 @@ const files = pack(
 )[Number(match[1]) - 1];
 console.log(`Root test shard ${values.shard} (${files.length} files):\n${files.map((file) => `  ${file}`).join("\n")}`);
 if (!values.list && files.length > 0) {
-  spawn(process.execPath, ["scripts/run-pg-tests.mjs", ...files], { cwd: ROOT, stdio: "inherit" }).on(
-    "exit",
-    (code, signal) => (signal ? process.kill(process.pid, signal) : process.exit(code ?? 1)),
-  );
+  spawn(process.execPath, ["scripts/run-pg-tests.mjs", `--jobs=${JOBS_PER_SHARD}`, ...files], {
+    cwd: ROOT,
+    stdio: "inherit",
+  }).on("exit", (code, signal) => (signal ? process.kill(process.pid, signal) : process.exit(code ?? 1)));
 }

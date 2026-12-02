@@ -5,7 +5,8 @@ import type { App } from "../src/api/app-types.ts";
 import type { ServerDeps } from "../src/api/deps.ts";
 import { createServer } from "../src/api/server.ts";
 import type { NewItem } from "../src/sessions/items.ts";
-import type { TurnRequest } from "../src/types.ts";
+import { personalScope, type TurnRequest } from "../src/types.ts";
+import { testCore } from "./support/build-app.ts";
 import { browserImpersonationCookie, browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
 
 const id = "6f1c2a4e-0b7d-4c55-9a8e-3d2f1e0c9b8a";
@@ -39,6 +40,7 @@ const app = {
 } as unknown as App;
 
 const deps = {
+  ...testCore(),
   signingSecret: "meeting-route-signing-secret-0123456789",
   replayDedupe: { claim: async () => true },
   ...browserSessionDeps,
@@ -83,13 +85,13 @@ test("the recorder stays off until the person's flag is on, and while impersonat
     ((await (await fetch(`${base}/api/meetings`, { headers: { cookie } })).json()) as { enabled: boolean }).enabled;
   assert.equal(await enabled(headers.cookie), false);
   assert.equal((await post("/api/meetings", { id, startedAt: 1, timezone: "UTC" })).status, 404);
-  flagged.add("meeting_recorder:personal:alice");
+  flagged.add(`meeting_recorder:${personalScope("alice")}`);
   assert.equal(await enabled(headers.cookie), true);
   assert.equal(await enabled(`${headers.cookie}; ${browserImpersonationCookie("alice", "bob")}`), false);
 });
 
 test("a meeting opens with a brief, stores speech once as overheard lines, checks in, and is written up", async (t) => {
-  flagged.add("meeting_recorder:personal:alice");
+  flagged.add(`meeting_recorder:${personalScope("alice")}`);
   const prompts: unknown[] = [];
   const realFetch = globalThis.fetch;
   const spoken = ["Dana said revenue tripled.", ""];

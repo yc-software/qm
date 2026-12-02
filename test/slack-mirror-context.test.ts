@@ -10,6 +10,7 @@ import { testDatabaseUrl } from "./support/test-database.ts";
 import { testSurfaces } from "./support/single-process.ts";
 
 const ids = { botUserId: "UBOT", ownBotId: "BBOT" } as BotIdentity;
+const allow = { externalParticipantsEnabled: async () => true };
 const directory = {
   classifyUserCached: async (id: unknown, user: string) => ({ actor: { displayName: user } }),
 } as unknown as Directory;
@@ -25,6 +26,8 @@ function fixture() {
   const readHistory = createSlackHistoryReader({
     core,
     ids,
+    directory,
+    ...allow,
     managed: true,
     setupUrl: "https://qm.test/admin/?setup=slack",
   });
@@ -235,33 +238,37 @@ test("backfilled edit timestamps reject older delayed edit events", async () => 
 test("surface context combines channel coverage and thread rate-limit notes", async () => {
   const { createSurfaceContextFulfiller } = await import("../src/slack/surface-context.ts");
   let outcome: any;
-  const fulfiller = createSurfaceContextFulfiller({
+  const opts = {
     core: {
-      fulfillContextRequest: async (_id, result) => {
+      fulfillContextRequest: async (_id: string, result: any) => {
         outcome = result;
       },
     } as SlackCoreClient,
     directory,
+    ...allow,
     serializer: {
       shapeRecentMessages: async () => [],
     } as unknown as import("../src/slack/conversation-view.ts").ConversationSerializer,
     botToken: "test",
     clientOptions: {},
-    readHistory: async (_client, _channel, thread) => ({
+    readHistory: async (_client: any, _channel: string, thread?: string) => ({
       raw: [],
       hasMore: false,
       note: thread
         ? "Retry in 60 seconds; setup: https://qm.test/admin/?setup=slack"
         : "Stored events may be incomplete.",
     }),
-  });
-  await fulfiller.fulfillSurfaceContext({}, {
+  };
+  await createSurfaceContextFulfiller(opts).fulfillSurfaceContext({}, {
     id: "request",
     query: { conversationTarget: "C1:1.0" },
   } as import("../src/api/slack-core-client.ts").SurfaceContextRequest);
   assert.match(outcome.result.note, /Stored events/);
   assert.match(outcome.result.note, /60 seconds/);
   assert.match(outcome.result.note, /setup=slack/);
+  const ext = createSurfaceContextFulfiller({ ...opts, externalAccess: true });
+  await ext.fulfillSurfaceContext({}, { id: "e", query: { channelId: "C1" } } as any);
+  assert.match(outcome.error, /external Slack/);
 });
 
 test("surface context keeps a successful channel page when an empty thread is throttled", async () => {
@@ -274,6 +281,7 @@ test("surface context keeps a successful channel page when an empty thread is th
       },
     } as SlackCoreClient,
     directory,
+    ...allow,
     serializer: {
       shapeRecentMessages: async (_client: unknown, raw: import("../src/slack/payloads.ts").SlackHistoryMessage[]) =>
         raw.map((m) => ({ ts: m.ts!, text: m.text!, name: "Alice" })),
@@ -420,13 +428,19 @@ for (const source of ["mirror", "explicit-live"] as const) {
       { user: "UBOT", ts: "2", text: "Working", blocks: [{ type: "task_card", task_id: "qm_status:test" }] },
       { user: "UBOT", ts: "3", text: "ordinary answer" },
       { user: "UOTHER", ts: "4", text: "other bot task", blocks: [{ type: "task_card", task_id: "qm_status:other" }] },
+      {
+        user: "UBOT",
+        ts: "5",
+        text: "On it.",
+        blocks: [{ type: "section" }, { type: "task_card", task_id: "qm_status:t" }],
+      },
     ];
-    const read = createSlackHistoryReader({ core: f.core, ids });
+    const read = createSlackHistoryReader({ core: f.core, ids, directory, ...allow });
     const client = { conversations: { history: async () => ({ messages }), replies: async () => ({ messages }) } };
     const result = await read(client, "C1", "1", undefined, false, source === "explicit-live");
     assert.deepEqual(
       result.raw.map((m) => m.ts),
-      ["1", "3", "4"],
+      ["1", "3", "4", "5"],
     );
     assert.ok(!(await f.cache.readMessages("C1", { limit: 100 })).some((m) => m.ts === "2"));
     const expanded = await read(client, "C1", undefined, undefined, true, source === "explicit-live");
@@ -459,7 +473,7 @@ test("explicit live context verifies reactions and never substitutes mirrored da
       replies: async () => ({ messages: [{ ts: "1.0", text: "waiting", user: "U1" }] }),
     },
   };
-  const readHistory = createSlackHistoryReader({ core, ids, historyClient });
+  const readHistory = createSlackHistoryReader({ core, ids, directory, ...allow, historyClient });
   let outcome: any;
   const fulfiller = createSurfaceContextFulfiller({
     core: {
@@ -468,6 +482,7 @@ test("explicit live context verifies reactions and never substitutes mirrored da
       },
     } as SlackCoreClient,
     directory,
+    ...allow,
     serializer: createConversationSerializer({
       ids,
       directory,
@@ -526,7 +541,7 @@ test("explicit live context verifies reactions and never substitutes mirrored da
 
 test("explicit live reads reject truncated threads instead of returning an unusable backward cursor", async () => {
   const f = fixture();
-  const read = createSlackHistoryReader({ core: f.core, ids, managed: true });
+  const read = createSlackHistoryReader({ core: f.core, ids, directory, ...allow, managed: true });
   const client = {
     conversations: {
       replies: async ({ limit }: { limit: number }) => ({

@@ -40,7 +40,7 @@ test("an approval pause persists timing on its boundary entry", async () => {
 });
 
 test("dangerous command pauses for HiLO approval, then proceeds when approved", async () => {
-  const { app } = await withCommandRules(freshApp());
+  const { app, runs } = await withCommandRules(freshApp());
   const first = await app.turn(dm("!run git push --force origin main"));
   assert.equal(first.status, "pending_approval");
   const pending = first.pendingApprovals?.[0];
@@ -53,6 +53,8 @@ test("dangerous command pauses for HiLO approval, then proceeds when approved", 
     }),
   );
   assert.equal(approved.status, "ok");
+  const [resumed, paused] = await runs.list({ threadRef: "dm:U1:t1", limit: 2 });
+  assert.deepEqual(resumed!.request.origin, paused!.request.origin, "the resumed message keeps its id");
 
   const found = await app.getSession(approved.sessionId!);
   const userEntries = found!.items.filter(isUserItem);
@@ -566,7 +568,7 @@ test("a tool that declares approval runs once for the exact approved arguments",
     (item) => item.kind === "UserMessage" && item.hidden,
   );
   assert.ok(
-    notes.some((item) => /denied this pending operation, so it did not run: example_send/.test(item.text ?? "")),
+    notes.some((item) => /declined this pending operation, so it did not run: example_send/.test(item.text ?? "")),
   );
 });
 
@@ -590,6 +592,7 @@ test("Strict posture gates tool actions behind HiLO and honors a session grant",
 
   const second = await built.app.turn(dm("!write notes.md strict-again"));
   assert.equal(second.status, "pending_approval", "an allow-once grant covers exactly one call");
+  assert.notEqual(second.pendingApprovals![0]!.requestId, pending!.requestId, "a later card gets its own id");
   const sessionApproved = await built.app.turn(
     dm("!write notes.md strict-again", {
       approval: { requestId: second.pendingApprovals![0]!.requestId, approved: true, scope: "session" },
@@ -650,6 +653,8 @@ test("allow once authorizes a single use of the rule, not the rest of the sessio
 
   const sibling = await app.turn(dm("!run zz-tool beta"));
   assert.equal(sibling.status, "pending_approval");
+  const again = await app.turn(dm("!run zz-tool alpha"));
+  assert.notEqual(again.pendingApprovals![0]!.requestId, pending.requestId, "a later run's card gets its own id");
 });
 
 test("approvals collected during an approval re-run are still surfaced (multi-step chains)", async () => {
@@ -687,6 +692,17 @@ test("'allow once' authorizes exactly one execution — a sibling approval for t
   const stillPending = second.pendingApprovals?.[0];
   assert.ok(stillPending, "the second same-command invocation must remain pending, not be auto-approved");
   assert.equal(stillPending!.command, command);
+  assert.notEqual(stillPending!.requestId, pending.requestId, "the sibling's card gets its own id");
+});
+
+test("a later run's card for the same command retires the earlier card", async () => {
+  const { app } = await withCommandRules(freshApp());
+  const ask = "!run git push --force origin main";
+  const earlier = (await app.turn(dm(ask))).pendingApprovals![0]!;
+  const later = (await app.turn(dm(ask))).pendingApprovals![0]!;
+  const approve = (requestId: string) => app.turn(dm(ask, { approval: { requestId, approved: true } }));
+  assert.equal((await approve(later.requestId)).status, "ok");
+  assert.equal((await approve(earlier.requestId)).status, "refused");
 });
 
 test("'allow for session' approves every same-command invocation in the same turn", async () => {
@@ -782,7 +798,7 @@ test("denying a pending approval clears it and does not run the command", async 
     }),
   );
   assert.equal(denied.status, "refused");
-  assert.match(denied.reason ?? "", /approval denied/);
+  assert.match(denied.reason ?? "", /approval declined/);
   assert.equal(denied.refusalKind, "approval_denied");
 });
 

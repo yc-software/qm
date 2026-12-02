@@ -5,27 +5,30 @@ import { createServer as createHttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import pg from "pg";
 import { mintCapabilityToken, verifyCapabilityToken } from "../src/auth/capability-token.ts";
+import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../src/auth/portal-identity.ts";
 import { withRequestTenant } from "../src/api/request-tenant.ts";
 import { createInsecureTestServer } from "../src/api/server.ts";
 import type { Route } from "../src/api/routes/route.ts";
 import { bindBootTenant, bootTenant, inBootTenant, readBootTenant } from "../src/tenants/boot.ts";
 import { boundTenant, withoutTenant, withTenant } from "../src/tenants/context.ts";
 import { onTenantLoad } from "../src/tenants/cache.ts";
-import { buildApp } from "./support/build-app.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { testMigratedDatabaseUrl } from "./support/test-database.ts";
 import { ownerUrl, TEST_TENANT } from "./support/test-tenant.ts";
+import { personalScope } from "../src/types.ts";
 
 const SECRET = "request-tenant-capability-secret".repeat(2);
 const a = randomUUID();
 const b = randomUUID();
 
-const claims = () => ({ actorId: "U1", scopeId: "personal:U1" as const, exp: Date.now() + 60_000 });
+const claims = () => ({ actorId: "U1", scopeId: personalScope("U1"), exp: Date.now() + 60_000 });
 
 async function probe(
   route: Pick<Route, "auth" | "tenant"> | undefined,
   bootTenant: string | undefined,
   headers: Record<string, string> = {},
+  identitySecret?: string,
 ): Promise<{ status: number; tenant: string | null }> {
   const server = createHttpServer((req, res) => {
     void withRequestTenant(
@@ -35,6 +38,7 @@ async function probe(
       SECRET,
       bootTenant,
       () => void res.end(JSON.stringify({ tenant: boundTenant() ?? null })),
+      identitySecret,
     );
   });
   server.listen(0);
@@ -104,7 +108,7 @@ test("work started in the boot tenant stays bound across timers", () =>
 async function serve(databaseUrl: string): Promise<{ get: (path: string) => Promise<number>; close: () => void }> {
   const built = buildApp(testConfig({ databaseUrl }));
   await bindBootTenant(() => readBootTenant(databaseUrl));
-  const server = createInsecureTestServer(built.app);
+  const server = createInsecureTestServer(built.app, testCore(built));
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
   return {
@@ -159,4 +163,15 @@ test("the bound tenant's settings load before the route runs", () =>
       () => void seen.push(`next:${boundTenant()}`),
     ).finally(stop);
     assert.deepEqual(seen, [`ready:${b}`, `next:${b}`]);
+  }));
+
+test("a tenantless capability token does not borrow tenant from a co-sent portal identity header", () =>
+  withoutTenant(async () => {
+    const cap = await mintCapabilityToken({ actorId: "U1", scopeId: "personal:U1", exp: Date.now() + 60_000 }, SECRET);
+    const pid = await mintPortalIdentity({ p: "U1", t: b, exp: Date.now() + 60_000 }, SECRET);
+    assert.equal(
+      (await probe({ auth: "either" }, undefined, { "x-agent-capability": cap, [PORTAL_IDENTITY_HEADER]: pid }, SECRET))
+        .status,
+      401,
+    );
   }));

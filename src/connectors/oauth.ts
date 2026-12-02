@@ -309,6 +309,7 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
       "mpim:write",
       "mpim:history",
       "chat:write",
+      "files:write",
       "canvases:read",
       "canvases:write",
       "search:read",
@@ -503,6 +504,10 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
     },
   },
 };
+
+export function keychainRowPath(provider: string): string {
+  return `/keychain/${encodeURIComponent(provider)}`;
+}
 
 export function oauthCallbackUrl(base: string, provider: string): string {
   return `${base.replace(/\/$/, "")}/v1/connectors/oauth/${encodeURIComponent(provider)}/callback`;

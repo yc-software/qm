@@ -3,7 +3,7 @@ import { api, type CoreContext } from "./core-bridge";
 import type { SkillItem } from "./composer";
 import { errMessage } from "../../chassis/src/errors";
 import { fieldSelect } from "./ui";
-import { appState, switchView } from "./shell";
+import { appState } from "./shell";
 import { skillActions } from "./skill-actions";
 import {
   createReviewMatches,
@@ -181,11 +181,6 @@ function closeFocusedFlow(): void {
 }
 
 let pendingCreateScope: { scopeId: string; name: string } | null = null;
-
-export function startSkillCreateIn(scopeId: string, name: string): void {
-  pendingCreateScope = { scopeId, name };
-  switchView("skills");
-}
 
 function startCreate(preset?: { scopeId: string; name: string }): void {
   if (creating) return;
@@ -915,7 +910,7 @@ export async function renderSkills(): Promise<void> {
     if (!skillsRefreshes.isCurrent(request) || seq !== appState.viewRenderSeq || appState.currentView !== "skills")
       return;
     skillRows = (r.skills ?? []).slice().sort((a, b) => a.name.localeCompare(b.name));
-    const personal = appState.me ? `personal:${appState.me.user}` : "";
+    const personal = appState.me?.personalScope ?? "";
     createScopes = [
       { scopeId: personal, name: "Personal (only you)" },
       ...(contexts.contexts ?? [])

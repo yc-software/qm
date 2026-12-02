@@ -5,12 +5,12 @@ import type { Server } from "node:http";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type BuiltApp } from "../src/wiring.ts";
-import { buildApp } from "./support/build-app.ts";
+import { type Core } from "../src/wiring.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer, createInsecureTestServer } from "../src/api/server.ts";
 import { mintSignedPayload } from "../src/auth/signed-token.ts";
 import { testConfig } from "./support/test-config.ts";
-import { scopeId } from "../src/types.ts";
+import { scopeId, personalScope } from "../src/types.ts";
 import { signedHeaders } from "../plugins/chassis/src/core-client.ts";
 import { authBrokerRoutes } from "../src/api/routes/auth-broker.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
@@ -23,19 +23,17 @@ const PID = "portal-only-identity-secret-for-tests-01";
 describe("user-scoped routes require a portal-verified actor when enforcement is on", () => {
   let server: Server;
   let base: string;
-  let built: BuiltApp;
+  let built: Core;
 
   const token = async (p: string, secret = PID) => mintSignedPayload({ p, exp: Date.now() + 60_000 }, secret);
 
   before(async () => {
     built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "pid-gate-")) }));
     server = createInsecureTestServer(built.app, {
+      ...testCore(built),
       capabilitySecret: CAP,
       portalIdentitySecret: PID,
       requireSignedPortalIdentity: true,
-      scheduler: built.scheduler,
-      identity: built.identity,
-      sessionShares: built.sessionShares,
     });
     await new Promise<void>((resolve) => server.listen(0, resolve));
     base = `http://localhost:${(server.address() as AddressInfo).port}`;
@@ -48,7 +46,38 @@ describe("user-scoped routes require a portal-verified actor when enforcement is
   const get = (headers: Record<string, string> = {}) => fetch(`${base}/v1/sessions/nope?viewer=U1`, { headers });
 
   it("passes the gate when a valid portal identity matches the requested viewer", async () => {
-    assert.equal((await get({ "x-portal-identity": await token("U1") })).status, 404);
+    const alice = { "x-portal-identity": await token("U1") };
+    assert.equal((await get(alice)).status, 404);
+    const hit = (path: string, headers: Record<string, string>, body?: object) =>
+      fetch(`${base}${path}`, {
+        method: body ? "POST" : "GET",
+        headers: { ...(body ? { "content-type": "application/json" } : {}), ...headers },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+    assert.equal((await hit("/v1/keychain/drops/missing/form", { "x-drop-owner": "U1" })).status, 401);
+    assert.equal((await hit("/v1/keychain/drops/missing", { "x-drop-owner": "U1" }, { secret: "x" })).status, 401);
+    assert.equal((await hit("/v1/connectors/oauth/consent/redeem/missing", { "x-consent-clicker": "U1" })).status, 401);
+    assert.equal((await hit("/v1/keychain/drops/missing/form", alice)).status, 404);
+    assert.equal((await hit("/v1/keychain/drops/missing", alice, { secret: "x" })).status, 404);
+    const { dropId } = await built.secretDrops.mint({ ownerId: "U2", service: "s", purpose: "p", requestedBy: "U2" });
+    assert.equal((await hit(`/v1/keychain/drops/${dropId}/form`, { ...alice, "x-drop-owner": "U2" })).status, 403);
+    assert.equal(
+      (await hit(`/v1/keychain/drops/${dropId}`, { ...alice, "x-drop-owner": "U2" }, { secret: "x" })).status,
+      403,
+    );
+    const consent = await hit("/v1/connectors/oauth/consent/redeem/missing", { ...alice, "x-consent-clicker": "U1" });
+    assert.deepEqual(
+      { status: consent.status, body: await consent.json() },
+      { status: 200, body: { status: "invalid" } },
+    );
+    const { linkId } = await built.consentLinks.mint({
+      principalId: "U2",
+      provider: "google",
+      accountType: "default",
+      redirectUri: "http://callback.test/cb",
+    });
+    const spoofed = await hit(`/v1/connectors/oauth/consent/redeem/${linkId}`, { ...alice, "x-consent-clicker": "U2" });
+    assert.equal(((await spoofed.json()) as { status: string }).status, "wrong_recipient");
   });
 
   it("rejects (401) when no portal identity is forwarded", async () => {
@@ -78,6 +107,7 @@ describe("user-scoped routes require a portal-verified actor when enforcement is
     assert.ok(claimed?.leaseToken);
     await built.runs.complete(run.id, claimed.leaseToken, { status: "ok", reply: "owner-only result" });
     const strictServer = createServer(built.app, {
+      ...testCore(built),
       replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
       signingSecret: SOURCE,
       capabilitySecret: CAP,
@@ -113,7 +143,11 @@ describe("user-scoped routes require a portal-verified actor when enforcement is
   });
 
   it("production implies signed identity on the raw app proxy", async () => {
-    const prodServer = createInsecureTestServer(built.app, { production: true, portalIdentitySecret: PID });
+    const prodServer = createInsecureTestServer(built.app, {
+      ...testCore(built),
+      production: true,
+      portalIdentitySecret: PID,
+    });
     await new Promise<void>((resolve) => prodServer.listen(0, resolve));
     try {
       const prodBase = `http://localhost:${(prodServer.address() as AddressInfo).port}`;
@@ -135,7 +169,7 @@ describe("user-scoped routes require a portal-verified actor when enforcement is
     for (const path of [
       "/v1/memory?principalId=",
       "/v1/spend?principalId=",
-      "/v1/contexts/channel%3AC1/ambient-policy?principalId=",
+      "/v1/contexts/personal%3AU1/ambient-policy?principalId=",
       "/v1/sessions/s1/background?viewer=",
       "/v1/shared-sessions/token?viewer=",
       "/v1/shared-sessions/token/files/file?viewer=",
@@ -223,7 +257,7 @@ describe("user-scoped routes require a portal-verified actor when enforcement is
 
   it("direct cron reads and mutations require the portal actor as principalId", async () => {
     const cron = await built.app.createCron({
-      ownerScopeId: "personal:U1",
+      ownerScopeId: personalScope("U1"),
       owner: "U1",
       createdBy: "U1",
       schedule: { everyMs: 60_000 },
@@ -283,7 +317,7 @@ describe("user-scoped routes require a portal-verified actor when enforcement is
     const alice = await token("U1");
     const aliceHeaders = { "content-type": "application/json", "x-portal-identity": alice };
     const webhook = await built.app.createWebhook({
-      ownerScopeId: "personal:U2",
+      ownerScopeId: personalScope("U2"),
       owner: "U2",
       createdBy: "U2",
       action: "private webhook",
@@ -324,6 +358,7 @@ describe("user-scoped routes require a portal-verified actor when enforcement is
     for (const [suffix, body] of [
       ["name", { name: "stolen" }],
       ["display-name", { displayName: "Stolen" }],
+      ["icon", { icon: { kind: "emoji", value: "🏴" } }],
       ["archive", {}],
       ["rollback", { version: 1 }],
       ["redeploy", { entrypoint: "node app.js", files: [] }],
@@ -402,8 +437,8 @@ describe("user-scoped routes require a portal-verified actor when enforcement is
       ["PATCH", "/v1/projects/p1", { name: "renamed" }],
       ["PUT", "/v1/projects/p1/slack-channel", { channel: "C1" }],
       ["DELETE", "/v1/projects/p1/slack-channel", {}],
-      ["PUT", "/v1/runtime-config", { scopeId: "personal:U1", inherit: true }],
-      ["PUT", "/v1/channel-header-pin", { scopeId: "personal:U1", on: true }],
+      ["PUT", "/v1/runtime-config", { scopeId: personalScope("U1"), inherit: true }],
+      ["PUT", "/v1/channel-header-pin", { scopeId: personalScope("U1"), on: true }],
       ["POST", "/v1/ui/canvases/s1", { pinned: true }],
       ["POST", "/v1/ui/observe/c1/result", { snapshot: {} }],
       ["POST", "/v1/suggested-activities", {}],
@@ -432,19 +467,19 @@ describe("user-scoped routes require a portal-verified actor when enforcement is
   });
 
   it("app, cron and webhook handlers refuse a missing principal even without enforced identity", async () => {
-    const open = createInsecureTestServer(built.app, {});
+    const open = createInsecureTestServer(built.app, testCore(built));
     await new Promise<void>((resolve) => open.listen(0, resolve));
     try {
       const openBase = `http://localhost:${(open.address() as AddressInfo).port}`;
       const cron = await built.app.createCron({
-        ownerScopeId: "personal:U1",
+        ownerScopeId: personalScope("U1"),
         owner: "U1",
         createdBy: "U1",
         schedule: { everyMs: 60_000 },
         action: "private task",
       });
       const webhook = await built.app.createWebhook({
-        ownerScopeId: "personal:U1",
+        ownerScopeId: personalScope("U1"),
         owner: "U1",
         createdBy: "U1",
         action: "private webhook",

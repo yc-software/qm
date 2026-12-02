@@ -562,7 +562,17 @@ export function createMockAgent(): Agent {
         usedTool = true;
         reply = await turn.tools.memoryDelete(ids, "forget").then(
           (forgot) => (forgot === null ? "(memory unavailable)" : `forgot ${forgot.forgotten}`),
-          (error: Error) => error.message,
+          (error: Error) => {
+            if (!(error instanceof NeedsApproval)) return error.message;
+            collected.push({
+              command: error.command,
+              reason: error.approvalReason,
+              kind: error.kind,
+              ...(error.approvalKey ? { approvalKey: error.approvalKey } : {}),
+              ...(error.grantModes ? { grantModes: error.grantModes } : {}),
+            });
+            return `[blocked] ${error.approvalReason}`;
+          },
         );
       } else if (command0.startsWith("!skill-run ")) {
         const rest = command0.slice(11).trim();
@@ -635,7 +645,7 @@ export function createMockAgent(): Agent {
         const channel = sp === -1 ? rest : rest.slice(0, sp);
         const msg = sp === -1 ? "" : rest.slice(sp + 1);
         await record({ kind: "ToolCall", tool: "reach", body: { channel, bytes: msg.length } });
-        const r = await turn.tools.reach(msg, { channel });
+        const r = await turn.tools.reach(msg, channel.startsWith("@") ? { recipient: channel.slice(1) } : { channel });
         await record({
           kind: "ToolResult",
           tool: "reach",

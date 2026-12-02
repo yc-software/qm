@@ -21,7 +21,7 @@ import { runtimeConfigBody, userRuntimeConfigBody, withAppEditRuntime } from "..
 import { canReadNotebook, searchAcrossScopes } from "../../memory/cross-scope.ts";
 import { sessionSharingRoutes } from "./session-sharing.ts";
 import { SHARE_ERROR_STATUS } from "./sharing.ts";
-import type { Grant, PendingApproval, ScopeId, Session } from "../../types.ts";
+import type { Grant, ScopeId, Session } from "../../types.ts";
 import { parseScopeId, scopeId as makeScopeId } from "../../types.ts";
 import type { Skill, SkillResolution } from "../../skills/skill-store.ts";
 import type { ItemKind } from "../../sessions/items-schema.ts";
@@ -38,12 +38,12 @@ import { errMessage } from "../../util/errors.ts";
 import { isSafeSkillName, SKILL_NAME_RULE } from "../../skills/skill-name.ts";
 import { SideChatAnchorError, SoulUpdateDeniedError, type SessionPageStatus } from "../app-types.ts";
 import { renderAgentApis } from "../agent-api-catalog.ts";
+import { cardsShownInSession } from "../session-approval-cards.ts";
 import { sendJson, sendProblem } from "../http.ts";
 import { resolveBranding } from "../../resolution/branding.ts";
 import { isOwnScopeBotWork, loadsScopeContext } from "../../resolution/context-filter.ts";
-import { audit, isObj, orgScope, resolveSelfRead } from "./shared.ts";
+import { audit, isObj, orgScope, requirePersonAuthority, resolveSelfRead } from "./shared.ts";
 import { selfReadAudience } from "../../auth/self-read-audience.ts";
-import { isSessionTurn } from "../../core/turn-origin.ts";
 import {
   UI_STATE_KEY_PATTERN,
   UI_STATE_MAX_BYTES,
@@ -54,13 +54,14 @@ import {
 import { redactWebhook } from "./webhooks.ts";
 import { selfSpend } from "./admin/spend.ts";
 import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
+import { actionApproved, routeSignOff } from "../action-approval.ts";
+import { signOffForget } from "../../tools/sign-off.ts";
 import {
   ARTIFACT_TYPES,
+  carriesPersonAuthority,
   authorPublishesSkill,
-  internalPerson,
   isArtifactType,
-  personAtKeyboard,
-  SHARED_SKILL_TRIGGER_REFUSAL,
+  SHARED_SKILL_REFUSAL,
   type SkillEditor,
   splitToScope,
 } from "../artifact-share.ts";
@@ -79,15 +80,14 @@ function isGrant(b: unknown): b is Grant {
 function sharedSkillCreateBlock(capability: ApiCtx["capability"]): string | null {
   if (!capability) return null;
   if (parseScopeId(capability.scopeId).kind === "personal") return null;
-  if (internalPerson(capability)) return null;
-  return SHARED_SKILL_TRIGGER_REFUSAL;
+  if (carriesPersonAuthority(capability)) return null;
+  return SHARED_SKILL_REFUSAL;
 }
 
 function skillEditor(capability: ApiCtx["capability"]): SkillEditor {
-  if (!capability) return { liveActor: true, internalAudience: true };
+  if (!capability) return { personAuthority: true };
   return {
-    liveActor: personAtKeyboard(capability),
-    internalAudience: capability.internalAudience === true,
+    personAuthority: carriesPersonAuthority(capability),
     botActor: capability.botActor === true,
   };
 }
@@ -114,7 +114,7 @@ async function suggestNextPrompt(ctx: ApiCtx): Promise<void> {
   if (typeof principalId !== "string" || !principalId) {
     return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
   }
-  const out = await app.suggestNextPrompt(ctx.params.id!, principalId);
+  const out = await app.suggestNextPrompt(tenantOf(ctx), ctx.params.id!, principalId);
   if (!out) return sendJson(res, 404, { error: "not_found" });
   return sendJson(res, 200, out);
 }
@@ -306,10 +306,10 @@ async function getAgentConversation(ctx: ApiCtx): Promise<void> {
       message: "tailTurns and beforeSeq must be positive integers, sinceSeq a non-negative one",
     });
   }
-  const { inOwnPrivate, roomScope } = selfReadAudience(capability, capability.actorId);
-  const fireScope = inOwnPrivate ? "accessible" : (roomScope ?? "none");
-  const found = await app.getSessionForViewer(ctx.params.id!, { ...capability, fireScope }, window);
-  if (!found) return sendJson(res, 404, { error: "not_found", message: "not a conversation you can see" });
+  const found = await app.getSessionForViewer(ctx.params.id!, capability, window);
+  if (!found) {
+    return sendJson(res, 404, { error: "not_found", message: "not a conversation you can see" });
+  }
   return sendJson(res, 200, {
     session: agentConversation(found.session),
     items: found.items.filter((item) => AGENT_TRANSCRIPT_KINDS.has(item.kind)).map(compactItem),
@@ -337,28 +337,7 @@ async function listSessionApprovals(ctx: ApiCtx): Promise<void> {
   const viewer = url.searchParams.get("viewer");
   if (!viewer) return sendJson(res, 400, { error: "bad_request", message: "viewer required" });
   const approvals = await app.listSessionApprovals(id, viewer);
-  return sendJson(res, 200, { approvals: [...approvals, ...(await credentialApprovals(ctx, id, viewer))] });
-}
-
-async function credentialApprovals(ctx: ApiCtx, sessionId: string, viewer: string): Promise<PendingApproval[]> {
-  const kc = ctx.deps.keychain;
-  const approvals = ctx.deps.keychainApprovals;
-  if (!kc || !approvals) return [];
-  const out: PendingApproval[] = [];
-  for (const ask of await kc.listAsks({ ownerId: viewer })) {
-    if (ask.status !== "pending") continue;
-    const view = await approvals.get(ask.id, viewer);
-    if (!view || (view.sessionId !== sessionId && view.requesterSessionId !== sessionId)) continue;
-    out.push({
-      requestId: `keychain:${ask.id}`,
-      command: view.accountLabel ? `${view.service} (${view.accountLabel})` : view.service,
-      summary: `Use your ${view.service} credential in ${view.conversation}`,
-      reason: "Credential approval",
-      grantModes: { session: false, always: true },
-      blocksInput: false,
-    });
-  }
-  return out;
+  return sendJson(res, 200, { approvals: [...approvals, ...(await cardsShownInSession(ctx, id, viewer))] });
 }
 
 async function getSessionBackground(ctx: ApiCtx): Promise<void> {
@@ -401,6 +380,7 @@ async function listFiles(ctx: ApiCtx): Promise<void> {
     },
     scope ? (scope as ScopeId) : undefined,
     isOwnScopeBotWork(capability),
+    capability,
   );
   return sendJson(res, 200, page);
 }
@@ -489,6 +469,29 @@ async function patchAgentConversation(ctx: ApiCtx): Promise<void> {
       ...(patch.title !== undefined ? { title: patch.title } : {}),
     },
   });
+}
+
+async function deleteAgentConversation(ctx: ApiCtx): Promise<void> {
+  const { res, app, capability } = ctx;
+  if (!capability) {
+    return sendJson(res, 401, { error: "capability_required", message: "this endpoint is for the agent self-API" });
+  }
+  if (!requirePersonAuthority(ctx)) return;
+  if (!selfReadAudience(capability, capability.actorId).inOwnPrivate) {
+    return sendJson(res, 404, { error: "not_found", message: "not a conversation in your own personal context" });
+  }
+  const { signOff, held } = routeSignOff(ctx);
+  const outcome = await app.deleteSession(tenantOf(ctx), ctx.params.id!, capability.actorId, signOff);
+  if (held()) return;
+  if (outcome === "not_found")
+    return sendJson(res, 404, { error: "not_found", message: "not a conversation in your own personal context" });
+  if (outcome === "in_flight")
+    return sendJson(res, 409, {
+      error: "in_flight",
+      message:
+        "A turn is running or queued in that conversation, one of its subagents or a side chat, so nothing was deleted. Retry once it has finished or been stopped; a turn cannot delete the conversation it is running in.",
+    });
+  return sendJson(res, 200, { deleted: true });
 }
 
 const DEFAULT_SESSION_PAGE = 50;
@@ -619,7 +622,6 @@ async function getUiState(ctx: ApiCtx): Promise<void> {
   const key = url.searchParams.get("key") ?? "";
   if (!principalId || !UI_STATE_KEY_PATTERN.test(key))
     return sendJson(res, 400, { error: "bad_request", message: "principalId and a valid key required" });
-  if (!deps.uiState) return sendJson(res, 404, { error: "not_found" });
   const rec = await deps.uiState.get(uiStateId(principalId, key));
   return sendJson(res, 200, rec ?? { value: null, updatedAt: 0 });
 }
@@ -634,7 +636,6 @@ async function putUiState(ctx: ApiCtx): Promise<void> {
   if (b.value === undefined) return sendJson(res, 400, { error: "bad_request", message: "value required" });
   if (Buffer.byteLength(JSON.stringify(b.value)) > UI_STATE_MAX_BYTES)
     return sendJson(res, 413, { error: "payload_too_large", message: "ui state too large" });
-  if (!deps.uiState) return sendJson(res, 404, { error: "not_found" });
   const claimed = typeof b.updatedAt === "number" && Number.isFinite(b.updatedAt) ? b.updatedAt : Date.now();
   const updatedAt = Math.min(claimed, Date.now() + UI_STATE_MAX_FUTURE_SKEW_MS);
   const result = await storeUiState(deps.uiState, uiStateId(principalId, key), { value: b.value, updatedAt });
@@ -674,7 +675,7 @@ async function selfMemory(ctx: ApiCtx): Promise<void> {
     method === "GET" ? url.searchParams.get("principalId") : (body as { principalId?: unknown }).principalId;
   if (typeof principalId !== "string" || !principalId)
     return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
-  const memory = memoryForRequest(ctx, principalId);
+  const memory = memoryForRequest(ctx, method === "GET" ? "read" : "write", principalId);
   if (!memory) return sendJson(res, 404, { error: "not_found" });
   const scope = makeScopeId("personal", principalId);
   const by: MemoryAuthority = { actorId: principalId, context: "self" };
@@ -695,7 +696,7 @@ async function selfMemory(ctx: ApiCtx): Promise<void> {
 async function listAgentApis(ctx: ApiCtx): Promise<void> {
   const { res, deps, capability } = ctx;
   if (!capability) return sendJson(res, 401, { error: "unauthorized", message: "agent capability token required" });
-  const admin: { isAdmin: boolean; role?: string } = deps.admin
+  const admin: { isAdmin: boolean; role?: string; developer?: true } = deps.admin
     ? await deps.admin
         .adminStatusOf(tenantOf(ctx), { id: capability.actorId, type: "internal" })
         .catch(() => ({ isAdmin: false }))
@@ -711,7 +712,11 @@ async function listAgentApis(ctx: ApiCtx): Promise<void> {
     200,
     renderAgentApis(
       capability,
-      { isAdmin: admin.isAdmin, ...(admin.role ? { role: admin.role } : {}) },
+      {
+        isAdmin: admin.isAdmin,
+        ...(admin.role ? { role: admin.role } : {}),
+        ...(admin.developer ? { developer: true } : {}),
+      },
       {
         swarmsEnabled: Boolean(await ctx.app.swarms?.authorizes(capability)),
         personasEnabled: Boolean(await ctx.app.personas?.enabledFor(capability.actorId)),
@@ -738,9 +743,9 @@ type AgentMemoryHandler = (
 ) => Promise<void>;
 
 const agentMemory =
-  (handle: AgentMemoryHandler) =>
+  (operation: "read" | "write", handle: AgentMemoryHandler) =>
   async (ctx: ApiCtx): Promise<void> => {
-    const memory = memoryForRequest(ctx);
+    const memory = memoryForRequest(ctx, operation);
     const { res, body, capability } = ctx;
     if (!capability) return sendJson(res, 401, { error: "unauthorized", message: "agent capability token required" });
     if (!memory) return sendJson(res, 404, { error: "not_found" });
@@ -762,7 +767,7 @@ function sendProviderProblem(res: ApiCtx["res"], problems: MemoryProviderProblem
   });
 }
 
-const searchMemory = agentMemory(async (ctx, memory, capability) => {
+const searchMemory = agentMemory("read", async (ctx, memory, capability) => {
   const { res, body } = ctx;
   const b = body as { query?: unknown; limit?: unknown; scope?: unknown };
   if (typeof b.query !== "string" || !b.query.trim()) {
@@ -796,7 +801,7 @@ const searchMemory = agentMemory(async (ctx, memory, capability) => {
   return sendJson(res, 200, { results });
 });
 
-const readOwnNotebook = agentMemory(async (ctx, memory, capability) => {
+const readOwnNotebook = agentMemory("read", async (ctx, memory, capability) => {
   const { res } = ctx;
   const requested = ctx.url.searchParams.get("scope");
   const read = capability.memory?.read ?? [];
@@ -817,7 +822,7 @@ const readOwnNotebook = agentMemory(async (ctx, memory, capability) => {
 });
 
 const writeMemory = (handle: (...args: [...Parameters<AgentMemoryHandler>, write: string]) => Promise<void>) =>
-  agentMemory(async (ctx, memory, capability) => {
+  agentMemory("write", async (ctx, memory, capability) => {
     const requestedScope = (ctx.body as { scope?: unknown } | undefined)?.scope;
     const personaScope: ScopeId | undefined =
       typeof requestedScope === "string" && parseScopeId(requestedScope as ScopeId).kind === "persona"
@@ -834,25 +839,29 @@ const writeMemory = (handle: (...args: [...Parameters<AgentMemoryHandler>, write
     else if (personaScope) {
       if (
         capability.memory?.write &&
-        internalPerson(capability) &&
+        carriesPersonAuthority(capability) &&
         (await ctx.app.managesScope(capability.actorId, personaScope))
       )
         write = personaScope;
     } else write = capability.memory?.write;
     if (!write) {
       let message = "memory capture is not enabled for this conversation";
-      if (requestedScope === "org")
-        message = "org memory writes need an org admin's own turn while it is still running";
+      if (requestedScope === "org") message = "org memory writes need an org admin's own authority";
       else if (personaScope && capability.memory?.write)
-        message = "persona memory writes need a persona owner or write holder on a live turn";
+        message = "persona memory writes need a persona owner or write holder";
       return sendJson(ctx.res, 403, { error: "forbidden", message });
     }
     return handle(ctx, memory, capability, write);
   });
 
-const captureFacts = writeMemory(async ({ res, deps, tenant, body }, memory, capability, write) => {
+const writeRoomSources = (ctx: ApiCtx, { sessionId, runId }: CapabilityClaims) =>
+  sessionId && runId ? ctx.deps.sessions.turnRoomSources(tenantOf(ctx), sessionId, runId) : [];
+
+const captureFacts = writeMemory(async (ctx, memory, capability, write) => {
+  const { res, deps, tenant, body } = ctx;
   const facts = parseFacts(body);
   if (typeof facts === "string") return sendJson(res, 400, { error: "bad_request", message: facts });
+  const sources = await writeRoomSources(ctx, capability);
   const { added, outcomes, problems } = await writeFacts(
     memory,
     write,
@@ -863,6 +872,7 @@ const captureFacts = writeMemory(async ({ res, deps, tenant, body }, memory, cap
       ...(capability.audienceScopeId ? { audienceScopeId: capability.audienceScopeId } : {}),
       conversationScopeId: capability.scopeId,
       ...(capability.sessionId ? { sessionId: capability.sessionId } : {}),
+      ...(sources.length ? { sources } : {}),
     },
     capability.runId,
   );
@@ -879,11 +889,15 @@ const captureFacts = writeMemory(async ({ res, deps, tenant, body }, memory, cap
   return sendJson(res, 200, { ok: true, added, scopeId: write, ...(outcomes.length ? { outcomes } : {}) });
 });
 
-const editFacts = writeMemory(async ({ res, deps, tenant, body }, memory, capability, write) => {
+const editFacts = writeMemory(async (ctx, memory, capability, write) => {
+  const { res, deps, tenant, body } = ctx;
   const edits = parseEdits(body);
   if (typeof edits === "string") return sendJson(res, 400, { error: "bad_request", message: edits });
+  const sources = await writeRoomSources(ctx, capability);
   await memory.edit?.(write, edits, turnAuthority(capability.actorId, capability.memory), {
     conversationScopeId: capability.scopeId,
+    ...(capability.sessionId ? { sessionId: capability.sessionId } : {}),
+    ...(sources.length ? { sources } : {}),
   });
   audit(
     { deps, tenant },
@@ -901,18 +915,21 @@ const deleteFacts = writeMemory(async (ctx, memory, capability, write) => {
   const { res, deps, tenant, body } = ctx;
   const ids = parseIds(body);
   if (typeof ids === "string") return sendJson(res, 400, { error: "bad_request", message: ids });
-  const { forgotten, outcomes, problems } = await forgetFacts(
+  const { signOff, held } = routeSignOff(ctx);
+  const approve = (refs: string[]) => signOffForget(refs, ({ summary }) => signOff(summary));
+  const outcome = await forgetFacts(
     memory,
     write,
     ids,
-    turnAuthority(
-      capability.actorId,
-      capability.memory,
-      internalPerson(capability) && !isSessionTurn((await deps.runs!.get(capability.runId!))!.request),
-    ),
-    capability.audienceScopeId ? { audienceScopeId: capability.audienceScopeId } : {},
+    turnAuthority(capability.actorId, capability.memory, carriesPersonAuthority(capability)),
+    { ...(capability.audienceScopeId ? { audienceScopeId: capability.audienceScopeId } : {}), approve },
     capability.sessionId && capability.runId && `${capability.sessionId}:${capability.runId}`,
-  );
+  ).catch((error: unknown) => {
+    if (held()) return null;
+    throw error;
+  });
+  if (!outcome) return;
+  const { forgotten, outcomes, problems } = outcome;
   audit(
     { deps, tenant },
     {
@@ -1028,8 +1045,8 @@ async function restoreSkill(ctx: ApiCtx): Promise<void> {
   }
   if (!principalId) return sendJson(ctx.res, 400, { error: "bad_request", message: "principalId required" });
   const restored = await ctx.app.restoreOwnedSkill(ctx.params.id!, principalId, skillEditor(ctx.capability));
-  if (restored === "trigger_blocked")
-    return sendJson(ctx.res, 403, { error: "forbidden", message: SHARED_SKILL_TRIGGER_REFUSAL });
+  if (restored === "authority_required")
+    return sendJson(ctx.res, 403, { error: "forbidden", message: SHARED_SKILL_REFUSAL });
   if (restored === "exists")
     return sendJson(ctx.res, 409, {
       error: "exists",
@@ -1068,8 +1085,8 @@ async function updateSkill(ctx: ApiCtx): Promise<void> {
     return sendJson(res, 400, { error: "bad_request", message: "description and body can't be blank" });
   }
   const updated = await app.updateOwnedSkill(id, principalId, patch, skillEditor(capability));
-  if (updated === "trigger_blocked")
-    return sendJson(res, 403, { error: "forbidden", message: SHARED_SKILL_TRIGGER_REFUSAL });
+  if (updated === "authority_required")
+    return sendJson(res, 403, { error: "forbidden", message: SHARED_SKILL_REFUSAL });
   if (!updated) return sendJson(res, 404, { error: "not_found", message: "no such skill, or it isn't yours to edit" });
   return sendJson(res, 200, {
     skill: {
@@ -1099,8 +1116,8 @@ async function deleteSkill(ctx: ApiCtx): Promise<void> {
   }
   const outcome = await app.deleteOwnedSkill({ principalId, id, ...skillEditor(capability) });
   if (outcome === "missing") return sendJson(res, 404, { error: "not_found", message: "no such skill" });
-  if (outcome === "trigger_blocked")
-    return sendJson(res, 403, { error: "forbidden", message: SHARED_SKILL_TRIGGER_REFUSAL });
+  if (outcome === "authority_required")
+    return sendJson(res, 403, { error: "forbidden", message: SHARED_SKILL_REFUSAL });
   if (outcome === "forbidden")
     return sendJson(res, 403, { error: "forbidden", message: "that skill isn't yours to archive" });
   return sendJson(res, 200, { ok: true });
@@ -1266,7 +1283,9 @@ export async function shareArtifact(ctx: ApiCtx): Promise<void> {
       ...(typeof b.notify === "boolean" ? { notify: b.notify } : {}),
     },
     capability,
+    ({ summary }) => actionApproved(ctx, { summary }),
   );
+  if (res.writableEnded) return;
   if (!result.ok) {
     return sendJson(res, SHARE_ERROR_STATUS[result.code] ?? 400, {
       error: result.code,
@@ -1286,7 +1305,7 @@ export async function shareArtifact(ctx: ApiCtx): Promise<void> {
 }
 
 async function getCustomEmoji(ctx: ApiCtx): Promise<void> {
-  const catalog = await ctx.deps.config?.getSlackEmojiCatalogDurable(orgScope(ctx.deps));
+  const catalog = await ctx.deps.config.getSlackEmojiCatalogDurable(orgScope(ctx.deps));
   const raw = catalog?.emoji ?? {};
   const emoji: Record<string, string> = {};
   for (const [name, value] of Object.entries(raw)) {
@@ -1298,9 +1317,8 @@ async function getCustomEmoji(ctx: ApiCtx): Promise<void> {
 }
 
 async function getSurfaceConfig(ctx: ApiCtx): Promise<void> {
-  await ctx.deps.refreshModels?.();
+  await ctx.deps.refreshModels();
   const { res, deps } = ctx;
-  if (!deps.config) return sendJson(res, 404, { error: "not_found" });
   const [webuiModels, baseModel, externalSlackParticipants, branding] = await Promise.all([
     deps.config.getWebuiModelsDurable(orgScope(deps)),
     deps.config.getBaseModelDurable(orgScope(deps)),
@@ -1364,10 +1382,9 @@ async function runtimeTarget(ctx: ApiCtx): Promise<{ actorId: string; scope: Sco
 async function getRuntimeConfig(ctx: ApiCtx): Promise<void> {
   const account = ctx.url.searchParams.get("account");
   if (account !== null && account !== "company") return sendJson(ctx.res, 400, { error: "invalid_account" });
-  if (!ctx.deps.config) return sendJson(ctx.res, 404, { error: "not_found" });
   const target = await runtimeTarget(ctx);
   if (!target) return sendJson(ctx.res, 403, { error: "forbidden" });
-  await ctx.deps.refreshModels?.();
+  await ctx.deps.refreshModels();
   return sendJson(
     ctx.res,
     200,
@@ -1381,12 +1398,12 @@ async function getRuntimeConfig(ctx: ApiCtx): Promise<void> {
 }
 
 async function putRuntimeConfig(ctx: ApiCtx): Promise<void> {
-  if (!ctx.deps.config || !isObj(ctx.body)) return sendJson(ctx.res, 400, { error: "bad_request" });
-  if (ctx.capability && !internalPerson(ctx.capability))
-    return sendJson(ctx.res, 403, { error: "live_actor_required" });
+  if (!isObj(ctx.body)) return sendJson(ctx.res, 400, { error: "bad_request" });
+  if (ctx.capability && !carriesPersonAuthority(ctx.capability))
+    return sendJson(ctx.res, 403, { error: "authority_required" });
   const target = await runtimeTarget(ctx);
   if (!target) return sendJson(ctx.res, 403, { error: "forbidden" });
-  await ctx.deps.refreshModels?.();
+  await ctx.deps.refreshModels();
   const config = ctx.deps.config;
   const offered = async (modelId: string) =>
     (await userRuntimeConfigBody(ctx, target.scope, target.actorId)).models.includes(modelId);
@@ -1423,7 +1440,6 @@ async function putRuntimeConfig(ctx: ApiCtx): Promise<void> {
 }
 
 async function getChannelHeaderPin(ctx: ApiCtx): Promise<void> {
-  if (!ctx.deps.config) return sendJson(ctx.res, 404, { error: "not_found" });
   const target = await runtimeTarget(ctx);
   if (!target) return sendJson(ctx.res, 403, { error: "forbidden" });
   const [on, configured, def] = await Promise.all([
@@ -1435,9 +1451,9 @@ async function getChannelHeaderPin(ctx: ApiCtx): Promise<void> {
 }
 
 async function putChannelHeaderPin(ctx: ApiCtx): Promise<void> {
-  if (!ctx.deps.config || !isObj(ctx.body)) return sendJson(ctx.res, 400, { error: "bad_request" });
-  if (ctx.capability && !internalPerson(ctx.capability))
-    return sendJson(ctx.res, 403, { error: "live_actor_required" });
+  if (!isObj(ctx.body)) return sendJson(ctx.res, 400, { error: "bad_request" });
+  if (ctx.capability && !carriesPersonAuthority(ctx.capability))
+    return sendJson(ctx.res, 403, { error: "authority_required" });
   const target = await runtimeTarget(ctx);
   if (!target) return sendJson(ctx.res, 403, { error: "forbidden" });
   if (typeof ctx.body.on !== "boolean" && ctx.body.on !== null)
@@ -1519,6 +1535,7 @@ export const surfaceRoutes: ReadonlyArray<Route<ApiCtx>> = [
   { method: "GET", path: "/v1/conversations", auth: "either", handle: listAgentConversations },
   { method: "GET", path: "/v1/conversations/:id", auth: "either", handle: getAgentConversation },
   { method: "POST", path: "/v1/conversations/:id", auth: "either", handle: patchAgentConversation },
+  { method: "DELETE", path: "/v1/conversations/:id", auth: "either", handle: deleteAgentConversation },
   { method: "GET", path: "/v1/apis", auth: "either", handle: listAgentApis },
   { method: "GET", path: "/v1/memory/self", auth: "either", handle: readOwnNotebook },
   { method: "POST", path: "/v1/memory/facts", auth: "either", handle: captureFacts },

@@ -10,7 +10,7 @@ import { createServer } from "../src/api/server.ts";
 import { mintPortalIdentity } from "../src/auth/portal-identity.ts";
 import { signRequest } from "../src/auth/source-auth.ts";
 import { buildApp as buildProductionApp } from "../src/wiring.ts";
-import { stopAtEnd } from "./support/build-app.ts";
+import { stopAtEnd, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { testConfigStore, testMap, testDatabaseUrl } from "./support/test-database.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
@@ -37,14 +37,12 @@ test("personal account choice persists across instances without changing anyone 
 test("account API binds choice to the signed-in person, preserves connections, and fails closed after disconnect", async () => {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "personal-account-")) }));
   const server = createServer(built.app, {
+    ...testCore(built),
     replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
     signingSecret: SECRET,
     requireSignedPortalIdentity: true,
     capabilitySecret: SECRET + "capability",
     portalIdentitySecret: SECRET + "portal",
-    config: built.config,
-    userModelCredentials: built.userModelCredentials,
-    auditLog: built.auditLog,
   });
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
@@ -131,5 +129,5 @@ test("shared chat messages queue instead of borrowing another person's account",
   assert.notEqual(first.runId, other.runId);
   assert.notEqual(other.steered, true);
   assert.equal((await built.runs.get(other.runId!))?.request.modelAccount, "company");
-  assert.equal((await built.signals.takePending(first.runId!)).length, 0);
+  assert.equal((await built.signals.pending(first.runId!)).length, 0);
 });

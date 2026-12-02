@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createAgent } from "../src/agent/agent-run.ts";
+import { ProviderTurnError } from "../src/core/turn-error.ts";
 import { applyTurnEffort } from "../src/agent/turn-effort.ts";
 import { createModelRoutes, type ModelRouteOptions } from "../src/model/model-route.ts";
 import type { TurnLlmRequestRecord, AgentTurnInput } from "../src/agent/agent.ts";
@@ -16,15 +17,16 @@ import {
   FAST_COST_MULTIPLIER,
   wantsFastMode,
 } from "../src/model/model-runtime.ts";
+import { personalScope } from "../src/types.ts";
 
 test("modelSupportsFastMode allows only the documented direct Opus ids", () => {
-  for (const id of ["claude-opus-5-5", "claude-opus-5", "claude-opus-4-8"]) {
+  for (const id of ["claude-opus-5-5", "claude-opus-5"]) {
     assert.equal(modelSupportsFastMode(id), true, `${id} should support fast mode`);
   }
   for (const id of [
     "claude-sonnet-4-6",
     "claude-haiku-4-5",
-
+    "claude-opus-4-8",
     "claude-opus-4-7",
     "claude-opus-4-6",
     "claude-opus-4.8",
@@ -59,11 +61,11 @@ test("scaleCost doubles OpenAI per-token rates for fast mode", () => {
 });
 
 test('applyFastSpeed injects speed:"fast" into the body only when fast is requested', () => {
-  const on = { model: "claude-opus-4-8", messages: [] } as Record<string, unknown>;
+  const on = { model: "claude-opus-5", messages: [] } as Record<string, unknown>;
   assert.equal(applyFastSpeed(on, true), on, "returns the same object (in-place mutation)");
   assert.equal(on.speed, "fast");
 
-  const off = { model: "claude-opus-4-8", messages: [] } as Record<string, unknown>;
+  const off = { model: "claude-opus-5", messages: [] } as Record<string, unknown>;
   applyFastSpeed(off, false);
   applyFastSpeed(off, undefined);
   assert.equal("speed" in off, false, "no speed field on a non-fast turn");
@@ -351,6 +353,8 @@ async function runTurn(
                 "gpt-6-astra": "openai/gpt-6-astra",
                 "gpt-6-astra-ultrafast": "openai/gpt-6-astra",
                 "gpt-6.1-sol-ultrafast": "openai/gpt-6.1-sol",
+                "gpt-6.2-sol-ultrafast": "openai/gpt-6.2-sol",
+                "gpt-6.2-astra-ultrafast": "openai/gpt-6.2-astra",
                 "claude-sonnet-5": "anthropic/claude-sonnet-5",
               },
             },
@@ -374,7 +378,7 @@ async function runTurn(
       systemPrompt: "BASE",
       history: [],
       tools: {} as AgentTurnInput["tools"],
-      scopeLabel: "personal:tester" as AgentTurnInput["scopeLabel"],
+      scopeLabel: personalScope("tester") as AgentTurnInput["scopeLabel"],
       orgScopeId: "org:test" as AgentTurnInput["orgScopeId"],
       runtime: { modelId, fastMode },
       ...(!gateway && modelId === ASTRA.id ? { providerKeys: { openai: "sk-openai-direct" } } : {}),
@@ -480,6 +484,8 @@ test("a refusal fallback prices each step on its actual model and tier", async (
 for (const [baseId, cost] of [
   ["gpt-6-astra", 1.8],
   ["gpt-6.1-sol", 0.33],
+  ["gpt-6.2-sol", 0.33],
+  ["gpt-6.2-astra", 1.32],
 ] as const) {
   for (const gateway of [true, false]) {
     test(`${baseId} Ultrafast prices a successful turn exactly once through ${gateway ? "gateway" : "direct"}`, async () => {
@@ -546,6 +552,20 @@ test("a stop_reason refusal retries on the admin-configured fallback runtime", a
   assert.equal(payloads.length, 2);
   assert.equal(payloads[1]?.model, "gpt-6-sol");
   assert.equal((payloads[1]?.reasoning as { effort?: string } | undefined)?.effort, "low");
+});
+
+test("an in-stream overload falls back to the configured runtime and stays retryable when that fails too", async () => {
+  const models: unknown[] = [];
+  const respond = (payload: Record<string, unknown>) => {
+    models.push(payload.model);
+    if (payload.model === "gpt-6-sol") return new Response("{}", { status: 400 });
+    return sse([{ type: "error", error: { type: "overloaded_error", message: "Overloaded" } }]);
+  };
+  const fallback = { resolveFallbackRuntime: () => ({ modelId: "gpt-6-sol" }) };
+  const turn = runTurn("overload-fallback", "claude-sonnet-5", false, respond, false, fallback);
+  const error = await turn.catch((e: unknown) => e);
+  assert.deepEqual(models, [...Array(4).fill("claude-sonnet-5"), "gpt-6-sol"]);
+  assert.ok(error instanceof ProviderTurnError && error.retryable);
 });
 
 test("an unavailable gateway model fails the turn without fallback (no structured signal)", async () => {

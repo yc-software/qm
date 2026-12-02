@@ -15,6 +15,9 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+const TAP_HELP: &str = "In System Settings > Privacy & Security, turn on QM under Input Monitoring and Accessibility, \
+then quit and reopen QM. If QM runs from Downloads, move it to Applications first.";
+
 type ReleaseKeyFocus = unsafe extern "C" fn(u32) -> i32;
 type GetFrontProcess = unsafe extern "C" fn(*mut ProcessSerialNumber) -> i16;
 type GetKeyFocus = unsafe extern "C" fn(*mut ProcessSerialNumber, *mut u8) -> i32;
@@ -23,16 +26,65 @@ type GetProcessPid = unsafe extern "C" fn(*const ProcessSerialNumber, *mut i32) 
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
     fn IsSecureEventInputEnabled() -> u8;
+    #[cfg(test)]
+    fn EnableSecureEventInput() -> i32;
+    #[cfg(test)]
+    fn DisableSecureEventInput() -> i32;
 }
 
-fn check_secure_input() -> Result<(), Failure> {
-    if unsafe { IsSecureEventInputEnabled() } != 0 {
-        return Err(Failure::new(
-            ErrorCode::ActionFailed,
-            "macOS Secure Input is active; keyboard protection is unavailable, so computer input was stopped",
-        ));
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGSessionCopyCurrentDictionary() -> core_foundation::dictionary::CFDictionaryRef;
+}
+
+/// The process the window server reports as holding Secure Input. When a background process turned it on,
+/// macOS can report the front app instead, so callers present this as what macOS reports.
+fn secure_input_holder() -> Option<String> {
+    use core_foundation::dictionary::CFDictionary;
+    use core_foundation::number::CFNumber;
+    use core_foundation::string::CFString;
+    let raw = unsafe { CGSessionCopyCurrentDictionary() };
+    if raw.is_null() {
+        return None;
     }
-    Ok(())
+    let session: CFDictionary<CFString, core_foundation::base::CFType> = unsafe { CFDictionary::wrap_under_create_rule(raw) };
+    let pid = session.find(CFString::from_static_string("kCGSSessionSecureInputPID"))?.downcast::<CFNumber>()?.to_i32()?;
+    if pid <= 0 {
+        return None;
+    }
+    let name = objc2::rc::autoreleasepool(|_| {
+        objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+            .and_then(|app| app.localizedName())
+            .map(|name| name.to_string())
+    })
+    .or_else(|| {
+        let mut buffer = [0u8; 256];
+        let length = unsafe { libc::proc_name(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
+        (length > 0).then(|| String::from_utf8_lossy(&buffer[..length as usize]).into_owned())
+    })
+    .unwrap_or_else(|| "an unknown process".into());
+    Some(format!("{name} (PID {pid})"))
+}
+
+/// Secure Input hides keystrokes from event taps, so focus protection cannot catch a person's keystrokes while a
+/// background target holds key focus. Key events and new key-focus leases stop; scrolling, accessibility actions,
+/// observation and pointer input to the frontmost app take no lease and keep working.
+pub fn check_secure_input() -> Result<(), Failure> {
+    if unsafe { IsSecureEventInputEnabled() } == 0 {
+        return Ok(());
+    }
+    let holder = match secure_input_holder() {
+        Some(holder) => format!(" (macOS reports {holder} as holding it)"),
+        None => String::new(),
+    };
+    Err(Failure::new(
+        ErrorCode::ActionFailed,
+        format!(
+            "macOS Secure Input is turned on{holder}, so keyboard input was stopped, as were clicks and drags that would move \
+keyboard focus to a background window. Scrolling, accessibility presses and plain clicks in the frontmost app still work. To type, \
+turn off Secure Input in the app holding it (for example Terminal > Secure Keyboard Entry, or leave the password field)."
+        ),
+    ))
 }
 
 #[repr(C)]
@@ -153,7 +205,7 @@ impl Tap {
                 ),
             }
         }
-        .ok_or_else(|| "Could not create a focus-protection event tap".to_string())?;
+        .ok_or_else(|| format!("Could not create a focus-protection event tap. {TAP_HELP}"))?;
         let legacy = unsafe { CFMachPort::wrap_under_get_rule((&*port as *const objc2_core_foundation::CFMachPort).cast_mut().cast()) };
         let source = match legacy.create_runloop_source(0) {
             Ok(source) => source,
@@ -167,7 +219,7 @@ impl Tap {
         CGEvent::tap_enable(&port, true);
         let tap = Self { port, source, runloop, _context: callback };
         if !CGEvent::tap_is_enabled(&tap.port) {
-            return Err("Focus-protection event tap did not become enabled".into());
+            return Err(format!("Focus-protection event tap did not become enabled. {TAP_HELP}"));
         }
         Ok(tap)
     }
@@ -418,7 +470,6 @@ pub struct Intervention {
 
 impl Intervention {
     pub fn begin(target: i32, foreground: i32, keyboard_owner: i32) -> Result<Self, Failure> {
-        check_secure_input()?;
         let pointer = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"CPSReleaseKeyFocusWithID".as_ptr()) };
         if pointer.is_null() {
             return Err(Failure::new(ErrorCode::ActionFailed, "Key-focus lease release is unavailable; input was not started"));
@@ -503,7 +554,7 @@ impl Intervention {
         if let Some(message) = failure.as_ref() {
             return Err(Failure::new(ErrorCode::ActionFailed, message.clone()));
         }
-        check_secure_input()
+        Ok(())
     }
 }
 
@@ -516,7 +567,7 @@ pub fn check_current() -> Result<(), Failure> {
             return Err(Failure::new(ErrorCode::ActionFailed, message.clone()));
         }
     }
-    check_secure_input()
+    Ok(())
 }
 
 impl Drop for Intervention {
@@ -798,6 +849,15 @@ impl Drop for Retained {
 #[cfg(test)]
 mod retained_tests {
     use super::*;
+
+    #[test]
+    fn secure_input_stops_keyboard_input_and_names_its_holder() {
+        unsafe { EnableSecureEventInput() };
+        let result = check_secure_input();
+        unsafe { DisableSecureEventInput() };
+        let message = result.expect_err("Secure Input should stop keyboard input").message;
+        assert!(message.contains("macOS reports ") && message.contains("(PID "), "{message}");
+    }
 
     #[test]
     fn local_focus_survives_command_boundaries_and_tracks_delivered_activation() {

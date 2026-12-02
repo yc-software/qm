@@ -21,9 +21,11 @@ import { testDatabaseUrl, testDeployBackings, testMap } from "./support/test-dat
 import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { loadTenant, onTenantLoad } from "../src/tenants/cache.ts";
+import { bindBootTenant } from "../src/tenants/boot.ts";
 import { loadTenantSettings } from "../src/tenants/settings.ts";
 import { ownerUrl, TEST_TENANT } from "./support/test-tenant.ts";
-import { TENANT_LOOKUPS } from "../src/tenants/lookup.ts";
+import { orgId } from "../src/config.ts";
+import { testCore } from "./support/build-app.ts";
 
 const SESSION_SECRET = "portal-session-secret";
 const LOGIN_URL = "https://portal.example.com";
@@ -33,7 +35,7 @@ function portalSession(claims: { t?: string }): string {
   const key = createHmac("sha256", SESSION_SECRET).update("portal.session.v1").digest();
   const now = Math.floor(Date.now() / 1000);
   const body = Buffer.from(
-    JSON.stringify({ k: "session", sub: "alice@example.com", org: "acme", iat: now, exp: now + 3600, ...claims }),
+    JSON.stringify({ k: "session", sub: "alice@example.com", org: orgId(), iat: now, exp: now + 3600, ...claims }),
   ).toString("base64url");
   return `portal_session=${body}.${createHmac("sha256", key).update(body).digest("base64url")}`;
 }
@@ -65,10 +67,11 @@ test("a <handle>-<app> host serves the handle's own app, refuses other companies
   const appPool = createPgPool(backings.databaseUrl);
   const stopLoad = onTenantLoad(() => loadTenantSettings(appPool));
   const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
+  const deployStore = createDeployStore(backings);
   const deploy = createDeployService({
     ...singleProcessDeps(),
     externalSharingAllowed: async () => true,
-    deployStore: createDeployStore(backings),
+    deployStore,
     provider: {
       profile: { managedScaleToZero: false },
       apply: async () => ({ host: "127.0.0.1", port: upstreamPort }),
@@ -86,6 +89,7 @@ test("a <handle>-<app> host serves the handle's own app, refuses other companies
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
   } as unknown as Parameters<typeof createApp>[0]);
   const server = createInsecureTestServer(app, {
+    ...testCore(),
     featureFlags: { enabled: async () => true } as unknown as FeatureFlagStore,
     deployAppsDomain: "apps.example.com",
     deployGateSecret: "gate-secret",
@@ -97,7 +101,7 @@ test("a <handle>-<app> host serves the handle's own app, refuses other companies
       TEST_TENANT,
       handle,
     ]);
-    await app.deploy({
+    const deployed = await app.deploy({
       ownerScopeId: scopeId("personal", "alice@example.com"),
       createdBy: "alice@example.com",
       entrypoint: "x",
@@ -129,8 +133,21 @@ test("a <handle>-<app> host serves the handle's own app, refuses other companies
     const own = await get(port, host, "/reports", portalSession({ t: TEST_TENANT }));
     assert.equal(own.status, 200);
     assert.equal(own.body, "UPSTREAM OK");
+    assert.equal(
+      (await get(port, host, "/reports", `${portalSession({ t: randomUUID() })}; ${portalSession({ t: TEST_TENANT })}`))
+        .status,
+      200,
+    );
     assert.equal((await get(port, host, "/reports", portalSession({ t: randomUUID() }))).status, 404);
+    await bindBootTenant(async () => undefined);
+    try {
+      assert.equal((await get(port, host, "/reports", portalSession({}))).status, 404);
+    } finally {
+      await bindBootTenant(async () => TEST_TENANT);
+    }
     assert.equal((await get(port, "sales-board.apps.example.com", "/", portalSession({ t: TEST_TENANT }))).status, 200);
+    await deployStore.setPublic(deployed.id, true);
+    assert.equal((await get(port, host, "/reports", portalSession({ t: randomUUID() }))).status, 200);
   } finally {
     server.close();
     upstream.close();
@@ -173,6 +190,7 @@ test("app hosts resolve by their full label, so a hyphenated company handle work
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
   } as unknown as Parameters<typeof createApp>[0]);
   const server = createInsecureTestServer(app, {
+    ...testCore(),
     featureFlags: { enabled: async () => true } as unknown as FeatureFlagStore,
     deployAppsDomain: "apps.example.com",
     deployGateSecret: "gate-secret",
@@ -204,7 +222,6 @@ test("app hosts resolve by their full label, so a hyphenated company handle work
     ]);
     await loadTenant();
     const board = await publish("board");
-    await owner.migrate(TENANT_LOOKUPS);
     await owner.q(`INSERT INTO deployments(tenant_id, id, json) VALUES ($1, 'theirs', '{"name":"crm"}')`, [other]);
     const taken = `the app address "${theirs}-crm" is already taken by another workspace's app; choose a different app name`;
     await assert.rejects(publish(`labs-${suffix}-crm`), { message: taken });

@@ -11,6 +11,7 @@ import { declineUnreachableApproval } from "../core/approval-requester.ts";
 import { tenantListeners } from "../tenants/cache.ts";
 import { adminCronHistoryUrl } from "../util/admin-links.ts";
 import { randomUUID } from "node:crypto";
+import { surfaceFiredSession } from "../sessions/session-syscalls.ts";
 import {
   reachEnqueue,
   withSlackUnfurlOption,
@@ -27,7 +28,7 @@ import { answerWebContextRequest } from "./web-context.ts";
 import { availableRuntimeError, validateRuntimeChoice } from "./runtime-config.ts";
 import { assertCronRuntime } from "../cron/runtime.ts";
 import type { Cron } from "../triggers/types.ts";
-import { linkedChanges, withSharing } from "./app-cron-share.ts";
+import { linkedChanges, notifyLinkedCronPause, withSharing } from "./app-cron-share.ts";
 import { validateUserSchedule } from "../cron/schedule.ts";
 import { editableIn, SLACK } from "../surfaces/registry.ts";
 import { trialBeforeSave } from "../cron/script.ts";
@@ -68,6 +69,7 @@ export function createMessagingMethods(
   deps: AppDeps,
   h: AppHelpers,
   ambient: AmbientHelpers,
+  app: App,
 ): Pick<
   App,
   | "createCron"
@@ -82,7 +84,6 @@ export function createMessagingMethods(
   | "cronFiresByThreadRefs"
   | "latestCronFireForThread"
   | "setCronDestination"
-  | "setCronRuntime"
   | "createWebhook"
   | "getWebhook"
   | "listWebhooks"
@@ -91,6 +92,7 @@ export function createMessagingMethods(
   | "updateWebhook"
   | "pendingDeliveries"
   | "enqueueDelivery"
+  | "enqueueDeliveries"
   | "ingestSurfaceEvents"
   | "surfaceMirrored"
   | "chatSurfaces"
@@ -216,16 +218,27 @@ export function createMessagingMethods(
     async updateCron(id, patch, by, trial) {
       const before = await deps.crons.get(id);
       if (!before) return null;
-      if (patch.runtime !== undefined) await validateRuntime({ ...before, ...patch });
+      if (patch.runtime !== undefined)
+        await validateRuntime({
+          ...before,
+          ...patch,
+          action: patch.action === undefined ? before.action : (patch.action ?? undefined),
+          message: patch.message === undefined ? before.message : (patch.message ?? undefined),
+        });
       if (patch.schedule) validateUserSchedule(patch.schedule);
       await trialBeforeSave(patch.script, patch.schedule, trial);
       const linked = linkedChanges(before, patch);
       const edited = Object.keys(linked).length > 0;
       const forks = edited && before.sharedFrom !== undefined && before.forkedAt === undefined;
       const own = forks ? { ...patch, forkedAt: Date.now() } : patch;
-      const updated = edited
-        ? ((await deps.crons.updateLinked(id, own, linked))[0] ?? null)
-        : await deps.crons.update(id, own);
+      let updated: Cron | null;
+      if (edited) {
+        const [source, ...copies] = await deps.crons.updateLinked(id, own, linked);
+        updated = source ?? null;
+        if (copies.length) await notifyLinkedCronPause(deps, app, id, copies, by.actorId);
+      } else {
+        updated = await deps.crons.update(id, own);
+      }
       auditCron("cron_update", before, by);
       return updated;
     },
@@ -243,12 +256,6 @@ export function createMessagingMethods(
       const outcome = await deps.crons.setFireNote(id, note);
       if (outcome === "applied") auditCron("cron_note", before, by);
       return outcome;
-    },
-    async setCronRuntime(id, runtime) {
-      const before = await deps.crons.get(id);
-      if (!before) return null;
-      await validateRuntime({ ...before, runtime });
-      return deps.crons.update(id, { runtime });
     },
     async setCronDestination(id, destination, by) {
       const before = await deps.crons.get(id);
@@ -295,6 +302,9 @@ export function createMessagingMethods(
     },
     async enqueueDelivery(input) {
       await deps.deliveries.enqueue(input);
+    },
+    async enqueueDeliveries(inputs) {
+      await deps.deliveries.enqueueMany(inputs);
     },
     surfaceMirrored(kind) {
       return deps.surfaces.get(kind)?.capabilities.mirrored === true;
@@ -462,14 +472,14 @@ export function createMessagingMethods(
         revocations,
         partial,
       );
-      await h.syncLinkedProjectRosters();
+      if (applied) await h.syncLinkedProjectRosters(partial ? new Set(channels.map((c) => c.channelId)) : undefined);
       return applied;
     },
-    async upsertGroups(groupMembers, syncedAt, groupIds, groupRosterIds) {
-      return deps.directory.replaceGroups(groupMembers, syncedAt, groupIds, groupRosterIds);
+    async upsertGroups(groupMembers, syncedAt, groupIds, groupRosterIds, groupObservedIds) {
+      return deps.directory.replaceGroups(groupMembers, syncedAt, groupIds, groupRosterIds, groupObservedIds);
     },
-    registerGroupRoster(groupId, principalIds) {
-      return deps.directory.upsertGroup(groupId, principalIds, SLACK);
+    registerGroupRoster(groupId, principalIds, observedAt) {
+      return deps.directory.upsertGroup(groupId, principalIds, SLACK, observedAt);
     },
     async setDirectoryWorkspace(meta) {
       await deps.directory.setWorkspace(meta);
@@ -605,6 +615,8 @@ export function createMessagingMethods(
         }
         baseDestination = withThread(baseDestination, input.threadTs);
       }
+      if (input.sessionId && extra.recipient)
+        await surfaceFiredSession(deps.sessions, input.sessionId, extra.recipient.principalId);
       const sender = await deps.directory.get(input.senderId).catch(() => null);
       const { persona, project } = input.currentDestination ?? {};
       if (!input.react && !input.delete)

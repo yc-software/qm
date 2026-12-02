@@ -7,10 +7,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { createServer } from "../src/api/server.ts";
-import { type BuiltApp } from "../src/wiring.ts";
-import { buildApp } from "./support/build-app.ts";
+import { type Core } from "../src/wiring.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { signRequest } from "../src/auth/source-auth.ts";
-import { PROVIDERS, setPublicOAuthClients, type FetchLike } from "../src/connectors/oauth.ts";
+import {
+  PROVIDERS,
+  createSecretClientResolver,
+  setPublicOAuthClients,
+  withPublicOAuthClients,
+  type FetchLike,
+} from "../src/connectors/oauth.ts";
+import { createEnvSecretSource } from "../src/credentials/secret-source.ts";
 import { testConfig } from "./support/test-config.ts";
 import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
 
@@ -32,20 +39,17 @@ function sign(method: string, pathWithQuery: string, body = ""): Record<string, 
 function start(
   fetchImpl: FetchLike,
   opts: { oauthEnv?: NodeJS.ProcessEnv } = {},
-): { base: string; built: BuiltApp; close: () => Promise<void> } {
+): { base: string; built: Core; close: () => Promise<void> } {
   const built = buildApp(
     testConfig({
       dataDir: mkdtempSync(join(tmpdir(), "oauth-routes-")),
     }),
   );
   const server = createServer(built.app, {
+    ...testCore(built),
     ...browserSessionDeps,
     signingSecret: SECRET,
-    replayDedupe: built.replayDedupe,
-    connectorTokens: built.connectorTokens,
-    oauthFlows: built.oauthFlows,
-    auditLog: built.auditLog,
-    oauthEnv: opts.oauthEnv ?? oauthEnv,
+    resolveClient: withPublicOAuthClients(createSecretClientResolver(createEnvSecretSource(opts.oauthEnv ?? oauthEnv))),
     oauthFetch: fetchImpl,
   });
   server.listen(0);
@@ -81,8 +85,8 @@ test("OAuth start, unsigned callback, status, and revoke are principal-bound", a
     assert.equal(consent.searchParams.get("client_id"), "gid");
 
     const callbackPath = `/v1/connectors/oauth/google/callback?code=code-123&state=${encodeURIComponent(state)}`;
-    const callbackRes = await fetch(`${srv.base}${callbackPath}`);
-    assert.equal(callbackRes.status, 200);
+    const callbackRes = await fetch(`${srv.base}${callbackPath}`, { redirect: "manual" });
+    assert.equal(callbackRes.headers.get("location"), "/keychain/google?connector=google&status=connected");
     assert.equal(exchanged, true);
     const replay = await fetch(`${srv.base}${callbackPath}`);
     assert.equal(replay.status, 400);
@@ -276,7 +280,9 @@ test("OAuth status lists a linked per-user MCP sign-in under its display name", 
         providers: Record<string, { connected?: boolean; mcpLabel?: string; available?: boolean }>;
       };
     };
-    assert.equal((await read()).providers.orders, undefined, "unlinked MCP sign-ins stay out of the list");
+    const unlinked = (await read()).providers.orders;
+    assert.equal(unlinked?.connected, false);
+    assert.equal(unlinked?.available, true);
 
     await srv.built.connectorTokens.setConnectorToken("api.orders.example", "U1", {
       accessToken: "orders-token",
@@ -311,11 +317,11 @@ test("a signed-in browser starts OAuth for itself with this server's callback an
     const callback = `${browserSessionDeps.portalUrl}/v1/connectors/oauth/google/callback`;
     for (const [returnTo, landed] of [
       ["/s/chat?layout=single", "/s/chat?layout=single&connector=google&status=connected"],
-      ["https://evil.example/keychain", "/keychain?connector=google&status=connected"],
-      ["//evil.example/keychain", "/keychain?connector=google&status=connected"],
-      ["/.//evil.example/keychain", "/keychain?connector=google&status=connected"],
-      ["/a/..//evil.example", "/keychain?connector=google&status=connected"],
-      ["/\\evil.example", "/keychain?connector=google&status=connected"],
+      ["https://evil.example/keychain", "/keychain/google?connector=google&status=connected"],
+      ["//evil.example/keychain", "/keychain/google?connector=google&status=connected"],
+      ["/.//evil.example/keychain", "/keychain/google?connector=google&status=connected"],
+      ["/a/..//evil.example", "/keychain/google?connector=google&status=connected"],
+      ["/\\evil.example", "/keychain/google?connector=google&status=connected"],
     ]) {
       const started = await browserStart({ returnTo, principalId: "U1" });
       assert.equal(started.status, 200);

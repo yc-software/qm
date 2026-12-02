@@ -11,8 +11,17 @@ import {
 import { createTranscriptSource } from "../../../sessions/transcript-source.ts";
 import { isUserItem, type Item } from "../../../sessions/items.ts";
 import { sendJson } from "../../http.ts";
-import { audit, requireScopedAdmin } from "../shared.ts";
-import { type ApiCtx } from "../route.ts";
+import { actionApproved } from "../../action-approval.ts";
+import {
+  activeAdminStatus,
+  adminActorFrom,
+  audit,
+  isObj,
+  requireScopedAdmin,
+  SESSIONS_UNLOCK,
+  SESSIONS_UNLOCK_MS,
+} from "../shared.ts";
+import { tenantOf, type ApiCtx } from "../route.ts";
 import { requireScopedResource } from "./common.ts";
 import { activityCounts, scopeActivity } from "./scope-activity.ts";
 import {
@@ -30,12 +39,12 @@ const TRANSCRIPT_LIMIT_MAX = 50000;
 const TRANSCRIPT_LIMIT_DEFAULT = 500;
 async function displayNameForPrincipal(app: App, deps: ServerDeps, principalId: string): Promise<string> {
   const member = await app.directoryMember(principalId);
-  const user = await deps.users?.get(principalId).catch(() => null);
+  const user = await deps.users.get(principalId).catch(() => null);
   return personLabel(principalId, { displayName: member?.displayName, user });
 }
 
 async function inferSingleParticipantName(app: App, deps: ServerDeps, sessionId: string): Promise<string | null> {
-  const participantIds = new Set((await deps.sessions?.participantsOf(sessionId)) ?? []);
+  const participantIds = new Set((await deps.sessions.participantsOf(sessionId)) ?? []);
   if (participantIds.size !== 1) return null;
   return displayNameForPrincipal(app, deps, [...participantIds][0]!);
 }
@@ -74,7 +83,7 @@ async function deliveryProvenanceSidecars(
     else bySource.set(key, [d]);
   }
   const sources =
-    (await deps.sessions?.getMany({
+    (await deps.sessions.getMany({
       ids: [...bySource.values()].flatMap((group) => group[0]!.provenance!.sourceSessionId ?? []),
       threadRefs: [...bySource.values()].flatMap((group) =>
         group[0]!.provenance!.sourceSessionId ? [] : [group[0]!.provenance!.sourceThreadRef],
@@ -97,7 +106,7 @@ async function deliveryProvenanceSidecars(
       if (seq !== undefined) ranges.set(sourceSession.id, Math.min(ranges.get(sourceSession.id) ?? Infinity, seq));
     }
   const entries =
-    (await deps.sessions?.userItemSeqs([...ranges].map(([sessionId, sinceSeq]) => ({ sessionId, sinceSeq })))) ?? [];
+    (await deps.sessions.userItemSeqs([...ranges].map(([sessionId, sinceSeq]) => ({ sessionId, sinceSeq })))) ?? [];
   const perDelivery = allowed.flatMap(({ group, sourceSession }) =>
     group.map((d) => {
       const p = d.provenance!;
@@ -118,7 +127,7 @@ async function deliveryProvenanceSidecars(
   const turns = perDelivery.flatMap(({ sourceSession, turnSeqs }) =>
     [...turnSeqs].map((turnSeq) => ({ sessionId: sourceSession.id, turnSeq })),
   );
-  const requests = (await deps.sessions?.listLlmRequestsForTurns(turns)) ?? [];
+  const requests = (await deps.sessions.listLlmRequestsForTurns(turns)) ?? [];
   for (const { d, sourceSession, turnSeqs } of perDelivery) {
     const own = requests.filter(
       (r) => r.sessionId === sourceSession.id && r.turnSeq !== null && turnSeqs.has(r.turnSeq),
@@ -128,16 +137,16 @@ async function deliveryProvenanceSidecars(
   return out;
 }
 
-function requireAdminSession(ctx: ApiCtx, id: string) {
+function requireAdminSession(ctx: ApiCtx, id: string, scopeMismatch: "forbid" | "fallback" = "fallback") {
   return requireScopedResource(
     ctx,
     async () => {
-      const s = await ctx.deps.sessions?.get(id);
+      const s = await ctx.deps.sessions.get(id);
       return s?.ephemeral ? null : s;
     },
     (s) => s.scopeId,
     "session",
-    "fallback",
+    scopeMismatch,
   );
 }
 
@@ -153,6 +162,36 @@ async function cronFireResults(app: App, summaries: readonly SessionSummary[]): 
     if (digest) results.set(fire.threadRef, digest);
   }
   return results;
+}
+
+export async function unlockSessions(ctx: ApiCtx): Promise<void> {
+  const { res, app, deps } = ctx;
+  const tenant = tenantOf(ctx);
+  const actor = adminActorFrom(ctx);
+  if (!actor || !(await activeAdminStatus(deps, tenant, actor.id))?.developer)
+    return sendJson(res, 403, { error: "forbidden", message: "only a developer unlocks sessions" });
+  const body = isObj(ctx.body) ? ctx.body : {};
+  const scope = typeof body.scope === "string" ? body.scope : "";
+  const reason = typeof body.reason === "string" ? body.reason.trim() : "";
+  const { kind, ref } = parseScopeId(scope);
+  if (!kind || kind === "org" || !reason)
+    return sendJson(res, 400, {
+      error: "bad_request",
+      message:
+        "a reason and a scope (`personal:<email or principal id>` or a conversation's scope id, not the org's) are required",
+    });
+  const whose = kind === "personal" ? await displayNameForPrincipal(app, deps, ref) : scope;
+  if (!(await actionApproved(ctx, { summary: `Unlock ${whose}'s sessions for one hour (audited): ${reason}` }))) return;
+  const at = Date.now();
+  await deps.auditLog.recordOnce!(tenant, `${SESSIONS_UNLOCK}|${actor.id}|${scope}|${at}`, {
+    at,
+    principalId: actor.id,
+    action: SESSIONS_UNLOCK,
+    resource: "sessions",
+    scopeLabel: scope,
+    detail: reason,
+  });
+  return sendJson(res, 200, { ok: true, scopeId: scope, until: at + SESSIONS_UNLOCK_MS });
 }
 
 export async function listAdminSessions(ctx: ApiCtx): Promise<void> {
@@ -250,10 +289,10 @@ export async function getAdminSessionLlm(ctx: ApiCtx): Promise<void> {
     if (turnParam === "orphan") opts = { orphans: true };
     else if (Number.isInteger(Number(turnParam))) opts = { turnSeqs: [Number(turnParam)] };
     if (!opts) return sendJson(res, 400, { error: "bad_request", message: 'turnSeq must be an integer or "orphan"' });
-    const requests = (await deps.sessions?.listLlmRequests(id, opts)) ?? [];
+    const requests = (await deps.sessions.listLlmRequests(id, opts)) ?? [];
     return sendJson(res, 200, { session, requests });
   }
-  const requests = (await deps.sessions?.listLlmRequests(id, { omitRequest: true })) ?? [];
+  const requests = (await deps.sessions.listLlmRequests(id, { omitRequest: true })) ?? [];
   return sendJson(res, 200, { session, requests });
 }
 
@@ -329,6 +368,36 @@ export async function getAdminSession(ctx: ApiCtx): Promise<void> {
   });
 }
 
+export async function putAdminSessionPersona(ctx: ApiCtx): Promise<void> {
+  const { res, app, deps, params, body } = ctx;
+  const id = params.id!;
+  const scoped = await requireAdminSession(ctx, id, "forbid");
+  if (!scoped) return;
+  const { actor, record: session } = scoped;
+  const raw = typeof body === "object" && body !== null ? (body as { personaId?: unknown }).personaId : undefined;
+  let personaId: string | null | undefined;
+  if (raw === null) personaId = null;
+  else if (typeof raw === "string" && raw.trim()) personaId = raw.trim();
+  if (personaId === undefined) {
+    return sendJson(res, 400, { error: "bad_request", message: "personaId (string or null) required" });
+  }
+  if (personaId === null) {
+    await deps.sessions.setPersona(session.id, null);
+  } else {
+    if (!app.personas) return sendJson(res, 503, { error: "personas unavailable" });
+    const persona = await app.personas.get(personaId);
+    if (!persona) return sendJson(res, 404, { error: "not_found", message: "persona not found" });
+    await app.personas.adopt(session, persona.id);
+  }
+  audit(ctx, {
+    principalId: actor.id,
+    action: "session.persona.update",
+    resource: id,
+    scopeLabel: session.scopeId,
+  });
+  return sendJson(res, 200, { session: { id: session.id, personaId } });
+}
+
 export async function listAdminShadowDeliveries(ctx: ApiCtx): Promise<void> {
   const { res, app, deps } = ctx;
   const authz = await requireScopedAdmin(ctx);
@@ -341,7 +410,7 @@ export async function listAdminShadowDeliveries(ctx: ApiCtx): Promise<void> {
     scopeLabel: scope,
   });
   const orgWide = parseScopeId(scope).kind === "org";
-  const rows = (await deps.deliveries?.listShadow({ limit: 200 })) ?? [];
+  const rows = (await deps.deliveries.listShadow({ limit: 200 })) ?? [];
   const cronLookup = await cronOrigins(
     app,
     rows.map((d) => d.provenance?.fireKey ?? d.idempotencyKey),

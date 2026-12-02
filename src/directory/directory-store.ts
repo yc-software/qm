@@ -1,5 +1,10 @@
 import type { Tenant } from "../tenants/context.ts";
-import type { PrincipalType } from "../types.ts";
+import type { PrincipalType, ScopeId } from "../types.ts";
+
+export interface MemberRecallRoom {
+  label: string;
+  container?: string;
+}
 
 export interface DirectoryMember {
   principalId: string;
@@ -74,13 +79,14 @@ export interface DirectoryStore {
   listChannels(): Promise<DirectoryChannel[]>;
   getMany(principalIds: readonly string[]): Promise<Map<string, DirectoryMember>>;
   get(principalId: string): Promise<DirectoryMember | null>;
-  getBySlackId(slackId: string): Promise<DirectoryMember | null>;
+  getBySlackIds(slackIds: readonly string[]): Promise<Map<string, DirectoryMember>>;
   resolve(query: string): Promise<RecipientResolution>;
   resolveChannel(query: string): Promise<ChannelResolution>;
   channelMember(channelId: string, principalId: string): Promise<boolean>;
   channelMembership(channelId: string, principalId: string): Promise<boolean | undefined>;
   channelMemberships(channelIds: readonly string[], principalId: string): Promise<Map<string, ChannelMembershipFacts>>;
   channelMemberIds(channelId: string): Promise<string[] | undefined>;
+  rosterPrincipalIds(kind: "channel" | "group", id: string): Promise<string[]>;
   channelPrivacy(channelId: string): Promise<boolean | undefined>;
   rosterCoversAudience(channelId: string): Promise<boolean | undefined>;
   replaceGroups(
@@ -88,8 +94,14 @@ export interface DirectoryStore {
     syncedAt?: number,
     groupIds?: string[],
     groupRosterIds?: string[],
+    groupObservedIds?: string[],
   ): Promise<boolean>;
-  upsertGroup(groupId: string, principalIds: readonly string[], surface: string): Promise<void>;
+  upsertGroup(
+    groupId: string,
+    principalIds: readonly string[] | undefined,
+    surface: string,
+    observedAt?: number,
+  ): Promise<boolean>;
   resolveGroupByParticipants(participants: readonly string[], surface: string): Promise<GroupResolution>;
   groupMember(groupId: string, principalId: string): Promise<boolean>;
   groupMembership(groupId: string, principalId: string): Promise<boolean | undefined>;
@@ -98,6 +110,12 @@ export interface DirectoryStore {
   conversationMembers(kind: "channel" | "group", id: string): Promise<DirectoryMember[] | undefined>;
   groupRosters(groupIds: readonly string[]): Promise<Map<string, DirectoryMember[]>>;
   listChannelsFor(principalId: string): Promise<DirectoryChannel[]>;
+  memberRecallRooms?(
+    tenant: Tenant,
+    actorId: string,
+    sessionId?: string,
+    isActiveMember?: (principalId: string) => boolean,
+  ): Promise<Map<ScopeId, MemberRecallRoom>>;
   setWorkspace(meta: DirectoryMeta): Promise<void>;
   meta(): Promise<DirectoryMeta>;
   tenantsForEmail?(email: string): Promise<SignInTenant[]>;

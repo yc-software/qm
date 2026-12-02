@@ -1,10 +1,10 @@
 import type { App } from "../../app.ts";
 import type { ServerDeps } from "../../deps.ts";
-import { parseScopeId, scopeId as makeScopeId, type Principal } from "../../../types.ts";
+import { parseScopeId, scopeId as makeScopeId } from "../../../types.ts";
 import type { Tenant } from "../../../tenants/context.ts";
 import { foldPrincipalId, personIds } from "../../../directory/person.ts";
 import { sendJson } from "../../http.ts";
-import { orgScope, requireScopedAdmin } from "../shared.ts";
+import { orgScope, requireScopedAdmin, type AuthorizedAdmin } from "../shared.ts";
 import { type ApiCtx } from "../route.ts";
 
 export async function requireScopedResource<T>(
@@ -13,7 +13,7 @@ export async function requireScopedResource<T>(
   scopeOf: (record: T) => string,
   noun: string,
   scopeMismatch: "forbid" | "fallback" = "forbid",
-): Promise<{ actor: Principal; scope: string; record: T } | null> {
+): Promise<{ actor: AuthorizedAdmin; scope: string; record: T } | null> {
   const authz = await requireScopedAdmin(ctx);
   if (!authz) return null;
   const record = await load();
@@ -22,7 +22,7 @@ export async function requireScopedResource<T>(
     return null;
   }
   if (parseScopeId(authz.scope).kind !== "org" && scopeOf(record) !== authz.scope) {
-    if (scopeMismatch === "forbid") {
+    if (scopeMismatch === "forbid" || authz.actor.role !== "org_admin") {
       sendJson(ctx.res, 403, { error: "forbidden", message: `${noun} is outside the requested scope` });
       return null;
     }
@@ -34,7 +34,7 @@ export async function requireScopedResource<T>(
 export const FILES_PAGE_SIZE = 200;
 
 export async function personNamer(app: App, deps: ServerDeps): Promise<(principalId: string) => string | undefined> {
-  const [members] = await Promise.all([app.directoryMembers(), deps.identity?.refresh()]);
+  const [members] = await Promise.all([app.directoryMembers(), deps.identity.refresh()]);
   const byId = new Map(members.map((m) => [foldPrincipalId(m.principalId), m.displayName?.trim() || m.principalId]));
   return (principalId) => {
     const ids = [principalId, ...personIds(principalId)];
@@ -62,9 +62,9 @@ export async function discoverScopes(
 ): Promise<Map<string, string>> {
   const labels = new Map<string, string>([[orgScope(deps), "org-wide"]]);
   const [scopes, participants, grants] = await Promise.all([
-    deps.sessions?.distinctScopes() ?? [],
-    deps.sessions?.distinctParticipants() ?? [],
-    deps.admin?.listGrants(tenant) ?? [],
+    deps.sessions.distinctScopes(),
+    deps.sessions.distinctParticipants() ?? [],
+    deps.admin.listGrants(tenant) ?? [],
   ]);
   for (const s of scopes) {
     if (!labels.has(s.scopeId) || (s.channelName && !labels.get(s.scopeId))) {

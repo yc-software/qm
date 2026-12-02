@@ -1,17 +1,16 @@
 import { isBotAuthored, isOwnSlackMessage, isOwnStatusCard } from "./message-gating.ts";
 import { swallow } from "../util/errors.ts";
-import { decodeSlackEntities, mentionsBot } from "./lib.ts";
+import { decodeSlackEntities, isGroupMembershipMessage, mentionsBot } from "./lib.ts";
 import { mentionedUserIds } from "./mrkdwn.ts";
 import { slackMessageContent } from "./message-content.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
 import type { IngestEvent } from "../surface-cache/surface-cache.ts";
-import type { BotIdentity, Directory } from "./directory.ts";
+import { isAllInternalRoom, type BotIdentity, type Directory } from "./directory.ts";
 import { botIdentityArgs } from "./delivery.ts";
 import { slackBotName, slackCustomBotName, type SlackMessageEvent } from "./payloads.ts";
 import { MAX_NAME_LOOKUPS } from "./conversation-view.ts";
 
 export interface Mirror {
-  pushSurfaceEvents(events: IngestEvent[]): Promise<void>;
   mirrorMessageEvent(
     m: Partial<SlackMessageEvent>,
     client: any,
@@ -22,6 +21,10 @@ export interface Mirror {
       containerName?: string;
       kind?: "channel" | "dm" | "group";
     },
+  ): Promise<void>;
+  mirrorDeletionEvent(
+    client: any,
+    event: { container: string; ts: string; sub?: string; self?: boolean },
   ): Promise<void>;
 }
 
@@ -83,7 +86,11 @@ export function createMirror(deps: {
   externalParticipantsEnabled(): Promise<boolean>;
 }): Mirror {
   const { account, core, ids, directory, externalParticipantsEnabled } = deps;
-  const ambientRoomGate = new Map<string, { allowed: boolean; at: number }>();
+
+  async function canMirrorRoom(client: any, container: string): Promise<boolean> {
+    if (await externalParticipantsEnabled()) return true;
+    return isAllInternalRoom(directory, client, container, { authz: "ambient-work" });
+  }
 
   async function pushSurfaceEvents(events: IngestEvent[]): Promise<void> {
     if (!events.length) return;
@@ -129,26 +136,31 @@ export function createMirror(deps: {
     const type = m.channel_type;
     if (!opts.kind && type !== "channel" && type !== "group" && type !== "mpim") return;
     const kind = opts.kind ?? (type === "mpim" ? "group" : "channel");
-    if (!(await externalParticipantsEnabled())) {
-      let gate = ambientRoomGate.get(container);
-      if (!gate || Date.now() - gate.at > 5_000) {
-        const info = kind === "group" ? undefined : await directory.getChannelInfo(client, container);
-        if (kind !== "group" && !info) throw new Error("Slack mirror room lookup unavailable");
-        const rosters = await directory.allInternalRosters(client, [{ id: container, ...(info ? { info } : {}) }], {
-          plural: "ambient rooms",
-          authz: "ambient-work",
-          item: "room",
-          requireComplete: true,
-        });
-        gate = { allowed: rosters.has(container), at: Date.now() };
-        ambientRoomGate.set(container, gate);
+    try {
+      if (!(await canMirrorRoom(client, container))) return;
+    } catch (err) {
+      if (isGroupMembershipMessage(m)) {
+        swallow("slack: group membership mirror room gate", err);
+        return;
       }
-      if (!gate.allowed) return;
+      throw err;
     }
     const event = slackMessageToIngestEvent(m, ids, { ...opts, kind });
     const mentions = await resolveMentionNames(client, event.text ?? "");
     await pushSurfaceEvents([Object.keys(mentions).length ? { ...event, mentions } : event]);
   }
 
-  return { pushSurfaceEvents, mirrorMessageEvent };
+  async function mirrorDeletionEvent(
+    client: any,
+    event: { container: string; ts: string; sub?: string; self?: boolean },
+  ): Promise<void> {
+    const existing = core.readSurfaceMessages
+      ? await core.readSurfaceMessages(event.container, { at: event.ts, limit: 1 })
+      : [];
+    if (existing.length || (await canMirrorRoom(client, event.container))) {
+      await pushSurfaceEvents([{ ...event, deleted: true }]);
+    }
+  }
+
+  return { mirrorMessageEvent, mirrorDeletionEvent };
 }

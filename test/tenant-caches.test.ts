@@ -47,9 +47,13 @@ function tenantLinks(): UserLinkStore {
     async links() {
       return [...own().values()];
     },
+    async ensure() {
+      return randomUUID();
+    },
     async link(link) {
-      own().set(link.principalId, link);
-      return link;
+      const row = { ...link, userId: randomUUID() };
+      own().set(link.principalId, row);
+      return row;
     },
     async unlink(aliasId) {
       const row = own().get(aliasId) ?? null;
@@ -234,6 +238,7 @@ function mcpStore(servers: Record<string, McpServer[]>): McpServerStore & { list
     async put() {
       for (const listener of listeners) listener();
     },
+    async merge() {},
     async delete() {},
     onChange(listener) {
       listeners.add(listener);

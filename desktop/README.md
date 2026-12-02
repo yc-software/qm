@@ -19,7 +19,7 @@ Packaging writes a native app for the current platform into `desktop/dist/`, reg
 
 ## Browser sign-in
 
-When sign-in is needed, the app opens `/auth/desktop` in your default browser. Sign in there as usual, confirm your account, and choose **Open QM Desktop**. The browser returns a two-minute, single-use code bound to the app's proof key and random state. The app redeems it over the instance connection and stores the session in its isolated persistent cookie partition. Closing the app or starting another connection cancels unfinished sign-in requests; it does not sign out sessions whose cookie exchange already completed. The portal must include the desktop sign-in routes; older deployments need an update.
+When sign-in is needed, the app opens `/auth/desktop` in your default browser. Sign in there as usual. If the browser was already signed in, confirm your account and choose **Open QM**. The browser returns a two-minute, single-use code bound to the app's proof key and random state. The app redeems it over the instance connection and stores the session in its isolated persistent cookie partition. Closing the app or starting another connection cancels unfinished sign-in requests; it does not sign out sessions whose cookie exchange already completed. The portal must include the desktop sign-in routes; older deployments need an update.
 
 The portal preserves the browser session's identity, original authentication time, and expiration. Redemption uses the existing durable core claim store to prevent replay across portal instances and deployments. The desktop proof key exists only for the disposable, in-progress sign-in attempt and is never sent to the browser. Passwords and identity-provider cookies stay in your browser.
 
@@ -37,7 +37,7 @@ Same-instance links opened in a new tab use a separate sandboxed window sharing 
 
 ## Computer use
 
-On macOS the app can see and drive running Mac apps through [`desk`](desk/README.md), a Rust helper bundled at `QM.app/Contents/Resources/desk`. `npm run package` builds it with Cargo first, so install Rust (`rustup`) on the packaging Mac. Because QM launches it, grant **QM** Accessibility (and Screen Recording for screenshots) in System Settings > Privacy & Security, then relaunch QM. In development, `npm start` uses `desk/target/release/desk`; override with `QM_DESK_BIN`.
+On macOS the app can see and drive running Mac apps through [`desk`](desk/README.md), a Rust helper bundled at `QM.app/Contents/Resources/desk`. `npm run package` builds it with Cargo first, so install Rust (`rustup`) on the packaging Mac. Because QM launches it, grant **QM** Accessibility, Input Monitoring (for focus protection) and Screen Recording (for screenshots) in System Settings > Privacy & Security, then relaunch QM. In development, `npm start` uses `desk/target/release/desk`; override with `QM_DESK_BIN`.
 
 The workspace preload exposes `window.qmDesktop.computer.call`. The `desktop` tool accepts JavaScript with top-level await and preserves bindings within the initiating turn. A hidden, sandboxed Electron renderer evaluates code without Node.js or network access and forwards computer API requests to `desk serve` one at a time (see `desk/PROTOCOL.md`). Each request uses the originating turn's owner and absolute call deadline. The same sender check as browser handoff applies. All installed apps are available subject to macOS permissions.
 
@@ -75,15 +75,19 @@ Publish the verified ZIP and checksum as desktop-v<VERSION>, then upload RELEASE
 
 New chats started in desktop have a stable `desktop` tool. Send a request such as “Use Calculator to compute 17 × 23.” Only human-initiated turns submitted from the desktop app can execute it. Automatic openers, background automation, delegated turns, and retries cannot use computer access. The app must stay open and connected for that turn; switching chats is fine. Continuing the chat in a browser retains the tool definition but returns an unavailable result if it is called. Existing browser-created chats do not gain computer access: start a new desktop chat. Chats from the earlier computer-use trial retain their old tool schema and must also be replaced with a new chat.
 
-Computer requests are bound to the submitting desktop turn. Only one turn can control the computer at a time; other turns receive a busy result until it finishes. A closed window, disconnected stream, stopped run, or helper deadline cancels native execution; reconnecting does not replay actions. After an interrupted action, observe the app before retrying because it may have partially completed. Screenshots return as image content, without base64 duplicated in model-visible text.
+Computer requests are bound to the submitting desktop turn. Calls run one at a time; when a different turn calls, it takes over and starts with fresh JavaScript state. A closed window, disconnected stream, stopped run, or helper deadline cancels native execution; reconnecting does not replay actions. After an interrupted action, observe the app before retrying because it may have partially completed. Screenshots return as image content, without base64 duplicated in model-visible text.
+
+### Shell commands
+
+`computer.run(command, {cwd, timeoutMs})` runs a command on the Mac without opening Terminal and returns `{exitCode, signal, timedOut, stdout, stderr}`. The main process starts the person's login shell (`-lc`) under `sandbox-exec` with `shell.sb`, a deny-by-default profile adapted from Codex's read-only Seatbelt policy: it can read files, list processes, query Spotlight and run programs, but cannot write outside the temporary folder, reach the network, send Apple Events, launch apps or use the clipboard. Setuid tools such as `ps` and `top`, and `log show`, refuse to run. The environment is rebuilt from the account (`HOME`, `USER`, `SHELL`, `TMPDIR`, `LANG`, a system `PATH`) so the app's own variables never reach the command; the login shell restores the person's `PATH`. Each command runs in its own process group, which is killed after `timeoutMs` or a second before the call's deadline, whichever comes first, on reset, or when the turn ends. Stdout and stderr each keep their first and last 25,000 characters, so both fit the runtime's 100,000-character result text. Commands share the turn binding and permission checks of other computer calls. See [`adrs/desktop-shell.md`](../adrs/desktop-shell.md) for the planned move to interactive sessions with approvals.
 
 ### Guided computer access
 
 On macOS, missing computer permissions open a local setup window before the workspace.
-It checks Accessibility and Screen Recording automatically, opens their System Settings
+It checks Accessibility, Screen Recording and Input Monitoring automatically, opens their System Settings
 panes, and provides the installed app as a draggable icon with a Finder fallback.
 Choose **Enable computer access** to request the native prompts, then enable this app
-in both settings lists. **Continue to workspace** becomes available when both checks
+in all three settings lists. **Continue to workspace** becomes available when all checks
 pass and restarts the native helper to pick up the grants. **Not now** skips setup;
 **QM → Computer Access…** reopens it. A permission failure during a task reopens setup
 and reports the failure without replaying the action.

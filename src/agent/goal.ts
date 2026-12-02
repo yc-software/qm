@@ -212,8 +212,8 @@ export function supersedeGoal(goal: GoalRecord, assigned: GoalCreateInput & { as
   return true;
 }
 
-function parkGoal(goal: GoalRecord, reason: string, turnStartedAt: number, now = Date.now()): void {
-  goal.activeMs = goalActiveMs(goal, turnStartedAt, now);
+function parkGoal(goal: GoalRecord, reason: string, turnStartedAt: number | undefined, now = Date.now()): void {
+  if (turnStartedAt !== undefined) goal.activeMs = goalActiveMs(goal, turnStartedAt, now);
   goal.status = "paused";
   goal.updatedAt = now;
   goal.pauseReason = reason;
@@ -448,17 +448,22 @@ const GOVERNOR_VERDICTS: ReadonlyArray<GovernorVerdict["verdict"]> = ["continue"
 
 export class GovernorUndecided extends Error {}
 
-export function applyGovernorVerdict(goal: GoalRecord, verdict: GovernorVerdict, now = Date.now()): GovernorVerdict {
+export function applyGovernorVerdict(
+  goal: GoalRecord,
+  verdict: GovernorVerdict,
+  turnStartedAt?: number,
+  now = Date.now(),
+): GovernorVerdict {
   const effective: GovernorVerdict =
     verdict.verdict === "pause" && goal.governor?.verdict !== "step_back"
       ? { ...verdict, verdict: "step_back" }
       : verdict;
-  goal.updatedAt = now;
   if (effective.verdict === "pause") {
-    goal.status = "paused";
-    goal.pauseReason = effective.reasons;
-    delete goal.governor;
-  } else goal.governor = effective;
+    parkGoal(goal, effective.reasons, turnStartedAt, now);
+  } else {
+    goal.updatedAt = now;
+    goal.governor = effective;
+  }
   return effective;
 }
 
@@ -614,7 +619,12 @@ export async function enforceGoal(opts: {
       lastCheck = now();
       const verdict = await opts.govern(opts.goal.governor).catch(swallowAs("goal: checkpoint governor", undefined));
       if (verdict)
-        applyGovernorVerdict(opts.goal, verdict.verdict === "complete" ? { ...verdict, verdict: "continue" } : verdict);
+        applyGovernorVerdict(
+          opts.goal,
+          verdict.verdict === "complete" ? { ...verdict, verdict: "continue" } : verdict,
+          opts.meter.startedAt,
+          now(),
+        );
     }
     rounds++;
     if (opts.goal.status === "paused") note = goalGovernorPausePrompt(opts.goal);
