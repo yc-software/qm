@@ -191,9 +191,7 @@ export function createPostgresSurfaceCache(
                name = COALESCE(EXCLUDED.name, channel_state.name),
                kind = COALESCE(EXCLUDED.kind, channel_state.kind),
                members = CASE WHEN EXCLUDED.members = '[]'::jsonb THEN channel_state.members ELSE EXCLUDED.members END,
-               source = CASE
-                 WHEN channel_state.source->>'account' IS DISTINCT FROM EXCLUDED.source->>'account'
-                 THEN COALESCE(channel_state.source, EXCLUDED.source) ELSE EXCLUDED.source END,
+               source = COALESCE(channel_state.source, EXCLUDED.source),
                updated_at = EXCLUDED.updated_at`,
             [
               orgId,

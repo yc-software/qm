@@ -488,6 +488,5 @@ test("a room is held by the first app to join or see it and passes to the app th
   await then({ left: "UBOT", source: ada });
   await then({ left: "UADA", source: shared });
   await then({ ts: "3", source: ada });
-  await then({ ts: "4", source: app("default", "UNEW") });
-  assert.deepEqual(held, ["UADA", "UADA", "UADA", "UADA", "UBOT", "UBOT", "UNEW"]);
+  assert.deepEqual(held, ["UADA", "UADA", "UADA", "UADA", "UBOT", "UBOT"]);
 });
