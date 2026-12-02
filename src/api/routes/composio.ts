@@ -139,7 +139,7 @@ export async function credential(
   }
   const record = await ctx.deps.serviceCreds.getServiceCredentialSecret(org, records[0]!.slug);
   if (!record?.enabled || record.delivery !== "env" || record.envKey !== COMPOSIO_ENV_KEY || !record.secret) {
-    await sendAppConnectionsUnavailable(ctx, principal);
+    sendJson(ctx.res, 503, { error: "credential_unavailable" });
     return null;
   }
   return { key: record.secret, principal };
