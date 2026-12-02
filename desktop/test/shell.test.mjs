@@ -37,4 +37,5 @@ test("deadlines and stops kill the whole process group", async () => {
   const stopped = runShell("sleep 30", undefined, Date.now() + 10_000);
   setTimeout(stopShell, 100);
   assert.equal((await stopped).signal, "SIGKILL");
+  await assert.rejects(runShell("true", "/nope", Date.now() + 1000), { message: "No such directory: /nope" });
 });

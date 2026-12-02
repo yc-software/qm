@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import os from "node:os";
 
 const OUTPUT_LIMIT = 100_000;
@@ -53,6 +53,8 @@ export function runShell(command, cwd, deadline) {
       PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
     }).filter(([, value]) => value),
   );
+  if (cwd !== undefined && !statSync(cwd, { throwIfNoEntry: false })?.isDirectory())
+    return Promise.reject(new Error(`No such directory: ${cwd}`));
   return new Promise((resolve, reject) => {
     const child = spawn(
       "/usr/bin/sandbox-exec",
