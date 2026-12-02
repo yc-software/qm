@@ -18,8 +18,19 @@
 .meetings-new.recording {
   color: var(--destructive);
 }
-.meetings-group {
-  margin-bottom: 10px;
+.meetings-row {
+  cursor: default;
+}
+.meetings-row:hover {
+  background: transparent;
+}
+.meetings-children {
+  padding-left: 18px;
+}
+.layout.sidebar-closed .meetings-new,
+.layout.sidebar-closed .meetings-children,
+.layout.sidebar-closed .meetings-hint {
+  display: none;
 }
 .meetings-hint {
   margin: 2px 8px 6px 20px;

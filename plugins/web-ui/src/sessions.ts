@@ -382,14 +382,19 @@ export function renderList(): void {
     session,
   }));
   armMidnightRefresh();
-  render(
-    html`
-      ${detachDropZone()}
-      ${meetingsSidebar(
+  const meetingsHost = appState.topEl?.querySelector<HTMLElement>(".meetings-nav");
+  if (meetingsHost)
+    render(
+      meetingsSidebar(
         meetings.map((session) => sessionRow(session)),
         openMeetingSession,
         renderList,
-      )}
+      ),
+      meetingsHost,
+    );
+  render(
+    html`
+      ${detachDropZone()}
       ${
         pinned.length
           ? html`
