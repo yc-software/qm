@@ -134,13 +134,7 @@ import {
   routeKeychainHistory,
 } from "./keychain";
 import { openAppById, renderApps } from "./apps-page";
-import {
-  openMemoryPageById,
-  renderMemory,
-  resetActiveMemoryPage,
-  resetMemoryState,
-  routeMemoryHistory,
-} from "./memory";
+import { openMemoryPageById, renderMemory, resetMemoryState, routeMemoryHistory } from "./memory";
 import { openPinnedApp, pinnedAppTarget, renderPinnedApp } from "./pinned-app";
 import { onPinsChange, pinDropHandlers, pinnedAppsEnabled, pinnedRows, pinsState, refreshPins } from "./app-pins";
 import {
@@ -1017,9 +1011,6 @@ function resetActiveDetail(v: View): void {
       break;
     case "skills":
       resetActiveSkill();
-      break;
-    case "memory":
-      resetActiveMemoryPage();
       break;
   }
 }

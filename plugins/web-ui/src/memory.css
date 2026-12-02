@@ -1,8 +1,5 @@
-.memory-page > .context-back {
-  align-self: flex-start;
-}
-.memory-page > .status {
-  margin: 0 0 12px;
+.memory-body {
+  padding-bottom: 24px;
 }
 .memory-unfiled {
   width: min(960px, 100%);
@@ -35,7 +32,7 @@
   min-height: 36px;
 }
 .memory-doc {
-  margin: 0 0 28px;
+  margin: 0;
 }
 .memory-doc dt {
   margin-top: 20px;
@@ -72,8 +69,11 @@
   padding: 7px 8px 7px 12px;
 }
 .memory-bar .composer-input {
+  flex: 1;
+  min-width: 0;
   min-height: 34px;
   padding: 6px 4px;
+  overflow-y: auto;
 }
 .memory-bar-status {
   display: flex;

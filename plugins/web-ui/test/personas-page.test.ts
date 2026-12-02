@@ -351,6 +351,7 @@ test("a reader sees each part of the persona with nothing to add or remove", asy
   assert.equal(main.querySelector("form.persona-form"), null);
   assert.match(main.textContent ?? "", /Cy instructions/);
   assert.deepEqual(sections(main), {
+    Memory: { actions: ["View"], items: [] },
     Skills: { actions: [], items: [] },
     Crons: { actions: ["New cron"], items: [] },
     Credentials: { actions: [], items: ["github"] },

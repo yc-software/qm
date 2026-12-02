@@ -151,7 +151,7 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
             <div class="bot-head-top">
               <h1 class="pane-title bot-head-name" dir="auto">${persona.name}</h1>
               <span class="bot-head-actions">
-                <button class="bot-head-manage" type="button" @click=${() => deps.onMemory(persona.id)}>
+                <button class="bot-head-memory" type="button" @click=${() => deps.onMemory(persona.id)}>
                   ${icon(Brain, 14)}<span>Memory</span>
                 </button>
                 <button class="bot-head-manage" type="button" @click=${() => manage()}>

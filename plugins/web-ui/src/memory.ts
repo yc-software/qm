@@ -10,7 +10,7 @@ import { listBackLink, listGroupsTpl, listRowsTpl } from "./list-page";
 import { appState, replacePanePreservingFocus } from "./shell";
 import { scopedSession, scopedViewTopbar } from "./session-scope";
 import { tip } from "./tooltip";
-import { copyText, relTime, workingWave } from "./ui";
+import { brandName, copyText, relTime, workingWave } from "./ui";
 
 interface Fact {
   id: string;
@@ -83,17 +83,15 @@ export function resetMemoryState(): void {
   personalHost = null;
 }
 
-export function resetActiveMemoryPage(): void {
-  openId = null;
-}
-
 export function openMemoryPageById(id: string): void {
   pendingId = id;
 }
 
 const personalPlace: MemoryPlace = {
   scope: null,
-  name: "QM",
+  get name() {
+    return brandName();
+  },
   title: "Memory",
   path: deepLinkPath(UI_BASE, "memory", null),
   host() {
@@ -167,6 +165,7 @@ export async function showMemory(at: MemoryPlace): Promise<void> {
     pendingId = wanted;
   }
   place = at;
+  openId = null;
   pendingId ??= pageInUrl();
   draw();
   await load(at);
@@ -541,8 +540,10 @@ function draw(): void {
       <div class="status" role="status">${notice || "Loading…"}</div>`;
   render(
     html`${place.scope ? nothing : scopedViewTopbar("memory", draw)}
-      <div class="bot-page memory-page">
-        ${notebook && notice ? html`<div class="status" role="status">${notice}</div>` : nothing} ${body}
+      <div class="bot-page">
+        <div class="memory-body">
+          ${notebook && notice ? html`<div class="status" role="status">${notice}</div>` : nothing} ${body}
+        </div>
         ${notebook?.editable ? barTpl() : nothing}
       </div>`,
     host,
