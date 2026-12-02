@@ -267,7 +267,7 @@ final class NativeVoiceTests: XCTestCase {
     XCTAssertEqual(keys.count, 3)
     XCTAssertEqual(
       VoiceTaskProtocol.turnModels.withLock { $0 },
-      Array(repeating: NativeVoiceModel.defaultVoiceModel, count: 3))
+      Array(repeating: NativeVoiceModel.handOffModel, count: 3))
     XCTAssertEqual(keys[0], keys[1])
     XCTAssertNotEqual(keys[0], keys[2])
     for key in keys {

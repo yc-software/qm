@@ -412,11 +412,7 @@ final class NativeVoiceModel: NSObject {
     return "voice-" + SHA256.hash(data: Data(source.utf8)).hex
   }
   private static var clock: Double { ProcessInfo.processInfo.systemUptime }
-  static let voiceModelKey = "voiceModel"
-  static let defaultVoiceModel = "gpt-6.1-sol-ultrafast"
-  static var voiceModel: String {
-    UserDefaults.standard.string(forKey: voiceModelKey) ?? defaultVoiceModel
-  }
+  static let handOffModel = "gpt-6.1-sol-ultrafast"
   private func holdCall(_ live: Bool) {
     UIApplication.shared.isIdleTimerDisabled = live
     UIDevice.current.isProximityMonitoringEnabled = live
@@ -497,7 +493,7 @@ final class NativeVoiceModel: NSObject {
           "text": text, "threadRef": threadRef, "scopeId": scopeID,
           "timezone": TimeZone.current.identifier,
           "idempotencyKey": Self.submissionKey(revision: current, delegation: delegation),
-          "model": Self.voiceModel,
+          "model": Self.handOffModel,
         ])
       guard current == revision, !Task.isCancelled else { return }
       if let id = submission.runId {
