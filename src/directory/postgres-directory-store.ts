@@ -14,6 +14,7 @@ import {
   type ScopeMembershipFacts,
 } from "./directory-store.ts";
 import { createDirectorySync } from "./directory-sync.ts";
+import { createMemberRecallRooms } from "./member-recall-rooms.ts";
 import { withTenant } from "../tenants/context.ts";
 import { APP_HOSTS_KEY } from "../tenants/app-handle.ts";
 
@@ -37,17 +38,18 @@ function channelRow(r: Record<string, unknown>): DirectoryChannel {
   };
 }
 
-const rosterCoversAudience = (channel: { is_external?: unknown }) => channel.is_external !== true;
+const rosterCoversAudience = (channel: { roster_known?: unknown; is_external?: unknown }) =>
+  channel.roster_known === true && channel.is_external !== true;
 
 function channelMembershipOf(row: Record<string, unknown>): boolean | undefined {
-  if (row.roster_known !== true) return undefined;
+  if (row.roster_known !== true) return row.is_private === true && row.observed_at != null ? false : undefined;
   return row.member === true || row.is_private === true ? row.member === true : undefined;
 }
 
 function groupMembershipOf(row: Record<string, unknown>): boolean | undefined {
   if (row.member === true) return true;
   if (row.listed !== true) return row.synced === true ? false : undefined;
-  return row.roster_known === true ? false : undefined;
+  return row.roster_known === true || row.observed_at != null ? false : undefined;
 }
 
 export function createPostgresDirectoryStore(connectionString: string): DirectoryStore {
@@ -87,7 +89,7 @@ export function createPostgresDirectoryStore(connectionString: string): Director
   ): Promise<Map<string, ChannelMembershipFacts>> {
     if (!channelIds.length) return new Map();
     const rows = await q(
-      `SELECT ids.channel_id, c.is_private, c.roster_known,
+      `SELECT ids.channel_id, c.is_private, c.roster_known, c.observed_at,
          EXISTS (
            SELECT 1 FROM directory_channel_members m
            WHERE m.org_id = $1 AND m.channel_id = ids.channel_id AND m.principal_id = ANY($3::text[])
@@ -124,7 +126,7 @@ export function createPostgresDirectoryStore(connectionString: string): Director
   ): Promise<Map<string, ScopeMembershipFacts>> {
     if (!groupIds.length) return new Map();
     const rows = await q(
-      `SELECT ids.group_id, g.group_id IS NOT NULL AS listed, COALESCE(g.roster_known, FALSE) AS roster_known,
+      `SELECT ids.group_id, g.group_id IS NOT NULL AS listed, COALESCE(g.roster_known, FALSE) AS roster_known, g.observed_at,
          EXISTS (
            SELECT 1 FROM directory_group_members m
            WHERE m.org_id = $1 AND m.group_id = ids.group_id AND m.principal_id = ANY($3::text[])
@@ -266,19 +268,19 @@ export function createPostgresDirectoryStore(connectionString: string): Director
     },
 
     async rosterCoversAudience(channelId) {
-      const rows = await q("SELECT is_external FROM directory_channels WHERE org_id = $1 AND channel_id = $2", [
-        orgId,
-        channelId,
-      ]);
+      const rows = await q(
+        "SELECT roster_known, is_external FROM directory_channels WHERE org_id = $1 AND channel_id = $2",
+        [orgId, channelId],
+      );
       return rows.length ? rosterCoversAudience(rows[0]!) : undefined;
     },
 
     async channelMemberIds(channelId) {
-      const known = await q("SELECT roster_known FROM directory_channels WHERE org_id = $1 AND channel_id = $2", [
-        orgId,
-        channelId,
-      ]);
-      if (known[0]?.roster_known !== true) return undefined;
+      const known = await q(
+        "SELECT roster_known, observed_at FROM directory_channels WHERE org_id = $1 AND channel_id = $2",
+        [orgId, channelId],
+      );
+      if (known[0]?.roster_known !== true) return known[0]?.observed_at == null ? undefined : [];
       return rosterPrincipalIds("channel", channelId);
     },
 
@@ -345,7 +347,7 @@ export function createPostgresDirectoryStore(connectionString: string): Director
          ORDER BY roster.principal_id`,
         [orgId, id],
       );
-      if (!rows.length || rows[0]?.roster_known !== true || !rosterCoversAudience(rows[0])) return undefined;
+      if (!rows.length || !rosterCoversAudience(rows[0]!)) return undefined;
       if (rows.some((row) => !row.roster_principal_id || !row.principal_id)) return undefined;
       return rows.map(memberRow);
     },
@@ -363,6 +365,8 @@ export function createPostgresDirectoryStore(connectionString: string): Director
       );
       return rows.map(channelRow);
     },
+
+    memberRecallRooms: createMemberRecallRooms({ pg, orgId }),
 
     async list() {
       const rows = await q(`SELECT ${MEMBER_COLS} FROM directory_members WHERE org_id = $1`, [orgId]);

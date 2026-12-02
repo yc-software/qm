@@ -461,12 +461,16 @@ function withItems<T extends { items: Item[] }>(page: T): T {
 
 const resolvedCredentialApprovals = new Set<string>();
 
-const decidedDuringRunApprovals = new Set<string>();
+const decidedApprovals = new Set<string>();
+
+export function hideDecidedApproval(requestId: string): () => void {
+  decidedApprovals.add(requestId);
+  return () => decidedApprovals.delete(requestId);
+}
 
 export function unresolvedApprovals(approvals: PendingApproval[]): PendingApproval[] {
   const pending = approvals.filter(
-    (approval) =>
-      !resolvedCredentialApprovals.has(approval.requestId) && !decidedDuringRunApprovals.has(approval.requestId),
+    (approval) => !resolvedCredentialApprovals.has(approval.requestId) && !decidedApprovals.has(approval.requestId),
   );
   return pending.length === approvals.length ? approvals : pending;
 }
@@ -1236,7 +1240,7 @@ export async function resolveApproval(decision: ApprovalDecision): Promise<Appro
   if (!submit) return { status: "gone" };
   if (!submit.runId && submit.status === "queued") return { status: "queued" };
   if (!submit.runId) throw new Error("Could not continue after the approval.");
-  if (submit.steered) decidedDuringRunApprovals.add(decision.requestId);
+  if (submit.steered) decidedApprovals.add(decision.requestId);
   return { status: "resumed", runId: submit.runId };
 }
 

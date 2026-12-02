@@ -31,6 +31,8 @@ import { testTenant } from "./support/test-tenant.ts";
 import { mintCapabilityToken } from "../src/auth/capability-token.ts";
 import { createPostgresEnvironmentStore } from "../src/environments/environment-store.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { createPostgresSurfaceCache } from "../src/surface-cache/surface-cache.ts";
+import { previouslyShown } from "../src/memory/recall-delta.ts";
 
 type Row = Record<string, unknown>;
 type Step =
@@ -260,7 +262,8 @@ test("a captionless personal turn keeps the earlier conversation out of automati
 });
 
 test("the same member recalls only the room and company sources in an internal channel turn", async (t) => {
-  const { acme, beta, turn, admin, built, base } = await brainApp(t);
+  const config = testConfig();
+  const { acme, beta, turn, admin, built, base } = await brainApp(t, config);
   acme.facts.set("dm", "Private train ticket");
   beta.facts.set("atlas", "Atlas room milestone");
   beta.facts.set("company", "Company picnic timetable");
@@ -424,6 +427,32 @@ test("the same member recalls only the room and company sources in an internal c
   const screens = (await built.sessions.listLlmRequests(session.id)).filter((rec) => rec.model === "mock-security");
   assert.ok(screens.some((rec) => rec.promptHash === null));
   assert.doesNotMatch(JSON.stringify(screens), /Atlas room milestone/);
+  await t.test("a member's DM recalls the room notebook and messages without its bound brain", async () => {
+    const roomItems = await built.sessions.getItems(session.id);
+    assert.ok(previouslyShown(roomItems).some((row) => row.scope === "channel:C1" && row.id));
+    assert.ok(previouslyShown(roomItems).every((row) => !row.provider));
+    assert.ok(roomItems.every((item) => item.body.roomSources === undefined));
+    const cache = createPostgresSurfaceCache(config.databaseUrl!);
+    try {
+      await cache.ingest([{ container: "C1", ts: "100.1", text: "Atlas message milestone", createdAt: Date.now() }]);
+    } finally {
+      await cache.close();
+    }
+    const before = beta.calls.length;
+    const threadRef = "dm:U1:atlas";
+    const dm = (await turn([{ memory: "milestone" }], { conversation: { kind: "dm", threadRef }, text: "milestone" }))!;
+    for (const output of [dm.environment, dm.texts.join("\n")]) {
+      assert.match(output, /Atlas notebook milestone/);
+      assert.match(output, /Atlas message milestone/);
+      assert.doesNotMatch(output, /Atlas room milestone|Company picnic timetable/);
+    }
+    assert.equal(beta.calls.length, before);
+    const dmItems = await built.sessions.getItems((await built.sessions.getByThread(threadRef))!.id);
+    assert.deepEqual(dmItems.find((item) => item.kind === "UserMessage")?.body.roomSources, ["channel:C1"]);
+    const shown = previouslyShown(dmItems).filter((row) => row.scope === "channel:C1");
+    assert.ok(shown.some((row) => row.id) && shown.some((row) => row.ts === "100.1"));
+    assert.ok(shown.every((row) => !row.provider));
+  });
   await admin("PUT", "/v1/admin/memory-registry/bindings/atlas", {
     brain: "beta",
     scope: "channel:C1",

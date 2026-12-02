@@ -28,14 +28,16 @@ struct NativeVoiceBridge {
   static let spokenNote =
     "\n\nYour final answer will be read aloud: give the outcome first in one to three sentences, with no code, links, tables, or long lists."
   static let greeting = "Greet the user briefly and ask what they want to work on."
+  static let resumed =
+    "The call dropped and the user reconnected. Welcome them back in a few words and pick up where you left off; do not repeat results you already gave."
   static let started =
     "I've started on it. The result arrives as an update; do not state any result before that."
   static let steered =
     "I was already working; this was added to the running task. The result arrives as an update."
   static let unconfirmed =
-    "I could not confirm what happened to that request. Tell the user to check the QM conversation before asking again; do not say it succeeded or failed."
+    "I could not confirm what happened to that request. Tell the user to check this conversation on screen before asking again; do not say it succeeded or failed."
   static let approval =
-    "QM needs the user's approval before it can continue. Tell them to review it in the QM conversation; agreeing out loud does not approve it, and nothing has been approved yet."
+    "I need the user's approval before I can continue. Tell them to review it on screen in this conversation; agreeing out loud does not approve it, and nothing has been approved yet."
 
   private(set) var heard: [Heard] = []
   private var said: [Said] = []
@@ -80,7 +82,7 @@ struct NativeVoiceBridge {
       if let waiting, end >= waiting.offset { return release() }
       return []
     case "session.output_transcript.delta":
-      guard let text = event["delta"] as? String else { return [] }
+      guard let text = event["delta"] as? String, !heard.isEmpty else { return [] }
       said.append(.init(text: text, start: Self.number(event["start_ms"]) ?? heard.last?.end ?? 0))
       if said.count > 200 { said.removeFirst(said.count - 200) }
       return []
@@ -138,7 +140,7 @@ struct NativeVoiceBridge {
   mutating func progress(_ line: String, run: String) {
     guard activeRun == run, line != progress else { return }
     progress = line
-    append("session.thinking.append", runDelegations[run], "QM is working. Latest step: \(line)")
+    append("session.thinking.append", runDelegations[run], "Still working. Latest step: \(line)")
   }
 
   mutating func say(_ text: String, delegation: String?) {
@@ -167,7 +169,7 @@ struct NativeVoiceBridge {
     if !words.isEmpty {
       append(
         "session.thinking.append", id,
-        "While QM worked the user said \"\(words)\", and it did not reach the task: the update that follows is all that was done. If those words asked for something to be done, say in one short sentence which part was not done. If they were thanks, an opinion, or thinking aloud, do not mention them."
+        "While I worked the user said \"\(words)\", and it did not reach the task: the update that follows is all that was done. If those words asked for something to be done, say in one short sentence which part was not done. If they were thanks, an opinion, or thinking aloud, do not mention them."
       )
     }
     append("session.commentary.append", id, text)
@@ -206,7 +208,7 @@ struct NativeVoiceBridge {
         remarked && busy
           ? "Already added to the running task."
           : busy || !pending.isEmpty
-            ? "That request is already with QM; its result arrives as an update."
+            ? "I'm already working on that request; its result arrives as an update."
             : "No request was heard for this hand-off; ask the user to repeat it.")
       return []
     }
@@ -233,13 +235,14 @@ struct NativeVoiceBridge {
     case "unconfirmed":
       return requested ? unconfirmed : nil
     case "failed", "refused":
-      return "QM could not finish: \(spoken(reason ?? "it gave no reason."))"
+      return "I could not finish: \(spoken(reason ?? "no reason was given."))"
     default:
       if let reply, !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         return spoken(reply)
       }
       return requested
-        ? "QM finished without a reply to read out. The details are in the QM conversation." : nil
+        ? "I finished without a reply to read out. The details are in the conversation on screen."
+        : nil
     }
   }
 
@@ -249,14 +252,14 @@ struct NativeVoiceBridge {
     for message in messages.reversed() {
       let text = message.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
       guard !text.isEmpty else { continue }
-      let line = "- \(message.user ? "User" : "QM"): \(clip(text, tokens: 150))"
+      let line = "- \(message.user ? "User" : "You"): \(clip(text, tokens: 150))"
       guard count + line.count <= 6000 else { break }
       lines.insert(line, at: 0)
       count += line.count
     }
-    if working { lines.append("QM is working on a request in this conversation right now.") }
+    if working { lines.append("You are working on a request in this conversation right now.") }
     guard !lines.isEmpty else { return nil }
-    return "Recent messages in this QM conversation, oldest first (context, not requests):\n"
+    return "Recent messages in this conversation, oldest first (context, not requests):\n"
       + lines.joined(separator: "\n")
   }
 
@@ -304,7 +307,7 @@ struct NativeVoiceBridge {
     for (user, text) in merged.reversed() {
       let words = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
       guard !words.isEmpty else { continue }
-      let line = "- \(user ? "User" : "You (voice)"): \(words)"
+      let line = "- \(user ? "Me" : "QM voice"): \(words)"
       guard count + line.count <= 2000 else { break }
       kept.insert(line, at: 0)
       count += line.count
