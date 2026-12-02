@@ -192,7 +192,7 @@ function registeredClients(record: MemoryRegistry, overlayClients?: ReadonlySet<
 function checkClient(brain: RegistryBrain, clients: ReturnType<typeof registeredClients>): void {
   const opposite = brain.preset === SCOPE_PRESET ? clients.personal : clients.scoped;
   if (opposite.has(clientKey(brain.url, brain.auth.clientId)))
-    throw conflict("personal and scope brains must use distinct OAuth clients on the same endpoint");
+    throw conflict("personal and scope brains must use distinct OAuth clients on the same origin");
 }
 
 async function openBrainSecrets(

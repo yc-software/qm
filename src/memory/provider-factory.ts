@@ -36,7 +36,9 @@ function operation(
             !parts.every((p) => Number.isSafeInteger(Number(p)) && Number(p) >= 0 && String(Number(p)) === p) ||
             info.version.localeCompare("0.60.704.0", "en", { numeric: true }) < 0
           )
-            throw new Error("Scope recall requires gbrain 0.60.704.0 or later");
+            throw new Error(
+              `Scope recall requires gbrain 0.60.704.0 or later; server reported ${info ? JSON.stringify([info.name, info.version]) : "no identity"}`,
+            );
         },
       }),
     }),

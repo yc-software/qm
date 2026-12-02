@@ -61,6 +61,7 @@ async function gbrain(t: { after(fn: () => Promise<void>): void }) {
   const failures = new Map<string, CallToolResult | number>();
   const pages: Row[] = [];
   const facts = new Map<string, string>();
+  const access: Row = { member: null, groups: [], audience: null, relaxation: "none" };
   const serverInfo = { name: "gbrain", version: "0.60.704.0" };
   const server = await startMcpTestServer(t, {
     tools: contractListing,
@@ -70,7 +71,10 @@ async function gbrain(t: { after(fn: () => Promise<void>): void }) {
       calls.push({ tool, args, ...(actor ? { actor } : {}) });
       if (tool === "memory_recall") {
         const text = facts.get(String(args.source_id ?? "dm"));
-        return gbrainAnswer({ facts: text ? [{ id: "1", text, arm: "ranked", own_page: false }] : [] });
+        return {
+          ...gbrainAnswer({ facts: text ? [{ id: "1", text, arm: "ranked", own_page: false }] : [] }),
+          _meta: { access },
+        };
       }
       const failure = failures.get(String(args.query ?? tool));
       if (typeof failure === "number") await sleep(failure);
@@ -82,7 +86,7 @@ async function gbrain(t: { after(fn: () => Promise<void>): void }) {
       return gbrainAnswer({ tool, args, results: [PRIYA] });
     },
   });
-  return Object.assign(server, { calls, failures, pages, facts, serverInfo });
+  return Object.assign(server, { calls, failures, pages, facts, serverInfo, access });
 }
 
 async function brainApp(t: { after(fn: () => Promise<void>): void }, config = testConfig()) {
@@ -226,6 +230,11 @@ test("the same member recalls only the room and company sources in an internal c
   const older = await turn([], { conversation: { ...room, threadRef: "before-scope-contract" } });
   assert.doesNotMatch(older!.environment ?? "", /Atlas room milestone|Company picnic timetable/);
   assert.equal(beta.calls.length, 2);
+  beta.serverInfo.version = "0.60.704.0";
+  beta.access.member = "linked-member";
+  const asMember = await turn([], { conversation: { ...room, threadRef: "wrong-client" } });
+  assert.doesNotMatch(asMember!.environment ?? "", /Atlas room milestone|Company picnic timetable/);
+  assert.equal(beta.calls.length, 4);
 });
 
 test("the person's own DM gets each brain's read-only tools through the connector bridge, called as them with the arguments as sent and acting_user pinned to them", async (t) => {

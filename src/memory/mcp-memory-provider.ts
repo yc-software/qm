@@ -28,6 +28,7 @@ import {
 import type { McpMemoryOperationConfig } from "./provider-config.ts";
 import { RECALL_MESSAGE_CHARS } from "./semantic-recall.ts";
 import { flatText } from "../util/text.ts";
+import { isObj } from "../util/objects.ts";
 
 const MAX_PROVENANCE_CHARS = 200;
 
@@ -223,9 +224,32 @@ export function createMcpMemoryProvider(
     if (mcpEnvelope(facts.value).code === "actor_unlinked") return { result: { content: [] }, pages: [] };
     refuseDenied(facts.value, op.tool, { quote: false });
     if (opts.scopeRead) {
+      const access = facts.value._meta?.access;
+      if (!isObj(access))
+        throw new McpCallError("Scope recall is missing its applied access record", { code: "invalid_scope_read" });
+      if (
+        access.member !== null ||
+        access.audience !== null ||
+        access.actor !== undefined ||
+        !Array.isArray(access.groups) ||
+        access.groups.length !== 0 ||
+        access.relaxation !== "none"
+      )
+        throw new McpCallError(
+          "Scope recall reported a member, group, audience, attested identity or relaxed access; check the client's --attest-read scope setting",
+          { code: "invalid_scope_read" },
+        );
       const rows = facts.value.structuredContent?.facts;
-      if (!Array.isArray(rows) || !rows.every((row) => row?.arm === "ranked" && row.own_page === false))
-        throw new McpCallError("Scope recall expected only ranked, non-member facts", { code: "malformed_fact" });
+      if (!Array.isArray(rows))
+        throw new McpCallError(`Scope recall returned facts of type ${typeof rows}, not a list`, {
+          code: "malformed_fact",
+        });
+      const invalid = rows.findIndex((row) => row?.arm !== "ranked" || row.own_page !== false);
+      if (invalid >= 0)
+        throw new McpCallError(
+          `Scope recall fact ${invalid} was not a ranked, non-member fact (ranked=${rows[invalid]?.arm === "ranked"}, own_page=false: ${rows[invalid]?.own_page === false})`,
+          { code: "malformed_fact" },
+        );
     }
     return {
       result: facts.value,
