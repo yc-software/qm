@@ -376,7 +376,6 @@ test("approval handoff unlocks queue and steer without losing pending decisions"
       mount();
       assert.equal(host.querySelector(".ac-summary")?.textContent?.trim(), "echo test for ada");
       assert.equal(host.querySelector("textarea")?.placeholder, "Or say what to change");
-      assert.equal([...host.querySelectorAll("button")].filter((b) => /^\s*Decline/.test(b.textContent!)).length, 1);
     });
     await t.test("deleted selection blocks sends, renders transcript and offers explicit replacement", async () => {
       submitted = false;

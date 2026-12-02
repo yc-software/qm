@@ -221,15 +221,15 @@ function batchCard(approvals: PendingApproval[], o: ApprovalCardOptions): Templa
   const rows = approvals.map((a, i): Row => {
     const call = approvalCall(a);
     const own = batch ? previewOf(batch.differing[i]!) : "";
-    const heading = approvalHeading(a, call);
-    const preview = own || (call ? previewOf(argView(call.args)) : a.command);
     return {
       approval: a,
-      heading,
-      preview: heading.includes(preview) ? "" : preview,
+      heading: approvalHeading(a, call),
+      preview: own || (call ? previewOf(argView(call.args)) : a.command),
       ...(batch || !call ? {} : { tool: call.tool }),
     };
   });
+  if (new Set(rows.map((r) => r.heading)).size === rows.length)
+    for (const r of rows) if (r.heading.includes(r.preview)) r.preview = "";
   const purpose = approvals[0]!.purpose?.trim();
   const common = purpose && rows.every((r) => r.heading === purpose) ? purpose : null;
   return card(
