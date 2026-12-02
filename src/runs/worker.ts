@@ -50,6 +50,8 @@ export const SHUTDOWN_EXIT_MS = SHUTDOWN_RELEASE_MS + SHUTDOWN_HANDBACK_MS + FLU
 
 const CLAIM_FAIL_REPORT_CONSECUTIVE = 20;
 
+const HOP_OFF = { kind: "shutdown" } as const;
+
 export async function processRun(
   deps: ProcessDeps,
   run: Run,
@@ -226,6 +228,7 @@ export interface WorkerDeps extends ProcessDeps {
   recoveryPollMs?: number;
   workerId?: string;
   canClaim?: () => boolean;
+  superseded?: () => boolean;
   admittedWork?: AdmittedWork;
 }
 
@@ -279,6 +282,7 @@ export function createWorker(deps: WorkerDeps): Worker {
   let loopDone: Promise<void> | null = null;
   let claimDone: Promise<void> | null = null;
   const inFlight = new Set<HeldRun & { done: Promise<void> }>();
+  const hoppingOff = (): boolean => stopped || (deps.superseded?.() ?? false);
 
   function begin(run: Run): void {
     const shutdown = new AbortController();
@@ -290,14 +294,19 @@ export function createWorker(deps: WorkerDeps): Worker {
         const work = () =>
           processRun(deps, run, {
             shutdown: shutdown.signal,
-            park: { requested: () => held.parkRequested, now: () => shutdown.abort(PARKED) },
+            park: {
+              requested: () => held.parkRequested || hoppingOff(),
+              now: () => shutdown.abort(hoppingOff() ? HOP_OFF : PARKED),
+            },
           });
         if (deps.admittedWork) await deps.admittedWork.run(work);
         else await work();
       } catch (e) {
         if (!shutdown.signal.aborted) swallow("worker: background run crashed", e);
       } finally {
-        if (shutdown.signal.aborted)
+        if (shutdown.signal.reason === HOP_OFF)
+          console.log(`[worker] hop-off parked worker=${workerId} run=${run.id} thread=${run.sessionId}`);
+        else if (shutdown.signal.aborted)
           console.log(`[worker] shutdown settled worker=${workerId} run=${run.id} thread=${run.sessionId}`);
         inFlight.delete(held);
         if (full) wake?.();
