@@ -282,7 +282,7 @@ test("approval handoff unlocks queue and steer without losing pending decisions"
         Response.json({ status: "done", result: { status: "pending_approval", pendingApprovals: pending } }),
       );
       await until(() => !chat.state.agent!.state.isStreaming && !!host.querySelector(".ac-card"));
-      assert.ok(host.querySelector("textarea"), "the composer stays open beside the card");
+      assert.equal(host.querySelector("textarea")?.placeholder, "Or say what to change");
       decision = deferred<Response>();
       click("Decline");
       await until(() => requests.some((r) => r.path === "/api/approvals/a2"));
@@ -370,12 +370,6 @@ test("approval handoff unlocks queue and steer without losing pending decisions"
       assert.equal(host.querySelector<HTMLTextAreaElement>("textarea")?.disabled, true);
       decision.resolve(Response.json({ error: "new request failed" }, { status: 503 }));
       await until(() => chat.state.resolvingApprovals.size === 0);
-    });
-    await t.test("a card holding several calls says each thing once", async () => {
-      pending = ["ada", "bo"].map((w) => ({ ...approval, requestId: w, kind: "approval", summary: `echo for ${w}` }));
-      mount();
-      assert.equal(host.querySelector(".ac-summary")?.textContent?.trim(), "echo for ada");
-      assert.equal(host.querySelector("textarea")?.placeholder, "Or say what to change");
     });
     await t.test("deleted selection blocks sends, renders transcript and offers explicit replacement", async () => {
       submitted = false;

@@ -555,7 +555,6 @@ export interface PendingApproval {
   reason?: string;
   purpose?: string;
   summary?: string;
-  kind?: "approval";
   matched?: string;
   grantModes?: { session: boolean; always: boolean };
   blocksInput?: boolean;
