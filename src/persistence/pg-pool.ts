@@ -21,6 +21,7 @@ interface PgPoolingConfig {
   sessionMax?: number;
   workers?: number;
   processes?: number;
+  queryTimeouts?: { statementMs: number; idleInTransactionMs: number };
 }
 
 let poolingConfig: PgPoolingConfig = {};
@@ -63,9 +64,16 @@ async function retainPool(connectionString: string, kind: "query" | "session" | 
   const viaPooler = kind === "query" && connectionString === poolingConfig.poolUrl;
   const fixed = { query: poolingConfig.queryMax, session: poolingConfig.sessionMax, migration: 1 }[kind];
   const connection = pgConnectionOptions(connectionString, viaPooler ? poolingConfig.caCert : undefined);
+  const timeouts = kind === "query" && !viaPooler ? poolingConfig.queryTimeouts : undefined;
   const pool = guardedPool(
     new pg.Pool({
       ...connection,
+      ...(timeouts
+        ? {
+            statement_timeout: timeouts.statementMs,
+            idle_in_transaction_session_timeout: timeouts.idleInTransactionMs,
+          }
+        : {}),
       max: fixed ?? unsizedMax[kind],
       connectionTimeoutMillis: connectionTimeoutMs,
       allowExitOnIdle: true,
