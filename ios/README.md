@@ -67,6 +67,10 @@ Inbox supports priorities, grouped items, a shared email filter, source manageme
 
 Native Markdown images use authenticated workspace file requests with an 8 MiB transfer limit and bounded thumbnails. External block images appear as links, and external inline images use placeholders; they do not load automatically. Oversized or unsupported images can still be opened through the existing file preview or an external browser.
 
+## Reply notifications
+
+When a reply lands in a web conversation the person isn't viewing, the server sends an APNs alert to each iPhone they signed in on; tapping it opens that conversation. It follows the same per-person `web_notifications` feature flag as desktop notifications. Set `APNS_KEY_ID`, `APNS_TEAM_ID` and `APNS_PRIVATE_KEY` (the contents of an App Store Connect APNs auth key, `.p8`) on core to send them; without them the server sends no pushes and the app never asks for notification permission. Debug builds register with the APNs sandbox and Release builds with production. Signing out removes the device, and devices Apple reports as unregistered are dropped.
+
 ## Live voice
 
 Browse → Talk to QM opens native SwiftUI controls backed by the WebRTC iOS SDK. Web conversations also offer Talk to QM in their menu, keeping spoken tasks in that conversation. Voice and dictation are available to everyone signed in when the server has `OPENAI_API_KEY`. Never put a provider key in the iOS build settings.
