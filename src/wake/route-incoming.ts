@@ -1,7 +1,8 @@
 import { samePerson } from "../directory/person.ts";
 import type { Run } from "../runs/run-store.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
-import { scopeId, type ScopeId, type TurnOrigin } from "../types.ts";
+import { sharedChatScope } from "../sessions/shared-chat.ts";
+import type { ScopeId, TurnOrigin } from "../types.ts";
 
 export function isHalt(text: string, selfHandle = ""): boolean {
   const trimmed = text.trim();
@@ -99,7 +100,7 @@ export function routeIncoming(message: Incoming, live: LiveTurn | null, prefs: I
     )
   )
     return { kind: "abort" };
-  if (live.kind === "run" && message.scopeId === scopeId("group", live.threadRef) && live.scopeId !== message.scopeId)
+  if (live.kind === "run" && message.scopeId === sharedChatScope(live.threadRef) && live.scopeId !== message.scopeId)
     return { kind: "turn", reason: "other-context" };
   if (live.kind === "descendants") return { kind: "turn", reason: "only-subagents-live" };
   if (!message.text.trim() && !message.hasFiles) return { kind: "drop", reason: "empty" };

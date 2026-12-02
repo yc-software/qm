@@ -1011,7 +1011,7 @@ function chatPageRow(s: CoreSession): TemplateResult {
           >${statusMarks(ind)}<span dir="auto">${groupDmTitle(s)}</span>${backgroundChip(s, ind)}</span
         >
         <span class="list-row-meta">
-          ${unreadDot(s)} ${scopeChip(s.scopeId, s.channelName ?? null)}
+          ${unreadDot(s)} ${s.sharedScopeId ? nothing : scopeChip(s.scopeId, s.channelName ?? null)}
           ${chatSurfaceMark(s, 13, "surface surface-mark")}
           ${readOnly ? html`<span class="ro-lock" ${tip("Read-only")}>${icon(Lock, 12)}</span>` : nothing}
           <span class="list-row-date">${listWhen(activityOf(s))}</span>
@@ -1162,6 +1162,7 @@ function personaRowGlyph(s: CoreSession): TemplateResult | typeof nothing {
 }
 
 function rowContext(s: CoreSession): string | null {
+  if (s.sharedScopeId) return null;
   let label = projectName(s.scopeId) ?? sharedContextLabel(s.scopeId, s.channelName ?? null);
   if (surfaceOf(s) === "chat") label = s.type === "group" ? groupDmText(s.channelName) : channelLabel(s);
   return label && label !== sessionTitle(s) ? label : null;

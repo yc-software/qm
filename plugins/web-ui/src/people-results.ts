@@ -33,3 +33,69 @@ export async function searchInternalPeople(query: string): Promise<DirectoryMatc
   const response = await api<{ matches?: DirectoryMatch[] }>(`/api/directory/resolve?q=${encodeURIComponent(query)}`);
   return (response.matches ?? []).filter((match) => match.type === "internal");
 }
+
+export interface PeopleSearch {
+  readonly matches: DirectoryMatch[];
+  readonly searching: boolean;
+  readonly searched: boolean;
+  type(query: string): void;
+  run(query: string): Promise<void>;
+  clear(): void;
+}
+
+export function peopleSearch(
+  find: (term: string) => Promise<DirectoryMatch[]>,
+  changed: () => void,
+  failed: (error: unknown) => void,
+): PeopleSearch {
+  let seq = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let matches: DirectoryMatch[] = [];
+  let searching = false;
+  let searched = false;
+  const clear = (): void => {
+    clearTimeout(timer);
+    seq++;
+    matches = [];
+    searching = false;
+    searched = false;
+  };
+  const run = async (query: string): Promise<void> => {
+    clear();
+    const mine = seq;
+    const term = query.trim();
+    if (term) {
+      searching = true;
+      const finding = find(term);
+      changed();
+      try {
+        const found = await finding;
+        if (mine !== seq) return;
+        matches = found;
+        searched = true;
+      } catch (error) {
+        if (mine !== seq) return;
+        failed(error);
+      }
+      searching = false;
+    }
+    changed();
+  };
+  return {
+    get matches() {
+      return matches;
+    },
+    get searching() {
+      return searching;
+    },
+    get searched() {
+      return searched;
+    },
+    type(query) {
+      clear();
+      timer = setTimeout(() => void run(query), 200);
+    },
+    run,
+    clear,
+  };
+}

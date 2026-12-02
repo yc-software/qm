@@ -224,7 +224,6 @@ export type CronEditor = Pick<CapabilityClaims, "actorId" | "runId" | "botActor"
 export type SessionViewer = Pick<CapabilityClaims, "actorId" | "botActor"> | CapabilityClaims;
 
 export interface ChatMembers {
-  scopeId: ScopeId;
   members: Array<{ principalId: string; displayName: string; avatarUrl?: string; owner?: true }>;
   canAdd: boolean;
   canRemove: boolean;

@@ -1915,7 +1915,7 @@ export function createChatSurface(
     const parentId = currentSession?.parentSessionId;
     const parent = parentId ? sessionsState.list.find((row) => row.id === parentId) : undefined;
     const title = currentSession?.title?.trim() ?? "";
-    const crumb = scopeCrumb(scope, chatState.threadRef, chatState.contextName);
+    const crumb = scopeCrumb(scope, currentSession?.sharedScopeId, chatState.contextName);
     const forkedFrom =
       chatState.forkSession && chatState.sessionId === chatState.forkSession.id
         ? chatState.forkSession.forkedFrom
@@ -1935,14 +1935,7 @@ export function createChatSurface(
       persona: sessionPersonaChip(currentSession),
       fireAndForget: Boolean(currentSession?.fireAndForget),
       onCrumb: crumb && scope ? () => openProjectPage(scope) : null,
-      members: membersButtonTpl(scope, {
-        sessionId: chatState.sessionId ?? session?.id ?? null,
-        title,
-        left: () => {
-          newChat();
-          void refreshSessions();
-        },
-      }),
+      members: membersButtonTpl(scope, { sessionId: chatState.sessionId ?? session?.id ?? null, title }),
     });
   }
 

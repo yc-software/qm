@@ -7,7 +7,7 @@ import { contextsState, ensureContexts } from "./contexts";
 import { errMessage } from "../../chassis/src/errors";
 import { restoreDialogFocus } from "./dialog-focus";
 import { icon } from "./icons";
-import { peopleResults, searchInternalPeople, type DirectoryMatch } from "./people-results";
+import { peopleResults, peopleSearch, searchInternalPeople, type DirectoryMatch } from "./people-results";
 import { appState } from "./shell-state";
 import { tip } from "./tooltip";
 import { avatarTpl } from "./ui";
@@ -20,7 +20,6 @@ export interface ChatMember {
 }
 
 export interface ChatRoom {
-  scopeId: string | null;
   members: ChatMember[];
   canAdd: boolean;
   canRemove: boolean;
@@ -31,31 +30,30 @@ export interface ChatRoom {
 interface Chat {
   sessionId: string | null;
   title: string;
-  left(): void;
 }
 
 const rosters = new Map<string, ChatRoom>();
 const loading = new Map<string, Promise<ChatRoom | null>>();
 const asked = new Set<string>();
-const listeners = new Set<() => void>();
+const listeners = new Set<(left?: string) => void>();
 let contextsRequested = false;
 
-export function onChatMembersChange(listener: () => void): () => void {
+export function onChatMembersChange(listener: (left?: string) => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
 
-function changed(): void {
-  for (const listener of listeners) listener();
+function changed(left?: string): void {
+  for (const listener of listeners) listener(left);
 }
 
 const path = (sessionId: string, memberId = ""): string =>
   `/api/sessions/${encodeURIComponent(sessionId)}/participants${memberId && `/${encodeURIComponent(memberId)}`}`;
 
 function keep(sessionId: string, chat: ChatRoom | null): ChatRoom | null {
+  const left = !chat && rosters.delete(sessionId);
   if (chat) rosters.set(sessionId, chat);
-  else rosters.delete(sessionId);
-  changed();
+  changed(left ? sessionId : undefined);
   return chat;
 }
 
@@ -111,16 +109,31 @@ export function peopleNames(people: readonly { displayName: string }[]): string 
   return new Intl.ListFormat("en", { type: "conjunction" }).format(people.map((person) => person.displayName));
 }
 
-function whoWillRead(people: readonly { displayName: string }[]): string {
-  return `${peopleNames(people)} will be able to read this whole chat, including its earlier messages.`;
+export function readsWholeChat(who: string): string {
+  return `${who} will be able to read the whole chat, including earlier messages.`;
 }
 
-export function chatScope(session: Pick<CoreSession, "type" | "scopeId" | "threadRef">): string {
-  const beingShared =
-    session.type === "group" &&
-    session.scopeId.startsWith("personal:") &&
-    session.scopeId !== appState.me?.personalScope;
-  return beingShared ? `group:${session.threadRef}` : session.scopeId;
+export function pickedChip(person: ChatMember, busy: boolean, decline: () => void): TemplateResult {
+  return html`<span class="members-chip">
+    ${avatarTpl({ key: person.principalId, name: person.displayName, avatarUrl: person.avatarUrl })}
+    <span dir="auto">${person.displayName}</span>
+    <button
+      class="chip-x"
+      type="button"
+      aria-label=${`Don't add ${person.displayName}`}
+      ${tip("Don't add")}
+      ?disabled=${busy}
+      @click=${decline}
+    >
+      ${icon(X, 12)}
+    </button>
+  </span>`;
+}
+
+export function chatScope(session: Pick<CoreSession, "scopeId" | "sharedScopeId">): string {
+  return session.sharedScopeId && session.scopeId !== appState.me?.personalScope
+    ? session.sharedScopeId
+    : session.scopeId;
 }
 
 export function chatRoom(scopeId: string | null, sessionId: string | null): ChatRoom | null {
@@ -129,9 +142,9 @@ export function chatRoom(scopeId: string | null, sessionId: string | null): Chat
   const context = scopeId ? contextsState.list.find((c) => c.scopeId === scopeId) : undefined;
   if (scopeId && scopeId !== me.personalScope && !context && !contextsRequested && !contextsState.loaded) {
     contextsRequested = true;
-    void ensureContexts().then(changed);
+    void ensureContexts().then(() => changed());
   }
-  const fixed = { scopeId, canAdd: false, canRemove: false, name: context?.name };
+  const fixed = { canAdd: false, canRemove: false, name: context?.name };
   if (context?.project)
     return { ...fixed, members: context.project.members, note: "Everyone here can see and join this project's chats." };
   const self = { principalId: me.user, displayName: me.displayName || me.user };
@@ -178,15 +191,23 @@ function openMembersDialog(scopeId: string | null, chat: Chat): void {
   const me = appState.me?.user;
   let adding = false;
   let query = "";
-  let matches: DirectoryMatch[] = [];
   let picked: DirectoryMatch[] = [];
-  let searching = false;
   let busy = false;
   let error = "";
-  let searchSeq = 0;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  const people = peopleSearch(
+    async (term) => {
+      const found = await searchInternalPeople(term);
+      error = "";
+      return found;
+    },
+    () => draw(),
+    (e) => {
+      reportHandledError("web:people_search", e);
+      error = errMessage(e, "Couldn't search for people.");
+    },
+  );
   const close = () => {
-    clearTimeout(timer);
+    people.clear();
     stopWatching();
     dialog.close();
     dialog.remove();
@@ -199,33 +220,6 @@ function openMembersDialog(scopeId: string | null, chat: Chat): void {
   dialog.addEventListener("click", (event) => {
     if (event.target === dialog) close();
   });
-  const search = async () => {
-    const q = query.trim();
-    const seq = ++searchSeq;
-    if (!q) {
-      matches = [];
-      searching = false;
-      draw();
-      return;
-    }
-    searching = true;
-    draw();
-    try {
-      const found = await searchInternalPeople(q);
-      if (seq !== searchSeq) return;
-      matches = found;
-      error = "";
-    } catch (e) {
-      if (seq !== searchSeq) return;
-      reportHandledError("web:people_search", e);
-      error = errMessage(e, "Couldn't search for people.");
-    } finally {
-      if (seq === searchSeq) {
-        searching = false;
-        draw();
-      }
-    }
-  };
   const change = async (work: () => Promise<ChatRoom | null>, failed: string) => {
     busy = true;
     error = "";
@@ -235,12 +229,8 @@ function openMembersDialog(scopeId: string | null, chat: Chat): void {
       picked = [];
       adding = false;
       query = "";
-      matches = [];
-      searchSeq++;
-      if (!room) {
-        close();
-        return chat.left();
-      }
+      people.clear();
+      if (!room) return;
     } catch (e) {
       reportHandledError("web:chat_members", e);
       error = errMessage(e, failed);
@@ -253,7 +243,7 @@ function openMembersDialog(scopeId: string | null, chat: Chat): void {
     if (!room) return close();
     const sessionId = chat.sessionId;
     const present = new Set([...room.members, ...picked].map((m) => m.principalId));
-    const fresh = matches.filter((m) => !present.has(m.principalId));
+    const fresh = people.matches.filter((m) => !present.has(m.principalId));
     const shared =
       room.members.length > 1 ? "Everyone here can read and reply in this chat." : "Only you can see this chat.";
     const removable = (m: ChatMember) =>
@@ -275,8 +265,7 @@ function openMembersDialog(scopeId: string | null, chat: Chat): void {
                 class="members-add"
                 @submit=${(event: SubmitEvent) => {
                   event.preventDefault();
-                  clearTimeout(timer);
-                  void search();
+                  void people.run(query);
                 }}
               >
                 <div class="project-member-search-row">
@@ -290,47 +279,32 @@ function openMembersDialog(scopeId: string | null, chat: Chat): void {
                     ?disabled=${busy}
                     @input=${(event: Event) => {
                       query = (event.currentTarget as HTMLInputElement).value;
-                      clearTimeout(timer);
-                      timer = setTimeout(() => void search(), 200);
+                      people.type(query);
                     }}
                   />
                 </div>
                 ${peopleResults(fresh, busy, (person) => {
                   picked = [...picked, person];
                   query = "";
-                  matches = [];
-                  searchSeq++;
+                  people.clear();
                   draw();
                   dialog.querySelector<HTMLInputElement>("#members-search")?.focus();
                 })}
-                ${searching ? html`<div class="project-member-status">Searching…</div>` : nothing}
+                ${people.searching ? html`<div class="project-member-status">Searching…</div>` : nothing}
               </form>`
             : nothing
         }
         ${
           picked.length && sessionId
             ? html`<div class="members-picked">
-                  ${picked.map(
-                    (person) =>
-                      html`<span class="members-chip">
-                        ${avatarTpl({ key: person.principalId, name: person.displayName, avatarUrl: person.avatarUrl })}
-                        <span dir="auto">${person.displayName}</span>
-                        <button
-                          class="chip-x"
-                          type="button"
-                          aria-label=${`Don't add ${person.displayName}`}
-                          ?disabled=${busy}
-                          @click=${() => {
-                            picked = picked.filter((p) => p.principalId !== person.principalId);
-                            draw();
-                          }}
-                        >
-                          ${icon(X, 12)}
-                        </button>
-                      </span>`,
+                  ${picked.map((person) =>
+                    pickedChip(person, busy, () => {
+                      picked = picked.filter((p) => p.principalId !== person.principalId);
+                      draw();
+                    }),
                   )}
                 </div>
-                <p class="members-sub">${whoWillRead(picked)}</p>
+                <p class="members-sub">${readsWholeChat(peopleNames(picked))}</p>
                 <div class="project-dialog-actions">
                   <button
                     class="btn primary"
@@ -394,7 +368,7 @@ function openMembersDialog(scopeId: string | null, chat: Chat): void {
       dialog,
     );
   };
-  const stopWatching = onChatMembersChange(draw);
+  const stopWatching = onChatMembersChange(() => draw());
   draw();
   dialog.showModal();
   if (chat.sessionId) void loadChatMembers(chat.sessionId);

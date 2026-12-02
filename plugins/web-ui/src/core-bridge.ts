@@ -166,6 +166,7 @@ export interface CoreSession {
   awaitingInput?: boolean;
   lastTurnFailed?: boolean;
   canContinue?: boolean;
+  sharedScopeId?: string;
   backgroundJobs?: number;
   watches?: number;
   crons?: number;

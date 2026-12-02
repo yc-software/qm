@@ -66,7 +66,7 @@ import {
 } from "./sessions";
 import { conversationBackground, rowIndicators, type RowIndicators } from "./session-list";
 import { onPaneHeaderExtrasChange, paneHeaderExtra, paneHeaderExtraKey } from "./pane-header-extras";
-import { membersButtonTpl, onChatMembersChange } from "./members";
+import { chatScope, membersButtonTpl, onChatMembersChange } from "./members";
 import {
   fetchTranscript,
   fetchUiState,
@@ -818,7 +818,8 @@ function computeHeaderSignature(): string {
 }
 
 onPaneHeaderExtrasChange(() => notifyPanesChanged());
-onChatMembersChange(() => {
+onChatMembersChange((left) => {
+  if (left) closePanels(dockApi?.panels.filter((panel) => panelParams(panel).sessionId === left) ?? []);
   for (const actions of groupActions) actions.draw();
 });
 
@@ -873,13 +874,14 @@ function paneKindBadge(panel: IDockviewPanel): number {
 }
 
 function paneScopeId(panel: IDockviewPanel): string | null {
-  return paneSession(panel)?.scopeId || panelParams(panel).scopeId || null;
+  const session = paneSession(panel);
+  return (session && chatScope(session)) || panelParams(panel).scopeId || null;
 }
 
 function paneCrumb(panel: IDockviewPanel): string | null {
   const scope = paneScopeId(panel);
   const context = contextsState.list.find((c) => c.scopeId === scope);
-  return scopeCrumb(scope, paneSession(panel)?.threadRef ?? panelParams(panel).threadRef, context?.name ?? null);
+  return scopeCrumb(scope, paneSession(panel)?.sharedScopeId, context?.name ?? null);
 }
 
 function paneIsWorking(panel: IDockviewPanel): boolean {
@@ -1496,8 +1498,8 @@ class GroupActions implements IHeaderActionsRenderer {
               <button
                 class="icon-btn subtle split-tools-btn ${this.menuOpen ? "active" : ""}"
                 type="button"
-                ${tip("Pane layout and tools")}
-                aria-label="Pane layout and tools"
+                ${tip("Pane layout")}
+                aria-label="Pane layout"
                 aria-haspopup="menu"
                 aria-expanded=${this.menuOpen ? "true" : "false"}
                 @click=${() => {
@@ -1513,14 +1515,7 @@ class GroupActions implements IHeaderActionsRenderer {
       }
       ${
         panel && !paneKindEntry(panelParams(panel)) && !paneHeaderExtraKey(sessionId ?? undefined)
-          ? membersButtonTpl(scope, {
-              sessionId: sessionId ?? null,
-              title: paneSession(panel)?.title?.trim() ?? "",
-              left: () => {
-                closePanels([panel]);
-                void refreshSessions();
-              },
-            })
+          ? membersButtonTpl(scope, { sessionId: sessionId ?? null, title: paneSession(panel)?.title?.trim() ?? "" })
           : nothing
       }
       ${sessionId ? sessionActions(sessionId, panel!.id, "split-group-session-action") : nothing}

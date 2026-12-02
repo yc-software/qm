@@ -65,6 +65,7 @@ export interface ProjectStore {
   membership(groupRef: string, principalId: string): Promise<boolean | undefined>;
   membersMany(groupRefs: readonly string[]): Promise<Map<string, string[]>>;
   members(groupRef: string): Promise<string[] | undefined>;
+  roster(groupRef: string): Promise<{ members: string[]; version: string } | undefined>;
   version(groupRef: string): Promise<string | undefined>;
   withVersion<T>(groupRef: string, version: string | undefined, fn: () => Promise<T>): Promise<T | undefined>;
   name(groupRef: string): Promise<string | undefined>;
@@ -416,6 +417,10 @@ export function createProjectStore(
       const project = await projectForGroup(groupRef);
       if (!project) return undefined;
       return activeMemberIds(project);
+    },
+    async roster(groupRef) {
+      const project = await projectForGroup(groupRef);
+      return project && { members: activeMemberIds(project), version: String(project.updatedAt) };
     },
     async version(groupRef) {
       const project = await projectForGroup(groupRef);

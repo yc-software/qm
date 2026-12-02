@@ -94,7 +94,7 @@ test("a colleague picked with @ is added to the chat when the message is sent", 
       assert.equal(input().value, "@Josh Smith ");
       assert.equal(
         strip()!.trim(),
-        "Sending adds JS Josh Smith to this chat. They'll be able to read all of it, including earlier messages.",
+        "Sending adds JS Josh Smith to this chat. They will be able to read the whole chat, including earlier messages.",
       );
       document.querySelector<HTMLButtonElement>('.mention-add [aria-label="Don\'t add Josh Smith"]')!.click();
       await settle(() => !strip());

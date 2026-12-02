@@ -1,3 +1,4 @@
+import { reportHandledError } from "./browser-errors";
 import { previewFile } from "./file-open.ts";
 import { peopleResults, searchInternalPeople, type DirectoryMatch } from "./people-results";
 import { html, nothing, render, type TemplateResult } from "lit";
@@ -235,7 +236,10 @@ export function ensureContexts(force = false): Promise<CoreContext[]> {
     if (contextsInFlight === pending) contextsInFlight = null;
     return contextsState.list;
   };
-  const pending: Promise<CoreContext[]> = fetchContexts().then(settle, settle);
+  const pending: Promise<CoreContext[]> = fetchContexts().then(settle, (error: unknown) => {
+    reportHandledError("web:contexts", error);
+    return settle();
+  });
   contextsInFlight = pending;
   return pending;
 }
@@ -274,10 +278,10 @@ export function scopeTitle(scopeId: string | null, fallbackName?: string | null)
 
 export function scopeCrumb(
   scopeId: string | null,
-  threadRef: string | null | undefined,
+  sharedScopeId: string | undefined,
   fallbackName?: string | null,
 ): string | null {
-  if (!scopeId || scopeId.startsWith("personal:") || scopeId === `group:${threadRef}`) return null;
+  if (!scopeId || scopeId.startsWith("personal:") || scopeId === sharedScopeId) return null;
   return scopeTitle(scopeId, fallbackName);
 }
 

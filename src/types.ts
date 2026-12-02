@@ -183,6 +183,7 @@ export interface Session {
   awaitingInput?: boolean;
   lastTurnFailed?: boolean;
   canContinue?: boolean;
+  sharedScopeId?: ScopeId;
   backgroundJobs?: number;
   watches?: number;
   crons?: number;

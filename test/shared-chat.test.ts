@@ -94,7 +94,10 @@ test("a colleague added while the agent replies reads at once and their message 
       "ok",
     );
     assert.equal(sharedChatState(await current()), "pending");
-    assert.equal((await current()).scopeId, personalScope("owner"));
+    assert.deepEqual(
+      [(await current()).scopeId, (await current()).sharedScopeId],
+      [personalScope("owner"), sharedChatScope(threadRef)],
+    );
     const view = await built.app.getSessionForViewer(session.id, { actorId: "member" });
     assert.match(JSON.stringify(view?.items), /a long private question/);
 
@@ -103,10 +106,11 @@ test("a colleague added while the agent replies reads at once and their message 
     const queued = await say("member", shared, "can I jump in?", true);
     assert.deepEqual([queued.status, queued.steered], ["queued", undefined]);
     assert.notEqual(queued.runId, (await built.runs.activeForThread(threadRef))?.id);
+    const next = await say("member", shared, "and one more thing", true);
 
     resume();
     assert.equal((await replying).status, "ok");
-    assert.equal((await built.runs.waitFor(queued.runId!)).result?.status, "ok");
+    for (const run of [queued, next]) assert.equal((await built.runs.waitFor(run.runId!)).result?.status, "ok");
     assert.equal((await current()).scopeId, sharedChatScope(threadRef));
   } finally {
     resume();

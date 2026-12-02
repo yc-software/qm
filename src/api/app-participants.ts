@@ -1,5 +1,4 @@
 import { freshWebThread, ownsWebThread, samePerson } from "../directory/person.ts";
-import { treeSessions } from "../sessions/session-syscalls.ts";
 import { isWebThread } from "../sessions/session-store.ts";
 import { sharedChatState } from "../sessions/shared-chat.ts";
 import { personalScope, type Session } from "../types.ts";
@@ -24,7 +23,6 @@ export function createParticipantMethods(
     const manages = shareable(session, principalId) && (await h.mayWriteSession(principalId, session));
     const started = (id: string) => ownsWebThread(session.threadRef, id);
     return {
-      scopeId: session.scopeId,
       members: ids
         .map((id) => ({ ...viewOf(id), ...(started(id) ? { owner: true as const } : {}) }))
         .sort(
@@ -52,7 +50,7 @@ export function createParticipantMethods(
 
   const chatSessions = async (session: Session): Promise<string[]> =>
     sharedChatState(session) === "open"
-      ? (await treeSessions(deps.sessions, session)).map((member) => member.id)
+      ? [session.id, ...(await deps.sessions.descendantsOf([session.id])).map((descendant) => descendant.id)]
       : [session.id];
 
   return {

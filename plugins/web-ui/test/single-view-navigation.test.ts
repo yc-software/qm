@@ -143,13 +143,12 @@ test("only multiview headers render pane controls", async () => {
   };
   assert.equal(hoverTitle(), false, "single-pane titles do not repeat the title as a tooltip");
   assert.deepEqual(
-    labels().filter((label) => ["Pane layout and tools", "Expand pane", "Close pane"].includes(label!)),
+    labels().filter((label) => ["Pane layout", "Expand pane", "Close pane"].includes(label!)),
     [],
   );
   await canvas(session("first"), session("second"));
   assert.equal(hoverTitle(), false, "split titles suppress their tooltip");
-  for (const label of ["Pane layout and tools", "Expand pane", "Close pane"])
-    assert.ok(labels().includes(label), label);
+  for (const label of ["Pane layout", "Expand pane", "Close pane"]) assert.ok(labels().includes(label), label);
   document.querySelector<HTMLButtonElement>(".split-tools-btn")!.click();
   assert.ok(document.querySelector('.split-pane-actions [role="menu"]'));
   await closePane(1);

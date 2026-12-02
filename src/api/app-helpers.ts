@@ -71,7 +71,7 @@ import {
   type ReachDirectory,
 } from "../reach/reach.ts";
 import { createSurfaceContextPuller } from "./surface-context-puller.ts";
-import { sharedChatState } from "../sessions/shared-chat.ts";
+import { sharedChatScope, sharedChatState } from "../sessions/shared-chat.ts";
 import { authorPublishesSkill } from "./artifact-share.ts";
 import { projectGroupRef, projectIdFromGroupRef, projectScopeId, type Project } from "../projects/project-store.ts";
 
@@ -747,20 +747,14 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   ): Promise<boolean> {
     const actor = deps.identity.classify(principalId);
     if (!deps.identity.isInternal(actor)) return false;
-    const { kind, ref } = parseScopeId(session.scopeId);
-    if (kind === "personal")
-      return (
-        session.scopeId === scopeId("personal", actor.id) ||
-        (sharedChatState(session) === "pending" && mayUseSharedScope("group", session.threadRef, actor))
-      );
+    if (session.scopeId === scopeId("personal", actor.id)) return true;
+    const scope = sharedChatState(session) === "pending" ? sharedChatScope(session.threadRef) : session.scopeId;
+    const { kind, ref } = parseScopeId(scope);
     if (kind !== "channel" && kind !== "group") return false;
     const subagent = isSubagentThreadRef(session.threadRef);
-    const key = subagent ? `subagent ${session.scopeId}` : session.scopeId;
+    const key = subagent ? `subagent ${scope}` : scope;
     if (!sharedAccess.has(key))
-      sharedAccess.set(
-        key,
-        subagent ? principalCanWriteScope(actor.id, session.scopeId) : mayUseSharedScope(kind, ref, actor),
-      );
+      sharedAccess.set(key, subagent ? principalCanWriteScope(actor.id, scope) : mayUseSharedScope(kind, ref, actor));
     return sharedAccess.get(key)!;
   }
 
