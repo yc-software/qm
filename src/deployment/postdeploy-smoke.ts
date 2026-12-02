@@ -132,14 +132,13 @@ export async function checkLiveSession(
   if (!portalIdentitySecret) throw new Error("live session smoke requires PORTAL_IDENTITY_SECRET");
   const principalId = firstAdminPrincipal(config.adminGrants);
   const root = trimTrailingSlashes(baseUrl);
-  const request = async (
+  const send = async (
     method: "GET" | "POST",
     path: string,
-    body?: unknown,
-    admin = false,
+    raw: string,
+    admin: boolean,
     signal?: AbortSignal,
-  ): Promise<unknown> => {
-    const raw = body === undefined ? "" : JSON.stringify(body);
+  ): Promise<Response> => {
     const headers = await stagingApiHeaders(
       principalId,
       sourceSecret,
@@ -149,12 +148,21 @@ export async function checkLiveSession(
       raw,
       admin ? { "x-admin-actor": `${principalId}@${orgId}` } : {},
     );
-    const response = await fetchImpl(`${root}${path}`, {
+    return fetchImpl(`${root}${path}`, {
       method,
       headers: { ...headers, ...(raw ? { "content-type": "application/json" } : {}) },
       ...(raw ? { body: raw } : {}),
       ...(signal ? { signal } : {}),
     });
+  };
+  const request = async (
+    method: "GET" | "POST",
+    path: string,
+    body?: unknown,
+    admin = false,
+    signal?: AbortSignal,
+  ): Promise<unknown> => {
+    const response = await send(method, path, body === undefined ? "" : JSON.stringify(body), admin, signal);
     const text = await response.text();
     if (!response.ok)
       throw new Error(`live session ${method} ${path} returned ${response.status}: ${text.slice(0, 500)}`);
@@ -170,6 +178,21 @@ export async function checkLiveSession(
   const threadRef = `web:${principalId}:deployment-canary-${nonce}`;
   let turn: { status?: string; sessionId?: string; reply?: string } | undefined;
   let failure: unknown;
+  const stream = new AbortController();
+  const streamed = (async () => {
+    const response = await send("GET", "/v1/web/events", "", false, stream.signal);
+    if (!response.ok || !response.body) throw new Error(`live session event stream returned ${response.status}`);
+    const decoder = new TextDecoder();
+    let buffered = "";
+    for await (const chunk of response.body) {
+      buffered += decoder.decode(chunk, { stream: true });
+      const frames = buffered.split("\n\n");
+      buffered = frames.pop() ?? "";
+      if (frames.some((frame) => frame.startsWith("event: session_state\n") && frame.includes(nonce))) return;
+    }
+    throw new Error("live session event stream closed before streaming the canary turn");
+  })();
+  streamed.catch(() => {});
   try {
     turn = (await request("POST", "/v1/turns", {
       surface: "web",
@@ -206,12 +229,23 @@ export async function checkLiveSession(
       throw new Error("live session has no persisted assistant turn");
     }
 
+    await Promise.race([
+      streamed,
+      new Promise((_, reject) => {
+        const expire = (): void => reject(new Error("live session event stream never streamed the canary turn"));
+        if (titleSignal.aborted) expire();
+        else titleSignal.addEventListener("abort", expire, { once: true });
+      }),
+    ]);
+
     const errorsPath = `/v1/admin/errors?scope=${encodeURIComponent(`personal:${principalId}`)}&sessionId=${encodeURIComponent(turn.sessionId)}`;
     const logged = (await request("GET", errorsPath, undefined, true)) as { errors?: unknown[] };
     if (!Array.isArray(logged.errors)) throw new Error("live session error log response has no errors array");
     if (logged.errors.length) throw new Error(`live session recorded ${logged.errors.length} error event(s)`);
   } catch (error) {
     failure = error;
+  } finally {
+    stream.abort();
   }
   let sessionId = turn?.sessionId;
   if (!sessionId) {
@@ -327,13 +361,24 @@ async function runPostdeploySmoke(config: PostdeployConfig): Promise<void> {
   console.log("deployed staging database, API, services, public route, and Slack smoke passed");
 }
 
+export const CANDIDATE_HEADER = "x-qm-candidate";
+
+export async function checkSignIn(publicWebUrl: string | undefined, fetchImpl: FetchLike = fetch): Promise<void> {
+  if (!publicWebUrl) throw new Error("live session smoke requires PUBLIC_WEB_URL");
+  const url = new URL("/auth/login", publicWebUrl).toString();
+  const response = await fetchImpl(url, { redirect: "manual", headers: { [CANDIDATE_HEADER]: "1" } });
+  if (response.status !== 302 || !response.headers.get("location"))
+    throw new Error(`sign-in ${url} returned ${response.status} without a redirect`);
+}
+
 export async function runSessionSmoke(config: PostdeployConfig, baseUrl: string): Promise<void> {
-  await checkLiveSession(config, baseUrl, (input, init) => {
-    const timeout = AbortSignal.timeout(
-      init?.method === "POST" && new URL(String(input)).pathname === "/v1/turns" ? 300_000 : 30_000,
-    );
+  const bounded = (input: string | URL | Request, init?: RequestInit) => {
+    const path = new URL(String(input)).pathname;
+    const timeout = AbortSignal.timeout(path === "/v1/turns" || path === "/v1/web/events" ? 300_000 : 30_000);
     return fetch(input, { ...init, signal: init?.signal ? AbortSignal.any([timeout, init.signal]) : timeout });
-  });
+  };
+  await checkSignIn(config.publicWebUrl, bounded);
+  await checkLiveSession(config, baseUrl, bounded);
   if (config.databaseUrl) await checkDatabase(config);
 }
 

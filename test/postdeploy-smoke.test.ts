@@ -1,8 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  CANDIDATE_HEADER,
   checkDeployedHealth,
   checkLiveSession,
+  checkSignIn,
   checkSlackCredentials,
   deployedHealthUrls,
   firstAdminPrincipal,
@@ -11,6 +13,20 @@ import {
   stagingApiHeaders,
 } from "../src/deployment/postdeploy-smoke.ts";
 import { PORTAL_IDENTITY_HEADER, verifyPortalIdentity } from "../src/auth/portal-identity.ts";
+
+type Fetch = NonNullable<Parameters<typeof checkLiveSession>[2]>;
+
+function streaming(fetchImpl: Fetch): Fetch {
+  let announce: (threadRef: string) => void = () => {};
+  const announced = new Promise<string>((resolve) => (announce = resolve));
+  return async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    if (path === "/v1/web/events")
+      return new Response(`event: session_state\ndata: ${JSON.stringify({ threadRef: await announced })}\n\n`);
+    if (path === "/v1/turns") announce(JSON.parse(String(init?.body)).conversation.threadRef);
+    return fetchImpl(input, init);
+  };
+}
 
 test("deployed database smoke rejects the parallel exception-handler failure class", () => {
   assert.match(PARALLEL_EXCEPTION_QUERY, /p\.proparallel = 's'/);
@@ -92,24 +108,28 @@ test("live session smoke proves a model turn, persistence, title, error log, and
     portalIdentitySecret: "portal-secret",
     signingSecret: "source-secret",
   };
-  await checkLiveSession(config, "http://core.internal:8080", async (input, init) => {
-    const url = new URL(String(input));
-    const method = init?.method ?? "GET";
-    calls.push({
-      method,
-      path: `${url.pathname}${url.search}`,
-      body: String(init?.body ?? ""),
-      portalIdentity: new Headers(init?.headers).get(PORTAL_IDENTITY_HEADER),
-    });
-    if (url.pathname === "/v1/turns")
-      return Response.json({ status: "ok", sessionId: "sess-1", reply: "QM deployment canary passed." });
-    if (url.pathname === "/v1/admin/errors") return Response.json({ errors: [] });
-    if (method === "POST") return Response.json({ session: { id: "sess-1", archived: true } });
-    return Response.json({
-      session: { id: "sess-1", title: "Deployment canary" },
-      items: [{ kind: "UserMessage" }, { kind: "AgentMessage", variant: null }],
-    });
-  });
+  await checkLiveSession(
+    config,
+    "http://core.internal:8080",
+    streaming(async (input, init) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? "GET";
+      calls.push({
+        method,
+        path: `${url.pathname}${url.search}`,
+        body: String(init?.body ?? ""),
+        portalIdentity: new Headers(init?.headers).get(PORTAL_IDENTITY_HEADER),
+      });
+      if (url.pathname === "/v1/turns")
+        return Response.json({ status: "ok", sessionId: "sess-1", reply: "QM deployment canary passed." });
+      if (url.pathname === "/v1/admin/errors") return Response.json({ errors: [] });
+      if (method === "POST") return Response.json({ session: { id: "sess-1", archived: true } });
+      return Response.json({
+        session: { id: "sess-1", title: "Deployment canary" },
+        items: [{ kind: "UserMessage" }, { kind: "AgentMessage", variant: null }],
+      });
+    }),
+  );
   assert.deepEqual(
     calls.map(({ method, path }) => [method, path]),
     [
@@ -133,7 +153,7 @@ test("live session smoke proves a model turn, persistence, title, error log, and
     checkLiveSession(
       config,
       "http://core.internal:8080",
-      async (input, init) => {
+      streaming(async (input, init) => {
         const path = new URL(String(input)).pathname;
         if (path === "/v1/turns")
           return Response.json({ status: "ok", sessionId: "sess-2", reply: "QM deployment canary passed." });
@@ -142,7 +162,7 @@ test("live session smoke proves a model turn, persistence, title, error log, and
           session: { id: "sess-2" },
           items: [{ kind: "UserMessage" }, { kind: "AgentMessage", variant: null }],
         });
-      },
+      }),
       {
         now: () => titleWait,
         sleep: async (ms) => {
@@ -156,29 +176,37 @@ test("live session smoke proves a model turn, persistence, title, error log, and
   assert.equal(titleWait, 60_000);
 
   await assert.rejects(
-    checkLiveSession(config, "http://core.internal:8080", async (input) => {
-      const path = new URL(String(input)).pathname;
-      if (path === "/v1/turns") return Response.json({ status: "ok", sessionId: "sess-3", reply: "Looks good" });
-      return Response.json({ session: { id: "sess-3", archived: true } });
-    }),
+    checkLiveSession(
+      config,
+      "http://core.internal:8080",
+      streaming(async (input) => {
+        const path = new URL(String(input)).pathname;
+        if (path === "/v1/turns") return Response.json({ status: "ok", sessionId: "sess-3", reply: "Looks good" });
+        return Response.json({ session: { id: "sess-3", archived: true } });
+      }),
+    ),
     /unexpected model reply/,
   );
 
   let failedThreadRef = "";
   let archivedFailedRequest = false;
   await assert.rejects(
-    checkLiveSession(config, "http://core.internal:8080", async (input, init) => {
-      const url = new URL(String(input));
-      if (url.pathname === "/v1/turns") {
-        failedThreadRef = JSON.parse(String(init?.body)).conversation.threadRef as string;
-        return new Response("model failed", { status: 500 });
-      }
-      if (url.pathname === "/v1/admin/sessions") {
-        return Response.json({ sessions: [{ id: "sess-500", threadRef: failedThreadRef }] });
-      }
-      if (url.pathname === "/v1/sessions/sess-500" && init?.method === "POST") archivedFailedRequest = true;
-      return Response.json({ session: { id: "sess-500", archived: true } });
-    }),
+    checkLiveSession(
+      config,
+      "http://core.internal:8080",
+      streaming(async (input, init) => {
+        const url = new URL(String(input));
+        if (url.pathname === "/v1/turns") {
+          failedThreadRef = JSON.parse(String(init?.body)).conversation.threadRef as string;
+          return new Response("model failed", { status: 500 });
+        }
+        if (url.pathname === "/v1/admin/sessions") {
+          return Response.json({ sessions: [{ id: "sess-500", threadRef: failedThreadRef }] });
+        }
+        if (url.pathname === "/v1/sessions/sess-500" && init?.method === "POST") archivedFailedRequest = true;
+        return Response.json({ session: { id: "sess-500", archived: true } });
+      }),
+    ),
     /returned 500/,
   );
   assert.equal(archivedFailedRequest, true);
@@ -197,7 +225,7 @@ test("live session smoke waits for a background worker title before checking err
       signingSecret: "source-secret",
     },
     "http://core.internal:8080",
-    async (input, init) => {
+    streaming(async (input, init) => {
       const path = new URL(String(input)).pathname;
       if (path === "/v1/turns")
         return Response.json({ status: "ok", sessionId: "delayed-title", reply: "QM deployment canary passed." });
@@ -217,7 +245,7 @@ test("live session smoke waits for a background worker title before checking err
         session: { id: "delayed-title", ...(reads >= 3 ? { title: "Verify deployment canary" } : {}) },
         items: [{ kind: "UserMessage" }, { kind: "AgentMessage", variant: null }],
       });
-    },
+    }),
     {
       now: () => elapsed,
       sleep: async (ms) => {
@@ -241,7 +269,7 @@ test("live session smoke aborts a hung first title read and still archives", asy
         signingSecret: "source-secret",
       },
       "http://core.internal:8080",
-      async (input, init) => {
+      streaming(async (input, init) => {
         const path = new URL(String(input)).pathname;
         if (path === "/v1/turns") {
           assert.equal(init?.signal, undefined);
@@ -258,7 +286,7 @@ test("live session smoke aborts a hung first title read and still archives", asy
           controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
           queueMicrotask(() => controller.abort(new DOMException("Title deadline", "TimeoutError")));
         });
-      },
+      }),
       {
         now: Date.now,
         sleep: async () => {
@@ -287,7 +315,7 @@ test("live session smoke rejects a title returned after the deadline", async () 
         signingSecret: "source-secret",
       },
       "http://core.internal:8080",
-      async (input, init) => {
+      streaming(async (input, init) => {
         const path = new URL(String(input)).pathname;
         if (path === "/v1/turns")
           return Response.json({ status: "ok", sessionId: "late-title", reply: "QM deployment canary passed." });
@@ -301,7 +329,7 @@ test("live session smoke rejects a title returned after the deadline", async () 
           session: { title: "Late title" },
           items: [{ kind: "UserMessage" }, { kind: "AgentMessage", variant: null }],
         });
-      },
+      }),
       {
         now: () => elapsed,
         sleep: async () => {
@@ -312,4 +340,47 @@ test("live session smoke rejects a title returned after the deadline", async () 
     /generated title/,
   );
   assert.equal(archived, true);
+});
+
+test("live session smoke fails when the event stream never carries the canary turn", async () => {
+  const title = new AbortController();
+  let archived = false;
+  await assert.rejects(
+    checkLiveSession(
+      {
+        adminGrants: "josh@example.com:org_admin",
+        orgId: "acme",
+        portalIdentitySecret: "portal-secret",
+        signingSecret: "source-secret",
+      },
+      "http://core.internal:8080",
+      async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        if (path === "/v1/web/events") return new Response("event: session_state\ndata: {}\n\n: open\n\n");
+        if (path === "/v1/turns")
+          return Response.json({ status: "ok", sessionId: "quiet", reply: "QM deployment canary passed." });
+        if (init?.method === "POST") archived = true;
+        return Response.json({
+          session: { title: "Quiet stream" },
+          items: [{ kind: "UserMessage" }, { kind: "AgentMessage", variant: null }],
+        });
+      },
+      { now: Date.now, sleep: async () => {}, timeout: () => title.signal },
+    ),
+    /event stream closed before streaming the canary turn/,
+  );
+  assert.equal(archived, true);
+});
+
+test("sign-in smoke reaches the candidate's portal through its test route", async () => {
+  const requests: Array<[string, string | null]> = [];
+  await checkSignIn("https://qm.example.com", async (input, init) => {
+    requests.push([String(input), new Headers(init?.headers).get(CANDIDATE_HEADER)]);
+    return new Response(null, { status: 302, headers: { location: "https://idp.example.com/authorize" } });
+  });
+  assert.deepEqual(requests, [["https://qm.example.com/auth/login", "1"]]);
+  await assert.rejects(
+    checkSignIn("https://qm.example.com", async () => new Response("down", { status: 503 })),
+    /returned 503 without a redirect/,
+  );
 });
