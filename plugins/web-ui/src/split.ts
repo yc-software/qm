@@ -1509,7 +1509,22 @@ class GroupActions implements IHeaderActionsRenderer {
               ${menu}
             </span>`
       }
-      ${panel && !paneKindEntry(panelParams(panel)) ? membersButtonTpl(scope, { sessionId: sessionId ?? null, title: paneSession(panel)?.title?.trim() ?? "" }, () => this.draw()) : nothing}
+      ${
+        panel && !paneKindEntry(panelParams(panel))
+          ? membersButtonTpl(
+              scope,
+              {
+                sessionId: sessionId ?? null,
+                title: paneSession(panel)?.title?.trim() ?? "",
+                left: () => {
+                  closePanels([panel]);
+                  void refreshSessions();
+                },
+              },
+              () => this.draw(),
+            )
+          : nothing
+      }
       ${sessionId ? sessionActions(sessionId, panel!.id, "split-group-session-action") : nothing}
       ${single ? nothing : buttons.map(headerButton)}${tabMenuTpl}`,
       this.element,

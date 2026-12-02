@@ -30,6 +30,7 @@ export interface ChatRoom {
 interface Chat {
   sessionId: string | null;
   title: string;
+  left(): void;
 }
 
 const rosters = new Map<string, ChatRoom>();
@@ -206,9 +207,7 @@ function openMembersDialog(scopeId: string | null, chat: Chat, redraw: () => voi
       searchSeq++;
       if (!room) {
         close();
-        const { refreshSessions, startNewChat } = await import("./sessions");
-        startNewChat();
-        return void refreshSessions();
+        return chat.left();
       }
     } catch (e) {
       error = errMessage(e, failed);

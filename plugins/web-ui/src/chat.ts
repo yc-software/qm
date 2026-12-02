@@ -1938,8 +1938,17 @@ export function createChatSurface(
       persona: sessionPersonaChip(currentSession),
       fireAndForget: Boolean(currentSession?.fireAndForget),
       onCrumb: crumb && scope ? () => openProjectPage(scope) : null,
-      members: membersButtonTpl(scope, { sessionId: chatState.sessionId ?? session?.id ?? null, title }, () =>
-        drawActiveChat(),
+      members: membersButtonTpl(
+        scope,
+        {
+          sessionId: chatState.sessionId ?? session?.id ?? null,
+          title,
+          left: () => {
+            newChat();
+            void refreshSessions();
+          },
+        },
+        () => drawActiveChat(),
       ),
     });
   }
