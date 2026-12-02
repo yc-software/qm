@@ -34,6 +34,7 @@ import {
 } from "./lib.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
 import type { Delivery } from "../types.ts";
+import type { SurfaceAccount } from "../surfaces/contract.ts";
 import { liveRunHoldsDelivery, runDeliveryId, type TurnFlow } from "../surfaces/turn-flow.ts";
 import { cleanAgentReplyForSlack, stripSlackDirectives } from "./messaging.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
@@ -81,6 +82,15 @@ function swallowUnlessRateLimited(label: string): (err: unknown) => undefined {
   };
 }
 
+export function accountOwner<A extends { teamId: string }>(
+  accounts: ReadonlyMap<string, A>,
+  id: string,
+  teamId?: string,
+): A | undefined {
+  const owner = accounts.get(id);
+  return owner && (!teamId || owner.teamId === teamId) ? owner : undefined;
+}
+
 export function createSlackDeliverer(deps: {
   clientForAccount?: (accountId: string, teamId?: string) => any;
   inFlightRunsForAccount?: (accountId: string) => Pick<TurnFlow["inFlightRuns"], "has"> | undefined;
@@ -91,7 +101,7 @@ export function createSlackDeliverer(deps: {
   flow: TurnFlow;
   threads: ReturnType<typeof createThreadTracker>;
   clientForIdentity(identity: string): any;
-  card?: (channel: string, threadTs: string) => SlackStatusCard | undefined;
+  card?: (channel: string, threadTs: string, account?: SurfaceAccount) => SlackStatusCard | undefined;
 }): { deliver(client: any, d: Delivery): Promise<void> } {
   const { core, flow, threads, clientForIdentity } = deps;
   const recoveredRow = (d: Delivery): boolean =>
@@ -246,7 +256,8 @@ export function createSlackDeliverer(deps: {
               ...(d.destination.debugFooter ? [{ type: "mrkdwn", text: d.destination.debugFooter }] : []),
             ];
             const unfurlLinks = d.destination.unfurlLinks;
-            if (threadTs) await deps.card?.(channel, threadTs)?.release(d.destination.edit.messageTs);
+            if (threadTs)
+              await deps.card?.(channel, threadTs, d.destination.account)?.release(d.destination.edit.messageTs);
             await client.chat
               .update({
                 channel,
@@ -327,7 +338,7 @@ export function createSlackDeliverer(deps: {
             const unfurlLinks = runId ? false : d.destination.unfurlLinks;
             try {
               const alreadyDelivered = d.attachments?.length ? await deliveredMarker() : undefined;
-              if (threadTs) await deps.card?.(channel, threadTs)?.release(editRef);
+              if (threadTs) await deps.card?.(channel, threadTs, d.destination.account)?.release(editRef);
               await client.chat.update({
                 channel,
                 ts: editRef,
@@ -362,7 +373,7 @@ export function createSlackDeliverer(deps: {
           const by = d.provenance?.sourceRunId;
           if (by && threadTs && res.ts && !res.parts)
             void deps
-              .card?.(channel, threadTs)
+              .card?.(channel, threadTs, d.destination.account)
               ?.posted({ text, ...(footerBlocks ? { blocks: footerBlocks } : {}) }, res.ts, by);
           if (!res.reused) await replayAttachments(root);
           return res.ts === undefined ? undefined : { messageTs: String(res.ts) };
