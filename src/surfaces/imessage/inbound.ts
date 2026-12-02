@@ -16,8 +16,10 @@ export function createIMessageInbound(deps: {
   unansweredReply: (result: TurnResult, destination: Destination, idempotencyKey: string) => Promise<void>;
 }) {
   return async function handle(req: WebhookRequest & { rawBody: string }): Promise<Outcome> {
-    if (!constantTimeEqual(deps.provider.presentedSecret(req) ?? "", deps.webhookSecret))
+    if (!constantTimeEqual(deps.provider.presentedSecret(req) ?? "", deps.webhookSecret)) {
+      console.log(`[${IMESSAGE}] refusing a webhook: its secret does not match IMESSAGE_WEBHOOK_SECRET`);
       return { status: 401, body: { error: "unauthorized" } };
+    }
     let body: unknown;
     try {
       body = JSON.parse(req.rawBody);
