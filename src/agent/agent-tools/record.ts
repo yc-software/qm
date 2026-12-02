@@ -1,5 +1,12 @@
 import { PEER_TASK_BANNER } from "../../sessions/session-mailbox.ts";
-import { cutIfOverCap, parkFullText, type ToolOutputRef } from "../../sessions/tool-output.ts";
+import {
+  cutIfOverCap,
+  cutToInline,
+  inlineTokensOf,
+  parkFullText,
+  UNPARKED_NOTE,
+  type ToolOutputRef,
+} from "../../sessions/tool-output.ts";
 import { handbackStop } from "../../runs/run-store.ts";
 import { createKeyedQueue } from "../../util/async.ts";
 import type { ScopeId } from "../../types.ts";
@@ -169,11 +176,14 @@ export function createRecorder(ref: ToolContextRef) {
         .map((c) => c.text ?? "")
         .join("\n");
       const turnLocal = ret[replayText] !== undefined;
-      const toolOutput = turnLocal ? undefined : ref.current?.toolOutput;
-      const cut = toolOutput ? await cutIfOverCap(toolOutput, t, callId) : null;
+      const toolOutput = ref.current?.toolOutput;
+      const limit = toolOutput || turnLocal ? await inlineTokensOf(toolOutput) : 0;
+      const cut = turnLocal ? null : cutIfOverCap(limit, t, callId);
+      const unparked = (value: string) => cutToInline(value, limit, UNPARKED_NOTE)?.text ?? capResultText(value);
+      if (turnLocal) ret[replayText] = unparked(ret[replayText]!);
       let output: ToolOutputRef | undefined;
       let quarantined = false;
-      let result = cut?.unparkedText ?? capResultText(t);
+      let result = turnLocal ? unparked(t) : (cut?.unparkedText ?? capResultText(t));
       const resultTruncated = result !== t;
       if (result !== t) {
         const firstText = ret.content.findIndex((c) => c.type === "text");

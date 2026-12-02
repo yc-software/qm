@@ -836,6 +836,35 @@ test("a quarantined result over the inline cap never stores the withheld text", 
   await pool.close();
 });
 
+test("mixed memory search caps live and replay output without saving either", async (t) => {
+  const emitted: Emitted[] = [];
+  const local = "notebook " + "n".repeat(1000);
+  const save = t.mock.fn(async () => "unexpected");
+  const memory = createAgentTools(
+    {
+      current: {
+        ...fakeToolContext(),
+        memorySearch: async () => ({ hits: ["shared fact", local], replayHits: [local], problems: [] }),
+        toolOutput: { inlineTokens: async () => 100, save },
+      },
+      emit: sink(emitted),
+      scopeLabel: personalScope("U1"),
+    },
+    { controlTools: true },
+  ).find((tool) => tool.name === "memory");
+  const ret = (await call(memory, { action: "search", query: "fact" })) as { content: { text: string }[] };
+  const live = ret.content[0]!.text;
+  const replay = emitted.find((item) => item.kind === "ToolResult")!.text!;
+  for (const text of [live, replay]) {
+    assert.match(text, /rerun the call narrower/);
+    assert.doesNotMatch(text, /tool-output\/|n{201}/);
+  }
+  assert.match(live, /shared fact/);
+  assert.match(replay, /notebook/);
+  assert.doesNotMatch(replay, /shared fact/);
+  assert.equal(save.mock.callCount(), 0);
+});
+
 test("a result over the inline cap that cannot be parked drops the file reference from its marker", async () => {
   const emitted: Emitted[] = [];
   const full = Array.from({ length: 2_000 }, (_, i) => `line ${i}`).join("\n");

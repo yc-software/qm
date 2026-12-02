@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { zeroUsage } from "../src/model/model-runtime.ts";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import type { Agent } from "../src/agent/agent.ts";
+import type { Agent, AgentTurnInput } from "../src/agent/agent.ts";
 import { createAgentTools } from "../src/agent/agent-tools.ts";
 import { openTurnPrompt, turnToolRef } from "../src/agent/turn-open.ts";
 import { createGrindMeter } from "../src/agent/goal.ts";
@@ -34,6 +34,7 @@ import { testDatabaseUrl } from "./support/test-database.ts";
 
 type Row = Record<string, unknown>;
 type Step =
+  | ((turn: AgentTurnInput) => Promise<void>)
   | { search: string }
   | { memory: string }
   | { call: { server?: string; tool: string; args?: Row } }
@@ -137,6 +138,10 @@ async function brainApp(t: { after(fn: () => Promise<void>): void }, config = te
       if (!script.length) return mock.runTurn(input);
       await input.emit({ kind: "UserMessage", text: input.input, author: input.runtimeActorId ?? null, body: {} });
       for (const step of script.splice(0)) {
+        if (typeof step === "function") {
+          await step(input);
+          continue;
+        }
         if (typeof step === "string") {
           await admin("DELETE", "/v1/admin/memory-registry/bindings/acme");
           continue;
@@ -350,14 +355,22 @@ test("the same member recalls only the room and company sources in an internal c
     assert.equal(searched.status, 200, response);
     return response;
   };
+  await built.memory.capture(
+    "channel:C1",
+    ["Local room handbook"],
+    Date.now(),
+    { actorId: "U1", context: "conversation" },
+    { mode: "explicit" },
+  );
   for (const isPrivate of [false, true]) {
     await syncRoom(isPrivate);
     const automatic = await turn([], { conversation: { ...teamRoom, isPrivate, threadRef: `team-${isPrivate}` } });
+    assert.equal(automatic!.environment.includes("Engineering team handbook"), isPrivate);
+    const calls: number = beta.calls.length;
     const response = await search();
-    assert.deepEqual(
-      [automatic!.environment!, response].map((text) => text.includes("Engineering team handbook")),
-      [isPrivate, isPrivate],
-    );
+    assert.match(response, /Local room handbook/);
+    assert.doesNotMatch(response, /Engineering team handbook|Atlas room milestone/);
+    assert.equal(beta.calls.length, calls);
   }
   const outsider = {
     ...teamRoom,
@@ -368,19 +381,31 @@ test("the same member recalls only the room and company sources in an internal c
   assert.doesNotMatch((await turn([], { conversation: outsider }))!.environment!, /Engineering team handbook/);
   await built.teams!.apply(testTenant, { id: "ops", addMembers: ["U1", "U2"] }, "admin");
   await admin("PUT", "/v1/admin/memory-registry/bindings/ops", { brain: "beta", scope: "team:ops", sourceId: "ops" });
-  const rosters = t.mock.method(built.directory, "conversationMembers");
-  const teamReads = t.mock.method(built.teams!, "forTurn");
-  assert.match(await search(), /Engineering team handbook/);
-  await built.teams!.apply(testTenant, { id: "eng", drop: ["U2"] }, "admin");
-  assert.doesNotMatch(await search(), /Engineering team handbook/);
-  assert.deepEqual([rosters.mock.callCount(), teamReads.mock.callCount()], [2, 2]);
-  teamReads.mock.restore();
-  rosters.mock.restore();
-  const unavailable = t.mock.method(built.teams!, "forTurn", async () => {
-    throw new Error("team store unavailable");
-  });
-  assert.match(await search(), /Atlas room milestone/);
-  unavailable.mock.restore();
+  const reads: unknown[] = [];
+  await turn(
+    [
+      async ({ tools }) => {
+        const rosters = t.mock.method(built.directory, "conversationMembers");
+        const teamReads = t.mock.method(built.teams!, "forTurn");
+        const modelSearch = async () => (await tools.memorySearch("handbook"))!.hits.join("\n");
+        reads.push(await modelSearch());
+        await built.teams!.apply(testTenant, { id: "eng", drop: ["U2"] }, "admin");
+        reads.push(await modelSearch(), rosters.mock.callCount(), teamReads.mock.callCount());
+        teamReads.mock.restore();
+        rosters.mock.restore();
+        const unavailable = t.mock.method(built.teams!, "forTurn", async () => {
+          throw new Error("team store unavailable");
+        });
+        reads.push(await modelSearch());
+        unavailable.mock.restore();
+      },
+    ],
+    { conversation: { ...teamRoom, isPrivate: true, threadRef: "model-team-search" } },
+  );
+  assert.match(String(reads[0]), /Engineering team handbook/);
+  assert.doesNotMatch(String(reads[1]), /Engineering team handbook/);
+  assert.deepEqual(reads.slice(2, 4), [2, 2]);
+  assert.match(String(reads[4]), /Atlas room milestone/);
   await built.memory.capture(
     "channel:C1",
     ["Atlas notebook milestone"],
@@ -395,6 +420,10 @@ test("the same member recalls only the room and company sources in an internal c
   assert.match(explicit.texts.join("\n"), /Atlas room milestone/);
   assert.match(explicit.texts.join("\n"), /Atlas notebook milestone/);
   assert.equal(explicit.environment.split("## What you remember").length - 1, 1);
+  const session = (await built.sessions.getByThread("internal-room"))!;
+  const screens = (await built.sessions.listLlmRequests(session.id)).filter((rec) => rec.model === "mock-security");
+  assert.ok(screens.some((rec) => rec.promptHash === null));
+  assert.doesNotMatch(JSON.stringify(screens), /Atlas room milestone/);
   await admin("PUT", "/v1/admin/memory-registry/bindings/atlas", {
     brain: "beta",
     scope: "channel:C1",

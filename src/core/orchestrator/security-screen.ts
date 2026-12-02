@@ -607,7 +607,7 @@ export function createToolResultScreen(turn: ToolResultScreenTurn) {
     const sourceLabel = source ? `:${source.replace(/[^A-Za-z0-9_-]/g, "_")}` : "";
     const screenChunk = classifyAs(
       { sessionId: session.id, hook: "tool_response", request: input.text, surface: toolLabel },
-      recordScreenRequest,
+      turnLocal ? (rec) => recordScreenRequest({ ...rec, promptEnvelope: undefined }) : recordScreenRequest,
     );
     if (!enforceScreen) {
       if (!unscreenable)
