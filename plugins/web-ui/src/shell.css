@@ -346,6 +346,43 @@ html:not([data-qm-desktop="darwin"]) .layout.sidebar-closed .history-nav {
 .sidebar-collapse-toggle {
   flex: 0 0 auto;
 }
+/* Compact search beside the collapse toggle; the ⌘K hint is the shortcut it shares. */
+.sidebar-search-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  margin-left: auto;
+  padding: 0 6px 0 7px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.sidebar-search-btn:hover {
+  background: var(--secondary);
+  color: var(--foreground);
+}
+.sidebar-search-btn kbd {
+  padding: 1px 4px;
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  font-family: ui-monospace, Menlo, monospace;
+  font-size: 10.5px;
+  line-height: 1.2;
+  color: var(--muted-foreground);
+}
+.layout.sidebar-closed .sidebar-search-btn {
+  display: none;
+}
+@media (hover: none) {
+  .sidebar-search-btn kbd {
+    display: none;
+  }
+}
 .icon {
   display: block;
   flex-shrink: 0;

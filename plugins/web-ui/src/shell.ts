@@ -121,7 +121,7 @@ import {
 import { onCustomEmojiLoaded, projectIconTpl } from "./project-icon";
 import { openFileById, openFileLink, renderFiles } from "./files";
 import { setScopedSession } from "./session-scope";
-import { openChatSearch } from "./search";
+import { isMac, openChatSearch } from "./search";
 import { openSessionAtMessage, showLinkedSession } from "./open-message";
 import { closeBrowse, openBrowse, sidebarDestinations } from "./browse";
 import { attachTooltip, hideTooltip, tip } from "./tooltip";
@@ -596,6 +596,19 @@ export function mountShell(): void {
             <div class="brand-lockup">${brandMark()}<span class="brand-name">${brandName()}</span></div>
             ${desktopHistoryNav()}
             <button
+              class="sidebar-search-btn"
+              type="button"
+              aria-label="Search"
+              aria-keyshortcuts=${isMac ? "Meta+K" : "Control+K"}
+              ${tip("Search")}
+              @click=${() => {
+                hideTooltip();
+                openChatSearch();
+              }}
+            >
+              ${icon(Search, 15)}<kbd>${isMac ? "⌘K" : "Ctrl K"}</kbd>
+            </button>
+            <button
               class="icon-btn sidebar-toggle sidebar-collapse-toggle"
               type="button"
               aria-label=${sidebarToggleLabel()}
@@ -749,10 +762,14 @@ export function renderSidebarTop(): void {
             : nothing
         }
         ${can("inbox") && !pinnedAppsEnabled() ? navRow("calendar", ICON.calendar, "Calendar") : nothing}
-        ${actionRow(Search, "Search", () => {
-          hideTooltip();
-          openChatSearch();
-        })}
+        ${
+          sidebarOpen
+            ? nothing
+            : actionRow(Search, "Search", () => {
+                hideTooltip();
+                openChatSearch();
+              })
+        }
         ${sidebarDestinations().map((d) => navRow(d.view, d.glyph, d.label))}
         ${actionRow(ICON.browse, "Browse", () => {
           hideTooltip();
