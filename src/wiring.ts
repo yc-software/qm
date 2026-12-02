@@ -335,7 +335,7 @@ import {
 } from "./auth/capability-token.ts";
 import { createControlService } from "./api/control-service.ts";
 import { createPostgresRunStore } from "./runs/postgres-run-store.ts";
-import { ambientTenant, boundTenant, withTenant } from "./tenants/context.ts";
+import { ambientTenant, boundTenant, type Tenant, withTenant } from "./tenants/context.ts";
 import { claimThenBind } from "./tenants/claim.ts";
 import { expireStaleApprovals } from "./core/approval-requester.ts";
 import type { RunSignalStore } from "./runs/run-signal-store.ts";
@@ -2933,14 +2933,19 @@ export function buildApp(
   const personaOwnerSweeper = createSweeper(
     () =>
       leaderLease.hold("personas:owner-handover", async () => {
-        const handOver = async () => {
+        const handOver = async (tenant?: Tenant) => {
           await identity.refresh(true);
           await personaHandover.adoptOrphans();
-          await personas.fillMissingIcons();
+          if (tenant) await personas.fillMissingIcons(tenant);
         };
         const claim = personaStore.claimTenants;
-        if (bootTenant() !== undefined || !tenancyBooted() || !claim) await inBootTenant(bootTenant(), handOver);
-        else await claimThenBind(() => claim(), handOver);
+        if (bootTenant() !== undefined || !tenancyBooted() || !claim)
+          await inBootTenant(bootTenant(), (tenant) => handOver(tenant));
+        else
+          await claimThenBind(
+            () => claim(),
+            (_id, tenant) => handOver(tenant),
+          );
       }),
     5 * 60_000,
     { label: "persona-owner-handover" },

@@ -85,8 +85,8 @@ export interface PersonaStore {
   summariesFor(tenant: Tenant, grantees: readonly ScopeId[]): Promise<PersonaSummary[]>;
   ownerGrants(): Promise<Array<{ personaId: string; scopeId: ScopeId }>>;
   addOwner(id: string, owner: ScopeId, by: string): Promise<void>;
-  neverIconed(): Promise<Persona[]>;
-  fillIcon(id: string, icon: ProjectIcon): Promise<boolean>;
+  neverIconed(tenant: Tenant): Promise<Persona[]>;
+  fillIcon(tenant: Tenant, id: string, icon: ProjectIcon): Promise<boolean>;
 }
 
 const BEST_ROLE = `(ARRAY['read','write','owner'])[MAX(array_position(ARRAY['read','write','owner'], role))]`;
@@ -328,14 +328,17 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
         );
       });
     },
-    async neverIconed() {
-      return (await q(`${PERSONA_SELECT} WHERE ${NEVER_ICONED} ORDER BY p.created_at, p.id`)).map(toPersona);
+    async neverIconed(tenant) {
+      const rows = await pg
+        .forTenant(tenant)
+        .q(`${PERSONA_SELECT} WHERE p.tenant_id = $1 AND ${NEVER_ICONED} ORDER BY p.created_at, p.id`, [tenant.id]);
+      return rows.map(toPersona);
     },
-    async fillIcon(id, icon) {
-      return withPgTransaction(await pool(), async (db) => {
+    async fillIcon(tenant, id, icon) {
+      return pg.forTenant(tenant).transaction(async (db) => {
         const filled = await db.query(
-          `UPDATE personas p SET icon = $2::jsonb, updated_at = now() WHERE p.id = $1 AND ${NEVER_ICONED} RETURNING created_by`,
-          [id, JSON.stringify(icon)],
+          `UPDATE personas p SET icon = $3::jsonb, updated_at = now() WHERE p.tenant_id = $1 AND p.id = $2 AND ${NEVER_ICONED} RETURNING created_by`,
+          [tenant.id, id, JSON.stringify(icon)],
         );
         if (filled.rows[0]) await db.query(RECORD_VERSION, [id, null, filled.rows[0].created_by]);
         return filled.rows.length > 0;

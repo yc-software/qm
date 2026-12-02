@@ -55,7 +55,7 @@ export interface PersonaService {
   detail(principalId: string, id: string): Promise<PersonaResult<PersonaDetail>>;
   create(principalId: string, input: unknown): Promise<PersonaResult<PersonaView>>;
   suggest(principalId: string, brief: unknown): Promise<PersonaResult<PersonaSuggestion>>;
-  fillMissingIcons(): Promise<number>;
+  fillMissingIcons(tenant: Tenant): Promise<number>;
   update(principalId: string, id: string, input: unknown): Promise<PersonaResult<PersonaView>>;
   remove(principalId: string, id: string, onRevoked: (grantId: string) => void): Promise<PersonaResult<true>>;
   versions(
@@ -258,10 +258,10 @@ export function createPersonaService(deps: {
         }),
       };
     },
-    async fillMissingIcons() {
+    async fillMissingIcons(tenant) {
       let filled = 0;
-      for (const persona of await store.neverIconed())
-        if (await store.fillIcon(persona.id, await pickIcon(persona))) filled++;
+      for (const persona of await store.neverIconed(tenant))
+        if (await store.fillIcon(tenant, persona.id, await pickIcon(persona))) filled++;
       return filled;
     },
     update(principalId, id, input) {

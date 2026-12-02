@@ -896,9 +896,9 @@ test("the icon backfill fills only personas that never had an icon, once", async
   const bare = await store.create({ name: "Bare" }, owner, ALICE);
   const cleared = ok(await personas.create(ALICE, { name: "Cleared" }));
   ok(await personas.update(ALICE, cleared.id, { icon: null }));
-  assert.equal(await personas.fillMissingIcons(), 1);
-  assert.equal(await personas.fillMissingIcons(), 0);
+  assert.equal(await personas.fillMissingIcons(testTenant), 1);
+  assert.equal(await personas.fillMissingIcons(testTenant), 0);
   assert.deepEqual((await store.get(bare.id))?.icon, { kind: "emoji", value: "🧭" });
   assert.equal((await store.get(cleared.id))?.icon, undefined);
-  assert.equal(await store.fillIcon(bare.id, { kind: "emoji", value: "🎨" }), false);
+  assert.equal(await store.fillIcon(testTenant, bare.id, { kind: "emoji", value: "🎨" }), false);
 });
