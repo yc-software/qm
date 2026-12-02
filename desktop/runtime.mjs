@@ -4,6 +4,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { desk } from "./desk.mjs";
 import { runShell, stopShell } from "./shell.mjs";
 
+const SHELL_RESULT_HANDOFF_MS = 1_000;
+
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const page = path.join(directory, "runtime.html");
 const commands = new Set(["apps", "windows", "menu_bar", "press_menu", "observe", "act"]);
@@ -65,7 +67,7 @@ export function registerComputerRuntime(onReply) {
       timeoutMs < 0
     )
       throw new Error("Invalid shell request");
-    const result = runShell(command, cwd, Math.min(active.deadline, Date.now() + timeoutMs));
+    const result = runShell(command, cwd, Math.min(active.deadline - SHELL_RESULT_HANDOFF_MS, Date.now() + timeoutMs));
     active.calls.push(result);
     return result;
   });
