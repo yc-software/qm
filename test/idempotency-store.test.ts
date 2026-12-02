@@ -107,21 +107,37 @@ test("multi-instance: concurrent once() runs fn once, committed() stays false in
     await release.promise;
   });
   await entered.promise;
-  const initialExpiry = (await backing.get("evt-1"))!.claim!.expiresAt;
-  assert.deepEqual([await podB.committed("evt-1"), await podB.once("evt-1", async () => void runs++)], [false, false]);
+  const inFlightRow = (await backing.get("evt-1"))!;
+  const initialExpiry = inFlightRow.claimExpiresAt!;
+  assert.deepEqual(
+    [inFlightRow.at, await podB.committed("evt-1"), await podB.once("evt-1", async () => void runs++)],
+    [undefined, false, false],
+  );
   const beatMs = defaultHeartbeatIntervalMs(CONFIG_DEFAULTS.leaseTtlMs);
   now += beatMs;
   t.mock.timers.tick(beatMs);
-  for (let i = 0; i < 40 && ((await backing.get("evt-1"))?.claim?.expiresAt ?? 0) <= initialExpiry; i++)
+  for (let i = 0; i < 40 && ((await backing.get("evt-1"))?.claimExpiresAt ?? 0) <= initialExpiry; i++)
     await new Promise((r) => setTimeout(r, 10));
-  assert.ok(((await backing.get("evt-1"))?.claim?.expiresAt ?? 0) > initialExpiry);
+  assert.ok(((await backing.get("evt-1"))?.claimExpiresAt ?? 0) > initialExpiry);
   now = initialExpiry + 1;
   assert.equal(await podB.once("evt-1", async () => void runs++), false);
   release.resolve();
   assert.deepEqual(
-    [await first, runs, await podB.committed("evt-1"), (await backing.get("evt-1"))?.claim],
+    [await first, runs, await podB.committed("evt-1"), (await backing.get("evt-1"))?.claimToken],
     [true, 1, true, undefined],
   );
+  const p = () => Promise.withResolvers<void>();
+  const [sIn, sOut, tIn, tOut] = [p(), p(), p(), p()];
+  const stale = podA.once("stale-1", async () => (sIn.resolve(), await sOut.promise));
+  await sIn.promise;
+  now += CONFIG_DEFAULTS.leaseTtlMs + 1;
+  const successor = podB.once("stale-1", async () => (tIn.resolve(), await tOut.promise));
+  await tIn.promise;
+  const successorToken = (await backing.get("stale-1"))!.claimToken;
+  sOut.resolve();
+  assert.deepEqual([await stale, (await backing.get("stale-1"))?.claimToken], [false, successorToken]);
+  tOut.resolve();
+  assert.deepEqual([await successor, await podB.committed("stale-1")], [true, true]);
   const broken = createIdempotencyStore({ ...backing, deleteIf: () => Promise.reject(new Error("db down")) }, opts);
   await assert.rejects(
     broken.once("err-1", () => Promise.reject(new Error("work failed"))),

@@ -32,7 +32,7 @@ const BUSY_DEFER_MS = 30_000;
 const MAINTENANCE_INTERVAL_MS = 5000;
 const REPAIR_INTERVAL_MS = 60_000;
 
-type FireResult = { authzFailed: boolean };
+type FireResult = { authzFailed: boolean; inFlight?: boolean };
 
 export type ScriptTrialCron = Pick<Cron, "owner" | "ownerScopeId" | "botActor">;
 
@@ -375,6 +375,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         ...(outcome.sessionId ? { sessionId: outcome.sessionId } : {}),
       });
     }
+    if (outcome.inFlight) return { authzFailed: false, inFlight: true };
     if (outcome.ownerLeft) await (deps.deleteCron ? deps.deleteCron(cron.id) : deps.crons.delete(cron.id));
     else if (outcome.authzFailed) await deps.crons.setEnabled(cron.id, false);
     if (outcome.authzFailed) return { authzFailed: true };
@@ -454,8 +455,13 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         await withTenant(cron.tenantId, () =>
           withCronLifecycle(cron.id, true, async () => {
             if (stopped || observed !== epoch) return;
-            const { authzFailed } = await fire(cron, t, `cron:${cron.id}:${cron.scheduledAt}`, cron.scheduledAt);
-            if (!authzFailed) await deps.crons.markFired(cron, t, cron.scheduledAt);
+            const { authzFailed, inFlight } = await fire(
+              cron,
+              t,
+              `cron:${cron.id}:${cron.scheduledAt}`,
+              cron.scheduledAt,
+            );
+            if (!authzFailed && !inFlight) await deps.crons.markFired(cron, t, cron.scheduledAt);
           }),
         );
       } catch (e) {

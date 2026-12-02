@@ -128,6 +128,7 @@ export function createWebhookReceiver(deps: WebhookReceiverDeps): WebhookReceive
         errorNotice: (s) => `⚠️ Webhook did not complete: ${s}`,
       })
         .then(async (outcome) => {
+          if (outcome.inFlight) return;
           if (outcome.authzFailed) {
             await deps.webhooks.setEnabled(wh.id, false);
             await deps.webhooks.recordFire(wh.id, { at: Date.now(), error: outcome.note ?? "fail-closed" });
