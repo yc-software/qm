@@ -29,7 +29,7 @@ test("runs sandboxed in a scrubbed login shell and keeps the head and tail of lo
   assert.ok(!result.stderr.includes("leak"));
   assert.equal(
     result.stdout,
-    `${"a".repeat(50_000)}\n[50004 characters omitted: computer.run keeps the first and last 50000]\n${"a".repeat(49_996)}END\n`,
+    `${"a".repeat(25_000)}\n[100004 characters omitted: computer.run keeps the first and last 25000]\n${"a".repeat(24_996)}END\n`,
   );
   assert.equal(options.cwd, "/");
 });

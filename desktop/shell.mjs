@@ -20,7 +20,7 @@ function kill(child) {
 }
 
 function capture(stream) {
-  const half = RESULT_TEXT_LIMIT / 2;
+  const half = RESULT_TEXT_LIMIT / 4;
   let head = "";
   let tail = "";
   let total = 0;

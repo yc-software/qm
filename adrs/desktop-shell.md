@@ -10,7 +10,7 @@ Computer use could only see and drive apps, so the simplest check on the person'
 
 - The person's login shell runs `-lc command` under `sandbox-exec` with a read-only profile: everything is allowed except file writes outside the temporary folder, outbound IP connections and Apple Events.
 - The environment is rebuilt from the account, not inherited from the app.
-- Output is captured head and tail, at most 50,000 characters per stream per side. This bounds main-process memory for commands like `yes` or a large `cat`, sized to the runtime's existing 100,000-character result text limit.
+- Output is captured head and tail, the first and last 25,000 characters of each stream. This bounds main-process memory for commands like `yes` or a large `cat`, and sizes stdout and stderr together to fit the runtime's existing 100,000-character result text limit, so stderr is never crowded out.
 - The command runs in its own process group, killed at the desktop call's deadline (about 50 seconds), on reset, and when the turn ends.
 - It reuses the existing turn binding: only person-initiated desktop turns, one owner at a time, the same sender checks as `desk` requests.
 
