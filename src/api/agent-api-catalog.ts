@@ -543,6 +543,12 @@ const FAMILIES: AgentApiFamily[] = [
       },
       {
         method: "POST",
+        path: "/v1/apps/:id/icon",
+        summary:
+          'set the icon of an app you manage, shown where the app is pinned in the web sidebar — body {icon}: {kind:"emoji",value}, {kind:"custom",name}, {kind:"image",url} or null to clear',
+      },
+      {
+        method: "POST",
         path: "/v1/apps/:id/always-on",
         summary:
           "keep an app you manage permanently warm — body {alwaysOn:true} exempts it from idle sleep so visitors never hit a cold start; {alwaysOn:false} returns it to the default sleep-when-idle",

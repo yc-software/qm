@@ -47,7 +47,7 @@
   border: 0;
   background: var(--background);
 }
-.pinned-app-row > span {
+.pinned-app-row > .pinned-app-name {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -150,4 +150,131 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
+}
+.pinned-app-identity {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.pinned-app-glyph {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+}
+.pinned-app-identity > span:not(.pinned-app-glyph),
+.pinned-app-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pinned-app-title {
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: text;
+}
+.pinned-app-title:hover {
+  background: var(--secondary);
+}
+.pinned-app-identity .session-rename-input {
+  flex: 0 1 22ch;
+  min-width: 0;
+  width: auto;
+  padding: 2px 6px;
+  font-size: inherit;
+  font-weight: inherit;
+}
+.pinned-app-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.pinned-app-page.full-bleed {
+  padding: 0;
+  scrollbar-gutter: auto;
+}
+@media (max-width: 860px) {
+  :where(html:not(.desktop-embed)) .pinned-app-page.full-bleed {
+    padding-top: calc(50px + var(--surface-safe-top));
+  }
+}
+.pinned-app-page.full-bleed > .pinned-app-main {
+  width: 100%;
+  margin: 0;
+  gap: 0;
+}
+.pinned-app-page.full-bleed .pinned-app-notice {
+  margin: 10px 14px;
+}
+.full-bleed > .pane-head {
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0;
+  padding: 6px 14px;
+}
+@media (min-width: 861px) and (hover: hover) {
+  .pinned-app-page.full-bleed {
+    position: relative;
+  }
+  .pinned-app-page.full-bleed > .pane-head {
+    position: absolute;
+    top: 0;
+    right: 14px;
+    z-index: 4;
+    width: auto;
+    max-width: 40px;
+    max-height: 8px;
+    overflow: hidden;
+    padding: 3px;
+    gap: 4px;
+    flex-direction: row-reverse;
+    border: 1px solid var(--border);
+    border-top: 0;
+    border-radius: 0 0 10px 10px;
+    background: var(--background) linear-gradient(var(--muted-foreground), var(--muted-foreground)) center 2px / 16px
+      2px no-repeat;
+    box-shadow: var(--chat-surface-shadow);
+    opacity: 0;
+    transition: opacity 120ms ease-out;
+  }
+  .pinned-app-page.full-bleed > .pane-head > * {
+    flex: none;
+    opacity: var(--pinned-bar-open, 0);
+    pointer-events: var(--pinned-bar-pointer, none);
+  }
+  .pinned-app-page.full-bleed:hover > .pane-head {
+    opacity: 1;
+  }
+  .pinned-app-page.full-bleed > .pane-head:is(:hover, :has(:focus-visible), .held) {
+    max-width: calc(100% - 28px);
+    max-height: none;
+    background-image: none;
+    opacity: 1;
+    --pinned-bar-open: 1;
+    --pinned-bar-pointer: auto;
+  }
+  .full-bleed .pinned-app-identity {
+    flex-direction: row-reverse;
+    font-size: var(--font-13);
+    font-weight: 500;
+  }
+  .full-bleed .pinned-app-identity > :not(:first-child) {
+    max-width: min(28ch, 40vw);
+  }
+  .full-bleed .pane-head-actions {
+    gap: 0;
+  }
+  .full-bleed qm-app-chat {
+    padding-top: 44px;
+  }
 }
