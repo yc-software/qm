@@ -84,7 +84,7 @@ import {
   type MemoryWrite,
   type OutcomeReport,
 } from "../memory/provider-outcome.ts";
-import type { McpToolService } from "../mcp/mcp-tool-service.ts";
+import type { McpToolDescriptor, McpToolService } from "../mcp/mcp-tool-service.ts";
 import type {
   ControlService,
   CronCreateRequest,
@@ -269,7 +269,13 @@ export interface ToolContext extends SurfaceToolDeps {
   memoryDelete(ids: string[], callId: string): Promise<MemoryForget | null>;
   history(q: string, limit?: number): Promise<string[]>;
   historyOpen(seq: number): Promise<string | null>;
-  callMcpTool(name: string, args: Record<string, unknown>, approval?: string): Promise<string>;
+  callMcpTool(
+    name: string,
+    args: Record<string, unknown>,
+    approval?: string,
+    onToolsChanged?: () => void,
+  ): Promise<string>;
+  mcpTools(): Promise<McpToolDescriptor[] | undefined>;
   lookupBrain(brain: string, tool: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>;
   mcpToolNeedsApproval(name: string, args: Record<string, unknown>): Promise<boolean>;
   awaitClientResult(
@@ -542,6 +548,7 @@ export interface ToolContextDeps {
   memoryScopeId?: ScopeId;
   memoryAccess?: { write?: ScopeId; orgWrite?: ScopeId; read: ScopeId[]; notebookOnly?: true };
   mcp?: McpToolService;
+  mcpTools?: () => Promise<McpToolDescriptor[] | undefined>;
   audienceScopeId?: ScopeId;
   actAsActor?: boolean;
   sessionHistory?: {
@@ -1280,12 +1287,26 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       return deps.sessionHistory.open(seq);
     },
 
-    async callMcpTool(name: string, args: Record<string, unknown>, approval?: string): Promise<string> {
+    async callMcpTool(
+      name: string,
+      args: Record<string, unknown>,
+      approval?: string,
+      onToolsChanged?: () => void,
+    ): Promise<string> {
       if (!deps.mcp) throw new Error("no MCP connectors are configured");
-      return deps.mcp.call(name, args, deps.createdBy, approval, deps.audienceScopeId, {
-        actAsActor: deps.actAsActor,
-        botActor: deps.botActor,
-      });
+      return deps.mcp.call(
+        name,
+        args,
+        deps.createdBy,
+        approval,
+        deps.audienceScopeId,
+        { actAsActor: deps.actAsActor, botActor: deps.botActor },
+        onToolsChanged,
+      );
+    },
+
+    async mcpTools(): Promise<McpToolDescriptor[] | undefined> {
+      return deps.mcpTools?.();
     },
 
     async lookupBrain(

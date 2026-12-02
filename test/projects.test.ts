@@ -1152,6 +1152,15 @@ test("Project slack-channel routes gate on visibility and workspace use, and syn
   assert.equal(await built.projects.membership(groupRef, "chan-pal"), true);
   assert.ok((await built.app.listSessions({ actorId: "chan-pal" })).some((s) => s.scopeId === scope));
 
+  const rosterReads = t.mock.method(built.directory, "channelMemberIds");
+  await built.app.upsertChannels([channels[1]!], [], Date.now(), undefined, [], true);
+  assert.equal(rosterReads.mock.callCount(), 0);
+  await built.app.upsertChannels([channels[0]!], [], Date.now() + 1, undefined, [], true);
+  assert.deepEqual(
+    rosterReads.mock.calls.map(({ arguments: [id] }) => id),
+    ["C-ENG"],
+  );
+
   await built.app.upsertChannels(channels, [
     { channelId: "C-SECRET", principalId: "member" },
     { channelId: "C-ENG", principalId: "owner" },

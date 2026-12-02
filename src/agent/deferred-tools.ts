@@ -89,8 +89,7 @@ function serverLine(server: McpToolDescriptor, count: number, shown: number): st
 }
 
 export function connectorToolsNote(tools: readonly McpToolDescriptor[]): string {
-  const groups = new Map<string, McpToolDescriptor[]>();
-  for (const tool of tools) groups.set(tool.serverId, [...(groups.get(tool.serverId) ?? []), tool]);
+  const groups = Map.groupBy(tools, (tool) => tool.serverId);
   if (!groups.size) return "";
   const servers = [...groups.values()]
     .sort((a, b) => byText(a[0]!.serverName, b[0]!.serverName) || byText(a[0]!.serverId, b[0]!.serverId))

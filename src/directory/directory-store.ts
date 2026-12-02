@@ -94,8 +94,14 @@ export interface DirectoryStore {
     syncedAt?: number,
     groupIds?: string[],
     groupRosterIds?: string[],
+    groupObservedIds?: string[],
   ): Promise<boolean>;
-  upsertGroup(groupId: string, principalIds: readonly string[], surface: string): Promise<void>;
+  upsertGroup(
+    groupId: string,
+    principalIds: readonly string[] | undefined,
+    surface: string,
+    observedAt?: number,
+  ): Promise<boolean>;
   resolveGroupByParticipants(participants: readonly string[], surface: string): Promise<GroupResolution>;
   groupMember(groupId: string, principalId: string): Promise<boolean>;
   groupMembership(groupId: string, principalId: string): Promise<boolean | undefined>;

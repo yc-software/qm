@@ -64,6 +64,22 @@ CREATE FUNCTION public.claim_activity_seeds_configs_tenants() RETURNS TABLE(tena
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'activity_seeds_configs'::text FROM activity_seeds_configs WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
+CREATE FUNCTION public.claim_apns_devices() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT tenant_id, id FROM apns_devices WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) ORDER BY tenant_id, id $$;
+
+CREATE FUNCTION public.claim_apns_devices_tenants() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT DISTINCT tenant_id, 'apns_devices'::text FROM apns_devices WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
+
+CREATE FUNCTION public.claim_apns_devices_tenants_by_principalid(value text) RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT DISTINCT tenant_id, 'apns_devices'::text FROM apns_devices
+                WHERE lower(json->>'principalId') = lower(value) AND tenant_id IN (SELECT qm_serving_tenants()) $$;
+
 CREATE FUNCTION public.claim_app_pins() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -1975,6 +1991,12 @@ CREATE SEQUENCE public.ambient_judgments_id_seq
 
 ALTER SEQUENCE public.ambient_judgments_id_seq OWNED BY public.ambient_judgments.id;
 
+CREATE TABLE public.apns_devices (
+    id text NOT NULL,
+    json jsonb NOT NULL,
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+);
+
 CREATE TABLE public.app_hosts (
     label text NOT NULL,
     tenant uuid NOT NULL,
@@ -2440,7 +2462,8 @@ CREATE TABLE public.directory_groups (
     group_id text NOT NULL,
     roster_known boolean DEFAULT false NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
-    surface text NOT NULL
+    surface text NOT NULL,
+    observed_at bigint
 );
 
 CREATE TABLE public.directory_members (
@@ -3473,6 +3496,9 @@ ALTER TABLE ONLY public.admin_grants
 ALTER TABLE ONLY public.ambient_judgments
     ADD CONSTRAINT ambient_judgments_pkey PRIMARY KEY (tenant_id, id);
 
+ALTER TABLE ONLY public.apns_devices
+    ADD CONSTRAINT apns_devices_pkey PRIMARY KEY (tenant_id, id);
+
 ALTER TABLE ONLY public.app_hosts
     ADD CONSTRAINT app_hosts_deployment UNIQUE (tenant, deployment_id);
 
@@ -3979,6 +4005,10 @@ CREATE INDEX ambient_judgments_org_created ON public.ambient_judgments USING btr
 
 CREATE INDEX ambient_judgments_org_decision ON public.ambient_judgments USING btree (org_id, decision);
 
+CREATE INDEX apns_devices_principalid_fold ON public.apns_devices USING hash (lower((json ->> 'principalId'::text)));
+
+CREATE INDEX apns_devices_principalid_unicode ON public.apns_devices USING btree (id) WHERE ((json ->> 'principalId'::text) ~ '[^\x01-\x7f]'::text);
+
 CREATE INDEX app_page_views_by_at ON public.app_page_views USING btree (at);
 
 CREATE INDEX app_page_views_by_deployment_at ON public.app_page_views USING btree (deployment_id, at DESC);
@@ -4273,6 +4303,8 @@ CREATE INDEX webhooks_ownerscopeid_unicode ON public.webhooks USING btree (id) W
 
 CREATE INDEX webhooks_resource_search_gin ON public.webhooks USING gin (to_tsvector('simple'::regconfig, ((COALESCE((json ->> 'action'::text), ''::text) || ' '::text) || COALESCE(((json -> 'verification'::text) ->> 'scheme'::text), ''::text))));
 
+CREATE STATISTICS public.apns_devices_principalid_stats ON (json ->> 'principalId'::text) FROM public.apns_devices;
+
 CREATE STATISTICS public.approval_grants_actorid_stats ON (json ->> 'actorId'::text) FROM public.approval_grants;
 
 CREATE STATISTICS public.approvals_cardto_stats ON (json ->> 'cardTo'::text) FROM public.approvals;
@@ -4353,6 +4385,9 @@ ALTER TABLE ONLY public.admin_grants
 
 ALTER TABLE ONLY public.ambient_judgments
     ADD CONSTRAINT ambient_judgments_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.apns_devices
+    ADD CONSTRAINT apns_devices_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.app_hosts
     ADD CONSTRAINT app_hosts_deployment_fkey FOREIGN KEY (tenant, deployment_id) REFERENCES public.deployments(tenant_id, id) ON DELETE CASCADE;
@@ -4863,6 +4898,8 @@ ALTER TABLE public.admin_grants ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.ambient_judgments ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.apns_devices ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.app_hosts ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.app_page_views ENABLE ROW LEVEL SECURITY;
@@ -5158,6 +5195,8 @@ CREATE POLICY tenant_isolation ON public.activity_seeds_configs USING ((tenant_i
 CREATE POLICY tenant_isolation ON public.admin_grants USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.ambient_judgments USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
+CREATE POLICY tenant_isolation ON public.apns_devices USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.app_page_views USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
@@ -5484,4 +5523,6 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0007-r
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0008-persona-slack-app-id-from-bot-token', '5a6e509958684fb854c920b8aae95b2f7dc8b402bee04fb1c2fc7208fd88db86');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0009-trigger-bots-by-id', 'ecc275f9d59c55a78d511bfdca34efeb0398d6aa57d53cb9d450c1a4d0cfe813');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0010-channel-bots-index', 'cb4124e6ddaae703694d10a098a21e614f0f6f0f897ef8244b2d051e58434a22');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0011-directory-channel-members-principal', '4ce8ab998ed61ec8cb2db291bf7c758e5e3c389234abaf3bb072276e7121ce69');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0011-apns-devices', '67d4061b7a1df7185c13be039ff88e2bb0ba66bde0e19e7150d0a8da01d3229b');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0012-directory-groups-observed-at', '1181e1e64871654c7afecf06a547141edc04f46bea9a2f9540fd1435eecdcce8');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0013-directory-channel-members-principal', '4ce8ab998ed61ec8cb2db291bf7c758e5e3c389234abaf3bb072276e7121ce69');

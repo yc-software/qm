@@ -197,6 +197,11 @@ function imageUrlFromItem(item: LoopItem, ctxIndex: number, imageIndex: number):
   return typeof url === "string" && url.startsWith("https://") ? url : null;
 }
 
+function slackFileUrl(url: string): boolean {
+  const { host, pathname } = new URL(url);
+  return host === "files.slack.com" && (pathname.startsWith("/files-pri/") || pathname.startsWith("/files-tmb/"));
+}
+
 async function serveItemImage(ctx: ApiCtx): Promise<void> {
   const loaded = await loadItem(ctx);
   if (!loaded) return;
@@ -208,10 +213,8 @@ async function serveItemImage(ctx: ApiCtx): Promise<void> {
   }
   const url = imageUrlFromItem(item, ctxIndex, imageIndex);
   if (!url) return sendJson(ctx.res, 404, { error: "not_found", message: "no such image on this item" });
-  const host = new URL(url).hostname;
-  const slackHosted = host === "slack.com" || host.endsWith(".slack.com");
   let authHeader: Record<string, string> = {};
-  if (slackHosted) {
+  if (slackFileUrl(url)) {
     const tokens = ctx.deps.keychain;
     const token = tokens
       ? ((await tokens.connectorAccessToken("slack.com", loop.owner, "personal")) ??
