@@ -65,11 +65,12 @@ key enters the sandbox.
 who bills each: `gateway` or `organization`. A model the gateway names is forwarded to it as described below. Every other
 listed model carries `endpoints: ["/v1/chat/completions"]`: core resolves it with the same model route a turn would use
 (a saved provider key, a deployment key, a custom provider, a company subscription, or a gateway model the gateway does
-not name directly) and translates OpenAI chat completions (text, inline data-URL images passed to the provider as sent, and
-an optional `json_schema` response format; no tools or streaming) into the route's protocol through the same code the
-browser model uses, returning a non-streamed completion. Other paths and streaming are refused for these with a 400
-that says so, and provider errors come back with their text. Calls billed to the organization are charged to the
-actor's QM budget, since no gateway meters them.
+not name directly) and translates OpenAI chat completions (text, inline data-URL images passed to the provider as sent,
+function tools with `tool_choice` and `parallel_tool_calls`, the assistant `tool_calls` and `tool` messages that carry a
+tool loop, and an optional `json_schema` response format; no streaming) into the route's protocol through the same code
+the browser model uses, returning a non-streamed completion whose message carries any `tool_calls` the model made. Other
+paths and streaming are refused for these with a 400 that says so, and provider errors come back with their text. Calls
+billed to the organization are charged to the actor's QM budget, since no gateway meters them.
 
 For gateway models, core exposes only `GET /v1/models` and `POST` to `/v1/chat/completions`, `/v1/messages`,
 `/v1/responses`, and `/v1/embeddings`, with no query parameters. It accepts the token as `Authorization: Bearer`,
@@ -88,9 +89,10 @@ never a master or admin key, and keep client-side credentials and endpoint overr
 
 ## Ultrafast
 
-Pi offers `gpt-6-astra-ultrafast` and `gpt-6.1-sol-ultrafast`, each labeled
-**Ultrafast (6× cost)**. These are QM selection identifiers: requests use the
-corresponding base model (`gpt-6-astra` or `gpt-6.1-sol`) with
+Pi offers `gpt-6.2-astra-ultrafast`, `gpt-6.2-sol-ultrafast`, `gpt-6-astra-ultrafast` and
+`gpt-6.1-sol-ultrafast`, each labeled **Ultrafast (6× cost)**. These are QM selection
+identifiers: requests use the corresponding base model (`gpt-6.2-astra`, `gpt-6.2-sol`,
+`gpt-6-astra` or `gpt-6.1-sol`) with
 `service_tier: "ultrafast"` through the Responses API. Ultrafast has its own pricing
 card, including cached input, cache writes, and long-context rates. OpenAI bills each
 call at the tier its response's `service_tier` reports, which can be lower than the
@@ -105,11 +107,13 @@ forward `service_tier`. The choice is supported in Pi only, and is unavailable
 with ChatGPT subscription authentication. It is never selected as the default
 merely by enabling Fast.
 
-OpenAI supports Ultrafast for Astra and Sol 6.1 with separate rate limits.
+OpenAI supports Ultrafast for Astra 6.2, Sol 6.2, Astra and Sol 6.1 with separate rate limits.
+QM prices the 6.2 variants at OpenAI's 6× list rate; OpenAI bills them at 3× through
+February 28, 2027, so recorded costs for those calls are double the bill until then.
 See [Ultrafast availability](https://developers.openai.com/api/docs/guides/ultrafast-mode)
 and [pricing](https://developers.openai.com/api/docs/pricing?latest-pricing=ultrafast).
 
-In the web picker, select Astra or Sol 6.1 and use the Ultrafast switch. The picker shows a
+In the web picker, select Astra 6.2, Sol 6.2, Astra or Sol 6.1 and use the Ultrafast switch. The picker shows a
 distinct active badge and the 6× cost before enabling it. Fast and Ultrafast are
 mutually exclusive, and both speeds share one preset per base model. The internal model
 IDs above preserve routing, authorization, pricing, and saved selections.

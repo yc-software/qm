@@ -35,6 +35,7 @@ import { isDnsLabel } from "../../../plugins/chassis/src/dns-label.ts";
 import { tenantAppHandle } from "../../tenants/settings.ts";
 import { appSubdomainUrlOf } from "../../deploy/deploy-store.ts";
 import { canonicalPerson } from "../../directory/person.ts";
+import { PROJECT_ICON_HINT, validProjectIcon } from "../../projects/project-store.ts";
 import { EMBED_ANCESTORS_HINT, parseEmbedAncestors } from "../../deploy/embed-ancestors.ts";
 import { proxyHeaders } from "../../util/http-proxy.ts";
 import { relayWebSocket } from "../../../plugins/chassis/src/websocket-relay.ts";
@@ -67,6 +68,7 @@ function isDeployInput(b: unknown): b is DeployInput {
     isObj(b) &&
     typeof b.ownerScopeId === "string" &&
     typeof b.createdBy === "string" &&
+    (b.createdInScope === undefined || typeof b.createdInScope === "string") &&
     (b.thumbnail === undefined || typeof b.thumbnail === "string") &&
     isRedeployInput(b)
   );
@@ -96,7 +98,7 @@ async function proxyApp(ctx: BaseCtx): Promise<void> {
     const rawTok = req.headers[PORTAL_IDENTITY_HEADER];
     const tok = Array.isArray(rawTok) ? rawTok[0] : rawTok;
     const actor = psecret && tok ? await verifyPortalIdentity(tok, psecret, Date.now()) : null;
-    if (!psecret || !actor || actor.p !== principal)
+    if (!psecret || !actor || actor.p !== principal || (actor.t ?? ctx.bootTenant) !== ctx.tenant?.id)
       return sendJson(res, 403, { error: "forbidden", message: "portal identity required" });
     await deps.identity.refresh();
     if (deps.identity.classify(actor.p).type !== "internal") {
@@ -865,17 +867,33 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
   const sessionSecret = deps.deployAppsSessionSecret;
   const loginUrl = deps.deployAppsLoginUrl;
   const wantsHtml = ctx.method === "GET" && String(req.headers.accept ?? "").includes("text/html");
-  let session = sessionSecret ? portalSession(req.headers.cookie, sessionSecret, Date.now()) : null;
+  const maxAgeSeconds = deps.portalSession?.maxAgeSeconds;
+  const matchesTenant = (s: { t?: string }) => (s.t ?? ctx.bootTenant) === ctx.tenant?.id;
+  let session = sessionSecret
+    ? portalSession(req.headers.cookie, sessionSecret, Date.now(), maxAgeSeconds, matchesTenant)
+    : null;
   const dest = req.headers["sec-fetch-dest"];
   const site = req.headers["sec-fetch-site"];
   const framed = dest === "iframe" || site === "same-origin";
   const embedAncestors = framed ? (publishedApp?.embedAncestors ?? []) : [];
-  if (!session && sessionSecret && embedAncestors.length) {
-    session = portalSessionFrom(req.headers.cookie, FRAME_SESSION_COOKIE, sessionSecret, Date.now());
+  if ((!session || !matchesTenant(session)) && sessionSecret && embedAncestors.length) {
+    const frameSession = portalSessionFrom(
+      req.headers.cookie,
+      FRAME_SESSION_COOKIE,
+      sessionSecret,
+      Date.now(),
+      maxAgeSeconds,
+      matchesTenant,
+    );
+    if (frameSession && (!session || matchesTenant(frameSession))) session = frameSession;
   }
-  if (session?.t !== undefined && session.t !== ctx.tenant?.id) {
-    sendJson(res, 404, { error: "not_found" });
-    return true;
+  if (session && !matchesTenant(session)) {
+    if (isPublic) {
+      session = null;
+    } else {
+      sendJson(res, 404, { error: "not_found" });
+      return true;
+    }
   }
   const sub = session?.sub;
   if (embedAncestors.length) res.setHeader("content-security-policy", frameAncestorsDirective(embedAncestors));
@@ -1317,7 +1335,13 @@ async function createPublishedApp(ctx: ApiCtx): Promise<void> {
   const { res, app, body } = ctx;
   if (!isDeployInput(body)) return sendJson(res, 400, { error: "bad_request", message: "expected a DeployInput" });
   const principalId = ctx.capability?.actorId ?? ctx.actor?.p;
-  if (principalId && body.createdBy !== principalId) return sendJson(res, 403, { error: "forbidden" });
+  if (principalId) {
+    if (body.createdBy !== principalId) return sendJson(res, 403, { error: "forbidden" });
+    if (!(await app.canManageArtifactHome(body.ownerScopeId, principalId, principalId)))
+      return sendJson(res, 403, { error: "forbidden" });
+    if (body.createdInScope !== undefined && !(await app.belongsToScope(principalId, body.createdInScope)))
+      return sendJson(res, 403, { error: "forbidden" });
+  }
   try {
     return sendJson(res, 200, { app: appView(await app.deploy(body)) });
   } catch (e) {
@@ -1578,6 +1602,22 @@ export async function setAppDisplayName(ctx: ApiCtx): Promise<void> {
   }
 }
 
+async function setAppIcon(ctx: ApiCtx): Promise<void> {
+  const { res, app, params, body } = ctx;
+  const id = await appId(app, params.id!);
+  if (!id) return sendJson(res, 404, { error: "not_found" });
+  if (!(await callerMayManageApp(ctx, id)))
+    return sendJson(res, 403, {
+      error: "forbidden",
+      message: "only someone who manages this app can change its icon",
+    });
+  const icon = isObj(body) ? body.icon : undefined;
+  if (icon === undefined || !validProjectIcon(icon))
+    return sendJson(res, 400, { error: "invalid_icon", message: PROJECT_ICON_HINT });
+  const actor = ctx.capability?.actorId ?? ctx.actor?.p;
+  return sendJson(res, 200, { app: appView(await app.setAppIcon(id, icon, actor)) });
+}
+
 async function setAppEmbedAncestors(ctx: ApiCtx): Promise<void> {
   const { res, app, params, body } = ctx;
   const id = await appId(app, params.id!);
@@ -1765,6 +1805,14 @@ export const appRoutes: ReadonlyArray<Route<ApiCtx>> = [
     actor: "person",
     auth: "either",
     handle: setAppDisplayName,
+  },
+  {
+    method: "POST",
+    path: "/v1/apps/:id/icon",
+    browser: true,
+    actor: "person",
+    auth: "either",
+    handle: setAppIcon,
   },
   { method: "POST", path: "/v1/apps/:id/always-on", auth: "either", handle: setAppAlwaysOn },
   {

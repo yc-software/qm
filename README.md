@@ -141,8 +141,9 @@ Sharing posture is independent:
 
 - **Isolated** (default) — resources stay in their scope unless explicitly shared.
 - **Open** — on an authenticated internal turn that carries a person's authority, that
-  person's opted-in personal files, artifacts, skills, and memory may be read in an opted-in
-  shared room.
+  person's opted-in personal files, artifacts, and skills may be read in an opted-in
+  shared room. Shared rooms cannot read personal memory. In their own DM, the person can
+  still recall memory from eligible rooms they belong to.
 
 [`SECURITY.md`](./SECURITY.md) has the threat model, the operator assumptions, and the
 known limitations.

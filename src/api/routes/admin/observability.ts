@@ -110,6 +110,7 @@ export async function listAdminAudit(ctx: ApiCtx): Promise<void> {
       resource: e.resource,
       ...(resourceLabel ? { resourceLabel } : {}),
       ...(e.status ? { status: e.status } : {}),
+      ...(e.detail ? { detail: e.detail } : {}),
       ...(e.impersonatedBy ? { impersonatedBy: e.impersonatedBy } : {}),
     };
   });

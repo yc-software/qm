@@ -46,7 +46,38 @@ describe("user-scoped routes require a portal-verified actor when enforcement is
   const get = (headers: Record<string, string> = {}) => fetch(`${base}/v1/sessions/nope?viewer=U1`, { headers });
 
   it("passes the gate when a valid portal identity matches the requested viewer", async () => {
-    assert.equal((await get({ "x-portal-identity": await token("U1") })).status, 404);
+    const alice = { "x-portal-identity": await token("U1") };
+    assert.equal((await get(alice)).status, 404);
+    const hit = (path: string, headers: Record<string, string>, body?: object) =>
+      fetch(`${base}${path}`, {
+        method: body ? "POST" : "GET",
+        headers: { ...(body ? { "content-type": "application/json" } : {}), ...headers },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+    assert.equal((await hit("/v1/keychain/drops/missing/form", { "x-drop-owner": "U1" })).status, 401);
+    assert.equal((await hit("/v1/keychain/drops/missing", { "x-drop-owner": "U1" }, { secret: "x" })).status, 401);
+    assert.equal((await hit("/v1/connectors/oauth/consent/redeem/missing", { "x-consent-clicker": "U1" })).status, 401);
+    assert.equal((await hit("/v1/keychain/drops/missing/form", alice)).status, 404);
+    assert.equal((await hit("/v1/keychain/drops/missing", alice, { secret: "x" })).status, 404);
+    const { dropId } = await built.secretDrops.mint({ ownerId: "U2", service: "s", purpose: "p", requestedBy: "U2" });
+    assert.equal((await hit(`/v1/keychain/drops/${dropId}/form`, { ...alice, "x-drop-owner": "U2" })).status, 403);
+    assert.equal(
+      (await hit(`/v1/keychain/drops/${dropId}`, { ...alice, "x-drop-owner": "U2" }, { secret: "x" })).status,
+      403,
+    );
+    const consent = await hit("/v1/connectors/oauth/consent/redeem/missing", { ...alice, "x-consent-clicker": "U1" });
+    assert.deepEqual(
+      { status: consent.status, body: await consent.json() },
+      { status: 200, body: { status: "invalid" } },
+    );
+    const { linkId } = await built.consentLinks.mint({
+      principalId: "U2",
+      provider: "google",
+      accountType: "default",
+      redirectUri: "http://callback.test/cb",
+    });
+    const spoofed = await hit(`/v1/connectors/oauth/consent/redeem/${linkId}`, { ...alice, "x-consent-clicker": "U2" });
+    assert.equal(((await spoofed.json()) as { status: string }).status, "wrong_recipient");
   });
 
   it("rejects (401) when no portal identity is forwarded", async () => {
@@ -327,6 +358,7 @@ describe("user-scoped routes require a portal-verified actor when enforcement is
     for (const [suffix, body] of [
       ["name", { name: "stolen" }],
       ["display-name", { displayName: "Stolen" }],
+      ["icon", { icon: { kind: "emoji", value: "🏴" } }],
       ["archive", {}],
       ["rollback", { version: 1 }],
       ["redeploy", { entrypoint: "node app.js", files: [] }],

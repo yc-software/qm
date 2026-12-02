@@ -19,6 +19,7 @@ const alpha = "00000000-0000-4000-8000-00000000000a";
 const beta = "00000000-0000-4000-8000-00000000000b";
 let tenants: unknown[] = [];
 let nonce = "";
+let authTime: number | undefined;
 let audience = "portal-client";
 let shared = true;
 let email: string | null = "founder@company.test";
@@ -46,7 +47,7 @@ const upstream = createServer((req, res) => {
     res.setHeader("content-type", "application/json");
     if (path === "/keys") return void res.end(JSON.stringify({ keys: [jwk] }));
     if (path === "/token") {
-      const idToken = await new SignJWT({ nonce })
+      const idToken = await new SignJWT({ nonce, auth_time: authTime })
         .setProtectedHeader({ alg: "EdDSA", kid: "test-key" })
         .setIssuer(upstreamUrl)
         .setAudience(audience)
@@ -101,6 +102,7 @@ const upstream = createServer((req, res) => {
       admissions.push(identityTenant(req.headers["x-portal-identity"]));
       return void res.end(JSON.stringify({ allowed: admitted }));
     }
+    if (path === "/v1/admin/whoami") return void res.end(JSON.stringify({ isAdmin: true, role: "org_admin" }));
     surface.push(identityTenant(req.headers["x-portal-identity"]));
     res.end(JSON.stringify({ path }));
   })().catch(() => {
@@ -161,11 +163,12 @@ function sessionOf(response: Response): Record<string, unknown> | null {
   return open(readCookie(cookieFrom(response, "portal_session") ?? "", "portal_session"), sessionKey);
 }
 
-async function callback(): Promise<Response> {
-  const login = await fetch(`${base}/auth/login?returnTo=%2F`, { redirect: "manual" });
+async function callback(returnTo = "/", authAge?: number): Promise<Response> {
+  const login = await fetch(`${base}/auth/login?returnTo=${encodeURIComponent(returnTo)}`, { redirect: "manual" });
   const tmpCookie = cookieFrom(login, "portal_oidc_tmp")!;
   const tmp = open(readCookie(tmpCookie, "portal_oidc_tmp"), tmpKey)!;
   nonce = tmp.nonce as string;
+  authTime = authAge === undefined ? undefined : (tmp.iat as number) - authAge;
   return fetch(`${base}/auth/callback?code=test&state=${tmp.state as string}`, {
     headers: { cookie: tmpCookie },
     redirect: "manual",
@@ -243,6 +246,23 @@ test("an email in two tenants picks one on the chooser and signs in under it", a
   assert.equal(chosen.status, 302);
   assert.equal(sessionOf(chosen)?.t, beta);
   assert.deepEqual(admissions, [beta]);
+});
+
+test("only a sign-in the identity provider just performed opens the app without the confirmation card", async () => {
+  tenants = [{ id: alpha }];
+  const desktop = `/auth/desktop?challenge=${"c".repeat(43)}&state=${"s".repeat(43)}`;
+  const follow = async (signedIn: Response) => {
+    assert.equal(signedIn.status, 302);
+    assert.equal(signedIn.headers.get("location"), desktop);
+    const cookie = ["portal_session", "portal_fresh_sign_in"].map((name) => cookieFrom(signedIn, name)).filter(Boolean);
+    return (await fetch(`${base}${desktop}`, { headers: { cookie: cookie.join("; ") } })).text();
+  };
+  assert.match(
+    await follow(await callback(desktop, 0)),
+    /href="qm-desktop:\/\/auth\/callback\?code=[^"]+&amp;state=s{43}"/,
+  );
+  for (const reused of [await callback(desktop, 60), await callback(desktop)])
+    assert.match(await follow(reused), /<form method="post"/);
 });
 
 test("a tampered session tenant is refused", () => {
@@ -664,4 +684,40 @@ test("six or fewer workspaces stay plain buttons, labelled by handle when unname
   assert.doesNotMatch(html, /workspace-search|<script/);
   assert.equal([...html.matchAll(/<form method="post" action="\/auth\/tenant"/g)].length, 6);
   assert.match(html, />unnamedco<\/button>/);
+});
+
+test("admin login binds the sole matching tenant and refuses multi-tenant ambiguity", async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const tok = seal(
+    {
+      k: "admin-login",
+      sub: "admin@company.test",
+      aud: origin,
+      iat: nowSec,
+      exp: nowSec + 300,
+      jti: "0123456789abcdef01234567",
+    },
+    deriveKey(secret, "portal.admin-login.v1"),
+  );
+  const post = () =>
+    fetch(`${base}/auth/admin-login`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin },
+      body: new URLSearchParams({ token: tok }),
+    });
+  shared = true;
+  tenants = [
+    { id: alpha, brandName: "Alpha" },
+    { id: beta, brandName: "Beta" },
+  ];
+  const amb = await post();
+  assert.equal(amb.status, 403);
+  assert.equal(cookieFrom(amb, "portal_session"), undefined);
+  tenants = [{ id: alpha, brandName: "Alpha" }];
+  coreCalls.length = 0;
+  const ok = await post();
+  assert.equal(ok.status, 303);
+  assert.equal(sessionOf(ok)?.t, alpha);
+  assert.ok(coreCalls.some((c) => c.path === "/v1/admin/whoami" && c.tenant === alpha));
 });

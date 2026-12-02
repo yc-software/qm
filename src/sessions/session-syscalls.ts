@@ -2,6 +2,8 @@ import { isAgentReply, type Item, proseText } from "./items.ts";
 import { isSessionTurn, sessionTurnOrigin } from "../core/turn-origin.ts";
 import type { SessionMailbox, SessionMessage } from "./session-mailbox.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
+import { ambientActorId } from "../resolution/ambient-wake.ts";
+import { ownPrivateConversation } from "../directory/person.ts";
 import { sleep } from "../util/async.ts";
 import { pgTextSafe, snippet } from "../util/text.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
@@ -201,6 +203,7 @@ export function sessionContextOf(input: OrchestratorInput): SpawnMeta {
     origin,
     ...(input.surfaceTools ? { surfaceTools: true } : {}),
     ...(input.liveReplies ? { liveReplies: true } : {}),
+    ...(input.gatewayContext ? { gatewayContext: input.gatewayContext } : {}),
     ...(input.deliveryCandidates ? { deliveryCandidates: input.deliveryCandidates } : {}),
     ...(input.surfaceOrigin?.audience === "external" ? { surfaceOrigin: input.surfaceOrigin } : {}),
     ...(input.scopeVersion ? { scopeVersion: input.scopeVersion } : {}),
@@ -784,7 +787,9 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           );
         if (deps.authorize && !(await deps.authorize(current, binding.request)))
           throw new Error(
-            `${binding.request.actor.id} can't currently be confirmed as a member of ${binding.scopeId}, so helpers can't run here; nothing was started or sent.`,
+            binding.request.actor.id === ambientActorId()
+              ? `an unprompted channel run can start helpers only in its own channel (${binding.scopeId} here), with an internal audience that external Slack policy allows, and this run doesn't meet that; nothing was started or sent.`
+              : `${binding.request.actor.id} can't currently be confirmed as a member of ${binding.scopeId}, so helpers can't run here; nothing was started or sent.`,
           );
         const request: OrchestratorInput = {
           ...binding.request,
@@ -1205,10 +1210,20 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           const members = caller.conversation.publishMembers;
           if (caller.conversation.kind !== "dm" && !members?.length)
             throw new Error("search requires the complete principal set for a shared conversation");
+          const principals = [caller.actor, ...caller.conversation.audience, ...(members ?? [])];
+          const destination = caller.origin?.kind === "automation" ? caller.origin.destination : undefined;
+          if (
+            caller.surfaceOrigin?.audience === "external" ||
+            principals.some((p) => p.type !== "internal") ||
+            (destination !== undefined &&
+              destination.audienceScopeId !== binding.scopeId &&
+              !ownPrivateConversation(caller.actor.id, binding.scopeId, destination.audienceScopeId))
+          )
+            throw new Error("search requires an all-internal conversation");
           if (!input.query.trim()) throw new Error("search requires a query");
           return search({
             query: input.query,
-            principals: [caller.actor, ...(members ?? caller.conversation.audience)],
+            principals,
             ...(input.limit !== undefined ? { limit: input.limit } : {}),
             botActor: caller.botActor,
           });

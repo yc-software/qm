@@ -41,6 +41,7 @@ describe("agent conversations self-API", async () => {
         actorId,
         scopeId: scope,
         audienceScopeId: scope,
+        internalAudience: true,
         aud: CONTROL_PLANE_AUD,
         exp: Date.now() + CAPABILITY_TTL_MS,
         personAuthority,
@@ -390,6 +391,105 @@ describe("agent conversations self-API", async () => {
         (await get(`/v1/conversations/${fireId}`, await capFor("U1", scopeId("channel", "C1")))).status,
         404,
       );
+    }
+  });
+
+  it("enforces audience bounds across internal rooms, guest rooms, cross-scope turns, and unattested tokens", async () => {
+    const room = scopeId("channel", "C-CONV");
+    await built.app.upsertDirectory([{ principalId: "U1", displayName: "Alice", type: "internal" }]);
+    await built.app.upsertChannels(
+      [
+        { channelId: "C-CONV", name: "conv", isPrivate: true },
+        { channelId: "C-CONV-OTHER", name: "conv-other", isPrivate: true },
+      ],
+      [
+        { channelId: "C-CONV", principalId: "U1" },
+        { channelId: "C-CONV-OTHER", principalId: "U1" },
+      ],
+    );
+    const ch = (channelRef: string, threadRef: string, surface = "test", origin?: { kind: "automation" }) =>
+      built.app.turn({
+        surface,
+        actor: { externalId: "U1" },
+        conversation: { kind: "channel", channelRef, threadRef },
+        text: threadRef,
+        ...(origin ? { origin } : {}),
+      });
+    const seedSession = async (threadRef: string, surface: string) => {
+      const s = await built.sessions.getOrCreateByThread(threadRef, "channel", room, "conv", surface);
+      await built.sessions.addParticipant(s.id, "U1");
+      assert.ok(s.id);
+      return s.id;
+    };
+    const [rA, rB, rWeb, rWebChild, rSwarm, otherId, rFire] = await Promise.all([
+      ch("C-CONV", "ch:C-CONV:1").then((r) => r.sessionId!),
+      ch("C-CONV", "ch:C-CONV:2").then((r) => r.sessionId!),
+      ch("C-CONV", "web:U1:priv-ch", "web").then((r) => r.sessionId!),
+      seedSession("agent:main:subagent:priv-ch", "web"),
+      seedSession("swarm:s1:w1", "swarm"),
+      ch("C-CONV-OTHER", "ch:C-CONV-OTHER:1").then((r) => r.sessionId!),
+      ch("C-CONV", "cron:conv:1", "cron", { kind: "automation" }).then((r) => r.sessionId!),
+    ]);
+    assert.ok(await built.app.getSessionForViewer(rWebChild, asU1));
+    assert.ok(await built.app.getSessionForViewer(rSwarm, asU1));
+    const targets = [rA, rB, rWeb, rWebChild, rSwarm, rFire, mineId, otherId];
+    const guest = [
+      { id: "U1", type: "internal" },
+      { id: "G1", type: "guest" },
+    ];
+    const dest = { type: "slack", target: "C-CONV", audienceScopeId: room };
+    const cases: Array<[string, string, string[], string[]]> = [
+      ["internal-room", await capFor("U1", room, true, { sessionId: rA }), [rA, rB], [rA, rB, rFire]],
+      ["internal-web-own", await capFor("U1", room, true, { sessionId: rWeb }), [rA, rB, rWeb], [rA, rB, rWeb, rFire]],
+      ["guest-flag", await capFor("U1", room, true, { sessionId: rA, internalAudience: false }), [rA], [rA]],
+      ["guest-fire-own", await capFor("U1", room, true, { sessionId: rFire, internalAudience: false }), [], [rFire]],
+      ["guest-member", await capFor("U1", room, true, { sessionId: rA, members: guest }), [rA], [rA]],
+      [
+        "cross-scope",
+        await capFor("U1", scopeId("personal", "U1"), true, {
+          audienceScopeId: undefined,
+          sessionId: mineId,
+          origin: "cron",
+          destination: dest,
+        }),
+        [],
+        [],
+      ],
+      [
+        "unattested",
+        await capFor("U1", scopeId("personal", "U1"), true, { audienceScopeId: undefined, internalAudience: false }),
+        [],
+        [],
+      ],
+    ];
+    for (const [label, tok, listed, readable] of cases) {
+      const page = (await (await get("/v1/conversations", tok)).json()) as { conversations: { id: string }[] };
+      assert.deepEqual(
+        page.conversations
+          .map((c) => c.id)
+          .filter((id) => targets.includes(id))
+          .sort(),
+        listed.slice().sort(),
+        label,
+      );
+      const want = targets.map((id) => (readable.includes(id) ? 200 : 404));
+      assert.deepEqual(
+        await Promise.all(targets.map(async (id) => (await get(`/v1/conversations/${id}`, tok)).status)),
+        want,
+        label,
+      );
+      assert.deepEqual(
+        await Promise.all(
+          targets.map(async (id) => (await post(`/v1/conversations/${id}`, { archived: false }, tok)).status),
+        ),
+        want,
+        label,
+      );
+      const del = await fetch(`${base}/v1/conversations/${mineId}`, {
+        method: "DELETE",
+        headers: { "x-agent-capability": tok },
+      });
+      assert.equal(del.status, 404, label);
     }
   });
 });

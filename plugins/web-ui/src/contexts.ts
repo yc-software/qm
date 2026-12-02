@@ -43,6 +43,7 @@ import { ambientPolicySection, loadAmbientPolicy, resetAmbientPolicy } from "./a
 import { contextModelSection, loadContextModel, resetContextModel } from "./context-model";
 import { channelHeaderSection, loadChannelHeader, resetChannelHeader } from "./channel-header";
 import { tip } from "./tooltip";
+import { scopeName } from "./scope-labels";
 import { groupAvatarStackTpl } from "./group-avatars";
 import { onCustomEmojiLoaded, openProjectIconPicker, projectIconTpl } from "./project-icon";
 
@@ -256,7 +257,7 @@ function metaForScope(scopeId: string | null, fallbackName?: string | null): { t
     const { title, glyph } = contextMeta(c);
     return { title, glyph };
   }
-  const shared = sharedContextLabel(scopeId, fallbackName ?? null);
+  const shared = sharedContextLabel(scopeId, fallbackName ?? scopeName(scopeId));
   if (shared) return { title: shared, glyph: scopeId?.startsWith("group:") ? Users : Hash };
   if (scopeId?.startsWith("personal:") && scopeId !== personalScopeId())
     return { title: "Shared personal space", glyph: User };

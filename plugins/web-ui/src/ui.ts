@@ -100,6 +100,7 @@ export interface MenuSelectOption {
   value: string | null;
   label: string;
   glyph?: IconNode;
+  description?: string;
   disabledHint?: string;
 }
 
@@ -141,7 +142,9 @@ export function menuSelect(props: {
         }}
       >
         <span class="menu-option-label menu-select-option"
-          >${o.glyph ? icon(o.glyph, 14) : nothing}<span>${o.label}</span></span
+          >${o.glyph ? icon(o.glyph, 14) : nothing}<span
+            >${o.label}${o.description ? html`<small class="menu-option-desc">${o.description}</small>` : nothing}</span
+          ></span
         >
         ${active ? icon(Check, 15) : nothing}
       </button>
@@ -393,4 +396,33 @@ export function chipBadge(
       >${icon(Download, 14)}</a
     ></span
   >`;
+}
+
+export function renameField(opts: {
+  label: string;
+  value: string;
+  input: (value: string) => void;
+  commit: () => void;
+  cancel: () => void;
+}): TemplateResult {
+  return html`
+    <input
+      class="session-rename-input"
+      aria-label=${opts.label}
+      .value=${live(opts.value)}
+      @input=${(e: InputEvent) => opts.input((e.currentTarget as HTMLInputElement).value)}
+      @keydown=${(e: KeyboardEvent) => {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === "Enter") {
+          e.preventDefault();
+          opts.commit();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          opts.cancel();
+        }
+      }}
+      @blur=${opts.commit}
+      @click=${(e: Event) => e.stopPropagation()}
+    />
+  `;
 }

@@ -39,7 +39,7 @@ import type {
 } from "../types.ts";
 import { parseScopeId, scopeId } from "../types.ts";
 import { type PublishAudienceKind } from "../resolution/publish-audience.ts";
-import type { BotPolicy } from "../surface-cache/channel-policy-store.ts";
+import type { TriggerBot } from "../surface-cache/channel-policy-store.ts";
 import type { SessionSyscalls } from "../sessions/session-syscalls.ts";
 import { evaluateCommandWithLayer } from "../policy/command-policy.ts";
 import { waitForClientResult, type RunSignalStore } from "../runs/run-signal-store.ts";
@@ -441,7 +441,13 @@ export interface SurfaceSearchResult {
 }
 
 type SurfaceStandingOrderResult =
-  | { ok: true; orders: string; bots?: Record<string, BotPolicy>; ambientEnabled?: boolean }
+  | {
+      ok: true;
+      orders: string;
+      bots?: Record<string, TriggerBot>;
+      otherBots?: Array<{ id: string; name?: string }>;
+      ambientEnabled?: boolean;
+    }
   | { ok: false; message: string };
 
 export interface SurfaceToolDeps {
@@ -466,7 +472,7 @@ export interface SurfaceToolDeps {
   getStandingOrder(): Promise<SurfaceStandingOrderResult>;
   setStandingOrder(
     orders: string | undefined,
-    bots?: Record<string, BotPolicy>,
+    bots?: Record<string, boolean>,
     ambientEnabled?: boolean | null,
     expectedOrders?: string,
   ): Promise<SurfaceStandingOrderResult>;

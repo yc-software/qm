@@ -420,7 +420,7 @@ export interface SessionStore {
   setSpawnMeta(sessionId: string, meta: SpawnMeta): Promise<void>;
   setRuntime(sessionId: string, runtime: NonNullable<Session["runtime"]>): Promise<void>;
   setPersona(sessionId: string, personaId: string | null): Promise<void>;
-  threadsWithPersona(personaId: string, threadRefs: readonly string[]): Promise<Set<string>>;
+  personasOfThreads(threadRefs: readonly string[]): Promise<Map<string, Set<string>>>;
   endedInFailure(sessionIds: readonly string[]): Promise<Set<string>>;
   childrenOf(parentSessionId: string): Promise<Session[]>;
   sideChatsOf(sessionId: string, principalId?: string): Promise<Session[]>;
@@ -454,7 +454,10 @@ export interface SessionStore {
 
   addParticipant(sessionId: string, principalId: string, title?: string): Promise<void>;
   removeParticipant(sessionId: string, principalId: string): Promise<void>;
-  listByParticipant(principalId: string, opts?: { limit?: number; botActor?: boolean }): Promise<Session[]>;
+  listByParticipant(
+    principalId: string,
+    opts?: { limit?: number; botActor?: boolean; scopeId?: ScopeId },
+  ): Promise<Session[]>;
   participantScopes(principalId: string): Promise<ParticipantScope[]>;
   listParticipantPage(principalId: string, query: ParticipantPageQuery): Promise<ParticipantPage>;
   descendantsOf(rootIds: readonly string[]): Promise<SessionDescendant[]>;
@@ -481,6 +484,12 @@ export interface SessionStore {
 
   latestVisiblePromptAt(sessionId: string, principalId: string): Promise<number | undefined>;
   visibleItems(sessionId: string, principalId: string, opts?: GetItemsOptions): Promise<Item[]>;
+
+  recentPrompts(
+    tenant: Tenant,
+    principalIds: readonly string[],
+    limit: number,
+  ): Promise<{ text: string; repliedTo: string | null }[]>;
 
   searchEntries(principalId: string, query: string, limit?: number, botActor?: boolean): Promise<EntrySearchHit[]>;
 

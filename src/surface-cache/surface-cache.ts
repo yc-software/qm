@@ -385,6 +385,26 @@ export function createPostgresSurfaceCache(
       };
     },
 
+    async bots(container, key) {
+      const scope =
+        "org_id = $1 AND container = $2 AND surface = $3 AND account = $4 AND bot AND NOT self AND COALESCE(bot_id, author_id)";
+      const rows = await q(
+        `WITH RECURSIVE ids AS (
+           (SELECT COALESCE(bot_id, author_id) AS id FROM channel_messages WHERE ${scope} IS NOT NULL ORDER BY 1 LIMIT 1)
+           UNION ALL
+           SELECT (SELECT COALESCE(bot_id, author_id) FROM channel_messages WHERE ${scope} > ids.id ORDER BY 1 LIMIT 1)
+             FROM ids WHERE ids.id IS NOT NULL
+         )
+         SELECT ids.id, latest.author_name FROM ids
+         CROSS JOIN LATERAL (
+           SELECT author_name, ts FROM channel_messages WHERE ${scope} = ids.id ORDER BY ts DESC LIMIT 1
+         ) latest
+         ORDER BY latest.ts DESC`,
+        [orgId, container, ...keyOf(key)],
+      );
+      return rows.map((r) => ({ id: r.id as string, ...(r.author_name ? { name: r.author_name as string } : {}) }));
+    },
+
     async listContainers(opts = {}) {
       const limit = clampLimit(opts.limit, MAX_READ_LIMIT);
       const rows = await q(

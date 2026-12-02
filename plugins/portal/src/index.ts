@@ -2,12 +2,15 @@ import {
   DESKTOP_LAUNCH_SCRIPT,
   DESKTOP_LAUNCH_SCRIPT_HASH,
   desktopChallenge,
+  freshSignInFor,
   mintDesktopLogin,
   openDesktopLogin,
+  sealFreshSignIn,
 } from "./desktop-login.ts";
 import { createSurfaceConfigs } from "./surface-config.ts";
 import { INVITE_LOGIN_SCRIPT, INVITE_LOGIN_SCRIPT_HASH } from "./invite-login.ts";
 import { isDnsLabel } from "../../chassis/src/dns-label.ts";
+import { isTenantId } from "../../chassis/src/tenant.ts";
 import { reportBackendError, withRequestContext } from "../../chassis/src/error-reporting.ts";
 import "./instrument.ts";
 import { provisionTrustedAdmin, selfServeWorkspace } from "./trusted-admin.ts";
@@ -579,7 +582,7 @@ async function handleSecretDrop(
 async function handleSelfConnect(res: ServerResponse, o: { provider: string; session: SessionClaims }): Promise<void> {
   const errorPage = (detail: string) => connectErrorHtml(detail);
   const redirectUri = `${PUBLIC_URL}/v1/connectors/oauth/${encodeURIComponent(o.provider)}/callback`;
-  const qs = new URLSearchParams({ principalId: o.session.sub, redirectUri, returnTo: "/connectors" });
+  const qs = new URLSearchParams({ principalId: o.session.sub, redirectUri });
   const path = withSourceAuthNonce(
     `/v1/connectors/oauth/${encodeURIComponent(o.provider)}/start?${qs.toString()}`,
     CORE_SIGNING_SECRET,
@@ -1185,20 +1188,24 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
     });
     return void res.end();
   }
-  if (req.method === "GET") {
+  if (
+    req.method === "GET" &&
+    !freshSignInFor(readCookie(req.headers.cookie, "portal_fresh_sign_in"), tmpKey, `${url.pathname}${url.search}`)
+  ) {
     return sendHtml(
       res,
       200,
       cardPage({
-        title: "Open QM Desktop",
-        heading: "Sign in to QM Desktop",
+        title: "Open QM",
+        heading: "Sign in to the QM app",
         icon: LOCK_ICON,
         msg: `Continue as ${session.sub}.`,
-        actions: `<form method="post" action="${escapeHtml(`${url.pathname}${url.search}`)}"><button class="btn primary" type="submit">Open QM Desktop</button></form>`,
-        help: "Only continue if you just started sign-in in the QM desktop app on this computer.",
+        actions: `<form method="post" action="${escapeHtml(`${url.pathname}${url.search}`)}"><button class="btn primary" type="submit">Open QM</button></form>`,
+        help: "Only continue if you just started sign-in in the QM app on this device.",
       }),
     );
   }
+  setSession(res, [clearCookie("portal_fresh_sign_in", "/auth/desktop", SECURE_COOKIES)]);
   const callback = new URL("qm-desktop://auth/callback");
   callback.searchParams.set("code", mintDesktopLogin(session, SESSION_SECRET, ORIGIN, challenge, state));
   callback.searchParams.set("state", state);
@@ -1207,10 +1214,10 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
     200,
     cardPage({
       title: "Ready to open QM",
-      heading: "Opening QM Desktop…",
+      heading: "Opening QM…",
       icon: LOCK_ICON,
       msg: "If QM doesn’t open automatically, use the button below.",
-      actions: `<a id="desktop-launch" class="btn primary" href="${escapeHtml(callback.href)}">Open QM Desktop</a><script>${DESKTOP_LAUNCH_SCRIPT}</script>`,
+      actions: `<a id="desktop-launch" class="btn primary" href="${escapeHtml(callback.href)}">Open QM</a><script>${DESKTOP_LAUNCH_SCRIPT}</script>`,
       help: "This link expires in two minutes and works only for the app that requested it.",
     }),
     `${PAGE_CSP}; script-src '${DESKTOP_LAUNCH_SCRIPT_HASH}'`,
@@ -1263,8 +1270,10 @@ async function inviteLogin(req: IncomingMessage, res: ServerResponse): Promise<v
             : "This invitation is expired, revoked, or already used. Ask your administrator for a new one.",
         ),
       );
-    const data = (await r.json()) as { email: string };
-    setAuthenticatedSession(res, data.email);
+    const data = (await r.json()) as { email: string; tenant?: unknown };
+    if (typeof data.tenant !== "string" || !isTenantId(data.tenant))
+      return sendHtml(res, 503, signInErrorHtml("Sign-in is temporarily unavailable. Please try again."));
+    setAuthenticatedSession(res, data.email, "", false, data.tenant);
     res.writeHead(303, { location: "/", "cache-control": "no-store" });
     res.end();
   } catch {
@@ -1309,10 +1318,19 @@ async function adminLogin(req: IncomingMessage, res: ServerResponse): Promise<vo
       signInErrorHtml("This admin link is invalid, expired, or already used. Generate a new link with qm admin-login."),
     );
   if (!claims) return fail();
-  const allowed = await adminProbeAttempt(claims.email);
+  let lookup;
+  try {
+    lookup = await coreEmailTenants(CORE, CORE_SIGNING_SECRET, claims.email);
+  } catch (error) {
+    console.warn(`[portal] admin-login tenant lookup failed: ${errMessage(error)}`);
+    return sendHtml(res, 503, signInErrorHtml("Admin access could not be checked. Please try again."));
+  }
+  const tenant = lookup.tenants.length === 1 ? lookup.tenants[0]!.id : undefined;
+  if (lookup.shared && !tenant) return sendHtml(res, 403, signInErrorHtml("This account does not have admin access."));
+  const allowed = await adminProbeAttempt(claims.email, tenant);
   if (allowed === null)
     return sendHtml(res, 503, signInErrorHtml("Admin access could not be checked. Please try again."));
-  if (!allowed) return sendHtml(res, 403, signInErrorHtml("This account does not have admin access."));
+  if (allowed === "none") return sendHtml(res, 403, signInErrorHtml("This account does not have admin access."));
   try {
     const claimsStore = coreClaimStore(CORE, CORE_SIGNING_SECRET, "portal");
     if (!(await claimOnce(claimsStore, `admin-login:${claims.jti}`, claims.expiresAtMs))) return fail();
@@ -1322,7 +1340,7 @@ async function adminLogin(req: IncomingMessage, res: ServerResponse): Promise<vo
     }
     throw error;
   }
-  setAuthenticatedSession(res, claims.email);
+  setAuthenticatedSession(res, claims.email, "", false, tenant);
   res.writeHead(303, { location: "/settings/history", "cache-control": "no-store" });
   res.end();
 }
@@ -1519,6 +1537,7 @@ async function authCallback(req: IncomingMessage, res: ServerResponse, url: URL)
       name: typeof rawName === "string" ? rawName.trim().slice(0, 200) : "",
       claims,
       userinfo: info,
+      freshAuth: typeof claims.auth_time === "number" && claims.auth_time >= tmp.iat,
     };
     const email = verifiedEmail(info);
     if (email) tenants = (await coreEmailTenants(CORE, CORE_SIGNING_SECRET, email)).tenants;
@@ -1550,7 +1569,7 @@ async function finishTrustedSignIn(
 
 async function finishSignIn(
   res: ServerResponse,
-  { sub, name, claims, userinfo }: VerifiedSignIn,
+  { sub, name, claims, userinfo, freshAuth }: VerifiedSignIn,
   returnTo: string,
   tenant: string | undefined,
 ): Promise<void> {
@@ -1575,10 +1594,16 @@ async function finishSignIn(
   }
   if (!principal.appOnly) await signedInNames.record(principal.sub, name, tenant);
   setAuthenticatedSession(res, principal.sub, name, principal.appOnly, tenant);
-  res.writeHead(302, {
-    location: sanitizeReturnTo(returnTo, PUBLIC_URL, APPS_DOMAIN),
-    "cache-control": "no-store",
-  });
+  const location = sanitizeReturnTo(returnTo, PUBLIC_URL, APPS_DOMAIN);
+  if (freshAuth && !principal.appOnly)
+    setSession(res, [
+      setCookie("portal_fresh_sign_in", sealFreshSignIn(location, tmpKey, TMP_TTL_S), {
+        path: "/auth/desktop",
+        maxAge: TMP_TTL_S,
+        secure: SECURE_COOKIES,
+      }),
+    ]);
+  res.writeHead(302, { location, "cache-control": "no-store" });
   res.end();
 }
 

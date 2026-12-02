@@ -22,6 +22,8 @@ function claims(): CapabilityClaims {
   return {
     actorId: OWNER,
     scopeId: HOME,
+    audienceScopeId: HOME,
+    internalAudience: true,
     destination: { type: "slack", target: "D1", audienceScopeId: HOME },
     destinations: [{ key: "k-dm", type: "slack", target: "D1", audienceScopeId: HOME, label: "this DM" }],
     defaultDestinationKey: "k-dm",

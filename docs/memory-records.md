@@ -54,9 +54,9 @@ search runs over filtered records, not an unfiltered provider query.
 
 The actor must retain access to every recorded source. Carrying memory into another
 conversation requires current Open policies at both ends and a known destination
-audience. An ordinary personal fact can follow its owner into an eligible internal
-Open room; sensitive or restricted facts require every recipient to be entitled to
-the sources. Ordinary does not mean public. Unknown provenance stays within the
+audience. Shared rooms cannot read personal notebooks or facts with a personal
+source, even when the owner is present. In their own DM, a member can recall
+facts from eligible rooms if they still have access to every source. Unknown provenance stays within the
 notebook's existing narrow audience. Lookups fail closed, and authorization results
 are not cached between reads.
 

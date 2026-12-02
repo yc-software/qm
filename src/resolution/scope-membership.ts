@@ -274,7 +274,6 @@ export function createManagesArtifactHome(
     const { kind, ref } = parseScopeId(homeScopeId);
     if (kind === "team") return teamMember(deps, principalId, ref);
     if (!samePerson(createdBy, principalId)) return false;
-    if (kind === "personal") return true;
     if (kind === "channel") return (await channelPrivacy(deps, ref)) === false;
     return false;
   };

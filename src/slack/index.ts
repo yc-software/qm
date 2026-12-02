@@ -238,7 +238,7 @@ export async function startSlackPlugin(
     ...(cfg.userCacheTtlMs ? { userCacheTtlMs: cfg.userCacheTtlMs } : {}),
   });
   const mirror = cfg.externalAccess
-    ? { pushSurfaceEvents: async () => {}, mirrorMessageEvent: async () => {} }
+    ? { mirrorMessageEvent: async () => {}, mirrorDeletionEvent: async () => {} }
     : createMirror({ account: ACCOUNT_LABEL, core, ids, directory, externalParticipantsEnabled });
   const historyRateLimitOptions = {
     managed: Boolean(cfg.installationId && cfg.sharedServiceUrl?.trim()),
@@ -270,6 +270,9 @@ export async function startSlackPlugin(
     historyLimit: cfg.historyLimit,
     core,
     ids,
+    directory,
+    externalParticipantsEnabled,
+    externalAccess: !!cfg.externalAccess,
     historyClient,
     ...historyRateLimitOptions,
   });
@@ -434,11 +437,14 @@ export async function startSlackPlugin(
     directory,
     ids,
     deduper,
+    externalParticipantsEnabled,
     ...(!cfg.externalAccess ? { inboxMessage } : {}),
     ...(allowActor ? { allowActor } : {}),
     ...(denyResponder ? { denyResponder } : {}),
     ...(cfg.webUiPublicUrl ? { webUiPublicUrl: cfg.webUiPublicUrl } : {}),
-    backfillHistory: (client: unknown, channel: string) => readHistory(client, channel),
+    ...(!cfg.externalAccess
+      ? { backfillHistory: (client: unknown, channel: string) => readHistory(client, channel) }
+      : {}),
     ensureHeader,
   });
   const surfaceContext = createSurfaceContextFulfiller({
@@ -450,6 +456,8 @@ export async function startSlackPlugin(
     core,
     directory,
     serializer,
+    externalParticipantsEnabled,
+    externalAccess: !!cfg.externalAccess,
     botToken: BOT_TOKEN,
     ...(TRUSTED_FILE_HOST ? { trustedFileHost: TRUSTED_FILE_HOST } : {}),
     ...(cfg.userToken ? { userToken: cfg.userToken } : {}),

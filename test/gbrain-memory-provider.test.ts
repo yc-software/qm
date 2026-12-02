@@ -327,6 +327,55 @@ test("a registry gbrain brain forgets a member's fact with the contract's forget
   assert.ok(calls.every(({ actor }) => actor === "U0JORDAN"));
 });
 
+test("a registry gbrain brain recalls the conversation page that answers a member when no saved fact does", async (t) => {
+  const change = { actor: "admin", now: 1, overlayIds: new Set<string>(), key: emptyMemoryRegistry.key };
+  const brain = { preset: "gbrain-v1", url: "https://brain.acme.example/mcp", clientId: "rw", clientSecret: "y" };
+  const record = putBinding(
+    putBrain(EMPTY_MEMORY_REGISTRY, "jordan-brain", { ...brain, label: "Jordan's brain" }, change),
+    "jordan",
+    { brain: "jordan-brain", scope: JORDAN, capture: "explicit" },
+    change,
+  );
+  const page = { source_id: "default", slug: "conversations/sessions/billing", title: "Billing outage", score: 0.8 };
+  const results = [
+    { result_type: "fact", fact_id: "9", source_id: "default", title: "", chunk_text: "Likes tea", score: 0.9 },
+    { ...page, chunk_text: "Pool sizing:\nWe settled on a pool max of 37 for billing-sync." },
+  ];
+  let pages: CallToolResult = { content: [], structuredContent: { results } };
+  const facts = {
+    content: [],
+    structuredContent: { facts: [{ id: "1", text: "Prefers short replies" }], truncated: false },
+  };
+  const { calls, memory } = await gbrain(t, (name) => (name === "query" ? pages : facts), [], record);
+  const message = "What pool max did we settle on for billing-sync?";
+  const recall = (audienceScopeId: string, maxChars = 6000) =>
+    recallAcrossScopes(memory, [JORDAN], {
+      query: message,
+      input: message,
+      actorId: "U0JORDAN",
+      audienceScopeId,
+      maxChars,
+    });
+  const brainRows = async (maxChars?: number) =>
+    (await recall(JORDAN, maxChars))
+      .filter(({ source }) => source?.provider === "jordan-brain")
+      .map(({ text }) => text);
+  assert.deepEqual(await brainRows(), [
+    "- Prefers short replies",
+    "- default:conversations/sessions/billing — Pool sizing: We settled on a pool max of 37 for billing-sync.",
+  ]);
+  await recall("channel:C0ROOM");
+  assert.deepEqual(calls.map(({ name, args, actor }) => [name, args.query, actor]).sort(), [
+    ["memory_recall", message, "U0JORDAN"],
+    ["query", message, "U0JORDAN"],
+  ]);
+  assert.deepEqual(calls.find(({ name }) => name === "query")?.args, { query: message, return_unit: "chunk" });
+  assert.deepEqual(calls.flatMap(violations), []);
+  assert.deepEqual(await brainRows(160), ["- Prefers short replies"]);
+  pages = refusal("actor_not_attested");
+  assert.deepEqual(await brainRows(), ["- Prefers short replies"]);
+});
+
 test("an attested gbrain write never speaks for anyone but the turn's member", async (t) => {
   const { calls, memory, notebookWrites } = await gbrain(t, () => committed(1, "8c1f7a0e-0000-5000-8000-000000000006"));
   const { outcomes } = await writeFacts(

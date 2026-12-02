@@ -31,6 +31,8 @@ export function segmentEnvironment(segment: {
   documentInputs: { notices: readonly string[] };
   appSource: string;
   continueTurn: boolean;
+  promptDelta?: string;
+  clientSurfaceNote?: string;
 }) {
   const {
     recalled,
@@ -53,6 +55,8 @@ export function segmentEnvironment(segment: {
     documentInputs,
     appSource,
     continueTurn,
+    promptDelta,
+    clientSurfaceNote,
   } = segment;
   const recall = memoryRecallDelta(
     recalled,
@@ -87,7 +91,14 @@ export function segmentEnvironment(segment: {
       .join("\n\n"),
   );
   const environment = [turnEnvironment, ...documentInputs.notices, appSource].filter(Boolean).join("\n");
-  const silentResume = continueTurn && !continuation && !snapshot.text && !guidance?.text && !recall.text;
+  const silentResume =
+    continueTurn &&
+    !continuation &&
+    !snapshot.text &&
+    !guidance?.text &&
+    !recall.text &&
+    !promptDelta &&
+    !clientSurfaceNote;
   return { recall, snapshot, guidance, environment, silentResume };
 }
 

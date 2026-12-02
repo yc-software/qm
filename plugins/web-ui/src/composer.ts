@@ -67,10 +67,11 @@ import { modelSupportsFastMode } from "./pi-models";
 import type { ComposerSurface, ConvCtx, SteeringRun } from "./conv-types";
 import { bumpSessionActivity, dropPendingSession, renderList } from "./sessions";
 import { appState, can, freshThreadRef } from "./shell-state";
+import { closeSessionSurfaces } from "./split";
 import { base64ToBytes, base64ToText, bytesToBase64, insertIntoDraft, pasteChipLabel } from "./paste-text";
 import { dataUrl, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
 import { clearDraft, newChatDraftKey, saveDraft } from "./drafts";
-import { FIRE_AND_FORGET, launchFrom, sentFrom } from "./fire-and-forget";
+import { FIRE_AND_FORGET, nextPaint, sentFrom } from "./fire-and-forget";
 import { tip } from "./tooltip";
 import { isCompactLayout } from "./viewport";
 import {
@@ -244,21 +245,31 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   let fastSelectionRevision = 0;
 
   function isUnsentNewChat(): boolean {
+    return !options.prepareSubmit && ctx.chat.state.sessionId === null && !ctx.chat.state.agent?.state.messages.length;
+  }
+
+  function isOwnIdleSession(): boolean {
+    const session = ctx.chat.currentSession();
     return (
       !options.prepareSubmit &&
-      ctx.chat.state.sessionId === null &&
-      !(ctx.chat.state.agent?.state.messages ?? []).some((m) => !(m as { opener?: boolean }).opener)
+      !!session &&
+      session.id === ctx.chat.state.sessionId &&
+      session.type === "dm" &&
+      session.surface === "web" &&
+      session.scopeId === appState.me?.personalScope &&
+      !session.sideChat &&
+      !ctx.chat.state.agent?.state.isStreaming &&
+      !ctx.chat.hasLiveRun()
     );
   }
 
   function canFireAndForget(): boolean {
     return (
       can("fire_and_forget") &&
-      isUnsentNewChat() &&
+      (isUnsentNewChat() ? !ctx.chat.state.forkSession : isOwnIdleSession()) &&
       !options.slack &&
       !ctx.inbox &&
       !ctx.chat.state.ephemeral &&
-      !ctx.chat.state.forkSession &&
       (ctx.chat.state.scopeId ?? "personal:").startsWith("personal:") &&
       !appEditSlug(ctx.chat.state.threadRef, appState.me?.user)
     );
@@ -1814,12 +1825,23 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   async function fireAway(agent: Agent, draft: string): Promise<void> {
     const sendButton = (): HTMLElement | null => ctx.chat.state.host?.querySelector<HTMLElement>(".send-btn") ?? null;
-    launchFrom(sendButton());
+    const existing = isUnsentNewChat() ? null : ctx.chat.state.sessionId;
+    const threadRef = existing ? ctx.chat.state.threadRef! : freshThreadRef();
+    const chip = sentFrom(sendButton());
+    clearComposerDom(agent);
+    await nextPaint();
+    let sent = false;
     await sendStaged(agent, draft, async (attachments) => {
-      await fireTurn(freshThreadRef(), draft, { ...submission(), attachments });
-      sentFrom(sendButton());
+      try {
+        await fireTurn(threadRef, draft, { ...submission(), attachments });
+        sent = true;
+      } catch (error) {
+        chip?.remove();
+        throw error;
+      }
     });
-    ctx.chat.drawActiveChat(agent);
+    if (sent && existing) closeSessionSurfaces(existing);
+    else ctx.chat.drawActiveChat(agent);
   }
 
   function beginSend(): string | null {
@@ -2264,7 +2286,11 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       if (submitting || !getRuntimeConfig(scopeKey())) return;
       const agent = ctx.chat.state.agent;
       if (!agent) return;
-      if (instruction) composerState.draft = [composerState.draft.trim(), instruction].filter(Boolean).join("\n\n");
+      if (instruction) {
+        const existing = composerState.draft.trim();
+        composerState.draft =
+          existing === instruction.trim() ? existing : [existing, instruction].filter(Boolean).join("\n\n");
+      }
       await sendPrompt(agent);
     },
     restageAttachments,

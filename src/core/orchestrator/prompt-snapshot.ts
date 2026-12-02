@@ -1,23 +1,28 @@
+import { Lexer, Tokenizer } from "marked";
 import type { DurableMap } from "../../persistence/durable-map.ts";
+
+class FlatTokenizer extends Tokenizer {
+  override blockquote(): undefined {
+    return undefined;
+  }
+  override list(): undefined {
+    return undefined;
+  }
+  override lheading(): undefined {
+    return undefined;
+  }
+  override html(): undefined {
+    return undefined;
+  }
+}
 
 export interface PromptSnapshot {
   epoch: number;
+  external: boolean;
+  personaId: string | null;
   frame: string;
   body: string;
-}
-
-export async function systemPromptSnapshot(
-  store: DurableMap<PromptSnapshot>,
-  sessionId: string,
-  fresh: PromptSnapshot,
-): Promise<PromptSnapshot> {
-  const kept = (await store.get(sessionId)) ?? (await store.putIfAbsent(sessionId, fresh));
-  if (kept.epoch >= fresh.epoch) return kept;
-  return (await store.update(sessionId, (current) => (current.epoch >= fresh.epoch ? current : fresh))) ?? fresh;
-}
-
-export function turnFrameNote(frame: string): string {
-  return `This turn runs differently from the session described at the top of the system prompt; this applies instead:\n${frame}`;
+  lastBody?: string;
 }
 
 interface Labeled {
@@ -25,43 +30,173 @@ interface Labeled {
   text: string;
 }
 
-function labeledLines(prompt: string): Labeled[] {
-  let section = "";
-  let group = "";
-  const lines: Labeled[] = [];
-  for (const text of prompt.split("\n")) {
-    if (!text.trim()) continue;
-    if (text.startsWith("### ")) group = text.slice(4);
-    else if (text.startsWith("## ") || text.startsWith("# "))
-      [section, group] = [text.slice(text.indexOf(" ") + 1), ""];
-    else lines.push({ label: [section, group].filter(Boolean).join(" › "), text });
-  }
-  return lines;
+interface ParsedPrompt {
+  headings: string[];
+  lines: Labeled[];
 }
 
-function minus(from: Labeled[], other: Labeled[]): Labeled[] {
+export function snapshotLastBody(snapshot: Pick<PromptSnapshot, "body" | "lastBody">): string {
+  return snapshot.lastBody ?? snapshot.body;
+}
+
+function parsePrompt(prompt: string): ParsedPrompt {
+  let section = "";
+  let group = "";
+  const headings: string[] = [];
+  const lines: Labeled[] = [];
+  for (const token of new Lexer({ tokenizer: new FlatTokenizer() }).blockTokens(prompt.replaceAll("\r\n", "\n"), [])) {
+    if (token.type === "heading" && token.depth <= 3) {
+      if (token.depth === 3) {
+        group = token.text;
+        headings.push([section, group].filter(Boolean).join(" › "));
+      } else {
+        [section, group] = [token.text, ""];
+        headings.push(section);
+      }
+      continue;
+    }
+    const label = [section, group].filter(Boolean).join(" › ");
+    for (const text of token.raw.split("\n")) {
+      if (text.trim()) lines.push({ label, text });
+    }
+  }
+  return { headings, lines };
+}
+
+function minus<T>(from: readonly T[], other: readonly T[], key: (item: T) => string): T[] {
   const left = new Map<string, number>();
-  const key = (line: Labeled) => `${line.label}\n${line.text}`;
-  for (const line of other) left.set(key(line), (left.get(key(line)) ?? 0) + 1);
-  return from.filter((line) => {
-    const n = left.get(key(line)) ?? 0;
-    left.set(key(line), n - 1);
+  for (const item of other) left.set(key(item), (left.get(key(item)) ?? 0) + 1);
+  return from.filter((item) => {
+    const k = key(item);
+    const n = left.get(k) ?? 0;
+    left.set(k, n - 1);
     return n <= 0;
   });
 }
 
-export function promptChanges(snapshot: string, fresh: string): string {
-  const before = labeledLines(snapshot);
-  const removed = minus(before, labeledLines(fresh));
-  const added = minus(labeledLines(fresh), before);
+const lineKey = (line: Labeled) => `${line.label}\n${line.text}`;
+
+function hasRemoved(before: ParsedPrompt, after: ParsedPrompt): boolean {
+  return (
+    minus(before.lines, after.lines, lineKey).length > 0 ||
+    minus(before.headings, after.headings, (heading) => heading).length > 0
+  );
+}
+
+function formatChanges(before: ParsedPrompt, after: ParsedPrompt): string {
+  const removed = minus(before.lines, after.lines, lineKey);
+  const added = minus(after.lines, before.lines, lineKey);
   if (!removed.length && !added.length) return "";
-  const grouped = (lines: Labeled[], verb: "Removed" | "Added") =>
-    [...new Set(lines.map((l) => l.label))].flatMap((label) => {
-      const texts = lines.filter((l) => l.label === label).map((l) => l.text);
-      const total = before.filter((l) => l.label === label).length;
-      if (!label) return [`${verb}:`, ...texts];
-      if (verb === "Removed" && total > 1 && texts.length === total) return [`Removed all of "${label}".`];
-      return [`${verb} ${verb === "Removed" ? "from" : "to"} "${label}":`, ...texts];
-    });
-  return ["## Changed since the system prompt", ...grouped(removed, "Removed"), ...grouped(added, "Added")].join("\n");
+  const removedNotes = [...new Set(removed.map((line) => line.label))].map((label) => {
+    if (!label) return "Removed earlier lines from the system prompt.";
+    const count = removed.filter((line) => line.label === label).length;
+    const total = before.lines.filter((line) => line.label === label).length;
+    return count === total ? `Removed all of "${label}".` : `Removed entries from "${label}".`;
+  });
+  const addedNotes = [...new Set(added.map((line) => line.label))].flatMap((label) => {
+    const texts = added.filter((line) => line.label === label).map((line) => line.text);
+    return [label ? `Added to "${label}":` : "Added:", ...texts];
+  });
+  return ["## Changed since the system prompt", ...removedNotes, ...addedNotes].join("\n");
+}
+
+function shouldReset(
+  kept: PromptSnapshot,
+  fresh: PromptSnapshot,
+  evicted: boolean,
+  parse: (body: string) => ParsedPrompt,
+): boolean {
+  if (kept.epoch < fresh.epoch) return true;
+  if (kept.external !== fresh.external) return true;
+  if (kept.personaId !== fresh.personaId) return true;
+  if (evicted && (kept.lastBody !== undefined || kept.body !== fresh.body)) return true;
+  const previousBody = snapshotLastBody(kept);
+  if (previousBody === fresh.body) return false;
+  return hasRemoved(parse(previousBody), parse(fresh.body));
+}
+
+function resetValue(current: PromptSnapshot, fresh: PromptSnapshot, keepFrame: boolean): PromptSnapshot {
+  const epoch = Math.max(current.epoch, fresh.epoch);
+  const frame = keepFrame && current.external === fresh.external ? current.frame : fresh.frame;
+  return {
+    epoch,
+    external: fresh.external,
+    personaId: fresh.personaId,
+    frame,
+    body: fresh.body,
+  };
+}
+
+export async function systemPromptSnapshot(
+  store: DurableMap<PromptSnapshot>,
+  sessionId: string,
+  fresh: PromptSnapshot,
+  opts?: { keepFrame?: boolean; evicted?: boolean },
+): Promise<{ snapshot: PromptSnapshot; changes: string }> {
+  const parsed = new Map<string, ParsedPrompt>();
+  const parse = (body: string) => {
+    let hit = parsed.get(body);
+    if (!hit) {
+      hit = parsePrompt(body);
+      parsed.set(body, hit);
+    }
+    return hit;
+  };
+  const initial: PromptSnapshot = {
+    epoch: fresh.epoch,
+    external: fresh.external,
+    personaId: fresh.personaId,
+    frame: fresh.frame,
+    body: fresh.body,
+  };
+  const keepFrame = opts?.keepFrame === true;
+  const evicted = opts?.evicted === true;
+  let snapshot = (await store.get(sessionId)) ?? (await store.putIfAbsent(sessionId, initial));
+  if (shouldReset(snapshot, initial, evicted, parse)) {
+    snapshot =
+      (await store.update(sessionId, (current) =>
+        shouldReset(current, initial, evicted, parse) ? resetValue(current, initial, keepFrame) : current,
+      )) ?? (await store.putIfAbsent(sessionId, initial));
+  }
+  const previousBody = snapshotLastBody(snapshot);
+  const changes = previousBody === initial.body ? "" : formatChanges(parse(previousBody), parse(initial.body));
+  return { snapshot, changes };
+}
+
+export async function recordPromptBody(
+  store: DurableMap<PromptSnapshot>,
+  sessionId: string,
+  snapshot: PromptSnapshot,
+  lastBody: string,
+): Promise<void> {
+  const expectedLastBody = snapshotLastBody(snapshot);
+  await store.update(sessionId, (current) => {
+    if (
+      current.epoch !== snapshot.epoch ||
+      current.external !== snapshot.external ||
+      current.personaId !== snapshot.personaId ||
+      current.body !== snapshot.body ||
+      snapshotLastBody(current) !== expectedLastBody
+    )
+      return current;
+    if (lastBody === current.body) {
+      return {
+        epoch: current.epoch,
+        external: current.external,
+        personaId: current.personaId,
+        frame: current.frame,
+        body: current.body,
+      };
+    }
+    return { ...current, lastBody };
+  });
+}
+
+export function turnFrameNote(frame: string): string {
+  return `This turn runs differently from the session described at the top of the system prompt; this applies instead:\n${frame}`;
+}
+
+export function promptChanges(previous: string, fresh: string): string {
+  if (previous === fresh) return "";
+  return formatChanges(parsePrompt(previous), parsePrompt(fresh));
 }

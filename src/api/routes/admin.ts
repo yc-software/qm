@@ -16,6 +16,7 @@ import {
   listAdminSessions,
   listAdminShadowDeliveries,
   putAdminSessionPersona,
+  unlockSessions,
 } from "./admin/sessions.ts";
 import { downloadAdminFile, listAdminFiles, readAdminFile, uploadAdminFile } from "./admin/files.ts";
 import {
@@ -98,7 +99,6 @@ const timed =
     }
   };
 
-const GRANTS = "admin grant changes (promote/revoke) are portal-only — the agent cannot manage who governs the org";
 const IMPERSONATE = "impersonating a user is portal-only — the agent cannot act as another person";
 const MCP_SERVERS =
   "registering or changing an MCP server is portal-only — the agent cannot change which tools it can call or which calls need approval";
@@ -320,27 +320,24 @@ const routes: Route<ApiCtx>[] = [
       method: "GET",
       path: "/v1/admin/sessions",
       auth: "either",
-      admin: {
-        privateRead: "always",
-      },
+      admin: { privateRead: "always", unlock: true },
       handle: listAdminSessions,
     },
     {
       method: "GET",
       path: "/v1/admin/sessions/:id/llm",
       auth: "either",
-      admin: { privateRead: "always" },
+      admin: { privateRead: "always", unlock: true },
       handle: getAdminSessionLlm,
     },
     {
       method: "GET",
       path: "/v1/admin/sessions/:id",
       auth: "either",
-      admin: {
-        privateRead: "always",
-      },
+      admin: { privateRead: "always", unlock: true },
       handle: getAdminSession,
     },
+    { method: "POST", path: "/v1/admin/unlocks", auth: "either", handle: unlockSessions },
     {
       method: "PUT",
       path: "/v1/admin/sessions/:id/persona",
@@ -575,14 +572,14 @@ const routes: Route<ApiCtx>[] = [
       method: "POST",
       path: "/v1/admin/grants",
       auth: "either",
-      admin: { agent: { portalOnly: GRANTS }, owner: true },
+      admin: { owner: true },
       handle: createAdminGrant,
     },
     {
       method: "DELETE",
       path: "/v1/admin/grants/:principalId",
       auth: "either",
-      admin: { agent: { portalOnly: GRANTS }, owner: true },
+      admin: { owner: true },
       handle: revokeAdminGrant,
     },
     { method: "POST", path: "/v1/admin/users/invite", auth: "either", admin: { owner: true }, handle: inviteTeammate },

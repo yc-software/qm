@@ -111,7 +111,7 @@ async function fixture(t: TestContext, config: Partial<Config> = {}) {
   return { ...built, cfg, turn, failure, skill, remove, file, filePath };
 }
 
-test("sharing e2e: personal files and memories follow the speaker, opt-out, and bot boundaries", async (t) => {
+test("sharing e2e: personal files follow the speaker into Open rooms but personal memory does not", async (t) => {
   const b = await fixture(t);
   for (const [id, marker] of [
     ["U1", "ALICE_PAYLOAD"],
@@ -192,8 +192,7 @@ test("sharing e2e: personal files and memories follow the speaker, opt-out, and 
     sensitivities: ["ordinary"],
     conversationScopeId: personalScope("U1"),
   });
-  assert.match(await b.turn("!memorysearch ROOM_FROM_U1", true), /ROOM_FROM_U1/);
-  for (const extra of [{ botActor: true }, { origin: { kind: "ambient" } }] satisfies Partial<TurnRequest>[])
+  for (const extra of [{}, { botActor: true }, { origin: { kind: "ambient" } }] satisfies Partial<TurnRequest>[])
     assert.doesNotMatch(await b.turn("!memorysearch ROOM_FROM_U1", true, "U1", extra), /ROOM_FROM_U1/);
   const own = `!execute ${JSON.stringify({ command: "true", sandboxId: (await b.sandboxResources.resolve(personalScope("U1")))!.id })}`;
   assert.equal(await b.turn(own, true), "(exit 0)");
@@ -632,9 +631,8 @@ test("Open speaker keychain uses a disposable computer, follows the speaker, and
     );
   }
   const ambientPrompt = await b.turn("!sysprompt", true, "U2", { origin: { kind: "ambient", live: true } });
-  const ambientNote = ambientPrompt.split("<environment>")[1] ?? "";
-  assert.match(ambientNote, /Added to "Credentials › U2":(?:\n- .*)*`npm:/);
-  assert.match(ambientNote, /Removed all of "Credentials › U1"/);
+  assert.match(ambientPrompt, /### U2\n(?:(?!###)[\s\S])*`npm:/);
+  assert.doesNotMatch(ambientPrompt, /### U1\n|Removed/);
   assert.match(await b.turn(`!run ${probe}`, true, "U2"), /^unset\|unset\|absent\|/);
   await b.directory.replaceGroups([
     { groupId: "G1", principalId: "U1" },
