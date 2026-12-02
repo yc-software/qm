@@ -526,6 +526,8 @@ test("Slack connection links verified workspace identity to the web owner and pe
   ]);
   f.deps.slackEnvBotToken = "bot-test";
   f.deps.slackInstallationFetch = (async () => Response.json({ ok: true, team_id: "T123" })) as typeof fetch;
+  const wakes: unknown[] = [];
+  f.deps.connectionWake = (connection) => wakes.push(connection);
   try {
     f.link();
     const started = await f.invoke("/v1/composio/slack/authorize", { returnTo: "/settings", state: STATE });
@@ -544,14 +546,39 @@ test("Slack connection links verified workspace identity to the web owner and pe
     assert.equal(linked.status, 200);
     assert.equal(canonicalPerson("work@example.test"), "alice");
     assert.equal((await f.deps.slackAccounts.get("alice"))?.accountId, "ca_test");
+    assert.deepEqual(wakes, [{ principal: "alice", connector: "slack", linkId: "composio:ca_test", sessionId: null }]);
     f.replies.push(account);
     assert.equal((await f.invoke("/v1/composio/slack")).data.connected, true);
     f.replies.push({ ...account, status: "REVOKED" });
     assert.equal((await f.invoke("/v1/composio/slack")).data.connected, false);
     f.replies.push(account, { data: { ok: true, user_id: "U123", team_id: "T123", user: "alice", team: "Acme" } });
     assert.equal((await f.invoke("/v1/composio/slack/complete", { ticket: started.data.ticket })).status, 200);
+    assert.equal(wakes.length, 1);
   } finally {
     installPrincipalLinks(null);
+  }
+});
+
+test("Slack status tells an agent caller the workspace install is missing", async () => {
+  const f = fixture();
+  const agent = { actorId: "alice", scopeId: personalScope("alice"), ownerConnections: true } as CapabilityClaims;
+  const status = await f.invoke("/v1/composio/slack", undefined, null, agent);
+  assert.deepEqual(
+    [status.status, status.data],
+    [200, { connected: false, workspaceInstalled: false, nativeOAuth: false, linkAvailable: false }],
+  );
+  assert.equal(f.calls.length, 0);
+});
+
+test("Slack status reports linking unavailable instead of failing when no app-connection key exists", async () => {
+  const f = fixture();
+  f.deps.slackEnvBotToken = "xoxb-installed";
+  for (const capability of [undefined, { actorId: "alice", scopeId: personalScope("alice"), ownerConnections: true }]) {
+    const status = await f.invoke("/v1/composio/slack", undefined, "alice", capability as CapabilityClaims | undefined);
+    assert.deepEqual(
+      [status.status, status.data],
+      [200, { connected: false, workspaceInstalled: true, nativeOAuth: false, linkAvailable: false }],
+    );
   }
 });
 
@@ -793,7 +820,7 @@ test("callback completion is browser-only and preserves the durable return URL",
   f.replies.push({ connected_account_id: "ca_test", toolkit_slug: "gmail" });
   const verified = await f.invoke("/v1/composio/callback?session_uri=opaque&user_id=bob");
   assert.deepEqual([verified.status, verified.location], [303, url]);
-  assert.deepEqual(JSON.parse(f.calls[2]!.init!.body as string), {
+  assert.deepEqual(JSON.parse(f.calls[3]!.init!.body as string), {
     session_uri: "opaque",
     user_id: composioUserId(orgId(), "alice"),
   });
@@ -1361,6 +1388,22 @@ test("native Slack connection status and linking work without a Composio credent
   assert.equal((await f.invoke("/v1/composio/slack")).data.connected, true);
 });
 
+test("native Slack status answers only capabilities that may use the person's own connections", async () => {
+  const f = await nativeSlackFixture();
+  for (const capability of [
+    { actorId: "alice", scopeId: personalScope("alice"), ownerConnections: false },
+    { actorId: "alice", scopeId: personalScope("alice"), ownerConnections: true, botActor: true },
+    { actorId: "alice", scopeId: "channel:C1", ownerConnections: true, personAuthority: true },
+  ]) {
+    f.nativeReplies.push(f.nativeIdentity);
+    const status = await f.invoke("/v1/composio/slack", undefined, null, capability as CapabilityClaims);
+    assert.deepEqual([status.status, status.data?.error], [403, "private_connections"]);
+  }
+  f.nativeReplies.push(f.nativeIdentity);
+  const own = { actorId: "alice", scopeId: personalScope("alice"), ownerConnections: true } as CapabilityClaims;
+  assert.equal((await f.invoke("/v1/composio/slack", undefined, null, own)).data.connected, true);
+});
+
 test("configured native OAuth preserves an existing Composio connection", async () => {
   const f = await nativeSlackFixture(false);
   await f.deps.slackAccounts!.put("alice", {
@@ -1520,4 +1563,29 @@ test("native Slack links without files:write are asked to reconnect", async () =
     f.nativeCalls.some((c) => c.method === "chat.postMessage" || c.method === "files.completeUploadExternal"),
     false,
   );
+});
+
+test("a first link wakes the conversation it started from once; relinks and repeat checks do not", async () => {
+  const f = fixture();
+  await f.own();
+  const wakes: unknown[] = [];
+  f.deps.connectionWake = (connection) => wakes.push(connection);
+  const user = composioUserId(orgId(), "alice");
+  const active = (id: string) => ({ items: [{ id, user_id: user, status: "ACTIVE", toolkit: { slug: "gmail" } }] });
+  const connect = async (account: string, earlier: unknown[]) => {
+    f.link(account);
+    f.replies.push({ items: earlier });
+    assert.equal(
+      (await f.invoke("/v1/composio/authorize", { toolkit: "gmail", returnTo: "/s/chat", state: STATE })).status,
+      200,
+    );
+    f.replies.push(active(account), active(account));
+    await f.invoke("/v1/composio/connections");
+    await f.invoke("/v1/composio/connections");
+  };
+  await connect("ca_first", []);
+  const history = new URL(f.calls[2]!.url).searchParams;
+  assert.deepEqual([history.get("toolkit_slugs"), history.get("statuses")], ["gmail", "ACTIVE"]);
+  await connect("ca_again", [{ id: "ca_first" }]);
+  assert.deepEqual(wakes, [{ principal: "alice", connector: "gmail", linkId: "composio:ca_first", sessionId: "chat" }]);
 });
