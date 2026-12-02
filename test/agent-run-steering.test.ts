@@ -102,7 +102,13 @@ for (const variant of ["text", "images", "documents", "finished during preparati
       requestMessages.push((JSON.parse(String(init?.body ?? "{}")) as { messages?: [] }).messages ?? []);
       if (calls === 1) {
         setTimeout(() => {
-          void signals.send("run-order", { kind: "steer", text: "actually, do it differently", ts: "1712.001" });
+          void signals
+            .send("run-order", { kind: "steer", text: "actually, do it differently", ts: "1712.001" })
+            .then(() =>
+              variant === "documents"
+                ? signals.send("run-order", { kind: "steer", text: "second steer upload", ts: "1712.002" })
+                : undefined,
+            );
         }, 30);
         const events = textReplyEvents("first step");
         if (variant === "text") {
@@ -126,23 +132,28 @@ for (const variant of ["text", "images", "documents", "finished during preparati
         if (item.kind === "Reasoning") await new Promise((resolve) => setTimeout(resolve, 100));
         return emit(item);
       };
+      const secondDocBase64 = Buffer.from("SECOND-STEER-DOC-ONLY").toString("base64");
+      let preparedCount = 0;
       turn.prepareSteer = async (text) => {
+        preparedCount += 1;
         if (finishDuringPreparation) {
           releaseFirstStep();
           await new Promise((resolve) => setTimeout(resolve, 150));
-        } else {
+        } else if (variant !== "documents" || preparedCount === 2) {
           setTimeout(() => {
             releaseFirstStep();
             assert.equal(sink.entries.filter(isUserItem).length, 1, "enqueue is not model intake");
           });
         }
         if (!withImages) return { text };
+        const doc =
+          text === "second steer upload"
+            ? { name: "second.txt", mimeType: "text/plain", dataBase64: secondDocBase64 }
+            : { name: "steered.pdf", mimeType: "application/pdf", dataBase64: documentBase64 };
         return {
           text: `${text}\nFile available in inbox/photo.png`,
           images: [{ mimeType: "image/png", dataBase64: "YWJj", artifactId: "steered-photo" }],
-          ...(variant === "documents"
-            ? { documents: [{ name: "steered.pdf", mimeType: "application/pdf", dataBase64: documentBase64 }] }
-            : {}),
+          ...(variant === "documents" ? { documents: [doc] } : {}),
         };
       };
       const result = await agent.runTurn(turn);
@@ -158,7 +169,12 @@ for (const variant of ["text", "images", "documents", "finished during preparati
       if (withImages) assert.ok(JSON.stringify(requestMessages[1]).includes("YWJj"));
       if (variant === "documents") {
         assert.ok(!JSON.stringify(requestMessages[0]).includes(documentBase64));
-        assert.ok(JSON.stringify(requestMessages[1]).includes(documentBase64));
+        assert.ok(JSON.stringify(requestMessages[1]![2]).includes(documentBase64));
+        assert.ok(!JSON.stringify(requestMessages[1]).includes("SECOND-STEER-DOC-ONLY"));
+        const strip = (v: unknown) =>
+          JSON.parse(JSON.stringify(v, (k, val) => (k === "cache_control" ? undefined : val)));
+        assert.deepEqual(strip(requestMessages[2]![2]), strip(requestMessages[1]![2]));
+        assert.ok(JSON.stringify(requestMessages[2]![4]).includes("SECOND-STEER-DOC-ONLY"));
         assert.ok(!JSON.stringify(sink.entries).includes(documentBase64));
       }
       const steeredEntry = sink.entries.find((entry) => entry.kind === "SteeringMessage");
@@ -171,7 +187,7 @@ for (const variant of ["text", "images", "documents", "finished during preparati
       assert.equal(messageTs(steeredEntry), "1712.001", "the steer entry is stamped with its arrival ts");
       assert.match(steeredEntry.text ?? "", /actually, do it differently/);
       assert.deepEqual(await signals.pending("run-order"), [], "consumed steer is acknowledged");
-      assert.equal(calls, 2);
+      assert.equal(calls, variant === "documents" ? 3 : 2);
       assert.deepEqual(
         requestMessages[1]!.map((message) => message.role),
         ["user", "assistant", "user"],

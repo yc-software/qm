@@ -16,7 +16,12 @@ import { mimeFromName } from "../src/core/attachments.ts";
 import type { AttachmentMeta } from "../src/types.ts";
 import { storedItem } from "../src/sessions/items.ts";
 import type { FileArtifact, FileArtifactStore } from "../src/files/file-artifact-store.ts";
-import { guardOutputBudget, sanitizeLlmPayload, trimPayloadToByteBudget } from "../src/agent/provider-payload.ts";
+import {
+  guardOutputBudget,
+  payloadTokensWithoutBinary,
+  sanitizeLlmPayload,
+  trimPayloadToByteBudget,
+} from "../src/agent/provider-payload.ts";
 
 const openai = { api: "openai-responses", provider: "openai", input: ["text", "image"] };
 const applyOnce: ReturnType<typeof createTurnDocumentInputs> = (...args) => createTurnDocumentInputs()(...args);
@@ -583,10 +588,11 @@ test("multi-step tool turns keep attachments anchored with byte-identical blocks
       { type: "image_url", image_url: { url: "data:image/png;base64,AA==" } },
     ],
   };
+  const source = [{ role: "user", content: "Analyze" }];
   const cases = [
     {
       name: "anthropic",
-      model: { ...anthropic, contextWindow: 32_000 },
+      model: { ...anthropic, contextWindow: 64_000 },
       listKey: "messages",
       u1: { role: "user", content: [{ type: "text", text: "Analyze", cache_control: { type: "ephemeral" } }] },
       u2: { role: "user", content: "Analyze" },
@@ -604,7 +610,7 @@ test("multi-step tool turns keep attachments anchored with byte-identical blocks
     },
     {
       name: "google",
-      model: { api: "google-generative-ai", provider: "google", input: ["text", "image"], contextWindow: 32_000 },
+      model: { api: "google-generative-ai", provider: "google", input: ["text", "image"], contextWindow: 64_000 },
       listKey: "contents",
       u1: { role: "user", parts: [{ text: "Analyze" }] },
       u2: { role: "user", parts: [{ text: "Analyze" }] },
@@ -615,13 +621,13 @@ test("multi-step tool turns keep attachments anchored with byte-identical blocks
       step3Extra: [
         {
           role: "user",
-          parts: [{ text: "Tool result image:" }, { inlineData: { mimeType: "image/png", data: "AA==" } }],
+          parts: [{ text: "Any synthetic tool image text" }, { inlineData: { mimeType: "image/png", data: "AA==" } }],
         },
       ],
     },
     {
       name: "bedrock",
-      model: { api: "bedrock-converse-stream", contextWindow: 32_000 },
+      model: { api: "bedrock-converse-stream", contextWindow: 64_000 },
       listKey: "messages",
       u1: { role: "user", content: [{ text: "Analyze" }, { cachePoint: { type: "default" } }] },
       u2: { role: "user", content: [{ text: "Analyze" }] },
@@ -632,7 +638,7 @@ test("multi-step tool turns keep attachments anchored with byte-identical blocks
     },
     {
       name: "openai-responses",
-      model: { ...openai, contextWindow: 32_000 },
+      model: { ...openai, contextWindow: 64_000 },
       listKey: "input",
       u1: { role: "user", content: [{ type: "input_text", text: "Analyze" }] },
       u2: { role: "user", content: [{ type: "input_text", text: "Analyze" }] },
@@ -643,7 +649,7 @@ test("multi-step tool turns keep attachments anchored with byte-identical blocks
     },
     {
       name: "openai-completions",
-      model: { api: "openai-completions", provider: "openai", input: ["text", "image"], contextWindow: 32_000 },
+      model: { api: "openai-completions", provider: "openai", input: ["text", "image"], contextWindow: 64_000 },
       listKey: "messages",
       u1: { role: "user", content: "Analyze" },
       u2: { role: "user", content: "Analyze" },
@@ -665,9 +671,18 @@ test("multi-step tool turns keep attachments anchored with byte-identical blocks
     const extra = "extraTools" in c ? { tools: c.extraTools } : {};
     const p2 = { ...extra, ...p2Base };
     const p3 = { ...extra, [c.listKey]: [c.u2, ...c.pair("t1"), ...("step3Extra" in c ? c.step3Extra : c.pair("t2"))] };
-    const out1 = (await apply(p1, c.model, [largeDoc])) as Record<string, Record<string, unknown>[]>;
-    const out2 = (await apply(p2, c.model, [largeDoc])) as Record<string, Record<string, unknown>[]>;
-    const out3 = (await apply(p3, c.model, [largeDoc])) as Record<string, Record<string, unknown>[]>;
+    const out1 = (await apply(p1, c.model, [largeDoc], undefined, undefined, source)) as Record<
+      string,
+      Record<string, unknown>[]
+    >;
+    const out2 = (await apply(p2, c.model, [largeDoc], undefined, undefined, source)) as Record<
+      string,
+      Record<string, unknown>[]
+    >;
+    const out3 = (await apply(p3, c.model, [largeDoc], undefined, undefined, source)) as Record<
+      string,
+      Record<string, unknown>[]
+    >;
     if (c.name === "anthropic") {
       const blocks1 = out1.messages![0]!.content as Record<string, unknown>[];
       assert.equal(blocks1[0]!.cache_control, undefined);
@@ -682,7 +697,10 @@ test("multi-step tool turns keep attachments anchored with byte-identical blocks
       assert.ok(!JSON.stringify(out[c.listKey]!.slice(1)).includes("conversation attachments"), c.name);
     }
     const coldTarget = "step3Extra" in c ? { [c.listKey]: [c.u2, ...c.pair("t1"), ...c.step3Extra] } : p2Base;
-    const cold = (await applyOnce(coldTarget, c.model, [largeDoc])) as Record<string, unknown[]>;
+    const cold = (await applyOnce(coldTarget, c.model, [largeDoc], undefined, undefined, source)) as Record<
+      string,
+      unknown[]
+    >;
     assert.deepEqual(stripCache(cold[c.listKey]![0]), baseUser, c.name);
     assert.ok(!JSON.stringify(cold[c.listKey]!.slice(1)).includes("conversation attachments"), c.name);
     if (c.name === "openai-completions") {
@@ -697,11 +715,38 @@ test("multi-step tool turns keep attachments anchored with byte-identical blocks
         },
         c.model,
         [largeDoc],
+        undefined,
+        undefined,
+        source,
       )) as { messages: unknown[] };
       assert.deepEqual(stripCache(bridged.messages[0]), baseUser);
       assert.ok(!JSON.stringify(bridged.messages.slice(1)).includes("conversation attachments"));
     }
   }
+  const tightModel = { ...anthropic, contextWindow: 32_768 };
+  const tightApply = createTurnDocumentInputs();
+  const u0 = { role: "user", content: "Analyze" };
+  const tight1 = (await tightApply({ messages: [u0] }, tightModel, [largeDoc], undefined, undefined, source)) as {
+    messages: unknown[];
+  };
+  const tightMany = (await tightApply(
+    {
+      messages: [
+        u0,
+        ...Array.from({ length: 3 }, (_, i) => [
+          { role: "assistant", content: [{ type: "tool_use", id: `b${i}`, name: "read", input: {} }] },
+          { role: "user", content: [{ type: "tool_result", tool_use_id: `b${i}`, content: bigOut }] },
+        ]).flat(),
+      ],
+    },
+    tightModel,
+    [largeDoc],
+    undefined,
+    undefined,
+    source,
+  )) as { messages: unknown[] };
+  assert.ok(JSON.stringify(tightMany.messages[0]).length < JSON.stringify(tight1.messages[0]).length);
+  assert.ok(payloadTokensWithoutBinary(tightMany) <= tightModel.contextWindow);
 });
 
 test("mid-turn steering, stubText, and model fallback anchor and invalidate cleanly", async () => {
@@ -733,6 +778,12 @@ test("mid-turn steering, stubText, and model fallback anchor and invalidate clea
   const stubbedTool = await run([u0, ...pair("t1"), uRetry, ...pair("t2")], [docA, docB], "attachments dropped");
   assert.deepEqual(stubbedTool.messages[3], stubbed.messages[3]);
   assert.ok(!JSON.stringify(stubbedTool.messages[5]).includes("attachments dropped"));
+  const sameApply = createTurnDocumentInputs();
+  await sameApply({ messages: [u0] }, anthropic, [docA]);
+  const sameMerged = (await sameApply({ messages: [u0, ...pair("t1")] }, anthropic, [docA, docB])) as {
+    messages: Record<string, unknown>[];
+  };
+  assert.ok(JSON.stringify(sameMerged.messages[0]).includes(docB.dataBase64));
   const switched = (await apply(
     { input: [{ role: "user", content: [{ type: "input_text", text: "Fallback" }] }] },
     openai,
