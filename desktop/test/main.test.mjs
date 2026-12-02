@@ -256,16 +256,17 @@ test(
       assert.equal(opened[1].includes("test-token"), false);
       assert.equal(windows[3].isDestroyed(), true);
       const active = windows.at(-1);
-      const ready = Promise.withResolvers();
+      let answers = [false];
       active.webContents.executeJavaScript = async (source) =>
-        source.includes("qm:prepare-update") ? ready.promise : true;
-      const preparing = prepareUpdate();
-      assert.equal(active.enabled, false, "input is disabled before asking the renderer for readiness");
-      ready.resolve(false);
-      assert.equal(await preparing, false);
+        source.includes("qm:prepare-update") ? (answers.shift() ?? true) : true;
+      assert.equal(await prepareUpdate(), false);
+      resumeUpdate();
+      assert.equal(active.enabled, undefined, "a busy page defers the update without its window being touched");
+      answers = [true, false];
+      assert.equal(await prepareUpdate(), false);
+      assert.equal(active.enabled, false, "input is disabled before the page is asked a second time");
       resumeUpdate();
       assert.equal(active.enabled, true, "a deferred update restores input");
-      active.webContents.executeJavaScript = async () => true;
       assert.equal(await prepareUpdate(), true);
       assert.equal(active.enabled, false, "prepared windows remain quiescent until restart");
       assert.equal(JSON.parse(await readFile(path.join(directory, "instance.json"), "utf8")).url, active.url);
