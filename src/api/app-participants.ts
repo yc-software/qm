@@ -60,7 +60,7 @@ export function createParticipantMethods(
       return session && membersOf(session, principalId);
     },
 
-    async addSessionParticipants(sessionId, principalId, memberIds, audience) {
+    async addSessionParticipants(tenant, sessionId, principalId, memberIds, audience) {
       const session = await h.sessionForViewer(sessionId, principalId);
       if (!session) return { status: "not_found" };
       if (!shareable(session, principalId) || !(await h.mayWriteSession(principalId, session)))
@@ -80,6 +80,7 @@ export function createParticipantMethods(
         if (gains.some((gain) => !audience?.includes(gain.principalId)))
           return { status: "confirm_audience" as const, gains };
         await deps.sessions.shareChat(
+          tenant,
           await chatSessions((await deps.sessions.get(session.id)) ?? session),
           gains.map((gain) => gain.principalId),
         );
@@ -95,7 +96,7 @@ export function createParticipantMethods(
         return null;
       });
       if (outcome) return outcome;
-      await deps.sharedChats.open(session.id);
+      await deps.sharedChats.open(tenant, session.id);
       await announce(session);
       return current(session.id, principalId);
     },
@@ -127,12 +128,12 @@ export function createParticipantMethods(
       return current(session.id, principalId);
     },
 
-    async entersSharedChat(threadRef, principalId) {
+    async entersSharedChat(tenant, threadRef, principalId) {
       if (!isSharedChatRef(threadRef)) return false;
       const session = await deps.sessions.getByThread(threadRef);
       const state = session && sharedChatState(session);
       if (!state) return false;
-      return state === "open" || !ownsWebThread(threadRef, principalId) || deps.sharedChats.open(session.id);
+      return state === "open" || !ownsWebThread(threadRef, principalId) || deps.sharedChats.open(tenant, session.id);
     },
   };
 }

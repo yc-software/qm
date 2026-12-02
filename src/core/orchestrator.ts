@@ -625,7 +625,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           if (step) deps.turnStream.settleReasoning(input.runId, step.id, step.index);
         }
       };
-      const stillPrivate = await admitSharedChat(deps, conversation, storedSession, input.runId);
+      const stillPrivate = await admitSharedChat(tenant, deps, conversation, storedSession, input.runId);
       if (stillPrivate) return stillPrivate;
       if (!(await managedRosterIsCurrent())) return rosterChanged();
       const surface = input.surface ? deps.surfaces.get(input.surface) : undefined;

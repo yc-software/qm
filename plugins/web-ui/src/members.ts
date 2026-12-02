@@ -48,7 +48,7 @@ function keep(sessionId: string, chat: ChatRoom | null): ChatRoom | null {
   return chat;
 }
 
-export function loadChatMembers(sessionId: string): Promise<ChatRoom | null> {
+function loadChatMembers(sessionId: string): Promise<ChatRoom | null> {
   const started =
     loading.get(sessionId) ??
     api<{ chat: ChatRoom }>(path(sessionId))
@@ -83,7 +83,7 @@ export function peopleNames(people: readonly { displayName: string }[]): string 
   return new Intl.ListFormat("en", { type: "conjunction" }).format(people.map((person) => person.displayName));
 }
 
-export function whoWillRead(people: readonly { displayName: string }[]): string {
+function whoWillRead(people: readonly { displayName: string }[]): string {
   return `${peopleNames(people)} will be able to read this whole chat, including its earlier messages.`;
 }
 

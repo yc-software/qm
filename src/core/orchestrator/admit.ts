@@ -95,13 +95,14 @@ export const rosterChanged = (sessionId?: string): TurnResult => ({
 });
 
 export async function admitSharedChat(
+  tenant: Tenant,
   deps: OrchestratorDeps,
   conversation: Conversation,
   session: Session | null,
   runId: string | undefined,
 ): Promise<TurnResult | undefined> {
   if (!session || conversation.kind !== "group" || sharedChatState(session) !== "pending") return undefined;
-  if (await deps.sharedChats?.open(session.id, runId)) return undefined;
+  if (await deps.sharedChats?.open(tenant, session.id, runId)) return undefined;
   return {
     status: "refused",
     sessionId: session.id,

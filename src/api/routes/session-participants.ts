@@ -1,6 +1,6 @@
 import { sendJson } from "../http.ts";
 import { isObj } from "./shared.ts";
-import { type ApiCtx, type Route, withActor } from "./route.ts";
+import { type ApiCtx, type Route, tenantOf, withActor } from "./route.ts";
 
 type Mutation = Awaited<ReturnType<ApiCtx["app"]["addSessionParticipants"]>>;
 
@@ -50,7 +50,7 @@ async function addParticipants(ctx: ApiCtx): Promise<void> {
     });
   return mutationResponse(
     ctx,
-    await ctx.app.addSessionParticipants(ctx.params.id!, principalId, body.memberIds, body.audience),
+    await ctx.app.addSessionParticipants(tenantOf(ctx), ctx.params.id!, principalId, body.memberIds, body.audience),
   );
 }
 

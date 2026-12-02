@@ -9,6 +9,7 @@ import { sharedChatScope, sharedChatState } from "../src/sessions/shared-chat.ts
 import { personalScope } from "../src/types.ts";
 import { buildApp } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
+import { testTenant as tenant } from "./support/test-tenant.ts";
 
 const threadRef = "web:owner:6f0a9c1e-3b52-4c8e-9a41-7d2f5e8b1c03";
 const solo = { kind: "dm" as const, threadRef, audience: [] };
@@ -33,14 +34,17 @@ async function chatWith(name: string) {
 test("adding a colleague turns a private chat into a group chat in place, after confirmation", async () => {
   const { built, say, session, current } = await chatWith("shared-chat-add-");
 
-  assert.equal((await built.app.addSessionParticipants(session.id, "member", ["outsider"])).status, "not_found");
-  assert.deepEqual(await built.app.addSessionParticipants(session.id, "owner", ["member"]), {
+  assert.equal(
+    (await built.app.addSessionParticipants(tenant, session.id, "member", ["outsider"])).status,
+    "not_found",
+  );
+  assert.deepEqual(await built.app.addSessionParticipants(tenant, session.id, "owner", ["member"]), {
     status: "confirm_audience",
     gains: [{ principalId: "member", displayName: "member" }],
   });
   assert.equal(await built.app.getSessionForViewer(session.id, { actorId: "member" }), null);
 
-  const added = await built.app.addSessionParticipants(session.id, "owner", ["member"], ["member"]);
+  const added = await built.app.addSessionParticipants(tenant, session.id, "owner", ["member"], ["member"]);
   assert.equal(added.status, "ok");
   assert.deepEqual(
     added.status === "ok" && added.chat?.members.map((member) => [member.principalId, member.owner ?? false]),
@@ -54,7 +58,7 @@ test("adding a colleague turns a private chat into a group chat in place, after 
   assert.match(JSON.stringify(view?.items), /SOLO_TOPIC/);
   assert.equal(view?.session.canContinue, true);
 
-  assert.equal(await built.app.entersSharedChat(threadRef, "member"), true);
+  assert.equal(await built.app.entersSharedChat(tenant, threadRef, "member"), true);
   assert.equal((await say("member", shared, "hello from the newcomer")).status, "ok");
   const request = (await built.sessions.listLlmRequests(session.id)).at(-1)!.promptEnvelope as { messages?: unknown[] };
   assert.match(JSON.stringify(request.messages), /SOLO_TOPIC/);
@@ -85,13 +89,16 @@ test("a colleague added while the agent replies reads at once and their message 
   const replying = say("owner", solo, "a long private question");
   try {
     await isPaused;
-    assert.equal((await built.app.addSessionParticipants(session.id, "owner", ["member"], ["member"])).status, "ok");
+    assert.equal(
+      (await built.app.addSessionParticipants(tenant, session.id, "owner", ["member"], ["member"])).status,
+      "ok",
+    );
     assert.equal(sharedChatState(await current()), "pending");
     assert.equal((await current()).scopeId, personalScope("owner"));
     const view = await built.app.getSessionForViewer(session.id, { actorId: "member" });
     assert.match(JSON.stringify(view?.items), /a long private question/);
 
-    assert.equal(await built.app.entersSharedChat(threadRef, "owner"), false);
+    assert.equal(await built.app.entersSharedChat(tenant, threadRef, "owner"), false);
     const queued = await say("member", shared, "can I jump in?", true);
     assert.deepEqual([queued.status, queued.steered], ["queued", undefined]);
     assert.notEqual(queued.runId, (await built.runs.activeForThread(threadRef))?.id);

@@ -230,7 +230,7 @@ export interface ChatMembers {
   canRemove: boolean;
 }
 
-export type ChatMembersMutation =
+type ChatMembersMutation =
   | { status: "ok"; chat: ChatMembers | null }
   | { status: "confirm_audience"; gains: Array<{ principalId: string; displayName: string }> }
   | { status: "not_found" | "forbidden" | "invalid_member" };
@@ -489,13 +489,14 @@ export interface App {
   purgeExpiredEphemeralSessions(cutoffMs: number, opts?: { deadline?: number; stop?: () => boolean }): Promise<number>;
   sessionParticipants(sessionId: string, principalId: string): Promise<ChatMembers | null>;
   addSessionParticipants(
+    tenant: Tenant,
     sessionId: string,
     principalId: string,
     memberIds: readonly string[],
     audience?: readonly string[],
   ): Promise<ChatMembersMutation>;
   removeSessionParticipant(sessionId: string, principalId: string, memberId: string): Promise<ChatMembersMutation>;
-  entersSharedChat(threadRef: string, principalId: string): Promise<boolean>;
+  entersSharedChat(tenant: Tenant, threadRef: string, principalId: string): Promise<boolean>;
   forkSession(
     sessionId: string,
     principalId: string,

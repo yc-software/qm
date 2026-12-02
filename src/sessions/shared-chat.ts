@@ -1,6 +1,7 @@
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { ManagedGroupDirectory } from "../resolution/scope-membership.ts";
 import type { RunStore } from "../runs/run-store.ts";
+import type { Tenant } from "../tenants/context.ts";
 import { parseScopeId, scopeId, type Principal, type ScopeId, type Session, type SpawnMeta } from "../types.ts";
 import { hashId } from "../util/crypto.ts";
 import type { SessionStore } from "./session-store.ts";
@@ -55,7 +56,10 @@ function sharedSpawnMeta(meta: SpawnMeta, ref: string, audience: Principal[], ve
 }
 
 export interface SharedChatDeps {
-  sessions: Pick<SessionStore, "get" | "childrenOf" | "sharedChatRosters" | "rehomeSharedChat">;
+  sessions: Pick<
+    SessionStore,
+    "get" | "childrenOf" | "sessionsByThreadRefs" | "participantsOfMany" | "rehomeSharedChat"
+  >;
   runs: Pick<RunStore, "inFlightForThread">;
   work: SessionWorkReader;
   awaitingApproval(sessionIds: readonly string[]): Promise<Set<string>>;
@@ -65,8 +69,15 @@ export interface SharedChatDeps {
 
 export function createSharedChats(deps: SharedChatDeps) {
   const rosters = async (refs: readonly string[]): Promise<Map<string, string[]>> => {
-    const stored = refs.length ? await deps.sessions.sharedChatRosters(refs) : new Map<string, string[]>();
-    return new Map([...stored].map(([ref, ids]) => [ref, ids.filter((id) => deps.member(id) !== null).sort()]));
+    const chats = (await deps.sessions.sessionsByThreadRefs(refs)).filter((chat) => sharedChatState(chat));
+    if (!chats.length) return new Map();
+    const stored = await deps.sessions.participantsOfMany(chats.map((chat) => chat.id));
+    return new Map(
+      chats.map((chat) => [
+        chat.threadRef,
+        (stored.get(chat.id) ?? []).filter((id) => deps.member(id) !== null).sort(),
+      ]),
+    );
   };
   const members = async (ref: string) => (await rosters([ref])).get(ref);
   const version = async (ref: string) => {
@@ -105,7 +116,7 @@ export function createSharedChats(deps: SharedChatDeps) {
   return {
     directory,
     rosterLock,
-    open: (sessionId: string, admittedRunId?: string): Promise<boolean> =>
+    open: (tenant: Tenant, sessionId: string, admittedRunId?: string): Promise<boolean> =>
       deps.advisoryLock.withLock("session-tree-admission", async () => {
         const root = await deps.sessions.get(sessionId);
         const state = root && sharedChatState(root);
@@ -116,6 +127,7 @@ export function createSharedChats(deps: SharedChatDeps) {
         const roster = (await members(ref)) ?? [];
         const audience = roster.flatMap((id) => deps.member(id) ?? []);
         await deps.sessions.rehomeSharedChat(
+          tenant,
           root!.id,
           tree.map((session) => session.id),
           sharedChatScope(ref),

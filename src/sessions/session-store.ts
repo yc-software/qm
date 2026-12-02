@@ -525,11 +525,12 @@ export interface SessionStore {
 
   participantsOf(sessionId: string): Promise<string[]>;
 
-  sharedChatRosters(threadRefs: readonly string[]): Promise<Map<string, string[]>>;
+  participantsOfMany(sessionIds: readonly string[]): Promise<Map<string, string[]>>;
 
-  shareChat(sessionIds: readonly string[], memberIds: readonly string[]): Promise<void>;
+  shareChat(tenant: Tenant, sessionIds: readonly string[], memberIds: readonly string[]): Promise<void>;
 
   rehomeSharedChat(
+    tenant: Tenant,
     rootId: string,
     sessionIds: readonly string[],
     scopeId: ScopeId,
