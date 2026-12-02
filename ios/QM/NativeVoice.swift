@@ -33,8 +33,7 @@ struct NativeVoiceTranscript {
     items.compactMap { item -> (user: Bool, text: String)? in
       switch item.content {
       case .speech(let fragment): return (user: fragment.role == "You", text: fragment.text)
-      case .result(let text): return (user: false, text: text)
-      case .activity, .status: return nil
+      case .activity, .status, .result: return nil
       }
     }
   }
@@ -121,7 +120,6 @@ final class NativeVoiceModel: NSObject {
   var transcript = NativeVoiceTranscript()
   private(set) var voices: [NativeVoiceOption] = []
   private(set) var voice = ""
-  private(set) var voiceChangePending = false
   private var factory: RTCPeerConnectionFactory?
   private var peer: RTCPeerConnection?
   private var channel: RTCDataChannel?
@@ -138,7 +136,6 @@ final class NativeVoiceModel: NSObject {
   private var scopeID = ""
   private var user = ""
   private var resuming = false
-  private var systemCall = false
   private let microphonePermission: @MainActor () async -> Bool
   init(
     client: APIClient, conversation: Conversation?,
@@ -200,7 +197,6 @@ final class NativeVoiceModel: NSObject {
     do {
       let choice: Choice = try await client.fetch("api/voice", body: ["voice": id], method: "PUT")
       voice = choice.voice
-      voiceChangePending = connected || connecting
     } catch {
       voice = previous
       status = "Could not change the voice: \(error.localizedDescription)"
@@ -224,7 +220,6 @@ final class NativeVoiceModel: NSObject {
     status = ""
     muted = false
     taskStatus = nil
-    voiceChangePending = false
     resuming = !transcript.items.isEmpty
     bridge = NativeVoiceBridge()
     followed = []
@@ -250,8 +245,7 @@ final class NativeVoiceModel: NSObject {
         if call { NativeVoiceCall.shared.end() }
         return
       }
-      systemCall = call
-      if !systemCall { try audio.setActive(true) }
+      guard call else { throw QMError.message("Voice could not start a call. Try again.") }
       RTCInitializeSSL()
       let factory = RTCPeerConnectionFactory()
       self.factory = factory
@@ -368,19 +362,16 @@ final class NativeVoiceModel: NSObject {
   }
   func setMuted(_ mute: Bool) {
     guard !audioInterrupted, mute != muted else { return }
-    do {
-      if !mute {
-        if !systemCall { try AVAudioSession.sharedInstance().setActive(true) }
-        audioPaused = false
-        updatePlaybackVolume()
-      }
-      muted = mute
-      microphone?.isEnabled = !muted
-      send(bridge.event(muted ? "session.input_audio.mute" : "session.input_audio.unmute"))
-      if systemCall { NativeVoiceCall.shared.setMuted(muted) }
-      status = ""
-      flushEvents()
-    } catch { fail("Could not resume audio. QM tasks continue in your history.") }
+    if !mute {
+      audioPaused = false
+      updatePlaybackVolume()
+    }
+    muted = mute
+    microphone?.isEnabled = !muted
+    send(bridge.event(muted ? "session.input_audio.mute" : "session.input_audio.unmute"))
+    NativeVoiceCall.shared.setMuted(muted)
+    status = ""
+    flushEvents()
   }
   private func startSystemCall() async -> Bool {
     let call = NativeVoiceCall.shared
@@ -410,14 +401,11 @@ final class NativeVoiceModel: NSObject {
         status = "Audio paused. Unmute to continue."
         return
       }
-      do {
-        if !systemCall { try AVAudioSession.sharedInstance().setActive(true) }
-        audioPaused = false
-        updatePlaybackVolume()
-        microphone?.isEnabled = !muted
-        status = ""
-        flushEvents()
-      } catch { fail("Could not resume audio. QM tasks continue in your history.") }
+      audioPaused = false
+      updatePlaybackVolume()
+      microphone?.isEnabled = !muted
+      status = ""
+      flushEvents()
     }
   }
   func headphonesDisconnected() {
@@ -472,12 +460,7 @@ final class NativeVoiceModel: NSObject {
     stopping = false
     holdCall(false)
     remember()
-    if systemCall {
-      systemCall = false
-      NativeVoiceCall.shared.end()
-    } else {
-      try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-    }
+    NativeVoiceCall.shared.end()
   }
   private func send(_ event: [String: Any]) {
     guard channel?.readyState == .open,
@@ -505,7 +488,7 @@ final class NativeVoiceModel: NSObject {
         connecting = false
         connected = true
         holdCall(true)
-        if systemCall { NativeVoiceCall.shared.connected() }
+        NativeVoiceCall.shared.connected()
         status = ""
         monitor?.cancel()
         let current = revision
@@ -898,10 +881,6 @@ struct VoiceView: View {
         }
       }
       controls.padding(.top, 20)
-      if model.voiceChangePending {
-        Text("The new voice starts next time you connect.").font(.caption)
-          .foregroundStyle(.secondary).padding(.top, 10)
-      }
       Text("Audio goes to OpenAI while connected. Tasks stay in QM.").font(.caption2)
         .foregroundStyle(.tertiary).multilineTextAlignment(.center).padding(.horizontal, 28)
         .padding(.top, 14).padding(.bottom, 8)

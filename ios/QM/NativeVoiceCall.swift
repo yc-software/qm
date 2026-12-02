@@ -41,7 +41,6 @@ final class NativeVoiceCall: NSObject, CXProviderDelegate {
     if let failure { Log.background.failure("Voice system call", failure) }
     if active == id { active = nil }
     audio.useManualAudio = false
-    audio.isAudioEnabled = true
     return false
   }
 

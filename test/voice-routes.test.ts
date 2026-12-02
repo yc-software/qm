@@ -472,5 +472,5 @@ test("a chosen voice is validated, remembered per person, and used for new sessi
     });
     assert.equal(response.status, 201);
   }
-  assert.deepEqual(voices, ["vesper", undefined]);
+  assert.deepEqual(voices, ["vesper", "marin"]);
 });
