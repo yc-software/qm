@@ -42,3 +42,10 @@ export interface PersonaDetail extends PersonaView {
 
 export type Flash = string | TemplateResult;
 export type ManageField = "description" | "instructions";
+
+export const ROLE_LABELS: Record<PersonaRole, string> = { owner: "Owner", write: "Can edit", read: "Can chat" };
+export const ROLE_ORDER: PersonaRole[] = ["owner", "write", "read"];
+export const canEditPersona = (role: PersonaRole): boolean => role === "owner" || role === "write";
+export const canSharePersona = (role: PersonaRole): boolean => role === "owner";
+export const cronTitle = (cron: BotCron): string =>
+  cron.title?.trim() || cron.action?.trim() || cron.message?.trim() || "Scheduled task";
