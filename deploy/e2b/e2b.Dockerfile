@@ -23,8 +23,9 @@ RUN curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /etc/apt/tr
   && echo 'fsync = off' > conf.d/agent.conf \
   && echo 'synchronous_commit = off' >> conf.d/agent.conf \
   && echo 'full_page_writes = off' >> conf.d/agent.conf \
-  && pg_lsclusters
-ENV DATABASE_URL=postgres://postgres@127.0.0.1:5432/postgres
+  && pg_ctlcluster ${PG_MAJOR} main start \
+  && su postgres -c 'createuser --superuser user && createdb --owner user user' \
+  && pg_ctlcluster ${PG_MAJOR} main stop
 
 RUN npm install -g --allow-scripts=@anthropic-ai/claude-code \
       @anthropic-ai/claude-code@2.1.210 \
@@ -69,7 +70,7 @@ RUN echo 'Defaults env_keep += "HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https
   && visudo -c
 
 ARG PLAYWRIGHT_VERSION=1.65.2
-ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
-RUN npx -y "playwright@${PLAYWRIGHT_VERSION}" install --with-deps chromium \
+RUN PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright npx -y "playwright@${PLAYWRIGHT_VERSION}" install --with-deps chromium \
   && rm -rf /var/lib/apt/lists/* /root/.npm \
-  && chown -R user:user "${PLAYWRIGHT_BROWSERS_PATH}"
+  && chown -R user:user /opt/ms-playwright \
+  && ln -s /opt/ms-playwright /home/user/.cache/ms-playwright

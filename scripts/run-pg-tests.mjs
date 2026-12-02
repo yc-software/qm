@@ -31,8 +31,7 @@ const files = positionals.toSorted(
   (a, b) => (timings[b] ?? 0) - (timings[a] ?? 0) || statSync(b).size - statSync(a).size,
 );
 
-const baseUrl = process.env.DATABASE_URL;
-if (!baseUrl) throw new Error("Set DATABASE_URL to a Postgres server the tests may create databases on");
+const baseUrl = process.env.DATABASE_URL ?? "postgres://postgres@127.0.0.1:5432/postgres";
 const BOOT_TENANT_ENTRY = "test/support/boot-tenant-entry.ts";
 const runId = `qmt_${process.pid}_${randomBytes(4).toString("hex")}`;
 const children = new Set();
