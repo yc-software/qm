@@ -1,14 +1,14 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { Bot, GitFork, MessageSquare, Share2, Sparkles } from "lucide";
-import { routeMemoryHistory, showMemory } from "./memory";
+import { memoryPageUnder, openMemoryPageById, routeMemoryHistory, showMemory } from "./memory";
 import "./bots.css";
 import { api, ApiError, type CoreSession, type ProjectIcon } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./icons";
 import { listBackLink, listPageTpl } from "./list-page";
 import { appState } from "./shell-state";
-import { watchBots } from "./bot-watch";
+import { stopWatchingBots, watchBots } from "./bot-watch";
 import { openPersonaChat } from "./bot-chat";
 import { renderList, sessionsState, sessionTitle, startNewChat } from "./sessions";
 import { newChatDraftKey, saveDraft } from "./drafts";
@@ -425,9 +425,13 @@ function routeMode(): DetailMode {
   return (route.view === "personas" && route.item !== null && route.sub) || "chat";
 }
 
+const memoryPath = (id: string): string => deepLinkPath(UI_BASE, "personas", null, null, id, "memory");
+
 export function openPersonaById(id: string): void {
   pendingPersonaId = id;
   pendingMode = routeMode();
+  const page = pendingMode === "memory" ? memoryPageUnder(memoryPath(id)) : null;
+  if (page) openMemoryPageById(page);
 }
 
 export function routePersonasHistory(personaId: string | null): void {
@@ -441,7 +445,8 @@ export function routePersonasHistory(personaId: string | null): void {
 function openPersonaIn(id: string, mode: DetailMode, push = false): Promise<void> {
   if (mode !== "memory") return openPersona(id, "", { manage: mode === "manage", push });
   if (appState.currentView !== "personas" || !paneHost(id, "memory")) return Promise.resolve();
-  const path = deepLinkPath(UI_BASE, "personas", null, null, id, "memory");
+  stopWatchingBots();
+  const path = memoryPath(id);
   if (push) history.pushState(null, "", path);
   const name = personaName(id);
   return showMemory({

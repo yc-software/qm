@@ -107,11 +107,12 @@ const personalPlace: MemoryPlace = {
 
 const pagePath = (id: string | null): string => (id ? `${place!.path}/${encodeURIComponent(id)}` : place!.path);
 
-function pageInUrl(): string | null {
-  const rest =
-    place && location.pathname.startsWith(`${place.path}/`) ? location.pathname.slice(place.path.length + 1) : "";
+export function memoryPageUnder(path: string): string | null {
+  const rest = location.pathname.startsWith(`${path}/`) ? location.pathname.slice(path.length + 1) : "";
   return rest ? decodeURIComponent(rest) : null;
 }
+
+const pageInUrl = (): string | null => (place ? memoryPageUnder(place.path) : null);
 
 function unfiledPage(book: Notebook): Page | null {
   if (!book.unfiled.length) return null;
@@ -242,7 +243,7 @@ function organize(): void {
     let undo: unknown[] = [];
     let left = notebook?.unfiled.length ?? 0;
     while (organizing && left) {
-      busy = `Organizing… ${plural(left, "fact")} left`;
+      busy = `Organizing ${plural(left, "fact")}…`;
       draw();
       notebook = await send("/organize", {});
       undo = [...(notebook.undo ?? []), ...undo];
