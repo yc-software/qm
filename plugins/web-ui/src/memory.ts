@@ -213,9 +213,9 @@ function instruct(): void {
   void change("Working through memory…", async () => {
     notebook = await send("/instruct", { instruction, ...(openId && openId !== UNFILED ? { pageId: openId } : {}) });
     const text = notebook.explanation ?? "";
+    draft = "";
     if (!notebook.undo?.length)
       return { text: "No changes were made.", ...(text ? { detail: { label: "See why", text, open: false } } : {}) };
-    draft = "";
     return {
       text: "Memory updated.",
       undo: notebook.undo,

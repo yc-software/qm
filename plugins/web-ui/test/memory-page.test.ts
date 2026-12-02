@@ -40,6 +40,8 @@ const { vite, close } = await browserEnv({
     if (!path.startsWith("/api/memory/pages")) return json({});
     const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : null;
     calls.push({ method, path, body });
+    if (path.endsWith("/instruct") && String(body?.instruction).endsWith("?"))
+      return json({ ...book, undo: [], explanation: "Travel says Tess flies United." });
     if (path.endsWith("/instruct")) {
       book.pages[0]!.facts.push(fact("9", "Has TSA PreCheck"));
       return json({
@@ -140,6 +142,20 @@ test("a request typed in the bar is carried out on the open page, explained, and
   assert.deepEqual(calls.at(-1)!.body, { changes: [{ type: "remove", ids: ["9"] }] });
   assert.deepEqual(texts(main, ".memory-fact span"), ["Flies United"]);
   assert.deepEqual(texts(main, ".memory-bar-status > span"), ["Change undone.", ""]);
+});
+
+test("a question changes nothing, says so, and offers the answer", async () => {
+  const main = await mount("/memory/7");
+  const input = main.querySelector<HTMLTextAreaElement>(".memory-bar textarea")!;
+  input.value = "Which airline?";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  await settle();
+  assert.deepEqual(texts(main, ".memory-fact span"), ["Flies United"]);
+  assert.deepEqual(texts(main, ".memory-bar-status > span"), ["No changes were made.", "See why"]);
+  assert.equal(main.querySelector<HTMLTextAreaElement>(".memory-bar textarea")!.value, "");
+  press(main, "See why");
+  assert.deepEqual(texts(main, ".memory-bar-detail"), ["Travel says Tess flies United."]);
 });
 
 test("Organize files unfiled facts pass by pass until none are left, and a reader gets no way to change anything", async () => {
