@@ -60,18 +60,13 @@ describe("agent memory self-API (/v1/memory/self|search|facts)", () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
-  const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
-    fetch(`${base}${path}`, {
-      method: "POST",
-      headers: { "content-type": "application/json", ...headers },
-      body: JSON.stringify(body),
-    });
   const send = (method: string, path: string, body: unknown, headers: Record<string, string> = {}) =>
     fetch(`${base}${path}`, {
       method,
       headers: { "content-type": "application/json", ...headers },
       body: JSON.stringify(body),
     });
+  const post = (path: string, body: unknown, headers: Record<string, string> = {}) => send("POST", path, body, headers);
   const get = (path: string, headers: Record<string, string> = {}) => fetch(`${base}${path}`, { headers });
 
   const U1 = scopeId("personal", "U1");
@@ -436,6 +431,37 @@ describe("agent memory self-API (/v1/memory/self|search|facts)", () => {
       200,
     );
     assert.deepEqual((await built.memory.facts!(UP)).find((f) => f.id === coffee.id)?.sources, [UP]);
+  });
+
+  it("signed Open DM reads return only facts from native sources", async (t) => {
+    const actor = "U-native";
+    const home = personalScope(actor);
+    t.mock.method(built.identity, "classify", () => ({ id: actor, type: "internal", teamIds: ["design"] }));
+    await built.directory.replaceGroups([{ groupId: "G-native", principalId: actor }]);
+    await built.config.setSharingPosture(ORG, "open");
+    t.after(() => built.config.clearSharingPosture(ORG));
+    const scopes = [home, ORG, "team:design"];
+    for (const scope of scopes) await built.memory.capture(scope, [`sample native ${scope}`], Date.now());
+    await built.memory.capture(home, ["sample restricted"], Date.now(), undefined, {
+      mode: "explicit",
+      sources: ["group:G-native"],
+    });
+    const headers = {
+      "x-agent-capability": await capFor(actor, { write: home, read: scopes }, { personAuthority: true }),
+    };
+    for (const scope of scopes) {
+      const res = await get(`/v1/memory/self?scope=${scope}`, headers);
+      assert.equal(res.status, 200);
+      const { facts } = (await res.json()) as { facts: { text: string }[] };
+      assert.deepEqual(
+        facts.map((f) => f.text).filter((text) => text.startsWith("sample ")),
+        [`sample native ${scope}`],
+      );
+    }
+    const res = await post("/v1/memory/search", { query: "sample" }, headers);
+    assert.equal(res.status, 200);
+    const { results } = (await res.json()) as { results: { scopeId: string }[] };
+    assert.deepEqual(results.map((r) => r.scopeId).sort(), [...scopes].sort());
   });
 });
 
