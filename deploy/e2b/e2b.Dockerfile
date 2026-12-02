@@ -16,10 +16,13 @@ RUN curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /etc/apt/tr
   && apt-get update && apt-get install -y --no-install-recommends \
     sudo postgresql-${PG_MAJOR} postgresql-${PG_MAJOR}-pgvector \
   && rm -rf /var/lib/apt/lists/* \
-  && printf 'local all all trust\nhost all all 127.0.0.1/32 trust\nhost all all ::1/128 trust\n' \
-    > /etc/postgresql/${PG_MAJOR}/main/pg_hba.conf \
-  && printf 'fsync = off\nsynchronous_commit = off\nfull_page_writes = off\n' \
-    > /etc/postgresql/${PG_MAJOR}/main/conf.d/agent.conf \
+  && cd /etc/postgresql/${PG_MAJOR}/main \
+  && echo 'local all all trust' > pg_hba.conf \
+  && echo 'host all all 127.0.0.1/32 trust' >> pg_hba.conf \
+  && echo 'host all all ::1/128 trust' >> pg_hba.conf \
+  && echo 'fsync = off' > conf.d/agent.conf \
+  && echo 'synchronous_commit = off' >> conf.d/agent.conf \
+  && echo 'full_page_writes = off' >> conf.d/agent.conf \
   && pg_lsclusters
 ENV DATABASE_URL=postgres://postgres@127.0.0.1:5432/postgres
 
@@ -60,9 +63,8 @@ RUN chown -R user:user /opt/agent-venv \
   && mkdir -p /home/user/workspace /home/user/.config /home/user/.cache /home/user/.local/bin \
   && chown -R user:user /home/user
 
-RUN printf '%s\n' \
-    'Defaults env_keep += "HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy"' \
-    'user ALL=(ALL:ALL) NOPASSWD: ALL' > /etc/sudoers.d/agent \
+RUN echo 'Defaults env_keep += "HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy"' > /etc/sudoers.d/agent \
+  && echo 'user ALL=(ALL:ALL) NOPASSWD: ALL' >> /etc/sudoers.d/agent \
   && chmod 0440 /etc/sudoers.d/agent \
   && visudo -c
 

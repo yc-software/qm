@@ -45,7 +45,10 @@ The command builds the Dockerfile as the template `qm-base` and prints
 `E2B_TEMPLATE_ID=qm-base` with the template and build identifiers. Set
 `E2B_TEMPLATE_ID` in the core deployment to that name. Sandboxes created from the
 template run as the `user` account with `/home/user/workspace` as the working
-directory, which is what `src/sandbox/e2b-sandbox.ts` assumes.
+directory, which is what `src/sandbox/e2b-sandbox.ts` assumes. They start with
+PostgreSQL 16 (with pgvector) already running, reachable at `DATABASE_URL`, and with
+Playwright's Chromium and its system libraries in `PLAYWRIGHT_BROWSERS_PATH`. `sudo`
+keeps the proxy variables, so `apt-get` works through the egress proxy.
 
 `E2B_TEMPLATE_NAME` renames the template. `E2B_TEMPLATE_CPUS` and
 `E2B_TEMPLATE_MEMORY_MB` set the sandbox shape recorded on the template; E2B's plan
