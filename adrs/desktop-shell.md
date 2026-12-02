@@ -13,7 +13,7 @@ Computer use could only see and drive apps, so the simplest check on the person'
 - Setuid programs (`ps`, `top`) cannot run in any sandbox, and `log show` refuses to run sandboxed; the model is told to use `pgrep` and `lsof` instead.
 - The environment is rebuilt from the account, not inherited from the app.
 - Output is captured head and tail, the first and last 25,000 characters of each stream. This bounds main-process memory for commands like `yes` or a large `cat`, and sizes stdout and stderr together to fit the runtime's existing 100,000-character result text limit, so stderr is never crowded out.
-- The command runs in its own process group, killed at the desktop call's deadline (about 50 seconds), on reset, and when the turn ends.
+- The command runs in its own process group, killed after `timeoutMs` (default 10 seconds, Codex's exec default, capped by the desktop call's deadline of about 50 seconds), on reset, and when the turn ends. Killing it before the call's deadline lets it return `timedOut: true` with its output; packaged-app QA showed a command killed only at the call deadline lost to the call's own timeout and returned nothing.
 - It reuses the existing turn binding: only person-initiated desktop turns, one owner at a time, the same sender checks as `desk` requests.
 
 No server, protocol or schema change beyond the `desktop` tool description.
