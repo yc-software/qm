@@ -33,7 +33,7 @@ import { loadConfig } from "../src/config.ts";
 import { scopeId } from "../src/types.ts";
 import { createGenericChatNotices, genericChatRunNotice } from "../src/surfaces/generic-chat/notices.ts";
 import { runResultDelivery, wireRunResultDeliveries } from "../src/delivery/run-result-delivery.ts";
-import type { Run } from "../src/runs/run-store.ts";
+import { isTerminal, type Run } from "../src/runs/run-store.ts";
 import { withTenant } from "../src/tenants/context.ts";
 import { ownerUrl, TEST_TENANT } from "./support/test-tenant.ts";
 import { mockHeldTurns } from "./support/mock-agent.ts";
@@ -1372,6 +1372,9 @@ test("a person's reaction to the agent's message starts one turn, while the agen
     ]);
   } finally {
     mockHeldTurns.release("live");
+    await settle(async () =>
+      (await built.runs.list({ threadRef: `${CONTAINER}:1002` })).every((run) => isTerminal(run.status)),
+    );
     await genericChat.close();
   }
 });
