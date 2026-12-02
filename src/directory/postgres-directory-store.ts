@@ -14,6 +14,7 @@ import {
   type ScopeMembershipFacts,
 } from "./directory-store.ts";
 import { createDirectorySync } from "./directory-sync.ts";
+import { createMemberRecallRooms } from "./member-recall-rooms.ts";
 import { withTenant } from "../tenants/context.ts";
 import { APP_HOSTS_KEY } from "../tenants/app-handle.ts";
 
@@ -364,6 +365,8 @@ export function createPostgresDirectoryStore(connectionString: string): Director
       );
       return rows.map(channelRow);
     },
+
+    memberRecallRooms: createMemberRecallRooms({ pg, orgId }),
 
     async list() {
       const rows = await q(`SELECT ${MEMBER_COLS} FROM directory_members WHERE org_id = $1`, [orgId]);

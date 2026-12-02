@@ -129,12 +129,15 @@ function createBurstBuffer(
     actorId,
     audienceScopeId,
     conversationScopeId,
+    sources,
     sessionId,
     idempotencyKey,
   }) => {
+    const extraSources = sources?.length ? [...new Set(sources.filter(Boolean))] : undefined;
     const burst: Burst = {
       scopeId,
       conversationScopeId: conversationScopeId ?? scopeId,
+      ...(extraSources?.length ? { sources: extraSources } : {}),
       turns: [{ input, reply }],
       ...(actorId !== undefined ? { actorId } : {}),
       ...(audienceScopeId !== undefined ? { audienceScopeId } : {}),
@@ -147,6 +150,7 @@ function createBurstBuffer(
     const pending = bursts.get(key);
     if (pending) {
       pending.turns.push({ input, reply });
+      if (extraSources?.length) pending.sources = [...new Set([...(pending.sources ?? []), ...extraSources])];
       clearTimeout(pending.timer);
     } else {
       bursts.set(key, burst);
@@ -170,6 +174,7 @@ function burstCaptureContext(burst: Burst): MemoryCaptureContext {
     mode: "automatic",
     ...(burst.audienceScopeId ? { audienceScopeId: burst.audienceScopeId } : {}),
     conversationScopeId: burst.conversationScopeId,
+    ...(burst.sources?.length ? { sources: burst.sources } : {}),
     input: burst.turns.map((turn) => turn.input).join("\n\n"),
     reply: burst.turns.map((turn) => turn.reply).join("\n\n"),
     ...(burst.sessionId ? { sessionId: burst.sessionId } : {}),

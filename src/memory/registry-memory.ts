@@ -1,10 +1,10 @@
 import { perTenant } from "../tenants/cache.ts";
 import type { Item } from "../sessions/items.ts";
-import { SCOPE_KINDS } from "../types.ts";
+import { SCOPE_KINDS, type ScopeId } from "../types.ts";
 import { reportFailure } from "../util/errors.ts";
 import { publicFetch, type AddressFetch } from "../util/network.ts";
 import { disclosedMemory, type MemoryDisclosure } from "./disclosure.ts";
-import type { MemoryService } from "./memory-service.ts";
+import { readMemoryNotebook, type MemoryService } from "./memory-service.ts";
 import type { MemoryProviderConfig } from "./provider-config.ts";
 import { createMemoryProviders, logMemoryProviderError } from "./provider-factory.ts";
 import { MemoryProviderDisabled } from "./provider-outcome.ts";
@@ -120,13 +120,19 @@ export function createRegistryMemoryService(opts: {
         );
       },
       read: async (scopeId) => (await serve()).service.read(scopeId),
+      readNotebook: async (scopeId) => readMemoryNotebook((await serve()).service, scopeId),
       brains: async (scopeId, reader) => (await (await serve()).service.brains?.(scopeId, reader)) ?? [],
       async lookup(scopeId, tool, args, by, context) {
         const { service } = await serve();
         if (!service.lookup) throw brainRefused("No brain is connected to this conversation.");
         return service.lookup(scopeId, tool, args, by, context);
       },
-      facts: async (scopeId) => (await (await serve()).service.facts?.(scopeId)) ?? [],
+      ...(opts.defaultMemory.facts || Object.values(overlayProviders).some((provider) => provider.facts)
+        ? { facts: async (scopeId: ScopeId) => (await (await serve()).service.facts?.(scopeId)) ?? [] }
+        : {}),
+      ...(overlayOnly.roomNotes
+        ? { roomNotes: (input, context) => disclose(overlayOnly).roomNotes!(input, context) }
+        : {}),
       async edit(scopeId, edits, by, context) {
         const { service } = await serve();
         if (!service.edit) throw new Error(`memory for ${scopeId} is not directly editable`);
