@@ -45,7 +45,7 @@ export function parseDeepLink(
   base: string,
   pathname: string,
   search: string,
-): { view: string | null; session: string | null; item: string | null; sub?: string } {
+): { view: string | null; session: string | null; item: string | null; sub?: "manage" | "memory" } {
   const params = new URLSearchParams(search);
   const b = base.replace(/\/$/, "");
   const rel = pathname.startsWith(b) ? pathname.slice(b.length) : pathname;
@@ -72,7 +72,7 @@ export function parseDeepLink(
     if (pathView === "projects" && projectKind && projectItem) return `${projectKind}:${projectItem}`;
     return projectItem ?? decodeSegment(segments[1] ?? "");
   };
-  const sub = pathView === "bots" && segments[2] === "manage" ? "manage" : undefined;
+  const sub = pathView === "bots" && (segments[2] === "manage" || segments[2] === "memory") ? segments[2] : undefined;
   return {
     view,
     session: sessionSeg ?? params.get("session"),

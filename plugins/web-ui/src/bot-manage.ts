@@ -1,6 +1,6 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
-import { Building2, KeyRound, Pin, Plus, Trash2, X } from "lucide";
+import { Brain, Building2, KeyRound, Pin, Plus, Trash2, X } from "lucide";
 import { errMessage } from "../../chassis/src/errors";
 import { api, isSharedScopeId, type ProjectIcon } from "./core-bridge";
 import { listBackLink } from "./list-page";
@@ -52,6 +52,7 @@ export interface ManageDeps {
   forkPersona: (persona: PersonaView) => void;
   openSkill: (skillId: string) => void;
   openCron: (cronId: string) => void;
+  openMemory: (personaId: string) => void;
   backToList: () => void;
   ownerScope: (persona: PersonaView) => string;
   iconNotice: (done: string, persona: PersonaView, warning?: string) => Flash;
@@ -191,6 +192,15 @@ function skillsSection(persona: PersonaDetail): TemplateResult {
       </div>`
     : emptyTpl("No skills yet.");
   return sectionTpl("Skills", actions, body);
+}
+
+function memorySection(persona: PersonaDetail): TemplateResult {
+  return sectionTpl(
+    "Memory",
+    rowAction("View", Brain, () => md().openMemory(persona.id)),
+    html``,
+    `What ${persona.name} remembers across its chats.`,
+  );
 }
 
 function cronsSection(persona: PersonaDetail): TemplateResult {
@@ -698,7 +708,8 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
           <div class="bot-manage-col">
             ${editable ? contextModelSection(`persona:${persona.id}`) : nothing}
             ${canManageSlack ? personaSlackSection(persona.id, draw, (done, warning) => md().iconNotice(done, persona, warning)) : nothing}
-            ${skillsSection(persona)} ${cronsSection(persona)} ${credentialsSection(persona, reload)}
+            ${memorySection(persona)} ${skillsSection(persona)} ${cronsSection(persona)}
+            ${credentialsSection(persona, reload)}
           </div>
         </div>
         ${

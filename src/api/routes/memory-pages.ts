@@ -22,7 +22,8 @@ interface PageAccess {
 
 async function pageAccess(ctx: ApiCtx, write: boolean): Promise<PageAccess | null> {
   const { res, url, body } = ctx;
-  const input: Record<string, unknown> = write ? (isObj(body) ? body : {}) : Object.fromEntries(url.searchParams);
+  const sent = isObj(body) ? body : {};
+  const input: Record<string, unknown> = write ? sent : Object.fromEntries(url.searchParams);
   const refuse = (status: number, error: string, message: string): null => {
     sendJson(res, status, { error, message });
     return null;

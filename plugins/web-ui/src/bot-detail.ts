@@ -1,5 +1,5 @@
 import { html, nothing, render, type TemplateResult } from "lit";
-import { Pencil, Settings2 } from "lucide";
+import { Brain, Pencil, Settings2 } from "lucide";
 import { composeKey, sendToNewChat } from "./bot-chat";
 import {
   BOT_STATE_LABELS,
@@ -80,6 +80,7 @@ export interface PersonaDetailDeps {
   syncUrl: (personaId: string, push: boolean) => void;
   onBack: () => void;
   onManage: (personaId: string, field?: ManageField) => void;
+  onMemory: (personaId: string) => void;
   onOpenCron: (cronId: string) => void;
   statusOf: (persona: Pick<PersonaView, "id" | "crons">) => BotStatus;
   statusTextOf: (status: BotStatus) => ReturnType<typeof botStatusText>;
@@ -149,9 +150,14 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
           <div class="bot-head-text">
             <div class="bot-head-top">
               <h1 class="pane-title bot-head-name" dir="auto">${persona.name}</h1>
-              <button class="bot-head-manage" type="button" @click=${() => manage()}>
-                ${icon(Settings2, 14)}<span>${editable ? "Manage" : "Details"}</span>
-              </button>
+              <span class="bot-head-actions">
+                <button class="bot-head-manage" type="button" @click=${() => deps.onMemory(persona.id)}>
+                  ${icon(Brain, 14)}<span>Memory</span>
+                </button>
+                <button class="bot-head-manage" type="button" @click=${() => manage()}>
+                  ${icon(Settings2, 14)}<span>${editable ? "Manage" : "Details"}</span>
+                </button>
+              </span>
             </div>
             ${description()}
             <div class="bot-head-status">

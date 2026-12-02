@@ -63,7 +63,8 @@ const text = (value: unknown): string | undefined => (typeof value === "string" 
 
 function parseChange(raw: unknown): PageChange | undefined {
   if (!isObj(raw)) return undefined;
-  const page = raw.page === undefined ? {} : typeof raw.page === "string" && raw.page ? { page: raw.page } : undefined;
+  const named = typeof raw.page === "string" && raw.page ? { page: raw.page } : undefined;
+  const page = raw.page === undefined ? {} : named;
   const ids = idList(raw.ids);
   switch (raw.type) {
     case "page": {

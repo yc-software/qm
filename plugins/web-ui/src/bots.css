@@ -471,6 +471,11 @@ button.bot-status:hover .bot-status-subject {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.bot-head-actions {
+  flex: none;
+  display: inline-flex;
+  gap: 2px;
+}
 .bot-head-manage {
   flex: none;
   display: inline-flex;
