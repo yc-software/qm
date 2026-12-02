@@ -17,6 +17,7 @@ import {
   CRASHED,
   errorParks,
   handbackStop,
+  HOP_OFF,
   MAX_PREEMPTIONS,
   PARKED,
   type TurnPark,
@@ -49,8 +50,6 @@ export const SHUTDOWN_RELEASE_MS = SHUTDOWN_SETTLE_MS + SHUTDOWN_HANDBACK_MS;
 export const SHUTDOWN_EXIT_MS = SHUTDOWN_RELEASE_MS + SHUTDOWN_HANDBACK_MS + FLUSH_MS;
 
 const CLAIM_FAIL_REPORT_CONSECUTIVE = 20;
-
-const HOP_OFF = { kind: "shutdown" } as const;
 
 export async function processRun(
   deps: ProcessDeps,
@@ -228,7 +227,6 @@ export interface WorkerDeps extends ProcessDeps {
   recoveryPollMs?: number;
   workerId?: string;
   canClaim?: () => boolean;
-  superseded?: () => boolean;
   admittedWork?: AdmittedWork;
 }
 
@@ -282,7 +280,7 @@ export function createWorker(deps: WorkerDeps): Worker {
   let loopDone: Promise<void> | null = null;
   let claimDone: Promise<void> | null = null;
   const inFlight = new Set<HeldRun & { done: Promise<void> }>();
-  const hoppingOff = (): boolean => stopped || (deps.superseded?.() ?? false);
+  const hoppingOff = (): boolean => stopped || !admitted();
 
   function begin(run: Run): void {
     const shutdown = new AbortController();

@@ -316,11 +316,10 @@ test("subagents of a person's turn and thrice-parked runs keep their worker", ()
 test("a superseded or stopping worker hands its turn back at its next step as a deploy, and it resumes", async () => {
   const { runs, close } = createPostgresRunStore(testDatabaseUrl());
   const log: string[] = [];
-  let superseded = false;
-  const deps = { runs, orchestrator: scripted(log), leaseTtlMs: 60_000, pollMs: 5, superseded: () => superseded };
-  const worker = createWorker({ ...deps, canClaim: () => !superseded });
+  let newer = false;
+  const worker = createWorker({ runs, orchestrator: scripted(log), leaseTtlMs: 60_000, canClaim: () => !newer });
   const hops = [
-    [() => (superseded = true), () => (superseded = false)],
+    [() => (newer = true), () => (newer = false)],
     [() => worker.stopClaims(), () => worker.start()],
   ] as const;
   worker.start();

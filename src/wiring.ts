@@ -2873,7 +2873,6 @@ export function buildApp(
     slots: config.workers,
     pollMs: 250,
     canClaim: canClaimRuns,
-    superseded: () => !drain.canClaim(),
   });
   const preemption = createRunPreemption({ runs, worker, canClaim: canClaimRuns });
   const preemptionSweeper = createSweeper(() => preemption.sweep(), 1_000, { label: "run-preemption" });
