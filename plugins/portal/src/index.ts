@@ -250,7 +250,7 @@ const trustedOidc = trustedEntryConfig(process.env, PUBLIC_URL);
 const companyTenant: CompanyTenantLookup | undefined = trustedOidc
   ? (company, principal, email) =>
       coreCompanyTenant(CORE, CORE_SIGNING_SECRET, {
-        issuer: trustedOidc.issuer,
+        issuer: trustedOidc.principalIssuer,
         org: company,
         principal,
         ...(email ? { email } : {}),
@@ -267,7 +267,7 @@ const companyInstall = createCompanyInstall({
   noCompanyHtml,
 });
 const trustedSubjectPrefix = trustedOidc
-  ? `oidc:${createHash("sha256").update(trustedOidc.issuer).digest("hex")}:`
+  ? `oidc:${createHash("sha256").update(trustedOidc.principalIssuer).digest("hex")}:`
   : undefined;
 const trustedSignInLabel = trustedOidc ? process.env.PORTAL_TRUSTED_OIDC_LABEL?.trim() || undefined : undefined;
 const trustedAssertions = Boolean(
@@ -725,7 +725,7 @@ function isSourceSignedPassthrough(method: string, pathname: string): boolean {
 
 function loginProviderCookie(sub: string): string[] {
   if (!trustedOidc || !trustedSignInLabel) return [];
-  const issuerHash = createHash("sha256").update(trustedOidc.issuer).digest("hex");
+  const issuerHash = createHash("sha256").update(trustedOidc.principalIssuer).digest("hex");
   return [
     sub.startsWith(`oidc:${issuerHash}:`)
       ? setCookie("portal_login_provider", issuerHash, {
@@ -1524,7 +1524,7 @@ async function trustedAuth(req: IncomingMessage, res: ServerResponse, url: URL):
           signingSecret: CORE_SIGNING_SECRET!,
           identitySecret: PORTAL_IDENTITY_SECRET!,
           org: ORG,
-          issuer: trustedOidc!.issuer,
+          issuer: trustedOidc!.principalIssuer,
         },
         identity.subject,
       );
@@ -1591,12 +1591,12 @@ const tenantChoice = createTenantChoice({
               signingSecret: CORE_SIGNING_SECRET!,
               identitySecret: PORTAL_IDENTITY_SECRET!,
               org: ORG,
-              issuer: trustedOidc!.issuer,
+              issuer: trustedOidc!.principalIssuer,
             },
             who,
             org,
           );
-          adminCache.delete(trustedPrincipal(trustedOidc!.issuer, who.subject));
+          adminCache.delete(trustedPrincipal(trustedOidc!.principalIssuer, who.subject));
           return tenant;
         },
       }
@@ -1640,7 +1640,7 @@ function authLogin(req: IncomingMessage, res: ServerResponse, url: URL): void {
     (companyInstall.requestedCompany(returnTo) !== undefined ||
       (trustedSignInLabel &&
         readCookie(req.headers.cookie, "portal_login_provider") ===
-          createHash("sha256").update(trustedOidc.issuer).digest("hex")))
+          createHash("sha256").update(trustedOidc.principalIssuer).digest("hex")))
   ) {
     res.writeHead(302, {
       location: `/auth/trusted/login?returnTo=${encodeURIComponent(returnTo)}`,

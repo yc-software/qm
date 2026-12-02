@@ -52,6 +52,10 @@ existing `/auth/login` provider. Configure `PORTAL_TRUSTED_OIDC` as JSON with
 `issuer`, `authEndpoint`, `tokenEndpoint`, `userinfoEndpoint`, `jwksUri`, and
 `clientId`; supply its distinct `PORTAL_TRUSTED_OIDC_CLIENT_SECRET` separately.
 Register the exact `${PUBLIC_WEB_URL}/auth/trusted/callback` URL at that provider.
+Optional `principalIssuer` sets the issuer hashed into principal ids,
+workspace keys, admin grants and the remembered-provider cookie (default: `issuer`),
+so a deployment can move to a new provider that issues the same subjects without
+orphaning existing accounts.
 Endpoints must use HTTPS in production. This is an operator-configured trust
 relationship: the additional provider must enforce the destination company's
 admission policy before issuing tokens. Primary-provider email and workspace
@@ -62,7 +66,7 @@ and consumes login state through core's durable replay store. Principals are sco
 to the issuer and subject, without automatic linking to email or Slack identities.
 No administrator role is assigned by default. To provision administrators on this
 entry path, set `PORTAL_TRUSTED_OIDC_ADMIN=1` on portal and set core's
-`TRUSTED_OIDC_ADMIN_ISSUER` to the exact trusted issuer. This requires a distinct
+`TRUSTED_OIDC_ADMIN_ISSUER` to the exact trusted principal issuer. This requires a distinct
 `PORTAL_IDENTITY_SECRET` and durable replay storage. After verified provider login,
 portal submits a short-lived, single-use, purpose-bound assertion; core creates a
 normal durable organization-admin grant before portal issues the session. Outside the
