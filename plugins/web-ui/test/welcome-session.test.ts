@@ -50,12 +50,24 @@ test("everyone gets the welcome on /onboard and in their first chat, seeds or no
   }));
   const view = { me, sessions: [...busy, first, later], scopeId: null, empty: true, draft: false };
   const onboard = welcomeLayout({ ...view, threadRef: welcomeThreadRef("alex") });
-  assert.deepEqual(onboard, { show: true, hideSuggestions: true, hideComposer: false });
+  assert.deepEqual(onboard, {
+    show: true,
+    hideSuggestions: true,
+    hideComposer: false,
+    variant: "generic",
+    entry: "onboard",
+  });
   assert.equal(welcomeLayout({ ...view, threadRef: "web:alex:new" }).show, false);
   assert.equal(welcomeLayout({ ...view, threadRef: welcomeThreadRef("alex"), empty: false }).show, false);
   assert.equal(welcomeLayout({ ...view, sessions: busy, threadRef: "web:alex:new" }).show, true);
   const seeds = { activities: [{ id: "a", title: "A", prompt: "A", icon: "yc" }], apps: {} };
   const seeded = welcomeLayout({ ...view, me: { ...me, welcome: seeds }, threadRef: welcomeThreadRef("alex") });
-  assert.deepEqual(seeded, { show: true, hideSuggestions: true, hideComposer: true });
+  assert.deepEqual(seeded, {
+    show: true,
+    hideSuggestions: true,
+    hideComposer: true,
+    variant: "seeded",
+    entry: "onboard",
+  });
   assert.equal(welcomeLayout({ ...view, me: null, threadRef: welcomeThreadRef("alex") }).show, false);
 });
