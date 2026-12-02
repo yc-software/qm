@@ -282,7 +282,7 @@ test("approval handoff unlocks queue and steer without losing pending decisions"
         Response.json({ status: "done", result: { status: "pending_approval", pendingApprovals: pending } }),
       );
       await until(() => !chat.state.agent!.state.isStreaming && !!host.querySelector(".ac-card"));
-      assert.ok(host.querySelector("textarea"), "the composer stays open beside the card");
+      assert.equal(host.querySelector("textarea")?.placeholder, "Or say what to change");
       decision = deferred<Response>();
       click("Decline");
       await until(() => requests.some((r) => r.path === "/api/approvals/a2"));
@@ -307,6 +307,15 @@ test("approval handoff unlocks queue and steer without losing pending decisions"
       decision.resolve(Response.json({ error: "unavailable" }, { status: 503 }));
       await until(() => chat.state.resolvingApprovals.size === 0 && !!host.querySelector(".ac-card"));
       assert.match(chat.composer.state.error, /unavailable/i);
+    });
+    await t.test("one call on a card holding several can be approved on its own", async () => {
+      pending = ["b1", "b2"].map((requestId) => ({ ...approval, requestId }));
+      decision = deferred<Response>();
+      mount();
+      click("Approve this one");
+      decision.resolve(Response.json({ error: "unavailable" }, { status: 503 }));
+      await until(() => chat.state.resolvingApprovals.size === 0);
+      assert.deepEqual(requests.find((r) => r.path === "/api/approvals/b1")?.body, { approved: true, scope: "once" });
     });
     await t.test("a failed continuation does not leave the composer locked", async () => {
       submitted = false;

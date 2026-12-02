@@ -11,6 +11,12 @@ export interface ReplyNotice {
   body: string;
 }
 
+export interface AddressedReplyNotice {
+  principalId: string;
+  threadRef: string;
+  notice: ReplyNotice;
+}
+
 const SESSION_EVENT_ENVELOPE_BYTES = 1_024;
 const REPLY_NOTICE_MAX_BYTES = MAX_NOTIFY_PAYLOAD_BYTES - SESSION_EVENT_ENVELOPE_BYTES;
 const UNTITLED = "New reply";
@@ -41,6 +47,7 @@ export function watchReplyNotices(deps: {
   bus: SessionStateBus;
   sessions: Pick<SessionStore, "claimReplyNotifications">;
   notifiable: () => Promise<readonly string[] | "everyone">;
+  send?: (notices: readonly AddressedReplyNotice[]) => Promise<void>;
 }): () => void {
   const notify = async (event: SessionStateEvent): Promise<void> => {
     if (!NOTIFYING_STATES.has(event.state) || !event.sessionId) return;
@@ -49,15 +56,23 @@ export function watchReplyNotices(deps: {
     const sessionId = event.sessionId;
     const claims = await deps.sessions.claimReplyNotifications(sessionId, people);
     if (!claims.length) return;
-    for (const claim of claims)
+    const notices = claims.map((claim) => ({
+      principalId: claim.principalId,
+      threadRef: event.threadRef,
+      notice: { sessionId, title: claim.title?.trim() || UNTITLED, body: claim.text.trim() },
+    }));
+    for (const { principalId, notice } of notices)
       deps.bus.emit({
         threadRef: event.threadRef,
         sessionId,
-        participants: [claim.principalId],
+        participants: [principalId],
         state: "notify",
-        notice: fitReplyNotice({ sessionId, title: claim.title?.trim() || UNTITLED, body: claim.text.trim() }),
+        notice: fitReplyNotice(notice),
         at: Date.now(),
       });
+    await deps
+      .send?.(notices)
+      .catch((error: unknown) => reportFailure("notifications: push reply notices", error, `session=${sessionId}`));
   };
   return deps.bus.subscribe((event) =>
     notify(event).catch((error: unknown) =>

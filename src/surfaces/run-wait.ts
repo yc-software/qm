@@ -13,6 +13,7 @@ export function createRunWaiter(deps: {
   runs: Pick<RunStore, "get" | "watchSession">;
   turnStream: TurnStream;
   getRun: App["getRun"];
+  shutdown?: () => AbortSignal;
 }) {
   return async function waitRun(runId: string, hooks: RunHooks = {}): Promise<TurnResult | null> {
     let replyingSignaled = false;
@@ -52,6 +53,8 @@ export function createRunWaiter(deps: {
     };
     try {
       for (;;) {
+        const shutdown = deps.shutdown?.();
+        if (shutdown?.aborted) break;
         let run;
         try {
           run = await deps.runs.get(runId);
@@ -85,11 +88,12 @@ export function createRunWaiter(deps: {
             );
           }
         }
-        await (watch ? watch.changed(RUN_FALLBACK_POLL_MS) : sleep(RUN_FALLBACK_POLL_MS));
+        await (watch ? watch.changed(RUN_FALLBACK_POLL_MS, shutdown) : sleep(RUN_FALLBACK_POLL_MS));
       }
     } finally {
       unsubscribe();
       watch?.close();
     }
+    return new Promise<never>(() => {});
   };
 }

@@ -3,19 +3,30 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { withWebTranscriptDeliveries } from "../src/delivery/web-transcript-delivery.ts";
-import { fitReplyNotice, watchReplyNotices } from "../src/notifications/reply-notifications.ts";
+import { ApnsError, type Notification } from "apns2";
+import { createApnsPush, type ApnsDeviceRecord, type ApnsSender } from "../src/notifications/apns.ts";
+import {
+  fitReplyNotice,
+  watchReplyNotices,
+  type AddressedReplyNotice,
+} from "../src/notifications/reply-notifications.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import type { SessionStateBus, SessionStateEvent } from "../src/runs/session-state-bus.ts";
 import { encodeWirePayload } from "../src/runs/postgres-session-state-bus.ts";
 import { createMemoryEventBus } from "../src/util/event-bus.ts";
 import type { ScopeId } from "../src/types.ts";
 import { testRuns } from "./support/live-run.ts";
-import { testDatabaseUrl } from "./support/test-database.ts";
+import { testDatabaseUrl, testMap } from "./support/test-database.ts";
 import { personalScope } from "../src/types.ts";
 
 const SCOPE = personalScope("alice@example.com") as ScopeId;
 
-async function cronReplyInto(viewers: { alice?: number; bob?: number }, thread = randomUUID(), fired = false) {
+async function cronReplyInto(
+  viewers: { alice?: number; bob?: number },
+  thread = randomUUID(),
+  fired = false,
+  send?: (notices: readonly AddressedReplyNotice[]) => Promise<void>,
+) {
   const sessions = createPostgresSessionStore(testDatabaseUrl());
   const bus: SessionStateBus = createMemoryEventBus<SessionStateEvent>("test");
   const deliveries = withWebTranscriptDeliveries(createDeliveryStore(), sessions, testRuns(), bus);
@@ -30,7 +41,8 @@ async function cronReplyInto(viewers: { alice?: number; bob?: number }, thread =
   const shown: SessionStateEvent[] = [];
   bus.subscribe((event) => void (event.state === "notify" && shown.push(event)));
   const notifiable = async () => ["Alice@example.com"];
-  for (let instance = 0; instance < 2; instance++) watchReplyNotices({ bus, sessions, notifiable });
+  for (let instance = 0; instance < 2; instance++)
+    watchReplyNotices({ bus, sessions, notifiable, ...(send ? { send } : {}) });
   const reply = async (text: string) => {
     await deliveries.enqueue({
       destination: { type: "web", target: threadRef, audienceScopeId: SCOPE },
@@ -47,7 +59,7 @@ async function cronReplyInto(viewers: { alice?: number; bob?: number }, thread =
     await deliveries.pending("web");
     await new Promise((resolve) => setTimeout(resolve, 200));
   };
-  return { session, sessions, shown, reply };
+  return { session, sessions, shown, reply, threadRef };
 }
 
 test("a reply landing in a web chat notifies each unread participant with notifications on once, across instances", async () => {
@@ -101,4 +113,41 @@ test("long replies are cut to fit one session-state event on the Postgres bus", 
   };
   assert.ok(encodeWirePayload({ ...event, state: "notify", notice, at: Date.now() }));
   assert.ok(notice.body.endsWith("…") && notice.body.length > 3000);
+});
+
+test("a claimed reply is pushed to the person's iPhones over APNs, and a dead device token is forgotten", async () => {
+  const devices = testMap<ApnsDeviceRecord>(["principalId"]);
+  const sent: { environment: string; notification: Notification }[] = [];
+  const sender = (environment: string): ApnsSender => ({
+    send: async (notification) => {
+      sent.push({ environment, notification });
+      if (notification.deviceToken !== "bbbb") return { notification, statusCode: 200, headers: {} };
+      throw new ApnsError({ statusCode: 410, notification, response: { reason: "Unregistered", timestamp: 0 } });
+    },
+  });
+  const push = createApnsPush({
+    devices,
+    key: { keyId: "KEY123", teamId: "TEAM456", privateKey: "unused" },
+    senders: { development: sender("development"), production: sender("production") },
+  });
+  await push.register("alice@example.com", { token: "aaaa", topic: "org.example.qm", environment: "production" });
+  await push.register("Alice@example.com", { token: "bbbb", topic: "org.example.qm", environment: "development" });
+  await push.register("bob@example.com", { token: "cccc", topic: "org.example.qm", environment: "production" });
+  const { session, reply, threadRef } = await cronReplyInto({}, randomUUID(), false, push.send);
+  await reply("Standup in 10 minutes");
+  assert.deepEqual(
+    sent
+      .map(({ environment, notification }) => [environment, notification.deviceToken, notification.options.topic])
+      .sort(),
+    [
+      ["development", "bbbb", "org.example.qm"],
+      ["production", "aaaa", "org.example.qm"],
+    ],
+  );
+  assert.deepEqual(sent[0]?.notification.buildApnsOptions(), {
+    aps: { alert: { title: "Standups", body: "Standup in 10 minutes" }, sound: "default", "thread-id": session.id },
+    sessionId: session.id,
+    threadRef,
+  });
+  assert.deepEqual((await devices.all()).map((d) => d.token).sort(), ["aaaa", "cccc"]);
 });

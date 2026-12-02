@@ -358,6 +358,7 @@ describe("user-scoped routes require a portal-verified actor when enforcement is
     for (const [suffix, body] of [
       ["name", { name: "stolen" }],
       ["display-name", { displayName: "Stolen" }],
+      ["icon", { icon: { kind: "emoji", value: "🏴" } }],
       ["archive", {}],
       ["rollback", { version: 1 }],
       ["redeploy", { entrypoint: "node app.js", files: [] }],

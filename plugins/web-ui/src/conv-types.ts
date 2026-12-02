@@ -72,6 +72,7 @@ interface ChatState {
 
 export interface ChatSurface {
   state: ChatState;
+  currentSession(): CoreSession | null;
   hasLiveRun(): boolean;
   signalLiveRun(
     kind: "abort" | "steer",

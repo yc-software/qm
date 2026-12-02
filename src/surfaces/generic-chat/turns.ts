@@ -46,12 +46,18 @@ export function createGenericChatTurns(
     runs: Pick<RunStore, "get" | "watchSession">;
     turnStream: TurnStream;
     pickAckEmoji?: (text: string, candidates: readonly string[]) => Promise<string | undefined>;
+    shutdown?: () => AbortSignal;
   },
 ) {
   const flow = createTurnFlow(
     {
       submitTurn: (body) => deps.app.turn({ ...body, surface: GENERIC_CHAT }),
-      waitRun: createRunWaiter({ runs: deps.runs, turnStream: deps.turnStream, getRun: (id) => deps.app.getRun(id) }),
+      waitRun: createRunWaiter({
+        runs: deps.runs,
+        turnStream: deps.turnStream,
+        getRun: (id) => deps.app.getRun(id),
+        shutdown: deps.shutdown,
+      }),
       ackRunDelivery: (runId) => deps.app.ackDeliveryByKey(`run:${runId}`),
     },
     GENERIC_CHAT,
