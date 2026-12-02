@@ -141,14 +141,11 @@ export function createSessionSpend(deps: {
            FULL JOIN pending p ON p.day = c.day ORDER BY day`,
         [range.from / dayMs, range.to / dayMs],
       );
-      const missing = days.filter((day) => day.rows === null).map((day) => Number(day.day));
-      const live = missing.length
-        ? (await q(spendSql, [Math.min(...missing) * dayMs, (Math.max(...missing) + 1) * dayMs])).map(rowToSpendRow)
-        : [];
       const rows: SpendRow[] = [];
       for (const day of days) {
         if (day.rows === null) {
-          rows.push(...live.filter((row) => row.day === Number(day.day)));
+          const from = Number(day.day) * dayMs;
+          rows.push(...(await q(spendSql, [from, from + dayMs])).map(rowToSpendRow));
           continue;
         }
         rows.push(...(day.rows as Record<string, unknown>[]).map(rowToSpendRow));
