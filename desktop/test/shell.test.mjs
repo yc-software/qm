@@ -21,7 +21,7 @@ test("runs sandboxed in a scrubbed login shell and keeps the head and tail of lo
     Date.now() + 10_000,
   );
   const [{ file, args, options }] = spawned;
-  assert.equal(file, "/usr/bin/sandbox-exec");
+  assert.equal(file, "sandbox-exec");
   assert.ok(args[3].startsWith("(version 1)\n\n(deny default)"));
   assert.equal(args[5], "-lc");
   assert.equal(result.exitCode, 0);

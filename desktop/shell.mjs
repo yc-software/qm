@@ -55,7 +55,7 @@ export function runShell(command, cwd, deadline) {
     return Promise.reject(new Error(`No such directory: ${cwd}`));
   return new Promise((resolve, reject) => {
     const child = spawn(
-      "/usr/bin/sandbox-exec",
+      "sandbox-exec",
       ["-D", `TMP=${realpathSync(os.tmpdir())}`, "-p", PROFILE, shell, "-lc", command],
       { cwd: cwd ?? homedir, env, detached: true, stdio: ["ignore", "pipe", "pipe"] },
     );
