@@ -332,6 +332,15 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       );
     },
 
+    async unshareChat(tenant, sessionIds, memberId) {
+      await db
+        .forTenant(tenant)
+        .q(
+          "DELETE FROM participants WHERE tenant_id = $1 AND session_id = ANY($2::text[]) AND principal_id = ANY($3::text[])",
+          [tenant.id, [...sessionIds], rosterIds(memberId)],
+        );
+    },
+
     async rehomeSharedChat(tenant, rootId, sessionIds, scopeId, spawnMeta) {
       await db.forTenant(tenant).q(
         `WITH moved AS (

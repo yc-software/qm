@@ -194,10 +194,10 @@ import { audioPlayer, dataUrl, mediaFeed, mediaKind, openMediaViewer, videoThumb
 import { checkedReplyStep, createLiveStepLine, currentStep, preStepWork } from "./live-step";
 import { appState, renderSidebarTop, syncUrlFromState } from "./shell";
 import { freshThreadRef } from "./shell-state";
-import { contextsState, scopeTitle } from "./contexts";
+import { contextsState, scopeCrumb } from "./contexts";
 import { openProjectPage, sessionTopbarTpl } from "./session-scope";
 import { setPaneHeaderExtra } from "./pane-header-extras";
-import { membersButtonTpl } from "./members";
+import { chatScope, membersButtonTpl } from "./members";
 import {
   addPendingSession,
   onSessionDragStart,
@@ -1316,10 +1316,10 @@ export function createChatSurface(
     const match = sessionsState.list.find((s) => s.id && s.threadRef === chatState.threadRef);
     if (!match) return;
     chatState.sessionId = match.id;
-    chatState.scopeId = match.scopeId;
+    chatState.scopeId = chatScope(match);
     if (match.channelName) chatState.contextName = match.channelName;
     chatState.rememberedSessionId = match.id;
-    chatState.rememberedScopeId = match.scopeId;
+    chatState.rememberedScopeId = chatState.scopeId;
     chatState.rememberedContextName = chatState.contextName;
     syncLocation();
   }
@@ -1412,7 +1412,7 @@ export function createChatSurface(
     if (!sameSession) forkOriginController.reset();
     chatState.threadRef = s.threadRef;
     chatState.sessionId = s.id;
-    chatState.scopeId = s.scopeId;
+    chatState.scopeId = chatScope(s);
     chatState.forkSession = s;
     chatState.transcriptAnchorSeq = anchorSeq;
     chatState.earlierCount = earlierCount;
@@ -1915,10 +1915,7 @@ export function createChatSurface(
     const parentId = currentSession?.parentSessionId;
     const parent = parentId ? sessionsState.list.find((row) => row.id === parentId) : undefined;
     const title = currentSession?.title?.trim() ?? "";
-    const crumb =
-      scope && !scope.startsWith("personal:") && scope !== `group:${chatState.threadRef}`
-        ? scopeTitle(scope, chatState.contextName)
-        : null;
+    const crumb = scopeCrumb(scope, chatState.threadRef, chatState.contextName);
     const forkedFrom =
       chatState.forkSession && chatState.sessionId === chatState.forkSession.id
         ? chatState.forkSession.forkedFrom
@@ -1938,18 +1935,14 @@ export function createChatSurface(
       persona: sessionPersonaChip(currentSession),
       fireAndForget: Boolean(currentSession?.fireAndForget),
       onCrumb: crumb && scope ? () => openProjectPage(scope) : null,
-      members: membersButtonTpl(
-        scope,
-        {
-          sessionId: chatState.sessionId ?? session?.id ?? null,
-          title,
-          left: () => {
-            newChat();
-            void refreshSessions();
-          },
+      members: membersButtonTpl(scope, {
+        sessionId: chatState.sessionId ?? session?.id ?? null,
+        title,
+        left: () => {
+          newChat();
+          void refreshSessions();
         },
-        () => drawActiveChat(),
-      ),
+      }),
     });
   }
 

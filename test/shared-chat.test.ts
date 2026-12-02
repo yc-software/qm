@@ -66,8 +66,8 @@ test("adding a colleague turns a private chat into a group chat in place, after 
   assert.equal((await say("outsider", shared, "let me in")).status, "refused");
   assert.equal((await say("owner", solo, "a stale private send")).status, "refused");
 
-  assert.equal((await built.app.removeSessionParticipant(session.id, "member", "owner")).status, "forbidden");
-  assert.equal((await built.app.removeSessionParticipant(session.id, "owner", "member")).status, "ok");
+  assert.equal((await built.app.removeSessionParticipant(tenant, session.id, "member", "owner")).status, "forbidden");
+  assert.equal((await built.app.removeSessionParticipant(tenant, session.id, "owner", "member")).status, "ok");
   assert.equal(await built.app.getSessionForViewer(session.id, { actorId: "member" }), null);
   assert.equal((await say("member", shared, "after removal")).status, "refused");
   assert.equal((await say("owner", shared, "alone again")).status, "ok");
@@ -99,6 +99,7 @@ test("a colleague added while the agent replies reads at once and their message 
     assert.match(JSON.stringify(view?.items), /a long private question/);
 
     assert.equal(await built.app.entersSharedChat(tenant, threadRef, "owner"), false);
+    built.runtime.start();
     const queued = await say("member", shared, "can I jump in?", true);
     assert.deepEqual([queued.status, queued.steered], ["queued", undefined]);
     assert.notEqual(queued.runId, (await built.runs.activeForThread(threadRef))?.id);

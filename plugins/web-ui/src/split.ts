@@ -40,7 +40,7 @@ import { tip } from "./tooltip";
 import { personaName, sessionPersonaChip } from "./personas";
 import { fireAndForgetMark } from "./fire-and-forget";
 import { icon } from "./icons";
-import { contextsState, scopeTitle } from "./contexts";
+import { contextsState, scopeCrumb } from "./contexts";
 import type { DensityTier } from "./density";
 import { appState } from "./shell-state";
 import { renderSidebarTop, switchView, syncDocumentTitle, syncUrlFromState } from "./shell";
@@ -66,7 +66,7 @@ import {
 } from "./sessions";
 import { conversationBackground, rowIndicators, type RowIndicators } from "./session-list";
 import { onPaneHeaderExtrasChange, paneHeaderExtra, paneHeaderExtraKey } from "./pane-header-extras";
-import { membersButtonTpl } from "./members";
+import { membersButtonTpl, onChatMembersChange } from "./members";
 import {
   fetchTranscript,
   fetchUiState,
@@ -818,6 +818,9 @@ function computeHeaderSignature(): string {
 }
 
 onPaneHeaderExtrasChange(() => notifyPanesChanged());
+onChatMembersChange(() => {
+  for (const actions of groupActions) actions.draw();
+});
 
 export function notifyPanesChanged(): void {
   if (!splitState.active || !dockApi) return;
@@ -875,9 +878,8 @@ function paneScopeId(panel: IDockviewPanel): string | null {
 
 function paneCrumb(panel: IDockviewPanel): string | null {
   const scope = paneScopeId(panel);
-  if (!scope || scope.startsWith("personal:")) return null;
   const context = contextsState.list.find((c) => c.scopeId === scope);
-  return scopeTitle(scope, context?.name ?? null);
+  return scopeCrumb(scope, paneSession(panel)?.threadRef ?? panelParams(panel).threadRef, context?.name ?? null);
 }
 
 function paneIsWorking(panel: IDockviewPanel): boolean {
@@ -1510,19 +1512,15 @@ class GroupActions implements IHeaderActionsRenderer {
             </span>`
       }
       ${
-        panel && !paneKindEntry(panelParams(panel))
-          ? membersButtonTpl(
-              scope,
-              {
-                sessionId: sessionId ?? null,
-                title: paneSession(panel)?.title?.trim() ?? "",
-                left: () => {
-                  closePanels([panel]);
-                  void refreshSessions();
-                },
+        panel && !paneKindEntry(panelParams(panel)) && !paneHeaderExtraKey(sessionId ?? undefined)
+          ? membersButtonTpl(scope, {
+              sessionId: sessionId ?? null,
+              title: paneSession(panel)?.title?.trim() ?? "",
+              left: () => {
+                closePanels([panel]);
+                void refreshSessions();
               },
-              () => this.draw(),
-            )
+            })
           : nothing
       }
       ${sessionId ? sessionActions(sessionId, panel!.id, "split-group-session-action") : nothing}

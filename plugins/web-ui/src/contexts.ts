@@ -1,5 +1,5 @@
 import { previewFile } from "./file-open.ts";
-import { peopleResults, type DirectoryMatch } from "./people-results";
+import { peopleResults, searchInternalPeople, type DirectoryMatch } from "./people-results";
 import { html, nothing, render, type TemplateResult } from "lit";
 import {
   ArrowLeft,
@@ -270,6 +270,15 @@ function metaForScope(scopeId: string | null, fallbackName?: string | null): { t
 
 export function scopeTitle(scopeId: string | null, fallbackName?: string | null): string {
   return metaForScope(scopeId, fallbackName).title;
+}
+
+export function scopeCrumb(
+  scopeId: string | null,
+  threadRef: string | null | undefined,
+  fallbackName?: string | null,
+): string | null {
+  if (!scopeId || scopeId.startsWith("personal:") || scopeId === `group:${threadRef}`) return null;
+  return scopeTitle(scopeId, fallbackName);
 }
 
 export function scopeGlyph(scopeId: string | null, fallbackName?: string | null): IconNode {
@@ -1328,11 +1337,6 @@ async function searchProjectMembers(event: SubmitEvent, context: CoreContext): P
     return;
   }
   await runMemberSearch(context, query);
-}
-
-export async function searchInternalPeople(query: string): Promise<DirectoryMatch[]> {
-  const response = await api<{ matches?: DirectoryMatch[] }>(`/api/directory/resolve?q=${encodeURIComponent(query)}`);
-  return (response.matches ?? []).filter((match) => match.type === "internal");
 }
 
 async function runMemberSearch(context: CoreContext, query: string): Promise<void> {

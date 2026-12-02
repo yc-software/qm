@@ -4,21 +4,13 @@ import { type ApiCtx, type Route, tenantOf, withActor } from "./route.ts";
 
 type Mutation = Awaited<ReturnType<ApiCtx["app"]["addSessionParticipants"]>>;
 
-function names(people: readonly { displayName: string }[]): string {
-  return new Intl.ListFormat("en", { type: "conjunction" }).format(people.map((person) => person.displayName));
-}
-
 function mutationResponse(ctx: ApiCtx, result: Mutation): void {
   if (result.status === "ok") return sendJson(ctx.res, 200, { chat: result.chat });
   if (result.status === "not_found") return sendJson(ctx.res, 404, { error: "not_found" });
   if (result.status === "forbidden")
     return sendJson(ctx.res, 403, { error: "forbidden", message: "You can't change who is in this chat." });
   if (result.status === "confirm_audience")
-    return sendJson(ctx.res, 409, {
-      error: "confirm_audience",
-      gains: result.gains,
-      message: `${names(result.gains)} will be able to read this whole chat, including its earlier messages.`,
-    });
+    return sendJson(ctx.res, 409, { error: "confirm_audience", gains: result.gains });
   return sendJson(ctx.res, 400, {
     error: "invalid_member",
     message: "Only people in your organization's directory can be added.",
@@ -59,7 +51,10 @@ async function removeParticipant(ctx: ApiCtx): Promise<void> {
   const memberId = ctx.params.memberId?.trim() ?? "";
   if (!principalId || !memberId)
     return sendJson(ctx.res, 400, { error: "bad_request", message: "principalId and memberId required" });
-  return mutationResponse(ctx, await ctx.app.removeSessionParticipant(ctx.params.id!, principalId, memberId));
+  return mutationResponse(
+    ctx,
+    await ctx.app.removeSessionParticipant(tenantOf(ctx), ctx.params.id!, principalId, memberId),
+  );
 }
 
 export const sessionParticipantRoutes: ReadonlyArray<Route<ApiCtx>> = [

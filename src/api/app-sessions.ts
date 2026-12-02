@@ -15,6 +15,7 @@ import type { ByteRange } from "../files/durable-byte-store.ts";
 import { isUserItem, type Item, messageTs, proseText } from "../sessions/items.ts";
 import { orgId as orgIdOf } from "../config.ts";
 import { parseScopeId, scopeId } from "../types.ts";
+import { sharedChatState } from "../sessions/shared-chat.ts";
 import { ambientTenant, type Tenant } from "../tenants/context.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { reportFailure } from "../util/errors.ts";
@@ -388,7 +389,7 @@ export function createSessionMethods(
       all
         .filter((s) => {
           const { kind, ref } = parseScopeId(s.scopeId);
-          return kind === "group" && projectIdFromGroupRef(ref);
+          return kind === "group" && (projectIdFromGroupRef(ref) || sharedChatState(s) === "open");
         })
         .map((s) => [s.scopeId, Promise.resolve(true)]),
     );

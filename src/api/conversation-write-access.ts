@@ -29,9 +29,12 @@ async function rosterAccess(deps: AppDeps, ref: string, actor: Principal): Promi
     (!project || project.orgId !== orgIdOf() || !deps.identity.isInternal(deps.identity.classify(project.ownerId)))
   )
     return NOT_A_MEMBER;
-  const [roster, version] = await Promise.all([deps.managedGroups.members(ref), deps.managedGroups.version(ref)]);
-  const memberIds = (roster ?? []).filter((memberId) => deps.identity.isInternal(deps.identity.classify(memberId)));
-  if (!version || !rosterAdmits(memberIds, actor.id, scopeId("group", ref))) return NOT_A_MEMBER;
+  const roster = await deps.managedGroups.roster(ref);
+  const memberIds = (roster?.members ?? []).filter((memberId) =>
+    deps.identity.isInternal(deps.identity.classify(memberId)),
+  );
+  if (!roster || !rosterAdmits(memberIds, actor.id, scopeId("group", ref))) return NOT_A_MEMBER;
+  const version = roster.version;
   const audience = await Promise.all(
     memberIds.map(async (memberId) => {
       if (memberId === actor.id) return actor;

@@ -87,7 +87,6 @@ export function routeIncoming(message: Incoming, live: LiveTurn | null, prefs: I
   if (!live) return { kind: "turn", reason: "nothing-live" };
   if (live.kind === "run" && message.dedupKey && message.dedupKey === live.dedupKey)
     return { kind: "turn", reason: "duplicate" };
-  if (live.kind === "run" && live.scopeId !== message.scopeId) return { kind: "turn", reason: "other-context" };
   const starters = live.kind === "run" ? [live.actorId] : live.actorIds;
   const botIntoPersonsWork = message.bot && !(live.kind === "run" && live.bot);
   if (
@@ -98,6 +97,7 @@ export function routeIncoming(message: Incoming, live: LiveTurn | null, prefs: I
     )
   )
     return { kind: "abort" };
+  if (live.kind === "run" && live.scopeId !== message.scopeId) return { kind: "turn", reason: "other-context" };
   if (live.kind === "descendants") return { kind: "turn", reason: "only-subagents-live" };
   if (!message.text.trim() && !message.hasFiles) return { kind: "drop", reason: "empty" };
   if (live.bot && message.person && !message.bot && !live.handlesThisMessage)

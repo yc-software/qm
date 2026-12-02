@@ -1,6 +1,7 @@
 import { freshWebThread, ownsWebThread, samePerson } from "../directory/person.ts";
 import { treeSessions } from "../sessions/session-syscalls.ts";
-import { isSharedChatRef, sharedChatState } from "../sessions/shared-chat.ts";
+import { isWebThread } from "../sessions/session-store.ts";
+import { sharedChatState } from "../sessions/shared-chat.ts";
 import { personalScope, type Session } from "../types.ts";
 import type { AppHelpers } from "./app-helpers.ts";
 import type { App, AppDeps, ChatMembers } from "./app-types.ts";
@@ -65,7 +66,9 @@ export function createParticipantMethods(
       if (!session) return { status: "not_found" };
       if (!shareable(session, principalId) || !(await h.mayWriteSession(principalId, session)))
         return { status: "forbidden" };
-      const people = await Promise.all([...new Set(memberIds)].map((id) => h.directoryMember(id)));
+      const ids = [...new Set(memberIds)];
+      const known = await deps.directory.getMany(ids);
+      const people = await Promise.all(ids.map((id) => known.get(id) ?? h.directoryMember(id)));
       const invited = people.flatMap((member) =>
         member?.type === "internal" && deps.identity.isInternal(deps.identity.classify(member.principalId))
           ? [member]
@@ -101,7 +104,7 @@ export function createParticipantMethods(
       return current(session.id, principalId);
     },
 
-    async removeSessionParticipant(sessionId, principalId, memberId) {
+    async removeSessionParticipant(tenant, sessionId, principalId, memberId) {
       const session = await h.sessionForViewer(sessionId, principalId);
       if (!session) return { status: "not_found" };
       const leaving = samePerson(memberId, principalId);
@@ -113,8 +116,11 @@ export function createParticipantMethods(
       )
         return { status: "forbidden" };
       await deps.sharedChats.rosterLock(session.threadRef, async () => {
-        for (const id of await chatSessions((await deps.sessions.get(session.id)) ?? session))
-          await deps.sessions.removeParticipant(id, memberId);
+        await deps.sessions.unshareChat(
+          tenant,
+          await chatSessions((await deps.sessions.get(session.id)) ?? session),
+          memberId,
+        );
         h.recordAudit({
           at: Date.now(),
           principalId,
@@ -129,7 +135,7 @@ export function createParticipantMethods(
     },
 
     async entersSharedChat(tenant, threadRef, principalId) {
-      if (!isSharedChatRef(threadRef)) return false;
+      if (!isWebThread(threadRef)) return false;
       const session = await deps.sessions.getByThread(threadRef);
       const state = session && sharedChatState(session);
       if (!state) return false;

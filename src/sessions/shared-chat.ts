@@ -4,29 +4,30 @@ import type { RunStore } from "../runs/run-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { parseScopeId, scopeId, type Principal, type ScopeId, type Session, type SpawnMeta } from "../types.ts";
 import { hashId } from "../util/crypto.ts";
-import type { SessionStore } from "./session-store.ts";
+import { isWebThread, type SessionStore } from "./session-store.ts";
 import { treeSessions } from "./session-syscalls.ts";
-import type { SessionWorkReader } from "./session-work.ts";
+import { worksBeyondRuns, type SessionWorkReader } from "./session-work.ts";
 
-export type ManagedGroups = ManagedGroupDirectory & {
+type Roster = { members: string[]; version: string };
+
+type RosterDirectory = ManagedGroupDirectory & {
   membersMany(groupIds: readonly string[]): Promise<Map<string, string[]>>;
+  roster?(groupId: string): Promise<Roster | undefined>;
 };
+
+export type ManagedGroups = RosterDirectory & Required<Pick<RosterDirectory, "roster">>;
 
 export function sharedChatScope(threadRef: string): ScopeId {
   return scopeId("group", threadRef);
 }
 
-export function isSharedChatRef(ref: string): boolean {
-  return ref.startsWith("web:");
-}
-
 export function sharedChatState(session: Pick<Session, "type" | "scopeId" | "threadRef">): "open" | "pending" | null {
-  if (session.type !== "group" || !isSharedChatRef(session.threadRef)) return null;
+  if (session.type !== "group" || !isWebThread(session.threadRef)) return null;
   if (session.scopeId === sharedChatScope(session.threadRef)) return "open";
   return parseScopeId(session.scopeId).kind === "personal" ? "pending" : null;
 }
 
-export function managedGroupsOf(...directories: ManagedGroups[]): ManagedGroups {
+export function managedGroupsOf(...directories: RosterDirectory[]): ManagedGroups {
   const of = (ref: string) => directories.find((directory) => directory.recognizes(ref));
   return {
     recognizes: (ref) => of(ref) !== undefined,
@@ -35,6 +36,12 @@ export function managedGroupsOf(...directories: ManagedGroups[]): ManagedGroups 
     version: async (ref) => of(ref)?.version(ref),
     withVersion: async (ref, version, fn) => of(ref)?.withVersion(ref, version, fn),
     slackChannel: async (ref) => of(ref)?.slackChannel?.(ref),
+    async roster(ref) {
+      const directory = of(ref);
+      if (directory?.roster) return directory.roster(ref);
+      const [members, version] = await Promise.all([directory?.members(ref), directory?.version(ref)]);
+      return members && version ? { members, version } : undefined;
+    },
     async membersMany(refs) {
       const found = await Promise.all(
         directories.map((directory) => directory.membersMany(refs.filter((ref) => of(ref) === directory))),
@@ -80,15 +87,17 @@ export function createSharedChats(deps: SharedChatDeps) {
     );
   };
   const members = async (ref: string) => (await rosters([ref])).get(ref);
-  const version = async (ref: string) => {
-    const roster = await members(ref);
-    return roster && hashId(roster);
+  const roster = async (ref: string) => {
+    const current = await members(ref);
+    return current && { members: current, version: hashId(current) };
   };
+  const version = async (ref: string) => (await roster(ref))?.version;
   const rosterLock = <T>(ref: string, fn: () => Promise<T>) => deps.advisoryLock.withLock(`chat-roster:${ref}`, fn);
 
   const directory: ManagedGroups = {
-    recognizes: isSharedChatRef,
+    recognizes: isWebThread,
     members,
+    roster,
     membersMany: rosters,
     membership: async (ref, principalId) => (await members(ref))?.includes(principalId),
     version,
@@ -103,14 +112,7 @@ export function createSharedChats(deps: SharedChatDeps) {
       deps.work.of(root.threadRef, root.surface ?? "web"),
       deps.awaitingApproval(tree.map((session) => session.id)),
     ]);
-    return (
-      own.every((run) => run.id === admittedRunId) &&
-      !work.branches.length &&
-      !work.returning &&
-      !work.background &&
-      !work.delivering &&
-      !awaiting.size
-    );
+    return own.every((run) => run.id === admittedRunId) && !worksBeyondRuns(work) && !awaiting.size;
   }
 
   return {
@@ -124,8 +126,8 @@ export function createSharedChats(deps: SharedChatDeps) {
         const tree = await treeSessions(deps.sessions, root!);
         if (!(await settled(tree, admittedRunId))) return false;
         const ref = root!.threadRef;
-        const roster = (await members(ref)) ?? [];
-        const audience = roster.flatMap((id) => deps.member(id) ?? []);
+        const ids = (await members(ref)) ?? [];
+        const audience = ids.flatMap((id) => deps.member(id) ?? []);
         await deps.sessions.rehomeSharedChat(
           tenant,
           root!.id,
@@ -134,7 +136,7 @@ export function createSharedChats(deps: SharedChatDeps) {
           new Map(
             tree.flatMap((session) =>
               session.spawnMeta
-                ? [[session.id, sharedSpawnMeta(session.spawnMeta, ref, audience, hashId(roster))] as const]
+                ? [[session.id, sharedSpawnMeta(session.spawnMeta, ref, audience, hashId(ids))] as const]
                 : [],
             ),
           ),

@@ -91,7 +91,7 @@ import {
 
 import { createModelPicker } from "./model-picker";
 import { createMentionAdds } from "./mention-add";
-import { addChatMembers, peopleNames, type ChatMember } from "./members";
+import { addToChat, peopleNames, type ChatMember } from "./members";
 import { nextPromptSuggestion } from "./next-prompt";
 
 export type ComposerMenu = "effort" | "model" | "settings" | "loadout";
@@ -1833,21 +1833,13 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   async function addThenSend(agent: Agent, people: ChatMember[], flipSteer: boolean, fromKey: boolean): Promise<void> {
     const draft = composerState.draft;
     const attachments = [...composerState.attachments];
-    const here = ctx.chat.state.sessionId;
-    let started: CoreSession | undefined;
+    let started: CoreSession | null;
     submitting = true;
     composerState.error = "";
     composerState.note = `Adding ${peopleNames(people)}…`;
     ctx.chat.drawActiveChat(agent);
     try {
-      if (!here)
-        started = (
-          await api<{ session: CoreSession }>("/api/sessions", {
-            method: "POST",
-            body: JSON.stringify({ scopeId: appState.me?.personalScope }),
-          })
-        ).session;
-      await addChatMembers(here ?? started!.id, people);
+      started = await addToChat(ctx.chat.state.sessionId, people);
     } catch (error) {
       reportHandledError("web:mention_add", error);
       composerState.error = errMessage(error, `Couldn't add ${peopleNames(people)}.`);

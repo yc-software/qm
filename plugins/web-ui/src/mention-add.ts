@@ -1,11 +1,10 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { UserPlus, X } from "lucide";
 import { reportHandledError } from "./browser-errors";
-import { searchInternalPeople } from "./contexts";
 import type { MentionRow, MentionSource } from "./emoji-completion";
 import { icon } from "./icons";
 import { chatRoom, type ChatMember, type ChatRoom } from "./members";
-import { mentionedLabels } from "./mention-wire";
+import { searchInternalPeople } from "./people-results";
 import { appState } from "./shell-state";
 import { tip } from "./tooltip";
 import { avatarTpl } from "./ui";
@@ -23,21 +22,18 @@ export interface MentionAdds {
   forget(): void;
 }
 
-function mentionedOutsiders<T extends { principalId: string }>(
-  draft: string,
-  known: ReadonlyMap<string, T>,
-  present: ReadonlySet<string>,
-  declined: ReadonlySet<string>,
-): T[] {
-  const seen = new Set<string>();
-  return mentionedLabels(draft, known.keys())
-    .map((label) => known.get(label)!)
-    .filter((person) => {
-      if (present.has(person.principalId) || declined.has(person.principalId) || seen.has(person.principalId))
-        return false;
-      seen.add(person.principalId);
-      return true;
-    });
+const OPENERS = "([{\"'";
+
+function mentioned(draft: string, labels: Iterable<string>): string[] {
+  const longestFirst = [...labels].sort((a, b) => b.length - a.length);
+  const found = new Set<string>();
+  for (let at = draft.indexOf("@"); at >= 0; at = draft.indexOf("@", at + 1)) {
+    const before = draft[at - 1] ?? " ";
+    if (before.trim() && !OPENERS.includes(before)) continue;
+    const label = longestFirst.find((candidate) => draft.startsWith(candidate, at + 1));
+    if (label) found.add(label);
+  }
+  return [...found];
 }
 
 export function createMentionAdds(chat: () => MentionChat, redraw: () => void, refocus: () => void): MentionAdds {
@@ -58,7 +54,7 @@ export function createMentionAdds(chat: () => MentionChat, redraw: () => void, r
     const { scopeId, sessionId } = chat();
     if (!me) return null;
     if (sessionId) {
-      const found = chatRoom(scopeId, sessionId, redraw);
+      const found = chatRoom(scopeId, sessionId);
       return found?.canAdd ? found : null;
     }
     if (scopeId && scopeId !== me.personalScope) return null;
@@ -100,7 +96,13 @@ export function createMentionAdds(chat: () => MentionChat, redraw: () => void, r
     pending(draft) {
       const here = room();
       if (!here || !known.size) return [];
-      return mentionedOutsiders(draft, known, new Set(here.members.map((member) => member.principalId)), declined);
+      const skip = new Set([...here.members.map((member) => member.principalId), ...declined]);
+      return mentioned(draft, known.keys()).flatMap((label) => {
+        const person = known.get(label)!;
+        if (skip.has(person.principalId)) return [];
+        skip.add(person.principalId);
+        return [person];
+      });
     },
     strip(people, busy) {
       if (!people.length) return nothing;

@@ -92,3 +92,9 @@ test("an empty message is dropped before any reason to run it as its own turn", 
     reason: "empty",
   });
 });
+
+test("a message from another context never steers a live run, but a stop still stops it", () => {
+  const elsewhere = { ...person, scopeId: "group:web:U1:chat" } as const;
+  assert.deepEqual(routeIncoming(elsewhere, live, steer), { kind: "turn", reason: "other-context" });
+  assert.deepEqual(routeIncoming({ ...elsewhere, text: "stop" }, live, steer), { kind: "abort" });
+});

@@ -30,6 +30,7 @@ test("a colleague picked with @ is added to the chat when the message is sent", 
     path: "/",
     session: personal,
     contexts: [
+      { scopeId: SESSION.scopeId, kind: "personal", name: null, sessionCount: 1, lastActivityAt: null },
       { scopeId: project.scopeId, kind: "group", name: project.name, sessionCount: 1, lastActivityAt: null, project },
     ],
     api: (path, init) => {
@@ -88,6 +89,7 @@ test("a colleague picked with @ is added to the chat when the message is sent", 
     await t.test("in a private chat they join the same chat, unless declined", async () => {
       await h.openSession(personal);
       await settle(() => Boolean(document.querySelector(".members-button")));
+      assert.match(document.querySelector(".members-button")?.getAttribute("aria-label") ?? "", /^1 member\./);
       await pick();
       assert.equal(input().value, "@Josh Smith ");
       assert.equal(

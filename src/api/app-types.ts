@@ -495,7 +495,12 @@ export interface App {
     memberIds: readonly string[],
     audience?: readonly string[],
   ): Promise<ChatMembersMutation>;
-  removeSessionParticipant(sessionId: string, principalId: string, memberId: string): Promise<ChatMembersMutation>;
+  removeSessionParticipant(
+    tenant: Tenant,
+    sessionId: string,
+    principalId: string,
+    memberId: string,
+  ): Promise<ChatMembersMutation>;
   entersSharedChat(tenant: Tenant, threadRef: string, principalId: string): Promise<boolean>;
   forkSession(
     sessionId: string,

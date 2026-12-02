@@ -107,6 +107,7 @@ import {
 import { groupDmLabel, groupDmText } from "./group-dm-label";
 import { groupAvatarStackTpl } from "./group-avatars";
 import { transcriptModel } from "./model-options";
+import { chatScope } from "./members";
 import { appState, closeSidebarOnNarrowView, renderSidebarTop, syncDocumentTitle, syncUrlFromState } from "./shell";
 import { beginNavigation, endNavigation } from "./url-history";
 import { allConversations, isLiveConversation, mainConversation } from "./conversations";
@@ -2357,7 +2358,7 @@ function mountTranscript(
     conv.mountContinuable(
       s.threadRef,
       s.id,
-      s.scopeId,
+      chatScope(s),
       itemsToMessages(split.current, transcriptModel()),
       s.channelName ?? null,
       s,

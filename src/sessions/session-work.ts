@@ -26,6 +26,12 @@ export interface SessionWork {
   delivering: boolean;
 }
 
+export function worksBeyondRuns(
+  work: Pick<SessionWork, "branches" | "returning" | "background" | "delivering">,
+): boolean {
+  return work.branches.length > 0 || work.returning || !!work.background || work.delivering;
+}
+
 export interface SessionWorkDeps {
   runs: Pick<RunStore, "inFlightForThread" | "activeForThreads" | "pendingReturns">;
   sessions?: Pick<SessionStore, "getByThread" | "childrenOf" | "descendantsOf" | "latestToolSteps">;
@@ -88,7 +94,7 @@ export function createSessionWork(deps: SessionWorkDeps, now = Date.now) {
         ((await deps.deliveries?.pending(surface, threadRef)) ?? []).length > 0;
       return {
         ...(session ? { sessionId: session.id } : {}),
-        busy: own.length > 0 || branches.length > 0 || returning || !!background || delivering,
+        busy: own.length > 0 || worksBeyondRuns({ branches, returning, background, delivering }),
         ...(running ? { running: { purpose: purposeOf(running) } } : {}),
         ...(queued ? { queued: { purpose: purposeOf(queued) } } : {}),
         branches,

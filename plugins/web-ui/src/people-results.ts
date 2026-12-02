@@ -1,5 +1,6 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { Plus } from "lucide";
+import { api } from "./core-bridge.ts";
 import { avatarTpl } from "./ui.ts";
 import { icon } from "./icons.ts";
 
@@ -26,4 +27,9 @@ export function peopleResults(
         </button>`,
     )}
   </div>`;
+}
+
+export async function searchInternalPeople(query: string): Promise<DirectoryMatch[]> {
+  const response = await api<{ matches?: DirectoryMatch[] }>(`/api/directory/resolve?q=${encodeURIComponent(query)}`);
+  return (response.matches ?? []).filter((match) => match.type === "internal");
 }

@@ -11090,6 +11090,11 @@ h3.ambient-field-label {
     opacity: 0;
     pointer-events: none;
   }
+  :where(html:not(.desktop-embed)) .members-button {
+    height: 44px;
+    min-width: 44px;
+    justify-content: center;
+  }
   :where(html:not(.desktop-embed)) .sidebar-collapse-toggle {
     width: 44px;
     height: 44px;
