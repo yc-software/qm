@@ -44,7 +44,8 @@ fn menu_bar(query: &str) -> Result<(El, Vec<El>), Failure> {
 
 fn read(e: &El) -> Result<(MenuItem, Vec<El>), Failure> {
     let mut values: CFTypeRef = std::ptr::null();
-    let status = ITEM_NAMES.with(|names| unsafe { AXUIElementCopyMultipleAttributeValues(e.as_CFTypeRef(), names.as_CFTypeRef(), 0, &mut values) });
+    let status =
+        ITEM_NAMES.with(|names| unsafe { AXUIElementCopyMultipleAttributeValues(e.as_CFTypeRef(), names.as_CFTypeRef(), 0, &mut values) });
     let values = ax_result(status, values)
         .map(list)
         .ok_or_else(|| fail(ErrorCode::ActionFailed, format!("reading a menu item failed (AXError {status})")))?;
