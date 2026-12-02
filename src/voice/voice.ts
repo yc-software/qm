@@ -165,6 +165,7 @@ function liveVoiceConfiguration(briefing?: string) {
     model: LIVE_MODEL,
     store: false,
     delegation: { type: "client", acknowledgement_delay_ms: 800 },
+    audio: { input: { turn_detection: { type: "semantic_vad", eagerness: "high" } } },
     instructions:
       "You are QM's AI voice. Start with a brief greeting and ask what the user wants to work on. Be warm, concise, and conversational. Delegate requests requiring reasoning, current facts, workspace information, or actions to QM. Ask for clarification when speech is unclear. Never claim a task is complete until QM returns a confirmed result. Approvals must be handled in the QM conversation; spoken agreement does not grant tool permissions. Interrupting speech does not cancel a QM task. Explain this when relevant." +
       (briefing?.trim() ? `\n\n${briefing.trim()}` : ""),

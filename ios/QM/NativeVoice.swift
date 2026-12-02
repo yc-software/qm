@@ -95,7 +95,6 @@ final class NativeVoiceModel: NSObject {
   private var threadRef = ""
   private var scopeID = ""
   private var user = ""
-  private var turnDetectionEvent: String?
   private let microphonePermission: @MainActor () async -> Bool
   init(
     client: APIClient, conversation: Conversation?,
@@ -193,8 +192,10 @@ final class NativeVoiceModel: NSObject {
         }
       }
       async let briefingText = briefing()
-      let started = Date()
-      while peer.iceGatheringState != .complete && !Self.gatheredEnough(peer, since: started) {
+      let deadline = Date().addingTimeInterval(10)
+      while peer.iceGatheringState != .complete
+        && peer.localDescription?.sdp.contains("a=candidate:") != true && Date() < deadline
+      {
         try await Task.sleep(for: .milliseconds(50))
         guard current == revision else { return }
       }
@@ -386,22 +387,11 @@ final class NativeVoiceModel: NSObject {
         }
         tasks.append(Task { await tick(revision: current) })
         tasks.append(Task { await watchThread(revision: current) })
-        var turns = bridge.event("session.update")
-        turns["session"] = Self.turnDetection
-        turnDetectionEvent = turns["event_id"] as? String
-        send(turns)
         bridge.say(NativeVoiceBridge.greeting, delegation: nil)
         flushEvents()
       case "error":
-        guard
-          let rejected = (event["error"] as? [String: Any])?["client_event_id"] as? String
-        else {
+        guard (event["error"] as? [String: Any])?["client_event_id"] is String else {
           return fail("Voice reported an error. Check QM before retrying a task.")
-        }
-        if rejected == turnDetectionEvent {
-          return Log.background.error(
-            "Voice turn detection rejected: \(String(describing: event["error"]), privacy: .public)"
-          )
         }
         Log.background.error(
           "Voice update rejected: \(String(describing: event["error"]), privacy: .public)")
@@ -422,20 +412,10 @@ final class NativeVoiceModel: NSObject {
     return "voice-" + SHA256.hash(data: Data(source.utf8)).hex
   }
   private static var clock: Double { ProcessInfo.processInfo.systemUptime }
-  private static func gatheredEnough(_ peer: RTCPeerConnection, since started: Date) -> Bool {
-    let elapsed = Date().timeIntervalSince(started)
-    if peer.iceGatheringState == .complete { return true }
-    if elapsed >= 10 { return true }
-    return elapsed >= 1 && peer.localDescription?.sdp.contains("a=candidate:") == true
-  }
-  static var turnDetection: [String: Any] {
-    ["audio": ["input": ["turn_detection": ["type": "semantic_vad", "eagerness": "high"]]]]
-  }
   static let voiceModelKey = "voiceModel"
   static let defaultVoiceModel = "gpt-6.1-sol-ultrafast"
-  static var voiceModelOption: [String: Any] {
-    let model = UserDefaults.standard.string(forKey: voiceModelKey) ?? defaultVoiceModel
-    return model.isEmpty ? [:] : ["model": model]
+  static var voiceModel: String {
+    UserDefaults.standard.string(forKey: voiceModelKey) ?? defaultVoiceModel
   }
   private func holdCall(_ live: Bool) {
     UIApplication.shared.isIdleTimerDisabled = live
@@ -511,13 +491,14 @@ final class NativeVoiceModel: NSObject {
     taskStatus = "Sending your request to QM…"
     transcript.appendStatus("Sending to QM…")
     do {
-      var body: [String: Any] = [
-        "text": text, "threadRef": threadRef, "scopeId": scopeID,
-        "timezone": TimeZone.current.identifier,
-        "idempotencyKey": Self.submissionKey(revision: current, delegation: delegation),
-      ]
-      body.merge(Self.voiceModelOption) { _, voice in voice }
-      let submission: Submission = try await client.fetch("api/turn", body: body)
+      let submission: Submission = try await client.fetch(
+        "api/turn",
+        body: [
+          "text": text, "threadRef": threadRef, "scopeId": scopeID,
+          "timezone": TimeZone.current.identifier,
+          "idempotencyKey": Self.submissionKey(revision: current, delegation: delegation),
+          "model": Self.voiceModel,
+        ])
       guard current == revision, !Task.isCancelled else { return }
       if let id = submission.runId {
         taskStatus = "QM is working on your request…"

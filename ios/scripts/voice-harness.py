@@ -29,7 +29,6 @@ from aiortc.contrib.media import MediaRecorder
 RATE = 48000
 FRAME = 960
 GAP_SECONDS = 8
-TURN_DETECTION = {"audio": {"input": {"turn_detection": {"type": "semantic_vad", "eagerness": "high"}}}}
 T0 = time.monotonic()
 
 
@@ -89,7 +88,6 @@ async def main(texts, base, session):
         kind = event.get("type", "")
         if kind == "session.started":
             log("session started")
-            send("session.update", session=TURN_DETECTION)
         elif kind in ("session.input_transcript.delta", "session.output_transcript.delta"):
             log("heard" if "input" in kind else "voice said", repr(event.get("delta", "")))
         elif kind == "session.delegation.created":

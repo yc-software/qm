@@ -156,7 +156,6 @@ struct NativeSettingsView: View {
         Picker("Voice requests", selection: $voiceModel) {
           Text("Sol Ultrafast").tag(NativeVoiceModel.defaultVoiceModel)
           Text("Haiku").tag("claude-haiku-5-5")
-          Text("Conversation model").tag("")
         }
       }
       Section("About") {
