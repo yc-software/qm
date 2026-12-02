@@ -309,8 +309,15 @@ test("sandbox code reaches a company's own provider through core's chat completi
     res.writeHead(200, { "content-type": "text/event-stream" });
     const chunk = (delta: object, finish: string | null) =>
       `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", model: "gpt-6-astra", choices: [{ index: 0, delta, finish_reason: finish }], usage: finish ? { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 } : undefined })}\n\n`;
-    res.write(chunk({ role: "assistant", content: "a castle" }, null));
-    res.write(chunk({}, "stop"));
+    const called = {
+      index: 0,
+      id: "call_1",
+      type: "function",
+      function: { name: "lookup", arguments: '{"q":"moat"}' },
+    };
+    const tooled = Boolean(seen.at(-1)!.body.tools);
+    res.write(chunk({ role: "assistant", ...(tooled ? { tool_calls: [called] } : { content: "a castle" }) }, null));
+    res.write(chunk({}, tooled ? "tool_calls" : "stop"));
     res.end("data: [DONE]\n\n");
   });
   const upstreamUrl = `${await listen(upstream)}/v1`;
@@ -382,9 +389,40 @@ test("sandbox code reaches a company's own provider through core's chat completi
   assert.equal(sent.body.model, "gpt-6-astra");
   assert.match(JSON.stringify(sent.body.messages), /iVBORw0KGgo=/);
 
+  const lookup = { id: "call_0", type: "function", function: { name: "lookup", arguments: '{"q":"keep"}' } };
+  const turns = [
+    { role: "assistant", content: null, tool_calls: [lookup] },
+    { role: "tool", tool_call_id: "call_0", content: "a keep" },
+  ];
+  const tooled = await call("/v1/chat/completions", {
+    ...chat,
+    messages: [{ role: "user", content: "look it up" }, ...turns],
+    tools: [{ type: "function", function: { name: "lookup", parameters: { type: "object" } } }],
+    tool_choice: "required",
+    parallel_tool_calls: false,
+  });
+  const choice = ((await tooled.json()) as { choices: Array<{ finish_reason: string; message: object }> }).choices[0]!;
+  assert.deepEqual(choice, {
+    index: 0,
+    message: {
+      role: "assistant",
+      content: "",
+      tool_calls: [{ ...lookup, id: "call_1", function: { name: "lookup", arguments: '{"q":"moat"}' } }],
+    },
+    finish_reason: "tool_calls",
+  });
+  const wire = seen.at(-1)!.body as { messages: unknown[]; tools: Array<{ function: { name: string } }> };
+  assert.deepEqual(wire.messages.slice(-2), turns);
+  assert.deepEqual(
+    [wire.tools[0]!.function.name, seen.at(-1)!.body.tool_choice, seen.at(-1)!.body.parallel_tool_calls],
+    ["lookup", "required", false],
+  );
+
   const before = seen.length;
   assert.equal((await call("/v1/chat/completions", { ...chat, stream: true })).status, 400);
-  assert.equal((await call("/v1/chat/completions", { ...chat, tools: [{ type: "function" }] })).status, 400);
+  const unparsed = { ...turns[0], tool_calls: [{ ...lookup, function: { name: "lookup", arguments: "{" } }] };
+  for (const messages of [[unparsed], [turns[1]]])
+    assert.equal((await call("/v1/chat/completions", { ...chat, messages })).status, 400);
   assert.equal((await call("/v1/embeddings", { model: "custom/acme/gpt-6-astra", input: "x" })).status, 400);
   assert.equal((await call("/v1/chat/completions", { ...chat, model: "custom/acme/other" })).status, 400);
   assert.equal(seen.length, before);
