@@ -70,7 +70,7 @@ import { appState, can, freshThreadRef } from "./shell-state";
 import { base64ToBytes, base64ToText, bytesToBase64, insertIntoDraft, pasteChipLabel } from "./paste-text";
 import { dataUrl, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
 import { clearDraft, newChatDraftKey, saveDraft } from "./drafts";
-import { FIRE_AND_FORGET, launchFrom, sentFrom } from "./fire-and-forget";
+import { FIRE_AND_FORGET, nextPaint, sentFrom } from "./fire-and-forget";
 import { tip } from "./tooltip";
 import { isCompactLayout } from "./viewport";
 import {
@@ -1810,10 +1810,16 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   async function fireAway(agent: Agent, draft: string): Promise<void> {
     const sendButton = (): HTMLElement | null => ctx.chat.state.host?.querySelector<HTMLElement>(".send-btn") ?? null;
-    launchFrom(sendButton());
+    const chip = sentFrom(sendButton());
+    clearComposerDom(agent);
+    await nextPaint();
     await sendStaged(agent, draft, async (attachments) => {
-      await fireTurn(freshThreadRef(), draft, { ...submission(), attachments });
-      sentFrom(sendButton());
+      try {
+        await fireTurn(freshThreadRef(), draft, { ...submission(), attachments });
+      } catch (error) {
+        chip?.remove();
+        throw error;
+      }
     });
     ctx.chat.drawActiveChat(agent);
   }
