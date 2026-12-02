@@ -188,7 +188,7 @@ test("a persona conversation stays private to the people in it, even from the pe
 });
 
 test("skills written into a persona show for everyone with a role on it, and nobody else", async () => {
-  const { built, personas, enable, sysprompt, say } = setup();
+  const { built, personas, enable, say } = setup();
   for (const who of [ALICE, BOB, CAROL]) await enable(who);
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));
   ok(
@@ -213,10 +213,9 @@ test("skills written into a persona show for everyone with a role on it, and nob
   await built.app.updateOwnedSkill(skill!.id, ALICE, { body: "Check tests last." }, { personAuthority: true });
   assert.equal(await sees(BOB), true);
   const dm = (who: string) => ({ kind: "dm" as const, threadRef: `dm:${who}:plain` });
-  const source = `Skill sources from personas the sender can use: persona:${ada.id} (Ada)`;
-  assert.equal((await sysprompt(BOB, dm(BOB))).reply.split("<environment>")[1]?.includes(source), true);
+  assert.match(await say(BOB, dm(BOB), "!skills"), /review-checklist/);
   assert.equal(await say(BOB, dm(BOB), "!skill review-checklist"), "Check tests last.");
-  assert.equal((await sysprompt(CAROL, dm(CAROL))).reply.includes(`persona:${ada.id}`), false);
+  assert.doesNotMatch(await say(CAROL, dm(CAROL), "!skills"), /review-checklist/);
   assert.match(await say(CAROL, dm(CAROL), "!skill review-checklist"), /no skill file/);
 });
 

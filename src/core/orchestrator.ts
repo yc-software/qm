@@ -905,12 +905,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             );
       const persona = personaTurn && typeof personaTurn === "object" ? personaTurn : null;
       if (persona && !notebookOnly) resolution.readOnlyScopeIds.push(persona.scope);
-      const heldPersonas =
-        external || notebookOnly || !deps.personas
-          ? []
-          : (await deps.personas.summaries(tenant, actor.id, scopeId))
-              .filter((held) => held.id !== persona?.persona.id)
-              .map((held) => ({ scope: toScopeId("persona", held.id), name: held.name }));
       const credentialScopes = persona ? [scopeId, persona.scope] : [scopeId];
       const scopeKeychainGrants = async () => {
         const rows = (
@@ -946,7 +940,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         useMemory,
         ownScopeBotWork,
         notebookOnly,
-        personaSkillScopes: heldPersonas.map((held) => held.scope),
+        personas: deps.personas,
         ...(persona && (actsAsScope(actor.id, persona.scope) || (persona.pinned && allInternal && !notebookOnly))
           ? { sharedNotebook: persona.scope }
           : {}),
@@ -1066,14 +1060,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       });
 
       await deps.skillsReady?.();
-      const personaSkills = heldPersonas.length
-        ? ((await deps.skills?.visibleFor(heldPersonas.map((held) => held.scope))) ?? [])
-        : [];
-      const skilled = heldPersonas.filter((held) => personaSkills.some((row) => row.skill?.scopeId === held.scope));
-      if (skilled.length)
-        turnEvents.push(
-          `Skill sources from personas the sender can use: ${skilled.map((held) => `${held.scope} (${cleanBrandingLabel(held.name, 80) ?? "persona"})`).join(", ")}. Use skills list/search with source to discover their skills; read with the same source.`,
-        );
       const skillSources = tracePhase("turn.skills", () => context.listSkills([scopeId, resolution.orgScopeId]), {
         attributes: countSkills,
       });
@@ -1846,7 +1832,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           boundSandboxId,
           workdir,
           useSkill,
-          listSkills: (source) => visibleSkillsForTurn(source ? [source] : [scopeId, resolution.orgScopeId]),
+          listSkills: async (source) =>
+            visibleSkillsForTurn(
+              source ? [source] : [scopeId, resolution.orgScopeId, ...(await context.personaSkillScopes())],
+            ),
           writableScopeId: resolution.writableScopeId,
           readOnlyScopeIds: resolution.readOnlyScopeIds,
           commandPolicy: () => commandPolicy,

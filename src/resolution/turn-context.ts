@@ -36,7 +36,8 @@ import { connectorTool, uniqueTools, type McpToolDescriptor } from "../mcp/mcp-t
 import type { MemoryFact } from "../memory/facts.ts";
 import { recallMemoryScopes, type MemoryPolicy } from "../memory/policy.ts";
 import type { SkillStore, GrantedSkillRef } from "../skills/skill-store.ts";
-import { isSharedScope, parseScopeId, type Resolution, type ScopeId, type Principal } from "../types.ts";
+import type { PersonaService } from "../personas/persona-service.ts";
+import { isSharedScope, parseScopeId, scopeId, type Resolution, type ScopeId, type Principal } from "../types.ts";
 import { carriedFileHandles, sharingSourcesForTurn } from "./sharing-access.ts";
 
 import type { CurrentScopeMembers } from "./scope-membership.ts";
@@ -54,7 +55,7 @@ type ContextInput = Omit<Parameters<typeof sharingSourcesForTurn>[0], "posture">
   useMemory: boolean;
   ownScopeBotWork: boolean;
   notebookOnly?: boolean;
-  personaSkillScopes?: readonly ScopeId[];
+  personas?: Pick<PersonaService, "summaries">;
   sharedNotebook?: ScopeId;
   memory: MemoryService;
   files: FileArtifactStore;
@@ -172,6 +173,14 @@ export async function resolveTurnContext(input: ContextInput) {
     (await memory.brains?.(memoryScopeId, reader).catch(swallowAs("turn context: brains", []))) ?? [];
   let listedBrains: Promise<BoundBrain[]> | undefined;
   const boundBrains = () => (listedBrains ??= listBrains());
+  let heldPersonas: Promise<ScopeId[]> | undefined;
+  const personaSkillScopes = () =>
+    (heldPersonas ??=
+      input.external || input.notebookOnly || !input.personas
+        ? Promise.resolve([])
+        : input.personas
+            .summaries(input.tenant, input.actor.id, input.targetScope)
+            .then((held) => held.map((persona) => scopeId("persona", persona.id))));
   const handles = [...resolution.grantedHandles, ...(await carriedFileHandles(sharingSources, input.files))];
   const memoryLabels = await memoryRecallLabels(read, input.directory, input.projects);
   return {
@@ -341,6 +350,7 @@ export async function resolveTurnContext(input: ContextInput) {
       );
     },
     listFiles: () => handles,
+    personaSkillScopes,
     listSkills: async (sources?: readonly string[]) => {
       const sharingSources = input.external
         ? []
@@ -353,7 +363,9 @@ export async function resolveTurnContext(input: ContextInput) {
           ...(!input.external ? [resolution.orgScopeId] : []),
         ]),
       ].filter((scope) => loadsScopeContext(input.actor.id, scope, input.ownScopeBotWork));
-      const readable = [...skillScopes, ...(input.personaSkillScopes ?? [])];
+      const readable = sources?.every((source) => skillScopes.some((scope) => scope === source))
+        ? skillScopes
+        : [...new Set([...skillScopes, ...(await personaSkillScopes())])];
       const grantedSkills: GrantedSkillRef[] = input.external
         ? []
         : (
