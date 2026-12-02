@@ -12,7 +12,7 @@ import { RECALL_MESSAGE_CHARS } from "./semantic-recall.ts";
 
 type Page = Record<string, unknown> & { slug: string; source_id: string };
 
-const isPage = (row: unknown): row is Page =>
+export const isPage = (row: unknown): row is Page =>
   isObj(row) && typeof row.slug === "string" && typeof row.source_id === "string";
 
 export async function brainCards(input: {
