@@ -53,6 +53,7 @@ import { deploymentLayerRoutes } from "./deployment-layer.ts";
 import { egressAuditRoutes } from "./egress-audit.ts";
 import { slackEventRawRoutes } from "./slack-events.ts";
 import { genericChatEventRawRoutes } from "./generic-chat-events.ts";
+import { imessageEventRawRoutes } from "./imessage-events.ts";
 import { authBrokerRoutes } from "./auth-broker.ts";
 import { inboxRoutes } from "./inbox.ts";
 import { loopItemRoutes } from "./loop-items.ts";
@@ -99,6 +100,7 @@ export const rawRoutes: ReadonlyArray<Route<BaseCtx>> = [
   },
   ...slackEventRawRoutes,
   ...genericChatEventRawRoutes,
+  ...imessageEventRawRoutes,
   { method: "GET", path: "/v1/spend/export", auth: "public", handle: spendExport },
   { match: (_m, p) => p.startsWith(GIT_HTTP_BROKER_PREFIX), auth: { aud: "credential-broker" }, handle: brokerGitHttp },
   ...connectorRawRoutes,

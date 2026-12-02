@@ -416,6 +416,9 @@ import { createSlackInstallationStore, type SlackInstallationStore } from "./sur
 import { createSurfaceRegistry } from "./surfaces/registry.ts";
 import { createSlackSurface } from "./surfaces/slack/adapter.ts";
 import { createGenericChatSurface } from "./surfaces/generic-chat/adapter.ts";
+import { createIMessageSurface, imessageSender, messagingProvider } from "./surfaces/imessage/surface.ts";
+import { createIMessageInbound } from "./surfaces/imessage/inbound.ts";
+import { IMESSAGE, IMESSAGE_CLAIM_MS } from "./surfaces/imessage/provider.ts";
 import { createGenericChatInbound } from "./surfaces/generic-chat/inbound.ts";
 import { GENERIC_CHAT_CLAIM_MS, createGenericChatClient } from "./surfaces/generic-chat/client.ts";
 import { genericChatSender } from "./surfaces/generic-chat/outbound.ts";
@@ -490,6 +493,7 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   loops: LoopServiceDeps;
   webhookReceiver: WebhookReceiver;
   genericChatEvents?: ReturnType<typeof createGenericChatInbound>["handle"];
+  imessageEvents?: ReturnType<typeof createIMessageInbound>;
   baseModelDefault: string;
   connectionWake: ConnectionWake;
   loopIngress: LoopIngressService;
@@ -2155,6 +2159,7 @@ export function buildApp(
             }),
           ]
         : []),
+      ...(config.imessage ? [createIMessageSurface({ deliveries })] : []),
     ],
   });
   const promptSnapshots = artifactMap<PromptSnapshot>("prompt_snapshots");
@@ -2593,6 +2598,25 @@ export function buildApp(
           fail: (id, reason) => app.failDelivery(id, reason),
           claimMs: GENERIC_CHAT_CLAIM_MS,
           held: genericChatTurns.held,
+        })
+      : null;
+  const imessageProvider = config.imessage ? messagingProvider(config.imessage) : null;
+  const imessageDelivery = imessageProvider
+    ? createDeliveryRelay(deliveries, {
+        type: IMESSAGE,
+        send: imessageSender(imessageProvider),
+        fail: (id, reason) => app.failDelivery(id, reason),
+        claimMs: IMESSAGE_CLAIM_MS,
+      })
+    : null;
+  const imessageInbound =
+    imessageProvider && config.imessage
+      ? createIMessageInbound({
+          provider: imessageProvider,
+          webhookSecret: config.imessage.webhookSecret,
+          tenant: bootTenant,
+          app,
+          unansweredReply: createGenericChatNotices({ deliveries }).unanswered,
         })
       : null;
   const webTranscriptSweeper = createSweeper(() => deliveries.transcribeUndelivered("web"), 5_000, {
@@ -3039,6 +3063,7 @@ export function buildApp(
       approvalDeliverySweeper.start();
       webTranscriptSweeper.start();
       genericChatDelivery?.start();
+      imessageDelivery?.start();
     };
     if (backgroundStopping)
       void backgroundClaimsStopping.then(startPeriodic).catch(swallowAs("wiring: periodic resume failed", undefined));
@@ -3077,6 +3102,7 @@ export function buildApp(
       approvalDeliverySweeper.stop(),
       webTranscriptSweeper.stop(),
       genericChatDelivery?.stop(),
+      imessageDelivery?.stop(),
       preemptionSweeper.stop(),
       worker.stopClaims(),
     ];
@@ -3181,6 +3207,7 @@ export function buildApp(
     webhookReceiver,
     connectionWake,
     ...(genericChatInbound ? { genericChatEvents: genericChatInbound.handle } : {}),
+    ...(imessageInbound ? { imessageEvents: imessageInbound } : {}),
     loopIngress,
     credentialUsage,
     egressAudit,
