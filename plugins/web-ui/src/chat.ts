@@ -2953,9 +2953,7 @@ export function createChatSurface(
       .then(() => {
         subagentUi.approvals.set(
           childId,
-          (subagentUi.approvals.get(childId) ?? []).filter(
-            (a) => a.requestId !== decision.requestId && !decision.also?.includes(a.requestId),
-          ),
+          (subagentUi.approvals.get(childId) ?? []).filter((a) => a.requestId !== decision.requestId),
         );
       })
       .catch((err: unknown) => {

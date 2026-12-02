@@ -359,12 +359,12 @@ export function createTurnMethods(
       if (req.approval?.also) {
         const { also: asked, ...decision } = req.approval;
         const session = await deps.sessions.getByThread(req.conversation.threadRef);
-        const also: string[] = [];
-        for (const requestId of asked) {
-          const record = await deps.approvals?.get(requestId);
-          if (session && record?.call && (await approvalResumable(session, actor.id, record)) === "ok")
-            also.push(requestId);
-        }
+        const shown = session
+          ? await pendingApprovalForSession(session.id, { blockingOnly: false, viewer: actor.id })
+          : [];
+        const runnable = new Set(shown.filter((a) => a.executesOnApprove).map((a) => a.requestId));
+        runnable.delete(decision.requestId);
+        const also = [...new Set(asked)].filter((requestId) => runnable.has(requestId));
         req = { ...req, approval: also.length ? { ...decision, also } : decision };
       }
       const approvedRequest = req.approval ? (await deps.approvals?.get(req.approval.requestId))?.request : undefined;
