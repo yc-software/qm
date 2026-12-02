@@ -25,7 +25,7 @@ import {
   nativeConnectors,
   nativelyConnected,
   sendAppConnectionsUnavailable,
-  sendConnectNatively,
+  sendNoAppConnection,
   type NativeConnector,
 } from "./composio-native.ts";
 import { connectorApps, isToolkitId, withConnectorApps, type ConnectorApp } from "../../mcp/connector-apps.ts";
@@ -104,7 +104,10 @@ export async function credential(
   if (candidates.length === 1) {
     const key = await ctx.deps.keychain!.composioKey(principal, candidates[0]!.id);
     if (key) return { key, principal };
-    sendJson(ctx.res, 503, { error: "credential_unavailable" });
+    sendJson(ctx.res, 503, {
+      error: "credential_unavailable",
+      message: "The workspace’s Composio API key changed while it was loading. Try again.",
+    });
     return null;
   }
   const org = scopeId("org", orgId());
@@ -139,7 +142,10 @@ export async function credential(
   }
   const record = await ctx.deps.serviceCreds.getServiceCredentialSecret(org, records[0]!.slug);
   if (!record?.enabled || record.delivery !== "env" || record.envKey !== COMPOSIO_ENV_KEY || !record.secret) {
-    sendJson(ctx.res, 503, { error: "credential_unavailable" });
+    sendJson(ctx.res, 503, {
+      error: "credential_unavailable",
+      message: "The workspace’s Composio API key changed while it was loading. Try again.",
+    });
     return null;
   }
   return { key: record.secret, principal };
@@ -240,16 +246,7 @@ async function catalog(ctx: ApiCtx): Promise<void> {
       connectUrl ? [{ toolkit, name, connectUrl, connector: provider }] : [],
     ),
   ];
-  if (!access.key && !apps.length) {
-    if (only && native[0])
-      return sendConnectNatively(
-        ctx,
-        native[0],
-        "not_connected",
-        await nativelyConnected(ctx, native[0].provider, access.principal),
-      );
-    return sendAppConnectionsUnavailable(ctx, access.principal);
-  }
+  if (!access.key && !apps.length) return sendNoAppConnection(ctx, access.principal, only ? [only] : []);
   const cursor = ctx.url.searchParams.get("cursor") ?? "";
   if (cursor.length > 2048) return sendJson(ctx.res, 400, { error: "bad_cursor" });
   const query = new URLSearchParams({ sort_by: "usage", limit: "1000" });

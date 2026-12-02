@@ -1,7 +1,7 @@
 import { PROVIDERS, selfConnectUrl } from "../../connectors/oauth.ts";
 import { APP_CONNECTION_ROUTES } from "../../connectors/app-connection-routes.ts";
 import { configuredConnectorProviders, providerTokenStatuses } from "../../credentials/connector-status.ts";
-import { isUsableComposioKey } from "../../credentials/keychain.ts";
+import { isBackendCredential, isUsableComposioKey } from "../../credentials/keychain.ts";
 import { orgId } from "../../config.ts";
 import { scopeId } from "../../types.ts";
 import { sendJson } from "../http.ts";
@@ -35,7 +35,7 @@ function connector(ctx: ApiCtx, toolkit: string, provider: string): NativeConnec
   };
 }
 
-export async function nativeConnector(ctx: ApiCtx, toolkits: readonly string[]): Promise<NativeConnector | null> {
+async function nativeConnector(ctx: ApiCtx, toolkits: readonly string[]): Promise<NativeConnector | null> {
   const configured = await configuredProviders(ctx);
   for (const toolkit of toolkits) {
     const provider = providerFor(toolkit);
@@ -59,7 +59,7 @@ export async function nativelyConnected(ctx: ApiCtx, provider: string, principal
   return !!statuses.find((status) => status.name === provider)?.hosts.some((h) => h.connected && !h.needsReconnect);
 }
 
-export function sendConnectNatively(ctx: ApiCtx, native: NativeConnector, error: string, connected: boolean): void {
+function sendConnectNatively(ctx: ApiCtx, native: NativeConnector, error: string, connected: boolean): void {
   sendJson(ctx.res, 409, {
     error,
     toolkit: native.toolkit,
@@ -71,28 +71,45 @@ export function sendConnectNatively(ctx: ApiCtx, native: NativeConnector, error:
   });
 }
 
-async function companyKeySaved(ctx: ApiCtx): Promise<boolean> {
+type CompanyKey = "none" | "unusable" | "saved";
+
+async function companyKey(ctx: ApiCtx): Promise<CompanyKey> {
   const saved = (await ctx.deps.serviceCreds?.listServiceCredentials(scopeId("org", orgId()))) ?? [];
-  return saved.some(isUsableComposioKey);
+  if (saved.some(isUsableComposioKey)) return "saved";
+  return saved.some(isBackendCredential) ? "unusable" : "none";
 }
 
-function unavailableMessage(admin: boolean, saved: boolean): string {
-  if (saved)
-    return admin
-      ? "App connections aren’t granted here: the workspace’s Composio API key isn’t shared with this person or conversation. Grant it under Admin → Credentials."
-      : "App connections aren’t available to you here yet. Ask an admin to grant you the workspace’s Composio API key.";
-  return admin
-    ? "App connections aren’t set up for this workspace: no Composio API key is saved. Add one under Admin → Credentials."
-    : "App connections aren’t set up for this workspace yet. Ask an admin to add a Composio API key.";
-}
+const UNAVAILABLE: Record<CompanyKey, { admin: string; member: string }> = {
+  saved: {
+    admin:
+      "App connections aren’t granted here: the workspace’s Composio API key isn’t shared with this person or conversation. Grant it under Admin → Credentials.",
+    member:
+      "App connections aren’t available to you here yet. Ask an admin to grant you the workspace’s Composio API key.",
+  },
+  unusable: {
+    admin:
+      "App connections aren’t working for this workspace: its Composio API key is disabled or not delivered as COMPOSIO_API_KEY. Fix it under Admin → Credentials.",
+    member: "App connections aren’t working for this workspace yet. Ask an admin to check its Composio API key.",
+  },
+  none: {
+    admin:
+      "App connections aren’t set up for this workspace: no Composio API key is saved. Add one under Admin → Credentials.",
+    member: "App connections aren’t set up for this workspace yet. Ask an admin to add a Composio API key.",
+  },
+};
 
 export async function sendAppConnectionsUnavailable(ctx: ApiCtx, principal: string): Promise<void> {
-  const [admin, saved] = await Promise.all([isOrgAdmin(ctx, principal), companyKeySaved(ctx)]);
-  sendJson(ctx.res, 403, { error: "composio_unavailable", message: unavailableMessage(admin, saved) });
+  const [admin, key] = await Promise.all([isOrgAdmin(ctx, principal), companyKey(ctx)]);
+  sendJson(ctx.res, 403, { error: "composio_unavailable", message: UNAVAILABLE[key][admin ? "admin" : "member"] });
 }
 
-export async function sendNoAppConnection(ctx: ApiCtx, principal: string, toolkits: readonly string[]): Promise<void> {
+export async function sendNoAppConnection(
+  ctx: ApiCtx,
+  principal: string,
+  toolkits: readonly string[],
+  error = "not_connected",
+): Promise<void> {
   const native = await nativeConnector(ctx, toolkits);
   if (!native) return sendAppConnectionsUnavailable(ctx, principal);
-  sendConnectNatively(ctx, native, "not_connected", await nativelyConnected(ctx, native.provider, principal));
+  sendConnectNatively(ctx, native, error, await nativelyConnected(ctx, native.provider, principal));
 }

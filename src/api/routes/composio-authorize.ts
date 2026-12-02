@@ -9,12 +9,7 @@ import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
 import { sendJson } from "../http.ts";
 import { appReturnPath } from "./connectors.ts";
 import { ACCOUNT_ID, composioUserId, composioUserIds, credential, externalApps, request } from "./composio.ts";
-import {
-  nativeConnector,
-  nativelyConnected,
-  sendAppConnectionsUnavailable,
-  sendConnectNatively,
-} from "./composio-native.ts";
+import { sendNoAppConnection } from "./composio-native.ts";
 import { returnPathSession } from "../../connectors/connection-wake.ts";
 import { isToolkitId } from "../../mcp/connector-apps.ts";
 import { audit, isObj, requirePersonAuthority } from "./shared.ts";
@@ -59,16 +54,7 @@ async function authorize(ctx: ApiCtx, linkSlack: boolean, callbackUrl: unknown):
       connector: external.connector,
       message: `${external.name} connects at ${external.connectUrl}, not through this API. Give the person that link; once it is connected, use the ${external.connector} connector's tools for ${external.name}.`,
     });
-  if (!access.key) {
-    const native = linkSlack ? null : await nativeConnector(ctx, [toolkit]);
-    if (!native) return sendAppConnectionsUnavailable(ctx, access.principal);
-    return sendConnectNatively(
-      ctx,
-      native,
-      "connect_elsewhere",
-      await nativelyConnected(ctx, native.provider, access.principal),
-    );
-  }
+  if (!access.key) return sendNoAppConnection(ctx, access.principal, linkSlack ? [] : [toolkit], "connect_elsewhere");
   if (callbackUrl !== undefined) {
     try {
       if (typeof callbackUrl !== "string" || callbackUrl.length > 4096) throw new Error("Invalid callback");

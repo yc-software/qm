@@ -164,7 +164,7 @@ test("company credentials require an applicable grant and must be enabled", asyn
       true,
       "App connections aren’t available to you here yet. Ask an admin to grant you the workspace’s Composio API key.",
     ],
-    [true, false, "App connections aren’t set up for this workspace yet. Ask an admin to add a Composio API key."],
+    [true, false, "App connections aren’t working for this workspace yet. Ask an admin to check its Composio API key."],
   ] as const) {
     const f = fixture();
     await f.shared(granted, enabled);
@@ -1635,6 +1635,13 @@ test("with no Composio key, admins are told where to add one and members to ask 
   assert.equal(
     (await f.invoke("/v1/composio/toolkits")).data.message,
     "App connections aren’t granted here: the workspace’s Composio API key isn’t shared with this person or conversation. Grant it under Admin → Credentials.",
+  );
+  const disabled = fixture();
+  asAdmin(disabled, "owner");
+  await disabled.shared(true, false);
+  assert.equal(
+    (await disabled.invoke("/v1/composio/toolkits")).data.message,
+    "App connections aren’t working for this workspace: its Composio API key is disabled or not delivered as COMPOSIO_API_KEY. Fix it under Admin → Credentials.",
   );
 });
 
