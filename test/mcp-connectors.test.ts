@@ -477,7 +477,7 @@ test("an attested connector refuses a call outside its person's own conversation
   await assert.rejects(service.call("records", invoke, "U2", undefined, personalScope("U1")), privateOnly);
   assert.equal(mcp.requests.length, 0);
   assert.deepEqual(
-    (await audit.tail(testTenant, { limit: 10, action: "mcp.call", resourceContains: "records" }))
+    (await audit.tail(testTenant, { limit: 10, action: "mcp.call", resourcePrefix: "records" }))
       .filter((event) => privateOnly.test(event.status ?? ""))
       .map((event) => event.principalId)
       .sort(),
@@ -536,7 +536,7 @@ test("attested connectors send one canonical person and never call for an actor 
     );
   assert.equal(mcp.requests.length, sent);
   assert.equal(
-    (await audit.tail(testTenant, { limit: 10, action: "mcp.call", resourceContains: "records" })).filter((event) =>
+    (await audit.tail(testTenant, { limit: 10, action: "mcp.call", resourcePrefix: "records" })).filter((event) =>
       /principal-links/.test(event.status ?? ""),
     ).length,
     2,

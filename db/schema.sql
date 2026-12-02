@@ -4033,7 +4033,11 @@ CREATE INDEX audit_log_by_at ON public.audit_log USING btree (at DESC);
 
 CREATE UNIQUE INDEX audit_log_by_idempotency_key ON public.audit_log USING btree (tenant_id, idempotency_key) WHERE (idempotency_key IS NOT NULL);
 
+CREATE INDEX audit_log_by_resource ON public.audit_log USING btree (tenant_id, resource text_pattern_ops) WHERE (octet_length(resource) <= 2000);
+
 CREATE INDEX audit_log_by_scope_at ON public.audit_log USING btree (scope_label, at DESC);
+
+CREATE INDEX audit_log_long_resources ON public.audit_log USING btree (tenant_id, at DESC) WHERE (octet_length(resource) > 2000);
 
 CREATE INDEX auth_broker_sessions_email ON public.auth_broker_sessions USING btree (email);
 
@@ -5526,3 +5530,5 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0010-c
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0011-apns-devices', '67d4061b7a1df7185c13be039ff88e2bb0ba66bde0e19e7150d0a8da01d3229b');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0012-directory-groups-observed-at', '1181e1e64871654c7afecf06a547141edc04f46bea9a2f9540fd1435eecdcce8');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0013-directory-channel-members-principal', '4ce8ab998ed61ec8cb2db291bf7c758e5e3c389234abaf3bb072276e7121ce69');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0014-audit-log-by-resource', '3e1f366341e5302a5d40101e3d9e86f961dd706566f5c80c41d42c3d89232174');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0015-audit-log-long-resources', '875a233a0222c1215a5ec7b224ffbb2eb5482cc6cd1770541625959b5c3b1dbf');

@@ -84,8 +84,8 @@ export async function listAdminAudit(ctx: ApiCtx): Promise<void> {
   audit(ctx, { principalId: actor.id, action: "audit.read", resource: "audit", scopeLabel: scope });
   const orgWide = parseScopeId(scope).kind === "org";
   const action = ctx.url.searchParams.get("action") ?? undefined;
-  const resourceContains = ctx.url.searchParams.get("resource") ?? undefined;
-  const filtered = action !== undefined || resourceContains !== undefined;
+  const resourcePrefix = ctx.url.searchParams.get("resource") ?? undefined;
+  const filtered = action !== undefined || resourcePrefix !== undefined;
   const cap = filtered ? AUDIT_FILTERED_LIMIT : AUDIT_TAIL_LIMIT;
   const requested = Math.floor(Number(ctx.url.searchParams.get("limit")));
   const fallback = filtered ? cap : AUDIT_TAIL_LIMIT;
@@ -96,7 +96,7 @@ export async function listAdminAudit(ctx: ApiCtx): Promise<void> {
       limit,
       ...(orgWide ? {} : { scopeLabel: scope as ScopeId }),
       ...(action === undefined ? {} : { action }),
-      ...(resourceContains === undefined ? {} : { resourceContains }),
+      ...(resourcePrefix === undefined ? {} : { resourcePrefix }),
     })) ?? []
   ).map((e) => {
     const displayName = nameOf(e.principalId);

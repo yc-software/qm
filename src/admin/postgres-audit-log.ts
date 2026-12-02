@@ -2,7 +2,6 @@ import { createPgPool } from "../persistence/pg-pool.ts";
 import type { ScopeId } from "../types.ts";
 import type { AuditEvent, AuditLog } from "../audit/audit-log.ts";
 import { reportFailureAs } from "../util/errors.ts";
-import { likeContains } from "../persistence/like.ts";
 
 function rowToEvent(r: Record<string, unknown>): AuditEvent {
   return {
@@ -19,6 +18,7 @@ function rowToEvent(r: Record<string, unknown>): AuditEvent {
 
 const COLS = "at, principal_id, action, resource, scope_label, status, detail, impersonated_by";
 const MAX = 50000;
+const INDEXABLE_RESOURCE = 2000;
 
 export function createPostgresAuditLog(connectionString: string): AuditLog {
   const pg = createPgPool(connectionString);
@@ -69,11 +69,11 @@ export function createPostgresAuditLog(connectionString: string): AuditLog {
         .q(`SELECT ${COLS} FROM audit_log WHERE tenant_id = $1 ORDER BY at DESC, id DESC LIMIT $2`, [tenant.id, MAX]);
       return rows.map(rowToEvent).reverse();
     },
-    async tail(tenant, { limit, scopeLabel, action, since, resourceContains, principalId }) {
+    async tail(tenant, { limit, scopeLabel, action, since, resourcePrefix, principalId }) {
       await Promise.allSettled(pendingWrites);
       if (Array.isArray(action) && action.length !== 1) {
         const batches = await Promise.all(
-          action.map((a) => log.tail(tenant, { limit, scopeLabel, action: a, since, resourceContains, principalId })),
+          action.map((a) => log.tail(tenant, { limit, scopeLabel, action: a, since, resourcePrefix, principalId })),
         );
         return batches
           .flat()
@@ -98,17 +98,23 @@ export function createPostgresAuditLog(connectionString: string): AuditLog {
         params.push(principalId);
         conds.push(`principal_id = $${params.length}`);
       }
-      if (resourceContains !== undefined) {
-        params.push(likeContains(resourceContains));
-        conds.push(`resource LIKE $${params.length} ESCAPE '\\'`);
-      }
       params.push(limit);
-      const rows = await pg
-        .forTenant(tenant)
-        .q(
-          `SELECT ${COLS} FROM audit_log WHERE ${conds.join(" AND ")} ORDER BY at DESC, id DESC LIMIT $${params.length}`,
-          params,
+      const where = conds.join(" AND ");
+      const order = `ORDER BY at DESC, id DESC LIMIT $${params.length}`;
+      if (resourcePrefix === undefined) {
+        return (await pg.forTenant(tenant).q(`SELECT ${COLS} FROM audit_log WHERE ${where} ${order}`, params)).map(
+          rowToEvent,
         );
+      }
+      params.push(resourcePrefix);
+      const prefixed = `${where} AND resource ^@ $${params.length}`;
+      const rows = await pg.forTenant(tenant).q(
+        `(SELECT ${COLS}, id FROM audit_log WHERE ${prefixed} AND octet_length(resource) <= ${INDEXABLE_RESOURCE} ${order})
+           UNION ALL
+           (SELECT ${COLS}, id FROM audit_log WHERE ${prefixed} AND octet_length(resource) > ${INDEXABLE_RESOURCE} ${order})
+           ${order}`,
+        params,
+      );
       return rows.map(rowToEvent);
     },
   };

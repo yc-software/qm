@@ -72,7 +72,7 @@ test("pg audit log: recordOnce is durable and idempotent across instances", { sk
   assert.equal(events[0]?.action, "layer-updated");
 });
 
-test("pg audit log: resource filter treats % and _ as literal characters", { skip }, async () => {
+test("pg audit log: resource filter is a literal prefix, including resources too long to index", { skip }, async () => {
   await reset();
   const log = createPostgresAuditLog(URL!);
   const s1 = scopeId("personal", "U1");
@@ -80,13 +80,15 @@ test("pg audit log: resource filter treats % and _ as literal characters", { ski
   log.record(testTenant, { ...ev(2, "file.read", s1), resource: "myXreport.pdf" });
   log.record(testTenant, { ...ev(3, "file.read", s1), resource: "100% done" });
   log.record(testTenant, { ...ev(4, "file.read", s1), resource: "100 done" });
+  log.record(testTenant, { ...ev(5, "file.read", s1), resource: `my_report ${"x".repeat(3000)}` });
+  log.record(testTenant, { ...ev(6, "file.read", s1), resource: "old my_report.pdf" });
 
-  const underscore = await log.tail(testTenant, { limit: 10, resourceContains: "my_report" });
+  const underscore = await log.tail(testTenant, { limit: 10, resourcePrefix: "my_report" });
   assert.deepEqual(
-    underscore.map((e) => e.resource),
-    ["my_report.pdf"],
+    underscore.map((e) => e.resource.slice(0, 13)),
+    ["my_report xxx", "my_report.pdf"],
   );
-  const percent = await log.tail(testTenant, { limit: 10, resourceContains: "100%" });
+  const percent = await log.tail(testTenant, { limit: 10, resourcePrefix: "100%" });
   assert.deepEqual(
     percent.map((e) => e.resource),
     ["100% done"],

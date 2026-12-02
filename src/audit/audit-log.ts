@@ -24,7 +24,7 @@ export interface AuditLog {
       scopeLabel?: ScopeId;
       action?: string | readonly string[];
       since?: number;
-      resourceContains?: string;
+      resourcePrefix?: string;
       principalId?: string;
     },
   ): Promise<readonly AuditEvent[]>;

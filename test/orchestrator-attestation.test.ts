@@ -396,7 +396,7 @@ test("a connector set to attest in any audience serves every person's channel tu
     "strict refused",
   ]);
   assert.deepEqual(
-    (await built.auditLog.tail(tenant, { limit: 20, action: "mcp.call", resourceContains: "records/search" }))
+    (await built.auditLog.tail(tenant, { limit: 20, action: "mcp.call", resourcePrefix: "records/search" }))
       .filter((event) => !/answers only to them/.test(event.status ?? ""))
       .map((event) => event.principalId),
     ["U1", "U1", "U1", "U1"],
