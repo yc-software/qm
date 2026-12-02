@@ -132,6 +132,7 @@ test("worker transcripts allow approvals without enabling the composer", async (
     assert.ok(host.querySelectorAll(".ac-item").length < before);
     assert.equal(host.textContent?.includes("credential access"), false);
     assert.equal(host.textContent?.includes("Requires approval"), true);
+    assert.equal([...host.querySelectorAll("button")].filter((b) => /^\s*Decline/.test(b.textContent!)).length, 1);
     const button = [...host.querySelectorAll<HTMLButtonElement>("button")].find(
       (b) => b.textContent?.trim() === "Approve",
     )!;

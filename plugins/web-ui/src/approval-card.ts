@@ -115,7 +115,6 @@ function scopeLinks(a: PendingApproval, o: ApprovalCardOptions): TemplateResult 
 function footer(count: number, o: ApprovalCardOptions): TemplateResult | typeof nothing {
   if (o.docked) return nothing;
   return html`<div class="ac-actions">
-    <button type="button" class="ac-link" ?disabled=${o.busy} @click=${o.declineAll}>Decline</button>
     <button type="button" class="ac-approve" ?disabled=${o.busy} @click=${o.approveAll}>
       ${count > 1 ? `Approve all ${count}` : "Approve"}
     </button>
