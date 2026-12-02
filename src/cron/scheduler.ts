@@ -537,9 +537,10 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         return;
       }
       try {
-        const { authzFailed } = await fire(cron, t, `cron:${cron.id}:${slot}`, slot);
-        if (authzFailed) {
+        const { authzFailed, inFlight } = await fire(cron, t, `cron:${cron.id}:${slot}`, slot);
+        if (authzFailed || inFlight) {
           await deps.crons.unclaimSlot(cron, slot, t, cron.lastFiredAt);
+          if (inFlight) await deps.jobQueue!.enqueueFire({ ...job, notBefore: now() + BUSY_DEFER_MS });
           return;
         }
       } catch (e) {

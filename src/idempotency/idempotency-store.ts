@@ -124,8 +124,13 @@ export function createIdempotencyStore(
       }
       await heartbeat.stop();
       const at = now();
-      const committed = await backing.update(key, (current) => (current.claimToken === token ? { key, at } : current));
-      if (!committed || committed.claimToken != null) {
+      let didCommit = false;
+      await backing.update(key, (current) => {
+        if (current.claimToken !== token) return current;
+        didCommit = true;
+        return { key, at };
+      });
+      if (!didCommit) {
         if (!leaseLost) {
           reportFailure("idempotency: claim lease lost", new Error("claim lost before commit"), key);
         }

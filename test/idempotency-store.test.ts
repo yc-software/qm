@@ -138,6 +138,13 @@ test("multi-instance: concurrent once() runs fn once, committed() stays false in
   assert.deepEqual([await stale, (await backing.get("stale-1"))?.claimToken], [false, successorToken]);
   tOut.resolve();
   assert.deepEqual([await successor, await podB.committed("stale-1")], [true, true]);
+  const [s2In, s2Out] = [p(), p()];
+  const stale2 = podA.once("stale-2", async () => (s2In.resolve(), await s2Out.promise));
+  await s2In.promise;
+  now += CONFIG_DEFAULTS.leaseTtlMs + 1;
+  assert.equal(await podB.once("stale-2", async () => {}), true);
+  s2Out.resolve();
+  assert.equal(await stale2, false);
   const broken = createIdempotencyStore({ ...backing, deleteIf: () => Promise.reject(new Error("db down")) }, opts);
   await assert.rejects(
     broken.once("err-1", () => Promise.reject(new Error("work failed"))),
