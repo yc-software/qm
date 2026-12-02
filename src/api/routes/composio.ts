@@ -104,10 +104,7 @@ export async function credential(
   if (candidates.length === 1) {
     const key = await ctx.deps.keychain!.composioKey(principal, candidates[0]!.id);
     if (key) return { key, principal };
-    sendJson(ctx.res, 503, {
-      error: "credential_unavailable",
-      message: "The workspace’s Composio API key changed while it was loading. Try again.",
-    });
+    await sendAppConnectionsUnavailable(ctx, principal);
     return null;
   }
   const org = scopeId("org", orgId());
@@ -142,10 +139,7 @@ export async function credential(
   }
   const record = await ctx.deps.serviceCreds.getServiceCredentialSecret(org, records[0]!.slug);
   if (!record?.enabled || record.delivery !== "env" || record.envKey !== COMPOSIO_ENV_KEY || !record.secret) {
-    sendJson(ctx.res, 503, {
-      error: "credential_unavailable",
-      message: "The workspace’s Composio API key changed while it was loading. Try again.",
-    });
+    await sendAppConnectionsUnavailable(ctx, principal);
     return null;
   }
   return { key: record.secret, principal };
