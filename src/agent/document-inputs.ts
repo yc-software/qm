@@ -6,6 +6,7 @@ import {
   documentText,
   nativeDocumentIsReadable,
   type DocumentInput,
+  type DocumentTextBudget,
   documentExtension,
   isTextDocument,
 } from "../core/documents.ts";
@@ -56,10 +57,10 @@ function fileName(document: DocumentInput): string {
   return document.name.toLowerCase().endsWith(`.${ext}`) ? document.name : `${document.name}.${ext}`;
 }
 
-async function renderDocumentBlocks(
+export async function documentBlocks(
   documents: readonly DocumentInput[],
   model: DocumentModel,
-  budget: { remaining: number },
+  budget: DocumentTextBudget = { remaining: 100_000 },
   signal?: AbortSignal,
 ): Promise<Record<string, unknown>[]> {
   const blocks: Record<string, unknown>[] = [];
@@ -119,25 +120,51 @@ async function renderDocumentBlocks(
   return blocks;
 }
 
-export function documentBlocks(
-  documents: readonly DocumentInput[],
-  model: DocumentModel,
-  maxTextChars = 100_000,
-  signal?: AbortSignal,
-): Promise<Record<string, unknown>[]> {
-  return renderDocumentBlocks(documents, model, { remaining: maxTextChars }, signal);
-}
-
-function isPromptUserItem(item: unknown, key: "parts" | "content"): item is Record<string, unknown> {
-  if (!isRecord(item) || item.role !== "user") return false;
+function hasToolResultBlock(item: unknown, key: "parts" | "content"): boolean {
+  if (!isRecord(item)) return false;
   const content = item[key];
-  return !(
+  return (
     Array.isArray(content) &&
     content.some(
       (block) =>
         isRecord(block) && (block.type === "tool_result" || "functionResponse" in block || "toolResult" in block),
     )
   );
+}
+
+function isToolResultImageUserItem(
+  items: readonly Record<string, unknown>[],
+  index: number,
+  key: "parts" | "content",
+): boolean {
+  const content = items[index]?.[key];
+  if (!Array.isArray(content) || content.length < 2 || !isRecord(content[0])) return false;
+  const prev = items[index - 1];
+  const prev2 = items[index - 2];
+  if (key === "parts") {
+    return (
+      content[0].text === "Tool result image:" &&
+      content.slice(1).every((part) => isRecord(part) && "inlineData" in part) &&
+      isRecord(prev) &&
+      prev.role === "user" &&
+      hasToolResultBlock(prev, "parts")
+    );
+  }
+  const afterTool =
+    (isRecord(prev) && prev.role === "tool") ||
+    (isRecord(prev) && prev.role === "assistant" && isRecord(prev2) && prev2.role === "tool");
+  return (
+    afterTool &&
+    content[0].type === "text" &&
+    content[0].text === "Attached image(s) from tool result:" &&
+    content.slice(1).every((block) => isRecord(block) && block.type === "image_url")
+  );
+}
+
+function isPromptUserItem(items: readonly Record<string, unknown>[], index: number, key: "parts" | "content"): boolean {
+  const item = items[index];
+  if (!isRecord(item) || item.role !== "user") return false;
+  return !hasToolResultBlock(item, key) && !isToolResultImageUserItem(items, index, key);
 }
 
 function isBedrockCachePoint(block: unknown): boolean {
@@ -189,7 +216,15 @@ function applyAnchor(
   items[anchor.index] = { ...item, [key]: mergeUserContent(model, item[key], anchor.blocks) };
 }
 
-export function createTurnDocumentInputs(): typeof withDocumentInputs {
+export type DocumentInputApplier = (
+  payload: unknown,
+  model: DocumentModel,
+  documents: readonly DocumentInput[],
+  signal?: AbortSignal,
+  stubText?: string,
+) => Promise<unknown>;
+
+export function createTurnDocumentInputs(): DocumentInputApplier {
   let activeModelKey: string | undefined;
   let activeStubText: string | undefined;
   let lastItemCount = 0;
@@ -225,7 +260,7 @@ export function createTurnDocumentInputs(): typeof withDocumentInputs {
       for (const anchor of anchors) {
         if (
           anchor.index >= items.length ||
-          !isPromptUserItem(items[anchor.index], key) ||
+          !isPromptUserItem(items, anchor.index, key) ||
           covered + anchor.documents.length > documents.length ||
           anchor.documents.some((document) => documents[covered++] !== document)
         ) {
@@ -239,7 +274,7 @@ export function createTurnDocumentInputs(): typeof withDocumentInputs {
     if (!valid) covered = 0;
 
     if (covered < documents.length || nextAnchors.length === 0) {
-      const targetIndex = items.findLastIndex((item) => isPromptUserItem(item, key));
+      const targetIndex = items.findLastIndex((_item, idx) => isPromptUserItem(items, idx, key));
       if (targetIndex < 0) throw new Error("Document input requires a user message");
       let added = documents.slice(covered);
       if (nextAnchors.at(-1)?.index === targetIndex) {
@@ -265,9 +300,7 @@ export function createTurnDocumentInputs(): typeof withDocumentInputs {
       const budget = { remaining: Math.max(0, Math.min(100_000 - priorTextChars, remainingTokens)) };
       const before = budget.remaining;
       const blocks =
-        stubText === undefined
-          ? await renderDocumentBlocks(added, model, budget, signal)
-          : [textBlock(model, stubText)];
+        stubText === undefined ? await documentBlocks(added, model, budget, signal) : [textBlock(model, stubText)];
       const created: AnchoredDocuments = {
         index: targetIndex,
         documents: [...added],
@@ -303,14 +336,4 @@ export function createTurnDocumentInputs(): typeof withDocumentInputs {
         : {}),
     };
   };
-}
-
-export async function withDocumentInputs(
-  payload: unknown,
-  model: DocumentModel,
-  documents: readonly DocumentInput[],
-  signal?: AbortSignal,
-  stubText?: string,
-): Promise<unknown> {
-  return createTurnDocumentInputs()(payload, model, documents, signal, stubText);
 }

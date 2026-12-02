@@ -3,12 +3,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
-import {
-  createTurnDocumentInputs,
-  documentBlocks,
-  nativeDocumentFormat,
-  withDocumentInputs,
-} from "../src/agent/document-inputs.ts";
+import { createTurnDocumentInputs, documentBlocks, nativeDocumentFormat } from "../src/agent/document-inputs.ts";
 import {
   isDocumentAttachment,
   documentFallbackText,
@@ -24,6 +19,7 @@ import type { FileArtifact, FileArtifactStore } from "../src/files/file-artifact
 import { guardOutputBudget, sanitizeLlmPayload, trimPayloadToByteBudget } from "../src/agent/provider-payload.ts";
 
 const openai = { api: "openai-responses", provider: "openai", input: ["text", "image"] };
+const applyOnce: ReturnType<typeof createTurnDocumentInputs> = (...args) => createTurnDocumentInputs()(...args);
 const anthropic = { api: "anthropic-messages", provider: "anthropic", input: ["text", "image"] };
 async function fixture(ext: string): Promise<DocumentInput> {
   return {
@@ -63,7 +59,7 @@ for (const ext of [
 ]) {
   test(`Responses sends original ${ext} bytes as native file input`, async () => {
     const document = await fixture(ext);
-    const payload = (await withDocumentInputs(
+    const payload = (await applyOnce(
       { model: "test", input: [{ role: "user", content: [{ type: "input_text", text: "Summarize" }] }] },
       openai,
       [document],
@@ -138,7 +134,7 @@ test("unsupported routes use extraction instead of unsupported wire types", asyn
 });
 
 test("OpenRouter uses native PDF processing without silently selecting an OCR service", async () => {
-  const payload = (await withDocumentInputs(
+  const payload = (await applyOnce(
     { messages: [{ role: "user", content: "Summarize" }] },
     { api: "openai-completions", provider: "openrouter", id: "anthropic/claude-sonnet", input: ["image"] },
     [await fixture("pdf")],
@@ -148,7 +144,7 @@ test("OpenRouter uses native PDF processing without silently selecting an OCR se
 });
 
 test("Google document parts preserve PDFs and use text for office files", async () => {
-  const payload = (await withDocumentInputs(
+  const payload = (await applyOnce(
     { contents: [{ role: "user", parts: [{ text: "Summarize" }] }] },
     { api: "google-generative-ai", input: ["image"] },
     [await fixture("pdf"), await fixture("docx")],
@@ -174,7 +170,7 @@ test("request byte budgets replace all native document wire formats with explici
     ],
     [{ api: "google-generative-ai", input: ["image"] }, { contents: [{ role: "user", parts: [] }] }],
   ] as const) {
-    const encoded = await withDocumentInputs(payload, model, [await fixture("pdf")]);
+    const encoded = await applyOnce(payload, model, [await fixture("pdf")]);
     const trimmed = trimPayloadToByteBudget(encoded, 1000);
     assert.match(JSON.stringify(trimmed), /Document omitted/);
     assert.doesNotMatch(JSON.stringify(trimmed), /JVBER/);
@@ -406,7 +402,7 @@ test("fallback text has one aggregate model-aware budget across all attachments"
     mimeType: "text/plain",
     dataBase64: Buffer.from("x".repeat(200_000)).toString("base64"),
   }));
-  const payload = await withDocumentInputs(
+  const payload = await applyOnce(
     { input: [{ role: "user", content: [{ type: "input_text", text: "Summarize" }] }] },
     { api: "openai-codex-responses", contextWindow: 32_000 },
     documents,
@@ -433,7 +429,7 @@ test("document text reports truncation as a flag, not from the extracted wording
 
 test("Bedrock fallback uses its actual provider request shape", async () => {
   const documents = [await fixture("txt")];
-  const bedrock = (await withDocumentInputs(
+  const bedrock = (await applyOnce(
     { messages: [{ role: "user", content: [{ text: "Summarize" }] }] },
     { api: "bedrock-converse-stream" },
     documents,
@@ -616,6 +612,12 @@ test("multi-step tool turns keep attachments anchored with byte-identical blocks
         { role: "model", parts: [{ functionCall: { name: "read", args: {} } }] },
         { role: "user", parts: [{ functionResponse: { name: "read", response: { output: bigOut } } }] },
       ],
+      step3Extra: [
+        {
+          role: "user",
+          parts: [{ text: "Tool result image:" }, { inlineData: { mimeType: "image/png", data: "AA==" } }],
+        },
+      ],
     },
     {
       name: "bedrock",
@@ -674,14 +676,31 @@ test("multi-step tool turns keep attachments anchored with byte-identical blocks
     if (c.name === "bedrock")
       assert.deepEqual((out1.messages![0]!.content as unknown[]).at(-1), { cachePoint: { type: "default" } });
     const baseUser = stripCache(out1[c.listKey]![0]);
-    assert.match(JSON.stringify(baseUser), /conversation attachments/, c.name);
+    assert.ok(JSON.stringify(baseUser).includes("conversation attachments"), c.name);
     for (const out of [out2, out3]) {
       assert.deepEqual(stripCache(out[c.listKey]![0]), baseUser, c.name);
-      assert.doesNotMatch(JSON.stringify(out[c.listKey]!.slice(1)), /conversation attachments/, c.name);
+      assert.ok(!JSON.stringify(out[c.listKey]!.slice(1)).includes("conversation attachments"), c.name);
     }
-    const stateless2 = (await withDocumentInputs(p2Base, c.model, [largeDoc])) as Record<string, unknown[]>;
-    assert.deepEqual(stripCache(stateless2[c.listKey]![0]), baseUser, c.name);
-    assert.doesNotMatch(JSON.stringify(stateless2[c.listKey]!.slice(1)), /conversation attachments/, c.name);
+    const coldTarget = "step3Extra" in c ? { [c.listKey]: [c.u2, ...c.pair("t1"), ...c.step3Extra] } : p2Base;
+    const cold = (await applyOnce(coldTarget, c.model, [largeDoc])) as Record<string, unknown[]>;
+    assert.deepEqual(stripCache(cold[c.listKey]![0]), baseUser, c.name);
+    assert.ok(!JSON.stringify(cold[c.listKey]!.slice(1)).includes("conversation attachments"), c.name);
+    if (c.name === "openai-completions") {
+      const bridged = (await applyOnce(
+        {
+          messages: [
+            c.u2,
+            ...c.pair("t1"),
+            { role: "assistant", content: "I have processed the tool results." },
+            chatImg,
+          ],
+        },
+        c.model,
+        [largeDoc],
+      )) as { messages: unknown[] };
+      assert.deepEqual(stripCache(bridged.messages[0]), baseUser);
+      assert.ok(!JSON.stringify(bridged.messages.slice(1)).includes("conversation attachments"));
+    }
   }
 });
 
@@ -707,13 +726,13 @@ test("mid-turn steering, stubText, and model fallback anchor and invalidate clea
   const afterSteerTool = await run([u0, ...pair("t1"), uSteer, ...pair("t2")], [docA, docB]);
   assert.deepEqual(afterSteerTool.messages[0], step1.messages[0]);
   assert.deepEqual(afterSteerTool.messages[3], steeredWithDoc.messages[3]);
-  assert.doesNotMatch(JSON.stringify(afterSteerTool.messages[5]), /conversation attachments/);
+  assert.ok(!JSON.stringify(afterSteerTool.messages[5]).includes("conversation attachments"));
   const stubbed = await run([u0, ...pair("t1"), uRetry], [docA, docB], "attachments dropped");
   assert.equal(stubbed.messages[0]!.content, "Initial");
-  assert.match(JSON.stringify(stubbed.messages[3]), /attachments dropped/);
+  assert.ok(JSON.stringify(stubbed.messages[3]).includes("attachments dropped"));
   const stubbedTool = await run([u0, ...pair("t1"), uRetry, ...pair("t2")], [docA, docB], "attachments dropped");
   assert.deepEqual(stubbedTool.messages[3], stubbed.messages[3]);
-  assert.doesNotMatch(JSON.stringify(stubbedTool.messages[5]), /attachments dropped/);
+  assert.ok(!JSON.stringify(stubbedTool.messages[5]).includes("attachments dropped"));
   const switched = (await apply(
     { input: [{ role: "user", content: [{ type: "input_text", text: "Fallback" }] }] },
     openai,
