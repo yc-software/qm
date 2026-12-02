@@ -156,8 +156,9 @@ In a thread both apps answer in, the persona's app answers as the persona and th
 answers as itself. A conversation adopts the persona only when it begins on the persona's app,
 and another app does not wear a persona adopted that way.
 A channel's default app, the one that answers when nobody is addressed, is the first of the
-deployment's apps to see the channel. A message never moves it. When that app leaves, the app
-that sees it leave becomes the default. The persona's app never becomes the name the deployment
+deployment's apps to join the channel or see a message in it. An app that another of the
+deployment's apps adds to a channel does not take it from the one that added it, and a message
+never moves it. When the default app leaves, the app that sees it leave becomes the default. The persona's app never becomes the name the deployment
 answers to when nobody is addressed.
 
 Unlike a project, a persona is not a place conversations live. A conversation with a

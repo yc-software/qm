@@ -112,6 +112,27 @@ function fixture(
   return { mirror, events, dispatches, refreshes, inbox, fire };
 }
 
+test("an app records a room it joins or brings another of the deployment's apps into, and one a member leaves", async () => {
+  const f = fixture({ account: "persona:a", siblings: [{ ...ids, botUserId: "USHARED" }] });
+  const joined = { type: "member_joined_channel", channel: "C1" };
+  const lifecycle = [
+    { ...joined, user: "UBOT" },
+    { ...joined, user: "UBOT", inviter: "USHARED" },
+    { ...joined, user: "USHARED", inviter: "UBOT" },
+    { ...joined, user: "U1", inviter: "U2" },
+    { type: "member_left_channel", channel: "C1", user: "USHARED" },
+  ];
+  for (const [i, event] of lifecycle.entries()) await f.fire({ ...event, event_ts: `9.${i}` });
+  assert.deepEqual(
+    f.events.map((e) => [e.container, e.ts, e.left, e.source.assistant]),
+    [
+      ["C1", "", undefined, "UBOT"],
+      ["C1", "", undefined, "UBOT"],
+      ["C1", "", "USHARED", "UBOT"],
+    ],
+  );
+});
+
 test("visible Slack system messages and their edits mirror without agent dispatch", async () => {
   const f = fixture();
   for (const subtype of [

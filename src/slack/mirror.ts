@@ -26,7 +26,7 @@ export interface Mirror {
     client: any,
     event: { container: string; ts: string; sub?: string; self?: boolean },
   ): Promise<void>;
-  memberLeft(container: string, member: string): Promise<void>;
+  present(client: any, container: string, left?: string): Promise<void>;
 }
 
 export function slackMessageToIngestEvent(
@@ -167,7 +167,10 @@ export function createMirror(deps: {
     }
   }
 
-  const memberLeft = (container: string, member: string) => pushSurfaceEvents([{ container, ts: "", left: member }]);
+  async function present(client: any, container: string, left?: string): Promise<void> {
+    if (await canMirrorRoom(client, container))
+      await pushSurfaceEvents([{ container, ts: "", ...(left ? { left } : {}) }]);
+  }
 
-  return { mirrorMessageEvent, mirrorDeletionEvent, memberLeft };
+  return { mirrorMessageEvent, mirrorDeletionEvent, present };
 }

@@ -804,8 +804,6 @@ test("public channel rosters stay current in the core directory", async () => {
     const pushes = f.core.directories.length;
     await f.app.emitEvent("member_left_channel", { user: "U2", channel: "C1", event_ts: "100.2" }, "Ev-u2-left");
     await waitFor(() => f.core.directories.length > pushes);
-    const left = f.core.ingests.at(-1)?.[0];
-    assert.deepEqual([left.left, left.source.assistant], ["U2", "UBOT"]);
     assert.deepEqual(
       f.core.directories
         .at(-1)

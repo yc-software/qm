@@ -473,7 +473,7 @@ test("channel history includes broadcasts while exact roots exclude them", async
   }
 });
 
-test("a room is held by the first app to see it and passes to the app that sees it leave", async () => {
+test("a room is held by the first app to join or see it and passes to the app that sees it leave", async () => {
   const cache = createPostgresSurfaceCache(testDatabaseUrl());
   const app = (account: string, assistant: string) => ({ account, workspace: "T1", assistant });
   const [ada, shared] = [app("persona:a", "UADA"), app("default", "UBOT")];
@@ -482,11 +482,12 @@ test("a room is held by the first app to see it and passes to the app that sees 
     await cache.ingest([{ container: "C8", ts: "", ...event }]);
     held.push((await cache.containerState("C8"))?.source?.assistant);
   };
-  await then({ ts: "1", source: ada });
+  await then({ source: ada });
+  await then({ source: shared });
   await then({ ts: "2", source: shared });
   await then({ left: "UBOT", source: ada });
   await then({ left: "UADA", source: shared });
   await then({ ts: "3", source: ada });
   await then({ ts: "4", source: app("default", "UNEW") });
-  assert.deepEqual(held, ["UADA", "UADA", "UADA", "UBOT", "UBOT", "UNEW"]);
+  assert.deepEqual(held, ["UADA", "UADA", "UADA", "UADA", "UBOT", "UBOT", "UNEW"]);
 });

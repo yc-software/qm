@@ -92,10 +92,13 @@ export function createPostgresSurfaceCache(
       await withPgTransaction(await pool(), async (client) => {
         for (const event of events) {
           const e = normalizeEvent(event);
-          if (e.container && e.left && e.source)
+          if (e.container && e.source && !e.ts)
             await client.query(
-              "UPDATE channel_state SET source = $6::jsonb WHERE org_id = $1 AND container = $2 AND surface = $3 AND account = $4 AND source->>'assistant' = $5",
-              [orgId, e.container, ...keyOf(e), e.left, JSON.stringify(e.source)],
+              `INSERT INTO channel_state(org_id, container, updated_at, surface, account, source)
+               VALUES ($1,$2,$3,$4,$5,$6::jsonb)
+               ON CONFLICT (tenant_id, org_id, surface, account, container) DO UPDATE SET source = EXCLUDED.source
+               WHERE channel_state.source IS NULL OR channel_state.source->>'assistant' = $7`,
+              [orgId, e.container, now, ...keyOf(e), JSON.stringify(e.source), e.left ?? null],
             );
           if (!e.container || !e.ts) continue;
           const [surface, account] = keyOf(e);
