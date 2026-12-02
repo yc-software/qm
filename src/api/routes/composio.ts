@@ -139,6 +139,14 @@ export async function credential(
   }
   const record = await ctx.deps.serviceCreds.getServiceCredentialSecret(org, records[0]!.slug);
   if (!record?.enabled || record.delivery !== "env" || record.envKey !== COMPOSIO_ENV_KEY || !record.secret) {
+    const reason = !record
+      ? "missing"
+      : [
+          [!record.enabled, "disabled"],
+          [record.delivery !== "env" || record.envKey !== COMPOSIO_ENV_KEY, "not delivered as COMPOSIO_API_KEY"],
+          [!record.secret, "missing its secret"],
+        ].find(([failed]) => failed)?.[1];
+    reportFailure("composio: granted key unusable", new Error(`Composio key ${records[0]!.slug} is ${reason}`));
     await sendAppConnectionsUnavailable(ctx, principal);
     return null;
   }
