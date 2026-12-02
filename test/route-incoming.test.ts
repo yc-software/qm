@@ -16,6 +16,7 @@ const live: LiveTurn = {
   kind: "run",
   origin: "human",
   actorId: "U1",
+  threadRef: "web:U1:chat",
   scopeId: "channel:C1",
   modelAccount: "company",
   handlesThisMessage: false,
@@ -93,8 +94,10 @@ test("an empty message is dropped before any reason to run it as its own turn", 
   });
 });
 
-test("a message from another context never steers a live run, but a stop still stops it", () => {
-  const elsewhere = { ...person, scopeId: "group:web:U1:chat" } as const;
-  assert.deepEqual(routeIncoming(elsewhere, live, steer), { kind: "turn", reason: "other-context" });
-  assert.deepEqual(routeIncoming({ ...elsewhere, text: "stop" }, live, steer), { kind: "abort" });
+test("a message in a chat's own group never steers a run that began before the chat was shared; a stop still stops it", () => {
+  const before = { ...live, scopeId: "personal:U1" } as const;
+  const joined = { ...person, actorId: "U2", scopeId: "group:web:U1:chat" } as const;
+  assert.deepEqual(routeIncoming(joined, before, steer), { kind: "turn", reason: "other-context" });
+  assert.deepEqual(routeIncoming({ ...joined, text: "stop" }, before, steer), { kind: "abort" });
+  assert.equal(routeIncoming({ ...person, scopeId: "personal:U2" }, before, steer).kind, "steer");
 });
