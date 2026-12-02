@@ -22,7 +22,7 @@ test("runs sandboxed in a scrubbed login shell and keeps the head and tail of lo
   );
   const [{ file, args, options }] = spawned;
   assert.equal(file, "/usr/bin/sandbox-exec");
-  assert.ok(args[3].includes("(deny file-write*)"));
+  assert.ok(args[3].startsWith("(version 1)\n\n(deny default)"));
   assert.equal(args[5], "-lc");
   assert.equal(result.exitCode, 0);
   assert.equal(options.env.QM_SECRET, undefined);

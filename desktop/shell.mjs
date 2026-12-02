@@ -1,14 +1,10 @@
 import { spawn } from "node:child_process";
-import { realpathSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
+import path from "node:path";
 
 const RESULT_TEXT_LIMIT = 100_000;
-const PROFILE = `(version 1)
-(allow default)
-(deny network-outbound (remote ip))
-(deny appleevent-send)
-(deny file-write*)
-(allow file-write* (literal "/dev/null") (subpath (param "TMP")))`;
+const PROFILE = readFileSync(path.join(import.meta.dirname, "shell.sb"), "utf8");
 const running = new Set();
 
 function kill(child) {
