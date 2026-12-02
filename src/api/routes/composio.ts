@@ -104,7 +104,7 @@ export async function credential(
   if (candidates.length === 1) {
     const key = await ctx.deps.keychain!.composioKey(principal, candidates[0]!.id);
     if (key) return { key, principal };
-    await sendAppConnectionsUnavailable(ctx, principal);
+    sendJson(ctx.res, 503, { error: "credential_unavailable" });
     return null;
   }
   const org = scopeId("org", orgId());
