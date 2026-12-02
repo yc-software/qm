@@ -191,13 +191,16 @@ final class NativeVoiceModel: NSObject {
           if let error { continuation.resume(throwing: error) } else { continuation.resume() }
         }
       }
-      let deadline = Date().addingTimeInterval(10)
-      while peer.iceGatheringState != .complete && Date() < deadline {
+      async let briefingText = briefing()
+      let started = Date()
+      while peer.iceGatheringState != .complete && !Self.gatheredEnough(peer, since: started) {
         try await Task.sleep(for: .milliseconds(50))
         guard current == revision else { return }
       }
       guard current == revision && !Task.isCancelled else { return }
-      guard peer.iceGatheringState == .complete, let sdp = peer.localDescription?.sdp else {
+      guard let sdp = peer.localDescription?.sdp,
+        peer.iceGatheringState == .complete || sdp.contains("a=candidate:")
+      else {
         throw QMError.message("Voice connection timed out. Try again.")
       }
       struct Session: Decodable {
@@ -205,7 +208,7 @@ final class NativeVoiceModel: NSObject {
         let transport: Transport
       }
       var body = ["sdp": sdp]
-      if let briefing = await briefing() { body["briefing"] = briefing }
+      if let briefing = await briefingText { body["briefing"] = briefing }
       guard current == revision && !Task.isCancelled else { return }
       let result: Session = try await client.fetch("api/voice/sessions", body: body)
       guard current == revision && !Task.isCancelled else { return }
@@ -325,6 +328,7 @@ final class NativeVoiceModel: NSObject {
     connecting = false
     connected = false
     stopping = false
+    holdCall(false)
     try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
   }
   private func send(_ event: [String: Any]) {
@@ -352,6 +356,7 @@ final class NativeVoiceModel: NSObject {
         updatePlaybackVolume()
         connecting = false
         connected = true
+        holdCall(true)
         status = ""
         monitor?.cancel()
         let current = revision
@@ -386,6 +391,22 @@ final class NativeVoiceModel: NSObject {
     return "voice-" + SHA256.hash(data: Data(source.utf8)).hex
   }
   private static var clock: Double { ProcessInfo.processInfo.systemUptime }
+  private static func gatheredEnough(_ peer: RTCPeerConnection, since started: Date) -> Bool {
+    let elapsed = Date().timeIntervalSince(started)
+    if peer.iceGatheringState == .complete { return true }
+    if elapsed >= 10 { return true }
+    return elapsed >= 1 && peer.localDescription?.sdp.contains("a=candidate:") == true
+  }
+  static let voiceModelKey = "voiceModel"
+  static let defaultVoiceModel = "gpt-6.1-sol-ultrafast"
+  static var voiceModelOption: [String: Any] {
+    let model = UserDefaults.standard.string(forKey: voiceModelKey) ?? defaultVoiceModel
+    return model.isEmpty ? [:] : ["model": model]
+  }
+  private func holdCall(_ live: Bool) {
+    UIApplication.shared.isIdleTimerDisabled = live
+    UIDevice.current.isProximityMonitoringEnabled = live
+  }
   var canSpeak: Bool { connected && !stopping && !audioPaused }
   private func flushEvents() {
     for event in bridge.takeOutgoing(canSend: canSpeak) { send(event) }
@@ -456,13 +477,14 @@ final class NativeVoiceModel: NSObject {
     taskStatus = "Sending your request to QM…"
     transcript.appendStatus("Sending to QM…")
     do {
-      let submission: Submission = try await client.fetch(
-        "api/turn",
-        body: [
-          "text": text, "threadRef": threadRef, "scopeId": scopeID,
-          "timezone": TimeZone.current.identifier,
-          "idempotencyKey": Self.submissionKey(revision: current, delegation: delegation),
-        ])
+      var body: [String: Any] = [
+        "text": text, "threadRef": threadRef, "scopeId": scopeID,
+        "timezone": TimeZone.current.identifier,
+        "idempotencyKey": Self.submissionKey(revision: current, delegation: delegation),
+        "voice": true,
+      ]
+      body.merge(Self.voiceModelOption) { _, voice in voice }
+      let submission: Submission = try await client.fetch("api/turn", body: body)
       guard current == revision, !Task.isCancelled else { return }
       if let id = submission.runId {
         taskStatus = "QM is working on your request…"
@@ -650,7 +672,6 @@ struct VoiceView: View {
   @State private var confirmingAgentVoice = false
   @State private var followsLatest = true
   @State private var transcriptPosition = ScrollPosition(edge: .bottom)
-  @Environment(\.scenePhase) private var phase
   @Environment(\.shellNavHeight) private var navHeight
   init(client: APIClient, conversation: Conversation? = nil) {
     self.init(model: NativeVoiceModel(client: client, conversation: conversation))
@@ -760,12 +781,6 @@ struct VoiceView: View {
     }
     .task { await model.load() }
     .onDisappear { model.finish() }
-    .onChange(of: phase) {
-      if phase == .background {
-        model.finish(
-          reason: "Voice ended when QM moved to the background. Tasks continue in your history.")
-      }
-    }
     .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) {
       notification in
       if let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt {

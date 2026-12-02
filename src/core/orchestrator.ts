@@ -293,6 +293,24 @@ const TURN_STALL_MS = 50 * 60_000;
 const DEFAULT_APPROVAL_SUMMARY_TIMEOUT_MS = 6_000;
 
 const DIRECTORY_INDEX_CACHE_MAX_ENTRIES = 100;
+const VOICE_RECALL_BUDGET_MS = 300;
+
+export async function voiceRecall<R, C>(
+  recall: Promise<{ recalled: R[]; cards: C[] }>,
+  voice: boolean | undefined,
+  budgetMs = VOICE_RECALL_BUDGET_MS,
+): Promise<{ recalled: R[]; cards: C[] }> {
+  if (!voice) return recall;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<{ recalled: R[]; cards: C[] }>((resolve) => {
+    timer = setTimeout(() => resolve({ recalled: [], cards: [] }), budgetMs);
+  });
+  try {
+    return await Promise.race([recall, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   const config = deps.config;
@@ -2024,7 +2042,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const rawEntries = (await turnWindow()).items;
         const priorTurns = input.priorTurns;
         let visibleHistory = filterHistory(forModelContext(rawEntries));
-        const { recalled, cards } = await (earlyRecall ?? recallFor(visibleHistory));
+        const { recalled, cards } = await voiceRecall(earlyRecall ?? recallFor(visibleHistory), input.voice);
         const partial = isRetry ? (recordedTurn ?? findTrailingPartialTurn(visibleHistory, input.runId)) : null;
         const reconciled = partial ? reconcile(visibleHistory, partial, input.resumeCause) : null;
         if (reconciled?.settleItems.length) {

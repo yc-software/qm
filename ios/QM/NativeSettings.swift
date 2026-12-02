@@ -109,6 +109,8 @@ struct NativeSettingsView: View {
   let identity: Identity
   @AppStorage("appearance") private var appearance = "system"
   @AppStorage("webOnly") private var webOnly = false
+  @AppStorage(NativeVoiceModel.voiceModelKey) private var voiceModel = NativeVoiceModel
+    .defaultVoiceModel
   var body: some View {
     QMForm {
       Section("Workspace") {
@@ -150,6 +152,11 @@ struct NativeSettingsView: View {
       Section("Defaults") {
         NavigationLink("Model and effort") {
           RuntimeControlsView(client: client, scopeID: "personal:\(identity.user)")
+        }
+        Picker("Voice requests", selection: $voiceModel) {
+          Text("Sol Ultrafast").tag(NativeVoiceModel.defaultVoiceModel)
+          Text("Haiku").tag("claude-haiku-5-5")
+          Text("Conversation model").tag("")
         }
       }
       Section("About") {

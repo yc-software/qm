@@ -46,6 +46,20 @@ test("session creation keeps credentials and authoritative configuration on serv
   assert.deepEqual(result, { session: { id: "live_123" }, transport: { type: "webrtc", sdp: "v=0\r\no=answer" } });
 });
 
+test("the conversation briefing reaches the live voice instructions", async (t) => {
+  const sent: string[] = [];
+  stubFetch(t, async (_url, init) => {
+    sent.push(JSON.parse(String(init?.body)).session.instructions);
+    return Response.json({ session: { id: "live_1" }, transport: { type: "webrtc", sdp: "v=0\r\no=answer" } });
+  });
+  await createLiveVoice("v=0", caller, "Recent messages in this QM conversation:\n- User: hi");
+  await createLiveVoice("v=0", caller, "x".repeat(20_000));
+  await createLiveVoice("v=0", caller);
+  assert.ok(sent[0]!.endsWith("\n\nRecent messages in this QM conversation:\n- User: hi"));
+  assert.ok(sent[1]!.endsWith("x".repeat(8000)) && !sent[1]!.includes("x".repeat(8001)));
+  assert.ok(sent[2]!.endsWith("Explain this when relevant."));
+});
+
 test("provider failures keep diagnostic evidence for error reporting", async (t) => {
   const failed = new Response('{"error":{"code":"invalid_api_key"}}', {
     status: 401,

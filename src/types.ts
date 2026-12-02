@@ -441,6 +441,7 @@ export interface TurnRequest {
   fireAndForget?: boolean;
   skipMemory?: boolean;
   memoryNotebookOnly?: boolean;
+  voice?: boolean;
   surfaceTools?: boolean;
   addressed?: boolean;
   liveReplies?: boolean;
