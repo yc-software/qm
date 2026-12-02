@@ -48,6 +48,7 @@ export interface SandboxResource {
   image?: string;
   swarmId?: string;
   personUsed?: true;
+  actsAsCreator?: true;
 }
 
 export interface SandboxAccessPlan {
@@ -122,6 +123,9 @@ export class BotComputerRefusedError extends SandboxAccessError {
     super("a Slack bot's turn can use only a computer it made that no person has used");
   }
 }
+
+const ACTS_AS_CREATOR_REFUSAL =
+  "this kind of computer acts as the person who created it, so only they can make or use it, in their own private conversation with QM, and it is never a default computer";
 
 const JOB_ONLY_REFUSAL =
   "this computer belongs to a background job that uses private credentials; only that job's own controls can reach it";
@@ -240,6 +244,8 @@ export function createSandboxResources(opts: {
   const agentRecord = async (actorId: string, id: string): Promise<SandboxResource> => {
     const record = await get(id);
     if (record.jobOnly) throw new SandboxAccessError(JOB_ONLY_REFUSAL);
+    if (record.actsAsCreator && !samePerson(record.createdBy, actorId))
+      throw new SandboxAccessError(ACTS_AS_CREATOR_REFUSAL);
     await authorize(actorId, record.ownerScopeId);
     return record;
   };
@@ -438,6 +444,12 @@ export function createSandboxResources(opts: {
       await authorize(actorId, scopeId);
       if (!Object.hasOwn(opts.backends, backend) || !opts.backends[backend as SandboxBackendName])
         throw new Error(`sandbox backend unavailable: ${backend}`);
+      const actsAsCreator = opts.backends[backend as SandboxBackendName]?.profile.actsAsCreator === true;
+      if (actsAsCreator) {
+        const scope = parseScopeId(scopeId);
+        if (scope.kind !== "personal" || !samePerson(scope.ref, actorId) || jobOnly || swarmId)
+          throw new SandboxAccessError(ACTS_AS_CREATOR_REFUSAL);
+      }
       const { memoryGb, image } = machine ?? {};
       checkMemory(opts.backends[backend as SandboxBackendName]!, memoryGb);
       imageRef({ backend: backend as SandboxBackendName, image });
@@ -462,6 +474,7 @@ export function createSandboxResources(opts: {
         ...(image ? { image } : {}),
         ...(swarmId ? { swarmId } : {}),
         ...(personUsed ? { personUsed } : {}),
+        ...(actsAsCreator ? { actsAsCreator } : {}),
       };
       return opts.lock.withLock(`sandbox-resource:${id}`, async () => {
         const existing = await opts.records.get(id);
@@ -508,6 +521,7 @@ export function createSandboxResources(opts: {
         if (id !== null) {
           const record = await agentRecord(actorId, id);
           if (record.state === "retired") throw new Error("sandbox has been retired");
+          if (record.actsAsCreator) throw new SandboxAccessError(ACTS_AS_CREATOR_REFUSAL);
           if (record.ownerScopeId !== scopeId)
             throw new Error(
               "the default sandbox must belong to this scope; use sandbox_id for another authorized scope",

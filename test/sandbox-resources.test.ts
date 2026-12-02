@@ -1359,3 +1359,20 @@ test("the recorded load sample takes mem and disk totals from the created size, 
   await sized.router.run(resized, "true");
   assert.equal((await sized.resources.load(resized.resourceId!))?.memTotalMb, 8192);
 });
+
+test("a computer that acts as its creator is made and used only by them, privately, and is never a default", async () => {
+  const { resources } = fixture((backend) => {
+    (backend.profile as { actsAsCreator?: boolean }).actsAsCreator = true;
+  });
+  await assert.rejects(resources.create("alice", "channel:team", "local", "devbox"), /acts as the person/);
+  await assert.rejects(resources.create("admin", "personal:alice", "local", "devbox"), /acts as the person/);
+  await assert.rejects(
+    resources.create("alice", "personal:alice", "local", "devbox", undefined, true),
+    /acts as the person/,
+  );
+  const mine = await resources.create("alice", "personal:alice", "local", "devbox");
+  assert.equal(mine.actsAsCreator, true);
+  assert.equal((await resources.access("alice", mine.id)).id, mine.id);
+  await assert.rejects(resources.access("admin", mine.id), /acts as the person/);
+  await assert.rejects(resources.setDefault("alice", "personal:alice", mine.id), /never a default/);
+});
