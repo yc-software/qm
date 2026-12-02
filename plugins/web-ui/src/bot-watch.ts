@@ -1,5 +1,6 @@
 import { swallow } from "../../chassis/src/errors";
 import type { BotCron } from "./bot-presence";
+import { cronNextFire } from "./cron-format";
 import { appState } from "./shell-state";
 
 const PRESENCE_REFRESH_TICKS = 8;
@@ -15,7 +16,10 @@ let presenceTicks = 0;
 let presenceRefreshing = false;
 
 function cronDue(crons: readonly BotCron[], now = Date.now()): boolean {
-  return crons.some((cron) => cron.enabled && cron.nextFireAt !== undefined && cron.nextFireAt <= now);
+  return crons.some((cron) => {
+    const at = cronNextFire(cron);
+    return at !== null && at <= now;
+  });
 }
 
 export function watchBots(

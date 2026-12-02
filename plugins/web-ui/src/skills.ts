@@ -3,7 +3,7 @@ import { api, type CoreContext } from "./core-bridge";
 import type { SkillItem } from "./composer";
 import { errMessage } from "../../chassis/src/errors";
 import { fieldSelect } from "./ui";
-import { appState, switchView } from "./shell";
+import { appState } from "./shell";
 import { skillActions } from "./skill-actions";
 import {
   createReviewMatches,

@@ -1,37 +1,18 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
-import {
-  Bot,
-  Building2,
-  GitFork,
-  Hash,
-  KeyRound,
-  Lock,
-  MessageSquare,
-  Pencil,
-  Pin,
-  Plus,
-  Search,
-  Settings2,
-  Share2,
-  Sparkles,
-  Trash2,
-  X,
-} from "lucide";
+import { Bot, Building2, GitFork, KeyRound, MessageSquare, Pin, Plus, Share2, Sparkles, Trash2, X } from "lucide";
 import "./bots.css";
 import { api, ApiError, isSharedScopeId, type CoreSession, type ProjectIcon } from "./core-bridge";
-import { errMessage, swallow } from "../../chassis/src/errors";
+import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./icons";
-import { listBackLink, listGroupsTpl, listPageTpl, listRowsTpl } from "./list-page";
+import { listBackLink, listPageTpl } from "./list-page";
 import { appState } from "./shell-state";
 import { stopWatchingBots, watchBots } from "./bot-watch";
-import { composeKey, openPersonaChat, sendToNewChat } from "./bot-chat";
+import { openPersonaChat, sendToNewChat } from "./bot-chat";
 import { scopeGlyph, scopeTitle } from "./contexts";
-import { openSession, renderList, sessionsState, sessionTitle, startNewChat } from "./sessions";
+import { renderList, sessionsState, sessionTitle, startNewChat } from "./sessions";
 import { newChatDraftKey, saveDraft } from "./drafts";
-import { embeddedComposer } from "./embedded-composer";
-import { isTouch } from "./viewport";
 import { deepLinkPath, parseDeepLink, UI_BASE } from "./deep-link";
 import { renderSidebarTop, switchView } from "./shell";
 import { openProjectIconPicker, projectIconTpl } from "./project-icon";
@@ -39,7 +20,7 @@ import { openShare } from "./share-dialog";
 import { contextModelSection, loadContextModel, resetContextModel } from "./context-model";
 import { loadPersonaSlack, personaSlackSection, resetPersonaSlack } from "./persona-slack";
 import { can } from "./shell-state";
-import { avatarTpl, menuSelect, workingWave } from "./ui";
+import { avatarTpl, menuSelect } from "./ui";
 import { tip } from "./tooltip";
 import { openSkillById } from "./skills";
 import { cronTitle, openCronById } from "./crons";
@@ -53,51 +34,12 @@ import {
   botStatusText,
   botStatusTpl,
   compareBotStatus,
-  elapsedLabel,
-  type BotCron,
   type BotState,
   type BotStatus,
 } from "./bot-presence";
-import { relTime } from "./ui";
-import { activityOf } from "./session-list";
-
-type PersonaRole = "owner" | "write" | "read";
-
-interface PersonaView {
-  id: string;
-  name: string;
-  description: string;
-  instructions: string;
-  icon?: ProjectIcon;
-  createdBy: string;
-  createdAt: number | string;
-  updatedAt: number | string;
-  version: number;
-  role: PersonaRole;
-  crons?: BotCron[];
-}
-
-interface OwnCredential {
-  id: string;
-  service: string;
-  accountLabel?: string;
-}
-
-interface PersonaGrant {
-  scopeId: string;
-  role: PersonaRole;
-  grantedBy?: string;
-  grantedAt?: number | string;
-  label?: string;
-  personasEnabled: boolean;
-  pinned?: boolean;
-}
-
-interface PersonaDetail extends PersonaView {
-  access: PersonaGrant[];
-  credentials: Array<{ grantId: string; service: string; ownerId: string }>;
-  skills?: Array<{ id: string; name: string; description: string }>;
-}
+import { showPersonaDetail } from "./bot-detail";
+import { openChannelPicker, openCredentialPicker, showNewPersonaForm } from "./bot-pickers";
+import type { Flash, ManageField, PersonaDetail, PersonaGrant, PersonaRole, PersonaView } from "./bot-types";
 
 const ROLE_LABELS: Record<PersonaRole, string> = { owner: "Owner", write: "Can edit", read: "Can chat" };
 const ROLE_ORDER: PersonaRole[] = ["owner", "write", "read"];
@@ -126,7 +68,8 @@ export function personaById(personaId: string | undefined): PersonaView | undefi
 }
 
 export function personaGlyph(personaId: string, size: number): TemplateResult {
-  return personaIconTpl(personaById(personaId)?.icon, size);
+  const bot = personaById(personaId);
+  return bot ? botAvatarTpl(bot, size) : personaIconTpl(null, size);
 }
 
 export function personaSeeds(): Array<{ scopeId: string; name: string; kind: "persona" }> {
@@ -149,8 +92,6 @@ export function viewPersona(personaId: string, focusEditor = false): void {
     if (focusEditor) focusManageField("instructions");
   });
 }
-
-type ManageField = "description" | "instructions";
 
 function focusManageField(field: ManageField): void {
   requestAnimationFrame(() =>
@@ -284,7 +225,17 @@ function drawPersonasPage(): void {
       title: "Bots",
       ...(personasState.enabled
         ? {
-            action: { label: "New bot", onClick: showNewPersonaForm },
+            action: {
+              label: "New bot",
+              onClick: () =>
+                showNewPersonaForm(paneHost(), {
+                  onBack: backToList,
+                  onCreated: (created) => {
+                    setPersonaList([...personasState.list.filter((p) => p.id !== created.id), created]);
+                    void openPersona(created.id, "");
+                  },
+                }),
+            },
             search: {
               value: query,
               placeholder: "Search bots",
@@ -439,8 +390,6 @@ function forkPersona(persona: PersonaView): void {
   askQm(`Fork the ${persona.name} bot for me.`);
 }
 
-type Flash = string | TemplateResult;
-
 function iconNotice(done: string, persona: PersonaView, warning?: string): Flash {
   if (!warning) return done;
   const ask = () => askQm(`Fix the Slack app icon for the ${persona.name} bot. ${warning}`);
@@ -479,7 +428,7 @@ let pendingManage = false;
 
 function manageRouteActive(): boolean {
   const route = parseDeepLink(UI_BASE, location.pathname, location.search);
-  return route.view === "personas" && route.item !== null && location.pathname.endsWith(`/${route.item}/manage`);
+  return route.view === "personas" && route.item !== null && route.sub === "manage";
 }
 
 export function openPersonaById(id: string): void {
@@ -495,7 +444,7 @@ export function routePersonasHistory(personaId: string | null): void {
 
 function syncPersonaUrl(personaId: string | null, push = false, manage = false): void {
   if (appState.currentView !== "personas") return;
-  const next = `${deepLinkPath(UI_BASE, "personas", null, null, personaId)}${personaId && manage ? "/manage" : ""}`;
+  const next = deepLinkPath(UI_BASE, "personas", null, null, personaId, manage ? "manage" : null);
   if (`${location.pathname}${location.search}` === next) return;
   if (push) history.pushState(null, "", next);
   else history.replaceState(null, "", next);
@@ -526,7 +475,30 @@ async function openPersona(
     const persona = await fetchPersona(id);
     if (seq !== viewSeq || appState.currentView !== "personas") return;
     if (manage) showPersonaManage(persona, flash, opts.push);
-    else showPersonaDetail(persona, flash, opts.push);
+    else
+      showPersonaDetail(persona, flash, Boolean(opts.push), {
+        host: paneHost(persona.id, "chat"),
+        canEdit: canEditPersona(persona.role),
+        actionError: () => actionError,
+        clearActionError: () => {
+          actionError = "";
+        },
+        syncUrl: (personaId, push) => syncPersonaUrl(personaId, push),
+        onBack: backToList,
+        onManage: (personaId, field) =>
+          void openPersona(personaId, "", { push: true, manage: true }).then(() => {
+            if (field) focusManageField(field);
+          }),
+        onOpenCron: openPersonaCron,
+        statusOf,
+        statusTextOf,
+        presenceKeyOf,
+        noteTpl,
+        fetchPersona,
+        setRedraw: (draw) => {
+          redrawDetail = draw;
+        },
+      });
   } catch (e) {
     if (seq !== viewSeq) return;
     notice = errMessage(e, "Couldn't open that bot.");
@@ -730,7 +702,17 @@ function channelsSection(persona: PersonaDetail): TemplateResult {
     : emptyTpl("No channels or groups.");
   return sectionTpl(
     "Channels and groups",
-    owner ? rowAction("Add channel", Plus, () => void openChannelPicker(persona)) : nothing,
+    owner
+      ? rowAction(
+          "Add channel",
+          Plus,
+          () =>
+            void openChannelPicker(persona, {
+              fetchPersona,
+              onAdded: (id, flash) => openPersona(id, flash, { manage: true }),
+            }),
+        )
+      : nothing,
     list,
     `Members can use ${persona.name} here. Pin it to make it the default.`,
   );
@@ -824,242 +806,12 @@ async function detachCredential(
   }
 }
 
-async function openCredentialPicker(persona: PersonaDetail, reload: (flash: string) => void): Promise<void> {
-  const opener = document.activeElement as HTMLElement | null;
-  const dialog = document.createElement("dialog");
-  dialog.className = "project-dialog bot-pick";
-  dialog.setAttribute("aria-labelledby", "bot-pick-heading");
-  document.body.append(dialog);
-  let credentials: OwnCredential[] | null = null;
-  let query = "";
-  let error = "";
-  let busyNow = false;
-  const close = () => {
-    dialog.close();
-    dialog.remove();
-    if (opener?.isConnected) opener.focus();
-  };
-  dialog.addEventListener("cancel", (event) => {
-    event.preventDefault();
-    if (!busyNow) close();
-  });
-  dialog.addEventListener("click", (event) => {
-    if (event.target === dialog && !busyNow) close();
-  });
-  const attached = new Set(persona.credentials.filter((c) => c.ownerId === appState.me?.user).map((c) => c.service));
-  const attach = async (credential: OwnCredential) => {
-    if (busyNow) return;
-    busyNow = true;
-    draw();
-    try {
-      await api(`/api/personas/${encodeURIComponent(persona.id)}/credentials`, {
-        method: "POST",
-        body: JSON.stringify({ credentialId: credential.id }),
-      });
-      close();
-      reload(`Attached ${credential.service}.`);
-    } catch (e) {
-      error = errMessage(e, "Couldn't attach that credential.");
-      busyNow = false;
-      if (dialog.isConnected) draw();
-    }
-  };
-  const rows = (): TemplateResult | TemplateResult[] => {
-    if (credentials === null) return html`<p class="bot-pick-empty" role="status">Loading…</p>`;
-    const term = query.trim().toLowerCase();
-    const shown = credentials.filter((c) => `${c.service} ${c.accountLabel ?? ""}`.toLowerCase().includes(term));
-    if (!shown.length)
-      return html`<p class="bot-pick-empty">
-        ${credentials.length ? "No matches." : "You have no saved credentials yet."}
-      </p>`;
-    return shown.map((credential) => {
-      const done = attached.has(credential.service);
-      return html`<button
-        class="bot-pick-row"
-        type="button"
-        ?disabled=${busyNow || done}
-        @click=${() => void attach(credential)}
-      >
-        <span class="bot-pick-glyph">${icon(KeyRound, 15)}</span>
-        <span class="bot-pick-text"
-          ><span class="bot-pick-name" dir="auto">${credential.service}</span
-          >${credential.accountLabel ? html`<span class="bot-pick-meta" dir="auto">${credential.accountLabel}</span>` : nothing}</span
-        >
-        <span class="bot-pick-cta">${done ? "Attached" : "Attach"}</span>
-      </button>`;
-    });
-  };
-  const draw = () =>
-    render(
-      html`<div class="bot-pick-head">
-          <h2 id="bot-pick-heading">Attach a credential</h2>
-          <button class="chip-x" type="button" aria-label="Close" @click=${close}>${icon(X, 16)}</button>
-        </div>
-        <label class="bot-pick-search">
-          ${icon(Search, 15)}
-          <input
-            type="text"
-            autocomplete="off"
-            aria-label="Search credentials"
-            placeholder="Search your credentials"
-            .value=${live(query)}
-            @input=${(e: Event) => {
-              query = (e.currentTarget as HTMLInputElement).value;
-              draw();
-            }}
-          />
-        </label>
-        <div class="bot-pick-list">${rows()}</div>
-        ${error ? html`<p class="composer-error" role="alert">${error}</p>` : nothing}
-        <p class="bot-pick-foot">${persona.name} uses it when it runs. You can detach it any time.</p>`,
-      dialog,
-    );
-  draw();
-  dialog.showModal();
-  dialog.querySelector<HTMLInputElement>("input")?.focus();
-  try {
-    const overview = await api<{ credentials?: OwnCredential[] }>("/api/keychain/overview");
-    credentials = (overview.credentials ?? []).slice().sort((a, b) => a.service.localeCompare(b.service));
-  } catch (e) {
-    credentials = [];
-    error = errMessage(e, "Couldn't load your credentials.");
-  }
-  if (dialog.isConnected) draw();
-}
-
-interface ChannelMatch {
-  scopeId: string;
-  channelId: string;
-  name: string;
-  isPrivate: boolean;
-}
-
-let redrawDetail: () => void = () => {};
+let redrawDetail = () => {};
 let actionError = "";
 
 function showActionError(message: string): void {
   actionError = message;
-  redrawDetail();
-}
-
-async function openChannelPicker(persona: PersonaDetail): Promise<void> {
-  const opener = document.activeElement as HTMLElement | null;
-  const dialog = document.createElement("dialog");
-  dialog.className = "project-dialog bot-pick";
-  dialog.setAttribute("aria-labelledby", "bot-pick-heading");
-  document.body.append(dialog);
-  let query = "";
-  let channels: ChannelMatch[] = [];
-  let searching = false;
-  let saving = false;
-  let error = "";
-  let sequence = 0;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const granted = new Set(persona.access.map((grant) => grant.scopeId));
-  const close = () => {
-    clearTimeout(timer);
-    sequence++;
-    dialog.close();
-    dialog.remove();
-    if (opener?.isConnected) opener.focus();
-  };
-  dialog.addEventListener("cancel", (event) => {
-    event.preventDefault();
-    if (!saving) close();
-  });
-  dialog.addEventListener("click", (event) => {
-    if (event.target === dialog && !saving) close();
-  });
-  const search = async () => {
-    const request = ++sequence;
-    searching = true;
-    error = "";
-    draw();
-    try {
-      const response = await api<{ channels?: ChannelMatch[] }>(
-        `/api/directory/channels?q=${encodeURIComponent(query.trim())}`,
-      );
-      if (request !== sequence || !dialog.isConnected) return;
-      channels = (response.channels ?? []).filter((channel) => !granted.has(channel.scopeId));
-    } catch (cause) {
-      if (request !== sequence || !dialog.isConnected) return;
-      error = errMessage(cause, "Couldn't load channels.");
-    } finally {
-      if (request === sequence && dialog.isConnected) {
-        searching = false;
-        draw();
-      }
-    }
-  };
-  const add = async (channel: ChannelMatch) => {
-    if (saving) return;
-    saving = true;
-    error = "";
-    draw();
-    try {
-      const current = await fetchPersona(persona.id);
-      if (!current.access.some((grant) => grant.scopeId === channel.scopeId)) {
-        await api(`/api/personas/${encodeURIComponent(persona.id)}/access`, {
-          method: "PUT",
-          body: JSON.stringify({
-            access: [...current.access, { scopeId: channel.scopeId, role: "read" as const, pinned: false }].map(
-              ({ scopeId, role, pinned }) => ({ scopeId, role, ...(pinned ? { pinned } : {}) }),
-            ),
-          }),
-        });
-      }
-      close();
-      await openPersona(persona.id, `Added #${channel.name}.`, { manage: true });
-    } catch (cause) {
-      error = errMessage(cause, "Couldn't add that channel.");
-      saving = false;
-      if (dialog.isConnected) draw();
-    }
-  };
-  const draw = () =>
-    render(
-      html`<div class="bot-pick-head">
-          <h2 id="bot-pick-heading">Add to a Slack channel</h2>
-          <button class="chip-x" type="button" aria-label="Close" ?disabled=${saving} @click=${close}>
-            ${icon(X, 16)}
-          </button>
-        </div>
-        <label class="bot-pick-search">
-          ${icon(Search, 15)}
-          <input
-            type="text"
-            autocomplete="off"
-            aria-label="Search channels"
-            placeholder="Search channels you're in"
-            .value=${live(query)}
-            ?disabled=${saving}
-            @input=${(event: Event) => {
-              query = (event.currentTarget as HTMLInputElement).value;
-              clearTimeout(timer);
-              sequence++;
-              timer = setTimeout(() => void search(), 180);
-            }}
-          />
-        </label>
-        <div class="bot-pick-list" aria-busy=${searching ? "true" : "false"}>
-          ${channels.map(
-            (channel) =>
-              html`<button class="bot-pick-row" type="button" ?disabled=${saving} @click=${() => void add(channel)}>
-                <span class="bot-pick-glyph">${icon(channel.isPrivate ? Lock : Hash, 15)}</span>
-                <span class="bot-pick-text"><span class="bot-pick-name" dir="auto">${channel.name}</span></span>
-                <span class="bot-pick-cta">Add</span>
-              </button>`,
-          )}
-          ${!channels.length && !error ? html`<p class="bot-pick-empty" role="status">${searching ? "Searching…" : "No matching channels."}</p>` : nothing}
-        </div>
-        ${error ? html`<p class="composer-error" role="alert">${error}</p>` : nothing}
-        <p class="bot-pick-foot">People there can use ${persona.name} in threads.</p>`,
-      dialog,
-    );
-  draw();
-  dialog.showModal();
-  dialog.querySelector<HTMLInputElement>("input")?.focus();
-  void search();
+  redrawDetail?.();
 }
 
 interface InlineManageState {
@@ -1114,350 +866,6 @@ function colorPopoverTpl(currentBg: string | undefined, onPick: (bg: string | nu
       )}
     </div>
   </div>`;
-}
-
-interface BotSuggestion {
-  name: string;
-  description: string;
-  icon: ProjectIcon;
-}
-
-interface NewBotState {
-  brief: string;
-  name: string;
-  description: string;
-  icon: ProjectIcon | null;
-  touched: { name: boolean; description: boolean; icon: boolean };
-  suggesting: boolean;
-  suggestedFor: string;
-  seq: number;
-  timer: ReturnType<typeof setTimeout> | null;
-  error: string;
-  saving: boolean;
-}
-
-const NEW_BOT_ICON: ProjectIcon = { kind: "emoji", value: "🤖" };
-const SUGGEST_MIN_CHARS = 12;
-const SUGGEST_DELAY_MS = 700;
-
-async function suggestBot(state: NewBotState, redraw: () => void): Promise<void> {
-  const brief = state.brief.trim();
-  if (brief.length < SUGGEST_MIN_CHARS || brief === state.suggestedFor) return;
-  const seq = ++state.seq;
-  state.suggesting = true;
-  redraw();
-  try {
-    const got = await api<BotSuggestion>("/api/personas/suggest", {
-      method: "POST",
-      body: JSON.stringify({ brief }),
-    });
-    if (seq !== state.seq) return;
-    if (!state.touched.name) state.name = got.name;
-    if (!state.touched.description) state.description = got.description;
-    if (!state.touched.icon) state.icon = got.icon;
-    state.suggestedFor = brief;
-  } catch (err) {
-    swallow("bot suggestion", err);
-  } finally {
-    if (seq === state.seq) {
-      state.suggesting = false;
-      redraw();
-    }
-  }
-}
-
-function newBotFormTpl(state: NewBotState, redraw: () => void): TemplateResult {
-  const queueSuggest = () => {
-    if (state.timer) clearTimeout(state.timer);
-    state.timer = setTimeout(() => void suggestBot(state, redraw), SUGGEST_DELAY_MS);
-  };
-  const submit = async (e: SubmitEvent) => {
-    e.preventDefault();
-    if (state.saving) return;
-    if (!state.brief.trim()) {
-      state.error = "Say what the bot should do.";
-      redraw();
-      return;
-    }
-    if (!state.name.trim()) {
-      if (state.timer) clearTimeout(state.timer);
-      await suggestBot(state, redraw);
-    }
-    const name = state.name.trim();
-    if (!name) {
-      state.error = "A name is required.";
-      redraw();
-      return;
-    }
-    const body: Record<string, unknown> = {
-      name,
-      description: state.description.trim(),
-      instructions: state.brief,
-    };
-    if (state.icon) body.icon = state.icon;
-    state.saving = true;
-    state.error = "";
-    redraw();
-    try {
-      const saved = await api<{ persona: PersonaView; slackIconWarning?: string }>("/api/personas", {
-        method: "POST",
-        body: JSON.stringify(body),
-      });
-      setPersonaList([...personasState.list.filter((p) => p.id !== saved.persona.id), saved.persona]);
-      await openPersona(saved.persona.id, "");
-    } catch (err) {
-      state.error = errMessage(err, "Couldn't save this bot.");
-      state.saving = false;
-      redraw();
-    }
-  };
-  const pickIcon = (e: Event) =>
-    openProjectIconPicker({
-      anchor: e.currentTarget as HTMLElement,
-      current: state.icon ?? NEW_BOT_ICON,
-      onPick: async (value) => {
-        state.icon = value;
-        state.touched.icon = true;
-        redraw();
-        return null;
-      },
-    });
-  const hint = state.suggesting ? "Suggesting…" : "";
-  return html`
-    <form class="resource-form persona-form new-bot-form" @submit=${submit}>
-      <label
-        >Give your new bot a job
-        <textarea
-          name="instructions"
-          rows="6"
-          placeholder="Every morning, check last night's CI runs and tell me which failures are new."
-          .value=${state.brief}
-          @input=${(e: Event) => {
-            state.brief = (e.currentTarget as HTMLTextAreaElement).value;
-            queueSuggest();
-          }}
-          @blur=${() => {
-            if (state.timer) clearTimeout(state.timer);
-            void suggestBot(state, redraw);
-          }}
-        ></textarea>
-      </label>
-      <div class="persona-form-identity">
-        <button class="persona-icon-button" type="button" aria-label="Choose an icon" @click=${pickIcon}>
-          ${personaIconTpl(state.icon ?? NEW_BOT_ICON, 22)}
-        </button>
-        <label class="persona-form-name"
-          >Name
-          <input
-            name="name"
-            autocomplete="off"
-            .value=${state.name}
-            @input=${(e: Event) => {
-              state.name = (e.currentTarget as HTMLInputElement).value;
-              state.touched.name = true;
-            }}
-          />
-        </label>
-      </div>
-      <label
-        >Description <span class="hint">(what it's for, in a line)</span>
-        <input
-          name="description"
-          autocomplete="off"
-          .value=${state.description}
-          @input=${(e: Event) => {
-            state.description = (e.currentTarget as HTMLInputElement).value;
-            state.touched.description = true;
-          }}
-        />
-      </label>
-      <div class="new-bot-hint" aria-live="polite">${hint}</div>
-      <div class="form-error" role="alert">${state.error}</div>
-      <div class="actions">
-        <button class="btn primary" type="submit" ?disabled=${state.saving}>
-          ${state.saving ? "Saving…" : "Create bot"}
-        </button>
-      </div>
-    </form>
-  `;
-}
-
-function showNewPersonaForm(): void {
-  const host = paneHost();
-  if (!host) return;
-  stopWatchingBots();
-  resetContextModel();
-  resetPersonaSlack();
-  const state: NewBotState = {
-    brief: "",
-    name: "",
-    description: "",
-    icon: null,
-    touched: { name: false, description: false, icon: false },
-    suggesting: false,
-    suggestedFor: "",
-    seq: 0,
-    timer: null,
-    error: "",
-    saving: false,
-  };
-  const draw = () => {
-    if (!host.isConnected) return;
-    render(
-      html`<div class="bot-page persona-detail bot-manage">
-        ${listBackLink("Bots", backToList)}
-        <h1 class="pane-title">New bot</h1>
-        <div class="bot-manage-grid">
-          <div class="bot-manage-col">${newBotFormTpl(state, draw)}</div>
-        </div>
-      </div>`,
-      host,
-    );
-  };
-  draw();
-  host.querySelector<HTMLTextAreaElement>('textarea[name="instructions"]')?.focus();
-}
-
-function statusTarget(status: BotStatus): (() => void) | null {
-  const session = status.working[0] ?? status.waiting[0];
-  if (session) return () => void openSession(session);
-  const next = status.upcoming[0];
-  if (next) return () => openPersonaCron(next.cron.id);
-  const last = status.recent[0];
-  return last ? () => void openSession(last) : null;
-}
-
-type BotRowState = "working" | "waiting" | "unread" | "idle";
-
-interface BotRow {
-  id: string;
-  title: string;
-  state: BotRowState;
-  label: string;
-  open: () => void;
-}
-
-function chatRowsOf(status: BotStatus, now = Date.now()): BotRow[] {
-  const waiting = new Set(status.waiting);
-  const working = [...status.working].sort((a, b) => activityOf(b) - activityOf(a));
-  return [...working, ...status.recent].map((session) => {
-    let state: BotRowState = "idle";
-    let label = relTime(activityOf(session));
-    if (session.working) {
-      state = "working";
-      label = elapsedLabel(session.workingSince ?? activityOf(session), now);
-    } else if (waiting.has(session)) {
-      state = "waiting";
-      label = "Needs you";
-    } else if (session.unread) state = "unread";
-    return { id: session.id, title: sessionTitle(session), state, label, open: () => void openSession(session) };
-  });
-}
-
-function botRowTpl(row: BotRow): TemplateResult {
-  let mark: TemplateResult | typeof nothing = nothing;
-  if (row.state === "working") mark = html`<span class="bot-chat-mark">${workingWave()}</span>`;
-  else if (row.state !== "idle") mark = html`<span class="bot-chat-dot" aria-hidden="true"></span>`;
-  return html`<button class="list-row bot-chat-row" type="button" data-state=${row.state} @click=${row.open}>
-    <span class="list-row-title" dir="auto">${row.title}</span>
-    <span class="list-row-meta bot-chat-meta">${mark}<span>${row.label}</span></span>
-  </button>`;
-}
-
-const rowsKey = (rows: readonly BotRow[]): string =>
-  rows.map((row) => `${row.id}|${row.title}|${row.state}|${row.label}`).join("\n");
-
-function showPersonaDetail(persona: PersonaDetail, flash: Flash, push = false): void {
-  const host = paneHost(persona.id, "chat");
-  if (!host) return;
-  const fresh = !host.hasChildNodes();
-  syncPersonaUrl(persona.id, push);
-  actionError = "";
-  resetContextModel();
-  resetPersonaSlack();
-  const editable = canEditPersona(persona.role);
-  const key = composeKey(persona.id);
-  const manage = (field?: ManageField): void =>
-    void openPersona(persona.id, "", { push: true, manage: true }).then(() => {
-      if (field) focusManageField(field);
-    });
-  const description = (): TemplateResult | typeof nothing => {
-    if (!editable)
-      return persona.description
-        ? html`<p class="bot-head-description" dir="auto">${persona.description}</p>`
-        : nothing;
-    return html`<button
-      class="bot-head-description ${persona.description ? "" : "empty"}"
-      type="button"
-      aria-label="Edit description"
-      ${tip("Edit in bot settings")}
-      @click=${() => manage("description")}
-    >
-      <span dir="auto">${persona.description || "Add a description"}</span>${icon(Pencil, 13)}
-    </button>`;
-  };
-  const feed = (status: BotStatus): TemplateResult => {
-    const chats = chatRowsOf(status);
-    return html`<div class="bot-feed">
-      ${listGroupsTpl([
-        {
-          label: "Chats",
-          body: chats.length
-            ? listRowsTpl(chats.map(botRowTpl))
-            : html`<div class="bot-chat-empty">
-                No chats with ${persona.name} yet. Send a message below to start one.
-              </div>`,
-        },
-      ])}
-    </div>`;
-  };
-  const composer = (): TemplateResult =>
-    html`<div class="bot-compose">
-      ${embeddedComposer(key, {
-        placeholder: `Message ${persona.name}`,
-        prepareSubmit: () => async (text) => {
-          await sendToNewChat(persona.id, text);
-        },
-      })}
-    </div>`;
-  const draw = (): void => {
-    const status = statusOf(persona);
-    render(
-      html`<div class="bot-page persona-detail bot-detail">
-        ${listBackLink("Bots", backToList)}
-        <header class="bot-head" style=${botTintStyle(persona)}>
-          ${botAvatarTpl(persona, 60, status.state)}
-          <div class="bot-head-text">
-            <div class="bot-head-top">
-              <h1 class="pane-title bot-head-name" dir="auto">${persona.name}</h1>
-              <button class="bot-head-manage" type="button" @click=${() => manage()}>
-                ${icon(Settings2, 14)}<span>${editable ? "Manage" : "Details"}</span>
-              </button>
-            </div>
-            ${description()}
-            <div class="bot-head-status">${botStatusTpl(statusTextOf(status), status.state, statusTarget(status))}</div>
-            ${status.note ? noteTpl(status.note) : nothing}
-          </div>
-        </header>
-        ${flash ? html`<div class="action-notice" role="status">${flash}</div>` : nothing}
-        ${actionError ? html`<div class="form-error persona-action-error" role="alert">${actionError}</div>` : nothing}
-        ${feed(status)} ${composer()}
-      </div>`,
-      host,
-    );
-  };
-  redrawDetail = draw;
-  draw();
-  watchBots(
-    () => `${presenceKeyOf([persona])}\n${rowsKey(chatRowsOf(statusOf(persona)))}`,
-    draw,
-    async () => {
-      persona.crons = (await fetchPersona(persona.id)).crons;
-    },
-    () => persona.crons ?? [],
-  );
-  const input = host.querySelector<HTMLTextAreaElement>(".bot-compose .composer-input");
-  if (fresh && input && !isTouch()) input.focus({ preventScroll: true });
 }
 
 function showPersonaManage(persona: PersonaDetail, flash: Flash, push = false): void {
