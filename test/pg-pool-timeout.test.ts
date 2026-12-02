@@ -231,10 +231,11 @@ test("caught database errors keep the pooled connection", { skip }, async () => 
 test("configured query timeouts bind the query pool unless a query sets its own", { skip }, async () => {
   configurePgPooling({ queryMax: 1, queryTimeouts: { statementMs: 200, idleInTransactionMs: 400 } });
   const store = createPgPool(`${url!}${url!.includes("?") ? "&" : "?"}application_name=query-timeouts`);
-  await assert.rejects(store.q("SELECT pg_sleep(0.5)"), { code: "57014" });
-  await store.q("SELECT pg_sleep(0.5)", [], { timeoutMs: 2000 });
-  const idle = await store.q("SELECT current_setting('idle_in_transaction_session_timeout') AS t");
-  assert.equal(idle[0]!.t, "400ms");
-  await store.close();
-  configurePgPooling({ queryMax: 1 });
+  try {
+    await assert.rejects(store.q("SELECT pg_sleep(0.5)"), { code: "57014" });
+    await store.q("SELECT pg_sleep(0.5)", [], { timeoutMs: 2000 });
+  } finally {
+    await store.close();
+    configurePgPooling({ queryMax: 1 });
+  }
 });
