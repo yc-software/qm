@@ -144,6 +144,27 @@ test("an app you can only view, or one opened without pinned apps, has no chat, 
   }
 });
 
+test("a pinned app shared read-only that you can still manage, as an org admin can, has its chat", async () => {
+  const h = await harness({
+    path: "/app/app-1",
+    api: (path) => {
+      if (path === "/me") return me(["pinned_apps"]);
+      if (path === "/api/app-pins")
+        return Response.json({ limit: 2, pins: [{ ...pin("app-1", "demo"), manage: true }] });
+      if (path === "/api/apps/app-1") return Response.json({ app: app("app-1", "demo", "read") });
+      return undefined;
+    },
+  });
+  try {
+    h.releaseSessions();
+    await h.boot();
+    await until(() => Boolean(frame()));
+    assert.ok(document.querySelector("qm-app-chat"));
+  } finally {
+    await h.close();
+  }
+});
+
 test("the bar over a pinned app you manage opens its chat, renames it and changes its icon", async () => {
   const saved: { name?: string; displayName?: string | undefined; icon?: { kind: string } } = {};
   const mine = () => ({ ...app("app-1", "demo", "write"), ...saved });

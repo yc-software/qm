@@ -179,7 +179,12 @@ function confirmUpdate(): void {
     void load(true);
 }
 
-const owns = (app: FramedApp | null): boolean => app?.permission === "write";
+const owns = (app: FramedApp | null): boolean => {
+  if (!app) return false;
+  if (app.permission === "write") return true;
+  const pin = findPin(page.target);
+  return pin?.appId === app.id && pin.manage;
+};
 const edits = (app: FramedApp | null): boolean => owns(app) && pinnedAppsEnabled();
 
 function follow(saved: FramedApp | undefined): void {
