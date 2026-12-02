@@ -25,6 +25,8 @@ import { TEST_CAPABILITY_SECRET, testConfig } from "./support/test-config.ts";
 import { personalScope } from "../src/types.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { mintCapabilityToken } from "../src/auth/capability-token.ts";
+import { createPostgresEnvironmentStore } from "../src/environments/environment-store.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
 
 type Row = Record<string, unknown>;
 type Step = { search: string } | { call: { server?: string; tool: string; args?: Row } } | "revoke" | "crash";
@@ -209,6 +211,23 @@ test("the same member recalls only the room and company sources in an internal c
   const dmCalls = acme.calls.length;
   const members = [{ externalId: "U1" }, { externalId: "U2" }];
   const room = { kind: "channel" as const, channelRef: "C1", audience: members, publishMembers: members };
+  const unknown = await turn([], { conversation: { ...room, threadRef: "unconfirmed-room" } });
+  assert.doesNotMatch(unknown!.environment ?? "", /Atlas room milestone|Company picnic timetable/);
+  assert.equal(beta.calls.length, 0);
+  await built.directory.replace(
+    members.map(({ externalId: id }) => ({ principalId: id, displayName: id, type: "internal" })),
+  );
+  const syncRoom = (isPrivate: boolean) =>
+    built.directory.replaceChannels(
+      [
+        { channelId: "C1", name: "atlas", isPrivate },
+        { channelId: "C2", name: "other", isPrivate: true },
+      ],
+      ["C1", "C2"].flatMap((channelId) => members.map(({ externalId }) => ({ channelId, principalId: externalId }))),
+      undefined,
+      ["C1", "C2"],
+    );
+  await syncRoom(false);
   const visible = (await turn([], { conversation: { ...room, threadRef: "internal-room" } }))!.environment!;
   assert.match(visible, /Atlas room milestone/);
   assert.match(visible, /Company picnic timetable/);
@@ -251,19 +270,12 @@ test("the same member recalls only the room and company sources in an internal c
       exp: Date.now() + 60_000,
       internalAudience: true,
       personAuthority: true,
-      memory: { read: ["team:eng"] },
+      memory: { read: ["team:eng", "channel:C1"] },
       members: members.map(({ externalId }) => ({ id: externalId, type: "internal", teamIds: ["eng"] })),
     },
     TEST_CAPABILITY_SECRET,
   );
-  for (const isPrivate of [false, true]) {
-    await built.directory.replaceChannels(
-      [{ channelId: "C1", name: "atlas", isPrivate }],
-      members.map(({ externalId }) => ({ channelId: "C1", principalId: externalId })),
-      undefined,
-      ["C1"],
-    );
-    const automatic = await turn([], { conversation: { ...teamRoom, isPrivate, threadRef: `team-${isPrivate}` } });
+  const search = async () => {
     const searched = await fetch(`${base}/v1/memory/search`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-agent-capability": token },
@@ -271,6 +283,12 @@ test("the same member recalls only the room and company sources in an internal c
     });
     const response = await searched.text();
     assert.equal(searched.status, 200, response);
+    return response;
+  };
+  for (const isPrivate of [false, true]) {
+    await syncRoom(isPrivate);
+    const automatic = await turn([], { conversation: { ...teamRoom, isPrivate, threadRef: `team-${isPrivate}` } });
+    const response = await search();
     assert.deepEqual(
       [automatic!.environment!, response].map((text) => text.includes("Engineering team handbook")),
       [isPrivate, isPrivate],
@@ -283,6 +301,24 @@ test("the same member recalls only the room and company sources in an internal c
     publishMembers: [...members, { externalId: "U3" }],
   };
   assert.doesNotMatch((await turn([], { conversation: outsider }))!.environment!, /Engineering team handbook/);
+  await built.teams!.apply(testTenant, { id: "eng", drop: ["U2"] }, "admin");
+  assert.doesNotMatch(await search(), /Engineering team handbook/);
+  const unavailable = t.mock.method(built.teams!, "forTurn", async () => {
+    throw new Error("team store unavailable");
+  });
+  assert.match(await search(), /Atlas room milestone/);
+  unavailable.mock.restore();
+  const environments = createPostgresEnvironmentStore(testDatabaseUrl());
+  await environments.create({ id: "channel:C2" });
+  await environments.attach("channel:C1", "channel:C2", "admin");
+  await admin("PUT", "/v1/admin/memory-registry/bindings/foreign", {
+    brain: "beta",
+    scope: "channel:C2",
+    sourceId: "foreign",
+  });
+  beta.facts.set("foreign", "Other room handbook");
+  const foreign = await turn([], { conversation: { ...teamRoom, threadRef: "attached-room" } });
+  assert.doesNotMatch(foreign!.environment ?? "", /Other room handbook/);
   const before = beta.calls.length;
   const blob = await built.blobTransfer.put(Buffer.from("Attached notes"));
   const attachmentOnly = await turn([], {

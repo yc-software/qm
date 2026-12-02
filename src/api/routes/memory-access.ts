@@ -6,7 +6,7 @@ import { internalDeliveryAudience } from "../../auth/self-read-audience.ts";
 import { tenantOf, type ApiCtx } from "./route.ts";
 import { orgScope } from "./shared.ts";
 
-export async function memoryForRequest(ctx: ApiCtx, sourcePrincipal?: string): Promise<MemoryService | undefined> {
+export function memoryForRequest(ctx: ApiCtx, sourcePrincipal?: string): MemoryService | undefined {
   const id = ctx.capability?.actorId ?? ctx.actor?.p ?? sourcePrincipal;
   if (!id) return undefined;
   const actor: Principal = ctx.deps.identity.classify(id) ?? { id, type: "internal" };
@@ -26,22 +26,19 @@ export async function memoryForRequest(ctx: ApiCtx, sourcePrincipal?: string): P
     ctx.capability && carriesPersonAuthority(ctx.capability) && internalDeliveryAudience(ctx.capability)
       ? ctx.capability.members
       : undefined;
-  const teamIds = nativeScopes
-    .map(parseScopeId)
-    .filter(({ kind }) => kind === "team")
-    .map(({ ref }) => ref);
-  const actorTeams =
-    scopeReadAudience?.length && teamIds.length
-      ? await ctx.deps.teams?.memberTeams(tenantOf(ctx), actor.id, teamIds)
-      : undefined;
   return disclosedMemory(ctx.deps.memory, {
-    actor: actorTeams ? { ...actor, teamIds: [...new Set([...(actor.teamIds ?? []), ...actorTeams])] } : actor,
+    actor,
     targetScope,
     nativeScopes,
     audience: targetScope === personalScope(id) ? [actor] : (ctx.capability?.members ?? []),
     open: !ctx.capability || carriesPersonAuthority(ctx.capability),
-    scopeReadAudience,
-    membershipControlsScope: ctx.app.membershipControlsScope,
+    sharedRead: scopeReadAudience
+      ? {
+          members: scopeReadAudience,
+          membershipControlsScope: ctx.app.membershipControlsScope,
+          teams: (ids) => ctx.deps.teams?.forTurn(tenantOf(ctx), targetScope, ids),
+        }
+      : undefined,
     ...(ctx.capability?.memory?.notebookOnly ? { notebookOnly: true } : {}),
     config: ctx.deps.config,
     isCurrentSharedScopeMember: (person, scope) => ctx.app.isCurrentSharedScopeMember(person, scope),

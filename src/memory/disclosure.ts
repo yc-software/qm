@@ -6,6 +6,7 @@ import type { CurrentScopeMembers, IsCurrentSharedScopeMember } from "../resolut
 import { MemoryFactsMissing, parseFactId, renderFacts, type MemoryFact, type MemoryProvenance } from "./facts.ts";
 import { queryFacts, type MemoryService } from "./memory-service.ts";
 import { swallow, swallowAs } from "../util/errors.ts";
+import { onTeam, type TurnTeam } from "../teams/teams.ts";
 
 export interface MemoryDisclosure {
   actor: Principal;
@@ -13,8 +14,11 @@ export interface MemoryDisclosure {
   nativeScopes: readonly ScopeId[];
   audience: readonly Principal[];
   open: boolean;
-  scopeReadAudience?: readonly Principal[];
-  membershipControlsScope?: (scope: ScopeId) => Promise<boolean>;
+  sharedRead?: {
+    members: readonly Principal[];
+    membershipControlsScope(scope: ScopeId): Promise<boolean>;
+    teams(principals: string[]): Promise<TurnTeam[]> | undefined;
+  };
   notebookOnly?: boolean;
   config?: Pick<ScopedConfigStore, "resolveSharingPostureDurable">;
   isCurrentSharedScopeMember?: IsCurrentSharedScopeMember;
@@ -108,6 +112,26 @@ export class MemoryDisclosureDenied extends Error {
   }
 }
 
+async function mayReadBoundSource(access: MemoryDisclosure, scope: ScopeId): Promise<boolean> {
+  const { sharedRead, targetScope, actor } = access;
+  const { kind, ref } = parseScopeId(scope);
+  if (
+    !sharedRead?.members.length ||
+    actor.type !== "internal" ||
+    sharedRead.members.some((p) => p.type !== "internal") ||
+    !access.nativeScopes.includes(scope) ||
+    !(scope === targetScope || kind === "org" || kind === "team")
+  )
+    return false;
+  const current = await access.currentScopeMembers?.(targetScope);
+  if (!current?.length || current.some((p) => p.type !== "internal")) return false;
+  if (kind !== "team") return true;
+  if (!(await sharedRead.membershipControlsScope(targetScope))) return false;
+  const readers = [...new Set([actor.id, ...sharedRead.members.map((p) => p.id), ...current.map((p) => p.id)])];
+  const team = (await sharedRead.teams(readers))?.find((row) => row.id === ref);
+  return !!team && readers.every((id) => onTeam(team, id));
+}
+
 export function disclosedMemory(memory: MemoryService, access: MemoryDisclosure): MemoryService {
   if (memory.withDisclosure) {
     const view = memory.withDisclosure(access);
@@ -118,7 +142,7 @@ export function disclosedMemory(memory: MemoryService, access: MemoryDisclosure)
     const narrow = (scope: ScopeId) => memoryDisclosurePolicy(access).narrow(scope);
     const withheld = async (scope: ScopeId, sourceId?: string) => {
       const allowed = sourceId
-        ? memoryDisclosurePolicy({ ...access, audience: access.scopeReadAudience ?? [] }).narrow(scope)
+        ? mayReadBoundSource(access, scope).catch(swallowAs("memory disclosure: shared source readership", false))
         : narrow(scope);
       if (!(await allowed)) throw new MemoryRecallWithheld(scope);
     };

@@ -87,18 +87,15 @@ export function createRoutedMemoryService(opts: {
         }));
   const recallRoutes = (scopeId: ScopeId): MemoryProviderRoute[] =>
     routesFor(scopeId).filter((route) => route.recall !== false);
-  let membershipControlsAudience: Promise<boolean> | undefined;
-  const readContext = async (route: MemoryProviderRoute, scopeId: ScopeId, context?: MemoryRecallContext) => {
+  const readContext = (route: MemoryProviderRoute, scopeId: ScopeId, context?: MemoryRecallContext) => {
     if (!route.sourceId) return context;
     const access = opts.disclosure;
     if (
-      !access?.scopeReadAudience?.length ||
+      !access?.sharedRead ||
       context?.actorId !== access.actor.id ||
       isSystemActor(context.actorId) ||
       context?.audienceScopeId !== access.targetScope ||
-      !isSharedScope(access.targetScope) ||
-      (parseScopeId(scopeId).kind === "team" &&
-        !(await (membershipControlsAudience ??= access.membershipControlsScope?.(access.targetScope))))
+      !isSharedScope(access.targetScope)
     )
       throw new MemoryRecallWithheld(scopeId);
     return { ...context, sourceId: route.sourceId };
@@ -170,7 +167,7 @@ export function createRoutedMemoryService(opts: {
               scopeId,
               "recall",
               context,
-              async () => providerFor(route).recall(scopeId, await readContext(route, scopeId, context)),
+              () => providerFor(route).recall(scopeId, readContext(route, scopeId, context)),
               (rows) => ({ outcome: rows.length ? "ok" : "empty" }),
               [],
             ),
@@ -217,7 +214,7 @@ export function createRoutedMemoryService(opts: {
               scopeId,
               "query",
               context,
-              async () => providerFor(route).query(scopeId, q, limit, await readContext(route, scopeId, context)),
+              () => providerFor(route).query(scopeId, q, limit, readContext(route, scopeId, context)),
               (hits) => ({ outcome: hits.length ? "ok" : "empty" }),
               [],
             ),

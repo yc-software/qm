@@ -31,6 +31,7 @@ import { carriedFileHandles, sharingSourcesForTurn } from "./sharing-access.ts";
 
 import { createMembershipControlsScope, type CurrentScopeMembers } from "./scope-membership.ts";
 import type { Tenant } from "../tenants/context.ts";
+import type { TeamStore } from "../teams/teams.ts";
 
 type ContextInput = Omit<Parameters<typeof sharingSourcesForTurn>[0], "posture"> & {
   tenant: Tenant;
@@ -39,6 +40,7 @@ type ContextInput = Omit<Parameters<typeof sharingSourcesForTurn>[0], "posture">
   external?: boolean;
   audience: Principal[];
   publishMembers?: Principal[];
+  teams?: TeamStore;
   acl: Pick<AclStore, "sharedOfKindForAudience">;
   memoryPolicy: MemoryPolicy;
   useMemory: boolean;
@@ -119,8 +121,14 @@ export async function resolveTurnContext(input: ContextInput) {
     nativeScopes: baseRecallScopes,
     audience: input.audience,
     open: resolution.sharingPosture === "open" && input.personAuthority,
-    scopeReadAudience: input.personAuthority && !input.external ? input.publishMembers : undefined,
-    membershipControlsScope: createMembershipControlsScope({ directory: input.directory }),
+    sharedRead:
+      input.personAuthority && !input.external && input.publishMembers
+        ? {
+            members: input.publishMembers,
+            membershipControlsScope: createMembershipControlsScope({ directory: input.directory }),
+            teams: (ids) => input.teams?.forTurn(input.tenant, input.targetScope, ids),
+          }
+        : undefined,
     ...(input.notebookOnly ? { notebookOnly: true } : {}),
     config: input.config,
     isCurrentSharedScopeMember: input.isCurrentSharedScopeMember,

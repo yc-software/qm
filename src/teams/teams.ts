@@ -195,8 +195,7 @@ export async function scopeTeamsToTurn<
   if (external || !deps.teams) return input;
   const { actor, conversation } = input;
   const scope = conversationScope(conversation, actor.id);
-  const recipients = [...conversation.audience, ...(conversation.publishMembers ?? [])];
-  const rows = await deps.teams.forTurn(tenant, scope, [actor.id, ...recipients.map((p) => p.id)]);
+  const rows = await deps.teams.forTurn(tenant, scope, [actor.id, ...conversation.audience.map((p) => p.id)]);
   if (!rows.length) return input;
   const posture = (await deps.config?.resolveSharingPostureDurable(scopeId("personal", actor.id), scope)) ?? "isolated";
   const { teamIds, note } = teamsForTurn(rows, { scope, actorId: actor.id, audience: conversation.audience, posture });
@@ -209,12 +208,7 @@ export async function scopeTeamsToTurn<
   return {
     ...input,
     actor: stamp(actor),
-    conversation: {
-      ...conversation,
-      audience: conversation.audience.map(stamp),
-      ...(conversation.publishMembers ? { publishMembers: conversation.publishMembers.map(stamp) } : {}),
-      teamIds,
-    },
+    conversation: { ...conversation, audience: conversation.audience.map(stamp), teamIds },
     ...(header ? { conversationHeader: header } : {}),
   };
 }

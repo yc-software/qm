@@ -925,6 +925,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         actor,
         audience: conversation.audience,
         publishMembers: conversation.publishMembers,
+        teams: deps.teams,
         acl: deps.acl,
         personAuthority: personAuthorityTurn,
         targetScope: scopeId,
