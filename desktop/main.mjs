@@ -6,7 +6,16 @@ import { callComputer, registerComputerRuntime, stopComputer } from "./runtime.m
 import { registerComputerPermissions, showComputerPermissions, focusComputerPermissions } from "./permissions.mjs";
 import { createLogin, loginCallback } from "./login.mjs";
 import { startUpdates } from "./updates.mjs";
-import { configureMeetings, isRecording, meetingMenu, quitRecording, refreshMeetings } from "./meetings.mjs";
+import {
+  configureMeetings,
+  isRecording,
+  meetingMenu,
+  meetingState,
+  quitRecording,
+  refreshMeetings,
+  startMeeting,
+  stopRecording,
+} from "./meetings.mjs";
 import { tabStep } from "./shortcuts.mjs";
 import { instanceUrl, externalUrl, browserLoginUrl, loginDestination, internalUrl } from "./url.mjs";
 
@@ -162,7 +171,7 @@ function instanceRequest(pathname, method, signal, type, body) {
   });
 }
 
-function openSession(pathname) {
+function openNotes(pathname) {
   const url = new URL(pathname, target);
   if (url.origin !== new URL(target).origin) return;
   if (!mainWindow) return void showInstance(url.href);
@@ -424,6 +433,18 @@ async function start() {
     if (!Number.isFinite(deadline)) throw new Error("Invalid computer deadline");
     return callComputer(args, deskOwner(event, clientId), deadline);
   });
+  ipcMain.handle("qm:meeting-start", (event) => {
+    assertWorkspace(event);
+    return startMeeting();
+  });
+  ipcMain.handle("qm:meeting-stop", (event) => {
+    assertWorkspace(event);
+    return stopRecording();
+  });
+  ipcMain.handle("qm:meeting-state", (event) => {
+    assertWorkspace(event);
+    return meetingState();
+  });
   ipcMain.handle("qm:current-instance", (event) => {
     assertSetup(event);
     return { url: target ?? "", status: loginStatus };
@@ -521,7 +542,13 @@ async function start() {
       { role: "windowMenu" },
     ]),
   );
-  configureMeetings({ request: instanceRequest, openSession });
+  configureMeetings({
+    request: instanceRequest,
+    openNotes,
+    publish: (state) => {
+      for (const page of workspaceWindows) if (!page.isDestroyed()) page.webContents.send("qm:meeting-state", state);
+    },
+  });
   app.on("activate", () => {
     if (focusComputerPermissions()) return;
     if (setupWindow) setupWindow.show();

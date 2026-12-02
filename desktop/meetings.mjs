@@ -1,9 +1,10 @@
 import { app, Menu, Notification, systemPreferences } from "electron";
-import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { startWhisper, watchMicrophone } from "./desk.mjs";
+import { pillLevel, registerPill, showPill } from "./pill.mjs";
 import { registerRecorder, startCapture } from "./recorder.mjs";
 import { downloadModel } from "./transcription.mjs";
 
@@ -30,9 +31,15 @@ const meetingApps = [
 const callApps = new Set(["Zoom", "Microsoft Teams", "FaceTime", "Webex"]);
 const trackNames = { me: "Microphone", others: "Computer audio" };
 const meetingEndGrace = 20_000;
-const promptLines = 12;
 const transient = new Set([408, 429, 500, 503, 504]);
-const unusableSegment = new Set(["empty_audio", "invalid_audio", "unsupported_audio", "dictation_rejected"]);
+const unusableSegment = new Set([
+  "bad_request",
+  "invalid_audio",
+  "unsupported_audio",
+  "audio_too_large",
+  "payload_too_large",
+  "segment_rejected",
+]);
 
 export function meetingApp(apps) {
   const bundles = apps.flatMap(({ bundle_id: bundle }) => (bundle ? [bundle] : []));
@@ -40,9 +47,9 @@ export function meetingApp(apps) {
 }
 
 let request;
-let openSession;
+let openNotes;
+let publish;
 let enabled = false;
-let user;
 let automatic = false;
 let local = true;
 let model;
@@ -52,13 +59,12 @@ let detectionProblem;
 let meetingNow;
 let meetingEnded;
 let recording;
+let notes;
 const notices = new Set();
 
 const settingsPath = () => path.join(app.getPath("userData"), "meetings.json");
+const unfinishedPath = () => path.join(app.getPath("userData"), "meeting-unfinished.json");
 const plural = (count) => (count === 1 ? "1 audio segment" : `${count} audio segments`);
-const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
-const day = (at) =>
-  new Date(at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
 function notify(title, body, action) {
   const notification = new Notification({
@@ -75,6 +81,30 @@ function notify(title, body, action) {
   notification.show();
 }
 
+function problems(current) {
+  return [
+    ...Object.entries(current.tracks).map(([speaker, problem]) => `${trackNames[speaker]}: ${problem}`),
+    ...(current.uploadProblem ? [`Upload retrying: ${current.uploadProblem}`] : []),
+    ...(current.local && model && !model.file
+      ? [
+          model.problem
+            ? `Transcription model: ${model.problem}`
+            : `Downloading transcription model: ${model.progress}%`,
+        ]
+      : []),
+  ];
+}
+
+export const meetingState = () =>
+  recording
+    ? {
+        recording: true,
+        startedAt: recording.startedAt,
+        stopping: Boolean(recording.stopping),
+        ...(recording.path ? { path: recording.path } : {}),
+      }
+    : { recording: false };
+
 function render() {
   for (const item of meetingMenu()) {
     const live = Menu.getApplicationMenu()?.getMenuItemById(item.id);
@@ -82,23 +112,37 @@ function render() {
       Object.assign(live, {
         visible: item.visible,
         enabled: item.enabled,
-        ...(item.label && { label: item.label }),
-        ...("checked" in item && { checked: item.checked }),
+        ...(item.type && { checked: item.checked }),
       });
   }
+  publish?.(meetingState());
+  showPill(
+    recording && {
+      startedAt: recording.startedAt,
+      stopping: Boolean(recording.stopping),
+      line: recording.line,
+      problem: problems(recording)[0],
+    },
+  );
 }
 
 function prepareModel() {
-  model ??= {};
+  model ??= { progress: 0 };
   model.ready ??= (async () => {
     for (let delay = 5000; local; delay = Math.min(delay * 2, 300_000)) {
       try {
-        model.file = await downloadModel();
+        model.file = await downloadModel((share) => {
+          const progress = Math.floor(share * 100);
+          if (progress === model.progress) return;
+          model.progress = progress;
+          render();
+        });
         model.problem = undefined;
+        render();
         return model.file;
       } catch (error) {
-        if (model.problem !== error.message) notify("Transcription model not downloaded", error.message);
         model.problem = error.message;
+        render();
       }
       await sleep(delay);
     }
@@ -138,24 +182,83 @@ async function call(current, pathname, run) {
     } catch (error) {
       problem = error.message;
     }
-    if (response?.ok) return response;
+    if (response?.ok) {
+      if (current.uploadProblem) {
+        current.uploadProblem = undefined;
+        render();
+      }
+      return response;
+    }
     if (response) {
       const text = await response.text().catch((error) => `unreadable body: ${error.message}`);
       let code;
+      let message;
       try {
-        ({ error: code } = JSON.parse(text));
+        ({ error: code, message } = JSON.parse(text));
       } catch {
         code = undefined;
       }
-      problem = `${pathname} answered HTTP ${response.status}: ${text}`;
-      if (!transient.has(response.status)) throw Object.assign(new Error(problem), { code });
+      problem = `${pathname} answered HTTP ${response.status}: ${message ?? text}`;
+      if (!transient.has(response.status))
+        throw Object.assign(new Error(problem), { code, segmentOnly: unusableSegment.has(code) });
     }
     if (current.uploadProblem !== problem) console.error("QM meeting upload retrying", problem);
     current.uploadProblem = problem;
+    render();
     await sleep(delay, undefined, { signal: current.quitting.signal }).catch(() => {
       throw new Error(problem);
     });
   }
+}
+
+function meeting(current) {
+  current.created ??= call(current, "/api/meetings", () =>
+    request("/api/meetings", "POST", undefined, "application/json", {
+      id: current.id,
+      startedAt: current.startedAt,
+      ...(current.app ? { app: current.app } : {}),
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    }),
+  ).then(async (response) => {
+    ({ path: current.path, prompt: current.prompt } = await response.json());
+    notes = current.path;
+    render();
+    await saveUnfinished(current);
+  });
+  return current.created;
+}
+
+async function saveUnfinished(current) {
+  try {
+    await writeFile(
+      unfinishedPath(),
+      JSON.stringify({ id: current.id, startedAt: current.startedAt, lastAt: current.lastAt ?? current.startedAt }),
+    );
+  } catch (error) {
+    console.error("QM could not note the meeting in progress", error);
+  }
+}
+
+async function endUnfinished() {
+  let saved;
+  try {
+    saved = JSON.parse(await readFile(unfinishedPath(), "utf8"));
+  } catch (error) {
+    if (error.code !== "ENOENT") console.error("QM could not read the unfinished meeting", error);
+    return;
+  }
+  const endedAt = Number.isSafeInteger(saved?.lastAt) && saved.lastAt > 0 ? saved.lastAt : Date.now();
+  try {
+    const response = await request(`/api/meetings/${saved.id}/stop`, "POST", undefined, "application/json", {
+      endedAt,
+    });
+    if (!response.ok && transient.has(response.status))
+      return console.error("QM will retry ending the interrupted meeting", response.status);
+    if (!response.ok) console.error("QM could not end the interrupted meeting", response.status, await response.text());
+  } catch (error) {
+    return console.error("QM will retry ending the interrupted meeting", error);
+  }
+  await rm(unfinishedPath(), { force: true });
 }
 
 function fail(current, error) {
@@ -164,7 +267,7 @@ function fail(current, error) {
   void stopRecording();
 }
 
-async function transcribeHere(current, pcm, prompt) {
+async function transcribeHere(current, pcm) {
   if (typeof pcm === "string")
     throw Object.assign(new Error(`The audio could not be decoded (${pcm})`), { segmentOnly: true });
   const { signal } = current.quitting;
@@ -177,36 +280,38 @@ async function transcribeHere(current, pcm, prompt) {
     }),
   ]);
   current.whisper ??= startWhisper(file);
-  return current.whisper.transcribe(pcm, prompt);
-}
-
-async function transcribeOnline(current, bytes) {
-  try {
-    const response = await call(current, "/api/dictation", () =>
-      request("/api/dictation", "POST", undefined, "audio/webm", bytes),
-    );
-    return (await response.json()).text ?? "";
-  } catch (error) {
-    if (error.code === "empty_audio") return "";
-    if (unusableSegment.has(error.code)) error.segmentOnly = true;
-    throw error;
-  }
+  return current.whisper.transcribe(pcm, current.prompt ?? "");
 }
 
 function upload(current, speaker, at, bytes) {
   current.uploads[speaker] = current.uploads[speaker].then(async () => {
     if (current.failures.length) return;
     try {
-      const prompt = current.lines
-        .slice(-promptLines)
-        .map((line) => line.text)
-        .join("\n");
-      const text = (
-        current.local ? await transcribeHere(current, bytes, prompt) : await transcribeOnline(current, bytes)
-      ).trim();
-      if (!text) return;
-      current.lines.push({ at, speaker, text });
-      await writeFile(current.file, transcript(current));
+      await meeting(current);
+    } catch (error) {
+      return fail(current, error);
+    }
+    try {
+      const body = current.local ? { text: await transcribeHere(current, bytes) } : bytes;
+      if (body.text === "") return;
+      const pathname = `/api/meetings/${current.id}/speech`;
+      const response = await call(current, pathname, () =>
+        request(
+          `${pathname}?${new URLSearchParams({ speaker, at: String(at) })}`,
+          "POST",
+          undefined,
+          current.local ? "application/json" : "audio/webm",
+          body,
+        ),
+      );
+      const heard = await response.json();
+      current.prompt = heard.prompt;
+      current.lastAt = Date.now();
+      await saveUnfinished(current);
+      if (heard.text) {
+        current.line = heard.text;
+        render();
+      }
     } catch (error) {
       if (!error.segmentOnly) return fail(current, error);
       console.error("QM skipped a meeting segment", error);
@@ -215,33 +320,21 @@ function upload(current, speaker, at, bytes) {
   });
 }
 
-const transcriptLine = (line) => `**${clock(line.at)} ${line.speaker === "me" ? "Me" : "Them"}:** ${line.text}\n\n`;
-
-function transcript(current) {
-  return [
-    `# ${current.app ? `${current.app} meeting` : "Meeting"} · ${day(current.startedAt)}\n\n`,
-    ...[...current.lines].sort((a, b) => a.at - b.at).map(transcriptLine),
-  ].join("");
-}
-
 function trackProblem(current, speaker, problem) {
   current.tracks[speaker] = problem;
+  render();
   if (Object.keys(current.tracks).length === 2) fail(current, new Error(Object.values(current.tracks).join(" ")));
   else notify(`${trackNames[speaker]} is not being recorded`, problem);
 }
 
 function startRecording(detected) {
   if (recording || !enabled) return undefined;
-  const startedAt = Date.now();
-  const stamp = new Date(startedAt).toISOString().slice(0, 16).replace("T", " ").replace(":", "-");
   const current = {
-    startedAt,
-    name: `Meeting ${stamp}.md`,
-    file: path.join(app.getPath("userData"), "meetings", `Meeting ${stamp}.md`),
+    id: randomUUID(),
+    startedAt: Date.now(),
     app: detected,
     detected: Boolean(detected),
     local,
-    lines: [],
     dropped: [],
     failures: [],
     tracks: {},
@@ -249,25 +342,26 @@ function startRecording(detected) {
     quitting: new AbortController(),
   };
   recording = current;
+  meeting(current).catch((error) => fail(current, error));
   render();
-  void capture(current).catch((error) => fail(current, error));
+  void capture(current);
   return current;
 }
 
 async function capture(current) {
-  await mkdir(path.dirname(current.file), { recursive: true });
   if (process.platform === "darwin" && systemPreferences.getMediaAccessStatus("microphone") !== "granted")
     await systemPreferences.askForMediaAccess("microphone");
   if (recording !== current || current.stopping) return;
   current.stopCapture = startCapture({
     segment: (speaker, at, bytes) => upload(current, speaker, at, bytes),
     track: (speaker, problem) => trackProblem(current, speaker, problem),
+    level: (speaker, level) => pillLevel(speaker, level),
     local: current.local,
   });
   if (current.detected && !meetingNow) endMeetingSoon();
 }
 
-function stopRecording() {
+export function stopRecording() {
   const current = recording;
   if (!current) return Promise.resolve();
   if (current.stopping) return current.stopping;
@@ -277,54 +371,31 @@ function stopRecording() {
   return current.stopping;
 }
 
-async function summarize(current, endedAt) {
-  const bytes = Buffer.from(transcript(current));
-  const sha = createHash("sha256").update(bytes).digest("hex");
-  const json = async (pathname, body, type = "application/json") =>
-    (await call(current, pathname, () => request(pathname, "POST", undefined, type, body))).json();
-  const blob = await json(`/api/blobs?sha=${sha}`, bytes, "application/octet-stream");
-  const scopeId = `personal:${user}`;
-  const { session } = await json("/api/sessions", { principalId: user, scopeId });
-  await json("/api/turn", {
-    threadRef: session.threadRef,
-    scopeId,
-    text: `Summarize this meeting transcript (${day(current.startedAt)} to ${clock(endedAt)}): a short summary, decisions, and action items with owners.`,
-    attachments: [{ name: current.name, mimetype: "text/markdown", sizeBytes: blob.sizeBytes, blobId: blob.blobId }],
-    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-  });
-  return `/s/${encodeURIComponent(session.id)}`;
-}
-
 async function finishRecording(current, endedAt) {
   await current.stopCapture?.();
   await Promise.all(Object.values(current.uploads));
   current.whisper?.stop();
-  let opened;
-  if (current.lines.length) {
-    try {
-      opened = await summarize(current, endedAt);
-      openSession(opened);
-    } catch (error) {
-      console.error("QM could not start the meeting summary", error);
+  try {
+    await current.created;
+    await call(current, `/api/meetings/${current.id}/stop`, () =>
+      request(`/api/meetings/${current.id}/stop`, "POST", undefined, "application/json", { endedAt }),
+    );
+    await rm(unfinishedPath(), { force: true });
+  } catch (error) {
+    if (!current.failures.includes(error.message)) {
+      console.error("QM could not end the meeting", error);
       current.failures.push(error.message);
     }
   }
   recording = undefined;
   render();
-  const kept = `The transcript is kept at ${current.file}.`;
+  const open = current.path && { label: "Open Notes", run: () => openNotes(current.path) };
   const dropped =
     current.dropped.length > 0 &&
     `${plural(current.dropped.length)} could not be used: ${[...new Set(current.dropped)].join(" ")}`;
-  const failure = current.failures.join(" ");
-  if (failure && current.lines.length)
-    notify("Meeting not summarized", [failure, kept, dropped].filter(Boolean).join(" "));
-  else if (failure) notify("Meeting recording failed", failure);
-  else if (!opened) notify("Nothing was transcribed", [dropped].filter(Boolean).join(" ") || "QM heard no speech.");
-  else
-    notify("Meeting recorded", ["QM is summarizing it.", dropped].filter(Boolean).join(" "), {
-      label: "Open",
-      run: () => openSession(opened),
-    });
+  if (current.failures.length)
+    notify("Meeting recording failed", [...current.failures, dropped].filter(Boolean).join(" "), open);
+  else notify("Meeting recorded", ["QM is writing notes.", dropped].filter(Boolean).join(" "), open);
 }
 
 export async function quitRecording() {
@@ -351,12 +422,25 @@ function microphoneChanged(apps) {
   meetingNow = name;
   if (began && !recording) {
     if (automatic && callApps.has(name)) {
-      startRecording(name);
-      notify(`Recording your ${name} meeting`, "Stop it from File › Stop Recording.");
+      const current = startRecording(name);
+      notify(`Taking notes on your ${name} meeting`, "Stop it from the recording pill at the bottom of your screen.", {
+        label: "Open Notes",
+        run: () =>
+          void current?.created.then(
+            () => openNotes(current.path),
+            () => {},
+          ),
+      });
     } else
       notify(`${name} meeting detected`, `${name} is using the microphone.`, {
-        label: "Record",
-        run: () => startRecording(name),
+        label: "Take Notes",
+        run: () => {
+          const current = startRecording(name);
+          void current?.created.then(
+            () => openNotes(current.path),
+            () => {},
+          );
+        },
       });
   }
 }
@@ -372,10 +456,17 @@ export function meetingMenu() {
     },
     {
       id: "meeting-stop",
-      label: recording?.stopping ? "Saving Recording…" : "Stop Recording",
+      label: "Stop Recording",
       visible: Boolean(recording),
       enabled: !recording?.stopping,
       click: () => void stopRecording(),
+    },
+    {
+      id: "meeting-notes",
+      label: "Open Meeting Notes",
+      visible: enabled,
+      enabled: Boolean(notes),
+      click: () => openNotes(notes),
     },
     { id: "meeting-settings", type: "separator", visible: enabled },
     {
@@ -408,28 +499,36 @@ export function meetingMenu() {
   ];
 }
 
+export async function startMeeting() {
+  if (!enabled) await refreshMeetings();
+  if (!enabled) throw new Error("Meeting recording is not enabled for this account.");
+  if (recording) throw new Error("A meeting is already being recorded.");
+  const current = startRecording();
+  await current.created;
+  return { path: current.path };
+}
+
 export function configureMeetings(options) {
-  ({ request, openSession } = options);
+  ({ request, openNotes, publish } = options);
   registerRecorder();
+  registerPill({ open: () => recording?.path && openNotes(recording.path), stop: () => void stopRecording() });
 }
 
 export async function refreshMeetings() {
   if (recording) return;
   const check = ++checks;
   let next;
-  let who;
   try {
     const response = await request("/api/meetings", "GET");
     if (!response.ok) throw new Error(`/api/meetings answered HTTP ${response.status}: ${await response.text()}`);
-    ({ enabled: next, user: who } = await response.json());
+    next = (await response.json()).enabled === true;
   } catch (error) {
     console.error("QM could not check meeting recording", error);
     return;
   }
   if (check !== checks || recording) return;
-  user = who;
-  next = next === true;
-  if (next === enabled) return;
+  if (next) await endUnfinished();
+  if (check !== checks || recording || next === enabled) return;
   enabled = next;
   if (enabled) {
     ({ automatic, local } = await readSettings());
@@ -441,7 +540,7 @@ export async function refreshMeetings() {
     });
   } else {
     stopWatching?.();
-    stopWatching = detectionProblem = meetingNow = undefined;
+    stopWatching = detectionProblem = meetingNow = notes = undefined;
   }
   render();
 }
