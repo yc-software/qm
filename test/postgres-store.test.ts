@@ -165,6 +165,10 @@ test("pg saved spend refreshes changed days and preserves live attribution", { s
     assert.ok((await read()).every((r) => r.origin === "conversation"));
     const partial = { from: base + 124, to: base + day };
     assert.deepEqual((await store.spendReport!(partial)).rows, await store.spendRollup(partial));
+    const unsaved = { from: base, to: base + 3 * day };
+    at = base + 2 * day;
+    await bill();
+    assert.deepEqual((await store.spendReport!(unsaved)).rows, await store.spendRollup(unsaved));
     await store.deleteSession(session.id);
     await store.refreshSpendRollup!();
     assert.deepEqual(await read(), []);
