@@ -48,7 +48,7 @@ test(
   async (t) => {
     const runnerContext = fileURLToPath(new URL("../deploy/render-runner", import.meta.url));
     const runnerImage = docker("build", "--quiet", runnerContext).then((id) => id.trim());
-    runnerImage.catch(() => {}); // awaited in the SQLite subtest, which reports a build failure
+    runnerImage.catch(() => {});
     const image = (await docker("build", "--quiet", "--file", `${minioContext}/Dockerfile`, minioContext)).trim();
     const tools = await run([
       "run",
