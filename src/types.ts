@@ -185,6 +185,7 @@ export interface Session {
   surfaceBinding?: TurnSurfaceOrigin;
   runtime?: TurnRuntime;
   personaId?: string;
+  personaAccount?: string;
   lastActivityAt?: number;
   hasEntries?: boolean;
   working?: boolean;

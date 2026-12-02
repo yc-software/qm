@@ -153,8 +153,9 @@ a channel with another of the deployment's bots, each counts the other's posts a
 deployment's own and leaves a thread reply the other wrote or is @mentioned in to that bot. A
 reply that @mentions an app which is not in the channel gets no answer until the app is added.
 In a thread both apps answer in, the persona's app answers as the persona and the other app
-answers as itself. A conversation adopts the persona only when it begins on the persona's app,
-and another app does not wear a persona adopted that way.
+answers as itself. A conversation adopts the persona only when it begins on the persona's app.
+It records that app, and another app does not wear a persona adopted that way. A persona chosen
+for the conversation any other way is worn on every app.
 A channel's default app, the one that answers when nobody is addressed, is the first of the
 deployment's apps to join the channel or see a message in it. A message never moves it. When
 the default app leaves, the app that sees it leave becomes the default. When nobody is

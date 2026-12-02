@@ -3213,6 +3213,7 @@ CREATE TABLE public.sessions (
     bot_work boolean GENERATED ALWAYS AS (public.session_bot_work(spawn_meta)) STORED NOT NULL,
     ephemeral boolean DEFAULT false NOT NULL,
     fire_and_forget boolean DEFAULT false NOT NULL,
+    persona_account text,
     CONSTRAINT sessions_fork_provenance_pair CHECK (((forked_from_session_id IS NULL) = (fork_boundary_seq IS NULL)))
 )
 WITH (fillfactor='70');
@@ -5482,3 +5483,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0007-r
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0008-persona-slack-app-id-from-bot-token', '5a6e509958684fb854c920b8aae95b2f7dc8b402bee04fb1c2fc7208fd88db86');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0009-trigger-bots-by-id', 'ecc275f9d59c55a78d511bfdca34efeb0398d6aa57d53cb9d450c1a4d0cfe813');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0010-channel-bots-index', 'cb4124e6ddaae703694d10a098a21e614f0f6f0f897ef8244b2d051e58434a22');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0011-session-persona-account', 'e2f9af9d97318a92895aa22fe9b584fb0a7a35c9ed09783ef457f1b204ee8483');

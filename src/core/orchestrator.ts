@@ -1145,10 +1145,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         (persona.routedBy || (input.surface === "slack" && input.personaId === persona.persona.id && thread.adopts));
       const session =
         persona && deps.personas
-          ? await (adoptPersona ? deps.personas.adopt : deps.personas.startOnDefaultModel)(
-              threadSession,
-              persona.persona.id,
-            )
+          ? await (adoptPersona
+              ? deps.personas.adopt(
+                  threadSession,
+                  persona.persona.id,
+                  persona.routedBy ? undefined : input.surfaceOrigin?.author.account,
+                )
+              : deps.personas.startOnDefaultModel(threadSession, persona.persona.id))
           : threadSession;
       screenSession.id = session.id;
       const origin = await originOf(session);

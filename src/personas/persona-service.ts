@@ -4,7 +4,7 @@ import { validProjectIcon } from "../projects/project-store.ts";
 import type { FeatureFlagStore } from "../feature-flags.ts";
 import type { TeamStore } from "../teams/teams.ts";
 import type { Keychain } from "../credentials/keychain.ts";
-import { actsAsScope, isSharedScope, parseScopeId, personaSlackAccount, scopeId, wornPersona } from "../types.ts";
+import { actsAsScope, isSharedScope, parseScopeId, scopeId, wornPersona } from "../types.ts";
 import type { ScopeId, Session, WornPersona } from "../types.ts";
 import { recordErrorInBinding, type ErrorLog } from "../admin/error-log.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
@@ -80,7 +80,7 @@ export interface PersonaService {
     personaId: string | null,
   ): Promise<PersonaResult<(PersonaView & { sessionModelId?: string }) | null>>;
   startOnDefaultModel<S extends Pick<Session, "id" | "runtime">>(session: S, personaId: string): Promise<S>;
-  adopt<S extends Pick<Session, "id" | "runtime">>(session: S, personaId: string): Promise<S>;
+  adopt<S extends Pick<Session, "id" | "runtime">>(session: S, personaId: string, account?: string): Promise<S>;
   pinnedIn(scopes: readonly ScopeId[]): Promise<Map<ScopeId, string>>;
   forTurn(
     personaId: string | undefined,
@@ -200,8 +200,12 @@ export function createPersonaService(deps: {
     return { ...session, runtime: { modelId } };
   }
 
-  async function adopt<S extends Pick<Session, "id" | "runtime">>(session: S, personaId: string): Promise<S> {
-    await deps.sessions.setPersona(session.id, personaId);
+  async function adopt<S extends Pick<Session, "id" | "runtime">>(
+    session: S,
+    personaId: string,
+    account?: string,
+  ): Promise<S> {
+    await deps.sessions.setPersona(session.id, personaId, account);
     return startOnDefaultModel(session, personaId);
   }
 
@@ -436,14 +440,15 @@ export function personaPrompt({ persona, scope, pinned }: PersonaForTurn, shares
 }
 
 export function threadPersona(
-  stored: Pick<Session, "personaId" | "surfaceBinding"> | null | undefined,
+  stored: Pick<Session, "personaId" | "personaAccount" | "surfaceBinding"> | null | undefined,
   arrivedOn: Session["surfaceBinding"],
 ): { kept: string | undefined; adopts: boolean } {
-  const began = stored?.surfaceBinding?.author.account;
-  const elsewhere = Boolean(began && arrivedOn && began !== arrivedOn.author.account);
+  const elsewhere = (app: string | undefined) => Boolean(app && arrivedOn && app !== arrivedOn.author.account);
   const kept = stored?.personaId ?? undefined;
-  const broughtByItsApp = kept !== undefined && began === personaSlackAccount(kept);
-  return { kept: elsewhere && broughtByItsApp ? undefined : kept, adopts: !kept && !elsewhere };
+  return {
+    kept: elsewhere(stored?.personaAccount) ? undefined : kept,
+    adopts: !kept && !elsewhere(stored?.surfaceBinding?.author.account),
+  };
 }
 
 export async function routedPersonaTurn(
