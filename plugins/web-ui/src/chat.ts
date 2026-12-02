@@ -1702,7 +1702,6 @@ export function createChatSurface(
       sessions: sessionsState.list,
       threadRef: chatState.threadRef,
       scopeId: chatState.scopeId,
-      saved: Boolean(chatState.sessionId),
       empty: !messages.length,
       draft: Boolean(ctx.composer.state.draft),
     });

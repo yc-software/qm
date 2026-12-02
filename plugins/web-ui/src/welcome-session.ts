@@ -34,14 +34,13 @@ export function welcomeLayout(view: {
   sessions: readonly CoreSession[];
   threadRef: string | null;
   scopeId: string | null;
-  saved: boolean;
   empty: boolean;
   draft: boolean;
 }): { show: boolean; hideSuggestions: boolean; hideComposer: boolean } {
   const { me, threadRef, empty } = view;
   if (!me) return { show: false, hideSuggestions: false, hideComposer: false };
   const requested = Boolean(threadRef?.startsWith(`web:${me.user}:welcome:`));
-  const first = !view.saved && isWelcomeConversation(view.sessions, me, threadRef, view.scopeId);
+  const first = isWelcomeConversation(view.sessions, me, threadRef, view.scopeId);
   const show = (requested || first) && empty;
   return { show, hideSuggestions: show, hideComposer: show && Boolean(me.welcome) && !view.draft };
 }
