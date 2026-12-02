@@ -38,6 +38,7 @@ type ContextInput = Omit<Parameters<typeof sharingSourcesForTurn>[0], "posture">
   audienceScopeId?: ScopeId;
   external?: boolean;
   audience: Principal[];
+  publishMembers?: Principal[];
   acl: Pick<AclStore, "sharedOfKindForAudience">;
   memoryPolicy: MemoryPolicy;
   useMemory: boolean;
@@ -115,6 +116,7 @@ export async function resolveTurnContext(input: ContextInput) {
     nativeScopes: baseRecallScopes,
     audience: input.audience,
     open: resolution.sharingPosture === "open" && input.personAuthority,
+    scopeReadAudience: input.personAuthority && !input.external ? input.publishMembers : undefined,
     ...(input.notebookOnly ? { notebookOnly: true } : {}),
     config: input.config,
     isCurrentSharedScopeMember: input.isCurrentSharedScopeMember,

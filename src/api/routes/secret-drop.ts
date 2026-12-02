@@ -290,7 +290,8 @@ async function brainDestination(
       .filter((binding) => binding.brain === target.id)
       .map(({ scope }) => {
         if (scope === "personal") return "every member's personal memory";
-        const { ref } = parseScopeId(scope);
+        const { kind, ref } = parseScopeId(scope);
+        if (kind !== "personal") return scope;
         return ref === owner ? "your personal memory" : `${ref}'s personal memory`;
       }),
   };
@@ -317,11 +318,9 @@ async function saveBrainSecret(
     const refusal = brain && brainRefusal(record, brain, owner, standing);
     if (refusal) throw new MemoryRegistryError(403, lostBrainAccess(refusal));
     return setBrainSecret(record, target, secret, {
+      ...registry,
       actor: drop.ownerId,
       now: Date.now(),
-      overlayIds: registry.overlayIds,
-      key: registry.key,
-      ...(registry.secrets ? { secrets: registry.secrets } : {}),
       ...(clientSecretRef ? { clientSecretRef } : {}),
     });
   };

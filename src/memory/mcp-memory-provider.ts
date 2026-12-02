@@ -109,11 +109,17 @@ export function createMcpMemoryProvider(
     write?: McpMemoryOperation;
     forget?: McpMemoryOperation;
     label?: string;
+    scopeRead?: true;
   } & ({ attestActor?: false } | { attestActor: true; url: string }),
 ): MemoryService {
-  const attest = (actorId: string | undefined, scopeId: string, audienceScopeId: string | undefined) => {
+  const attest = (
+    actorId: string | undefined,
+    scopeId: string,
+    audienceScopeId: string | undefined,
+    scoped = false,
+  ) => {
     const person = opts.attestActor ? attestedPerson(actorId, "memory provider") : actorId;
-    if (opts.attestActor && !ownPrivateConversation(actorId, scopeId, audienceScopeId))
+    if (opts.attestActor && !(opts.scopeRead ? scoped : ownPrivateConversation(actorId, scopeId, audienceScopeId)))
       throw new OutsideAudience("memory provider");
     return { person, headers: opts.attestActor && person ? attestedActorHeaders(person) : undefined };
   };
@@ -167,7 +173,8 @@ export function createMcpMemoryProvider(
     deadline: number | undefined,
     signal?: AbortSignal,
   ) => {
-    const { person, headers } = attest(actorId, scopeId, audienceScopeId);
+    const scoped = op.tool === "memory_recall" && typeof args.source_id === "string" && !!args.source_id;
+    const { person, headers } = attest(actorId, scopeId, audienceScopeId, scoped);
     if (person) for (const arg of actorArgs) args[arg] = person;
     const stop = new AbortController();
     const send = () =>
@@ -188,7 +195,12 @@ export function createMcpMemoryProvider(
     const ask = (tool: string, args: Record<string, unknown>, actorArgs: readonly string[]) =>
       call(
         { ...op, tool },
-        { [op.queryArg ?? "query"]: question, ...(op.scopeArg ? { [op.scopeArg]: scopeId } : {}), ...args },
+        {
+          [op.queryArg ?? "query"]: question,
+          ...(op.scopeArg ? { [op.scopeArg]: scopeId } : {}),
+          ...(opts.scopeRead ? { source_id: context?.sourceId } : {}),
+          ...args,
+        },
         actorArgs,
         context?.actorId,
         scopeId,
@@ -210,6 +222,11 @@ export function createMcpMemoryProvider(
       throw facts.reason instanceof OutsideAudience ? new MemoryRecallWithheld(scopeId) : facts.reason;
     if (mcpEnvelope(facts.value).code === "actor_unlinked") return { result: { content: [] }, pages: [] };
     refuseDenied(facts.value, op.tool, { quote: false });
+    if (opts.scopeRead) {
+      const rows = facts.value.structuredContent?.facts;
+      if (!Array.isArray(rows) || !rows.every((row) => row?.arm === "ranked" && row.own_page === false))
+        throw new McpCallError("Scope recall expected only ranked, non-member facts", { code: "malformed_fact" });
+    }
     return {
       result: facts.value,
       pages:
@@ -243,6 +260,7 @@ export function createMcpMemoryProvider(
   return {
     attestActor: opts.attestActor ?? false,
     async recall(scopeId, context) {
+      if (opts.scopeRead && !context?.input?.trim()) throw new MemoryRecallWithheld(scopeId);
       const result = await read(scopeId, context?.query ?? "", context);
       return rows(result, context?.maxChars, "- ");
     },
@@ -282,7 +300,7 @@ export function createMcpMemoryProvider(
 
     read: async (scopeId) => mcpResultText((await read(scopeId, "")).result),
 
-    ...(opts.attestActor
+    ...(opts.attestActor && !opts.scopeRead
       ? {
           brain: { endpoint: factHash(opts.url).slice(0, 16), timeoutMs: opts.read.timeoutMs },
           lookupTools: (scopeId, { actorId, audienceScopeId }, { allowStale }) =>

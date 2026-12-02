@@ -13,6 +13,7 @@ export interface MemoryDisclosure {
   nativeScopes: readonly ScopeId[];
   audience: readonly Principal[];
   open: boolean;
+  scopeReadAudience?: readonly Principal[];
   notebookOnly?: boolean;
   config?: Pick<ScopedConfigStore, "resolveSharingPostureDurable">;
   isCurrentSharedScopeMember?: IsCurrentSharedScopeMember;
@@ -119,17 +120,20 @@ export function disclosedMemory(memory: MemoryService, access: MemoryDisclosure)
   const listed = memory.facts?.bind(memory);
   if (!listed) {
     const narrow = (scope: ScopeId) => memoryDisclosurePolicy(access).narrow(scope);
-    const withheld = async (scope: ScopeId) => {
-      if (!(await narrow(scope))) throw new MemoryRecallWithheld(scope);
+    const withheld = async (scope: ScopeId, sourceId?: string) => {
+      const allowed = sourceId
+        ? memoryDisclosurePolicy({ ...access, audience: access.scopeReadAudience ?? [] }).narrow(scope)
+        : narrow(scope);
+      if (!(await allowed)) throw new MemoryRecallWithheld(scope);
     };
     return {
       ...memory,
       recall: async (scope, context) => {
-        await withheld(scope);
+        await withheld(scope, context?.sourceId);
         return memory.recall(scope, context);
       },
       query: async (scope, query, limit, context) => {
-        await withheld(scope);
+        await withheld(scope, context?.sourceId);
         return memory.query(scope, query, limit, context);
       },
       read: async (scope) => ((await narrow(scope)) ? memory.read(scope) : ""),

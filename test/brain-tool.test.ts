@@ -60,12 +60,18 @@ async function gbrain(t: { after(fn: () => Promise<void>): void }) {
   const calls: Call[] = [];
   const failures = new Map<string, CallToolResult | number>();
   const pages: Row[] = [];
+  const facts = new Map<string, string>();
+  const serverInfo = { name: "gbrain", version: "0.60.704.0" };
   const server = await startMcpTestServer(t, {
     tools: contractListing,
+    serverInfo,
     clients: { qm: "brain-secret" },
     call: async (tool, args, _authorization, actor) => {
       calls.push({ tool, args, ...(actor ? { actor } : {}) });
-      if (tool === "memory_recall") return { content: [] };
+      if (tool === "memory_recall") {
+        const text = facts.get(String(args.source_id ?? "dm"));
+        return gbrainAnswer({ facts: text ? [{ id: "1", text, arm: "ranked", own_page: false }] : [] });
+      }
       const failure = failures.get(String(args.query ?? tool));
       if (typeof failure === "number") await sleep(failure);
       else if (failure) return failure;
@@ -76,7 +82,7 @@ async function gbrain(t: { after(fn: () => Promise<void>): void }) {
       return gbrainAnswer({ tool, args, results: [PRIYA] });
     },
   });
-  return Object.assign(server, { calls, failures, pages });
+  return Object.assign(server, { calls, failures, pages, facts, serverInfo });
 }
 
 async function brainApp(t: { after(fn: () => Promise<void>): void }, config = testConfig()) {
@@ -174,6 +180,53 @@ const MENTION = { text: "Lunch with <@U2>?" };
 const U2 = [{ principalId: "U2", displayName: "Priya Raman", type: "internal" as const }];
 const WIDGET = "acme:default:companies/widget-co — Widget Co";
 const asks = (brain: { calls: Call[] }, tool: string) => brain.calls.filter((call) => call.tool === tool);
+
+test("the same member recalls only the room and company sources in an internal channel turn", async (t) => {
+  const { acme, beta, turn, admin } = await brainApp(t);
+  acme.facts.set("dm", "Private train ticket");
+  beta.facts.set("atlas", "Atlas room milestone");
+  beta.facts.set("company", "Company picnic timetable");
+  await admin("PUT", "/v1/admin/memory-registry/brains/beta", {
+    preset: "gbrain-scope-v5",
+    url: "https://brain.beta.example/mcp",
+    clientId: "qm",
+    clientSecret: "brain-secret",
+    label: "Shared",
+  });
+  for (const [id, scope] of [
+    ["atlas", "channel:C1"],
+    ["company", "org"],
+  ])
+    await admin("PUT", `/v1/admin/memory-registry/bindings/${id}`, { brain: "beta", scope, sourceId: id });
+  assert.match((await turn([]))!.environment!, /Private train ticket/);
+  assert.equal(beta.calls.length, 0);
+  const dmCalls = acme.calls.length;
+  const members = [{ externalId: "U1" }, { externalId: "U2" }];
+  const room = { kind: "channel" as const, channelRef: "C1", audience: members, publishMembers: members };
+  const visible = (await turn([], { conversation: { ...room, threadRef: "internal-room" } }))!.environment!;
+  assert.match(visible, /Atlas room milestone/);
+  assert.match(visible, /Company picnic timetable/);
+  assert.doesNotMatch(visible, /Private train ticket/);
+  assert.deepEqual(beta.calls.map(({ tool, args, actor }) => [tool, args.source_id, actor]).sort(), [
+    ["memory_recall", "atlas", "U1"],
+    ["memory_recall", "company", "U1"],
+  ]);
+  const guest = {
+    ...room,
+    threadRef: "guest-room",
+    publishMembers: [...members, { externalId: "V1", isExternalGuest: true }],
+  };
+  assert.doesNotMatch(
+    (await turn([], { conversation: guest }))!.environment ?? "",
+    /Private train ticket|Atlas room milestone|Company picnic timetable/,
+  );
+  assert.equal(beta.calls.length, 2);
+  assert.equal(acme.calls.length, dmCalls);
+  beta.serverInfo.version = "0.60.703.0";
+  const older = await turn([], { conversation: { ...room, threadRef: "before-scope-contract" } });
+  assert.doesNotMatch(older!.environment ?? "", /Atlas room milestone|Company picnic timetable/);
+  assert.equal(beta.calls.length, 2);
+});
 
 test("the person's own DM gets each brain's read-only tools through the connector bridge, called as them with the arguments as sent and acting_user pinned to them", async (t) => {
   const { acme, turn } = await brainApp(t);

@@ -2,6 +2,7 @@ import { disclosedMemory } from "../../memory/disclosure.ts";
 import type { MemoryService } from "../../memory/memory-service.ts";
 import { parseScopeId, personalScope, type Principal } from "../../types.ts";
 import { carriesPersonAuthority } from "../artifact-share.ts";
+import { internalDeliveryAudience } from "../../auth/self-read-audience.ts";
 import type { ApiCtx } from "./route.ts";
 import { orgScope } from "./shared.ts";
 
@@ -27,6 +28,10 @@ export function memoryForRequest(ctx: ApiCtx, sourcePrincipal?: string): MemoryS
     nativeScopes,
     audience: targetScope === personalScope(id) ? [actor] : (ctx.capability?.members ?? []),
     open: !ctx.capability || carriesPersonAuthority(ctx.capability),
+    scopeReadAudience:
+      ctx.capability && carriesPersonAuthority(ctx.capability) && internalDeliveryAudience(ctx.capability)
+        ? ctx.capability.members
+        : undefined,
     ...(ctx.capability?.memory?.notebookOnly ? { notebookOnly: true } : {}),
     config: ctx.deps.config,
     isCurrentSharedScopeMember: (person, scope) => ctx.app.isCurrentSharedScopeMember(person, scope),
