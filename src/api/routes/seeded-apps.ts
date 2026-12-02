@@ -24,7 +24,7 @@ async function ensureSeededApp(ctx: ApiCtx): Promise<void> {
       app: {
         ...appView(d),
         permission: "write",
-        manage: true,
+        manage: await app.canManageApp(d.id, { actorId: actor.p }),
         webUrl: app.appUrl(d) ?? `/d/${encodeURIComponent(d.name ?? d.id)}/`,
       },
       customized,
