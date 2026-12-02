@@ -1,7 +1,7 @@
 import { before, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { createPostgresMapFactory } from "../src/persistence/durable-map.ts";
+import { createPostgresMap, createPostgresMapFactory } from "../src/persistence/durable-map.ts";
 import { createCronStore } from "../src/cron/cron-store.ts";
 import { createWebhookStore, type WebhookHistory } from "../src/webhooks/webhook-store.ts";
 import { scopeId } from "../src/types.ts";
@@ -179,19 +179,12 @@ test("pg map: a caller mutating an all() result cannot poison the cache", { skip
   assert.equal(again.nested.n, 1);
 });
 
-test("pg map: no-op writes and versioned: false skip durable_map_versions bumps", { skip }, async () => {
+test("pg map: versioned: false skips durable_map_versions bumps", { skip }, async () => {
   const factory = createPostgresMapFactory(URL!);
-  const versioned = factory.map<Widget>("map_widgets");
-  const unversioned = factory.map<Widget>("map_wide_widgets", [], { versioned: false });
-  const vOf = async (tbl: string) =>
-    (await factory.pool.q("SELECT v::text FROM durable_map_versions WHERE tbl = $1", [tbl]))[0]?.v;
-  await versioned.put("nv1", { name: "nv1", tags: [], nested: { n: 1 } });
-  const v1 = await vOf("map_widgets");
-  assert.equal(await versioned.insertIfAbsent("nv1", { name: "dup", tags: [], nested: { n: 2 } }), false);
-  await versioned.update!("nv1", (w) => w);
-  assert.equal(await vOf("map_widgets"), v1);
+  const unversioned = createPostgresMap<Widget>(factory.pool, "map_wide_widgets", [], { versioned: false });
   await unversioned.put("uv1", { name: "uv1", tags: [], nested: { n: 1 } });
-  assert.equal(await vOf("map_wide_widgets"), undefined);
+  const rows = await factory.pool.q("SELECT v FROM durable_map_versions WHERE tbl = $1", ["map_wide_widgets"]);
+  assert.equal(rows.length, 0);
 });
 
 test("pg map: update transforms a row under a lock", { skip }, async () => {

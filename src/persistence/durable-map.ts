@@ -58,11 +58,10 @@ export function createPostgresMap<T>(
   const trackVersion = tenanted && versioned;
   const bumpSql = `INSERT INTO ${VERSIONS_TABLE} (tbl, v) VALUES ('${table}', 1)
      ON CONFLICT (tenant_id, tbl) DO UPDATE SET v = ${VERSIONS_TABLE}.v + 1`;
-  async function withWrite<R>(fn: (client: PoolClient) => Promise<{ value: R; changed: boolean }>): Promise<R> {
+  async function withBump<R>(fn: (client: PoolClient) => Promise<R>): Promise<R> {
     return withPgTransaction(await pg.pool(), async (client) => {
-      const { value, changed } = await fn(client);
-      if (trackVersion && changed) await client.query(bumpSql);
-      return value;
+      if (trackVersion) await client.query(bumpSql);
+      return fn(client);
     });
   }
   const CACHE_MAX_AGE_MS = 15_000;
@@ -142,13 +141,9 @@ export function createPostgresMap<T>(
       return claimRows(pg, `claim_${table}_tenants`);
     },
     async deleteBefore(field, cutoff) {
-      await withWrite(async (client) => {
-        const res = await client.query(`DELETE FROM ${table} WHERE (json->>$2)::double precision < $1`, [
-          cutoff,
-          field,
-        ]);
-        return { value: undefined, changed: (res.rowCount ?? 0) > 0 };
-      });
+      await withBump((client) =>
+        client.query(`DELETE FROM ${table} WHERE (json->>$2)::double precision < $1`, [cutoff, field]),
+      );
     },
     async claimTenantsWhere(field, value) {
       if (!indexedFields.includes(field)) throw new Error(`${table}.${field} is not an indexed field`);
@@ -164,65 +159,60 @@ export function createPostgresMap<T>(
       return (await pg.q(`SELECT json FROM ${table} WHERE id = ANY($1::text[])`, [ids])).map((row) => row.json as T);
     },
     async put(id, value) {
-      await withWrite(async (client) => {
-        await client.query(
+      await withBump((client) =>
+        client.query(
           `INSERT INTO ${table} (id, json) VALUES ($1, $2)
            ON CONFLICT (${key}) DO UPDATE SET json = EXCLUDED.json`,
           [id, jsonbStringify(value)],
-        );
-        return { value: undefined, changed: true };
-      });
+        ),
+      );
     },
     async putIfAbsent(id, value) {
-      return withWrite(async (client) => {
-        const res = await client.query(
+      const res = await withBump((client) =>
+        client.query(
           `INSERT INTO ${table} (id, json) VALUES ($1, $2)
            ON CONFLICT (${key}) DO UPDATE SET json = ${table}.json
-           RETURNING json, (xmax = 0) AS inserted`,
+           RETURNING json`,
           [id, jsonbStringify(value)],
-        );
-        return { value: res.rows[0]!.json as T, changed: res.rows[0]!.inserted === true };
-      });
+        ),
+      );
+      return res.rows[0]!.json as T;
     },
     async insertIfAbsent(id, value) {
-      return withWrite(async (client) => {
-        const inserted = await client.query(
+      const inserted = await withBump((client) =>
+        client.query(
           `INSERT INTO ${table} (id, json) VALUES ($1, $2)
            ON CONFLICT (${key}) DO NOTHING`,
           [id, jsonbStringify(value)],
-        );
-        const ok = (inserted.rowCount ?? 0) > 0;
-        return { value: ok, changed: ok };
-      });
+        ),
+      );
+      return (inserted.rowCount ?? 0) > 0;
     },
     async merge(id, patch) {
       const entries = Object.entries(patch);
       const removeKeys = entries.filter(([, v]) => v === undefined).map(([k]) => k);
       const set = Object.fromEntries(entries.filter(([, v]) => v !== undefined));
-      return withWrite(async (client) => {
-        const res = await client.query(
-          `UPDATE ${table} SET json = (json - $2::text[]) || $3::jsonb WHERE id = $1 RETURNING json`,
-          [id, removeKeys, jsonbStringify(set)],
-        );
-        return { value: res.rows.length ? (res.rows[0]!.json as T) : null, changed: res.rows.length > 0 };
-      });
+      const res = await withBump((client) =>
+        client.query(`UPDATE ${table} SET json = (json - $2::text[]) || $3::jsonb WHERE id = $1 RETURNING json`, [
+          id,
+          removeKeys,
+          jsonbStringify(set),
+        ]),
+      );
+      return res.rows.length ? (res.rows[0]!.json as T) : null;
     },
     async update(id, fn) {
-      return withWrite(async (client) => {
+      return withBump(async (client) => {
         const current = await client.query(`SELECT json FROM ${table} WHERE id = $1 FOR UPDATE`, [id]);
-        if (!current.rows[0]) return { value: null, changed: false };
-        const existing = current.rows[0].json as T;
-        const before = jsonbStringify(existing);
-        const next = fn(existing);
-        const after = jsonbStringify(next);
-        if (after === before) return { value: existing, changed: false };
-        await client.query(`UPDATE ${table} SET json = $2 WHERE id = $1`, [id, after]);
-        return { value: next, changed: true };
+        if (!current.rows[0]) return null;
+        const next = fn(current.rows[0].json as T);
+        await client.query(`UPDATE ${table} SET json = $2 WHERE id = $1`, [id, jsonbStringify(next)]);
+        return next;
       });
     },
     async mutateMany(updates) {
       if (!updates.length) return [];
-      return withWrite(async (client) => {
+      return withBump(async (client) => {
         const rows = await client.query(
           `SELECT id, json FROM ${table} WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE`,
           [updates.map(({ id }) => id)],
@@ -243,49 +233,37 @@ export function createPostgresMap<T>(
             [jsonbStringify([...pending].map(([id, json]) => ({ id, json })))],
           );
         }
-        return { value: results, changed: pending.size > 0 };
+        return results;
       });
     },
     async deleteIf(id, predicate) {
-      return withWrite(async (client) => {
+      return withBump(async (client) => {
         const current = await client.query(`SELECT json FROM ${table} WHERE id = $1 FOR UPDATE`, [id]);
-        if (!current.rows[0] || !predicate(current.rows[0].json as T)) return { value: false, changed: false };
+        if (!current.rows[0] || !predicate(current.rows[0].json as T)) return false;
         await client.query(`DELETE FROM ${table} WHERE id = $1`, [id]);
-        return { value: true, changed: true };
+        return true;
       });
     },
     async delete(id) {
-      await withWrite(async (client) => {
-        const res = await client.query(`DELETE FROM ${table} WHERE id = $1`, [id]);
-        return { value: undefined, changed: (res.rowCount ?? 0) > 0 };
-      });
+      await withBump((client) => client.query(`DELETE FROM ${table} WHERE id = $1`, [id]));
     },
     async take(id) {
-      return withWrite(async (client) => {
-        const res = await client.query(`DELETE FROM ${table} WHERE id = $1 RETURNING json`, [id]);
-        return { value: res.rows.length ? (res.rows[0]!.json as T) : null, changed: res.rows.length > 0 };
-      });
+      const res = await withBump((client) => client.query(`DELETE FROM ${table} WHERE id = $1 RETURNING json`, [id]));
+      return res.rows.length ? (res.rows[0]!.json as T) : null;
     },
   };
 }
 
 export interface PostgresArtifactMaps {
-  map<T>(
-    table: string,
-    indexedFields?: readonly Extract<keyof T, string>[],
-    opts?: { tenanted?: boolean; versioned?: boolean },
-  ): DurableMap<T>;
+  map<T>(table: string, indexedFields?: readonly Extract<keyof T, string>[]): DurableMap<T>;
   pool: PgPool;
 }
 
 export function createPostgresMapFactory(connectionString: string): PostgresArtifactMaps {
   const pg = createPgPool(connectionString);
   return {
-    map: <T>(
-      table: string,
-      indexedFields?: readonly Extract<keyof T, string>[],
-      opts?: { tenanted?: boolean; versioned?: boolean },
-    ): DurableMap<T> => createPostgresMap<T>(pg, table, indexedFields, opts),
+    map: <T>(table: string, indexedFields?: readonly Extract<keyof T, string>[]): DurableMap<T> =>
+      createPostgresMap<T>(pg, table, indexedFields),
     pool: pg,
   };
 }
