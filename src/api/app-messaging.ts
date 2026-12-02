@@ -475,8 +475,8 @@ export function createMessagingMethods(
       await h.syncLinkedProjectRosters();
       return applied;
     },
-    async upsertGroups(groupMembers, syncedAt, groupIds, groupRosterIds) {
-      return deps.directory.replaceGroups(groupMembers, syncedAt, groupIds, groupRosterIds);
+    async upsertGroups(groupMembers, syncedAt, groupIds, groupRosterIds, groupObservedIds) {
+      return deps.directory.replaceGroups(groupMembers, syncedAt, groupIds, groupRosterIds, groupObservedIds);
     },
     registerGroupRoster(groupId, principalIds, observedAt) {
       return deps.directory.upsertGroup(groupId, principalIds, SLACK, observedAt);

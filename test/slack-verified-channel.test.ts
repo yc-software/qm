@@ -54,8 +54,9 @@ function fixture(options: { secondary?: boolean; failWrite?: boolean; throwWrite
           body.partialChannels,
         );
       },
-      registerGroupRoster: async (groupId: string, principalIds: readonly string[]) => {
-        state.groupRosters.push({ groupId, principalIds: [...principalIds] });
+      registerGroupRoster: async (groupId: string, principalIds: readonly string[] | undefined, at: number) => {
+        state.groupRosters.push({ groupId, principalIds: [...(principalIds ?? [])] });
+        return store.upsertGroup(groupId, principalIds, "slack", at);
       },
     } as unknown as SlackCoreClient,
     coreSingleton: !options.secondary,
@@ -140,6 +141,20 @@ test("a group DM records its verified roster as a group, not a channel", async (
   await observe({ name: "room", is_private: true, is_mpim: true });
   assert.equal(state.writes, 0);
   assert.deepEqual(state.groupRosters, [{ groupId: "C_ONE", principalIds: ["U_ONE"] }]);
+});
+
+test("a rejected group observation is not published", async () => {
+  const { store, observe } = fixture();
+  await store.upsertGroup("C_ONE", undefined, "slack", Date.now() + 1000);
+  await assert.rejects(observe({ is_mpim: true }), /not persisted/);
+});
+
+test("a privacy change without a membership observation clears the previous roster", async () => {
+  const { store } = fixture();
+  const room = { channelId: "C_ONE", name: "room", isPrivate: false };
+  await store.replaceChannels([room], [{ channelId: room.channelId, principalId: "U_ONE" }], 100);
+  await store.replaceChannels([{ ...room, isPrivate: true }], undefined, 200);
+  assert.equal(await store.channelMembership(room.channelId, "U_ONE"), false);
 });
 
 test("newer removal rejects an older in-flight live observation", async () => {

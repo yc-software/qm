@@ -82,7 +82,13 @@ function fixture(t: TestContext) {
               )
             : true;
           const groups = body.groupMembers
-            ? await store.replaceGroups(body.groupMembers, body.groupsSyncedAt, body.groupIds, body.groupRosterIds)
+            ? await store.replaceGroups(
+                body.groupMembers,
+                body.groupsSyncedAt,
+                body.groupIds,
+                body.groupRosterIds,
+                body.groupObservedIds,
+              )
             : true;
           pushes.push(body);
           return members && channels && groups;
@@ -254,6 +260,24 @@ test("a targeted group refresh leaves unrelated rosters alone", async (t) => {
   assert.equal(await store.groupMember("G_TWO", "U_ONE"), true);
   assert.equal(await store.channelMember("C_ONE", "U_ONE"), true);
 });
+
+for (const change of ["absent", "unavailable"] as const) {
+  test(`a targeted refresh clears a group whose roster is ${change}`, async (t) => {
+    const { core, store, advance } = fixture(t);
+    const a = core();
+    a.state.groups.push(channel("G_ONE"), channel("G_TWO"));
+    await a.refresh();
+    if (change === "absent") a.state.groups.shift();
+    else {
+      await store.replace([], Date.now() + 1);
+      a.state.failMembers = true;
+    }
+    advance(2);
+    await a.directory.forceDirectorySync(a.client, "G_ONE");
+    assert.deepEqual(await store.rosterPrincipalIds("group", "G_ONE"), []);
+    assert.equal(await store.groupMember("G_TWO", "U_ONE"), true);
+  });
+}
 
 test("a rejected full crawl is retried instead of throttling unpublished rosters", async (t) => {
   const { core, advance, store } = fixture(t);

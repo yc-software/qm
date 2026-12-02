@@ -165,14 +165,16 @@ export function allInternalChannelMembers(
   complete: boolean,
   info: ChannelMeta | undefined,
 ): string[] | undefined {
-  if (!complete) return undefined;
   if (isExternallyShared(info)) return undefined;
-  if (members.some((m) => m.isExternalGuest)) return undefined;
-  return internalChannelMembers(members, true);
+  return directoryChannelMembers(members, complete, info);
 }
 
-export function internalChannelMembers(members: ActorAssertion[], complete: boolean): string[] | undefined {
-  if (!complete) return undefined;
+export function directoryChannelMembers(
+  members: ActorAssertion[],
+  complete: boolean,
+  info: ChannelMeta | undefined,
+): string[] | undefined {
+  if (!complete || (!isExternallyShared(info) && members.some((m) => m.isExternalGuest))) return undefined;
   const ids = new Set<string>();
   for (const m of members) if (m.externalId && !m.isExternalGuest) ids.add(m.externalId);
   return [...ids];
@@ -187,7 +189,7 @@ export async function resolveChannelMembership(opts: {
 }): Promise<{
   audience: ActorAssertion[];
   publishMembers?: ActorAssertion[];
-  sharedChannelMemberIds?: string[];
+  directoryMemberIds?: string[];
   slackIdsByPrincipal?: Map<string, string>;
 }> {
   const { memberIds, actor, info } = opts;
@@ -208,7 +210,7 @@ export async function resolveChannelMembership(opts: {
   return {
     audience,
     ...(publishMembers ? { publishMembers } : {}),
-    ...(isExternallyShared(info) ? { sharedChannelMemberIds: internalChannelMembers(members, complete) } : {}),
+    directoryMemberIds: directoryChannelMembers([actor, ...members], complete, info),
     slackIdsByPrincipal,
   };
 }

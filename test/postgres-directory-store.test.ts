@@ -368,7 +368,7 @@ test("pg directory: workspace URL and app icon survive roster swaps and read bac
 });
 
 test("pg directory: a swap stamped older than the stored snapshot is refused", { skip }, async () => {
-  const store = createPostgresDirectoryStore(URL!);
+  const store = createPostgresDirectoryStore(testDatabaseUrl());
 
   assert.equal(await store.replaceGroups([{ groupId: "G-fresh", principalId: "U-alice" }], 2000), true);
   assert.equal(await store.replaceGroups([], 1000), false, "a stale instance's swap must not clobber a fresh sync");
@@ -509,11 +509,22 @@ test("pg directory: group observations are ordered per room", { skip }, async ()
   assert.equal(await store.groupMember(group, "U-two"), true);
 });
 
+for (const listing of ["protected", "unstamped"] as const) {
+  test(`pg directory: group omissions remain definitive for a ${listing} listing`, { skip }, async () => {
+    const store = createPostgresDirectoryStore(testDatabaseUrl());
+    await store.replaceGroups([{ groupId: "G-old", principalId: "U-one" }], 100);
+    if (listing === "protected") await store.upsertGroup("G-new", ["U-two"], "slack", 300);
+    await store.replaceGroups([], listing === "protected" ? 200 : undefined);
+    if (listing === "unstamped") await store.upsertGroup("G-old", ["U-one"], "slack", 150);
+    assert.equal(await store.groupMembership("G-old", "U-one"), false);
+  });
+}
+
 test(
   "pg directory: an identical push still advances the stamp, so ordering survives content-idempotent pushes",
   { skip },
   async () => {
-    const store = createPostgresDirectoryStore(URL!);
+    const store = createPostgresDirectoryStore(testDatabaseUrl());
     const roster = [{ groupId: "G-idem", principalId: "U-alice" }];
 
     assert.equal(await store.replaceGroups(roster, 12000), true);
