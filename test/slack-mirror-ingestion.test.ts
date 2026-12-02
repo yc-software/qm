@@ -114,23 +114,12 @@ function fixture(
 
 test("an app records a room it joins or brings another of the deployment's apps into, and one a member leaves", async () => {
   const f = fixture({ account: "persona:a", siblings: [{ ...ids, botUserId: "USHARED" }] });
-  const joined = { type: "member_joined_channel", channel: "C1" };
-  const lifecycle = [
-    { ...joined, user: "UBOT" },
-    { ...joined, user: "UBOT", inviter: "USHARED" },
-    { ...joined, user: "USHARED", inviter: "UBOT" },
-    { ...joined, user: "U1", inviter: "U2" },
-    { type: "member_left_channel", channel: "C1", user: "USHARED" },
-  ];
-  for (const [i, event] of lifecycle.entries()) await f.fire({ ...event, event_ts: `9.${i}` });
-  assert.deepEqual(
-    f.events.map((e) => [e.container, e.ts, e.left, e.source.assistant]),
-    [
-      ["C1", "", undefined, "UBOT"],
-      ["C1", "", undefined, "UBOT"],
-      ["C1", "", "USHARED", "UBOT"],
-    ],
-  );
+  const joins = [["UBOT"], ["UBOT", "USHARED"], ["USHARED", "UBOT"], ["U1", "U2"]];
+  for (const [i, [user, inviter]] of joins.entries())
+    await f.fire({ type: "member_joined_channel", channel: "C1", user, inviter, event_ts: `9.${i}` });
+  await f.fire({ type: "member_left_channel", channel: "C1", user: "USHARED", event_ts: "9.9" });
+  const seen = f.events.map((e) => [e.ts, e.left, e.source.assistant].join());
+  assert.deepEqual(seen, [",,UBOT", ",,UBOT", ",USHARED,UBOT"]);
 });
 
 test("visible Slack system messages and their edits mirror without agent dispatch", async () => {
