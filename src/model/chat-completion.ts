@@ -21,7 +21,7 @@ function toolOptions(api: string, choice: unknown, parallel: unknown): Record<st
   const name = object(object(choice)?.function)?.name;
   if (api === "anthropic-messages") {
     const type = choice === "required" ? "any" : (choice ?? "auto");
-    const serial = parallel === false ? true : undefined;
+    const serial = parallel === false && type !== "none" ? true : undefined;
     return { tool_choice: { type: name ? "tool" : type, name, disable_parallel_tool_use: serial } };
   }
   const named = name && api !== "openai-completions" ? { type: "function", name } : choice;

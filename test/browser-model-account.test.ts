@@ -130,6 +130,8 @@ test("browser requests run on the person's own Claude key, as their session does
   assert.match(JSON.stringify(calls[0]?.body.messages), /"media_type":"image\/png"/);
   await post(claims, { ...toolRequest, model: "claude-opus-5" });
   assert.deepEqual(calls.pop()?.body.tool_choice, { type: "any", disable_parallel_tool_use: true });
+  await post(claims, { ...toolRequest, model: "claude-opus-5", tool_choice: "none" });
+  assert.deepEqual(calls.pop()?.body.tool_choice, { type: "none" });
 
   await built.userModelCredentials.delete("U1", "anthropic");
   await built.userModelCredentials.setOAuth("U1", "anthropic", {
