@@ -2,8 +2,6 @@ import type { DurableMap } from "../persistence/durable-map.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { PublishedApp } from "./deploy-store.ts";
 
-// Product decision, not a technical bound: the web sidebar keeps a short, fixed
-// list of pinned apps above the session list. Raise or drop it as that design changes.
 export const APP_PIN_LIMIT = 4;
 
 export interface AppPin {
