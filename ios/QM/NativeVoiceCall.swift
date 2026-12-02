@@ -90,35 +90,38 @@ final class NativeVoiceCall: NSObject, CXProviderDelegate {
   }
 
   nonisolated func provider(_ provider: CXProvider, perform action: CXStartCallAction) {
-    MainActor.assumeIsolated {
-      guard action.callUUID == active else { return action.fail() }
-      provider.reportOutgoingCall(with: action.callUUID, startedConnectingAt: nil)
-      action.fulfill()
-    }
+    let id = action.callUUID
+    guard MainActor.assumeIsolated({ id == active }) else { return action.fail() }
+    provider.reportOutgoingCall(with: id, startedConnectingAt: nil)
+    action.fulfill()
   }
 
   nonisolated func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
+    let id = action.callUUID
     MainActor.assumeIsolated {
-      if action.callUUID == active {
-        active = nil
-        onEnd()
-      }
-      action.fulfill()
+      guard id == active else { return }
+      active = nil
+      onEnd()
     }
+    action.fulfill()
   }
 
   nonisolated func provider(_ provider: CXProvider, perform action: CXSetMutedCallAction) {
+    let id = action.callUUID
+    let muted = action.isMuted
     MainActor.assumeIsolated {
-      if action.callUUID == active { onMute(action.isMuted) }
-      action.fulfill()
+      if id == active { onMute(muted) }
     }
+    action.fulfill()
   }
 
   nonisolated func provider(_ provider: CXProvider, perform action: CXSetHeldCallAction) {
+    let id = action.callUUID
+    let held = action.isOnHold
     MainActor.assumeIsolated {
-      if action.callUUID == active { onHold(action.isOnHold) }
-      action.fulfill()
+      if id == active { onHold(held) }
     }
+    action.fulfill()
   }
 
   nonisolated func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
