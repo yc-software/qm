@@ -56,9 +56,9 @@ test("a pinned app you manage has a chat that opens over it, edits it, and stays
       if (path === "/me") return me(["pinned_apps"]);
       if (path.startsWith("/api/runtime-config")) return Response.json(runtimeConfig);
       if (path === "/api/app-pins")
-        return Response.json({ limit: 2, pins: [pin("app-1", "demo"), pin("app-2", "notes")] });
+        return Response.json({ limit: 2, pins: [pin("app-1", "demo"), { ...pin("app-2", "notes"), manage: true }] });
       if (path === "/api/apps/app-1") return Response.json({ app: app("app-1", "demo", "write", reloads) });
-      if (path === "/api/apps/app-2") return Response.json({ app: app("app-2", "notes", "write") });
+      if (path === "/api/apps/app-2") return Response.json({ app: app("app-2", "notes", "read") });
       if (path.includes("/api/runs/active"))
         return Response.json(
           path.includes(encodeURIComponent(session.threadRef)) ? { runId: "r1", run: run(), queued: [] } : {},
@@ -105,7 +105,7 @@ test("a pinned app you manage has a chat that opens over it, edits it, and stays
     await until(() => panel().hidden === false);
     document.querySelector<HTMLAnchorElement>('.navrow[data-pin="app-2"]')!.click();
     await until(() => frame()?.src.startsWith("https://notes.") === true);
-    assert.equal(panel().hidden, true, "another app's chat starts collapsed");
+    assert.equal(panel().hidden, true, "another app's chat, here one only an admin manages, starts collapsed");
 
     document.querySelector<HTMLAnchorElement>('.navrow[data-pin="app-1"]')!.click();
     await until(() => frame()?.src.startsWith("https://demo.") === true);
@@ -141,27 +141,6 @@ test("an app you can only view, or one opened without pinned apps, has no chat, 
     } finally {
       await h.close();
     }
-  }
-});
-
-test("a pinned app shared read-only that you can still manage, as an org admin can, has its chat", async () => {
-  const h = await harness({
-    path: "/app/app-1",
-    api: (path) => {
-      if (path === "/me") return me(["pinned_apps"]);
-      if (path === "/api/app-pins")
-        return Response.json({ limit: 2, pins: [{ ...pin("app-1", "demo"), manage: true }] });
-      if (path === "/api/apps/app-1") return Response.json({ app: app("app-1", "demo", "read") });
-      return undefined;
-    },
-  });
-  try {
-    h.releaseSessions();
-    await h.boot();
-    await until(() => Boolean(frame()));
-    assert.ok(document.querySelector("qm-app-chat"));
-  } finally {
-    await h.close();
   }
 });
 
