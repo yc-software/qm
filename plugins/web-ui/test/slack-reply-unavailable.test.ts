@@ -35,7 +35,7 @@ test("unavailable Slack linking shows one explanation and recovers when configur
     const reply = document.querySelector("qm-slack-reply")!;
     assert.equal(reply.querySelector("qm-slack-account"), null);
     assert.equal(reply.querySelectorAll("[role=alert]").length, 1);
-    assert.match(reply.textContent!, /Slack linking isn’t configured/);
+    assert.match(reply.textContent!, /Slack linking isn’t set up for this workspace yet/);
     configured = true;
     (reply.querySelector("button") as HTMLButtonElement).click();
     await until(() => !!reply.querySelector(".welcome-slack"));

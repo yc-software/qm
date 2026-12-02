@@ -20,6 +20,14 @@ import { createExactSecretValueMasker } from "../../security/secret-masking.ts";
 import { errMessage, httpFailure, reportFailure, reportFailureAs, swallow } from "../../util/errors.ts";
 import { activePrincipal, audit, requirePersonAuthority } from "./shared.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
+import {
+  nativeCatalog,
+  nativeConnectors,
+  nativelyConnected,
+  sendAppConnectionsUnavailable,
+  sendConnectNatively,
+  type NativeConnector,
+} from "./composio-native.ts";
 import { connectorApps, isToolkitId, withConnectorApps, type ConnectorApp } from "../../mcp/connector-apps.ts";
 
 export const ACCOUNT_ID = /^ca_[a-zA-Z0-9_-]+$/;
@@ -35,10 +43,10 @@ export function composioUserIds(principal: string): string[] {
   return [...new Set(personIds(principal).map((id) => composioUserId(externalOrgId(), id)))];
 }
 
-export function composioUnavailable(ctx: ApiCtx, status: number): void {
-  sendJson(ctx.res, status, {
+function ambiguousCompanyKeys(ctx: ApiCtx): void {
+  sendJson(ctx.res, 409, {
     error: "composio_unavailable",
-    message: "App connections aren’t available for your account yet. Ask your administrator to enable them.",
+    message: "More than one Composio API key is available here. Ask an admin to keep just one.",
   });
 }
 
@@ -121,13 +129,17 @@ export async function credential(
   );
 
   if (!records.length && optional) return { key: null, principal };
-  if (records.length !== 1) {
-    composioUnavailable(ctx, records.length ? 409 : 403);
+  if (records.length > 1) {
+    ambiguousCompanyKeys(ctx);
+    return null;
+  }
+  if (!records.length) {
+    await sendAppConnectionsUnavailable(ctx, principal);
     return null;
   }
   const record = await ctx.deps.serviceCreds.getServiceCredentialSecret(org, records[0]!.slug);
   if (!record?.enabled || record.delivery !== "env" || record.envKey !== COMPOSIO_ENV_KEY || !record.secret) {
-    sendJson(ctx.res, 403, { error: "composio_unavailable" });
+    await sendAppConnectionsUnavailable(ctx, principal);
     return null;
   }
   return { key: record.secret, principal };
@@ -219,12 +231,27 @@ function nullIfNotFound(key: string, lookup: string): (error: unknown) => null {
 async function catalog(ctx: ApiCtx): Promise<void> {
   const access = await credential(ctx, true);
   if (!access) return;
-  const apps = await externalApps(ctx);
-  if (!access.key && !apps.length) return composioUnavailable(ctx, 403);
-  const cursor = ctx.url.searchParams.get("cursor") ?? "";
-  if (cursor.length > 2048) return sendJson(ctx.res, 400, { error: "bad_cursor" });
   const only = ctx.url.searchParams.get("toolkit");
   if (only !== null && !isToolkitId(only)) return sendJson(ctx.res, 400, { error: "bad_toolkit" });
+  const native = access.key ? [] : await nativeCatalog(ctx, only);
+  const apps = [
+    ...(await externalApps(ctx)),
+    ...native.flatMap(({ toolkit, provider, name, connectUrl }) =>
+      connectUrl ? [{ toolkit, name, connectUrl, connector: provider }] : [],
+    ),
+  ];
+  if (!access.key && !apps.length) {
+    if (only && native[0])
+      return sendConnectNatively(
+        ctx,
+        native[0],
+        "not_connected",
+        await nativelyConnected(ctx, native[0].provider, access.principal),
+      );
+    return sendAppConnectionsUnavailable(ctx, access.principal);
+  }
+  const cursor = ctx.url.searchParams.get("cursor") ?? "";
+  if (cursor.length > 2048) return sendJson(ctx.res, 400, { error: "bad_cursor" });
   const query = new URLSearchParams({ sort_by: "usage", limit: "1000" });
   if (cursor) query.set("cursor", cursor);
   try {
@@ -342,7 +369,9 @@ async function connections(ctx: ApiCtx): Promise<void> {
   const access = await credential(ctx, true);
   if (!access) return;
   const servers = await ctx.deps.mcpServers.list();
-  if (!access.key && !connectorApps(servers).length) return composioUnavailable(ctx, 403);
+  const native = access.key ? [] : await nativeConnectors(ctx);
+  if (!access.key && !connectorApps(servers).length && !native.length)
+    return sendAppConnectionsUnavailable(ctx, access.principal);
   const cursor = ctx.url.searchParams.get("cursor") ?? "";
   if (cursor.length > 2048) return sendJson(ctx.res, 400, { error: "bad_cursor" });
   const userIds = composioUserIds(access.principal);
@@ -392,6 +421,7 @@ async function connections(ctx: ApiCtx): Promise<void> {
       ...external
         .filter((app) => app.connected)
         .map((app) => ({ id: "", toolkit: app.toolkit, connector: app.connector, missingScopes: [] })),
+      ...(cursor ? [] : await nativeConnections(ctx, native, access.principal)),
     ];
     ctx.res.setHeader("Cache-Control", "no-store");
     return sendJson(ctx.res, 200, {
@@ -404,6 +434,13 @@ async function connections(ctx: ApiCtx): Promise<void> {
       message: "Could not check connected apps. Please try again.",
     });
   }
+}
+
+async function nativeConnections(ctx: ApiCtx, native: NativeConnector[], principal: string) {
+  const connected = await Promise.all(native.map((app) => nativelyConnected(ctx, app.provider, principal)));
+  return native
+    .filter((_, index) => connected[index])
+    .map((app) => ({ id: "", toolkit: app.toolkit, connector: app.provider, missingScopes: [] }));
 }
 
 async function disconnect(ctx: ApiCtx): Promise<void> {

@@ -29,7 +29,7 @@ const HANDLER_REFUSALS: Record<string, unknown> = {
       path,
       {
         error: "composio_unavailable",
-        message: "App connections aren’t available for your account yet. Ask your administrator to enable them.",
+        message: "App connections aren’t set up for this workspace yet. Ask an admin to add a Composio API key.",
       },
     ]),
   ),

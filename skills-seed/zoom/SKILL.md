@@ -28,7 +28,9 @@ Zoom reaches you one of two ways; the requests are the same either way.
   ```
 
   The reply is the provider's own status and body; the composio skill's "Raw requests"
-  section covers `409` answers, choosing an account, and file bodies.
+  section covers `409` answers, choosing an account, and file bodies. A `409 not_connected`
+  with a `connectUrl` means the org connects Zoom through its own connector: send them that
+  link (the Connectors page) rather than an app connection.
 
 Never ask the user for a token, log it, or use another principal's credential.
 

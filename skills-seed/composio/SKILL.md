@@ -25,7 +25,7 @@ Those skills call `POST /v1/composio/proxy`, which forwards one raw request to t
 
 - Body: `{"method","url","query"?,"headers"?,"body"?|"bodyBase64"?,"accountId"?}` — the same method, URL, query, headers and JSON body as a direct call, without Authorization.
 - The reply is the provider's own status and body; read it exactly as the direct call's.
-- `409 not_connected` names the app to connect: offer the connect option above. `409 choose_account` lists matching connections: ask which, then pass `accountId`.
+- `409 not_connected` names the app to connect: offer the connect option above. When it also carries `connectUrl`, the app connects through the org's own connector instead: give that link, never an app-connection link. `409 choose_account` lists matching connections: ask which, then pass `accountId`.
 - File downloads come back as raw bytes (`curl -o file`). For a non-JSON upload, send `bodyBase64` with a `content-type` header. One request carries about 3 MB of file data; send larger files with the provider's chunked or resumable upload.
 - `502 composio_proxy_failed` gives `cause`, `providerStatus` and `providerDetail` (the provider's own error); don't automatically retry a write.
 
