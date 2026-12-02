@@ -461,12 +461,15 @@ function withItems<T extends { items: Item[] }>(page: T): T {
 
 const resolvedCredentialApprovals = new Set<string>();
 
-const decidedDuringRunApprovals = new Set<string>();
+const decidedApprovals = new Map<string, string>();
+
+function forgetDecided(runId: string): void {
+  for (const [requestId, run] of decidedApprovals) if (run === runId) decidedApprovals.delete(requestId);
+}
 
 export function unresolvedApprovals(approvals: PendingApproval[]): PendingApproval[] {
   const pending = approvals.filter(
-    (approval) =>
-      !resolvedCredentialApprovals.has(approval.requestId) && !decidedDuringRunApprovals.has(approval.requestId),
+    (approval) => !resolvedCredentialApprovals.has(approval.requestId) && !decidedApprovals.has(approval.requestId),
   );
   return pending.length === approvals.length ? approvals : pending;
 }
@@ -1223,7 +1226,7 @@ export async function resolveApproval(decision: ApprovalDecision): Promise<Appro
     resolvedCredentialApprovals.add(decision.requestId);
     return { status: "settled" };
   }
-  const submit = await api<{ status?: string; runId?: string; steered?: boolean }>(
+  const submit = await api<{ status?: string; runId?: string }>(
     `/api/approvals/${encodeURIComponent(decision.requestId)}`,
     {
       method: "POST",
@@ -1236,7 +1239,7 @@ export async function resolveApproval(decision: ApprovalDecision): Promise<Appro
   if (!submit) return { status: "gone" };
   if (!submit.runId && submit.status === "queued") return { status: "queued" };
   if (!submit.runId) throw new Error("Could not continue after the approval.");
-  if (submit.steered) decidedDuringRunApprovals.add(decision.requestId);
+  decidedApprovals.set(decision.requestId, submit.runId);
   return { status: "resumed", runId: submit.runId };
 }
 
@@ -1496,7 +1499,8 @@ async function resumeDrive(
     }
     const initialRun = located.run;
     (partial as AssistantWork).streamingBaseline = baseline(initialRun);
-    if (initialRun && applyRun(stream, partial, st, initialRun, notify) === "terminal") return;
+    if (initialRun && applyRun(stream, partial, st, initialRun, notify) === "terminal")
+      return forgetDecided(located.runId);
     await followRun(stream, partial, located.runId, signal, notify, st, slot, gen);
   } catch (e) {
     work.status = "failed";
@@ -1536,6 +1540,7 @@ async function followRun(
     return await pollRun(stream, partial, runId, st, signal, notify);
   } finally {
     if (slot?.runId === runId) slot.runId = null;
+    forgetDecided(runId);
   }
 }
 

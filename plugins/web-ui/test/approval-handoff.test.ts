@@ -326,13 +326,15 @@ test("approval handoff unlocks queue and steer without losing pending decisions"
 
     await t.test("settling a previous run cannot clear a repeated approval's submission", async () => {
       submitted = false;
-      pending = [approval];
+      pending = [{ ...approval, blocksInput: false, executesOnApprove: true }];
+      items.push(item("AgentMessage", { seq: 2, turnId: "r0", text: "asking first" }));
       decision = deferred<Response>();
       continuation = deferredRun();
       mount();
       click("Approve");
       decision.resolve(Response.json({ runId: "r1" }));
       await until(() => chat.state.agent!.state.isStreaming && chat.hasLiveRun());
+      assert.equal(host.querySelector(".ac-card"), null, "the call just approved is not drawn again while it runs");
       refreshGate = deferred<void>();
       continuation.resolve(
         Response.json({ status: "done", result: { status: "pending_approval", pendingApprovals: pending } }),
