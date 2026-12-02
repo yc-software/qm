@@ -29,6 +29,14 @@ test("a fire-and-forget web session keeps its brief on later turns and sends its
   assert.ok(first.reply?.includes(link), "the brief links the conversation to message the person about");
   assert.ok((await turn(fired, "!sysprompt", true)).reply?.includes(link), "a later turn is still briefed");
   assert.equal(await archived(first.sessionId!), true);
+  const handedOff = `web:${user}:handed-off`;
+  const ongoing = (await turn(handedOff, "hello")).sessionId!;
+  assert.equal(await archived(ongoing), false);
+  assert.ok(
+    (await turn(handedOff, "!sysprompt", true)).reply?.includes(`https://qm.example.com/s/${ongoing}`),
+    "a handed-off chat is briefed from then on",
+  );
+  assert.equal(await archived(ongoing), true, "handing off a chat that has messages archives it too");
   await built.app.upsertDirectory([{ principalId: user, displayName: "Ada", type: "internal" }]);
   const reach = { senderId: user, senderScope: scopeId("personal", user), recipient: "Ada", text: "need a login" };
   await built.app.reachNow({ ...reach, sessionId: first.sessionId! });
@@ -40,8 +48,11 @@ test("a fire-and-forget web session keeps its brief on later turns and sends its
   assert.ok(!(await turn(plain, "!sysprompt")).reply?.includes("## Fire-and-forget session"));
   const listed = await built.sessions.listByParticipant(user);
   assert.deepEqual(
-    listed.filter((s) => s.fireAndForget).map((s) => s.threadRef),
-    [fired],
+    listed
+      .filter((s) => s.fireAndForget)
+      .map((s) => s.threadRef)
+      .sort(),
+    [fired, handedOff].sort(),
   );
 
   const homeCards = async () =>

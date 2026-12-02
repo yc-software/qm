@@ -65,7 +65,7 @@ import {
 } from "./model-options";
 import { modelSupportsFastMode } from "./pi-models";
 import type { ComposerSurface, ConvCtx, SteeringRun } from "./conv-types";
-import { bumpSessionActivity, dropPendingSession, renderList } from "./sessions";
+import { archiveSessionById, bumpSessionActivity, dropPendingSession, renderList } from "./sessions";
 import { appState, can, freshThreadRef } from "./shell-state";
 import { base64ToBytes, base64ToText, bytesToBase64, insertIntoDraft, pasteChipLabel } from "./paste-text";
 import { dataUrl, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
@@ -132,6 +132,8 @@ export function rememberThreadPick(threadRef: string, value: ModelOptionValue): 
   threadModelPicks = merged;
   persistPreference(THREAD_PICKS_STORAGE_KEY, JSON.stringify([...merged]));
 }
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function forgetThreadPick(threadRef: string): void {
   threadModelPicks = loadThreadPicks();
@@ -247,14 +249,27 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     return !options.prepareSubmit && ctx.chat.state.sessionId === null && !ctx.chat.state.agent?.state.messages.length;
   }
 
+  function isOwnIdleSession(): boolean {
+    const { sessionId, threadRef, agent } = ctx.chat.state;
+    const own = `web:${appState.me?.user ?? ""}:`;
+    return (
+      !options.prepareSubmit &&
+      sessionId !== null &&
+      !!threadRef?.startsWith(own) &&
+      UUID.test(threadRef.slice(own.length)) &&
+      !agent?.state.isStreaming &&
+      !ctx.chat.hasLiveRun() &&
+      !ctx.chat.state.forkSession?.sideChat
+    );
+  }
+
   function canFireAndForget(): boolean {
     return (
       can("fire_and_forget") &&
-      isUnsentNewChat() &&
+      (isUnsentNewChat() ? !ctx.chat.state.forkSession : isOwnIdleSession()) &&
       !options.slack &&
       !ctx.inbox &&
       !ctx.chat.state.ephemeral &&
-      !ctx.chat.state.forkSession &&
       (ctx.chat.state.scopeId ?? "personal:").startsWith("personal:") &&
       !appEditSlug(ctx.chat.state.threadRef, appState.me?.user)
     );
@@ -1810,18 +1825,23 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   async function fireAway(agent: Agent, draft: string): Promise<void> {
     const sendButton = (): HTMLElement | null => ctx.chat.state.host?.querySelector<HTMLElement>(".send-btn") ?? null;
+    const existing = isUnsentNewChat() ? null : ctx.chat.state.sessionId;
+    const threadRef = existing ? ctx.chat.state.threadRef! : freshThreadRef();
     const chip = sentFrom(sendButton());
     clearComposerDom(agent);
     await nextPaint();
+    let sent = false;
     await sendStaged(agent, draft, async (attachments) => {
       try {
-        await fireTurn(freshThreadRef(), draft, { ...submission(), attachments });
+        await fireTurn(threadRef, draft, { ...submission(), attachments });
+        sent = true;
       } catch (error) {
         chip?.remove();
         throw error;
       }
     });
-    ctx.chat.drawActiveChat(agent);
+    if (sent && existing) archiveSessionById(existing);
+    else ctx.chat.drawActiveChat(agent);
   }
 
   function beginSend(): string | null {
