@@ -83,6 +83,10 @@
 )
 
 (allow file-read*)
+(allow mach-lookup
+  (global-name "com.apple.sysmond")
+  (global-name "com.apple.metadata.mds")
+  (global-name "com.apple.metadata.mds.legacy"))
 (allow ipc-posix-shm-read* (ipc-posix-name-prefix "apple.cfprefs."))
 (allow mach-lookup
   (global-name "com.apple.cfprefsd.daemon")
