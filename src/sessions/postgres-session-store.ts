@@ -70,9 +70,15 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
           await q("UPDATE sessions SET channel_name = $2 WHERE id = $1", [s.id, channelName]);
           s.channelName = channelName;
         }
-        if (surface && !s.surface) {
-          await q("UPDATE sessions SET surface = $2 WHERE id = $1", [s.id, surface]);
-          s.surface = surface;
+        const healSurface = !!surface && !s.surface;
+        const healFire = facts?.fireAndForget === true && !s.fireAndForget;
+        if (healSurface || healFire) {
+          await q(
+            "UPDATE sessions SET surface = COALESCE(surface, $2), fire_and_forget = fire_and_forget OR $3 WHERE id = $1",
+            [s.id, surface ?? null, healFire],
+          );
+          if (healSurface) s.surface = surface;
+          if (healFire) s.fireAndForget = true;
         }
         if (facts?.surfaceBinding && !s.surfaceBinding) {
           await q("UPDATE sessions SET slack_binding = $2::jsonb WHERE id = $1 AND slack_binding IS NULL", [
