@@ -4,7 +4,6 @@ import { configuredConnectorProviders, providerTokenStatuses } from "../../crede
 import { isUsableComposioKey } from "../../credentials/keychain.ts";
 import { orgId } from "../../config.ts";
 import { scopeId } from "../../types.ts";
-import { swallowAs } from "../../util/errors.ts";
 import { sendJson } from "../http.ts";
 import { isOrgAdmin } from "./shared.ts";
 import type { ApiCtx } from "./route.ts";
@@ -17,7 +16,6 @@ export interface NativeConnector {
 }
 
 function providerFor(toolkit: string): string | undefined {
-  if (toolkit === "slack") return undefined;
   if (Object.hasOwn(PROVIDERS, toolkit)) return toolkit;
   const hosts = (APP_CONNECTION_ROUTES[toolkit] ?? []).map(([host]) => host);
   return Object.keys(PROVIDERS).find((name) => PROVIDERS[name]!.hosts.some((host) => hosts.includes(host)));
@@ -57,9 +55,7 @@ export async function nativeCatalog(ctx: ApiCtx, only: string | null): Promise<N
 }
 
 export async function nativelyConnected(ctx: ApiCtx, provider: string, principal: string): Promise<boolean> {
-  const statuses = await providerTokenStatuses(ctx.deps.connectorTokens, principal).catch(
-    swallowAs("composio: native connector status", []),
-  );
+  const statuses = await providerTokenStatuses(ctx.deps.connectorTokens, principal);
   return !!statuses.find((status) => status.name === provider)?.hosts.some((h) => h.connected && !h.needsReconnect);
 }
 
@@ -91,10 +87,7 @@ function unavailableMessage(admin: boolean, saved: boolean): string {
 }
 
 export async function sendAppConnectionsUnavailable(ctx: ApiCtx, principal: string): Promise<void> {
-  const [admin, saved] = await Promise.all([
-    isOrgAdmin(ctx, principal).catch(swallowAs("composio: admin standing", false)),
-    companyKeySaved(ctx).catch(swallowAs("composio: company key lookup", false)),
-  ]);
+  const [admin, saved] = await Promise.all([isOrgAdmin(ctx, principal), companyKeySaved(ctx)]);
   sendJson(ctx.res, 403, { error: "composio_unavailable", message: unavailableMessage(admin, saved) });
 }
 

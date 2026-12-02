@@ -51,6 +51,7 @@ function fixture() {
     config: { resolveSharingPostureDurable: async () => undefined } as unknown as ServerDeps["config"],
     composioReturns: testMap(),
     portalUrl: "https://qm.example",
+    admin: { listGrants: async () => [] } as unknown as ServerDeps["admin"],
     auditLog: {
       record: (_t: unknown, e: { action: string; resource?: string }) => audits.push(e),
     } as unknown as ServerDeps["auditLog"],
@@ -1664,7 +1665,7 @@ test("more than one company Composio key is reported apart from a missing key", 
     [
       409,
       {
-        error: "composio_unavailable",
+        error: "ambiguous_credential",
         message: "More than one Composio API key is available here. Ask an admin to keep just one.",
       },
     ],

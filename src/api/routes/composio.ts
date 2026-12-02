@@ -45,7 +45,7 @@ export function composioUserIds(principal: string): string[] {
 
 function ambiguousCompanyKeys(ctx: ApiCtx): void {
   sendJson(ctx.res, 409, {
-    error: "composio_unavailable",
+    error: "ambiguous_credential",
     message: "More than one Composio API key is available here. Ask an admin to keep just one.",
   });
 }
