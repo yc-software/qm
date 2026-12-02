@@ -13,7 +13,7 @@ import { appChat, appChatButton, toggleAppChat } from "./app-chat";
 import { appGlyph, findPin, onPinsChange, pinnedAppsEnabled, pinsState, refreshPins, unpinApp } from "./app-pins";
 import { openProjectIconPicker } from "./project-icon";
 
-type FramedApp = AppView & { webUrl?: string; permission?: "read" | "write" };
+type FramedApp = AppView & { webUrl?: string; permission?: "read" | "write"; manage?: boolean };
 
 const page = {
   target: "calendar",
@@ -179,18 +179,13 @@ function confirmUpdate(): void {
     void load(true);
 }
 
-const owns = (app: FramedApp | null): boolean => {
-  if (!app) return false;
-  if (app.permission === "write") return true;
-  const pin = findPin(page.target);
-  return pin?.appId === app.id && pin.manage;
-};
-const edits = (app: FramedApp | null): boolean => owns(app) && pinnedAppsEnabled();
+const owns = (app: FramedApp | null): boolean => app?.permission === "write";
+const edits = (app: FramedApp | null): boolean => app?.manage === true && pinnedAppsEnabled();
 
 function follow(saved: FramedApp | undefined): void {
   if (!saved || page.app?.id !== saved.id) return;
-  const { permission, webUrl } = page.app;
-  page.app = { ...(permission ? { permission } : {}), ...(webUrl ? { webUrl } : {}), ...saved };
+  const { permission, manage, webUrl } = page.app;
+  page.app = { ...(permission ? { permission } : {}), manage, ...(webUrl ? { webUrl } : {}), ...saved };
   page.title = appTitle(page.app);
 }
 
@@ -311,17 +306,17 @@ function headTpl(app: FramedApp | null, framed: boolean, chats: boolean): Templa
       ${
         app && owns(app)
           ? html`${action("Versions", icon(History, 15), () => manageApp(app))}
-            ${page.customized && !page.resetting ? action("Reset", icon(RotateCcw, 15), confirmReset) : nothing}
-            ${
-              chats
-                ? appChatButton({
-                    cls: "icon-btn subtle compact",
-                    open: chat.open,
-                    working: chat.working,
-                    press: () => toggleAppChat(host!),
-                  })
-                : nothing
-            }`
+            ${page.customized && !page.resetting ? action("Reset", icon(RotateCcw, 15), confirmReset) : nothing}`
+          : nothing
+      }
+      ${
+        chats
+          ? appChatButton({
+              cls: "icon-btn subtle compact",
+              open: chat.open,
+              working: chat.working,
+              press: () => toggleAppChat(host!),
+            })
           : nothing
       }
       ${pinned ? action("Unpin", icon(PinOff, 15), () => void unpinCurrent()) : nothing}

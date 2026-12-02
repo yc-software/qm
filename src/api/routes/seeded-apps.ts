@@ -21,7 +21,12 @@ async function ensureSeededApp(ctx: ApiCtx): Promise<void> {
     });
     if (held()) return;
     return sendJson(res, 200, {
-      app: { ...appView(d), permission: "write", webUrl: app.appUrl(d) ?? `/d/${encodeURIComponent(d.name ?? d.id)}/` },
+      app: {
+        ...appView(d),
+        permission: "write",
+        manage: true,
+        webUrl: app.appUrl(d) ?? `/d/${encodeURIComponent(d.name ?? d.id)}/`,
+      },
       customized,
       updateAvailable,
     });
