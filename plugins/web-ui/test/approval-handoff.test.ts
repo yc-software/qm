@@ -317,6 +317,20 @@ test("approval handoff unlocks queue and steer without losing pending decisions"
       await until(() => chat.state.resolvingApprovals.size === 0);
       assert.deepEqual(requests.find((r) => r.path === "/api/approvals/b1")?.body, { approved: true, scope: "once" });
     });
+    await t.test("approving a whole card sends one decision that names every call on it", async () => {
+      const call = { ...approval, sessionId: "s1", executesOnApprove: true };
+      pending = ["c1", "c2", "c3"].map((requestId) => ({ ...call, requestId }));
+      decision = deferred<Response>();
+      mount();
+      await until(() => host.querySelectorAll(".ac-item").length === 3);
+      (host.querySelector<HTMLButtonElement>(".ac-confirm, .ac-approve") as HTMLButtonElement).click();
+      decision.resolve(Response.json({ error: "unavailable" }, { status: 503 }));
+      await until(() => chat.state.resolvingApprovals.size === 0);
+      assert.deepEqual(
+        requests.filter((r) => /approvals\/c\d$/.test(r.path)),
+        [{ path: "/api/approvals/c1", body: { approved: true, scope: "once", also: ["c2", "c3"] } }],
+      );
+    });
     await t.test("a failed continuation does not leave the composer locked", async () => {
       submitted = false;
       pending = [approval];

@@ -105,7 +105,7 @@ import {
   forkSession,
   cancelSessionGoal,
   resumeSessionGoal,
-  hideDecidedApproval,
+  hideDecidedApprovals,
   inheritedRefreshItems,
   inheritedTranscript,
   loadInheritedTranscript,
@@ -926,13 +926,14 @@ export function createChatSurface(
       return;
     }
     if (chatState.resolvingApprovals.size > 0) return;
-    chatState.resolvingApprovals.add(decision.requestId);
+    const ids = [decision.requestId, ...(decision.also ?? [])];
+    for (const id of ids) chatState.resolvingApprovals.add(id);
     approvalsEpoch++;
     let resolving = true;
     const releaseSubmission = (): void => {
       if (!resolving) return;
       resolving = false;
-      if (agent === chatState.agent) chatState.resolvingApprovals.delete(decision.requestId);
+      if (agent === chatState.agent) for (const id of ids) chatState.resolvingApprovals.delete(id);
     };
     ctx.composer.state.error = "";
     drawActiveChat(agent);
@@ -940,7 +941,7 @@ export function createChatSurface(
     try {
       const threadRef = chatState.threadRef;
       const submitted = await resolveApproval(decision);
-      if (submitted.status === "resumed") unhide = hideDecidedApproval(decision.requestId);
+      if (submitted.status === "resumed") unhide = hideDecidedApprovals(ids);
       drawActiveChat(agent);
       if (submitted.status === "gone" && agent === chatState.agent) ctx.composer.state.error = APPROVAL_GONE_MESSAGE;
       if (submitted.status === "resumed" && chatState.normalStreamFn && chatState.onWork)
@@ -2952,7 +2953,9 @@ export function createChatSurface(
       .then(() => {
         subagentUi.approvals.set(
           childId,
-          (subagentUi.approvals.get(childId) ?? []).filter((a) => a.requestId !== decision.requestId),
+          (subagentUi.approvals.get(childId) ?? []).filter(
+            (a) => a.requestId !== decision.requestId && !decision.also?.includes(a.requestId),
+          ),
         );
       })
       .catch((err: unknown) => {
