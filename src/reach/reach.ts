@@ -57,7 +57,7 @@ export interface ReachDirectory {
   groupMember(groupId: string, principalId: string): Promise<boolean>;
   directoryMember(principalId: string): Promise<{ type: string } | null>;
   openGroup?(participants: readonly string[]): Promise<{ groupId: string } | { error: string } | null>;
-  registerGroup?(groupId: string, participants: readonly string[]): Promise<void>;
+  registerGroup?(groupId: string, participants: readonly string[]): Promise<void | boolean>;
 }
 
 const MAX_GROUP_DM_PARTICIPANTS = 8;
