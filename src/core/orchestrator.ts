@@ -2391,7 +2391,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           let promptBodyRecorded = appEdit || snapshotLastBody(promptSnapshot) === freshBody;
           const turnEnvironmentContents = buildTurnEnvironmentContents(promptSnapshot, promptDelta, clientSurface.text);
           const appSource = await appSourceShown(baseTools.appFiles, segmentHistory);
-          const { recall, snapshot, guidance, environment, silentResume } = segmentEnvironment({
+          const { recall, snapshot, guidance, environment, turnLocalMemory, silentResume } = segmentEnvironment({
             recalled,
             cards,
             continuation,
@@ -2615,6 +2615,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             ...(!partial && messageTs ? { triggerTs: messageTs } : {}),
             ...(!partial && entryTs ? { entryTs } : {}),
             ...(environment ? { environment } : {}),
+            ...(turnLocalMemory ? { turnLocalMemory } : {}),
             ...(extras.priorTurns?.length ? { priorTurns: extras.priorTurns } : {}),
             ...(extras.overheard?.length ? { overheard: extras.overheard } : {}),
             ...(extras.attachments?.length ? { attachments: extras.attachments } : {}),

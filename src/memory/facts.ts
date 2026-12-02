@@ -85,6 +85,7 @@ export function factHash(text: string): string {
 export interface MemorySource {
   provider: string;
   label: string;
+  turnLocal?: true;
 }
 
 export interface MemoryCandidate {

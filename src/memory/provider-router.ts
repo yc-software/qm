@@ -83,7 +83,11 @@ export function createRoutedMemoryService(opts: {
           ...(ref === undefined || !opts.providers[route.provider]?.delete
             ? {}
             : { ref: providerRef(route.provider, ref) }),
-          source: { provider: route.provider, label: route.label ?? route.provider },
+          source: {
+            provider: route.provider,
+            label: route.label ?? route.provider,
+            ...(route.sourceId ? { turnLocal: true as const } : {}),
+          },
         }));
   const recallRoutes = (scopeId: ScopeId): MemoryProviderRoute[] =>
     routesFor(scopeId).filter((route) => route.recall !== false);

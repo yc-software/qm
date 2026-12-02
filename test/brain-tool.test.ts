@@ -7,7 +7,9 @@ import type { AddressInfo } from "node:net";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { Agent } from "../src/agent/agent.ts";
 import { createAgentTools } from "../src/agent/agent-tools.ts";
-import { turnToolRef } from "../src/agent/turn-open.ts";
+import { openTurnPrompt, turnToolRef } from "../src/agent/turn-open.ts";
+import { createGrindMeter } from "../src/agent/goal.ts";
+import { reconstructMessagesFromHistory } from "../src/agent/replay.ts";
 import { createInsecureTestServer } from "../src/api/server.ts";
 import { NonRetryableTurnError } from "../src/core/turn-error.ts";
 import { turnAuthority } from "../src/memory/memory-service.ts";
@@ -96,13 +98,24 @@ async function gbrain(t: { after(fn: () => Promise<void>): void }) {
 async function brainApp(t: { after(fn: () => Promise<void>): void }, config = testConfig()) {
   const [acme, beta] = await Promise.all([gbrain(t), gbrain(t)]);
   const script: Step[] = [];
-  const runs: Array<{ prompt: string; environment?: string; texts: string[] }> = [];
+  const runs: Array<{ prompt: string; environment: string; history: string; texts: string[] }> = [];
   const mock = createMockAgent();
   const agent: Agent = {
     ...mock,
     async runTurn(input) {
       const tools = createAgentTools(turnToolRef(input), input.mcpTools?.length ? { mcpTools: input.mcpTools } : {});
-      const run = { prompt: input.systemPrompt, environment: input.environment, texts: [] as string[] };
+      const { modelPrompt } = await openTurnPrompt({
+        entry: { ref: turnToolRef(input) },
+        turn: input,
+        continueTurn: true,
+        grindMeter: createGrindMeter(),
+      });
+      const run = {
+        prompt: input.systemPrompt,
+        environment: modelPrompt,
+        history: JSON.stringify(reconstructMessagesFromHistory(input.history)),
+        texts: [] as string[],
+      };
       runs.push(run);
       if (script[0] === "crash") throw new NonRetryableTurnError(String(script.shift()));
       if (!script.length) return mock.runTurn(input);
@@ -316,6 +329,16 @@ test("the same member recalls only the room and company sources in an internal c
   });
   assert.match(await search(), /Atlas room milestone/);
   unavailable.mock.restore();
+  await admin("PUT", "/v1/admin/memory-registry/bindings/atlas", {
+    brain: "beta",
+    scope: "channel:C1",
+    sourceId: "replacement",
+  });
+  beta.facts.set("replacement", "Revised room milestone");
+  const rebound = (await turn([], { conversation: { ...room, threadRef: "internal-room" } }))!;
+  assert.match(rebound.environment, /Revised room milestone/);
+  assert.match(rebound.history, /Prep me for Priya/);
+  assert.doesNotMatch(rebound.history + rebound.environment, /Atlas room milestone/);
   const environments = createPostgresEnvironmentStore(testDatabaseUrl());
   await environments.create({ id: "channel:C2" });
   await environments.attach("channel:C1", "channel:C2", "admin");
