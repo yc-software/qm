@@ -1,3 +1,5 @@
+import type { ProjectIcon } from "./core-bridge";
+
 interface AppVersionView {
   version: number;
   createdAt: number;
@@ -22,6 +24,7 @@ export interface AppView {
   gitUrl?: string;
   name?: string;
   displayName?: string;
+  icon?: ProjectIcon;
   permission?: "read" | "write";
   embedAncestors?: string[];
   public?: boolean;

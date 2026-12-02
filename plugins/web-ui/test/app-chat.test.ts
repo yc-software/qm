@@ -142,3 +142,44 @@ test("an app you can only view, or one opened without pinned apps, has no chat",
     }
   }
 });
+
+test("the bar over a pinned app you manage opens its chat, renames it and changes its icon", async () => {
+  const saved: { displayName?: string; icon?: { kind: string } } = {};
+  const mine = () => ({ ...app("app-1", "demo", "write"), ...saved });
+  const h = await harness({
+    path: "/app/app-1",
+    api: (path, init) => {
+      if (path === "/me") return me(["pinned_apps"]);
+      if (path === "/api/app-pins")
+        return Response.json({ limit: 2, pins: [{ ...pin("app-1", "demo"), app: mine() }] });
+      if (path === "/api/apps/app-1/display-name" || path === "/api/apps/app-1/icon")
+        Object.assign(saved, JSON.parse(String(init!.body)));
+      return path.startsWith("/api/apps/app-1") ? Response.json({ app: mine() }) : undefined;
+    },
+  });
+  try {
+    h.releaseSessions();
+    await h.boot();
+    await until(() => Boolean(frame()));
+    const bar = document.querySelector<HTMLElement>(".pinned-app-page.full-bleed > .pane-head")!;
+    bar.querySelector<HTMLButtonElement>(".pinned-app-chat-btn")!.click();
+    await until(() => panel().hidden === false);
+
+    bar.querySelector<HTMLButtonElement>(".pinned-app-title")!.click();
+    const input = bar.querySelector<HTMLInputElement>("input")!;
+    assert.equal(document.activeElement, input);
+    input.value = "Board";
+    input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await until(() => bar.querySelector(".pinned-app-title")?.textContent?.trim() === "Board");
+
+    bar.querySelector<HTMLButtonElement>('[aria-label="Change icon"]')!.click();
+    await until(() => Boolean(document.querySelector(".project-icon-cell")));
+    document.querySelector<HTMLButtonElement>(".project-icon-cell")!.click();
+    await until(() => Boolean(document.querySelector('.navrow[data-pin="app-1"] .project-icon')));
+    assert.ok(bar.querySelector(".project-icon"), "the bar shows the new icon too");
+    assert.deepEqual([saved.displayName, saved.icon?.kind], ["Board", "emoji"]);
+  } finally {
+    h.switchView("chats");
+    await h.close();
+  }
+});

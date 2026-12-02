@@ -35,6 +35,7 @@ import { isDnsLabel } from "../../../plugins/chassis/src/dns-label.ts";
 import { tenantAppHandle } from "../../tenants/settings.ts";
 import { appSubdomainUrlOf } from "../../deploy/deploy-store.ts";
 import { canonicalPerson } from "../../directory/person.ts";
+import { PROJECT_ICON_HINT, validProjectIcon } from "../../projects/project-store.ts";
 import { EMBED_ANCESTORS_HINT, parseEmbedAncestors } from "../../deploy/embed-ancestors.ts";
 import { proxyHeaders } from "../../util/http-proxy.ts";
 import { relayWebSocket } from "../../../plugins/chassis/src/websocket-relay.ts";
@@ -1601,6 +1602,21 @@ export async function setAppDisplayName(ctx: ApiCtx): Promise<void> {
   }
 }
 
+async function setAppIcon(ctx: ApiCtx): Promise<void> {
+  const { res, app, params, body } = ctx;
+  const id = await appId(app, params.id!);
+  if (!id) return sendJson(res, 404, { error: "not_found" });
+  if (!(await callerMayManageApp(ctx, id)))
+    return sendJson(res, 403, {
+      error: "forbidden",
+      message: "only someone who manages this app can change its icon",
+    });
+  const icon = isObj(body) ? body.icon : undefined;
+  if (icon === undefined || !validProjectIcon(icon))
+    return sendJson(res, 400, { error: "invalid_icon", message: PROJECT_ICON_HINT });
+  return sendJson(res, 200, { app: appView(await app.setAppIcon(id, icon)) });
+}
+
 async function setAppEmbedAncestors(ctx: ApiCtx): Promise<void> {
   const { res, app, params, body } = ctx;
   const id = await appId(app, params.id!);
@@ -1788,6 +1804,14 @@ export const appRoutes: ReadonlyArray<Route<ApiCtx>> = [
     actor: "person",
     auth: "either",
     handle: setAppDisplayName,
+  },
+  {
+    method: "POST",
+    path: "/v1/apps/:id/icon",
+    browser: true,
+    actor: "person",
+    auth: "either",
+    handle: setAppIcon,
   },
   { method: "POST", path: "/v1/apps/:id/always-on", auth: "either", handle: setAppAlwaysOn },
   {

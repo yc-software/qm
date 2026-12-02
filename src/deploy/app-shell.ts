@@ -105,11 +105,34 @@ ${opts.annotationsEnabled ? ANNOTATE_CSS : ""}</style>
 </main>
 <script>
 (() => {
-  if (window.top !== window.self) { document.body.className = "bare"; return; }
-  window.__qmAppShell = true;
   const slug = ${JSON.stringify(opts.slug).replace(/</g, "\\u003c")};
   const portal = ${JSON.stringify(opts.portalUrl.replace(/\/$/, "")).replace(/</g, "\\u003c")};
+  const portalOrigin = new URL(portal).origin;
   const app = document.getElementById("app");
+  const pageTeller = (target) => {
+    let told = "";
+    return (force) => {
+      let page = null;
+      try {
+        const loc = app.contentWindow.location;
+        if (loc.href !== "about:blank") page = { url: loc.pathname + loc.search + loc.hash, title: app.contentDocument?.title || "" };
+      } catch {}
+      const to = page && target();
+      if (!to) return;
+      const telling = JSON.stringify(page);
+      if (!force && telling === told) return;
+      told = telling;
+      to.postMessage({ type: "qm:app-page", ...page }, portalOrigin);
+    };
+  };
+  if (window.top !== window.self) {
+    document.body.className = "bare";
+    const tellParent = pageTeller(() => window.parent);
+    setInterval(() => tellParent(), 500);
+    app.addEventListener("load", () => tellParent());
+    return;
+  }
+  window.__qmAppShell = true;
   const panel = document.getElementById("panel");
   const chat = document.getElementById("chat");
   const toggle = document.getElementById("chat-toggle");
@@ -119,7 +142,6 @@ ${opts.annotationsEnabled ? ANNOTATE_CSS : ""}</style>
   const drag = document.getElementById("drag");
   const openKey = "qmChat:" + slug;
 ${SHARE_JS}
-  const portalOrigin = new URL(portal).origin;
   const themeColors = ["--background", "--foreground", "--secondary", "--muted-foreground", "--border", "--brand-accent"];
   window.addEventListener("message", (event) => {
     if (event.origin !== portalOrigin) return;
@@ -215,19 +237,7 @@ ${SHARE_JS}
       history.replaceState(null, "", shown.pathname + shown.search + shown.hash);
     } catch {}
   };
-  let toldPage = "";
-  const tellPage = (force) => {
-    let page = null;
-    try {
-      const loc = app.contentWindow.location;
-      if (loc.href !== "about:blank") page = { url: loc.pathname + loc.search + loc.hash, title: app.contentDocument?.title || "" };
-    } catch {}
-    if (!page || bare) return;
-    const told = JSON.stringify(page);
-    if (!force && told === toldPage) return;
-    toldPage = told;
-    chat.contentWindow?.postMessage({ type: "qm:app-page", ...page }, portalOrigin);
-  };
+  const tellPage = pageTeller(() => (bare ? null : chat.contentWindow));
   setInterval(() => { sync(); tellPage(); }, 500);
   app.addEventListener("load", () => { sync(); tellPage(); });
   if (location.hash) app.src += location.hash;

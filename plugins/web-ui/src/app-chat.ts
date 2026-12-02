@@ -89,6 +89,10 @@ class AppChat extends LitElement {
     this.element = (element as HTMLElement | undefined) ?? null;
   };
 
+  toggle(): void {
+    this.setOpen(!this.open);
+  }
+
   private setOpen(open: boolean): void {
     this.open = open;
     storeFlag(OPEN_KEY + this.app.id, open);
@@ -126,6 +130,10 @@ class AppChat extends LitElement {
 }
 
 if (!customElements.get("qm-app-chat")) customElements.define("qm-app-chat", AppChat);
+
+export function toggleAppChat(within: ParentNode): void {
+  within.querySelector<AppChat>("qm-app-chat")?.toggle();
+}
 
 export function appChat(app: AppView, checkApp: () => void): TemplateResult {
   return html`<qm-app-chat .app=${app} .checkApp=${checkApp}></qm-app-chat>`;

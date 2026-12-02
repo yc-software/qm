@@ -37,6 +37,7 @@ export function createAppMethods(
   | "restoreApp"
   | "renameApp"
   | "setAppDisplayName"
+  | "setAppIcon"
   | "setAppAlwaysOn"
   | "setAppEmbedAncestors"
   | "setAppThumbnail"
@@ -188,6 +189,9 @@ export function createAppMethods(
     },
     setAppDisplayName(id, displayName) {
       return deps.deploy.setAppDisplayName(id, displayName);
+    },
+    setAppIcon(id, icon) {
+      return deps.deploy.setAppIcon(id, icon);
     },
     setAppAlwaysOn(id, alwaysOn) {
       return deps.deploy.setAppAlwaysOn(id, alwaysOn);

@@ -1,15 +1,18 @@
 import "./pinned-app.css";
 import { html, nothing, render, type TemplateResult } from "lit";
-import { ExternalLink, History, PinOff, RotateCcw } from "lucide";
+import { ExternalLink, History, MessageSquare, PinOff, RotateCcw } from "lucide";
 import { api, ApiError } from "./core-bridge";
 import { appState, replacePanePreservingFocus, switchView } from "./shell";
 import { icon } from "./icons";
-import { waveLoader } from "./ui";
+import { tip } from "./tooltip";
+import { brandName, waveLoader } from "./ui";
 import { errMessage, swallowAs } from "../../chassis/src/errors";
 import { openAppById } from "./apps-page";
-import type { AppView } from "./app-view";
-import { appChat } from "./app-chat";
-import { findPin, onPinsChange, pinnedAppsEnabled, pinsState, refreshPins, unpinApp } from "./app-pins";
+import { appSlug, appTitle, type AppView } from "./app-view";
+import { appChat, toggleAppChat } from "./app-chat";
+import { noteFramedAppPage } from "./app-page";
+import { appGlyph, findPin, onPinsChange, pinnedAppsEnabled, pinsState, refreshPins, unpinApp } from "./app-pins";
+import { openProjectIconPicker } from "./project-icon";
 
 type FramedApp = AppView & { webUrl?: string; permission?: "read" | "write" };
 
@@ -23,6 +26,7 @@ const page = {
   noAccess: false,
   loading: false,
   resetting: false,
+  renaming: false,
   error: "",
 };
 let host: HTMLElement | null = null;
@@ -38,6 +42,7 @@ export function openPinnedApp(target: string, seed: string | null = null): void 
   page.seed = seed;
   page.app = null;
   page.noAccess = false;
+  page.renaming = false;
   page.error = "";
 }
 
@@ -59,6 +64,8 @@ export function renderPinnedApp(): void {
 function draw(): void {
   if (!host || !viewing()) return;
   render(pageTpl(), host);
+  const framed = host.querySelector(".pinned-app-frame") && !host.querySelector(".pinned-app-notice");
+  host.classList.toggle("full-bleed", Boolean(framed));
 }
 
 async function load(reset: boolean): Promise<void> {
@@ -163,40 +170,144 @@ function confirmUpdate(): void {
 
 const owns = (app: FramedApp | null): boolean => app?.permission === "write";
 
+async function saveApp(
+  app: FramedApp,
+  field: "display-name" | "icon",
+  body: object,
+  failed: string,
+): Promise<string | null> {
+  try {
+    const saved = await api<{ app: AppView }>(`/api/apps/${encodeURIComponent(app.id)}/${field}`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+    if (page.app?.id === app.id) {
+      page.app = { ...page.app, displayName: saved.app.displayName, icon: saved.app.icon };
+      page.title = appTitle(page.app);
+    }
+    void refreshPins();
+    return null;
+  } catch (cause) {
+    return errMessage(cause, failed);
+  }
+}
+
+async function rename(app: FramedApp, displayName: string): Promise<void> {
+  if (!page.renaming) return;
+  page.renaming = false;
+  if (displayName !== (app.displayName ?? ""))
+    page.error = (await saveApp(app, "display-name", { displayName }, "Couldn't rename this app.")) ?? "";
+  draw();
+}
+
+function beginRename(): void {
+  page.renaming = true;
+  draw();
+  const input = host?.querySelector<HTMLInputElement>(".pinned-app-identity input");
+  input?.focus();
+  input?.select();
+}
+
+function renameKey(event: KeyboardEvent, app: FramedApp): void {
+  if (event.isComposing || event.keyCode === 229) return;
+  if (event.key === "Enter") void rename(app, (event.currentTarget as HTMLInputElement).value.trim());
+  else if (event.key === "Escape") {
+    page.renaming = false;
+    draw();
+  } else return;
+  event.preventDefault();
+}
+
+function changeIcon(event: Event, app: FramedApp): void {
+  openProjectIconPicker({
+    anchor: event.currentTarget as HTMLElement,
+    current: app.icon,
+    onPick: async (chosen) => {
+      const error = await saveApp(app, "icon", { icon: chosen }, "Couldn't change this app's icon.");
+      draw();
+      return error;
+    },
+  });
+}
+
+function identityTpl(app: FramedApp | null): TemplateResult {
+  const title = app?.displayName ?? page.title;
+  const glyph = appGlyph(app?.icon, page.seed);
+  if (!app || !owns(app))
+    return html`<h1 class="pane-title pinned-app-identity" dir="auto">${glyph}<span>${title}</span></h1>`;
+  return html`<h1 class="pane-title pinned-app-identity" dir="auto">
+    <button
+      class="icon-btn subtle compact"
+      type="button"
+      aria-label="Change icon"
+      ${tip("Change icon")}
+      @click=${(event: Event) => changeIcon(event, app)}
+    >
+      ${glyph}
+    </button>
+    ${
+      page.renaming
+        ? html`<input
+            class="session-rename-input"
+            aria-label="Rename app"
+            .value=${app.displayName ?? ""}
+            placeholder=${app.name ?? app.id}
+            @keydown=${(event: KeyboardEvent) => renameKey(event, app)}
+            @blur=${(event: FocusEvent) => void rename(app, (event.currentTarget as HTMLInputElement).value.trim())}
+          />`
+        : html`<button class="pinned-app-title" type="button" ${tip("Rename")} @click=${beginRename}>${title}</button>`
+    }
+  </h1>`;
+}
+
+function action(label: string, glyph: TemplateResult, run: () => void, cls = ""): TemplateResult {
+  return html`<button
+    class="icon-btn subtle compact ${cls}"
+    type="button"
+    aria-label=${label}
+    ${tip(label)}
+    @click=${run}
+  >
+    ${glyph}
+  </button>`;
+}
+
 function headTpl(app: FramedApp | null): TemplateResult {
   const pinned = pinnedAppsEnabled() && Boolean(findPin(page.target));
   return html`<div class="pane-head">
-    <h1 class="pane-title" dir="auto">${app?.displayName ?? page.title}</h1>
+    ${identityTpl(app)}
     <div class="pane-head-actions">
       ${page.resetting ? waveLoader({ width: 13, height: 16, label: "Resetting", cls: "pinned-app-loader" }) : nothing}
       ${
         app?.webUrl && app.status !== "archived"
-          ? html`<a class="btn" href=${app.webUrl} target="_blank" rel="noreferrer"
-              >${icon(ExternalLink, 14)}<span>Open app</span></a
+          ? html`<a
+              class="icon-btn subtle compact"
+              href=${app.webUrl}
+              target="_blank"
+              rel="noreferrer"
+              aria-label="Open app"
+              ${tip("Open app")}
+              >${icon(ExternalLink, 15)}</a
             >`
           : nothing
       }
       ${
-        owns(app)
-          ? html`<button class="btn" type="button" @click=${() => manageApp(app!)}>
-                ${icon(History, 14)}<span>Versions</span>
-              </button>
-              ${
-                page.customized
-                  ? html`<button class="btn" type="button" ?disabled=${page.resetting} @click=${confirmReset}>
-                      ${icon(RotateCcw, 14)}<span>Reset</span>
-                    </button>`
-                  : nothing
-              }`
+        app && owns(app)
+          ? html`${action("Versions", icon(History, 15), () => manageApp(app))}
+            ${page.customized && !page.resetting ? action("Reset", icon(RotateCcw, 15), confirmReset) : nothing}
+            ${
+              pinnedAppsEnabled()
+                ? action(
+                    `Chat with ${brandName()} about this app`,
+                    icon(MessageSquare, 15),
+                    () => host && toggleAppChat(host),
+                    "pinned-app-chat-btn",
+                  )
+                : nothing
+            }`
           : nothing
       }
-      ${
-        pinned
-          ? html`<button class="btn" type="button" @click=${() => void unpinCurrent()}>
-              ${icon(PinOff, 14)}<span>Unpin</span>
-            </button>`
-          : nothing
-      }
+      ${pinned ? action("Unpin", icon(PinOff, 15), () => void unpinCurrent()) : nothing}
     </div>
   </div>`;
 }
@@ -287,6 +398,7 @@ onPinsChange(draw);
 window.addEventListener("message", (event: MessageEvent) => {
   const frame = host?.querySelector<HTMLIFrameElement>(".pinned-app-frame");
   if (!frame || event.source !== frame.contentWindow || !owns(page.app)) return;
+  noteFramedAppPage(event, frame, appSlug(page.app!));
   const data = event.data as { type?: unknown; connector?: unknown } | null;
   if (data?.type === "qm:connect" && data.connector === "google") void connectGoogle();
 });

@@ -322,7 +322,7 @@ function draw(): void {
     html`<div
       class="project-icon-picker"
       role="dialog"
-      aria-label="Choose a project icon"
+      aria-label="Choose an icon"
       @keydown=${onKey}
       ${ref((el) => el && requestAnimationFrame(place))}
     >
