@@ -22,6 +22,10 @@ export function isTouch(): boolean {
   return window.matchMedia("(hover: none)").matches;
 }
 
+export function modKeyLabel(): string {
+  return ["Mac", "iPhone", "iPad", "iPod"].some((p) => navigator.platform.startsWith(p)) ? "⌘" : "Ctrl+";
+}
+
 export function onPhoneChange(fn: (phone: boolean) => void): () => void {
   const query = phoneQuery();
   const listener = (e: MediaQueryListEvent) => fn(e.matches && !isDesktopEmbed());

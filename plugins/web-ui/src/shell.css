@@ -13648,31 +13648,6 @@ body.app-edit-embed .main {
 .persona-role {
   margin-top: 4px;
 }
-.persona-detail .persona-form {
-  max-width: none;
-  margin: 0;
-}
-.persona-form-identity {
-  display: flex;
-  align-items: flex-end;
-  gap: 12px;
-}
-.persona-form-name {
-  flex: 1;
-}
-.persona-icon-button {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 42px;
-  height: 42px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--muted);
-  color: var(--muted-foreground);
-  cursor: pointer;
-}
 .persona-credentials {
   display: flex;
   flex-wrap: wrap;

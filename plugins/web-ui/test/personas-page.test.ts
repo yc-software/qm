@@ -64,6 +64,12 @@ const { vite, dom, close } = await browserEnv({
         : json({ personas });
     if (path === "/api/personas" && method === "POST")
       return json({ persona: { ...persona("p-fork", String(calls.at(-1)!.body!.name), "owner") } }, 201);
+    if (path === "/api/personas/suggest")
+      return json({
+        name: "Night Watch",
+        description: "Reports new CI failures",
+        icon: { kind: "emoji", value: "🔭" },
+      });
     if (path.startsWith("/api/skills")) return json({ skills: [] });
     if (path === "/api/keychain/overview")
       return json({
@@ -345,6 +351,35 @@ async function openPersonaPage(name: string) {
   await manageBot(mounted.main, name);
   return mounted;
 }
+
+test("New bot suggests a name, icon and one-liner from the job, keeps what the person typed, and saves it all", async () => {
+  const { main } = await mountPage();
+  button(main, "New bot").click();
+  const field = (name: string) => main.querySelector<HTMLInputElement>(`.bot-new-form [name="${name}"]`)!;
+  const type = (name: string, value: string, then = "input") => {
+    field(name).value = value;
+    field(name).dispatchEvent(new window.Event("input"));
+    field(name).dispatchEvent(new window.Event(then));
+  };
+  const create = main.querySelector<HTMLButtonElement>('.bot-new-form button[type="submit"]')!;
+  assert.equal(create.disabled, true);
+  type("instructions", "Check last night's CI runs.", "blur");
+  await settle();
+  assert.deepEqual([field("name").value, field("description").value], ["Night Watch", "Reports new CI failures"]);
+  type("name", "Lookout");
+  type("instructions", "Check last night's CI runs and report.", "blur");
+  await settle();
+  calls = [];
+  create.click();
+  await settle();
+  assert.deepEqual(calls.find((c) => c.method === "POST")?.body, {
+    name: "Lookout",
+    description: "Reports new CI failures",
+    instructions: "Check last night's CI runs and report.",
+    icon: { kind: "emoji", value: "🔭" },
+  });
+  assert.equal(main.querySelector(".bot-new-form"), null);
+});
 
 test("a reader sees each part of the persona with nothing to add or remove", async () => {
   const { main } = await openPersonaPage("Cy");

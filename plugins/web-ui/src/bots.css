@@ -715,11 +715,164 @@ button.bot-head-description:focus-visible svg {
   }
 }
 
-.new-bot-form .new-bot-hint {
-  min-height: 1.4em;
-  margin-top: -4px;
-  font-size: var(--font-12);
+.bot-new-avatar {
+  flex: none;
+  display: inline-flex;
+  padding: 0;
+  border: 0;
+  border-radius: 17px;
+  background: transparent;
+  cursor: pointer;
+}
+.bot-new-avatar:hover .bot-avatar-tile {
+  transform: scale(1.05);
+}
+.bot-new-avatar:focus-visible {
+  outline: 2px solid var(--ring, var(--foreground));
+  outline-offset: 4px;
+}
+.bot-new-avatar[data-has-icon] .bot-avatar {
+  animation: bot-new-wake 0.45s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+@keyframes bot-new-wake {
+  from {
+    transform: scale(0.7) rotate(-9deg);
+    opacity: 0.3;
+  }
+}
+.bot-new-name,
+.bot-new-description {
+  align-self: stretch;
+  box-sizing: border-box;
+  margin: 0 0 0 -8px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+}
+.bot-new-name {
+  height: 36px;
+  font-size: var(--font-22);
+  font-weight: 600;
+}
+.bot-new-description {
+  display: block;
+  margin-top: -1px;
+  padding-block: 2px;
+  resize: none;
+  overflow: hidden;
+  color: color-mix(in srgb, var(--foreground) 68%, var(--background));
+  font-size: var(--font-14);
+  line-height: 1.45;
+}
+.bot-new-name::placeholder,
+.bot-new-description::placeholder {
   color: var(--muted-foreground);
+  opacity: 1;
+}
+.bot-new-description::placeholder {
+  opacity: 0.7;
+}
+.bot-new-job {
+  margin-top: 28px;
+}
+.bot-new-job-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+  margin-bottom: 8px;
+  font-size: var(--font-13);
+  line-height: 1.45;
+}
+.bot-new-job-head label {
+  font-weight: 600;
+}
+.bot-new-note {
+  color: var(--muted-foreground);
+}
+.bot-new-jobbox {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--background);
+  box-shadow:
+    0 2px 5px rgb(0 0 0 / 0.05),
+    0 8px 24px rgb(0 0 0 / 0.06);
+  transition: border-color 0.15s ease;
+}
+.bot-new-jobbox:focus-within {
+  border-color: color-mix(in srgb, var(--foreground) 30%, var(--border));
+}
+.bot-new-jobbox textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 132px;
+  max-height: min(52vh, 520px);
+  padding: 16px 18px 6px;
+  border: 0;
+  outline: 0;
+  resize: none;
+  overflow-y: hidden;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--font-15);
+  line-height: 1.55;
+}
+.bot-new-jobbox textarea::placeholder {
+  color: var(--muted-foreground);
+  opacity: 0.8;
+}
+.bot-new-jobbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px 10px 18px;
+}
+.bot-new-jobnote {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--font-12-5);
+  line-height: 1.4;
+  color: var(--muted-foreground);
+}
+.bot-new-jobnote .form-error {
+  min-height: 0;
+  font-size: inherit;
+}
+.bot-new-jobbar .btn {
+  flex: none;
+  gap: 8px;
+  padding: 8px 14px;
+  font-weight: 550;
+}
+.bot-new-jobbar .btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.bot-new-jobbar kbd {
+  font: inherit;
+  font-weight: 400;
+  font-size: 0.92em;
+  opacity: 0.75;
+}
+@media (hover: none) {
+  .bot-new-jobbar kbd {
+    display: none;
+  }
+}
+@media (max-width: 860px) {
+  .pane .bot-new .bot-head .bot-new-name.bot-inline-field {
+    font-size: 20px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bot-new-avatar[data-has-icon] .bot-avatar {
+    animation: none;
+  }
 }
 
 .bot-manage-topbar {
@@ -899,10 +1052,10 @@ button.bot-head-description:focus-visible svg {
   line-height: 1.2;
   color: var(--foreground);
 }
-input.bot-inline-title:hover {
+.bot-inline-field:hover {
   background: color-mix(in srgb, var(--foreground) 4%, transparent);
 }
-input.bot-inline-title:focus {
+.bot-inline-field:focus {
   outline: none;
   background: color-mix(in srgb, var(--foreground) 5%, transparent);
   box-shadow: inset 0 0 0 1px var(--border);
@@ -921,13 +1074,8 @@ input.bot-inline-title:focus {
   line-height: 1.45;
   color: var(--muted-foreground);
 }
-input.bot-inline-desc:hover {
-  background: color-mix(in srgb, var(--foreground) 4%, transparent);
-}
-input.bot-inline-desc:focus {
-  outline: none;
-  background: color-mix(in srgb, var(--foreground) 5%, transparent);
-  box-shadow: inset 0 0 0 1px var(--border);
+input.bot-inline-desc:focus,
+.bot-new-description:focus {
   color: var(--foreground);
 }
 .bot-notion-meta {

@@ -73,7 +73,7 @@ import { dataUrl, mediaKind, openMediaViewer, videoThumb, type MediaItem } from 
 import { clearDraft, newChatDraftKey, saveDraft } from "./drafts";
 import { FIRE_AND_FORGET, nextPaint, sentFrom } from "./fire-and-forget";
 import { tip } from "./tooltip";
-import { isCompactLayout } from "./viewport";
+import { isCompactLayout, modKeyLabel } from "./viewport";
 import {
   isUltrafastModel,
   presetModelId,
@@ -915,7 +915,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     return alwaysSteer() !== flip && canSteer(agent);
   }
 
-  const modKey = ["Mac", "iPhone", "iPad", "iPod"].some((p) => navigator.platform.startsWith(p)) ? "⌘" : "Ctrl+";
+  const modKey = modKeyLabel();
   const approveKey = `${modKey}↵`;
 
   function sendWhileWorkingLabel(agent: Agent, steer: boolean): string {

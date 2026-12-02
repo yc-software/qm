@@ -622,7 +622,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
             editable
               ? html`<input
                   name="name"
-                  class="bot-inline-title"
+                  class="bot-inline-title bot-inline-field"
                   autocomplete="off"
                   placeholder="Bot name"
                   aria-label="Bot name"
@@ -644,7 +644,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
             editable
               ? html`<input
                   name="description"
-                  class="bot-inline-desc"
+                  class="bot-inline-desc bot-inline-field"
                   autocomplete="off"
                   placeholder="Add a one-line description…"
                   aria-label="Description"
