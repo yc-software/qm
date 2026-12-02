@@ -367,7 +367,7 @@ test("native document bytes reach the provider on every step without entering se
     const stripCache = (v: unknown) =>
       JSON.parse(JSON.stringify(v, (k, val) => (k === "cache_control" ? undefined : val)));
     const firstUser = stripCache(requests[0]!.messages[0]);
-    assert.match(JSON.stringify(firstUser), /"type":"document"/);
+    assert.ok(JSON.stringify(firstUser).includes('"type":"document"'));
     assert.ok(JSON.stringify(firstUser).includes(dataBase64));
     assert.ok(JSON.stringify((requests[0]!.messages[0]!.content as unknown[]).at(-1)).includes("cache_control"));
     for (const req of requests.slice(1)) {

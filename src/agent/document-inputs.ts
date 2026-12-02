@@ -137,105 +137,59 @@ export interface SourceMessage {
   content?: unknown;
 }
 
-function dataUrlPayload(url: string): string {
-  const marker = ";base64,";
-  const at = url.indexOf(marker);
-  return at >= 0 ? url.slice(at + marker.length) : url;
+function hasTrailingToolImage(sourceMessages: readonly SourceMessage[]): boolean {
+  const lastUser = sourceMessages.findLastIndex((message) => message.role === "user");
+  return sourceMessages
+    .slice(lastUser + 1)
+    .some(
+      (message) =>
+        message.role === "toolResult" &&
+        Array.isArray(message.content) &&
+        message.content.some((block) => isRecord(block) && block.type === "image"),
+    );
 }
 
-function sourceUserText(message: SourceMessage): string {
-  if (typeof message.content === "string") return message.content.trim();
-  if (!Array.isArray(message.content)) return "";
-  return message.content
-    .filter(
-      (block): block is { type: string; text: string } =>
-        isRecord(block) && block.type === "text" && typeof block.text === "string",
-    )
-    .map((block) => block.text.trim())
-    .filter(Boolean)
-    .join("\n");
-}
-
-function sourceUserImages(message: SourceMessage): string[] {
-  if (!Array.isArray(message.content)) return [];
-  return message.content
-    .filter(
-      (block): block is { type: string; data: string } =>
-        isRecord(block) && block.type === "image" && typeof block.data === "string",
-    )
-    .map((block) => block.data);
-}
-
-function wireUserText(item: Record<string, unknown>, key: "parts" | "content"): string {
-  const content = item[key];
-  if (typeof content === "string") return content.trim();
-  if (!Array.isArray(content)) return "";
-  return content
-    .filter((block): block is { text: string } => isRecord(block) && typeof block.text === "string")
-    .map((block) => block.text.trim())
-    .filter(Boolean)
-    .join("\n");
-}
-
-function wireUserImages(item: Record<string, unknown>, key: "parts" | "content"): string[] {
-  const content = item[key];
-  if (!Array.isArray(content)) return [];
-  const images: string[] = [];
-  for (const block of content) {
-    if (!isRecord(block)) continue;
-    if (isRecord(block.inlineData) && typeof block.inlineData.data === "string") {
-      images.push(block.inlineData.data);
-    } else if (isRecord(block.source) && typeof block.source.data === "string") {
-      images.push(block.source.data);
-    } else if (
-      isRecord(block.image) &&
-      isRecord(block.image.source) &&
-      block.image.source.bytes instanceof Uint8Array
-    ) {
-      images.push(Buffer.from(block.image.source.bytes).toString("base64"));
-    } else if (typeof block.image_url === "string") {
-      images.push(dataUrlPayload(block.image_url));
-    } else if (isRecord(block.image_url) && typeof block.image_url.url === "string") {
-      images.push(dataUrlPayload(block.image_url.url));
-    }
+function isToolImageCarrier(
+  items: readonly Record<string, unknown>[],
+  index: number,
+  key: "parts" | "content",
+): boolean {
+  const content = items[index]?.[key];
+  if (!Array.isArray(content) || content.length < 2 || !isRecord(content[0])) return false;
+  const prev = items[index - 1];
+  const prev2 = items[index - 2];
+  if (key === "parts") {
+    return (
+      typeof content[0].text === "string" &&
+      content.slice(1).every((part) => isRecord(part) && "inlineData" in part) &&
+      isRecord(prev) &&
+      prev.role === "user" &&
+      hasToolResultBlock(prev, "parts")
+    );
   }
-  return images;
+  const afterTool =
+    (isRecord(prev) && prev.role === "tool") ||
+    (isRecord(prev) && prev.role === "assistant" && isRecord(prev2) && prev2.role === "tool");
+  return (
+    afterTool &&
+    content[0].type === "text" &&
+    content.slice(1).every((block) => isRecord(block) && block.type === "image_url")
+  );
 }
 
-function matchesSourceUser(item: Record<string, unknown>, key: "parts" | "content", source: SourceMessage): boolean {
-  const expectedText = sourceUserText(source);
-  const actualText = wireUserText(item, key);
-  if (actualText !== expectedText) return false;
-  const expectedImages = sourceUserImages(source);
-  const actualImages = wireUserImages(item, key);
-  if (expectedText.length === 0 && expectedImages.length > 0 && actualImages.length === 0) return false;
-  return actualImages.every((img) => expectedImages.includes(img));
+function isUserWireItem(item: unknown, key: "parts" | "content"): boolean {
+  return isRecord(item) && item.role === "user" && !hasToolResultBlock(item, key);
 }
 
-function promptUserIndices(
+function targetPromptUserIndex(
   items: readonly Record<string, unknown>[],
   key: "parts" | "content",
   sourceMessages?: readonly SourceMessage[],
-): number[] {
-  const candidates: number[] = [];
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i];
-    if (isRecord(item) && item.role === "user" && !hasToolResultBlock(item, key)) candidates.push(i);
+): number {
+  if (sourceMessages && !hasTrailingToolImage(sourceMessages)) {
+    return items.findLastIndex((item) => isUserWireItem(item, key));
   }
-  if (!sourceMessages) return candidates;
-  const sourceUsers = sourceMessages.filter((message) => message.role === "user");
-  const matched: number[] = [];
-  let sourceCursor = 0;
-  for (const idx of candidates) {
-    for (let j = sourceCursor; j < sourceUsers.length; j++) {
-      if (matchesSourceUser(items[idx]!, key, sourceUsers[j]!)) {
-        matched.push(idx);
-        sourceCursor = j + 1;
-        break;
-      }
-    }
-  }
-  return matched.length > 0 ? matched : candidates;
+  return items.findLastIndex((item, idx) => isUserWireItem(item, key) && !isToolImageCarrier(items, idx, key));
 }
 
 function isBedrockCachePoint(block: unknown): boolean {
@@ -260,12 +214,18 @@ function mergeUserContent(
   ];
   const lastOriginal = original.at(-1);
   if (isBedrockCachePoint(lastOriginal)) return [...original.slice(0, -1), ...appended, lastOriginal];
-  if (isRecord(lastOriginal) && lastOriginal.cache_control !== undefined) {
-    const tail = appended.at(-1)!;
-    if (tail.type === "text" || tail.type === "document") {
-      const { cache_control, ...withoutCache } = lastOriginal;
-      return [...original.slice(0, -1), withoutCache, ...appended.slice(0, -1), { ...tail, cache_control }];
-    }
+  const cachedIndex = original.findLastIndex((block) => isRecord(block) && block.cache_control !== undefined);
+  const targetIndex = appended.findLastIndex((block) => block.type === "text" || block.type === "document");
+  if (cachedIndex >= 0 && targetIndex >= 0) {
+    const { cache_control, ...withoutCache } = original[cachedIndex] as Record<string, unknown>;
+    return [
+      ...original.slice(0, cachedIndex),
+      withoutCache,
+      ...original.slice(cachedIndex + 1),
+      ...appended.slice(0, targetIndex),
+      { ...appended[targetIndex]!, cache_control },
+      ...appended.slice(targetIndex + 1),
+    ];
   }
   return [...original, ...appended];
 }
@@ -318,8 +278,6 @@ export function createTurnDocumentInputs(): DocumentInputApplier {
     let items = [...(p[listKey] as Record<string, unknown>[])];
     const key = google ? "parts" : "content";
     const contextWindow = model.contextWindow ?? 128_000;
-    const promptIndices = promptUserIndices(items, key, sourceMessages);
-    const promptIndexSet = new Set(promptIndices);
     const modelKey = JSON.stringify([
       model.api ?? "",
       model.provider ?? "",
@@ -335,7 +293,7 @@ export function createTurnDocumentInputs(): DocumentInputApplier {
       for (const anchor of anchors) {
         if (
           anchor.index >= items.length ||
-          !promptIndexSet.has(anchor.index) ||
+          !isUserWireItem(items[anchor.index], key) ||
           covered + anchor.documents.length > documents.length ||
           anchor.documents.some((document) => documents[covered++] !== document)
         ) {
@@ -349,7 +307,7 @@ export function createTurnDocumentInputs(): DocumentInputApplier {
     if (!valid) covered = 0;
 
     if (covered < documents.length || nextAnchors.length === 0) {
-      const targetIndex = promptIndices.at(-1) ?? -1;
+      const targetIndex = targetPromptUserIndex(items, key, sourceMessages);
       if (targetIndex < 0) throw new Error("Document input requires a user message");
       let added = documents.slice(covered);
       if (nextAnchors.at(-1)?.index === targetIndex) {
