@@ -432,8 +432,8 @@ computer.run(command, {cwd, timeoutMs}) -> {exitCode, signal, timedOut, stdout, 
   to inspect the Mac: ls, cat, pgrep, lsof, defaults read, mdfind, git status. It is sandboxed: it can read files and
   run programs, but cannot write outside the temporary folder, reach the network, send Apple Events, launch apps or use
   the clipboard, and setuid tools (ps, top) and log show refuse to run; those fail with "Operation not permitted" or
-  similar, so ask the person instead of retrying. It is killed after timeoutMs (default 10000; the whole call must
-  still finish within its deadline) and returns timedOut: true with the output so far.
+  similar, so ask the person instead of retrying. It is killed after timeoutMs, or just before this call's deadline
+  if that comes first, and returns timedOut: true with the output so far.
 
 Observation (each emits into the result; pass {emit: false} to only return the data):
 app.getAXState({disableDiffing}) the visible part of the targeted window's accessibility tree (the focused window unless

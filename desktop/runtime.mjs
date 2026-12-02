@@ -59,15 +59,19 @@ function activeExecution(event) {
 export function registerComputerRuntime(onReply) {
   ipcMain.handle("qm:runtime-shell", (event, request) => {
     const active = activeExecution(event);
-    const { command, cwd, timeoutMs = 10_000 } = request ?? {};
+    const { command, cwd, timeoutMs } = request ?? {};
     if (
       typeof command !== "string" ||
       (cwd !== undefined && typeof cwd !== "string") ||
-      !Number.isInteger(timeoutMs) ||
-      timeoutMs < 0
+      (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs < 0))
     )
       throw new Error("Invalid shell request");
-    const result = runShell(command, cwd, Math.min(active.deadline - SHELL_RESULT_HANDOFF_MS, Date.now() + timeoutMs));
+    const handoff = active.deadline - SHELL_RESULT_HANDOFF_MS;
+    const result = runShell(
+      command,
+      cwd,
+      timeoutMs === undefined ? handoff : Math.min(handoff, Date.now() + timeoutMs),
+    );
     active.calls.push(result);
     return result;
   });

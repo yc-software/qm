@@ -13,7 +13,7 @@ Computer use could only see and drive apps, so the simplest check on the person'
 - Setuid programs (`ps`, `top`) cannot run in any sandbox, and `log show` refuses to run sandboxed; the model is told to use `pgrep` and `lsof` instead.
 - The environment is rebuilt from the account, not inherited from the app.
 - Output is captured head and tail, the first and last 25,000 characters of each stream. This bounds main-process memory for commands like `yes` or a large `cat`, and sizes stdout and stderr together to fit the runtime's existing 100,000-character result text limit, so stderr is never crowded out.
-- The command runs in its own process group, killed after `timeoutMs` (default 10 seconds, Codex's exec default, capped by the desktop call's deadline of about 50 seconds), on reset, and when the turn ends. The kill always lands at least `SHELL_RESULT_HANDOFF_MS` (1 second) before the call's deadline, so the command returns `timedOut: true` with its output instead of losing the race to the call's own timeout; packaged-app QA showed a command killed exactly at the call deadline returned nothing. Kill, close and output collection took under 10 ms in QA, so a second is ample.
+- The command runs in its own process group, killed after the caller's optional `timeoutMs` or before the desktop call's deadline (about 50 seconds), whichever comes first, on reset, and when the turn ends. The kill always lands at least `SHELL_RESULT_HANDOFF_MS` (1 second) before the call's deadline, so the command returns `timedOut: true` with its output instead of losing the race to the call's own timeout; packaged-app QA showed a command killed exactly at the call deadline returned nothing. Kill, close and output collection took under 10 ms in QA, so a second is ample.
 - It reuses the existing turn binding: only person-initiated desktop turns, one owner at a time, the same sender checks as `desk` requests.
 
 No server, protocol or schema change beyond the `desktop` tool description.
@@ -23,6 +23,7 @@ No server, protocol or schema change beyond the `desktop` tool description.
 - **No long-running or interactive commands.** Everything must finish within one `desktop` call; there is no stdin, no TTY and no way to poll a running process.
 - **No way to write.** Fixing something on the Mac still means driving an app or asking the person.
 - **No approvals.** The read-only sandbox is the only guard. There is no allowlist and no way to ask for more.
+- **A call that outruns its own deadline loses everything it printed.** The handoff second covers returning a shell result, not slow JavaScript after `run` returns; `evaluate()` still resets the runtime when the call timer fires.
 - **Commands inherit QM's privacy grants.** A child is attributed to QM, so reads that need Full Disk Access or other grants QM holds succeed.
 - **`sandbox-exec` is deprecated by Apple.** It still ships and Codex and Chromium rely on it, but a future macOS could remove it; stage B should watch for that.
 - **Commands are only visible in the transcript,** as the `desktop` tool's code. There is no per-command card in the UI.
