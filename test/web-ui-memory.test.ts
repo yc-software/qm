@@ -17,9 +17,11 @@ import { personalScope } from "../src/types.ts";
 const SECRET = "core-signing-secret".repeat(3);
 
 const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "webui-mem-")) }));
+let modelReply: unknown = {};
 const core = createServer(built.app, {
   ...testCore(built),
   ...browserSessionDeps,
+  memoryPageModel: async () => (typeof modelReply === "string" ? modelReply : JSON.stringify(modelReply)),
   replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
   signingSecret: SECRET,
 });
@@ -44,6 +46,26 @@ function asUser(user: string, init: RequestInit = {}): RequestInit {
 }
 
 type Facts = { facts: Array<{ id: string; text: string }> };
+type Notebook = {
+  editable: boolean;
+  pages: Array<{ id: string; title: string; summary: string; facts: Facts["facts"] }>;
+  unfiled: Facts["facts"];
+  undo?: unknown[];
+  explanation?: string;
+};
+
+async function pages(user: string, path = "", body?: object): Promise<{ status: number; book: Notebook }> {
+  const res = await fetch(
+    `${coreBase}/api/memory/pages${path}`,
+    asUser(user, body ? { method: "POST", body: JSON.stringify(body) } : {}),
+  );
+  return { status: res.status, book: (await res.json()) as Notebook };
+}
+
+const outline = (book: Notebook) => ({
+  pages: book.pages.map((page) => [page.title, page.summary, page.facts.map((fact) => fact.text)]),
+  unfiled: book.unfiled.map((fact) => fact.text),
+});
 
 test("a signed-in user lists, edits and forgets their own facts; identity is the cookie", async () => {
   const empty = await fetch(`${coreBase}/api/memory`, asUser("alice"));
@@ -90,4 +112,71 @@ test("memory routes require a signed-in principal", async () => {
     ).status,
     401,
   );
+});
+
+test("a signed-in user organizes their facts into pages, asks for a change in words, and undoes it", async () => {
+  await built.memory.capture(personalScope("dana"), ["Flies United", "Prefers aisle seats"], Date.UTC(2026, 0, 2));
+  const { book: start } = await pages("dana");
+  assert.deepEqual(outline(start), { pages: [], unfiled: ["Flies United", "Prefers aisle seats"] });
+
+  modelReply = {
+    explanation: "Filed both under Travel.",
+    pages: [{ title: "Travel", kind: "topic", summary: "How Dana flies." }],
+    move: [{ page: "Travel", ids: start.unfiled.map((fact) => fact.id) }],
+  };
+  const organized = await pages("dana", "/organize", {});
+  assert.equal(organized.status, 200);
+  assert.deepEqual(outline(organized.book), {
+    pages: [["Travel", "How Dana flies.", ["Flies United", "Prefers aisle seats"]]],
+    unfiled: [],
+  });
+
+  modelReply = { explanation: "Added the seat note.", add: [{ page: "Travel", text: "Has TSA PreCheck" }] };
+  const travel = organized.book.pages[0]!;
+  const asked = await pages("dana", "/instruct", { instruction: "I have PreCheck now", pageId: travel.id });
+  assert.equal(asked.book.explanation, "Added the seat note.");
+  assert.deepEqual(asked.book.pages[0]!.facts.map((fact) => fact.text).slice(-1), ["Has TSA PreCheck"]);
+
+  modelReply = "I would rather chat.";
+  const failed = await pages("dana", "/instruct", { instruction: "what is the weather?" });
+  assert.equal(failed.status, 502);
+  modelReply = { explanation: "That is a question, not a change." };
+  const unchanged = await pages("dana", "/instruct", { instruction: "what is the weather?" });
+  assert.deepEqual([unchanged.book.undo, unchanged.book.explanation], [[], "That is a question, not a change."]);
+
+  const undone = await pages("dana", "", { changes: asked.book.undo });
+  assert.deepEqual(outline(undone.book), outline(organized.book));
+  const spoofed = await pages("bob", "", { principalId: "dana", changes: [{ type: "removePage", id: travel.id }] });
+  assert.equal(spoofed.status, 403, "a browser naming another person is refused");
+});
+
+test("a bot's memory is shown to everyone who can use the bot and changed only by those who can edit it", async () => {
+  for (const who of ["erin", "frank", "gus"])
+    await built.featureFlags.setEnabled("personas", personalScope(who), true, "admin");
+  const created = await built.app.personas!.create("erin", { name: "Deployer" });
+  assert.equal(created.status, "ok");
+  const bot = created.status === "ok" ? created.value.id : "";
+  await built.app.personas!.setAccess("erin", bot, [
+    { scopeId: personalScope("erin"), role: "owner" },
+    { scopeId: personalScope("frank"), role: "read" },
+  ]);
+  const scope = `persona:${bot}`;
+  const written = await pages("erin", "", {
+    scope,
+    changes: [
+      { type: "page", key: "p", kind: "area", title: "Deploys", summary: "How deploys go out." },
+      { type: "add", text: "Deploys go through the merge queue", page: "p" },
+    ],
+  });
+  assert.equal(written.status, 200);
+  const read = await pages("frank", `?scope=${encodeURIComponent(scope)}`);
+  assert.equal(read.book.editable, false);
+  assert.deepEqual(outline(read.book), {
+    pages: [["Deploys", "How deploys go out.", ["Deploys go through the merge queue"]]],
+    unfiled: [],
+  });
+  const refused = await pages("frank", "", { scope, changes: [{ type: "removePage", id: read.book.pages[0]!.id }] });
+  assert.equal(refused.status, 403);
+  assert.equal((await pages("gus", `?scope=${encodeURIComponent(scope)}`)).status, 404);
+  assert.deepEqual(outline((await pages("erin")).book), { pages: [], unfiled: [] });
 });
