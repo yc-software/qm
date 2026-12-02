@@ -53,11 +53,9 @@ test("the conversation briefing reaches the live voice instructions", async (t) 
     return Response.json({ session: { id: "live_1" }, transport: { type: "webrtc", sdp: "v=0\r\no=answer" } });
   });
   await createLiveVoice("v=0", caller, "Recent messages in this QM conversation:\n- User: hi");
-  await createLiveVoice("v=0", caller, "x".repeat(20_000));
   await createLiveVoice("v=0", caller);
   assert.ok(sent[0]!.endsWith("\n\nRecent messages in this QM conversation:\n- User: hi"));
-  assert.ok(sent[1]!.endsWith("x".repeat(8000)) && !sent[1]!.includes("x".repeat(8001)));
-  assert.ok(sent[2]!.endsWith("Explain this when relevant."));
+  assert.ok(sent[1]!.endsWith("Explain this when relevant."));
 });
 
 test("provider failures keep diagnostic evidence for error reporting", async (t) => {

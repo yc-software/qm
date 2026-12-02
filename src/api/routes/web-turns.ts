@@ -191,8 +191,10 @@ export async function fireAndForgetAllowed(ctx: ApiCtx, user: string): Promise<b
   return !ctx.actor?.imp && (await ctx.deps.featureFlags.enabled("fire_and_forget", personalScope(user)));
 }
 
-export function voiceModelUsable(model: string): boolean {
-  return modelSupported(model) && modelUnavailableReason(model) === undefined;
+function voiceModelUsable(model: string): boolean {
+  const reason = modelSupported(model) ? modelUnavailableReason(model) : "unsupported model";
+  if (reason) console.warn("[voice] requested voice model unusable; using the conversation model", { model, reason });
+  return reason === undefined;
 }
 
 async function webTurn(ctx: ApiCtx): Promise<void> {

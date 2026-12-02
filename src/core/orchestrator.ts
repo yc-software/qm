@@ -197,6 +197,7 @@ import {
   stripAckPrefix,
   turnPostKeys,
   visibleTitleEntryText,
+  voiceRecall,
 } from "./orchestrator/turn-helpers.ts";
 import {
   clientSurfaceEvent,
@@ -293,24 +294,6 @@ const TURN_STALL_MS = 50 * 60_000;
 const DEFAULT_APPROVAL_SUMMARY_TIMEOUT_MS = 6_000;
 
 const DIRECTORY_INDEX_CACHE_MAX_ENTRIES = 100;
-const VOICE_RECALL_BUDGET_MS = 300;
-
-export async function voiceRecall<R, C>(
-  recall: Promise<{ recalled: R[]; cards: C[] }>,
-  voice: boolean | undefined,
-  budgetMs = VOICE_RECALL_BUDGET_MS,
-): Promise<{ recalled: R[]; cards: C[] }> {
-  if (!voice) return recall;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<{ recalled: R[]; cards: C[] }>((resolve) => {
-    timer = setTimeout(() => resolve({ recalled: [], cards: [] }), budgetMs);
-  });
-  try {
-    return await Promise.race([recall, late]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   const config = deps.config;

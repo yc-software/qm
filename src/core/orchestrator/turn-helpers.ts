@@ -366,3 +366,25 @@ export function resolveTurnDelivery(turn: {
       : "";
   return { delivery, defaultDestination, wornPersona, cronBlock };
 }
+
+const VOICE_RECALL_BUDGET_MS = 300;
+
+export async function voiceRecall<R, C>(
+  recall: Promise<{ recalled: R[]; cards: C[] }>,
+  voice: boolean | undefined,
+  budgetMs = VOICE_RECALL_BUDGET_MS,
+): Promise<{ recalled: R[]; cards: C[] }> {
+  if (!voice) return recall;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<{ recalled: R[]; cards: C[] }>((resolve) => {
+    timer = setTimeout(() => {
+      console.warn("[voice] memory recall exceeded the voice budget; turn continues without it", { budgetMs });
+      resolve({ recalled: [], cards: [] });
+    }, budgetMs);
+  });
+  try {
+    return await Promise.race([recall, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}

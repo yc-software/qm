@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { voiceRecall } from "../src/core/orchestrator.ts";
+import { voiceRecall } from "../src/core/orchestrator/turn-helpers.ts";
 
 test("voice turns stop waiting for slow memory recall", async () => {
   const slow = new Promise<{ recalled: string[]; cards: string[] }>((resolve) =>
