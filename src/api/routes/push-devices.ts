@@ -1,8 +1,11 @@
-import { APNS_ENVIRONMENTS, isApnsToken, type ApnsEnvironment } from "../../notifications/apns.ts";
+import { APNS_ENVIRONMENTS, type ApnsEnvironment } from "../../notifications/apns.ts";
 import { webNotificationsOn } from "../../notifications/reply-notifications.ts";
 import { sendJson } from "../http.ts";
 import type { ApiCtx, Route } from "./route.ts";
 import { isObj } from "./shared.ts";
+
+const isApnsToken = (value: unknown): value is string =>
+  typeof value === "string" && value.length > 0 && Buffer.from(value, "hex").toString("hex") === value;
 
 const isEnvironment = (value: unknown): value is ApnsEnvironment =>
   APNS_ENVIRONMENTS.some((environment) => environment === value);

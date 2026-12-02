@@ -69,7 +69,7 @@ Native Markdown images use authenticated workspace file requests with an 8 MiB t
 
 ## Reply notifications
 
-When a reply lands in a web conversation the person isn't viewing, the server sends an APNs alert to each iPhone they signed in on; tapping it opens that conversation. It follows the same per-person `web_notifications` feature flag as desktop notifications. Set `APNS_KEY_ID`, `APNS_TEAM_ID` and `APNS_PRIVATE_KEY` (the contents of an App Store Connect APNs auth key, `.p8`) on core to send them; without them the server sends no pushes and the app never asks for notification permission. Debug builds register with the APNs sandbox and Release builds with production. Signing out removes the device, and devices Apple reports as unregistered are dropped.
+When a reply lands in a web conversation the person isn't viewing, the server sends an APNs alert to each iPhone they signed in on; tapping it opens that conversation. It follows the same per-person `web_notifications` feature flag as desktop notifications. Set `APNS_KEY_ID`, `APNS_TEAM_ID` and `APNS_PRIVATE_KEY` (the contents of an App Store Connect APNs auth key, `.p8`) on core to send them; without them the server sends no pushes and the app never asks for notification permission. The app registers with the APNs environment its `aps-environment` entitlement names: `development` (sandbox) for Debug builds and `production` for Release. Signing out removes the device, and devices Apple reports as unregistered are dropped.
 
 ## Live voice
 

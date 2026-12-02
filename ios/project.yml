@@ -58,6 +58,7 @@ targets:
       properties:
         NSCameraUsageDescription: QM uses the camera when you take a photo to attach to a conversation.
         QMBaseURL: $(QM_BASE_URL)
+        QMAPSEnvironment: $(APS_ENVIRONMENT)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSAppTransportSecurity:

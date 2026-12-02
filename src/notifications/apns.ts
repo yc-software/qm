@@ -1,12 +1,11 @@
-import { importPKCS8, SignJWT } from "jose";
-import { Agent, fetch as undiciFetch } from "undici";
+import { ApnsClient, ApnsError, Errors, Host, Notification } from "apns2";
 import { canonicalPerson, foldPrincipalId } from "../directory/person.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { errMessage } from "../util/errors.ts";
 import { fitReplyNotice, type AddressedReplyNotice, type ReplyNotice } from "./reply-notifications.ts";
 
-export const APNS_ENVIRONMENTS = ["sandbox", "production"] as const;
-export type ApnsEnvironment = (typeof APNS_ENVIRONMENTS)[number];
+export type ApnsEnvironment = keyof typeof Host;
+export const APNS_ENVIRONMENTS = Object.keys(Host) as ApnsEnvironment[];
 
 export interface ApnsDeviceRecord {
   principalId: string;
@@ -22,10 +21,7 @@ export interface ApnsKey {
   privateKey: string;
 }
 
-export type ApnsFetch = (
-  url: string,
-  init: { method: "POST"; headers: Record<string, string>; body: string },
-) => Promise<{ status: number; ok: boolean; text(): Promise<string> }>;
+export type ApnsSender = Pick<ApnsClient, "send">;
 
 export interface ApnsPush {
   register(principalId: string, device: Pick<ApnsDeviceRecord, "token" | "topic" | "environment">): Promise<void>;
@@ -33,79 +29,56 @@ export interface ApnsPush {
   send(notices: readonly AddressedReplyNotice[]): Promise<void>;
 }
 
-const HOSTS: Record<ApnsEnvironment, string> = {
-  sandbox: "https://api.sandbox.push.apple.com",
-  production: "https://api.push.apple.com",
-};
-const PAYLOAD_MAX_BYTES = 4096;
-const PROVIDER_TOKEN_REFRESH_MS = 50 * 60_000;
-const DEAD_TOKEN_REASONS = new Set(["BadDeviceToken", "DeviceTokenNotForTopic", "Unregistered"]);
+const APNS_PAYLOAD_LIMIT_BYTES = 4096;
+const DEAD_TOKEN_REASONS = new Set<string>([Errors.badDeviceToken, Errors.deviceTokenNotForTopic, Errors.unregistered]);
 
 const personKey = (principalId: string): string => foldPrincipalId(canonicalPerson(principalId));
 const bytes = (value: unknown): number => Buffer.byteLength(JSON.stringify(value), "utf8");
 
-function apnsPayload(threadRef: string, notice: ReplyNotice): string {
-  const build = (fitted: ReplyNotice) => ({
-    aps: { alert: { title: fitted.title, body: fitted.body }, sound: "default", "thread-id": fitted.sessionId },
-    sessionId: fitted.sessionId,
-    threadRef,
-  });
+function apnsNotification(device: ApnsDeviceRecord, threadRef: string, notice: ReplyNotice): Notification {
+  const build = (fitted: ReplyNotice) =>
+    new Notification(device.token, {
+      alert: { title: fitted.title, body: fitted.body },
+      sound: "default",
+      threadId: fitted.sessionId,
+      topic: device.topic,
+      data: { sessionId: fitted.sessionId, threadRef },
+    });
   const empty = { ...notice, body: "" };
-  const fitted = fitReplyNotice(notice, PAYLOAD_MAX_BYTES - (bytes(build(empty)) - bytes(empty)));
-  return JSON.stringify(build(fitted));
-}
-
-export function isApnsToken(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0 && Buffer.from(value, "hex").toString("hex") === value;
+  const envelope = bytes(build(empty).buildApnsOptions()) - bytes(empty);
+  return build(fitReplyNotice(notice, APNS_PAYLOAD_LIMIT_BYTES - envelope));
 }
 
 export function createApnsPush(deps: {
   devices: DurableMap<ApnsDeviceRecord>;
   key: ApnsKey;
-  fetch?: ApnsFetch;
+  senders?: Record<ApnsEnvironment, ApnsSender>;
 }): ApnsPush {
-  const post: ApnsFetch =
-    deps.fetch ??
-    (() => {
-      const dispatcher = new Agent({ allowH2: true });
-      return (url, init) => undiciFetch(url, { ...init, dispatcher });
-    })();
-  let providerToken: { jwt: string; at: number } | undefined;
-  const bearer = async (): Promise<string> => {
-    if (providerToken && Date.now() - providerToken.at < PROVIDER_TOKEN_REFRESH_MS) return providerToken.jwt;
-    const at = Date.now();
-    const jwt = await new SignJWT({ iss: deps.key.teamId, iat: Math.floor(at / 1000) })
-      .setProtectedHeader({ alg: "ES256", kid: deps.key.keyId })
-      .sign(await importPKCS8(deps.key.privateKey, "ES256"));
-    providerToken = { jwt, at };
-    return jwt;
-  };
-  const deliver = async (device: ApnsDeviceRecord, payload: string): Promise<void> => {
-    const res = await post(`${HOSTS[device.environment]}/3/device/${device.token}`, {
-      method: "POST",
-      headers: {
-        authorization: `bearer ${await bearer()}`,
-        "apns-topic": device.topic,
-        "apns-push-type": "alert",
-        "content-type": "application/json",
-      },
-      body: payload,
+  const client = (environment: ApnsEnvironment) =>
+    new ApnsClient({
+      team: deps.key.teamId,
+      keyId: deps.key.keyId,
+      signingKey: deps.key.privateKey,
+      host: Host[environment],
     });
-    if (res.ok) return;
-    const text = await res.text();
-    const reason = (() => {
-      try {
-        return (JSON.parse(text) as { reason?: string }).reason ?? text;
-      } catch {
-        return text;
+  const senders = deps.senders ?? { development: client("development"), production: client("production") };
+  const deliver = async (device: ApnsDeviceRecord, threadRef: string, notice: ReplyNotice): Promise<void> => {
+    try {
+      await senders[device.environment].send(apnsNotification(device, threadRef, notice));
+    } catch (error) {
+      if (!(error instanceof ApnsError)) throw error;
+      if (DEAD_TOKEN_REASONS.has(error.reason)) {
+        console.warn(
+          `[apns] forgetting device ${device.token.slice(0, 8)}… of ${device.principalId} (${device.environment}, topic ${device.topic}): ${error.statusCode} ${error.reason}`,
+        );
+        await deps.devices.deleteIf(device.token, (stored) => stored.token === device.token);
+        return;
       }
-    })();
-    if (DEAD_TOKEN_REASONS.has(reason)) {
-      await deps.devices.deleteIf(device.token, (stored) => stored.token === device.token);
-      return;
+      throw new Error(
+        `APNs ${device.environment} answered ${error.statusCode} for topic ${device.topic}: ${error.reason}`,
+        { cause: error },
+      );
     }
-    if (res.status === 403) providerToken = undefined;
-    throw new Error(`APNs ${device.environment} answered ${res.status} for topic ${device.topic}: ${reason}`);
   };
   return {
     async register(principalId, { token, topic, environment }) {
@@ -122,15 +95,17 @@ export function createApnsPush(deps: {
       await deps.devices.deleteIf(token, (stored) => personKey(stored.principalId) === owner);
     },
     async send(notices) {
-      const payloads = new Map<string, string[]>();
+      const byPerson = new Map<string, { threadRef: string; notice: ReplyNotice }[]>();
       for (const { principalId, threadRef, notice } of notices) {
         const owner = personKey(principalId);
-        payloads.set(owner, [...(payloads.get(owner) ?? []), apnsPayload(threadRef, notice)]);
+        byPerson.set(owner, [...(byPerson.get(owner) ?? []), { threadRef, notice }]);
       }
-      if (!payloads.size) return;
-      const devices = await deps.devices.select({ where: { field: "principalId", anyOfFold: [...payloads.keys()] } });
+      if (!byPerson.size) return;
+      const devices = await deps.devices.select({ where: { field: "principalId", anyOfFold: [...byPerson.keys()] } });
       const sends = devices.flatMap((device) =>
-        (payloads.get(personKey(device.principalId)) ?? []).map((payload) => deliver(device, payload)),
+        (byPerson.get(personKey(device.principalId)) ?? []).map(({ threadRef, notice }) =>
+          deliver(device, threadRef, notice),
+        ),
       );
       const failures = (await Promise.allSettled(sends)).flatMap((r) =>
         r.status === "rejected" ? [r.reason as unknown] : [],

@@ -19,7 +19,7 @@ struct PushNotificationTests {
     await model.registerPushDevice("0a1b")
     let registration = try #require(server.calls(to: "PUT /api/push/device").first)
     #expect(registration.json["token"] as? String == "0a1b")
-    #expect(registration.json["environment"] as? String == "sandbox")
+    #expect(registration.json["environment"] as? String == "development")
 
     model.signOut()
     for _ in 0..<500 where server.calls(to: "DELETE /api/push/device").isEmpty {

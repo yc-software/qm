@@ -50,14 +50,6 @@ final class QMAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCe
 }
 
 extension AppModel {
-  static var apnsEnvironment: String {
-    #if DEBUG
-      "sandbox"
-    #else
-      "production"
-    #endif
-  }
-
   func requestPushNotifications() async {
     do {
       guard
@@ -75,7 +67,8 @@ extension AppModel {
         "api/push/device",
         body: [
           "token": token, "topic": Bundle.main.bundleIdentifier ?? "",
-          "environment": Self.apnsEnvironment,
+          "environment": Bundle.main.object(forInfoDictionaryKey: "QMAPSEnvironment") as? String
+            ?? "",
         ], method: "PUT")
     } catch { Log.background.failure("Registering this device for notifications", error) }
   }

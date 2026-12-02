@@ -3,9 +3,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { withWebTranscriptDeliveries } from "../src/delivery/web-transcript-delivery.ts";
-import { generateKeyPairSync } from "node:crypto";
-import { decodeProtectedHeader, importSPKI, jwtVerify } from "jose";
-import { createApnsPush, type ApnsDeviceRecord, type ApnsFetch } from "../src/notifications/apns.ts";
+import { ApnsError, type Notification } from "apns2";
+import { createApnsPush, type ApnsDeviceRecord, type ApnsSender } from "../src/notifications/apns.ts";
 import {
   fitReplyNotice,
   watchReplyNotices,
@@ -117,43 +116,38 @@ test("long replies are cut to fit one session-state event on the Postgres bus", 
 });
 
 test("a claimed reply is pushed to the person's iPhones over APNs, and a dead device token is forgotten", async () => {
-  const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
   const devices = testMap<ApnsDeviceRecord>(["principalId"]);
-  const requests: { url: string; headers: Record<string, string>; body: string }[] = [];
-  const fetch: ApnsFetch = async (url, init) => {
-    requests.push({ url, headers: init.headers, body: init.body });
-    const gone = url.endsWith("/bbbb");
-    return { status: gone ? 410 : 200, ok: !gone, text: async () => (gone ? '{"reason":"Unregistered"}' : "") };
-  };
-  const push = createApnsPush({
-    devices,
-    fetch,
-    key: {
-      keyId: "KEY123",
-      teamId: "TEAM456",
-      privateKey: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+  const sent: { environment: string; notification: Notification }[] = [];
+  const sender = (environment: string): ApnsSender => ({
+    send: async (notification) => {
+      sent.push({ environment, notification });
+      if (notification.deviceToken !== "bbbb") return { notification, statusCode: 200, headers: {} };
+      throw new ApnsError({ statusCode: 410, notification, response: { reason: "Unregistered", timestamp: 0 } });
     },
   });
+  const push = createApnsPush({
+    devices,
+    key: { keyId: "KEY123", teamId: "TEAM456", privateKey: "unused" },
+    senders: { development: sender("development"), production: sender("production") },
+  });
   await push.register("alice@example.com", { token: "aaaa", topic: "org.example.qm", environment: "production" });
-  await push.register("Alice@example.com", { token: "bbbb", topic: "org.example.qm", environment: "sandbox" });
+  await push.register("Alice@example.com", { token: "bbbb", topic: "org.example.qm", environment: "development" });
   await push.register("bob@example.com", { token: "cccc", topic: "org.example.qm", environment: "production" });
   const { session, reply, threadRef } = await cronReplyInto({}, randomUUID(), false, push.send);
   await reply("Standup in 10 minutes");
-  assert.deepEqual(requests.map((r) => r.url).sort(), [
-    "https://api.push.apple.com/3/device/aaaa",
-    "https://api.sandbox.push.apple.com/3/device/bbbb",
-  ]);
-  const [first] = requests;
-  assert.equal(first?.headers["apns-topic"], "org.example.qm");
-  assert.equal(first?.headers["apns-push-type"], "alert");
-  assert.deepEqual(JSON.parse(first?.body ?? ""), {
+  assert.deepEqual(
+    sent
+      .map(({ environment, notification }) => [environment, notification.deviceToken, notification.options.topic])
+      .sort(),
+    [
+      ["development", "bbbb", "org.example.qm"],
+      ["production", "aaaa", "org.example.qm"],
+    ],
+  );
+  assert.deepEqual(sent[0]?.notification.buildApnsOptions(), {
     aps: { alert: { title: "Standups", body: "Standup in 10 minutes" }, sound: "default", "thread-id": session.id },
     sessionId: session.id,
     threadRef,
   });
-  const jwt = first?.headers.authorization?.replace("bearer ", "") ?? "";
-  assert.equal(decodeProtectedHeader(jwt).kid, "KEY123");
-  const spki = publicKey.export({ type: "spki", format: "pem" }).toString();
-  assert.equal((await jwtVerify(jwt, await importSPKI(spki, "ES256"))).payload.iss, "TEAM456");
   assert.deepEqual((await devices.all()).map((d) => d.token).sort(), ["aaaa", "cccc"]);
 });
