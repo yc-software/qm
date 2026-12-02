@@ -16,7 +16,7 @@ import {
   type BridgedTool,
   type SteerIntake,
 } from "./turn-support.ts";
-import { withDocumentInputs, type DocumentModel } from "./document-inputs.ts";
+import { createTurnDocumentInputs, type DocumentModel } from "./document-inputs.ts";
 import { guardOutputBudget, sanitizeLlmPayload, trimPayloadToByteBudget } from "./provider-payload.ts";
 import { mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -438,6 +438,7 @@ export function createAgent(opts?: AgentOptions): Agent {
       }
     }
 
+    const applyDocumentInputs = createTurnDocumentInputs();
     session.agent.onPayload = async (payload, model) => {
       ref.modelCalls = (ref.modelCalls ?? 0) + 1;
       ref.onModelRequest?.();
@@ -448,7 +449,7 @@ export function createAgent(opts?: AgentOptions): Agent {
       applyFastSpeed(payload, ref.fast, (model as { api?: string } | undefined)?.api);
       applyReasoningMode(payload, model as Model<Api>, ref.effortLevel);
       const capturedPayload = ref.llmCapture ? sanitizeLlmPayload(payload, model) : undefined;
-      let finalPayload = await withDocumentInputs(
+      let finalPayload = await applyDocumentInputs(
         payload,
         model as DocumentModel,
         ref.documents ?? [],

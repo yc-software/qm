@@ -3,7 +3,12 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
-import { documentBlocks, nativeDocumentFormat, withDocumentInputs } from "../src/agent/document-inputs.ts";
+import {
+  createTurnDocumentInputs,
+  documentBlocks,
+  nativeDocumentFormat,
+  withDocumentInputs,
+} from "../src/agent/document-inputs.ts";
 import {
   isDocumentAttachment,
   documentFallbackText,
@@ -556,4 +561,163 @@ test("output budgeting does not count native document base64 as text tokens", ()
     assert.equal(result.kind, "raised");
     if (result.kind === "raised") assert.ok(result.estimatedPromptTokens < 2000);
   }
+});
+
+const stripCache = (value: unknown): unknown =>
+  JSON.parse(
+    JSON.stringify(value, (k, v) => {
+      if (k === "cache_control") return undefined;
+      if (Array.isArray(v))
+        return v.filter((el) => !(el && typeof el === "object" && "cachePoint" in el && Object.keys(el).length === 1));
+      return v;
+    }),
+  );
+
+test("multi-step tool turns keep attachments anchored with byte-identical blocks across wire formats", async () => {
+  const largeDoc: DocumentInput = {
+    name: "notes.txt",
+    mimeType: "text/plain",
+    dataBase64: Buffer.from("QUARTZ-CACHE-".repeat(3_500)).toString("base64"),
+  };
+  const bigOut = "tool-output-".repeat(2_000);
+  const chatImg = {
+    role: "user",
+    content: [
+      { type: "text", text: "Attached image(s) from tool result:" },
+      { type: "image_url", image_url: { url: "data:image/png;base64,AA==" } },
+    ],
+  };
+  const cases = [
+    {
+      name: "anthropic",
+      model: { ...anthropic, contextWindow: 32_000 },
+      listKey: "messages",
+      u1: { role: "user", content: [{ type: "text", text: "Analyze", cache_control: { type: "ephemeral" } }] },
+      u2: { role: "user", content: "Analyze" },
+      pair: (id: string, sibling = false) => [
+        { role: "assistant", content: [{ type: "tool_use", id, name: "read", input: {} }] },
+        {
+          role: "user",
+          content: [
+            { type: "tool_result", tool_use_id: id, content: bigOut },
+            ...(sibling ? [{ type: "text", text: "deferred", cache_control: { type: "ephemeral" } }] : []),
+          ],
+        },
+      ],
+      extraTools: [{ name: "deferred", description: "x".repeat(4_000) }],
+    },
+    {
+      name: "google",
+      model: { api: "google-generative-ai", provider: "google", input: ["text", "image"], contextWindow: 32_000 },
+      listKey: "contents",
+      u1: { role: "user", parts: [{ text: "Analyze" }] },
+      u2: { role: "user", parts: [{ text: "Analyze" }] },
+      pair: () => [
+        { role: "model", parts: [{ functionCall: { name: "read", args: {} } }] },
+        { role: "user", parts: [{ functionResponse: { name: "read", response: { output: bigOut } } }] },
+      ],
+    },
+    {
+      name: "bedrock",
+      model: { api: "bedrock-converse-stream", contextWindow: 32_000 },
+      listKey: "messages",
+      u1: { role: "user", content: [{ text: "Analyze" }, { cachePoint: { type: "default" } }] },
+      u2: { role: "user", content: [{ text: "Analyze" }] },
+      pair: (id: string) => [
+        { role: "assistant", content: [{ toolUse: { toolUseId: id, name: "read", input: {} } }] },
+        { role: "user", content: [{ toolResult: { toolUseId: id, content: [{ text: bigOut }] } }] },
+      ],
+    },
+    {
+      name: "openai-responses",
+      model: { ...openai, contextWindow: 32_000 },
+      listKey: "input",
+      u1: { role: "user", content: [{ type: "input_text", text: "Analyze" }] },
+      u2: { role: "user", content: [{ type: "input_text", text: "Analyze" }] },
+      pair: (id: string) => [
+        { type: "function_call", call_id: id, name: "read", arguments: "{}" },
+        { type: "function_call_output", call_id: id, output: bigOut },
+      ],
+    },
+    {
+      name: "openai-completions",
+      model: { api: "openai-completions", provider: "openai", input: ["text", "image"], contextWindow: 32_000 },
+      listKey: "messages",
+      u1: { role: "user", content: "Analyze" },
+      u2: { role: "user", content: "Analyze" },
+      pair: (id: string) => [
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [{ id, type: "function", function: { name: "read", arguments: "{}" } }],
+        },
+        { role: "tool", tool_call_id: id, content: bigOut },
+      ],
+      step3Extra: [chatImg],
+    },
+  ] as const;
+  for (const c of cases) {
+    const apply = createTurnDocumentInputs();
+    const p1 = { [c.listKey]: [c.u1] };
+    const p2Base = { [c.listKey]: [c.u2, ...c.pair("t1", true)] };
+    const extra = "extraTools" in c ? { tools: c.extraTools } : {};
+    const p2 = { ...extra, ...p2Base };
+    const p3 = { ...extra, [c.listKey]: [c.u2, ...c.pair("t1"), ...("step3Extra" in c ? c.step3Extra : c.pair("t2"))] };
+    const out1 = (await apply(p1, c.model, [largeDoc])) as Record<string, Record<string, unknown>[]>;
+    const out2 = (await apply(p2, c.model, [largeDoc])) as Record<string, Record<string, unknown>[]>;
+    const out3 = (await apply(p3, c.model, [largeDoc])) as Record<string, Record<string, unknown>[]>;
+    if (c.name === "anthropic") {
+      const blocks1 = out1.messages![0]!.content as Record<string, unknown>[];
+      assert.equal(blocks1[0]!.cache_control, undefined);
+      assert.deepEqual(blocks1.at(-1)!.cache_control, { type: "ephemeral" });
+    }
+    if (c.name === "bedrock")
+      assert.deepEqual((out1.messages![0]!.content as unknown[]).at(-1), { cachePoint: { type: "default" } });
+    const baseUser = stripCache(out1[c.listKey]![0]);
+    assert.match(JSON.stringify(baseUser), /conversation attachments/, c.name);
+    for (const out of [out2, out3]) {
+      assert.deepEqual(stripCache(out[c.listKey]![0]), baseUser, c.name);
+      assert.doesNotMatch(JSON.stringify(out[c.listKey]!.slice(1)), /conversation attachments/, c.name);
+    }
+    const stateless2 = (await withDocumentInputs(p2Base, c.model, [largeDoc])) as Record<string, unknown[]>;
+    assert.deepEqual(stripCache(stateless2[c.listKey]![0]), baseUser, c.name);
+    assert.doesNotMatch(JSON.stringify(stateless2[c.listKey]!.slice(1)), /conversation attachments/, c.name);
+  }
+});
+
+test("mid-turn steering, stubText, and model fallback anchor and invalidate cleanly", async () => {
+  const [docA, docB] = [await fixture("txt"), await fixture("pdf")];
+  const apply = createTurnDocumentInputs();
+  const pair = (id: string) => [
+    { role: "assistant", content: [{ type: "tool_use", id, name: "read", input: {} }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] },
+  ];
+  const run = (messages: unknown[], docs: DocumentInput[], stub?: string) =>
+    apply({ messages }, anthropic, docs, undefined, stub) as Promise<{ messages: Record<string, unknown>[] }>;
+  const u0 = { role: "user", content: "Initial" };
+  const uSteer = { role: "user", content: "Also read PDF" };
+  const uRetry = { role: "user", content: "Retry" };
+  const step1 = await run([u0], [docA]);
+  const steeredNoDoc = await run([u0, ...pair("t1"), { role: "user", content: "Focus Q4" }], [docA]);
+  assert.deepEqual(steeredNoDoc.messages[0], step1.messages[0]);
+  assert.equal(steeredNoDoc.messages[3]!.content, "Focus Q4");
+  const steeredWithDoc = await run([u0, ...pair("t1"), uSteer], [docA, docB]);
+  assert.deepEqual(steeredWithDoc.messages[0], step1.messages[0]);
+  assert.ok(JSON.stringify(steeredWithDoc.messages[3]).includes(docB.dataBase64));
+  const afterSteerTool = await run([u0, ...pair("t1"), uSteer, ...pair("t2")], [docA, docB]);
+  assert.deepEqual(afterSteerTool.messages[0], step1.messages[0]);
+  assert.deepEqual(afterSteerTool.messages[3], steeredWithDoc.messages[3]);
+  assert.doesNotMatch(JSON.stringify(afterSteerTool.messages[5]), /conversation attachments/);
+  const stubbed = await run([u0, ...pair("t1"), uRetry], [docA, docB], "attachments dropped");
+  assert.equal(stubbed.messages[0]!.content, "Initial");
+  assert.match(JSON.stringify(stubbed.messages[3]), /attachments dropped/);
+  const stubbedTool = await run([u0, ...pair("t1"), uRetry, ...pair("t2")], [docA, docB], "attachments dropped");
+  assert.deepEqual(stubbedTool.messages[3], stubbed.messages[3]);
+  assert.doesNotMatch(JSON.stringify(stubbedTool.messages[5]), /attachments dropped/);
+  const switched = (await apply(
+    { input: [{ role: "user", content: [{ type: "input_text", text: "Fallback" }] }] },
+    openai,
+    [docA, docB],
+  )) as { input: { content: Record<string, unknown>[] }[] };
+  assert.equal(switched.input[0]!.content.at(-1)!.type, "input_file");
 });

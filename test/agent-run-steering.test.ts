@@ -321,20 +321,43 @@ test("native document bytes reach the provider on every step without entering se
   const agent = createAgent({ routes: createModelRoutes({ apiKey: "sk-test" }) });
   const sink: Sink = { entries: [] };
   const realFetch = globalThis.fetch;
-  const requests: Array<Record<string, unknown>> = [];
+  const requests: Array<{ messages: Array<{ role: string; content: unknown }> }> = [];
   const dataBase64 = (await readFile(new URL("./fixtures/documents/sample.pdf", import.meta.url))).toString("base64");
+  let step = 0;
   globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
     requests.push(JSON.parse(String(init?.body)));
+    if (++step <= 2) {
+      const events = textReplyEvents("");
+      events[1] = {
+        type: "content_block_start",
+        index: 0,
+        content_block: { type: "tool_use", id: `c${step}`, name: "ping", input: {} },
+      };
+      events[2] = { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: "{}" } };
+      events[4] = { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 3 } };
+      return sse(events);
+    }
     return sse(textReplyEvents("read the document"));
   }) as typeof fetch;
   try {
     await agent.runTurn(
       turnInput("native-documents", sink, {
+        tools: { awaitClientResult: async () => ({ content: "pong" }) } as unknown as AgentTurnInput["tools"],
+        clientTools: [{ name: "ping", description: "ping", inputSchema: { type: "object", properties: {} } }],
         documents: [{ name: "report.pdf", mimeType: "application/pdf", dataBase64, artifactId: "doc1" }],
       }),
     );
-    assert.match(JSON.stringify(requests), /"type":"document"/);
-    assert.ok(JSON.stringify(requests).includes(dataBase64));
+    assert.equal(requests.length, 3);
+    const stripCache = (v: unknown) =>
+      JSON.parse(JSON.stringify(v, (k, val) => (k === "cache_control" ? undefined : val)));
+    const firstUser = stripCache(requests[0]!.messages[0]);
+    assert.match(JSON.stringify(firstUser), /"type":"document"/);
+    assert.ok(JSON.stringify(firstUser).includes(dataBase64));
+    assert.ok(JSON.stringify((requests[0]!.messages[0]!.content as unknown[]).at(-1)).includes("cache_control"));
+    for (const req of requests.slice(1)) {
+      assert.deepEqual(stripCache(req.messages[0]), firstUser);
+      assert.ok(!JSON.stringify(req.messages.slice(1)).includes(dataBase64));
+    }
     assert.ok(!JSON.stringify(sink.entries).includes(dataBase64));
     await agent.runTurn(turnInput("native-documents", sink));
     assert.ok(
