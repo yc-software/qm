@@ -115,7 +115,12 @@ async function runIsolated(file, index) {
 const templateName = `${runId}_template`;
 
 const started = Date.now();
-await admin.query(`CREATE DATABASE ${templateName}`);
+await admin.query(`CREATE DATABASE ${templateName}`).catch((error) => {
+  throw new Error(
+    `Postgres at ${new URL(baseUrl).host} failed (${error.message}); set DATABASE_URL to a Postgres 16+ server the tests may create databases on`,
+    { cause: error },
+  );
+});
 await seedTestTenant(databaseUrl(templateName), { vector: await pgvectorAvailable(baseUrl) });
 await admin.query(`ALTER DATABASE ${templateName} WITH ALLOW_CONNECTIONS false`);
 await admin.query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1", [templateName]);
