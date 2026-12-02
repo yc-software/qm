@@ -229,7 +229,7 @@ test("the menu bar is listed and an item pressed by its titles", async () => {
     },
   ];
   const { window, calls } = runtime((command) => {
-    if (command.type === "menu_bar") return { type: "menu_bar", menus: structuredClone(menus), truncated: false };
+    if (command.type === "menu_bar") return { type: "menu_bar", menus: structuredClone(menus) };
     if (command.type === "press_menu") return { type: "menu_pressed", path: ["File", "Start Recording"] };
     return undefined;
   });

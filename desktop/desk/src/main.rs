@@ -150,11 +150,8 @@ fn print(reply: Reply, png: Option<&str>) -> Result<(), String> {
             }
             Ok(())
         }
-        Reply::MenuBar { menus, truncated } => {
+        Reply::MenuBar { menus } => {
             show_menu(menus, 0);
-            if *truncated {
-                println!("(truncated)");
-            }
             Ok(())
         }
         Reply::MenuPressed { path } => {

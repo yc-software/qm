@@ -240,7 +240,6 @@ pub enum Reply {
     },
     MenuBar {
         menus: Vec<MenuItem>,
-        truncated: bool,
     },
     MenuPressed {
         path: Vec<String>,

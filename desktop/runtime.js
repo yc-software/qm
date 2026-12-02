@@ -245,10 +245,9 @@
     }
 
     async getMenuBar({ emit = true } = {}) {
-      const { menus, truncated } = await desk({ type: "menu_bar", app: this.name });
+      const { menus } = await desk({ type: "menu_bar", app: this.name });
       if (emit) {
-        const cut = truncated ? "\n(truncated: some menu items not shown)" : "";
-        say(menus.length ? `${menuLines(menus).join("\n")}${cut}` : "(no menus)");
+        say(menuLines(menus).join("\n") || "(no menus)");
         emitted.add(menus);
       }
       return menus;

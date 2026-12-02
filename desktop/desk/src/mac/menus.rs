@@ -1,8 +1,5 @@
 use super::*;
 
-const ITEM_LIMIT: usize = 2_000;
-const DEPTH_LIMIT: usize = 4;
-
 thread_local! {
     static ITEM_NAMES: CFArray<CFString> = CFArray::from_CFTypes(
         &["AXTitle", "AXEnabled", "AXMenuItemMarkChar", "AXMenuItemCmdChar", "AXMenuItemCmdGlyph", "AXMenuItemCmdModifiers", "AXChildren"]
@@ -40,35 +37,23 @@ fn read(e: &El) -> (MenuItem, Vec<El>) {
     (item, submenu)
 }
 
-fn walk(elements: &[El], depth: usize, budget: &mut usize, truncated: &mut bool) -> Vec<MenuItem> {
-    let mut out = vec![];
-    for e in elements {
-        if *budget == 0 {
-            *truncated = true;
-            break;
-        }
-        let (mut item, submenu) = read(e);
-        if item.title.is_empty() {
-            continue;
-        }
-        *budget -= 1;
-        if !submenu.is_empty() {
-            if depth < DEPTH_LIMIT {
-                item.items = walk(&submenu, depth + 1, budget, truncated);
-            } else {
-                *truncated = true;
+fn walk(elements: &[El]) -> Vec<MenuItem> {
+    elements
+        .iter()
+        .filter_map(|e| {
+            let (mut item, submenu) = read(e);
+            if item.title.is_empty() {
+                return None;
             }
-        }
-        out.push(item);
-    }
-    out
+            item.items = walk(&submenu);
+            Some(item)
+        })
+        .collect()
 }
 
 pub(super) fn reply(query: &str) -> Result<Reply, Failure> {
     let (_, menus) = menu_bar(query)?;
-    let (mut budget, mut truncated) = (ITEM_LIMIT, false);
-    let menus = walk(&menus, 0, &mut budget, &mut truncated);
-    Ok(Reply::MenuBar { menus, truncated })
+    Ok(Reply::MenuBar { menus: walk(&menus) })
 }
 
 fn pick(level: &[El], wanted: &str, found: &[String]) -> Result<(El, MenuItem, Vec<El>), Failure> {
