@@ -151,16 +151,21 @@
   align-items: center;
   gap: 8px;
 }
-.layout.sidebar-closed #sidebar-top .pinned-app-row .project-icon {
-  display: inline-flex;
-}
 .pinned-app-identity {
   display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
 }
-.pinned-app-identity > span,
+.pinned-app-glyph {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+}
+.pinned-app-identity > span:not(.pinned-app-glyph),
 .pinned-app-title {
   min-width: 0;
   overflow: hidden;
@@ -185,27 +190,40 @@
   font-size: inherit;
   font-weight: inherit;
 }
-.pinned-app-page:not(:has(qm-app-chat)) .pinned-app-chat-btn {
-  display: none;
+.pinned-app-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 .pinned-app-page.full-bleed {
-  position: relative;
   padding: 0;
   scrollbar-gutter: auto;
+}
+@media (max-width: 860px) {
+  :where(html:not(.desktop-embed)) .pinned-app-page.full-bleed {
+    padding-top: calc(50px + var(--surface-safe-top));
+  }
 }
 .pinned-app-page.full-bleed > .pinned-app-main {
   width: 100%;
   margin: 0;
+  gap: 0;
 }
-.pinned-app-page.full-bleed > .pane-head {
+.pinned-app-page.full-bleed .pinned-app-notice {
+  margin: 10px 14px;
+}
+.pinned-app-stage > .pane-head {
   position: absolute;
   top: 10px;
   right: 14px;
   z-index: 4;
   width: auto;
-  max-width: calc(100% - 28px);
+  max-width: 36px;
+  overflow: hidden;
   margin: 0;
-  padding: 3px 4px 3px 6px;
+  padding: 3px;
   gap: 4px;
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -214,20 +232,33 @@
   opacity: 0;
   transition: opacity 120ms ease-out;
 }
-.pinned-app-page.full-bleed:hover > .pane-head,
-.pinned-app-page.full-bleed > .pane-head:focus-within,
-body:has(.project-icon-picker-host) .pinned-app-page.full-bleed > .pane-head {
+.pinned-app-stage > .pane-head > * {
+  flex: none;
+}
+.pinned-app-stage:hover > .pane-head,
+.pinned-app-stage > .pane-head:is(:focus, :has(:focus-visible), .busy),
+body:has(.project-icon-picker-host) .pinned-app-stage > .pane-head {
   opacity: 1;
 }
 @media (hover: none) {
-  .pinned-app-page.full-bleed > .pane-head {
+  .pinned-app-stage > .pane-head {
     opacity: 1;
   }
 }
-.pinned-app-page.full-bleed .pinned-app-identity {
+.pinned-app-stage > .pane-head:is(:hover, :focus, :has(:focus-visible), .busy),
+body:has(.project-icon-picker-host) .pinned-app-stage > .pane-head {
+  max-width: calc(100% - 28px);
+}
+.pinned-app-stage > .pane-head:not(:hover, :focus, :has(:focus-visible), .busy) > * {
+  pointer-events: none;
+}
+.pinned-app-stage .pinned-app-identity {
   font-size: var(--font-13);
   font-weight: 500;
 }
-.pinned-app-page.full-bleed .pane-head-actions {
+.pinned-app-stage .pinned-app-identity > :not(:first-child) {
+  max-width: min(28ch, 40vw);
+}
+.pinned-app-stage .pane-head-actions {
   gap: 0;
 }

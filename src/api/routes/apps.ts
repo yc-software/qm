@@ -1614,7 +1614,8 @@ async function setAppIcon(ctx: ApiCtx): Promise<void> {
   const icon = isObj(body) ? body.icon : undefined;
   if (icon === undefined || !validProjectIcon(icon))
     return sendJson(res, 400, { error: "invalid_icon", message: PROJECT_ICON_HINT });
-  return sendJson(res, 200, { app: appView(await app.setAppIcon(id, icon)) });
+  const actor = ctx.capability?.actorId ?? ctx.actor?.p;
+  return sendJson(res, 200, { app: appView(await app.setAppIcon(id, icon, actor)) });
 }
 
 async function setAppEmbedAncestors(ctx: ApiCtx): Promise<void> {

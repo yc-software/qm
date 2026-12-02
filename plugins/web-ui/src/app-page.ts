@@ -23,8 +23,7 @@ export function fromAppOrigin(origin: string, slug: string): boolean {
   }
 }
 
-function reportedPage(event: MessageEvent, from: Window | null, slug: string): AppPage | null {
-  if (!from || event.source !== from || !fromAppOrigin(event.origin, slug)) return null;
+function reportedPage(event: MessageEvent): AppPage | null {
   const data = event.data as { type?: unknown; url?: unknown; title?: unknown } | null;
   if (data?.type !== "qm:app-page" || typeof data.url !== "string") return null;
   return { url: data.url, title: typeof data.title === "string" ? data.title : "" };
@@ -35,13 +34,15 @@ export function watchAppPage(slug: string): void {
   const current: Drawer = { slug, page: null, showing: () => true };
   drawer = current;
   window.addEventListener("message", (event) => {
-    if (drawer === current) current.page = reportedPage(event, window.parent, slug) ?? current.page;
+    if (drawer !== current || event.source !== window.parent || !fromAppOrigin(event.origin, slug)) return;
+    current.page = reportedPage(event) ?? current.page;
   });
   window.parent.postMessage({ type: "qm:app-page-request" }, "*");
 }
 
 export function noteFramedAppPage(event: MessageEvent, frame: HTMLIFrameElement, slug: string): void {
-  const page = reportedPage(event, frame.contentWindow, slug);
+  if (event.source !== frame.contentWindow || event.origin !== new URL(frame.src).origin) return;
+  const page = reportedPage(event);
   if (page) drawer = { slug, page, showing: () => frame.isConnected };
 }
 

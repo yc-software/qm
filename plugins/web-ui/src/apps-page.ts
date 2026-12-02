@@ -4,7 +4,15 @@ import { keyed } from "lit/directives/keyed.js";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
 import { AppWindow, Archive, Check, Copy, ExternalLink, Plus, RotateCcw, Trash2, X } from "lucide";
-import { isPinned, onPinsChange, pinButton, pinnedAppsEnabled, pinsState, startAppDrag } from "./app-pins";
+import {
+  isPinned,
+  onPinsChange,
+  pinButton,
+  pinnedAppsEnabled,
+  pinsState,
+  saveAppSetting,
+  startAppDrag,
+} from "./app-pins";
 import { api, withBase } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
 import { copyText, relTime } from "./ui";
@@ -718,10 +726,7 @@ async function commitEditApp(d: AppView): Promise<void> {
       embedAncestors: { embedAncestors },
     };
     const payload = payloads[field];
-    await api(`/api/apps/${encodeURIComponent(d.id)}/${endpoint}`, {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
+    await saveAppSetting(d.id, endpoint, payload);
     editingApp = null;
     appDraft = "";
     embedDraft = [];

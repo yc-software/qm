@@ -744,7 +744,7 @@ export interface App {
   ): Promise<boolean>;
   renameApp(id: string, name: string): Promise<PublishedApp>;
   setAppDisplayName(id: string, displayName: string): Promise<PublishedApp>;
-  setAppIcon(id: string, icon: ProjectIcon | null): Promise<PublishedApp>;
+  setAppIcon(id: string, icon: ProjectIcon | null, actorId?: string): Promise<PublishedApp>;
   setAppAlwaysOn(id: string, alwaysOn: boolean): Promise<PublishedApp>;
   setAppEmbedAncestors(id: string, embedAncestors: string[]): Promise<PublishedApp>;
   setAppThumbnail(id: string, thumbnail: string, actor: string): Promise<PublishedApp>;

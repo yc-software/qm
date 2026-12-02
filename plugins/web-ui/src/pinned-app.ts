@@ -5,13 +5,22 @@ import { api, ApiError } from "./core-bridge";
 import { appState, replacePanePreservingFocus, switchView } from "./shell";
 import { icon } from "./icons";
 import { tip } from "./tooltip";
-import { brandName, waveLoader } from "./ui";
+import { brandName, renameField, waveLoader, workingWave } from "./ui";
 import { errMessage, swallowAs } from "../../chassis/src/errors";
 import { openAppById } from "./apps-page";
 import { appSlug, appTitle, type AppView } from "./app-view";
 import { appChat, toggleAppChat } from "./app-chat";
 import { noteFramedAppPage } from "./app-page";
-import { appGlyph, findPin, onPinsChange, pinnedAppsEnabled, pinsState, refreshPins, unpinApp } from "./app-pins";
+import {
+  appGlyph,
+  findPin,
+  onPinsChange,
+  pinnedAppsEnabled,
+  pinsState,
+  refreshPins,
+  saveAppSetting,
+  unpinApp,
+} from "./app-pins";
 import { openProjectIconPicker } from "./project-icon";
 
 type FramedApp = AppView & { webUrl?: string; permission?: "read" | "write" };
@@ -26,11 +35,17 @@ const page = {
   noAccess: false,
   loading: false,
   resetting: false,
-  renaming: false,
+  renaming: null as string | null,
   error: "",
 };
 let host: HTMLElement | null = null;
 let generation = 0;
+let chat = { open: false, working: false };
+
+function chatChanged(open: boolean, working: boolean): void {
+  chat = { open, working };
+  draw();
+}
 
 export function pinnedAppTarget(): string {
   return page.target;
@@ -42,7 +57,7 @@ export function openPinnedApp(target: string, seed: string | null = null): void 
   page.seed = seed;
   page.app = null;
   page.noAccess = false;
-  page.renaming = false;
+  page.renaming = null;
   page.error = "";
 }
 
@@ -63,9 +78,15 @@ export function renderPinnedApp(): void {
 
 function draw(): void {
   if (!host || !viewing()) return;
-  render(pageTpl(), host);
-  const framed = host.querySelector(".pinned-app-frame") && !host.querySelector(".pinned-app-notice");
-  host.classList.toggle("full-bleed", Boolean(framed));
+  const instead = insteadOfApp();
+  render(
+    instead
+      ? html`${headTpl(page.app, false)}
+          <section class="pinned-app-main">${instead}</section>`
+      : framedTpl(page.app!),
+    host,
+  );
+  host.classList.toggle("full-bleed", !instead);
 }
 
 async function load(reset: boolean): Promise<void> {
@@ -170,52 +191,35 @@ function confirmUpdate(): void {
 
 const owns = (app: FramedApp | null): boolean => app?.permission === "write";
 
-async function saveApp(
-  app: FramedApp,
-  field: "display-name" | "icon",
-  body: object,
-  failed: string,
-): Promise<string | null> {
+async function saveApp(app: FramedApp, setting: string, body: object, failed: string): Promise<string | null> {
   try {
-    const saved = await api<{ app: AppView }>(`/api/apps/${encodeURIComponent(app.id)}/${field}`, {
-      method: "POST",
-      body: JSON.stringify(body),
-    });
+    const saved = await saveAppSetting(app.id, setting, body);
     if (page.app?.id === app.id) {
-      page.app = { ...page.app, displayName: saved.app.displayName, icon: saved.app.icon };
+      page.app = { ...page.app, displayName: saved.displayName, icon: saved.icon };
       page.title = appTitle(page.app);
     }
-    void refreshPins();
     return null;
   } catch (cause) {
     return errMessage(cause, failed);
   }
 }
 
-async function rename(app: FramedApp, displayName: string): Promise<void> {
-  if (!page.renaming) return;
-  page.renaming = false;
-  if (displayName !== appTitle(app))
-    page.error = (await saveApp(app, "display-name", { displayName }, "Couldn't rename this app.")) ?? "";
+async function rename(app: FramedApp): Promise<void> {
+  const displayName = page.renaming?.trim();
+  page.renaming = null;
+  if (displayName !== undefined && displayName !== appTitle(app)) {
+    const error = await saveApp(app, "display-name", { displayName }, "Couldn't rename this app.");
+    if (page.app?.id === app.id) page.error = error ?? "";
+  }
   draw();
 }
 
-function beginRename(): void {
-  page.renaming = true;
+function beginRename(app: FramedApp): void {
+  page.renaming = appTitle(app);
   draw();
   const input = host?.querySelector<HTMLInputElement>(".pinned-app-identity input");
   input?.focus();
   input?.select();
-}
-
-function renameKey(event: KeyboardEvent, app: FramedApp): void {
-  if (event.isComposing || event.keyCode === 229) return;
-  if (event.key === "Enter") void rename(app, (event.currentTarget as HTMLInputElement).value.trim());
-  else if (event.key === "Escape") {
-    page.renaming = false;
-    draw();
-  } else return;
-  event.preventDefault();
 }
 
 function changeIcon(event: Event, app: FramedApp): void {
@@ -234,7 +238,9 @@ function identityTpl(app: FramedApp | null): TemplateResult {
   const title = app ? appTitle(app) : page.title;
   const glyph = appGlyph(app?.icon, page.seed);
   if (!app || !owns(app))
-    return html`<h1 class="pane-title pinned-app-identity" dir="auto">${glyph}<span>${title}</span></h1>`;
+    return html`<h1 class="pane-title pinned-app-identity" dir="auto">
+      <span class="pinned-app-glyph">${glyph}</span><span>${title}</span>
+    </h1>`;
   return html`<h1 class="pane-title pinned-app-identity" dir="auto">
     <button
       class="icon-btn subtle compact"
@@ -246,34 +252,40 @@ function identityTpl(app: FramedApp | null): TemplateResult {
       ${glyph}
     </button>
     ${
-      page.renaming
-        ? html`<input
-            class="session-rename-input"
-            aria-label="Rename app"
-            .value=${title}
-            @keydown=${(event: KeyboardEvent) => renameKey(event, app)}
-            @blur=${(event: FocusEvent) => void rename(app, (event.currentTarget as HTMLInputElement).value.trim())}
-          />`
-        : html`<button class="pinned-app-title" type="button" ${tip("Rename")} @click=${beginRename}>${title}</button>`
+      page.renaming === null
+        ? html`<button class="pinned-app-title" type="button" ${tip("Rename")} @click=${() => beginRename(app)}>
+            ${title}
+          </button>`
+        : renameField({
+            label: "Rename app",
+            value: page.renaming,
+            input: (value) => {
+              page.renaming = value;
+            },
+            commit: () => void rename(app),
+            cancel: () => {
+              page.renaming = null;
+              draw();
+            },
+          })
     }
   </h1>`;
 }
 
-function action(label: string, glyph: TemplateResult, run: () => void, cls = ""): TemplateResult {
-  return html`<button
-    class="icon-btn subtle compact ${cls}"
-    type="button"
-    aria-label=${label}
-    ${tip(label)}
-    @click=${run}
-  >
+function action(label: string, glyph: TemplateResult, run: () => void): TemplateResult {
+  return html`<button class="icon-btn subtle compact" type="button" aria-label=${label} ${tip(label)} @click=${run}>
     ${glyph}
   </button>`;
 }
 
-function headTpl(app: FramedApp | null): TemplateResult {
+function headTpl(app: FramedApp | null, framed: boolean, chats = false): TemplateResult {
   const pinned = pinnedAppsEnabled() && Boolean(findPin(page.target));
-  return html`<div class="pane-head">
+  return html`<div
+    class="pane-head ${page.resetting ? "busy" : ""}"
+    role=${framed ? "toolbar" : nothing}
+    tabindex=${framed ? "0" : nothing}
+    aria-label=${framed ? "App controls" : nothing}
+  >
     ${identityTpl(app)}
     <div class="pane-head-actions">
       ${page.resetting ? waveLoader({ width: 13, height: 16, label: "Resetting", cls: "pinned-app-loader" }) : nothing}
@@ -295,13 +307,17 @@ function headTpl(app: FramedApp | null): TemplateResult {
           ? html`${action("Versions", icon(History, 15), () => manageApp(app))}
             ${page.customized && !page.resetting ? action("Reset", icon(RotateCcw, 15), confirmReset) : nothing}
             ${
-              pinnedAppsEnabled()
-                ? action(
-                    `Chat with ${brandName()} about this app`,
-                    icon(MessageSquare, 15),
-                    () => host && toggleAppChat(host),
-                    "pinned-app-chat-btn",
-                  )
+              chats
+                ? html`<button
+                    class="icon-btn subtle compact"
+                    type="button"
+                    aria-label=${`Chat with ${brandName()} about this app`}
+                    aria-expanded=${chat.open}
+                    ${tip(`Chat with ${brandName()} about this app`)}
+                    @click=${() => toggleAppChat(host!)}
+                  >
+                    ${chat.working ? workingWave() : icon(MessageSquare, 15)}
+                  </button>`
                 : nothing
             }`
           : nothing
@@ -315,7 +331,7 @@ function notice(text: string, action?: TemplateResult): TemplateResult {
   return html`<div class="inbox-notice pinned-app-notice" role="status"><span>${text}</span>${action ?? nothing}</div>`;
 }
 
-function bodyTpl(): TemplateResult {
+function insteadOfApp(): TemplateResult | null {
   const app = page.app;
   if (page.loading)
     return html`<div class="pinned-app-status">
@@ -351,7 +367,14 @@ function bodyTpl(): TemplateResult {
           >`
         : undefined,
     );
-  return html`${page.error ? notice(page.error) : nothing}${
+  return null;
+}
+
+function framedTpl(app: FramedApp): TemplateResult {
+  const chats = owns(app) && pinnedAppsEnabled();
+  return html`<section class="pinned-app-main">
+    ${page.error ? notice(page.error) : nothing}
+    ${
       page.updateAvailable
         ? notice(
             `QM has a newer ${page.title} app. Yours is customized, so it hasn't changed.`,
@@ -359,8 +382,11 @@ function bodyTpl(): TemplateResult {
           )
         : nothing
     }
-    ${owns(app) && pinnedAppsEnabled() ? appChat(app, checkFrame) : nothing}
-    <iframe class="pinned-app-frame" src=${frameSrc(app)} title=${`${app.displayName ?? page.title} app`}></iframe>`;
+    <div class="pinned-app-stage">
+      ${headTpl(app, true, chats)} ${chats ? appChat(app, checkFrame, chatChanged) : nothing}
+      <iframe class="pinned-app-frame" src=${frameSrc(app)} title=${`${appTitle(app)} app`}></iframe>
+    </div>
+  </section>`;
 }
 
 let frameChecks = Promise.resolve();
@@ -385,11 +411,6 @@ function reloadFrame(frame: HTMLIFrameElement): void {
   } catch {
     frame.contentWindow!.location.replace(frame.src);
   }
-}
-
-function pageTpl(): TemplateResult {
-  return html`${headTpl(page.app)}
-    <section class="pinned-app-main">${bodyTpl()}</section>`;
 }
 
 onPinsChange(draw);

@@ -56,6 +56,7 @@ test("a framed app tells the page framing it which page it is on, which briefs i
   const outer = new JSDOM("<iframe></iframe>", { url: PORTAL, runScripts: "outside-only" }).window;
   t.after(() => outer.close());
   const holder = outer.document.querySelector("iframe")!;
+  holder.setAttribute("src", "https://notes.apps.example.com/?theme=light");
   const shell = holder.contentWindow as unknown as DOMWindow;
   shell.document.write(appShellHtml({ slug: "demo", portalUrl: PORTAL, path: "/" }));
   const page = new JSDOM("<title>Board</title>", { url: `${APP}/board` }).window;
@@ -81,7 +82,7 @@ test("a framed app tells the page framing it which page it is on, which briefs i
       holder as unknown as HTMLIFrameElement,
       "notes",
     );
-  report(APP, shell);
+  report("https://notes.apps.example.com.evil.example", shell);
   report("https://notes.apps.example.com", page);
   assert.deepEqual(appPageTurnFields("web:alice:app-edit:notes"), {}, "only the framed app, from its own address");
   report("https://notes.apps.example.com", shell);

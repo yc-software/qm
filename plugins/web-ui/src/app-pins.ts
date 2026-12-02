@@ -68,6 +68,15 @@ export async function refreshPins(): Promise<void> {
   }
 }
 
+export async function saveAppSetting(id: string, setting: string, body: object): Promise<AppView> {
+  const saved = await api<{ app: AppView }>(`/api/apps/${encodeURIComponent(id)}/${setting}`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+  void refreshPins();
+  return saved.app;
+}
+
 export function isPinned(appId: string): boolean {
   return pinsState.pins.some((pin) => pin.appId === appId);
 }

@@ -135,7 +135,7 @@ export interface DeployService {
   restoreApp(id: string, actorId?: string): Promise<PublishedApp>;
   renameApp(id: string, name: string): Promise<PublishedApp>;
   setAppDisplayName(id: string, displayName: string): Promise<PublishedApp>;
-  setAppIcon(id: string, icon: ProjectIcon | null): Promise<PublishedApp>;
+  setAppIcon(id: string, icon: ProjectIcon | null, actorId?: string): Promise<PublishedApp>;
   setAppAlwaysOn(id: string, alwaysOn: boolean): Promise<PublishedApp>;
   setAppEmbedAncestors(id: string, embedAncestors: string[]): Promise<PublishedApp>;
   setAppThumbnail(id: string, thumbnail: string, actor: string): Promise<PublishedApp>;
@@ -724,20 +724,18 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       });
     },
 
-    async setAppIcon(id, icon) {
-      return withDeployLock(id, async () => {
-        const d = await deps.deployStore.get(id);
-        if (!d) throw new Error(`unknown app: ${id}`);
-        await deps.deployStore.setIcon(id, icon ?? undefined);
-        recordAudit({
-          at: Date.now(),
-          principalId: d.createdBy,
-          action: "deploy_icon",
-          resource: id,
-          scopeLabel: d.ownerScopeId,
-        });
-        return (await deps.deployStore.get(id))!;
+    async setAppIcon(id, icon, actorId) {
+      await deps.deployStore.setIcon(id, icon ?? undefined);
+      const d = await deps.deployStore.get(id);
+      if (!d) throw new Error(`unknown app: ${id}`);
+      recordAudit({
+        at: Date.now(),
+        principalId: actorId ?? d.createdBy,
+        action: "deploy_icon",
+        resource: id,
+        scopeLabel: d.ownerScopeId,
       });
+      return d;
     },
 
     async setAppAlwaysOn(id, alwaysOn) {

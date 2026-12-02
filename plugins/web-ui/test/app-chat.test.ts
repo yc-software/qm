@@ -161,14 +161,16 @@ test("the bar over a pinned app you manage opens its chat, renames it and change
     h.releaseSessions();
     await h.boot();
     await until(() => Boolean(frame()));
-    const bar = document.querySelector<HTMLElement>(".pinned-app-page.full-bleed > .pane-head")!;
-    bar.querySelector<HTMLButtonElement>(".pinned-app-chat-btn")!.click();
-    await until(() => panel().hidden === false);
+    const bar = document.querySelector<HTMLElement>(".pinned-app-page.full-bleed .pinned-app-stage > .pane-head")!;
+    const chat = bar.querySelector<HTMLButtonElement>('[aria-label^="Chat with"]')!;
+    chat.click();
+    await until(() => panel().hidden === false && chat.getAttribute("aria-expanded") === "true");
 
     bar.querySelector<HTMLButtonElement>(".pinned-app-title")!.click();
     const input = bar.querySelector<HTMLInputElement>("input")!;
     assert.equal(document.activeElement, input);
     input.value = "Board";
+    input.dispatchEvent(new window.Event("input"));
     input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     await until(() => bar.querySelector(".pinned-app-title")?.textContent?.trim() === "Board");
 

@@ -190,8 +190,8 @@ export function createAppMethods(
     setAppDisplayName(id, displayName) {
       return deps.deploy.setAppDisplayName(id, displayName);
     },
-    setAppIcon(id, icon) {
-      return deps.deploy.setAppIcon(id, icon);
+    setAppIcon(id, icon, actorId) {
+      return deps.deploy.setAppIcon(id, icon, actorId);
     },
     setAppAlwaysOn(id, alwaysOn) {
       return deps.deploy.setAppAlwaysOn(id, alwaysOn);

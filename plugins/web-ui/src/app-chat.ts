@@ -18,11 +18,13 @@ class AppChat extends LitElement {
   static properties = {
     app: { attribute: false },
     checkApp: { attribute: false },
+    onState: { attribute: false },
     open: { state: true },
     working: { state: true },
   };
   declare app: AppView;
   declare checkApp: () => void;
+  declare onState: (open: boolean, working: boolean) => void;
   declare open: boolean;
   declare working: boolean;
 
@@ -45,8 +47,9 @@ class AppChat extends LitElement {
     this.open = storedFlag(OPEN_KEY + this.app.id);
   }
 
-  protected updated(): void {
+  protected updated(changed: PropertyValues<this>): void {
     if (this.open) this.load();
+    if (changed.has("open") || changed.has("working")) this.onState(this.open, this.working);
   }
 
   render(): TemplateResult {
@@ -135,6 +138,10 @@ export function toggleAppChat(within: ParentNode): void {
   within.querySelector<AppChat>("qm-app-chat")?.toggle();
 }
 
-export function appChat(app: AppView, checkApp: () => void): TemplateResult {
-  return html`<qm-app-chat .app=${app} .checkApp=${checkApp}></qm-app-chat>`;
+export function appChat(
+  app: AppView,
+  checkApp: () => void,
+  onState: (open: boolean, working: boolean) => void,
+): TemplateResult {
+  return html`<qm-app-chat .app=${app} .checkApp=${checkApp} .onState=${onState}></qm-app-chat>`;
 }
