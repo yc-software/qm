@@ -347,11 +347,11 @@ html:not([data-qm-desktop="darwin"]) .layout.sidebar-closed .history-nav {
   flex: 0 0 auto;
 }
 /* Compact search beside the collapse toggle; the keycap advertises the ⌘K shortcut it shares. */
-.sidebar-search-btn {
+.brand > .sidebar-search-btn {
   width: auto;
   gap: 5px;
   margin-left: auto;
-  padding: 0 5px 0 6px;
+  padding: 0 6px 0 8px;
 }
 .layout.sidebar-closed .sidebar-search-btn {
   display: none;

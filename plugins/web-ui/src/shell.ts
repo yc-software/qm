@@ -596,7 +596,7 @@ export function mountShell(): void {
             <div class="brand-lockup">${brandMark()}<span class="brand-name">${brandName()}</span></div>
             ${desktopHistoryNav()}
             <button
-              class="icon-btn compact sidebar-search-btn"
+              class="icon-btn sidebar-search-btn"
               type="button"
               aria-label="Search"
               aria-keyshortcuts=${isMac ? "Meta+K" : "Control+K"}
