@@ -3,7 +3,7 @@
 }
 .memory-unfiled {
   width: min(960px, 100%);
-  margin: 10px auto 0;
+  margin: 10px auto 12px;
   box-sizing: border-box;
 }
 .memory-row .chat-row-open {
@@ -47,6 +47,10 @@
 .memory-facts {
   margin: 0;
   padding-left: 20px;
+  list-style: disc;
+}
+.memory-fact::marker {
+  color: var(--muted-foreground);
 }
 .memory-fact {
   position: relative;
