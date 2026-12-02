@@ -306,10 +306,10 @@ async function getAgentConversation(ctx: ApiCtx): Promise<void> {
       message: "tailTurns and beforeSeq must be positive integers, sinceSeq a non-negative one",
     });
   }
-  const { inOwnPrivate, roomScope } = selfReadAudience(capability, capability.actorId);
-  const fireScope = inOwnPrivate ? "accessible" : (roomScope ?? "none");
-  const found = await app.getSessionForViewer(ctx.params.id!, { ...capability, fireScope }, window);
-  if (!found) return sendJson(res, 404, { error: "not_found", message: "not a conversation you can see" });
+  const found = await app.getSessionForViewer(ctx.params.id!, capability, window);
+  if (!found) {
+    return sendJson(res, 404, { error: "not_found", message: "not a conversation you can see" });
+  }
   return sendJson(res, 200, {
     session: agentConversation(found.session),
     items: found.items.filter((item) => AGENT_TRANSCRIPT_KINDS.has(item.kind)).map(compactItem),
@@ -380,6 +380,7 @@ async function listFiles(ctx: ApiCtx): Promise<void> {
     },
     scope ? (scope as ScopeId) : undefined,
     isOwnScopeBotWork(capability),
+    capability,
   );
   return sendJson(res, 200, page);
 }
@@ -476,6 +477,9 @@ async function deleteAgentConversation(ctx: ApiCtx): Promise<void> {
     return sendJson(res, 401, { error: "capability_required", message: "this endpoint is for the agent self-API" });
   }
   if (!requirePersonAuthority(ctx)) return;
+  if (!selfReadAudience(capability, capability.actorId).inOwnPrivate) {
+    return sendJson(res, 404, { error: "not_found", message: "not a conversation in your own personal context" });
+  }
   const { signOff, held } = routeSignOff(ctx);
   const outcome = await app.deleteSession(tenantOf(ctx), ctx.params.id!, capability.actorId, signOff);
   if (held()) return;

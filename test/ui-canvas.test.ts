@@ -41,6 +41,7 @@ describe("ui canvas and ui observe", () => {
       {
         actorId: "U1",
         scopeId: scopeId("personal", "U1"),
+        audienceScopeId: scopeId("personal", "U1"),
         aud: CONTROL_PLANE_AUD,
         exp: Date.now() + CAPABILITY_TTL_MS,
         internalAudience: true,

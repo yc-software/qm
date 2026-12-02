@@ -10,6 +10,8 @@ Request  { id: u64, cmd: Command }
 Command  = permissions { prompt?: bool = false }
          | apps
          | windows     { app: string }
+         | menu_bar    { app: string }
+         | press_menu  { app: string, path: [string] }        // menu titles from the menu bar down, e.g. ["File", "Save"]
          | observe     { app: string, screenshot?: bool = false, diff?: bool = true, tree?: bool = true, window?: u32 }
          | act         { app: string, actions: [Action], observe?: bool = true, screenshot?: bool = false, pace?: bool = false, diff?: bool = true,
                          window?: u32, expect?: Expect }
@@ -56,6 +58,8 @@ Response { id: u64, reply: Reply }          // id 0 when the line could not be p
 Reply    = permissions { accessibility: bool, screen_recording: bool, input_monitoring: bool, binary: string, help: string }
          | apps        { apps: [AppInfo] }
          | windows     { windows: [WindowInfo] }
+         | menu_bar    { menus: [MenuItem] }
+         | menu_pressed { path: [string] }                   // the matched titles
          | observation { ...Observation }
          | acted       { completed: u32, failure: Failure?, observation: Observation?, observation_failure: Failure?, outcome: Outcome? }
          | pointer     { action: u32, point: Point }        // paced act only; point is in global screen points
@@ -63,6 +67,7 @@ Reply    = permissions { accessibility: bool, screen_recording: bool, input_moni
 
 AppInfo     { name, bundle_id?, pid: i32, active: bool }
 WindowInfo  { id: u32, title, role, subrole?, frame: Rect?, focused: bool, main: bool, minimized: bool, parent: u32? }
+MenuItem    { title, enabled: bool, checked: bool, shortcut: string?, items: [MenuItem] }   // shortcut is a press_key chord, e.g. "shift+cmd+r"
 Outcome     { status: verified|already|unmet, detail: string }
 Observation { app, bundle_id?, pid, window: string, window_id: u32, frame: Rect, elements: u32, truncated: bool,
               diffed: bool, tree: string, removed: [u32], screenshot: Screenshot?, screenshot_error: string? }
@@ -72,6 +77,11 @@ Failure     { code: ErrorCode, message: string, action: u32? }   // action = ind
 ErrorCode   = bad_request | unsupported_platform | permission_missing | app_not_found
             | no_window | bad_index | unknown_key | action_failed | paste_conflict
 ```
+
+## Menu bar
+
+- `menu_bar` reads the app's `AXMenuBar` without opening any menu, so it works while the app is in the background. It lists every menu and submenu except the system Apple menu; separators and other untitled items are left out. `checked` is set when the item shows a mark.
+- `press_menu` matches each title case-insensitively, with `...` matching `…`, and sends `AXPress` to the last item without opening its menu or raising the app. A missing title fails with `action_failed` naming the titles at that level; a disabled item, or one that opens a submenu, fails the same way.
 
 ## Observation semantics
 

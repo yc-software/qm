@@ -2,7 +2,7 @@ import { html, nothing, render } from "lit";
 import { fireTurn } from "./core-bridge";
 import { onModifierHeld } from "./composer-input";
 import { embeddedComposer } from "./embedded-composer";
-import { launchFrom, sentAt } from "./fire-and-forget";
+import { sentAt } from "./fire-and-forget";
 import { appState, can, freshThreadRef } from "./shell-state";
 
 const WIDTH = 560;
@@ -89,13 +89,20 @@ export function openQuickFire(anchor: HTMLElement, onToggle: () => void): void {
     html`${embeddedComposer(`quick-fire:${appState.me?.user ?? "anon"}`, {
         placeholder: "What should get done?",
         fire: true,
-        prepareSubmit: () => async (text, selection) => {
-          launchFrom(panel.querySelector<HTMLElement>(".send-btn"));
-          await fireTurn(freshThreadRef(), text, selection);
-          const left = panel.getBoundingClientRect().left;
-          const rowLine = open?.rowLine ?? 0;
+        prepareSubmit: () => {
+          const chip = sentAt(panel.getBoundingClientRect().left, open?.rowLine ?? 0, "beside");
           if (open?.panel === panel) closeQuickFire();
-          sentAt(left, rowLine, "beside");
+          return async (text, selection) => {
+            try {
+              await fireTurn(freshThreadRef(), text, selection);
+            } catch (error) {
+              chip.remove();
+              setTimeout(() => {
+                if (anchor.isConnected && !open) openQuickFire(anchor, onToggle);
+              }, 0);
+              throw error;
+            }
+          };
         },
       })}
       <div class="quick-fire-note">${NOTE}</div>`,

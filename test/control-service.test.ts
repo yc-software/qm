@@ -42,6 +42,7 @@ function claims(
   return {
     actorId,
     scopeId: scope,
+    audienceScopeId: scope,
     internalAudience: true,
     destination: { type: dm.type, target: dm.target, audienceScopeId: dm.audienceScopeId },
     destinations: [dm, ROOM],

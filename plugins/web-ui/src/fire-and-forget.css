@@ -104,14 +104,6 @@
     transform: none;
   }
 }
-.send-launch {
-  position: fixed;
-  z-index: 1000;
-  width: 16px;
-  height: 16px;
-  color: var(--cta);
-  pointer-events: none;
-}
 @keyframes send-cock {
   0% {
     transform: scale(0.86);

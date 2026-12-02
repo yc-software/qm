@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isWelcomeConversation } from "../src/welcome-session.ts";
+import { isWelcomeConversation, welcomeLayout, welcomeThreadRef } from "../src/welcome-session.ts";
 import type { CoreSession } from "../src/core-bridge.ts";
 
 const ALEX = { user: "alex", personalScope: "personal:alex" };
@@ -38,4 +38,24 @@ test("ideas chats never show the welcome or take the first welcome slot", () => 
   assert.equal(isWelcomeConversation([], ALEX, ideas.threadRef, null), false);
   assert.equal(isWelcomeConversation([ideas], ALEX, first.threadRef, null), true);
   assert.equal(isWelcomeConversation([ideas, first], ALEX, first.threadRef, null), true);
+});
+
+test("everyone gets the welcome on /onboard and in their first chat, seeds or not", () => {
+  const me = { user: "alex", org: "acme", personalScope: "personal:alex" };
+  const busy = Array.from({ length: 30 }, (_, i) => ({
+    ...first,
+    id: `shared${i}`,
+    scopeId: "channel:C1",
+    threadRef: `slack:C1:${i}`,
+  }));
+  const view = { me, sessions: [...busy, first, later], scopeId: null, empty: true, draft: false };
+  const onboard = welcomeLayout({ ...view, threadRef: welcomeThreadRef("alex") });
+  assert.deepEqual(onboard, { show: true, hideSuggestions: true, hideComposer: false });
+  assert.equal(welcomeLayout({ ...view, threadRef: "web:alex:new" }).show, false);
+  assert.equal(welcomeLayout({ ...view, threadRef: welcomeThreadRef("alex"), empty: false }).show, false);
+  assert.equal(welcomeLayout({ ...view, sessions: busy, threadRef: "web:alex:new" }).show, true);
+  const seeds = { activities: [{ id: "a", title: "A", prompt: "A", icon: "yc" }], apps: {} };
+  const seeded = welcomeLayout({ ...view, me: { ...me, welcome: seeds }, threadRef: welcomeThreadRef("alex") });
+  assert.deepEqual(seeded, { show: true, hideSuggestions: true, hideComposer: true });
+  assert.equal(welcomeLayout({ ...view, me: null, threadRef: welcomeThreadRef("alex") }).show, false);
 });
