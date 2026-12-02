@@ -13,6 +13,7 @@ test("Cmd-click New session fires from a popover and Cmd+Enter fires without lea
       if (path !== "/api/turn") return undefined;
       const turn = JSON.parse(String(init?.body)) as { text: string; fireAndForget?: boolean };
       fired[turn.text] = turn.fireAndForget === true;
+      if (turn.text === "this one fails") return Response.json({ error: "down" }, { status: 500 });
       if (turn.fireAndForget) return Response.json({ status: "queued", runId: "run-1" });
       return Response.json({ error: "stopped by the test" }, { status: 500 });
     },
@@ -28,6 +29,8 @@ test("Cmd-click New session fires from a popover and Cmd+Enter fires without lea
     input.value = text;
     input.dispatchEvent(new window.Event("input", { bubbles: true }));
     input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    assert.equal(document.querySelector(".quick-fire"), null);
+    assert.equal(document.querySelector(".fire-sent")?.textContent?.trim(), "Sent");
     await settle(() => text in fired);
   };
   const send = async (text: string, metaKey: boolean): Promise<void> => {
@@ -47,6 +50,10 @@ test("Cmd-click New session fires from a popover and Cmd+Enter fires without lea
     assert.equal(newChatRow().getAttribute("aria-label"), "Fire and forget");
     window.dispatchEvent(new window.KeyboardEvent("keyup", { key: "Meta" }));
     await quickFire("ship the fix");
+    await quickFire("this one fails");
+    await settle(() => document.querySelector(".quick-fire") !== null);
+    assert.equal(document.querySelector<HTMLTextAreaElement>(".quick-fire textarea")?.value, "this one fails");
+    document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
 
     await newChat();
     assert.notEqual(document.querySelector(".send-btn")?.getAttribute("aria-label"), "Fire and forget");
