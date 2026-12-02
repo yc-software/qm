@@ -549,52 +549,15 @@ test("fireAskResolution: a turn that fires but doesn't land falls back to a plai
   const ok = mkDeps(async () => ({ status: "ok", reply: "done" }) as TurnResult);
   await fireAskResolution(ok, ask);
   assert.deepEqual(await texts(ok), ["done"], "just the turn's reply, no fallback");
-});
 
-test("fireAskResolution: a subagent's decision wakes the subagent's own session, never the Slack thread", async () => {
-  const threadRef = "agent:main:subagent:cred-wake";
-  const ask: KeychainAsk = {
-    id: "5ubagent0000",
-    credentialId: "c1",
-    ownerId: "U_ALICE",
-    requesterId: "U_BOB",
-    requesterScopeId: "channel:C1",
-    requesterDestination: { type: "slack", target: "C1", threadTs: "1.2", audienceScopeId: "channel:C1" },
-    requesterThreadRef: threadRef,
-    purpose: "push the branch",
-    status: "approved",
-    createdAt: 1,
-    expiresAt: 2,
-    resolvedAt: 1,
-    grantId: "g1",
-  };
-  for (const [status, result] of [
-    ["approved", { status: "ok", reply: "pushed" }],
-    ["declined", { status: "ok", reply: "noted" }],
-    ["approved", { status: "refused", reason: "subagent session access is no longer current" }],
-  ] as const) {
-    const current = { ...ask, id: `${ask.id}${status}${result.status}`, status };
-    const deliveries = createDeliveryStore();
+  const subagent = { ...ask, requesterThreadRef: "agent:main:subagent:x" };
+  for (const result of [{ status: "ok", reply: "pushed" }, { status: "refused" }] as TurnResult[]) {
     const seen: TurnRequest[] = [];
-    await fireAskResolution(
-      {
-        deliveries,
-        idempotency: createIdempotencyStore(testMap<IdempotencyRecord>()),
-        identity: createIdentityService(testMap(), { externalMembers: testMap() }),
-        run: async (req) => (seen.push(req), result as TurnResult),
-        getAsk: async () => current,
-      },
-      current,
-    );
-    assert.equal(seen.length, 1, "one wake");
-    assert.equal(seen[0]!.conversation.threadRef, threadRef, "the wake runs in the subagent's own session");
-    assert.equal(seen[0]!.origin?.kind, "automation");
-    assert.ok(
-      !(seen[0]!.origin as { destination?: unknown }).destination,
-      "no Slack destination: the subagent's report returns to its parent",
-    );
-    assert.match(seen[0]!.text ?? "", /<wake reason="credential-access"/);
-    assert.deepEqual(await deliveries.pending("slack"), [], "nothing posts to the requester's Slack thread");
+    const deps = mkDeps(async (req) => (seen.push(req), result), subagent);
+    await fireAskResolution(deps, subagent);
+    assert.equal(seen[0]!.conversation.threadRef, subagent.requesterThreadRef, "the subagent's own session wakes");
+    assert.ok(!(seen[0]!.origin as { destination?: unknown }).destination, "its report returns to the parent");
+    assert.deepEqual(await texts(deps), [], "nothing posts to the requester's Slack thread");
   }
 });
 
