@@ -100,6 +100,7 @@ export type ModelRequestPurpose =
   | "next_prompt"
   | "memory_capture"
   | "memory_classification"
+  | "persona_suggest"
   | "embedding"
   | "decision"
   | "browser"

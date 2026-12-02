@@ -126,7 +126,7 @@ export function createCronShareMethods(
   async function originOf(source: Cron, runsIn: ScopeId, ownSession?: string): Promise<CronOrigin> {
     const pinned =
       source.ownerScopeId !== runsIn && isSharedScope(source.ownerScopeId)
-        ? ((await deps.personas?.pinnedIn(source.ownerScopeId)) ?? undefined)
+        ? (await deps.personas?.pinnedIn([source.ownerScopeId]))?.get(source.ownerScopeId)
         : undefined;
     const { kind, ref } = parseScopeId(source.ownerScopeId);
     const personaId =
