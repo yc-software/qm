@@ -1898,14 +1898,18 @@ export function createChatSurface(
     if (!roSession) postCurrentPaneState();
   }
 
-  function sessionTopbar(emptyChat = false): TemplateResult | typeof nothing {
-    if (chatState.ephemeral) return ephemeralTopbarTpl(emptyChat, () => newTemporaryChat());
-    const scope = chatState.scopeId;
-    const session = sessionsState.list.find((s) =>
+  function listedSession(): CoreSession | undefined {
+    return sessionsState.list.find((s) =>
       chatState.sessionId
         ? s.id === chatState.sessionId
         : Boolean(chatState.threadRef) && s.threadRef === chatState.threadRef,
     );
+  }
+
+  function sessionTopbar(emptyChat = false): TemplateResult | typeof nothing {
+    if (chatState.ephemeral) return ephemeralTopbarTpl(emptyChat, () => newTemporaryChat());
+    const scope = chatState.scopeId;
+    const session = listedSession();
     const currentSession = session ?? chatState.forkSession;
     const parentId = currentSession?.parentSessionId;
     const parent = parentId ? sessionsState.list.find((row) => row.id === parentId) : undefined;
@@ -3933,6 +3937,7 @@ export function createChatSurface(
 
   return {
     state: chatState,
+    currentSession: () => listedSession() ?? chatState.forkSession,
     hasLiveRun: () => hasLiveRun(runSlot),
     signalLiveRun: (kind, text, queuedRunId) =>
       signalLiveRun(

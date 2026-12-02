@@ -221,7 +221,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
       ephemeral ||
       !freshWebThread(threadRef, user) ||
       !(await fireAndForgetAllowed(ctx, user)) ||
-      (await ctx.deps.sessions.getByThread(threadRef))?.ephemeral)
+      (await ctx.deps.sessions.getByThread(threadRef).then((s) => s?.ephemeral || s?.sideChat)))
   )
     return sendJson(ctx.res, 403, { error: "forbidden", message: "fire and forget is not available for this chat" });
   const desktopClientId =

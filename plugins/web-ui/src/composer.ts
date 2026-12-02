@@ -249,10 +249,11 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   function isOwnIdleSession(): boolean {
-    const session = ctx.chat.state.forkSession;
+    const session = ctx.chat.currentSession();
     return (
       !options.prepareSubmit &&
-      session?.id === ctx.chat.state.sessionId &&
+      !!session &&
+      session.id === ctx.chat.state.sessionId &&
       session.type === "dm" &&
       session.surface === "web" &&
       session.scopeId === appState.me?.personalScope &&
