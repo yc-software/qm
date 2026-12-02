@@ -15,7 +15,7 @@ fn menu_bar(query: &str) -> Result<(El, Vec<El>), Failure> {
     let ax = app_element(app.pid);
     unsafe { AXUIElementSetMessagingTimeout(ax.as_CFTypeRef(), 1.5) };
     let bar = attr(&ax, "AXMenuBar").ok_or_else(|| fail(ErrorCode::ActionFailed, format!("{} has no menu bar", app.name)))?;
-    let menus = attr(&bar, "AXChildren").map(list).unwrap_or_default();
+    let menus = attr(&bar, "AXChildren").map(list).unwrap_or_default().into_iter().filter(|m| str_attr(m, "AXTitle").as_deref() != Some("Apple")).collect();
     Ok((ax, menus))
 }
 

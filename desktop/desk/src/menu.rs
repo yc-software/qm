@@ -1,7 +1,7 @@
 pub fn shortcut(key: Option<&str>, glyph: Option<i64>, modifiers: Option<i64>) -> Option<String> {
     let key = key.and_then(key_name).or_else(|| glyph.and_then(glyph_name))?;
     let m = modifiers.unwrap_or(0);
-    let held = [(m & 4 != 0, "ctrl"), (m & 2 != 0, "opt"), (m & 1 != 0, "shift"), (m & 8 == 0, "cmd")];
+    let held = [(m & 16 != 0, "fn"), (m & 4 != 0, "ctrl"), (m & 2 != 0, "opt"), (m & 1 != 0, "shift"), (m & 8 == 0, "cmd")];
     let mut parts: Vec<String> = held.iter().filter(|(on, _)| *on).map(|(_, name)| name.to_string()).collect();
     parts.push(key);
     Some(parts.join("+"))
@@ -76,6 +76,7 @@ mod tests {
         assert_eq!(shortcut(None, Some(112), Some(4)).as_deref(), Some("ctrl+cmd+f2"));
         assert_eq!(shortcut(None, Some(23), None).as_deref(), Some("cmd+delete"));
         assert_eq!(shortcut(Some(","), None, None).as_deref(), Some("cmd+,"));
+        assert_eq!(shortcut(Some("F"), None, Some(24)).as_deref(), Some("fn+f"));
         assert_eq!(shortcut(None, None, Some(1)), None);
         assert_eq!(shortcut(Some(""), Some(0), None), None);
     }
