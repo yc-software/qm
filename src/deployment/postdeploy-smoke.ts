@@ -362,6 +362,8 @@ async function runPostdeploySmoke(config: PostdeployConfig): Promise<void> {
 }
 
 export const CANDIDATE_HEADER = "x-qm-candidate";
+const MODEL_TURN_TIMEOUT_MS = 300_000;
+const REQUEST_TIMEOUT_MS = 30_000;
 
 export async function checkSignIn(publicWebUrl: string | undefined, fetchImpl: FetchLike = fetch): Promise<void> {
   if (!publicWebUrl) throw new Error("live session smoke requires PUBLIC_WEB_URL");
@@ -374,7 +376,9 @@ export async function checkSignIn(publicWebUrl: string | undefined, fetchImpl: F
 export async function runSessionSmoke(config: PostdeployConfig, baseUrl: string): Promise<void> {
   const bounded = (input: string | URL | Request, init?: RequestInit) => {
     const path = new URL(String(input)).pathname;
-    const timeout = AbortSignal.timeout(path === "/v1/turns" || path === "/v1/web/events" ? 300_000 : 30_000);
+    const timeout = AbortSignal.timeout(
+      path === "/v1/turns" || path === "/v1/web/events" ? MODEL_TURN_TIMEOUT_MS : REQUEST_TIMEOUT_MS,
+    );
     return fetch(input, { ...init, signal: init?.signal ? AbortSignal.any([timeout, init.signal]) : timeout });
   };
   await checkSignIn(config.publicWebUrl, bounded);

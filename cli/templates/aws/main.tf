@@ -1019,86 +1019,45 @@ resource "aws_cloudwatch_log_group" "service" {
   tags              = local.tags
 }
 
-resource "aws_cloudwatch_metric_alarm" "primary_target_5xx" {
-  for_each            = local.ingress
-  alarm_name          = "${var.cluster_name}-${each.key}-primary-target-5xx"
-  alarm_description   = "Roll back an ECS deployment when over 5% of the primary target group's requests fail with 5xx."
-  evaluation_periods  = 2
-  datapoints_to_alarm = 2
-  comparison_operator = "GreaterThanThreshold"
-  threshold           = 5
-  treat_missing_data  = "notBreaching"
-  metric_query {
-    id          = "rate"
-    expression  = "IF(requests >= 20, 100 * FILL(errors, 0) / requests, 0)"
-    return_data = true
-  }
-  metric_query {
-    id = "errors"
-    metric {
-      namespace   = "AWS/ApplicationELB"
-      metric_name = "HTTPCode_Target_5XX_Count"
-      stat        = "Sum"
-      period      = 60
-      dimensions = {
-        LoadBalancer = aws_lb.this.arn_suffix
-        TargetGroup  = aws_lb_target_group.service[each.key].arn_suffix
-      }
+locals {
+  rollback_5xx_percent              = 5
+  rollback_min_requests_per_minute  = 20
+  candidate_release_timeout_minutes = 15
+  target_5xx_alarms = merge([
+    for key in keys(local.ingress) : {
+      "${key}/primary"   = { ingress = key, role = "primary", target_group = aws_lb_target_group.service[key].arn_suffix }
+      "${key}/alternate" = { ingress = key, role = "alternate", target_group = aws_lb_target_group.alternate[key].arn_suffix }
     }
-  }
-  metric_query {
-    id = "requests"
-    metric {
-      namespace   = "AWS/ApplicationELB"
-      metric_name = "RequestCount"
-      stat        = "Sum"
-      period      = 60
-      dimensions = {
-        LoadBalancer = aws_lb.this.arn_suffix
-        TargetGroup  = aws_lb_target_group.service[each.key].arn_suffix
-      }
-    }
-  }
-  tags = local.tags
+  ]...)
 }
 
-resource "aws_cloudwatch_metric_alarm" "alternate_target_5xx" {
-  for_each            = local.ingress
-  alarm_name          = "${var.cluster_name}-${each.key}-alternate-target-5xx"
-  alarm_description   = "Roll back an ECS deployment when over 5% of the alternate target group's requests fail with 5xx."
+resource "aws_cloudwatch_metric_alarm" "target_5xx" {
+  for_each            = local.target_5xx_alarms
+  alarm_name          = "${var.cluster_name}-${each.value.ingress}-${each.value.role}-target-5xx"
+  alarm_description   = "Roll back an ECS deployment when over ${local.rollback_5xx_percent}% of the ${each.value.role} target group's requests fail with 5xx."
   evaluation_periods  = 2
   datapoints_to_alarm = 2
   comparison_operator = "GreaterThanThreshold"
-  threshold           = 5
+  threshold           = local.rollback_5xx_percent
   treat_missing_data  = "notBreaching"
   metric_query {
     id          = "rate"
-    expression  = "IF(requests >= 20, 100 * FILL(errors, 0) / requests, 0)"
+    expression  = "IF(requests >= ${local.rollback_min_requests_per_minute}, 100 * FILL(errors, 0) / requests, 0)"
     return_data = true
   }
-  metric_query {
-    id = "errors"
-    metric {
-      namespace   = "AWS/ApplicationELB"
-      metric_name = "HTTPCode_Target_5XX_Count"
-      stat        = "Sum"
-      period      = 60
-      dimensions = {
-        LoadBalancer = aws_lb.this.arn_suffix
-        TargetGroup  = aws_lb_target_group.alternate[each.key].arn_suffix
-      }
-    }
-  }
-  metric_query {
-    id = "requests"
-    metric {
-      namespace   = "AWS/ApplicationELB"
-      metric_name = "RequestCount"
-      stat        = "Sum"
-      period      = 60
-      dimensions = {
-        LoadBalancer = aws_lb.this.arn_suffix
-        TargetGroup  = aws_lb_target_group.alternate[each.key].arn_suffix
+  dynamic "metric_query" {
+    for_each = { errors = "HTTPCode_Target_5XX_Count", requests = "RequestCount" }
+    content {
+      id = metric_query.key
+      metric {
+        namespace   = "AWS/ApplicationELB"
+        metric_name = metric_query.value
+        stat        = "Sum"
+        period      = 60
+        dimensions = {
+          LoadBalancer = aws_lb.this.arn_suffix
+          TargetGroup  = each.value.target_group
+        }
       }
     }
   }
@@ -1168,7 +1127,7 @@ resource "aws_ecs_service" "service" {
         target_type      = "PAUSE"
         lifecycle_stages = ["POST_TEST_TRAFFIC_SHIFT"]
         timeout_configuration {
-          timeout_in_minutes = 15
+          timeout_in_minutes = local.candidate_release_timeout_minutes
           action             = "ROLLBACK"
         }
       }
@@ -1179,8 +1138,8 @@ resource "aws_ecs_service" "service" {
     content {
       alarm_names = flatten([
         for key in sort(keys(local.service_ingress[each.key])) : [
-          aws_cloudwatch_metric_alarm.primary_target_5xx[key].alarm_name,
-          aws_cloudwatch_metric_alarm.alternate_target_5xx[key].alarm_name,
+          aws_cloudwatch_metric_alarm.target_5xx["${key}/primary"].alarm_name,
+          aws_cloudwatch_metric_alarm.target_5xx["${key}/alternate"].alarm_name,
         ]
       ])
       enable   = true

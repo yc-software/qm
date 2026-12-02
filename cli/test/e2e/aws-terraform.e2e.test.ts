@@ -275,7 +275,7 @@ run "front_door" {
     error_message = "the bootstrap core task must declare both its API and public ports"
   }
   assert {
-    condition = length(aws_cloudwatch_metric_alarm.primary_target_5xx) == 1 && length(aws_ecs_service.service["core"].alarms[0].alarm_names) == 2
+    condition = length(aws_cloudwatch_metric_alarm.target_5xx) == 2 && length(aws_ecs_service.service["core"].alarms[0].alarm_names) == 2
     error_message = "core's front door is not guarded by rollback alarms"
   }
   assert {

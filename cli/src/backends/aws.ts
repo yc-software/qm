@@ -1,4 +1,4 @@
-import { AWS_CANDIDATE_HEADER, awsCoreHostnames, awsPortalAppsDomain, validAlbHostname } from "../aws-routing.ts";
+import { awsCoreHostnames, awsPortalAppsDomain, validAlbHostname } from "../aws-routing.ts";
 import https from "node:https";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -77,6 +77,7 @@ import {
   trimTrailingSlashes,
 } from "../util.ts";
 import { doctorCommon } from "./doctor.ts";
+import { pausedCandidate, releasePausedCandidate, type PausedCandidate } from "./aws-candidate.ts";
 import { checkControlledLiveSession } from "../live-session.ts";
 import { assertTerraformScaffoldSupportsConfig, awsObjectStoreBucket, terraformVarsDrift } from "../terraform.ts";
 import {
@@ -1415,48 +1416,6 @@ function nativeBlueGreenDeployment(
     .sort((a, b) => timestamp(b) - timestamp(a))[0];
 }
 
-function pausedLifecycleHook(config: QmConfig, deploymentArn: string): string | undefined {
-  const deployment = awsJson<{
-    serviceDeployments?: Array<{
-      lifecycleHookDetails?: Array<{ hookId?: string; targetType?: string; status?: string }>;
-    }>;
-  }>(requireAws(config), ["ecs", "describe-service-deployments", "--service-deployment-arns", deploymentArn])
-    .serviceDeployments?.[0];
-  return deployment?.lifecycleHookDetails?.find(
-    (hook) => hook.targetType === "PAUSE" && hook.status === "AWAITING_ACTION",
-  )?.hookId;
-}
-
-async function releasePausedCandidate(
-  config: QmConfig,
-  workload: string,
-  state: EcsServiceState,
-  paused: { deploymentArn: string; hookId: string },
-): Promise<void> {
-  const decide = (action: "CONTINUE" | "ROLLBACK"): void =>
-    void awsJson(requireAws(config), [
-      "ecs",
-      "continue-service-deployment",
-      "--service-deployment-arn",
-      paused.deploymentArn,
-      "--hook-id",
-      paused.hookId,
-      "--action",
-      action,
-    ]);
-  if (workload === "core") {
-    step("core: probing the candidate before it takes traffic");
-    try {
-      await awsLiveSession(config, state);
-    } catch (error) {
-      decide("ROLLBACK");
-      throw new CliError(`core: candidate probe failed, rolled back before any traffic shifted: ${errMessage(error)}`);
-    }
-  }
-  decide("CONTINUE");
-  step(`${workload}: candidate released to production traffic`);
-}
-
 function assertOwnedServices(config: QmConfig, states: Map<string, EcsServiceState>, workloads: string[]): void {
   for (const workload of workloads) {
     const service = states.get(workload)!;
@@ -1627,7 +1586,7 @@ async function awaitServiceTargets(
     const fail = (workload: string, kind: string, message: string): void =>
       void failures.push({ identity: `${workload}:${kind}`, message });
     const waiting: string[] = [];
-    const paused = new Map<string, { deploymentArn: string; hookId: string }>();
+    const paused = new Map<string, PausedCandidate>();
     const failingNow = new Set<string>();
     for (const [workload, want] of Object.entries(expected)) {
       const state = states.get(workload)!;
@@ -1689,8 +1648,9 @@ async function awaitServiceTargets(
         if (native?.status && native.status !== "PENDING" && native.status !== "IN_PROGRESS") {
           fail(workload, "native-blue-green", `${workload}: native blue/green deployment is ${native.status}`);
         } else {
-          const hookId = native?.serviceDeploymentArn && pausedLifecycleHook(config, native.serviceDeploymentArn);
-          if (hookId) paused.set(workload, { deploymentArn: native.serviceDeploymentArn!, hookId });
+          const candidate =
+            native?.serviceDeploymentArn && pausedCandidate(requireAws(config), native.serviceDeploymentArn);
+          if (candidate) paused.set(workload, candidate);
           waiting.push(`${workload} (blue/green traffic shift or bake is still in progress)`);
         }
       } else if (
@@ -1728,7 +1688,13 @@ async function awaitServiceTargets(
       continue;
     }
     failurePolls = new Map();
-    for (const [workload, hook] of paused) await releasePausedCandidate(config, workload, states.get(workload)!, hook);
+    for (const [workload, candidate] of paused)
+      await releasePausedCandidate(
+        requireAws(config),
+        workload,
+        candidate,
+        workload === "core" ? () => awsLiveSession(config, states.get(workload)!) : undefined,
+      );
     if (waiting.length === 0) return;
     if (Date.now() > deadline) {
       throw new CliError(`timed out waiting for the AWS rollout: ${waiting.join(", ")}`);
@@ -3905,23 +3871,9 @@ export function assertAwsPublicRouting(
           Values?: string[];
           PathPatternConfig?: { Values?: string[] };
           HostHeaderConfig?: { Values?: string[] };
-          HttpHeaderConfig?: { HttpHeaderName?: string; Values?: string[] };
         }>;
       }>;
     }>(aws, ["elbv2", "describe-rules", "--listener-arn", listener.ListenerArn!]).Rules ?? [];
-  const candidateRules = new Set(testRules.values());
-  const routeConditions = (rule: (typeof rules)[number] | undefined) => {
-    const conditions = rule?.Conditions ?? [];
-    if (!candidateRules.has(rule?.RuleArn ?? "")) return conditions;
-    const header = conditions.filter((condition) => condition.Field === "http-header");
-    const config = header[0]?.HttpHeaderConfig;
-    return header.length === 1 &&
-      config?.HttpHeaderName?.toLowerCase() === AWS_CANDIDATE_HEADER &&
-      config.Values?.length === 1 &&
-      config.Values[0] === "1"
-      ? conditions.filter((condition) => condition.Field !== "http-header")
-      : [];
-  };
   const operatorRules = aws.sharedAlb ? new Set<string>() : operatorManagedRules(aws, rules);
   let nonDefault = rules.filter((rule) => !rule.IsDefault && !operatorRules.has(rule.RuleArn ?? ""));
   if (aws.sharedAlb) {
@@ -3978,32 +3930,35 @@ export function assertAwsPublicRouting(
         Conditions: rule.Conditions?.filter((condition) => condition.Field !== "host-header"),
       }));
   }
+  for (const [name, arn] of testRules) {
+    const test = nonDefault.find((rule) => rule.RuleArn === arn);
+    const production = nonDefault.find((rule) => rule.RuleArn === productionRules.get(name));
+    if (!test || !production || Number(test.Priority) >= Number(production.Priority))
+      throw new Error(`blue/green ALB test rule for ${name} must precede its production rule`);
+  }
+  nonDefault = nonDefault.filter((rule) => ![...testRules.values()].includes(rule.RuleArn ?? ""));
   const pluginRules = new Set<(typeof nonDefault)[number]>();
   for (const [name, paths] of publicPaths) {
-    const owned = alternateTargets.size ? [productionRules.get(name), testRules.get(name)] : [undefined];
-    for (const arn of owned) {
-      const matches = nonDefault.filter((rule) =>
-        arn
-          ? rule.RuleArn === arn
-          : rule.Actions?.length === 1 &&
-            rule.Actions[0]?.Type === "forward" &&
-            rule.Actions[0]?.TargetGroupArn === targets.get(name),
-      );
-      const rule = matches[0];
-      const conditions = routeConditions(rule);
-      const condition = conditions.length === 1 ? conditions[0] : undefined;
-      const actual =
-        condition?.Field === "path-pattern" ? (condition.PathPatternConfig?.Values ?? condition.Values ?? []) : [];
-      if (
-        matches.length !== 1 ||
-        !rule ||
-        actual.length !== paths.length ||
-        paths.some((path) => !actual.includes(path))
-      ) {
-        throw new Error(`public plugin ${name} must route exactly its declared publicPaths`);
-      }
-      pluginRules.add(rule);
+    const matches = nonDefault.filter((rule) =>
+      alternateTargets.size
+        ? rule.RuleArn === productionRules.get(name)
+        : rule.Actions?.length === 1 &&
+          rule.Actions[0]?.Type === "forward" &&
+          rule.Actions[0]?.TargetGroupArn === targets.get(name),
+    );
+    const rule = matches[0];
+    const condition = rule?.Conditions?.length === 1 ? rule.Conditions[0] : undefined;
+    const actual =
+      condition?.Field === "path-pattern" ? (condition.PathPatternConfig?.Values ?? condition.Values ?? []) : [];
+    if (
+      matches.length !== 1 ||
+      !rule ||
+      actual.length !== paths.length ||
+      paths.some((path) => !actual.includes(path))
+    ) {
+      throw new Error(`public plugin ${name} must route exactly its declared publicPaths`);
     }
+    pluginRules.add(rule);
   }
   for (const rule of pluginRules) {
     const priority = Number(rule.Priority);
@@ -4020,49 +3975,42 @@ export function assertAwsPublicRouting(
   }
 
   if (alternateTargets.size) {
-    if (nonDefault.length !== 2 * ingress.length) {
+    if (nonDefault.length !== ingress.length) {
       throw new Error("blue/green ALB has unexpected non-default rules");
     }
     for (const name of ingress) {
-      const testRule = nonDefault.find((candidate) => candidate.RuleArn === testRules.get(name));
-      const productionRule = nonDefault.find((candidate) => candidate.RuleArn === productionRules.get(name));
-      if (!testRule || Number(testRule.Priority) >= Number(productionRule?.Priority)) {
-        throw new Error(`blue/green ALB test rule for ${name} must precede its production rule`);
+      const rule = nonDefault.find((candidate) => candidate.RuleArn === productionRules.get(name));
+      const action = rule?.Actions?.length === 1 ? rule.Actions[0] : undefined;
+      const weightedTargets = action?.ForwardConfig?.TargetGroups ?? [];
+      const primary = targets.get(name)!;
+      const alternate = alternateTargets.get(name)!;
+      const expected = new Set([primary, alternate]);
+      const active = weightedTargets.filter((target) => (target.Weight ?? 0) > 0);
+      if (
+        action?.Type !== "forward" ||
+        weightedTargets.length !== 2 ||
+        weightedTargets.some((target) => !target.TargetGroupArn || !expected.has(target.TargetGroupArn)) ||
+        active.length !== 1 ||
+        !active[0]?.TargetGroupArn
+      ) {
+        throw new Error(`blue/green ALB rule for ${name} must route to exactly one of its two target groups`);
       }
-      for (const rule of [testRule, productionRule]) {
-        const action = rule?.Actions?.length === 1 ? rule.Actions[0] : undefined;
-        const weightedTargets = action?.ForwardConfig?.TargetGroups ?? [];
-        const primary = targets.get(name)!;
-        const alternate = alternateTargets.get(name)!;
-        const expected = new Set([primary, alternate]);
-        const active = weightedTargets.filter((target) => (target.Weight ?? 0) > 0);
-        if (
-          action?.Type !== "forward" ||
-          weightedTargets.length !== 2 ||
-          weightedTargets.some((target) => !target.TargetGroupArn || !expected.has(target.TargetGroupArn)) ||
-          active.length !== 1 ||
-          !active[0]?.TargetGroupArn
-        ) {
-          throw new Error(`blue/green ALB rule for ${name} must route to exactly one of its two target groups`);
-        }
-        const conditions = routeConditions(rule);
-        const condition = conditions.length === 1 ? conditions[0] : undefined;
-        const route = routes.get(name)!;
-        const field = route.hosts.length ? "host-header" : "path-pattern";
-        const expectedValues = route.hosts.length ? route.hosts : route.paths;
-        const values =
-          condition?.Field !== field
-            ? []
-            : (
-                (field === "host-header" ? condition.HostHeaderConfig?.Values : condition.PathPatternConfig?.Values) ??
-                condition.Values ??
-                []
-              ).map((value) => (field === "host-header" ? value.toLowerCase() : value));
-        if (values.length !== expectedValues.length || expectedValues.some((value) => !values.includes(value))) {
-          throw new Error(`blue/green ALB rule for ${name} does not match its production route`);
-        }
-        if (rule === productionRule) targets.set(name, active[0].TargetGroupArn);
+      const condition = rule?.Conditions?.length === 1 ? rule.Conditions[0] : undefined;
+      const route = routes.get(name)!;
+      const field = route.hosts.length ? "host-header" : "path-pattern";
+      const expectedValues = route.hosts.length ? route.hosts : route.paths;
+      const values =
+        condition?.Field !== field
+          ? []
+          : (
+              (field === "host-header" ? condition.HostHeaderConfig?.Values : condition.PathPatternConfig?.Values) ??
+              condition.Values ??
+              []
+            ).map((value) => (field === "host-header" ? value.toLowerCase() : value));
+      if (values.length !== expectedValues.length || expectedValues.some((value) => !values.includes(value))) {
+        throw new Error(`blue/green ALB rule for ${name} does not match its production route`);
       }
+      targets.set(name, active[0].TargetGroupArn);
     }
     return targets;
   }

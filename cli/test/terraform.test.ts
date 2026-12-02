@@ -11,6 +11,7 @@ import {
   terraformVarsDrift,
 } from "../src/terraform.ts";
 import type { QmConfig } from "../src/config.ts";
+import { CANDIDATE_HEADER } from "../../src/deployment/postdeploy-smoke.ts";
 
 const DEPLOY_IMAGE = "acme-qm-sandbox";
 
@@ -712,9 +713,10 @@ test("AWS ECS services use native blue-green rollouts with rollback signals and 
   );
   assert.match(
     service,
-    /alarm_names = flatten\(\[[\s\S]*aws_cloudwatch_metric_alarm\.primary_target_5xx[\s\S]*aws_cloudwatch_metric_alarm\.alternate_target_5xx[\s\S]*enable\s*= true[\s\S]*rollback = true/,
+    /alarm_names = flatten\(\[[\s\S]*aws_cloudwatch_metric_alarm\.target_5xx\["\$\{key\}\/primary"\][\s\S]*aws_cloudwatch_metric_alarm\.target_5xx\["\$\{key\}\/alternate"\][\s\S]*enable\s*= true[\s\S]*rollback = true/,
   );
   assert.match(service, /sigint_rollback = true/);
+  assert.match(mainTf, new RegExp(`http_header_name = "${CANDIDATE_HEADER}"`));
 });
 
 test("drift check flags wrong derived values but never operator formatting", () => {

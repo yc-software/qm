@@ -1,7 +1,5 @@
 import type { QmConfig } from "./config.ts";
 
-export const AWS_CANDIDATE_HEADER = "x-qm-candidate";
-
 export const validAlbHostname = (value: string): boolean =>
   value.length <= 253 &&
   value.includes(".") &&
