@@ -3,7 +3,12 @@ import { hasSlackAccount } from "./slack-composio.ts";
 import { actionApproved } from "../action-approval.ts";
 import { slackReply } from "./slack-reply.ts";
 import { nativeSlackConfigured, nativeSlackConnection } from "./slack-native.ts";
-import { COMPOSIO_ENV_KEY, isBackendCredential, isUsableComposioKey } from "../../credentials/keychain.ts";
+import {
+  COMPOSIO_ENV_KEY,
+  composioKeyProblem,
+  isBackendCredential,
+  isUsableComposioKey,
+} from "../../credentials/keychain.ts";
 import { carriesPersonAuthority } from "../artifact-share.ts";
 import { verifySignedPayload } from "../../auth/signed-token.ts";
 import { canonicalPerson, personIds, samePerson } from "../../directory/person.ts";
@@ -138,15 +143,9 @@ export async function credential(
     return null;
   }
   const record = await ctx.deps.serviceCreds.getServiceCredentialSecret(org, records[0]!.slug);
-  if (!record?.enabled || record.delivery !== "env" || record.envKey !== COMPOSIO_ENV_KEY || !record.secret) {
-    const reason = !record
-      ? "missing"
-      : [
-          [!record.enabled, "disabled"],
-          [record.delivery !== "env" || record.envKey !== COMPOSIO_ENV_KEY, "not delivered as COMPOSIO_API_KEY"],
-          [!record.secret, "missing its secret"],
-        ].find(([failed]) => failed)?.[1];
-    reportFailure("composio: granted key unusable", new Error(`Composio key ${records[0]!.slug} is ${reason}`));
+  const problem = record ? composioKeyProblem(record, !!record.secret) : "missing";
+  if (!record?.secret || problem) {
+    reportFailure("composio: granted key unusable", new Error(`Composio key ${records[0]!.slug} is ${problem}`));
     await sendAppConnectionsUnavailable(ctx, principal);
     return null;
   }
