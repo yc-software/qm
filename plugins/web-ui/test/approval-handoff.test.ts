@@ -372,9 +372,9 @@ test("approval handoff unlocks queue and steer without losing pending decisions"
       await until(() => chat.state.resolvingApprovals.size === 0);
     });
     await t.test("a card holding several calls says each thing once", async () => {
-      pending = ["ada", "bo"].map((who) => ({ ...approval, requestId: who, purpose: `echo test for ${who}` }));
+      pending = ["ada", "bo"].map((w) => ({ ...approval, requestId: w, kind: "approval", summary: `echo for ${w}` }));
       mount();
-      assert.equal(host.querySelector(".ac-summary")?.textContent?.trim(), "echo test for ada");
+      assert.equal(host.querySelector(".ac-summary")?.textContent?.trim(), "echo for ada");
       assert.equal(host.querySelector("textarea")?.placeholder, "Or say what to change");
     });
     await t.test("deleted selection blocks sends, renders transcript and offers explicit replacement", async () => {

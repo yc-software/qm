@@ -207,13 +207,13 @@ function rowView(row: Row, i: number, o: ApprovalCardOptions, titled: boolean): 
 
 function rowsView(rows: Row[], o: ApprovalCardOptions): TemplateResult {
   const titled = new Set(rows.map((r) => r.heading)).size > 1 || rows.some((r) => !r.preview);
-  const said = (r: Row): boolean =>
-    rows.filter((x) => x.heading === r.heading).length === 1 && ` ${r.heading} `.includes(` ${r.preview} `);
+  const summed = (r: Row): boolean =>
+    r.approval.kind === "approval" && rows.filter((x) => x.heading === r.heading).length === 1;
   return html`<ol class="ac-items">
     ${repeat(
       rows,
       (r) => r.approval.requestId,
-      (r, i) => rowView(said(r) ? { ...r, preview: "" } : r, i, o, titled),
+      (r, i) => rowView(summed(r) ? { ...r, preview: "" } : r, i, o, titled),
     )}
   </ol>`;
 }
