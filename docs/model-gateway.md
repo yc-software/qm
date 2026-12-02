@@ -65,11 +65,12 @@ key enters the sandbox.
 who bills each: `gateway` or `organization`. A model the gateway names is forwarded to it as described below. Every other
 listed model carries `endpoints: ["/v1/chat/completions"]`: core resolves it with the same model route a turn would use
 (a saved provider key, a deployment key, a custom provider, a company subscription, or a gateway model the gateway does
-not name directly) and translates OpenAI chat completions (text, inline data-URL images passed to the provider as sent, and
-an optional `json_schema` response format; no tools or streaming) into the route's protocol through the same code the
-browser model uses, returning a non-streamed completion. Other paths and streaming are refused for these with a 400
-that says so, and provider errors come back with their text. Calls billed to the organization are charged to the
-actor's QM budget, since no gateway meters them.
+not name directly) and translates OpenAI chat completions (text, inline data-URL images passed to the provider as sent,
+function tools with `tool_choice` and `parallel_tool_calls`, the assistant `tool_calls` and `tool` messages that carry a
+tool loop, and an optional `json_schema` response format; no streaming) into the route's protocol through the same code
+the browser model uses, returning a non-streamed completion whose message carries any `tool_calls` the model made. Other
+paths and streaming are refused for these with a 400 that says so, and provider errors come back with their text. Calls
+billed to the organization are charged to the actor's QM budget, since no gateway meters them.
 
 For gateway models, core exposes only `GET /v1/models` and `POST` to `/v1/chat/completions`, `/v1/messages`,
 `/v1/responses`, and `/v1/embeddings`, with no query parameters. It accepts the token as `Authorization: Bearer`,

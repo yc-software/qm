@@ -153,6 +153,28 @@ test("fresh turn re-resolves membership after an earlier successful read", async
   assert.equal(await next.readFile("shared/open-channel-eng/plan.txt"), null);
 });
 
+test("Open room turns exclude the owner's personal copy of a room fact", async () => {
+  const { input, memory } = await fixture();
+  const dm = await resolveTurnContext(input);
+  const [fact] = await dm.memory.facts!("channel:eng");
+  assert.equal(fact?.text, "SHARED_FACT");
+  await memory.capture(input.targetScope, [fact.text], Date.now(), undefined, {
+    mode: "explicit",
+    sensitivities: ["ordinary"],
+  });
+  assert.match((await dm.readMemory(input.targetScope))!, /SHARED_FACT/);
+  input.isCurrentSharedScopeMember = async () => true;
+  for (const targetScope of ["channel:design", "group:design"]) {
+    const room = await resolveTurnContext({
+      ...input,
+      targetScope,
+      resolution: { ...input.resolution, writableScopeId: targetScope },
+    });
+    assert.equal(await room.readMemory(input.targetScope), null);
+    assert.deepEqual(await room.searchMemory("SHARED_FACT"), []);
+  }
+});
+
 test("skill discovery uses the same included scopes and audience-filtered explicit grants", async () => {
   const { input, acl, removeMember } = await fixture();
   await acl.grant(

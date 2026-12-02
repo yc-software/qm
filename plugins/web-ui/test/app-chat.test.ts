@@ -117,7 +117,7 @@ test("a pinned app you manage has a chat that opens over it, edits it, and stays
   }
 });
 
-test("an app you can only view, or one opened without pinned apps, has no chat", async () => {
+test("an app you can only view, or one opened without pinned apps, has no chat, rename or icon control", async () => {
   for (const [path, permissions] of [
     ["/app/app-1", ["pinned_apps"]],
     ["/calendar", ["inbox", "loops"]],
@@ -137,8 +137,60 @@ test("an app you can only view, or one opened without pinned apps, has no chat",
       await h.boot();
       await until(() => Boolean(frame()));
       assert.equal(document.querySelector("qm-app-chat"), null, path);
+      assert.equal(document.querySelector(".pinned-app-identity button"), null, path);
     } finally {
       await h.close();
     }
+  }
+});
+
+test("the bar over a pinned app you manage opens its chat, renames it and changes its icon", async () => {
+  const saved: { name?: string; displayName?: string | undefined; icon?: { kind: string } } = {};
+  const mine = () => ({ ...app("app-1", "demo", "write"), ...saved });
+  const h = await harness({
+    path: "/app/app-1",
+    api: (path, init) => {
+      if (path === "/me") return me(["pinned_apps"]);
+      if (path === "/api/app-pins")
+        return Response.json({ limit: 2, pins: [{ ...pin("app-1", "demo"), app: mine() }] });
+      if (path === "/api/apps/app-1/display-name" || path === "/api/apps/app-1/icon")
+        Object.assign(saved, JSON.parse(String(init!.body)));
+      return path.startsWith("/api/apps/app-1") ? Response.json({ app: mine() }) : undefined;
+    },
+  });
+  try {
+    h.releaseSessions();
+    await h.boot();
+    await until(() => Boolean(frame()));
+    const bar = document.querySelector<HTMLElement>(".pinned-app-page.full-bleed > .pane-head")!;
+    const chat = bar.querySelector<HTMLButtonElement>('[aria-label^="Chat with"]')!;
+    chat.click();
+    await until(() => panel().hidden === false && chat.getAttribute("aria-expanded") === "true");
+
+    bar.querySelector<HTMLButtonElement>(".pinned-app-title")!.click();
+    const input = bar.querySelector<HTMLInputElement>("input")!;
+    assert.equal(document.activeElement, input);
+    input.value = "Board";
+    input.dispatchEvent(new window.Event("input"));
+    input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await until(() => bar.querySelector(".pinned-app-title")?.textContent?.trim() === "Board");
+
+    bar.querySelector<HTMLButtonElement>('[aria-label="Change icon"]')!.click();
+    await until(() => Boolean(document.querySelector(".project-icon-cell")));
+    document.querySelector<HTMLButtonElement>(".project-icon-cell")!.click();
+    await until(() => Boolean(document.querySelector('.navrow[data-pin="app-1"] .project-icon')));
+    assert.ok(bar.querySelector(".project-icon"), "the bar shows the new icon too");
+    assert.deepEqual([saved.displayName, saved.icon?.kind], ["Board", "emoji"]);
+
+    Object.assign(saved, { name: "board", displayName: undefined });
+    await h.refreshPins();
+    await until(() => bar.querySelector(".pinned-app-title")?.textContent?.trim() === "board");
+    assert.ok(
+      bar.querySelector(".project-icon"),
+      "a change made elsewhere replaces the page's copy and keeps the icon",
+    );
+  } finally {
+    h.switchView("chats");
+    await h.close();
   }
 });

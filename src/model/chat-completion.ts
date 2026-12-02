@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
 import type { Context, ImageContent, TextContent } from "@earendil-works/pi-ai";
+import { errMessage } from "../util/errors.ts";
 import { buildModelRuntime, zeroUsage } from "./model-runtime.ts";
 import { routeLabel, type ModelRoute } from "./model-route.ts";
 
@@ -16,6 +17,20 @@ export class ChatCompletionError extends Error {
   }
 }
 
+function toolOptions(api: string, choice: unknown, parallel: unknown): Record<string, unknown> {
+  const name = object(object(choice)?.function)?.name;
+  if (api === "anthropic-messages") {
+    const type = choice === "required" ? "any" : (choice ?? "auto");
+    const serial = parallel === false && type !== "none" ? true : undefined;
+    return { tool_choice: { type: name ? "tool" : type, name, disable_parallel_tool_use: serial } };
+  }
+  const named = name && api !== "openai-completions" ? { type: "function", name } : choice;
+  return {
+    ...(choice === undefined ? {} : { tool_choice: named }),
+    ...(parallel === undefined ? {} : { parallel_tool_calls: parallel }),
+  };
+}
+
 export async function completeChatRequest(
   route: ModelRoute,
   body: Record<string, unknown>,
@@ -23,18 +38,35 @@ export async function completeChatRequest(
   purpose: "browser" | "sandbox",
 ) {
   const { model } = route;
-  if (body.tools || body.tool_choice || body.parallel_tool_calls || !Array.isArray(body.messages))
-    throw new ChatCompletionError(
-      "Only plain chat completions are supported here: no tools or tool_choice, and a messages array",
-    );
+  const tools = body.tools ?? [];
+  if (!Array.isArray(body.messages) || !Array.isArray(tools))
+    throw new ChatCompletionError("messages and tools must be arrays");
   const context: Context = { messages: [] };
   const systems: string[] = [];
+  const toolNames = new Map<string, string>();
   for (const raw of body.messages) {
     const message = object(raw);
-    if (!message || !["system", "developer", "user", "assistant"].includes(String(message.role)))
-      throw new ChatCompletionError("Messages must have role system, developer, user or assistant");
+    if (!message || !["system", "developer", "user", "assistant", "tool"].includes(String(message.role)))
+      throw new ChatCompletionError("Messages must have role system, developer, user, assistant or tool");
+    const calls = (Array.isArray(message.tool_calls) ? message.tool_calls : []).map((raw) => {
+      const fn = object(object(raw)?.function);
+      const id = object(raw)?.id;
+      let args: Record<string, unknown> | undefined;
+      try {
+        args = object(JSON.parse(String(fn?.arguments)));
+      } catch (error) {
+        throw new ChatCompletionError(`tool_calls arguments must be JSON: ${errMessage(error)}`);
+      }
+      if (typeof id !== "string" || typeof fn?.name !== "string" || !args)
+        throw new ChatCompletionError("tool_calls must be functions with an id, a name and JSON object arguments");
+      toolNames.set(id, fn.name);
+      return { type: "toolCall" as const, id, name: fn.name, arguments: args };
+    });
     const content: (TextContent | ImageContent)[] = [];
-    const parts = typeof message.content === "string" ? [{ type: "text", text: message.content }] : message.content;
+    const parts =
+      typeof message.content === "string"
+        ? [{ type: "text", text: message.content }]
+        : (message.content ?? (calls.length ? [] : undefined));
     if (!Array.isArray(parts)) throw new ChatCompletionError("Message content must be a string or an array of parts");
     for (const rawPart of parts) {
       const part = object(rawPart);
@@ -55,32 +87,53 @@ export async function completeChatRequest(
       .join("\n");
     if (message.role === "system" || message.role === "developer") systems.push(text);
     else if (message.role === "user") context.messages.push({ role: "user", content, timestamp: Date.now() });
-    else
+    else if (message.role === "tool") {
+      const toolCallId = String(message.tool_call_id);
+      const toolName = toolNames.get(toolCallId);
+      if (!toolName) throw new ChatCompletionError(`No earlier assistant tool call has the id ${toolCallId}`);
+      context.messages.push({
+        role: "toolResult",
+        toolCallId,
+        toolName,
+        content,
+        isError: false,
+        timestamp: Date.now(),
+      });
+    } else
       context.messages.push({
         role: "assistant",
-        content: [{ type: "text", text }],
+        content: [{ type: "text", text }, ...calls],
         api: model.api,
         provider: model.provider,
         model: model.id,
         usage: zeroUsage(),
-        stopReason: "stop",
+        stopReason: calls.length ? "toolUse" : "stop",
         timestamp: Date.now(),
       });
   }
+  context.tools = tools.map((raw) => {
+    const fn = object(object(raw)?.function);
+    if (typeof fn?.name !== "string") throw new ChatCompletionError("tools must be functions with a name");
+    return {
+      name: fn.name,
+      description: typeof fn.description === "string" ? fn.description : "",
+      parameters: Type.Unsafe(object(fn.parameters) ?? { type: "object", properties: {} }),
+    };
+  });
   const format = object(body.response_format);
   const schema = object(object(format?.json_schema)?.schema);
   if (format && (format.type !== "json_schema" || !schema))
     throw new ChatCompletionError("response_format must be a json_schema with a schema");
   if (schema) {
-    context.tools = [
-      {
-        name: "structured_result",
-        description: "Return the structured result.",
-        parameters: Type.Unsafe(schema),
-      },
-    ];
+    context.tools.push({
+      name: "structured_result",
+      description: "Return the structured result.",
+      parameters: Type.Unsafe(schema),
+    });
     systems.push("Return your result by calling structured_result exactly once.");
   }
+  const structuredChoice = { type: "function", function: { name: "structured_result" } };
+  const choice = schema && !tools.length ? structuredChoice : body.tool_choice;
   context.systemPrompt = systems.join("\n\n");
   const limit = body.max_completion_tokens ?? body.max_tokens ?? model.maxTokens;
   if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit <= 0)
@@ -91,25 +144,29 @@ export async function completeChatRequest(
     signal,
     maxTokens: Math.min(limit, model.maxTokens),
     maxRetries: 0,
-    onPayload: schema
-      ? (raw) => {
-          const payload = object(raw);
-          if (!payload) throw new ChatCompletionError("Invalid model request");
-          let toolChoice: object = { type: "function", name: "structured_result" };
-          if (modelApi === "anthropic-messages") toolChoice = { type: "tool", name: "structured_result" };
-          if (modelApi === "openai-completions")
-            toolChoice = { type: "function", function: { name: "structured_result" } };
-          return { ...payload, tool_choice: toolChoice };
-        }
-      : undefined,
+    onPayload:
+      choice === undefined && body.parallel_tool_calls === undefined
+        ? undefined
+        : (raw) => {
+            const payload = object(raw);
+            if (!payload) throw new ChatCompletionError("Invalid model request");
+            return { ...payload, ...toolOptions(modelApi, choice, body.parallel_tool_calls) };
+          },
   });
   if (result.stopReason === "error" || result.stopReason === "aborted" || result.stopReason === "length")
     throw new ChatCompletionError(
       `${routeLabel(route)} could not complete the ${purpose} request: ${result.errorMessage ?? result.stopReason}`,
       502,
     );
-  const structured = result.content.find((part) => part.type === "toolCall" && part.name === "structured_result");
-  if (schema && !structured)
+  const structured = schema
+    ? result.content.find((part) => part.type === "toolCall" && part.name === "structured_result")
+    : undefined;
+  const toolCalls = result.content.flatMap((part) =>
+    part.type === "toolCall" && part !== structured
+      ? [{ id: part.id, type: "function", function: { name: part.name, arguments: JSON.stringify(part.arguments) } }]
+      : [],
+  );
+  if (schema && !structured && !toolCalls.length)
     throw new ChatCompletionError(`${routeLabel(route)} did not return a structured result`, 502);
   const text =
     structured?.type === "toolCall"
@@ -123,7 +180,13 @@ export async function completeChatRequest(
     object: "chat.completion",
     created: Math.floor(Date.now() / 1000),
     model: route.modelId,
-    choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }],
+    choices: [
+      {
+        index: 0,
+        message: { role: "assistant", content: text, tool_calls: toolCalls.length ? toolCalls : undefined },
+        finish_reason: toolCalls.length ? "tool_calls" : "stop",
+      },
+    ],
     usage: {
       prompt_tokens: result.usage.input + result.usage.cacheRead + result.usage.cacheWrite,
       completion_tokens: result.usage.output,

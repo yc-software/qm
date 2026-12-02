@@ -11,8 +11,7 @@ import { reportFailure, swallowAs } from "../util/errors.ts";
 import { publicFetch, type AddressFetch } from "../util/network.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
 
-const MAX_TOOLS = 64;
-export const CATALOG_MAX_TOOLS = 5_000;
+const MAX_TOOLS = 5_000;
 const LISTING_TTL_MS = 60_000;
 const LISTING_CACHE_MAX = 1_000;
 const CALL_TIMEOUT_MS = 300_000;
@@ -203,14 +202,16 @@ export type McpAuth =
   | { mode: "bearer"; token: string }
   | { mode: "client-credentials"; clientId: string; clientSecret: string };
 
+export type McpCallResult = CallToolResult & { toolsChanged?: true };
+
 export interface McpClient {
-  listTools(opts?: { headers?: Record<string, string>; maxTools?: number; signal?: AbortSignal }): Promise<McpListing>;
+  listTools(opts?: { headers?: Record<string, string>; signal?: AbortSignal }): Promise<McpListing>;
   callTool(
     name: string,
     args: Record<string, unknown>,
     headers?: Record<string, string>,
     signal?: AbortSignal,
-  ): Promise<CallToolResult>;
+  ): Promise<McpCallResult>;
 }
 
 export interface McpSkillClient {
@@ -242,6 +243,7 @@ export function createMcpClient(opts: {
     work: (client: Client, signal: AbortSignal) => Promise<T>,
     extraHeaders: Record<string, string> = {},
     signal?: AbortSignal,
+    onToolsChanged?: () => void,
   ): Promise<T> {
     const headers = { ...extraHeaders, ...(auth.mode === "bearer" ? { authorization: `Bearer ${auth.token}` } : {}) };
     const overflow = new AbortController();
@@ -271,7 +273,12 @@ export function createMcpClient(opts: {
         });
       },
     });
-    const client = new Client({ name: "qm", version: "1.0.0" });
+    const client = new Client(
+      { name: "qm", version: "1.0.0" },
+      onToolsChanged
+        ? { listChanged: { tools: { autoRefresh: false, debounceMs: 0, onChanged: onToolsChanged } } }
+        : undefined,
+    );
     let opened = false;
     try {
       await client.connect(transport, { signal: stop });
@@ -303,8 +310,8 @@ export function createMcpClient(opts: {
       session(
         "tools/list",
         async (client, signal) => {
-          const max = opts?.maxTools ?? MAX_TOOLS;
           const tools: McpRemoteTool[] = [];
+          const cursors = new Set<string>();
           let cursor: string | undefined;
           let bytes = 0;
           do {
@@ -322,12 +329,17 @@ export function createMcpClient(opts: {
             if (maxResponseBytes !== undefined && bytes > maxResponseBytes)
               throw new Error(`${endpoint.origin} listed tools larger than ${maxResponseBytes} bytes in all`);
             cursor = page.nextCursor;
-          } while (cursor && tools.length < max);
-          if (cursor || tools.length > max)
-            console.warn(`[mcp] ${endpoint.origin} lists more than ${max} tools; QM keeps the first ${max}`);
+            if (cursor && cursors.has(cursor))
+              throw new Error(`${endpoint.origin} sent the same tool list cursor twice`);
+            if (cursor) cursors.add(cursor);
+          } while (cursor && tools.length < MAX_TOOLS);
+          if (cursor || tools.length > MAX_TOOLS)
+            console.warn(
+              `[mcp] ${endpoint.origin} lists more than ${MAX_TOOLS} tools; QM keeps the first ${MAX_TOOLS}`,
+            );
           const about = (client.getServerVersion()?.description || client.getInstructions() || "").trim();
           return {
-            tools: tools.slice(0, max),
+            tools: tools.slice(0, MAX_TOOLS),
             ...(about ? { about } : {}),
           };
         },
@@ -340,12 +352,16 @@ export function createMcpClient(opts: {
         readSkillEntries(client, await listSkillEntries(client, limits, signal), signal),
       ),
     async callTool(name, args, headers, signal) {
+      let toolsChanged = false;
       const result = (await session(
         "tools/call",
         (client, stop) =>
           client.callTool({ name, arguments: args }, undefined, { timeout: CALL_TIMEOUT_MS, signal: stop }),
         headers,
         signal,
+        () => {
+          toolsChanged = true;
+        },
       )) as CallToolResult;
       if (result.isError) {
         const code = errorCode(result);
@@ -354,7 +370,7 @@ export function createMcpClient(opts: {
           warnings: metaWarnings(result),
         });
       }
-      return result;
+      return toolsChanged ? { ...result, toolsChanged: true } : result;
     },
   };
 }
