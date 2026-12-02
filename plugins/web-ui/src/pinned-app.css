@@ -238,23 +238,20 @@
 }
 .pinned-app-stage > .pane-head > * {
   flex: none;
+  pointer-events: var(--pinned-bar-controls, none);
 }
-.pinned-app-stage:hover > .pane-head,
-.pinned-app-stage > .pane-head:is(:focus, :has(:focus-visible), .busy),
-body:has(.project-icon-picker-host) .pinned-app-stage > .pane-head {
+.pinned-app-stage:hover > .pane-head {
   opacity: 1;
+}
+.pinned-app-stage > .pane-head:is(:hover, :focus, :has(:focus-visible), .held) {
+  max-width: calc(100% - 28px);
+  opacity: 1;
+  --pinned-bar-controls: auto;
 }
 @media (hover: none) {
   .pinned-app-stage > .pane-head {
     opacity: 1;
   }
-}
-.pinned-app-stage > .pane-head:is(:hover, :focus, :has(:focus-visible), .busy),
-body:has(.project-icon-picker-host) .pinned-app-stage > .pane-head {
-  max-width: calc(100% - 28px);
-}
-.pinned-app-stage > .pane-head:not(:hover, :focus, :has(:focus-visible), .busy) > * {
-  pointer-events: none;
 }
 .pinned-app-stage .pinned-app-identity {
   font-size: var(--font-13);

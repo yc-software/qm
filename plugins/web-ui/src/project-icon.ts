@@ -164,6 +164,7 @@ interface PickerOptions {
   anchor: HTMLElement;
   current: ProjectIcon | undefined;
   onPick: (value: ProjectIcon | null) => Promise<string | null>;
+  onClose?: () => void;
 }
 
 interface PickerState extends PickerOptions {
@@ -185,6 +186,7 @@ export function openProjectIconPicker(options: PickerOptions): void {
   document.body.append(host);
   document.addEventListener("pointerdown", onOutside, true);
   window.addEventListener("resize", closeProjectIconPicker);
+  window.addEventListener("blur", leftWindow);
   onCustomEmojiLoaded(draw);
   void loadCustomEmoji();
   draw();
@@ -194,17 +196,27 @@ export function openProjectIconPicker(options: PickerOptions): void {
   });
 }
 
+function leftWindow(): void {
+  dismiss(false);
+}
+
 function closeProjectIconPicker(): void {
+  dismiss(true);
+}
+
+function dismiss(refocus: boolean): void {
   if (!host) return;
   document.removeEventListener("pointerdown", onOutside, true);
   window.removeEventListener("resize", closeProjectIconPicker);
+  window.removeEventListener("blur", leftWindow);
   customListeners.delete(draw);
-  const anchor = state?.anchor;
+  const closed = state;
   render(nothing, host);
   host.remove();
   host = null;
   state = null;
-  if (anchor?.isConnected) anchor.focus({ preventScroll: true });
+  if (refocus && closed?.anchor.isConnected) closed.anchor.focus({ preventScroll: true });
+  closed?.onClose?.();
 }
 
 function onOutside(event: PointerEvent): void {

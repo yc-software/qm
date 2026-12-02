@@ -4,15 +4,7 @@ import { keyed } from "lit/directives/keyed.js";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
 import { AppWindow, Archive, Check, Copy, ExternalLink, Plus, RotateCcw, Trash2, X } from "lucide";
-import {
-  isPinned,
-  onPinsChange,
-  pinButton,
-  pinnedAppsEnabled,
-  pinsState,
-  saveAppSetting,
-  startAppDrag,
-} from "./app-pins";
+import { isPinned, onPinsChange, pinButton, pinnedAppsEnabled, pinsState, refreshPins, startAppDrag } from "./app-pins";
 import { api, withBase } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
 import { copyText, relTime } from "./ui";
@@ -702,6 +694,15 @@ function cancelEditApp(): void {
   embedDraft = [];
   if (activeApp) drawAppDetail(activeApp);
   else drawAppsPage();
+}
+
+export async function saveAppSetting(id: string, setting: string, body: object): Promise<AppView> {
+  const saved = await api<{ app: AppView }>(`/api/apps/${encodeURIComponent(id)}/${setting}`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+  if (isPinned(id)) void refreshPins();
+  return saved.app;
 }
 
 async function commitEditApp(d: AppView): Promise<void> {

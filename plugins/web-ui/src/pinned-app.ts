@@ -7,20 +7,10 @@ import { icon } from "./icons";
 import { tip } from "./tooltip";
 import { brandName, renameField, waveLoader, workingWave } from "./ui";
 import { errMessage, swallowAs } from "../../chassis/src/errors";
-import { openAppById } from "./apps-page";
-import { appSlug, appTitle, type AppView } from "./app-view";
+import { openAppById, saveAppSetting } from "./apps-page";
+import { appTitle, type AppView } from "./app-view";
 import { appChat, toggleAppChat } from "./app-chat";
-import { noteFramedAppPage } from "./app-page";
-import {
-  appGlyph,
-  findPin,
-  onPinsChange,
-  pinnedAppsEnabled,
-  pinsState,
-  refreshPins,
-  saveAppSetting,
-  unpinApp,
-} from "./app-pins";
+import { appGlyph, findPin, onPinsChange, pinnedAppsEnabled, pinsState, refreshPins, unpinApp } from "./app-pins";
 import { openProjectIconPicker } from "./project-icon";
 
 type FramedApp = AppView & { webUrl?: string; permission?: "read" | "write" };
@@ -36,6 +26,7 @@ const page = {
   loading: false,
   resetting: false,
   renaming: null as string | null,
+  pickingIcon: false,
   error: "",
 };
 let host: HTMLElement | null = null;
@@ -231,7 +222,13 @@ function changeIcon(event: Event, app: FramedApp): void {
       draw();
       return error;
     },
+    onClose: () => {
+      page.pickingIcon = false;
+      draw();
+    },
   });
+  page.pickingIcon = true;
+  draw();
 }
 
 function identityTpl(app: FramedApp | null): TemplateResult {
@@ -281,7 +278,7 @@ function action(label: string, glyph: TemplateResult, run: () => void): Template
 function headTpl(app: FramedApp | null, framed: boolean, chats = false): TemplateResult {
   const pinned = pinnedAppsEnabled() && Boolean(findPin(page.target));
   return html`<div
-    class="pane-head ${page.resetting ? "busy" : ""}"
+    class="pane-head ${page.resetting || page.pickingIcon ? "held" : ""}"
     role=${framed ? "toolbar" : nothing}
     tabindex=${framed ? "0" : nothing}
     aria-label=${framed ? "App controls" : nothing}
@@ -418,7 +415,6 @@ onPinsChange(draw);
 window.addEventListener("message", (event: MessageEvent) => {
   const frame = host?.querySelector<HTMLIFrameElement>(".pinned-app-frame");
   if (!frame || event.source !== frame.contentWindow || !owns(page.app)) return;
-  noteFramedAppPage(event, frame, appSlug(page.app!));
   const data = event.data as { type?: unknown; connector?: unknown } | null;
   if (data?.type === "qm:connect" && data.connector === "google") void connectGoogle();
 });
