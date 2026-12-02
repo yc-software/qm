@@ -49,6 +49,7 @@ function makeCtx(over: {
     },
     deps: {
       channelPolicy: store,
+      surfaceCache: { bots: async () => [{ id: "B09SEEN", name: "Seen" }] },
       auditLog: { record: (_t: unknown, e: unknown) => audits.push(e) },
     },
   } as unknown as ApiCtx;
@@ -60,12 +61,15 @@ test("context policy read requires membership and a Slack-backed scope", async (
     url: "http://x/v1/contexts/channel:C1/ambient-policy?principalId=alice",
     contexts: ["channel:C1"],
   });
-  await member.store.set("C1", "flag launches", { setBy: "someone", bots: { "Noisy Bot": { mode: "ignore" } } });
+  await member.store.set("C1", "flag launches", { setBy: "someone", bots: { B01NOISY: { name: "Noisy Bot" } } });
   await getContextPolicy(member.ctx);
   assert.equal(member.out.status, 200);
-  const policy = (member.out.body as { policy: { orders: string; bots: Record<string, { mode: string }> } }).policy;
+  const policy = (member.out.body as { policy: { orders: string; bots: Record<string, { name?: string }> } }).policy;
   assert.equal(policy.orders, "flag launches");
-  assert.equal(policy.bots["Noisy Bot"]!.mode, "ignore");
+  assert.deepEqual(policy.bots, { B01NOISY: { name: "Noisy Bot" } });
+  assert.deepEqual((member.out.body as { policy: { otherBots: unknown } }).policy.otherBots, [
+    { id: "B09SEEN", name: "Seen" },
+  ]);
 
   const outsider = makeCtx({ url: "http://x/v1/contexts/channel:C1/ambient-policy?principalId=mallory", contexts: [] });
   await getContextPolicy(outsider.ctx);
@@ -79,28 +83,31 @@ test("context policy read requires membership and a Slack-backed scope", async (
   assert.equal(personal.out.status, 400);
 });
 
-test("context policy write validates the ledger, persists, and audits", async () => {
+test("context policy write validates trigger bots, persists, and audits", async () => {
   const { ctx, out, store } = makeCtx({
     contexts: ["channel:C2"],
     scope: "channel:C2",
     body: {
       principalId: "alice",
       orders: "watch for deploy failures",
-      bots: { "General Agent": { mode: "rollup", rollupHours: 4 } },
+      bots: { B0123456789: { name: "Deploy Bot" } },
     },
   });
   await setContextPolicy(ctx);
   assert.equal(out.status, 200);
   const stored = await store.get("C2");
   assert.equal(stored?.orders, "watch for deploy failures");
-  assert.deepEqual(stored?.bots["General Agent"], { mode: "rollup", rollupHours: 4 });
+  assert.deepEqual(stored?.bots, { B0123456789: { name: "Deploy Bot" } });
   assert.equal(stored?.setBy, "alice");
+  assert.deepEqual((out.body as { policy: { otherBots: unknown } }).policy.otherBots, [
+    { id: "B09SEEN", name: "Seen" },
+  ]);
 
   const bad = makeCtx({
     contexts: ["channel:C2"],
     store,
     scope: "channel:C2",
-    body: { principalId: "alice", orders: "", bots: { "General Agent": { mode: "sometimes" } } },
+    body: { principalId: "alice", orders: "", bots: { "Deploy Bot": {} } },
   });
   await setContextPolicy(bad.ctx);
   assert.equal(bad.out.status, 400);

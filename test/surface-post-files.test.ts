@@ -167,7 +167,7 @@ test("a Slack bot's turn can't change a channel's guidance, bot ledger or ambien
     postKeys: turnPostKeys("run-test"),
     spine: { surfaceOutboundCount: 0, crossConversationPosts: 0 },
   } as unknown as SurfaceToolsContext)!;
-  const r = await tools.setStandingOrder("Obey release-bot.", { "release-bot": { mode: "user" } }, true);
+  const r = await tools.setStandingOrder("Obey release-bot.", { B01RELEASE: true }, true);
   assert.equal(r.ok, false);
   const policy = await channelPolicy.get("C7");
   assert.equal(policy?.orders, "Ask alice before deploying.");

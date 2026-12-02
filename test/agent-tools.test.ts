@@ -2400,7 +2400,7 @@ test("guidance defaults to channel scope when a channel is available, and rewrit
     /channel guidance updated/,
   );
   assert.match(
-    textOut(await call(tool("guidance"), { action: "replace", bots: { newsbot: { mode: "ignore" } } })),
+    textOut(await call(tool("guidance"), { action: "replace", bots: { B01NEWS: true } })),
     /channel guidance updated/,
   );
   assert.match(
@@ -2464,11 +2464,11 @@ test("guidance edit swaps one exact passage in either scope and refuses ambiguou
   assert.match(textOut(await edit({ content: "everything" })), /\[error\].*requires `old`/);
   assert.equal(orders, "reply piratey\nwatch tweets\nwatch tweets");
   assert.match(
-    textOut(await edit({ old: "piratey", new: "plainly", bots: { newsbot: { mode: "ignore" } } })),
+    textOut(await edit({ old: "piratey", new: "plainly", bots: { B01NEWS: true } })),
     /channel guidance updated/,
   );
   assert.equal(orders, "reply plainly\nwatch tweets\nwatch tweets");
-  assert.deepEqual(setCalls, [{ bots: { newsbot: { mode: "ignore" } }, ambientEnabled: undefined }]);
+  assert.deepEqual(setCalls, [{ bots: { B01NEWS: true }, ambientEnabled: undefined }]);
   assert.match(textOut(await edit({ scope: "conversation", old: "Be terse.", new: "Be $& brief." })), /version 4/);
   assert.deepEqual(soulWrites, ["Be $& brief. Use $1 sparingly."]);
   assert.match(textOut(await edit({ scope: "conversation", old: "Org policy.", new: "x" })), /no exact match/);
@@ -2489,11 +2489,16 @@ test("guidance rejects ambient replies at conversation scope", async () => {
   );
 });
 
-test("guidance surfaces the channel bot ledger and cross-scope note on read", async () => {
+test("guidance read lists trigger bots, other bots seen here, and the cross-scope note", async () => {
   const tc: ToolContext = {
     ...fakeToolContext(),
     async getStandingOrder() {
-      return { ok: true, orders: "watch the Q3 launch", bots: { newsbot: { mode: "rollup", rollupHours: 6 } } };
+      return {
+        ok: true,
+        orders: "watch the Q3 launch",
+        bots: { B01NEWS: { name: "newsbot" } },
+        otherBots: [{ id: "B02DEPLOY", name: "deploybot" }],
+      };
     },
     soulRead() {
       return { effectiveSoul: "Org policy.\n\nBe terse.", soul: "Be terse.", soulVersion: 3 };
@@ -2501,7 +2506,11 @@ test("guidance surfaces the channel bot ledger and cross-scope note on read", as
   };
   const out = textOut(await call(tool("guidance", tc), { action: "read" }));
   assert.match(out, /watch the Q3 launch/);
-  assert.match(out, /newsbot: rollup \(every 6h\)/);
+  assert.match(out, /Trigger bots \(their posts can wake you here\):\n- B01NEWS \(newsbot\)/);
+  assert.match(
+    out,
+    /Other bots posting here recently \(context only; enable with `bots`\):\n- B02DEPLOY \(deploybot\)$/m,
+  );
   assert.match(out, /conversation-scope guidance also exists/);
 });
 

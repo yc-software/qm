@@ -568,7 +568,7 @@ test("admin runtime saves reasoning level and fast mode with the default model",
   }
 });
 
-test("ambient-policy edits a channel's standing order and bot ledger through the registry", async () => {
+test("ambient-policy edits a channel's standing order and trigger bots through the registry", async () => {
   const srv = start();
   try {
     const org = (await (
@@ -578,7 +578,7 @@ test("ambient-policy edits a channel's standing order and bot ledger through the
     const empty = (await (await fetch(`${srv.base}/v1/admin/scopes/channel:C1`, { headers: ADMIN })).json()) as {
       ambientPolicy: { orders: string; bots: object; updatedAt: number };
     };
-    assert.deepEqual(empty.ambientPolicy, { orders: "", bots: {}, ambientEnabled: null, updatedAt: 0 });
+    assert.deepEqual(empty.ambientPolicy, { orders: "", bots: {}, otherBots: [], ambientEnabled: null, updatedAt: 0 });
 
     const badScope = await fetch(`${srv.base}/v1/admin/scopes/org:default-org/ambient-policy`, {
       method: "PUT",
@@ -586,43 +586,40 @@ test("ambient-policy edits a channel's standing order and bot ledger through the
       body: JSON.stringify({ orders: "x", bots: {} }),
     });
     assert.equal(badScope.status, 400);
-    const badMode = await fetch(`${srv.base}/v1/admin/scopes/channel:C1/ambient-policy`, {
+    const byName = await fetch(`${srv.base}/v1/admin/scopes/channel:C1/ambient-policy`, {
       method: "PUT",
       headers: ADMIN,
-      body: JSON.stringify({ orders: "", bots: { GitHub: { mode: "mute" } } }),
+      body: JSON.stringify({ orders: "", bots: { "GitHub App": {} } }),
     });
-    assert.equal(badMode.status, 400);
-    assert.match(((await badMode.json()) as { message: string }).message, /mode must be one of/);
-    const badHours = await fetch(`${srv.base}/v1/admin/scopes/channel:C1/ambient-policy`, {
+    assert.equal(byName.status, 400);
+    assert.match(((await byName.json()) as { message: string }).message, /bot IDs .*not names/);
+    const badName = await fetch(`${srv.base}/v1/admin/scopes/channel:C1/ambient-policy`, {
       method: "PUT",
       headers: ADMIN,
-      body: JSON.stringify({ orders: "", bots: { GitHub: { mode: "rollup", rollupHours: -2 } } }),
+      body: JSON.stringify({ orders: "", bots: { B01GH: { name: 7 } } }),
     });
-    assert.equal(badHours.status, 400);
-    const caseDup = await fetch(`${srv.base}/v1/admin/scopes/channel:C1/ambient-policy`, {
-      method: "PUT",
-      headers: ADMIN,
-      body: JSON.stringify({ orders: "", bots: { GitHub: { mode: "action" }, github: { mode: "ignore" } } }),
-    });
-    assert.equal(caseDup.status, 400);
-    assert.match(((await caseDup.json()) as { message: string }).message, /duplicate bot/i);
+    assert.equal(badName.status, 400);
 
+    await srv.built.surfaceCache.ingest([
+      { container: "C1", ts: "1.0", bot: true, botId: "B02LIN", authorName: "Linear", text: "issue moved" },
+    ]);
     const put = await fetch(`${srv.base}/v1/admin/scopes/channel:C1/ambient-policy`, {
       method: "PUT",
       headers: ADMIN,
-      body: '{"orders":"flag anything about the Q3 launch","bots":{"GitHub":{"mode":"rollup","rollupHours":24},"Linear":{"mode":"ignore"},"__proto__":{"mode":"ignore"}}}',
+      body: '{"orders":"flag anything about the Q3 launch","bots":{"B01GH":{"name":"GitHub"},"U03BOT":{}}}',
     });
     assert.equal(put.status, 200);
     const got = (await (await fetch(`${srv.base}/v1/admin/scopes/channel:C1`, { headers: ADMIN })).json()) as {
-      ambientPolicy: { orders: string; bots: object; updatedAt: number };
+      ambientPolicy: { orders: string; bots: object; otherBots: object; updatedAt: number };
     };
     const stored = await srv.built.channelPolicy.get("C1");
     assert.equal(got.ambientPolicy.orders, "flag anything about the Q3 launch");
-    assert.deepEqual(Object.keys(got.ambientPolicy.bots).sort(), ["GitHub", "Linear", "__proto__"]);
+    assert.deepEqual(got.ambientPolicy.bots, { B01GH: { name: "GitHub" }, U03BOT: {} });
+    assert.deepEqual(got.ambientPolicy.otherBots, [{ id: "B02LIN", name: "Linear" }]);
     assert.equal(got.ambientPolicy.updatedAt, stored?.updatedAt);
     assert.equal(stored?.setBy, "admin-alice");
     const revs = await srv.built.channelPolicy.history("C1");
-    assert.deepEqual(Object.keys(revs[0]?.bots ?? {}).sort(), ["GitHub", "Linear", "__proto__"]);
+    assert.deepEqual(Object.keys(revs[0]?.bots ?? {}).sort(), ["B01GH", "U03BOT"]);
 
     const stale = await fetch(`${srv.base}/v1/admin/scopes/channel:C1/ambient-policy`, {
       method: "PUT",
