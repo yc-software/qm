@@ -941,6 +941,7 @@ export function createChatSurface(
       const threadRef = chatState.threadRef;
       const submitted = await resolveApproval(decision);
       if (submitted.status === "resumed") unhide = hideDecidedApproval(decision.requestId);
+      drawActiveChat(agent);
       if (submitted.status === "gone" && agent === chatState.agent) ctx.composer.state.error = APPROVAL_GONE_MESSAGE;
       if (submitted.status === "resumed" && chatState.normalStreamFn && chatState.onWork)
         await resumeRun(
