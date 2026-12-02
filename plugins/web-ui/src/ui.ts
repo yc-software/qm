@@ -100,6 +100,7 @@ export interface MenuSelectOption {
   value: string | null;
   label: string;
   glyph?: IconNode;
+  description?: string;
   disabledHint?: string;
 }
 
@@ -141,7 +142,9 @@ export function menuSelect(props: {
         }}
       >
         <span class="menu-option-label menu-select-option"
-          >${o.glyph ? icon(o.glyph, 14) : nothing}<span>${o.label}</span></span
+          >${o.glyph ? icon(o.glyph, 14) : nothing}<span
+            >${o.label}${o.description ? html`<small class="menu-option-desc">${o.description}</small>` : nothing}</span
+          ></span
         >
         ${active ? icon(Check, 15) : nothing}
       </button>
