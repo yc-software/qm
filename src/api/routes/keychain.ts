@@ -423,7 +423,16 @@ const createAsk = keychainRoute(async (ctx, kc, capability) => {
       scopeLabel: capability.scopeId,
     });
   }
-  return sendJson(res, 200, { ask, existing });
+  return sendJson(res, 200, {
+    ask,
+    existing,
+    ...(ask.status === "pending"
+      ? {
+          message:
+            "Requested. Don't wait for it: carry on with anything that doesn't need this credential, or end your turn. You'll be woken in this session when the owner approves or denies.",
+        }
+      : {}),
+  });
 });
 
 const listAsks = keychainRoute(async ({ res }, kc, { actorId, scopeId }) => {

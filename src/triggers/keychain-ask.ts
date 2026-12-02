@@ -10,14 +10,27 @@ import { isTransientFailure } from "../core/turn-error.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
 import { samePerson } from "../directory/person.ts";
 import { withTenant } from "../tenants/context.ts";
+import { buildEventWakeEnvelope } from "../wake/wake-envelope.ts";
+import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
 
 function resolutionInput(ask: KeychainAsk, grant?: KeychainGrant): string {
-  if (ask.status === "approved") {
-    const scope = grant?.mode === "once" ? "for one credential use" : "until revoked";
-    return `The credential owner approved access ${scope}; it is now in this conversation's grants. Re-run the blocked command and continue. Tell the requester in one short line.`;
-  }
+  const approved = ask.status === "approved";
+  const scope = grant?.mode === "once" ? "for one credential use" : "until revoked";
   const what = ask.status === "declined" ? "declined" : "did not answer";
-  return `The credential owner ${what} the access request. Tell the requester in one short line and offer to continue another way.`;
+  return buildEventWakeEnvelope({
+    reason: "credential-access",
+    surface: "keychain-ask",
+    attrs: { status: ask.status },
+    at: new Date(ask.resolvedAt ?? Date.now()),
+    why: approved
+      ? `The credential owner approved access ${scope}; it is now in this conversation's grants.`
+      : `The credential owner ${what} the access request.`,
+    instructions:
+      "This is a notification, not an order to resume or repeat anything. Act on the conversation as it stands now: if anyone has since told you to stop, hold or change course, follow that. " +
+      (approved
+        ? "Otherwise carry on with the work that still needs this credential, and tell the requester in one short line."
+        : "Otherwise tell the requester in one short line and offer to continue another way."),
+  });
 }
 
 export interface AskResolutionDeps extends TriggerDeps {
@@ -56,7 +69,9 @@ export async function fireAskResolution(
       note: "the originating cron is unavailable or no longer authorizes this request",
     };
   }
-  const destination = cron ? cron.destination : ask.requesterDestination;
+  const requesterDestination =
+    ask.requesterThreadRef && isSubagentThreadRef(ask.requesterThreadRef) ? undefined : ask.requesterDestination;
+  const destination = cron ? cron.destination : requesterDestination;
   const outcome = await runTrigger(deps, {
     ...cronTriggerAuthority(
       cron ?? {
@@ -73,14 +88,14 @@ export async function fireAskResolution(
     ...(ask.requesterThreadRef ? { threadRef: ask.requesterThreadRef } : {}),
   });
   if (!outcome.ran && !outcome.authzFailed && !(await deps.idempotency.committed(`ask:${ask.id}:${ask.status}`)))
-    throw new Error("credential approval resume is already running for this request");
+    throw new Error("the credential decision wake is already running for this request");
   if (outcome.ran && (outcome.status === "ok" || outcome.status === "pending_approval")) return outcome;
   if (cronId && (!outcome.ran || outcome.status === "refused")) return outcome;
   if (!outcome.ran && !outcome.authzFailed) {
     const cur = await deps.getAsk?.(ask.id);
     if (cur?.notifiedAt !== undefined) return outcome;
   }
-  const fallbackDestination = cronId ? principalDestination(ask.ownerId, ask.ownerId) : ask.requesterDestination;
+  const fallbackDestination = cronId ? principalDestination(ask.ownerId, ask.ownerId) : requesterDestination;
   if (fallbackDestination && (await destinationVisible(deps, ask.requesterId, fallbackDestination))) {
     await deps.deliveries.enqueue({
       destination: withWebTranscriptText(fallbackDestination),
