@@ -54,6 +54,7 @@ type ContextInput = Omit<Parameters<typeof sharingSourcesForTurn>[0], "posture">
   useMemory: boolean;
   ownScopeBotWork: boolean;
   notebookOnly?: boolean;
+  personaSkillScopes?: readonly ScopeId[];
   sharedNotebook?: ScopeId;
   memory: MemoryService;
   files: FileArtifactStore;
@@ -352,6 +353,7 @@ export async function resolveTurnContext(input: ContextInput) {
           ...(!input.external ? [resolution.orgScopeId] : []),
         ]),
       ].filter((scope) => loadsScopeContext(input.actor.id, scope, input.ownScopeBotWork));
+      const readable = [...skillScopes, ...(input.personaSkillScopes ?? [])];
       const grantedSkills: GrantedSkillRef[] = input.external
         ? []
         : (
@@ -369,7 +371,7 @@ export async function resolveTurnContext(input: ContextInput) {
       return {
         skills:
           (await input.skills?.visibleFor(
-            sources ? skillScopes.filter((scope) => sources.includes(scope)) : skillScopes,
+            sources ? readable.filter((scope) => sources.includes(scope)) : readable,
             sources ? grantedSkills.filter((grant) => sources.includes(grant.ownerScopeId)) : grantedSkills,
           )) ?? [],
         sharingSources,

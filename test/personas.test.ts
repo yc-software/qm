@@ -188,7 +188,7 @@ test("a persona conversation stays private to the people in it, even from the pe
 });
 
 test("skills written into a persona show for everyone with a role on it, and nobody else", async () => {
-  const { built, personas, enable } = setup();
+  const { built, personas, enable, sysprompt, say } = setup();
   for (const who of [ALICE, BOB, CAROL]) await enable(who);
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));
   ok(
@@ -212,6 +212,12 @@ test("skills written into a persona show for everyone with a role on it, and nob
   assert.equal(await sees(CAROL), false);
   await built.app.updateOwnedSkill(skill!.id, ALICE, { body: "Check tests last." }, { personAuthority: true });
   assert.equal(await sees(BOB), true);
+  const dm = (who: string) => ({ kind: "dm" as const, threadRef: `dm:${who}:plain` });
+  const source = `Skill sources from personas the sender can use: persona:${ada.id} (Ada)`;
+  assert.equal((await sysprompt(BOB, dm(BOB))).reply.split("<environment>")[1]?.includes(source), true);
+  assert.equal(await say(BOB, dm(BOB), "!skill review-checklist"), "Check tests last.");
+  assert.equal((await sysprompt(CAROL, dm(CAROL))).reply.includes(`persona:${ada.id}`), false);
+  assert.match(await say(CAROL, dm(CAROL), "!skill review-checklist"), /no skill file/);
 });
 
 test("a persona's page lists its skills and the crons from conversations with it or channels it is pinned in, to people who can see them", async () => {
