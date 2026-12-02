@@ -14429,7 +14429,7 @@ button:disabled .qm-switch {
 }
 .ac-item {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 26px;
+  grid-template-columns: minmax(0, 1fr) 26px 26px;
   column-gap: 6px;
   align-items: start;
   border-top: 1px solid var(--ac-rule);
