@@ -143,6 +143,7 @@ type AckPickInput = {
 export type { SurfaceContextRequest };
 
 export interface SlackCoreClientDeps {
+  shutdown?: () => AbortSignal;
   identity: IdentityService;
   keychainApprovals?: KeychainApprovals;
   taskAcknowledgements?: DurableMap<TaskAckState>;
@@ -286,7 +287,12 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
       return deps.app.turn({ ...body, surface: turnSurface(body) });
     },
 
-    waitRun: createRunWaiter({ runs: deps.runs, turnStream: deps.turnStream, getRun: (id) => deps.app.getRun(id) }),
+    waitRun: createRunWaiter({
+      runs: deps.runs,
+      turnStream: deps.turnStream,
+      getRun: (id) => deps.app.getRun(id),
+      shutdown: deps.shutdown,
+    }),
 
     async ackRunDelivery(runId) {
       await deps.app.ackDeliveryByKey(`run:${runId}`);
