@@ -12,7 +12,7 @@ import { Building2, Globe, Lock, Search, Share2, X } from "lucide";
 import { api } from "./core-bridge";
 import { avatarTpl, closeFormMenus, menuSelect } from "./ui";
 import { icon } from "./icons";
-import { ensureContexts, scopeChip } from "./contexts";
+import { loadContexts, scopeChip } from "./contexts";
 import { friendlyPrincipal } from "./app-view";
 import { rememberScopeLabels, scopePerson } from "./scope-labels";
 import { errMessage } from "../../chassis/src/errors";
@@ -164,7 +164,7 @@ export async function openShare(
     try {
       const [response, contexts] = await Promise.all([
         api<{ matches?: DirectoryMatch[] }>(`/api/directory/resolve?q=${encodeURIComponent(term)}`),
-        ensureContexts(),
+        loadContexts(),
       ]);
       if (sequence !== searchSequence || !dialog.isConnected) return;
       const places = contexts
