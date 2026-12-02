@@ -16,7 +16,11 @@ const positiveInt = (name: string): number | undefined => {
 const baseName = process.env.E2B_TEMPLATE_NAME ?? "qm-base";
 const cpuCount = positiveInt("E2B_TEMPLATE_CPUS");
 const memoryMB = positiveInt("E2B_TEMPLATE_MEMORY_MB");
-const resources = { ...(cpuCount ? { cpuCount } : {}), ...(memoryMB ? { memoryMB } : {}) };
+const resources = {
+  ...(cpuCount ? { cpuCount } : {}),
+  ...(memoryMB ? { memoryMB } : {}),
+  ...(process.env.HTTPS_PROXY ? { proxy: process.env.HTTPS_PROXY } : {}),
+};
 const dockerfile = readFileSync(new URL("../deploy/e2b/e2b.Dockerfile", import.meta.url), "utf8");
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
