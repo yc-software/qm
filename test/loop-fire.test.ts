@@ -403,7 +403,7 @@ test("redelivering a committed fire key is silent and does not record another fa
   const loop = await makeLoop(s.loops);
   await s.idempotency.once("duplicate:intake", async () => {});
   const result = await s.fire.fire(loop.id, "duplicate");
-  assert.deepEqual(result, { status: "silent", note: "duplicate fire key" });
+  assert.deepEqual(result, { status: "silent", note: "duplicate fire key", duplicate: true });
   assert.equal((await s.loops.get(loop.id))?.consecutiveFailedFires, undefined);
 });
 
@@ -753,7 +753,7 @@ test("bound scheduled and manual loop turns run as the owner", async () => {
     run: async () => {
       throw new Error("must delegate to loop");
     },
-    fireLoop: (id, key, cronId) => s.fire.fire(id, key, cronId),
+    fireLoop: (id, key, cronId, onClaimed) => s.fire.fire(id, key, cronId, onClaimed ? { onClaimed } : undefined),
   });
   await scheduler.tick(cron.createdAt + 60_000);
   assert.equal((await s.crons.listFires(cron.id)).runs[0]?.status, "ok");

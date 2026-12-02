@@ -68,6 +68,7 @@ interface LoopFireResult {
   note?: string;
   summary?: FireSummary;
   inFlight?: boolean;
+  duplicate?: boolean;
 }
 
 interface ItemTurnResult {
@@ -80,10 +81,15 @@ interface ItemTurnResult {
 
 type LoopFollowUpOptions = Pick<TurnRequest, "model" | "thinkingLevel" | "fastMode" | "attachments">;
 
-type StageOptions = LoopFollowUpOptions & Pick<TurnRequest, "readOnly">;
+type StageOptions = LoopFollowUpOptions & Pick<TurnRequest, "readOnly"> & { onClaimed?: () => Promise<void> };
 
 export interface LoopFireService {
-  fire(loopId: string, fireKey: string, cronId?: string, options?: { enumerate?: boolean }): Promise<LoopFireResult>;
+  fire(
+    loopId: string,
+    fireKey: string,
+    cronId?: string,
+    options?: { enumerate?: boolean; onClaimed?: () => Promise<void> },
+  ): Promise<LoopFireResult>;
   followUp(
     loop: Loop,
     item: LoopItem,
@@ -589,6 +595,7 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
       ...(typeof options?.fastMode === "boolean" ? { fastMode: options.fastMode } : {}),
       ...(options?.attachments?.length ? { attachments: options.attachments } : {}),
       ...(options?.readOnly ? { readOnly: true } : {}),
+      ...(options?.onClaimed ? { onClaimed: options.onClaimed } : {}),
     });
   }
 
@@ -718,7 +725,7 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
     loopId: string,
     fireKey: string,
     cronId?: string,
-    options?: { enumerate?: boolean },
+    options?: { enumerate?: boolean; onClaimed?: () => Promise<void> },
   ): Promise<LoopFireResult> {
     try {
       const work = () => fireAdmitted(loopId, fireKey, cronId, options);
@@ -733,7 +740,7 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
     loopId: string,
     fireKey: string,
     cronId?: string,
-    options?: { enumerate?: boolean },
+    options?: { enumerate?: boolean; onClaimed?: () => Promise<void> },
   ): Promise<LoopFireResult> {
     const loop = await deps.loops.get(loopId);
     if (!loop) return { status: "failed", note: "loop not found" };
@@ -743,7 +750,7 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
       return { status: "failed", note: errMessage(e) };
     }
     if (loop.state === "enabled" && (await deps.trigger.idempotency.committed(`${fireKey}:intake`))) {
-      return { status: "silent", note: "duplicate fire key" };
+      return { status: "silent", note: "duplicate fire key", duplicate: true };
     }
     const threadRef = loopFireThreadRef(loopId, fireKey);
     let profile: Promise<string | undefined> | undefined;
@@ -751,6 +758,7 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
     if (inboxSource(loop)) {
       if (!isRunnable(loop)) return notRunnable(loop);
       if (!deps.inboxPass) return { status: "failed", note: "inbox pass is not wired" };
+      await options?.onClaimed?.();
       const firedAt = Date.now();
       const discover = options?.enumerate !== false;
       let summary: InboxPassSummary;
@@ -786,7 +794,13 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
         {
           enumerate: async () => {
             if (options?.enumerate === false) return [];
-            const outcome = await stageTurn(loop, `${fireKey}:intake`, threadRef, intakePrompt(loop));
+            const outcome = await stageTurn(
+              loop,
+              `${fireKey}:intake`,
+              threadRef,
+              intakePrompt(loop),
+              options?.onClaimed ? { onClaimed: options.onClaimed } : undefined,
+            );
             if (!outcome.ran && !outcome.authzFailed)
               throw new DuplicateLoopFireError("duplicate fire key", Boolean(outcome.inFlight));
             const failure = stageFailure("intake", outcome);
@@ -862,7 +876,11 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
       );
     } catch (e) {
       if (e instanceof DuplicateLoopFireError)
-        return { status: "silent", note: "duplicate fire key", ...(e.inFlight ? { inFlight: true } : {}) };
+        return {
+          status: "silent",
+          note: "duplicate fire key",
+          ...(e.inFlight ? { inFlight: true } : { duplicate: true }),
+        };
       return recordFailedFire(loopId, e);
     }
 

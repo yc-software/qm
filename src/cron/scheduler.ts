@@ -97,7 +97,8 @@ export interface SchedulerDeps {
     loopId: string,
     fireKey: string,
     cronId: string,
-  ) => Promise<{ status?: TurnResult["status"]; note?: string; inFlight?: boolean }>;
+    onClaimed?: () => Promise<void>,
+  ) => Promise<{ status?: TurnResult["status"]; note?: string; inFlight?: boolean; duplicate?: boolean }>;
   runtimeError?: (scope: ScopeId, runtime: RuntimeChoice) => Promise<string | null>;
 }
 
@@ -278,26 +279,30 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       status: "running",
     };
     if (cron.loopId) {
-      await deps.crons.beginFire(cron.id, runningEntry);
-      let result: { status?: TurnResult["status"]; note?: string; inFlight?: boolean };
+      let result: { status?: TurnResult["status"]; note?: string; inFlight?: boolean; duplicate?: boolean };
       if (!deps.fireLoop) {
+        await deps.crons.beginFire(cron.id, runningEntry);
         result = { status: "failed", note: "loop service unavailable" };
       } else
         try {
-          result = await deps.fireLoop(cron.loopId, fireKey, cron.id);
+          result = await deps.fireLoop(cron.loopId, fireKey, cron.id, async () => {
+            await deps.crons.beginFire(cron.id, runningEntry);
+          });
         } catch (e) {
           result = { status: "failed", note: errMessage(e) };
         }
       if (result.inFlight) return { authzFailed: false, inFlight: true };
-      await deps.crons.recordFire(cron.id, {
-        fireKey,
-        threadRef,
-        firedAt: t,
-        endedAt: now(),
-        ...(scheduledAt !== undefined ? { scheduledAt } : {}),
-        status: result.status ?? "ok",
-        ...(result.note ? { note: truncate(result.note, CRON_FIRE_REPLY_MAX_CHARS) } : {}),
-      });
+      if (!result.duplicate) {
+        await deps.crons.recordFire(cron.id, {
+          fireKey,
+          threadRef,
+          firedAt: t,
+          endedAt: now(),
+          ...(scheduledAt !== undefined ? { scheduledAt } : {}),
+          status: result.status ?? "ok",
+          ...(result.note ? { note: truncate(result.note, CRON_FIRE_REPLY_MAX_CHARS) } : {}),
+        });
+      }
       if (isOneShotSchedule(cron.schedule)) await deps.crons.retireOneShot(cron);
       return { authzFailed: false };
     }
