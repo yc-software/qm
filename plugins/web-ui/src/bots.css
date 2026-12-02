@@ -756,6 +756,7 @@ button.bot-head-description:focus-visible svg {
 }
 .bot-new-name {
   height: 36px;
+  padding-bottom: 2px;
   font-size: var(--font-22);
   font-weight: 600;
 }
