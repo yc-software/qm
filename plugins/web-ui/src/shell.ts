@@ -596,7 +596,7 @@ export function mountShell(): void {
             <div class="brand-lockup">${brandMark()}<span class="brand-name">${brandName()}</span></div>
             ${desktopHistoryNav()}
             <button
-              class="sidebar-search-btn"
+              class="icon-btn compact sidebar-search-btn"
               type="button"
               aria-label="Search"
               aria-keyshortcuts=${isMac ? "Meta+K" : "Control+K"}
@@ -606,7 +606,7 @@ export function mountShell(): void {
                 openChatSearch();
               }}
             >
-              ${icon(Search, 15)}<kbd>${isMac ? "⌘K" : "Ctrl K"}</kbd>
+              ${icon(Search, 17)}<kbd class="chat-search-kbd">${isMac ? "⌘K" : "Ctrl K"}</kbd>
             </button>
             <button
               class="icon-btn sidebar-toggle sidebar-collapse-toggle"

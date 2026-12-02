@@ -346,42 +346,15 @@ html:not([data-qm-desktop="darwin"]) .layout.sidebar-closed .history-nav {
 .sidebar-collapse-toggle {
   flex: 0 0 auto;
 }
-/* Compact search beside the collapse toggle; the ⌘K hint is the shortcut it shares. */
+/* Compact search beside the collapse toggle; the keycap advertises the ⌘K shortcut it shares. */
 .sidebar-search-btn {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
+  width: auto;
   gap: 5px;
-  height: 28px;
   margin-left: auto;
-  padding: 0 6px 0 7px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--muted-foreground);
-  cursor: pointer;
-}
-.sidebar-search-btn:hover {
-  background: var(--secondary);
-  color: var(--foreground);
-}
-.sidebar-search-btn kbd {
-  padding: 1px 4px;
-  border: 1px solid var(--border);
-  border-bottom-width: 2px;
-  border-radius: 5px;
-  font-family: ui-monospace, Menlo, monospace;
-  font-size: 10.5px;
-  line-height: 1.2;
-  color: var(--muted-foreground);
+  padding: 0 5px 0 6px;
 }
 .layout.sidebar-closed .sidebar-search-btn {
   display: none;
-}
-@media (hover: none) {
-  .sidebar-search-btn kbd {
-    display: none;
-  }
 }
 .icon {
   display: block;
@@ -11452,6 +11425,7 @@ h3.ambient-field-label {
     min-height: 44px;
   }
   :where(html:not(.desktop-embed)) .chat-search-inputrow .chat-search-kbd,
+  :where(html:not(.desktop-embed)) .sidebar-search-btn .chat-search-kbd,
   :where(html:not(.desktop-embed)) .chat-search-foot,
   :where(html:not(.desktop-embed)) .chat-search-ask .chat-search-kbd {
     display: none;
