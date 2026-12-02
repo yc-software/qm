@@ -12,12 +12,22 @@ export const AUDIT_EXCEPTIONS: AuditException[] = [
     reason:
       "cross-spawn's command injection needs a batch file spawned on Windows and core runs on Linux; the patched releases (7.1.0 and later) are younger than min-release-age allows until this date",
   },
-  {
-    advisory: "GHSA-25mm-r35j-6hgm",
+  ...[
+    "GHSA-25mm-r35j-6hgm",
+    "GHSA-3wwj-8j6r-q339",
+    "GHSA-4pf9-5fpx-xmr6",
+    "GHSA-6wwr-g865-f46r",
+    "GHSA-98v3-7xjr-fg83",
+    "GHSA-gvrf-jx37-rjv5",
+    "GHSA-hqgx-p3r3-2cfg",
+    "GHSA-jmj2-9c5q-vw73",
+    "GHSA-mhqm-9wj8-w7r4",
+  ].map((advisory) => ({
+    advisory,
     until: "2026-12-05",
     reason:
-      "tar's hang is in synchronous extraction, and its only production user here is the e2b SDK, which calls tar only to create archives; the patched release (8.0.0) is younger than min-release-age allows until this date",
-  },
+      "this tar advisory needs an archive to be extracted, and tar's only production user here is the e2b SDK, which calls tar only to create archives; the patched release (8.0.0) is younger than min-release-age allows until this date",
+  })),
 ];
 
 const BELOW_THE_GATE = new Set(["info", "low"]);
