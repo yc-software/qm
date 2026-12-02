@@ -1,3 +1,5 @@
+import type { z } from "zod";
+
 export const IMESSAGE = "imessage";
 
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -35,6 +37,10 @@ export class ProviderHttpError extends Error {
   }
 }
 
+export function schemaMismatch(provider: string, error: z.ZodError): string {
+  return `not a ${provider} message (${error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")})`;
+}
+
 export function header(headers: WebhookRequest["headers"], name: string): string | undefined {
   const value = headers[name];
   return Array.isArray(value) ? value[0] : value;
@@ -48,7 +54,7 @@ export async function postJson(url: string, headers: Record<string, string>, pay
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     redirect: "error",
   });
-  if (!res.ok) throw new ProviderHttpError(res.status, (await res.text()).slice(0, 500) || res.statusText);
+  if (!res.ok) throw new ProviderHttpError(res.status, (await res.text()) || res.statusText);
 }
 
 export function imessageRef(to: ReplyAddress): string {

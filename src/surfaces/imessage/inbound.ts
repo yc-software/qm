@@ -25,15 +25,18 @@ export function createIMessageInbound(deps: {
       return { status: 400, body: { error: "invalid_json", detail: errMessage(e) } };
     }
     const message = deps.provider.inbound(body);
-    if (typeof message === "string") return { status: 200, body: { ok: true, ignored: message } };
-    const principal = senderPrincipal(message.sender);
-    if (canonicalPerson(principal) === principal) {
-      console.log(`[${IMESSAGE}] ignoring message ${message.id}: ${principal} is not linked to a person`);
-      return { status: 200, body: { ok: true, ignored: "unlinked_sender" } };
+    if (typeof message === "string") {
+      console.log(`[${IMESSAGE}] ignoring a webhook: ${message}`);
+      return { status: 200, body: { ok: true, ignored: message } };
     }
     const tenant = deps.tenant();
     if (!tenant) return { status: 404, body: { error: "no_workspace" } };
     return inTenant(tenant, async () => {
+      const principal = senderPrincipal(message.sender);
+      if (canonicalPerson(principal) === principal) {
+        console.log(`[${IMESSAGE}] ignoring message ${message.id}: ${principal} is not linked to a person`);
+        return { status: 200, body: { ok: true, ignored: "unlinked_sender" } };
+      }
       const target = imessageRef(message);
       const actor = { externalId: principal };
       const result = await deps.app.turn({

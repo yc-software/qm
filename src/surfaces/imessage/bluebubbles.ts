@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { trimTrailingSlashes } from "../../util/text.ts";
-import { postJson, type MessagingProvider } from "./provider.ts";
+import { postJson, schemaMismatch, type MessagingProvider } from "./provider.ts";
 
 const LINE = "bluebubbles";
 
@@ -21,7 +21,7 @@ export function blueBubblesProvider(config: { url: string; password: string }): 
     presentedSecret: ({ url }) => url.searchParams.get("token") ?? undefined,
     inbound(body) {
       const parsed = event.safeParse(body);
-      if (!parsed.success) return "not a BlueBubbles message event";
+      if (!parsed.success) return schemaMismatch("BlueBubbles", parsed.error);
       const { type, data } = parsed.data;
       if (type !== "new-message") return `a ${type} event`;
       if (data.isFromMe) return "the line's own message";

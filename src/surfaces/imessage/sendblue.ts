@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { trimTrailingSlashes } from "../../util/text.ts";
-import { header, postJson, type MessagingProvider } from "./provider.ts";
+import { header, postJson, schemaMismatch, type MessagingProvider } from "./provider.ts";
 
 const DEFAULT_URL = "https://api.sendblue.com";
 
@@ -19,7 +19,7 @@ export function sendblueProvider(config: { url?: string; apiKey: string; apiSecr
     presentedSecret: ({ headers }) => header(headers, "sb-signing-secret"),
     inbound(body) {
       const parsed = message.safeParse(body);
-      if (!parsed.success) return "not a Sendblue message";
+      if (!parsed.success) return schemaMismatch("Sendblue", parsed.error);
       const m = parsed.data;
       if (m.is_outbound) return "an outbound status update";
       if (m.group_id) return "a group chat";

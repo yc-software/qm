@@ -32,7 +32,7 @@ export function createIMessageSurface(deps: { deliveries: DeliveryStore }): Surf
     },
     promptHints: {
       mentionSyntax: "iMessage has no @-mentions; address people by name.",
-      linkSyntax: "Write links as bare URLs. iMessage shows plain text, not Markdown.",
+      linkSyntax: "Write links as bare URLs.",
       autonomousStyle: "You're texting over iMessage: keep each message to a sentence or two unless asked for more.",
       conversationStyle:
         "- This is a one-to-one iMessage thread read on a phone: keep replies short plain text, with no Markdown, tables or headings.",

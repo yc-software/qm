@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { trimTrailingSlashes } from "../../util/text.ts";
-import { header, postJson, type MessagingProvider } from "./provider.ts";
+import { header, postJson, schemaMismatch, type MessagingProvider } from "./provider.ts";
 
 const DEFAULT_URL = "https://a.loopmessage.com";
 const LINE = "loopmessage";
@@ -20,7 +20,7 @@ export function loopMessageProvider(config: { url?: string; apiKey: string }): M
     presentedSecret: ({ headers }) => header(headers, "authorization"),
     inbound(body) {
       const parsed = event.safeParse(body);
-      if (!parsed.success) return "not a LoopMessage event";
+      if (!parsed.success) return schemaMismatch("LoopMessage", parsed.error);
       const e = parsed.data;
       if (e.event !== "message_inbound") return `a ${e.event} event`;
       if (e.group) return "a group chat";

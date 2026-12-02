@@ -3,10 +3,11 @@ import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { createServer as createApiServer } from "../src/api/server.ts";
 import type { AddressInfo } from "node:net";
 import type { IMessageConfig } from "../src/config.ts";
 import { loadConfig } from "../src/config.ts";
-import { buildApp } from "./support/build-app.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { settle } from "./support/settle.ts";
 import { testConfig } from "./support/test-config.ts";
 
@@ -111,7 +112,7 @@ const providers = [
 
 for (const p of providers) {
   const name = p.config("x").provider;
-  test(`${name}: a linked number's text starts a turn whose reply is sent back once, and anything else is turned away`, async () => {
+  test(`${name}: a linked number's text starts a turn whose reply is sent back once, and anything else is turned away`, async (t) => {
     const fake = await fakeProvider();
     const built = buildApp(testConfig({ imessage: p.config(fake.url) }));
     built.runtime.start();
@@ -122,8 +123,18 @@ for (const p of providers) {
         evidence: "test: verified number",
         linkedBy: "ada@example.com",
       });
-      const deliver = (r: ReturnType<typeof p.request>) =>
-        built.imessageEvents!({ headers: r.headers, url: r.url, rawBody: JSON.stringify(r.body) });
+      const api = createApiServer(built.app, { ...testCore(built), signingSecret: "s".repeat(32) });
+      await new Promise<void>((r) => api.listen(0, "127.0.0.1", r));
+      t.after(() => new Promise((r) => api.close(r)));
+      const base = `http://127.0.0.1:${(api.address() as AddressInfo).port}`;
+      const deliver = async (r: ReturnType<typeof p.request>) => {
+        const res = await fetch(`${base}${r.url.pathname}${r.url.search}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", ...r.headers },
+          body: JSON.stringify(r.body),
+        });
+        return { status: res.status, body: await res.json() };
+      };
       assert.equal((await deliver(p.request(PERSON, "hello", "wrong"))).status, 401);
       assert.deepEqual((await deliver(p.request(STRANGER, "hello"))).body, { ok: true, ignored: "unlinked_sender" });
       assert.deepEqual((await deliver(p.request(PERSON, "hello"))).body, { ok: true });

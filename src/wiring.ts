@@ -2543,7 +2543,8 @@ export function buildApp(
       afterId = batch.at(-1)!.id;
     }
   };
-  const genericChatNotices = config.genericChat ? createGenericChatNotices({ deliveries }) : null;
+  const chatNotices = createGenericChatNotices({ deliveries });
+  const genericChatNotices = config.genericChat ? chatNotices : null;
   const genericChatClient = config.genericChat ? createGenericChatClient(config.genericChat) : null;
   const genericChatIssuer = config.genericChat?.issuer;
   const genericChatAccountTenant =
@@ -2616,7 +2617,7 @@ export function buildApp(
           webhookSecret: config.imessage.webhookSecret,
           tenant: bootTenant,
           app,
-          unansweredReply: createGenericChatNotices({ deliveries }).unanswered,
+          unansweredReply: chatNotices.unanswered,
         })
       : null;
   const webTranscriptSweeper = createSweeper(() => deliveries.transcribeUndelivered("web"), 5_000, {
