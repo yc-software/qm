@@ -15,9 +15,9 @@ export const BOT_VISIBLE = (botActor: boolean | undefined): string => (botActor 
 const PRIVATE_ROOM_SURFACES = ["web", "swarm"] as const;
 const PRIVATE_ROOM_SURFACE_SET: ReadonlySet<string> = new Set(PRIVATE_ROOM_SURFACES);
 export const SHARED_ROOM_SURFACE_SQL = (s: string): string =>
-  `${s}.surface IS NOT NULL AND ${s}.surface NOT IN (${PRIVATE_ROOM_SURFACES.map((v) => `'${v}'`).join(", ")})`;
+  `(${s}.surface IS NULL OR ${s}.surface NOT IN (${PRIVATE_ROOM_SURFACES.map((v) => `'${v}'`).join(", ")}))`;
 export function isSharedRoomSurface(surface: string | undefined): boolean {
-  return surface !== undefined && !PRIVATE_ROOM_SURFACE_SET.has(surface);
+  return surface === undefined || !PRIVATE_ROOM_SURFACE_SET.has(surface);
 }
 
 export function sessionVisibleTo(viewer: { botActor?: boolean }, session: Pick<Session, "botWork">): boolean {

@@ -390,22 +390,40 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return room.otherSessions === "none" || !isSharedRoomSurface(session.surface);
   }
 
+  async function liveInternalMembers(roomScope: ScopeId): Promise<Principal[] | null> {
+    const { kind, ref } = parseScopeId(roomScope);
+    const liveMembers = await currentCompleteMembers(roomScope);
+    if (liveMembers?.length) return liveMembers;
+    if (
+      (kind === "channel" || kind === "group") &&
+      ((kind === "group" && deps.projects?.recognizes(ref)) ||
+        (await deps.directory.rosterCoversAudience?.(ref, kind)) !== undefined)
+    )
+      return null;
+    return [];
+  }
+
+  async function authorizesRoomGitAccess(principalId: string, roomScope: ScopeId): Promise<boolean> {
+    await deps.identity.refresh?.();
+    if (!deps.identity.isInternal(deps.identity.classify(principalId))) return false;
+    const { kind, ref } = parseScopeId(roomScope);
+    if (kind === "group" && deps.projects?.recognizes(ref) === true) {
+      if (!(await principalCanManageScope(principalId, roomScope))) return false;
+    } else if (!(await app.belongsToScope(principalId, roomScope))) {
+      return false;
+    }
+    return (await liveInternalMembers(roomScope)) !== null;
+  }
+
   async function roomAudience(capability: CapabilityClaims) {
     const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(capability, capability.actorId);
     const denied = { internalRoom: false, members: [], audienceSets: [] };
     if (!inOwnPrivate && !internalRoom) return denied;
-    const { kind, ref } = parseScopeId(capability.scopeId);
     try {
-      const liveMembers = roomScope ? await currentCompleteMembers(roomScope) : undefined;
-      if (!liveMembers?.length && (kind === "channel" || kind === "group")) {
-        if (
-          (kind === "group" && deps.projects?.recognizes(ref)) ||
-          (await deps.directory.rosterCoversAudience?.(ref, kind)) !== undefined
-        )
-          return denied;
-      }
+      const liveMembers = roomScope ? await liveInternalMembers(roomScope) : [];
+      if (liveMembers === null) return denied;
       const signedAndLive = new Map<string, Principal>();
-      for (const member of [...(capability.members ?? []), ...(liveMembers ?? [])])
+      for (const member of [...(capability.members ?? []), ...liveMembers])
         signedAndLive.set(personKey(member.id), member);
       const actor = { id: capability.actorId, type: "internal" } as const;
       const includeActor = !signedAndLive.has(personKey(actor.id));
@@ -424,6 +442,20 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     } catch (error) {
       return reportFailureAs("resolve room audience", denied)(error);
     }
+  }
+
+  async function liveCapability(capability: CapabilityClaims): Promise<CapabilityClaims> {
+    if (!capability.internalAudience) return capability;
+    const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(capability, capability.actorId);
+    if (inOwnPrivate || (roomScope && parseScopeId(roomScope).kind === "personal")) return capability;
+    if (internalRoom && (await roomAudience(capability)).internalRoom) return capability;
+    const {
+      internalAudience: _internal,
+      personAuthority: _person,
+      ownerConnections: _owner,
+      ...downgraded
+    } = capability;
+    return downgraded;
   }
 
   function grantsReachRoom(
@@ -1252,8 +1284,10 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     managedProjectMembership,
     managedProjectMemberships,
     authorizesAudienceScope,
+    authorizesRoomGitAccess,
     isPrivateWebRoomSession,
     roomAudience,
+    liveCapability,
     grantsReachRoom,
     sessionAudienceFor,
     sessionsForViewer,

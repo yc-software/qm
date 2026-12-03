@@ -20,6 +20,7 @@ import { scopeId } from "../src/types.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
+import { createProjectStore, projectGroupRef } from "../src/projects/project-store.ts";
 import { testAdvisoryLock, testDatabaseUrl, testDeployBackings, testMap } from "./support/test-database.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
@@ -54,10 +55,12 @@ function fixture(urls: { apiBaseUrl?: string; publicUrl?: string } = {}) {
   });
   const identity = createIdentityService(testMap(), { externalMembers: testMap() });
   const directory = createPostgresDirectoryStore(testDatabaseUrl());
+  const projects = createProjectStore(testMap(), singleProcessDeps());
   const app = createApp({
     deploy,
     acl,
     directory,
+    projects,
     sessions: createPostgresSessionStore(backings.databaseUrl),
     identity,
   } as unknown as Parameters<typeof createApp>[0]);
@@ -79,6 +82,7 @@ function fixture(urls: { apiBaseUrl?: string; publicUrl?: string } = {}) {
     deploy,
     acl,
     directory,
+    projects,
     identity,
     base,
     close: () => new Promise<void>((r) => server.close(() => r())),
@@ -449,9 +453,31 @@ test("room-issued app Git credentials, pins, and connector changes fail closed o
       return fetch(`${p}/info/refs?service=git-upload-pack`, { headers: { authorization: `Basic ${auth}` } });
     };
     assert.equal((await gitRefs(roomGitUrl)).status, 200);
+    const proj = (await f.app.createProject("U1", "GitProj"))!;
+    const projCap = await mintCapabilityToken(
+      {
+        actorId: "U1",
+        scopeId: proj.scopeId,
+        audienceScopeId: proj.scopeId,
+        scopeVersion: await f.projects.version(projectGroupRef(proj.id)),
+        internalAudience: true,
+        personAuthority: true,
+        members: [members[0]!],
+        aud: CONTROL_PLANE_AUD,
+        exp: Date.now() + CAPABILITY_TTL_MS,
+      },
+      SECRET,
+    );
+    const { url: projGitUrl } = (await (
+      await fetch(`${f.base}/v1/apps/${d.id}/git-url`, { headers: { "x-agent-capability": projCap } })
+    ).json()) as { url: string };
+    assert.equal((await gitRefs(projGitUrl)).status, 200);
+    await f.identity.deactivate("G1");
+    await f.projects.addMember(proj.id, "U1", "G1");
+    assert.equal((await gitRefs(projGitUrl)).status, 403);
     await sync(["U1", "U2", "G1"]);
-    assert.deepEqual(((await (await call("GET", "/v1/apps")).json()) as any).apps, []);
     for (const [m, p, b] of [
+      ["GET", "/v1/apps"],
       ["GET", `/v1/apps/${d.id}/git-url`],
       ["POST", `/v1/apps/${d.id}/connectors`, { connectors: [] }],
       ["POST", `/v1/shares/deploy/${d.id}`, { public: true }],

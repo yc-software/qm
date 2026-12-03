@@ -4,7 +4,7 @@ import type { Cron, CronFireLogEntry, CronSchedule, CronScript, Webhook } from "
 import { cronScriptFrom, scriptTrialRefusal } from "../cron/script.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
 import type { CreateCronInput, CronPatch } from "../cron/cron-store.ts";
-import type { CreateWebhookInput, WebhookPatch } from "../webhooks/webhook-store.ts";
+import type { CreateWebhookInput, WebhookEvent, WebhookPatch } from "../webhooks/webhook-store.ts";
 import { asOrgAdmin, personOrOwningBot, type ActingClaims, type CapabilityClaims } from "../auth/capability-token.ts";
 import {
   cronFireReadsNotes,
@@ -140,6 +140,7 @@ export type ControlOk<T> = { ok: true } & T;
 export type ControlErr<C extends string> = { ok: false; code: C; message: string };
 
 export interface ControlService {
+  inInternalRoom(claims: CapabilityClaims): Promise<boolean>;
   createCron(req: CronCreateRequest, claims: CapabilityClaims): Promise<CronCreateResult>;
   listCrons(claims: CapabilityClaims, tenant: Tenant): Promise<{ crons: Cron[]; visible: VisibleCron[] }>;
   getCron(
@@ -189,6 +190,15 @@ export interface ControlService {
     signOff?: SignOff,
   ): Promise<WebhookCreateResult>;
   listWebhooks(viewer: SessionViewer): Promise<Webhook[]>;
+  listWebhookEvents(
+    id: string,
+    claims: CapabilityClaims,
+  ): Promise<ControlOk<{ events: WebhookEvent[] }> | ControlErr<"not_found" | "forbidden">>;
+  setWebhookEnabled(
+    id: string,
+    enabled: boolean,
+    claims: CapabilityClaims,
+  ): Promise<ControlOk<Record<never, never>> | ControlErr<"not_found" | "forbidden">>;
   disableWebhook(
     id: string,
     claims: CapabilityClaims,
@@ -282,10 +292,8 @@ export async function editWebhook(
   app: App,
   id: string,
   patch: WebhookPatch,
-  editor: ActingClaims | CapabilityClaims,
+  editor: ActingClaims,
 ): Promise<ControlOk<{ webhook: Webhook }> | ControlErr<"not_found" | "forbidden" | "bad_request">> {
-  if ("exp" in editor && !(await app.roomAudience(editor)).internalRoom)
-    return { ok: false, code: "not_found", message: `no webhook ${id}` };
   const principalId = editor.actorId;
   if (patch.action === undefined && patch.title === undefined)
     return { ok: false, code: "bad_request", message: "expected a new task and/or title" };
@@ -422,7 +430,33 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       );
     };
   const inInternalRoom = async (capability: CapabilityClaims) => (await app.roomAudience(capability)).internalRoom;
+  async function authorizedCron(
+    id: string,
+    capability: CapabilityClaims,
+    allowOwnFire = false,
+  ): Promise<ControlOk<{ cron: Cron; ownFire: boolean }> | ControlErr<"not_found" | "forbidden">> {
+    const ownFire = allowOwnFire && capability.threadRef?.startsWith(`cron:${id}:fire:`) === true;
+    if (!ownFire && !(await inInternalRoom(capability)))
+      return { ok: false, code: "not_found", message: `no cron ${id}` };
+    const cron = await app.getCron(id);
+    if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
+    if (!(await administersCron(app, cron, capability)))
+      return { ok: false, code: "forbidden", message: "not your cron" };
+    return { ok: true, cron, ownFire };
+  }
+  async function authorizedWebhook(
+    id: string,
+    capability: CapabilityClaims,
+  ): Promise<ControlOk<{ webhook: Webhook }> | ControlErr<"not_found" | "forbidden">> {
+    if (!(await inInternalRoom(capability))) return { ok: false, code: "not_found", message: `no webhook ${id}` };
+    const webhook = await app.getWebhook(id);
+    if (!webhook) return { ok: false, code: "not_found", message: `no webhook ${id}` };
+    if (!(await administersWebhook(app, webhook, capability)))
+      return { ok: false, code: "forbidden", message: "not your webhook" };
+    return { ok: true, webhook };
+  }
   return {
+    inInternalRoom,
     async createCron(req, capability): Promise<CronCreateResult> {
       if (!(await inInternalRoom(capability)))
         return { ok: false, code: "forbidden", message: "creating a cron requires an all-internal conversation" };
@@ -602,11 +636,9 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     },
 
     async getCronRuns(id, req, capability) {
-      if (!(await inInternalRoom(capability))) return { ok: false, code: "not_found", message: `no cron ${id}` };
-      const cron = await app.getCron(id);
-      if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
-      if (!(await administersCron(app, cron, capability)))
-        return { ok: false, code: "forbidden", message: "not your cron" };
+      const auth = await authorizedCron(id, capability);
+      if (!auth.ok) return auth;
+      const { cron } = auth;
       if (req.limit !== undefined && (!Number.isSafeInteger(req.limit) || req.limit < 1)) {
         return { ok: false, code: "bad_request", message: "limit must be a positive integer" };
       }
@@ -615,11 +647,9 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     },
 
     async patchCron(id, req, capability) {
-      if (!(await inInternalRoom(capability))) return { ok: false, code: "not_found", message: `no cron ${id}` };
-      const before = await app.getCron(id);
-      if (!before) return { ok: false, code: "not_found", message: `no cron ${id}` };
-      if (!(await administersCron(app, before, capability)))
-        return { ok: false, code: "forbidden", message: "not your cron" };
+      const auth = await authorizedCron(id, capability);
+      if (!auth.ok) return auth;
+      const before = auth.cron;
       const patch = patchFromCronPatchRequest(before, req, capability);
       if ("ok" in patch) return patch;
       const owner = await ownsCron(app, before, capability.actorId);
@@ -677,13 +707,9 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
           message: "the note can't include the cron runtime context markers — write a plain report instead",
         };
       }
-      const ownFire = capability.threadRef?.startsWith(`cron:${id}:fire:`) === true;
-      if (!ownFire && !(await inInternalRoom(capability)))
-        return { ok: false, code: "not_found", message: `no cron ${id}` };
-      const cron = await app.getCron(id);
-      if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
-      if (!(await administersCron(app, cron, capability)))
-        return { ok: false, code: "forbidden", message: "not your cron" };
+      const auth = await authorizedCron(id, capability, true);
+      if (!auth.ok) return auth;
+      const { cron, ownFire } = auth;
       if (cron.archived) {
         return {
           ok: false,
@@ -714,35 +740,27 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     },
 
     async deleteCron(id, capability) {
-      if (!(await inInternalRoom(capability))) return { ok: false, code: "not_found", message: `no cron ${id}` };
-      const cron = await app.getCron(id);
-      if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
-      if (!(await administersCron(app, cron, capability)))
-        return { ok: false, code: "forbidden", message: "not your cron" };
+      const auth = await authorizedCron(id, capability);
+      if (!auth.ok) return auth;
       await app.deleteCron(id, capability);
-      await notifyEdit(cron, capability, ["deleted"]);
+      await notifyEdit(auth.cron, capability, ["deleted"]);
       return { ok: true };
     },
 
     async setCronEnabled(id, enabled, capability) {
-      if (!(await inInternalRoom(capability))) return { ok: false, code: "not_found", message: `no cron ${id}` };
-      const cron = await app.getCron(id);
-      if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
-      if (!(await administersCron(app, cron, capability)))
-        return { ok: false, code: "forbidden", message: "not your cron" };
-      if (cron.enabled === enabled) return { ok: true, cron };
+      const auth = await authorizedCron(id, capability);
+      if (!auth.ok) return auth;
+      if (auth.cron.enabled === enabled) return { ok: true, cron: auth.cron };
       await app.setCronEnabled(id, enabled);
-      await notifyEdit(cron, capability, [`enabled=${enabled}`]);
+      await notifyEdit(auth.cron, capability, [`enabled=${enabled}`]);
       const after = await app.getCron(id);
-      return { ok: true, cron: after ?? cron };
+      return { ok: true, cron: after ?? auth.cron };
     },
 
     async runCron(id, capability) {
-      if (!(await inInternalRoom(capability))) return { ok: false, code: "not_found", message: `no cron ${id}` };
-      const cron = await app.getCron(id);
-      if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
-      if (!(await administersCron(app, cron, capability)))
-        return { ok: false, code: "forbidden", message: "not your cron" };
+      const auth = await authorizedCron(id, capability);
+      if (!auth.ok) return auth;
+      const { cron } = auth;
       if (!scheduler)
         return {
           ok: false,
@@ -764,11 +782,9 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     },
 
     async retargetCron(id, destinationKey, capability) {
-      if (!(await inInternalRoom(capability))) return { ok: false, code: "not_found", message: `no cron ${id}` };
-      const cron = await app.getCron(id);
-      if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
-      if (!(await administersCron(app, cron, capability)))
-        return { ok: false, code: "forbidden", message: "not your cron" };
+      const auth = await authorizedCron(id, capability);
+      if (!auth.ok) return auth;
+      const { cron } = auth;
       const resolved = resolveCapabilityDestination(capability, destinationKey);
       if (!resolved.ok) {
         return {
@@ -835,17 +851,26 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       return all.filter((_webhook, index) => allowed[index]);
     },
 
-    async disableWebhook(id, capability) {
-      if (!(await inInternalRoom(capability))) return { ok: false, code: "not_found", message: `no webhook ${id}` };
-      const webhook = await app.getWebhook(id);
-      if (!webhook) return { ok: false, code: "not_found", message: `no webhook ${id}` };
-      if (!(await administersWebhook(app, webhook, capability)))
-        return { ok: false, code: "forbidden", message: "not your webhook" };
-      await app.setWebhookEnabled(id, false);
+    async listWebhookEvents(id, capability) {
+      const auth = await authorizedWebhook(id, capability);
+      if (!auth.ok) return auth;
+      return { ok: true, events: await app.listWebhookEvents(auth.webhook.id, capability.actorId) };
+    },
+
+    async setWebhookEnabled(id, enabled, capability) {
+      const auth = await authorizedWebhook(id, capability);
+      if (!auth.ok) return auth;
+      await app.setWebhookEnabled(id, enabled);
       return { ok: true };
     },
 
+    async disableWebhook(id, capability) {
+      return this.setWebhookEnabled(id, false, capability);
+    },
+
     async updateWebhook(id, patch, capability) {
+      const auth = await authorizedWebhook(id, capability);
+      if (!auth.ok) return auth;
       return editWebhook(app, id, patch, capability);
     },
 

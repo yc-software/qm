@@ -90,6 +90,7 @@ test("POST /v1/search derives principals from capability and shared scopes fail 
   const personal = scopeId("personal", principals[0]!.id);
   const session = await built.sessions.getOrCreateByThread("slack:C1:1", "channel", c1, undefined, "slack");
   const extraC1 = await built.sessions.getOrCreateByThread("slack:C1:2", "channel", c1, undefined, "slack");
+  const nullC1 = await built.sessions.getOrCreateByThread("legacy:C1:1", "channel", c1);
   const webC1 = await built.sessions.getOrCreateByThread("web:C1:priv", "channel", c1, undefined, "web");
   const otherSession = await built.sessions.getOrCreateByThread(
     "slack:C-ALICE:1",
@@ -98,10 +99,11 @@ test("POST /v1/search derives principals from capability and shared scopes fail 
     undefined,
     "slack",
   );
-  for (const s of [session, extraC1, webC1, otherSession])
+  for (const s of [session, extraC1, nullC1, webC1, otherSession])
     for (const principal of principals) await built.sessions.addParticipant(s.id, principal.id);
   for (const s of [session, webC1, otherSession]) await built.sessions.updateTitle(s.id, "Pelican plan");
   await built.sessions.updateTitle(extraC1.id, "Standup notes");
+  await built.sessions.updateTitle(nullC1.id, "Legacy notes");
 
   const [directTxt, directBin] = ["1".repeat(32), "2".repeat(32)];
   for (const [id, ownerScopeId, name, mimetype, text] of [
@@ -162,7 +164,10 @@ test("POST /v1/search derives principals from capability and shared scopes fail 
       [(await groupAud("G-UNKNOWN")).internalRoom, (await groupAud("G-UNLISTED")).internalRoom],
       [false, true],
     );
-    assert.equal((await built.app.listSessions(c1Claims)).length, 2);
+    assert.deepEqual(
+      (await built.app.listSessions(c1Claims)).map((s) => s.id).sort(),
+      [session.id, extraC1.id, nullC1.id].sort(),
+    );
     const ok = await post(c1Tok);
     assert.equal(ok.status, 200);
     const body = (await ok.json()) as { hits: Array<{ id: string }> };

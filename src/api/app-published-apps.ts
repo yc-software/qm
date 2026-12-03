@@ -254,7 +254,9 @@ export function createAppMethods(
     async appGitUrlFor(idOrName, caller, opts) {
       let id = idOrName;
       let permission = opts.permission;
-      if (!permission) {
+      if (permission) {
+        if ("scopeId" in caller && !(await h.roomAudience(caller)).internalRoom) return null;
+      } else {
         const d = await deps.deploy.getApp(idOrName);
         if (!d) return null;
         id = d.id;
@@ -280,17 +282,7 @@ export function createAppMethods(
       if (!d) return false;
       const external = await deps.appGitPrincipals?.authorizes(d, principalId, permission);
       if (external !== undefined) return external;
-      if (roomScope) {
-        const roomCap: CapabilityClaims = {
-          actorId: principalId,
-          scopeId: roomScope,
-          audienceScopeId: roomScope,
-          internalAudience: true,
-          exp: Number.MAX_SAFE_INTEGER,
-        };
-        if (!(await h.authorizesAudienceScope(roomCap, roomScope)) || !(await h.roomAudience(roomCap)).internalRoom)
-          return false;
-      }
+      if (roomScope && !(await h.authorizesRoomGitAccess(principalId, roomScope))) return false;
       const current = await principalGitPermission(d, principalId);
       return permission === "write" ? current === "write" : current !== null;
     },

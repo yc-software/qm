@@ -965,6 +965,7 @@ test("sessions list shows only sidebar sessions the whole audience can see, and 
     advisoryLock: testAdvisoryLock(),
     maxAttempts: 3,
     conversations: {
+      roomAudience: async (c) => ({ internalRoom: c.internalAudience === true, members: c.members ?? [] }),
       list: async () => [
         (await sessions.get(room.id))!,
         (await sessions.get(peer.id))!,

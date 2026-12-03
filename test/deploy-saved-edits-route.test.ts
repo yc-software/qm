@@ -31,7 +31,14 @@ describe("deployment view with saved edits", () => {
 
   const get = async (actorId: string) => {
     const cap = await mintCapabilityToken(
-      { actorId, scopeId: scopeId("personal", actorId), aud: CONTROL_PLANE_AUD, exp: Date.now() + CAPABILITY_TTL_MS },
+      {
+        actorId,
+        scopeId: scopeId("personal", actorId),
+        audienceScopeId: scopeId("personal", actorId),
+        internalAudience: true,
+        aud: CONTROL_PLANE_AUD,
+        exp: Date.now() + CAPABILITY_TTL_MS,
+      },
       SECRET,
     );
     const r = await fetch(`${base}/v1/apps/d1`, { headers: { "x-agent-capability": cap } });

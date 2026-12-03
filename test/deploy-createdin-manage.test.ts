@@ -157,7 +157,7 @@ test("principalGitPermission: a member of the channel the app was created in get
     await f.directory.replace([mk("U1"), mk("U2"), mk("G1", "guest")]);
     const chRoster = ["U1", "U2", "G1"].map((principalId) => ({ channelId: CH, principalId }));
     await f.directory.replaceChannels([{ channelId: CH, name: "built", isPrivate: true }], chRoster);
-    assert.deepEqual(((await (await fetch(`${f.base}/v1/apps`, { headers })).json()) as any).apps, []);
+    assert.equal((await fetch(`${f.base}/v1/apps`, { headers })).status, 403);
     assert.equal((await fetch(`${f.base}/v1/apps/${d.id}/git-url`, { headers })).status, 403);
     assert.equal((await fetch(`${f.base}/v1/apps/${d.id}/archive`, { method: "POST", headers })).status, 403);
   } finally {

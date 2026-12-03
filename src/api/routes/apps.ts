@@ -21,7 +21,7 @@ import { frameAncestorsDirective, sendJson, UNTRUSTED_CONTENT_SANDBOX_CSP, verif
 import { mintPortalIdentity, verifyPortalIdentity, PORTAL_IDENTITY_HEADER } from "../../auth/portal-identity.ts";
 import { audit, authorizeAdmin, exportTokenAccepted, isObj, orgScope } from "./shared.ts";
 import { personalScope, scopeId, type Permission, parseScopeId } from "../../types.ts";
-import { tenantOf, type ApiCtx, type BaseCtx, type Route } from "./route.ts";
+import { tenantOf, withInternalAudience, type ApiCtx, type BaseCtx, type Route } from "./route.ts";
 import { CONFIG_DEFAULTS } from "../../config.ts";
 import { verifyDeployGitAccess, viewerIdentityKey } from "../../deploy/access-token.ts";
 import { appAnnotationAsset } from "../../deploy/app-annotate.ts";
@@ -1406,8 +1406,6 @@ async function appLogs(ctx: ApiCtx): Promise<void> {
   const { res, app, params, capability, actor, url } = ctx;
   const viewer = capability?.actorId ?? actor?.p;
   if (!viewer) return sendJson(res, 401, { error: "capability_required" });
-  if (capability && !(await app.roomAudience(capability)).internalRoom)
-    return sendJson(res, 404, { error: "not_found" });
   const rawTail = url.searchParams.get("tailLines");
   const tailLines = rawTail === null ? LOGS_DEFAULT_TAIL_LINES : Number(rawTail);
   if (!Number.isInteger(tailLines) || tailLines < 1 || tailLines > LOGS_MAX_TAIL_LINES) {
@@ -1426,8 +1424,6 @@ async function fetchApp(ctx: ApiCtx): Promise<void> {
   const { res, app, params, capability, actor, url } = ctx;
   const viewer = capability?.actorId ?? actor?.p;
   if (!viewer) return sendJson(res, 401, { error: "capability_required" });
-  if (capability && !(await app.roomAudience(capability)).internalRoom)
-    return sendJson(res, 404, { error: "not_found" });
   const path = normalizedAppFetchPath(url.searchParams.get("path"));
   if (!path) return sendJson(res, 400, { error: "bad_request", message: "path must be a safe absolute path" });
   const rawMaxBytes = url.searchParams.get("maxBytes");
@@ -1546,9 +1542,9 @@ async function redeployApp(ctx: ApiCtx): Promise<void> {
 
 async function callerMayManageApp(ctx: ApiCtx, id: string): Promise<boolean> {
   const principalId = ctx.capability?.actorId ?? ctx.actor?.p;
-  if (!principalId) return false;
-  if (ctx.capability && !(await ctx.app.roomAudience(ctx.capability)).internalRoom) return false;
-  return ctx.app.canManageApp(id, ctx.capability ?? { actorId: principalId }, ctx.capability?.scopeId);
+  return principalId
+    ? ctx.app.canManageApp(id, ctx.capability ?? { actorId: principalId }, ctx.capability?.scopeId)
+    : false;
 }
 
 export async function archiveApp(ctx: ApiCtx): Promise<void> {
@@ -1766,83 +1762,85 @@ export const appRawRoutes: ReadonlyArray<Route<BaseCtx>> = [
 
 export const appRoutes: ReadonlyArray<Route<ApiCtx>> = [
   { method: "POST", path: "/v1/apps", actor: "body.createdBy", auth: "source", handle: createPublishedApp },
-  {
-    method: "GET",
-    path: "/v1/apps",
-    browser: true,
-    actor: "query.principalId",
-    auth: "either",
-    handle: listApps,
-  },
-  {
-    method: "GET",
-    path: "/v1/apps/:id",
-    browser: true,
-    actor: "query.principalId",
-    auth: "either",
-    handle: getApp,
-  },
-  { method: "GET", path: "/v1/apps/:id/fetch", auth: "either", handle: fetchApp },
-  { method: "GET", path: "/v1/apps/:id/logs", auth: "either", handle: appLogs },
-  { method: "GET", path: "/v1/apps/:id/git-url", auth: "either", handle: appGitUrl },
   { method: "POST", path: "/v1/apps/:id/rollback", auth: "source", handle: rollbackApp },
   { method: "POST", path: "/v1/apps/:id/redeploy", auth: "source", handle: redeployApp },
-  {
-    method: "POST",
-    path: "/v1/apps/:id/archive",
-    browser: true,
-    actor: "person",
-    auth: "either",
-    handle: archiveApp,
-  },
-  {
-    method: "POST",
-    path: "/v1/apps/:id/restore",
-    browser: true,
-    actor: "person",
-    auth: "either",
-    handle: restoreApp,
-  },
-  {
-    method: "POST",
-    path: "/v1/apps/:id/name",
-    browser: true,
-    actor: "person",
-    auth: "either",
-    handle: renameApp,
-  },
-  {
-    method: "POST",
-    path: "/v1/apps/:id/display-name",
-    browser: true,
-    actor: "person",
-    auth: "either",
-    handle: setAppDisplayName,
-  },
-  {
-    method: "POST",
-    path: "/v1/apps/:id/icon",
-    browser: true,
-    actor: "person",
-    auth: "either",
-    handle: setAppIcon,
-  },
-  { method: "POST", path: "/v1/apps/:id/always-on", auth: "either", handle: setAppAlwaysOn },
-  {
-    method: "POST",
-    path: "/v1/apps/:id/embed-ancestors",
-    browser: true,
-    actor: "person",
-    auth: "either",
-    handle: setAppEmbedAncestors,
-  },
-  {
-    method: "GET",
-    path: "/v1/apps/:id/thumbnail",
-    browser: true,
-    actor: "person",
-    auth: "either",
-    handle: getAppThumbnail,
-  },
-  { method: "POST", path: "/v1/apps/:id/thumbnail", auth: "either", handle: setAppThumbnail },
+  ...withInternalAudience([
+    {
+      method: "GET",
+      path: "/v1/apps",
+      browser: true,
+      actor: "query.principalId",
+      auth: "either",
+      handle: listApps,
+    },
+    {
+      method: "GET",
+      path: "/v1/apps/:id",
+      browser: true,
+      actor: "query.principalId",
+      auth: "either",
+      handle: getApp,
+    },
+    { method: "GET", path: "/v1/apps/:id/fetch", auth: "either", handle: fetchApp },
+    { method: "GET", path: "/v1/apps/:id/logs", auth: "either", handle: appLogs },
+    { method: "GET", path: "/v1/apps/:id/git-url", auth: "either", handle: appGitUrl },
+    {
+      method: "POST",
+      path: "/v1/apps/:id/archive",
+      browser: true,
+      actor: "person",
+      auth: "either",
+      handle: archiveApp,
+    },
+    {
+      method: "POST",
+      path: "/v1/apps/:id/restore",
+      browser: true,
+      actor: "person",
+      auth: "either",
+      handle: restoreApp,
+    },
+    {
+      method: "POST",
+      path: "/v1/apps/:id/name",
+      browser: true,
+      actor: "person",
+      auth: "either",
+      handle: renameApp,
+    },
+    {
+      method: "POST",
+      path: "/v1/apps/:id/display-name",
+      browser: true,
+      actor: "person",
+      auth: "either",
+      handle: setAppDisplayName,
+    },
+    {
+      method: "POST",
+      path: "/v1/apps/:id/icon",
+      browser: true,
+      actor: "person",
+      auth: "either",
+      handle: setAppIcon,
+    },
+    { method: "POST", path: "/v1/apps/:id/always-on", auth: "either", handle: setAppAlwaysOn },
+    {
+      method: "POST",
+      path: "/v1/apps/:id/embed-ancestors",
+      browser: true,
+      actor: "person",
+      auth: "either",
+      handle: setAppEmbedAncestors,
+    },
+    {
+      method: "GET",
+      path: "/v1/apps/:id/thumbnail",
+      browser: true,
+      actor: "person",
+      auth: "either",
+      handle: getAppThumbnail,
+    },
+    { method: "POST", path: "/v1/apps/:id/thumbnail", auth: "either", handle: setAppThumbnail },
+  ]),
 ];

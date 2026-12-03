@@ -40,6 +40,9 @@ test("session search reuses indexed search with live room audience and participa
     undefined,
     "slack",
   );
+  await sessions.addParticipant(current.id, alice.id);
+  await sessions.addParticipant(current.id, bob.id);
+  await sessions.append({ sessionId: current.id }, { kind: "UserMessage", text: "active thread" });
   for (const s of [source, otherRoom]) {
     await sessions.addParticipant(s.id, alice.id);
     await sessions.append({ sessionId: s.id }, { kind: "UserMessage", text: "memo before Bob joined" });
@@ -63,7 +66,7 @@ test("session search reuses indexed search with live room audience and participa
       conversation: { ...request.conversation, publishMembers: members },
     }),
     conversations: {
-      list: async () => [],
+      list: (viewer) => app.listSessions(viewer),
       start: async () => ({ error: "unused" }),
       search: (input) => app.searchConversations(input),
       roomAudience: (capability) => app.roomAudience(capability),
@@ -88,6 +91,9 @@ test("session search reuses indexed search with live room audience and participa
   );
   assert.equal((await tools.search!({ query: "memo" })).hits.length, 2);
   assert.equal((await tools.search!({ query: "memo shared", limit: 1 })).hits.length, 1);
+  const listedOk = await tools.list!();
+  assert.ok(listedOk.ok);
+  assert.deepEqual(listedOk.sessions.map((s) => s.sessionId).sort(), [current.id, source.id].sort());
   members = [alice];
   assert.equal((await tools.search!({ query: "memo" })).hits.length, 2);
   assert.equal((await tools.search!({ query: "memo", limit: 1 })).hits.length, 1);
@@ -102,6 +108,12 @@ test("session search reuses indexed search with live room audience and participa
     { groupId: "room", principalId: guest.id },
   ]);
   await assert.rejects(() => tools.search!({ query: "memo" }), /all-internal/);
+  const listedAfterGuest = await tools.list!();
+  assert.ok(listedAfterGuest.ok);
+  assert.deepEqual(
+    listedAfterGuest.sessions.map((s) => s.sessionId),
+    [current.id],
+  );
   members = undefined;
   const dmScope = scopeId("personal", alice.id);
   const retargeted = factory.forTurn({

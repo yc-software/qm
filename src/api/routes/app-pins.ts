@@ -10,7 +10,7 @@ import {
   type AppPinView,
 } from "../../deploy/app-pins.ts";
 import { inboxPreviewEnabled } from "./loops.ts";
-import type { ApiCtx, Route } from "./route.ts";
+import { withInternalAudience, type ApiCtx, type Route } from "./route.ts";
 
 const PIN_ERROR_STATUS = { not_found: 404, archived: 409, pin_limit: 409 } as const;
 
@@ -52,11 +52,6 @@ function forPinnedAppsPeople(
     if (!person) return sendJson(ctx.res, 401, { error: "unauthorized" });
     if (!(await ctx.deps.featureFlags.enabled("pinned_apps", scopeId("personal", person))))
       return sendJson(ctx.res, 403, { error: "feature_disabled" });
-    if (ctx.capability && !(await ctx.app.roomAudience(ctx.capability)).internalRoom)
-      return sendJson(ctx.res, 403, {
-        error: "forbidden",
-        message: "pinned apps require an all-internal conversation",
-      });
     const pins = await pinsFor(ctx, person);
     try {
       const list = await handle(ctx, person, pins);
@@ -74,7 +69,7 @@ function forPinnedAppsPeople(
   };
 }
 
-export const appPinRoutes: ReadonlyArray<Route<ApiCtx>> = [
+export const appPinRoutes: ReadonlyArray<Route<ApiCtx>> = withInternalAudience([
   {
     method: "GET",
     path: "/v1/app-pins",
@@ -99,4 +94,4 @@ export const appPinRoutes: ReadonlyArray<Route<ApiCtx>> = [
     auth: "either",
     handle: forPinnedAppsPeople((ctx, person, pins) => pins.unpin(person, ctx.params.id!, accessFor(ctx, person))),
   },
-];
+]);

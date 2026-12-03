@@ -1159,22 +1159,25 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     for (const p of [`/v1/shares/file/${cFile}`, `/v1/shares/cron/${cron.id}`])
       assert.equal((await call("GET", p)).status, 200);
     await sync(["U1", "U2", "G-ROOM"]);
-    for (const k of ["projects", "webhooks", "crons"] as const)
-      assert.deepEqual(((await (await call("GET", `/v1/${k}`)).json()) as any)[k], []);
     for (const [m, p, s, b] of [
+      ["GET", "/v1/projects", 403],
+      ["GET", "/v1/webhooks", 403],
+      ["GET", "/v1/crons", 403],
       ["GET", `/v1/shares/file/${cFile}`, 404],
       ["GET", `/v1/shares/cron/${cron.id}`, 404],
       ["POST", `/v1/shares/cron/${cron.id}`, 404, { scope: c }],
       ["POST", "/v1/projects", 403, { name: "Blocked" }],
       ["POST", "/v1/crons", 403, { schedule: { everyMs: 60_000 }, task: "dup" }],
-      ["PATCH", `/v1/crons/${cron.id}`, 404, { enabled: true }],
-      ["POST", `/v1/crons/${cron.id}/retarget`, 404, { destinationKey: ROOT.key }],
-      ["POST", `/v1/crons/${cron.id}/disable`, 404],
-      ["POST", `/v1/crons/${cron.id}/run`, 404],
-      ["DELETE", `/v1/crons/${cron.id}`, 404],
+      ["PATCH", `/v1/crons/${cron.id}`, 403, { enabled: true }],
+      ["POST", `/v1/crons/${cron.id}/destination`, 403, { destinationKey: ROOT.key }],
+      ["POST", `/v1/crons/${cron.id}/disable`, 403],
+      ["POST", `/v1/crons/${cron.id}/run`, 403],
+      ["DELETE", `/v1/crons/${cron.id}`, 403],
       ["POST", "/v1/webhooks", 403, { action: "dup", verification: { scheme: "github", secret: "s" } }],
-      ["POST", `/v1/webhooks/${hook.id}/update`, 404, { title: "nope" }],
-      ["POST", `/v1/webhooks/${hook.id}/disable`, 404],
+      ["GET", `/v1/webhooks/${hook.id}/events`, 403],
+      ["POST", `/v1/webhooks/${hook.id}/update`, 403, { title: "nope" }],
+      ["POST", `/v1/webhooks/${hook.id}/disable`, 403],
+      ["POST", `/v1/webhooks/${hook.id}/enable`, 403],
     ] as const) {
       const res = await call(m, p, tok, b);
       assert.equal(res.status, s, `${m} ${p}`);
@@ -1188,8 +1191,8 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
       threadRef: `cron:${cron.id}:fire:1`,
       destination: { type: "slack", target: "C", audienceScopeId: c },
     });
-    assert.deepEqual(((await (await call("GET", "/v1/crons", crossAuto)).json()) as any).crons, []);
-    assert.equal((await call("GET", `/v1/crons/${cron.id}`, crossAuto)).status, 404);
+    assert.equal((await call("GET", "/v1/crons", crossAuto)).status, 403);
+    assert.equal((await call("GET", `/v1/crons/${cron.id}`, crossAuto)).status, 403);
     assert.equal((await call("POST", `/v1/crons/${cron.id}/note`, crossAuto, { note: "done" })).status, 200);
     const srcPath = "/v1/projects?principalId=U1";
     const srcRes = (await (

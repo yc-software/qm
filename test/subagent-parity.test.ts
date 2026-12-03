@@ -77,6 +77,7 @@ async function world(flags: FeatureName[], next: (turn: Turn, subagent: boolean)
     steerRun: async (run, signal) => ({ sent: Boolean(await signals.send(run.id, signal)) }),
     maxAttempts: 1,
     conversations: {
+      roomAudience: async (c) => ({ internalRoom: c.internalAudience === true, members: c.members ?? [] }),
       list: async () => sidebar,
       start: async (_actorId, input) => {
         const session = await sessions.getOrCreateByThread(`web:U1:started-${sidebar.length}`, "dm", input.scopeId);

@@ -192,7 +192,7 @@ async function verifyCapability(
     });
     return null;
   }
-  return capability;
+  return !capability.externalSlack && app.liveCapability ? app.liveCapability(capability) : capability;
 }
 
 const EPHEMERAL_READ_POST_PATHS = new Set(["/v1/search", "/v1/memory/search"]);
@@ -205,7 +205,8 @@ async function gate(
   pathname: string,
   url: URL,
   raw: string,
-  route: Pick<Route, "auth" | "actor" | "admin" | "allowedInStrict" | "browser" | "tenant"> | undefined,
+  route:
+    Pick<Route, "auth" | "actor" | "admin" | "allowedInStrict" | "internalAudience" | "browser" | "tenant"> | undefined,
   params: Record<string, string>,
   tenant: Tenant | undefined,
   boot: string | undefined,
@@ -226,6 +227,13 @@ async function gate(
     if (routeAuth === "either") {
       if (capability.aud !== undefined && capability.aud !== CONTROL_PLANE_AUD) {
         sendJson(res, 403, { error: "forbidden", message: "capability token audience not valid for this route" });
+        return null;
+      }
+      if (route?.internalAudience && !capability.internalAudience) {
+        sendJson(res, 403, {
+          error: "internal_audience_required",
+          message: "this operation requires an all-internal conversation",
+        });
         return null;
       }
       if (route?.admin) {

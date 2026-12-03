@@ -88,11 +88,6 @@ export async function changeShares(ctx: ApiCtx): Promise<void> {
   if (b.notify !== undefined && typeof b.notify !== "boolean")
     return sendJson(res, 400, { error: "bad_request", message: "notify must be a boolean" });
   if (b.public !== undefined) {
-    if (ctx.capability && !(await app.roomAudience(ctx.capability)).internalRoom)
-      return sendJson(res, 403, {
-        error: "forbidden",
-        message: "changing an app's public link requires an all-internal conversation",
-      });
     if (type !== "deploy")
       return sendJson(res, 400, { error: "bad_request", message: "only an app has a public link" });
     if (typeof b.public !== "boolean")

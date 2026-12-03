@@ -7,7 +7,7 @@ import { administersWebhook, editWebhook } from "../control-service.ts";
 import { PayloadTooLargeError, readRawBody, sendJson } from "../http.ts";
 import { bearerToken } from "../request-tenant.ts";
 import { isObj } from "./shared.ts";
-import type { ApiCtx, BaseCtx, Route } from "./route.ts";
+import { withInternalAudience, type ApiCtx, type BaseCtx, type Route } from "./route.ts";
 import { actionApproved } from "../action-approval.ts";
 import { personalScope } from "../../types.ts";
 
@@ -179,31 +179,32 @@ async function listWebhooks(ctx: ApiCtx): Promise<void> {
 }
 
 async function listWebhookEvents(ctx: ApiCtx): Promise<void> {
-  const { res, app, params, capability, actor, url } = ctx;
-  if (capability && !(await app.roomAudience(capability)).internalRoom)
-    return sendJson(res, 404, { error: "not_found" });
+  const { res, app, deps, params, capability, actor, url } = ctx;
+  if (capability) {
+    const r = await deps.control.listWebhookEvents(params.id!, capability);
+    if (!r.ok) return sendJson(res, 404, { error: "not_found" });
+    return sendJson(res, 200, { events: r.events });
+  }
   const webhook = await app.getWebhook(params.id!);
-  const viewer = capability?.actorId ?? actor?.p ?? url.searchParams.get("viewer");
-  if (!viewer || !webhook || !(await administersWebhook(app, webhook, capability ?? { actorId: viewer }))) {
+  const viewer = actor?.p ?? url.searchParams.get("viewer");
+  if (!viewer || !webhook || !(await administersWebhook(app, webhook, { actorId: viewer }))) {
     return sendJson(res, 404, { error: "not_found" });
   }
   return sendJson(res, 200, { events: await app.listWebhookEvents(webhook.id, viewer) });
 }
 
 async function setWebhookEnabled(ctx: ApiCtx, enabled: boolean): Promise<void> {
-  const { res, app, params, capability, actor, url } = ctx;
-  if (capability && !(await app.roomAudience(capability)).internalRoom)
-    return sendJson(res, 404, { error: "not_found" });
+  const { res, app, deps, params, capability, actor, url } = ctx;
+  if (capability) {
+    const r = await deps.control.setWebhookEnabled(params.id!, enabled, capability);
+    if (!r.ok) return sendJson(res, WEBHOOK_ERROR_STATUS[r.code] ?? 400, { error: r.code, message: r.message });
+    return sendJson(res, 200, { ok: true });
+  }
   const id = params.id!;
   const webhook = await app.getWebhook(id);
-  if (!webhook) return sendJson(res, 404, { error: "not_found" });
-  const principalId = capability?.actorId ?? actor?.p ?? url.searchParams.get("principalId");
-  if (!principalId) return sendJson(res, 404, { error: "not_found" });
-  if (!(await administersWebhook(app, webhook, capability ?? { actorId: principalId }))) {
-    return sendJson(res, capability ? 403 : 404, {
-      error: capability ? "forbidden" : "not_found",
-      ...(capability ? { message: "not your webhook" } : {}),
-    });
+  const principalId = actor?.p ?? url.searchParams.get("principalId");
+  if (!webhook || !principalId || !(await administersWebhook(app, webhook, { actorId: principalId }))) {
+    return sendJson(res, 404, { error: "not_found" });
   }
   await app.setWebhookEnabled(id, enabled);
   return sendJson(res, 200, { ok: true });
@@ -240,7 +241,7 @@ export const webhookRawRoutes: ReadonlyArray<Route<BaseCtx>> = [
   },
 ];
 
-export const webhookRoutes: ReadonlyArray<Route<ApiCtx>> = [
+export const webhookRoutes: ReadonlyArray<Route<ApiCtx>> = withInternalAudience([
   { method: "POST", path: "/v1/webhooks", browser: true, actor: "person", auth: "either", handle: createWebhook },
   { method: "GET", path: "/v1/webhooks", browser: true, actor: "query.viewer", auth: "either", handle: listWebhooks },
   {
@@ -275,4 +276,4 @@ export const webhookRoutes: ReadonlyArray<Route<ApiCtx>> = [
     auth: "either",
     handle: enableWebhook,
   },
-];
+]);
