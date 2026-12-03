@@ -257,6 +257,7 @@ export function createMicrovmApi(opts: AwsMicrovmApiOptions): AwsMicrovmApi {
 }
 
 const FAST_POLL_MS = 200;
+const DAEMON_PING_MS = 8000;
 const FAST_POLL_WINDOW_MS = 15_000;
 const pollInterval = (startedMs: number, slowMs: number): number =>
   Date.now() - startedMs < FAST_POLL_WINDOW_MS ? FAST_POLL_MS : slowMs;
@@ -360,15 +361,23 @@ export function createMicrovmClient(api: AwsMicrovmApi, opts: MicrovmClientOptio
   async function execRaw(id: string, endpoint: string, cmd: string, timeoutSec: number): Promise<MicrovmExecResult> {
     const mark = `/tmp/.qm-exec-${randomBytes(8).toString("hex")}`;
     const send = () =>
-      daemon(id, endpoint, "/exec", { cmd: `: > ${mark} 2>/dev/null; ${cmd}`, timeoutSec }, (timeoutSec + 15) * 1000);
+      daemon(id, endpoint, "/exec", { cmd: `: > ${mark} || exit; ${cmd}`, timeoutSec }, (timeoutSec + 15) * 1000);
     let res = await send();
+    let note = "";
     if (res.status === 502) {
-      const seen = await daemon(id, endpoint, "/read", { path: mark }).then((r) => r.status, errMessage);
-      if (seen === 404) res = await send();
-      else if (seen === 200) throw new Error("microVM exec failed (502): connection dropped after the command started");
-      else res.text += ` (could not check whether the command started: ${seen})`;
+      const seen = await daemon(id, endpoint, "/read", { path: mark }, DAEMON_PING_MS).catch((e: unknown) => ({
+        status: 0,
+        text: errMessage(e),
+      }));
+      if (seen.status === 200) note = ", connection dropped after the command started";
+      else if (seen.status !== 404)
+        note = `, could not check whether the command started (${seen.status} ${seen.text.slice(0, 200)})`;
+      else {
+        note = `, sent again after a 502 (${res.text.slice(0, 200)})`;
+        res = await send();
+      }
     }
-    if (res.status !== 200) throw new Error(`microVM exec failed (${res.status}): ${res.text.slice(0, 300)}`);
+    if (res.status !== 200) throw new Error(`microVM exec failed (${res.status})${note}: ${res.text.slice(0, 300)}`);
     const j = JSON.parse(res.text) as { stdout?: string; stderr?: string; code: number; timedOut?: boolean };
     return { stdout: j.stdout ?? "", stderr: j.stderr ?? "", code: j.code, timedOut: !!j.timedOut };
   }
@@ -413,7 +422,7 @@ export function createMicrovmClient(api: AwsMicrovmApi, opts: MicrovmClientOptio
         const res = await vmFetch(endpoint, await tokenFor(id), "/health", {
           method: "GET",
           port: agentPort,
-          timeoutMs: 8000,
+          timeoutMs: DAEMON_PING_MS,
           ...fetchOpt,
         });
         if (res.status === 200) return;
