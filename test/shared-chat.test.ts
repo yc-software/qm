@@ -49,6 +49,17 @@ test("adding a colleague turns a private chat into a group chat in place, after 
     gains: [{ principalId: "member", displayName: "member" }],
   });
   assert.equal(await built.app.getSessionForViewer(session.id, { actorId: "member" }), null);
+  const fired = { ...solo, threadRef: "web:owner:0c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f" };
+  await built.app.turn({
+    surface: "web",
+    actor: { externalId: "owner" },
+    conversation: fired,
+    text: "GO",
+    fireAndForget: true,
+  });
+  const forgotten = (await built.sessions.getByThread(fired.threadRef))!;
+  const refused = await built.app.addSessionParticipants(tenant, forgotten.id, "owner", ["member"], ["member"]);
+  assert.equal(refused.status, "forbidden");
 
   const added = await built.app.addSessionParticipants(tenant, session.id, "owner", ["member"], ["member"]);
   assert.equal(added.status, "ok");

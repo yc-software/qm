@@ -14,6 +14,7 @@ export function createParticipantMethods(
     !session.parentSessionId &&
     !session.sideChat &&
     !session.ephemeral &&
+    !session.fireAndForget &&
     (sharedChatState(session) !== null ||
       (session.scopeId === personalScope(principalId) && freshWebThread(session.threadRef, principalId)));
 

@@ -4,6 +4,7 @@ import { LIVE_EDIT_PUBLISH_DELAY_MS } from "../../deploy/live-edits.ts";
 
 const FAILURE_HEADER_LINES = 5;
 import { isSubagentThreadRef } from "../../sessions/session-syscalls.ts";
+import { sharedChatState } from "../../sessions/shared-chat.ts";
 import { personalScope, type TurnRequest } from "../../types.ts";
 import { refuseImpersonated, sendJson } from "../http.ts";
 import { inboxView } from "./inbox.ts";
@@ -223,7 +224,9 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
       ephemeral ||
       !freshWebThread(threadRef, user) ||
       !(await fireAndForgetAllowed(ctx, user)) ||
-      (await ctx.deps.sessions.getByThread(threadRef).then((s) => s?.ephemeral || s?.sideChat)))
+      (await ctx.deps.sessions
+        .getByThread(threadRef)
+        .then((s) => s?.ephemeral || s?.sideChat || (s && sharedChatState(s)))))
   )
     return sendJson(ctx.res, 403, { error: "forbidden", message: "fire and forget is not available for this chat" });
   const desktopClientId =
