@@ -580,7 +580,7 @@ export interface App {
     opts?: { allowSharedScope?: boolean; botActor?: boolean; expectedVersion?: number; sessionId?: string },
   ): Promise<number>;
   createCron(input: CreateCronInput, trial?: CronScriptTrial): Promise<Cron>;
-  createSharedCron(input: SharedCronInput, beforeSource?: Cron): Promise<{ cron: Cron; created: boolean }>;
+  createSharedCron(input: SharedCronInput, beforeSource: Cron): Promise<{ cron: Cron; created: boolean }>;
   getCron(id: string): Promise<Cron | null>;
   listCrons(ids?: readonly string[]): Promise<Cron[]>;
   listCronsForViewer(

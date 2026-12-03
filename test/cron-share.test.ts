@@ -48,14 +48,17 @@ test("a cron shared with a person starts paused even from an org admin, and sour
   assert.match((await noticesFor(copy.destination?.target))[0]?.text ?? "", new RegExp(`turning cron ${copy.id} on`));
   assert.equal((await app.shareCron(source.id, "U2", "U1")).copy.id, copy.id);
 
-  const { cron: directCopy } = await built.crons.createSharedCopy({
-    ownerScopeId: personalScope("U4"),
-    owner: "U4",
-    createdBy: "U4",
-    schedule: { everyMs: 60_000 },
-    sharedFrom: source.id,
-    sharedOrigin: { ownerScopeId: source.ownerScopeId },
-  });
+  const { cron: directCopy } = await built.crons.createSharedCopy(
+    {
+      ownerScopeId: personalScope("U4"),
+      owner: "U4",
+      createdBy: "U4",
+      schedule: { everyMs: 60_000 },
+      sharedFrom: source.id,
+      sharedOrigin: { ownerScopeId: source.ownerScopeId },
+    },
+    source,
+  );
 
   await enable(copy.id, "U2");
   await app.updateCron(source.id, { enabled: false }, { actorId: "U1" });
@@ -81,7 +84,6 @@ test("a cron shared with a person starts paused even from an org admin, and sour
     d.idempotencyKey.startsWith(`cron-linked-update:${copy.id}:`),
   );
   assert.equal(updateNotices.length, 5);
-  assert.ok((await noticesFor(copy.destination?.target)).every((d) => d.destination.privateDmOnly === true));
   assert.match(updateNotices.at(-1)?.text ?? "", /paused until you review it/);
 
   await enable(copy.id, "U2");
@@ -161,33 +163,39 @@ test("updateLinked handles concurrent copy or source deletion without throwing o
     action: "v1",
   });
   const copyA = (
-    await crons.createSharedCopy({
-      ownerScopeId: personalScope("U2"),
-      owner: "U2",
-      createdBy: "U2",
-      schedule: { everyMs: 60_000 },
-      action: "v1",
-      sharedFrom: source.id,
-      sharedOrigin: { ownerScopeId: personalScope("U1") },
-    })
+    await crons.createSharedCopy(
+      {
+        ownerScopeId: personalScope("U2"),
+        owner: "U2",
+        createdBy: "U2",
+        schedule: { everyMs: 60_000 },
+        action: "v1",
+        sharedFrom: source.id,
+        sharedOrigin: { ownerScopeId: personalScope("U1") },
+      },
+      source,
+    )
   ).cron;
   const copyB = (
-    await crons.createSharedCopy({
-      ownerScopeId: personalScope("U3"),
-      owner: "U3",
-      createdBy: "U3",
-      schedule: { everyMs: 60_000 },
-      action: "v1",
-      sharedFrom: source.id,
-      sharedOrigin: { ownerScopeId: personalScope("U1") },
-    })
+    await crons.createSharedCopy(
+      {
+        ownerScopeId: personalScope("U3"),
+        owner: "U3",
+        createdBy: "U3",
+        schedule: { everyMs: 60_000 },
+        action: "v1",
+        sharedFrom: source.id,
+        sharedOrigin: { ownerScopeId: personalScope("U1") },
+      },
+      source,
+    )
   ).cron;
-  await crons.update(
+  await crons.updateLinked(
     copyA.id,
     { enabled: true, reviewedRevision: cronRevision((await crons.get(copyA.id))!) },
     { actor: { actorId: copyA.owner, personAuthority: true } },
   );
-  await crons.update(
+  await crons.updateLinked(
     copyB.id,
     { enabled: true, reviewedRevision: cronRevision((await crons.get(copyB.id))!) },
     { actor: { actorId: copyB.owner, personAuthority: true } },
@@ -203,7 +211,7 @@ test("updateLinked handles concurrent copy or source deletion without throwing o
   assert.equal((await crons.get(copyB.id))?.enabled, false);
   assert.equal((await crons.get(copyB.id))?.action, "v2");
 
-  await crons.update(
+  await crons.updateLinked(
     copyB.id,
     { enabled: true, reviewedRevision: cronRevision((await crons.get(copyB.id))!) },
     { actor: { actorId: copyB.owner, personAuthority: true } },
@@ -222,18 +230,21 @@ test("updateLinked handles concurrent copy or source deletion without throwing o
     message: "text-mode",
   });
   const drifted = (
-    await crons.createSharedCopy({
-      ownerScopeId: personalScope("U2"),
-      owner: "U2",
-      createdBy: "U2",
-      schedule: { everyMs: 60_000 },
-      action: "stale-task",
-      runtime: { modelId: "claude-sonnet-5-5" },
-      sharedFrom: switched.id,
-      sharedOrigin: { ownerScopeId: personalScope("U1") },
-    })
+    await crons.createSharedCopy(
+      {
+        ownerScopeId: personalScope("U2"),
+        owner: "U2",
+        createdBy: "U2",
+        schedule: { everyMs: 60_000 },
+        action: "stale-task",
+        runtime: { modelId: "claude-sonnet-5-5" },
+        sharedFrom: switched.id,
+        sharedOrigin: { ownerScopeId: personalScope("U1") },
+      },
+      switched,
+    )
   ).cron;
-  await crons.update(
+  await crons.updateLinked(
     drifted.id,
     { enabled: true, reviewedRevision: cronRevision((await crons.get(drifted.id))!) },
     { actor: { actorId: drifted.owner, personAuthority: true } },
@@ -246,27 +257,29 @@ test("updateLinked handles concurrent copy or source deletion without throwing o
   assert.equal(healed?.action, undefined);
   assert.equal(healed?.runtime, undefined);
 
-  const calendar = { cron: "0 9 * * *", timezone: "America/Los_Angeles" };
   const staleSrc = await crons.create({
     ownerScopeId: personalScope("U1"),
     owner: "U1",
     createdBy: "U1",
-    schedule: calendar,
+    schedule: { everyMs: 3_600_000, firstFireAt: 1_700_000_000_000 },
     action: "daily digest",
     enabled: false,
   });
   const activeCopy = (
-    await crons.createSharedCopy({
-      ownerScopeId: personalScope("U2"),
-      owner: "U2",
-      createdBy: "U2",
-      schedule: calendar,
-      action: "daily digest",
-      sharedFrom: staleSrc.id,
-      sharedOrigin: { ownerScopeId: personalScope("U1") },
-    })
+    await crons.createSharedCopy(
+      {
+        ownerScopeId: personalScope("U2"),
+        owner: "U2",
+        createdBy: "U2",
+        schedule: { everyMs: 3_600_000 },
+        action: "daily digest",
+        sharedFrom: staleSrc.id,
+        sharedOrigin: { ownerScopeId: personalScope("U1") },
+      },
+      staleSrc,
+    )
   ).cron;
-  await crons.update(
+  await crons.updateLinked(
     activeCopy.id,
     { enabled: true, reviewedRevision: cronRevision((await crons.get(activeCopy.id))!) },
     { actor: { actorId: activeCopy.owner, personAuthority: true } },
@@ -277,6 +290,7 @@ test("updateLinked handles concurrent copy or source deletion without throwing o
   const copyAfterTitle = (await crons.get(activeCopy.id))!;
   assert.equal(copyAfterTitle.enabled, false);
   assert.equal(copyAfterTitle.nextFireAt, copyNextBefore);
+  assert.deepEqual(copyAfterTitle.schedule, activeCopy.schedule);
 });
 
 test("unsharing a cron detaches each copy and leaves it with its owner", async () => {
@@ -387,17 +401,20 @@ test("concurrent web shares send one invite to the committed chat and pause noti
     d.idempotencyKey?.startsWith(`cron-linked-update:${a.copy.id}:`),
   );
   assert.equal(notices.length, 1);
-  const { cron: preExisting } = await app.createSharedCron({
-    ownerScopeId: personalScope("U5"),
-    owner: "U5",
-    createdBy: "U5",
-    schedule: { everyMs: 60_000 },
-    action: "daily digest",
-    enabled: false,
-    sharedFrom: source.id,
-    sharedOrigin: { ownerScopeId: source.ownerScopeId },
-    destination: { type: "principal", target: "U5", audienceScopeId: personalScope("U5") },
-  });
+  const { cron: preExisting } = await app.createSharedCron(
+    {
+      ownerScopeId: personalScope("U5"),
+      owner: "U5",
+      createdBy: "U5",
+      schedule: { everyMs: 60_000 },
+      action: "daily digest",
+      enabled: false,
+      sharedFrom: source.id,
+      sharedOrigin: { ownerScopeId: source.ownerScopeId },
+      destination: { type: "principal", target: "U5", audienceScopeId: personalScope("U5") },
+    },
+    (await app.getCron(source.id))!,
+  );
   const recovered = await app.shareCron(source.id, "U5", "U1");
   assert.equal(recovered.existed, true);
   assert.equal(recovered.copy.id, preExisting.id);

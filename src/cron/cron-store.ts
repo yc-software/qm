@@ -19,13 +19,7 @@ import {
 } from "../triggers/trigger-store.ts";
 import { assertCronRuntime } from "./runtime.ts";
 import { hashId } from "../util/crypto.ts";
-import {
-  advanceNextFireAt,
-  isCalendarSchedule,
-  normalizeSchedule,
-  recoverNextFireAt,
-  restartedSchedule,
-} from "./schedule.ts";
+import { advanceNextFireAt, isCalendarSchedule, normalizeSchedule, recoverNextFireAt } from "./schedule.ts";
 import { reportFailure } from "../util/errors.ts";
 import { claimThenBind, type ClaimedRow } from "../tenants/claim.ts";
 import { rosterIds, samePerson } from "../directory/person.ts";
@@ -74,14 +68,14 @@ export const FIRE_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 
 export interface CronStore {
   create(input: CreateCronInput): Promise<Cron>;
-  createSharedCopy(input: SharedCronInput, beforeSource?: Cron): Promise<{ cron: Cron; created: boolean }>;
+  createSharedCopy(input: SharedCronInput, beforeSource: Cron): Promise<{ cron: Cron; created: boolean }>;
   get(id: string): Promise<Cron | null>;
   list(ids?: readonly string[]): Promise<Cron[]>;
   claimTenants(): Promise<ClaimedRow[]>;
   ownedBy(scopeId: string): Promise<Cron[]>;
   copiesOf(id: string): Promise<Cron[]>;
   copyFor(id: string, recipient: string): Promise<Cron | null>;
-  update(id: string, patch: CronPatch, context?: EditContext): Promise<Cron | null>;
+  update(id: string, patch: CronPatch): Promise<Cron | null>;
   updateLinked(id: string, patch: CronPatch, context?: EditContext): Promise<Cron[]>;
   delete(id: string): Promise<void>;
   setEnabled(id: string, enabled: boolean): Promise<void>;
@@ -168,6 +162,9 @@ export function createCronStore(
       if (changed && next.sharedFrom && next.forkedAt === undefined) next.forkedAt = Date.now();
       const updates: [string, Cron][] = [[id, next]];
       if (changed) {
+        const rescheduled = isDeepStrictEqual(current.schedule, next.schedule)
+          ? {}
+          : normalizeSchedule(next.schedule, Date.now());
         for (const copy of await tx.related("sharedFrom")) {
           if (copy.forkedAt !== undefined) continue;
           const updated = {
@@ -176,12 +173,9 @@ export function createCronStore(
             action: next.action,
             message: next.message,
             runtime: next.runtime,
-            schedule: next.schedule,
             enabled: false,
+            ...rescheduled,
           };
-          if (!isDeepStrictEqual(copy.schedule, next.schedule)) {
-            updated.nextFireAt = fields.nextFireAt ?? normalizeSchedule(next.schedule, Date.now()).nextFireAt;
-          }
           if (updated.message !== undefined || !updated.action?.trim()) delete updated.runtime;
           assertCronRuntime(updated);
           updates.push([copy.id, updated]);
@@ -192,7 +186,7 @@ export function createCronStore(
   function prepareCreate(
     input: CreateCronInput,
     shared?: Pick<SharedCronInput, "sharedFrom" | "sharedOrigin">,
-  ): { id: string; now: number; cron: Cron } {
+  ): { id: string; cron: Cron } {
     assertNoEscalation(input);
     assertCronRuntime(input);
     const now = Date.now();
@@ -226,34 +220,26 @@ export function createCronStore(
       ...(input.script ? { script: input.script } : {}),
       ...(shared ? { sharedFrom: shared.sharedFrom, sharedOrigin: shared.sharedOrigin } : {}),
     };
-    return { id, now, cron };
+    return { id, cron };
   }
 
   const createSharedCopy: CronStore["createSharedCopy"] = async (input, beforeSource) => {
-    const { id, now, cron } = prepareCreate(input, input);
+    const { id, cron } = prepareCreate(input, input);
     return backing.withLockedRow(input.sharedFrom, async (root, tx) => {
       if (!root) throw new CronReviewError("review_changed");
+      const viaCopy = beforeSource.id !== root.id;
       const copies = await tx.related("sharedFrom", {
         field: "owner",
         anyOfFold: rosterIds(cron.owner),
-        ...(beforeSource && beforeSource.id !== root.id ? { orIds: [beforeSource.id] } : {}),
+        ...(viaCopy ? { orIds: [beforeSource.id] } : {}),
       });
-      const source = beforeSource && beforeSource.id !== root.id ? copies.find((c) => c.id === beforeSource.id) : root;
-      if (!source || (beforeSource && cronRevision(beforeSource) !== cronRevision(source)))
-        throw new CronReviewError("review_changed");
+      const source = viaCopy ? copies.find((c) => c.id === beforeSource.id) : root;
+      if (!source || cronRevision(beforeSource) !== cronRevision(source)) throw new CronReviewError("review_changed");
       const existing = copies.find((c) => samePerson(c.owner, cron.owner));
       if (existing) return { cron: existing, created: false };
       if (root.script || source.script || cron.script)
         throw new Error("a cron with a script can't be shared with a person");
-      const inserted = await tx.insert(id, {
-        ...cron,
-        title: source.title ?? "Shared cron",
-        action: source.action,
-        message: source.message,
-        runtime: source.runtime,
-        ...normalizeSchedule(restartedSchedule(source.schedule, now), now),
-      });
-      return { cron: inserted, created: true };
+      return { cron: await tx.insert(id, cron), created: true };
     });
   };
 
@@ -278,7 +264,7 @@ export function createCronStore(
       const rows = await backing.select({ where: { field: "sharedFrom", anyOfFold: [id] } });
       return rows.find((c) => c.sharedFrom === id && samePerson(c.owner, recipient)) ?? null;
     },
-    update: async (id, patch, context) => (await updateLinked(id, patch, context))[0] ?? null,
+    update: async (id, patch) => (await updateLinked(id, patch))[0] ?? null,
     updateLinked,
     delete: (id) => backing.delete(id),
     async setEnabled(id, enabled) {

@@ -34,7 +34,7 @@ changed AS (
       ELSE '{}'::jsonb
     END
     || CASE
-      WHEN NOT f.first_out THEN '{}'::jsonb
+      WHEN f.first_out IS NOT TRUE THEN '{}'::jsonb
       WHEN c.json->'schedule' ? 'everyMs' OR c.json->'schedule' ? 'cron' THEN '{"enabled":false}'::jsonb
       ELSE '{"enabled":false,"archived":true}'::jsonb
     END

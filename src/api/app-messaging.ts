@@ -3,7 +3,15 @@ import { cronAdministration } from "./cron-administration.ts";
 import type { ScopeId } from "../types.ts";
 import { orgId as orgIdOf } from "../config.ts";
 import { parseScopeId, scopeId } from "../types.ts";
-import { personIds, personKey, personKeys, samePersonInDirectory, samePersonMatcher } from "../directory/person.ts";
+import {
+  canonicalPerson,
+  personIds,
+  personKey,
+  personKeys,
+  samePersonInDirectory,
+  samePersonMatcher,
+} from "../directory/person.ts";
+import type { DirectoryMember } from "../directory/directory-store.ts";
 import type { Destination } from "../types.ts";
 import type { SurfaceContextRequest, SurfaceContextResult } from "../reach/reach.ts";
 import { reportFailureAs } from "../util/errors.ts";
@@ -29,7 +37,6 @@ import { answerWebContextRequest } from "./web-context.ts";
 import { availableRuntimeError, validateRuntimeChoice } from "./runtime-config.ts";
 import { assertCronRuntime } from "../cron/runtime.ts";
 import { assertCronReview } from "../cron/review.ts";
-import { assertCronDelivery, assertCronPatchDelivery } from "../cron/delivery.ts";
 import type { Cron } from "../triggers/types.ts";
 import { notifyLinkedCronPause, withSharing } from "./app-cron-share.ts";
 import { validateUserSchedule } from "../cron/schedule.ts";
@@ -184,7 +191,6 @@ export function createMessagingMethods(
 
   return {
     async createCron(input, trial) {
-      await assertCronDelivery(input, deps);
       await validateRuntime(input);
       validateUserSchedule(input.schedule);
       await trialBeforeSave(input.script, input.schedule, trial);
@@ -193,7 +199,6 @@ export function createMessagingMethods(
       return cron;
     },
     async createSharedCron(input, beforeSource) {
-      await assertCronDelivery(input, deps);
       await validateRuntime(input);
       validateUserSchedule(input.schedule);
       const result = await deps.crons.createSharedCopy(input, beforeSource);
@@ -220,14 +225,13 @@ export function createMessagingMethods(
       if (!actor.actorId || actor.isActor) return actor;
       const run = actor.runId && actor.personAuthority ? await deps.runs.get(actor.runId) : null;
       const fired = run !== null && runStarter(run.request, false) !== "person";
-      const matches = await samePersonMatcher(deps.directory, actor.actorId);
-      const ids = new Set([actor.actorId, ...crons.flatMap((c) => (c.sharedOrigin ? [c.owner, c.createdBy] : []))]);
-      const own = new Set<string>();
-      await Promise.all(
-        [...ids].map(async (id) => {
-          if (await matches(id)) own.add(personKey(id));
-        }),
-      );
+      const ids = [actor.actorId, ...crons.flatMap((c) => (c.sharedOrigin ? [c.owner, c.createdBy] : []))];
+      const rows = await deps.directory
+        .getMany([...new Set(ids.flatMap((id) => [canonicalPerson(id), id]))])
+        .catch(reportFailureAs("cron reviewer: directory lookup", new Map<string, DirectoryMember>()));
+      const keysOf = (id: string) => personKeys(rows.get(canonicalPerson(id)) ?? rows.get(id), id);
+      const mine = keysOf(actor.actorId);
+      const own = new Set(ids.filter((id) => [...keysOf(id)].some((key) => mine.has(key))).map(personKey));
       return { ...actor, ...(fired ? { personAuthority: false } : {}), isActor: (id) => own.has(personKey(id)) };
     },
     async listCronsForViewer(principalId, viewer) {
@@ -247,7 +251,6 @@ export function createMessagingMethods(
     async updateCron(id, patch, by, trial, authorized) {
       const before = authorized ?? (await deps.crons.get(id));
       if (!before) return null;
-      await assertCronPatchDelivery(before, patch, deps);
       if (patch.runtime !== undefined)
         await validateRuntime({
           ...before,
@@ -282,8 +285,7 @@ export function createMessagingMethods(
     async setCronDestination(id, destination, by, authorized) {
       const before = authorized ?? (await deps.crons.get(id));
       if (!before) return null;
-      await assertCronDelivery({ ...before, destination }, deps);
-      await deps.crons.setDestination(id, destination, { before, actor: await app.cronReviewer(by, [before]) });
+      await deps.crons.setDestination(id, destination, { before });
       auditCron("cron_retarget", before, by);
       return deps.crons.get(id);
     },

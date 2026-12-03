@@ -171,7 +171,7 @@ test("shared copy consent shows provenance and settings, sends reviewedRevision,
     permission: "manage",
     canAccept: false,
   };
-  cronPayload = { crons: [copyBase], visible: [otherCopy] };
+  cronPayload = { crons: [copyBase, { ...copyBase, id: "shared-held", canAccept: false }], visible: [otherCopy] };
   enables.length = 0;
   try {
     document.body.innerHTML = '<div id="app"></div><main></main>';
@@ -185,6 +185,8 @@ test("shared copy consent shows provenance and settings, sends reviewedRevision,
     await renderCronsPage();
     if (!main.querySelector('.cron-row-actions button[aria-label="Review cron to enable"]'))
       main.querySelector<HTMLButtonElement>(".cron-disabled-toggle")!.click();
+    assert.equal(main.querySelectorAll(".cron-row-actions").length, 2);
+    assert.equal(main.querySelectorAll('.cron-row-actions button[aria-label="Review cron to enable"]').length, 1);
     main.querySelector<HTMLButtonElement>('.cron-row-actions button[aria-label="Review cron to enable"]')!.click();
     assert.equal(enables.length, 0);
     const detailText = main.textContent ?? "";

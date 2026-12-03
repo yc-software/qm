@@ -1,12 +1,11 @@
 import { cronTriggerAuthority } from "../cron/authority.ts";
 import type { Keychain, KeychainAsk, KeychainGrant } from "../credentials/keychain.ts";
 import type { AuditLog } from "../audit/audit-log.ts";
-import { parseScopeId, type Destination, type ScopeId } from "../types.ts";
-import { isSharedCronHome } from "../cron/delivery.ts";
-import type { Cron } from "./types.ts";
+import type { Destination, ScopeId } from "../types.ts";
+import type { Cron, CronFireLogEntry } from "./types.ts";
 import { runTrigger, destinationVisible, type TriggerDeps, type TriggerOutcome } from "./run-trigger.ts";
 import { principalDestination, withWebTranscriptText } from "../reach/reach.ts";
-import { errMessage, swallow } from "../util/errors.ts";
+import { errMessage, reportFailure, swallow } from "../util/errors.ts";
 import { isTransientFailure } from "../core/turn-error.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
 import { samePerson } from "../directory/person.ts";
@@ -23,6 +22,7 @@ function resolutionInput(ask: KeychainAsk, grant?: KeychainGrant): string {
 
 export interface AskResolutionDeps extends TriggerDeps {
   getCron?: (id: string) => Promise<Cron | null>;
+  latestCronFire?: (id: string, threadRef: string) => Promise<CronFireLogEntry | undefined>;
   getAsk?: (id: string) => Promise<KeychainAsk | null>;
   getGrant?: (id: string) => Promise<KeychainGrant | null>;
 }
@@ -40,29 +40,20 @@ async function resolveCronContinuation(
   actorId: string,
 ): Promise<{ ok: true; cron?: Cron } | { ok: false; outcome: TriggerOutcome }> {
   const cronId = cronIdOf(threadRef);
-  if (!cronId) return { ok: true };
+  if (!threadRef || !cronId) return { ok: true };
   const cron = await deps.getCron?.(cronId);
-  const home = parseScopeId(scopeId);
-  const recurring = cron?.schedule.everyMs !== undefined || cron?.schedule.cron !== undefined;
-  if (
-    !cron ||
-    cron.archived ||
-    (!cron.enabled && (recurring || cron.lastFiredAt === undefined)) ||
-    !(isSharedCronHome(cron.ownerScopeId)
-      ? cron.ownerScopeId === scopeId
-      : home.kind === "personal" && samePerson(home.ref, cron.owner)) ||
-    !samePerson(cron.owner, actorId)
-  ) {
-    return {
-      ok: false,
-      outcome: {
-        ran: false,
-        authzFailed: true,
-        note: "the originating cron is unavailable or no longer authorizes this request",
-      },
-    };
+  if (cron && !cron.archived && cron.ownerScopeId === scopeId && samePerson(cron.owner, actorId)) {
+    const recurring = cron.schedule.everyMs !== undefined || cron.schedule.cron !== undefined;
+    if (cron.enabled || (!recurring && (await deps.latestCronFire?.(cron.id, threadRef)))) return { ok: true, cron };
   }
-  return { ok: true, cron };
+  return {
+    ok: false,
+    outcome: {
+      ran: false,
+      authzFailed: true,
+      note: "the originating cron is unavailable or no longer authorizes this request",
+    },
+  };
 }
 
 export async function fireAskResolution(
@@ -151,7 +142,14 @@ function dropFallbackText(drop: DropResolution): string {
 
 export async function fireDropResolution(deps: AskResolutionDeps, drop: DropResolution): Promise<TriggerOutcome> {
   const resolved = await resolveCronContinuation(deps, drop.threadRef, drop.audienceScopeId, drop.ownerId);
-  if (!resolved.ok) return resolved.outcome;
+  if (!resolved.ok) {
+    reportFailure(
+      "secret-drop: resolution refused",
+      new Error(resolved.outcome.note),
+      `drop=${drop.id} thread=${drop.threadRef}`,
+    );
+    return resolved.outcome;
+  }
   const cron = resolved.cron;
   const destination = cron ? cron.destination : drop.destination;
   let cutOff = false;
@@ -176,7 +174,7 @@ export async function fireDropResolution(deps: AskResolutionDeps, drop: DropReso
     return { authzFailed: false, ran: false, note: errMessage(error) };
   });
   if (outcome.ran && (outcome.status === "ok" || outcome.status === "pending_approval")) return outcome;
-  if (cron && !cutOff && (!outcome.ran || outcome.status === "refused")) return outcome;
+  if (cron && !cutOff && !outcome.ran) return outcome;
   const fallback = cron ? principalDestination(drop.ownerId, drop.ownerId) : drop.destination;
   if (fallback && (await destinationVisible(deps, drop.ownerId, fallback))) {
     await deps.deliveries.enqueue({

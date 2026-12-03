@@ -297,16 +297,11 @@ test("a scheduled turn attests its owner only when the answer goes back to the o
     {
       botDmToOwner: await fire("bot-dm-to-owner", principalDestination("U1", "U1"), undefined, undefined, true),
       dmToTeammate: await fire("dm-to-teammate", principalDestination("U2", "U1")),
-      personalToChannel: await fire(
-        "personal-to-channel",
-        {
-          type: "slack",
-          target: "C1",
-          audienceScopeId: scopeId("channel", "C1"),
-        },
-        undefined,
-        "webhook",
-      ),
+      personalToChannel: await fire("personal-to-channel", {
+        type: "slack",
+        target: "C1",
+        audienceScopeId: scopeId("channel", "C1"),
+      }),
       channelToOwner: await fire("channel-to-owner", principalDestination("U1", "U1"), scopeId("channel", "C1")),
       dmToOwner: await fire("dm-to-owner", principalDestination("U1", "U1")),
       dmToOwnerAlias: await fire("dm-to-owner-alias", {

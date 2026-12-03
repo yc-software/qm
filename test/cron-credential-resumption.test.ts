@@ -40,6 +40,7 @@ async function fixture() {
     idempotency: createIdempotencyStore(testMap()),
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     getCron: (id) => crons.get(id),
+    latestCronFire: (id, threadRef) => crons.latestFireForThread(id, threadRef),
     run: async (request) => {
       requests.push(request);
       return { status: "ok", reply: "dummy scheduled result" };
@@ -99,7 +100,7 @@ for (const changed of ["missing", "archived", "scope", "owner"] as const) {
     else {
       const current: Cron = {
         ...f.cron,
-        ...(changed === "scope" ? { ownerScopeId: "channel:C1" as const } : { owner: "U_BOB" }),
+        ...(changed === "scope" ? { ownerScopeId: personalScope("U_BOB") } : { owner: "U_BOB" }),
       };
       f.deps.getCron = async () => current;
     }
@@ -134,41 +135,6 @@ test("cron credential approval does not restore a removed delivery destination",
   assert.equal((await f.deliveries.pending("principal")).length, 0);
 });
 
-test("a resumed cron only delivers while its destination remains private", async () => {
-  const f = await fixture();
-  const target = "web:reminders";
-  await f.crons.setDestination(f.cron.id, { type: "web", target });
-  const members = [f.cron.owner];
-  f.deps.sessions = {
-    participantScopes: async () => [],
-    getByThread: async () => ({
-      id: "room",
-      type: "dm",
-      scopeId: f.cron.ownerScopeId,
-      threadRef: target,
-      createdAt: 1,
-    }),
-    participantsOf: async () => members,
-  };
-  f.deps.run = async () => {
-    members.push("another-member");
-    return { status: "ok", reply: "Finished" };
-  };
-  assert.equal((await fireAskResolution(f.deps, f.ask)).status, "refused");
-  assert.deepEqual(await f.deliveries.pending("web"), []);
-  const notices = (await f.deliveries.pending("principal")).filter((d) => d.idempotencyKey.startsWith("cron-refused:"));
-  assert.deepEqual(
-    notices.map((d) => d.destination.target),
-    ["U_ALICE"],
-  );
-});
-
-test("cron credential approval resumes a persona cron from its owner's conversation", async () => {
-  const f = await fixture();
-  f.deps.getCron = async () => ({ ...f.cron, ownerScopeId: "persona:helper" as const });
-  assert.equal((await fireAskResolution(f.deps, f.ask)).ran, true);
-});
-
 for (const schedule of [{ everyMs: 60_000 }, { cron: "0 9 * * *", timezone: "UTC" }]) {
   test(`cron credential approval does not resume a paused recurring job (${JSON.stringify(schedule)})`, async () => {
     const f = await fixture();
@@ -188,9 +154,12 @@ test("cron credential approval resumes a disabled one-shot job in its original f
   await f.crons.update(f.cron.id, { schedule: { firstFireAt: Date.now() + 60_000 } });
   await f.crons.setEnabled(f.cron.id, false);
   assert.equal((await fireAskResolution(f.deps, f.ask)).ran, false);
-  await f.crons.markFired((await f.crons.get(f.cron.id))!, Date.now());
-  const fired = (await f.crons.get(f.cron.id))!;
-  f.deps.getCron = async () => ({ ...fired, sharedOrigin: {} });
+  await f.crons.recordFire(f.cron.id, {
+    fireKey: `cron:${f.cron.id}:manual:1`,
+    threadRef: f.ask.requesterThreadRef!,
+    firedAt: Date.now(),
+    status: "ok",
+  });
 
   const outcome = await fireAskResolution(f.deps, f.ask);
 

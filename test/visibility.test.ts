@@ -114,7 +114,7 @@ describe("runTrigger: fire-time visibility gate", () => {
     };
     const out = await runTrigger(deps, {
       owner: "U-alice",
-      ownerScopeId: scopeId("channel", "C-eng"),
+      ownerScopeId: scopeId("personal", "U-alice"),
       input: "post",
       fireKey: "f2",
       surface: "cron",

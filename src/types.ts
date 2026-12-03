@@ -237,7 +237,6 @@ export interface Destination {
   deploymentAccess?: { deploymentId: string; requesterId: string };
   commandApprovalId?: string;
   webHome?: true;
-  privateDmOnly?: true;
   type: string;
   target: string;
   audienceScopeId?: ScopeId;

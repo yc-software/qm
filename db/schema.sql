@@ -5493,4 +5493,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0013-d
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0014-pg-trgm', '1f7309074c0c2a1a618f6d18c5c647a2d87a40c89d4617534f402646f556f508');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0015-audit-log-resource-trgm', '6813bd2df2196eb260b01661bd54ff72494188a19d29fdcdfce8b573c3882e78');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0016-drop-partner-chat-account', '5ed2e71dda1705ad3086b8a3ee1b911b58def078060520a8e2b344a14f8e8c53');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0017-pause-shared-cron-copies', 'c001d858d31a9b15ba03aa13eca8cea313b608a8ae720c2262b9c1cca0ceb018');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0017-pause-shared-cron-copies', '72f0ba8e520c85aeb48409a1328e41c535fe8ee24d902c6e454d6e19eba5b963');

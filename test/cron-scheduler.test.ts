@@ -1,7 +1,7 @@
 import type { TurnOrigin } from "../src/types.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createScheduler, describeRunNowRefusal } from "../src/cron/scheduler.ts";
+import { createScheduler } from "../src/cron/scheduler.ts";
 import { runNowSettled, settle } from "./support/settle.ts";
 import { createCronStore } from "../src/cron/cron-store.ts";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
@@ -130,25 +130,18 @@ test("a group-DM relay message delivers verbatim, floored to the group", async (
   assert.equal((await deliveries.pending("group"))[0]?.text, "standup in 5 🚀");
 });
 
-test("a personal-context generated cron targeting a group DM is refused before execution", async () => {
-  const { crons, deliveries, calls, scheduler } = agent();
+test("a group-DM cron composed at another scope delivers verbatim (person-keyed parity, §10)", async () => {
+  const { crons, deliveries, scheduler } = agent();
   const cron = await crons.create({
-    schedule: { everyMs: 1000, firstFireAt: 1 },
-    action: "daily digest",
+    schedule: { everyMs: 1000 },
+    action: "private digest",
     owner: "U1",
     createdBy: "U1",
     ownerScopeId: scopeId("personal", "U1"),
-    destination: { type: "group", target: "G1", audienceScopeId: scopeId("personal", "U1") },
+    destination: { type: "group", target: "G1", audienceScopeId: scopeId("group", "G1") },
   });
-  const manual = await scheduler.runNow(cron.id);
-  assert.equal(manual.started, false);
-  assert.equal(describeRunNowRefusal(cron.id, manual)?.error, "bad_request");
-  await scheduler.tick(2000);
-  assert.equal(calls.length, 0);
-  assert.deepEqual(await deliveries.pending("group"), []);
-  const { runs } = await crons.listFires(cron.id);
-  assert.equal(runs[0]?.status, "refused");
-  assert.ok((await crons.get(cron.id))!.nextFireAt! > 2000);
+  await runNowSettled(scheduler, cron.id);
+  assert.equal((await deliveries.pending("group"))[0]?.text, "CRON-OUTPUT-XYZ");
 });
 
 test("a channel cron fire gives the agent the people-here roster with real <@…> mention ids", async () => {
@@ -212,76 +205,18 @@ test("a personal cron runs as a DM and delivers to the owner", async () => {
   assert.equal((await deliveries.pending("slack"))[0]?.text, "CRON-OUTPUT-XYZ");
 });
 
-test("personal-context and persona-homed generated crons refuse shared-room delivery before execution or failure notices", async () => {
-  let clock = 1_000_000;
-  const { crons, deliveries, calls, scheduler } = agent(
-    async () => ({ status: "failed", reason: "must never run" }),
-    undefined,
-    undefined,
-    () => clock,
-  );
-  const sharedCases = [
-    {
-      ownerScopeId: scopeId("personal", "U1"),
-      action: "daily digest",
-      script: { command: "echo should-not-run" },
-      destination: { type: "slack", target: "C9", audienceScopeId: scopeId("personal", "U1") },
-    },
-    {
-      ownerScopeId: scopeId("persona", "p-writer"),
-      action: "persona digest",
-      destination: { type: "slack", target: "C9", audienceScopeId: scopeId("channel", "C9") },
-    },
-  ];
-  for (const spec of sharedCases) {
-    const cron = await crons.create({
-      schedule: { firstFireAt: 1 },
-      title: "Private summary",
-      owner: "U1",
-      createdBy: "U1",
-      ...spec,
-    });
-    const manual = await scheduler.runNow(cron.id);
-    assert.equal(manual.started, false);
-    assert.equal(manual.started ? "" : manual.reason, "refused");
-    await scheduler.tick(clock);
-    const { runs } = await crons.listFires(cron.id);
-    assert.equal(runs[0]?.status, "refused");
-    assert.equal((await crons.get(cron.id))?.enabled, false);
-  }
-
-  const handedOff = await crons.create({
-    schedule: { everyMs: 3_600_000 },
-    action: "legacy digest",
-    owner: "U1",
-    createdBy: "U1",
-    ownerScopeId: scopeId("personal", "U1"),
-    destination: { type: "slack", target: "C9", audienceScopeId: scopeId("personal", "U1") },
-  });
-  await crons.beginFire(handedOff.id, {
-    fireKey: `cron:${handedOff.id}:handoff`,
-    threadRef: `cron:${handedOff.id}:fire:handoff`,
-    firedAt: clock - 120_000,
-    status: "running",
-  });
-  clock += 61_000;
-  await scheduler.tick(clock);
-  await scheduler.drained();
-  assert.equal((await crons.listFires(handedOff.id)).runs[0]?.status, "refused");
-  assert.equal(calls.length, 0);
-  assert.deepEqual(await deliveries.pending("slack"), []);
-
-  const reminder = await crons.create({
-    schedule: { firstFireAt: 1 },
-    message: "standup starts in 5m",
+test("output composed at one scope delivers verbatim to a channel the owner may post to (person-keyed parity, §10)", async () => {
+  const { crons, deliveries, scheduler } = agent();
+  const cron = await crons.create({
+    schedule: { everyMs: 1000 },
+    action: "private digest",
     owner: "U1",
     createdBy: "U1",
     ownerScopeId: scopeId("personal", "U1"),
     destination: { type: "slack", target: "C9", audienceScopeId: scopeId("channel", "C9") },
   });
-  await runNowSettled(scheduler, reminder.id);
-  assert.equal(calls.length, 0);
-  assert.equal((await deliveries.pending("slack"))[0]?.text, "standup starts in 5m");
+  await runNowSettled(scheduler, cron.id);
+  assert.equal((await deliveries.pending("slack"))[0]?.text, "CRON-OUTPUT-XYZ");
 });
 
 test("a personal cron with a principal destination delivers its real output to the teammate", async () => {

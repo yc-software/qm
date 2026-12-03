@@ -680,12 +680,11 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
 
     async listCrons(capability, tenant) {
       if (!(await inInternalRoom(capability))) return { crons: [], visible: [] };
-      const { visible } = await app.listCronsForViewer(capability.actorId, capability);
       const all = await app.listCrons();
+      const viewer = await app.cronReviewer(capability, all);
+      const { visible } = await app.listCronsForViewer(capability.actorId, viewer);
       const admits = await app.cronAdministration(tenant, capability, all);
-      const administered = all
-        .filter((_, i) => admits[i])
-        .map(withSharing(all, await app.cronReviewer(capability, all)));
+      const administered = all.filter((_, i) => admits[i]).map(withSharing(all, viewer));
       const ids = new Set(administered.map((c) => c.id));
       return { crons: administered, visible: visible.filter((c) => !ids.has(c.id)) };
     },
@@ -731,9 +730,9 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       if (rewritesTask || patch.script) Object.assign(patch, await cronTaskRewrite(app, before, capability.actorId));
       const changes = cronPatchChanges(before, patch);
       if (!changes && !needsCronReview(before, patch)) return { ok: true, cron: await reviewed(before, capability) };
+      const held = await acceptanceHeld(before, patch, capability, signOff);
+      if (held) return held;
       try {
-        const held = await acceptanceHeld(before, patch, capability, signOff);
-        if (held) return held;
         const cron = await app.updateCron(id, patch, capability, trialIn({ ...before, ...patch }, capability), before);
         if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
         if (changes) {
@@ -830,9 +829,9 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       };
       const changes = cron.enabled !== enabled || (enabled && Boolean(cron.archived));
       if (!changes && !needsCronReview(cron, patch)) return { ok: true, cron: await reviewed(cron, capability) };
+      const held = await acceptanceHeld(cron, patch, capability, signOff);
+      if (held) return held;
       try {
-        const held = await acceptanceHeld(cron, patch, capability, signOff);
-        if (held) return held;
         const updated = await app.updateCron(id, patch, capability, undefined, cron);
         if (!updated) return { ok: false, code: "not_found", message: `no cron ${id}` };
         if (changes) await notifyEdit(cron, capability, [`enabled=${enabled}`]);

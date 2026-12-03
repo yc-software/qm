@@ -6,7 +6,6 @@ import { isSharedScope, parseScopeId, scopeId, type Destination, type ScopeId, t
 import { principalDestination, withWebTranscriptText } from "../reach/reach.ts";
 import { formatCronRuntime } from "../cron/runtime.ts";
 import { restartedSchedule } from "../cron/schedule.ts";
-import { isSingleOwnerWebDm } from "../cron/delivery.ts";
 import { samePerson } from "../directory/person.ts";
 import { projectIdFromGroupRef } from "../projects/project-store.ts";
 import { recordErrorInBinding } from "../admin/error-log.ts";
@@ -84,11 +83,11 @@ function recipientWebHome(
   room: Pick<Session, "type" | "scopeId"> | null | undefined,
   participants: readonly string[],
 ): Destination | null {
-  return copy.destination?.type === "web" &&
-    copy.destination.audienceScopeId === copy.ownerScopeId &&
-    room?.scopeId === copy.ownerScopeId &&
-    isSingleOwnerWebDm(room, participants)
-    ? { ...withWebTranscriptText(copy.destination), privateDmOnly: true }
+  if (copy.destination?.type !== "web" || copy.destination.audienceScopeId !== copy.ownerScopeId) return null;
+  if (room?.type !== "dm" || room.scopeId !== copy.ownerScopeId) return null;
+  const home = parseScopeId(room.scopeId);
+  return home.kind === "personal" && participants.every((id) => samePerson(id, home.ref))
+    ? withWebTranscriptText(copy.destination)
     : null;
 }
 

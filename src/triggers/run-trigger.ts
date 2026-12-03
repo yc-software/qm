@@ -1,5 +1,3 @@
-import { cronDeliveryError, privateCronDestination, type CronDeliveryDeps } from "../cron/delivery.ts";
-import { cronIdOf } from "../sessions/session-store.ts";
 import type {
   DeliveryProvenance,
   Destination,
@@ -18,7 +16,7 @@ import { turnModelOptions } from "../agent/runtime-choice.ts";
 import { userFacingFailureClause } from "../core/failure-copy.ts";
 import { releasesQuarantinedContent } from "../core/orchestrator/approvals.ts";
 import { TransientTurnFailure } from "../core/turn-error.ts";
-import { principalDestination, reachEnqueue } from "../reach/reach.ts";
+import { reachEnqueue } from "../reach/reach.ts";
 import { isVisible, type VisibilityDirectory } from "../directory/visibility.ts";
 import type { DirectoryMember, DirectoryStore, RecipientResolution } from "../directory/directory-store.ts";
 import { samePerson } from "../directory/person.ts";
@@ -30,7 +28,7 @@ const MEMBERSHIP_SKIP_NOTE = "the acting person is no longer a member of this tr
 const UNKNOWN_HOME_SKIP_NOTE =
   "this trigger's home scope is missing from the directory snapshot (roster sync gap) and the acting person has no session there — run skipped";
 
-export interface TriggerDeps extends CronDeliveryDeps {
+export interface TriggerDeps {
   deliveries: DeliveryStore;
   idempotency: IdempotencyStore;
   identity: IdentityService;
@@ -42,9 +40,7 @@ export interface TriggerDeps extends CronDeliveryDeps {
     groupMembership?(groupId: string, principalId: string): Promise<boolean | undefined>;
     conversationMembers?: DirectoryStore["conversationMembers"];
   };
-  sessions?: CronDeliveryDeps["sessions"] & {
-    participantScopes(principalId: string): Promise<readonly { scopeId: ScopeId }[]>;
-  };
+  sessions?: { participantScopes(principalId: string): Promise<readonly { scopeId: ScopeId }[]> };
   resolveRecipient?: (query: string) => Promise<RecipientResolution>;
 }
 
@@ -274,7 +270,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
     );
   }
   const destinationIsHome = spec.destination?.audienceScopeId === spec.ownerScopeId;
-  let deliverable = spec.destination
+  const deliverable = spec.destination
     ? (destinationIsHome && homeAccess.ok) || (await destinationVisible(deps, actorId, spec.destination))
     : true;
   const notVisibleNote = "destination is no longer visible to the cron owner — delivery skipped";
@@ -298,25 +294,8 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       ...(spec.shadow ? { shadow: true } : {}),
     });
   };
-  const cronDelivery = spec.surface === "cron" || cronIdOf(spec.threadRef) !== null;
-  const checkDelivery = async () => {
-    if (!cronDelivery) return true;
-    const refusal = await cronDeliveryError(spec, deps);
-    if (!refusal) return true;
-    deliverable = false;
-    status = "refused";
-    note = refusal;
-    if (!runsAsScope)
-      await deps.deliveries.enqueue({
-        destination: principalDestination(spec.owner, spec.owner),
-        text: `Your scheduled task${spec.title ? ` "${spec.title}"` : ""} did not post its reply. ${refusal}`,
-        idempotencyKey: `cron-refused:${cronIdOf(threadRef) ?? spec.fireKey}:${spec.destination!.type}:${spec.destination!.target}`,
-      });
-    return false;
-  };
   const ran = await deps.idempotency.once(spec.fireKey, async () => {
     await spec.onClaimed?.();
-    if (!(await checkDelivery())) return;
     if (spec.message !== undefined) {
       status = "ok";
       if (!spec.destination) return;
@@ -379,7 +358,6 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       if (!spec.redrivesHandOff) await sendErrorNotice(userFacingFailureClause(res));
       throw new TransientTurnFailure(`turn ${res.runId ?? ""} was still waiting to finish when this process shut down`);
     }
-    if (!(await checkDelivery())) return;
     status = res.status;
     errorCode = res.errorCode;
     reply = res.reply;
@@ -401,10 +379,9 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
         note = notVisibleNote;
         return;
       }
-      const replyTo = cronDelivery ? privateCronDestination(spec.ownerScopeId, spec.destination) : spec.destination;
       await reachEnqueue({
         deliveries: deps.deliveries,
-        destination: res.persona ? { ...replyTo, persona: res.persona } : replyTo,
+        destination: res.persona ? { ...spec.destination, persona: res.persona } : spec.destination,
         text: res.reply ?? "",
         ...(res.attachments?.length ? { attachments: res.attachments } : {}),
         idempotencyKey: spec.fireKey,

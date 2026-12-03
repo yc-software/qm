@@ -411,29 +411,32 @@ function cronPageRow(c: CronView, mine: boolean): TemplateResult {
 }
 
 function cronRowActions(c: CronView): TemplateResult {
-  let stateAction = isSharedCopy(c)
-    ? html`
-        <button
-          class="icon-btn subtle compact"
-          type="button"
-          ${tip("Review to enable")}
-          aria-label="Review cron to enable"
-          @click=${() => openCron(c, { push: true })}
-        >
-          ${icon(Play, 14)}
-        </button>
-      `
-    : html`
-        <button
-          class="icon-btn subtle compact"
-          type="button"
-          ${tip("Enable")}
-          aria-label="Enable cron"
-          @click=${() => void setCronEnabled(c, true)}
-        >
-          ${icon(Play, 14)}
-        </button>
-      `;
+  let stateAction: TemplateResult | typeof nothing = html`
+    <button
+      class="icon-btn subtle compact"
+      type="button"
+      ${tip("Enable")}
+      aria-label="Enable cron"
+      @click=${() => void setCronEnabled(c, true)}
+    >
+      ${icon(Play, 14)}
+    </button>
+  `;
+  if (isSharedCopy(c)) {
+    stateAction = c.canAccept
+      ? html`
+          <button
+            class="icon-btn subtle compact"
+            type="button"
+            ${tip("Review to enable")}
+            aria-label="Review cron to enable"
+            @click=${() => openCron(c, { push: true })}
+          >
+            ${icon(Play, 14)}
+          </button>
+        `
+      : nothing;
+  }
   if (c.archived) {
     stateAction = html`
       <button

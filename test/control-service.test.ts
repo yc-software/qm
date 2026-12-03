@@ -18,7 +18,8 @@ import { testTenant as tenant } from "./support/test-tenant.ts";
 import { CronReviewError } from "../src/cron/review.ts";
 import { cronTools } from "../src/agent/agent-tools/cron.ts";
 import { createToolKit } from "../src/agent/agent-tools/kit.ts";
-import type { ToolContext } from "../src/tools/primitives.ts";
+import { NeedsApproval, type ToolContext } from "../src/tools/primitives.ts";
+import { inTurnSignOff } from "../src/tools/sign-off.ts";
 
 const SECRET = "control-service-test";
 
@@ -165,8 +166,7 @@ test("the owner rewriting their own shared cron's task keeps ownership and gets 
 });
 
 test("cron create with a destinationKey resolves to that menu destination, and returns the created cron", async () => {
-  const { built, control } = setup();
-  await joinC9(built, "U1");
+  const { control } = setup();
   const r = await control.createCron(
     {
       title: "Gmail digest",
@@ -175,13 +175,13 @@ test("cron create with a destinationKey resolves to that menu destination, and r
       destinationKey: ROOM.key,
       unfurlLinks: false,
     },
-    claims("U1", ROOM.audienceScopeId),
+    claims("U1"),
   );
   assert.ok(r.ok, JSON.stringify(r));
   assert.equal(r.cron.title, "Gmail digest");
   assert.equal(r.cron.action, "check gmail");
   assert.equal(r.cron.owner, "U1");
-  assert.equal(r.cron.ownerScopeId, ROOM.audienceScopeId);
+  assert.equal(r.cron.ownerScopeId, scopeId("personal", "U1"));
   assert.equal(r.cron.destination?.target, "C9");
   assert.equal(r.cron.destination?.unfurlLinks, false);
 });
@@ -642,8 +642,8 @@ test("cron list / get / patch / delete / run round-trip with owner authz", async
   assert.ok(ran.ok, JSON.stringify(ran));
 
   const retargeted = await control.retargetCron(id, ROOM.key, claims("U1"));
-  assert.equal(retargeted.ok, false);
-  assert.equal((await built.app.getCron(id))?.destination?.target, "D1");
+  assert.ok(retargeted.ok, JSON.stringify(retargeted));
+  assert.equal(retargeted.cron.destination?.target, "C9");
 
   const del = await control.deleteCron(id, claims("U1"));
   assert.ok(del.ok);
@@ -1294,8 +1294,12 @@ test("shared copy review revision flows through control-service, retarget error 
   assert.equal(missing.ok ? "" : missing.code, "review_required");
   const stale = await control.patchCron(copyId, { enabled: true, reviewedRevision: "0".repeat(64) }, u2);
   assert.equal(stale.ok ? "" : stale.code, "review_changed");
-  const held = await control.setCronEnabled(copyId, true, u2, rev);
-  assert.equal(held.ok ? "" : held.code, "approval_required");
+  const card = inTurnSignOff(() => false);
+  const asksForCard = (e: unknown) => e instanceof NeedsApproval && e.command.includes("check updates");
+  await assert.rejects(control.setCronEnabled(copyId, true, u2, rev, card), asksForCard);
+  await assert.rejects(control.patchCron(copyId, { enabled: true, reviewedRevision: rev }, u2, card), asksForCard);
+  const edited = await control.patchCron(copyId, { enabled: true, reviewedRevision: rev, action: "other" }, u2, card);
+  assert.equal(edited.ok ? "" : edited.code, "review_required");
   const unattended = claims("U2", undefined, { personAuthority: true, origin: "cron" });
   const refused = await control.setCronEnabled(copyId, true, unattended, rev, async () => true);
   assert.equal(refused.ok ? "" : refused.code, "forbidden");
@@ -1324,7 +1328,7 @@ test("shared copy review revision flows through control-service, retarget error 
   let passedBefore = false;
   built.app.setCronDestination = async (id, _dest, _by, before) => {
     passedBefore = before?.id === id;
-    throw new Error("delivery destination refused");
+    throw new Error("destination unavailable");
   };
   const guarded = await control.retargetCron(copyId, ROOM.key, claims("U2"));
   assert.equal(passedBefore, true);

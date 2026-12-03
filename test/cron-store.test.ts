@@ -244,19 +244,22 @@ test("shared cron acceptance binds to the recipient and reviewed settings, not s
   const reviewedRevision = reviewableCron(copy).reviewRevision!;
   assert.match(reviewedRevision, /^[a-f0-9]{64}$/);
   const actor = { actorId, personAuthority: true };
-  await assert.rejects(store.update(copy.id, { enabled: true }, { actor }), { code: "review_required" });
+  await assert.rejects(store.updateLinked(copy.id, { enabled: true }, { actor }), { code: "review_required" });
   const accept = { enabled: true, reviewedRevision };
   for (const refused of [
     { actorId: source.owner, personAuthority: true },
     { actorId },
     { actorId, personAuthority: true, botActor: true },
   ])
-    await assert.rejects(store.update(copy.id, accept, { actor: refused }), { code: "forbidden" });
+    await assert.rejects(store.updateLinked(copy.id, accept, { actor: refused }), { code: "forbidden" });
   await store.markAttempted(copy.id, 10);
-  await store.update(copy.id, accept, { actor, before: copy });
+  await store.updateLinked(copy.id, accept, { actor, before: copy });
   const later = Date.now() + 86_400_000;
   const planned = await store.create({ ...base, title: "Planned", schedule: { everyMs: 60_000, firstFireAt: later } });
-  const plannedCopy = await store.createSharedCopy({ ...invite, sharedFrom: planned.id }, planned);
+  const plannedCopy = await store.createSharedCopy(
+    { ...invite, schedule: planned.schedule, sharedFrom: planned.id },
+    planned,
+  );
   assert.equal(plannedCopy.cron.nextFireAt, later);
   assert.equal((await store.update(source.id, { title: " Forecast " }))?.title, "Forecast");
   assert.equal((await store.get(copy.id))?.enabled, true);
@@ -270,31 +273,37 @@ test("shared cron acceptance binds to the recipient and reviewed settings, not s
   await assert.rejects(store.updateLinked(copy.id, { title: "My copy" }, { before: copy, actor }), {
     code: "review_changed",
   });
-  const patch = { enabled: true, title: "My copy", reviewedRevision };
-  await assert.rejects(store.update(copy.id, patch, { actor }), { code: "review_changed" });
+  await assert.rejects(store.updateLinked(copy.id, { enabled: true, reviewedRevision }, { actor }), {
+    code: "review_changed",
+  });
+  const edited = { enabled: true, title: "My copy", reviewedRevision: cronRevision(paused) };
+  await assert.rejects(store.updateLinked(copy.id, edited, { actor }), { code: "review_required" });
   assert.deepEqual(await store.get(copy.id), paused);
-  const fork = await store.update(copy.id, { ...patch, reviewedRevision: cronRevision(paused) }, { actor });
+  const [renamed] = await store.updateLinked(copy.id, { title: "My copy" }, { before: paused, actor });
+  const [fork] = await store.updateLinked(
+    copy.id,
+    { enabled: true, reviewedRevision: cronRevision(renamed!) },
+    { actor },
+  );
   assert.equal(fork?.enabled, true);
   assert.ok(fork.forkedAt);
-  const { cron: scriptedCopy } = await store.createSharedCopy({
-    ...invite,
-    owner: "U4",
-    createdBy: "U4",
-    ownerScopeId: scopeId("personal", "U4"),
-  });
+  const { cron: scriptedCopy } = await store.createSharedCopy(
+    { ...invite, owner: "U4", createdBy: "U4", ownerScopeId: scopeId("personal", "U4") },
+    (await store.get(source.id))!,
+  );
   assert.ok((await store.update(scriptedCopy.id, { script: { command: "true" } }))?.forkedAt);
   await store.delete(scriptedCopy.id);
   await assert.rejects(store.create({ ...base, schedule: { firstFireAt: 9e15 } }), /valid timestamp/);
   const archived = await store.update(copy.id, { sharedFrom: null, enabled: true, archived: true });
   assert.equal(archived?.enabled, false);
   assert.ok(reviewableCron(archived).reviewRevision);
-  await assert.rejects(store.update(copy.id, { enabled: true, archived: false }, { actor }), {
+  await assert.rejects(store.updateLinked(copy.id, { enabled: true, archived: false }, { actor }), {
     code: "review_required",
   });
   const latest = (await store.get(source.id))!;
   const [offer, edit] = await Promise.allSettled([
     store.createSharedCopy(invite, latest),
-    store.update(source.id, { title: "Weekend forecast" }, { before: latest }),
+    store.updateLinked(source.id, { title: "Weekend forecast" }, { before: latest }),
   ]);
   assert.equal(edit.status, "fulfilled");
   const remaining = await store.copiesOf(source.id);

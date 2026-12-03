@@ -2018,8 +2018,8 @@ export function buildApp(
       if (result.created) cronChanged.notify?.(result.cron.id);
       return result;
     },
-    async update(id, patch, context) {
-      const cron = await cronsBase.update(id, patch, context);
+    async update(id, patch) {
+      const cron = await cronsBase.update(id, patch);
       cronChanged.notify?.(id);
       return cron;
     },
@@ -2691,8 +2691,6 @@ export function buildApp(
     return app.turn({ ...req, surfaceOrigin: { ...internal, audience: "internal" } });
   };
   const triggerDeps = {
-    surfaces,
-    surfaceCache,
     deliveries,
     idempotency,
     identity,
@@ -2703,12 +2701,16 @@ export function buildApp(
     resolveRecipient,
   };
   const continueApproval = createApprovalContinuation({ ...triggerDeps, approvals });
+  const cronContinuation = {
+    ...triggerDeps,
+    getCron: (id: string) => crons.get(id),
+    latestCronFire: (id: string, threadRef: string) => crons.latestFireForThread(id, threadRef),
+  };
   const askResolution = keychain
     ? (ask: KeychainAsk, grant?: KeychainGrant) =>
         fireAskResolution(
           {
-            ...triggerDeps,
-            getCron: (id) => crons.get(id),
+            ...cronContinuation,
             getAsk: (id) => keychain.getAsk(id),
             getGrant: (id) => keychain.getGrant(id),
           },
@@ -2716,9 +2718,7 @@ export function buildApp(
           grant,
         )
     : undefined;
-  const dropResolution = keychain
-    ? (drop: DropResolution) => fireDropResolution({ ...triggerDeps, getCron: (id) => crons.get(id) }, drop)
-    : undefined;
+  const dropResolution = keychain ? (drop: DropResolution) => fireDropResolution(cronContinuation, drop) : undefined;
   const inboxClients =
     keychain &&
     createSourceClients({

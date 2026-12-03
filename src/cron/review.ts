@@ -43,7 +43,8 @@ export class CronReviewError extends Error {
   constructor(code: CronReviewError["code"]) {
     super(
       {
-        review_required: "Review the shared cron and include its reviewRevision as reviewedRevision to enable it.",
+        review_required:
+          "Review the shared cron, then turn it on with only its reviewRevision as reviewedRevision. Save other edits first.",
         review_changed: "The cron changed. Review its current settings before trying again.",
         forbidden: "Only the recipient can enable their shared cron.",
       }[code],
@@ -90,12 +91,18 @@ function canAcceptCron(
   );
 }
 
+function switchesOnly(patch: CronPatch): boolean {
+  return Object.entries(patch).every(
+    ([key, value]) => value === undefined || key === "enabled" || key === "archived" || key === "reviewedRevision",
+  );
+}
+
 export function pausesCronOnly(patch: CronPatch): boolean {
   return (
     (patch.enabled === false || patch.archived === true) &&
     patch.enabled !== true &&
     patch.archived !== false &&
-    Object.entries(patch).every(([key, value]) => value === undefined || key === "enabled" || key === "archived")
+    switchesOnly(patch)
   );
 }
 
@@ -111,14 +118,9 @@ export function reviewableCron<T extends Cron>(
   };
 }
 
-export function assertCronReview(
-  current: Cron,
-  patch: Partial<Pick<Cron, "enabled" | "archived" | "owner">> & { reviewedRevision?: string },
-  actor?: CronReviewActor,
-): void {
+export function assertCronReview(current: Cron, patch: CronPatch, actor?: CronReviewActor): void {
   if (!needsCronReview(current, patch)) return;
-  if (!canAcceptCron(current, actor) || (patch.owner !== undefined && !actorMatcher(actor)(patch.owner)))
-    throw new CronReviewError("forbidden");
-  if (!patch.reviewedRevision) throw new CronReviewError("review_required");
+  if (!canAcceptCron(current, actor)) throw new CronReviewError("forbidden");
+  if (!patch.reviewedRevision || !switchesOnly(patch)) throw new CronReviewError("review_required");
   if (patch.reviewedRevision !== cronRevision(current)) throw new CronReviewError("review_changed");
 }

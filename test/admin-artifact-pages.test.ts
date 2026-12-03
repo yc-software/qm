@@ -439,8 +439,8 @@ test("an admin edit's destination audience follows its target and cannot be supp
       "another thread in the same conversation keeps the conversation's audience",
     );
 
-    assert.equal((await put({ type: "slack", target: "C9:3.4" })).status, 400);
-    assert.deepEqual(await stored(), { ...dm, target: "D1:5.6" });
+    assert.equal((await put({ type: "slack", target: "C9:3.4" })).status, 200);
+    assert.deepEqual(await stored(), { type: "slack", target: "C9:3.4", audienceScopeId: "channel:C9" });
 
     assert.equal((await put({ type: "principal", target: "oidc:H:alice" })).status, 200);
     assert.equal((await put({ type: "principal", target: "oidc:H:bob" })).status, 200);
@@ -455,7 +455,7 @@ test("an admin edit's destination audience follows its target and cannot be supp
       owner: "U1",
       createdBy: "U1",
       schedule: { everyMs: 60_000 },
-      message: "ping",
+      action: "ping",
       destination: { type: "group", target: "G1", audienceScopeId: "group:G1" },
     });
     assert.equal((await put({ type: "slack", target: "G1:3.4" }, groupCron.id)).status, 200);
