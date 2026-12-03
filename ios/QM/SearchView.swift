@@ -92,7 +92,7 @@ final class NativeWorkspaceSearchModel {
 
   var groups: [ResourceSearchGroup] {
     ResourceSearchKind.allCases.compactMap { kind in
-      let matching = Array(resources.filter { $0.kind == kind.rawValue }.prefix(3))
+      let matching = resources.filter { $0.kind == kind.rawValue }
       return matching.isEmpty ? nil : ResourceSearchGroup(kind: kind, hits: matching)
     }
   }
@@ -104,8 +104,7 @@ final class NativeWorkspaceSearchModel {
       let kinds = failedResourceKinds.map(ResourceSearchKind.label).joined(separator: ", ")
       notes.append("Could not search \(kinds).")
     }
-    let shown = groups.reduce(0) { $0 + $1.hits.count }
-    if resourcesLimited || shown < resources.count { notes.append("Showing first results.") }
+    if resourcesLimited { notes.append("Showing first results.") }
     return notes.isEmpty ? nil : notes.joined(separator: " ")
   }
 
@@ -185,11 +184,11 @@ struct SearchView: View {
         NativeCollectionLoading(
           label: "Searching your workspace", symbol: "text.magnifyingglass", rows: 3)
       }
-      if model.completed && (!model.hits.isEmpty || model.chatError != nil) {
-        messagesSection
-      }
       if model.completed && (!model.groups.isEmpty || model.resourceNotice != nil) {
         resourcesSection
+      }
+      if model.completed && (!model.hits.isEmpty || model.chatError != nil) {
+        messagesSection
       }
       if model.completed && model.groups.isEmpty && model.hits.isEmpty && model.chatError == nil
         && model.resourceNotice == nil

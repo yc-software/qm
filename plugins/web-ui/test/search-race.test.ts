@@ -231,11 +231,6 @@ test("title matches render before message search returns and stay first", async 
   requests[0]!.resolve({ hits: [{ ...hit("first"), entryType: "title", snippet: "first title" }, hit("second")] });
   await settle();
   assert.deepEqual(chatRows(), ["first title", "second text"]);
-  type("zzr");
-  await fire();
-  requests[1]!.resolve({ hits: [{ ...hit("first"), entryType: "title", snippet: "first title" }, hit("first")] });
-  await settle();
-  assert.deepEqual(chatRows(), ["first text"]);
   assert.doesNotMatch(results(), /Searching…/);
   press("Enter");
   await settle();

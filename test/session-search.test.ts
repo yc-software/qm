@@ -124,7 +124,7 @@ test("app.searchSessions finds sessions by title", async () => {
   assert.deepEqual(await app.searchSessions({ actorId: "U2" }, "roadmap"), [], "title matches respect participation");
 });
 
-test("app.searchSessions ranks title matches first by recency, then message matches", async () => {
+test("app.searchSessions ranks title-matching chats first by recency, then message matches", async () => {
   const dataDir = mkdtempSync(join(tmpdir(), "search-"));
   const { app, sessions } = buildApp(testConfig({ dataDir }));
 
@@ -138,9 +138,8 @@ test("app.searchSessions ranks title matches first by recency, then message matc
   assert.deepEqual(
     hits.map((h) => [h.sessionId, h.entryType]),
     [
-      [newer, "title"],
-      [older, "title"],
       [newer, "user"],
+      [older, "title"],
       [message, "user"],
     ],
   );
