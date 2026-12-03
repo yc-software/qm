@@ -72,10 +72,10 @@ const skills = {
 } as unknown as SkillStore;
 
 export function buildOrchestrator(extra: Partial<OrchestratorDeps> = {}) {
-  const config = testConfigStore(ORG);
+  const config = extra.config ?? testConfigStore(ORG);
   const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
   const auditLog = createPostgresAuditLog(testDatabaseUrl());
-  const memory = createPostgresMemoryService(testDatabaseUrl());
+  const memory = extra.memory ?? createPostgresMemoryService(testDatabaseUrl());
   const deploy = createDeployService({
     ...singleProcessDeps(),
     deployStore: createDeployStore(testDeployBackings()),
@@ -84,7 +84,7 @@ export function buildOrchestrator(extra: Partial<OrchestratorDeps> = {}) {
     auditLog,
     acl,
   });
-  const sessions = createPostgresSessionStore(testDatabaseUrl());
+  const sessions = extra.sessions ?? createPostgresSessionStore(testDatabaseUrl());
   const files = createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore());
   const orchestrator = createOrchestrator({
     ...orchestratorTestDeps(),

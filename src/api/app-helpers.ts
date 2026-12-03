@@ -194,6 +194,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     const visible = opts.viewer ? await approvalsVisibleToViewer(session, opts.viewer, candidates) : candidates;
     return visible.map(({ key, record: r }) => ({
       requestId: key,
+      sessionId,
       command: r.command,
       reason: r.reason ?? "requires approval",
       ...(r.matched ? { matched: r.matched } : {}),
@@ -690,6 +691,10 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       return canReadScope(principalId, targetScope);
     }
 
+    function ownerReaches(principalId: string, owner: ScopeId): Promise<boolean> {
+      return (parseScopeId(owner).kind === "persona" ? canReadScope : canAccessCurrentScope)(principalId, owner);
+    }
+
     async function canUseWriteGrant(principalId: string, targetScope: ScopeId): Promise<boolean> {
       const { kind, ref } = parseScopeId(targetScope);
       const publicChannel = kind === "channel" && (await channelPrivacy(ref)) === false;
@@ -714,7 +719,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
         canRead = true;
       }
       if (canRead) return "read";
-      return (await canAccessCurrentScope(principalId, d.ownerScopeId)) ? "read" : null;
+      return (await ownerReaches(principalId, d.ownerScopeId)) ? "read" : null;
     }
 
     return {
@@ -724,6 +729,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       managesArtifactHome,
       canAccessCurrentScope,
       canUseWriteGrant,
+      ownerReaches,
       appPermission,
     };
   }
@@ -900,7 +906,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     if (await principalCanWriteScope(principalId, d.ownerScopeId)) return "write";
     const granted = await artifactGrantPermission(d.ownerScopeId, encodeRef(deployRef(d.id)), principalId);
     if (granted) return granted;
-    return (await principalCanAccessCurrentScope(principalId, d.ownerScopeId)) ? "read" : null;
+    return (await live.ownerReaches(principalId, d.ownerScopeId)) ? "read" : null;
   }
 
   async function principalCanReadApp(d: PublishedApp, principalId: string): Promise<boolean> {
@@ -1020,9 +1026,10 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     });
   }
 
-  async function syncLinkedProjectRosters(): Promise<void> {
+  async function syncLinkedProjectRosters(channelIds?: ReadonlySet<string>): Promise<void> {
     if (!deps.projects) return;
     for (const project of await deps.projects.listLinked().catch(() => [])) {
+      if (channelIds && (!project.slackChannel || !channelIds.has(project.slackChannel.channelId))) continue;
       await syncProjectChannelRoster(project, "directory-sync").catch((err) =>
         swallow(`projects: channel roster sync for ${project.id}`, err),
       );

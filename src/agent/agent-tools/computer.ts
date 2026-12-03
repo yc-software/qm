@@ -226,6 +226,11 @@ export function computerTools(kit: ToolKit) {
       ),
       backend: Type.Optional(Type.String({ description: "create: provider from list." })),
       name: Type.Optional(Type.String({ description: "create: display name." })),
+      persona: Type.Optional(
+        Type.Boolean({
+          description: "create: true: the worn persona owns it (needs write on it).",
+        }),
+      ),
       ...(memorySizedBackends.length
         ? {
             memory_gib: Type.Optional(
@@ -275,6 +280,7 @@ export function computerTools(kit: ToolKit) {
               sandboxId: params.sandbox_id,
               ...(memoryGib !== undefined ? { memoryGb: memoryGib } : {}),
               ...(image !== undefined ? { image } : {}),
+              ...(params.persona ? { persona: true } : {}),
             },
           );
           return recordResult(callId, { tool: "sandbox", action: params.action }, text(JSON.stringify(result)));
@@ -636,7 +642,7 @@ const operationFields: Record<string, Record<string, string[]>> = {
     status: ["sandbox_id"],
     restart: ["sandbox_id", "memory_gib"],
     list: [],
-    create: ["backend", "name", "memory_gib", "image"],
+    create: ["backend", "name", "memory_gib", "image", "persona"],
     set_default: ["sandbox_id"],
     retire: ["sandbox_id"],
   },

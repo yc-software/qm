@@ -1597,19 +1597,25 @@ export function createSessionMethods(
         : null;
     },
 
-    async moveArtifactHome(type, id, toScope, movedBy) {
+    async moveArtifactHome(tenant, type, id, toScope, movedBy) {
       if (type === "deploy") {
         await deps.deploy.transferAppOwner(id, toScope, { callerId: movedBy });
         return;
       }
-      if (type !== "skill") {
-        throw new Error(`moving a ${type}'s home isn't supported — share it instead (add a grant)`);
+      if (type === "cron") throw new Error("moving a cron's home isn't supported — share it instead (add a grant)");
+      if (type === "file" && parseScopeId(toScope).kind !== "persona")
+        throw new Error("a file's home can only move into a persona — share it instead (add a grant)");
+      if (type === "skill") await deps.skills.move(id, toScope);
+      else {
+        const file = await deps.files.get(id);
+        if (!file) throw new Error(`no Files record "${id}"`);
+        await deps.acl.rehome(tenant, id, file.ownerScopeId, toScope);
+        await deps.files.setOwnerScope(tenant, id, toScope);
       }
-      await deps.skills.move(id, toScope);
       h.recordAudit({
         at: Date.now(),
         principalId: movedBy,
-        action: "skill_move",
+        action: `${type}_move`,
         resource: id,
         scopeLabel: toScope,
       });

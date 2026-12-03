@@ -49,6 +49,7 @@ async function permissionsOf(ctx: ApiCtx, user: string): Promise<string[]> {
   const permissions = [...(admin?.permissions ?? [])];
   if (preview) permissions.push("loops", "inbox");
   if (notifications) permissions.push("notifications");
+  if (notifications && ctx.deps.apns) permissions.push("push");
   if (pinnedApps) permissions.push("pinned_apps");
   if (fireAndForget) permissions.push("fire_and_forget");
   return permissions;

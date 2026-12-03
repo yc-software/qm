@@ -1179,3 +1179,75 @@ test("a persona's owner gives it a cron from any conversation; it runs as the pe
   assert.deepEqual(listed, [true, true, true, true]);
   assert.equal(roleCalls, 1);
 });
+
+test("a persona's writers give it a webhook and a file; its readers get them and can add nothing", async () => {
+  const { built, control } = setup();
+  const people = ["U1", "U2", "U3", "U4"];
+  for (const who of people) await built.featureFlags.setEnabled("personas", personalScope(who), true, "admin");
+  const personaId = ((await built.app.personas!.create("U1", { name: "Ada" })) as { value: { id: string } }).value.id;
+  const home = scopeId("persona", personaId);
+  await built.app.personas!.setAccess("U1", personaId, [
+    { scopeId: personalScope("U1"), role: "owner" },
+    { scopeId: personalScope("U2"), role: "write" },
+    { scopeId: personalScope("U3"), role: "read" },
+  ]);
+  const person = (who: string) => claims(who, personalScope(who), { personAuthority: true });
+  const hook = { verification: { scheme: "token" as const, secret: "s3cret" }, persona: "Ada" };
+  const approved = async () => true;
+  const create = (who: string) =>
+    control.createWebhook({ ...hook, action: "triage" }, person(who), undefined, approved);
+  const made = await create("U1");
+  assert.ok(made.ok, JSON.stringify(made));
+  assert.equal(made.webhook.ownerScopeId, home);
+  assert.equal((await create("U3")).ok, false);
+  const bea = ((await built.app.personas!.create("U2", { name: "Bea" })) as { value: { id: string } }).value.id;
+  const cards: string[] = [];
+  const other = await control.createWebhook(
+    { ...hook, title: "Sums", action: "sum", persona: scopeId("persona", bea) },
+    person("U2"),
+    undefined,
+    async (card) => (cards.push(card.summary), true),
+  );
+  assert.ok(other.ok, JSON.stringify(other));
+  assert.deepEqual(cards, [`Register webhook "Sums" for persona:${bea}`]);
+  const roles = built.app.personas!.roles.bind(built.app.personas!);
+  let roleCalls = 0;
+  built.app.personas!.roles = (id) => (roleCalls++, roles(id));
+  const listed = async (who: string) => (await control.listWebhooks(person(who))).map((w) => w.id).sort();
+  assert.deepEqual(await listed("U2"), [made.webhook.id, other.webhook.id].sort());
+  assert.equal(roleCalls, 1);
+  assert.deepEqual(await listed("U3"), []);
+  assert.equal(roleCalls, 2);
+  assert.ok((await control.disableWebhook(made.webhook.id, person("U2"))).ok);
+
+  const { artifact: file } = await built.files.put({
+    id: "ada-notes",
+    ownerScopeId: personalScope("U1"),
+    createdBy: "U1",
+    name: "notes.txt",
+    path: "notes.txt",
+    mimetype: "text/plain",
+    direction: "in",
+    data: Buffer.from("hi"),
+  });
+  const share = (who: string, scope: ScopeId, move?: true) =>
+    control.shareArtifact({ type: "file", id: file.id, scope, ...(move ? { move } : {}) }, person(who));
+  assert.ok((await share("U1", personalScope("U4"))).ok);
+  assert.ok((await share("U1", home, true)).ok);
+  assert.equal((await built.files.get(file.id))?.ownerScopeId, home);
+  const sees = async (who: string) => {
+    const page = await built.app.listFilesForViewer(tenant, who);
+    return [page.owned, page.shared].map((files) => files.some((f) => f.id === file.id));
+  };
+  assert.deepEqual(await Promise.all(people.map(sees)), [
+    [true, false],
+    [true, false],
+    [true, false],
+    [false, true],
+  ]);
+  assert.equal((await share("U3", personalScope("U3"))).ok, false);
+
+  const tick = { owner: "U1", createdBy: "U1", ownerScopeId: home, schedule: { everyMs: 60_000 }, action: "fire" };
+  const loopCron = await built.app.createCron({ ...tick, loopId: "L1" });
+  assert.equal((await control.setCronEnabled(loopCron.id, false, person("U2"))).ok, false);
+});

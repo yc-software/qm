@@ -473,14 +473,14 @@ export function createMessagingMethods(
         revocations,
         partial,
       );
-      await h.syncLinkedProjectRosters();
+      if (applied) await h.syncLinkedProjectRosters(partial ? new Set(channels.map((c) => c.channelId)) : undefined);
       return applied;
     },
-    async upsertGroups(groupMembers, syncedAt, groupIds, groupRosterIds) {
-      return deps.directory.replaceGroups(groupMembers, syncedAt, groupIds, groupRosterIds);
+    async upsertGroups(groupMembers, syncedAt, groupIds, groupRosterIds, groupObservedIds) {
+      return deps.directory.replaceGroups(groupMembers, syncedAt, groupIds, groupRosterIds, groupObservedIds);
     },
-    registerGroupRoster(groupId, principalIds) {
-      return deps.directory.upsertGroup(groupId, principalIds, SLACK);
+    registerGroupRoster(groupId, principalIds, observedAt) {
+      return deps.directory.upsertGroup(groupId, principalIds, SLACK, observedAt);
     },
     async setDirectoryWorkspace(meta) {
       await deps.directory.setWorkspace(meta);
@@ -525,7 +525,7 @@ export function createMessagingMethods(
         (await identityMembers()).find((member) => personKey(member.principalId) === personKey(principalId)) ?? null
       );
     },
-    loopAdministration: (actor, loops) => loopAdministration(deps, actor, loops),
+    loopAdministration: (actor, loops, scopeManagers) => loopAdministration(deps, actor, loops, scopeManagers),
     cronAdministration: (tenant, actor, crons) => cronAdministration(deps, tenant, actor, crons),
     samePerson(a, b) {
       return samePersonInDirectory(deps.directory, a, b);

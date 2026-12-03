@@ -90,6 +90,7 @@
     "@slack/web-api": "^7.19.0",
     "@smithy/signature-v4": "^5.6.6",
     "@superserve/sdk": "^0.8.3",
+    "apns2": "14.0.0",
     "croner": "^10.0.1",
     "cronstrue": "3.29.0",
     "e2b": "^2.51.0",

@@ -1472,13 +1472,15 @@ export async function getApp(ctx: ApiCtx): Promise<void> {
   const viewer = capability ?? { actorId: principalId };
   const permission = stored ? await app.appGitPermissionFor(stored.id, viewer) : null;
   if (!stored || !permission) return sendJson(res, 404, { error: "not_found" });
-  const draft = permission === "write" ? (await app.appLiveEdit(stored.id))?.draft : null;
+  const manage = await app.canManageApp(stored.id, viewer, capability?.scopeId);
+  const draft = permission === "write" || manage ? (await app.appLiveEdit(stored.id))?.draft : null;
   const webUrl = app.appUrl(stored);
   const publishedApp = {
     ...appView(stored),
     permission,
+    manage,
     ...(webUrl ? { webUrl } : {}),
-    ...(permission === "write" ? { served: servedBy(stored, draft) } : {}),
+    ...(permission === "write" || manage ? { served: servedBy(stored, draft) } : {}),
     ...(draft
       ? {
           savedEdits: {

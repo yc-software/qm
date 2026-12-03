@@ -31,7 +31,7 @@ interface PinList {
 
 export const pinsState = {
   loaded: false,
-  limit: 2,
+  limit: 4,
   pins: [] as AppPinRow[],
   dropActive: false,
   error: "",

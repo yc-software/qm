@@ -7,6 +7,7 @@ import {
   isUserItem,
   type Item,
   type NewItem,
+  ROOM_SOURCES_FIELD,
   stepMessage,
 } from "../sessions/items.ts";
 import type { ItemKind } from "../sessions/items-schema.ts";
@@ -898,7 +899,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ? { turn: null }
           : await routedPersonaTurn(deps.personas, routed, input.personaId ?? thread.kept, actor.id, scopeId);
       const persona = personaTurn && typeof personaTurn === "object" ? personaTurn : null;
-      if (persona && !notebookOnly) resolution.readOnlyScopeIds.push(persona.scope);
+      if (persona && !notebookOnly) {
+        resolution.readOnlyScopeIds.push(persona.scope);
+        resolution.personaScopeId = persona.scope;
+      }
       const credentialScopes = persona ? [scopeId, persona.scope] : [scopeId];
       const scopeKeychainGrants = async () => {
         const rows = (
@@ -920,6 +924,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         external,
         actor,
         audience: conversation.audience,
+        sessionParticipantIds: input.sessionParticipantIds,
         acl: deps.acl,
         personAuthority: personAuthorityTurn,
         targetScope: scopeId,
@@ -933,6 +938,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         useMemory,
         ownScopeBotWork,
         notebookOnly,
+        personas: deps.personas,
         ...(persona && (actsAsScope(actor.id, persona.scope) || (persona.pinned && allInternal && !notebookOnly))
           ? { sharedNotebook: persona.scope }
           : {}),
@@ -942,6 +948,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         auditLog: deps.auditLog,
         directory: deps.directory,
         projects: deps.projects,
+        surfaceCache: deps.surfaceCache,
       });
       const { memoryScopeId, notebookScopeId, baseRecallScopes, memoryAccess } = context;
       resolution.grantedHandles = context.listFiles();
@@ -1239,7 +1246,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         );
 
       const contextWindow = deps.sessions.getContextWindow(session.id);
-      const snapshot = context.memorySnapshot();
+      const snapshot = context.memorySnapshot(session.id);
       void contextWindow.catch(() => undefined);
       const recallOutcomes: MemoryProviderOutcome[] = [];
       const loadedFacts = snapshot.then((view) => view.loaded);
@@ -1255,6 +1262,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             memberText,
             session.id,
             startedAt,
+            { history, message: input.text },
           ),
           context.recallCards(memberText, personAuthorityTurn, history, startedAt),
         ]);
@@ -1824,9 +1832,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           boundSandboxId,
           workdir,
           useSkill,
-          listSkills: (source) => visibleSkillsForTurn(source ? [source] : [scopeId, resolution.orgScopeId]),
+          listSkills: async (source) =>
+            visibleSkillsForTurn(
+              source ? [source] : [scopeId, resolution.orgScopeId, ...(await context.personaSkillScopes())],
+            ),
           writableScopeId: resolution.writableScopeId,
           readOnlyScopeIds: resolution.readOnlyScopeIds,
+          ...(resolution.personaScopeId ? { personaScopeId: resolution.personaScopeId } : {}),
           commandPolicy: () => commandPolicy,
           layerCommandRules: () => layerCommandRules,
           authorizeCommand,
@@ -2261,6 +2273,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const turnStart = Date.now();
         let dispatchTrace: DispatchTrace | undefined;
         const emittedEntries: Item[] = [];
+        const persistedRoomSources = new Set<ScopeId>();
+        if (isRetry && input.runId) {
+          for (const source of await deps.sessions.turnRoomSources(tenant, session.id, input.runId)) {
+            context.shownRoomSources.add(source);
+            persistedRoomSources.add(source);
+          }
+        }
         let turnRuntime: TurnRuntime | undefined;
         const syntheticPrompt = syntheticInput || partial || approvalReplay || !!releasedToolOutput;
         failureUserItem =
@@ -2422,7 +2441,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               if (rewrites && replacesReply(entry)) Object.assign(body, supersedeMarker(rewrites, emittedEntries));
               return { ...entry, body };
             };
-            const stored = ((): NewItem => {
+            const baseStored = ((): NewItem => {
               if (
                 isAgentReply(entry) ||
                 entry.kind === "Elicitation" ||
@@ -2463,6 +2482,18 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 ...((syntheticPrompt || continuation) && !steered ? { hidden: true } : {}),
               };
             })();
+            const carriesRoomSources =
+              baseStored.kind === "ToolResult" ||
+              (baseStored.kind === "UserMessage" && baseStored.body?.overheard !== true);
+            const freshRoomSources = carriesRoomSources
+              ? [...context.shownRoomSources].filter((source) => !persistedRoomSources.has(source))
+              : [];
+            let stored = baseStored;
+            if (freshRoomSources.length || (baseStored.body && ROOM_SOURCES_FIELD in baseStored.body)) {
+              const { [ROOM_SOURCES_FIELD]: _untrusted, ...body } = baseStored.body ?? {};
+              if (freshRoomSources.length) body[ROOM_SOURCES_FIELD] = freshRoomSources;
+              stored = { ...baseStored, body };
+            }
             const posted = spine.transcript ? postedWith(spine.transcript, stored).map(stamped) : [];
             const persisted = await tracePhase("step.persist", () =>
               withManagedRosterVersion(async () =>
@@ -2471,6 +2502,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                   : [await deps.sessions.append(writer, stored)],
               ),
             );
+            for (const source of freshRoomSources) persistedRoomSources.add(source);
             const appended = persisted[0]!;
             emittedEntries.push(...persisted);
             for (const post of persisted.slice(1)) if (isAgentReply(post) && post.text) publishPosted(post.text);
@@ -2831,6 +2863,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           scopeId,
           memoryScopeId: notebookScopeId,
           audienceScopeId,
+          shownRoomSources: context.shownRoomSources,
           memoryPolicy,
           pendingCaptures,
           onTurnEnd,

@@ -670,7 +670,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       options.placeholder ??
       (appEditSlug(ctx.chat.state.threadRef, appState.me?.user) ? "Describe a change…" : "Ask anything");
     if (inputBlocked) placeholder = runtimePending ? "Loading runtime…" : "Sending your decision…";
-    else if (docked.length) placeholder = approvalPlaceholder(docked.length);
+    else if (docked.length) placeholder = "Or say what to change";
     else if (agent.state.isStreaming) placeholder = "Queue a message for after this turn…";
     suggestedNext = inputBlocked || docked.length ? null : nextPromptFor(agent);
     if (suggestedNext) placeholder = suggestedNext;
@@ -1080,14 +1080,19 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const resolving = ctx.chat.state.resolvingApprovals;
     for (const a of approvals) settling.add(a.requestId);
     try {
-      for (const a of approvals) {
-        if (resolving.has(a.requestId)) continue;
+      let left = [...approvals];
+      for (let first = left.shift(); first; first = left.shift()) {
+        if (resolving.has(first.requestId)) continue;
+        const together = ctx.chat.decidedTogether;
+        const also = together(first) ? left.filter(together).map((a) => a.requestId) : [];
+        left = left.filter((a) => !also.includes(a.requestId));
         const submitted = resolve({
-          requestId: a.requestId,
+          requestId: first.requestId,
           approved,
           ...(approved ? { scope: "once" as const } : {}),
+          ...(also.length ? { also } : {}),
         });
-        settling.delete(a.requestId);
+        for (const id of [first.requestId, ...also]) settling.delete(id);
         await submitted;
       }
     } finally {
@@ -1129,12 +1134,6 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   function declinedByReply(approvals: PendingApproval[]): PendingApproval[] {
     return approvals.filter((a) => a.blocksInput !== false);
-  }
-
-  function approvalPlaceholder(count: number): string {
-    return count > 1
-      ? `${approveKey} to approve all ${count}, or say what to change`
-      : `${approveKey} to approve, or say what to change`;
   }
 
   function approveDocked(approvals: PendingApproval[]): void {

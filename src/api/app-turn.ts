@@ -324,7 +324,8 @@ export function createTurnMethods(
           deps.sessions.getByThread(threadRef),
           deps.runs.activeForThread(threadRef),
         ]);
-        if (!record?.call || !session || (decision.approved && (decision.scope ?? "once") !== "once")) return null;
+        if (!record?.call || !session || decision.also) return null;
+        if (decision.approved && (decision.scope ?? "once") !== "once") return null;
         if (record.sessionId !== session.id || (await approvalResumable(session, actorId, record)) !== "ok")
           return null;
         if (!live || live.status !== "running" || leaseLapsed(live, Date.now())) return null;
@@ -355,6 +356,17 @@ export function createTurnMethods(
         return settleSteeredTurn(live.id, signalId ? { id: signalId } : { dedupeKey }, threadRef, true);
       }
 
+      if (req.approval?.also) {
+        const { also: asked, ...decision } = req.approval;
+        const session = await deps.sessions.getByThread(req.conversation.threadRef);
+        const shown = session
+          ? await pendingApprovalForSession(session.id, { blockingOnly: false, viewer: actor.id })
+          : [];
+        const runnable = new Set(shown.filter((a) => a.executesOnApprove).map((a) => a.requestId));
+        runnable.delete(decision.requestId);
+        const also = [...new Set(asked)].filter((requestId) => runnable.has(requestId));
+        req = { ...req, approval: also.length ? { ...decision, also } : decision };
+      }
       const approvedRequest = req.approval ? (await deps.approvals?.get(req.approval.requestId))?.request : undefined;
       const sameApprovedMessage =
         approvedRequest?.text === req.text &&
@@ -465,7 +477,7 @@ export function createTurnMethods(
         ...(req.cronScriptTrial && origin.kind === "automation" ? { cronScriptTrial: true } : {}),
         ...(req.infrequentCron && origin.kind === "automation" ? { infrequentCron: true } : {}),
         ...(req.personaId &&
-        ((origin.kind === "automation" && req.surface === "cron") ||
+        ((origin.kind === "automation" && ["cron", "webhook", "loop"].includes(req.surface)) ||
           (req.surface === "slack" && req.surfaceOrigin?.author.account === personaSlackAccount(req.personaId)))
           ? { personaId: req.personaId }
           : {}),
