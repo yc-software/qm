@@ -366,7 +366,7 @@ function sendWhileWorkingRow(): TemplateResult {
 }
 
 function botRoutingRow(): TemplateResult | typeof nothing {
-  if (!can("bot_routing")) return nothing;
+  if (!can("bots")) return nothing;
   return choiceRow(
     "Suggest a bot as I type",
     `In a new chat, picks the bot your message is for and shows it next to Send. Click the bot to send to ${brandName()} instead.`,

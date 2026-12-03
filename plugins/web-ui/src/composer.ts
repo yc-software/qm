@@ -294,9 +294,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   });
 
   function canRouteToBot(): boolean {
-    return (
-      can("bot_routing") && botRouting() && isUnsentNewChat() && !ctx.chat.state.forkSession && isPlainPersonalChat()
-    );
+    return can("bots") && botRouting() && isUnsentNewChat() && !ctx.chat.state.forkSession && isPlainPersonalChat();
   }
 
   function fireArmed(): boolean {
@@ -700,7 +698,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     suggestedNext = inputBlocked || docked.length ? null : nextPromptFor(agent);
     if (suggestedNext) placeholder = suggestedNext;
     botRoute.consider(composerState.draft, canRouteToBot());
-    let composerNotice: TemplateResult | typeof nothing = botRoute.notice();
+    let composerNotice: TemplateResult | typeof nothing = nothing;
     if (composerState.processingFiles) {
       composerNotice = html`<div class="composer-note">Preparing files...</div>`;
     } else if (!approvalPauses.length && runtimePending) {
@@ -787,7 +785,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
           </div>
           <div class="composer-right">${sendControls(agent)}</div>
         </div>
-        ${composerNotice}
+        ${composerNotice} ${botRoute.notice()}
       </form>
       ${pasteViewDialog(agent)}
     `;

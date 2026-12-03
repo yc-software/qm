@@ -99,9 +99,9 @@ export function createBotRoute(redraw: () => void): BotRoute {
     },
     notice() {
       if (switchedOff)
-        return html`<div class="composer-note">Bot suggestions are off. Turn them back on in Settings.</div>`;
+        return html`<div class="route-note">Bot suggestions are off. Turn them back on in Settings.</div>`;
       if (declined === null) return nothing;
-      return html`<div class="composer-note route-note">
+      return html`<div class="route-note">
         <span>Not sending to ${declined}.</span>
         <button class="link-button" type="button" @mousedown=${keepFocus} @click=${switchOff}>
           Stop suggesting bots

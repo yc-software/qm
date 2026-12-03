@@ -959,10 +959,10 @@ test("a brief suggests a name, description and emoji, and anything the model get
   }
 });
 
-test("a draft is routed only to a bot its sender can use, and only with bot routing on", async () => {
+test("a draft is routed only to a bot its sender can use, and only with Bots on", async () => {
   let pick: string | null = "b1";
   const listings: string[] = [];
-  const { built, personas, enable } = setup({
+  const { personas, enable } = setup({
     agent: {
       ...createMockAgent(),
       oneShot: async (_system: string, prompt: string) => {
@@ -971,6 +971,7 @@ test("a draft is routed only to a bot its sender can use, and only with bot rout
       },
     },
   });
+  assert.equal(await personas.route(testTenant, ALICE, "book me a flight").then((r) => r.status), "disabled");
   await enable(ALICE);
   await enable(BOB);
   const icon = { kind: "emoji", value: "🧭" };
@@ -980,8 +981,6 @@ test("a draft is routed only to a bot its sender can use, and only with bot rout
     const result = await personas.route(testTenant, ALICE, draft);
     return result.status === "ok" ? result.value.personaId : result.status;
   };
-  assert.equal(await route("book me a flight"), "disabled");
-  await built.featureFlags.setEnabled("bot_routing", scopeId("personal", ALICE), true, "admin");
   assert.equal(await route("book me a flight"), atlas.id);
   assert.equal(listings.length, 1);
   assert.ok(listings[0]!.includes("Atlas: Books travel") && listings[0]!.includes("book me a flight"));

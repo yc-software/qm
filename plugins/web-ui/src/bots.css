@@ -1299,9 +1299,15 @@ textarea.bot-inline-instructions:focus {
   transform: none;
 }
 .route-note {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: var(--composer-pad-inline);
   display: flex;
   align-items: baseline;
   gap: 6px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  white-space: nowrap;
 }
 .route-note .link-button {
   font-size: inherit;

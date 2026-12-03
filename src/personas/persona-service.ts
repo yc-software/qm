@@ -262,9 +262,7 @@ export function createPersonaService(deps: {
       };
     },
     async route(tenant, principalId, draft) {
-      const personal = scopeId("personal", principalId);
-      if (!(await enabledFor(principalId)) || !(await deps.flags.enabled("bot_routing", personal)))
-        return { status: "disabled" };
+      if (!(await enabledFor(principalId))) return { status: "disabled" };
       if (typeof draft !== "string" || !draft.trim()) return { status: "invalid", message: "draft required" };
       const bots = await store.summariesFor(tenant, await granteeScopes(principalId, undefined, tenant));
       return { status: "ok", value: { personaId: await routePersona(deps.routeModel, draft, bots) } };
