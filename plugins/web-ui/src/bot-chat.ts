@@ -14,12 +14,17 @@ async function startPersonaChat(personaId: string): Promise<CoreSession> {
     method: "POST",
     body: JSON.stringify({ scopeId }),
   });
+  await wearPersona(session, personaId);
+  return { ...session, personaId };
+}
+
+export async function wearPersona(session: Pick<CoreSession, "id" | "threadRef">, personaId: string | null) {
   const { persona } = await api<{ persona: { sessionModelId?: string } | null }>(
     `/api/sessions/${encodeURIComponent(session.id)}/persona`,
     { method: "PUT", body: JSON.stringify({ personaId }) },
   );
   if (persona?.sessionModelId) rememberThreadPick(session.threadRef, persona.sessionModelId);
-  return { ...session, personaId };
+  return persona;
 }
 
 export async function openPersonaChat(personaId: string, draft = ""): Promise<CoreSession> {

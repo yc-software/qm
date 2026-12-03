@@ -206,6 +206,18 @@
 .bot-row:focus-within {
   background: color-mix(in srgb, var(--foreground) 2.5%, var(--background));
 }
+.bot-row.session-drop-over,
+.bot-detail.session-drop-over .bot-feed :is(.list-rows, .bot-chat-empty) {
+  background: color-mix(
+    in srgb,
+    hsl(var(--bot-hue, 220) calc(70% * var(--bot-sat, 1)) 55%) 14%,
+    color-mix(in srgb, var(--foreground) 7%, var(--background))
+  );
+}
+.bot-detail.session-drop-over .bot-feed :is(.list-rows, .bot-chat-empty) {
+  border-radius: var(--radius-md);
+  transition: background-color 0.12s ease;
+}
 .bot-row[data-state="working"]::after {
   content: "";
   position: absolute;
@@ -601,7 +613,7 @@ button.bot-head-description:focus-visible svg {
   background: var(--bot-state-color, var(--working-dot, #2f81f7));
 }
 .bot-chat-empty {
-  padding: 6px 12px 0;
+  padding: 6px 12px;
   color: var(--muted-foreground);
   font-size: var(--font-13);
   line-height: 1.45;
