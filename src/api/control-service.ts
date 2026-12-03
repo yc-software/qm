@@ -691,7 +691,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
           before,
           ...(req.schedule !== undefined ? { schedule: withDefaultTimezone(req.schedule, capability) } : {}),
         };
-        void notifyEdit({ ...cron, owner: before.owner }, capability, changeSummary, detail);
+        await notifyEdit({ ...cron, owner: before.owner }, capability, changeSummary, detail);
         return { ok: true, cron };
       } catch (e) {
         return { ok: false, code: "cron_update_failed", message: errMessage(e) };

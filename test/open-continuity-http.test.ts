@@ -12,7 +12,6 @@ import { testConfig } from "./support/test-config.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { personalScope } from "../src/types.ts";
-import { settle } from "./support/settle.ts";
 
 mock.module("./support/mock-agent.ts", {
   namedExports: {
@@ -198,7 +197,6 @@ test("HTTP Open continuity: only the owner or a write grantee edits; grantee edi
   const edit = await b.request("PATCH", `/v1/crons/${id}`, member, { title: "Member edited proof" });
   assert.equal(edit.status, 200, JSON.stringify(edit.body));
   assert.equal((await b.crons.get(id))?.owner, "alice");
-  await settle(async () => (await b.deliveries.pending("principal")).length > 0);
   const notices = await b.deliveries.pending("principal");
   assert.equal(notices.length, 1);
   assert.equal(notices[0]!.destination.target, "alice");
