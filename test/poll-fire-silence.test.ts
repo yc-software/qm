@@ -92,33 +92,3 @@ test("poll fire: a genuine report is still delivered exactly once, buffered to t
     await built.runtime.stop();
   }
 });
-
-test("interactive mention: the first-block ack still posts immediately (unchanged)", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
-    await built.app.turn({
-      surface: "slack",
-      actor: { externalId: "U1" },
-      conversation: {
-        kind: "channel",
-        threadRef: "ch:C-live:900.1",
-        channelRef: "C-live",
-        audience: [{ externalId: "U1" }],
-      },
-      deliveryTarget: "slack:C-live:900.1",
-      text: "!preamble On it — checking.",
-      origin: { kind: "human" },
-      async: true,
-    });
-    const deadline = Date.now() + 5_000;
-    let ack: any;
-    while (Date.now() < deadline && !ack) {
-      ack = (await slackDeliveries(built.deliveries)).find((d) => d.text === "On it — checking.");
-      if (!ack) await sleep(50);
-    }
-    assert.ok(ack, "a person is waiting: the ack still posts mid-turn");
-  } finally {
-    await built.runtime.stop();
-  }
-});

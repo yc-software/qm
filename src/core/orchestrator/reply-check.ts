@@ -10,7 +10,7 @@ import { errMessage, reportFailure, swallowAs } from "../../util/errors.ts";
 import type { materializeInbound } from "../attachments.ts";
 import { spokenByPerson } from "../turn-origin.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
-import { stripAckPrefix, type TurnPostKeys } from "./turn-helpers.ts";
+import type { TurnPostKeys } from "./turn-helpers.ts";
 
 export interface InterimReplyContext {
   surfaceName: string;
@@ -21,7 +21,6 @@ export interface InterimReplyContext {
   deliveries: DeliveryStore;
   postKeys: TurnPostKeys;
   provenance: (key: string) => DeliveryProvenance;
-  ackText: () => string | undefined;
   postedSoFar: () => number;
 }
 
@@ -30,7 +29,7 @@ export function interimReplyDelivery(ctx: InterimReplyContext): (text: string) =
     if (ctx.surfaceName === "web") return true;
     if (ctx.strictReadOnly || !ctx.destination) return false;
     if (ctx.spineTurn && (!ctx.addressed || ctx.postedSoFar() > 0)) return false;
-    const interim = stripAckPrefix(text, ctx.ackText()).trim();
+    const interim = text.trim();
     if (!interim) return false;
     const key = `${ctx.postKeys.key(ctx.destination, 0)}:interim`;
     await reachEnqueue({
@@ -64,7 +63,6 @@ interface AddressedReplyTurn<R extends AgentTurnResult> {
   sessionTurn: boolean;
   surfaceToolDeps: ReturnType<typeof createSurfaceToolDeps>;
   spine: SpineState;
-  ackText: () => string | undefined;
   defaultDestination: Destination | undefined;
   postKeys: TurnPostKeys;
   postProvenance: (key: string) => DeliveryProvenance;
@@ -93,7 +91,6 @@ export async function deliverAddressedReply<R extends AgentTurnResult>(
     sessionTurn,
     surfaceToolDeps,
     spine,
-    ackText,
     defaultDestination,
     postKeys,
     postProvenance,
@@ -118,7 +115,7 @@ export async function deliverAddressedReply<R extends AgentTurnResult>(
     !result.silent &&
     !result.stopped
   ) {
-    const primaryReply = stripAckPrefix(result.reply ?? "", ackText()).trim();
+    const primaryReply = (result.reply ?? "").trim();
     if (input.addressed && primaryReply && defaultDestination) {
       try {
         await enqueueDirectReply({
@@ -149,7 +146,7 @@ export async function deliverAddressedReply<R extends AgentTurnResult>(
         { history: nudgeHistory },
       );
       if (input.addressed && spine.surfaceOutboundCount === 0 && !result.silent && !result.stopped) {
-        const fallback = stripAckPrefix(result.reply ?? "", ackText()).trim();
+        const fallback = (result.reply ?? "").trim();
         if (fallback && defaultDestination) {
           try {
             await enqueueDirectReply({

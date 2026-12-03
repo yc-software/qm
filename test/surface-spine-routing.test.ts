@@ -415,36 +415,6 @@ test("the nudge continuation is rebuilt from history containing the first sub-tu
   }
 });
 
-test("addressed spine turn: the first text block posts immediately as the ack when real work follows", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
-    await built.app.turn(mention("!preamble On it — checking the deploy logs.", "C-ack", "720.1"));
-    const ack = await pollFor(built.deliveries, (d) => d.text === "On it — checking the deploy logs.");
-    assert.ok(ack, "the first block was harvested and enqueued while the tool ran");
-    assert.equal(ack.destination.target, "slack:C-ack:720.1", "the ack lands in the addressed conversation");
-    const posted = await pollFor(built.deliveries, (d) => d.text === "All clear — nothing broke.");
-    assert.ok(posted, "the trailing reply text is delivered (the ack alone did not satisfy the reply contract)");
-  } finally {
-    await built.runtime.stop();
-  }
-});
-
-test("first action is `post` (speaking deliberately) → the opening text is NOT harvested as an ack", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
-    await built.app.turn(mention("!speakpost the direct answer", "C-nopreharvest", "730.1"));
-    const posted = await pollFor(built.deliveries, (d) => d.text === "the direct answer");
-    assert.ok(posted, "the deliberate post went out");
-    await sleep(300);
-    const all = (await built.deliveries.pending("slack")) as any[];
-    assert.equal(all.length, 1, "exactly one delivery — the streamed opening text never posted");
-  } finally {
-    await built.runtime.stop();
-  }
-});
-
 test("addressed + finish_silently → no nudge (explicit decline is accepted)", async () => {
   const built = freshApp();
   built.runtime.start();
