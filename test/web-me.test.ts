@@ -198,6 +198,7 @@ test("the reworked welcome flag gives /me the permission and the seeds' page, an
   const body = await me(cookie);
   assert.deepEqual(body.permissions, ["welcome_rework"]);
   assert.deepEqual(body.welcome, { activities: [], apps: {}, page });
+  assert.deepEqual(body.suggestedActivities, activities);
   assert.equal((await send("  ")).status, 400);
   assert.equal((await send(" Discord ")).status, 201);
   const [saved] = (await built.auditLog.events(testTenant)).filter((e) => e.action === "chat_platform.requested");

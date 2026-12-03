@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  ideaSeeds,
   validEmoji,
   validIcon,
   WELCOME_APP_KINDS,
@@ -77,5 +78,5 @@ export async function starterActivities(
   org: ScopeId,
 ): Promise<{ welcome?: ActivitySeeds; activities: SuggestedActivity[] }> {
   const welcome = (await deps.config?.getActivitySeeds(org)) ?? undefined;
-  return welcome ? { welcome, activities: welcome.activities } : { activities: deps.fallback };
+  return { ...(welcome ? { welcome } : {}), activities: ideaSeeds(welcome)?.activities ?? deps.fallback };
 }

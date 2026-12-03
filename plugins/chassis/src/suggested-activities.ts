@@ -51,6 +51,10 @@ export interface ActivitySeeds {
   page?: WelcomePage;
 }
 
+export function ideaSeeds(seeds: ActivitySeeds | undefined): ActivitySeeds | undefined {
+  return seeds && (seeds.activities.length || !seeds.page) ? seeds : undefined;
+}
+
 export function validEmoji(value: string): boolean {
   return (
     value.length <= 32 &&

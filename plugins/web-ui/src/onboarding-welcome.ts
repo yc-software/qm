@@ -16,7 +16,6 @@ import { mountConnectionPicker, type ConnectionService } from "./connection-pick
 import { connectionActions, connectionCard, type ConnectionOutcome } from "./connection-card";
 import { suggestedActivities } from "./suggested-activities";
 import { welcomeActivities } from "./welcome-ideas";
-import { welcomeIdeas } from "./welcome-session";
 import { errMessage } from "../../chassis/src/errors.ts";
 
 interface ConnectedAccount {
@@ -25,7 +24,7 @@ interface ConnectedAccount {
   missingScopes?: string[];
 }
 import type { Me } from "./shell-state";
-import type { ActivitySeeds, WelcomeBot } from "../../chassis/src/suggested-activities.ts";
+import { ideaSeeds, type ActivitySeeds, type WelcomeBot } from "../../chassis/src/suggested-activities.ts";
 import "./onboarding-welcome.css";
 import "./onboarding-slack";
 import "./slack-account";
@@ -530,7 +529,7 @@ export class OnboardingWelcome extends LitElement {
   }
   private get seeded(): ActivitySeeds | undefined {
     if (this.setupOnly) return undefined;
-    return this.rework ? this.me?.welcome : welcomeIdeas(this.me);
+    return this.rework ? this.me?.welcome : ideaSeeds(this.me?.welcome);
   }
   private get company(): string {
     return this.me?.companyName?.trim() || "your company";
