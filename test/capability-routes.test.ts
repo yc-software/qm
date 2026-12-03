@@ -66,6 +66,7 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
       {
         actorId,
         scopeId: scopeId("channel", "C"),
+        audienceScopeId: scopeId("channel", "C"),
         destination: { type: THREAD.type, target: THREAD.target, audienceScopeId: THREAD.audienceScopeId },
         destinations: [THREAD, ROOT],
         defaultDestinationKey: THREAD.key,
@@ -86,6 +87,13 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
       }),
     );
     signOff = signOffs(built.sessions);
+    await built.directory.replace(
+      ["admin-alice", "U1", "U2", "U5", "U8"].map((principalId) => ({
+        principalId,
+        displayName: principalId,
+        type: "internal",
+      })),
+    );
     await built.directory.replaceChannels(
       [{ channelId: "C", name: "eng", isPrivate: false }],
       ["admin-alice", "U1", "U2", "U8"].map((principalId) => ({ channelId: "C", principalId })),
@@ -139,6 +147,8 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
       {
         actorId,
         scopeId: scopeId("channel", "C"),
+        audienceScopeId: scopeId("channel", "C"),
+        internalAudience: true,
         destination: { type: ROOT.type, target: ROOT.target, audienceScopeId: ROOT.audienceScopeId },
         destinations: [THREAD, ROOT],
         defaultDestinationKey: ROOT.key,

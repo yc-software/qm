@@ -75,11 +75,12 @@ async function fixture() {
   };
 }
 
-const capFor = (actorId: string) =>
+const capFor = (actorId: string, scope = scopeId("personal", actorId)) =>
   mintCapabilityToken(
     {
       actorId,
-      scopeId: scopeId("personal", actorId),
+      scopeId: scope,
+      audienceScopeId: scope,
       aud: CONTROL_PLANE_AUD,
       internalAudience: true,
       personAuthority: true,
@@ -149,6 +150,16 @@ test("principalGitPermission: a member of the channel the app was created in get
   try {
     assert.equal((await gitPerm(f.base, d.id, "U1")).permission, "write");
     assert.equal((await gitPerm(f.base, d.id, "U2")).permission, "write");
+    const headers = { "x-agent-capability": await capFor("U1", scopeId("channel", CH)) };
+    const mk = (id: string, type: "internal" | "guest" = "internal") => ({ principalId: id, displayName: id, type });
+    await f.directory.replace([mk("U1"), mk("U2")]);
+    assert.equal(((await (await fetch(`${f.base}/v1/apps`, { headers })).json()) as any).apps.length, 1);
+    await f.directory.replace([mk("U1"), mk("U2"), mk("G1", "guest")]);
+    const chRoster = ["U1", "U2", "G1"].map((principalId) => ({ channelId: CH, principalId }));
+    await f.directory.replaceChannels([{ channelId: CH, name: "built", isPrivate: true }], chRoster);
+    assert.deepEqual(((await (await fetch(`${f.base}/v1/apps`, { headers })).json()) as any).apps, []);
+    assert.equal((await fetch(`${f.base}/v1/apps/${d.id}/git-url`, { headers })).status, 403);
+    assert.equal((await fetch(`${f.base}/v1/apps/${d.id}/archive`, { method: "POST", headers })).status, 403);
   } finally {
     await f.close();
   }
@@ -350,6 +361,9 @@ test("canManage: the creator may still rename", async () => {
 test("a Slack bot's turn in the creation channel gets neither git write nor manage authority over a person's app", async () => {
   const { f, d } = await setup();
   try {
+    await f.directory.replace(
+      ["U1", "U2", "release-bot"].map((principalId) => ({ principalId, displayName: principalId, type: "internal" })),
+    );
     await f.directory.replaceChannels(
       [{ channelId: CH, name: "built", isPrivate: true }],
       ["U1", "U2", "release-bot"].map((principalId) => ({ channelId: CH, principalId })),
@@ -360,6 +374,7 @@ test("a Slack bot's turn in the creation channel gets neither git write nor mana
         {
           actorId: "release-bot",
           scopeId: scopeId("channel", CH),
+          audienceScopeId: scopeId("channel", CH),
           aud: CONTROL_PLANE_AUD,
           internalAudience: true,
           personAuthority: true,

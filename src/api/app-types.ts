@@ -414,9 +414,10 @@ export interface App {
   ): Promise<{ hits: ResourceSearchHit[]; failed: string[]; limited: string[] }>;
   searchConversations: CoreSearch["search"];
   searchSessions(
-    viewer: Pick<CapabilityClaims, "actorId" | "botActor">,
+    viewer: SessionViewer,
     query: string,
     limit?: number,
+    capability?: CapabilityClaims,
   ): Promise<SessionSearchHit[]>;
   search: CoreSearch["search"];
   sessionBackground(sessionId: string, viewer: string): Promise<SessionBackgroundView | null>;
@@ -508,6 +509,7 @@ export interface App {
   isCurrentSharedScopeMember(principalId: string, scope: ScopeId): Promise<boolean>;
   isOpenScopeMember(principalId: string, scope: ScopeId): Promise<boolean>;
   membershipControlsScope(scope: ScopeId): Promise<boolean>;
+  roomAudience(capability: CapabilityClaims): Promise<{ internalRoom: boolean; members: Principal[] }>;
   authorizesCapabilityScope(claims: ScopeAuthorizationClaims): Promise<boolean>;
   authorizesAudienceScope(capability: CapabilityClaims, roomScope: ScopeId): Promise<boolean>;
   fileForViewer(
@@ -684,16 +686,13 @@ export interface App {
   redeploy(id: string, input: RedeployInput): Promise<PublishedApp>;
   listApps(): Promise<PublishedApp[]>;
   getApp(idOrName: string): Promise<PublishedApp | null>;
-  listAppsForViewer(tenant: Tenant, viewer: Pick<CapabilityClaims, "actorId" | "botActor">): Promise<ViewerApp[]>;
+  listAppsForViewer(tenant: Tenant, viewer: SessionViewer): Promise<ViewerApp[]>;
   effectiveAppPermission(d: PublishedApp, principalId: string): Promise<Permission | null>;
-  appGitPermissionFor(
-    idOrName: string,
-    viewer: Pick<CapabilityClaims, "actorId" | "botActor">,
-  ): Promise<"read" | "write" | null>;
+  appGitPermissionFor(idOrName: string, viewer: SessionViewer): Promise<"read" | "write" | null>;
   appGitPermissionsFor(
     tenant: Tenant,
     publishedApps: readonly PublishedApp[],
-    viewer: Pick<CapabilityClaims, "actorId" | "botActor">,
+    viewer: SessionViewer,
   ): Promise<Array<"read" | "write" | null>>;
   listSkills(): Promise<Skill[]>;
   getSkill(id: string): Promise<Skill | null>;
@@ -797,7 +796,7 @@ export interface App {
   ): Promise<T>;
   appGitUrlFor(
     idOrName: string,
-    caller: Pick<CapabilityClaims, "actorId" | "botActor">,
+    caller: SessionViewer,
     opts: { secret: string; baseUrl: string; ttlMs?: number },
   ): Promise<AppGitUrl | null>;
   authorizesAppGitAccess(id: string, principalId: string, permission: "read" | "write"): Promise<boolean>;

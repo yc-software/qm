@@ -37,7 +37,13 @@ function signed(method: string, path: string, body = ""): Record<string, string>
 }
 
 function claims(actorId: string): CapabilityClaims {
-  return { actorId, scopeId: personalScope(actorId), exp: Date.now() + 60_000 };
+  return {
+    actorId,
+    scopeId: personalScope(actorId),
+    audienceScopeId: personalScope(actorId),
+    internalAudience: true,
+    exp: Date.now() + 60_000,
+  };
 }
 
 async function token(actorId: string, scopeId: CapabilityClaims["scopeId"], scopeVersion?: string): Promise<string> {

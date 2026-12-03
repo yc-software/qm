@@ -3,7 +3,7 @@ import { isObj } from "./shared.ts";
 import { withActor, type ApiCtx, type Route } from "./route.ts";
 import { PROJECT_ICON_HINT, validProjectIcon, type ProjectIcon } from "../../projects/project-store.ts";
 
-function capabilityPrincipal(ctx: ApiCtx, requested: string): string | null {
+async function capabilityPrincipal(ctx: ApiCtx, requested: string, listOnly = false): Promise<string | null> {
   if (!ctx.capability) return requested;
   if (ctx.capability.botActor === true) {
     sendJson(ctx.res, 403, { error: "forbidden", message: "bot work can't use project tools" });
@@ -13,21 +13,26 @@ function capabilityPrincipal(ctx: ApiCtx, requested: string): string | null {
     sendJson(ctx.res, 404, { error: "not_found" });
     return null;
   }
+  if (!listOnly && !(await ctx.app.roomAudience(ctx.capability)).internalRoom) {
+    sendJson(ctx.res, 403, { error: "forbidden", message: "project management requires an all-internal conversation" });
+    return null;
+  }
   return ctx.capability.actorId;
 }
 
 async function listProjects(ctx: ApiCtx): Promise<void> {
   const requested = (ctx.url.searchParams.get("principalId") ?? "").trim();
-  const principalId = capabilityPrincipal(ctx, requested);
+  const principalId = await capabilityPrincipal(ctx, requested, true);
   if (principalId === null) return;
   if (!principalId) return sendJson(ctx.res, 400, { error: "bad_request", message: "principalId required" });
-  return sendJson(ctx.res, 200, { projects: await ctx.app.listProjects(principalId) });
+  const internal = !ctx.capability || (await ctx.app.roomAudience(ctx.capability)).internalRoom;
+  return sendJson(ctx.res, 200, { projects: internal ? await ctx.app.listProjects(principalId) : [] });
 }
 
 async function createProject(ctx: ApiCtx): Promise<void> {
   const body = isObj(ctx.body) ? ctx.body : {};
   const requested = typeof body.principalId === "string" ? body.principalId.trim() : "";
-  const principalId = capabilityPrincipal(ctx, requested);
+  const principalId = await capabilityPrincipal(ctx, requested);
   if (principalId === null) return;
   const name = typeof body.name === "string" ? body.name.trim() : "";
   if (!principalId || !name)
@@ -64,7 +69,7 @@ function mutationResponse(ctx: ApiCtx, result: Awaited<ReturnType<ApiCtx["app"][
 async function addProjectMember(ctx: ApiCtx): Promise<void> {
   const body = isObj(ctx.body) ? ctx.body : {};
   const requested = typeof body.principalId === "string" ? body.principalId.trim() : "";
-  const principalId = capabilityPrincipal(ctx, requested);
+  const principalId = await capabilityPrincipal(ctx, requested);
   if (principalId === null) return;
   const memberId = typeof body.memberId === "string" ? body.memberId.trim() : "";
   if (!principalId || !memberId)
@@ -75,7 +80,7 @@ async function addProjectMember(ctx: ApiCtx): Promise<void> {
 async function renameProject(ctx: ApiCtx): Promise<void> {
   const body = isObj(ctx.body) ? ctx.body : {};
   const requested = typeof body.principalId === "string" ? body.principalId.trim() : "";
-  const principalId = capabilityPrincipal(ctx, requested);
+  const principalId = await capabilityPrincipal(ctx, requested);
   if (principalId === null) return;
   const name = typeof body.name === "string" ? body.name.trim() : "";
   const hasIcon = Object.hasOwn(body, "icon");
@@ -95,7 +100,7 @@ async function renameProject(ctx: ApiCtx): Promise<void> {
 async function removeProjectMember(ctx: ApiCtx): Promise<void> {
   const body = isObj(ctx.body) ? ctx.body : {};
   const requested = typeof body.principalId === "string" ? body.principalId.trim() : "";
-  const principalId = capabilityPrincipal(ctx, requested);
+  const principalId = await capabilityPrincipal(ctx, requested);
   if (principalId === null) return;
   const memberId = ctx.params.memberId?.trim() ?? "";
   if (!principalId || !memberId)
@@ -106,7 +111,7 @@ async function removeProjectMember(ctx: ApiCtx): Promise<void> {
 async function setProjectSlackChannel(ctx: ApiCtx): Promise<void> {
   const body = isObj(ctx.body) ? ctx.body : {};
   const requested = typeof body.principalId === "string" ? body.principalId.trim() : "";
-  const principalId = capabilityPrincipal(ctx, requested);
+  const principalId = await capabilityPrincipal(ctx, requested);
   if (principalId === null) return;
   const channel = typeof body.channel === "string" ? body.channel.trim() : "";
   if (!principalId || !channel)
@@ -117,7 +122,7 @@ async function setProjectSlackChannel(ctx: ApiCtx): Promise<void> {
 async function clearProjectSlackChannel(ctx: ApiCtx): Promise<void> {
   const body = isObj(ctx.body) ? ctx.body : {};
   const requested = typeof body.principalId === "string" ? body.principalId.trim() : "";
-  const principalId = capabilityPrincipal(ctx, requested);
+  const principalId = await capabilityPrincipal(ctx, requested);
   if (principalId === null) return;
   if (!principalId) return sendJson(ctx.res, 400, { error: "bad_request", message: "principalId required" });
   return mutationResponse(ctx, await ctx.app.setProjectSlackChannel(ctx.params.id!, principalId, null));

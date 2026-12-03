@@ -16,8 +16,8 @@ function conversationBackend(app: App, publicWebUrl: string | undefined): Search
   return createIntersectionBackend({
     name: "conversations",
     key: (hit) => hit.id,
-    searchForPrincipal: async (principal, { query, limit, botActor }) =>
-      (await app.searchSessions({ actorId: principal.id, botActor }, query, limit)).map((hit) => {
+    searchForPrincipal: async (principal, { query, limit, botActor, capability }) =>
+      (await app.searchSessions({ actorId: principal.id, botActor }, query, limit, capability)).map((hit) => {
         const url = conversationWebUrl(publicWebUrl, hit.sessionId);
         return {
           id: `${hit.sessionId}:${hit.seq}`,
@@ -73,23 +73,32 @@ function fileBackend(deps: AppDeps, app: App, helpers: AppHelpers): SearchBacken
       const files = first.filter((file) => common.every((ids) => ids.has(file.id)));
       const terms = searchTerms(request.query);
       const hits: BackendSearchHit[] = [];
+      const viewer = request.capability?.actorId ?? request.principals[0]!.id;
+      const open = app.fileOpenerForViewer(
+        tenant,
+        viewer,
+        request.ownScopeBotWork === true,
+        request.capability,
+        files.map((f) => f.id),
+      );
       for (const file of files) {
         let text = file.name;
         if (searchableFile(file.mimetype, file.name)) {
-          const opened = await app.openFileForViewer(
-            tenant,
-            file.id,
-            request.principals[0]!.id,
-            request.ownScopeBotWork === true,
+          const opened = await open(file.id);
+          if (!opened) continue;
+          const collected = await collectBytes(opened.stream, { maxBytes: 512 * 1024 }).catch(
+            swallowAs("app search: read file contents", null),
           );
-          if (opened) {
-            const collected = await collectBytes(opened.stream, { maxBytes: 512 * 1024 }).catch(
-              swallowAs("app search: read file contents", null),
-            );
-            if (collected) text += `\n${collected.data.toString("utf8")}`;
-          }
+          if (collected) text += `\n${collected.data.toString("utf8")}`;
+          if (!matchesSearchTerms(text, terms)) continue;
+        } else {
+          if (!matchesSearchTerms(text, terms)) continue;
+          if (
+            request.capability &&
+            !(await app.fileForViewer(tenant, file.id, viewer, request.ownScopeBotWork === true, request.capability))
+          )
+            continue;
         }
-        if (!matchesSearchTerms(text, terms)) continue;
         hits.push({
           id: file.id,
           type: "file",

@@ -9,7 +9,7 @@ import { appShareScope } from "../deploy/email-access.ts";
 import { DeployAccessError } from "../deploy/deploy-service.ts";
 import { workingSessionThreadRefs } from "../sessions/session-syscalls.ts";
 import { sessionVisibleTo } from "../sessions/session-rows.ts";
-import type { ParticipantPageQuery, ToolStep } from "../sessions/session-store.ts";
+import type { ParticipantPageQuery, SessionSearchRoom, ToolStep } from "../sessions/session-store.ts";
 import type { Grant, PendingApprovalRecord, ScopeId, Session } from "../types.ts";
 import type { ByteRange } from "../files/durable-byte-store.ts";
 import { isUserItem, type Item, messageTs, proseText } from "../sessions/items.ts";
@@ -115,6 +115,7 @@ export function createSessionMethods(
   | "isCurrentSharedScopeMember"
   | "currentScopeMembers"
   | "membershipControlsScope"
+  | "roomAudience"
   | "authorizesCapabilityScope"
   | "authorizesAudienceScope"
   | "updateSession"
@@ -189,7 +190,7 @@ export function createSessionMethods(
       grants?: (art: FileArtifact) => Promise<Grant[]>;
     },
   ) => {
-    const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(capability, principalId);
+    const { inOwnPrivate, roomScope } = selfReadAudience(capability, principalId);
     if (!inOwnPrivate) {
       if (!roomScope) return null;
       const ok = await (cached?.roomAuthorized
@@ -206,9 +207,7 @@ export function createSessionMethods(
         : await deps.acl.grantsFor(tenant, art.ownerScopeId, art.id));
     if (!inOwnPrivate) {
       if (art.ownerScopeId === roomScope) return art;
-      const resolved = await (cached?.roomAudience
-        ? cached.roomAudience()
-        : roomAudience(capability!, roomScope!, internalRoom, ownScopeBotWork));
+      const resolved = await (cached?.roomAudience ? cached.roomAudience() : roomAudience(capability!));
       if (resolved.internalRoom && art.ownerScopeId === scopeId("org", orgIdOf())) return art;
       return grantsReachRoom(
         art.ownerScopeId,
@@ -336,8 +335,9 @@ export function createSessionMethods(
     query: string,
     capped: number,
     botActor: boolean | undefined,
+    room?: SessionSearchRoom,
   ): Promise<SessionSearchHit[]> => {
-    const matches = await deps.sessions.searchSessionTitles(principalId, query, capped, botActor);
+    const matches = await deps.sessions.searchSessionTitles(principalId, query, capped, botActor, room);
     if (!matches.length) return [];
     const allowed = await managedProjectMemberships(
       matches.map((s) => s.scopeId),
@@ -700,7 +700,7 @@ export function createSessionMethods(
     },
 
     fileOpenerForViewer(tenant, principalId, ownScopeBotWork, capability, preloadIds) {
-      const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(capability, principalId);
+      const { inOwnPrivate, roomScope } = selfReadAudience(capability, principalId);
       const orgScope = scopeId("org", orgIdOf());
       const batchSet = new Set(preloadIds);
       const batchIds = [...batchSet];
@@ -708,8 +708,7 @@ export function createSessionMethods(
       let resolvedRoomAudience: Promise<{ internalRoom: boolean; audienceSets: Set<ScopeId>[] }> | undefined;
       let myScopes: Promise<ScopeId[]> | undefined;
       let preloaded: Promise<{ artifacts: Map<string, FileArtifact>; grants: Map<string, Grant[]> }> | undefined;
-      const getRoomAudience = () =>
-        (resolvedRoomAudience ??= roomAudience(capability!, roomScope!, internalRoom, ownScopeBotWork));
+      const getRoomAudience = () => (resolvedRoomAudience ??= roomAudience(capability!));
       const grantKey = (ownerScopeId: ScopeId, ref: string) => `${ownerScopeId}\n${ref}`;
       const loadBatch = () =>
         (preloaded ??= (async () => {
@@ -850,12 +849,25 @@ export function createSessionMethods(
       return decorated ?? null;
     },
 
-    async searchSessions(viewer, query, limit = SEARCH_HIT_LIMIT): Promise<SessionSearchHit[]> {
+    async searchSessions(viewer, query, limit = SEARCH_HIT_LIMIT, capability): Promise<SessionSearchHit[]> {
       const principalId = viewer.actorId;
+      const scopeViewer = capability ?? viewer;
+      const audience = await sessionAudienceFor(scopeViewer);
+      if (!audience) return [];
+      let room: SessionSearchRoom | undefined;
+      if (audience.roomScope) {
+        const { kind, ref } = parseScopeId(audience.roomScope);
+        const shared = kind === "group" && projectIdFromGroupRef(ref) !== null ? "all" : "surface";
+        room = {
+          scopeId: audience.roomScope,
+          sessionId: "scopeId" in scopeViewer ? scopeViewer.sessionId : undefined,
+          otherSessions: audience.onlySessionId ? "none" : shared,
+        };
+      }
       const capped = Math.max(1, Math.min(Math.floor(limit), 100));
       const [hits, titleHits] = await Promise.all([
-        deps.sessions.searchEntries(principalId, query, capped, viewer.botActor),
-        titleSearchHits(principalId, query, capped, viewer.botActor),
+        deps.sessions.searchEntries(principalId, query, capped, viewer.botActor, room),
+        titleSearchHits(principalId, query, capped, viewer.botActor, room),
       ]);
       if (!hits.length) return titleHits;
       const allowed = await managedProjectMemberships(
@@ -1202,6 +1214,7 @@ export function createSessionMethods(
       });
     },
 
+    roomAudience,
     membershipControlsScope(scope) {
       return membershipControlsScope(scope);
     },

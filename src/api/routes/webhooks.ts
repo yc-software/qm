@@ -169,12 +169,10 @@ function inboundUrl(publicBase: string | undefined, id: string): string {
 }
 
 async function listWebhooks(ctx: ApiCtx): Promise<void> {
-  const { res, app, deps, capability, actor, url } = ctx;
-  const all = await app.listWebhooks();
+  const { res, deps, capability, actor, url } = ctx;
   const viewer = capability?.actorId ?? actor?.p ?? url.searchParams.get("viewer");
   if (!viewer) return sendJson(res, 400, { error: "bad_request", message: "viewer required" });
-  const allowed = await app.loopAdministration(capability ?? { actorId: viewer }, all, true);
-  const visible = all.filter((_webhook, index) => allowed[index]);
+  const visible = await deps.control.listWebhooks(capability ?? { actorId: viewer });
   return sendJson(res, 200, {
     webhooks: visible.map((webhook) => ({ ...redactWebhook(webhook), url: inboundUrl(deps.publicUrl, webhook.id) })),
   });
@@ -182,6 +180,8 @@ async function listWebhooks(ctx: ApiCtx): Promise<void> {
 
 async function listWebhookEvents(ctx: ApiCtx): Promise<void> {
   const { res, app, params, capability, actor, url } = ctx;
+  if (capability && !(await app.roomAudience(capability)).internalRoom)
+    return sendJson(res, 404, { error: "not_found" });
   const webhook = await app.getWebhook(params.id!);
   const viewer = capability?.actorId ?? actor?.p ?? url.searchParams.get("viewer");
   if (!viewer || !webhook || !(await administersWebhook(app, webhook, capability ?? { actorId: viewer }))) {

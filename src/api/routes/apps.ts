@@ -1403,6 +1403,8 @@ async function appLogs(ctx: ApiCtx): Promise<void> {
   const { res, app, params, capability, actor, url } = ctx;
   const viewer = capability?.actorId ?? actor?.p;
   if (!viewer) return sendJson(res, 401, { error: "capability_required" });
+  if (capability && !(await app.roomAudience(capability)).internalRoom)
+    return sendJson(res, 404, { error: "not_found" });
   const rawTail = url.searchParams.get("tailLines");
   const tailLines = rawTail === null ? LOGS_DEFAULT_TAIL_LINES : Number(rawTail);
   if (!Number.isInteger(tailLines) || tailLines < 1 || tailLines > LOGS_MAX_TAIL_LINES) {
@@ -1421,6 +1423,8 @@ async function fetchApp(ctx: ApiCtx): Promise<void> {
   const { res, app, params, capability, actor, url } = ctx;
   const viewer = capability?.actorId ?? actor?.p;
   if (!viewer) return sendJson(res, 401, { error: "capability_required" });
+  if (capability && !(await app.roomAudience(capability)).internalRoom)
+    return sendJson(res, 404, { error: "not_found" });
   const path = normalizedAppFetchPath(url.searchParams.get("path"));
   if (!path) return sendJson(res, 400, { error: "bad_request", message: "path must be a safe absolute path" });
   const rawMaxBytes = url.searchParams.get("maxBytes");
@@ -1535,9 +1539,9 @@ async function redeployApp(ctx: ApiCtx): Promise<void> {
 
 async function callerMayManageApp(ctx: ApiCtx, id: string): Promise<boolean> {
   const principalId = ctx.capability?.actorId ?? ctx.actor?.p;
-  return principalId
-    ? ctx.app.canManageApp(id, ctx.capability ?? { actorId: principalId }, ctx.capability?.scopeId)
-    : false;
+  if (!principalId) return false;
+  if (ctx.capability && !(await ctx.app.roomAudience(ctx.capability)).internalRoom) return false;
+  return ctx.app.canManageApp(id, ctx.capability ?? { actorId: principalId }, ctx.capability?.scopeId);
 }
 
 export async function archiveApp(ctx: ApiCtx): Promise<void> {

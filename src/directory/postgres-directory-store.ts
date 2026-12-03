@@ -267,10 +267,12 @@ export function createPostgresDirectoryStore(connectionString: string): Director
       return (await channelMemberships([channelId], principalId)).get(channelId)?.member === true;
     },
 
-    async rosterCoversAudience(channelId) {
+    async rosterCoversAudience(id, kind = "channel") {
       const rows = await q(
-        "SELECT roster_known, is_external FROM directory_channels WHERE org_id = $1 AND channel_id = $2",
-        [orgId, channelId],
+        kind === "group"
+          ? "SELECT roster_known FROM directory_groups WHERE org_id = $1 AND group_id = $2"
+          : "SELECT roster_known, is_external FROM directory_channels WHERE org_id = $1 AND channel_id = $2",
+        [orgId, id],
       );
       return rows.length ? rosterCoversAudience(rows[0]!) : undefined;
     },

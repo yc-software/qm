@@ -21,7 +21,7 @@ import { resolveCapabilityDestination } from "./capability-destination.ts";
 import { withSlackUnfurlOption, principalDestination } from "../reach/reach.ts";
 import { notifyOwnerOfCronEdit, type CronEditDetail } from "../triggers/edit-notice.ts";
 import { errMessage } from "../util/errors.ts";
-import { SoulUpdateDeniedError, SoulVersionConflictError } from "./app-types.ts";
+import { SoulUpdateDeniedError, SoulVersionConflictError, type SessionViewer } from "./app-types.ts";
 import { AdminError } from "../admin/admin-service.ts";
 import { DeployAccessError } from "../deploy/deploy-service.ts";
 import {
@@ -188,7 +188,7 @@ export interface ControlService {
     publicBase: string | undefined,
     signOff?: SignOff,
   ): Promise<WebhookCreateResult>;
-  listWebhooks(claims: CapabilityClaims): Promise<Webhook[]>;
+  listWebhooks(viewer: SessionViewer): Promise<Webhook[]>;
   disableWebhook(
     id: string,
     claims: CapabilityClaims,
@@ -218,14 +218,19 @@ function soulWriteFailureCode(e: unknown): SoulWriteFailureCode {
 
 export { administersCron, canAdministerCron };
 
-async function fileInShareAudience(app: App, home: ArtifactHome, capability: CapabilityClaims): Promise<boolean> {
-  const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(capability, capability.actorId);
+async function inShareAudience(
+  app: App,
+  type: ArtifactType,
+  home: ArtifactHome,
+  capability: CapabilityClaims,
+): Promise<boolean> {
+  const { inOwnPrivate, roomScope } = selfReadAudience(capability, capability.actorId);
   if (inOwnPrivate) return true;
   return (
-    internalRoom &&
     roomScope !== undefined &&
-    home.ownerScopeId === roomScope &&
-    (await app.authorizesAudienceScope(capability, roomScope))
+    (type !== "file" || home.ownerScopeId === roomScope) &&
+    (await app.authorizesAudienceScope(capability, roomScope)) &&
+    (await app.roomAudience(capability)).internalRoom
   );
 }
 
@@ -572,6 +577,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     },
 
     async listCrons(capability, tenant) {
+      if (!(await app.roomAudience(capability)).internalRoom) return { crons: [], visible: [] };
       const { visible } = await app.listCronsForViewer(capability.actorId);
       const all = await app.listCrons();
       const admits = await app.cronAdministration(tenant, capability, all);
@@ -581,6 +587,8 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     },
 
     async getCron(id, capability) {
+      if (!(await app.roomAudience(capability)).internalRoom)
+        return { ok: false, code: "not_found", message: `no cron ${id}` };
       const cron = await app.getCron(id);
       if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
       if (await administersCron(app, cron, capability)) return { ok: true, cron: await app.cronSharing(cron) };
@@ -590,6 +598,8 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     },
 
     async getCronRuns(id, req, capability) {
+      if (!(await app.roomAudience(capability)).internalRoom)
+        return { ok: false, code: "not_found", message: `no cron ${id}` };
       const cron = await app.getCron(id);
       if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
       if (!(await administersCron(app, cron, capability)))
@@ -807,6 +817,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     },
 
     async listWebhooks(capability) {
+      if ("scopeId" in capability && !(await app.roomAudience(capability)).internalRoom) return [];
       const all = await app.listWebhooks();
       const allowed = await app.loopAdministration(capability, all, true);
       return all.filter((_webhook, index) => allowed[index]);
@@ -853,7 +864,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
 
     async shareAccess(type, id, capability, tenant): Promise<ShareAccessResult> {
       const home = await app.getArtifactHome(type, id);
-      if (!home || (type === "file" && !(await fileInShareAudience(app, home, capability))))
+      if (!home || !(await inShareAudience(app, type, home, capability)))
         return { ok: false, code: "not_found", message: `no ${type} "${id}"` };
       const cron = type === "cron" ? await app.getCron(home.id) : null;
       if (!(await mayShare(app, home, cron, capability)))
@@ -889,7 +900,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       const remove = req.permission === "none";
       const notify = { notify: req.notify };
       const home = await app.getArtifactHome(req.type, req.id);
-      if (!home)
+      if (!home || !(await inShareAudience(app, req.type, home, capability)))
         return {
           ok: false,
           code: "not_found",
@@ -905,12 +916,6 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
           ok: false,
           code: "forbidden",
           message: "a Slack bot's work cannot share or move a person's own files or skills",
-        };
-      if (req.type === "file" && !(await fileInShareAudience(app, home, capability)))
-        return {
-          ok: false,
-          code: "not_found",
-          message: `no Files record "${req.id}"; put the file in Files first with the helper from GET /v1/files/upload-client, then share its ID`,
         };
 
       const target = await resolveArtifactTarget(app, req);

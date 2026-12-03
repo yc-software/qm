@@ -123,6 +123,7 @@ async function agent(t: { after: (fn: () => Promise<void>) => void }) {
         {
           actorId,
           scopeId: personalScope(actorId),
+          audienceScopeId: personalScope(actorId),
           aud: CONTROL_PLANE_AUD,
           ...liveRunClaims(actorId),
           sessionId: "dm:live",

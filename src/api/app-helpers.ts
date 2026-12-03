@@ -54,14 +54,14 @@ import {
   scopeMembershipSnapshot,
   type ScopeMembershipDeps,
 } from "../resolution/scope-membership.ts";
-import { samePerson } from "../directory/person.ts";
+import { personKey, samePerson } from "../directory/person.ts";
 import type { DirectoryMember } from "../directory/directory-store.ts";
 import { actorAssertionActive } from "../identity/identity-service.ts";
 import type { PublishedApp } from "../deploy/deploy-store.ts";
 import { errMessage, reportFailureAs, swallow, swallowAs } from "../util/errors.ts";
 import { adminSessionUrl } from "../util/admin-links.ts";
 import { isSessionTurn, sessionTurnOrigin, withMessageId } from "../core/turn-origin.ts";
-import { entitledScopes, loadsScopeContext } from "../resolution/context-filter.ts";
+import { entitledScopes, isOwnScopeBotWork, loadsScopeContext } from "../resolution/context-filter.ts";
 import {
   openGroupViaSurface,
   resolveReachTarget,
@@ -358,11 +358,12 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     viewer: SessionViewer,
   ): Promise<{ inOwnPrivate: boolean; roomScope?: ScopeId; internalRoom: boolean; onlySessionId?: string } | null> {
     if (!("scopeId" in viewer)) return { inOwnPrivate: true, internalRoom: false };
-    const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(viewer, viewer.actorId);
+    const { inOwnPrivate, roomScope } = selfReadAudience(viewer, viewer.actorId);
     if (inOwnPrivate) return { inOwnPrivate: true, internalRoom: false };
     if (!roomScope) return null;
-    if (!internalRoom && !viewer.sessionId) return null;
     if (!(await authorizesAudienceScope(viewer, roomScope))) return null;
+    const { internalRoom } = await roomAudience(viewer);
+    if (!internalRoom && !viewer.sessionId) return null;
     return {
       inOwnPrivate: false,
       roomScope,
@@ -386,54 +387,39 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return !(kind === "group" && projectIdFromGroupRef(ref) !== null);
   }
 
-  async function roomAudience(
-    capability: CapabilityClaims,
-    roomScope: ScopeId,
-    internalRoom: boolean,
-    ownScopeBotWork: boolean,
-  ): Promise<{ internalRoom: boolean; audienceSets: Set<ScopeId>[] }> {
-    if (!internalRoom) return { internalRoom: false, audienceSets: [] };
-    const { kind, ref } = parseScopeId(roomScope);
+  async function roomAudience(capability: CapabilityClaims) {
+    const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(capability, capability.actorId);
+    const denied = { internalRoom: false, members: [], audienceSets: [] };
+    if (!inOwnPrivate && !internalRoom) return denied;
+    const { kind, ref } = parseScopeId(capability.scopeId);
     try {
-      const [controlled, liveMembers] = await Promise.all([
-        membershipControlsScope(roomScope),
-        currentCompleteMembers(roomScope),
-      ]);
-      if (!liveMembers?.length) {
-        if (kind === "channel") {
-          const [knownRoster, covers] = await Promise.all([
-            deps.directory.channelMemberIds?.(ref),
-            deps.directory.rosterCoversAudience?.(ref),
-          ]);
-          return { internalRoom: knownRoster === undefined && covers !== false, audienceSets: [] };
-        }
-        if (kind === "group") {
-          const knownIncomplete =
-            deps.projects?.recognizes(ref) === true ||
-            ((await deps.directory.rosterPrincipalIds?.("group", ref))?.length ?? 0) > 0;
-          return { internalRoom: !knownIncomplete, audienceSets: [] };
-        }
-        return { internalRoom: true, audienceSets: [] };
+      const liveMembers = roomScope ? await currentCompleteMembers(roomScope) : undefined;
+      if (!liveMembers?.length && (kind === "channel" || kind === "group")) {
+        if (
+          (kind === "group" && deps.projects?.recognizes(ref)) ||
+          (await deps.directory.rosterCoversAudience?.(ref, kind)) !== undefined
+        )
+          return denied;
       }
-      if (!controlled || !capability.members?.length) return { internalRoom: true, audienceSets: [] };
-      const audience: Principal[] = [...liveMembers];
-      for (const member of capability.members) {
-        if (!audience.some((existing) => samePerson(existing.id, member.id))) audience.push(member);
-      }
-      if (
-        !isSystemActor(capability.actorId) &&
-        !audience.some((existing) => samePerson(existing.id, capability.actorId))
-      ) {
-        audience.push({ id: capability.actorId, type: "internal" });
-      }
-      const entitle = entitledScopes(ownScopeBotWork);
+      const signedAndLive = new Map<string, Principal>();
+      for (const member of [...(capability.members ?? []), ...(liveMembers ?? [])])
+        signedAndLive.set(personKey(member.id), member);
+      const actor = { id: capability.actorId, type: "internal" } as const;
+      const includeActor = !signedAndLive.has(personKey(actor.id));
+      if (includeActor && !isSystemActor(actor.id)) signedAndLive.set(personKey(actor.id), actor);
+      const audience = [...signedAndLive.values()];
+      const entitle = entitledScopes(isOwnScopeBotWork(capability));
       const orgScope = scopeId("org", orgIdOf());
       return {
         internalRoom: true,
-        audienceSets: audience.map((member) => new Set(entitle(member, roomScope, orgScope))),
+        members: includeActor && isSystemActor(actor.id) ? [...audience, actor] : audience,
+        audienceSets:
+          roomScope && liveMembers?.length && capability.members?.length && (await membershipControlsScope(roomScope))
+            ? audience.map((member) => new Set(entitle(member, roomScope, orgScope)))
+            : [],
       };
-    } catch {
-      return { internalRoom: false, audienceSets: [] };
+    } catch (error) {
+      return reportFailureAs("resolve room audience", denied)(error);
     }
   }
 
@@ -588,7 +574,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       shared: page.files.filter((f) => !isOwned(f.ownerScopeId)).map(toFileItem),
       ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
     });
-    const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(capability, principalId);
+    const { inOwnPrivate, roomScope } = selfReadAudience(capability, principalId);
     if (inOwnPrivate) {
       const myScopes = await currentResourceScopesForViewer(principalId, ownScopeBotWork);
       const handles = await deps.acl.handlesFor(tenant, myScopes);
@@ -605,7 +591,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       return { owned: [], shared: [] };
     }
     const orgScope = scopeId("org", orgIdOf());
-    const resolved = await roomAudience(capability!, roomScope, internalRoom, ownScopeBotWork);
+    const resolved = await roomAudience(capability!);
     const effectiveInternal = resolved.internalRoom;
     const audienceSets = resolved.audienceSets;
     const granteeScopeIds = effectiveInternal

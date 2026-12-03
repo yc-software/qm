@@ -7,7 +7,7 @@ import { mintDeployGitAccess } from "../deploy/access-token.ts";
 import { ensureSeededApp } from "../deploy/seeded-apps.ts";
 
 import type { Tenant } from "../tenants/context.ts";
-import type { App, AppDeps, ViewerApp } from "./app-types.ts";
+import type { App, AppDeps, SessionViewer, ViewerApp } from "./app-types.ts";
 import { appView } from "./app-types.ts";
 import type { AppHelpers } from "./app-helpers.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
@@ -73,15 +73,14 @@ export function createAppMethods(
   async function callerGitPermissions(
     tenant: Tenant,
     publishedApps: readonly PublishedApp[],
-    caller: Pick<CapabilityClaims, "actorId" | "botActor">,
+    caller: SessionViewer,
   ): Promise<Array<"read" | "write" | null>> {
+    if ("scopeId" in caller && !(await h.roomAudience(caller)).internalRoom) return publishedApps.map(() => null);
     const permissions = await appPermissions(tenant, publishedApps, caller.actorId);
     return Promise.all(publishedApps.map((d, i) => forCaller(d, caller, permissions[i]!)));
   }
-  async function callerGitPermission(
-    d: PublishedApp,
-    caller: Pick<CapabilityClaims, "actorId" | "botActor">,
-  ): Promise<"read" | "write" | null> {
+  async function callerGitPermission(d: PublishedApp, caller: SessionViewer): Promise<"read" | "write" | null> {
+    if ("scopeId" in caller && !(await h.roomAudience(caller)).internalRoom) return null;
     return forCaller(d, caller, await principalGitPermission(d, caller.actorId));
   }
   const invitationLock = deps.advisoryLock;
