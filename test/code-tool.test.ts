@@ -118,6 +118,9 @@ test("grep and find skip git-ignored files", async () => {
     assert.equal(await m.call("grep", { pattern: "needle" }), "src/a.ts:1:const needle = 1;");
     assert.equal(await m.call("grep", { pattern: "needle", glob: "*.js" }), "No matches.");
     assert.equal(await m.call("find", { pattern: "*.ts" }), "src/a.ts");
+    await writeFile(join(m.dir, "src/long.txt"), `needle ${"x".repeat(400)}\n`.repeat(300));
+    const many = await m.call("grep", { pattern: "needle", path: "src/long.txt" });
+    assert.ok(many.endsWith("[more matches; narrow the path, glob or pattern]") && many.length < 60_000);
   } finally {
     await m.done();
   }

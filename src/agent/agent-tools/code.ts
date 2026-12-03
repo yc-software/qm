@@ -376,9 +376,12 @@ export function codeTools(kit: ToolKit) {
           if (r.code !== 0) throw failed(r);
           const lines = r.stdout.split("\n").filter(Boolean);
           if (!lines.length) return { body: { matches: 0 }, result: `No matches.` };
-          const more = lines.length > DEFAULT_MAX_LINES ? `\n[more matches; narrow the path, glob or pattern]` : "";
-          const shown = lines.slice(0, DEFAULT_MAX_LINES).map((line) => truncateLine(line).text);
-          return { body: { lines: shown.length }, result: `${shown.join("\n")}${more}` };
+          const cut = truncateHead(lines.map((line) => truncateLine(line).text).join("\n"), {
+            maxBytes: DEFAULT_MAX_BYTES,
+            maxLines: DEFAULT_MAX_LINES,
+          });
+          const more = cut.truncated ? `\n[more matches; narrow the path, glob or pattern]` : "";
+          return { body: { lines: cut.outputLines }, result: `${cut.content}${more}` };
         },
       ),
   });
@@ -414,11 +417,9 @@ export function codeTools(kit: ToolKit) {
           const files = r.stdout.split("\n").filter(Boolean);
           const errors = r.stderr.trim() ? `\n[stderr]\n${r.stderr.trim()}` : "";
           if (!files.length) return { body: { files: 0 }, result: `No files match.${errors}` };
-          const more = files.length > DEFAULT_MAX_LINES ? `\n[more files; narrow the pattern or path]` : "";
-          return {
-            body: { files: Math.min(files.length, DEFAULT_MAX_LINES) },
-            result: `${files.slice(0, DEFAULT_MAX_LINES).join("\n")}${more}${errors}`,
-          };
+          const cut = truncateHead(files.join("\n"), { maxBytes: DEFAULT_MAX_BYTES, maxLines: DEFAULT_MAX_LINES });
+          const more = cut.truncated ? `\n[more files; narrow the pattern or path]` : "";
+          return { body: { files: cut.outputLines }, result: `${cut.content}${more}${errors}` };
         },
       ),
   });
