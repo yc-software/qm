@@ -9,6 +9,15 @@ import { BOT_VISIBLE, OWN_CHAT, rowToParticipantSession, SHARED_ROOM_SESSION_SQL
 import { rosterIds } from "../directory/person.ts";
 
 const SEARCH_TIMEOUT_MS = 10_000;
+const RECENT_SESSIONS = 300;
+const HIT_COLUMNS = `i.session_id, i.seq, ${searchTypeExpr("i")} AS type,
+  CASE WHEN i.kind IN ${USER_KINDS} AND jsonb_typeof(i.body -> 'name') = 'string' THEN i.body ->> 'name' END AS author,
+  i.text, ${msOf("i.created_at")} AS created_at`;
+const MATCHING_ITEM = `i.tenant_id = ${TENANT} AND i.search @@ to_tsquery('simple', $2) AND ${SEARCHABLE_ITEM("i")}`;
+const NEWEST_FIRST = "ORDER BY i.created_at DESC, i.session_id, i.seq DESC LIMIT $3";
+const SESSION_COLUMNS = "s.scope_id, COALESCE(p.title, s.title) AS title, s.channel_name, s.surface, p.archived";
+
+type Row = Record<string, unknown>;
 
 function roomFilter(room?: SessionSearchRoom) {
   if (!room) return { sql: "", args: [] };
@@ -18,7 +27,55 @@ function roomFilter(room?: SessionSearchRoom) {
   return { sql: base + ` AND (s.id = $5${shared})`, args: [room.scopeId, room.sessionId ?? null] };
 }
 
+function toHits(rows: Row[]): EntrySearchHit[] {
+  return rows.flatMap((r) => {
+    const text = (r.text as string | null) ?? "";
+    if (!text.trim()) return [];
+    return [
+      {
+        sessionId: r.session_id as string,
+        scopeId: r.scope_id as ScopeId,
+        ...(r.title != null ? { title: r.title as string } : {}),
+        ...(r.channel_name ? { channelName: r.channel_name as string } : {}),
+        ...(r.surface ? { surface: r.surface as string } : {}),
+        ...(r.archived ? { archived: true } : {}),
+        seq: Number(r.seq),
+        type: r.type as EntrySearchHit["type"],
+        ...(r.author ? { author: r.author as string } : {}),
+        text,
+        createdAt: Number(r.created_at),
+      },
+    ];
+  });
+}
+
 export function createSessionSearch(q: PgPool["q"]): Pick<SessionStore, "searchSessionTitles" | "searchEntries"> {
+  const entries = (
+    roster: string[],
+    ts: string,
+    limit: number,
+    botActor: boolean | undefined,
+    room: SessionSearchRoom | undefined,
+    window?: number,
+  ) => {
+    const filter = roomFilter(room);
+    return q(
+      `WITH chats AS ${window ? "MATERIALIZED" : ""} (
+         SELECT s.id, ${SESSION_COLUMNS}
+           FROM participants p
+           JOIN sessions s ON s.id = p.session_id AND ${OWN_CHAT("s")}${BOT_VISIBLE(botActor)}
+          WHERE p.principal_id = ANY($1::text[])${filter.sql}
+          ${window ? `ORDER BY COALESCE(s.last_activity, s.created_at) DESC, s.id LIMIT ${window}` : ""})
+       SELECT ${HIT_COLUMNS}, c.*, ${window ? "(SELECT count(*) FROM chats)" : "0"} AS chats
+         FROM chats c
+         JOIN items i ON i.session_id = c.id
+        WHERE ${MATCHING_ITEM}
+        ${NEWEST_FIRST}`,
+      [roster, ts, limit, ...filter.args],
+      { timeoutMs: SEARCH_TIMEOUT_MS },
+    );
+  };
+
   return {
     async searchSessionTitles(principalId, query, limit = 20, botActor, room): Promise<Session[]> {
       const needle = query.trim();
@@ -37,42 +94,12 @@ export function createSessionSearch(q: PgPool["q"]): Pick<SessionStore, "searchS
     async searchEntries(principalId, query, limit = 40, botActor, room): Promise<EntrySearchHit[]> {
       const ts = tsPrefixQuery(query);
       if (!ts) return [];
-      const filter = roomFilter(room);
-      const rows = await q(
-        `SELECT i.session_id, i.seq, ${searchTypeExpr("i")} AS type,
-                CASE WHEN i.kind IN ${USER_KINDS} AND jsonb_typeof(i.body -> 'name') = 'string'
-                     THEN i.body ->> 'name' END AS author,
-                i.text, ${msOf("i.created_at")} AS created_at,
-                s.scope_id, COALESCE(p.title, s.title) AS title, s.channel_name, s.surface, p.archived
-           FROM items i
-           JOIN participants p ON p.session_id = i.session_id AND p.principal_id = ANY($1::text[])
-           JOIN sessions s ON s.id = i.session_id AND ${OWN_CHAT("s")}${BOT_VISIBLE(botActor)}
-          WHERE i.tenant_id = ${TENANT} AND i.search @@ to_tsquery('simple', $2)
-            AND ${SEARCHABLE_ITEM("i")}${filter.sql}
-          ORDER BY i.created_at DESC, i.session_id, i.seq DESC
-          LIMIT $3`,
-        [rosterIds(principalId), ts, Math.max(1, Math.min(limit, 200)), ...filter.args],
-        { timeoutMs: SEARCH_TIMEOUT_MS },
-      );
-      return rows.flatMap((r) => {
-        const text = (r.text as string | null) ?? "";
-        if (!text.trim()) return [];
-        return [
-          {
-            sessionId: r.session_id as string,
-            scopeId: r.scope_id as ScopeId,
-            ...(r.title != null ? { title: r.title as string } : {}),
-            ...(r.channel_name ? { channelName: r.channel_name as string } : {}),
-            ...(r.surface ? { surface: r.surface as string } : {}),
-            ...(r.archived ? { archived: true } : {}),
-            seq: Number(r.seq),
-            type: r.type as EntrySearchHit["type"],
-            ...(r.author ? { author: r.author as string } : {}),
-            text,
-            createdAt: Number(r.created_at),
-          },
-        ];
-      });
+      const roster = rosterIds(principalId);
+      const capped = Math.max(1, Math.min(limit, 200));
+      const recent = await entries(roster, ts, capped, botActor, room, RECENT_SESSIONS);
+      const complete = recent.length > 0 && Number(recent[0]!.chats) < RECENT_SESSIONS;
+      if (complete || recent.length >= capped) return toHits(recent);
+      return toHits(await entries(roster, ts, capped, botActor, room));
     },
   };
 }

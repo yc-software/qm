@@ -856,40 +856,44 @@ export function createSessionMethods(
       return decorated ?? null;
     },
 
-    async searchSessions(viewer, query, limit = SEARCH_HIT_LIMIT, room): Promise<SessionSearchHit[]> {
+    async searchSessions(
+      viewer,
+      query,
+      { limit = SEARCH_HIT_LIMIT, titlesOnly = false, room }: Parameters<App["searchSessions"]>[2] = {},
+    ) {
       const principalId = viewer.actorId;
       const capped = Math.max(1, Math.min(Math.floor(limit), 100));
+      if (titlesOnly) return titleSearchHits(principalId, query, capped, viewer.botActor, room);
       const [hits, titleHits] = await Promise.all([
         deps.sessions.searchEntries(principalId, query, capped, viewer.botActor, room),
         titleSearchHits(principalId, query, capped, viewer.botActor, room),
       ]);
-      if (!hits.length) return titleHits;
       const allowed = await managedProjectMemberships(
         hits.map((hit) => hit.scopeId),
         principalId,
       );
-      const terms = searchTerms(query);
       const entryHits: SessionSearchHit[] = hits.flatMap((hit) => {
         if (allowed.get(hit.scopeId) === false) return [];
-        const session = hit;
         return [
           {
             sessionId: hit.sessionId,
-            title: session.title ?? null,
-            scopeId: session.scopeId,
-            ...(session.channelName ? { channelName: session.channelName } : {}),
-            ...(session.surface ? { surface: session.surface } : {}),
+            title: hit.title ?? null,
+            scopeId: hit.scopeId,
+            ...(hit.channelName ? { channelName: hit.channelName } : {}),
+            ...(hit.surface ? { surface: hit.surface } : {}),
             seq: hit.seq,
             entryType: hit.type,
             ...(hit.author ? { author: hit.author } : {}),
-            snippet: searchSnippet(hit.text, terms),
+            snippet: searchSnippet(hit.text, searchTerms(query)),
             createdAt: hit.createdAt,
-            ...(session.archived ? { archived: true } : {}),
+            ...(hit.archived ? { archived: true } : {}),
           },
         ];
       });
-      const entryHitSessions = new Set(entryHits.map((hit) => hit.sessionId));
-      return [...titleHits.filter((hit) => !entryHitSessions.has(hit.sessionId)), ...entryHits].slice(0, capped);
+      const bySession = Map.groupBy(entryHits, (hit) => hit.sessionId);
+      const ranked = titleHits.flatMap((hit) => bySession.get(hit.sessionId) ?? [hit]);
+      const rest = entryHits.filter((hit) => !titleHits.some((t) => t.sessionId === hit.sessionId));
+      return [...ranked, ...rest].slice(0, capped);
     },
 
     async sessionBackground(sessionId, viewer) {
