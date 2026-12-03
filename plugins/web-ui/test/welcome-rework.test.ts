@@ -130,8 +130,10 @@ test("the reworked welcome shows a company's jobs, bots and apps: an app fills t
       ["/api/crons/c1/disable", null],
     ]);
 
+    const entries = history.length;
     await click(".welcome-bot", "Closer");
     await settle(() => Boolean(document.querySelector(".new-bot-form")));
+    assert.equal(history.length, entries + 1);
     const field = (name: string) => document.querySelector<HTMLInputElement>(`.new-bot-form [name="${name}"]`)!.value;
     assert.deepEqual(
       [location.pathname, field("name"), field("description"), field("instructions")],

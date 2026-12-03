@@ -3,7 +3,7 @@ import { CalendarClock } from "lucide";
 import { errMessage } from "../../chassis/src/errors";
 import { reportHandledError } from "./browser-errors";
 import { cronTitle } from "./bot-types";
-import { cronRunSummary, describeSchedule } from "./cron-format";
+import { cronNextFire, cronRunSummary, describeSchedule } from "./cron-format";
 import { canManageCron, cronSwitch, listCrons, switchCron } from "./cron-switch";
 import type { CronView } from "./crons";
 import { icon } from "./icons";
@@ -33,7 +33,9 @@ export class WelcomeSetup extends LitElement {
       this.crons = [
         ...listed.crons.map((cron) => ({ cron, mine: true })),
         ...(listed.visible ?? []).map((cron) => ({ cron, mine: false })),
-      ].filter(({ cron }) => !cron.archived);
+      ]
+        .filter(({ cron }) => !cron.archived)
+        .sort((a, b) => (cronNextFire(a.cron) ?? Infinity) - (cronNextFire(b.cron) ?? Infinity));
       this.dispatchEvent(new CustomEvent("welcome-running", { detail: this.crons.length }));
     } catch (error) {
       reportHandledError("welcome_setup_crons", error);
@@ -64,7 +66,11 @@ export class WelcomeSetup extends LitElement {
               <span class="welcome-row-text"
                 ><b>${cronTitle(cron)}</b
                 ><span class="welcome-row-meta"
-                  >${describeSchedule(cron.schedule)}<span class="welcome-row-dot">·</span>${cronRunSummary(cron)}</span
+                  >${
+                    cron.schedule.cron || cron.schedule.everyMs != null
+                      ? html`${describeSchedule(cron.schedule)}<span class="welcome-row-dot">·</span>`
+                      : nothing
+                  }${cronRunSummary(cron)}</span
                 ></span
               >
               ${canManageCron(cron, mine) ? cronSwitch(cron, (enabled) => void this.toggle(cron, enabled)) : nothing}
