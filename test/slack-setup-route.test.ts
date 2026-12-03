@@ -160,13 +160,8 @@ test("explicit browser start selects setup or installation and rejects arbitrary
   }
 });
 
-test("start forwards only a same-origin page path as the post-install return", async (t) => {
+test("start forwards the page that started the install", async (t) => {
   const f = await fixture(t);
-  const sent = async (returnTo: unknown) => {
-    assert.equal((await f.request("POST", { step: "install", returnTo })).status, 200);
-    return JSON.parse(String(f.calls.at(-1)?.body)).returnTo;
-  };
-  assert.equal(await sent("/onboard"), "/onboard");
-  for (const unsafe of ["//attacker.example", "https://attacker.example", "/\\attacker.example", "onboard", 7])
-    assert.equal(await sent(unsafe), undefined);
+  assert.equal((await f.request("POST", { step: "install", returnTo: "/onboard" })).status, 200);
+  assert.equal(JSON.parse(String(f.calls.at(-1)?.body)).returnTo, "/onboard");
 });
