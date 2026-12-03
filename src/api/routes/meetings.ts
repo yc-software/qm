@@ -179,7 +179,7 @@ async function startMeeting(ctx: ApiCtx): Promise<void> {
     });
   }
   const opened = { user: person.user, meeting, own: true };
-  await Promise.all(sharedWith(meeting.calendar).map((member) => sessions.addParticipant(meeting.sessionId, member)));
+  await sessions.addParticipants(meeting.sessionId, sharedWith(meeting.calendar));
   const at = clock(meeting.startedAt, meeting.timezone);
   const started = await wake(
     ctx,

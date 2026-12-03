@@ -25,7 +25,7 @@ const meetings = new Map<string, Meeting>();
 const meeting = () => meetings.get(id)!;
 const updates: [string, string, unknown][] = [];
 const titles: (string | undefined)[] = [];
-const participants: [string, string][] = [];
+const participants: string[][] = [];
 let googleToken: string | null = "google-token";
 let pending = false;
 
@@ -121,8 +121,10 @@ const deps = {
       else delete saved[person];
     },
     getForParticipant: async (sessionId: string, who: string) =>
-      sessionId === "meeting-session" && participants.some(([, p]) => p === who) ? { id: sessionId } : null,
-    addParticipant: async (sessionId: string, who: string) => void participants.push([sessionId, who]),
+      sessionId === "meeting-session" && participants.some(([, ...members]) => members.includes(who))
+        ? { id: sessionId }
+        : null,
+    addParticipants: async (sessionId: string, who: string[]) => void participants.push([sessionId, ...who]),
     getItems: async (_session: string, opts?: { sinceSeq?: number }) =>
       appended.map((item, seq) => ({ ...item, seq, createdAt: 0 })).slice(opts?.sinceSeq ?? 0),
     appendDelivery: async (_writer: unknown, item: NewItem) => {
