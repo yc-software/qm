@@ -913,7 +913,6 @@ export function createAgent(opts?: AgentOptions): Agent {
           const note = emptyEndingNote({
             wallClock,
             userAborted,
-            cancelled: false,
             surfaceTools: !!turn.surfaceTools,
             replyOptional: !!turn.replyOptional,
             ref: entry.ref,
@@ -948,10 +947,9 @@ export function createAgent(opts?: AgentOptions): Agent {
               }
             }
           }
-          const checkable = () =>
+          const checkEligible = () =>
             wallClock === "ok" &&
             !userAborted &&
-            !turn.cancel?.aborted &&
             !recoveryDead &&
             !entry.ref.silentRequested &&
             !entry.ref.runtimeHandoff &&
@@ -959,11 +957,22 @@ export function createAgent(opts?: AgentOptions): Agent {
             !entry.ref.pendingApprovals?.length &&
             !endedOnPurpose(entry.ref) &&
             roomToReprompt();
-          while (turn.checkReply && checkable()) {
+          while (turn.checkReply && checkEligible()) {
             const draft = (entry.agentSession.getLastAssistantText() ?? "").trim();
             if (!draft) break;
+            if (turn.cancel?.aborted) {
+              startRound();
+              cancelInterrupted = true;
+              break;
+            }
             const verdict = await turn.checkReply(draft).catch(swallowAs("pi: reply check", undefined));
-            if (!verdict || checked[verdict.action].length >= REPLY_CHECK_LIMITS[verdict.action] || !checkable()) break;
+            if (turn.cancel?.aborted) {
+              startRound();
+              cancelInterrupted = true;
+              break;
+            }
+            if (!verdict || checked[verdict.action].length >= REPLY_CHECK_LIMITS[verdict.action] || !checkEligible())
+              break;
             if (
               verdict.action === "prod" &&
               !(await Promise.resolve(turn.onInterimReply?.(draft) ?? false).catch(

@@ -450,6 +450,25 @@ test("a cancel interrupting a pending reprompt after a stop round still exits st
     assert.equal(sink.entries.filter(isAgentReply).length, 0);
     assert.equal(sink.entries.at(-1)?.kind, "Stop");
   });
+
+  await t.test("reply-check interrupted by shutdown", async () => {
+    const checkShutdown = new AbortController();
+    const { result, sink } = await runCancel(
+      "cancel-during-check-reply",
+      async () => sse(textReplyEvents("Draft — with em dash")),
+      ({ cancel }) => ({
+        shutdown: checkShutdown.signal,
+        checkReply: async () => {
+          checkShutdown.abort();
+          cancel.abort();
+          return { action: "retry", reason: "em dash", message: "Rewrite." };
+        },
+      }),
+    );
+    assert.equal(result.stopped, true);
+    assert.equal(result.reply, "");
+    assert.ok(!sink.entries.some((e) => isAgentReply(e) || e.kind === "Stop"));
+  });
 });
 
 test("a cancel stopping a toolUse runtime handoff or barrier exits stopped, while silent completion stands", async (t) => {

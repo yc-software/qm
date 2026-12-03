@@ -62,12 +62,11 @@ export function turnAtSeq(items: readonly Item[], userSeq: number): RecordedTurn
     const e = items[i]!;
     if (differentTurn(e, items[start]!) || isToolPost(e)) continue;
     if (e.kind === "Stop") {
-      if (!answer || answer.surfaceReplyPending) {
+      if (e.body.cancelled !== true && (!answer || !answer.stopped)) {
         answer = {
           seq: e.seq,
           text: "",
           stopped: true,
-          ...(e.body.cancelled === true ? { cancelled: true } : {}),
         };
       }
       continue;

@@ -13,7 +13,6 @@ export const EMPTY_ENDING_NOTE =
 export function emptyEndingNote(opts: {
   wallClock: TurnWallClockOutcome;
   userAborted: boolean;
-  cancelled: boolean;
   surfaceTools: boolean;
   replyOptional: boolean;
   ref: {
@@ -28,7 +27,7 @@ export function emptyEndingNote(opts: {
   turnWallClockMs: number;
   elapsedMs: number;
 }): string | null {
-  if (opts.wallClock !== "ok" || opts.userAborted || opts.cancelled || opts.surfaceTools) return null;
+  if (opts.wallClock !== "ok" || opts.userAborted || opts.surfaceTools) return null;
   if (endedOnPurpose(opts.ref) || opts.ref.pendingApprovals?.length) return null;
   if (opts.replyOptional) return null;
   const calls = opts.ref.modelCalls ?? 0;

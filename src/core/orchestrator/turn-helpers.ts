@@ -285,15 +285,10 @@ export function parseNonNegativeOrdinal(tail: string): number | undefined {
   return Number.isInteger(seq) && seq >= 0 && String(seq) === tail ? seq : undefined;
 }
 
-export function nextPostOrdinal(
-  deliveries: readonly Pick<Delivery, "id" | "idempotencyKey">[],
-  turnKey: string,
-  onlyIds?: ReadonlySet<string>,
-): number {
+export function nextPostOrdinal(deliveries: readonly Pick<Delivery, "idempotencyKey">[], turnKey: string): number {
   const prefix = `post:${turnKey}:`;
   let next = 0;
   for (const d of deliveries) {
-    if (onlyIds && !onlyIds.has(d.id)) continue;
     if (!d.idempotencyKey.startsWith(prefix)) continue;
     const seq = parseNonNegativeOrdinal(d.idempotencyKey.slice(d.idempotencyKey.lastIndexOf(":") + 1));
     if (seq !== undefined && seq >= next) next = seq + 1;
