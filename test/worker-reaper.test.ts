@@ -129,14 +129,12 @@ async function deployCut(
   runs: RunStore,
   fatal = false,
   result: TurnResult = { status: "silent", stopped: true },
-  userStopped = false,
 ): Promise<void> {
   const started = Promise.withResolvers<void>();
   const orchestrator = {
     async handleTurn(input: OrchestratorInput) {
       started.resolve();
       await new Promise((resolve) => input.shutdown!.addEventListener("abort", resolve, { once: true }));
-      if (userStopped) input.onUserStop?.();
       return result;
     },
   } as unknown as Orchestrator;
@@ -155,22 +153,23 @@ async function deployCut(
 
 test("a turn that finished during shutdown cannot be claimed again", async () => {
   const { runs } = createPostgresRunStore(testDatabaseUrl());
-  const settled: Array<{ result: TurnResult; userStopped?: boolean }> = [
-    { result: { status: "silent", stopped: false } },
-    { result: { status: "ok", reply: "partial", stopped: true } },
-    { result: { status: "silent", stopped: true, stopScope: "session" } },
-    { result: { status: "silent", stopped: true }, userStopped: true },
+  const settled: TurnResult[] = [
+    { status: "silent", stopped: false },
+    { status: "ok", reply: "partial", stopped: true },
+    { status: "silent", stopped: true, stopScope: "session" },
+    { status: "silent", stopped: true, stoppedByUser: true },
   ];
-  for (const [i, { result, userStopped }] of settled.entries()) {
+  for (const [i, result] of settled.entries()) {
     const { run } = await runs.enqueue({ sessionId: `settled-${i}`, request: turn });
-    await deployCut(runs, false, result, userStopped);
+    await deployCut(runs, false, result);
     const done = await runs.get(run.id);
     assert.deepEqual([done?.status, done?.result], ["done", result]);
     assert.deepEqual(await runs.claim("replacement", 5000), []);
   }
   const queued = (await runs.enqueue({ sessionId: "queued", request: turn })).run;
   await deployCut(runs, false, { status: "queued", runId: queued.id });
-  assert.equal((await runs.get(queued.id))?.status, "pending");
+  const requeued = await runs.get(queued.id);
+  assert.deepEqual([requeued?.status, requeued?.lastStop], ["pending", null]);
 });
 
 test("deploy handbacks do not count toward the claim cap; crash reclaims after them still park", async () => {

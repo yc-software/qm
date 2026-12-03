@@ -95,7 +95,6 @@ export interface OrchestratorInput extends Omit<
   cancel?: AbortSignal;
   shutdown?: AbortSignal;
   park?: TurnPark;
-  onUserStop?: () => void;
   sessionParticipantIds?: readonly string[];
   scopeVersion?: string;
   swarm?: SwarmTurn;

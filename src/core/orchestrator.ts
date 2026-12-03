@@ -195,7 +195,7 @@ import type { Orchestrator, OrchestratorDeps, OrchestratorInput } from "./orches
 import { personalModelId } from "../model/pi-models.ts";
 import { createSessionTitles } from "./session-title.ts";
 import {
-  completedSurfaceEnqueues,
+  surfaceEnqueueCounts,
   resolveTurnDelivery,
   filterConnectorSkills,
   recentPrincipalDeliveryNote,
@@ -2298,13 +2298,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             .join("\n\n");
         const baseText = input.proactiveOpener && !input.text.trim() ? PROACTIVE_OPENER_PROMPT : input.text;
         if (partial) {
-          const posted = completedSurfaceEnqueues(
+          const { succeeded, consumed } = surfaceEnqueueCounts(
             filterHistory(await deps.sessions.getItems(session.id, { sinceSeq: partial.userSeq })),
             partial.userSeq,
             surfaceName,
           );
-          postKeys.seed(posted);
-          if (!recordedTurn?.answer?.surfaceReplyPending) spine.surfaceOutboundCount += posted;
+          postKeys.seed(consumed);
+          if (!recordedTurn?.answer?.surfaceReplyPending) spine.surfaceOutboundCount += succeeded;
         }
         if (partial) {
           audit({
@@ -2941,7 +2941,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           return fb?.closed && text ? text : undefined;
         })();
         const reply = stripAckPrefix(result.reply ?? "", harvestedAck);
-        if (result.stoppedByUser) input.onUserStop?.();
         const cancelStopped = input.cancel?.aborted === true && result.stopped === true && !result.stoppedByUser;
 
         const outcome = deriveTurnOutcome({

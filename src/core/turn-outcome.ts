@@ -35,6 +35,7 @@ export function heldReplyResult(o: {
   sessionId: string;
   stopped: boolean;
   stopScope?: StopScope;
+  stoppedByUser?: boolean;
   runCancelled: boolean;
   surfaceTools: boolean;
 }): TurnResult | undefined {
@@ -42,6 +43,12 @@ export function heldReplyResult(o: {
   return {
     status: "silent",
     sessionId: o.sessionId,
-    ...(o.stopped ? { stopped: true, ...(o.stopScope ? { stopScope: o.stopScope } : {}) } : {}),
+    ...(o.stopped
+      ? {
+          stopped: true,
+          ...(o.stopScope ? { stopScope: o.stopScope } : {}),
+          ...(o.stoppedByUser ? { stoppedByUser: true as const } : {}),
+        }
+      : {}),
   };
 }

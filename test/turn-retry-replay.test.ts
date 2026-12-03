@@ -574,6 +574,32 @@ test("a retried surface-tool turn does not re-send a reply its first attempt del
   assert.equal(turns.length, 0);
 });
 
+test("a resumed turn after a failed delivery and a succeeded post seeds past both keys", async () => {
+  const scenario = buildScenario(false, async (turn) => {
+    await turn.tools.post!("after resume");
+    await turn.emit({ kind: "AgentMessage", text: "done" });
+    return { reply: "done", modelCalls: 1 };
+  });
+  const { orchestrator, runs, deliveries } = scenario;
+  const run = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
+  const destination = { type: "slack", target: "slack:C1:100.1" };
+  const keys = turnPostKeys(run.id);
+  const d0 = await deliveries.enqueue({ destination, text: "failed first", idempotencyKey: keys.key(destination, 0) });
+  const d1 = await deliveries.enqueue({ destination, text: "sent second", idempotencyKey: keys.key(destination, 1) });
+  await seedSlackTurn(scenario, run.id, [
+    { kind: "UserMessage", text: ASK },
+    { kind: "ToolCall", tool: "slack", callId: "p0", body: { action: "post" } },
+    { kind: "ToolResult", tool: "slack", callId: "p0", body: { ok: false, message: "failed", deliveryId: d0.id } },
+    { kind: "ToolCall", tool: "slack", callId: "p1", body: { action: "post" } },
+    { kind: "ToolResult", tool: "slack", callId: "p1", body: { ok: true, deliveryId: d1.id } },
+  ]);
+  await orchestrator.handleTurn(slackInput(run.id, 2));
+  assert.deepEqual(
+    (await deliveries.pending("slack")).map((d) => d.text),
+    ["failed first", "sent second", "after resume"],
+  );
+});
+
 test("a retry of a stopped surface-tool turn stays silent, keeps the stop, and posts nothing", async () => {
   const scenario = buildScenario();
   const { orchestrator, runs, deliveries, turns } = scenario;

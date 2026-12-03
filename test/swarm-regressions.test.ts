@@ -44,14 +44,7 @@ test("a swarm turn resumed after a shutdown hand-back keeps its dispatch provena
   await f.service.spawn(f.caller, { requestId: "initial", text: "work" });
   await f.service.sweep();
   const run = (await f.runs.list()).find((item) => item.request.swarm)!;
-  assert.ok(
-    await f.service.binding(testTenant, {
-      ...run.request,
-      runId: run.id,
-      resumeCause: { kind: "shutdown" },
-      onUserStop: () => {},
-    }),
-  );
+  assert.ok(await f.service.binding(testTenant, { ...run.request, runId: run.id, resumeCause: { kind: "shutdown" } }));
 });
 test("settings validate shape before creating a swarm", async () => {
   for (const settings of [

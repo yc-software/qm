@@ -256,8 +256,18 @@ function candidateKey(target: string, audienceScopeId: ScopeId): string {
 
 const SURFACE_ENQUEUE_ACTIONS = new Set(["post", "reach", "react", "edit", "delete"]);
 
-export function completedSurfaceEnqueues(items: readonly Item[], sinceSeq: number, surfaceTool: string): number {
-  const calls: Array<{ enqueues: boolean; callId: string | null; done: boolean; succeeded: boolean }> = [];
+export function surfaceEnqueueCounts(
+  items: readonly Item[],
+  sinceSeq: number,
+  surfaceTool: string,
+): { succeeded: number; consumed: number } {
+  const calls: Array<{
+    enqueues: boolean;
+    callId: string | null;
+    done: boolean;
+    succeeded: boolean;
+    consumed: boolean;
+  }> = [];
   for (const e of items) {
     if (e.seq <= sinceSeq) continue;
     if (e.kind === "ToolCall") {
@@ -266,6 +276,7 @@ export function completedSurfaceEnqueues(items: readonly Item[], sinceSeq: numbe
         callId: e.callId,
         done: false,
         succeeded: false,
+        consumed: false,
       });
     } else if (e.kind === "ToolResult") {
       const cid = e.callId;
@@ -273,9 +284,17 @@ export function completedSurfaceEnqueues(items: readonly Item[], sinceSeq: numbe
       if (!call) continue;
       call.done = true;
       call.succeeded = !e.isError && e.body.ok !== false && e.body.interrupted !== true;
+      call.consumed = call.succeeded || (typeof e.body.deliveryId === "string" && e.body.deliveryId.length > 0);
     }
   }
-  return calls.filter((c) => c.enqueues && c.succeeded).length;
+  return {
+    succeeded: calls.filter((c) => c.enqueues && c.succeeded).length,
+    consumed: calls.filter((c) => c.enqueues && c.consumed).length,
+  };
+}
+
+export function completedSurfaceEnqueues(items: readonly Item[], sinceSeq: number, surfaceTool: string): number {
+  return surfaceEnqueueCounts(items, sinceSeq, surfaceTool).succeeded;
 }
 
 export interface TurnPostKeys {

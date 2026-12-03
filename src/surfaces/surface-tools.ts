@@ -47,7 +47,7 @@ import { isoFromTs } from "../util/message-tag.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
 import { adminSessionUrl } from "../util/admin-links.ts";
 import {
-  completedSurfaceEnqueues,
+  surfaceEnqueueCounts,
   replaceThreadSegment,
   stripAckPrefix,
   turnPostKeys,
@@ -183,11 +183,11 @@ export async function replayRecordedSurfaceAnswer(ctx: {
   const { deps, input, defaultDestination } = ctx;
   if ((!input.addressed && ctx.pendingSince === undefined) || !defaultDestination || !input.runId) return "settled";
   const items = ctx.turnItems.filter((item) => item.turnId === null || item.turnId === input.runId);
-  const posted = completedSurfaceEnqueues(items, ctx.pendingSince ?? ctx.userSeq, ctx.surfaceName);
-  if (posted > 0) return "settled";
+  const { succeeded, consumed } = surfaceEnqueueCounts(items, ctx.pendingSince ?? ctx.userSeq, ctx.surfaceName);
+  if (succeeded > 0) return "settled";
   const keys = turnPostKeys(input.runId);
-  const directKey = keys.key(defaultDestination, posted);
-  const fallbackKey = keys.key(defaultDestination, posted + 1);
+  const directKey = keys.key(defaultDestination, consumed);
+  const fallbackKey = keys.key(defaultDestination, consumed + 1);
   if ((await deps.deliveries.existingKeys([directKey, fallbackKey])).size) return "settled";
   if (ctx.pendingSince !== undefined) {
     const since = ctx.pendingSince;
