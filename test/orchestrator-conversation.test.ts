@@ -720,6 +720,88 @@ test("approving a held turn replays it after another person's turn screens the n
   assert.notEqual((await turn("UC0", overheard, approval)).status, "pending_approval");
 });
 
+test("a renamed opener's old unscreened name and shared credential account labels are screened on another person's turn", async () => {
+  const screened: string[] = [];
+  const { app, keychain } = freshApp(
+    { securityPosture: "auto" },
+    {
+      provider: "spy",
+      async classify({ payload }) {
+        screened.push(payload);
+        return { verdict: { decision: payload.includes("FLAGGED") ? "strict" : "auto" }, score: 0, threshold: 1 };
+      },
+    },
+  );
+  const audience = [
+    { externalId: "UR0", displayName: "FLAGGED" },
+    { externalId: "UR1", displayName: "Bob" },
+  ];
+  const turn = (threadRef: string, who: number, approval?: TurnRequest["approval"]) =>
+    app.turn({
+      surface: "slack",
+      actor: audience[who]!,
+      conversation: { kind: "channel", threadRef, channelRef: "C-rename", audience },
+      text: "!sysprompt",
+      approval,
+    });
+  assert.equal((await turn("ch:rename:t1", 0)).status, "ok");
+  audience[0]!.displayName = "Alice";
+  assert.equal((await turn("ch:rename:t1", 0)).status, "ok");
+  const held = await turn("ch:rename:t1", 1);
+  assert.equal(held.status, "pending_approval");
+  await turn("ch:rename:t1", 1, { requestId: held.pendingApprovals![0]!.requestId, approved: false });
+  const again = await turn("ch:rename:t1", 1);
+  assert.equal(again.status, "pending_approval");
+  const approved = await turn("ch:rename:t1", 1, { requestId: again.pendingApprovals![0]!.requestId, approved: true });
+  assert.equal(approved.status, "ok");
+  assert.ok(approved.reply?.includes("- Alice (UR0)") && !approved.reply?.includes("Removed"));
+  assert.equal((await turn("ch:rename:t1", 1)).status, "pending_approval");
+  audience[0]!.displayName = "Old Ben";
+  assert.equal((await turn("ch:rename:t2", 0)).status, "ok");
+  audience[0]!.displayName = "Alice";
+  screened.length = 0;
+  assert.equal((await turn("ch:rename:t2", 1)).status, "ok");
+  assert.ok(screened.join().includes("Old Ben"));
+  screened.length = 0;
+  assert.equal((await turn("ch:rename:t2", 1)).status, "ok");
+  assert.ok(!screened.join().includes("Old Ben") && !screened.join().includes("Alice"));
+  const save = (accountLabel: string) =>
+    keychain!.save({ ownerId: "UR0", service: "github", secret: "s", accountLabel });
+  const cred = await save("FLAGGED_ONE");
+  await keychain!.createGrant({
+    credentialId: cred.id,
+    ownerId: "UR0",
+    audienceScopeId: scopeId("channel", "C-rename"),
+    mode: "standing",
+    purpose: "test",
+  });
+  const own = await turn("ch:rename:t3", 0);
+  assert.equal(own.status, "ok");
+  assert.ok(own.reply?.includes("github (FLAGGED_ONE)"));
+  const heldLabel = await turn("ch:rename:t3", 1);
+  assert.equal(heldLabel.status, "pending_approval");
+  await turn("ch:rename:t3", 1, { requestId: heldLabel.pendingApprovals![0]!.requestId, approved: false });
+  const againLabel = await turn("ch:rename:t3", 1);
+  assert.equal(againLabel.status, "pending_approval");
+  await save("FLAGGED_TWO");
+  const changed = await turn("ch:rename:t3", 1, {
+    requestId: againLabel.pendingApprovals![0]!.requestId,
+    approved: true,
+  });
+  assert.equal(changed.status, "pending_approval");
+  const released = await turn("ch:rename:t3", 1, {
+    requestId: changed.pendingApprovals![0]!.requestId,
+    approved: true,
+  });
+  assert.equal(released.status, "ok");
+  assert.ok(released.reply?.includes("github (FLAGGED_TWO)"));
+  await save("prod-ops");
+  screened.length = 0;
+  const clean = await turn("ch:rename:t3", 1);
+  assert.equal(clean.status, "ok");
+  assert.ok(clean.reply?.includes("github (prod-ops)") && screened.join().includes("prod-ops"));
+});
+
 test("a reply in a thread the agent STARTED chimes in, even as a bare statement (deploy-notification-reply bug)", async () => {
   const { app } = freshApp();
   const bare = await app.turn(channel("looks good to me", { origin: { kind: "ambient" } }));

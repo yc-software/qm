@@ -2,7 +2,7 @@ import { type PgPool, type PoolClient, withPgTransaction } from "../persistence/
 import { jsonbStringify, pgTextSafe } from "../util/text.ts";
 import type { GoalRecord } from "../agent/goal.ts";
 import { isSharedScope } from "../types.ts";
-import type { GetItemsOptions, SessionStore, SessionWriter } from "./session-store.ts";
+import type { GetItemsOptions, RetainedSpeaker, SessionStore, SessionWriter } from "./session-store.ts";
 import { DuplicateCallError, userMessagePreview } from "./session-store.ts";
 import {
   authoredUserTurn,
@@ -98,6 +98,7 @@ export function createSessionItems(deps: {
   | "userItemSeqs"
   | "getContextWindow"
   | "latestRosterItem"
+  | "retainedSpeakers"
   | "getItem"
   | "visibleItems"
   | "latestVisiblePromptAt"
@@ -394,6 +395,58 @@ export function createSessionItems(deps: {
         [sessionId],
       );
       return row ? rowToItem(row) : undefined;
+    },
+
+    async retainedSpeakers(tenant, sessionId): Promise<RetainedSpeaker[]> {
+      const speakerExpr =
+        "COALESCE(NULLIF(i.body ->> 'speakerId', ''), CASE WHEN i.hidden IS DISTINCT FROM true THEN i.author END)";
+      const retainedFrom = `coalesce((SELECT c.through_seq + 1 FROM items c
+        WHERE c.tenant_id = $1 AND c.session_id = $2 AND c.kind = 'ContextCompaction'
+          AND c.through_seq IS NOT NULL AND c.text IS NOT NULL ORDER BY c.seq DESC LIMIT 1), 0)`;
+      const rows = await db.forTenant(tenant).q(
+        `SELECT
+          ${speakerExpr} AS speaker_id,
+          COALESCE(
+            NULLIF(BTRIM(i.body ->> 'name'), ''),
+            CASE WHEN jsonb_typeof(i.body -> 'rosterSnapshot' -> 'roster') = 'array' THEN (
+              SELECT NULLIF(BTRIM(elem ->> 'name'), '')
+              FROM jsonb_array_elements(i.body -> 'rosterSnapshot' -> 'roster') AS elem
+              WHERE LOWER(elem ->> 'id') = LOWER(${speakerExpr})
+              LIMIT 1
+            ) END
+          ) AS name,
+          CASE WHEN jsonb_typeof(i.body -> 'rosterSnapshot' -> 'screened') = 'array'
+            AND jsonb_array_length(i.body -> 'rosterSnapshot' -> 'screened') > 0
+            AND jsonb_typeof(i.body -> 'rosterSnapshot' -> 'roster') = 'array'
+          THEN (
+            SELECT COALESCE(jsonb_agg(jsonb_build_object('id', elem ->> 'id', 'name', elem ->> 'name')), '[]'::jsonb)
+            FROM jsonb_array_elements(i.body -> 'rosterSnapshot' -> 'roster') AS elem
+            WHERE LOWER(elem ->> 'id') IN (
+              SELECT LOWER(s) FROM jsonb_array_elements_text(i.body -> 'rosterSnapshot' -> 'screened') AS s
+            )
+          ) END AS screened_people,
+          (jsonb_typeof(i.body -> 'rosterSnapshot' -> 'roster') = 'array'
+            AND jsonb_typeof(i.body -> 'rosterSnapshot' -> 'sessionId') = 'string') AS has_roster
+        FROM items i
+        WHERE i.tenant_id = $1 AND i.session_id = $2
+          AND ${userTurn("i")}
+          AND NOT (i.body @> '{"slackReplyReceipt":true}')
+          AND i.seq >= ${retainedFrom}
+        ORDER BY i.seq`,
+        [tenant.id, sessionId],
+      );
+      return rows.map((row) => ({
+        ...(typeof row.speaker_id === "string" && row.speaker_id ? { speakerId: row.speaker_id } : {}),
+        ...(typeof row.name === "string" && row.name ? { name: row.name } : {}),
+        screened: Array.isArray(row.screened_people)
+          ? (row.screened_people as Array<{ id?: unknown; name?: unknown }>).flatMap((entry) =>
+              typeof entry?.id === "string" && typeof entry?.name === "string"
+                ? [{ id: entry.id, name: entry.name }]
+                : [],
+            )
+          : [],
+        hasRoster: row.has_roster === true,
+      }));
     },
 
     async getItem(sessionId, seq): Promise<Item | undefined> {

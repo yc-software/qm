@@ -1,6 +1,10 @@
 import { samePerson, personKey } from "../../directory/person.ts";
 import type { DirectoryMember } from "../../directory/directory-store.ts";
-import { renderKeychainManifest } from "../../credentials/keychain.ts";
+import {
+  isBackendCredential,
+  renderKeychainManifest,
+  type KeychainCredentialMeta,
+} from "../../credentials/keychain.ts";
 import { loadProtocolFile } from "../../resolution/prompt-vars.ts";
 import { isolationBrief } from "../../sessions/child-isolation.ts";
 import { firedByPoll } from "../../triggers/run-trigger.ts";
@@ -265,6 +269,24 @@ export function keychainOwners(
   ];
 }
 
+export function keychainAccountLabels(
+  actorId: string,
+  grants: ReadonlyArray<{ credential: KeychainCredentialMeta }>,
+): Array<{ id: string; label: string }> {
+  return grants.flatMap(({ credential }) => {
+    const label = credential.accountLabel?.trim();
+    if (
+      !label ||
+      credential.kind === "broker" ||
+      credential.managed === "connector" ||
+      isBackendCredential(credential) ||
+      samePerson(credential.ownerId, actorId)
+    )
+      return [];
+    return [{ id: credential.id, label }];
+  });
+}
+
 export async function addConversationBlocks(turn: {
   deps: OrchestratorDeps;
   actor: OrchestratorInput["actor"];
@@ -278,6 +300,7 @@ export async function addConversationBlocks(turn: {
   rosterMembers: DirectoryMember[] | undefined;
   keychain: ConversationKeychain | undefined;
   keychainNames: ReadonlyArray<{ id: string }>;
+  screenedAccountLabels?: ReadonlyMap<string, string>;
 }): Promise<void> {
   const {
     deps,
@@ -292,20 +315,34 @@ export async function addConversationBlocks(turn: {
     rosterMembers,
     keychain,
     keychainNames,
+    screenedAccountLabels,
   } = turn;
   const rosterBlock = rosterMembers && renderConversationRoster(rosterMembers);
   if (rosterBlock) turnContextBlocks["Who's in this conversation"] = rosterBlock;
   if (!keychain || !(deps.keychain || credentialDescriptions.length)) return;
   const named = new Set([actor, ...keychainNames].map(({ id }) => personKey(id)));
+  const stripUnscreenedLabel = <T extends KeychainCredentialMeta>(credential: T): T => {
+    const label = credential.accountLabel?.trim();
+    if (!label || samePerson(credential.ownerId, actor.id) || screenedAccountLabels?.get(credential.id) === label)
+      return credential;
+    const { accountLabel: _accountLabel, ...rest } = credential;
+    return rest as T;
+  };
+  const scopeGrants = external
+    ? []
+    : (await scopeKeychainGrants()).map((row) => ({ ...row, credential: stripUnscreenedLabel(row.credential) }));
+  const entriesByOwner = new Map(
+    [...keychain.entriesByOwner].map(([ownerId, entries]) => [ownerId, entries.map(stripUnscreenedLabel)]),
+  );
   const keychainBlock = renderKeychainManifest({
     scopeId,
     conversationKind: conversation.kind,
     openOwnerKeychain,
     actorId: actor.id,
     members: keychain.members.map((m) => (named.has(personKey(m.id)) ? m : { id: m.id })),
-    entriesByOwner: keychain.entriesByOwner,
+    entriesByOwner,
     connectorsByOwner: keychain.connectorsByOwner,
-    scopeGrants: external ? [] : await scopeKeychainGrants(),
+    scopeGrants,
     execution: credentialDescriptions,
   });
   if (keychainBlock) turnContextBlocks["Credentials"] = keychainBlock;

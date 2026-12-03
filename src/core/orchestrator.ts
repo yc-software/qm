@@ -235,6 +235,7 @@ import {
   conversationKeychain,
   conversationRoster,
   finishSystemPrompt,
+  keychainAccountLabels,
   keychainOwners,
   replacesReply,
   replyToRewrite,
@@ -734,13 +735,14 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         external || !deps.personas
           ? Promise.resolve(null)
           : deps.personas.forTurn(input.personaId ?? storedSession?.personaId, actor.id, scopeId);
-      const [rosterMembers, rosterItem, keychainView, boundPersona, boundGrants] = await Promise.all([
+      const [rosterMembers, rosterItem, priorSpeakers, keychainView, boundPersona, boundGrants] = await Promise.all([
         hasRoster
           ? conversationRoster(actor, conversation, () => directoryIndexFor(tenant, deps.directory)).catch(
               swallowAs("orchestrator: conversation roster", undefined),
             )
           : undefined,
         hasRoster && storedSession ? deps.sessions.latestRosterItem(storedSession.id) : undefined,
+        storedSession && conversation.kind !== "dm" ? deps.sessions.retainedSpeakers(tenant, storedSession.id) : [],
         strictReadOnly ? undefined : conversationKeychain(deps, actor, conversation, scopeId, external),
         personaRead,
         strictReadOnly || external
@@ -759,8 +761,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       }
       const nameOf = (id: string): string | undefined => knownNames.get(personKey(id));
       const keychainNames = keychainOwners(keychainView, boundGrants, nameOf);
-      const shownPeople = peopleToScreen(actor.id, rosterMembers, previousNames, keychainNames);
-      const people = [...new Set(shownPeople.map((p) => p.name))].sort();
+      const credentialLabels = keychainAccountLabels(actor.id, boundGrants);
+      const shownPeople = peopleToScreen(actor.id, rosterMembers, previousNames, keychainNames, priorSpeakers);
+      const people = [...new Set([...shownPeople.map((p) => p.name), ...credentialLabels.map((c) => c.label)])].sort();
       const approvalSession = input.approval ? storedSession : null;
       const approvalRecord = input.approval ? await pending.get(input.approval.requestId) : undefined;
       const heldPeople = new Set(approvalRecord?.people);
@@ -1633,6 +1636,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           rosterMembers,
           keychain: keychainView,
           keychainNames,
+          screenedAccountLabels: new Map(credentialLabels.map((c) => [c.id, c.label])),
         });
         const turnCompactionSettings = await compactionSettings();
         const finished = await finishSystemPrompt({

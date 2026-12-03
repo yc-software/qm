@@ -390,6 +390,13 @@ export class DuplicateCallError extends Error {
   }
 }
 
+export interface RetainedSpeaker {
+  speakerId?: string;
+  name?: string;
+  screened: Array<{ id: string; name: string }>;
+  hasRoster: boolean;
+}
+
 interface SessionFacts {
   surfaceBinding?: Session["surfaceBinding"];
   context?: SpawnMeta;
@@ -445,6 +452,7 @@ export interface SessionStore {
   countItemsBefore(sessionId: string, beforeSeq: number, principalId?: string): Promise<number>;
   getContextWindow(sessionId: string): Promise<ContextWindow>;
   latestRosterItem(sessionId: string): Promise<Item | undefined>;
+  retainedSpeakers(tenant: Tenant, sessionId: string): Promise<RetainedSpeaker[]>;
   getItem(sessionId: string, seq: number): Promise<Item | undefined>;
   latestItemSeq(sessionId: string): Promise<number>;
   latestToolSteps(turnIds: readonly string[]): Promise<Map<string, ToolStep>>;

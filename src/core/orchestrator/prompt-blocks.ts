@@ -7,9 +7,10 @@ import type { CandidateDestination, GatewayContext, GrantedHandle, ScopeId } fro
 import type { SandboxResource, SandboxResources } from "../../sandbox/sandbox-resources.ts";
 import { IO_SATURATED_FULL60, type LoadSample } from "../../sandbox/load-probe.ts";
 import type { Item } from "../../sessions/items.ts";
+import type { RetainedSpeaker } from "../../sessions/session-store.ts";
 import type { Cron, Monitor, Webhook } from "../../triggers/types.ts";
 import type { DirectoryMember } from "../../directory/directory-store.ts";
-import { samePerson } from "../../directory/person.ts";
+import { personKey, samePerson } from "../../directory/person.ts";
 import type { PersistedSoulRevision } from "../../resolution/config-store.ts";
 
 const memberLabel = (m: { principalId: string; displayName: string; slackId?: string }): string =>
@@ -53,8 +54,40 @@ function rosterChanges<M extends { principalId: string }>(roster: readonly M[], 
 }
 
 function screenedNames(previous: RosterSnapshot | undefined): Map<string, string> {
-  const screened = new Set(previous?.screened);
-  return new Map((previous?.roster ?? []).filter((o) => screened.has(o.id)).map((o) => [o.id, o.name]));
+  const screened = new Set((previous?.screened ?? []).map(personKey));
+  return new Map(
+    (previous?.roster ?? []).filter((o) => screened.has(personKey(o.id))).map((o) => [personKey(o.id), o.name]),
+  );
+}
+
+function unscreenedPriorSpeakers(
+  actorId: string,
+  turns: readonly RetainedSpeaker[],
+): Array<{ id: string; name: string }> {
+  const freshScreenedAt = new Map<string, number>();
+  let prevScreened = new Map<string, string>();
+  for (const [index, turn] of turns.entries()) {
+    if (!turn.hasRoster) continue;
+    const current = new Map(turn.screened.map((entry) => [personKey(entry.id), entry.name]));
+    for (const [key, name] of current) {
+      if ((!turn.speakerId || !samePerson(turn.speakerId, key)) && prevScreened.get(key) !== name)
+        freshScreenedAt.set(key, index);
+    }
+    prevScreened = current;
+  }
+  const out: Array<{ id: string; name: string }> = [];
+  for (const [index, turn] of turns.entries()) {
+    const speakerId = turn.speakerId;
+    if (!speakerId || speakerId.startsWith("system:") || samePerson(speakerId, actorId)) continue;
+    const name = turn.name?.trim();
+    if (!name) continue;
+    const key = personKey(speakerId);
+    const screenedOwn = turn.screened.find((entry) => personKey(entry.id) === key)?.name.trim();
+    if (screenedOwn === name) continue;
+    if ((freshScreenedAt.get(key) ?? -1) > index) continue;
+    out.push({ id: speakerId, name });
+  }
+  return out;
 }
 
 export function peopleToScreen(
@@ -62,6 +95,7 @@ export function peopleToScreen(
   roster: readonly DirectoryMember[] | undefined,
   previous: RosterSnapshot | undefined,
   owners: ReadonlyArray<{ id: string; name?: string }>,
+  priorSpeakers: readonly RetainedSpeaker[] = [],
 ): Array<{ id: string; name: string }> {
   const screened = screenedNames(previous);
   const { joined, left } = roster && previous ? rosterChanges(roster, previous) : { joined: [], left: [] };
@@ -69,9 +103,13 @@ export function peopleToScreen(
     ...[...rosterShown(roster ?? []), ...joined].map((m) => ({ id: m.principalId, name: m.displayName })),
     ...left,
     ...owners,
-  ].flatMap(({ id, name }) =>
-    name?.trim() && !samePerson(id, actorId) && screened.get(id) !== name ? [{ id, name }] : [],
-  );
+    ...unscreenedPriorSpeakers(actorId, priorSpeakers),
+  ].flatMap(({ id, name }) => {
+    const trimmed = name?.trim();
+    return trimmed && !samePerson(id, actorId) && screened.get(personKey(id))?.trim() !== trimmed
+      ? [{ id, name: trimmed }]
+      : [];
+  });
 }
 
 export function screenedRoster(
@@ -79,9 +117,16 @@ export function screenedRoster(
   previous: RosterSnapshot | undefined,
   screenedNow: ReadonlyArray<{ id: string; name: string }>,
 ): string[] {
-  const current = new Map(roster?.map((m) => [m.principalId, m.displayName]));
-  const screened = [...screenedNames(previous), ...screenedNow.map((p) => [p.id, p.name] as const)];
-  return [...new Set(screened.filter(([id, name]) => current.get(id) === name).map(([id]) => id))].sort();
+  const current = new Map(roster?.map((m) => [personKey(m.principalId), { id: m.principalId, name: m.displayName }]));
+  const screened = [...screenedNames(previous), ...screenedNow.map((p) => [personKey(p.id), p.name] as const)];
+  return [
+    ...new Set(
+      screened.flatMap(([key, name]) => {
+        const member = current.get(key);
+        return member && member.name.trim() === name.trim() ? [member.id] : [];
+      }),
+    ),
+  ].sort();
 }
 
 export function membershipEvent(
