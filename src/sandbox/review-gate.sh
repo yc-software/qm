@@ -29,7 +29,7 @@ if [ "$name" = gate ]; then
       seen=$(git rev-parse --git-common-dir)/auto-pilot-seen
       [ -e "$seen" ] || {
         : >"$seen"
-        printf 'auto-pilot: not recorded. The first record in a checkout is refused once: check that every step of review.md before this one happened, do any that did not, then run record-commit again.\n' >&2
+        printf 'auto-pilot: not recorded. The first record in a checkout is refused once. Record only after both: a fresh reviewer subagent, not you, read this change and returned accept (review.md step 2); and, if this repository has no guardrails of its own, a background subagent is generating them (guardrails.md). Do whichever did not happen, then run record-commit again.\n' >&2
         exit 1
       }
       record "$sha" "commit $sha"
