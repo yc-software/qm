@@ -51,12 +51,17 @@ renderList();
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 const group = (name: string) => document.querySelector<HTMLElement>(`section[aria-label="${name}"]`)!;
 const titles = (name: string) => [...group(name).querySelectorAll(".tl")].map((el) => el.textContent?.trim());
+const transfer = { types: [] as string[], setData: (type: string) => transfer.types.push(type) };
 const fire = (el: Element, type: string) => {
   const event = new window.Event(type, { bubbles: true, cancelable: true });
+  Object.assign(event, { dataTransfer: transfer });
   el.dispatchEvent(event);
   return event.defaultPrevented;
 };
-const drag = (id: string) => fire(document.querySelector(`[data-session-id="${id}"] a.session`)!, "dragstart");
+const drag = (id: string) => {
+  transfer.types = [];
+  return fire(document.querySelector(`[data-session-id="${id}"] a.session`)!, "dragstart");
+};
 
 test("dropping a chat on a bot's group moves it there, and dropping it on its own group takes it back out", async () => {
   drag("s-plan");
@@ -80,6 +85,9 @@ test("dropping a chat on a bot's group moves it there, and dropping it on its ow
 
 test("a chat the person cannot write in is not accepted, and a refused move goes back with the reason shown", async () => {
   drag("s-theirs");
+  assert.equal(fire(group("Bo bot"), "dragover"), false);
+  drag("s-stuck");
+  transfer.types = ["Files"];
   assert.equal(fire(group("Bo bot"), "dragover"), false);
   drag("s-stuck");
   fire(group("Bo bot"), "drop");

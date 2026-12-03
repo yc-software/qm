@@ -137,7 +137,7 @@ import { liveTurnOf } from "./working-dot";
 import { fireAndForgetMark } from "./fire-and-forget";
 import { reportSessionSwitch } from "./browser-errors.ts";
 import { emptySelection, pruneSelection, selectionClick, type SessionSelection } from "./session-select";
-import { beginBotDrag, botDropHandlers, endBotDrag } from "./bot-drop";
+import { beginBotDrag, botDropHandlers, endBotDrag, SESSION_DRAG_TYPE } from "./bot-drop";
 import { wearPersona } from "./bot-chat";
 import { redrawBots } from "./bot-watch";
 
@@ -1346,14 +1346,15 @@ export function onSessionDragStart(e: DragEvent, s: CoreSession): void {
     e.preventDefault();
     return;
   }
-  e.dataTransfer?.setData("application/x-webui-session", s.id);
+  e.dataTransfer?.setData(SESSION_DRAG_TYPE, s.id);
   if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
   liftForDragSnapshot(e.currentTarget);
   draggingChildId = s.parentSessionId ? s.id : null;
   appState.listEl?.classList.toggle("detach-drop-target", Boolean(draggingChildId));
   if (!draggingChildId) beginSessionDrag(s);
   const several = selection.ids.has(s.id) && selection.ids.size > 1;
-  beginBotDrag(several ? sessionsState.list.filter((row) => selection.ids.has(row.id)) : [s]);
+  if (draggingChildId) beginBotDrag([]);
+  else beginBotDrag(several ? sessionsState.list.filter((row) => selection.ids.has(row.id)) : [s]);
 }
 
 export function endSessionDrag(): void {
@@ -1379,7 +1380,8 @@ async function promoteSession(id: string): Promise<void> {
 export async function moveSessionsToBot(sessions: readonly CoreSession[], personaId: string | null): Promise<void> {
   endSessionDrag();
   const worn = personaId ?? undefined;
-  const before = new Map(sessions.map((s) => [s.id, s.personaId]));
+  const ids = new Set(sessions.map((s) => s.id));
+  const before = new Map(sessionsState.list.filter((s) => ids.has(s.id)).map((s) => [s.id, s.personaId]));
   sessionsState.list = sessionsState.list.map((s) => (before.has(s.id) ? { ...s, personaId: worn } : s));
   redrawSessionBots();
   const moves = sessions.map((s) =>

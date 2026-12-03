@@ -1,13 +1,15 @@
 import type { CoreSession } from "./core-bridge";
 import { repliesAsViewer } from "./session-list";
 
+export const SESSION_DRAG_TYPE = "application/x-webui-session";
 const OVER_CLASS = "session-drop-over";
 
 type MoveToBot = (sessions: readonly CoreSession[], personaId: string | null) => void;
 
 let dragged: readonly CoreSession[] = [];
 
-function movable(arrives: (session: CoreSession) => boolean): CoreSession[] {
+function movable(e: DragEvent, arrives: (session: CoreSession) => boolean): CoreSession[] {
+  if (!e.dataTransfer?.types.includes(SESSION_DRAG_TYPE)) return [];
   return dragged.filter(
     (s) => Boolean(s.id) && !s.parentSessionId && (repliesAsViewer(s) || Boolean(s.canContinue)) && arrives(s),
   );
@@ -28,7 +30,7 @@ export function botDropHandlers(
   arrives = (session: CoreSession): boolean => session.personaId !== personaId,
 ) {
   const accept = (e: DragEvent): void => {
-    if (!movable(arrives).length) return;
+    if (!movable(e, arrives).length) return;
     e.preventDefault();
     if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
     (e.currentTarget as HTMLElement).classList.add(OVER_CLASS);
@@ -41,7 +43,7 @@ export function botDropHandlers(
       if (!el.contains(e.relatedTarget as Node | null)) el.classList.remove(OVER_CLASS);
     },
     drop: (e: DragEvent): void => {
-      const sessions = movable(arrives);
+      const sessions = movable(e, arrives);
       endBotDrag();
       if (!sessions.length) return;
       e.preventDefault();
