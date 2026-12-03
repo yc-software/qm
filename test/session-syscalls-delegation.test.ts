@@ -710,6 +710,8 @@ test("nested delegated work retains the reminder destination without exposing su
   const destinations = deliveryCandidatesFor(request, scope);
   const control = createControlService({
     isOpenScopeMember: async () => false,
+    authorizesCapabilityScope: async () => true,
+    roomAudience: async () => ({ internalRoom: true, members: [] }),
     createCron: async (input: unknown) => ({ id: "reminder", ...(input as object) }),
   } as never);
   const reminder = await control.createCron(
