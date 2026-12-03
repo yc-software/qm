@@ -2133,9 +2133,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const conversationHeader = input.conversationHeader?.trim();
         const freshHeader =
           conversationHeader &&
-          !history.some(
-            (item) => typeof item.body.environment === "string" && item.body.environment.includes(conversationHeader),
-          )
+          history.findLast((item) => typeof item.body.conversationHeader === "string")?.body.conversationHeader !==
+            conversationHeader
             ? conversationHeader
             : "";
         const rewrites =
@@ -2520,6 +2519,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 if (guidance) body.guidanceSnapshot = guidance.record;
                 if (clientSurface.record) body.clientSurface = clientSurface.record;
                 if (environment) body.environment = environment;
+                if (freshHeader) body.conversationHeader = freshHeader;
                 if (appSource.record) body.appSource = appSource.record;
                 if (recall.text) body.memoryRecall = recall.record;
                 if (!continuation && recallOutcomes.length) body.memoryRecallOutcomes = recallOutcomes;

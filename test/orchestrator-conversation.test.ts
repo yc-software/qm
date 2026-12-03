@@ -543,15 +543,24 @@ test("the situational conversationHeader rides in the <environment> block, not a
   assert.doesNotMatch(userText, /<environment>/);
 });
 
-test("an unchanged conversation header is sent once while it stays in the model's history", async () => {
+test("a conversation header is sent again only when it differs from the last one the model was sent", async () => {
   const { app } = freshApp();
-  const header = "This conversation records a meeting.";
-  const first = await app.turn(channel("first", { conversationHeader: header }));
-  const again = await app.turn(channel("second", { conversationHeader: header }));
-  const changed = await app.turn(channel("third", { conversationHeader: `${header} It has ended.` }));
-  assert.match(first.reply ?? "", /This conversation records a meeting\./);
-  assert.doesNotMatch((again.reply ?? "").slice((again.reply ?? "").lastIndexOf("second")), /records a meeting/);
-  assert.match((changed.reply ?? "").slice((changed.reply ?? "").lastIndexOf("third")), /It has ended\./);
+  const long = "This conversation records a meeting. It has ended.";
+  const short = "This conversation records a meeting.";
+  const sent = async (text: string, conversationHeader: string) => {
+    const reply = (await app.turn(channel(text, { conversationHeader }))).reply ?? "";
+    return reply.slice(reply.lastIndexOf(text)).includes(conversationHeader);
+  };
+  assert.deepEqual(
+    [
+      await sent("first", long),
+      await sent("second", long),
+      await sent("third", short),
+      await sent("fourth", long),
+      await sent("fifth", long),
+    ],
+    [true, false, true, true, false],
+  );
 });
 
 test("Slack names people set reach the screen as data, never in the trusted conversation header", async () => {
