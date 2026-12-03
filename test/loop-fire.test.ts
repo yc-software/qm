@@ -171,6 +171,17 @@ test("a playbook that points at its own loop reaches the agent with the real id"
   assert.match(intake!.text!, new RegExp(`/v1/loops/${loop.id}/items`));
 });
 
+test("every stage of a persona-owned loop's fire runs as its owner, wearing the persona", async () => {
+  const s = service(HAPPY);
+  const loop = await makeLoop(s.loops, { ownerScopeId: scopeId("persona", "P1") });
+  await s.fire.fire(loop.id, "f1");
+  const worn = s.turns.map((turn) => [stage(turn), turn.actor.externalId, turn.personaId]);
+  assert.deepEqual(
+    worn,
+    ["intake", "work", "judge"].map((name) => [name, "josh", "P1"]),
+  );
+});
+
 test("loop stages retain execution authorization without surface actions", async () => {
   const s = service(HAPPY);
   const loop = await makeLoop(s.loops);

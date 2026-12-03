@@ -13,18 +13,20 @@ export async function canAdministerLoop(
   app: Pick<App, "membershipControlsScope" | "managesScope" | "samePerson">,
   loop: Pick<TriggerBase, "owner" | "ownerScopeId" | "botActor">,
   actor: Pick<CapabilityClaims, "actorId" | "botActor">,
+  scopeManagers = false,
 ): Promise<boolean> {
   const { actorId } = actor;
   if (!(await personOrOwningBot(actor, async () => app.samePerson(loop.owner, actorId), loop))) return false;
   if (await app.membershipControlsScope(loop.ownerScopeId)) return app.managesScope(actorId, loop.ownerScopeId);
   if (await app.samePerson(loop.owner, actorId)) return true;
-  return app.managesScope(actorId, loop.ownerScopeId);
+  return scopeManagers && app.managesScope(actorId, loop.ownerScopeId);
 }
 
 export async function loopAdministration(
   deps: AppDeps,
   actor: Pick<CapabilityClaims, "actorId" | "botActor">,
   loops: readonly Pick<TriggerBase, "owner" | "ownerScopeId" | "botActor">[],
+  scopeManagers = false,
 ) {
   if (!loops.length) return [];
   const { actorId } = actor;
@@ -45,5 +47,5 @@ export async function loopAdministration(
     managesScope: (_actor: string, scope: ScopeId) => manages(actorId, scope),
     samePerson: (a: string, b: string) => samePersonInDirectory(snapshot.directory, a, b),
   };
-  return Promise.all(loops.map((loop) => canAdministerLoop(policy, loop, actor)));
+  return Promise.all(loops.map((loop) => canAdministerLoop(policy, loop, actor, scopeManagers)));
 }

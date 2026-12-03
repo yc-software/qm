@@ -904,7 +904,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               scopeId,
             );
       const persona = personaTurn && typeof personaTurn === "object" ? personaTurn : null;
-      if (persona && !notebookOnly) resolution.readOnlyScopeIds.push(persona.scope);
+      if (persona && !notebookOnly) {
+        resolution.readOnlyScopeIds.push(persona.scope);
+        resolution.personaScopeId = persona.scope;
+      }
       const credentialScopes = persona ? [scopeId, persona.scope] : [scopeId];
       const scopeKeychainGrants = async () => {
         const rows = (
@@ -1838,6 +1841,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             ),
           writableScopeId: resolution.writableScopeId,
           readOnlyScopeIds: resolution.readOnlyScopeIds,
+          ...(resolution.personaScopeId ? { personaScopeId: resolution.personaScopeId } : {}),
           commandPolicy: () => commandPolicy,
           layerCommandRules: () => layerCommandRules,
           authorizeCommand,

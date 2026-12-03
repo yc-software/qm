@@ -400,7 +400,8 @@ export function createPersonaService(deps: {
 export function personaPrompt({ persona, scope, pinned }: PersonaForTurn, sharesNotebook: boolean): string {
   const lines = [
     `## Persona: ${persona.name}`,
-    `You are acting as the persona "${persona.name}" (${scope}). Its skills, notes and credentials come from that scope; who is in the room and where your writes land still come from this conversation. Organization instructions take precedence over the persona's.`,
+    `You are acting as the persona "${persona.name}" (${scope}). Its skills, notes and credential grants come from that scope, along with whatever else it holds (files, apps, computers, crons, webhooks, loops); who is in the room and where your writes land still come from this conversation. Organization instructions take precedence over the persona's.`,
+    `${persona.name} never owns a credential: each one it uses belongs to a person or the organization and is only granted to it. Personas in /v1/apis says how to give it anything else.`,
   ];
   if (pinned)
     lines.push(
