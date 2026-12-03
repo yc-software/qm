@@ -30,7 +30,7 @@ test("Cmd-click New session fires from a popover and Cmd+Enter fires without lea
     input.dispatchEvent(new window.Event("input", { bubbles: true }));
     input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     assert.equal(document.querySelector(".quick-fire"), null);
-    assert.equal(document.querySelector(".fire-sent")?.textContent?.trim(), "Sent");
+    assert.equal(document.querySelector(".fire-sent")?.textContent?.trim(), "Sent as fire and forget");
     await settle(() => text in fired);
   };
   const send = async (text: string, metaKey: boolean): Promise<void> => {
