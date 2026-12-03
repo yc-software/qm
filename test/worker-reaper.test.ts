@@ -14,7 +14,7 @@ import { createMockAgent } from "./support/mock-agent.ts";
 import type { Core } from "../src/wiring.ts";
 import type { LeaderLease } from "../src/persistence/leader-lease.ts";
 import type { OrchestratorInput } from "../src/core/orchestrator.ts";
-import type { Principal } from "../src/types.ts";
+import type { Principal, TurnResult } from "../src/types.ts";
 import type { RunStore } from "../src/runs/run-store.ts";
 import { settle } from "./support/settle.ts";
 import { testConfig } from "./support/test-config.ts";
@@ -125,13 +125,17 @@ test("with maxClaims set, repeated lease-expiry reaps PARK the poison pill inste
   assert.match(parked?.result?.reason ?? "", /suspected crash loop/);
 });
 
-async function deployCut(runs: RunStore, fatal = false): Promise<void> {
+async function deployCut(
+  runs: RunStore,
+  fatal = false,
+  result: TurnResult = { status: "silent", stopped: true },
+): Promise<void> {
   const started = Promise.withResolvers<void>();
   const orchestrator = {
     async handleTurn(input: OrchestratorInput) {
       started.resolve();
       await new Promise((resolve) => input.shutdown!.addEventListener("abort", resolve, { once: true }));
-      return { status: "silent" as const, stopped: true };
+      return result;
     },
   } as unknown as Orchestrator;
   const worker = createWorker({
@@ -146,6 +150,25 @@ async function deployCut(runs: RunStore, fatal = false): Promise<void> {
   await worker.stop(1);
   await worker.releaseInFlight(fatal);
 }
+
+test("a turn that finished during shutdown cannot be claimed again", async () => {
+  const { runs } = createPostgresRunStore(testDatabaseUrl());
+  const settled: TurnResult[] = [
+    { status: "silent", stopped: false },
+    { status: "ok", reply: "partial", stopped: true },
+    { status: "silent", stopped: true, stopScope: "session" },
+  ];
+  for (const [i, result] of settled.entries()) {
+    const { run } = await runs.enqueue({ sessionId: `settled-${i}`, request: turn });
+    await deployCut(runs, false, result);
+    const done = await runs.get(run.id);
+    assert.deepEqual([done?.status, done?.result], ["done", result]);
+    assert.deepEqual(await runs.claim("replacement", 5000), []);
+  }
+  const queued = (await runs.enqueue({ sessionId: "queued", request: turn })).run;
+  await deployCut(runs, false, { status: "queued", runId: queued.id });
+  assert.equal((await runs.get(queued.id))?.status, "pending");
+});
 
 test("deploy handbacks do not count toward the claim cap; crash reclaims after them still park", async () => {
   const { runs } = createPostgresRunStore(testDatabaseUrl(), { maxClaims: 2 });

@@ -78,6 +78,7 @@ import {
   isSessionTurn,
   mayDriveDesktop,
   runStarter,
+  spokenByPerson,
 } from "./turn-origin.ts";
 import { resolveTurnFastMode, turnRuntimePurpose } from "./turn-options.ts";
 import { orgId } from "../config.ts";
@@ -114,6 +115,7 @@ import type {
   DetectResult,
   TurnLlmRequestRecord,
   AgentTurnInput,
+  AgentTurnResult,
   RuntimeChoice,
   SessionRoute,
 } from "../agent/agent.ts";
@@ -1266,6 +1268,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         });
 
       const isRetry = (input.attempt ?? 1) > 1;
+      if (isRetry && input.surface === "cron" && input.cronScriptTrial && input.cronScript && !input.sessionSenderId)
+        return {
+          status: "refused",
+          sessionId: session.id,
+          reason: "The previous script trial did not save its result.",
+        };
       const recordedTurnForRun = async (): Promise<{ turn: RecordedTurn | null; items: Item[] } | null> => {
         if (!input.runId || !deps.runs) return null;
         const seq = (await deps.runs.get(input.runId))?.turnUserSeq;
@@ -1277,8 +1285,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       };
       const recorded = isRetry ? await recordedTurnForRun() : null;
       const recordedTurn = recorded?.turn;
-      if (recorded && recordedTurn?.answer)
-        return replayRecordedAnswer(
+      if (recorded && recordedTurn?.answer) {
+        const replay = await replayRecordedAnswer(
           {
             deps,
             input,
@@ -1294,6 +1302,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           recordedTurn,
           recordedTurn.answer,
         );
+        if (replay) return replay;
+      }
 
       const contextWindow = deps.sessions.getContextWindow(session.id);
       const snapshot = context.memorySnapshot(session.id);
@@ -2280,7 +2290,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             surfaceName,
           );
           postKeys.seed(posted);
-          spine.surfaceOutboundCount += posted;
+          if (!recordedTurn?.answer?.surfaceReplyPending) spine.surfaceOutboundCount += posted;
         }
         if (partial) {
           audit({
@@ -2429,6 +2439,14 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           },
         }).catch(swallowAs("orchestrator: reply check setup", undefined));
         const checkReply = replyCheck?.enforce ? replyCheck.check : undefined;
+        const replyAction = (result: AgentTurnResult) => {
+          if (!surfaceToolDeps || spine.surfaceOutboundCount || result.stopped || result.silent) return;
+          if (!input.addressed && (sessionTurn || !spokenByPerson(input.origin))) return;
+          const text = stripAckPrefix(result.reply, spineAckText).trim();
+          if (input.addressed && text) return { post: text };
+          if (!result.pendingApprovals?.length && (text || (input.addressed && !isPollFire))) return "nudge" as const;
+        };
+        let primarySegment = true;
         const runAgentSegment = async (
           agentInput: string,
           extras: {
@@ -2484,6 +2502,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           let recordedRecall = false;
           const emit: AgentTurnInput["emit"] = async (entry) => {
             stall.progress();
+            const openingUserMessage = entry.kind === "UserMessage" && !entry.hidden && entry.body?.overheard !== true;
+            if (openingUserMessage && input.shutdown?.aborted) {
+              turnAbort.abort();
+              turnAbort.signal.throwIfAborted();
+            }
             const stamped = (entry: NewItem): NewItem => {
               const body = { ...entry.body };
               if (typeof body.workStartedAt !== "number") body.workStartedAt = input.runStartedAt ?? coreReceivedAt;
@@ -2591,6 +2614,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             mirrored = mirrored
               .then(() => mirrorRunActivity(appended))
               .catch(swallowAs("orchestrator: run-activity mirror", undefined));
+            if (openingUserMessage && input.shutdown?.aborted) {
+              await mirrored;
+              turnAbort.abort();
+              turnAbort.signal.throwIfAborted();
+            }
             return appended;
           };
           const initialDocuments = [...documentInputs.documents];
@@ -2748,6 +2776,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             ...(goalInbox ? { goalInbox } : {}),
             ...(checkReply ? { checkReply } : {}),
             ...(spineDm ? { closingReply } : {}),
+            ...(primarySegment && surfaceToolDeps
+              ? { surfaceReplyPending: (result: AgentTurnResult) => replyAction(result) === "nudge" }
+              : {}),
             onInterimReply: interimReplyDelivery({
               surfaceName,
               spineTurn: input.surfaceTools === true,
@@ -2849,31 +2880,33 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             );
           }
           await mirrored;
+          if (segment.runtimeHandoff && turnAbort.signal.aborted)
+            return { ...segment, stopped: true as const, reply: "" };
           return {
             ...segment,
             ...(segment.reply ? { reply: absoluteAppLinks(segment.reply, deps.publicWebUrl) } : {}),
           };
         };
-        let result = await runAgentTurn(turnInput, {
-          ...(priorTurns?.length ? { priorTurns } : {}),
-          ...(importedOverheard.length ? { overheard: importedOverheard } : {}),
-          ...(inbound.metas.length ? { attachments: inbound.metas } : {}),
-          ...(inbound.images.length ? { images: inbound.images } : {}),
-        });
+        let result = recordedTurn?.answer
+          ? { reply: recordedTurn.answer.text }
+          : await runAgentTurn(turnInput, {
+              ...(priorTurns?.length ? { priorTurns } : {}),
+              ...(importedOverheard.length ? { overheard: importedOverheard } : {}),
+              ...(inbound.metas.length ? { attachments: inbound.metas } : {}),
+              ...(inbound.images.length ? { images: inbound.images } : {}),
+            });
+        primarySegment = false;
         result = await deliverAddressedReply(
           {
             deps,
             input,
             session,
-            strictReadOnly,
-            sessionTurn,
-            surfaceToolDeps,
+            action: recordedTurn?.answer ? "nudge" : replyAction(result),
             spine,
             ackText: () => spineAckText,
             defaultDestination,
             postKeys,
             postProvenance,
-            isPollFire,
             surfaceName,
             inbound,
             replyCheck,

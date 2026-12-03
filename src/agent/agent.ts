@@ -143,6 +143,7 @@ export interface AgentTurnInput {
   checkReply?(draft: string): Promise<ReplyVerdict | undefined>;
   onInterimReply?(text: string): boolean | Promise<boolean>;
   closingReply?(text: string): string;
+  surfaceReplyPending?(result: AgentTurnResult): boolean;
   screenToolResult?(input: ToolResultScreenInput): Promise<ToolResultScreen>;
   governGoal?: import("./goal.ts").GoalGovernor;
 }

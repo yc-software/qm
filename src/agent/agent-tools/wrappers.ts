@@ -281,6 +281,7 @@ export function withRuntimeBarrier(
         ref.runtimeMutationPending = true;
         try {
           await withAbort(() => Promise.allSettled(ref.runtimeInFlight ?? []), ref.abortSignal).catch(() => undefined);
+          if (ref.abortSignal?.aborted) (ref.stoppedCalls ??= new Set()).add(args[0]);
           if (ref.abortSignal?.aborted || ref.pausedOnApproval || ref.silentRequested)
             return {
               content: [{ type: "text" as const, text: "Runtime change cancelled before execution." }],

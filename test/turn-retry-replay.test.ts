@@ -8,6 +8,9 @@ import { createAclStore } from "../src/acl/acl-store.ts";
 import { createResolutionService } from "../src/resolution/resolution-service.ts";
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
 import type { Agent } from "../src/agent/agent.ts";
+import { createAgent } from "../src/agent/agent-run.ts";
+import { createModelRoutes } from "../src/model/model-route.ts";
+import { anthropicStream } from "./support/gateway-stream.ts";
 import { createDeployStore } from "../src/deploy/deploy-store.ts";
 import { createDockerDeployProvider } from "../src/deploy/docker-deploy-provider.ts";
 import { createDeployService } from "../src/deploy/deploy-service.ts";
@@ -51,7 +54,7 @@ function fakeSandbox(): Sandbox {
   };
 }
 
-function buildScenario(interruptAfterToolResult = false) {
+function buildScenario(interruptAfterToolResult = false, runTurn?: Agent["runTurn"]) {
   const turns: string[] = [];
   const continued: Array<boolean | undefined> = [];
   const environments: Array<string | undefined> = [];
@@ -76,6 +79,7 @@ function buildScenario(interruptAfterToolResult = false) {
     async screenSecurity() {
       return { decision: "auto" as const };
     },
+    ...(runTurn ? { runTurn } : {}),
   };
   const sessions = createPostgresSessionStore(testDatabaseUrl());
   const { runs } = createPostgresRunStore(testDatabaseUrl());
@@ -133,6 +137,21 @@ function buildScenario(interruptAfterToolResult = false) {
     asks,
   };
 }
+
+test("a reclaimed cron trial refuses an unknown outcome without asking the model", async () => {
+  const { orchestrator, input, turns } = buildScenario();
+  const result = await orchestrator.handleTurn(
+    input("true", {
+      surface: "cron",
+      attempt: 2,
+      cronScriptTrial: true,
+      cronScript: { command: "true" },
+      origin: { kind: "automation" },
+    }),
+  );
+  assert.equal(result.status, "refused");
+  assert.deepEqual(turns, []);
+});
 
 test("a retry replays the answer the previous attempt recorded instead of asking again", async () => {
   const { orchestrator, runs, turns, input, asks } = buildScenario();
@@ -366,6 +385,44 @@ async function seedSlackTurn(
 }
 
 const ANSWER = "it runs on this conversation's computer";
+
+for (const addressed of [false, true])
+  test(`a reclaimed ${addressed ? "addressed empty answer" : "human follow-up"} resumes only its delivery decision`, async (t) => {
+    const shutdown = new AbortController();
+    const pi = createAgent({ routes: createModelRoutes({ apiKey: "sk-test" }) });
+    const prompts: string[] = [];
+    t.mock.method(
+      globalThis,
+      "fetch",
+      async () =>
+        new Response(anthropicStream(addressed && prompts.length === 1 ? "" : ANSWER), {
+          headers: { "content-type": "text/event-stream" },
+        }),
+    );
+    const scenario = buildScenario(false, async (turn) => {
+      prompts.push(turn.input);
+      const result = await pi.runTurn(turn);
+      if (prompts.length === 1) shutdown.abort();
+      return result;
+    });
+    const input = { ...slackInput("", 1), addressed, origin: { kind: "human" as const } };
+    const { run } = await scenario.runs.enqueue({ sessionId: slackThread, request: input });
+    const first = await scenario.orchestrator.handleTurn({
+      ...input,
+      runId: run.id,
+      cancel: shutdown.signal,
+      shutdown: shutdown.signal,
+    });
+    assert.equal(first.stopped, true);
+    for (const attempt of [2, 3])
+      await scenario.orchestrator.handleTurn({ ...input, runId: run.id, attempt, resumeCause: { kind: "shutdown" } });
+    assert.equal(prompts.length, 2);
+    assert.notEqual(prompts[1], prompts[0]);
+    assert.deepEqual(
+      (await scenario.deliveries.pending("slack")).map((delivery) => delivery.text),
+      addressed ? [ANSWER] : [],
+    );
+  });
 
 test("a retried surface-tool turn does not post the reply its first attempt already delivered", async () => {
   const { orchestrator, runs, deliveries, turns } = buildScenario();

@@ -176,21 +176,37 @@ export async function replayRecordedSurfaceAnswer(ctx: {
   surfaceName: string;
   turnItems: readonly Item[];
   userSeq: number;
+  pendingSince?: number;
   text: string;
   postProvenance: (deliveryKey: string) => DeliveryProvenance;
-}): Promise<void> {
+}): Promise<"settled" | "nudge"> {
   const { deps, input, defaultDestination } = ctx;
-  const posted = completedSurfaceEnqueues(ctx.turnItems, ctx.userSeq, ctx.surfaceName);
-  if (!input.addressed || posted > 0 || !defaultDestination || !input.runId) return;
+  if ((!input.addressed && ctx.pendingSince === undefined) || !defaultDestination || !input.runId) return "settled";
+  const items = ctx.turnItems.filter(
+    (item) =>
+      (item.turnId === null || item.turnId === input.runId) &&
+      (ctx.pendingSince === undefined || item.kind !== "ToolResult" || (!item.isError && item.body.ok !== false)),
+  );
+  const posted = completedSurfaceEnqueues(items, ctx.pendingSince ?? ctx.userSeq, ctx.surfaceName);
+  if (posted > 0) return "settled";
   const keys = turnPostKeys(input.runId);
   const directKey = keys.key(defaultDestination, posted);
   const fallbackKey = keys.key(defaultDestination, posted + 1);
-  if ((await deps.deliveries.existingKeys([directKey, fallbackKey])).size) return;
+  if ((await deps.deliveries.existingKeys([directKey, fallbackKey])).size) return "settled";
+  if (ctx.pendingSince !== undefined) {
+    const since = ctx.pendingSince;
+    return items.some(
+      (item) =>
+        item.seq > since && item.kind === "ToolResult" && item.tool === "finish_silently" && item.body.silent === true,
+    )
+      ? "settled"
+      : "nudge";
+  }
   const ack = (await deps.deliveries.listBySourceSession(ctx.session.id, ctx.session.threadRef)).find(
     (d) => d.idempotencyKey === keys.ackKey,
   )?.text;
   const text = stripAckPrefix(ctx.text, ack).trim();
-  if (!text) return;
+  if (!text) return "settled";
   await enqueueDirectReply({
     deliveries: deps.deliveries,
     destination: defaultDestination,
@@ -198,6 +214,7 @@ export async function replayRecordedSurfaceAnswer(ctx: {
     key: directKey,
     postProvenance: ctx.postProvenance,
   });
+  return "settled";
 }
 
 export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps | undefined {
