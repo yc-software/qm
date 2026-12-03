@@ -105,6 +105,8 @@ import {
   ACK_EMOJI_PROMPT,
   APPROVAL_SUMMARY_PROMPT,
   buildDetectionPrompt,
+  CRON_EDIT_SUMMARY_MODEL_ID,
+  CRON_EDIT_SUMMARY_PROMPT,
   parseDetectVerdict,
   renderDetectPrompt,
 } from "./utility-prompts.ts";
@@ -1219,6 +1221,22 @@ export function createAgent(opts?: AgentOptions): Agent {
       )?.trim();
       if (!out || out === "NONE") return undefined;
       return out.replace(/^["']|["']$/g, "").slice(0, 300);
+    },
+
+    async summarizeCronEdit(change: string, signal?: AbortSignal): Promise<string | undefined> {
+      const route = (await utilityRoute(CRON_EDIT_SUMMARY_MODEL_ID)) ?? (await utilityRoute());
+      if (!route) return undefined;
+      const out = (
+        await oneShot("pi-cron-edit-summary", route.model, route.keys, CRON_EDIT_SUMMARY_PROMPT, change, {
+          modelGateway: route.gateway,
+          purpose: "cron_edit_summary",
+          ...(signal ? { signal } : {}),
+        })
+      )
+        ?.trim()
+        .split("\n")[0]
+        ?.trim();
+      return !out || out === "NONE" ? undefined : out;
     },
   };
   return agent;
