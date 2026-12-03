@@ -19,9 +19,11 @@
   box-shadow: var(--chat-surface-shadow);
   display: none;
 }
-.file-link-actions:popover-open {
-  display: flex;
-  animation: file-link-actions-in 120ms ease-out;
+@supports (position-area: top) {
+  .file-link-actions:popover-open {
+    display: flex;
+    animation: file-link-actions-in 120ms ease-out;
+  }
 }
 @keyframes file-link-actions-in {
   from {
