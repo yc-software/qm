@@ -10,7 +10,7 @@ import { scopeId, type TurnRequest } from "../../types.ts";
 import { uuidSchema } from "../../util/ids.ts";
 import { readRawBody, sendJson } from "../http.ts";
 import { calendarLookup, type CalendarLookup, type CalendarMatch, type MeetingAttendee } from "../meeting-calendar.ts";
-import { MEETING_CHECK_IN, sharedWith } from "../meeting-header.ts";
+import { MEETING_CHECK_IN, meetingHeader, sharedWith } from "../meeting-header.ts";
 import { type ApiCtx, type Route, tenantOf } from "./route.ts";
 import { isObj } from "./shared.ts";
 import { transcribeUpload, voiceKey } from "./voice.ts";
@@ -21,7 +21,6 @@ const WHISPER_224_TOKEN_PROMPT_CHARS = 1_000;
 const OVERHEARD_LINES_TO_FILL_WHISPER_PROMPT = 12;
 const BRIEF_WAIT_WITHIN_SHORTEST_SEGMENT_MS = 10_000;
 const LIVE_WITHIN_THREE_MAC_HEARTBEATS_MS = 90_000;
-const ABANDONED_AFTER_MS = 10 * 60_000;
 
 interface Opened {
   user: string;
@@ -195,6 +194,7 @@ async function startMeeting(ctx: ApiCtx): Promise<void> {
     ),
     {
       displayText: ["Recording started", meeting.app, at].filter(Boolean).join(" · "),
+      conversationHeader: meetingHeader(meeting),
       timezone: meeting.timezone,
       midTurn: "queue",
       skipMemory: true,
@@ -343,15 +343,8 @@ async function endMeeting(ctx: ApiCtx, opened: Opened, endedAt: number): Promise
   return "refused" in result ? result.refused : null;
 }
 
-export function recorderState(
-  meeting: Pick<Meeting, "lastSeenAt" | "endedAt">,
-  now: number,
-): { live: boolean; abandoned: boolean } {
-  const recording = meeting.endedAt === undefined;
-  return {
-    live: recording && now - meeting.lastSeenAt < LIVE_WITHIN_THREE_MAC_HEARTBEATS_MS,
-    abandoned: recording && now - meeting.lastSeenAt >= ABANDONED_AFTER_MS,
-  };
+export function recorderLive(meeting: Pick<Meeting, "lastSeenAt" | "endedAt">, now: number): boolean {
+  return meeting.endedAt === undefined && now - meeting.lastSeenAt < LIVE_WITHIN_THREE_MAC_HEARTBEATS_MS;
 }
 
 async function meetingAlive(ctx: ApiCtx): Promise<void> {
@@ -378,10 +371,6 @@ async function meetingNote(ctx: ApiCtx): Promise<void> {
   const sessions = ctx.deps.sessions!;
   const runs = ctx.deps.runs!;
   const after = Number(ctx.url.searchParams.get("after") ?? -1);
-  if (opened.own && recorderState(opened.meeting, Date.now()).abandoned) {
-    await endMeeting(ctx, opened, opened.meeting.lastSeenAt);
-    opened.meeting = (await sessions.getMeeting(tenantOf(ctx), opened.meeting.id))!;
-  }
   const { meeting } = opened;
   const checkIns = Math.floor(((meeting.endedAt ?? Date.now()) - meeting.startedAt) / CHECK_IN_EVERY_MS) + 1;
   const [items, flags, started, stopped] = await Promise.all([
@@ -399,7 +388,7 @@ async function meetingNote(ctx: ApiCtx): Promise<void> {
     app: meeting.app ?? null,
     startedAt: meeting.startedAt,
     endedAt: meeting.endedAt ?? null,
-    live: recorderState(meeting, Date.now()).live,
+    live: recorderLive(meeting, Date.now()),
     lastSeenAt: meeting.lastSeenAt,
     calendar: opened.own ? calendar.calendar : null,
     event:

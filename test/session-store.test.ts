@@ -66,7 +66,6 @@ test("a meeting row owns its recording state and goes with its conversation", as
   };
   const opened = await store.openMeeting(tenant, fresh);
   assert.deepEqual(await store.openMeeting(tenant, { ...fresh, app: "Meet", startedAt: 9_000 }), opened);
-  assert.equal((await store.meetingOfThread(tenant, "web:U1:m"))?.id, id);
   await store.meetingRan(tenant, id, "start", "run-1");
   await store.meetingRan(tenant, id, "start", "run-2");
   assert.equal(await store.meetingSeen(tenant, id, 4_000), true);

@@ -2573,3 +2573,12 @@ function latestUserMessage(agent: Agent): WebUserMessage | undefined {
   }
   return undefined;
 }
+
+export async function startGoogleConnect(): Promise<void> {
+  const result = await api<{ authorizeUrl?: string }>("/api/connectors/google/start", {
+    method: "POST",
+    body: JSON.stringify({ returnTo: location.pathname }),
+  });
+  if (!result.authorizeUrl) throw new Error("Google didn't return a sign-in page.");
+  location.href = result.authorizeUrl;
+}

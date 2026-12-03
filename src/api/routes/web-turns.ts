@@ -10,7 +10,6 @@ import { inboxView } from "./inbox.ts";
 import { inboxPreviewEnabled } from "./loops.ts";
 import { CLIENT_RESULT_MAX_BODY_BYTES, postRunSignal, postTurn } from "./turns.ts";
 import { isObj } from "./shared.ts";
-import { meetingHeader } from "../meeting-header.ts";
 import { freshWebThread, ownsWebThread, samePerson } from "../../directory/person.ts";
 import { type ApiCtx, type Route, tenantOf } from "./route.ts";
 
@@ -129,9 +128,6 @@ export async function webTurnBase(
   const displayName = ctx.actor?.n;
   const appSlug = appEditSlug(threadRef, user);
   const inbox = threadRef === `web:${user}:inbox` ? await inboxContext(ctx) : undefined;
-  const meeting = ownsWebThread(threadRef, user)
-    ? await ctx.deps.sessions?.meetingOfThread(tenantOf(ctx), threadRef)
-    : null;
   const liveEdit = appSlug ? await ctx.app.appLiveEdit(appSlug) : null;
   const failure = liveEdit?.draft?.failure;
   const failedPublish =
@@ -147,7 +143,6 @@ export async function webTurnBase(
     deliveryTarget: threadRef,
     ...(inbox ? { conversationHeader: inbox } : {}),
     ...(appSlug ? { conversationHeader: appEditNote(appSlug, liveEdit !== null, failedPublish) } : {}),
-    ...(meeting ? { conversationHeader: meetingHeader(meeting) } : {}),
     text,
   };
 }

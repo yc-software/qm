@@ -3,8 +3,22 @@ const UPCOMING_WITHIN_MS = 15 * 60_000;
 const CALENDAR_REQUEST_TIMEOUT_MS = 5_000;
 const NOT_MEETINGS = new Set(["workingLocation", "outOfOffice", "focusTime"]);
 const JOINABLE_AFTER_START_MS = 5 * 60_000;
-const VIDEO_LINK =
-  /\b(zoom\.us|meet\.google\.com|teams\.microsoft\.com|teams\.live\.com|webex\.com|whereby\.com|around\.co)\//i;
+const VIDEO_HOSTS = [
+  "zoom.us",
+  "meet.google.com",
+  "teams.microsoft.com",
+  "teams.live.com",
+  "webex.com",
+  "whereby.com",
+  "around.co",
+];
+
+function videoLocation(location: string | undefined): boolean {
+  const link = location?.trim();
+  if (!link || !URL.canParse(link)) return false;
+  const host = new URL(link).hostname;
+  return VIDEO_HOSTS.some((video) => host === video || host.endsWith(`.${video}`));
+}
 
 export interface MeetingAttendee {
   email: string;
@@ -54,9 +68,7 @@ function meetingEvent(item: GoogleEvent): MeetingEvent | null {
   const people = (item.attendees ?? []).filter((a) => a.email && !a.resource);
   if (people.some((a) => a.self && a.responseStatus === "declined")) return null;
   const description = item.description?.trim();
-  const video = Boolean(
-    item.hangoutLink || item.conferenceData || VIDEO_LINK.test(`${item.location ?? ""} ${item.description ?? ""}`),
-  );
+  const video = Boolean(item.hangoutLink || item.conferenceData || videoLocation(item.location));
   return {
     ...(item.id ? { id: item.id } : {}),
     title: item.summary?.trim() || "Untitled event",

@@ -408,7 +408,6 @@ export interface SessionStore {
   tenantLookup: TenantLookup;
   openMeeting(tenant: Tenant, meeting: NewMeeting): Promise<Meeting>;
   getMeeting(tenant: Tenant, id: string): Promise<Meeting | null>;
-  meetingOfThread(tenant: Tenant, threadRef: string): Promise<Meeting | null>;
   meetingRan(tenant: Tenant, id: string, step: "start" | "stop", runId: string): Promise<void>;
   meetingSeen(tenant: Tenant, id: string, at: number): Promise<boolean>;
   endMeeting(tenant: Tenant, id: string, endedAt: number): Promise<number>;

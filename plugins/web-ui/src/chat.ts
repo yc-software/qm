@@ -1381,7 +1381,7 @@ export function createChatSurface(
     return () => container.contains(host);
   }
 
-  function mountMeeting(s: CoreSession, draw: (host: HTMLElement) => void): void {
+  function mountMeeting(s: CoreSession, draw: (host: HTMLElement, inPane: boolean) => void): void {
     const container = ctx.claimContainer();
     if (!container) return;
     dropAbandonedNewChat(s.threadRef);
@@ -1393,7 +1393,7 @@ export function createChatSurface(
     const host = document.createElement("div");
     host.className = "meeting-host";
     container.replaceChildren(host);
-    draw(host);
+    draw(host, Boolean(ctx.pane));
   }
 
   function mountLoadError(retry: () => void): void {

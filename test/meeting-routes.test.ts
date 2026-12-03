@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import type { App } from "../src/api/app-types.ts";
 import type { ServerDeps } from "../src/api/deps.ts";
 import { calendarEventAt, upcomingMeeting } from "../src/api/meeting-calendar.ts";
-import { recorderState } from "../src/api/routes/meetings.ts";
+import { recorderLive } from "../src/api/routes/meetings.ts";
 import { createServer } from "../src/api/server.ts";
 import type { NewItem } from "../src/sessions/items.ts";
 import type { Meeting, NewMeeting } from "../src/sessions/session-meetings.ts";
@@ -97,8 +97,6 @@ const deps = {
   },
   sessions: {
     getMeeting: async (_tenant: unknown, meetingId: string) => meetings.get(meetingId) ?? null,
-    meetingOfThread: async (_tenant: unknown, ref: string) =>
-      [...meetings.values()].find((m) => m.threadRef === ref) ?? null,
     openMeeting: async (_tenant: unknown, opened: NewMeeting) => {
       if (!meetings.has(opened.id)) meetings.set(opened.id, { ...opened, threadRef: thread, notes: {} });
       return meetings.get(opened.id)!;
@@ -223,8 +221,8 @@ test("a meeting opens with a brief, stores speech once as overheard lines, check
     [turns[1]!.text, turns[1]!.replyOptional, turns[0]!.replyOptional],
     ["Meeting check-in.", true, true],
   );
-  assert.match(turns[1]!.conversationHeader!, /arrives|periodically sends a turn that says only "Meeting check-in\."/);
-  assert.equal(turns[1]!.conversationHeader, turns[0]!.conversationHeader);
+  assert.match(turns[0]!.conversationHeader!, /periodically sends a turn that says only "Meeting check-in\."/);
+  assert.equal(turns[1]!.conversationHeader, undefined);
   const stop = await post(`/api/meetings/${id}/stop`, { endedAt: Date.UTC(2026, 10, 23, 18, 47) });
   assert.equal(stop.status, 202);
   assert.deepEqual(
@@ -474,14 +472,12 @@ test("Google events carry their id and whether they have a video link", async ()
 
 test("a meeting reads as recording only while a recorder has checked in recently", () => {
   const seen = 1_000_000;
-  assert.deepEqual(recorderState({ lastSeenAt: seen }, seen + 60_000), { live: true, abandoned: false });
-  assert.deepEqual(recorderState({ lastSeenAt: seen }, seen + 120_000), { live: false, abandoned: false });
-  assert.equal(recorderState({ lastSeenAt: seen, endedAt: seen + 10 }, seen + 30_000).live, false);
-  assert.equal(recorderState({ lastSeenAt: seen }, seen + 600_000).abandoned, true);
-  assert.equal(recorderState({ lastSeenAt: seen, endedAt: seen }, seen + 6_000_000).abandoned, false);
+  assert.equal(recorderLive({ lastSeenAt: seen }, seen + 60_000), true);
+  assert.equal(recorderLive({ lastSeenAt: seen }, seen + 120_000), false);
+  assert.equal(recorderLive({ lastSeenAt: seen, endedAt: seen + 10 }, seen + 30_000), false);
 });
 
-test("the note stops saying Recording when the Mac stops checking in, and closes out a meeting abandoned for ten minutes", async () => {
+test("the note stops saying Recording when the Mac stops checking in, and an ended meeting refuses check-ins", async () => {
   runs.delete(`${thread}:stop`);
   delete meeting().endedAt;
   delete meeting().stopRunId;
@@ -489,19 +485,14 @@ test("the note stops saying Recording when the Mac stops checking in, and closes
     (await (await fetch(`${base}/api/meetings/${id}`, { headers })).json()) as Record<string, unknown>;
   meeting().lastSeenAt = Date.now() - 60_000;
   assert.deepEqual(await read().then((n) => [n.live, n.endedAt]), [true, null]);
-  const quiet = Date.now() - 5 * 60_000;
+  const quiet = Date.now() - 30 * 60_000;
   meeting().lastSeenAt = quiet;
+  const before = turns.length;
   assert.deepEqual(await read().then((n) => [n.live, n.endedAt, n.lastSeenAt]), [false, null, quiet]);
+  assert.equal(turns.length, before);
   assert.equal((await post(`/api/meetings/${id}/alive`, {})).status, 200);
   assert.equal((await read()).live, true);
-  const beat = Date.now() - 11 * 60_000;
-  meeting().lastSeenAt = beat;
-  const before = turns.length;
-  const closed = await read();
-  assert.equal(turns.length, before + 1);
-  assert.equal(turns.at(-1)!.idempotencyKey, `${thread}:stop`);
-  assert.deepEqual([closed.live, closed.endedAt], [false, beat]);
+  await post(`/api/meetings/${id}/stop`, { endedAt: Date.now() });
   const again = await post(`/api/meetings/${id}/alive`, {});
   assert.deepEqual([again.status, ((await again.json()) as { error: string }).error], [409, "meeting_ended"]);
-  assert.equal(turns.length, before + 1);
 });

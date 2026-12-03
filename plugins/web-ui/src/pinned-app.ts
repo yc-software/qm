@@ -1,7 +1,7 @@
 import "./pinned-app.css";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { ExternalLink, History, PinOff, RotateCcw } from "lucide";
-import { api, ApiError } from "./core-bridge";
+import { api, ApiError, startGoogleConnect } from "./core-bridge";
 import { appState, replacePanePreservingFocus, switchView } from "./shell";
 import { icon } from "./icons";
 import { tip } from "./tooltip";
@@ -143,12 +143,7 @@ async function unpinCurrent(): Promise<void> {
 
 async function connectGoogle(): Promise<void> {
   try {
-    const result = await api<{ authorizeUrl?: string }>("/api/connectors/google/start", {
-      method: "POST",
-      body: JSON.stringify({ returnTo: location.pathname }),
-    });
-    if (!result.authorizeUrl) throw new Error("Google didn't return a sign-in page.");
-    location.href = result.authorizeUrl;
+    await startGoogleConnect();
   } catch (cause) {
     page.error = errMessage(cause, "Couldn't start connecting Google.");
     draw();

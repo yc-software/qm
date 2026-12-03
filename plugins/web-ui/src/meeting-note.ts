@@ -4,7 +4,7 @@ import { repeat } from "lit/directives/repeat.js";
 import { AudioLines } from "lucide";
 import "./meeting-note.css";
 import { reportHandledError } from "./browser-errors";
-import { api, type CoreSession } from "./core-bridge";
+import { api, type CoreSession, startGoogleConnect } from "./core-bridge";
 import { deepLinkPath, UI_BASE } from "./deep-link";
 import { QM_MAC_DOWNLOAD_URL } from "./desktop-computer";
 import { icon } from "./icons";
@@ -221,19 +221,7 @@ function transcriptView(note: Note): TemplateResult {
   )}`;
 }
 
-async function connectCalendar(): Promise<string | null> {
-  try {
-    const result = await api<{ authorizeUrl?: string }>("/api/connectors/google/start", {
-      method: "POST",
-      body: JSON.stringify({ returnTo: location.pathname }),
-    });
-    if (!result.authorizeUrl) return "Google didn't return a sign-in page.";
-    location.href = result.authorizeUrl;
-    return null;
-  } catch (error) {
-    return problem(error);
-  }
-}
+const connectCalendar = (): Promise<string | null> => startGoogleConnect().then(() => null, problem);
 
 function people(n: Note): TemplateResult | typeof nothing {
   if (!n.event?.attendees.length) return nothing;
@@ -262,6 +250,7 @@ export function mountMeetingNote(
   title: string,
   sessionId: string,
   id: string,
+  inPane: boolean,
   onDiscard: () => void,
 ): void {
   let note: Note | null = null;
@@ -307,8 +296,7 @@ export function mountMeetingNote(
     else if (n.writing) writeup = html`<p class="meeting-empty">QM is writing up the meeting…</p>`;
     return html`<div class="meeting-note">
       <article class="meeting-body">
-        <h1 dir="auto">${title}</h1>
-        ${people(n)}
+        ${inPane ? nothing : html`<h1 dir="auto">${title}</h1>`} ${people(n)}
         <div class="meeting-meta">
           ${status(n, ours())}<span>${day}, ${clock(n.startedAt)}</span>
           ${

@@ -2331,8 +2331,8 @@ export async function openSessionInto(
   const meeting = s.meetingId && (await meetingsReady()) ? meetingOf(s) : null;
   if (meeting) {
     if (tracked) sessionsState.openingKey = null;
-    conv.mountMeeting(s, (host) =>
-      mountMeetingNote(host, sessionTitle(s), s.id, meeting, () => {
+    conv.mountMeeting(s, (host, inPane) =>
+      mountMeetingNote(host, sessionTitle(s), s.id, meeting, inPane, () => {
         void refreshSessions({ silent: true });
         showMeetingsPage();
       }),

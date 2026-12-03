@@ -50,17 +50,13 @@ function rowToMeeting(r: Record<string, unknown>): Meeting {
 
 export function createSessionMeetings(
   db: PgPool,
-): Pick<
-  SessionStore,
-  "openMeeting" | "getMeeting" | "meetingOfThread" | "meetingRan" | "meetingSeen" | "endMeeting" | "saveMeetingNotes"
-> {
-  const one = async (tenant: Tenant, where: string, value: string): Promise<Meeting | null> => {
+): Pick<SessionStore, "openMeeting" | "getMeeting" | "meetingRan" | "meetingSeen" | "endMeeting" | "saveMeetingNotes"> {
+  const getMeeting = async (tenant: Tenant, id: string): Promise<Meeting | null> => {
     const rows = await db
       .forTenant(tenant)
-      .q(`SELECT ${MEETING_COLUMNS} ${FROM_MEETINGS} AND ${where} = $2`, [tenant.id, value]);
+      .q(`SELECT ${MEETING_COLUMNS} ${FROM_MEETINGS} AND m.id = $2`, [tenant.id, id]);
     return rows[0] ? rowToMeeting(rows[0]) : null;
   };
-  const getMeeting = (tenant: Tenant, id: string) => one(tenant, "m.id", id);
   return {
     async openMeeting(tenant, meeting) {
       await db.forTenant(tenant).q(
@@ -82,8 +78,6 @@ export function createSessionMeetings(
     },
 
     getMeeting,
-
-    meetingOfThread: (tenant, threadRef) => one(tenant, "s.thread_ref", threadRef),
 
     async meetingRan(tenant, id, step, runId) {
       const column = step === "start" ? "start_run_id" : "stop_run_id";
