@@ -32,6 +32,7 @@ function principalOf(ctx: ApiCtx, from: "query" | "body"): string | null {
 function respond<T>(ctx: ApiCtx, result: PersonaResult<T>, key: string | null, okStatus = 200): void {
   if (result.status === "ok") return sendJson(ctx.res, okStatus, key === null ? result.value : { [key]: result.value });
   if (result.status === "invalid") return sendJson(ctx.res, 400, { error: "invalid", message: result.message });
+  if (result.status === "failed") return sendJson(ctx.res, 502, { error: "failed", message: result.message });
   if (result.status === "disabled")
     return sendJson(ctx.res, 404, { error: "personas_disabled", message: "personas are not enabled for you" });
   if (result.status === "forbidden")
@@ -140,6 +141,13 @@ async function suggestPersona(ctx: ApiCtx): Promise<void> {
   const principalId = personas && principalOf(ctx, "body");
   if (!personas || !principalId) return;
   respond(ctx, await personas.suggest(principalId, isObj(ctx.body) ? ctx.body.brief : undefined), null);
+}
+
+async function suggestPersonaJobs(ctx: ApiCtx): Promise<void> {
+  const personas = service(ctx);
+  const principalId = personas && principalOf(ctx, "body");
+  if (!personas || !principalId) return;
+  respond(ctx, await personas.suggestJobs(principalId, isObj(ctx.body) ? ctx.body.brief : undefined), null);
 }
 
 async function resolvePersonaIconUrl(ctx: ApiCtx, icon: ProjectIcon | undefined): Promise<string | undefined> {
@@ -439,6 +447,7 @@ export const personaRoutes: ReadonlyArray<Route<ApiCtx>> = [
   ...withActor("body.principalId", [
     { method: "POST", path: "/v1/personas", browser: true, auth: "either", handle: createPersona },
     { method: "POST", path: "/v1/personas/suggest", browser: true, auth: "either", handle: suggestPersona },
+    { method: "POST", path: "/v1/personas/suggest-jobs", browser: true, auth: "either", handle: suggestPersonaJobs },
     { method: "PATCH", path: "/v1/personas/:id", browser: true, auth: "either", handle: updatePersona },
     { method: "DELETE", path: "/v1/personas/:id", browser: "self", auth: "either", handle: deletePersona },
     {

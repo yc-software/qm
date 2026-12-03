@@ -1,3 +1,4 @@
+import { reportFailure } from "../util/errors.ts";
 import type { ScopedConfigStore } from "../resolution/config-store.ts";
 import { personIds } from "../directory/person.ts";
 import { validProjectIcon } from "../projects/project-store.ts";
@@ -20,7 +21,14 @@ import {
 } from "./persona-store.ts";
 import { ambientTenant, type Tenant } from "../tenants/context.ts";
 import { resolveBranding } from "../resolution/branding.ts";
-import { MAX_BRIEF_CHARS, suggestPersona, type PersonaSuggestion, type SuggestModel } from "./persona-suggest.ts";
+import {
+  MAX_BRIEF_CHARS,
+  suggestJobs,
+  suggestPersona,
+  type PersonaSuggestion,
+  type SuggestedJob,
+  type SuggestModel,
+} from "./persona-suggest.ts";
 
 const personaScope = (id: string): ScopeId => scopeId("persona", id);
 
@@ -36,7 +44,8 @@ interface PersonaDetail extends PersonaView {
 export type PersonaResult<T> =
   | { status: "ok"; value: T }
   | { status: "not_found" | "forbidden" | "disabled" }
-  | { status: "invalid"; message: string };
+  | { status: "invalid"; message: string }
+  | { status: "failed"; message: string };
 
 export interface PersonaForTurn {
   persona: Persona;
@@ -55,6 +64,7 @@ export interface PersonaService {
   detail(principalId: string, id: string): Promise<PersonaResult<PersonaDetail>>;
   create(principalId: string, input: unknown): Promise<PersonaResult<PersonaView>>;
   suggest(principalId: string, brief: unknown): Promise<PersonaResult<PersonaSuggestion>>;
+  suggestJobs(principalId: string, brief: unknown): Promise<PersonaResult<{ jobs: SuggestedJob[] }>>;
   fillMissingIcons(tenant: Tenant): Promise<number>;
   update(principalId: string, id: string, input: unknown): Promise<PersonaResult<PersonaView>>;
   remove(principalId: string, id: string, onRevoked: (grantId: string) => void): Promise<PersonaResult<true>>;
@@ -139,6 +149,17 @@ export function createPersonaService(deps: {
   const pickIcon = async (fields: Pick<Persona, "name" | "description" | "instructions">) =>
     (await suggestPersona(deps.suggestModel, [fields.name, fields.description, fields.instructions].join("\n").trim()))
       .icon;
+
+  async function briefRefusal(
+    principalId: string,
+    brief: unknown,
+  ): Promise<{ status: "disabled" } | { status: "invalid"; message: string } | null> {
+    if (!(await enabledFor(principalId))) return { status: "disabled" };
+    if (typeof brief !== "string" || !brief.trim()) return { status: "invalid", message: "brief required" };
+    if (brief.length > MAX_BRIEF_CHARS)
+      return { status: "invalid", message: `brief must be at most ${MAX_BRIEF_CHARS} characters` };
+    return null;
+  }
 
   async function granteeScopes(principalId: string, contextScope?: ScopeId, tenant = ambientTenant(), id?: string) {
     const teams = (await deps.teams?.forTurn(tenant, "", [principalId])) ?? [];
@@ -240,11 +261,20 @@ export function createPersonaService(deps: {
       );
       return { status: "ok", value: { ...persona, role: "owner" } };
     },
+    async suggestJobs(principalId, brief) {
+      const refused = await briefRefusal(principalId, brief);
+      if (refused) return refused;
+      try {
+        return { status: "ok", value: { jobs: await suggestJobs(deps.suggestModel, (brief as string).trim()) } };
+      } catch (e) {
+        reportFailure("persona job suggestion", e);
+        return { status: "failed", message: "couldn't suggest jobs" };
+      }
+    },
     async suggest(principalId, brief) {
-      if (!(await enabledFor(principalId))) return { status: "disabled" };
-      if (typeof brief !== "string" || !brief.trim()) return { status: "invalid", message: "brief required" };
-      if (brief.length > MAX_BRIEF_CHARS)
-        return { status: "invalid", message: `brief must be at most ${MAX_BRIEF_CHARS} characters` };
+      const refused = await briefRefusal(principalId, brief);
+      if (refused) return refused;
+      if (typeof brief !== "string") return { status: "invalid", message: "brief required" };
       const [bots, branding] = await Promise.all([
         store.listFor(await granteeScopes(principalId)),
         resolveBranding(deps.config, deps.orgScope),

@@ -836,8 +836,34 @@ button.bot-head-description:focus-visible svg {
   padding: 10px 10px 4px 18px;
   border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
 }
-.bot-new-jobs-label {
+.bot-new-jobs-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-height: 1.5em;
   margin-bottom: 4px;
+  font-size: var(--font-12);
+}
+.bot-new-jobs-status {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--muted-foreground);
+}
+.bot-new-failed {
+  color: var(--destructive);
+}
+.bot-new-retry {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--foreground);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.bot-new-jobs-label {
   font-size: var(--font-12);
   font-weight: 500;
   color: var(--muted-foreground);

@@ -25,7 +25,6 @@ interface BotSuggestion {
   name: string;
   description: string;
   icon: ProjectIcon;
-  jobs?: SuggestedJob[];
 }
 
 type SuggestedField = "name" | "description" | "icon";
@@ -45,7 +44,12 @@ interface NewBotState {
   jobs: JobChoice[];
   touched: Record<SuggestedField, boolean>;
   suggesting: boolean;
+  suggestFailed: boolean;
   suggestedFor: string;
+  jobsLoading: boolean;
+  jobsFailed: boolean;
+  jobsFor: string;
+  jobsSeq: number;
   arrived: SuggestedField[];
   seq: number;
   timer: ReturnType<typeof setTimeout> | null;
@@ -61,11 +65,12 @@ const SHOWN_JOBS = 3;
 const awaitsSuggestion = (state: NewBotState): boolean =>
   !state.touched.name || !state.touched.description || !state.touched.icon;
 
-async function suggestBot(state: NewBotState, redraw: () => void): Promise<void> {
+async function suggestIdentity(state: NewBotState, redraw: () => void): Promise<void> {
   const brief = state.brief.trim();
-  if (brief.length < SUGGEST_MIN_CHARS || brief === state.suggestedFor) return;
+  if (brief.length < SUGGEST_MIN_CHARS || brief === state.suggestedFor || !awaitsSuggestion(state)) return;
   const seq = ++state.seq;
   state.suggesting = true;
+  state.suggestFailed = false;
   redraw();
   try {
     const got = await api<BotSuggestion>("/api/personas/suggest", {
@@ -82,16 +87,47 @@ async function suggestBot(state: NewBotState, redraw: () => void): Promise<void>
       state.arrived.push("description");
     }
     if (!state.touched.icon) state.icon = got.icon;
-    state.jobs = mergeJobs(state.jobs, got.jobs ?? []);
     state.suggestedFor = brief;
   } catch (err) {
     swallow("bot suggestion", err);
+    if (seq === state.seq) state.suggestFailed = true;
   } finally {
     if (seq === state.seq) {
       state.suggesting = false;
       redraw();
     }
   }
+}
+
+async function suggestJobs(state: NewBotState, redraw: () => void): Promise<void> {
+  const brief = state.brief.trim();
+  if (brief.length < SUGGEST_MIN_CHARS || brief === state.jobsFor) return;
+  const seq = ++state.jobsSeq;
+  state.jobsLoading = true;
+  state.jobsFailed = false;
+  redraw();
+  try {
+    const got = await api<{ jobs: SuggestedJob[] }>("/api/personas/suggest-jobs", {
+      method: "POST",
+      body: JSON.stringify({ brief }),
+    });
+    if (seq !== state.jobsSeq) return;
+    state.jobs = mergeJobs(state.jobs, got.jobs);
+    state.jobsFor = brief;
+  } catch (err) {
+    swallow("bot job suggestion", err);
+    if (seq === state.jobsSeq) state.jobsFailed = true;
+  } finally {
+    if (seq === state.jobsSeq) {
+      state.jobsLoading = false;
+      redraw();
+    }
+  }
+}
+
+function suggestFromBrief(state: NewBotState, redraw: () => void): void {
+  void suggestIdentity(state, redraw);
+  void suggestJobs(state, redraw);
 }
 
 function mergeJobs(current: readonly JobChoice[], suggested: readonly SuggestedJob[]): JobChoice[] {
@@ -109,10 +145,34 @@ function jobsKickoff(jobs: readonly SuggestedJob[]): string | undefined {
   );
 }
 
+function jobsStatusTpl(state: NewBotState, redraw: () => void): TemplateResult | typeof nothing {
+  if (state.jobsLoading) return sheenLabel("Thinking up jobs…", true);
+  if (!state.jobsFailed) return nothing;
+  return html`<span class="bot-new-failed">Couldn't suggest jobs.</span>
+    <button
+      type="button"
+      class="bot-new-retry"
+      @click=${() => {
+        state.jobsFor = "";
+        void suggestJobs(state, redraw);
+      }}
+    >
+      Retry
+    </button>`;
+}
+
 function jobsTpl(state: NewBotState, redraw: () => void): TemplateResult | typeof nothing {
-  if (!state.jobs.length) return nothing;
-  return html`<div class="bot-new-jobs" role="group" aria-labelledby="bot-new-jobs-label">
-    <div class="bot-new-jobs-label" id="bot-new-jobs-label">Jobs it could take on</div>
+  if (!state.jobs.length && !state.jobsLoading && !state.jobsFailed) return nothing;
+  return html`<div
+    class="bot-new-jobs"
+    role="group"
+    aria-labelledby="bot-new-jobs-label"
+    aria-busy=${state.jobsLoading ? "true" : "false"}
+  >
+    <div class="bot-new-jobs-head">
+      <span class="bot-new-jobs-label" id="bot-new-jobs-label">Jobs it could take on</span>
+      <span class="bot-new-jobs-status" aria-live="polite">${jobsStatusTpl(state, redraw)}</span>
+    </div>
     ${state.jobs.map(
       (job) =>
         html`<button
@@ -164,6 +224,7 @@ function avatarState(state: NewBotState): BotState | null {
 function suggestionNote(state: NewBotState): TemplateResult | string {
   if (!awaitsSuggestion(state)) return "";
   if (state.suggesting) return sheenLabel("Reading the job…", true);
+  if (state.suggestFailed) return html`<span class="bot-new-failed">Couldn't suggest a name. Type one above.</span>`;
   if (state.suggestedFor) return "Suggested from the job. Edit anything above.";
   return "A name, icon and one-liner are suggested as you type.";
 }
@@ -171,7 +232,7 @@ function suggestionNote(state: NewBotState): TemplateResult | string {
 function newBotFormTpl(state: NewBotState, redraw: () => void, onCreated: NewBotCreated): TemplateResult {
   const queueSuggest = () => {
     if (state.timer) clearTimeout(state.timer);
-    state.timer = setTimeout(() => void suggestBot(state, redraw), SUGGEST_DELAY_MS);
+    state.timer = setTimeout(() => suggestFromBrief(state, redraw), SUGGEST_DELAY_MS);
   };
   const submit = async (e: SubmitEvent) => {
     e.preventDefault();
@@ -183,7 +244,7 @@ function newBotFormTpl(state: NewBotState, redraw: () => void, onCreated: NewBot
     }
     if (!state.name.trim()) {
       if (state.timer) clearTimeout(state.timer);
-      await suggestBot(state, redraw);
+      await suggestIdentity(state, redraw);
     }
     const name = state.name.trim();
     if (!name) {
@@ -307,7 +368,7 @@ function newBotFormTpl(state: NewBotState, redraw: () => void, onCreated: NewBot
             }}
             @blur=${() => {
               if (state.timer) clearTimeout(state.timer);
-              void suggestBot(state, redraw);
+              suggestFromBrief(state, redraw);
             }}
             @keydown=${(e: KeyboardEvent) => {
               if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) submitFrom(e);
@@ -346,7 +407,12 @@ export function showNewPersonaForm(
     jobs: [],
     touched: { name: false, description: false, icon: false },
     suggesting: false,
+    suggestFailed: false,
     suggestedFor: "",
+    jobsLoading: false,
+    jobsFailed: false,
+    jobsFor: "",
+    jobsSeq: 0,
     arrived: [],
     seq: 0,
     timer: null,

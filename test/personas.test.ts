@@ -834,19 +834,7 @@ function suggesting(reply: () => Promise<string | undefined>) {
 }
 
 test("a brief suggests a name, description and emoji, and anything the model gets wrong falls back", async () => {
-  let reply = JSON.stringify({
-    name: "Inbox Triage",
-    description: "Sorts my inbox each morning",
-    emoji: "📥",
-    jobs: [
-      { title: "Clear my inbox to zero", schedule: "Weekdays at 8am" },
-      { title: "No schedule" },
-      "nonsense",
-      { title: "Chase unanswered threads", schedule: "Every afternoon" },
-      { title: "Unsubscribe from noise", schedule: "Weekly" },
-      { title: "One too many", schedule: "Daily" },
-    ],
-  });
+  let reply = JSON.stringify({ name: "Inbox Triage", description: "Sorts my inbox each morning", emoji: "📥" });
   const { built, enable } = suggesting(async () => reply);
   const server = createInsecureTestServer(built.app, testCore(built));
   server.listen(0);
@@ -865,10 +853,51 @@ test("a brief suggests a name, description and emoji, and anything the model get
     const icon = (value: string) => ({ kind: "emoji", value });
     assert.deepEqual(await suggest(brief), [
       200,
+      { name: "Inbox Triage", description: "Sorts my inbox each morning", icon: icon("📥") },
+    ]);
+    reply = JSON.stringify({ name: "Mailman", emoji: "🤖" });
+    assert.deepEqual(await suggest(brief), [200, { name: "Mailman", description: brief, icon: icon("📬") }]);
+    reply = "Sure! Here you go.";
+    assert.deepEqual(await suggest(brief), [
+      200,
+      { name: "Summarize Email Every", description: brief, icon: icon("📬") },
+    ]);
+    assert.equal((await suggest(" "))[0], 400);
+    assert.equal((await suggest("x".repeat(4001)))[0], 400);
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
+
+test("a brief suggests recurring jobs on its own call, and a reply that isn't a jobs list is a visible failure", async () => {
+  let reply = JSON.stringify({
+    jobs: [
+      { title: "Clear my inbox to zero", schedule: "Weekdays at 8am" },
+      { title: "No schedule" },
+      "nonsense",
+      { title: "Chase unanswered threads", schedule: "Every afternoon" },
+      { title: "Unsubscribe from noise", schedule: "Weekly" },
+      { title: "One too many", schedule: "Daily" },
+    ],
+  });
+  const { built, enable } = suggesting(async () => reply);
+  const server = createInsecureTestServer(built.app, testCore(built));
+  server.listen(0);
+  try {
+    const suggestJobs = async (brief: unknown) => {
+      const r = await fetch(`http://localhost:${(server.address() as AddressInfo).port}/v1/personas/suggest-jobs`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ principalId: ALICE, brief }),
+      });
+      return [r.status, await r.json()];
+    };
+    const brief = "Summarize my email every morning";
+    assert.equal((await suggestJobs(brief))[0], 404);
+    await enable(ALICE);
+    assert.deepEqual(await suggestJobs(brief), [
+      200,
       {
-        name: "Inbox Triage",
-        description: "Sorts my inbox each morning",
-        icon: icon("📥"),
         jobs: [
           { title: "Clear my inbox to zero", schedule: "Weekdays at 8am" },
           { title: "Chase unanswered threads", schedule: "Every afternoon" },
@@ -876,15 +905,9 @@ test("a brief suggests a name, description and emoji, and anything the model get
         ],
       },
     ]);
-    reply = JSON.stringify({ name: "Mailman", emoji: "🤖" });
-    assert.deepEqual(await suggest(brief), [200, { name: "Mailman", description: brief, icon: icon("📬"), jobs: [] }]);
     reply = "Sure! Here you go.";
-    assert.deepEqual(await suggest(brief), [
-      200,
-      { name: "Summarize Email Every", description: brief, icon: icon("📬"), jobs: [] },
-    ]);
-    assert.equal((await suggest(" "))[0], 400);
-    assert.equal((await suggest("x".repeat(4001)))[0], 400);
+    assert.deepEqual(await suggestJobs(brief), [502, { error: "failed", message: "couldn't suggest jobs" }]);
+    assert.equal((await suggestJobs(" "))[0], 400);
   } finally {
     await new Promise<void>((r) => server.close(() => r()));
   }

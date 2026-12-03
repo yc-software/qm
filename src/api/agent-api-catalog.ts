@@ -108,8 +108,12 @@ const FAMILIES: AgentApiFamily[] = [
       {
         method: "POST",
         path: "/v1/personas/suggest",
-        summary:
-          "{brief} suggests a {name,description,icon,jobs} for a persona that does what the brief says; jobs are up to 3 recurring {title,schedule} it could take on",
+        summary: "{brief} suggests a {name,description,icon} for a persona that does what the brief says",
+      },
+      {
+        method: "POST",
+        path: "/v1/personas/suggest-jobs",
+        summary: "{brief} suggests {jobs}: up to 3 recurring {title,schedule} a persona doing that brief could take on",
       },
       {
         method: "PATCH",

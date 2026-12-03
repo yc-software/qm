@@ -47,6 +47,7 @@ const defaultAccess = (): Grant[] => [
 let calls: Call[] = [];
 let disabled = false;
 let accessError = false;
+let jobsFail = false;
 let access = defaultAccess();
 
 const json = (body: unknown, status = 200) => Promise.resolve(Response.json(body, { status }));
@@ -69,11 +70,16 @@ const { vite, dom, close } = await browserEnv({
         name: "Night Watch",
         description: "Reports new CI failures",
         icon: { kind: "emoji", value: "🔭" },
-        jobs: [
-          { title: "Triage new CI failures", schedule: "Weekdays at 8am" },
-          { title: "Retry flaky tests and file the real ones", schedule: "Every hour" },
-        ],
       });
+    if (path === "/api/personas/suggest-jobs")
+      return jobsFail
+        ? json({ error: "failed", message: "couldn't suggest jobs" }, 502)
+        : json({
+            jobs: [
+              { title: "Triage new CI failures", schedule: "Weekdays at 8am" },
+              { title: "Retry flaky tests and file the real ones", schedule: "Every hour" },
+            ],
+          });
     if (path.startsWith("/api/skills")) return json({ skills: [] });
     if (path === "/api/keychain/overview")
       return json({
@@ -389,10 +395,16 @@ test("New bot offers jobs it could take on, and the picked ones become its first
   const { main } = await mountPage();
   button(main, "New bot").click();
   const job = main.querySelector<HTMLTextAreaElement>('.bot-new-form [name="instructions"]')!;
+  jobsFail = true;
   job.value = "Keep CI green.";
   job.dispatchEvent(new window.Event("input"));
   job.dispatchEvent(new window.Event("blur"));
   await settle();
+  assert.match(main.querySelector(".bot-new-jobs-status")?.textContent ?? "", /Couldn't suggest jobs/);
+  jobsFail = false;
+  main.querySelector<HTMLButtonElement>(".bot-new-retry")!.click();
+  await settle();
+  assert.equal(main.querySelector(".bot-new-retry"), null);
   const picks = [...main.querySelectorAll<HTMLButtonElement>(".bot-new-jobpick")];
   assert.deepEqual(
     picks.map((b) => [b.querySelector(".bot-new-jobpick-title")?.textContent, b.getAttribute("aria-pressed")]),
