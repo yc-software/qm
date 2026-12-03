@@ -390,7 +390,7 @@ function cronRowActions(c: CronView): TemplateResult {
     return html`<div class="cron-row-actions" aria-label="Cron actions">
       ${c.enabled && !c.archived ? disableCronButton(c) : nothing}
     </div>`;
-  let stateAction = html`
+  let stateAction: TemplateResult = html`
     <button
       class="icon-btn subtle compact"
       type="button"
