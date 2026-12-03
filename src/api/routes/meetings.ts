@@ -98,7 +98,7 @@ async function startMeeting(ctx: ApiCtx): Promise<void> {
   const refused = await wake(
     ctx,
     meeting,
-    `The recording started${app ? ` in ${app}` : ""} at ${at} (${timezone}). Find the calendar event happening now (title, attendees, agenda) and anything relevant to it, then reply with a one-to-three-line brief: what the meeting is, who is in it, and what is worth knowing going in.`,
+    `The recording started${app ? ` in ${app}` : ""} at ${at} (${timezone}). Find the calendar event happening now (title, attendees, agenda) and anything relevant to it, then reply with a one-to-three-line brief: what the meeting is, who is in it, and what is worth knowing going in. If you can't find the meeting or anything useful about it, end with finish_silently instead of explaining what you couldn't find.`,
     {
       displayText: ["Recording started", app, at].filter(Boolean).join(" · "),
       timezone,
@@ -290,7 +290,8 @@ async function meetingNote(ctx: ApiCtx): Promise<void> {
     app: started.request.displayText?.split(" · ").slice(1, -1)[0] ?? null,
     startedAt: started.createdAt,
     endedAt: stopped?.createdAt ?? null,
-    brief: started.result?.reply ?? null,
+    brief: started.result?.status === "silent" ? null : (started.result?.reply ?? null),
+    briefing: !isTerminal(started.status),
     notes: notes?.text ?? "",
     transcript: items.filter(isOverheard).map(heardLine),
     flags: flags

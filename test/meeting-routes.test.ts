@@ -246,3 +246,13 @@ test("a discarded recording is archived and not written up", async () => {
   assert.equal(turns.length, before);
   assert.deepEqual(updates, [["meeting-session", "alice", { archived: true }]]);
 });
+
+test("a brief QM found nothing for stays hidden instead of explaining", async () => {
+  const started = runs.get(`${thread}:start`)!;
+  const read = async () =>
+    (await (await fetch(`${base}/api/meetings/${id}`, { headers })).json()) as { brief: unknown; briefing: unknown };
+  assert.deepEqual(await read().then((n) => [n.brief, n.briefing]), ["Weekly sync with Dana Kowalczyk", true]);
+  started.status = "done";
+  started.result = { status: "silent", reply: "" };
+  assert.deepEqual(await read().then((n) => [n.brief, n.briefing]), [null, false]);
+});

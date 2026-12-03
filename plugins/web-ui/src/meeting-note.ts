@@ -32,6 +32,7 @@ interface Note {
   startedAt: number;
   endedAt: number | null;
   brief: string | null;
+  briefing: boolean;
   notes: string;
   transcript: Line[];
   flags: { at: number; text: string }[];
@@ -293,10 +294,14 @@ export function mountMeetingNote(
               : nothing
           }
         </div>
-        <section class="meeting-brief">
-          <b>QM brief</b
-          >${n.brief ? markdown(n.brief) : html`<p class="meeting-empty">QM is looking up this meeting…</p>`}
-        </section>
+        ${
+          n.brief || n.briefing
+            ? html`<section class="meeting-brief">
+                <b>QM brief</b
+                >${n.brief ? markdown(n.brief) : html`<p class="meeting-empty">QM is looking up this meeting…</p>`}
+              </section>`
+            : nothing
+        }
         <textarea
           class="meeting-mine"
           aria-label="Your notes"
