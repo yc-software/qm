@@ -240,23 +240,59 @@ export function workspaceTools(kit: ToolKit) {
     },
   });
 
-  const read = defineTool({
-    name: "read",
-    label: "read",
-    description: "Read a workspace or shared file; `shared/` lists the files shared with you.",
+  const list = defineTool({
+    name: "list",
+    label: "list",
+    description: "List the Files records this conversation can use: saved here or shared with it, newest first.",
     parameters: Type.Object({
-      path: Type.String({ description: "Workspace-relative path." }),
-      sandbox_id: sandboxSelector("Sandbox; omit for the default."),
+      query: Type.Optional(Type.String({ minLength: 1, description: "Words to match in file names." })),
+      cursor: Type.Optional(Type.String({ minLength: 1, description: "nextCursor from the previous page." })),
     }),
     async execute(callId, params) {
       const tc = ref.current;
       if (!tc) return text("[error] no active tool context");
+      await recordCall(callId, { tool: "files", action: "list", ...params });
+      const { files, nextCursor } = await tc.listFiles(params);
+      const lines = files.map(
+        (file) =>
+          `${file.id} ${file.name} (${file.sizeBytes} bytes, ${file.mimetype})${file.shared ? ", shared with you" : ""}`,
+      );
+      if (nextCursor) lines.push(`[more: cursor ${nextCursor}]`);
+      return recordResult(
+        callId,
+        { tool: "files", action: "list", count: files.length },
+        text(lines.join("\n") || "[no files]"),
+      );
+    },
+  });
+
+  const read = defineTool({
+    name: "read",
+    label: "read",
+    description: "Read a Files record by `id`, or a file on the computer by `path`.",
+    parameters: Type.Object({
+      id: Type.Optional(Type.String({ minLength: 1, description: "Files record ID." })),
+      path: Type.Optional(Type.String({ minLength: 1, description: "Workspace-relative path." })),
+      sandbox_id: sandboxSelector("Sandbox for `path`; omit for the default."),
+    }),
+    async execute(callId, params) {
+      const tc = ref.current;
+      if (!tc) return text("[error] no active tool context");
+      const { id, path } = params;
+      const target = id !== undefined ? { id } : { path };
       await recordCall(callId, {
         tool: "files",
         action: "read",
-        path: params.path,
+        ...target,
         ...(params.sandbox_id !== undefined ? { sandbox_id: params.sandbox_id } : {}),
       });
+      if ((id === undefined) === (path === undefined))
+        return recordResult(
+          callId,
+          { tool: "files", action: "read", error: "invalid_arguments" },
+          text("[error] files read takes exactly one of `id` (a Files record) or `path` (a file on the computer)."),
+          true,
+        );
       const signal = ref.abortSignal;
       signal?.throwIfAborted();
       const {
@@ -264,18 +300,20 @@ export function workspaceTools(kit: ToolKit) {
         sourceScopeId,
         shared,
         outsideWorkspace: outside,
-      } = await tc.read(params.path, signal, params.sandbox_id);
+      } = id !== undefined ? await tc.readFile(id, signal) : await tc.read(path!, signal, params.sandbox_id);
       signal?.throwIfAborted();
+      const missing =
+        id !== undefined ? `[no Files record: ${id}]` : outside ? outsideWorkspace(path!) : `[no such file: ${path}]`;
       return recordResult(
         callId,
         {
           tool: "files",
           action: "read",
-          path: params.path,
+          ...target,
           found: content !== null,
           ...(content !== null ? { bytes: content.length, sourceScopeId } : {}),
         },
-        text(content ?? (outside ? outsideWorkspace(params.path) : `[no such file: ${params.path}]`)),
+        text(content ?? missing),
         content === null,
         sourceScopeId,
         false,
@@ -288,38 +326,53 @@ export function workspaceTools(kit: ToolKit) {
     name: "write",
     label: "write",
     description:
-      "Write a workspace file. To share it, upload it with the helper from GET /v1/files/upload-client, then share the returned ID.",
+      "Save a new durable Files record from `data`, or from the computer file at `path`. It outlasts the computer; the result gives its ID and a link people can open.",
     parameters: Type.Object({
-      path: Type.String({ description: "Workspace-relative path." }),
-      data: Type.String({ description: "File contents." }),
-      sandbox_id: sandboxSelector("Sandbox; omit for the default."),
+      name: Type.Optional(Type.String({ minLength: 1, description: "File name; defaults to the name in `path`." })),
+      data: Type.Optional(Type.String({ description: "File contents." })),
+      path: Type.Optional(
+        Type.String({ minLength: 1, description: "Workspace-relative computer file to save instead of `data`." }),
+      ),
+      sandbox_id: sandboxSelector("Sandbox holding `path`; omit for the default."),
     }),
     async execute(callId, params) {
       const tc = ref.current;
       if (!tc) return text("[error] no active tool context");
-      const sandboxNote = params.sandbox_id !== undefined ? { sandbox_id: params.sandbox_id } : {};
-      await recordCall(callId, {
-        tool: "files",
-        action: "write",
-        path: params.path,
-        bytes: params.data.length,
-        ...sandboxNote,
-      });
-      try {
-        await tc.write(params.path, params.data, params.sandbox_id);
-        return recordResult(
+      const { name, data, path, sandbox_id: sandboxId } = params;
+      const source = {
+        ...(name !== undefined ? { name } : {}),
+        ...(path !== undefined ? { path } : {}),
+        ...(data !== undefined ? { bytes: data.length } : {}),
+        ...(sandboxId !== undefined ? { sandbox_id: sandboxId } : {}),
+      };
+      await recordCall(callId, { tool: "files", action: "write", ...source });
+      const failed = (error: string) =>
+        recordResult(
           callId,
-          { tool: "files", action: "write", path: params.path, bytes: params.data.length, ...sandboxNote },
-          text(`wrote ${params.path} (${params.data.length} bytes)`),
-        );
-      } catch (e) {
-        const msg = errMessage(e);
-        return recordResult(
-          callId,
-          { tool: "files", action: "write", path: params.path, error: msg },
-          text(`[write failed] ${msg}`),
+          { tool: "files", action: "write", ...source, error },
+          text(`[write failed] ${error}`),
           true,
         );
+      if ((data === undefined) === (path === undefined) || (data !== undefined && name === undefined))
+        return failed(
+          "files write takes `name` and `data`, or the `path` of a computer file. To create a file on the computer, use execute.",
+        );
+      try {
+        const saved = await tc.saveFile({
+          ...(name !== undefined ? { name } : {}),
+          ...(data !== undefined ? { data } : {}),
+          ...(path !== undefined ? { path } : {}),
+          ...(sandboxId !== undefined ? { sandboxId } : {}),
+        });
+        return recordResult(
+          callId,
+          { tool: "files", action: "write", ...saved },
+          text(
+            `Saved ${saved.name} to Files (ID ${saved.id}, ${saved.sizeBytes} bytes, ${saved.mimetype}).${saved.url ? ` Link: ${saved.url}` : ""}`,
+          ),
+        );
+      } catch (e) {
+        return failed(errMessage(e));
       }
     },
   });
@@ -426,5 +479,5 @@ export function workspaceTools(kit: ToolKit) {
     },
   });
 
-  return { discoverSkills, skill, saveSkill, editSkill, read, write, publish };
+  return { discoverSkills, skill, saveSkill, editSkill, list, read, write, publish };
 }

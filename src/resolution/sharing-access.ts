@@ -1,7 +1,7 @@
 import type { FileArtifactStore } from "../files/file-artifact-store.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { GrantedHandle, Principal, ScopeId } from "../types.ts";
-import { parseScopeId, personalScope, scopeLabel } from "../types.ts";
+import { parseScopeId, personalScope } from "../types.ts";
 import type { ScopedConfigStore } from "./config-store.ts";
 import type { IsCurrentSharedScopeMember } from "./scope-membership.ts";
 import type { SharingPosture } from "./sharing-posture.ts";
@@ -71,18 +71,6 @@ export async function sharingSourcesForTurn(input: SharingSourcesInput): Promise
   return sources;
 }
 
-function handleSource(scope: ScopeId): string {
-  return scopeLabel(scope).replace(/[^A-Za-z0-9._-]+/g, "-");
-}
-
-function handlePath(path: string): string {
-  return path
-    .split(/[\\/]+/)
-    .filter((part) => part && part !== "." && part !== "..")
-    .map((part) => part.replace(/[^A-Za-z0-9._-]+/g, "-"))
-    .join("/");
-}
-
 export async function carriedFileHandles(
   sourceScopes: readonly ScopeId[],
   files: Pick<FileArtifactStore, "listOwnedByScopes">,
@@ -96,7 +84,6 @@ export async function carriedFileHandles(
       if (handles.size >= MAX_OPEN_FILES) break;
       handles.set(file.id, {
         carried: true,
-        handlePath: `shared/open-${handleSource(sourceScope)}/${file.id}/${handlePath(file.name)}`,
         ownerScopeId: sourceScope,
         fileId: file.id,
         permission: "read",

@@ -39,8 +39,7 @@ workspace, verify it locally, and when it should outlive the turn ship it with t
 `publish` skill. Keep the same explicit `sandbox_id` on file, build, preview,
 and publish calls; run commands through `execute`, not `sandbox`.
 
-- **`files` actions `write` / `read`** — author and inspect workspace files.
-- **`execute`** — install deps and run build steps.
+- **`execute`** — author workspace files, install deps and run build steps.
 - **`execute` with `background:true`** — run a dev server (`PORT=8080 node server.js`, `purpose: "App preview server"`) so you can look at it.
 - **local headless Chromium** — confirm the page renders, the content is there, no console
   errors, layout and links intact: `chromium --headless --no-sandbox --disable-gpu
