@@ -56,6 +56,8 @@ export function openFileViewer(
     }
     if (!request.signal.aborted) draw();
   };
+  const copyButton = () =>
+    html`<button class="btn" ?disabled=${text === null} @click=${copy}>${copied ? "Copied" : "Copy"}</button>`;
   const draw = () =>
     render(
       html` <header class="file-viewer-head">
@@ -63,8 +65,7 @@ export function openFileViewer(
           ><button class="icon-btn" aria-label="Close preview" @click=${close}>${icon(X, 18)}</button>
         </header>
         <div class="file-viewer-toolbar">
-          <a class="btn" href=${href} download=${name}>Download</a
-          ><button class="btn" ?disabled=${text === null} @click=${copy}>${copied ? "Copied" : "Copy"}</button>
+          <a class="btn" href=${href} download=${name}>Download</a>${kind === "html" ? nothing : copyButton()}
         </div>
         ${notice ? html`<p class="file-viewer-notice muted" role="status">${notice}</p>` : nothing}
         ${error ? html`<p class="file-viewer-notice" role="alert">${error}</p>` : nothing} ${content}`,
@@ -75,6 +76,20 @@ export function openFileViewer(
   render(html`<p class="muted">Loading…</p>`, content);
   draw();
   dialog.showModal();
+  if (kind === "html") {
+    content.classList.add("file-viewer-editor");
+    render(
+      html`<iframe
+        class="file-viewer-frame"
+        src=${href}
+        title=${name}
+        sandbox="allow-scripts"
+        referrerpolicy="no-referrer"
+      ></iframe>`,
+      content,
+    );
+    return;
+  }
   void (async () => {
     try {
       const response = await webFetch(href, { signal: request.signal });
