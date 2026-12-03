@@ -171,7 +171,6 @@ test("an interim reply has its own stable key, so a resumed attempt dedupes it a
       deliveries,
       postKeys,
       provenance: () => ({}) as never,
-      ackText: () => undefined,
       postedSoFar: () => 0,
     });
     return { postKeys, send };

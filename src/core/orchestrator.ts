@@ -87,7 +87,6 @@ import { applyPromptVars, loadProtocolFile, type PromptVars } from "../resolutio
 import { cleanBrandingLabel, resolveBranding } from "../resolution/branding.ts";
 import { resolveTurnContext } from "../resolution/turn-context.ts";
 import { isOwnScopeBotWork } from "../resolution/context-filter.ts";
-import { reachEnqueue } from "../reach/reach.ts";
 import { deliverAddressedReply, interimReplyDelivery, turnGuidance } from "./orchestrator/reply-check.ts";
 import { turnDeliveryProvenance } from "../delivery/delivery-store.ts";
 import type { DirectoryStore, DirectoryMember } from "../directory/directory-store.ts";
@@ -288,8 +287,6 @@ const MODE_CONVERSATION_MD = loadProtocolFile("mode-conversation");
 const REPLY_DELIVERY_MD = loadProtocolFile("reply-delivery");
 const MODE_AUTONOMOUS_MD = loadProtocolFile("mode-autonomous");
 const MODE_FALLBACK_MD = loadProtocolFile("mode-fallback");
-
-const FIRST_BLOCK_CAPTURE_MAX_CHARS = 20_000;
 
 const DETECT_HISTORY_TAIL = 400;
 
@@ -1629,6 +1626,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           actor,
           conversation,
           session,
+          modeName,
           systemPrompt,
           turnContextBlocks,
           swarmBinding,
@@ -1732,9 +1730,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         };
         const turnKey = input.runId ?? randomUUID();
         const postKeys = turnPostKeys(turnKey);
-        let spineFirstBlock = "";
-        let spineFirstBlockOpen = true;
-        let spineAckText: string | undefined;
         const fileRegistration = createFileRegistration({
           tenant,
           deps,
@@ -1747,34 +1742,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           resolution,
         });
         const earlyTaskAck =
-          liveReplies && humanInput && conversation.kind === "dm" && !input.approval && !input.botActor && !input.swarm;
-        const publishFirstAck = (deliberatePost: boolean) => {
-          if (
-            !input.runId ||
-            !input.addressed ||
-            sessionTurn ||
-            isPollFire ||
-            !spineFirstBlockOpen ||
-            resume ||
-            approvalReplay
-          )
-            return;
-          spineFirstBlockOpen = false;
-          const ack = spineFirstBlock.trim();
-          if (deliberatePost || !ack || !defaultDestination) return;
-          spineAckText = ack;
-          const runId = input.runId;
-          const ackKey = postKeys.ackKey;
-          void reachEnqueue({
-            deliveries: deps.deliveries,
-            destination: defaultDestination,
-            text: ack,
-            idempotencyKey: ackKey,
-            provenance: postProvenance(ackKey),
-          })
-            .then(() => deps.turnStream.markSurfacePosted(runId))
-            .catch(swallowAs("orchestrator: first-block ack", undefined));
-        };
+          !input.surfaceTools &&
+          liveReplies &&
+          humanInput &&
+          conversation.kind === "dm" &&
+          !input.approval &&
+          !input.botActor &&
+          !input.swarm;
         const { mayReadArtifact, provisionOutbound, openStoredOutbound } = createArtifactAccess({
           tenant,
           deps,
@@ -2553,13 +2527,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             if (userMessage) failureUserItem = undefined;
             if (appended.kind === "ToolCall") {
               toolCalls += 1;
-              if (toolCalls === 1 && input.runId) {
-                if (!input.surfaceTools) {
-                  deps.turnStream.noteToolCall(input.runId);
-                } else {
-                  publishFirstAck(appended.tool === surfaceName && appended.body.action === "post");
-                }
-              }
+              if (toolCalls === 1 && input.runId && !input.surfaceTools) deps.turnStream.noteToolCall(input.runId);
             }
             mirrored = mirrored
               .then(() => mirrorRunActivity(appended))
@@ -2726,7 +2694,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               deliveries: deps.deliveries,
               postKeys,
               provenance: postProvenance,
-              ackText: () => spineAckText,
               postedSoFar: () => spine.surfaceOutboundCount,
             }),
             scopeLabel: scopeId,
@@ -2735,20 +2702,15 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             onDelta: (chunk: string) => {
               dispatchTrace?.firstToken();
               if (input.runId && !input.surfaceTools) deps.turnStream.publish(input.runId, chunk);
-              if (input.surfaceTools && spineFirstBlockOpen && spineFirstBlock.length < FIRST_BLOCK_CAPTURE_MAX_CHARS)
-                spineFirstBlock += chunk;
             },
             onReasoningDelta: (step: string, index: number, chunk: string) => {
               if (input.runId && !input.surfaceTools) deps.turnStream.publishReasoning(input.runId, step, index, chunk);
             },
             onToolCallStart: (name: string) => {
-              if (!earlyTaskAck || name === surfaceName) return;
-              if (input.surfaceTools) publishFirstAck(false);
-              else if (input.runId) deps.turnStream.noteToolCall(input.runId);
+              if (earlyTaskAck && input.runId && name !== surfaceName) deps.turnStream.noteToolCall(input.runId);
             },
             onTextBlockStart: async (phase) => {
               if (input.runId && !input.surfaceTools) deps.turnStream.publishBlockStart(input.runId);
-              if (input.surfaceTools && spineFirstBlock) spineFirstBlockOpen = false;
               if (!input.surfaceTools) {
                 const streamOffset = input.runId
                   ? deps.turnStream.startOffset(input.runId) + (deps.turnStream.snapshot(input.runId) ?? "").length
@@ -2838,7 +2800,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             sessionTurn,
             surfaceToolDeps,
             spine,
-            ackText: () => spineAckText,
             defaultDestination,
             postKeys,
             postProvenance,

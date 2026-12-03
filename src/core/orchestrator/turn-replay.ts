@@ -47,7 +47,6 @@ export async function replayRecordedAnswer(
       await replayRecordedSurfaceAnswer({
         deps,
         input,
-        session,
         defaultDestination,
         surfaceName,
         turnItems: recorded.items,

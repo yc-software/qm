@@ -49,7 +49,6 @@ import { adminSessionUrl } from "../util/admin-links.ts";
 import {
   completedSurfaceEnqueues,
   replaceThreadSegment,
-  stripAckPrefix,
   turnPostKeys,
   type TurnPostKeys,
 } from "../core/orchestrator/turn-helpers.ts";
@@ -169,7 +168,6 @@ export async function enqueueDirectReply(ctx: {
 export async function replayRecordedSurfaceAnswer(ctx: {
   deps: Pick<OrchestratorDeps, "deliveries">;
   input: Pick<OrchestratorInput, "addressed" | "runId">;
-  session: Pick<Session, "id" | "threadRef">;
   defaultDestination: Destination | undefined;
   surfaceName: string;
   turnItems: readonly Item[];
@@ -184,10 +182,7 @@ export async function replayRecordedSurfaceAnswer(ctx: {
   const directKey = keys.key(defaultDestination, posted);
   const fallbackKey = keys.key(defaultDestination, posted + 1);
   if ((await deps.deliveries.existingKeys([directKey, fallbackKey])).size) return;
-  const ack = (await deps.deliveries.listBySourceSession(ctx.session.id, ctx.session.threadRef)).find(
-    (d) => d.idempotencyKey === keys.ackKey,
-  )?.text;
-  const text = stripAckPrefix(ctx.text, ack).trim();
+  const text = ctx.text.trim();
   if (!text) return;
   await enqueueDirectReply({
     deliveries: deps.deliveries,
