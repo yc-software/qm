@@ -116,7 +116,6 @@ export function createSessionMethods(
   | "currentScopeMembers"
   | "membershipControlsScope"
   | "roomAudience"
-  | "liveCapability"
   | "authorizesCapabilityScope"
   | "authorizesAudienceScope"
   | "updateSession"
@@ -149,7 +148,7 @@ export function createSessionMethods(
     authorizesAudienceScope,
     isPrivateWebRoomSession,
     roomAudience,
-    liveCapability,
+    roomAudienceSets,
     grantsReachRoom,
     sessionAudienceFor,
     sessionsForViewer,
@@ -209,7 +208,7 @@ export function createSessionMethods(
         : await deps.acl.grantsFor(tenant, art.ownerScopeId, art.id));
     if (!inOwnPrivate) {
       if (art.ownerScopeId === roomScope) return art;
-      const resolved = await (cached?.roomAudience ? cached.roomAudience() : roomAudience(capability!));
+      const resolved = await (cached?.roomAudience ? cached.roomAudience() : roomAudienceSets(capability!));
       if (resolved.internalRoom && art.ownerScopeId === scopeId("org", orgIdOf())) return art;
       return grantsReachRoom(
         art.ownerScopeId,
@@ -710,7 +709,7 @@ export function createSessionMethods(
       let resolvedRoomAudience: Promise<{ internalRoom: boolean; audienceSets: Set<ScopeId>[] }> | undefined;
       let myScopes: Promise<ScopeId[]> | undefined;
       let preloaded: Promise<{ artifacts: Map<string, FileArtifact>; grants: Map<string, Grant[]> }> | undefined;
-      const getRoomAudience = () => (resolvedRoomAudience ??= roomAudience(capability!));
+      const getRoomAudience = () => (resolvedRoomAudience ??= roomAudienceSets(capability!));
       const grantKey = (ownerScopeId: ScopeId, ref: string) => `${ownerScopeId}\n${ref}`;
       const loadBatch = () =>
         (preloaded ??= (async () => {
@@ -1224,7 +1223,6 @@ export function createSessionMethods(
     },
 
     roomAudience,
-    liveCapability,
     membershipControlsScope(scope) {
       return membershipControlsScope(scope);
     },

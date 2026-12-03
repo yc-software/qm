@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import {
   createSessionSyscalls,
   sessionContextOf,
+  type SessionSyscallBinding,
   type SessionSyscallDeps,
 } from "../../src/sessions/session-syscalls.ts";
+import type { CapabilityClaims } from "../../src/auth/capability-token.ts";
 import { scopeId, type Conversation, type Principal, type ScopeId, type Session } from "../../src/types.ts";
 import type { SessionStore } from "../../src/sessions/session-store.ts";
 import type { RunStore } from "../../src/runs/run-store.ts";
@@ -20,6 +22,23 @@ export const actor: Principal = { id: "U1", type: "internal", displayName: "Alex
 export const scope: ScopeId = scopeId("personal", "U1");
 
 export const conversation: Conversation = { kind: "dm", threadRef: "slack:dm:D1", audience: [actor] };
+
+export const turnClaims = (actorId: string, room: ScopeId): CapabilityClaims => ({
+  actorId,
+  scopeId: room,
+  audienceScopeId: room,
+  internalAudience: true,
+  exp: Date.now() + 60_000,
+});
+
+export function testSessionSyscalls(deps: SessionSyscallDeps) {
+  const factory = createSessionSyscalls(deps);
+  return {
+    ...factory,
+    forTurn: (binding: Omit<SessionSyscallBinding, "capability"> & { capability?: CapabilityClaims }) =>
+      factory.forTurn({ capability: turnClaims(binding.request.actor.id, binding.scopeId), ...binding }),
+  };
+}
 
 export interface Rig {
   mailbox: SessionMailbox;
@@ -51,7 +70,7 @@ export async function rig(opts?: {
     const owner = await runs.get(ownerRunId);
     return !owner || owner.sessionId !== threadRef ? { mismatch: true } : { sent: true };
   };
-  const factory = createSessionSyscalls({
+  const factory = testSessionSyscalls({
     mailbox,
     sessions,
     runs,
@@ -134,7 +153,7 @@ export async function parentRun(r: Rig, botActor = false) {
     },
   });
   const claimed = await r.runs.claimById(run.id, "worker", 60_000);
-  const api = createSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session: r.room,
     scopeId: scope,
     request: { ...run.request, runId: run.id },

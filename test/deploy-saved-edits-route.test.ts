@@ -50,6 +50,7 @@ describe("deployment view with saved edits", () => {
   before(async () => {
     const app = {
       authorizesCapabilityScope: async () => true,
+      roomAudience: async () => ({ internalRoom: true, members: [] }),
       getApp: async () => APP,
       appGitPermissionFor: async (_id: string, who: { actorId: string }) =>
         who.actorId === "owner" ? "write" : "read",

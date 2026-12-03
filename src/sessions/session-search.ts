@@ -5,7 +5,7 @@ import type { EntrySearchHit, SessionSearchRoom, SessionStore } from "./session-
 import { tsPrefixQuery } from "./entry-search.ts";
 import { msOf, SEARCHABLE_ITEM, searchTypeExpr, TENANT, USER_KINDS } from "./items.ts";
 import { participantSessionsSql } from "./session-participants.ts";
-import { BOT_VISIBLE, OWN_CHAT, rowToParticipantSession, SHARED_ROOM_SURFACE_SQL } from "./session-rows.ts";
+import { BOT_VISIBLE, OWN_CHAT, rowToParticipantSession, SHARED_ROOM_SESSION_SQL } from "./session-rows.ts";
 import { rosterIds } from "../directory/person.ts";
 
 const SEARCH_TIMEOUT_MS = 10_000;
@@ -14,7 +14,7 @@ function roomFilter(room?: SessionSearchRoom) {
   if (!room) return { sql: "", args: [] };
   const base = " AND s.scope_id = $4";
   if (room.otherSessions === "all") return { sql: base, args: [room.scopeId] };
-  const shared = room.otherSessions === "surface" ? ` OR (${SHARED_ROOM_SURFACE_SQL("s")})` : "";
+  const shared = room.otherSessions === "surface" ? ` OR (${SHARED_ROOM_SESSION_SQL("s")})` : "";
   return { sql: base + ` AND (s.id = $5${shared})`, args: [room.scopeId, room.sessionId ?? null] };
 }
 

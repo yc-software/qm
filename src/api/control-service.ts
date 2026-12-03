@@ -5,7 +5,13 @@ import { cronScriptFrom, scriptTrialRefusal } from "../cron/script.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
 import type { CreateCronInput, CronPatch } from "../cron/cron-store.ts";
 import type { CreateWebhookInput, WebhookEvent, WebhookPatch } from "../webhooks/webhook-store.ts";
-import { asOrgAdmin, personOrOwningBot, type ActingClaims, type CapabilityClaims } from "../auth/capability-token.ts";
+import {
+  asOrgAdmin,
+  personOrOwningBot,
+  scopeAuthorizationClaims,
+  type ActingClaims,
+  type CapabilityClaims,
+} from "../auth/capability-token.ts";
 import {
   cronFireReadsNotes,
   describeRunNowRefusal,
@@ -429,7 +435,9 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
         inOwnPrivate || roomScope === cron.ownerScopeId ? run.reply : undefined,
       );
     };
-  const inInternalRoom = async (capability: CapabilityClaims) => (await app.roomAudience(capability)).internalRoom;
+  const inInternalRoom = async (capability: CapabilityClaims) =>
+    (await app.authorizesCapabilityScope(scopeAuthorizationClaims(capability))) &&
+    (await app.roomAudience(capability)).internalRoom;
   async function authorizedCron(
     id: string,
     capability: CapabilityClaims,

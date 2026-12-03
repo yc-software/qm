@@ -19,8 +19,8 @@ import type { Sandbox } from "../src/sandbox/sandbox.ts";
 import { createAgentTools } from "../src/agent/agent-tools.ts";
 import { createFeatureFlagStore } from "../src/feature-flags.ts";
 import { createSessionMailbox, type SessionMessage } from "../src/sessions/session-mailbox.ts";
-import { createSessionSyscalls } from "../src/sessions/session-syscalls.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
+import { testSessionSyscalls } from "./support/session-syscalls.ts";
 import { orchestratorTestDeps } from "./support/orchestrator-deps.ts";
 import { createPostgresAuditLog } from "../src/admin/postgres-audit-log.ts";
 import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
@@ -67,7 +67,7 @@ async function scenario() {
   const mailbox = createSessionMailbox(testMap<SessionMessage>());
   const featureFlags = createFeatureFlagStore(testMap());
   const signals = createPostgresRunSignalStore(testDatabaseUrl());
-  const sessionSyscalls = createSessionSyscalls({
+  const sessionSyscalls = testSessionSyscalls({
     sessions,
     runs,
     mailbox,

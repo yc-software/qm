@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildApp } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
+import { turnClaims } from "./support/session-syscalls.ts";
 import { settle } from "./support/settle.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { isShownReply } from "../src/sessions/items.ts";
@@ -54,6 +55,7 @@ test("with web_dm_spine on, a web DM speaks by posting and a wake edits the post
   const syscalls = built.sessionSyscalls.forTurn({
     session,
     scopeId: session.scopeId,
+    capability: turnClaims(run!.request.actor.id, session.scopeId),
     request: { ...run!.request, runId: run!.id },
   });
   const wake = async (command?: string) => {

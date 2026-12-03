@@ -192,7 +192,7 @@ async function verifyCapability(
     });
     return null;
   }
-  return !capability.externalSlack && app.liveCapability ? app.liveCapability(capability) : capability;
+  return capability;
 }
 
 const EPHEMERAL_READ_POST_PATHS = new Set(["/v1/search", "/v1/memory/search"]);
@@ -227,13 +227,6 @@ async function gate(
     if (routeAuth === "either") {
       if (capability.aud !== undefined && capability.aud !== CONTROL_PLANE_AUD) {
         sendJson(res, 403, { error: "forbidden", message: "capability token audience not valid for this route" });
-        return null;
-      }
-      if (route?.internalAudience && !capability.internalAudience) {
-        sendJson(res, 403, {
-          error: "internal_audience_required",
-          message: "this operation requires an all-internal conversation",
-        });
         return null;
       }
       if (route?.admin) {
@@ -282,6 +275,13 @@ async function gate(
     !(method === "POST" && EPHEMERAL_READ_POST_PATHS.has(pathname))
   ) {
     sendJson(res, 403, { error: "ephemeral_read_only", message: "Ephemeral sessions cannot write durable state" });
+    return null;
+  }
+  if (capability && route.internalAudience && !(await wiring.app.roomAudience(capability)).internalRoom) {
+    sendJson(res, 403, {
+      error: "internal_audience_required",
+      message: "this operation requires an all-internal conversation",
+    });
     return null;
   }
   if (

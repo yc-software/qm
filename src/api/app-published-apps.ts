@@ -254,9 +254,7 @@ export function createAppMethods(
     async appGitUrlFor(idOrName, caller, opts) {
       let id = idOrName;
       let permission = opts.permission;
-      if (permission) {
-        if ("scopeId" in caller && !(await h.roomAudience(caller)).internalRoom) return null;
-      } else {
+      if (!permission) {
         const d = await deps.deploy.getApp(idOrName);
         if (!d) return null;
         id = d.id;

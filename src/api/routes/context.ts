@@ -48,7 +48,7 @@ async function resolveSurfaceTarget(
     return null;
   }
   if (typeof b.channel === "string" && b.channel.trim()) {
-    if (!cap.internalAudience)
+    if (!(await app.roomAudience(cap)).internalRoom)
       return rejectExternalAudience(
         res,
         "reading another channel requires an all-internal conversation — omit channel to read this conversation",
@@ -91,7 +91,7 @@ async function resolveSurfaceTarget(
     });
     return null;
   }
-  if (dest.audienceScopeId !== cap.scopeId && !cap.internalAudience)
+  if (dest.audienceScopeId !== cap.scopeId && !(await app.roomAudience(cap)).internalRoom)
     return rejectExternalAudience(res, "reading another conversation requires an all-internal audience");
   return { source: dest.type, target: { conversationTarget: dest.target } };
 }

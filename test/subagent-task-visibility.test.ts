@@ -4,6 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildApp } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
+import { turnClaims } from "./support/session-syscalls.ts";
 import { settle } from "./support/settle.ts";
 import type { Run } from "../src/runs/run-store.ts";
 import type { TurnRequest } from "../src/types.ts";
@@ -24,7 +25,12 @@ async function conversation(built: ReturnType<typeof buildApp>, threadRef: strin
   const session = (await built.sessions.getByThread(threadRef))!;
   const request = { ...run.request, runId: run.id };
   const bind = (extra: Partial<typeof request> = {}) =>
-    built.sessionSyscalls.forTurn({ session, scopeId: session.scopeId, request: { ...request, ...extra } });
+    built.sessionSyscalls.forTurn({
+      session,
+      scopeId: session.scopeId,
+      capability: turnClaims(request.actor.id, session.scopeId),
+      request: { ...request, ...extra },
+    });
   return { run, session, bind, syscalls: bind() };
 }
 

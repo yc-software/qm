@@ -79,6 +79,8 @@ test("session:false and fire turns leave a cron untied, and patch ties or unties
   const { built, control } = await setup();
   const untied = await control.createCron({ ...watch, session: false }, claims());
   assert.ok(untied.ok && untied.cron.sessionRef === undefined);
+  await built.app.upsertDirectory([{ principalId: "U1", displayName: "Una", type: "internal" }]);
+  await built.app.upsertChannels([{ channelId: "C9", name: "eng" }], [{ channelId: "C9", principalId: "U1" }]);
   const elsewhere = await control.patchCron(
     untied.cron.id,
     { session: true },

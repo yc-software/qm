@@ -41,7 +41,7 @@ import {
   type ScopeAuthorizationClaims,
 } from "../auth/capability-token.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
-import { isSharedRoomSurface, sessionVisibleTo } from "../sessions/session-rows.ts";
+import { isSharedRoomSession, sessionVisibleTo } from "../sessions/session-rows.ts";
 import type { SessionSearchRoom } from "../sessions/session-store.ts";
 import { UNLISTED_SESSION_SURFACES } from "../../plugins/chassis/src/session-surfaces.ts";
 import {
@@ -382,12 +382,12 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   }
 
   function isPrivateWebRoomSession(
-    session: Pick<Session, "id" | "surface">,
+    session: Pick<Session, "id" | "threadRef" | "surface">,
     audience: { room?: SessionSearchRoom },
   ): boolean {
     const room = audience.room;
     if (!room || room.otherSessions === "all" || session.id === room.sessionId) return false;
-    return room.otherSessions === "none" || !isSharedRoomSurface(session.surface);
+    return room.otherSessions === "none" || !isSharedRoomSession(session);
   }
 
   async function liveInternalMembers(roomScope: ScopeId): Promise<Principal[] | null> {
@@ -417,7 +417,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
 
   async function roomAudience(capability: CapabilityClaims) {
     const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(capability, capability.actorId);
-    const denied = { internalRoom: false, members: [], audienceSets: [] };
+    const denied = { internalRoom: false, members: [], audienceSets: async () => [] };
     if (!inOwnPrivate && !internalRoom) return denied;
     try {
       const liveMembers = roomScope ? await liveInternalMembers(roomScope) : [];
@@ -434,8 +434,8 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       return {
         internalRoom: true,
         members: includeActor && isSystemActor(actor.id) ? [...audience, actor] : audience,
-        audienceSets:
-          roomScope && liveMembers?.length && capability.members?.length && (await membershipControlsScope(roomScope))
+        audienceSets: async () =>
+          roomScope && liveMembers.length && capability.members?.length && (await membershipControlsScope(roomScope))
             ? audience.map((member) => new Set(entitle(member, roomScope, orgScope)))
             : [],
       };
@@ -444,18 +444,9 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     }
   }
 
-  async function liveCapability(capability: CapabilityClaims): Promise<CapabilityClaims> {
-    if (!capability.internalAudience) return capability;
-    const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(capability, capability.actorId);
-    if (inOwnPrivate || (roomScope && parseScopeId(roomScope).kind === "personal")) return capability;
-    if (internalRoom && (await roomAudience(capability)).internalRoom) return capability;
-    const {
-      internalAudience: _internal,
-      personAuthority: _person,
-      ownerConnections: _owner,
-      ...downgraded
-    } = capability;
-    return downgraded;
+  async function roomAudienceSets(capability: CapabilityClaims) {
+    const { internalRoom, audienceSets } = await roomAudience(capability);
+    return { internalRoom, audienceSets: await audienceSets() };
   }
 
   function grantsReachRoom(
@@ -626,9 +617,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       return { owned: [], shared: [] };
     }
     const orgScope = scopeId("org", orgIdOf());
-    const resolved = await roomAudience(capability!);
-    const effectiveInternal = resolved.internalRoom;
-    const audienceSets = resolved.audienceSets;
+    const { internalRoom: effectiveInternal, audienceSets } = await roomAudienceSets(capability!);
     const granteeScopeIds = effectiveInternal
       ? [...new Set([roomScope, orgScope, ...audienceSets.flatMap((scopes) => [...scopes])])]
       : [roomScope];
@@ -1287,7 +1276,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     authorizesRoomGitAccess,
     isPrivateWebRoomSession,
     roomAudience,
-    liveCapability,
+    roomAudienceSets,
     grantsReachRoom,
     sessionAudienceFor,
     sessionsForViewer,
