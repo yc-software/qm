@@ -1,6 +1,5 @@
 const EVENTS_URL = "https://www.googleapis.com/calendar/v3/calendars/primary/events";
 const UPCOMING_WITHIN_MS = 15 * 60_000;
-const CALENDAR_REQUEST_TIMEOUT_MS = 5_000;
 const NOT_MEETINGS = new Set(["workingLocation", "outOfOffice", "focusTime"]);
 const JOINABLE_AFTER_START_MS = 5 * 60_000;
 const VIDEO_HOSTS = [
@@ -120,7 +119,6 @@ export async function calendarLookup(
   }).toString();
   const res = await fetchImpl(url, {
     headers: { authorization: `Bearer ${token}`, accept: "application/json" },
-    signal: AbortSignal.timeout(CALENDAR_REQUEST_TIMEOUT_MS),
   });
   if (res.status === 401 || res.status === 403) return { match: { calendar: "not_connected" }, next: null };
   if (!res.ok) throw new Error(`Google Calendar answered ${res.status}: ${await res.text()}`);

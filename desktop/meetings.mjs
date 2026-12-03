@@ -32,7 +32,7 @@ const meetingApps = [
 const callApps = new Set(["Zoom", "Microsoft Teams", "FaceTime", "Webex"]);
 const trackNames = { me: "Microphone", others: "Computer audio" };
 const meetingOverAfterMicReleasedMs = 20_000;
-const calendarTitleWaitMs = 2_000;
+const detectionNoticeWaitsForCalendarTitleMs = 2_000;
 const heartbeatEvery = 30_000;
 const calendarEvery = 60_000;
 const transient = new Set([408, 429, 500, 503, 504]);
@@ -459,7 +459,7 @@ async function calendarEvent() {
   const answer = calendar().then((found) =>
     found?.title ? { title: found.title, id: found.id ?? undefined } : undefined,
   );
-  const late = new Promise((resolve) => setTimeout(resolve, calendarTitleWaitMs));
+  const late = new Promise((resolve) => setTimeout(resolve, detectionNoticeWaitsForCalendarTitleMs));
   return Promise.race([answer, late]).catch((error) => {
     console.error("QM could not look up the calendar event under way", error);
   });

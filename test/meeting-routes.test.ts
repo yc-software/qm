@@ -95,6 +95,7 @@ const deps = {
     connectorAccessToken: async (host: string, owner: string, kind?: string) =>
       host === "www.googleapis.com" && owner === "alice" && kind === "personal" ? googleToken : null,
   },
+  directory: { getMany: async () => new Map() },
   sessions: {
     getMeeting: async (_tenant: unknown, meetingId: string) => meetings.get(meetingId) ?? null,
     openMeeting: async (_tenant: unknown, opened: NewMeeting) => {
@@ -180,7 +181,7 @@ test("a meeting opens with a brief, stores speech once as overheard lines, check
     [{ kind: "human" }, "Recording started · Zoom · 10:02 AM", thread, true],
   );
   assert.deepEqual([titles, participants], [["Weekly sync"], [["meeting-session", "dana"]]]);
-  assert.match(turns[0]!.text, /"title": "Weekly sync",\n {2}"time": "10:00 AM to 10:30 AM"/);
+  assert.match(turns[0]!.text, /"title":"Weekly sync","time":"10:00 AM to 10:30 AM"/);
   assert.match(turns[0]!.text, /Dana Kowalczyk <dana@example.com> accepted/);
   assert.match(
     turns[0]!.conversationHeader!,
