@@ -67,12 +67,12 @@ import {
 import { modelSupportsFastMode } from "./pi-models";
 import type { ComposerSurface, ConvCtx, SteeringRun } from "./conv-types";
 import { bumpSessionActivity, dropPendingSession, renderList } from "./sessions";
-import { appState, can, freshThreadRef, personasState } from "./shell-state";
+import { appState, freshThreadRef, personasState } from "./shell-state";
 import { closeSessionSurfaces } from "./split";
 import { base64ToBytes, base64ToText, bytesToBase64, insertIntoDraft, pasteChipLabel } from "./paste-text";
 import { dataUrl, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
 import { clearDraft, newChatDraftKey, saveDraft } from "./drafts";
-import { FIRE_AND_FORGET, nextPaint, sentFrom } from "./fire-and-forget";
+import { canFire, FIRE_AND_FORGET, nextPaint, sentFrom } from "./fire-and-forget";
 import { tip } from "./tooltip";
 import { isCompactLayout } from "./viewport";
 import {
@@ -277,11 +277,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   function canFireAndForget(): boolean {
-    return (
-      can("fire_and_forget") &&
-      (isUnsentNewChat() ? !ctx.chat.state.forkSession : isOwnIdleSession()) &&
-      isPlainPersonalChat()
-    );
+    return canFire() && (isUnsentNewChat() ? !ctx.chat.state.forkSession : isOwnIdleSession()) && isPlainPersonalChat();
   }
 
   function willFire(): boolean {
@@ -2353,54 +2349,6 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     focusComposerEnd,
     canFireAndForget,
     fillSuggestedPrompt,
-    addAnnotations: async (
-      text: string,
-      files: File[],
-      annotationId = crypto.randomUUID(),
-      remove = false,
-    ): Promise<boolean> => {
-      const agent = ctx.chat.state.agent;
-      if (!agent || composerState.processingFiles || ctx.chat.state.resolvingApprovals.size > 0) return false;
-      const prefix = `annotation_${annotationId}_`;
-      const retained = composerState.attachments.filter((attachment) => !attachment.id.startsWith(prefix));
-      if (remove) {
-        composerState.attachments = retained;
-        ctx.chat.drawActiveChat(agent);
-        return true;
-      }
-      if (retained.length + 1 + files.length > MAX_FILES_PER_MESSAGE) return false;
-      composerState.processingFiles = true;
-      ctx.chat.drawActiveChat(agent);
-      try {
-        const loaded = await Promise.all(files.map((file) => loadAnyAttachment(file)));
-        if (agent !== ctx.chat.state.agent) return false;
-        const remaining = composerState.attachments.filter((attachment) => !attachment.id.startsWith(prefix));
-        if (remaining.length + 1 + loaded.length > MAX_FILES_PER_MESSAGE) return false;
-        const bytes = new TextEncoder().encode(text);
-        const annotation: Attachment = {
-          id: prefix + "context",
-          type: "document",
-          fileName: "App annotation.md",
-          mimeType: "text/markdown",
-          size: bytes.length,
-          content: bytesToBase64(bytes),
-          extractedText: text,
-        };
-        composerState.attachments = [
-          ...remaining,
-          annotation,
-          ...loaded.map((attachment, index) => ({ ...attachment, id: prefix + index })),
-        ];
-        composerState.error = "";
-        return true;
-      } catch {
-        composerState.error = "Could not prepare annotation attachments. Retrying automatically.";
-        return false;
-      } finally {
-        composerState.processingFiles = false;
-        ctx.chat.drawActiveChat(agent);
-      }
-    },
     sendSuggestedPrompt: async (prompt: string, agent: Agent): Promise<void> => {
       if (
         agent !== ctx.chat.state.agent ||

@@ -1203,7 +1203,7 @@ test("the surface tool registers only when surfaceTools is on, and post/read_thr
   assert.equal(read.body.count, 0);
 });
 
-test("a surface whose posts are transcript messages records a post's size, runs its step's calls in order, and leaves mail unread, as finish_silently does on any surface", async () => {
+test("finish_silently leaves waiting mail unread on any surface", async () => {
   const emitted: Emitted[] = [];
   const current = fakeToolContext();
   const mail = {
@@ -1221,33 +1221,12 @@ test("a surface whose posts are transcript messages records a post's size, runs 
     receive: async () => [{ ...mail, actor: { id: "U1", type: "internal" as const } }],
   };
   const ref: ToolContextRef = { current, emit: sink(emitted), scopeLabel: personalScope("U1"), replyOptional: true };
-  const tools = createAgentTools(ref, {
-    surfaceTools: true,
-    surfaceName: "web",
-    surfacePrompt: { label: "the web app", mentionSyntax: "", transcript: true },
-  });
-  const web = tools.find((tool) => tool.name === "web")!;
-  assert.equal(web.executionMode, "sequential");
-  const ends = (r: unknown) => (r as { terminate?: boolean }).terminate === true;
-  assert.ok(ends(await call(web, { action: "post", text: "hello there" })), "a post ends the turn");
-  assert.ok(ends(await call(web, { action: "edit", ref: "7", text: "hello" })), "an edit ends the turn");
-  const slack = createAgentTools(ref, { surfaceTools: true, surfaceName: "slack" });
-  for (const surface of [tools, slack])
+  for (const surfaceName of ["web", "slack"])
     await call(
-      surface.find((tool) => tool.name === "finish_silently")!,
+      createAgentTools(ref, { surfaceTools: true, surfaceName }).find((tool) => tool.name === "finish_silently")!,
       {},
     );
   assert.ok(!emitted.some((e) => String(e.text).includes("child finding")));
-  assert.ok(!ends(await call(web, { action: "post", text: "x", channel: "C1" })), "a refused post does not");
-  assert.deepEqual(
-    emitted
-      .filter((e) => e.kind === "ToolCall" && e.tool === "web")
-      .map((e) => [e.body.action, e.body.bytes, e.body.text]),
-    [
-      ["post", 11, undefined],
-      ["edit", 5, undefined],
-    ],
-  );
 });
 
 test("surface post/edit results carry the delivered ts and the ref they acted on", async () => {

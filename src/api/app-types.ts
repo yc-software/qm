@@ -450,7 +450,7 @@ export interface App {
     tenant: Tenant,
     sessionId: string,
     principalId: string,
-  ): Promise<{ enabled: boolean; suggestion: string | null } | null>;
+  ): Promise<{ suggestion: string | null } | null>;
   detachSession(sessionId: string, principalId: string): Promise<{ detached: true } | null>;
   cancelSessionGoal(
     sessionId: string,

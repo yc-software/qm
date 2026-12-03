@@ -6,7 +6,6 @@ test("Cmd-click New session fires from a popover and Cmd+Enter fires without lea
   const fired: Record<string, boolean> = {};
   const h = await harness({
     path: "/",
-    permissions: ["fire_and_forget"],
     listSessions: [],
     api: (path, init) => {
       if (path.startsWith("/api/runtime-config")) return Response.json(runtimeConfig);
@@ -73,8 +72,15 @@ test("Cmd-click New session fires from a popover and Cmd+Enter fires without lea
   }
 });
 
-test("without the fire_and_forget permission, Cmd does nothing special and the menu has no entry", async () => {
-  const h = await harness({ path: "/", listSessions: [] });
+test("while impersonating, Cmd does nothing special and the menu has no entry", async () => {
+  const h = await harness({
+    path: "/",
+    listSessions: [],
+    api: (path) =>
+      path === "/me"
+        ? Response.json({ user: "tester", personalScope: "personal:tester", org: "test", impersonatedBy: "admin" })
+        : undefined,
+  });
   try {
     h.releaseSessions();
     await h.boot();
@@ -95,7 +101,6 @@ test("Cmd+Enter in a chat that already has messages hands it off and leaves a fr
   const h = await harness({
     path: `/s/${session.id}`,
     session,
-    permissions: ["fire_and_forget"],
     api: (path, init) => {
       if (path.startsWith("/api/runtime-config")) return Response.json(runtimeConfig);
       if (path !== "/api/turn") return undefined;
