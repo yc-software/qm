@@ -5253,7 +5253,7 @@ test("connector note lists servers by name with their own description and each t
     [
       "## Connectors",
       "Run these with mcp_call, passing the server id in brackets and the tool name; tool_search shows a tool's parameters and the full text of any [truncated] description. This list is complete.",
-      "- CRM [crm] (2 tools) // Search and update customer records.",
+      "- CRM [crm] (2 tools) // Search and update customer records. Always query first.",
       "  - query // Run a query. More detail.",
       `  - update // ${"x".repeat(119)}… [truncated]`,
       "- Mail [mail] (1 tool)",

@@ -343,7 +343,7 @@ test("a catalog server is one tool that searches, describes, and invokes as the 
       undefined,
       personalScope("alice@example.com"),
     ),
-    `- send-message (needs approval): Send a message to a contact ${"Long detail. ".repeat(50).slice(0, 483).trimEnd()}… [description truncated; describe with tool "send-message" shows it in full]`,
+    `- send-message (needs approval): Send a message to a contact ${"Long detail. ".repeat(50).slice(0, 483).trimEnd()}… [truncated]\nDescriptions marked [truncated] are cut; describe a tool to read its full description.`,
   );
   const described = JSON.parse(
     await service.call(

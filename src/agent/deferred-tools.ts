@@ -1,4 +1,5 @@
-import { toolSummary, type McpToolDescriptor } from "../mcp/mcp-tool-service.ts";
+import { snippet } from "../util/text.ts";
+import { toolSummary, TRUNCATED_MARK, type McpToolDescriptor } from "../mcp/mcp-tool-service.ts";
 
 const SEARCH_LIMIT = 5;
 
@@ -25,13 +26,14 @@ export function deferredMcpTools(
 
 export function searchMcpTools(tools: readonly McpToolDescriptor[], query: string): string {
   const wanted = query.trim().toLowerCase();
-  if (!wanted || wanted === "*")
-    return tools
-      .map(
-        (tool) =>
-          `- ${tool.serverId} ${tool.remoteName}: ${summary(tool, `[description truncated; tool_search with query "${tool.remoteName}" shows it in full]`)}`,
-      )
-      .join("\n");
+  if (!wanted || wanted === "*") {
+    const lines = tools.map((tool) => `- ${tool.serverId} ${tool.remoteName}: ${summary(tool)}`);
+    if (lines.some((line) => line.endsWith(TRUNCATED_MARK)))
+      lines.push(
+        `Descriptions marked ${TRUNCATED_MARK} are cut; tool_search with a tool's exact name shows it in full.`,
+      );
+    return lines.join("\n");
+  }
   const words = wanted.split(/\s+/);
   const ranked = tools
     .map((tool, index) => {
@@ -62,13 +64,8 @@ const LINE_DESCRIPTION_CHARS = 120;
 const CHARS_PER_TOKEN = 4;
 const CONNECTORS_TOKENS = 2_000;
 
-function summary(tool: McpToolDescriptor, truncatedMark: string): string {
-  return toolSummary(tool.description, LINE_DESCRIPTION_CHARS, truncatedMark);
-}
-
-function firstLine(text: string): string {
-  const line = text.trim().split("\n", 1)[0]!.trim();
-  return line.length > LINE_DESCRIPTION_CHARS ? `${line.slice(0, LINE_DESCRIPTION_CHARS - 3)}...` : line;
+function summary(tool: McpToolDescriptor): string {
+  return toolSummary(tool.description, LINE_DESCRIPTION_CHARS);
 }
 
 function lineTokens(line: string): number {
@@ -83,7 +80,7 @@ function serverLine(server: McpToolDescriptor, count: number, shown: number): st
   let label = count === 1 ? "1 tool" : `${count} tools`;
   if (shown === 0) label += ", none shown";
   else if (shown < count) label += `, ${shown} shown`;
-  const about = server.serverAbout ? firstLine(server.serverAbout) : "";
+  const about = server.serverAbout ? snippet(server.serverAbout, LINE_DESCRIPTION_CHARS) : "";
   return `- ${server.serverName} [${server.serverId}] (${label})${about ? ` // ${about}` : ""}`;
 }
 
@@ -95,7 +92,7 @@ export function connectorToolsNote(tools: readonly McpToolDescriptor[]): string 
     .map((group) => {
       const listings = group
         .map((tool) => {
-          const description = summary(tool, "[truncated]");
+          const description = summary(tool);
           return { name: tool.remoteName, line: `  - ${tool.remoteName}${description ? ` // ${description}` : ""}` };
         })
         .sort((a, b) => byText(a.name, b.name));
