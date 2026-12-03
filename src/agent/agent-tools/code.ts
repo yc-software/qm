@@ -12,7 +12,7 @@ import { Type } from "typebox";
 import { CommandDenied } from "../../tools/primitives.ts";
 import { MaskedExecutionError } from "../../security/secret-masking.ts";
 import { tempPathBeside } from "../../sandbox/exec-file-ops.ts";
-import { errMessage } from "../../util/errors.ts";
+import { errMessage, swallowAs } from "../../util/errors.ts";
 import { shq } from "../../util/shell.ts";
 import { sandboxSelector, text, type ToolKit } from "./kit.ts";
 
@@ -21,16 +21,12 @@ const SHELL_ARG_MAX_BYTES = 128 * 1024;
 const PAYLOAD_CHUNK_BYTES = SHELL_ARG_MAX_BYTES / 2;
 const GUIDE_NAMES = ["AGENTS.md", "CLAUDE.md"];
 
-class CodeError extends Error {
-  guides: string;
-  constructor(message: string, guides = "") {
-    super(message);
-    this.guides = guides;
-  }
-}
+class CodeError extends Error {}
 
-const failed = (r: { stderr: string; code: number; guides: string }) =>
-  new CodeError(r.stderr.trim() || `exit ${r.code}`, r.guides);
+const failed = (r: { stderr: string; code: number; timedOut?: boolean }) =>
+  new CodeError(r.stderr.trim() || `exit ${r.code}${r.timedOut ? " (timed out)" : ""}`);
+
+type Attached = { guides: string };
 
 const sandboxParam = sandboxSelector("Sandbox; omit for the default.");
 const pathParam = Type.String({
@@ -93,12 +89,13 @@ function checkpointScript(dir: string, saved: Iterable<string>): string {
     `cd ${shq(dir)} 2>/dev/null || exit 0`,
     `top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0`,
     `printf '%s\\n' ${[...saved].map(shq).join(" ")} | grep -Fxq "$top" && exit 0`,
-    `idx=$(mktemp) || exit 0`,
+    `idx=$(mktemp) || exit 1`,
     `cp "$(git rev-parse --git-path index)" "$idx" 2>/dev/null || rm -f "$idx"`,
-    `tree=$(cd "$top" && GIT_INDEX_FILE=$idx git add -A . && GIT_INDEX_FILE=$idx git write-tree); rc=$?; rm -f "$idx"; [ $rc -eq 0 ] || exit 0`,
+    `tree=$(cd "$top" && GIT_INDEX_FILE=$idx git add -A . && GIT_INDEX_FILE=$idx git write-tree); rc=$?; rm -f "$idx"; [ $rc -eq 0 ] || exit $rc`,
     `parent=$(git rev-parse -q --verify HEAD)`,
-    `commit=$(GIT_AUTHOR_NAME=qm GIT_AUTHOR_EMAIL=qm@localhost GIT_COMMITTER_NAME=qm GIT_COMMITTER_EMAIL=qm@localhost git commit-tree "$tree" \${parent:+-p "$parent"} -m "checkpoint before edits") || exit 0`,
-    `git update-ref "refs/qm/checkpoints/$(date +%s)-$$" "$commit" && printf '%s\\n%s\\n' "$top" "$commit"`,
+    `commit=$(GIT_AUTHOR_NAME=qm GIT_AUTHOR_EMAIL=qm@localhost GIT_COMMITTER_NAME=qm GIT_COMMITTER_EMAIL=qm@localhost git commit-tree "$tree" \${parent:+-p "$parent"} -m "checkpoint before edits") || exit 1`,
+    `git update-ref "refs/qm/checkpoints/$(date +%s)-$$" "$commit" || exit 1`,
+    `printf '%s\\n%s\\n' "$top" "$commit"`,
   ].join("\n");
 }
 
@@ -118,7 +115,7 @@ export function codeTools(kit: ToolKit) {
 
   async function shOk(script: string, sandboxId: string | undefined): Promise<string> {
     const r = await sh(script, sandboxId);
-    if (r.code !== 0) throw new CodeError(r.stderr.trim() || `exit ${r.code}${r.timedOut ? " (timed out)" : ""}`);
+    if (r.code !== 0) throw failed(r);
     return r.stdout;
   }
 
@@ -134,28 +131,28 @@ export function codeTools(kit: ToolKit) {
     const bodies = out.split(`${marker}\n`).slice(1);
     for (const path of fresh) seen.add(`${sandboxId ?? ""}:${path}`);
     return fresh
-      .map(
-        (path, i) =>
-          `\n\n[repository instructions from ${path}, loaded because this work is inside that repository; follow its conventions for code here]\n${bodies[i] ?? ""}`,
-      )
+      .map((path, i) => `\n\n[instructions from ${path}; follow them for work in this repository]\n${bodies[i] ?? ""}`)
+      .filter((guide) => !ref.contextHas?.(guide))
       .join("");
   }
 
-  async function runAction(
-    action: string,
-    dir: string,
-    sandboxId: string | undefined,
-  ): Promise<{ stdout: string; stderr: string; code: number; guides: string }> {
+  async function runAction(action: string, dir: string, sandboxId: string | undefined, attached: Attached) {
     const marker = `--qm-guides-${randomBytes(8).toString("hex")}--`;
     const r = await sh(withGuideList(action, dir, marker), sandboxId);
     const [stdout, listed] = splitOnce(r.stdout, marker);
-    const guides = await guidesFor(listed, sandboxId).catch(() => "");
-    return { stdout, stderr: r.stderr, code: r.timedOut ? 124 : r.code, guides };
+    attached.guides += await guidesFor(listed, sandboxId).catch(swallowAs("code: load repository instructions", ""));
+    return { stdout, stderr: r.stderr, code: r.timedOut ? 124 : r.code, timedOut: r.timedOut };
   }
 
   async function checkpoint(path: string, sandboxId: string | undefined): Promise<string> {
     const saved = (ref.repoCheckpoints ??= new Set());
-    const out = await shOk(checkpointScript(posix.dirname(path), saved), sandboxId).catch(() => "");
+    if ([...saved].some((top) => path.startsWith(`${top}/`))) return "";
+    let out: string;
+    try {
+      out = await shOk(checkpointScript(posix.dirname(path), saved), sandboxId);
+    } catch (e) {
+      return `\n[checkpoint not saved before this edit: ${errMessage(e)}]`;
+    }
     const [top, commit] = out.split("\n");
     if (!top || !commit) return "";
     saved.add(top);
@@ -187,15 +184,18 @@ export function codeTools(kit: ToolKit) {
     );
   }
 
-  async function readBytes(path: string, sandboxId: string | undefined): Promise<Buffer> {
+  async function readBytes(path: string, sandboxId: string | undefined, attached: Attached): Promise<Buffer> {
     const f = shq(path);
-    const out = await shOk(
+    const r = await runAction(
       `[ -f ${f} ] || { echo ${shq(`no such file: ${path}`)} >&2; exit 3; }\nsha256sum < ${f} | cut -c1-64\nbase64 < ${f}`,
+      posix.dirname(path),
       sandboxId,
+      attached,
     );
-    const newline = out.indexOf("\n");
-    const data = Buffer.from(out.slice(newline + 1), "base64");
-    if (sha256(data) !== out.slice(0, newline))
+    if (r.code !== 0) throw failed(r);
+    const newline = r.stdout.indexOf("\n");
+    const data = Buffer.from(r.stdout.slice(newline + 1), "base64");
+    if (sha256(data) !== r.stdout.slice(0, newline))
       throw new CodeError(`${path} did not come back whole from the computer; edit it with execute instead`);
     return data;
   }
@@ -203,21 +203,17 @@ export function codeTools(kit: ToolKit) {
   async function settle(
     callId: string,
     summary: Record<string, unknown>,
-    work: () => Promise<{ result: string; body?: Record<string, unknown> }>,
+    work: (attached: Attached) => Promise<{ result: string; body?: Record<string, unknown> }>,
   ) {
     await recordCall(callId, summary);
+    const attached: Attached = { guides: "" };
     try {
-      const done = await work();
-      return await recordResult(callId, { ...summary, ...done.body }, text(done.result));
+      const done = await work(attached);
+      return await recordResult(callId, { ...summary, ...done.body }, text(`${done.result}${attached.guides}`));
     } catch (e) {
       if (e instanceof CodeError || e instanceof CommandDenied || e instanceof MaskedExecutionError) {
         const msg = e instanceof CommandDenied ? `[denied by policy] ${e.message}` : `[code failed] ${e.message}`;
-        return recordResult(
-          callId,
-          { ...summary, error: e.message },
-          text(`${msg}${e instanceof CodeError ? e.guides : ""}`),
-          true,
-        );
+        return recordResult(callId, { ...summary, error: e.message }, text(`${msg}${attached.guides}`), true);
       }
       throw e;
     }
@@ -234,7 +230,7 @@ export function codeTools(kit: ToolKit) {
       sandbox_id: sandboxParam,
     }),
     execute: (callId, params) =>
-      settle(callId, { tool: "code", action: "read", path: params.path }, async () => {
+      settle(callId, { tool: "code", action: "read", path: params.path }, async (attached) => {
         const first = params.offset ?? 1;
         const last = first + Math.min(params.limit ?? DEFAULT_MAX_LINES, DEFAULT_MAX_LINES) - 1;
         const f = shq(params.path);
@@ -247,6 +243,7 @@ export function codeTools(kit: ToolKit) {
           ].join("\n"),
           posix.dirname(params.path),
           params.sandbox_id,
+          attached,
         );
         if (r.code !== 0) throw failed(r);
         const total = Number(r.stderr.trim().split("\n").pop());
@@ -261,7 +258,7 @@ export function codeTools(kit: ToolKit) {
         const header = readHeader(params.path, first, end, total);
         return {
           body: { lines: [first, end, total] },
-          result: `${[header, cut.content].filter(Boolean).join("\n")}${r.guides}`,
+          result: `${[header, cut.content].filter(Boolean).join("\n")}`,
         };
       }),
   });
@@ -277,29 +274,32 @@ export function codeTools(kit: ToolKit) {
       sandbox_id: sandboxParam,
     }),
     execute: (callId, params) =>
-      settle(callId, { tool: "code", action: "edit", path: params.path, edits: params.edits.length }, async () => {
-        const before = await readBytes(params.path, params.sandbox_id);
-        let after: Buffer | undefined;
-        const replace = createEditTool(EDIT_ROOT, {
-          operations: {
-            access: async () => {},
-            readFile: async () => before,
-            writeFile: async (_path, content) => void (after = Buffer.from(content)),
-          },
-        });
-        const done = await replace
-          .execute(callId, { path: params.path, edits: params.edits })
-          .catch((e: unknown) => Promise.reject(new CodeError(errMessage(e))));
-        if (!after) throw new CodeError(`nothing changed in ${params.path}`);
-        const saved = await checkpoint(params.path, params.sandbox_id);
-        await splice(params.path, before, after, params.sandbox_id);
-        const diff = (done.details as { diff?: string } | undefined)?.diff ?? "";
-        const { guides } = await runAction(":", posix.dirname(params.path), params.sandbox_id);
-        return {
-          body: { bytes: after.length },
-          result: `Edited ${params.path}.\n${diff}${saved}${guides}`,
-        };
-      }),
+      settle(
+        callId,
+        { tool: "code", action: "edit", path: params.path, edits: params.edits.length },
+        async (attached) => {
+          const before = await readBytes(params.path, params.sandbox_id, attached);
+          let after: Buffer | undefined;
+          const replace = createEditTool(EDIT_ROOT, {
+            operations: {
+              access: async () => {},
+              readFile: async () => before,
+              writeFile: async (_path, content) => void (after = Buffer.from(content)),
+            },
+          });
+          const done = await replace
+            .execute(callId, { path: params.path, edits: params.edits })
+            .catch((e: unknown) => Promise.reject(new CodeError(errMessage(e))));
+          if (!after) throw new CodeError(`nothing changed in ${params.path}`);
+          const saved = await checkpoint(params.path, params.sandbox_id);
+          await splice(params.path, before, after, params.sandbox_id);
+          const diff = (done.details as { diff?: string } | undefined)?.diff ?? "";
+          return {
+            body: { bytes: after.length },
+            result: `Edited ${params.path}.\n${diff}${saved}`,
+          };
+        },
+      ),
   });
 
   const write = defineTool({
@@ -313,7 +313,7 @@ export function codeTools(kit: ToolKit) {
       sandbox_id: sandboxParam,
     }),
     execute: (callId, params) =>
-      settle(callId, { tool: "code", action: "write", path: params.path }, async () => {
+      settle(callId, { tool: "code", action: "write", path: params.path }, async (attached) => {
         const data = Buffer.from(params.content);
         const saved = await checkpoint(params.path, params.sandbox_id);
         const tmp = tempPathBeside(params.path);
@@ -328,11 +328,12 @@ export function codeTools(kit: ToolKit) {
           ].join("\n"),
           posix.dirname(params.path),
           params.sandbox_id,
+          attached,
         );
         if (r.code !== 0) throw failed(r);
         return {
           body: { bytes: data.length },
-          result: `Wrote ${params.path} (${data.length} bytes).${saved}${r.guides}`,
+          result: `Wrote ${params.path} (${data.length} bytes).${saved}`,
         };
       }),
   });
@@ -351,34 +352,39 @@ export function codeTools(kit: ToolKit) {
       sandbox_id: sandboxParam,
     }),
     execute: (callId, params) =>
-      settle(callId, { tool: "code", action: "grep", pattern: params.pattern, path: params.path ?? "." }, async () => {
-        const path = params.path ?? ".";
-        const flags = [
-          params.literal ? "-F" : "-E",
-          ...(params.ignore_case ? ["-i"] : []),
-          ...(params.context ? [`-C${params.context}`] : []),
-        ].join(" ");
-        const spec = params.glob ? shq(`:(glob)${anywhere(params.glob)}`) : ".";
-        const r = await runAction(
-          [
-            `p=${shq(path)}`,
-            `if [ -d "$p" ]; then cd "$p" || exit 3; spec=${spec}; else cd "$(dirname "$p")" || exit 3; spec=$(basename "$p"); fi`,
-            `if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then mode=--untracked; else mode=--no-index; fi`,
-            `out=$(git grep -n -I --no-color "$mode" --exclude-standard ${flags} -e ${shq(params.pattern)} -- "$spec" 2>/tmp/.qm-grep-err.$$); rc=$?`,
-            `err=$(cat /tmp/.qm-grep-err.$$); rm -f /tmp/.qm-grep-err.$$`,
-            `[ $rc -le 1 ] || { echo "$err" >&2; exit $rc; }`,
-            `printf '%s\\n' "$out" | head -n ${DEFAULT_MAX_LINES + 1}`,
-          ].join("\n"),
-          path,
-          params.sandbox_id,
-        );
-        if (r.code !== 0) throw failed(r);
-        const lines = r.stdout.split("\n").filter(Boolean);
-        if (!lines.length) return { body: { matches: 0 }, result: `No matches.${r.guides}` };
-        const more = lines.length > DEFAULT_MAX_LINES ? `\n[more matches; narrow the path, glob or pattern]` : "";
-        const shown = lines.slice(0, DEFAULT_MAX_LINES).map((line) => truncateLine(line).text);
-        return { body: { lines: shown.length }, result: `${shown.join("\n")}${more}${r.guides}` };
-      }),
+      settle(
+        callId,
+        { tool: "code", action: "grep", pattern: params.pattern, path: params.path ?? "." },
+        async (attached) => {
+          const path = params.path ?? ".";
+          const flags = [
+            params.literal ? "-F" : "-E",
+            ...(params.ignore_case ? ["-i"] : []),
+            ...(params.context ? [`-C${params.context}`] : []),
+          ].join(" ");
+          const spec = params.glob ? shq(`:(glob)${anywhere(params.glob)}`) : ".";
+          const r = await runAction(
+            [
+              `p=${shq(path)}`,
+              `if [ -d "$p" ]; then cd "$p" || exit 3; spec=${spec}; else cd "$(dirname "$p")" || exit 3; spec=$(basename "$p"); fi`,
+              `if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then mode=--untracked; else mode=--no-index; fi`,
+              `out=$(git grep -n -I --no-color "$mode" --exclude-standard ${flags} -e ${shq(params.pattern)} -- "$spec" 2>/tmp/.qm-grep-err.$$); rc=$?`,
+              `err=$(cat /tmp/.qm-grep-err.$$); rm -f /tmp/.qm-grep-err.$$`,
+              `[ $rc -le 1 ] || { echo "$err" >&2; exit $rc; }`,
+              `printf '%s\\n' "$out" | head -n ${DEFAULT_MAX_LINES + 1}`,
+            ].join("\n"),
+            path,
+            params.sandbox_id,
+            attached,
+          );
+          if (r.code !== 0) throw failed(r);
+          const lines = r.stdout.split("\n").filter(Boolean);
+          if (!lines.length) return { body: { matches: 0 }, result: `No matches.` };
+          const more = lines.length > DEFAULT_MAX_LINES ? `\n[more matches; narrow the path, glob or pattern]` : "";
+          const shown = lines.slice(0, DEFAULT_MAX_LINES).map((line) => truncateLine(line).text);
+          return { body: { lines: shown.length }, result: `${shown.join("\n")}${more}` };
+        },
+      ),
   });
 
   const find = defineTool({
@@ -391,28 +397,33 @@ export function codeTools(kit: ToolKit) {
       sandbox_id: sandboxParam,
     }),
     execute: (callId, params) =>
-      settle(callId, { tool: "code", action: "find", pattern: params.pattern, path: params.path ?? "." }, async () => {
-        const path = params.path ?? ".";
-        const test = params.pattern.includes("/")
-          ? `-path ${shq(`./${globForFind(params.pattern)}`)}`
-          : `-name ${shq(params.pattern)}`;
-        const r = await runAction(
-          [
-            `cd ${shq(path)} || exit 3`,
-            `if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then git ls-files -co --exclude-standard -- ${shq(`:(glob)${anywhere(params.pattern)}`)}; else find . \\( -name .git -o -name node_modules \\) -prune -o -type f ${test} -print | cut -c3-; fi | head -n ${DEFAULT_MAX_LINES + 1}`,
-          ].join("\n"),
-          path,
-          params.sandbox_id,
-        );
-        if (r.code !== 0) throw failed(r);
-        const files = r.stdout.split("\n").filter(Boolean);
-        if (!files.length) return { body: { files: 0 }, result: `No files match.${r.guides}` };
-        const more = files.length > DEFAULT_MAX_LINES ? `\n[more files; narrow the pattern or path]` : "";
-        return {
-          body: { files: Math.min(files.length, DEFAULT_MAX_LINES) },
-          result: `${files.slice(0, DEFAULT_MAX_LINES).join("\n")}${more}${r.guides}`,
-        };
-      }),
+      settle(
+        callId,
+        { tool: "code", action: "find", pattern: params.pattern, path: params.path ?? "." },
+        async (attached) => {
+          const path = params.path ?? ".";
+          const test = params.pattern.includes("/")
+            ? `-path ${shq(`./${globForFind(params.pattern)}`)}`
+            : `-name ${shq(params.pattern)}`;
+          const r = await runAction(
+            [
+              `cd ${shq(path)} || exit 3`,
+              `if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then git ls-files -co --exclude-standard -- ${shq(`:(glob)${anywhere(params.pattern)}`)}; else find . \\( -name .git -o -name node_modules \\) -prune -o -type f ${test} -print | cut -c3-; fi | head -n ${DEFAULT_MAX_LINES + 1}`,
+            ].join("\n"),
+            path,
+            params.sandbox_id,
+            attached,
+          );
+          if (r.code !== 0) throw failed(r);
+          const files = r.stdout.split("\n").filter(Boolean);
+          if (!files.length) return { body: { files: 0 }, result: `No files match.` };
+          const more = files.length > DEFAULT_MAX_LINES ? `\n[more files; narrow the pattern or path]` : "";
+          return {
+            body: { files: Math.min(files.length, DEFAULT_MAX_LINES) },
+            result: `${files.slice(0, DEFAULT_MAX_LINES).join("\n")}${more}`,
+          };
+        },
+      ),
   });
 
   return { read, edit, write, grep, find };

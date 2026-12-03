@@ -620,6 +620,12 @@ export function createAgent(opts?: AgentOptions): Agent {
         let wallClock!: TurnWallClockOutcome;
         const messagesBefore = entry.agentSession.messages.length;
         entry.ref.goalRecentWork = () => piGoalWork(entry.agentSession.messages.slice(-80));
+        entry.ref.contextHas = (needle) =>
+          entry.agentSession.messages.some(
+            (m) =>
+              (m as { role?: string }).role === "toolResult" &&
+              textFromContent((m as { content?: unknown }).content).includes(needle),
+          );
         const freshAssistantStopReason = (): string | undefined => {
           const fresh = entry.agentSession.messages.slice(messagesBefore);
           const last = [...fresh].reverse().find((m) => (m as { role?: string }).role === "assistant") as

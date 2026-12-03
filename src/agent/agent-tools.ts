@@ -85,6 +85,7 @@ export interface ToolContextRef {
   stoppedCalls?: Set<string>;
   repoGuidesShown?: Set<string>;
   repoCheckpoints?: Set<string>;
+  contextHas?: (text: string) => boolean;
 }
 
 export interface AgentToolsOptions {

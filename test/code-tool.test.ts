@@ -129,6 +129,13 @@ test("repository instructions are attached once, root first, when work touches a
     assert.equal(again, "1\tx");
     await writeFile(join(m.dir, "pkg/AGENTS.md"), "late rules\n");
     assert.match(await m.call("read", { path: "pkg/missing.txt" }), /no such file[^]*late rules/);
+    m.ref.repoGuidesShown = undefined;
+    m.ref.contextHas = (text) => text.includes("root rules");
+    const nextTurn = await m.call("read", { path: "pkg/x.txt" });
+    assert.ok(
+      !nextTurn.includes("root rules") && nextTurn.includes("late rules"),
+      "a guide still in context is not attached again",
+    );
   } finally {
     await m.done();
   }
