@@ -13,7 +13,11 @@ export interface ApnsDeviceRecord {
   topic: string;
   environment: ApnsEnvironment;
   updatedAt: number;
-  webActiveAt?: number;
+}
+
+export interface WebActivityRecord {
+  principalId: string;
+  at: number;
 }
 
 export interface ApnsKey {
@@ -54,6 +58,7 @@ function apnsNotification(device: ApnsDeviceRecord, threadRef: string, notice: R
 
 export function createApnsPush(deps: {
   devices: DurableMap<ApnsDeviceRecord>;
+  activity: DurableMap<WebActivityRecord>;
   key: ApnsKey;
   senders?: Record<ApnsEnvironment, ApnsSender>;
   now?: () => number;
@@ -100,10 +105,7 @@ export function createApnsPush(deps: {
       await deps.devices.deleteIf(token, (stored) => personKey(stored.principalId) === owner);
     },
     async markWebActive(principalId) {
-      const owner = personKey(principalId);
-      const devices = await deps.devices.select({ where: { field: "principalId", anyOfFold: [owner] } });
-      const at = now();
-      await Promise.all(devices.map((device) => deps.devices.merge(device.token, { webActiveAt: at })));
+      await deps.activity.put(personKey(principalId), { principalId: canonicalPerson(principalId), at: now() });
     },
     async send(notices) {
       const byPerson = new Map<string, { threadRef: string; notice: ReplyNotice }[]>();
@@ -111,11 +113,11 @@ export function createApnsPush(deps: {
         const owner = personKey(principalId);
         byPerson.set(owner, [...(byPerson.get(owner) ?? []), { threadRef, notice }]);
       }
-      if (!byPerson.size) return;
       const quietSince = now() - WEB_ACTIVE_QUIET_MS;
-      const devices = (
-        await deps.devices.select({ where: { field: "principalId", anyOfFold: [...byPerson.keys()] } })
-      ).filter((device) => (device.webActiveAt ?? 0) <= quietSince);
+      for (const active of await deps.activity.getMany([...byPerson.keys()]))
+        if (active.at > quietSince) byPerson.delete(personKey(active.principalId));
+      if (!byPerson.size) return;
+      const devices = await deps.devices.select({ where: { field: "principalId", anyOfFold: [...byPerson.keys()] } });
       const sends = devices.flatMap((device) =>
         (byPerson.get(personKey(device.principalId)) ?? []).map(({ threadRef, notice }) =>
           deliver(device, threadRef, notice),

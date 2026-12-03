@@ -1,4 +1,5 @@
 import { html, nothing, type TemplateResult } from "lit";
+import { reportHandledError } from "./browser-errors";
 import { api } from "./core-bridge";
 import { inDesktopApp } from "./desktop-computer";
 import { appState, can } from "./shell-state";
@@ -36,9 +37,9 @@ function reportActive(): void {
   const now = Date.now();
   if (now - lastActiveReport < ACTIVE_REPORT_MS) return;
   lastActiveReport = now;
-  api("/api/push/active", { method: "POST" }).catch(() => {
-    lastActiveReport = 0;
-  });
+  api("/api/push/active", { method: "POST" }).catch((error: unknown) =>
+    reportHandledError("web:report_push_activity", error),
+  );
 }
 
 export function startNotifications(open: (sessionId: string) => void, opened: (sessionId: string) => boolean): void {

@@ -9,6 +9,7 @@ import {
   WEB_ACTIVE_QUIET_MS,
   type ApnsDeviceRecord,
   type ApnsSender,
+  type WebActivityRecord,
 } from "../src/notifications/apns.ts";
 import {
   fitReplyNotice,
@@ -132,6 +133,7 @@ test("a claimed reply is pushed to the person's iPhones over APNs, and a dead de
   });
   const push = createApnsPush({
     devices,
+    activity: testMap<WebActivityRecord>(),
     key: { keyId: "KEY123", teamId: "TEAM456", privateKey: "unused" },
     senders: { development: sender("development"), production: sender("production") },
   });
@@ -169,6 +171,7 @@ test("no iPhone push while the person is using QM on the web, and pushes resume 
   };
   const push = createApnsPush({
     devices,
+    activity: testMap<WebActivityRecord>(),
     key: { keyId: "KEY123", teamId: "TEAM456", privateKey: "unused" },
     senders: { development: sender, production: sender },
     now: () => clock,
