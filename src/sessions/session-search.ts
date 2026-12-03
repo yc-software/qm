@@ -7,11 +7,9 @@ import { msOf, SEARCHABLE_ITEM, searchTypeExpr, TENANT, USER_KINDS } from "./ite
 import { participantSessionsSql } from "./session-participants.ts";
 import { BOT_VISIBLE, OWN_CHAT, rowToParticipantSession } from "./session-rows.ts";
 import { rosterIds } from "../directory/person.ts";
-import { reportFailure } from "../util/errors.ts";
 
 const SEARCH_TIMEOUT_MS = 10_000;
 const RECENT_SESSIONS = 300;
-const ALL_SESSIONS_TIMEOUT_MS = 2_000;
 const HIT_COLUMNS = `i.session_id, i.seq, ${searchTypeExpr("i")} AS type,
   CASE WHEN i.kind IN ${USER_KINDS} AND jsonb_typeof(i.body -> 'name') = 'string' THEN i.body ->> 'name' END AS author,
   i.text, ${msOf("i.created_at")} AS created_at`;
@@ -20,10 +18,6 @@ const NEWEST_FIRST = "ORDER BY i.created_at DESC, i.session_id, i.seq DESC LIMIT
 const SESSION_COLUMNS = "s.scope_id, COALESCE(p.title, s.title) AS title, s.channel_name, s.surface, p.archived";
 
 type Row = Record<string, unknown>;
-
-function isTimeout(error: unknown): boolean {
-  return (error as { code?: unknown } | null)?.code === "57014";
-}
 
 function toHits(rows: Row[]): EntrySearchHit[] {
   return rows.flatMap((r) => {
@@ -81,7 +75,7 @@ export function createSessionSearch(q: PgPool["q"]): Pick<SessionStore, "searchS
         WHERE ${MATCHING_ITEM}
         ${NEWEST_FIRST}`,
       [roster, ts, limit],
-      { timeoutMs: ALL_SESSIONS_TIMEOUT_MS },
+      { timeoutMs: SEARCH_TIMEOUT_MS },
     );
 
   return {
@@ -105,12 +99,7 @@ export function createSessionSearch(q: PgPool["q"]): Pick<SessionStore, "searchS
       const capped = Math.max(1, Math.min(limit, 200));
       const recent = await recentEntries(roster, ts, capped, botActor);
       if (recent.complete || recent.rows.length >= capped) return toHits(recent.rows);
-      const all = await allEntries(roster, ts, capped, botActor).catch((error: unknown) => {
-        if (!isTimeout(error)) throw error;
-        reportFailure("session search: all-chats message search timed out", error);
-        return recent.rows;
-      });
-      return toHits(all);
+      return toHits(await allEntries(roster, ts, capped, botActor));
     },
   };
 }
