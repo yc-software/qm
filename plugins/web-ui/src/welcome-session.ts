@@ -36,11 +36,24 @@ export function welcomeLayout(view: {
   scopeId: string | null;
   empty: boolean;
   draft: boolean;
-}): { show: boolean; hideSuggestions: boolean; hideComposer: boolean } {
+}): {
+  show: boolean;
+  hideSuggestions: boolean;
+  hideComposer: boolean;
+  variant: "seeded" | "generic";
+  entry: "first_chat" | "onboard";
+} {
   const { me, threadRef, empty } = view;
-  if (!me) return { show: false, hideSuggestions: false, hideComposer: false };
+  const variant = me?.welcome ? "seeded" : "generic";
+  if (!me) return { show: false, hideSuggestions: false, hideComposer: false, variant, entry: "first_chat" };
   const requested = Boolean(threadRef?.startsWith(`web:${me.user}:welcome:`));
   const first = isWelcomeConversation(view.sessions, me, threadRef, view.scopeId);
   const show = (requested || first) && empty;
-  return { show, hideSuggestions: show, hideComposer: show && Boolean(me.welcome) && !view.draft };
+  return {
+    show,
+    hideSuggestions: show,
+    hideComposer: show && Boolean(me.welcome) && !view.draft,
+    variant,
+    entry: requested ? "onboard" : "first_chat",
+  };
 }
