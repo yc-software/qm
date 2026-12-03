@@ -426,10 +426,14 @@ export function codeTools(kit: ToolKit) {
       ),
   });
 
+  const homes = new Map<string, string>();
+
   async function homeResolved<P extends { path?: string; sandbox_id?: string }>(params: P): Promise<P> {
     const path = params.path;
     if (path === undefined || (path !== "~" && !path.startsWith("~/"))) return params;
-    const home = await shOk('printf %s "$HOME"', params.sandbox_id);
+    const key = params.sandbox_id ?? "";
+    const home = homes.get(key) ?? (await shOk('printf %s "$HOME"', params.sandbox_id));
+    homes.set(key, home);
     return { ...params, path: `${home}${path.slice(1)}` };
   }
 
