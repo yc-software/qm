@@ -30,7 +30,8 @@ type Attached = { guides: string };
 
 const sandboxParam = sandboxSelector("Sandbox; omit for the default.");
 const pathParam = Type.String({
-  description: "File path, absolute or relative to the working directory `execute` uses.",
+  description:
+    "File path: absolute, or relative to the working directory `execute` uses. `~` is not expanded; write the full home path.",
 });
 
 function guideScript(dir: string, marker: string): string {
