@@ -362,19 +362,22 @@ export function createMicrovmClient(api: AwsMicrovmApi, opts: MicrovmClientOptio
     const mark = `/tmp/.qm-exec-${randomBytes(8).toString("hex")}`;
     const send = () =>
       daemon(id, endpoint, "/exec", { cmd: `: > ${mark} || exit; ${cmd}`, timeoutSec }, (timeoutSec + 15) * 1000);
+    const started = Date.now();
     let res = await send();
     let note = "";
     if (res.status === 502) {
+      const first = `a 502 at ${Date.now() - started}ms (${res.text})`;
       const seen = await daemon(id, endpoint, "/read", { path: mark }, DAEMON_PING_MS).catch((e: unknown) => ({
         status: 0,
         text: errMessage(e),
       }));
-      if (seen.status === 200) note = ", connection dropped after the command started";
+      if (seen.status === 200) note = `, connection dropped after the command started (${first})`;
       else if (seen.status !== 404)
-        note = `, could not check whether the command started (${seen.status} ${seen.text.slice(0, 200)})`;
+        note = `, could not check whether the command started (${seen.status} ${seen.text}) after ${first}`;
       else {
-        note = `, sent again after a 502 (${res.text.slice(0, 200)})`;
+        note = `, sent again after ${first}`;
         res = await send();
+        if (res.status === 200) console.warn(`[aws-microvm] ${id}: exec never started, sent again after ${first}`);
       }
     }
     if (res.status !== 200) throw new Error(`microVM exec failed (${res.status})${note}: ${res.text.slice(0, 300)}`);
