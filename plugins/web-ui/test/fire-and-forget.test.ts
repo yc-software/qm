@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { harness, runtimeConfig, SESSION, settle } from "./deep-link-boot-fixture.ts";
 
-test("Cmd-click New session fires from a popover and Cmd+Enter fires without leaving the new chat", async () => {
+test("Cmd-click New session and the menu entry fire, while Cmd+Enter in a new chat sends normally", async () => {
   const fired: Record<string, boolean> = {};
   const h = await harness({
     path: "/",
@@ -55,18 +55,23 @@ test("Cmd-click New session fires from a popover and Cmd+Enter fires without lea
     assert.equal(document.querySelector<HTMLTextAreaElement>(".quick-fire textarea")?.value, "this one fails");
     document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
 
-    await newChat();
-    assert.notEqual(document.querySelector(".send-btn")?.getAttribute("aria-label"), "Fire and forget");
+    [...document.querySelectorAll<HTMLButtonElement>(".new-chat-nav .menu-option")]
+      .find((option) => option.textContent?.trim() === "Fire and forget")!
+      .click();
+    await settle(() => document.querySelector(".send-btn")?.getAttribute("aria-label") === "Fire and forget");
     document.querySelectorAll(".fire-sent").forEach((chip) => chip.remove());
-    await send("ship the other fix", true);
+    await send("ship the other fix", false);
     await settle(() => document.querySelector(".fire-sent") !== null);
     assert.doesNotMatch(h.mainText(), /ship the other fix/);
 
     await newChat();
-    await send("just chatting", false);
+    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Meta", metaKey: true }));
+    assert.notEqual(document.querySelector(".send-btn")?.getAttribute("aria-label"), "Fire and forget");
+    await send("just chatting", true);
+    window.dispatchEvent(new window.KeyboardEvent("keyup", { key: "Meta" }));
     assert.deepEqual(
-      { popover: fired["ship the fix"], cmdEnter: fired["ship the other fix"], plain: fired["just chatting"] },
-      { popover: true, cmdEnter: true, plain: false },
+      { popover: fired["ship the fix"], menu: fired["ship the other fix"], cmdEnter: fired["just chatting"] },
+      { popover: true, menu: true, cmdEnter: false },
     );
   } finally {
     await h.close();
@@ -89,7 +94,7 @@ test("without the fire_and_forget permission, Cmd does nothing special and the m
   }
 });
 
-test("Cmd+Enter in a chat that already has messages hands it off and leaves a fresh chat", async () => {
+test("Cmd+Enter in a chat that already has messages sends a normal turn and stays in the chat", async () => {
   const session = { ...SESSION, type: "dm" as const, surface: "web", createdAt: 1 };
   let turn: { threadRef?: string; fireAndForget?: boolean } = {};
   const h = await harness({
@@ -107,14 +112,14 @@ test("Cmd+Enter in a chat that already has messages hands it off and leaves a fr
     await h.boot();
     await settle(() => document.querySelector(".send-btn") !== null);
     window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Meta", metaKey: true }));
-    assert.equal(document.querySelector(".send-btn")?.getAttribute("aria-label"), "Fire and forget");
+    assert.notEqual(document.querySelector(".send-btn")?.getAttribute("aria-label"), "Fire and forget");
     const input = h.visibleConversation().state.host!.querySelector<HTMLTextAreaElement>("textarea")!;
     input.value = "ship it";
     input.dispatchEvent(new window.Event("input", { bubbles: true }));
     input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, metaKey: true }));
-    await settle(() => h.visibleConversation().state.sessionId === null);
-    assert.deepEqual([turn.threadRef, turn.fireAndForget], [session.threadRef, true]);
-    assert.equal(h.visibleConversation().state.sessionId, null, "the person is left on a fresh chat");
+    await settle(() => turn.threadRef !== undefined);
+    assert.deepEqual([turn.threadRef, turn.fireAndForget], [session.threadRef, undefined]);
+    assert.equal(h.visibleConversation().state.sessionId, session.id);
   } finally {
     await h.close();
   }

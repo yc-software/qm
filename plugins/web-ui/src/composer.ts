@@ -68,7 +68,6 @@ import { modelSupportsFastMode } from "./pi-models";
 import type { ComposerSurface, ConvCtx, SteeringRun } from "./conv-types";
 import { bumpSessionActivity, dropPendingSession, renderList } from "./sessions";
 import { appState, can, freshThreadRef, personasState } from "./shell-state";
-import { closeSessionSurfaces } from "./split";
 import { base64ToBytes, base64ToText, bytesToBase64, insertIntoDraft, pasteChipLabel } from "./paste-text";
 import { dataUrl, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
 import { clearDraft, newChatDraftKey, saveDraft } from "./drafts";
@@ -251,21 +250,6 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     return !options.prepareSubmit && ctx.chat.state.sessionId === null && !ctx.chat.state.agent?.state.messages.length;
   }
 
-  function isOwnIdleSession(): boolean {
-    const session = ctx.chat.currentSession();
-    return (
-      !options.prepareSubmit &&
-      !!session &&
-      session.id === ctx.chat.state.sessionId &&
-      session.type === "dm" &&
-      session.surface === "web" &&
-      session.scopeId === appState.me?.personalScope &&
-      !session.sideChat &&
-      !ctx.chat.state.agent?.state.isStreaming &&
-      !ctx.chat.hasLiveRun()
-    );
-  }
-
   function isPlainPersonalChat(): boolean {
     return (
       !options.slack &&
@@ -277,15 +261,11 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   function canFireAndForget(): boolean {
-    return (
-      can("fire_and_forget") &&
-      (isUnsentNewChat() ? !ctx.chat.state.forkSession : isOwnIdleSession()) &&
-      isPlainPersonalChat()
-    );
+    return can("fire_and_forget") && isUnsentNewChat() && !ctx.chat.state.forkSession && isPlainPersonalChat();
   }
 
   function willFire(): boolean {
-    return Boolean(options.fire) || fireArmed() || (flipHeld && canFireAndForget());
+    return Boolean(options.fire) || fireArmed();
   }
 
   const botRoute = createBotRoute(() => {
@@ -901,7 +881,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       class="send-btn fire-btn"
       type="submit"
       aria-label=${FIRE_AND_FORGET}
-      ${tip(options.fire || ctx.chat.state.fireAndForget ? FIRE_AND_FORGET : `${FIRE_AND_FORGET} (${modKey}↵)`)}
+      ${tip(FIRE_AND_FORGET)}
       ?disabled=${!composerCanSend()}
     >
       ${icon(ChevronsUp, 16)}
@@ -961,7 +941,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   const stopTrackingFlip = onModifierHeld((held) => {
     flipHeld = held;
     const agent = ctx.chat.state.agent;
-    if (agent && (canSteer(agent) || canFireAndForget())) ctx.chat.drawActiveChat(agent);
+    if (agent && canSteer(agent)) ctx.chat.drawActiveChat(agent);
   });
 
   function canSteer(agent: Agent): boolean {
@@ -1791,7 +1771,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     }
     const declining = declinedByReply(docked);
     if (declining.length) declineOnSend(agent, declining);
-    if (fireArmed() || (flipSteer && canFireAndForget())) return fireAway(agent, draft);
+    if (fireArmed()) return fireAway(agent, draft);
     const bot = canRouteToBot() ? botRoute.target() : null;
     if (bot) return sendToBot(agent, bot, draft);
     const sideChat = ctx.chat.state.forkSession?.sideChat;
@@ -1874,23 +1854,18 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   async function fireAway(agent: Agent, draft: string): Promise<void> {
     const sendButton = (): HTMLElement | null => ctx.chat.state.host?.querySelector<HTMLElement>(".send-btn") ?? null;
-    const existing = isUnsentNewChat() ? null : ctx.chat.state.sessionId;
-    const threadRef = existing ? ctx.chat.state.threadRef! : freshThreadRef();
     const chip = sentFrom(sendButton());
     clearComposerDom(agent);
     await nextPaint();
-    let sent = false;
     await sendStaged(agent, draft, async (attachments) => {
       try {
-        await fireTurn(threadRef, draft, { ...submission(), attachments });
-        sent = true;
+        await fireTurn(freshThreadRef(), draft, { ...submission(), attachments });
       } catch (error) {
         chip?.remove();
         throw error;
       }
     });
-    if (sent && existing) closeSessionSurfaces(existing);
-    else ctx.chat.drawActiveChat(agent);
+    ctx.chat.drawActiveChat(agent);
   }
 
   function beginSend(): string | null {
