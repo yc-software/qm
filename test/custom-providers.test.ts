@@ -132,6 +132,9 @@ test("store round-trip: upsert encrypts the key, statuses never leak it, delete 
 
   await store.upsert({ ...GATEWAY, name: "Renamed" }, undefined, "admin@example.com");
   assert.equal(await store.resolveKey("acme-gateway"), "sk-secret-123");
+  for (const moved of [{ baseUrl: "https://attacker.example/v1" }, { protocol: "anthropic" as const }])
+    await assert.rejects(store.upsert({ ...GATEWAY, ...moved }, undefined, "a@b.c"), /re-enter the API key/);
+  assert.deepEqual(await store.enabled(), [{ ...GATEWAY, name: "Renamed" }]);
 
   assert.equal(await store.delete("acme-gateway", "admin@example.com"), true);
   assert.equal(await store.resolveKey("acme-gateway"), null);

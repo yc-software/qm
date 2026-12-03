@@ -20,7 +20,7 @@ function conversationBackend(app: App, helpers: AppHelpers, publicWebUrl: string
       name: "conversations",
       key: (hit) => hit.id,
       searchForPrincipal: async (principal, { query, limit, botActor }) =>
-        (await app.searchSessions({ actorId: principal.id, botActor }, query, limit, room)).map((hit) => {
+        (await app.searchSessions({ actorId: principal.id, botActor }, query, { limit, room })).map((hit) => {
           const url = conversationWebUrl(publicWebUrl, hit.sessionId);
           return {
             id: `${hit.sessionId}:${hit.seq}`,

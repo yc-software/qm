@@ -364,7 +364,7 @@ import { createTurnStream } from "./runs/turn-stream.ts";
 import type { SessionStateBus } from "./runs/session-state-bus.ts";
 import { createPostgresSessionStateBus } from "./runs/postgres-session-state-bus.ts";
 import { watchReplyNotices } from "./notifications/reply-notifications.ts";
-import { createApnsPush, type ApnsDeviceRecord, type ApnsPush } from "./notifications/apns.ts";
+import { createApnsPush, type ApnsDeviceRecord, type ApnsPush, type WebActivityRecord } from "./notifications/apns.ts";
 import type { RunActivityStore } from "./runs/run-activity-store.ts";
 import { createPostgresRunActivityStore } from "./runs/postgres-run-activity-store.ts";
 import { createApp, type App } from "./api/app.ts";
@@ -2529,7 +2529,11 @@ export function buildApp(
     })().catch(swallowAs("session-state: terminal emit", undefined));
   });
   const apns = config.apns
-    ? createApnsPush({ devices: artifactMap<ApnsDeviceRecord>("apns_devices", ["principalId"]), key: config.apns })
+    ? createApnsPush({
+        devices: artifactMap<ApnsDeviceRecord>("apns_devices", ["principalId"]),
+        activity: artifactMap<WebActivityRecord>("web_activity"),
+        key: config.apns,
+      })
     : undefined;
   watchReplyNotices({
     bus: sessionStateBus,
