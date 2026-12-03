@@ -42,36 +42,17 @@ function toHits(rows: Row[]): EntrySearchHit[] {
 }
 
 export function createSessionSearch(q: PgPool["q"]): Pick<SessionStore, "searchSessionTitles" | "searchEntries"> {
-  const recentEntries = async (roster: string[], ts: string, limit: number, botActor?: boolean) => {
-    const sessions = await q(
-      `SELECT s.id, ${SESSION_COLUMNS}
-         FROM participants p
-         JOIN sessions s ON s.id = p.session_id AND ${OWN_CHAT("s")}${BOT_VISIBLE(botActor)}
-        WHERE p.principal_id = ANY($1::text[])
-        ORDER BY COALESCE(s.last_activity, s.created_at) DESC, s.id
-        LIMIT $2`,
-      [roster, RECENT_SESSIONS],
-      { timeoutMs: SEARCH_TIMEOUT_MS },
-    );
-    if (!sessions.length) return { rows: [], complete: true };
-    const byId = new Map(sessions.map((s) => [s.id as string, s]));
-    const items = await q(
-      `SELECT ${HIT_COLUMNS} FROM items i WHERE i.session_id = ANY($1::text[]) AND ${MATCHING_ITEM} ${NEWEST_FIRST}`,
-      [[...byId.keys()], ts, limit],
-      { timeoutMs: SEARCH_TIMEOUT_MS },
-    );
-    return {
-      rows: items.map((i) => ({ ...byId.get(i.session_id as string), ...i })),
-      complete: sessions.length < RECENT_SESSIONS,
-    };
-  };
-
-  const allEntries = (roster: string[], ts: string, limit: number, botActor?: boolean) =>
+  const entries = (roster: string[], ts: string, limit: number, botActor?: boolean, window?: number) =>
     q(
-      `SELECT ${HIT_COLUMNS}, ${SESSION_COLUMNS}
-         FROM items i
-         JOIN participants p ON p.session_id = i.session_id AND p.principal_id = ANY($1::text[])
-         JOIN sessions s ON s.id = i.session_id AND ${OWN_CHAT("s")}${BOT_VISIBLE(botActor)}
+      `WITH chats AS ${window ? "MATERIALIZED" : ""} (
+         SELECT s.id, ${SESSION_COLUMNS}
+           FROM participants p
+           JOIN sessions s ON s.id = p.session_id AND ${OWN_CHAT("s")}${BOT_VISIBLE(botActor)}
+          WHERE p.principal_id = ANY($1::text[])
+          ${window ? `ORDER BY COALESCE(s.last_activity, s.created_at) DESC, s.id LIMIT ${window}` : ""})
+       SELECT ${HIT_COLUMNS}, c.*, ${window ? "(SELECT count(*) FROM chats)" : "0"} AS chats
+         FROM chats c
+         JOIN items i ON i.session_id = c.id
         WHERE ${MATCHING_ITEM}
         ${NEWEST_FIRST}`,
       [roster, ts, limit],
@@ -97,9 +78,10 @@ export function createSessionSearch(q: PgPool["q"]): Pick<SessionStore, "searchS
       if (!ts) return [];
       const roster = rosterIds(principalId);
       const capped = Math.max(1, Math.min(limit, 200));
-      const recent = await recentEntries(roster, ts, capped, botActor);
-      if (recent.complete || recent.rows.length >= capped) return toHits(recent.rows);
-      return toHits(await allEntries(roster, ts, capped, botActor));
+      const recent = await entries(roster, ts, capped, botActor, RECENT_SESSIONS);
+      const complete = recent.length > 0 && Number(recent[0]!.chats) < RECENT_SESSIONS;
+      if (complete || recent.length >= capped) return toHits(recent);
+      return toHits(await entries(roster, ts, capped, botActor));
     },
   };
 }
