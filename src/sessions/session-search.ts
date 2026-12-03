@@ -7,6 +7,7 @@ import { msOf, SEARCHABLE_ITEM, searchTypeExpr, TENANT, USER_KINDS } from "./ite
 import { participantSessionsSql } from "./session-participants.ts";
 import { BOT_VISIBLE, OWN_CHAT, rowToParticipantSession } from "./session-rows.ts";
 import { rosterIds } from "../directory/person.ts";
+import { reportFailure } from "../util/errors.ts";
 
 const SEARCH_TIMEOUT_MS = 10_000;
 const RECENT_SESSIONS = 300;
@@ -105,8 +106,9 @@ export function createSessionSearch(q: PgPool["q"]): Pick<SessionStore, "searchS
       const recent = await recentEntries(roster, ts, capped, botActor);
       if (recent.complete || recent.rows.length >= capped) return toHits(recent.rows);
       const all = await allEntries(roster, ts, capped, botActor).catch((error: unknown) => {
-        if (isTimeout(error)) return recent.rows;
-        throw error;
+        if (!isTimeout(error)) throw error;
+        reportFailure("session search: all-chats message search timed out", error);
+        return recent.rows;
       });
       return toHits(all);
     },
