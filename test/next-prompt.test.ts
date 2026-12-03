@@ -39,17 +39,7 @@ test("next-prompt suggestions run only for people with the flag, on the session'
   assert.equal(turn.status, "ok");
   const sessionId = turn.sessionId!;
 
-  assert.deepEqual(await built.app.suggestNextPrompt(testTenant, sessionId, "U1"), {
-    enabled: false,
-    suggestion: null,
-  });
-  assert.equal(transcripts.length, 0, "no model call while the flag is off");
-
-  await built.featureFlags.setEnabled("next_prompt_suggestions", scopeId("personal", "U1"), true, "test");
-  assert.deepEqual(await built.app.suggestNextPrompt(testTenant, sessionId, "U1"), {
-    enabled: true,
-    suggestion: "merge it",
-  });
+  assert.deepEqual(await built.app.suggestNextPrompt(testTenant, sessionId, "U1"), { suggestion: "merge it" });
   assert.equal(transcripts.length, 1);
   assert.match(
     transcripts[0]!,
@@ -89,16 +79,12 @@ test("a hidden wake that ends without a reply leaves the suggestion on the lates
     text: "Open the PR for the sidebar fix",
   });
   const sessionId = turn.sessionId!;
-  await built.featureFlags.setEnabled("next_prompt_suggestions", scopeId("personal", "U1"), true, "test");
   await built.sessions.append(
     { sessionId },
     { kind: "UserMessage", text: '<wake reason="monitor">job exited</wake>', hidden: true },
   );
 
-  assert.deepEqual(await built.app.suggestNextPrompt(testTenant, sessionId, "U1"), {
-    enabled: true,
-    suggestion: "merge it",
-  });
+  assert.deepEqual(await built.app.suggestNextPrompt(testTenant, sessionId, "U1"), { suggestion: "merge it" });
   assert.equal(transcripts.length, 1);
   assert.ok(!transcripts[0]!.includes("wake reason"), "the hidden wake is not sent to the model");
   assert.ok(transcripts[0]!.includes("User:\nOpen the PR for the sidebar fix"));

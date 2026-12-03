@@ -221,9 +221,7 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
         ]
       : []),
     ...(controlTools || surfaceTools ? [guidance] : []),
-    ...(surfaceTools
-      ? [opts?.surfacePrompt?.transcript ? { ...surface, executionMode: "sequential" as const } : surface]
-      : [attach]),
+    ...(surfaceTools ? [surface] : [attach]),
     ...(opts?.surfaceName === "web" ? [cardTool(kit)] : []),
     finishSilently,
     withdrawApproval,

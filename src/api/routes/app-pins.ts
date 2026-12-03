@@ -1,6 +1,5 @@
 import { appView } from "../app.ts";
 import { sendJson } from "../http.ts";
-import { scopeId } from "../../types.ts";
 import { webUiOrigins } from "../../deploy/seeded-apps.ts";
 import {
   APP_PIN_LIMIT,
@@ -44,14 +43,12 @@ function pinJson(ctx: ApiCtx, { app, permission, ...pin }: AppPinView) {
   return { ...pin, app: { ...appView(app), permission, webUrl } };
 }
 
-function forPinnedAppsPeople(
+function pinsRoute(
   handle: (ctx: ApiCtx, person: string, pins: Awaited<ReturnType<typeof pinsFor>>) => Promise<AppPinView[]>,
 ): Route<ApiCtx>["handle"] {
   return async (ctx) => {
     const person = personOf(ctx);
     if (!person) return sendJson(ctx.res, 401, { error: "unauthorized" });
-    if (!(await ctx.deps.featureFlags.enabled("pinned_apps", scopeId("personal", person))))
-      return sendJson(ctx.res, 403, { error: "feature_disabled" });
     const pins = await pinsFor(ctx, person);
     try {
       const list = await handle(ctx, person, pins);
@@ -76,7 +73,7 @@ export const appPinRoutes: ReadonlyArray<Route<ApiCtx>> = withInternalAudience([
     browser: true,
     actor: "person",
     auth: "either",
-    handle: forPinnedAppsPeople((ctx, person, pins) => pins.list(person, accessFor(ctx, person))),
+    handle: pinsRoute((ctx, person, pins) => pins.list(person, accessFor(ctx, person))),
   },
   {
     method: "PUT",
@@ -84,7 +81,7 @@ export const appPinRoutes: ReadonlyArray<Route<ApiCtx>> = withInternalAudience([
     browser: true,
     actor: "person",
     auth: "either",
-    handle: forPinnedAppsPeople((ctx, person, pins) => pins.pin(person, ctx.params.id!, accessFor(ctx, person))),
+    handle: pinsRoute((ctx, person, pins) => pins.pin(person, ctx.params.id!, accessFor(ctx, person))),
   },
   {
     method: "DELETE",
@@ -92,6 +89,6 @@ export const appPinRoutes: ReadonlyArray<Route<ApiCtx>> = withInternalAudience([
     browser: true,
     actor: "person",
     auth: "either",
-    handle: forPinnedAppsPeople((ctx, person, pins) => pins.unpin(person, ctx.params.id!, accessFor(ctx, person))),
+    handle: pinsRoute((ctx, person, pins) => pins.unpin(person, ctx.params.id!, accessFor(ctx, person))),
   },
 ]);

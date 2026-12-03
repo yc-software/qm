@@ -8,7 +8,6 @@ import { settle } from "./support/settle.ts";
 import type { Run } from "../src/runs/run-store.ts";
 import type { TurnRequest } from "../src/types.ts";
 import { isAgentReply, USER_ITEM_KINDS } from "../src/sessions/items.ts";
-import { scopeId } from "../src/types.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 
 async function conversation(built: ReturnType<typeof buildApp>, threadRef: string, extra: Partial<TurnRequest> = {}) {
@@ -62,7 +61,7 @@ test("a subagent shows its delegated tasks while the parent's completion wake st
   assert.deepEqual(await userEntry(second), { hidden: false, display: "Check the tests too" });
 });
 
-test("a wake's reply in a web conversation replaces the agent's reply since the person last typed, for people with the flag", async () => {
+test("a wake's reply in a web conversation replaces the agent's reply since the person last typed", async () => {
   const built = buildApp(testConfig({ memoryCapture: "off" }));
   const threadRef = "web:U1:wake-rewrite";
   const dm = await conversation(built, threadRef, { surface: "web" });
@@ -83,20 +82,13 @@ test("a wake's reply in a web conversation replaces the agent's reply since the 
     return replyTo(() => built.runs.getByDedupKey(`subagent-return:${task!.id}`), parent.session.id);
   };
 
-  const stacked = await subagentReply();
-  assert.equal(stacked.body.supersedes, undefined, "flag off: the wake adds a message");
-  await built.featureFlags.setEnabled("wake_reply_rewrite", scopeId("personal", "U1"), true, "test");
   const greeting = (await built.sessions.getItems(session.id)).find(isAgentReply)!;
+  const stacked = await subagentReply();
+  assert.deepEqual(stacked.body.supersedes, [greeting.seq], "the reply since the person last typed is replaced");
   const rewritten = await subagentReply();
-  assert.deepEqual(
-    rewritten.body.supersedes,
-    [greeting.seq, stacked.seq],
-    "every reply since the person last typed is replaced",
-  );
+  assert.deepEqual(rewritten.body.supersedes, [stacked.seq], "a later wake replaces the rewrite");
   assert.ok(
-    rewritten.text!.includes(
-      `your 2 messages to the person since they last wrote, the latest beginning "${stacked.text!.slice(0, 20)}`,
-    ),
+    rewritten.text!.includes(`your last message to the person, the one beginning "${stacked.text!.slice(0, 20)}`),
   );
 
   assert.ok((await peer.syscalls.write({ wake: true, target: session.id, text: "take this over" })).ok);
@@ -156,7 +148,6 @@ test("a wake's reply in a web conversation replaces the agent's reply since the 
   assert.ok(added.seq > theirs.seq && added.body.supersedes === undefined, "a reply to someone else is not replaced");
   await built.app.turn({ ...turn, conversation: chat });
   const mine = await lastReply(shared.session.id);
-  await built.featureFlags.setEnabled("wake_reply_rewrite", scopeId("personal", "U2"), true, "test");
   assert.equal((await subagentReply(second)).body.supersedes, undefined, "their wake leaves my reply alone");
   assert.deepEqual((await subagentReply(shared)).body.supersedes, [mine.seq], "my wake passes over their report");
 });

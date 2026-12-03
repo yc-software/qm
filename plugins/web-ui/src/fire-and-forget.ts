@@ -3,8 +3,11 @@ import { html, render, type TemplateResult } from "lit";
 import { Check, ChevronsUp } from "lucide";
 import { icon } from "./icons";
 import { tip } from "./tooltip";
+import { appState } from "./shell-state";
 
 export const FIRE_AND_FORGET = "Fire and forget";
+
+export const canFire = (): boolean => !appState.me?.impersonatedBy;
 
 export function fireAndForgetHint(): TemplateResult {
   return html`<p class="ephemeral-subtitle fire-hint">

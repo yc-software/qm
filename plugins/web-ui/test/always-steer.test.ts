@@ -110,6 +110,7 @@ test("a mid-run send with the steer preference asks core to steer and queues onl
           resolvingApprovals: new Set(),
         },
         isStopping: () => false,
+        currentSession: () => undefined,
         hasLiveRun: () => live,
         activePendingApprovals: () => [],
         turnRuntime: () => null,

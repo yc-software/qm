@@ -219,6 +219,5 @@ export interface Orchestrator {
 }
 
 interface NextPromptSuggestion {
-  enabled: boolean;
   suggestion: string | null;
 }
