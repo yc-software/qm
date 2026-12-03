@@ -1035,6 +1035,8 @@ test("sessions list shows only sidebar sessions the whole audience can see, and 
       ok: false,
       message: '"worker" is a subagent, not a session — use the subagents tool for it.',
     });
+  const foreign = await sessions.getOrCreateByThread("agent:main:subagent:f", "dm", personalScope("U-else"));
+  assert.match(JSON.stringify(await web.read({ peer: true, target: foreign.id })), /"message":"no session matches/);
   const fromChild = factory.forTurn({
     session: child,
     scopeId: scope,
