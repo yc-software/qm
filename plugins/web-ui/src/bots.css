@@ -741,7 +741,7 @@ button.bot-head-description:focus-visible svg {
 }
 .bot-new-jobs-label {
   margin-bottom: 4px;
-  font-size: var(--font-12);
+  font-size: var(--font-12-5);
   font-weight: 500;
   color: var(--muted-foreground);
 }

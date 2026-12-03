@@ -146,7 +146,8 @@ export class OnboardingWelcome extends LitElement {
     return `${this.me?.org}:${this.me?.user}`;
   }
   private async refreshWorkspace(): Promise<void> {
-    if (this.widget === "apps" || (this.widget !== "slack-account" && this.admin && !this.guided)) return;
+    if (this.widget === "apps" || (this.widget !== "slack-account" && this.admin && (this.rework || !this.seeded)))
+      return;
     try {
       const response = await fetch(`${this.base}api/composio/slack`, {
         cache: "no-store",
@@ -529,6 +530,9 @@ export class OnboardingWelcome extends LitElement {
   private get seeded(): ActivitySeeds | undefined {
     return this.setupOnly ? undefined : this.me?.welcome;
   }
+  private get company(): string {
+    return this.me?.companyName?.trim() || "your company";
+  }
   private get guided(): boolean {
     return this.rework || Boolean(this.seeded);
   }
@@ -581,21 +585,27 @@ export class OnboardingWelcome extends LitElement {
       </p>
     </div>`;
   }
-  private connectApp(id: string): void {
-    if (id === "slack") return void this.querySelector<WelcomeSlackCard>("qm-welcome-slack")?.install();
-    const service = this.services.find((item) => item.id === id);
-    if (service) void this.authorize(service, this.staleAccount(id));
-  }
   private reworked(person: string, connected: string[], apps: TemplateResult) {
-    const company = this.me?.companyName?.trim() || "your company";
+    const company = this.company;
     const page = this.seeded?.page;
     const jobApps = new Map<string, JobApp>(
       this.services.map((service) => [
         service.id,
-        { id: service.id, name: service.name, logoUrl: service.logoUrl, connected: connected.includes(service.id) },
+        {
+          id: service.id,
+          name: service.name,
+          logoUrl: service.logoUrl,
+          connected: connected.includes(service.id),
+          connect: () => void this.authorize(service, this.staleAccount(service.id)),
+        },
       ]),
     );
-    if (this.admin) jobApps.set("slack", { id: "slack", name: "Slack", connected: this.workspaceConnected === true });
+    jobApps.set("slack", {
+      id: "slack",
+      name: "Slack",
+      connected: this.workspaceConnected === true,
+      connect: this.admin ? () => void this.querySelector<WelcomeSlackCard>("qm-welcome-slack")?.install() : undefined,
+    });
     const fill = (prompt: string) => this.onIdea?.(prompt);
     const domain = this.me?.user.split("@")[1] || "example.com";
     return html`<section class="welcome-content welcome-seeded welcome-rework">
@@ -641,12 +651,7 @@ export class OnboardingWelcome extends LitElement {
                 <h2>${this.running ? "More recurring" : "Recurring"} jobs for ${company}</h2>
                 <p>QM runs these on a schedule or when something happens.</p>
               </div>
-              <qm-welcome-jobs
-                .jobs=${page.jobs}
-                .apps=${jobApps}
-                .onPick=${fill}
-                .onConnect=${(id: string) => this.connectApp(id)}
-              ></qm-welcome-jobs>`
+              <qm-welcome-jobs .jobs=${page.jobs} .apps=${jobApps} .onPick=${fill}></qm-welcome-jobs>`
           : nothing
       }
       ${page ? welcomeBuild(page, company, { bot: this.onNewBot, prompt: fill }) : nothing}
@@ -659,7 +664,7 @@ export class OnboardingWelcome extends LitElement {
         this.admin
           ? html`<div class="welcome-section">
                 <h2>Invite your team</h2>
-                <p>Co-founders and employees each get their own QM, plus the jobs and apps you share.</p>
+                <p>Teammates each get their own QM, plus the jobs and apps you share.</p>
               </div>
               <qm-welcome-invite .domain=${domain}></qm-welcome-invite>`
           : nothing
@@ -672,7 +677,7 @@ export class OnboardingWelcome extends LitElement {
     </section>`;
   }
   private standardIntro(greeting: string) {
-    const purpose = `Use it to research customers, build tools, and automate the everyday work of running ${this.me?.companyName?.trim() || "your company"}.`;
+    const purpose = `Use it to research customers, build tools, and automate the everyday work of running ${this.company}.`;
     return html`${greeting ? html`<h1 class="welcome-beat" style="--welcome-delay:0ms">${greeting}</h1>` : nothing}
       <p class="welcome-beat" style="--welcome-delay:400ms">Welcome to ${HARNESS} ${purpose}</p>
       <p class="welcome-beat" style="--welcome-delay:700ms">The easiest way to get up and running:</p>`;

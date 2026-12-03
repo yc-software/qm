@@ -250,7 +250,6 @@ import { decorateTextCodeBlocks } from "./text-code";
 
 import { createTranscriptViewport, preserveTranscriptScroll } from "./transcript-viewport";
 import { suggestedActivities } from "./suggested-activities";
-import type { WelcomeBot } from "../../chassis/src/suggested-activities.ts";
 import { reportHandledError } from "./browser-errors.ts";
 import { uiCanvasPanel } from "./ui-canvas";
 
@@ -1495,18 +1494,7 @@ export function createChatSurface(
             .animateWelcome=${animate}
             .onIdea=${(prompt: string) => chatState.agent && ctx.composer.fillSuggestedPrompt(prompt, chatState.agent)}
             .rework=${can("welcome_rework")}
-            .onNewBot=${
-              personasState.enabled
-                ? (bot: WelcomeBot) =>
-                    openNewBot({
-                      name: bot.name,
-                      emoji: bot.emoji,
-                      description: bot.mandate,
-                      brief: bot.prompt,
-                      jobs: bot.owns,
-                    })
-                : undefined
-            }
+            .onNewBot=${personasState.enabled ? openNewBot : undefined}
             .base=${withBase("")}
           ></qm-onboarding-welcome>
         </div>

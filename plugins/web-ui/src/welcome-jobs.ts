@@ -9,6 +9,7 @@ export interface JobApp {
   name: string;
   logoUrl?: string;
   connected: boolean;
+  connect?: () => void;
 }
 
 const names = new Intl.ListFormat("en", { style: "long", type: "conjunction" });
@@ -18,13 +19,11 @@ export class WelcomeJobs extends LitElement {
     jobs: { attribute: false },
     apps: { attribute: false },
     onPick: { attribute: false },
-    onConnect: { attribute: false },
     open: { state: true },
   };
   declare jobs: WelcomeJob[];
   declare apps: ReadonlyMap<string, JobApp>;
   declare onPick: (prompt: string) => void;
-  declare onConnect: (app: string) => void;
   private open = -1;
 
   protected createRenderRoot(): HTMLElement {
@@ -69,13 +68,15 @@ export class WelcomeJobs extends LitElement {
                   <p>Connect ${names.format(needs.map((app) => app.name))} to turn this on.</p>
                   <div class="welcome-job-connect-apps">
                     ${needs.map((app) =>
-                      app.connected
-                        ? html`<span class="connected"
-                            >${connectorLogo(app.id, app.logoUrl)}${app.name}${icon(Check, 13)}</span
-                          >`
-                        : html`<button type="button" @click=${() => this.onConnect(app.id)}>
+                      app.connect && !app.connected
+                        ? html`<button type="button" @click=${app.connect}>
                             ${connectorLogo(app.id, app.logoUrl)}Connect ${app.name}
-                          </button>`,
+                          </button>`
+                        : html`<span class=${app.connected ? "connected" : ""}
+                            >${connectorLogo(app.id, app.logoUrl)}${app.name}${
+                              app.connected ? icon(Check, 13) : nothing
+                            }</span
+                          >`,
                     )}
                   </div>
                 </div>`

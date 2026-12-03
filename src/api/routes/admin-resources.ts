@@ -649,7 +649,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     target: "org",
     clearable: true,
     label:
-      "This organization's starting suggested activities and welcome: { seeds: { activities, apps? } }, or { seeds: null } to clear.",
+      "This organization's starting suggested activities and welcome: { seeds: { activities, apps?, page? } }, or { seeds: null } to clear.",
     readKey: "activitySeeds",
     get: (deps, scope) => deps.config.getActivitySeeds(scope),
     apply: generic<ActivitySeeds | null>(

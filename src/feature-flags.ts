@@ -48,7 +48,7 @@ export const FEATURES = {
   },
   welcome_rework: {
     label: "Reworked welcome page (experimental)",
-    hint: "Shows the selected people the reworked welcome page in the web app: an Add to Slack card first, the jobs QM already runs for them, and their organization's suggested recurring jobs, bots and apps when its activity seeds include a page. Everyone else keeps the current welcome. Applies on their next page load.",
+    hint: "Shows the selected people the reworked welcome page in the web app: an Add to Slack card first, the recurring jobs they already have, and their organization's suggested recurring jobs, bots and apps when its activity seeds include a page. Everyone else keeps the current welcome. Applies on their next page load.",
   },
   web_notifications: {
     label: "Reply notifications (experimental)",

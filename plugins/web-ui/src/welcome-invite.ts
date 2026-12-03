@@ -1,7 +1,7 @@
 import { LitElement, html, nothing } from "lit";
 import { errMessage } from "../../chassis/src/errors";
 import { api } from "./core-bridge";
-import { copyText } from "./ui";
+import { avatarTpl, copyText } from "./ui";
 
 interface Invited {
   email: string;
@@ -55,7 +55,7 @@ export class WelcomeInvite extends LitElement {
         ${this.invited.map(
           (row) =>
             html`<li class="welcome-row">
-              <span class="welcome-team-avatar" aria-hidden="true">${row.email.slice(0, 1)}</span>
+              ${avatarTpl({ key: row.email, name: row.email })}
               <span class="welcome-row-text"
                 ><b>${row.email}</b
                 ><span class="welcome-row-meta" role="status"

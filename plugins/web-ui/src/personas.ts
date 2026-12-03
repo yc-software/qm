@@ -32,7 +32,8 @@ import {
   type BotStatus,
 } from "./bot-presence";
 import { showPersonaDetail } from "./bot-detail";
-import { newBotQuery, showNewPersonaForm, type NewBotPrefill } from "./bot-new";
+import { newBotQuery, showNewPersonaForm } from "./bot-new";
+import type { WelcomeBot } from "../../chassis/src/suggested-activities.ts";
 import { focusManageField, showPersonaManage, type ManageDeps } from "./bot-manage";
 import {
   canEditPersona,
@@ -168,9 +169,15 @@ function showNewBot(search: string, push = false): void {
   else history.replaceState(null, "", next);
 }
 
-export function openNewBot(prefill: NewBotPrefill): void {
+export function openNewBot(bot: WelcomeBot): void {
   pendingPersonaId = NEW_BOT;
-  pendingNewBot = newBotQuery(prefill);
+  pendingNewBot = newBotQuery({
+    name: bot.name,
+    emoji: bot.emoji,
+    description: bot.mandate,
+    brief: bot.prompt,
+    jobs: bot.owns,
+  });
   switchView("personas");
 }
 

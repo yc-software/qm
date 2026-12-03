@@ -59,7 +59,7 @@ export class WelcomeChatPlatform extends LitElement {
           ? html`<div class="welcome-noslack-panel">
               ${
                 this.sent
-                  ? html`<p role="status">Thanks. We’ll let you know when QM works in ${this.sent}.</p>`
+                  ? html`<p role="status">Thanks. We’ve noted ${this.sent}.</p>`
                   : html`<form @submit=${(event: SubmitEvent) => void this.send(event)}>
                       <label for="welcome-noslack-input"
                         >It’s important to us that QM can work right alongside your team. Where does ${this.company}

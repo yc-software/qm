@@ -89,7 +89,7 @@
 .welcome-slack-card strong {
   display: block;
   margin-bottom: 6px;
-  font-size: 22px;
+  font-size: var(--font-22);
   font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.25;
@@ -103,7 +103,7 @@
   display: block;
   margin-bottom: 18px;
   color: color-mix(in srgb, var(--slack-ink) 30%, var(--muted-foreground));
-  font-size: 13.5px;
+  font-size: var(--font-13-5);
   line-height: 1.5;
 }
 .welcome-slack-card-button {
@@ -117,7 +117,7 @@
     inset 0 -2px 0 rgb(0 0 0 / 0.2),
     0 8px 16px -8px color-mix(in srgb, var(--slack-fill) 75%, transparent);
   color: #fff;
-  font-size: 15px;
+  font-size: var(--font-15);
   font-weight: 600;
   transition: background 0.15s;
 }
@@ -242,7 +242,7 @@
 .welcome-noslack {
   margin-top: 10px;
   text-align: center;
-  font-size: 12.5px;
+  font-size: var(--font-12-5);
 }
 .welcome-noslack-panel {
   max-width: 440px;
@@ -270,7 +270,7 @@
   min-width: 0;
   padding: 7px 11px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   background: var(--background);
   color: var(--foreground);
   font: inherit;
@@ -326,7 +326,7 @@ button.welcome-row[aria-expanded="true"] {
   flex: none;
   width: 24px;
   color: var(--muted-foreground);
-  font-size: 18px;
+  font-size: var(--font-18);
   text-align: center;
 }
 .welcome-row-text {
@@ -340,7 +340,7 @@ button.welcome-row[aria-expanded="true"] {
   display: block;
   margin-top: 1px;
   color: var(--muted-foreground);
-  font-size: 12.5px;
+  font-size: var(--font-12-5);
 }
 .welcome-row-meta .connector-logo {
   display: inline-grid;
@@ -472,7 +472,7 @@ button.welcome-row[aria-expanded="true"] {
   margin-top: 1px;
   overflow: hidden;
   color: var(--muted-foreground);
-  font-size: 12.5px;
+  font-size: var(--font-12-5);
   line-height: 1.4;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -572,18 +572,11 @@ button.welcome-row[aria-expanded="true"] {
   margin: 8px 12px 0;
   font-size: var(--font-13);
 }
-.welcome-team-avatar {
-  flex: none;
-  display: grid;
-  place-items: center;
+.welcome-team .inbox-avatar {
   width: 28px;
   height: 28px;
   border-radius: 50%;
-  background: var(--muted);
-  color: var(--muted-foreground);
-  font-size: 12px;
-  font-weight: 600;
-  text-transform: uppercase;
+  font-size: 11px;
 }
 .welcome-also {
   margin: 40px 0 0;

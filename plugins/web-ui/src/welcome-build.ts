@@ -13,7 +13,7 @@ function appPreview(kind: WelcomeApp["kind"]): TemplateResult {
 function botTile(bot: WelcomeBot, onBot: (bot: WelcomeBot) => void): TemplateResult {
   return html`<button type="button" class="welcome-bot" @click=${() => onBot(bot)}>
     ${botAvatarTpl({ id: bot.name, icon: { kind: "emoji", value: bot.emoji } }, 36)}
-    <span class="welcome-build-text"><b>${bot.name}</b><span>${bot.mandate}</span></span>
+    <span class="welcome-build-text"><b>${bot.name}</b><span title=${bot.mandate}>${bot.mandate}</span></span>
   </button>`;
 }
 
@@ -28,7 +28,7 @@ function appTile(app: WelcomeApp, onPrompt: (prompt: string) => void): TemplateR
       ><span class="welcome-app-chrome"><i></i><i></i><i></i></span
       ><span class="welcome-app-preview" data-kind=${app.kind}>${appPreview(app.kind)}</span></span
     >
-    <span class="welcome-build-text"><b>${app.title}</b><span>${app.description}</span></span>
+    <span class="welcome-build-text"><b>${app.title}</b><span title=${app.description}>${app.description}</span></span>
   </button>`;
 }
 

@@ -219,16 +219,6 @@ CREATE FUNCTION public.claim_channel_header_pin_flag_tenants() RETURNS TABLE(ten
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'channel_header_pin_flag'::text FROM channel_header_pin_flag WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
-CREATE FUNCTION public.claim_chat_platform_requests() RETURNS TABLE(tenant_id uuid, id text)
-    LANGUAGE sql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$ SELECT tenant_id, id FROM chat_platform_requests WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) ORDER BY tenant_id, id $$;
-
-CREATE FUNCTION public.claim_chat_platform_requests_tenants() RETURNS TABLE(tenant_id uuid, id text)
-    LANGUAGE sql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$ SELECT DISTINCT tenant_id, 'chat_platform_requests'::text FROM chat_platform_requests WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
-
 CREATE FUNCTION public.claim_command_policies() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -2236,12 +2226,6 @@ CREATE TABLE public.channel_state (
     source jsonb
 );
 
-CREATE TABLE public.chat_platform_requests (
-    id text NOT NULL,
-    json jsonb NOT NULL,
-    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
-);
-
 CREATE TABLE public.command_policies (
     id text NOT NULL,
     json jsonb NOT NULL,
@@ -3572,9 +3556,6 @@ ALTER TABLE ONLY public.channel_policy
 ALTER TABLE ONLY public.channel_state
     ADD CONSTRAINT channel_state_pkey PRIMARY KEY (tenant_id, org_id, surface, account, container);
 
-ALTER TABLE ONLY public.chat_platform_requests
-    ADD CONSTRAINT chat_platform_requests_pkey PRIMARY KEY (tenant_id, id);
-
 ALTER TABLE ONLY public.command_policies
     ADD CONSTRAINT command_policies_pkey PRIMARY KEY (tenant_id, id);
 
@@ -4461,9 +4442,6 @@ ALTER TABLE ONLY public.channel_policy
 ALTER TABLE ONLY public.channel_state
     ADD CONSTRAINT channel_state_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
-ALTER TABLE ONLY public.chat_platform_requests
-    ADD CONSTRAINT chat_platform_requests_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
-
 ALTER TABLE ONLY public.command_policies
     ADD CONSTRAINT command_policies_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
@@ -4954,8 +4932,6 @@ ALTER TABLE public.channel_policy_history ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.channel_state ENABLE ROW LEVEL SECURITY;
 
-ALTER TABLE public.chat_platform_requests ENABLE ROW LEVEL SECURITY;
-
 ALTER TABLE public.command_policies ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.composio_returns ENABLE ROW LEVEL SECURITY;
@@ -5252,8 +5228,6 @@ CREATE POLICY tenant_isolation ON public.channel_policy_history USING ((tenant_i
 
 CREATE POLICY tenant_isolation ON public.channel_state USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
-CREATE POLICY tenant_isolation ON public.chat_platform_requests USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
-
 CREATE POLICY tenant_isolation ON public.command_policies USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.composio_returns USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5546,4 +5520,3 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0014-p
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0015-audit-log-resource-trgm', '6813bd2df2196eb260b01661bd54ff72494188a19d29fdcdfce8b573c3882e78');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0016-drop-partner-chat-account', '5ed2e71dda1705ad3086b8a3ee1b911b58def078060520a8e2b344a14f8e8c53');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0017-web-activity', 'ff854f9f7a3accc6077391ff9fe85b7242468de4da46c61a8680917c8b33b731');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0018-chat-platform-requests', 'de57cb4a689ab6393034d935b08591c550f21f2c97b9ab45c1cad1ba1231ad8e');

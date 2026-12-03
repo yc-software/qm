@@ -42,6 +42,6 @@ export function welcomeLayout(view: {
   const requested = Boolean(threadRef?.startsWith(`web:${me.user}:welcome:`));
   const first = isWelcomeConversation(view.sessions, me, threadRef, view.scopeId);
   const show = (requested || first) && empty;
-  const guided = Boolean(me.welcome) && !me.permissions?.includes("welcome_rework");
-  return { show, hideSuggestions: show, hideComposer: show && guided && !view.draft };
+  const seededOnly = Boolean(me.welcome) && !me.permissions?.includes("welcome_rework");
+  return { show, hideSuggestions: show, hideComposer: show && seededOnly && !view.draft };
 }

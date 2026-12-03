@@ -24,7 +24,7 @@ import {
   timezoneLabel,
 } from "./cron-format";
 import { tip } from "./tooltip";
-import { canManageCron, cronSwitch } from "./cron-switch";
+import { canManageCron, cronSwitch, listCrons, switchCron } from "./cron-switch";
 import { focusDialogCancel, restoreDialogFocus, trapDialogFocus } from "./dialog-focus";
 import { rememberScopeLabels } from "./scope-labels";
 
@@ -143,7 +143,7 @@ async function refreshCrons(opts: { showLoading?: boolean } = {}): Promise<boole
     cronsNotice = "";
   }
   try {
-    const r = await api<{ crons: CronView[]; visible?: CronView[] }>("/api/crons");
+    const r = await listCrons();
     if (seq !== cronRefreshSeq) return false;
     cronList = r.crons ?? [];
     visibleCronList = r.visible ?? [];
@@ -969,7 +969,7 @@ function setCronEnabled(id: string, enabled: boolean): Promise<void> {
   return cronMutate(async () => {
     cronActionNotice = null;
     try {
-      await api(`/api/crons/${encodeURIComponent(id)}/${enabled ? "enable" : "disable"}`, { method: "POST" });
+      await switchCron(id, enabled);
       cronTab = "yours";
       if (!enabled) showDisabledCrons = true;
     } catch (e) {

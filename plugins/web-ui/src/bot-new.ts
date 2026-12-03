@@ -18,7 +18,7 @@ interface BotSuggestion {
   icon: ProjectIcon;
 }
 
-export interface NewBotPrefill {
+interface NewBotPrefill {
   name: string;
   emoji: string;
   description: string;
@@ -107,6 +107,7 @@ function jobsTpl(state: NewBotState, redraw: () => void): TemplateResult | typeo
 async function suggestBot(state: NewBotState, redraw: () => void): Promise<void> {
   const brief = state.brief.trim();
   if (brief.length < SUGGEST_MIN_CHARS || brief === state.suggestedFor) return;
+  if (state.touched.name && state.touched.description && state.touched.icon) return;
   const seq = ++state.seq;
   state.suggesting = true;
   redraw();

@@ -90,7 +90,6 @@ import { enabledSandboxBackends, superserveGenerationKey } from "./sandbox/sandb
 import { actorAssertionActive, createIdentityService, type DeactivationRecord } from "./identity/identity-service.ts";
 import { createPrincipalLinkService, type PrincipalLinkService } from "./identity/principal-links.ts";
 import { createPostgresUserStore } from "./identity/user-store.ts";
-import type { ChatPlatformRequest } from "./api/routes/chat-platform-requests.ts";
 import type { SlackAccountLink, ComposioReturn } from "./api/routes/composio.ts";
 import { installPrincipalLinks } from "./directory/person.ts";
 import type { ExternalMember } from "./identity/external-members.ts";
@@ -501,7 +500,6 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   principalLinks: PrincipalLinkService;
   slackAccounts: DurableMap<SlackAccountLink>;
   appPins: DurableMap<AppPinsDoc>;
-  chatPlatformRequests: DurableMap<ChatPlatformRequest>;
   composioReturns: DurableMap<ComposioReturn>;
   keychain?: Keychain;
   serviceCreds: ServiceCredentialStore;
@@ -3212,7 +3210,6 @@ export function buildApp(
     principalLinks,
     slackAccounts: artifactMap<SlackAccountLink>("slack_accounts"),
     appPins: artifactMap<AppPinsDoc>("app_pins"),
-    chatPlatformRequests: artifactMap<ChatPlatformRequest>("chat_platform_requests"),
     composioReturns,
     memory,
     keychain,

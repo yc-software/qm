@@ -1,6 +1,15 @@
 import { html, type TemplateResult } from "lit";
+import { api } from "./core-bridge";
 import type { CronView } from "./crons";
 import { tip } from "./tooltip";
+
+export function listCrons(): Promise<{ crons: CronView[]; visible?: CronView[] }> {
+  return api("/api/crons");
+}
+
+export async function switchCron(id: string, enabled: boolean): Promise<void> {
+  await api(`/api/crons/${encodeURIComponent(id)}/${enabled ? "enable" : "disable"}`, { method: "POST" });
+}
 
 export function canManageCron(c: CronView, mine: boolean): boolean {
   return c.permission ? c.permission === "manage" : mine;
