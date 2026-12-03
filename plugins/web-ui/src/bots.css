@@ -1304,12 +1304,15 @@ textarea.bot-inline-instructions:focus {
   position: absolute;
   top: calc(100% + 4px);
   right: var(--composer-pad-end);
+  left: var(--composer-pad-inline);
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: baseline;
-  gap: 6px;
+  gap: 0 6px;
   color: var(--muted-foreground);
   font-size: 12px;
-  white-space: nowrap;
+  text-align: right;
 }
 .route-note .link-button {
   font-size: inherit;
