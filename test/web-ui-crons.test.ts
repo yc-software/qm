@@ -11,7 +11,7 @@ import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
-import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
+import { browserImpersonationCookie, browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
 import { personalScope } from "../src/types.ts";
 
@@ -402,6 +402,17 @@ test("browser cron API exposes reviewRevision on copies, enforces 428/412/403, a
     [adminCopyEnable.status, ((await adminCopyEnable.json()) as { error: string }).error],
     [403, "forbidden"],
   );
+  const impersonated = await fetch(
+    `${coreBase}/api/crons/${copy.id}/enable`,
+    asUser("bob", {
+      method: "POST",
+      headers: {
+        cookie: `${browserSessionCookie("admin-alice")}; ${browserImpersonationCookie("admin-alice", "bob")}`,
+      },
+      body: JSON.stringify({ reviewedRevision: copy.reviewRevision }),
+    }),
+  );
+  assert.equal(impersonated.status, 403);
   const ok = await fetch(
     `${coreBase}/api/crons/${copy.id}/enable`,
     asUser("bob", { method: "POST", body: JSON.stringify({ reviewedRevision: copy.reviewRevision }) }),

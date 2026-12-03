@@ -16,6 +16,15 @@ import { testDatabaseUrl, testMap } from "./support/test-database.ts";
 const base = { action: "x", owner: "U1", createdBy: "U1", ownerScopeId: scopeId("personal", "U1") };
 const ids = (cs: { id: string }[]) => cs.map((c) => c.id);
 
+test("due skips a cron whose stored fire time is out of range and still returns the rest", async () => {
+  const map = testMap<Cron>();
+  const store = createCronStore(map, { fires: createPostgresCronFireStore(testDatabaseUrl()) });
+  const corrupt = await store.create({ ...base, schedule: { everyMs: 60_000 } });
+  const healthy = await store.create({ ...base, action: "y", schedule: { everyMs: 60_000 } });
+  await map.merge(corrupt.id, { nextFireAt: 9_000_000_000_000_000 });
+  assert.deepEqual(ids(await store.due(healthy.nextFireAt!)), [healthy.id]);
+});
+
 test("a recurring cron does NOT fire immediately — first fire is one interval out", async () => {
   const store = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
   const cron = await store.create({ ...base, schedule: { everyMs: 60_000 } });

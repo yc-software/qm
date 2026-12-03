@@ -2,7 +2,8 @@ import { isCronRuntime } from "../../cron/runtime.ts";
 import { CRON_REVIEW_HTTP_STATUS, CronReviewError, reviewableCron } from "../../cron/review.ts";
 import { CRON_SCRIPT_TOOL_ONLY } from "../../cron/script.ts";
 import type { Cron } from "../../triggers/types.ts";
-import type { VisibleCron } from "../app-types.ts";
+import type { CronEditor, VisibleCron } from "../app-types.ts";
+import { actionApproved } from "../action-approval.ts";
 import type { CreateCronInput, CronPatch } from "../../cron/cron-store.ts";
 import { describeRunNowRefusal } from "../../cron/scheduler.ts";
 import { DEFAULT_CRON_TIMEZONE, userScheduleFromBody } from "../../cron/schedule.ts";
@@ -14,6 +15,10 @@ import { notifyOwnerOfCronEdit } from "../../triggers/edit-notice.ts";
 import { administersCron, cronTaskRewrite } from "../control-service.ts";
 import { CRON_PATCH_NOTHING_TO_CHANGE } from "../control-service.ts";
 import { tenantOf, withActor, withInternalAudience, type ApiCtx, type Route } from "./route.ts";
+
+function browserEditor(ctx: ApiCtx, actorId: string): CronEditor {
+  return { actorId, personAuthority: !ctx.actor?.imp };
+}
 
 function defaultTimezoneFor(capability: CapabilityClaims | null): string {
   return typeof capability?.timezone === "string" && capability.timezone.trim()
@@ -93,7 +98,7 @@ async function gateSourceCronRead(ctx: ApiCtx, id: string): Promise<VisibleCron 
     return null;
   }
   const principalId = url.searchParams.get("principalId");
-  const viewer = principalId ? { actorId: principalId, personAuthority: true } : undefined;
+  const viewer = principalId ? await app.cronReviewer(browserEditor(ctx, principalId), [cron]) : undefined;
   if (principalId && (await administersCron(app, cron, { actorId: principalId }))) return reviewableCron(cron, viewer);
   if (principalId) {
     if ((await app.listCronsForViewer(principalId)).visible.some((c) => c.id === id))
@@ -242,7 +247,7 @@ async function listCrons(ctx: ApiCtx): Promise<void> {
   }
   const viewer = url.searchParams.get("viewer");
   if (!viewer) return sendJson(res, 400, { error: "bad_request", message: "viewer required" });
-  const { owned, visible } = await app.listCronsForViewer(viewer);
+  const { owned, visible } = await app.listCronsForViewer(viewer, browserEditor(ctx, viewer));
   const admits = await app.cronAdministration(tenantOf(ctx), { actorId: viewer }, [...owned, ...visible]);
   const decorate = (cron: Cron, i: number) => ({
     ...cron,
@@ -271,7 +276,10 @@ function toggleCron(enabled: boolean): (ctx: ApiCtx) => Promise<void> {
       }
     }
     if (capability) {
-      const r = await ctx.deps.control.setCronEnabled(id, enabled, capability, reviewedRevision);
+      const r = await ctx.deps.control.setCronEnabled(id, enabled, capability, reviewedRevision, ({ summary, shown }) =>
+        actionApproved(ctx, { summary, shownBody: shown }),
+      );
+      if (res.writableEnded) return;
       if (!r.ok) return sendJson(res, CRON_ERROR_STATUS[r.code] ?? 400, { error: r.code, message: r.message });
       return sendJson(res, 200, { ok: true });
     }
@@ -285,7 +293,7 @@ function toggleCron(enabled: boolean): (ctx: ApiCtx) => Promise<void> {
       });
     const editor = ctx.url.searchParams.get("principalId")!;
     try {
-      await app.updateCron(id, { enabled: false }, { actorId: editor, personAuthority: true }, undefined, cron);
+      await app.updateCron(id, { enabled: false }, browserEditor(ctx, editor), undefined, cron);
       return sendJson(res, 200, { ok: true });
     } catch (e) {
       if (e instanceof CronReviewError)
@@ -361,7 +369,10 @@ async function cronRuns(ctx: ApiCtx): Promise<void> {
   const { runs, total } = await app.listCronFires(id, limit !== undefined ? { limit } : {});
   const principalId = url.searchParams.get("principalId");
   return sendJson(res, 200, {
-    cron: reviewableCron(cron, principalId ? { actorId: principalId, personAuthority: true } : undefined),
+    cron: reviewableCron(
+      cron,
+      principalId ? await app.cronReviewer(browserEditor(ctx, principalId), [cron]) : undefined,
+    ),
     runs,
     total,
   });
@@ -413,7 +424,9 @@ async function cronById(ctx: ApiCtx): Promise<void> {
         ...(body.reviewedRevision !== undefined ? { reviewedRevision: body.reviewedRevision } : {}),
       },
       capability,
+      ({ summary, shown }) => actionApproved(ctx, { summary, shownBody: shown }),
     );
+    if (res.writableEnded) return;
     return r.ok
       ? sendJson(res, 200, { cron: r.cron })
       : sendJson(res, CRON_ERROR_STATUS[r.code] ?? 400, { error: r.code, message: r.message });
@@ -482,7 +495,8 @@ async function patchCronAsPerson(ctx: ApiCtx, cron: Cron, body: unknown): Promis
     ...(body.reviewedRevision !== undefined ? { reviewedRevision: body.reviewedRevision } : {}),
   };
   try {
-    const updated = await app.updateCron(cron.id, patch, { actorId: editor, personAuthority: true }, undefined, cron);
+    const by = await app.cronReviewer(browserEditor(ctx, editor), [cron]);
+    const updated = await app.updateCron(cron.id, patch, by, undefined, cron);
     if (updated)
       await notifyOwnerOfCronEdit(app, {
         cron: { ...updated, owner: cron.owner },
@@ -500,7 +514,7 @@ async function patchCronAsPerson(ctx: ApiCtx, cron: Cron, body: unknown): Promis
         ...(schedule !== undefined ? { detail: { schedule } } : {}),
       });
     return sendJson(res, 200, {
-      cron: updated ? reviewableCron(updated, { actorId: editor, personAuthority: true }) : null,
+      cron: updated ? reviewableCron(updated, by) : null,
     });
   } catch (e) {
     if (e instanceof CronReviewError)

@@ -284,8 +284,7 @@ export function cronTools(kit: ToolKit) {
       archived: Type.Optional(Type.Boolean({ description: "patch: true archives the cron." })),
       reviewedRevision: Type.Optional(
         Type.String({
-          description:
-            "patch: required when enabling a shared copy — pass the exact reviewRevision shown to the user; never refetch to retry after review_changed without re-confirming the updated settings.",
+          description: "patch: required when enabling a shared copy — the reviewRevision listed with that cron.",
         }),
       ),
       limit: Type.Optional(

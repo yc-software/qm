@@ -1261,6 +1261,7 @@ test("shared copy review revision flows through control-service, retarget error 
   await built.app.upsertDirectory([
     { principalId: "U1", displayName: "Alice", type: "internal" },
     { principalId: "U2", displayName: "Bob", type: "internal" },
+    { principalId: "bob@example.com", slackId: "U2", displayName: "Bob", type: "internal" },
   ]);
   const created = await control.createCron(
     { title: "Weekly", schedule: { everyMs: 3_600_000 }, action: "check updates" },
@@ -1293,8 +1294,15 @@ test("shared copy review revision flows through control-service, retarget error 
   assert.equal(missing.ok ? "" : missing.code, "review_required");
   const stale = await control.patchCron(copyId, { enabled: true, reviewedRevision: "0".repeat(64) }, u2);
   assert.equal(stale.ok ? "" : stale.code, "review_changed");
-  const enabled = await control.setCronEnabled(copyId, true, u2, rev);
-  assert.ok(enabled.ok && enabled.cron.enabled && enabled.cron.reviewRevision !== rev);
+  const held = await control.setCronEnabled(copyId, true, u2, rev);
+  assert.equal(held.ok ? "" : held.code, "approval_required");
+  const unattended = claims("U2", undefined, { personAuthority: true, origin: "cron" });
+  const refused = await control.setCronEnabled(copyId, true, unattended, rev, async () => true);
+  assert.equal(refused.ok ? "" : refused.code, "forbidden");
+  const linked = await control.getCron(copyId, claims("bob@example.com", undefined, { personAuthority: true }));
+  assert.ok(linked.ok && linked.cron.canAccept === true, JSON.stringify(linked));
+  const enabled = await control.setCronEnabled(copyId, true, u2, rev, async () => true);
+  assert.ok(enabled.ok && enabled.cron.enabled && enabled.cron.reviewRevision !== rev, JSON.stringify(enabled));
   const noopMissing = await control.setCronEnabled(copyId, true, u2);
   assert.equal(noopMissing.ok ? "" : noopMissing.code, "review_required");
   const noopStale = await control.patchCron(copyId, { enabled: true, reviewedRevision: rev }, u2);

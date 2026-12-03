@@ -1,7 +1,8 @@
 import { cronTriggerAuthority } from "../cron/authority.ts";
 import type { Keychain, KeychainAsk, KeychainGrant } from "../credentials/keychain.ts";
 import type { AuditLog } from "../audit/audit-log.ts";
-import type { Destination, ScopeId } from "../types.ts";
+import { parseScopeId, type Destination, type ScopeId } from "../types.ts";
+import { isSharedCronHome } from "../cron/delivery.ts";
 import type { Cron } from "./types.ts";
 import { runTrigger, destinationVisible, type TriggerDeps, type TriggerOutcome } from "./run-trigger.ts";
 import { principalDestination, withWebTranscriptText } from "../reach/reach.ts";
@@ -41,11 +42,15 @@ async function resolveCronContinuation(
   const cronId = cronIdOf(threadRef);
   if (!cronId) return { ok: true };
   const cron = await deps.getCron?.(cronId);
+  const home = parseScopeId(scopeId);
+  const recurring = cron?.schedule.everyMs !== undefined || cron?.schedule.cron !== undefined;
   if (
     !cron ||
     cron.archived ||
-    (!cron.enabled && (cron.schedule.everyMs !== undefined || cron.schedule.cron !== undefined)) ||
-    cron.ownerScopeId !== scopeId ||
+    (!cron.enabled && (recurring || cron.sharedOrigin !== undefined || cron.lastFiredAt === undefined)) ||
+    !(isSharedCronHome(cron.ownerScopeId)
+      ? cron.ownerScopeId === scopeId
+      : home.kind === "personal" && samePerson(home.ref, cron.owner)) ||
     !samePerson(cron.owner, actorId)
   ) {
     return {
@@ -149,6 +154,7 @@ export async function fireDropResolution(deps: AskResolutionDeps, drop: DropReso
   if (!resolved.ok) return resolved.outcome;
   const cron = resolved.cron;
   const destination = cron ? cron.destination : drop.destination;
+  let cutOff = false;
   const outcome = await runTrigger(deps, {
     ...cronTriggerAuthority(
       cron ?? {
@@ -166,10 +172,11 @@ export async function fireDropResolution(deps: AskResolutionDeps, drop: DropReso
   }).catch((error: unknown): TriggerOutcome => {
     if (!isTransientFailure(error)) throw error;
     swallow("secret-drop: resolution resume cut off", error);
+    cutOff = true;
     return { authzFailed: false, ran: false, note: errMessage(error) };
   });
   if (outcome.ran && (outcome.status === "ok" || outcome.status === "pending_approval")) return outcome;
-  if (cron && (!outcome.ran || outcome.status === "refused")) return outcome;
+  if (cron && !cutOff && (!outcome.ran || outcome.status === "refused")) return outcome;
   const fallback = cron ? principalDestination(drop.ownerId, drop.ownerId) : drop.destination;
   if (fallback && (await destinationVisible(deps, drop.ownerId, fallback))) {
     await deps.deliveries.enqueue({

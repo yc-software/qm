@@ -549,7 +549,7 @@ test("deferred personal-context cron delivery is refused if another participant 
   const session = await webSession(sessions);
   const finishTurn = await holdThread(runs, THREAD);
   const generated = await deliveries.enqueue({
-    destination: webDestination(),
+    destination: { ...webDestination(), privateDmOnly: true },
     text: "private summary",
     idempotencyKey: "cron-private-race",
     provenance: cronProvenance({ fireKey: "cron-private-race" }),
@@ -559,6 +559,11 @@ test("deferred personal-context cron delivery is refused if another participant 
     text: "literal reminder",
     idempotencyKey: "cron-literal-race",
     provenance: cronProvenance({ fireKey: "cron-literal-race", sourceSessionId: undefined }),
+  });
+  await deliveries.enqueue({
+    destination: { ...webDestination("web:alice@example.com:gone"), privateDmOnly: true },
+    text: "private summary",
+    idempotencyKey: "cron-private-no-session",
   });
   assert.deepEqual(await deliveries.pending("web"), []);
   await sessions.addParticipant(session.id, "bob@example.com");

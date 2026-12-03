@@ -19,7 +19,14 @@ import {
 } from "../triggers/trigger-store.ts";
 import { assertCronRuntime } from "./runtime.ts";
 import { hashId } from "../util/crypto.ts";
-import { advanceNextFireAt, isCalendarSchedule, normalizeSchedule, recoverNextFireAt } from "./schedule.ts";
+import {
+  advanceNextFireAt,
+  isCalendarSchedule,
+  normalizeSchedule,
+  recoverNextFireAt,
+  restartedSchedule,
+} from "./schedule.ts";
+import { reportFailure } from "../util/errors.ts";
 import { claimThenBind, type ClaimedRow } from "../tenants/claim.ts";
 import { rosterIds, samePerson } from "../directory/person.ts";
 import { assertCronReview, cronRevision, CronReviewError, pausesCronOnly, type CronReviewActor } from "./review.ts";
@@ -234,14 +241,15 @@ export function createCronStore(
         throw new CronReviewError("review_changed");
       const existing = copies.find((c) => samePerson(c.owner, cron.owner));
       if (existing) return { cron: existing, created: false };
-      if (source.script || cron.script) throw new Error("a cron with a script can't be shared with a person");
+      if (root.script || source.script || cron.script)
+        throw new Error("a cron with a script can't be shared with a person");
       const inserted = await tx.insert(id, {
         ...cron,
         title: source.title ?? "Shared cron",
         action: source.action,
         message: source.message,
         runtime: source.runtime,
-        ...normalizeSchedule(source.schedule, now),
+        ...normalizeSchedule(restartedSchedule(source.schedule), now),
       });
       return { cron: inserted, created: true };
     });
@@ -361,9 +369,14 @@ export function createCronStore(
       const due = await claimThenBind(backing.claimTenants, async (_id, tenant) =>
         (await backing.all()).flatMap((c) => {
           if (c.archived || !c.enabled || isDeferred(c, now)) return [];
-          const scheduledAt = recoverNextFireAt(c.schedule, c.createdAt, c.lastFiredAt, c.nextFireAt);
-          if (scheduledAt === undefined || now < scheduledAt) return [];
-          return [{ ...c, nextFireAt: scheduledAt, scheduledAt, tenantId: tenant.id }];
+          try {
+            const scheduledAt = recoverNextFireAt(c.schedule, c.createdAt, c.lastFiredAt, c.nextFireAt);
+            if (scheduledAt === undefined || now < scheduledAt) return [];
+            return [{ ...c, nextFireAt: scheduledAt, scheduledAt, tenantId: tenant.id }];
+          } catch (e) {
+            reportFailure(`cron store: due cron ${c.id}`, e);
+            return [];
+          }
         }),
       );
       return due.flat();

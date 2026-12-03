@@ -1,6 +1,7 @@
 import { canonicalJson } from "../../cli/src/canonical-json.ts";
 import { carriesPersonAuthority } from "../api/artifact-share.ts";
 import { samePerson } from "../directory/person.ts";
+import type { SessionOrigin } from "../sessions/session-store.ts";
 import { currentTenant } from "../tenants/context.ts";
 import type { Cron } from "../triggers/types.ts";
 import { hashId } from "../util/crypto.ts";
@@ -33,6 +34,8 @@ export interface CronReviewActor {
   actorId?: string;
   botActor?: boolean;
   personAuthority?: boolean;
+  origin?: SessionOrigin;
+  isActor?: (id: string) => boolean;
 }
 
 export class CronReviewError extends Error {
@@ -69,15 +72,21 @@ export function needsCronReview(
   return patch.enabled === true || restoring;
 }
 
+function actorMatcher(actor: CronReviewActor | undefined): (id: string) => boolean {
+  return actor?.isActor ?? ((id) => samePerson(id, actor?.actorId));
+}
+
 function canAcceptCron(
   cron: Pick<Cron, "sharedOrigin" | "createdBy" | "owner">,
   actor: CronReviewActor | undefined,
 ): boolean {
+  const isActor = actorMatcher(actor);
   return (
     Boolean(cron.sharedOrigin) &&
     carriesPersonAuthority(actor) &&
-    samePerson(cron.createdBy, actor?.actorId) &&
-    samePerson(cron.owner, actor?.actorId)
+    (actor?.origin === undefined || actor.origin === "conversation") &&
+    isActor(cron.createdBy) &&
+    isActor(cron.owner)
   );
 }
 
@@ -108,7 +117,7 @@ export function assertCronReview(
   actor?: CronReviewActor,
 ): void {
   if (!needsCronReview(current, patch)) return;
-  if (!canAcceptCron(current, actor) || (patch.owner !== undefined && !samePerson(patch.owner, actor?.actorId)))
+  if (!canAcceptCron(current, actor) || (patch.owner !== undefined && !actorMatcher(actor)(patch.owner)))
     throw new CronReviewError("forbidden");
   if (!patch.reviewedRevision) throw new CronReviewError("review_required");
   if (patch.reviewedRevision !== cronRevision(current)) throw new CronReviewError("review_changed");

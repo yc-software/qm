@@ -325,7 +325,13 @@ export interface ToolContext extends SurfaceToolDeps {
   ): Promise<
     | ControlOk<{ cron: VisibleCron }>
     | ControlErr<
-        "not_found" | "forbidden" | "bad_request" | "cron_update_failed" | "review_required" | "review_changed"
+        | "not_found"
+        | "forbidden"
+        | "bad_request"
+        | "cron_update_failed"
+        | "review_required"
+        | "review_changed"
+        | "approval_required"
       >
     | ControlUnavailable
   >;
@@ -344,7 +350,9 @@ export interface ToolContext extends SurfaceToolDeps {
     reviewedRevision?: string,
   ): Promise<
     | ControlOk<{ cron: VisibleCron }>
-    | ControlErr<"not_found" | "forbidden" | "review_required" | "review_changed" | "cron_update_failed">
+    | ControlErr<
+        "not_found" | "forbidden" | "review_required" | "review_changed" | "cron_update_failed" | "approval_required"
+      >
     | ControlUnavailable
   >;
   cronRun(
@@ -1500,11 +1508,11 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     cronList: () => controlOp((c, cl) => c.listCrons(cl, deps.tenant)),
     cronGet: (id) => controlOp((c, cl) => c.getCron(id, cl)),
     cronRuns: (id, req) => controlOp((c, cl) => c.getCronRuns(id, req ?? {}, cl)),
-    cronPatch: (id, req) => controlOp((c, cl) => c.patchCron(id, req, cl)),
+    cronPatch: (id, req) => controlOp((c, cl) => c.patchCron(id, req, cl, signOff)),
     cronNote: (id, note) => controlOp((c, cl) => c.noteCron(id, note, cl)),
     cronDelete: (id) => controlOp((c, cl) => c.deleteCron(id, cl)),
     cronSetEnabled: (id, enabled, reviewedRevision) =>
-      controlOp((c, cl) => c.setCronEnabled(id, enabled, cl, reviewedRevision)),
+      controlOp((c, cl) => c.setCronEnabled(id, enabled, cl, reviewedRevision, signOff)),
     cronRun: (id) => controlOp((c, cl) => c.runCron(id, cl)),
     cronRetarget: (id, destinationKey) => controlOp((c, cl) => c.retargetCron(id, destinationKey, cl)),
     webhookCreate: (req) => controlOp((c, cl) => c.createWebhook(req, cl, deps.webhookPublicUrl, signOff)),

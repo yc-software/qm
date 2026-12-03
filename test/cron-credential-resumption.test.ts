@@ -99,7 +99,7 @@ for (const changed of ["missing", "archived", "scope", "owner"] as const) {
     else {
       const current: Cron = {
         ...f.cron,
-        ...(changed === "scope" ? { ownerScopeId: personalScope("U_BOB") } : { owner: "U_BOB" }),
+        ...(changed === "scope" ? { ownerScopeId: "channel:C1" as const } : { owner: "U_BOB" }),
       };
       f.deps.getCron = async () => current;
     }
@@ -156,6 +156,17 @@ test("a resumed cron only delivers while its destination remains private", async
   };
   assert.equal((await fireAskResolution(f.deps, f.ask)).status, "refused");
   assert.deepEqual(await f.deliveries.pending("web"), []);
+  const notices = (await f.deliveries.pending("principal")).filter((d) => d.idempotencyKey.startsWith("cron-refused:"));
+  assert.deepEqual(
+    notices.map((d) => d.destination.target),
+    ["U_ALICE"],
+  );
+});
+
+test("cron credential approval resumes a persona cron from its owner's conversation", async () => {
+  const f = await fixture();
+  f.deps.getCron = async () => ({ ...f.cron, ownerScopeId: "persona:helper" as const });
+  assert.equal((await fireAskResolution(f.deps, f.ask)).ran, true);
 });
 
 for (const schedule of [{ everyMs: 60_000 }, { cron: "0 9 * * *", timezone: "UTC" }]) {
@@ -176,6 +187,8 @@ test("cron credential approval resumes a disabled one-shot job in its original f
   const f = await fixture();
   await f.crons.update(f.cron.id, { schedule: { firstFireAt: Date.now() + 60_000 } });
   await f.crons.setEnabled(f.cron.id, false);
+  assert.equal((await fireAskResolution(f.deps, f.ask)).ran, false);
+  await f.crons.markFired((await f.crons.get(f.cron.id))!, Date.now());
 
   const outcome = await fireAskResolution(f.deps, f.ask);
 

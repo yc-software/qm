@@ -44,7 +44,7 @@ import {
 } from "./artifact-share.ts";
 import { actsAsScope, parseScopeId, scopeId, type Permission, type ScopeId } from "../types.ts";
 import { administersCron, canAdministerCron, managesPersonaCron, ownsCron } from "./cron-administration.ts";
-import { CronReviewError, needsCronReview, reviewableCron } from "../cron/review.ts";
+import { assertCronReview, CronReviewError, needsCronReview, reviewableCron } from "../cron/review.ts";
 import { deliversToOwner, withSharing } from "./app-cron-share.ts";
 import type { App, VisibleCron } from "./app.ts";
 import { ambientTenant, type Tenant } from "../tenants/context.ts";
@@ -164,10 +164,17 @@ export interface ControlService {
     id: string,
     req: CronPatchRequest,
     claims: CapabilityClaims,
+    signOff?: SignOff,
   ): Promise<
     | ControlOk<{ cron: VisibleCron }>
     | ControlErr<
-        "not_found" | "forbidden" | "bad_request" | "cron_update_failed" | "review_required" | "review_changed"
+        | "not_found"
+        | "forbidden"
+        | "bad_request"
+        | "cron_update_failed"
+        | "review_required"
+        | "review_changed"
+        | "approval_required"
       >
   >;
   noteCron(
@@ -184,9 +191,12 @@ export interface ControlService {
     enabled: boolean,
     claims: CapabilityClaims,
     reviewedRevision?: string,
+    signOff?: SignOff,
   ): Promise<
     | ControlOk<{ cron: VisibleCron }>
-    | ControlErr<"not_found" | "forbidden" | "review_required" | "review_changed" | "cron_update_failed">
+    | ControlErr<
+        "not_found" | "forbidden" | "review_required" | "review_changed" | "cron_update_failed" | "approval_required"
+      >
   >;
   runCron(
     id: string,
@@ -469,6 +479,34 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       return { ok: false, code: "forbidden", message: "not your cron" };
     return { ok: true, cron, ownFire };
   }
+  const reviewed = async <T extends Cron>(cron: T, capability: CapabilityClaims) =>
+    reviewableCron(cron, await app.cronReviewer(capability, [cron]));
+  async function acceptanceHeld(
+    cron: Cron,
+    patch: CronPatch,
+    capability: CapabilityClaims,
+    signOff: SignOff,
+  ): Promise<ControlErr<"forbidden" | "review_required" | "review_changed" | "approval_required"> | null> {
+    if (!needsCronReview(cron, patch)) return null;
+    try {
+      assertCronReview(cron, patch, await app.cronReviewer(capability, [cron]));
+    } catch (e) {
+      if (e instanceof CronReviewError) return { ok: false, code: e.code, message: e.message };
+      throw e;
+    }
+    const shown = {
+      task: cron.action ?? cron.message,
+      schedule: cron.schedule,
+      destination: cron.destination?.target,
+      persona: cron.sharedOrigin?.personaId,
+    };
+    const step = {
+      summary: `Turn on shared cron "${cron.title ?? cron.id}"`,
+      key: `cron-accept:${cron.id}:${patch.reviewedRevision}`,
+      shown,
+    };
+    return (await signOff(step)) ? null : { ok: false, code: "approval_required", message: SIGN_OFF_PENDING };
+  }
   async function authorizedWebhook(
     id: string,
     capability: CapabilityClaims,
@@ -642,10 +680,12 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
 
     async listCrons(capability, tenant) {
       if (!(await inInternalRoom(capability))) return { crons: [], visible: [] };
-      const { visible } = await app.listCronsForViewer(capability.actorId);
+      const { visible } = await app.listCronsForViewer(capability.actorId, capability);
       const all = await app.listCrons();
       const admits = await app.cronAdministration(tenant, capability, all);
-      const administered = all.filter((_, i) => admits[i]).map(withSharing(all, capability));
+      const administered = all
+        .filter((_, i) => admits[i])
+        .map(withSharing(all, await app.cronReviewer(capability, all)));
       const ids = new Set(administered.map((c) => c.id));
       return { crons: administered, visible: visible.filter((c) => !ids.has(c.id)) };
     },
@@ -657,7 +697,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       if (await administersCron(app, cron, capability))
         return { ok: true, cron: await app.cronSharing(cron, capability) };
       const { visible } = await app.listCronsForViewer(capability.actorId);
-      if (visible.some((c) => c.id === id)) return { ok: true, cron: reviewableCron(cron, capability) };
+      if (visible.some((c) => c.id === id)) return { ok: true, cron: await reviewed(cron, capability) };
       return { ok: false, code: "forbidden", message: "not your cron" };
     },
 
@@ -669,10 +709,10 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
         return { ok: false, code: "bad_request", message: "limit must be a positive integer" };
       }
       const { runs, total } = await app.listCronFires(id, req.limit !== undefined ? { limit: req.limit } : {});
-      return { ok: true, cron: reviewableCron(cron, capability), runs, total };
+      return { ok: true, cron: await reviewed(cron, capability), runs, total };
     },
 
-    async patchCron(id, req, capability) {
+    async patchCron(id, req, capability, signOff = unsigned) {
       const auth = await authorizedCron(id, capability);
       if (!auth.ok) return auth;
       const before = auth.cron;
@@ -690,8 +730,10 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       const rewritesTask = req.action !== undefined || req.text !== undefined;
       if (rewritesTask || patch.script) Object.assign(patch, await cronTaskRewrite(app, before, capability.actorId));
       const changes = cronPatchChanges(before, patch);
-      if (!changes && !needsCronReview(before, patch)) return { ok: true, cron: reviewableCron(before, capability) };
+      if (!changes && !needsCronReview(before, patch)) return { ok: true, cron: await reviewed(before, capability) };
       try {
+        const held = await acceptanceHeld(before, patch, capability, signOff);
+        if (held) return held;
         const cron = await app.updateCron(id, patch, capability, trialIn({ ...before, ...patch }, capability), before);
         if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
         if (changes) {
@@ -711,7 +753,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
             req.schedule !== undefined ? { schedule: withDefaultTimezone(req.schedule, capability) } : {};
           await notifyEdit({ ...cron, owner: before.owner }, capability, changeSummary, detail);
         }
-        return { ok: true, cron: reviewableCron(cron, capability) };
+        return { ok: true, cron: await reviewed(cron, capability) };
       } catch (e) {
         if (e instanceof CronReviewError) return { ok: false, code: e.code, message: e.message };
         return { ok: false, code: "cron_update_failed", message: errMessage(e) };
@@ -777,7 +819,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       return { ok: true };
     },
 
-    async setCronEnabled(id, enabled, capability, reviewedRevision) {
+    async setCronEnabled(id, enabled, capability, reviewedRevision, signOff = unsigned) {
       const auth = await authorizedCron(id, capability);
       if (!auth.ok) return auth;
       const { cron } = auth;
@@ -787,12 +829,14 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
         ...(reviewedRevision !== undefined ? { reviewedRevision } : {}),
       };
       const changes = cron.enabled !== enabled || (enabled && Boolean(cron.archived));
-      if (!changes && !needsCronReview(cron, patch)) return { ok: true, cron: reviewableCron(cron, capability) };
+      if (!changes && !needsCronReview(cron, patch)) return { ok: true, cron: await reviewed(cron, capability) };
       try {
+        const held = await acceptanceHeld(cron, patch, capability, signOff);
+        if (held) return held;
         const updated = await app.updateCron(id, patch, capability, undefined, cron);
         if (!updated) return { ok: false, code: "not_found", message: `no cron ${id}` };
         if (changes) await notifyEdit(cron, capability, [`enabled=${enabled}`]);
-        return { ok: true, cron: reviewableCron(updated, capability) };
+        return { ok: true, cron: await reviewed(updated, capability) };
       } catch (e) {
         if (e instanceof CronReviewError) return { ok: false, code: e.code, message: e.message };
         return { ok: false, code: "cron_update_failed", message: errMessage(e) };
@@ -841,7 +885,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
         if (!updated) return { ok: false, code: "not_found", message: `no cron ${id}` };
         const destLabel = capability.destinations?.find((d) => d.key === destinationKey)?.label;
         await notifyEdit(cron, capability, ["destination"], destLabel ? { destinationLabel: destLabel } : undefined);
-        return { ok: true, cron: reviewableCron(updated, capability) };
+        return { ok: true, cron: await reviewed(updated, capability) };
       } catch (e) {
         if (e instanceof CronReviewError) return { ok: false, code: e.code, message: e.message };
         return { ok: false, code: "cron_update_failed", message: errMessage(e) };

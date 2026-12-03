@@ -1,7 +1,7 @@
-import { CRON_PRIVATE_DM_REFUSAL, isSharedCronHome, isSingleOwnerWebDm } from "../cron/delivery.ts";
+import { CRON_PRIVATE_DM_REFUSAL, isSingleOwnerWebDm } from "../cron/delivery.ts";
 import type { Delivery, ScopeId, Session } from "../types.ts";
 import type { DeliveryStore } from "./delivery-store.ts";
-import { cronIdOf, type SessionStore } from "../sessions/session-store.ts";
+import type { SessionStore } from "../sessions/session-store.ts";
 import { hasRunningRun, type RunStore } from "../runs/run-store.ts";
 import { type Item, type NewItem } from "../sessions/items.ts";
 import { turnFailureItem } from "../core/turn-error.ts";
@@ -41,13 +41,7 @@ function classify(d: Delivery): Disposition {
 const transcribed = (type: string): boolean => type === "web";
 
 function requiresPrivateWebDm(d: Delivery): boolean {
-  if (d.destination.type !== "web") return false;
-  const note = d.destination.webTranscript;
-  if (note?.kind === "slack_reply" || note?.kind === "turn_failure") return false;
-  const p = d.provenance;
-  if (!p || p.sourceSessionId === undefined) return false;
-  const isCron = p.trigger === "cron" || p.surface === "cron" || cronIdOf(p.sourceThreadRef) !== null;
-  return isCron && !isSharedCronHome(p.sourceScopeId);
+  return d.destination.type === "web" && d.destination.privateDmOnly === true;
 }
 
 function viaBody(d: Delivery, via: string): Record<string, unknown> {
@@ -122,8 +116,8 @@ export function withWebTranscriptDeliveries(
     d: Delivery,
     session: Pick<Session, "id" | "type" | "scopeId"> | null,
   ): Promise<boolean> => {
-    if (!requiresPrivateWebDm(d) || !session) return false;
-    if (await isSingleOwnerWebDm(session, (id) => sessions.participantsOf(id))) return false;
+    if (!requiresPrivateWebDm(d)) return false;
+    if (session && (await isSingleOwnerWebDm(session, (id) => sessions.participantsOf(id)))) return false;
     await store.fail(d.id, CRON_PRIVATE_DM_REFUSAL, Date.now());
     return true;
   };

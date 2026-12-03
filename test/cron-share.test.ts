@@ -319,6 +319,29 @@ test("a copy of a project cron keeps its persona and project, and the persona's 
   assert.deepEqual(await app.cronOrigin((await app.getCron(copy.id))!), expected);
 });
 
+test("a long-running interval cron and a copy whose source was deleted can still be shared", async () => {
+  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "cron-share-old-")) }));
+  const { app } = built;
+  const source = await app.createCron({
+    ownerScopeId: personalScope("U1"),
+    owner: "U1",
+    createdBy: "U1",
+    schedule: { everyMs: 60_000 },
+    action: "digest",
+  });
+  await built.crons.update(source.id, { schedule: { everyMs: 60_000, firstFireAt: Date.now() - 3_600_000 } });
+  const { copy } = await app.shareCron(source.id, "U2", "U1");
+  assert.ok(copy.nextFireAt! > Date.now());
+  const recipient = { actorId: "U2", personAuthority: true };
+  await app.updateCron(copy.id, { enabled: true, reviewedRevision: copy.reviewRevision }, recipient);
+  await app.updateCron(copy.id, { archived: true }, recipient);
+  const restored = await app.updateCron(copy.id, { archived: false }, recipient);
+  assert.deepEqual([restored?.archived, restored?.enabled], [false, false]);
+  await app.deleteCron(source.id, { actorId: "U1" });
+  const reshared = await app.shareCron(copy.id, "U3", "U2");
+  assert.equal(reshared.copy.sharedFrom, copy.id);
+});
+
 test("concurrent web shares send one invite to the committed chat and pause notices avoid multi-participant web DMs", async () => {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "cron-share-race-")) }));
   const { app } = built;

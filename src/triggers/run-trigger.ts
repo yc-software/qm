@@ -1,4 +1,4 @@
-import { cronDeliveryError, type CronDeliveryDeps } from "../cron/delivery.ts";
+import { cronDeliveryError, privateCronDestination, type CronDeliveryDeps } from "../cron/delivery.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
 import type {
   DeliveryProvenance,
@@ -18,7 +18,7 @@ import { turnModelOptions } from "../agent/runtime-choice.ts";
 import { userFacingFailureClause } from "../core/failure-copy.ts";
 import { releasesQuarantinedContent } from "../core/orchestrator/approvals.ts";
 import { TransientTurnFailure } from "../core/turn-error.ts";
-import { reachEnqueue } from "../reach/reach.ts";
+import { principalDestination, reachEnqueue } from "../reach/reach.ts";
 import { isVisible, type VisibilityDirectory } from "../directory/visibility.ts";
 import type { DirectoryMember, DirectoryStore, RecipientResolution } from "../directory/directory-store.ts";
 import { samePerson } from "../directory/person.ts";
@@ -306,6 +306,12 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
     deliverable = false;
     status = "refused";
     note = refusal;
+    if (!runsAsScope)
+      await deps.deliveries.enqueue({
+        destination: principalDestination(spec.owner, spec.owner),
+        text: `Your scheduled task${spec.title ? ` "${spec.title}"` : ""} did not post its reply. ${refusal}`,
+        idempotencyKey: `cron-refused:${cronIdOf(threadRef) ?? spec.fireKey}:${spec.destination!.type}:${spec.destination!.target}`,
+      });
     return false;
   };
   const ran = await deps.idempotency.once(spec.fireKey, async () => {
@@ -395,9 +401,10 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
         note = notVisibleNote;
         return;
       }
+      const replyTo = cronDelivery ? privateCronDestination(spec.ownerScopeId, spec.destination) : spec.destination;
       await reachEnqueue({
         deliveries: deps.deliveries,
-        destination: res.persona ? { ...spec.destination, persona: res.persona } : spec.destination,
+        destination: res.persona ? { ...replyTo, persona: res.persona } : replyTo,
         text: res.reply ?? "",
         ...(res.attachments?.length ? { attachments: res.attachments } : {}),
         idempotencyKey: spec.fireKey,

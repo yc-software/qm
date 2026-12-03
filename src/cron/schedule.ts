@@ -155,6 +155,12 @@ export function validateUserSchedule(schedule: CronSchedule, now: number = Date.
   }
 }
 
+export function restartedSchedule(schedule: CronSchedule): CronSchedule {
+  if (schedule.everyMs === undefined) return schedule;
+  const { firstFireAt: _historical, ...recurring } = schedule;
+  return recurring;
+}
+
 export function recoverNextFireAt(
   schedule: CronSchedule,
   createdAt: number,
@@ -166,11 +172,11 @@ export function recoverNextFireAt(
   if (lastFiredAt === undefined)
     return schedule.firstFireAt !== undefined ? finiteEpochMs(schedule.firstFireAt, "schedule.firstFireAt") : createdAt;
   const everyMs = finitePositiveMs(schedule.everyMs, "schedule.everyMs");
-  return everyMs === undefined ? undefined : lastFiredAt + everyMs;
+  return everyMs === undefined ? undefined : finiteEpochMs(lastFiredAt + everyMs, "nextFireAt");
 }
 
 export function advanceNextFireAt(schedule: CronSchedule, firedAt: number): number | undefined {
   if (isCalendarSchedule(schedule)) return nextCalendarFireAfter(schedule, firedAt);
   const everyMs = finitePositiveMs(schedule.everyMs, "schedule.everyMs");
-  return everyMs === undefined ? undefined : firedAt + everyMs;
+  return everyMs === undefined ? undefined : finiteEpochMs(firedAt + everyMs, "nextFireAt");
 }

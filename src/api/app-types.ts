@@ -225,7 +225,8 @@ export type VisibleCron = Cron & {
   canAccept?: boolean;
 };
 
-export type CronEditor = Pick<CapabilityClaims, "actorId" | "runId" | "botActor" | "personAuthority">;
+export type CronEditor = Pick<CapabilityClaims, "actorId" | "runId" | "botActor" | "personAuthority" | "origin"> &
+  Pick<CronReviewActor, "isActor">;
 
 export type SessionViewer = Pick<CapabilityClaims, "actorId" | "botActor"> | CapabilityClaims;
 
@@ -582,7 +583,14 @@ export interface App {
   createSharedCron(input: CreateCronInput, beforeSource?: Cron): Promise<{ cron: Cron; created: boolean }>;
   getCron(id: string): Promise<Cron | null>;
   listCrons(ids?: readonly string[]): Promise<Cron[]>;
-  listCronsForViewer(principalId: string): Promise<{ owned: VisibleCron[]; visible: VisibleCron[] }>;
+  listCronsForViewer(
+    principalId: string,
+    viewer?: CronReviewActor,
+  ): Promise<{ owned: VisibleCron[]; visible: VisibleCron[] }>;
+  cronReviewer<A extends CronReviewActor>(
+    actor: A,
+    crons: readonly Pick<Cron, "owner" | "createdBy" | "sharedOrigin">[],
+  ): Promise<A>;
   shareCron(
     id: string,
     recipient: string,

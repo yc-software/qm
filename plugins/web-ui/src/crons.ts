@@ -32,7 +32,6 @@ export interface CronView {
   id: string;
   ownerScopeId: string;
   owner: string;
-  createdBy?: string;
   botActor?: boolean;
   loopId?: string;
   sessionRef?: string;
@@ -68,15 +67,6 @@ export interface CronView {
 
 function isSharedCopy(c: Pick<CronView, "sharedOrigin">): boolean {
   return Boolean(c.sharedOrigin);
-}
-
-function isCopyOwner(c: Pick<CronView, "owner" | "createdBy" | "canAccept">): boolean {
-  if (c.canAccept !== undefined) return c.canAccept;
-  const me = appState.me?.user;
-  if (!me) return false;
-  const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
-  if (c.createdBy && !same(c.createdBy, me)) return false;
-  return same(c.owner, me);
 }
 
 function formatRuntime(runtime: CronView["runtime"]): string {
@@ -532,7 +522,7 @@ function openCron(c: CronView, opts: { push?: boolean; refreshRuns?: boolean } =
         <div class="resource-heading cron-heading">
           ${cronTitleTpl(c, manageable)}
           <div class="actions">
-            ${manageable && !c.archived && (!isSharedCopy(c) || c.enabled || isCopyOwner(c)) ? cronSwitch(c) : nothing}
+            ${manageable && !c.archived && (!isSharedCopy(c) || c.enabled || c.canAccept) ? cronSwitch(c) : nothing}
             ${
               manageable && c.enabled && !c.archived
                 ? html`<button class="btn" @click=${() => void runCronNow(c.id)}>
@@ -668,7 +658,7 @@ function cronCopyBanner(c: CronView): TemplateResult | typeof nothing {
         ${personaId ? personaNote : nothing}
       </div>
     </div>`;
-  const canAccept = isCopyOwner(c);
+  const canAccept = Boolean(c.canAccept);
   const recipient = canAccept ? "you" : friendlyPrincipal(c.owner);
   let linkNote = "Unlinked from its original cron.";
   if (c.forkedAt) linkNote = "Edited here — original edits no longer update it.";
@@ -708,7 +698,7 @@ function cronSessionValue(sessionRef: string): TemplateResult | string {
 }
 
 function cronSettingsSection(c: CronView): TemplateResult | typeof nothing {
-  if (!isSharedCopy(c) || c.enabled || !isCopyOwner(c)) return nothing;
+  if (!isSharedCopy(c) || c.enabled || !c.canAccept) return nothing;
   const rows = [
     cronSettingRow("Runs as", html`${friendlyPrincipal(c.owner)} ${scopeChip(c.ownerScopeId, c.scopeName ?? null)}`),
     cronSettingRow("Type", c.message !== undefined ? "Exact message" : "Agent task"),

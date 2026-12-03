@@ -28,6 +28,12 @@ export function isSharedCronHome(scopeId: ScopeId): boolean {
   return Boolean(home.kind && home.ref && SHARED_HOME_SCOPE[home.kind]);
 }
 
+export function privateCronDestination(ownerScopeId: ScopeId, destination: Destination): Destination {
+  return destination.type === "web" && !isSharedCronHome(ownerScopeId)
+    ? { ...destination, privateDmOnly: true }
+    : destination;
+}
+
 export async function isSingleOwnerWebDm(
   session: Pick<Session, "id" | "type" | "scopeId">,
   participantsOf: (sessionId: string) => Promise<string[]>,

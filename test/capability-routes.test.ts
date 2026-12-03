@@ -1139,14 +1139,10 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
       (await patch(`/v1/crons/${copy.id}`, { enabled: true, reviewedRevision: "0".repeat(64) }, u2)).status,
       412,
     );
-    assert.equal(
-      (await post(`/v1/crons/${copy.id}/enable`, { reviewedRevision: copy.reviewRevision }, u2)).status,
-      200,
-    );
-    assert.equal(
-      (await post(`/v1/crons/${copy.id}/enable`, { reviewedRevision: copy.reviewRevision }, u2)).status,
-      412,
-    );
+    const accept = await post(`/v1/crons/${copy.id}/enable`, { reviewedRevision: copy.reviewRevision }, u2);
+    assert.equal(accept.status, 202);
+    assert.equal(((await accept.json()) as any).error, "approval_required");
+    assert.equal((await built.app.getCron(copy.id))?.enabled, false);
     assert.equal((await patch(`/v1/crons/${copy.id}`, { enabled: true }, u2)).status, 428);
   });
 
