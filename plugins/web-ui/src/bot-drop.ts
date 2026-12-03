@@ -39,7 +39,10 @@ function redrawSessionBots(): void {
 
 function refreshOpenRuntime(s: CoreSession): void {
   const open = allConversations().find((conversation) => conversation.state.threadRef === s.threadRef);
-  if (open?.state.agent) void open.composer.refreshRuntimeSelection(open.state.scopeId, open.state.agent);
+  if (!open?.state.agent) return;
+  open.composer
+    .refreshRuntimeSelection(open.state.scopeId, open.state.agent)
+    .catch((error: unknown) => reportHandledError("web:move_to_bot_runtime", error));
 }
 
 async function moveToBot(sessions: readonly CoreSession[], personaId: string | null): Promise<void> {
