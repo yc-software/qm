@@ -18,11 +18,14 @@ This is not for code that never leaves the sandbox: a one-off analysis script, a
 
 Each procedure is a file beside this one. Read it when its moment comes, with `skills` action `read` and `path` set to the file name.
 
-| When                                                                       | Read                    |
-| -------------------------------------------------------------------------- | ----------------------- |
-| Starting any coding task, before the first edit                            | `engage.md`             |
-| The rules every change must meet (`engage.md` sends you here)              | `generic-guardrails.md` |
-| Before every push and every app publish, and whenever the gate refuses one | `review.md`             |
+| When                                                                                                    | Read                    |
+| ------------------------------------------------------------------------------------------------------- | ----------------------- |
+| Starting any coding task, before the first edit                                                         | `engage.md`             |
+| The rules every change must meet (`engage.md` sends you here)                                           | `generic-guardrails.md` |
+| The repo has no guardrails of its own, or someone asks to list, explain, add, edit, retire or share any | `guardrails.md`         |
+| Before every push and every app publish, and whenever the gate refuses one                              | `review.md`             |
+
+`<skill dir>` in those files is the directory reported when this skill is read. The scripts are in `<skill dir>/scripts/`.
 
 ## What holds throughout
 
