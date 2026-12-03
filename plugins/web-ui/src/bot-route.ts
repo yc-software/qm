@@ -28,10 +28,17 @@ export function createBotRoute(redraw: () => void): BotRoute {
   let nominated: string | null = null;
   let declined: string | null = null;
   let switchedOff = false;
+  let inflight: AbortController | undefined;
+
+  function cancel(): number {
+    clearTimeout(timer);
+    inflight?.abort();
+    inflight = undefined;
+    return ++request;
+  }
 
   function stop(): boolean {
-    clearTimeout(timer);
-    request++;
+    cancel();
     asked = "";
     const had = nominated !== null;
     nominated = null;
@@ -40,13 +47,17 @@ export function createBotRoute(redraw: () => void): BotRoute {
 
   async function ask(draft: string, mine: number): Promise<void> {
     let picked: string | null = null;
+    const controller = new AbortController();
+    inflight = controller;
     try {
       const out = await api<{ personaId: string | null }>("/api/personas/route", {
         method: "POST",
         body: JSON.stringify({ draft }),
+        signal: controller.signal,
       });
       picked = out.personaId;
     } catch (error) {
+      if (controller.signal.aborted) return;
       reportHandledError("bot_route", error);
     }
     if (mine !== request) return;
@@ -76,8 +87,7 @@ export function createBotRoute(redraw: () => void): BotRoute {
       if (!eligible || !text || declined !== null) return stop();
       if (text === asked) return false;
       asked = text;
-      clearTimeout(timer);
-      const mine = ++request;
+      const mine = cancel();
       timer = setTimeout(() => void ask(text, mine), TYPING_PAUSE_MS);
       return false;
     },

@@ -91,6 +91,7 @@ import {
 import { createModelPicker } from "./model-picker";
 import { nextPromptSuggestion } from "./next-prompt";
 import { createBotRoute } from "./bot-route";
+import { personasState } from "./personas";
 import { sendToNewChat } from "./bot-chat";
 
 export type ComposerMenu = "effort" | "model" | "settings" | "loadout";
@@ -294,7 +295,13 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   });
 
   function canRouteToBot(): boolean {
-    return can("bots") && botRouting() && isUnsentNewChat() && !ctx.chat.state.forkSession && isPlainPersonalChat();
+    return (
+      personasState.list.length > 0 &&
+      botRouting() &&
+      isUnsentNewChat() &&
+      !ctx.chat.state.forkSession &&
+      isPlainPersonalChat()
+    );
   }
 
   function fireArmed(): boolean {
