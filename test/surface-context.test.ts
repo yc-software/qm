@@ -105,7 +105,6 @@ describe("surface-context pulls", async () => {
       ],
       [
         { channelId: "C9", principalId: "U1" },
-        { channelId: "C9", principalId: "U-ghost" },
         { channelId: "C9", principalId: "U-member" },
         { channelId: "C-SECRET", principalId: "U-member" },
         { channelId: "C0EXTPRV1", principalId: "U-member" },
@@ -221,7 +220,14 @@ describe("surface-context pulls", async () => {
     const res = await post(
       "/v1/surface-context",
       { channel: "warroom" },
-      { "x-agent-capability": await cap({ actorId: "U-ghost" }) },
+      {
+        "x-agent-capability": await cap({
+          actorId: "U-ghost",
+          scopeId: "personal:U-ghost",
+          audienceScopeId: "personal:U-ghost",
+          destination: undefined,
+        }),
+      },
     );
     assert.equal(res.status, 403);
     assert.equal(((await res.json()) as any).error, "identity_unverified");
@@ -432,5 +438,28 @@ describe("surface-context pulls", async () => {
     const own = post("/v1/surface-context", {}, { "x-agent-capability": await cap(ext) });
     assert.equal((await fulfillNext(() => ({ messages: [] }))).conversationTarget, "C9:1700.0001");
     assert.equal((await own).status, 200);
+    const stale = await cap();
+    const members = ["U1", "U-member", "U-guest"];
+    await built.app.upsertDirectory(
+      members.map((id) => ({ principalId: id, displayName: id, type: id === "U-guest" ? "guest" : "internal" })),
+    );
+    await built.app.upsertChannels(
+      [{ channelId: "C9", name: "current" }],
+      members.map((principalId) => ({ channelId: "C9", principalId })),
+      Date.now(),
+      ["C9"],
+      [],
+      true,
+    );
+    for (const [p, b] of [
+      ["/v1/surface-context", { channel: "#eng" }],
+      ["/v1/surface-file", { channel: "#eng", ts: "1.0" }],
+    ] as const) {
+      const denied = await post(p, b, { "x-agent-capability": stale });
+      assert.deepEqual([denied.status, ((await denied.json()) as any).error], [403, aud]);
+    }
+    const ownAfter = post("/v1/surface-context", {}, { "x-agent-capability": stale });
+    assert.equal((await fulfillNext(() => ({ messages: [] }))).conversationTarget, "C9:1700.0001");
+    assert.equal((await ownAfter).status, 200);
   });
 });

@@ -11,7 +11,7 @@ import { isObj } from "./shared.ts";
 import { notifyOwnerOfCronEdit } from "../../triggers/edit-notice.ts";
 import { administersCron, cronTaskRewrite } from "../control-service.ts";
 import { CRON_PATCH_NOTHING_TO_CHANGE } from "../control-service.ts";
-import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
+import { tenantOf, withActor, withInternalAudience, type ApiCtx, type Route } from "./route.ts";
 
 function defaultTimezoneFor(capability: CapabilityClaims | null): string {
   return typeof capability?.timezone === "string" && capability.timezone.trim()
@@ -448,23 +448,25 @@ async function patchCronAsPerson(ctx: ApiCtx, cron: Cron, body: unknown): Promis
 }
 
 export const cronRoutes: ReadonlyArray<Route<ApiCtx>> = [
-  { method: "POST", path: "/v1/crons", actor: "body.createdBy", auth: "either", handle: createCron },
-  { method: "GET", path: "/v1/crons", browser: true, actor: "query.viewer", auth: "either", handle: listCrons },
   { method: "POST", path: "/v1/crons/:id/note", auth: "either", handle: noteCron },
-  ...withActor("query.principalId", [
-    { method: "POST", path: "/v1/crons/:id/disable", browser: true, auth: "either", handle: toggleCron(false) },
-    { method: "POST", path: "/v1/crons/:id/enable", browser: true, auth: "either", handle: toggleCron(true) },
-    { method: "POST", path: "/v1/crons/:id/destination", auth: "either", handle: retargetCron },
-    { method: "POST", path: "/v1/crons/:id/run", browser: true, auth: "either", handle: runCronNow },
-    { method: "GET", path: "/v1/crons/:id/runs", browser: true, auth: "either", handle: cronRuns },
-    {
-      match: (m, p) =>
-        p.startsWith("/v1/crons/") &&
-        !p.slice("/v1/crons/".length).includes("/") &&
-        (m === "GET" || m === "PATCH" || m === "DELETE"),
-      browser: true,
-      auth: "either",
-      handle: cronById,
-    },
+  ...withInternalAudience([
+    { method: "POST", path: "/v1/crons", actor: "body.createdBy", auth: "either", handle: createCron },
+    { method: "GET", path: "/v1/crons", browser: true, actor: "query.viewer", auth: "either", handle: listCrons },
+    ...withActor("query.principalId", [
+      { method: "POST", path: "/v1/crons/:id/disable", browser: true, auth: "either", handle: toggleCron(false) },
+      { method: "POST", path: "/v1/crons/:id/enable", browser: true, auth: "either", handle: toggleCron(true) },
+      { method: "POST", path: "/v1/crons/:id/destination", auth: "either", handle: retargetCron },
+      { method: "POST", path: "/v1/crons/:id/run", browser: true, auth: "either", handle: runCronNow },
+      { method: "GET", path: "/v1/crons/:id/runs", browser: true, auth: "either", handle: cronRuns },
+      {
+        match: (m, p) =>
+          p.startsWith("/v1/crons/") &&
+          !p.slice("/v1/crons/".length).includes("/") &&
+          (m === "GET" || m === "PATCH" || m === "DELETE"),
+        browser: true,
+        auth: "either",
+        handle: cronById,
+      },
+    ]),
   ]),
 ];

@@ -25,6 +25,8 @@ describe("agent projects self-API", async () => {
       {
         actorId,
         scopeId: scopeId("personal", actorId),
+        audienceScopeId: scopeId("personal", actorId),
+        internalAudience: true,
         aud: CONTROL_PLANE_AUD,
         exp: Date.now() + CAPABILITY_TTL_MS,
         ...(botActor ? { botActor } : {}),

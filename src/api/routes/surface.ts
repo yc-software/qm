@@ -476,10 +476,10 @@ async function deleteAgentConversation(ctx: ApiCtx): Promise<void> {
   if (!capability) {
     return sendJson(res, 401, { error: "capability_required", message: "this endpoint is for the agent self-API" });
   }
-  if (!requirePersonAuthority(ctx)) return;
   if (!selfReadAudience(capability, capability.actorId).inOwnPrivate) {
     return sendJson(res, 404, { error: "not_found", message: "not a conversation in your own personal context" });
   }
+  if (!requirePersonAuthority(ctx)) return;
   const { signOff, held } = routeSignOff(ctx);
   const outcome = await app.deleteSession(tenantOf(ctx), ctx.params.id!, capability.actorId, signOff);
   if (held()) return;

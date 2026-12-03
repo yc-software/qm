@@ -35,6 +35,15 @@ function mention(text: string, channel: string, root: string, audience: any[] = 
   };
 }
 
+async function joinChannel(built: ReturnType<typeof freshApp>, channelId: string): Promise<void> {
+  const people = [actor, mate].map((p) => ({ principalId: p.externalId, displayName: p.displayName }));
+  await built.app.upsertDirectory(people.map((p) => ({ ...p, type: "internal" as const })));
+  await built.app.upsertChannels(
+    [{ channelId, name: channelId }],
+    people.map(({ principalId }) => ({ channelId, principalId })),
+  );
+}
+
 function startFulfiller(app: any, messages: unknown[], extra: Partial<SurfaceContextResult> = {}) {
   let running = true;
   const loop = (async () => {
@@ -253,6 +262,7 @@ test("search source=slack routes through the live-search seam; an unconfigured p
     }
   })();
   try {
+    await joinChannel(built, "C31");
     await built.app.turn(mention("!search source=slack budget", "C31", "3100.1"));
     const reply = await subToolResult(built, root, "search");
     assert.match(reply, /live search isn't configured/);
@@ -282,6 +292,7 @@ test("search source=slack with no connected login for the asker tells the agent 
     }
   })();
   try {
+    await joinChannel(built, "C32");
     await built.app.turn(mention("!search source=slack budget", "C32", "3200.1"));
     const reply = await subToolResult(built, root, "search");
     assert.match(reply, /no connected one/, "the miss explains the missing login");

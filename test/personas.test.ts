@@ -959,6 +959,39 @@ test("a brief suggests a name, description and emoji, and anything the model get
   }
 });
 
+test("a draft is routed only to a bot its sender can use, and only with Bots on", async () => {
+  let pick: string | null = "b1";
+  const listings: string[] = [];
+  const { personas, enable } = setup({
+    agent: {
+      ...createMockAgent(),
+      oneShot: async (_system: string, prompt: string) => {
+        listings.push(prompt);
+        return JSON.stringify({ bot: pick });
+      },
+    },
+  });
+  assert.equal(await personas.route(testTenant, ALICE, "book me a flight").then((r) => r.status), "disabled");
+  await enable(ALICE);
+  await enable(BOB);
+  const icon = { kind: "emoji", value: "🧭" };
+  const atlas = ok(await personas.create(ALICE, { name: "Atlas", description: "Books travel", icon }));
+  ok(await personas.create(BOB, { name: "Ledger", description: "Files expenses", icon }));
+  const route = async (draft: unknown) => {
+    const result = await personas.route(testTenant, ALICE, draft);
+    return result.status === "ok" ? result.value.personaId : result.status;
+  };
+  assert.equal(await route("book me a flight"), atlas.id);
+  assert.equal(listings.length, 1);
+  assert.ok(listings[0]!.includes("Atlas: Books travel") && listings[0]!.includes("book me a flight"));
+  assert.ok(!listings[0]!.includes("Ledger"), "another person's bot is never offered");
+  pick = "b2";
+  assert.equal(await route("file my expenses"), null);
+  pick = null;
+  assert.equal(await route("what's the weather"), null);
+  assert.equal(await route(" "), "invalid");
+});
+
 test("a persona created without an icon gets one picked, and a model outage never blocks creation", async () => {
   let outage = false;
   const { personas, enable } = suggesting(async () => {
