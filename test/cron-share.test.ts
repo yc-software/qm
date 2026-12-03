@@ -347,4 +347,24 @@ test("concurrent web shares send one invite to the committed chat and pause noti
     d.idempotencyKey?.startsWith(`cron-linked-update:${a.copy.id}:`),
   );
   assert.equal(notices.length, 1);
+  const preExisting = await app.createCron({
+    ownerScopeId: personalScope("U5"),
+    owner: "U5",
+    createdBy: "U5",
+    schedule: { everyMs: 60_000 },
+    action: "daily digest",
+    enabled: false,
+    sharedFrom: source.id,
+    sharedOrigin: { ownerScopeId: source.ownerScopeId },
+    destination: { type: "principal", target: "U5", audienceScopeId: personalScope("U5") },
+  });
+  const recovered = await app.shareCron(source.id, "U5", "U1");
+  assert.equal(recovered.existed, true);
+  assert.equal(recovered.copy.id, preExisting.id);
+  await app.shareCron(source.id, "U5", "U1");
+  assert.equal(
+    (await app.pendingDeliveries("principal")).filter((d) => d.idempotencyKey === `cron-shared:${preExisting.id}`)
+      .length,
+    1,
+  );
 });

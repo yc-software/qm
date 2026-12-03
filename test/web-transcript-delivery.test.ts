@@ -543,3 +543,35 @@ test("concurrent Slack receipt writers record one item and preserve distinct equ
     ],
   );
 });
+
+test("deferred personal-context cron delivery is refused if another participant joins before transcript commit", async () => {
+  const { sessions, inner, deliveries, runs } = wired();
+  const session = await webSession(sessions);
+  const finishTurn = await holdThread(runs, THREAD);
+  const generated = await deliveries.enqueue({
+    destination: webDestination(),
+    text: "private summary",
+    idempotencyKey: "cron-private-race",
+    provenance: cronProvenance({ fireKey: "cron-private-race" }),
+  });
+  const literal = await deliveries.enqueue({
+    destination: webDestination(),
+    text: "literal reminder",
+    idempotencyKey: "cron-literal-race",
+    provenance: cronProvenance({ fireKey: "cron-literal-race", sourceSessionId: undefined }),
+  });
+  assert.deepEqual(await deliveries.pending("web"), []);
+  await sessions.addParticipant(session.id, "bob@example.com");
+  await finishTurn();
+  generated.createdAt = Date.now() - 11 * 60_000;
+  const drained = await deliveries.pending("web");
+  assert.deepEqual(
+    drained.map((d) => d.id),
+    [literal.id],
+  );
+  assert.deepEqual(
+    (await sessions.getItems(session.id)).map((item) => item.text),
+    ["literal reminder"],
+  );
+  assert.match((await inner.get(generated.id))?.failedReason ?? "", /verified DM/);
+});

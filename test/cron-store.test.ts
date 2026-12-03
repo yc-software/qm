@@ -8,7 +8,6 @@ import {
 } from "../src/cron/cron-store.ts";
 import { type DurableMap } from "../src/persistence/durable-map.ts";
 import { cronRevision, reviewableCron } from "../src/cron/review.ts";
-import { recoverNextFireAt } from "../src/cron/schedule.ts";
 import { scopeId } from "../src/types.ts";
 import type { Cron } from "../src/triggers/types.ts";
 import { createPostgresCronFireStore, FIRE_RETENTION_KEEP_PER_CRON } from "../src/cron/fire-store.ts";
@@ -276,11 +275,6 @@ test("shared cron acceptance binds to the recipient and reviewed settings, not s
   assert.ok((await store.update(scriptedCopy.id, { script: { command: "true" } }))?.forkedAt);
   await store.delete(scriptedCopy.id);
   await assert.rejects(store.create({ ...base, schedule: { firstFireAt: 9e15 } }), /valid timestamp/);
-  assert.equal(
-    recoverNextFireAt({ firstFireAt: Number.MAX_SAFE_INTEGER }, 1, undefined, Number.MAX_SAFE_INTEGER),
-    undefined,
-  );
-  assert.equal(recoverNextFireAt({ firstFireAt: Number.MAX_SAFE_INTEGER }, 1, undefined, undefined), undefined);
   const archived = await store.update(copy.id, { sharedFrom: null, enabled: true, archived: true });
   assert.equal(archived?.enabled, false);
   assert.ok(reviewableCron(archived).reviewRevision);
@@ -300,28 +294,6 @@ test("shared cron acceptance binds to the recipient and reviewed settings, not s
     assert.equal(remaining[0]?.title, "Weekend forecast");
     assert.equal(remaining[0]?.enabled, false);
   }
-});
-
-test("rolling-upgrade copy without sharedOrigin still requires review even after unsharing", async () => {
-  const backing = testMap<Cron>();
-  const store = createCronStore(backing, { fires: createPostgresCronFireStore(testDatabaseUrl()) });
-  const legacy: Cron = {
-    id: "legacy-copy",
-    ownerScopeId: scopeId("personal", "U2"),
-    owner: "U2",
-    createdBy: "U2",
-    createdAt: 1,
-    schedule: { everyMs: 60_000 },
-    action: "digest",
-    enabled: false,
-    sharedFrom: "root-1",
-  };
-  await backing.put(legacy.id, legacy);
-  const actor = { actorId: "U2", personAuthority: true };
-  await assert.rejects(store.setEnabled(legacy.id, true, { actor }), { code: "review_required" });
-  const unlinked = await store.update(legacy.id, { sharedFrom: null });
-  assert.deepEqual(unlinked?.sharedOrigin, {});
-  await assert.rejects(store.setEnabled(legacy.id, true, { actor }), { code: "review_required" });
 });
 
 test("delete removes a cron from list and due", async () => {

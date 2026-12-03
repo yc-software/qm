@@ -22,14 +22,7 @@ import { hashId } from "../util/crypto.ts";
 import { advanceNextFireAt, isCalendarSchedule, normalizeSchedule, recoverNextFireAt } from "./schedule.ts";
 import { claimThenBind, type ClaimedRow } from "../tenants/claim.ts";
 import { rosterIds, samePerson } from "../directory/person.ts";
-import {
-  assertCronReview,
-  cronRevision,
-  CronReviewError,
-  isSharedCronCopy,
-  pausesCronOnly,
-  type CronReviewActor,
-} from "./review.ts";
+import { assertCronReview, cronRevision, CronReviewError, pausesCronOnly, type CronReviewActor } from "./review.ts";
 
 export interface CreateCronInput extends CreateTriggerInput {
   runtime?: Cron["runtime"];
@@ -160,7 +153,6 @@ export function createCronStore(
       const fields = cronFields(patch);
       if (fields.schedule && isDeepStrictEqual(current.schedule, fields.schedule)) delete fields.nextFireAt;
       const next = { ...current, ...fields };
-      if (!next.sharedOrigin && isSharedCronCopy(current)) next.sharedOrigin = {};
       assertCronRuntime(next);
       if (isDeepStrictEqual(current, next)) return [current];
       const changed = (["runtime", "title", "action", "message", "schedule", "script"] as const).some(
@@ -173,7 +165,6 @@ export function createCronStore(
           if (copy.forkedAt !== undefined) continue;
           const updated = {
             ...copy,
-            sharedOrigin: copy.sharedOrigin ?? {},
             title: next.title,
             action: next.action,
             message: next.message,

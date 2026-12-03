@@ -39,8 +39,8 @@ test("scheduled personal tasks use the actual destination when checking their au
   for (const [scope, ok] of [
     ["channel:C1", true],
     ["group:G1", true],
-    ["team:T1", true],
-    ["org:O1", true],
+    ["team:T1", false],
+    ["org:O1", false],
     ["personal:alex", false],
     ["persona:p1", false],
   ] as const)

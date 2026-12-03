@@ -1,6 +1,7 @@
-import type { Delivery, ScopeId } from "../types.ts";
+import { CRON_PRIVATE_DM_REFUSAL, isSharedCronHome, isSingleOwnerWebDm } from "../cron/delivery.ts";
+import type { Delivery, ScopeId, Session } from "../types.ts";
 import type { DeliveryStore } from "./delivery-store.ts";
-import type { SessionStore } from "../sessions/session-store.ts";
+import { cronIdOf, type SessionStore } from "../sessions/session-store.ts";
 import { hasRunningRun, type RunStore } from "../runs/run-store.ts";
 import { type Item, type NewItem } from "../sessions/items.ts";
 import { turnFailureItem } from "../core/turn-error.ts";
@@ -38,6 +39,16 @@ function classify(d: Delivery): Disposition {
 }
 
 const transcribed = (type: string): boolean => type === "web";
+
+function requiresPrivateWebDm(d: Delivery): boolean {
+  if (d.destination.type !== "web") return false;
+  const note = d.destination.webTranscript;
+  if (note?.kind === "slack_reply" || note?.kind === "turn_failure") return false;
+  const p = d.provenance;
+  if (!p || p.sourceSessionId === undefined) return false;
+  const isCron = p.trigger === "cron" || p.surface === "cron" || cronIdOf(p.sourceThreadRef) !== null;
+  return isCron && !isSharedCronHome(p.sourceScopeId);
+}
 
 function viaBody(d: Delivery, via: string): Record<string, unknown> {
   const sourceTitle = d.provenance?.sourceTitle?.trim();
@@ -107,8 +118,24 @@ export function withWebTranscriptDeliveries(
     return true;
   };
 
+  const privateWebCronRefused = async (
+    d: Delivery,
+    session: Pick<Session, "id" | "type" | "scopeId"> | null,
+  ): Promise<boolean> => {
+    if (!requiresPrivateWebDm(d) || !session) return false;
+    if (await isSingleOwnerWebDm(session, (id) => sessions.participantsOf(id))) return false;
+    await store.fail(d.id, CRON_PRIVATE_DM_REFUSAL, Date.now());
+    return true;
+  };
+
   const recordedForDelivery = async (d: Delivery): Promise<boolean> => {
     if (recorded.has(d.idempotencyKey)) return true;
+    const note = d.destination.webTranscript;
+    const session =
+      note?.kind === "slack_reply"
+        ? await sessions.get(note.sessionId)
+        : await sessions.getByThread(d.destination.target);
+    if (await privateWebCronRefused(d, session)) return false;
     if (overdue(d)) {
       console.error(
         `[delivery] web delivery ${d.idempotencyKey} was not recorded in ${d.destination.target} within ${WRITE_GIVEUP_MS}ms — delivering as a nudge only`,
@@ -116,11 +143,6 @@ export function withWebTranscriptDeliveries(
       remember(d.idempotencyKey);
       return true;
     }
-    const note = d.destination.webTranscript;
-    const session =
-      note?.kind === "slack_reply"
-        ? await sessions.get(note.sessionId)
-        : await sessions.getByThread(d.destination.target);
     if (!session) {
       console.error(
         `[delivery] web delivery ${d.idempotencyKey} targets ${d.destination.target}, which has no session — delivering as a nudge only`,
@@ -144,9 +166,17 @@ export function withWebTranscriptDeliveries(
           await store.ack(d.id, Date.now());
           continue;
         }
-        if (disposition === "deliver" || (await recordedForDelivery(d))) out.push(d);
+        if (disposition === "deliver") {
+          if (requiresPrivateWebDm(d)) {
+            const session = await sessions.getByThread(d.destination.target);
+            if (await privateWebCronRefused(d, session)) continue;
+          }
+          out.push(d);
+        } else if (await recordedForDelivery(d)) {
+          out.push(d);
+        }
       } catch (err) {
-        if (overdue(d)) {
+        if (overdue(d) && !requiresPrivateWebDm(d)) {
           reportFailure(
             "web delivery: transcript write gave up (delivering as a nudge only)",
             err,

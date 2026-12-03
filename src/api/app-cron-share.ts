@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { App, AppDeps, CronCopy, VisibleCron } from "./app-types.ts";
-import { cronRevision, isSharedCronCopy, reviewableCron, type CronReviewActor } from "../cron/review.ts";
+import { cronRevision, reviewableCron, type CronReviewActor } from "../cron/review.ts";
 import type { Cron, CronOrigin, CronSchedule } from "../triggers/types.ts";
 import { isSharedScope, parseScopeId, scopeId, type Destination, type ScopeId } from "../types.ts";
 import { principalDestination, withWebTranscriptText } from "../reach/reach.ts";
@@ -205,8 +205,7 @@ export function createCronShareMethods(
         ...(personaId ? { personaId } : {}),
         ...(project ? { project: { id: project.id, name: project.name } } : {}),
       };
-      if (cron.message === undefined || !personaId || (!isSharedCronCopy(cron) && scope?.kind !== "persona"))
-        return origin;
+      if (cron.message === undefined || !personaId || (!cron.sharedOrigin && scope?.kind !== "persona")) return origin;
       const held = await app.personas?.forTurn(personaId, cron.owner, cron.ownerScopeId);
       if (typeof held === "string")
         recordErrorInBinding(deps.errors, {
@@ -231,10 +230,32 @@ export function createCronShareMethods(
       if (source.script)
         throw new Error("a cron with a script can't be shared with a person: its script runs with the owner's access");
       const linkedTo = source.sharedFrom && !source.forkedAt ? source.sharedFrom : id;
-      const existing = await deps.crons.copyFor(linkedTo, recipient);
-      if (existing) return { copy: reviewableCron(existing), existed: true };
-      const ownerScopeId = scopeId("personal", recipient);
       const title = source.title ?? "Shared cron";
+      const ensureShareInvite = async (
+        copy: Cron,
+        originScopeId: ScopeId,
+      ): Promise<{ toSharer: string } | undefined> => {
+        if (copy.enabled || copy.forkedAt !== undefined || copy.archived) return undefined;
+        const idempotencyKey = `cron-shared:${copy.id}`;
+        if ((await deps.deliveries.existingKeys([idempotencyKey])).has(idempotencyKey)) return undefined;
+        const sharer = (await app.directoryMember(by))?.displayName ?? by;
+        const persona = await lendPersona(copy.sharedOrigin?.personaId, originScopeId, recipient, by, sharer);
+        const what = copy.action ?? copy.message ?? "";
+        const linked = `${persona?.toRecipient ? `${persona.toRecipient} ` : ""}It stays linked to ${sharer}'s cron until it is edited here; their edits update and pause it until you turn it back on.`;
+        const text = `${sharer} wants to share their cron "${copy.title ?? title}" with you. It would run as you, ${scheduleText(copy.schedule)}${runtimeSuffix(copy.runtime)}, posting here.\n> ${what}\nIt is in your crons, paused. ${linked} ${acceptance(copy)}`;
+        const inviteDestination =
+          copy.destination?.type === "web"
+            ? withWebTranscriptText(copy.destination)
+            : principalDestination(recipient, by);
+        await app.enqueueDelivery({ destination: inviteDestination, text, idempotencyKey });
+        return persona;
+      };
+      const existing = await deps.crons.copyFor(linkedTo, recipient);
+      if (existing) {
+        const persona = await ensureShareInvite(existing, existing.sharedOrigin?.ownerScopeId ?? source.ownerScopeId);
+        return { copy: reviewableCron(existing), existed: true, ...(persona ? { note: persona.toSharer } : {}) };
+      }
+      const ownerScopeId = scopeId("personal", recipient);
       const onChat = (await app.directoryMember(recipient)) !== null;
       const home = onChat ? null : await app.spawnSession(recipient, { scopeId: ownerScopeId, title });
       const destination: Destination = home
@@ -259,28 +280,8 @@ export function createCronShareMethods(
         },
         source,
       );
-      if (!created) return { copy: reviewableCron(copy), existed: true };
-      const sharer = (await app.directoryMember(by))?.displayName ?? by;
-      const persona = await lendPersona(
-        copy.sharedOrigin?.personaId,
-        sharedOrigin.ownerScopeId ?? source.ownerScopeId,
-        recipient,
-        by,
-        sharer,
-      );
-      const what = copy.action ?? copy.message ?? "";
-      const linked = `${persona?.toRecipient ? `${persona.toRecipient} ` : ""}It stays linked to ${sharer}'s cron until it is edited here; their edits update and pause it until you turn it back on.`;
-      const text = `${sharer} wants to share their cron "${copy.title ?? title}" with you. It would run as you, ${scheduleText(copy.schedule)}${runtimeSuffix(copy.runtime)}, posting here.\n> ${what}\nIt is in your crons, paused. ${linked} ${acceptance(copy)}`;
-      const inviteDestination =
-        copy.destination?.type === "web"
-          ? withWebTranscriptText(copy.destination)
-          : principalDestination(recipient, by);
-      await app.enqueueDelivery({
-        destination: inviteDestination,
-        text,
-        idempotencyKey: `cron-shared:${copy.id}`,
-      });
-      return { copy: reviewableCron(copy), existed: false, ...(persona ? { note: persona.toSharer } : {}) };
+      const persona = await ensureShareInvite(copy, sharedOrigin.ownerScopeId ?? source.ownerScopeId);
+      return { copy: reviewableCron(copy), existed: !created, ...(persona ? { note: persona.toSharer } : {}) };
     },
   };
 }
