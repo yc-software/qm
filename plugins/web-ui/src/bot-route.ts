@@ -17,7 +17,7 @@ interface BotRoute {
   reset(): void;
 }
 
-const botLabel = (name: string): string => (/\bbot$/i.test(name.trim()) ? name : `${name} Bot`);
+const botLabel = (name: string): string => (name.trim().toLowerCase().endsWith("bot") ? name : `${name} Bot`);
 
 const keepFocus = (e: Event): void => e.preventDefault();
 
