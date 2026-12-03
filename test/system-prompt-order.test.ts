@@ -495,6 +495,7 @@ test("a project session names its linked Slack home channel; unlinked projects g
     membership: async () => true,
     members: async () => [actor.id],
     version: async () => "1",
+    roster: async () => ({ members: [actor.id], version: "1" }),
     withVersion: async <T>(_ref: string, _version: string | undefined, fn: () => Promise<T>) => fn(),
     slackChannel: async (ref: string) =>
       ref === "web-project-linked" ? { channelId: "C-ENG", channelName } : undefined,

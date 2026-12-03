@@ -8,7 +8,8 @@ export function mentionToken(value: string, caret: number): { start: number; end
 }
 
 const OPENERS = "([{\"'";
-const WORD = /[\p{L}\p{N}_]/u;
+const words = new Intl.Segmenter(undefined, { granularity: "word" });
+const wordChar = (char: string) => char === "_" || [...words.segment(char)][0]?.isWordLike === true;
 
 export function mentions(text: string, labels: Iterable<string>): Array<{ at: number; label: string }> {
   const longestFirst = [...labels].sort((a, b) => b.length - a.length);
@@ -19,7 +20,7 @@ export function mentions(text: string, labels: Iterable<string>): Array<{ at: nu
     const label =
       !before.trim() || OPENERS.includes(before)
         ? longestFirst.find(
-            (candidate) => text.startsWith(candidate, at + 1) && !WORD.test(text[at + 1 + candidate.length] ?? ""),
+            (candidate) => text.startsWith(candidate, at + 1) && !wordChar(text[at + 1 + candidate.length] ?? ""),
           )
         : undefined;
     if (label) found.push({ at, label });

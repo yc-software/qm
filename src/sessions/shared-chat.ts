@@ -15,7 +15,6 @@ type Roster = { members: string[]; version: string };
 
 export type ManagedGroups = ManagedGroupDirectory & {
   rostersMany(groupIds: readonly string[]): Promise<Map<string, Roster>>;
-  roster(groupId: string): Promise<Roster | undefined>;
 };
 
 export function sharedChatScope(threadRef: string): ScopeId {
@@ -131,14 +130,16 @@ export function createSharedChats(deps: SharedChatDeps) {
     if (!ids.size) return;
     const owner = parseScopeId(chat.scopeId).ref;
     const files = await deps.files.resolveByIds([...ids].map((id) => ({ id, ownerScopeId: chat.scopeId })));
-    for (const file of files)
-      await deps.acl.grant(tenant, {
+    await deps.acl.grant(
+      tenant,
+      files.map((file) => ({
         ownerScopeId: file.ownerScopeId,
         ref: file.id,
         granteeScopeId: sharedChatScope(chat.threadRef),
-        permission: "read",
+        permission: "read" as const,
         grantedBy: owner,
-      });
+      })),
+    );
   }
 
   async function held(tree: readonly Session[], admittedRunId?: string): Promise<"work" | "approval" | undefined> {

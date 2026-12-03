@@ -68,13 +68,13 @@ export function createManagedRoster(
   const managedRosterIsCurrent = async (): Promise<boolean> => {
     if (!managedGroupRef) return true;
     const expected = new Set(input.sessionParticipantIds ?? []);
-    const [current, version] = await Promise.all([
-      deps.managedGroups!.members(managedGroupRef).catch(swallowAs("managed group roster: members", undefined)),
-      deps.managedGroups!.version(managedGroupRef).catch(swallowAs("managed group roster: version", undefined)),
-    ]);
+    const roster = await deps
+      .managedGroups!.roster(managedGroupRef)
+      .catch(swallowAs("managed group roster", undefined));
+    const current = roster?.members;
     return (
+      roster?.version === input.scopeVersion &&
       !!current &&
-      version === input.scopeVersion &&
       rosterAdmits(current, actor.id, toScopeId("group", managedGroupRef)) &&
       current.length === expected.size &&
       current.every((id) => expected.has(id))
@@ -127,11 +127,9 @@ export async function sharedChatInput(
 ): Promise<OrchestratorInput> {
   if (input.conversation.kind !== "dm" || !session || sharedChatState(session) !== "open") return input;
   const ref = session.threadRef;
-  const [members, scopeVersion] = await Promise.all([
-    deps.managedGroups?.members(ref),
-    deps.managedGroups?.version(ref),
-  ]);
-  if (!members || !scopeVersion) return input;
+  const roster = await deps.managedGroups?.roster(ref);
+  if (!roster) return input;
+  const { members, version: scopeVersion } = roster;
   const audience = await rosterAudience(deps, members, input.actor);
   const rehomed = {
     conversation: { kind: "group" as const, channelRef: ref, threadRef: ref, audience, publishMembers: audience },

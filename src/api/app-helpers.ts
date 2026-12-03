@@ -306,7 +306,9 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       return (scopeVersion) => scopeVersion === current;
     }
     const isPublic =
-      kind === "channel" && (await deps.directory.channelPrivacy?.(ref).catch(() => undefined)) === false;
+      kind === "channel" &&
+      (await deps.directory.channelPrivacy?.(ref).catch(swallowAs("run visibility: channel privacy", undefined))) ===
+        false;
     const active = deps.identity.isInternal(deps.identity.classify(viewer));
     const readable = isPublic && active && (await principalCanReadScope(viewer, scope));
     return () => readable;
