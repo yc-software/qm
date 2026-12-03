@@ -48,12 +48,13 @@ let calls: Call[] = [];
 let disabled = false;
 let accessError = false;
 let access = defaultAccess();
+let personaGate: Promise<unknown> = Promise.resolve();
 
 const json = (body: unknown, status = 200) => Promise.resolve(Response.json(body, { status }));
 
 const { vite, dom, close } = await browserEnv({
   dom: { url: "http://localhost/bots" },
-  fetch: (input, init) => {
+  fetch: async (input, init) => {
     const path = String(input);
     const method = init?.method ?? "GET";
     if (path.startsWith("/api/ui-state")) return json({});
@@ -89,6 +90,7 @@ const { vite, dom, close } = await browserEnv({
         ? json({ error: "invalid", message: "a persona must keep at least one owner" }, 400)
         : json({ access: [] });
     if (path.startsWith("/api/personas/")) {
+      await personaGate;
       const id = decodeURIComponent(path.split("/")[3]!);
       const found = personas.find((p) => p.id === id) ?? persona(id, "Ada (fork)", "owner");
       return json({
@@ -214,8 +216,9 @@ test("a working bot leads the list, and its page lists its chats and starts a ne
     const { main } = await mountPage();
     const first = main.querySelector<HTMLElement>(".bot-row")!;
     assert.deepEqual([first.querySelector(".bot-row-title")?.textContent, first.dataset.state], ["Cy", "working"]);
+    personaGate = new Promise((resolve) => setTimeout(resolve, 2_100));
     openBot(main, "Cy");
-    await settle();
+    await personaGate.then(settle);
     assert.deepEqual(
       [...main.querySelectorAll<HTMLElement>(".bot-chat-row")].map((row) => [
         row.querySelector(".list-row-title")?.textContent,
