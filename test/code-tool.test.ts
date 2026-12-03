@@ -136,6 +136,7 @@ test("repository instructions are attached once, root first, when work touches a
     await writeFile(join(m.dir, "pkg/AGENTS.md"), "late rules\n");
     assert.match(await read("pkg/missing.txt"), /no such file[^]*late rules/);
     context.length = 0;
+    m.ref.repoGuidesShown = undefined;
     assert.match(await read("pkg/x.txt"), /root rules/, "attached again once compaction drops them");
   } finally {
     await m.done();

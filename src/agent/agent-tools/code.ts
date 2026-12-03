@@ -122,7 +122,12 @@ export function codeTools(kit: ToolKit) {
     const [stdout, listed] = splitOnce(r.stdout, marker);
     attached.guides += guidesIn(listed, marker)
       .map(({ path, body }) => `\n\n[instructions from ${path}; follow them for work in this repository]\n${body}`)
-      .filter((guide) => !ref.contextHas?.(guide))
+      .filter((guide) => {
+        const shown = (ref.repoGuidesShown ??= new Set());
+        if (shown.has(guide) || ref.contextHas?.(guide)) return false;
+        shown.add(guide);
+        return true;
+      })
       .join("");
     return { stdout, stderr: r.stderr, code: r.timedOut ? 124 : r.code, timedOut: r.timedOut };
   }

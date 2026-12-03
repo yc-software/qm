@@ -620,6 +620,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         let wallClock!: TurnWallClockOutcome;
         const messagesBefore = entry.agentSession.messages.length;
         entry.ref.goalRecentWork = () => piGoalWork(entry.agentSession.messages.slice(-80));
+        entry.ref.repoGuidesShown = entry.ref.repoCheckpoints = undefined;
         entry.ref.contextHas = (needle) =>
           entry.agentSession.messages.some(
             (m) =>
