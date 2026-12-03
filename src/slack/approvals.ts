@@ -28,7 +28,6 @@ import {
   type ApprovalDecisionRecord,
   approvalDecision,
 } from "../surfaces/approval-cards.ts";
-import { stripAckPrefix } from "../core/orchestrator/turn-helpers.ts";
 import { parseBlockAction, parseInteractionBody } from "./payloads.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
 import type { TurnResult } from "../types.ts";
@@ -62,7 +61,6 @@ interface SlackApprovalContext {
   turn: Omit<CoreTurnBody, "approval">;
   allowedTs?: Set<string>;
   slackIdsByPrincipal?: ReadonlyMap<string, string>;
-  ackedFirstBlock?: string;
   recovered?: boolean;
 }
 
@@ -387,7 +385,7 @@ export function createApprovals(deps: {
         }
         if (ctx.threadOnly && ctx.replyThreadTs) threads.mark(ctx.channel, ctx.replyThreadTs, true);
         const cleanedContinuation = cleanAgentReplyForSlack(result.reply ?? "");
-        const replyBody = stripAckPrefix(cleanedContinuation.text, ctx.ackedFirstBlock);
+        const replyBody = cleanedContinuation.text;
         const { reactions } = cleanedContinuation;
         if (ctx.turn.surfaceTools && !replyBody && !result.attachments?.length && !reactions.length) {
           await updateCard(decisionCard());

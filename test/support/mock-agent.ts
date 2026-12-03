@@ -22,7 +22,6 @@ import {
 
 const READ_ONLY_BLOCKED_PREFIXES = [
   "!preamble",
-  "!speakpost ",
   "!run ",
   "!execute ",
   "!scratch ",
@@ -341,14 +340,6 @@ export function createMockAgent(): Agent {
         usedTool = true;
         turn.onTextBlockStart?.();
         reply = `${preamble}\n\nAll clear — nothing broke.`;
-      } else if (command0.startsWith("!speakpost ")) {
-        const msg = cmd.slice(cmd.indexOf("!speakpost ") + "!speakpost ".length);
-        if (turn.onDelta) for (const chunk of streamChunks("Answering directly.")) turn.onDelta(chunk);
-        await record({ kind: "ToolCall", tool: "slack", body: { action: "post", bytes: msg.length } });
-        const r = await turn.tools.post(msg);
-        await record({ kind: "ToolResult", tool: "post", body: { ok: r.ok } });
-        usedTool = true;
-        reply = r.ok ? "(posted)" : `[not sent] ${r.message ?? "failed"}`;
       } else if (command0 === "!finish-silent") {
         usedTool = true;
         silent = turn.replyOptional === true || turn.surfaceTools === true;

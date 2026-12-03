@@ -211,6 +211,7 @@ for (const surface of ["web", "slack"]) {
       const stablePrompt = prompt.split("\n\n<environment>")[0]!.trim();
       assert.equal(countOccurrences(stablePrompt, "## Rules for talking to users"), 1);
       assert.equal(stablePrompt.includes(userReplyRules(false)), mode !== "autonomous");
+      assert.equal(stablePrompt.includes(userReplyRules(true)), mode === "autonomous");
       assertNoTemplateTokens(prompt, `${surface} ${mode}`);
     });
   }
