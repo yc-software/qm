@@ -27,7 +27,7 @@ class CodeError extends Error {}
 const failed = (r: { stderr: string; code: number; timedOut?: boolean }) =>
   new CodeError(r.stderr.trim() || `exit ${r.code}${r.timedOut ? " (timed out)" : ""}`);
 
-type Attached = { guides: string };
+type Attached = { guides: string; ids: string[] };
 
 const sandboxParam = sandboxSelector("Sandbox; omit for the default.");
 const pathParam = Type.String({
@@ -129,19 +129,14 @@ export function codeTools(kit: ToolKit) {
       ? listed.split(`${marker}-guide\n`)[0]!.trim()
       : "no marker in output";
     if (stray) console.warn(`[code] repository instruction lookup in ${dir}: ${stray}`);
-    attached.guides += guidesIn(listed, marker)
-      .map(({ path, body }) => ({
-        header: `[instructions from ${path} (sha256 ${sha256(Buffer.from(body)).slice(0, 12)}); follow them for work in this repository]`,
-        body,
-      }))
-      .filter(({ header }) => {
-        const shown = (ref.repoGuidesShown ??= new Set());
-        if (shown.has(header) || ref.contextHas?.(header)) return false;
-        shown.add(header);
-        return true;
-      })
-      .map(({ header, body }) => `\n\n${header}\n${body}`)
-      .join("");
+    for (const { path, body } of guidesIn(listed, marker)) {
+      const id = `${path} sha256:${sha256(Buffer.from(body)).slice(0, 12)}`;
+      const shown = (ref.repoGuidesShown ??= new Set());
+      if (shown.has(id) || ref.guideInContext?.(id)) continue;
+      shown.add(id);
+      attached.ids.push(id);
+      attached.guides += `\n\n[instructions from ${path}; follow them for work in this repository]\n${body}`;
+    }
     return { stdout, stderr: r.stderr, code: r.timedOut ? 124 : r.code, timedOut: r.timedOut };
   }
 
@@ -205,14 +200,15 @@ export function codeTools(kit: ToolKit) {
     work: (attached: Attached) => Promise<{ result: string; body?: Record<string, unknown> }>,
   ) {
     await recordCall(callId, summary);
-    const attached: Attached = { guides: "" };
+    const attached: Attached = { guides: "", ids: [] };
+    const result = (s: string) => ({ ...text(`${s}${attached.guides}`), details: { guides: attached.ids } });
     try {
       const done = await work(attached);
-      return await recordResult(callId, { ...summary, ...done.body }, text(`${done.result}${attached.guides}`));
+      return await recordResult(callId, { ...summary, ...done.body }, result(done.result));
     } catch (e) {
       if (e instanceof CodeError || e instanceof CommandDenied || e instanceof MaskedExecutionError) {
         const msg = e instanceof CommandDenied ? `[denied by policy] ${e.message}` : `[code failed] ${e.message}`;
-        return recordResult(callId, { ...summary, error: e.message }, text(`${msg}${attached.guides}`), true);
+        return recordResult(callId, { ...summary, error: e.message }, result(msg), true);
       }
       throw e;
     }

@@ -36,13 +36,16 @@ async function machine() {
     } as unknown as ToolContext,
   };
   const tools = codeTools(createToolKit(ref));
+  const guides: string[] = [];
   const call = async (name: keyof typeof tools, params: Record<string, unknown>) => {
     const r = (await (tools[name].execute as unknown as (id: string, p: unknown) => Promise<unknown>)("c", params)) as {
       content: Array<{ text: string }>;
+      details: { guides: string[] };
     };
+    guides.push(...r.details.guides);
     return r.content[0]!.text;
   };
-  return { dir, call, scripts, ref, hooks, done: () => rm(dir, { recursive: true, force: true }) };
+  return { dir, call, guides, scripts, ref, hooks, done: () => rm(dir, { recursive: true, force: true }) };
 }
 
 test("read numbers lines and pages with offset", async () => {
@@ -128,22 +131,16 @@ test("repository instructions are attached once, root first, when work touches a
     await writeFile(join(m.dir, "AGENTS.md"), "root rules\n");
     await writeFile(join(m.dir, "pkg/CLAUDE.md"), "pkg rules\n");
     await writeFile(join(m.dir, "pkg/x.txt"), "x\n");
-    const context: string[] = [];
-    m.ref.contextHas = (needle) => context.some((t) => t.includes(needle));
-    const read = async (path: string) => {
-      const out = await m.call("read", { path });
-      context.push(out);
-      return out;
-    };
+    m.ref.guideInContext = (id) => m.guides.includes(id);
+    const read = (path: string) => m.call("read", { path });
     const first = await read("pkg/x.txt");
     assert.ok(first.indexOf("root rules") > 0 && first.indexOf("root rules") < first.indexOf("pkg rules"));
     assert.equal(await read("pkg/x.txt"), "1\tx", "instructions still in context are not attached again");
     await writeFile(join(m.dir, "pkg/AGENTS.md"), "late rules\n");
     assert.match(await read("pkg/missing.txt"), /no such file[^]*late rules/);
     m.ref.repoGuidesShown = undefined;
-    context.splice(0, context.length, first.slice(0, first.indexOf("root rules")));
-    assert.ok(!(await read("pkg/x.txt")).includes("root rules"), "a cut-short copy in context still counts");
-    context.length = 0;
+    assert.ok(!(await read("pkg/x.txt")).includes("root rules"), "attached in an earlier turn, still in context");
+    m.guides.length = 0;
     m.ref.repoGuidesShown = undefined;
     assert.match(await read("pkg/x.txt"), /root rules/, "attached again once compaction drops them");
   } finally {

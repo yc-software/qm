@@ -621,12 +621,11 @@ export function createAgent(opts?: AgentOptions): Agent {
         const messagesBefore = entry.agentSession.messages.length;
         entry.ref.goalRecentWork = () => piGoalWork(entry.agentSession.messages.slice(-80));
         entry.ref.repoGuidesShown = entry.ref.repoCheckpoints = undefined;
-        entry.ref.contextHas = (needle) =>
-          entry.agentSession.messages.some(
-            (m) =>
-              (m as { role?: string }).role === "toolResult" &&
-              textFromContent((m as { content?: unknown }).content).includes(needle),
-          );
+        entry.ref.guideInContext = (id) =>
+          entry.agentSession.messages.some((m) => {
+            const guides = (m as { details?: { guides?: unknown } }).details?.guides;
+            return Array.isArray(guides) && guides.includes(id);
+          });
         const freshAssistantStopReason = (): string | undefined => {
           const fresh = entry.agentSession.messages.slice(messagesBefore);
           const last = [...fresh].reverse().find((m) => (m as { role?: string }).role === "assistant") as
