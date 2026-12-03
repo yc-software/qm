@@ -844,8 +844,8 @@ button.bot-head-description:focus-visible svg {
 }
 .bot-new-jobpick {
   display: grid;
-  grid-template-columns: 18px minmax(0, 1fr) auto;
-  align-items: center;
+  grid-template-columns: 18px minmax(0, max-content) 1fr;
+  align-items: baseline;
   gap: 10px;
   margin: 0 -8px;
   padding: 6px 8px;
@@ -863,6 +863,7 @@ button.bot-head-description:focus-visible svg {
   background: color-mix(in srgb, var(--foreground) 5%, transparent);
 }
 .bot-new-jobpick-mark {
+  align-self: center;
   display: inline-flex;
   align-items: center;
   justify-content: center;
