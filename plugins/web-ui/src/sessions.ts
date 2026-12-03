@@ -129,6 +129,9 @@ import { liveTurnOf } from "./working-dot";
 import { fireAndForgetMark } from "./fire-and-forget";
 import { reportSessionSwitch } from "./browser-errors.ts";
 import { emptySelection, pruneSelection, selectionClick, type SessionSelection } from "./session-select";
+import { beginBotDrag, botDropHandlers, endBotDrag } from "./bot-drop";
+import { wearPersona } from "./bot-chat";
+import { redrawBots } from "./bot-watch";
 
 export const sessionsState = {
   list: [] as CoreSession[],
@@ -504,10 +507,18 @@ function recentItem(item: RecentItem, shownThreads: ReadonlySet<string>): Templa
   const childrenId = `recent-${item.scopeId.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
   const menuKey = projectMenuKey(item.scopeId);
   const menuOpen = sessionsState.openMenuId === menuKey;
+  const drop = botDropHandlers(
+    personaId ? { personaId } : { personaId: null, scopeId: item.scopeId },
+    moveSessionsToBot,
+  );
   return html`
     <section
       class="recent-project ${item.sessions.some(isActiveRow) ? "active" : ""}"
       aria-label=${`${name} ${personaId ? "bot" : "project"}`}
+      @dragenter=${drop.dragenter}
+      @dragover=${drop.dragover}
+      @dragleave=${drop.dragleave}
+      @drop=${drop.drop}
     >
       ${
         sessionsState.renamingId === menuKey
@@ -1334,9 +1345,12 @@ export function onSessionDragStart(e: DragEvent, s: CoreSession): void {
   draggingChildId = s.parentSessionId ? s.id : null;
   appState.listEl?.classList.toggle("detach-drop-target", Boolean(draggingChildId));
   if (!draggingChildId) beginSessionDrag(s);
+  const several = selection.ids.has(s.id) && selection.ids.size > 1;
+  beginBotDrag(several ? sessionsState.list.filter((row) => selection.ids.has(row.id)) : [s]);
 }
 
 export function endSessionDrag(): void {
+  endBotDrag();
   draggingChildId = null;
   appState.listEl?.classList.remove("detach-drop-target");
   appState.listEl?.querySelector(".detach-drop-zone")?.classList.remove("over");
@@ -1353,6 +1367,41 @@ async function promoteSession(id: string): Promise<void> {
     canvasToast(errMessage(error));
     renderList();
   }
+}
+
+export async function moveSessionsToBot(sessions: readonly CoreSession[], personaId: string | null): Promise<void> {
+  endSessionDrag();
+  const generation = sessionPatchGeneration;
+  const ids = new Set(sessions.map((s) => s.id));
+  sessionsState.list = sessionsState.list.map((s) => (ids.has(s.id) ? { ...s, personaId: personaId ?? undefined } : s));
+  redrawSessionBots();
+  const moves = sessions.map((s) =>
+    queueSessionWrite(
+      s.id,
+      () => wearPersona(s, personaId),
+      (persona) => {
+        if (persona?.sessionModelId) refreshOpenRuntime(s);
+      },
+    ),
+  );
+  const failed = (await Promise.allSettled(moves)).find((result) => result.status === "rejected");
+  if (!failed) return;
+  if (sessionPatchGeneration === generation) await refreshSessions({ silent: true, patchEpoch: sessionPatchEpoch });
+  redrawSessionBots();
+  const what = personaId ? `Couldn't move to ${personaName(personaId)}` : "Couldn't take that out of its bot";
+  canvasToast(`${what}: ${errMessage(failed.reason)}`);
+}
+
+function redrawSessionBots(): void {
+  renderList();
+  for (const conversation of allConversations()) conversation.redraw();
+  if (splitState.active) drawCanvas();
+  redrawBots();
+}
+
+function refreshOpenRuntime(s: CoreSession): void {
+  const open = allConversations().find((conversation) => conversation.state.threadRef === s.threadRef);
+  if (open?.state.agent) void open.composer.refreshRuntimeSelection(open.state.scopeId, open.state.agent);
 }
 
 function detachDropZone(): TemplateResult {
@@ -1866,6 +1915,10 @@ async function persistSessionPatch(id: string, patch: SessionPatch): Promise<voi
 }
 
 function queueSessionPatch(id: string, patch: SessionPatch): Promise<CoreSession> {
+  return queueSessionWrite(id, async () => (await updateSession(id, patch)).session, applyResolvedSession);
+}
+
+function queueSessionWrite<T>(id: string, write: () => Promise<T>, settled: (result: T) => void): Promise<T> {
   sessionPatchEpoch++;
   const version = (sessionPatchVersions.get(id) ?? 0) + 1;
   const generation = sessionPatchGeneration;
@@ -1874,10 +1927,9 @@ function queueSessionPatch(id: string, patch: SessionPatch): Promise<CoreSession
   const request = prior
     .catch(() => undefined)
     .then(async () => {
-      const { session } = await updateSession(id, patch);
-      if (sessionPatchGeneration === generation && sessionPatchVersions.get(id) === version)
-        applyResolvedSession(session);
-      return session;
+      const result = await write();
+      if (sessionPatchGeneration === generation && sessionPatchVersions.get(id) === version) settled(result);
+      return result;
     });
   sessionPatchTails.set(
     id,

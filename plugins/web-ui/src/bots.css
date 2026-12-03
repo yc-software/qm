@@ -206,6 +206,15 @@
 .bot-row:focus-within {
   background: color-mix(in srgb, var(--foreground) 2.5%, var(--background));
 }
+.bot-row.session-drop-over {
+  background: color-mix(in srgb, var(--foreground) 6%, var(--background));
+}
+.bot-detail.session-drop-over {
+  --session-drop-tint: color-mix(in srgb, var(--foreground) 4%, transparent);
+  border-radius: var(--radius-lg);
+  background: var(--session-drop-tint);
+  box-shadow: 0 0 0 12px var(--session-drop-tint);
+}
 .bot-row[data-state="working"]::after {
   content: "";
   position: absolute;

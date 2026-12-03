@@ -58,6 +58,12 @@ export function watchBots(
   }, 1000);
 }
 
+export function redrawBots(): void {
+  if (!presence) return;
+  presence.last = presence.key();
+  presence.redraw();
+}
+
 export function stopWatchingBots(): void {
   presence = null;
 }

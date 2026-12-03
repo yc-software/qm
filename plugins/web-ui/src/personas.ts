@@ -9,7 +9,8 @@ import { listBackLink, listPageTpl } from "./list-page";
 import { appState } from "./shell-state";
 import { watchBots } from "./bot-watch";
 import { openPersonaChat } from "./bot-chat";
-import { renderList, sessionsState, sessionTitle, startNewChat } from "./sessions";
+import { moveSessionsToBot, renderList, sessionsState, sessionTitle, startNewChat } from "./sessions";
+import { botDropHandlers } from "./bot-drop";
 import { newChatDraftKey, saveDraft } from "./drafts";
 import { deepLinkPath, parseDeepLink, UI_BASE } from "./deep-link";
 import { renderSidebarTop, switchView } from "./shell";
@@ -326,8 +327,17 @@ function noteTpl(note: NonNullable<BotStatus["note"]>): TemplateResult {
 }
 
 function botRow(persona: PersonaView, status: BotStatus): TemplateResult {
+  const drop = botDropHandlers({ personaId: persona.id }, moveSessionsToBot);
   return html`
-    <article class="bot-row" data-state=${status.state} style=${botTintStyle(persona)}>
+    <article
+      class="bot-row"
+      data-state=${status.state}
+      style=${botTintStyle(persona)}
+      @dragenter=${drop.dragenter}
+      @dragover=${drop.dragover}
+      @dragleave=${drop.dragleave}
+      @drop=${drop.drop}
+    >
       <button
         class="bot-row-open"
         type="button"

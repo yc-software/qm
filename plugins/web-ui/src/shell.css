@@ -507,6 +507,11 @@ a.chat-row-open {
   min-width: 0;
   margin: 3px 0 5px 4px;
 }
+.session-drop-over {
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--foreground) 6%, transparent);
+  transition: background-color 0.12s ease;
+}
 .recent-project-head {
   display: flex;
   align-items: center;
@@ -8859,6 +8864,9 @@ h3.ambient-field-label {
   background: var(--foreground);
   color: var(--background);
   font-size: var(--font-12-5);
+}
+.split-toast-layer.floating .split-toast {
+  position: fixed;
 }
 
 [data-density="compact"] .chat-scroll {
