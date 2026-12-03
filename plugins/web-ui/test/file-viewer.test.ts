@@ -46,3 +46,21 @@ test("file preview escapes CSV cells, preserves truncation warnings, copies raw 
     await close();
   }
 });
+
+test("HTML files render in a sandboxed frame instead of showing their source", async () => {
+  const { dom, vite, close } = await createInboxFixture();
+  try {
+    globalThis.fetch = async () => assert.fail("the frame loads the file itself");
+    dom.window.HTMLDialogElement.prototype.showModal = function () {
+      this.open = true;
+    };
+    const { openFileViewer } = await vite.ssrLoadModule("/src/file-viewer.ts");
+    openFileViewer("report.html", "/api/files/report/content", "html", "text/html");
+    const frame = document.querySelector<HTMLIFrameElement>("dialog iframe.file-viewer-frame")!;
+    assert.equal(frame.getAttribute("src"), "/api/files/report/content");
+    assert.doesNotMatch(frame.getAttribute("sandbox")!, /allow-same-origin/);
+    assert.equal(document.querySelector(".cm-editor"), null);
+  } finally {
+    await close();
+  }
+});
