@@ -44,7 +44,7 @@ export function stripAckPrefix(text: string, ack: string | undefined): string {
   return lead.slice(ack.length).trimStart();
 }
 
-const CONNECTOR_SKILLS: Readonly<Record<string, { provider: string; appConnection?: true }>> = {
+const GATED_SKILLS: Readonly<Record<string, { provider: string; appConnection?: true } | "review-gate">> = {
   dropbox: { provider: "dropbox", appConnection: true },
   "email-draft-in-voice": { provider: "google" },
   "email-voice-profile": { provider: "google" },
@@ -52,19 +52,22 @@ const CONNECTOR_SKILLS: Readonly<Record<string, { provider: string; appConnectio
   "google-workspace": { provider: "google", appConnection: true },
   linear: { provider: "linear", appConnection: true },
   "morning-digest": { provider: "x" },
+  "auto-pilot": "review-gate",
   "slack-drafts": { provider: "slack" },
   x: { provider: "x" },
   zoom: { provider: "zoom", appConnection: true },
 };
 
-export function filterConnectorSkills(
+export function filterAvailableSkills(
   resolved: SkillResolution[],
   availableProviders: readonly string[],
   appConnections: boolean,
+  reviewGate: boolean,
 ): SkillResolution[] {
   const available = new Set(availableProviders);
   return resolved.filter((entry) => {
-    const skill = CONNECTOR_SKILLS[entry.skill?.manifest.name ?? ""];
+    const skill = GATED_SKILLS[entry.skill?.manifest.name ?? ""];
+    if (skill === "review-gate") return reviewGate;
     return !skill || available.has(skill.provider) || (appConnections && skill.appConnection === true);
   });
 }
