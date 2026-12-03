@@ -1,4 +1,4 @@
-import type { McpToolDescriptor } from "../mcp/mcp-tool-service.ts";
+import { toolSummary, type McpToolDescriptor } from "../mcp/mcp-tool-service.ts";
 
 const SEARCH_LIMIT = 5;
 
@@ -23,20 +23,10 @@ export function deferredMcpTools(
   return visibleMcpTools(tools, readOnly).filter((tool) => !tool.catalog);
 }
 
-const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
-
-function firstSentence(line: string): string {
-  return [...sentences.segment(line)][0]?.segment.trim() ?? "";
-}
-
-function summary(description: string): string {
-  return firstSentence(description.trim().split("\n")[0]!.trim());
-}
-
 export function searchMcpTools(tools: readonly McpToolDescriptor[], query: string): string {
   const wanted = query.trim().toLowerCase();
   if (!wanted || wanted === "*")
-    return tools.map((tool) => `- ${tool.serverId} ${tool.remoteName}: ${summary(tool.description)}`).join("\n");
+    return tools.map((tool) => `- ${tool.serverId} ${tool.remoteName}: ${summary(tool)}`).join("\n");
   const words = wanted.split(/\s+/);
   const ranked = tools
     .map((tool, index) => {
@@ -67,6 +57,10 @@ const LINE_DESCRIPTION_CHARS = 120;
 const CHARS_PER_TOKEN = 4;
 const CONNECTORS_TOKENS = 2_000;
 
+function summary(tool: McpToolDescriptor): string {
+  return toolSummary(tool.description, LINE_DESCRIPTION_CHARS, `tool_search with query "${tool.remoteName}"`);
+}
+
 function firstLine(text: string): string {
   const line = text.trim().split("\n", 1)[0]!.trim();
   return line.length > LINE_DESCRIPTION_CHARS ? `${line.slice(0, LINE_DESCRIPTION_CHARS - 3)}...` : line;
@@ -96,7 +90,7 @@ export function connectorToolsNote(tools: readonly McpToolDescriptor[]): string 
     .map((group) => {
       const listings = group
         .map((tool) => {
-          const description = firstLine(tool.description);
+          const description = summary(tool);
           return { name: tool.remoteName, line: `  - ${tool.remoteName}${description ? ` // ${description}` : ""}` };
         })
         .sort((a, b) => byText(a.name, b.name));

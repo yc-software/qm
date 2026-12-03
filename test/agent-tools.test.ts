@@ -5038,8 +5038,8 @@ test("tool_search ranks name matches first, lists every tool for an empty query 
     assert.equal(
       textOut(await call(search, { query })),
       [
-        "- shop find_stores: Find nearby stores.",
-        "- shop add_to_cart: Add items to the cart.",
+        "- shop find_stores: Find nearby stores. Returns store ids.",
+        "- shop add_to_cart: Add items to the cart. More detail.",
         "- shop get_cart: Show the cart contents.",
       ].join("\n"),
     );
@@ -5254,12 +5254,12 @@ test("connector note lists servers by name with their own description and each t
       "## Connectors",
       "Run these with mcp_call, passing the server id in brackets and the tool name; tool_search shows a tool's parameters. This list is complete.",
       "- CRM [crm] (2 tools) // Search and update customer records.",
-      "  - query // Run a query.",
-      `  - update // ${"x".repeat(117)}...`,
+      "  - query // Run a query. More detail.",
+      `  - update // ${"x".repeat(119)}… [description truncated; tool_search with query "update" shows it in full]`,
       "- Mail [mail] (1 tool)",
       "  - sign_in // Connect your own Mail account and load its tools.",
       "- Shop [shop] (3 tools)",
-      "  - add_to_cart // Add items to the cart.",
+      "  - add_to_cart // Add items to the cart. More detail.",
       "  - find_stores // Find nearby stores. Returns store ids.",
       "  - get_cart // Show the cart contents.",
     ].join("\n"),

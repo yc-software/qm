@@ -319,7 +319,7 @@ test("a catalog server is one tool that searches, describes, and invokes as the 
       { name: "find-record", description: "Find a record by name", inputSchema: { type: "object" } },
       {
         name: "send-message",
-        description: "Send a message to a contact\nLong detail",
+        description: `Send a message to a contact\n${"Long detail. ".repeat(50)}Read replies with \`thread\`.`,
         inputSchema: { type: "object", properties: { to: { type: "string" } } },
         annotations: { destructiveHint: true },
       },
@@ -343,9 +343,9 @@ test("a catalog server is one tool that searches, describes, and invokes as the 
       undefined,
       personalScope("alice@example.com"),
     ),
-    "- send-message (needs approval): Send a message to a contact",
+    `- send-message (needs approval): Send a message to a contact ${"Long detail. ".repeat(50).slice(0, 483).trimEnd()}… [description truncated; describe with tool "send-message" shows it in full]`,
   );
-  assert.match(
+  const described = JSON.parse(
     await service.call(
       "records",
       { operation: "describe", tool: "send-message" },
@@ -353,8 +353,9 @@ test("a catalog server is one tool that searches, describes, and invokes as the 
       undefined,
       personalScope("alice@example.com"),
     ),
-    /"needsApproval":true/,
-  );
+  ) as { description: string; needsApproval: boolean };
+  assert.equal(described.needsApproval, true);
+  assert.ok(described.description.endsWith("Read replies with `thread`."));
   const ask = (args: Record<string, unknown>) =>
     service.needsApproval("records", args, "alice@example.com", personalScope("alice@example.com"));
   assert.equal(await ask({ operation: "invoke", tool: "send-message" }), true);
