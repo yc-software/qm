@@ -227,7 +227,10 @@ function groupHitsBySession(hits: ChatSearchHit[]): ChatSearchHit[] {
   }
   const live = order.filter((id) => !bySession.get(id)![0]!.archived);
   const archived = order.filter((id) => bySession.get(id)![0]!.archived);
-  return [...live, ...archived].flatMap((id) => bySession.get(id)!);
+  return [...live, ...archived].flatMap((id) => {
+    const list = bySession.get(id)!;
+    return list.length > 1 ? list.filter((hit) => hit.entryType !== "title") : list;
+  });
 }
 
 function onPaletteKeydown(e: KeyboardEvent): void {
