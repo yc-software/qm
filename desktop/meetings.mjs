@@ -460,7 +460,9 @@ async function calendarEvent() {
     found?.title ? { title: found.title, id: found.id ?? undefined } : undefined,
   );
   const late = new Promise((resolve) => setTimeout(resolve, calendarTitleWaitMs));
-  return Promise.race([answer, late]).catch(() => undefined);
+  return Promise.race([answer, late]).catch((error) => {
+    console.error("QM could not look up the calendar event under way", error);
+  });
 }
 
 function offer(next) {
