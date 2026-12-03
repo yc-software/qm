@@ -1267,6 +1267,10 @@ textarea.bot-inline-instructions:focus {
   outline: 2px solid color-mix(in srgb, var(--foreground) 35%, transparent);
   outline-offset: 1px;
 }
+.route-bot .bot-avatar {
+  width: 100%;
+  height: 100%;
+}
 .route-bot .bot-avatar-tile {
   transition:
     transform 0.2s ease,
@@ -1278,30 +1282,28 @@ textarea.bot-inline-instructions:focus {
 }
 .route-bot-x {
   position: absolute;
-  top: 1px;
-  right: 1px;
-  width: 14px;
-  height: 14px;
+  top: -5px;
+  right: -5px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   background: var(--foreground);
   color: var(--background);
-  opacity: 0;
-  transform: scale(0.5);
+  box-shadow: 0 0 0 2px var(--background);
   transition:
     opacity 0.12s ease,
     transform 0.12s ease;
 }
 .route-bot:is(:hover, :focus-visible) .route-bot-x {
-  opacity: 1;
-  transform: none;
+  transform: scale(1.12);
 }
 .route-note {
   position: absolute;
   top: calc(100% + 4px);
-  left: var(--composer-pad-inline);
+  right: var(--composer-pad-end);
   display: flex;
   align-items: baseline;
   gap: 6px;

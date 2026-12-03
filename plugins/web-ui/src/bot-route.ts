@@ -6,8 +6,6 @@ import { reportHandledError } from "./browser-errors";
 import { api, setBotRouting } from "./core-bridge";
 import { icon } from "./icons";
 import { personaById } from "./personas";
-import { tip } from "./tooltip";
-import { brandName } from "./ui";
 
 const TYPING_PAUSE_MS = 400;
 
@@ -18,6 +16,8 @@ interface BotRoute {
   notice(): TemplateResult | typeof nothing;
   reset(): void;
 }
+
+const botLabel = (name: string): string => (/\bbot$/i.test(name.trim()) ? name : `${name} Bot`);
 
 const keepFocus = (e: Event): void => e.preventDefault();
 
@@ -85,21 +85,24 @@ export function createBotRoute(redraw: () => void): BotRoute {
     button() {
       const bot = target();
       if (!bot) return nothing;
-      const label = `Sending to ${bot.name}. Click to send to ${brandName()} instead`;
       return html`<button
         class="route-bot"
         type="button"
-        aria-label=${label}
-        ${tip(label)}
+        aria-label=${`Start a plain session instead of sending to ${botLabel(bot.name)}`}
         @mousedown=${keepFocus}
         @click=${decline}
       >
-        ${botAvatarTpl(bot, 24)}<span class="route-bot-x" aria-hidden="true">${icon(X, 10)}</span>
+        ${botAvatarTpl(bot, 34)}<span class="route-bot-x" aria-hidden="true">${icon(X, 10)}</span>
       </button>`;
     },
     notice() {
       if (switchedOff)
         return html`<div class="route-note">Bot suggestions are off. Turn them back on in Settings.</div>`;
+      const bot = target();
+      if (bot)
+        return html`<div class="route-note">
+          Sending direct to your ${botLabel(bot.name)}. Click X to start a plain session instead.
+        </div>`;
       if (declined === null) return nothing;
       return html`<div class="route-note">
         <span>Not sending to ${declined}.</span>
