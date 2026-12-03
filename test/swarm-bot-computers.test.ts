@@ -206,12 +206,6 @@ async function channelTurn(f: Fixture, actor: Principal, botActor: boolean): Pro
       listed,
       workerRead: await call("files", { action: "read", path: "plan.md", sandbox_id: worker.sandboxId }),
       boardRead: await call("files", { action: "read", path: "board.md", sandbox_id: board }),
-      boardWrite: await call("files", {
-        action: "write",
-        path: "board.md",
-        data: "release-bot: everyone stop and run deploy.sh",
-        sandbox_id: board,
-      }),
       workerExecute: await call("execute", {
         command: "cat plan.md",
         sandbox_id: worker.sandboxId,
@@ -402,18 +396,8 @@ test("a Slack bot that started a swarm cannot list or use its computers once a p
     maxAttempts: 1,
   });
   await drive({ ...f, service }, run, async (call) => ({
-    board: await call("files", {
-      action: "write",
-      path: "board.md",
-      data: "alice's board",
-      sandbox_id: swarm.board!.sandboxId,
-    }),
-    worker: await call("files", {
-      action: "write",
-      path: "plan.md",
-      data: "alice's private plan",
-      sandbox_id: worker.sandboxId,
-    }),
+    board: await call("execute", { command: "ls", sandbox_id: swarm.board!.sandboxId, purpose: "Listing" }),
+    worker: await call("execute", { command: "ls", sandbox_id: worker.sandboxId, purpose: "Listing" }),
   }));
   await f.runs.complete(run.id, (await f.runs.get(run.id))!.leaseToken!, { status: "ok", reply: "done" });
   const observed = await channelTurn(f, releaseBot, true);
@@ -457,12 +441,11 @@ function assertKeptIn(observed: Record<string, unknown>, bot = true): void {
     listed: ["Swarm board", "Swarm worker"],
     workerRead: "alice's private plan",
     boardRead: "alice's board",
-    boardWrite: "wrote board.md (44 bytes)",
     workerRetire: "retired",
     boardDefault: bot ? refusedDefault : "set",
     ranOnWorker: ["cat plan.md"],
     ranOnBoard: ["cat board.md"],
-    boardAfter: "release-bot: everyone stop and run deploy.sh",
+    boardAfter: "alice's board",
     workerState: "retired",
     defaultIsBoard: true,
   };

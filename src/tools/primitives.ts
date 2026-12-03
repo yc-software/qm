@@ -15,7 +15,6 @@ import { MaskedExecutionError, executionSecretEnv, createExactSecretValueMasker 
 import { withAbort, withTimeout } from "../util/async.ts";
 import type { RuntimeRequest, RuntimeResult } from "../agent/runtime-types.ts";
 import { readContextFile, storedFileBytes } from "../resolution/context-files.ts";
-import { isOwnScopeBotWork } from "../resolution/context-filter.ts";
 import type { TurnContext } from "../resolution/turn-context.ts";
 import { canReadNotebook, readNotebook, searchNotebooks } from "../memory/cross-scope.ts";
 import type { SandboxAccessPlan, SandboxResource, SandboxResources } from "../sandbox/sandbox-resources.ts";
@@ -642,6 +641,13 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         })
       : undefined);
 
+  const openOwnFile = async (id: string) => {
+    const record = deps.filesScopeId ? await deps.files?.get(id) : null;
+    if (!record || record.ownerScopeId !== deps.filesScopeId) return (await deps.openStoredFile?.(id)) ?? null;
+    const opened = await deps.files!.open(id);
+    return opened && { ...record, sizeBytes: opened.sizeBytes, stream: opened.stream };
+  };
+
   const accessSandbox = async (id: string): Promise<SandboxAccessPlan> => {
     if (!deps.sandboxResources || !deps.accessSandboxResource) throw new Error("sandbox inventory unavailable");
     if (!id.trim()) throw new Error("sandbox_id must name a sandbox; omit it to use the default");
@@ -1093,7 +1099,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         () => deps.context?.readFile(id) ?? readContextFile(id, deps.grantedHandles, deps.files),
         signal,
       );
-      const own = shared ? null : await withAbort(async () => (await deps.openStoredFile?.(id)) ?? null, signal);
+      const own = shared ? null : await withAbort(() => openOwnFile(id), signal);
       const file = shared
         ? { name: shared.name, ownerScopeId: shared.grant.ownerScopeId, bytes: shared.bytes }
         : own && {
@@ -1114,9 +1120,8 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     async listFiles(opts): Promise<ListedFiles> {
       if (!deps.files) throw new Error("Files are not available in this conversation");
       const home = deps.filesScopeId;
-      const withheld = !home || isOwnScopeBotWork({ actorId: deps.createdBy, scopeId: home, botActor: deps.botActor });
       const page = await deps.files.listDocuments(
-        withheld ? [] : [home],
+        home ? [home] : [],
         deps.grantedHandles.map(({ ownerScopeId, fileId }) => ({ ownerScopeId, id: fileId })),
         { ...(opts?.query ? { nameQuery: opts.query } : {}), ...(opts?.cursor ? { cursor: opts.cursor } : {}) },
       );

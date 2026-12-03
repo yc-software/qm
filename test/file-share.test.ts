@@ -7,6 +7,7 @@ import { fileArtifactId, type FileArtifactStore } from "../src/files/file-artifa
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
 import { entitledScopes as entitledScopesFor } from "../src/resolution/context-filter.ts";
 import { scopeId, type Principal } from "../src/types.ts";
+import { filesHomeScope } from "../src/auth/self-read-audience.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
 import { createAttachStaging } from "../src/core/orchestrator/attach-tool.ts";
 import { createMemoryBlobTransferStore, collectBlob } from "../src/persistence/blob-transfer.ts";
@@ -89,7 +90,7 @@ for (const carried of [false, true]) {
     const listed = new Map((await ctx.listFiles()).files.map((file) => [file.id, file.shared]));
     assert.deepEqual([listed.get(saved.id), listed.get(text.id), listed.get(image.id)], [false, true, true]);
     assert.equal((await ctx.listFiles({ query: "summary" })).files[0]?.id, saved.id);
-    assert.equal((await ctx.readFile(saved.id)).content, null, "an unshared record needs the turn's access check");
+    assert.deepEqual(await ctx.readFile(saved.id), { content: "# Summary", sourceScopeId: grantee });
     const transfer = createMemoryBlobTransferStore();
     const staging = createAttachStaging({
       sandbox: {} as Sandbox,
@@ -108,6 +109,50 @@ for (const carried of [false, true]) {
     assert.deepEqual(await collectBlob(sent!.stream), Buffer.from(JPEG));
   });
 }
+
+test("a cron fire reads back the checkpoint it saved; bot work in a person's scope saves nothing", async () => {
+  const { files, acl } = fixture();
+  const channel = scopeId("channel", "C1");
+  const fires = [
+    { audienceScopeId: owner, internalAudience: true },
+    { destination: { type: "slack", target: "C1", audienceScopeId: channel } },
+    { audienceScopeId: owner, internalAudience: true, botActor: true },
+  ];
+  const homes = [];
+  for (const fire of fires) {
+    const home = filesHomeScope({ actorId: "U1", scopeId: owner, exp: 0, ...fire }, "U1");
+    homes.push(home);
+    const ctx = createToolContext({
+      tenant,
+      sandbox: {} as Sandbox,
+      provision: async () => assert.fail("no computer"),
+      writableScopeId: owner,
+      readOnlyScopeIds: [],
+      commandPolicy: () => ({}) as never,
+      authorizeCommand: () => false,
+      grantedHandles: [],
+      files,
+      filesScopeId: home,
+      openStoredFile: async () => null,
+      deploy: {} as never,
+      acl,
+      createdBy: "U1",
+      ...(fire.botActor ? { botActor: true } : {}),
+    });
+    const save = ctx.saveFile({ name: "checkpoint.json", data: `{"home":"${home}"}` });
+    if (!home) {
+      await assert.rejects(save, /cannot save to Files/);
+      continue;
+    }
+    const { id } = await save;
+    assert.equal((await ctx.readFile(id)).content, `{"home":"${home}"}`);
+    assert.deepEqual(
+      (await ctx.listFiles()).files.map((file) => file.id),
+      [id],
+    );
+  }
+  assert.deepEqual(homes, [owner, channel, null]);
+});
 
 test("workspace paths cannot be granted even when a Files record has that path", async () => {
   const { files, acl } = fixture();
