@@ -52,20 +52,6 @@ function splitOnce(s: string, marker: string): [string, string] {
   return at < 0 ? [s, ""] : [s.slice(0, at), s.slice(at + marker.length + 1)];
 }
 
-function commonPrefix(a: Buffer, b: Buffer): number {
-  const n = Math.min(a.length, b.length);
-  let i = 0;
-  while (i < n && a[i] === b[i]) i++;
-  return i;
-}
-
-function commonSuffix(a: Buffer, b: Buffer, floor: number): number {
-  const n = Math.min(a.length, b.length) - floor;
-  let i = 0;
-  while (i < n && a[a.length - 1 - i] === b[b.length - 1 - i]) i++;
-  return i;
-}
-
 const sha256 = (data: Buffer): string => createHash("sha256").update(data).digest("hex");
 
 function numbered(lines: string[], first: number): string {
@@ -120,16 +106,11 @@ export function codeTools(kit: ToolKit) {
   }
 
   async function guidesFor(listed: string, sandboxId: string | undefined): Promise<string> {
-    const seen = (ref.repoGuidesShown ??= new Set());
-    const fresh = listed
-      .split("\n")
-      .filter((path) => path && !seen.has(`${sandboxId ?? ""}:${path}`))
-      .reverse();
+    const fresh = listed.split("\n").filter(Boolean).reverse();
     if (!fresh.length) return "";
     const marker = `--qm-guide-${randomBytes(8).toString("hex")}--`;
     const out = await shOk(fresh.map((path) => `echo ${shq(marker)}; cat ${shq(path)}`).join("\n"), sandboxId);
     const bodies = out.split(`${marker}\n`).slice(1);
-    for (const path of fresh) seen.add(`${sandboxId ?? ""}:${path}`);
     return fresh
       .map((path, i) => `\n\n[instructions from ${path}; follow them for work in this repository]\n${bodies[i] ?? ""}`)
       .filter((guide) => !ref.contextHas?.(guide))
@@ -168,17 +149,15 @@ export function codeTools(kit: ToolKit) {
     return `base64 -d < ${shq(`${tmp}.b64`)}`;
   }
 
-  async function splice(path: string, before: Buffer, after: Buffer, sandboxId: string | undefined) {
-    const head = commonPrefix(before, after);
-    const tail = commonSuffix(before, after, head);
+  async function replaceFile(path: string, before: Buffer, after: Buffer, sandboxId: string | undefined) {
     const tmp = tempPathBeside(path);
-    const middle = await stage(after.subarray(head, after.length - tail), tmp, sandboxId);
+    const content = await stage(after, tmp, sandboxId);
     const f = shq(path);
     const t = shq(tmp);
     await shOk(
       [
         `if [ "$(sha256sum < ${f} | cut -c1-64)" != ${shq(sha256(before))} ]; then rm -f ${shq(`${tmp}.b64`)}; echo ${shq(`${path} changed on the computer after it was read; read it again and redo the edit`)} >&2; exit 4; fi`,
-        `{ head -c ${head} ${f} && ${middle} && tail -c +${before.length - tail + 1} ${f}; } > ${t} && cat ${t} > ${f}; rc=$?; rm -f ${t} ${shq(`${tmp}.b64`)}; exit $rc`,
+        `${content} > ${t} && cat ${t} > ${f}; rc=$?; rm -f ${t} ${shq(`${tmp}.b64`)}; exit $rc`,
       ].join("\n"),
       sandboxId,
     );
@@ -292,7 +271,7 @@ export function codeTools(kit: ToolKit) {
             .catch((e: unknown) => Promise.reject(new CodeError(errMessage(e))));
           if (!after) throw new CodeError(`nothing changed in ${params.path}`);
           const saved = await checkpoint(params.path, params.sandbox_id);
-          await splice(params.path, before, after, params.sandbox_id);
+          await replaceFile(params.path, before, after, params.sandbox_id);
           const diff = (done.details as { diff?: string } | undefined)?.diff ?? "";
           return {
             body: { bytes: after.length },

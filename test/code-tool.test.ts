@@ -123,19 +123,20 @@ test("repository instructions are attached once, root first, when work touches a
     await writeFile(join(m.dir, "AGENTS.md"), "root rules\n");
     await writeFile(join(m.dir, "pkg/CLAUDE.md"), "pkg rules\n");
     await writeFile(join(m.dir, "pkg/x.txt"), "x\n");
-    const first = await m.call("read", { path: "pkg/x.txt" });
+    const context: string[] = [];
+    m.ref.contextHas = (needle) => context.some((t) => t.includes(needle));
+    const read = async (path: string) => {
+      const out = await m.call("read", { path });
+      context.push(out);
+      return out;
+    };
+    const first = await read("pkg/x.txt");
     assert.ok(first.indexOf("root rules") > 0 && first.indexOf("root rules") < first.indexOf("pkg rules"));
-    const again = await m.call("read", { path: "pkg/x.txt" });
-    assert.equal(again, "1\tx");
+    assert.equal(await read("pkg/x.txt"), "1\tx", "instructions still in context are not attached again");
     await writeFile(join(m.dir, "pkg/AGENTS.md"), "late rules\n");
-    assert.match(await m.call("read", { path: "pkg/missing.txt" }), /no such file[^]*late rules/);
-    m.ref.repoGuidesShown = undefined;
-    m.ref.contextHas = (text) => text.includes("root rules");
-    const nextTurn = await m.call("read", { path: "pkg/x.txt" });
-    assert.ok(
-      !nextTurn.includes("root rules") && nextTurn.includes("late rules"),
-      "a guide still in context is not attached again",
-    );
+    assert.match(await read("pkg/missing.txt"), /no such file[^]*late rules/);
+    context.length = 0;
+    assert.match(await read("pkg/x.txt"), /root rules/, "attached again once compaction drops them");
   } finally {
     await m.done();
   }
