@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import type { App } from "../src/api/app-types.ts";
 import type { ServerDeps } from "../src/api/deps.ts";
+import { calendarEventAt } from "../src/api/meeting-calendar.ts";
 import { createServer } from "../src/api/server.ts";
 import type { NewItem } from "../src/sessions/items.ts";
 import { personalScope, type TurnRequest } from "../src/types.ts";
@@ -20,11 +21,46 @@ const runs = new Map<
 >();
 const pins: { id: string; text: string; addedBy: string }[] = [];
 const updates: [string, string, unknown][] = [];
+const titles: (string | undefined)[] = [];
+const participants: [string, string][] = [];
+let googleToken: string | null = "google-token";
 let pending = false;
 
+const at = (h: number, m: number) => new Date(Date.UTC(2026, 10, 23, h, m)).toISOString();
+const calendarItems = [
+  { summary: "Offsite", start: { date: "2026-11-23" }, end: { date: "2026-11-24" } },
+  { summary: "Heads down", start: { dateTime: at(17, 30) }, end: { dateTime: at(19, 0) } },
+  {
+    summary: "Weekly sync",
+    description: "Agenda: churn",
+    start: { dateTime: at(18, 0) },
+    end: { dateTime: at(18, 30) },
+    attendees: [
+      { email: "Alice@example.com", self: true, responseStatus: "accepted" },
+      { email: "dana@example.com", displayName: "Dana Kowalczyk", responseStatus: "accepted" },
+      { email: "bot@example.com" },
+      { email: "pat@outside.com", displayName: "Pat" },
+      { email: "room@resource.calendar.google.com", resource: true },
+    ],
+  },
+  {
+    summary: "Skipped",
+    start: { dateTime: at(18, 0) },
+    end: { dateTime: at(19, 0) },
+    attendees: [{ email: "alice@example.com", self: true, responseStatus: "declined" }, { email: "x@example.com" }],
+  },
+];
+
 const app = {
+  directoryMember: async (email: string) =>
+    ({
+      "dana@example.com": { principalId: "dana", displayName: "Dana K." },
+      "bot@example.com": { principalId: "bot", displayName: "Bot", isBot: true },
+      "alice@example.com": { principalId: "alice", displayName: "Alice" },
+    })[email] ?? null,
   spawnSession: async (_user: string, opts: { meeting?: { threadRef: string; id: string }; title?: string }) => {
     assert.deepEqual(opts.meeting, { threadRef: thread, id });
+    titles.push(opts.title);
     return { session: { id: "meeting-session", title: opts.title } };
   },
   updateSession: async (sessionId: string, actor: { actorId: string }, patch: unknown) => {
@@ -52,8 +88,17 @@ const deps = {
   admin: { adminStatusOf: async () => ({ isAdmin: true }) },
   openaiApiKey: "meeting-test-key",
   featureFlags: { enabled: async (name: string, scope: string) => flagged.has(`${name}:${scope}`) },
+  keychain: {
+    connectorAccessToken: async (host: string, owner: string, kind?: string) =>
+      host === "www.googleapis.com" && owner === "alice" && kind === "personal" ? googleToken : null,
+  },
   sessions: {
     getByThread: async (ref: string) => (ref === thread ? { id: "meeting-session", meetingId: id } : null),
+    getForParticipant: async (sessionId: string, who: string) =>
+      sessionId === "meeting-session" && participants.some(([, p]) => p === who)
+        ? { id: sessionId, meetingId: id, threadRef: thread }
+        : null,
+    addParticipant: async (sessionId: string, who: string) => void participants.push([sessionId, who]),
     getItems: async (_session: string, opts?: { sinceSeq?: number }) =>
       appended.map((item, seq) => ({ ...item, seq, createdAt: 0 })).slice(opts?.sinceSeq ?? 0),
     appendDelivery: async (_writer: unknown, item: NewItem) => {
@@ -101,6 +146,8 @@ test("a meeting opens with a brief, stores speech once as overheard lines, check
   const realFetch = globalThis.fetch;
   const spoken = ["Dana said revenue tripled.", ""];
   t.mock.method(globalThis, "fetch", async (url: string | URL, init?: RequestInit) => {
+    if (String(url).startsWith("https://www.googleapis.com/calendar/v3/calendars/primary/events?"))
+      return Response.json({ items: calendarItems });
     if (!String(url).startsWith("https://api.openai.com/")) return realFetch(url, init);
     prompts.push((await new Response(init!.body, { headers: init!.headers }).formData()).get("prompt"));
     return Response.json({ text: spoken.shift() ?? "" });
@@ -118,6 +165,13 @@ test("a meeting opens with a brief, stores speech once as overheard lines, check
   assert.deepEqual(
     [turns[0]!.origin, turns[0]!.displayText, turns[0]!.conversation.threadRef, Boolean(turns[0]!.conversationHeader)],
     [{ kind: "human" }, "Recording started · Zoom · 10:02 AM", thread, true],
+  );
+  assert.deepEqual([titles, participants], [["Weekly sync"], [["meeting-session", "dana"]]]);
+  assert.match(turns[0]!.text, /"title": "Weekly sync",\n {2}"time": "10:00 AM to 10:30 AM"/);
+  assert.match(turns[0]!.text, /Dana Kowalczyk <dana@example.com> accepted/);
+  assert.match(
+    turns[0]!.conversationHeader!,
+    /never on the recording person's private email, Slack, files or memory\.$/,
   );
   runs.get(`${thread}:start`)!.createdAt = Date.now() - 150_000;
   pending = true;
@@ -151,6 +205,7 @@ test("a meeting opens with a brief, stores speech once as overheard lines, check
     [turns[1]!.surface, turns[1]!.origin, turns[1]!.deliveryTarget, turns[1]!.skipMemory],
     ["meeting", { kind: "automation" }, undefined, true],
   );
+  assert.equal(turns[1]!.conversationHeader, turns[0]!.conversationHeader);
   const stop = await post(`/api/meetings/${id}/stop`, { endedAt: Date.UTC(2026, 10, 23, 18, 47) });
   assert.equal(stop.status, 202);
   assert.deepEqual(
@@ -204,7 +259,7 @@ test("the meeting note carries the brief, lines heard, flags and the person's no
   await put("Ask about churn");
   await put(" Ask about churn and hiring ");
   assert.deepEqual(
-    pins.map((pin) => [pin.text, pin.addedBy]),
+    pins.filter((pin) => pin.addedBy !== "meeting-calendar").map((pin) => [pin.text, pin.addedBy]),
     [
       ["Pinned by QM", "alice"],
       ["Ask about churn and hiring", "meeting-notes:alice"],
@@ -226,9 +281,19 @@ test("the meeting note carries the brief, lines heard, flags and the person's no
     (await (await fetch(`${base}/api/meetings/${id}?after=${after}`, { headers })).json()) as Record<string, unknown[]>;
   const note = await read();
   assert.deepEqual(
-    [note.app, note.brief, note.notes, note.flags, note.writing, note.transcript![0]],
+    [note.app, note.calendar, note.event, note.brief, note.notes, note.flags, note.writing, note.transcript![0]],
     [
       "Zoom",
+      "found",
+      {
+        title: "Weekly sync",
+        attendees: [
+          { name: "Alice", email: "alice@example.com", member: true },
+          { name: "Dana Kowalczyk", email: "dana@example.com", member: true },
+          { name: "bot@example.com", email: "bot@example.com", member: false },
+          { name: "Pat", email: "pat@outside.com", member: false },
+        ],
+      },
       "Weekly sync with Dana Kowalczyk",
       "Ask about churn and hiring",
       [{ at: 1, text: "Revenue doubled, not tripled." }],
@@ -255,4 +320,96 @@ test("a brief QM found nothing for stays hidden instead of explaining", async ()
   started.status = "done";
   started.result = { status: "silent", reply: "" };
   assert.deepEqual(await read().then((n) => [n.brief, n.briefing]), [null, false]);
+});
+
+test("an attendee shared into the meeting reads the whole note and keeps their own notes, but cannot run it", async () => {
+  flagged.add(`meeting_recorder:${personalScope("dana")}`);
+  const dana = { cookie: browserSessionCookie("dana"), origin: browserSessionDeps.portalUrl };
+  const read = (query = "") => fetch(`${base}/api/meetings/${id}${query}`, { headers: dana });
+  assert.equal((await read()).status, 404);
+  assert.equal((await read("?session=someone-else")).status, 404);
+  const note = (await (await read("?session=meeting-session")).json()) as Record<string, unknown>;
+  assert.deepEqual([note.calendar, (note.event as { title: string }).title, note.notes], [null, "Weekly sync", ""]);
+  const put = await fetch(`${base}/api/meetings/${id}/notes?session=meeting-session`, {
+    method: "PUT",
+    headers: { ...dana, "content-type": "application/json" },
+    body: JSON.stringify({ notes: "Dana's own" }),
+  });
+  assert.equal(put.status, 200);
+  assert.deepEqual(
+    pins.filter((pin) => pin.addedBy.startsWith("meeting-notes:")).map((pin) => pin.addedBy),
+    ["meeting-notes:alice", "meeting-notes:dana"],
+  );
+  const stop = await fetch(`${base}/api/meetings/${id}/stop?session=meeting-session`, {
+    method: "POST",
+    headers: { ...dana, "content-type": "application/json" },
+    body: JSON.stringify({ endedAt: 1 }),
+  });
+  assert.equal(stop.status, 404);
+});
+
+test("the Mac app can name the calendar event under way when it detects a meeting", async (t) => {
+  const realFetch = globalThis.fetch;
+  const now = Date.now();
+  t.mock.method(globalThis, "fetch", async (url: string | URL, init?: RequestInit) =>
+    String(url).startsWith("https://www.googleapis.com/")
+      ? Response.json({
+          items: [
+            {
+              summary: "Board call",
+              start: { dateTime: new Date(now - 60_000).toISOString() },
+              end: { dateTime: new Date(now + 60_000).toISOString() },
+            },
+          ],
+        })
+      : realFetch(url, init),
+  );
+  const title = async () =>
+    ((await (await fetch(`${base}/api/meeting-calendar`, { headers })).json()) as { title: unknown }).title;
+  assert.equal(await title(), "Board call");
+  googleToken = null;
+  assert.equal(await title(), null);
+  googleToken = "google-token";
+});
+
+test("without a calendar connection the start turn ends silently and the note offers the connection", async () => {
+  googleToken = null;
+  pins.splice(
+    pins.findIndex((pin) => pin.addedBy === "meeting-calendar"),
+    1,
+  );
+  runs.delete(`${thread}:start`);
+  await post("/api/meetings", { id, startedAt: Date.UTC(2026, 10, 23, 18, 2), timezone: "America/Los_Angeles" });
+  assert.equal(titles.at(-1), "Meeting · Nov 23, 10:02 AM");
+  assert.match(
+    turns.at(-1)!.text,
+    /No calendar event matches it, so there is nothing to brief: end with finish_silently/,
+  );
+  assert.equal(turns.at(-1)!.conversationHeader?.includes("calendar invite"), false);
+  const note = (await (await fetch(`${base}/api/meetings/${id}`, { headers })).json()) as Record<string, unknown>;
+  assert.deepEqual([note.calendar, note.event, note.brief, note.briefing], ["not_connected", null, null, false]);
+});
+
+test("the calendar match takes the event under way with other people, skipping declined, all-day and cancelled ones", async () => {
+  const now = Date.parse(at(18, 2));
+  const google = (status: number, items: unknown[] = calendarItems) =>
+    (async () => Response.json({ items }, { status })) as unknown as typeof fetch;
+  assert.deepEqual(await calendarEventAt(null, now, google(200)), { calendar: "not_connected" });
+  assert.deepEqual(await calendarEventAt("t", now, google(401)), { calendar: "not_connected" });
+  assert.deepEqual(await calendarEventAt("t", now, google(403)), { calendar: "not_connected" });
+  await assert.rejects(calendarEventAt("t", now, google(500)), /Google Calendar answered 500/);
+  const found = await calendarEventAt("t", now, google(200));
+  assert.equal(found.calendar === "found" && found.event.title, "Weekly sync");
+  assert.equal(found.calendar === "found" && found.event.attendees.length, 4);
+  const soon = { summary: "Intro", start: { dateTime: at(18, 10) }, end: { dateTime: at(18, 40) } };
+  const withPat = { ...soon, attendees: [{ email: "pat@outside.com" }] };
+  const solo = calendarItems[1]!;
+  const pick = async (items: unknown[]) => {
+    const match = await calendarEventAt("t", now, google(200, items));
+    return match.calendar === "found" ? match.event.title : match.calendar;
+  };
+  assert.equal(await pick([solo, withPat]), "Intro");
+  assert.equal(await pick([solo, soon]), "Heads down");
+  assert.equal(await pick([{ ...calendarItems[2], status: "cancelled" }, calendarItems[3]]), "none");
+  assert.equal(await pick([{ ...soon, start: { dateTime: at(18, 30) } }]), "none");
 });

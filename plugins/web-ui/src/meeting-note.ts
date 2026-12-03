@@ -31,6 +31,8 @@ interface Note {
   app: string | null;
   startedAt: number;
   endedAt: number | null;
+  calendar: "found" | "none" | "not_connected" | null;
+  event: { title: string; attendees: { name: string; email: string; member: boolean }[] } | null;
   brief: string | null;
   briefing: boolean;
   notes: string;
@@ -217,6 +219,29 @@ function transcriptView(note: Note): TemplateResult {
   )}`;
 }
 
+async function connectCalendar(): Promise<string | null> {
+  try {
+    const result = await api<{ authorizeUrl?: string }>("/api/connectors/google/start", {
+      method: "POST",
+      body: JSON.stringify({ returnTo: location.pathname }),
+    });
+    if (!result.authorizeUrl) return "Google didn't return a sign-in page.";
+    location.href = result.authorizeUrl;
+    return null;
+  } catch (error) {
+    return problem(error);
+  }
+}
+
+function people(n: Note): TemplateResult | typeof nothing {
+  if (!n.event?.attendees.length) return nothing;
+  return html`<p class="meeting-people">
+    ${n.event.attendees.map(
+      (a, i) => html`${i ? ", " : ""}<span class=${a.member ? "member" : ""} title=${a.email}>${a.name}</span>`,
+    )}
+  </p>`;
+}
+
 function status(n: Note): TemplateResult {
   const app = n.app ? ` · ${n.app}` : "";
   if (n.endedAt === null)
@@ -236,11 +261,16 @@ export function mountMeetingNote(
   let notes: string | null = null;
   let saveTimer: number | undefined;
   let saveError: string | null = null;
+  let connectError: string | null = null;
+  const session = `session=${encodeURIComponent(sessionId)}`;
   const save = async () => {
     window.clearTimeout(saveTimer);
     if (notes === null) return;
     try {
-      await api(`/api/meetings/${encodeURIComponent(id)}/notes`, { method: "PUT", body: JSON.stringify({ notes }) });
+      await api(`/api/meetings/${encodeURIComponent(id)}/notes?${session}`, {
+        method: "PUT",
+        body: JSON.stringify({ notes }),
+      });
       saveError = null;
     } catch (error) {
       saveError = problem(error);
@@ -271,6 +301,7 @@ export function mountMeetingNote(
     return html`<div class="meeting-note">
       <article class="meeting-body">
         <h1 dir="auto">${title}</h1>
+        ${people(n)}
         <div class="meeting-meta">
           ${status(n)}<span>${day}, ${clock(n.startedAt)}</span>
           ${
@@ -300,6 +331,23 @@ export function mountMeetingNote(
                 <b>QM brief</b
                 >${n.brief ? markdown(n.brief) : html`<p class="meeting-empty">QM is looking up this meeting…</p>`}
               </section>`
+            : nothing
+        }
+        ${
+          n.calendar === "not_connected"
+            ? html`<p class="meeting-connect">
+                <button
+                  type="button"
+                  @click=${() =>
+                    void connectCalendar().then((error) => {
+                      connectError = error;
+                      draw();
+                    })}
+                >
+                  Connect Google Calendar to get a brief before each meeting
+                </button>
+                ${connectError ? html`<span role="alert">${connectError}</span>` : nothing}
+              </p>`
             : nothing
         }
         <textarea
@@ -338,7 +386,7 @@ export function mountMeetingNote(
     if (!host.isConnected) return;
     try {
       const after = note?.transcript.at(-1)?.seq ?? -1;
-      const next = await api<Note>(`/api/meetings/${encodeURIComponent(id)}?after=${after}`);
+      const next = await api<Note>(`/api/meetings/${encodeURIComponent(id)}?${session}&after=${after}`);
       note = { ...next, transcript: [...(note?.transcript ?? []), ...next.transcript] };
       failed = null;
     } catch (error) {

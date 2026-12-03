@@ -111,6 +111,36 @@
   color: var(--destructive);
   font-weight: 600;
 }
+.meeting-people {
+  margin: 0 0 6px;
+  color: var(--muted-foreground);
+  font-size: var(--font-13);
+}
+.meeting-people .member {
+  color: var(--foreground);
+}
+.meeting-connect {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: -12px 0 22px;
+  color: var(--muted-foreground);
+  font-size: var(--font-13);
+}
+.meeting-connect button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--border);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.meeting-connect button:hover {
+  color: var(--foreground);
+}
 .meeting-brief {
   margin-bottom: 22px;
   padding: 12px 14px;

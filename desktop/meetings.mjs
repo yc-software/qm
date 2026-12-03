@@ -31,6 +31,7 @@ const meetingApps = [
 const callApps = new Set(["Zoom", "Microsoft Teams", "FaceTime", "Webex"]);
 const trackNames = { me: "Microphone", others: "Computer audio" };
 const meetingEndGrace = 20_000;
+const calendarWait = 2_000;
 const transient = new Set([408, 429, 500, 503, 504]);
 const unusableSegment = new Set([
   "bad_request",
@@ -417,6 +418,14 @@ function endMeetingSoon() {
   }, meetingEndGrace);
 }
 
+async function calendarEvent() {
+  const answer = request("/api/meeting-calendar", "GET").then(async (response) =>
+    response.ok ? ((await response.json()).title ?? undefined) : undefined,
+  );
+  const late = new Promise((resolve) => setTimeout(resolve, calendarWait));
+  return Promise.race([answer, late]).catch(() => undefined);
+}
+
 function microphoneChanged(apps) {
   const name = meetingApp(apps);
   const began = name && name !== meetingNow;
@@ -426,24 +435,33 @@ function microphoneChanged(apps) {
   if (began && !recording) {
     if (automatic && callApps.has(name)) {
       const current = startRecording(name);
-      notify(`Taking notes on your ${name} meeting`, "Stop it from the recording pill at the bottom of your screen.", {
-        label: "Open Notes",
-        run: () =>
-          void current?.created.then(
-            () => openNotes(current.path),
-            () => {},
-          ),
-      });
+      void calendarEvent().then((event) =>
+        notify(
+          `Taking notes on ${event ?? `your ${name} meeting`}`,
+          "Stop it from the recording pill at the bottom of your screen.",
+          {
+            label: "Open Notes",
+            run: () =>
+              void current?.created.then(
+                () => openNotes(current.path),
+                () => {},
+              ),
+          },
+        ),
+      );
     } else
-      notify(`${name} meeting detected`, `${name} is using the microphone.`, {
-        label: "Take Notes",
-        run: () => {
-          const current = startRecording(name);
-          void current?.created.then(
-            () => openNotes(current.path),
-            () => {},
-          );
-        },
+      void calendarEvent().then((event) => {
+        if (meetingNow !== name || recording) return;
+        notify(event ?? `${name} meeting detected`, event ? `On ${name}` : `${name} is using the microphone.`, {
+          label: "Take Notes",
+          run: () => {
+            const current = startRecording(name);
+            void current?.created.then(
+              () => openNotes(current.path),
+              () => {},
+            );
+          },
+        });
       });
   }
 }
