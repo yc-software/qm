@@ -124,6 +124,7 @@ export interface SurfaceToolsContext {
   session: Session;
   scopeId: ScopeId;
   internalAudience?: boolean;
+  inInternalRoom?: () => Promise<boolean>;
   strictReadOnly: boolean;
   defaultDestination: Destination | undefined;
   blobTransfer: BlobTransferStore;
@@ -589,7 +590,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
             message:
               "live search runs as a person's own Slack login, so a Slack bot's turn cannot use it; search the mirror",
           };
-        if (!internalAudience)
+        if (!internalAudience || (ctx.inInternalRoom && !(await ctx.inInternalRoom())))
           return {
             ok: false,
             message: "live search across Slack requires an all-internal conversation; search this conversation instead",

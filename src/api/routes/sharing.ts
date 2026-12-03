@@ -99,6 +99,11 @@ export async function changeShares(ctx: ApiCtx): Promise<void> {
         error: "bad_request",
         message: "public access and person/scope access must be changed separately",
       });
+    if (ctx.capability && !(await ctx.deps.control.inInternalRoom(ctx.capability)))
+      return sendJson(res, 403, {
+        error: "internal_audience_required",
+        message: "this operation requires an all-internal conversation",
+      });
     const { signOff, held } = routeSignOff(ctx);
     try {
       await app.setAppPublic(params.id!, b.public, { createdBy: claims.actorId, botActor: claims.botActor, signOff });

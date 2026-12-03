@@ -10,7 +10,7 @@ import {
   type AppPinView,
 } from "../../deploy/app-pins.ts";
 import { inboxPreviewEnabled } from "./loops.ts";
-import type { ApiCtx, Route } from "./route.ts";
+import { withInternalAudience, type ApiCtx, type Route } from "./route.ts";
 
 const PIN_ERROR_STATUS = { not_found: 404, archived: 409, pin_limit: 409 } as const;
 
@@ -69,7 +69,7 @@ function forPinnedAppsPeople(
   };
 }
 
-export const appPinRoutes: ReadonlyArray<Route<ApiCtx>> = [
+export const appPinRoutes: ReadonlyArray<Route<ApiCtx>> = withInternalAudience([
   {
     method: "GET",
     path: "/v1/app-pins",
@@ -94,4 +94,4 @@ export const appPinRoutes: ReadonlyArray<Route<ApiCtx>> = [
     auth: "either",
     handle: forPinnedAppsPeople((ctx, person, pins) => pins.unpin(person, ctx.params.id!, accessFor(ctx, person))),
   },
-];
+]);

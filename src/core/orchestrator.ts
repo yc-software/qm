@@ -1806,6 +1806,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           provisionResource,
           ownScopeBotWork,
         });
+        const runtimeClaims: CapabilityClaims = controlClaims ?? {
+          ...scopeAttestation,
+          exp: Date.now() + CAPABILITY_TTL_MS,
+          ...(personAuthorityTurn ? { personAuthority: true } : {}),
+        };
+        const inInternalRoom = deps.control ? () => deps.control!.inInternalRoom(runtimeClaims) : undefined;
         const surfaceToolDeps = createSurfaceToolDeps({
           tenant,
           deps,
@@ -1815,6 +1821,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           session,
           scopeId,
           internalAudience: internalAudience && audienceScopeId !== undefined,
+          ...(inInternalRoom ? { inInternalRoom } : {}),
           strictReadOnly,
           defaultDestination,
           blobTransfer,
@@ -1847,11 +1854,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         });
         const liveNote = async () =>
           (await turnSessionSyscalls?.liveSubagents?.().catch(swallowAs("live note", ""))) ?? "";
-        const runtimeClaims: CapabilityClaims = controlClaims ?? {
-          ...scopeAttestation,
-          exp: Date.now() + CAPABILITY_TTL_MS,
-          ...(personAuthorityTurn ? { personAuthority: true } : {}),
-        };
         const personAuthority = carriesPersonAuthority(runtimeClaims);
         const turnMcpTools = connectorTurn ? context.mcpTools(personAuthority, mcpToolsReady) : undefined;
         const baseTools = createToolContext({
@@ -1935,6 +1937,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             ...(conversation.publishMembers ? { publishMembers: conversation.publishMembers } : {}),
           },
           config: deps.config,
+          ...(inInternalRoom ? { inInternalRoom } : {}),
           ...(deps.control && controlClaims ? { control: deps.control, controlClaims } : {}),
           ...(deps.apiBaseUrl && connectorEnv.AGENT_API_TOKEN
             ? {

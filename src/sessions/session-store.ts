@@ -231,6 +231,12 @@ export interface ParticipantScope {
   lastActivityAt: number | null;
 }
 
+export interface SessionSearchRoom {
+  scopeId: ScopeId;
+  sessionId?: string;
+  otherSessions: "none" | "surface" | "all";
+}
+
 export interface EntrySearchHit extends Pick<Session, "scopeId" | "title" | "channelName" | "surface" | "archived"> {
   sessionId: string;
   seq: number;
@@ -495,9 +501,21 @@ export interface SessionStore {
     limit: number,
   ): Promise<{ text: string; repliedTo: string | null }[]>;
 
-  searchEntries(principalId: string, query: string, limit?: number, botActor?: boolean): Promise<EntrySearchHit[]>;
+  searchEntries(
+    principalId: string,
+    query: string,
+    limit?: number,
+    botActor?: boolean,
+    room?: SessionSearchRoom,
+  ): Promise<EntrySearchHit[]>;
 
-  searchSessionTitles(principalId: string, query: string, limit?: number, botActor?: boolean): Promise<Session[]>;
+  searchSessionTitles(
+    principalId: string,
+    query: string,
+    limit?: number,
+    botActor?: boolean,
+    room?: SessionSearchRoom,
+  ): Promise<Session[]>;
 
   countSessions(): Promise<number>;
 

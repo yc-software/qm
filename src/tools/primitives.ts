@@ -41,6 +41,7 @@ import { isSharedScope, parseScopeId, scopeId } from "../types.ts";
 import { type PublishAudienceKind } from "../resolution/publish-audience.ts";
 import type { TriggerBot } from "../surface-cache/channel-policy-store.ts";
 import type { SessionSyscalls } from "../sessions/session-syscalls.ts";
+import { carriesPersonAuthority } from "../api/artifact-share.ts";
 import { evaluateCommandWithLayer } from "../policy/command-policy.ts";
 import { waitForClientResult, type RunSignalStore } from "../runs/run-signal-store.ts";
 import type {
@@ -590,6 +591,7 @@ export interface ToolContextDeps {
   monitorBroker?: MonitorBroker;
   control?: ControlService;
   controlClaims?: CapabilityClaims;
+  inInternalRoom?: () => Promise<boolean>;
   webhookPublicUrl?: string;
   surface?: SurfaceToolDeps;
   attach?: AttachFiles;
@@ -715,6 +717,13 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
   ): Promise<R | ControlUnavailable> {
     if (!deps.control || !deps.controlClaims) return Promise.resolve(CONTROL_UNAVAILABLE);
     return run(deps.control, deps.controlClaims);
+  }
+
+  async function assertInternalRoom(action: string): Promise<void> {
+    const check =
+      deps.inInternalRoom ??
+      (deps.control && deps.controlClaims ? () => deps.control!.inInternalRoom(deps.controlClaims!) : undefined);
+    if (check && !(await check())) throw new Error(`${action} requires an all-internal conversation`);
   }
 
   function surfaceOp<R>(run: (surface: SurfaceToolDeps) => Promise<R>): Promise<R | { ok: false; message: string }> {
@@ -1144,6 +1153,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     },
 
     async publish(input: PublishInput): Promise<PublishResult> {
+      await assertInternalRoom("publishing apps");
       if (input.share !== undefined || input.public !== undefined)
         throw new Error("publish does not accept sharing options; use apps action share to change access");
       const owner: ScopeId = scopeId("personal", deps.createdBy);
@@ -1220,6 +1230,9 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     },
 
     async setAppPublic(id: string, isPublic: boolean) {
+      if (deps.controlClaims && !carriesPersonAuthority(deps.controlClaims))
+        throw new Error("changing an app's public link needs its owner's authority");
+      await assertInternalRoom("changing an app's public link");
       const actor = { createdBy: deps.createdBy, botActor: deps.botActor, signOff };
       const d = await deps.deploy.setAppPublic(id, isPublic, actor);
       return { id: d.id, ...(d.name ? { name: d.name } : {}), public: d.public === true };

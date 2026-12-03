@@ -488,6 +488,9 @@ test("pg directory: an unknown group roster clears the previous membership", { s
   );
   assert.equal(await store.groupMembership("G-one", "U-old-one"), false);
   assert.deepEqual(await store.rosterPrincipalIds("group", "G-one"), []);
+  assert.equal(await store.rosterCoversAudience("G-one", "group"), false);
+  assert.equal(await store.rosterCoversAudience("G-two", "group"), true);
+  assert.equal(await store.rosterCoversAudience("G-unlisted", "group"), undefined);
   assert.equal(await store.groupMembership("G-two", "U-old-two"), false);
   assert.equal(await store.groupMembership("G-two", "U-new-two"), true);
   assert.equal(await store.groupMembership("G-new", "U-new"), false);
