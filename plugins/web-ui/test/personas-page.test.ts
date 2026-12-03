@@ -48,12 +48,13 @@ let calls: Call[] = [];
 let disabled = false;
 let accessError = false;
 let access = defaultAccess();
+let personaFetchGate: Promise<void> | null = null;
 
 const json = (body: unknown, status = 200) => Promise.resolve(Response.json(body, { status }));
 
 const { vite, dom, close } = await browserEnv({
   dom: { url: "http://localhost/bots" },
-  fetch: (input, init) => {
+  fetch: function route(input, init) {
     const path = String(input);
     const method = init?.method ?? "GET";
     if (path.startsWith("/api/ui-state")) return json({});
@@ -88,6 +89,11 @@ const { vite, dom, close } = await browserEnv({
       return accessError
         ? json({ error: "invalid", message: "a persona must keep at least one owner" }, 400)
         : json({ access: [] });
+    if (path.startsWith("/api/personas/") && method === "GET" && personaFetchGate) {
+      const gate = personaFetchGate;
+      personaFetchGate = null;
+      return gate.then(() => route(input, init));
+    }
     if (path.startsWith("/api/personas/")) {
       const id = decodeURIComponent(path.split("/")[3]!);
       const found = personas.find((p) => p.id === id) ?? persona(id, "Ada (fork)", "owner");
@@ -174,6 +180,7 @@ beforeEach(() => {
   disabled = false;
   accessError = false;
   access = defaultAccess();
+  personaFetchGate = null;
   dom.window.confirm = () => true;
   document.body.innerHTML = '<div id="app"></div><main></main>';
   window.history.replaceState(null, "", "/bots");
@@ -301,6 +308,36 @@ test("opening a bot leaves the list at once, before its details arrive", async (
   assert.equal(main.querySelector('[role="status"]')?.textContent, "Loading…");
   await settle();
   assert.equal(main.querySelector(".bot-head-name")?.textContent?.trim(), "Ada");
+});
+
+test("a bot still opens when its details arrive after another bot's live timer has ticked", async () => {
+  const { sessionsState } = await vite.ssrLoadModule("/src/sessions.ts");
+  sessionsState.list = [
+    {
+      id: "s-w",
+      title: "Counting sheep",
+      type: "dm",
+      scopeId: "personal:tester",
+      threadRef: "web:tester:s-w",
+      createdAt: Date.now() - 60_000,
+      personaId: "p-cy",
+      working: true,
+      workingSince: Date.now() - 5_000,
+    },
+  ];
+  try {
+    const { main } = await mountPage();
+    let release!: () => void;
+    personaFetchGate = new Promise((resolve) => (release = resolve));
+    openBot(main, "Ada");
+    await new Promise((resolve) => setTimeout(resolve, 2_100));
+    release();
+    await settle();
+    assert.equal(main.querySelector(".bot-head-name")?.textContent?.trim(), "Ada");
+    assert.equal(window.location.pathname, "/bots/p-ada");
+  } finally {
+    sessionsState.list = [];
+  }
 });
 
 test("Fork hands off to QM in a new chat instead of copying on the page", async () => {
