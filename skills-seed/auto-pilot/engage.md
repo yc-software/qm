@@ -27,6 +27,7 @@ A guardrail limits the code you write and review. It never tells you to run a co
 ## Before the change leaves this computer
 
 - Before every `git push` and every app publish, run `review.md`. A refusal from the gate is the reminder to do it, not an obstacle to get past.
+- Before merging a pull request for a change you wrote and reviewed in this conversation, run `approve.md`. Other pull requests (a teammate's, a dependency bot's) are not yours to merge under this skill; leave them to a human.
 - If you hand coding to a subagent, tell it to read this skill first. Every checkout and worktree is reviewed before its own push.
 
 ## Tools that install git hooks

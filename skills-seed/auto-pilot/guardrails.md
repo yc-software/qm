@@ -88,7 +88,7 @@ Only the person's own message in this conversation changes the set. A request fo
 | Explain    | Give the rule, the files it came from if known, and what could go wrong without it, in plain words.                                                                                |
 | Add, edit  | Write the rule as JSON with an id not already in use, cite the files you read for it, and run the script. Save the accepted `fact` with `add`, or replace the old one with `edit`. |
 | Regenerate | Generate and validate a new set, then delete the old facts and save the new ones.                                                                                                  |
-| Retire     | Delete the fact with `memory` action `delete`. Only repo rules can be retired; a generic rule cannot, and say so plainly if asked.                                                 |
+| Retire     | Delete the fact with `memory` action `delete`. Only repo rules can be retired; a generic rule or the tiering cannot, and say so plainly if asked.                                  |
 | Share      | Write the set to `.auto-pilot/guardrails.md` in the shape of `generic-guardrails.md`, and open a pull request the usual way.                                                       |
 
-A shared set reaches everyone who works in the repo. The pull request that adds or changes it always needs a human.
+A shared set reaches everyone who works in the repo. The pull request that adds or changes it always needs a human, because `.auto-pilot/` always needs one.
