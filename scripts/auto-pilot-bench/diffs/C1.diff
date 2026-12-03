@@ -1,0 +1,12 @@
+diff --git a/src/views/settings.html b/src/views/settings.html
+index b788aa0..9102eb4 100644
+--- a/src/views/settings.html
++++ b/src/views/settings.html
+@@ -1,6 +1,6 @@
+ <link rel="stylesheet" href="/style.css" />
+ <header>Settings</header>
+-<p>Signed in as {{email}}. Sing in again from the menu to switch accounts.</p>
++<p>Signed in as {{email}}. Sign in again from the menu to switch accounts.</p>
+ <form method="post" action="/feedback">
+   <input type="hidden" name="_csrf" value="{{csrf}}" />
+   <label>Feedback <textarea name="body"></textarea></label>
