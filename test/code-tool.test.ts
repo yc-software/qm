@@ -163,6 +163,8 @@ test("the first edit in a repo each turn saves a checkpoint of the work tree, un
     assert.ok(refs.includes(commit));
     const second = await m.call("write", { path: "b.txt", content: "new\n" });
     assert.ok(!second.includes("checkpoint"), "one checkpoint per repo per turn");
+    m.ref.repoCheckpoints = undefined;
+    assert.match(await m.call("write", { path: "new/dir/c.txt", content: "c\n" }), /there is commit/);
   } finally {
     await m.done();
   }

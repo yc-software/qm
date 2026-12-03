@@ -37,7 +37,7 @@ const pathParam = Type.String({
 function guideScript(dir: string, marker: string): string {
   const names = GUIDE_NAMES.map(shq).join(" ");
   return [
-    `cd ${shq(dir)} 2>/dev/null || exit 0`,
+    cdNearest(dir),
     `top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0`,
     `d=$(pwd -P)`,
     `while :; do for n in ${names}; do if [ -f "$d/$n" ]; then printf '%s\\n%s\\n' ${shq(marker)} "$d/$n"; cat "$d/$n"; echo; break; fi; done; [ "$d" = "$top" ] || [ "$d" = / ] && break; d=$(dirname "$d"); done`,
@@ -82,9 +82,13 @@ function readHeader(path: string, first: number, end: number, total: number): st
   return `[${path} lines ${first}-${end} of ${total}${end < total ? `; read on with offset ${end + 1}` : ""}]`;
 }
 
+function cdNearest(dir: string): string {
+  return `d=${shq(dir)}; while [ ! -d "$d" ] && [ "$d" != / ] && [ "$d" != . ]; do d=$(dirname "$d"); done; cd "$d" 2>/dev/null || exit 0`;
+}
+
 function checkpointScript(dir: string, saved: Iterable<string>): string {
   return [
-    `cd ${shq(dir)} 2>/dev/null || exit 0`,
+    cdNearest(dir),
     `top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0`,
     `printf '%s\\n' ${[...saved].map(shq).join(" ")} | grep -Fxq "$top" && exit 0`,
     `idx=$(mktemp) || exit 1`,
