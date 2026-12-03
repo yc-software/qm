@@ -346,6 +346,16 @@ html:not([data-qm-desktop="darwin"]) .layout.sidebar-closed .history-nav {
 .sidebar-collapse-toggle {
   flex: 0 0 auto;
 }
+/* Compact search beside the collapse toggle; the keycap advertises the ⌘K shortcut it shares. */
+.brand > .sidebar-search-btn {
+  width: auto;
+  gap: 5px;
+  margin-left: auto;
+  padding: 0 6px 0 8px;
+}
+.layout.sidebar-closed .sidebar-search-btn {
+  display: none;
+}
 .icon {
   display: block;
   flex-shrink: 0;
@@ -11424,6 +11434,7 @@ h3.ambient-field-label {
     min-height: 44px;
   }
   :where(html:not(.desktop-embed)) .chat-search-inputrow .chat-search-kbd,
+  :where(html:not(.desktop-embed)) .sidebar-search-btn .chat-search-kbd,
   :where(html:not(.desktop-embed)) .chat-search-foot,
   :where(html:not(.desktop-embed)) .chat-search-ask .chat-search-kbd {
     display: none;
