@@ -6,6 +6,7 @@ import { slackMark } from "./slack-mark";
 import { icon } from "./icons";
 import { UI_BASE } from "./deep-link";
 import { reportHandledError } from "./browser-errors";
+import { SLACK_INSTALL_ERRORS } from "./slack-install-errors";
 
 const INSTALLATION_API = `${UI_BASE}/api/admin/slack-installation`;
 const SLACK_SETTINGS = `${UI_BASE}/settings/slack-settings`;
@@ -20,6 +21,8 @@ export class OnboardingSlack extends LitElement {
   };
   private connected = false;
   private installStarted = false;
+  private returnedInstalled = false;
+  private returnError = "";
   private justInstalled = false;
   private installAvailable: boolean | undefined;
   private unavailable = false;
@@ -37,7 +40,22 @@ export class OnboardingSlack extends LitElement {
     super.connectedCallback();
     window.addEventListener("focus", this.refreshVisible);
     document.addEventListener("visibilitychange", this.refreshVisible);
+    this.readInstallReturn();
     void this.refresh();
+  }
+
+  private readInstallReturn(): void {
+    const url = new URL(location.href);
+    const outcome = url.searchParams.get("slack");
+    const failure = url.searchParams.get("slack_error");
+    if (outcome !== "connected" && !failure) return;
+    this.returnedInstalled = outcome === "connected";
+    if (failure)
+      this.error = this.returnError =
+        SLACK_INSTALL_ERRORS[failure] ?? `Slack wasn't connected (${failure}). Try Add to Slack again.`;
+    url.searchParams.delete("slack");
+    url.searchParams.delete("slack_error");
+    history.replaceState(history.state, "", url.href);
   }
 
   disconnectedCallback(): void {
@@ -75,9 +93,13 @@ export class OnboardingSlack extends LitElement {
         this.justInstalled = true;
         this.dispatchEvent(new window.CustomEvent("slack-installed", { bubbles: true }));
       }
+      if (this.connected && this.returnedInstalled) {
+        this.returnedInstalled = false;
+        this.justInstalled = true;
+      }
       if (!this.connected) this.justInstalled = false;
       this.unavailable = status.setupUnavailable === true && !this.installAvailable;
-      this.error = "";
+      this.error = this.connected ? "" : this.returnError;
     } catch (error) {
       reportHandledError("slack_installation_status", error);
       if (this.isConnected) this.timer = setTimeout(this.refreshVisible, 3000);
@@ -100,7 +122,7 @@ export class OnboardingSlack extends LitElement {
   private async install(): Promise<void> {
     if (this.busy || this.installAvailable === undefined) return;
     try {
-      if (await openDesktopBrowser(`${SLACK_SETTINGS}?slack=install`)) {
+      if (await openDesktopBrowser(`${SLACK_SETTINGS}?slack=install&return=${encodeURIComponent(location.pathname)}`)) {
         this.watchInstall();
         return;
       }
@@ -122,7 +144,7 @@ export class OnboardingSlack extends LitElement {
     popup.document.title = "Connecting Slack";
     popup.document.body.textContent = "Opening Slack…";
     this.busy = true;
-    this.error = "";
+    this.error = this.returnError = "";
     let failure = "Could not start Slack installation. Please try again.";
     try {
       const response = await fetch(`${INSTALLATION_API}/start`, {
@@ -130,7 +152,7 @@ export class OnboardingSlack extends LitElement {
         credentials: "same-origin",
         redirect: "error",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ step: "install" }),
+        body: JSON.stringify({ step: "install", returnTo: location.pathname }),
         signal: AbortSignal.timeout(15000),
       });
       const result = await response.json();

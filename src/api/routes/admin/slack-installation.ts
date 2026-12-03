@@ -179,15 +179,20 @@ export async function getSlackEmojiList(ctx: ApiCtx): Promise<void> {
   }
 }
 
+const INSTALL_RETURN_PATH = /^\/(?!\/)[A-Za-z0-9\-._~!$&'()*+,;=:@%/]{0,200}$/;
+
 export async function startSlackInstallation(ctx: ApiCtx): Promise<void> {
   const actor = await authorizeAdmin(ctx, orgScope(ctx.deps));
   if (!actor) return;
   if (!ctx.deps.managedSlack) return sendJson(ctx.res, 404, { error: "not_configured" });
   try {
-    const step = (ctx.body as { step?: unknown } | undefined)?.step ?? "install";
+    const body = ctx.body as { step?: unknown; returnTo?: unknown } | undefined;
+    const step = body?.step ?? "install";
     if (step !== "setup" && step !== "install") return sendJson(ctx.res, 400, { error: "invalid_step" });
     const origin = ctx.req.headers.origin;
-    const result = await ctx.deps.managedSlack.start(step, typeof origin === "string" ? origin : undefined);
+    const returnTo =
+      typeof body?.returnTo === "string" && INSTALL_RETURN_PATH.test(body.returnTo) ? body.returnTo : undefined;
+    const result = await ctx.deps.managedSlack.start(step, typeof origin === "string" ? origin : undefined, returnTo);
     return sendJson(ctx.res, 200, result);
   } catch (error) {
     console.warn(`[slack-installation] start failed: ${errMessage(error)}`);
