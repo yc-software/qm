@@ -284,7 +284,10 @@ describe("notifyOwnerOfCronEdit: the one chokepoint both edit paths share", () =
     const seen: string[] = [];
     const edit = { cron: cron({ action: "count refunds" }), editorId: "U-mate", changeSummary: ["task"] };
     const before = cron({ action: "count signups" });
-    sink.summarizeCronEdit = async (change) => (seen.push(change), "It now counts refunds instead of signups.");
+    sink.summarizeCronEdit = async (change) => (
+      seen.push(change),
+      "It now counts refunds <!channel> instead of signups."
+    );
     await notifyOwnerOfCronEdit(sink, { ...edit, detail: { before } });
     sink.summarizeCronEdit = async () => Promise.reject(new Error("gateway down"));
     await notifyOwnerOfCronEdit(sink, { ...edit, detail: { before } });
@@ -292,7 +295,10 @@ describe("notifyOwnerOfCronEdit: the one chokepoint both edit paths share", () =
       [JSON.parse(seen[0]!).before.task, JSON.parse(seen[0]!).after.task],
       ["count signups", "count refunds"],
     );
-    assert.ok(enqueued[0]!.text.endsWith("Digest> cron. It now counts refunds instead of signups."), enqueued[0]!.text);
+    assert.ok(
+      enqueued[0]!.text.endsWith("Digest> cron. It now counts refunds &lt;!channel&gt; instead of signups."),
+      enqueued[0]!.text,
+    );
     assert.ok(enqueued[1]!.text.endsWith("Digest> cron to do something different."), enqueued[1]!.text);
   });
 

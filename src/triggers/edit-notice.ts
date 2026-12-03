@@ -4,6 +4,7 @@ import { principalDestination } from "../reach/reach.ts";
 import { personKeys } from "../directory/person.ts";
 import { errMessage, reportFailure, reportFailureAs } from "../util/errors.ts";
 import { randomUUID } from "node:crypto";
+import { escapeSlackText } from "../slack/mrkdwn.ts";
 
 export interface CronEditDetail {
   schedule?: CronSchedule;
@@ -105,6 +106,7 @@ async function describeCronEdit(sink: CronEditNoticeSink, before: Cron, after: C
   const change = JSON.stringify({ before: cronDefinition(before), after: cronDefinition(after) });
   return sink
     .summarizeCronEdit(change, AbortSignal.timeout(CRON_EDIT_SUMMARY_TIMEOUT_MS))
+    .then((summary) => summary && escapeSlackText(summary))
     .catch(reportFailureAs("cron edit notice: change summary", undefined));
 }
 
