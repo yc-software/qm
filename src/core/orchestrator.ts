@@ -209,7 +209,6 @@ import {
   previousRoster,
   renderGatewayContext,
   renderSandboxProviders,
-  screenedRoster,
   sharedFilesSystemSection,
   unscreenedCredentialLabels,
   renderProjectHomeChannel,
@@ -844,10 +843,14 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         audit,
         approvalGrantsFor,
       });
-      const screenedPeople = screenedRoster(rosterMembers, previousNames, screenedClean ? shownPeople : []);
+      const retainedSpeakers = [
+        ...screeningState.speakers,
+        ...(rosterMembers ?? []).map((m) => ({ id: m.principalId, name: m.displayName })),
+        ...keychainNames.flatMap((o) => (o.name?.trim() ? [{ id: o.id, name: o.name.trim() }] : [])),
+      ];
       const screenedLabels = nextScreenedLabels(
         screeningState.screened,
-        { speakers: screeningState.speakers, credentials: allCredentialLabels },
+        { speakers: retainedSpeakers, credentials: allCredentialLabels },
         screenedClean
           ? { speakers: shownPeople, credentials: unscreenedCredentials }
           : { speakers: [], credentials: [] },
@@ -2490,7 +2493,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             context,
             recallOutcomes,
             rosterMembers,
-            screenedPeople,
             rosterHistory,
             rawEntries,
             session,

@@ -1,8 +1,8 @@
 import { samePerson, personKey } from "../../directory/person.ts";
 import type { DirectoryMember } from "../../directory/directory-store.ts";
 import {
-  isBackendCredential,
   renderKeychainManifest,
+  visibleAccountLabel,
   type KeychainCredentialMeta,
 } from "../../credentials/keychain.ts";
 import { loadProtocolFile } from "../../resolution/prompt-vars.ts";
@@ -273,10 +273,8 @@ export function keychainAccountLabels(
   grants: ReadonlyArray<{ credential: KeychainCredentialMeta }>,
 ): Array<{ id: string; ownerId: string; label: string }> {
   return grants.flatMap(({ credential }) => {
-    const label = credential.accountLabel?.trim();
-    if (!label || credential.kind === "broker" || credential.managed === "connector" || isBackendCredential(credential))
-      return [];
-    return [{ id: credential.id, ownerId: credential.ownerId, label }];
+    const label = visibleAccountLabel(credential);
+    return label ? [{ id: credential.id, ownerId: credential.ownerId, label }] : [];
   });
 }
 
@@ -293,7 +291,7 @@ export async function addConversationBlocks(turn: {
   rosterMembers: DirectoryMember[] | undefined;
   keychain: ConversationKeychain | undefined;
   keychainNames: ReadonlyArray<{ id: string }>;
-  screenedAccountLabels?: ReadonlyMap<string, string>;
+  screenedAccountLabels: ReadonlyMap<string, string>;
 }): Promise<void> {
   const {
     deps,
@@ -315,8 +313,8 @@ export async function addConversationBlocks(turn: {
   if (!keychain || !(deps.keychain || credentialDescriptions.length)) return;
   const named = new Set([actor, ...keychainNames].map(({ id }) => personKey(id)));
   const stripUnscreenedLabel = <T extends KeychainCredentialMeta>(credential: T): T => {
-    const label = credential.accountLabel?.trim();
-    if (!label || samePerson(credential.ownerId, actor.id) || screenedAccountLabels?.get(credential.id) === label)
+    const label = visibleAccountLabel(credential);
+    if (!label || samePerson(credential.ownerId, actor.id) || screenedAccountLabels.get(credential.id) === label)
       return credential;
     const { accountLabel: _accountLabel, ...rest } = credential;
     return rest as T;

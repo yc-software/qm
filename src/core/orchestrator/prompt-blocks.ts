@@ -43,7 +43,6 @@ export function renderSandboxProviders(
 interface RosterSnapshot {
   roster: Array<{ id: string; name: string }>;
   sessionId: string;
-  screened?: string[];
 }
 
 export function previousRoster(history: readonly Item[]): RosterSnapshot | undefined {
@@ -57,13 +56,6 @@ function rosterChanges<M extends { principalId: string }>(roster: readonly M[], 
     joined: roster.filter((m) => !before.has(m.principalId)),
     left: previous.roster.filter((o) => !current.has(o.id)),
   };
-}
-
-function screenedNames(previous: RosterSnapshot | undefined): Map<string, string> {
-  const screened = new Set((previous?.screened ?? []).map(personKey));
-  return new Map(
-    (previous?.roster ?? []).filter((o) => screened.has(personKey(o.id))).map((o) => [personKey(o.id), o.name]),
-  );
 }
 
 const pairKey = (id: string, value: string): string => `${id}\0${value}`;
@@ -81,6 +73,24 @@ function validScreenedPairs<K extends "name" | "label">(
       ? ([{ id, [field]: value.trim() }] as Array<{ id: string } & Record<K, string>>)
       : [];
   });
+}
+
+function mergeScreenedPairs<K extends "name" | "label">(
+  field: K,
+  previous: unknown,
+  retained: ReadonlyArray<{ id: string } & Record<K, string>>,
+  screenedNow: ReadonlyArray<{ id: string } & Record<K, string>>,
+  normalizeId: (id: string) => string,
+): Array<{ id: string } & Record<K, string>> {
+  const keep = new Set(retained.map((entry) => pairKey(normalizeId(entry.id), entry[field].trim())));
+  const byKey = new Map<string, { id: string } & Record<K, string>>();
+  for (const entry of [...validScreenedPairs(previous, field), ...screenedNow]) {
+    const value = entry[field].trim();
+    const key = pairKey(normalizeId(entry.id), value);
+    if (value && keep.has(key) && !byKey.has(key))
+      byKey.set(key, { id: entry.id, [field]: value } as { id: string } & Record<K, string>);
+  }
+  return [...byKey.values()].sort((a, b) => a.id.localeCompare(b.id) || a[field].localeCompare(b[field]));
 }
 
 export function unscreenedCredentialLabels(
@@ -102,23 +112,13 @@ export function nextScreenedLabels(
     credentials: ReadonlyArray<{ id: string; label: string }>;
   },
 ): ScreenedLabels | undefined {
-  const speakerSet = new Set(retained.speakers.map((s) => pairKey(personKey(s.id), s.name.trim())));
-  const speakersByKey = new Map<string, { id: string; name: string }>();
-  for (const s of [...validScreenedPairs(previous?.speakers, "name"), ...screenedNow.speakers]) {
-    const trimmed = s.name.trim();
-    const key = pairKey(personKey(s.id), trimmed);
-    if (trimmed && speakerSet.has(key) && !speakersByKey.has(key)) speakersByKey.set(key, { id: s.id, name: trimmed });
-  }
-  const credSet = new Set(retained.credentials.map((c) => pairKey(c.id, c.label.trim())));
-  const credsByKey = new Map<string, { id: string; label: string }>();
-  for (const c of [...validScreenedPairs(previous?.credentials, "label"), ...screenedNow.credentials]) {
-    const trimmed = c.label.trim();
-    const key = pairKey(c.id, trimmed);
-    if (trimmed && credSet.has(key) && !credsByKey.has(key)) credsByKey.set(key, { id: c.id, label: trimmed });
-  }
-  const speakers = [...speakersByKey.values()].sort((a, b) => a.id.localeCompare(b.id) || a.name.localeCompare(b.name));
-  const credentials = [...credsByKey.values()].sort(
-    (a, b) => a.id.localeCompare(b.id) || a.label.localeCompare(b.label),
+  const speakers = mergeScreenedPairs("name", previous?.speakers, retained.speakers, screenedNow.speakers, personKey);
+  const credentials = mergeScreenedPairs(
+    "label",
+    previous?.credentials,
+    retained.credentials,
+    screenedNow.credentials,
+    (id) => id,
   );
   if (!speakers.length && !credentials.length) return undefined;
   return { ...(speakers.length ? { speakers } : {}), ...(credentials.length ? { credentials } : {}) };
@@ -132,7 +132,6 @@ export function peopleToScreen(
   priorSpeakers: ReadonlyArray<{ id: string; name: string }> = [],
   previousScreened?: ScreenedLabels,
 ): Array<{ id: string; name: string }> {
-  const screened = screenedNames(previous);
   const clearedSpeakers = new Set(
     validScreenedPairs(previousScreened?.speakers, "name").map((s) => pairKey(personKey(s.id), s.name)),
   );
@@ -146,39 +145,21 @@ export function peopleToScreen(
     const trimmed = name?.trim();
     const key = personKey(id);
     if (!trimmed || isSystemActor(id) || samePerson(id, actorId)) return [];
-    if (screened.get(key)?.trim() === trimmed || clearedSpeakers.has(pairKey(key, trimmed))) return [];
+    if (clearedSpeakers.has(pairKey(key, trimmed))) return [];
     return [{ id, name: trimmed }];
   });
-}
-
-export function screenedRoster(
-  roster: readonly DirectoryMember[] | undefined,
-  previous: RosterSnapshot | undefined,
-  screenedNow: ReadonlyArray<{ id: string; name: string }>,
-): string[] {
-  const current = new Map(roster?.map((m) => [personKey(m.principalId), { id: m.principalId, name: m.displayName }]));
-  const screened = [...screenedNames(previous), ...screenedNow.map((p) => [personKey(p.id), p.name] as const)];
-  return [
-    ...new Set(
-      screened.flatMap(([key, name]) => {
-        const member = current.get(key);
-        return member && member.name.trim() === name.trim() ? [member.id] : [];
-      }),
-    ),
-  ].sort();
 }
 
 export function membershipEvent(
   current: ReadonlyArray<{ principalId: string; displayName: string; slackId?: string }> | undefined,
   history: readonly Item[],
   sessionId: string,
-  screened: readonly string[],
 ): { text: string; record?: RosterSnapshot } {
   if (!current) return { text: "" };
   const roster = current
     .map((m) => ({ id: m.principalId, name: m.displayName }))
     .sort((a, b) => a.id.localeCompare(b.id));
-  const record = { roster, sessionId, ...(screened.length ? { screened: [...screened] } : {}) };
+  const record = { roster, sessionId };
   const previous = previousRoster(history);
   if (!previous) return { text: "", record };
   const changes = rosterChanges(current, previous);
