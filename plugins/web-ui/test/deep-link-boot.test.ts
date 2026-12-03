@@ -174,12 +174,14 @@ test("a bare entry still mints a new chat once the list lands", async () => {
 });
 
 test("an explicit view opens without the sidebar list or remote canvas", async () => {
-  const h = await harness({ path: "/crons", holdRemoteSplit: true });
+  const h = await harness({ path: "/crons/c1", holdRemoteSplit: true });
+  const entries = history.length;
   const booted = h.boot();
   try {
     for (let i = 0; i < 100 && h.appState.currentView !== "crons"; i++)
       await new Promise((resolve) => setTimeout(resolve, 5));
     assert.equal(h.appState.currentView, "crons");
+    assert.equal(history.length, entries);
     assert.equal(h.sessionsState.loaded, false);
     assert.equal(h.requests.filter((p) => p.startsWith(`/api/sessions/${SESSION.id}`)).length, 0);
   } finally {

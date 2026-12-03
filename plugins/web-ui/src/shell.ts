@@ -1437,7 +1437,7 @@ export async function boot(): Promise<void> {
     }
     const linkedFile = fileLinkTarget(location.href, location.origin, UI_BASE);
     if (linkedFile) openFileById(linkedFile);
-    openViewAt(wanted as View, wantedItem, "push");
+    openViewAt(wanted as View, wantedItem, "replace");
     return;
   }
 

@@ -34,7 +34,8 @@ export class WelcomeJobs extends LitElement {
     return html`<ul class="welcome-rows">
       ${this.jobs.map((job, index) => {
         const needs = job.needs.flatMap((id) => this.apps.get(id) ?? []);
-        const waiting = needs.some((app) => !app.connected);
+        const missing = needs.filter((app) => !app.connected);
+        const waiting = missing.length > 0;
         const expanded = waiting && this.open === index;
         const select = () => {
           if (waiting) this.open = expanded ? -1 : index;
@@ -65,7 +66,7 @@ export class WelcomeJobs extends LitElement {
           ${
             expanded
               ? html`<div class="welcome-job-connect">
-                  <p>Connect ${names.format(needs.map((app) => app.name))} to turn this on.</p>
+                  <p>Connect ${names.format(missing.map((app) => app.name))} to turn this on.</p>
                   <div class="welcome-job-connect-apps">
                     ${needs.map((app) =>
                       app.connect && !app.connected

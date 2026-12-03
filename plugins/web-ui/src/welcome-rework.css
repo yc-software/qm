@@ -550,7 +550,7 @@ button.welcome-row[aria-expanded="true"] {
   border-radius: 4px;
   background: hsl(var(--bot-hue) 60% 62% / 0.8);
 }
-.welcome-code-line {
+.welcome-rework > .welcome-code-line {
   margin: 14px 0 0;
   color: var(--muted-foreground);
   font-size: var(--font-13);
@@ -571,10 +571,9 @@ button.welcome-row[aria-expanded="true"] {
 .welcome-team .inbox-avatar {
   width: 28px;
   height: 28px;
-  border-radius: 50%;
   font-size: 11px;
 }
-.welcome-also {
+.welcome-rework > .welcome-also {
   margin: 40px 0 0;
   color: var(--muted-foreground);
   font-size: var(--font-13);

@@ -71,7 +71,7 @@ without printing its contents. Restart the web service after changing it.
 
 An organization can instead have its own starters, set with the org-scoped
 `activity-seeds` admin resource (`PUT /v1/admin/scopes/<org scope>/activity-seeds` with
-`{ "seeds": { "activities": [...], "apps": {...} } }`, or `{ "seeds": null }` to clear).
+`{ "seeds": { "activities": [...], "apps": {...}, "page": {...} } }`, or `{ "seeds": null }` to clear).
 When seeds are set, the organization's `activities` take the place of
 `WEB_UI_SUGGESTED_ACTIVITIES` for everyone in it, as the fallback and as the seeds the
 generator starts from. Each entry needs an `id` (up to 64 characters, the longest id a
@@ -81,6 +81,14 @@ signed-in person has connected that app themselves (a Composio toolkit id, or `s
 for their own linked Slack account); an app's activity may name the organization
 activity it `replaces`. Ids are unique across the whole document, and any other field
 is refused. A rejected write names the path and the rule it broke.
+
+The optional `page` holds what the reworked welcome page (the `welcome_rework` feature
+flag) shows for the organization: `jobs` (`icon`, `title`, `trigger`, `needs` app ids,
+`prompt`, optional `source`), `bots` (`name`, `emoji`, `mandate`, `owns`, `prompt`),
+`apps` (`title`, `description`, `kind` of `dashboard`, `tracker`, `tool` or `page`,
+`prompt`) and an optional `code` (`title`, `prompt`). With the flag on, the welcome page
+shows `page` only, not `activities` or the `apps` lists; bot tiles also need bots to be
+enabled for the person.
 
 The authenticated `/me` response supplies the configured fallback and whether generation is enabled.
 Fixed starters are organization-wide; keep them free of personal activity or credentials.
