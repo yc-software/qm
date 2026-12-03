@@ -414,11 +414,10 @@ export interface App {
   ): Promise<{ hits: ResourceSearchHit[]; failed: string[]; limited: string[] }>;
   searchConversations: CoreSearch["search"];
   searchSessions(
-    viewer: SessionViewer,
+    viewer: Pick<CapabilityClaims, "actorId" | "botActor">,
     query: string,
     limit?: number,
-    capability?: CapabilityClaims,
-    room?: SessionSearchRoom | null,
+    room?: SessionSearchRoom,
   ): Promise<SessionSearchHit[]>;
   search: CoreSearch["search"];
   sessionBackground(sessionId: string, viewer: string): Promise<SessionBackgroundView | null>;
@@ -689,13 +688,16 @@ export interface App {
   redeploy(id: string, input: RedeployInput): Promise<PublishedApp>;
   listApps(): Promise<PublishedApp[]>;
   getApp(idOrName: string): Promise<PublishedApp | null>;
-  listAppsForViewer(tenant: Tenant, viewer: SessionViewer): Promise<ViewerApp[]>;
+  listAppsForViewer(tenant: Tenant, viewer: Pick<CapabilityClaims, "actorId" | "botActor">): Promise<ViewerApp[]>;
   effectiveAppPermission(d: PublishedApp, principalId: string): Promise<Permission | null>;
-  appGitPermissionFor(idOrName: string, viewer: SessionViewer): Promise<"read" | "write" | null>;
+  appGitPermissionFor(
+    idOrName: string,
+    viewer: Pick<CapabilityClaims, "actorId" | "botActor">,
+  ): Promise<"read" | "write" | null>;
   appGitPermissionsFor(
     tenant: Tenant,
     publishedApps: readonly PublishedApp[],
-    viewer: SessionViewer,
+    viewer: Pick<CapabilityClaims, "actorId" | "botActor">,
   ): Promise<Array<"read" | "write" | null>>;
   listSkills(): Promise<Skill[]>;
   getSkill(id: string): Promise<Skill | null>;
@@ -799,15 +801,10 @@ export interface App {
   ): Promise<T>;
   appGitUrlFor(
     idOrName: string,
-    caller: SessionViewer,
-    opts: { secret: string; baseUrl: string; ttlMs?: number; permission?: "read" | "write" },
+    caller: Pick<CapabilityClaims, "actorId" | "botActor">,
+    opts: { secret: string; baseUrl: string; ttlMs?: number },
   ): Promise<AppGitUrl | null>;
-  authorizesAppGitAccess(
-    id: string,
-    principalId: string,
-    permission: "read" | "write",
-    roomScope?: ScopeId,
-  ): Promise<boolean>;
+  authorizesAppGitAccess(id: string, principalId: string, permission: "read" | "write"): Promise<boolean>;
   reapIdleApps(ttlMs: number, now?: number): Promise<number>;
   listEnvironments(): Promise<{ environment: Environment; attachments: EnvironmentAttachment[] }[]>;
   createEnvironment(input: { scopeId: ScopeId; name: string; actorId: string }): Promise<Environment>;

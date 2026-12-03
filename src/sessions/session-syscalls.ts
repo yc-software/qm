@@ -3,6 +3,7 @@ import { isSessionTurn, sessionTurnOrigin } from "../core/turn-origin.ts";
 import type { SessionMailbox, SessionMessage } from "./session-mailbox.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import { ambientActorId } from "../resolution/ambient-wake.ts";
+import { ownPrivateConversation } from "../directory/person.ts";
 import { sleep } from "../util/async.ts";
 import { pgTextSafe, snippet } from "../util/text.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
@@ -10,14 +11,10 @@ import { errMessage } from "../util/errors.ts";
 import { randomUUID } from "node:crypto";
 import { hashId } from "../util/crypto.ts";
 import { canonicalJson } from "../../cli/src/canonical-json.ts";
-import type { CapabilityClaims } from "../auth/capability-token.ts";
-import { selfReadAudience } from "../auth/self-read-audience.ts";
-import type { SessionViewer } from "../api/app-types.ts";
 import type { CoreSearch } from "../search/core-search.ts";
 import type {
   ChildIsolation,
   ChildIsolationMode,
-  Principal,
   ScopeId,
   Session,
   SpawnMeta,
@@ -344,7 +341,6 @@ export interface SessionSyscallBinding {
     | "thinkingLevel"
     | "fastMode"
   > & { origin?: OrchestratorInput["origin"] };
-  capability: CapabilityClaims;
   switchedRuntime?: () => RuntimeChoice | undefined;
 }
 
@@ -398,8 +394,7 @@ export interface SessionSyscallDeps {
   defaultModel?: (scopeId: ScopeId) => Promise<string>;
   conversations?: {
     search?: CoreSearch["search"];
-    roomAudience(capability: CapabilityClaims): Promise<{ internalRoom: boolean; members: Principal[] }>;
-    list(viewer: SessionViewer): Promise<Session[]>;
+    list(viewer: { actorId: string; botActor?: boolean }): Promise<Session[]>;
     start(
       actorId: string,
       input: {
@@ -758,32 +753,6 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
         return null;
       }
 
-      async function liveRoom(caller: SessionSyscallBinding["request"]) {
-        const members = caller.conversation.publishMembers;
-        const principals = [caller.actor, ...caller.conversation.audience, ...(members ?? [])];
-        const { internalAudience, members: _signed, ...claims } = binding.capability;
-        const capability: CapabilityClaims = {
-          ...claims,
-          ...(caller.scopeVersion ? { scopeVersion: caller.scopeVersion } : {}),
-          ...(caller.conversation.kind !== "dm" && members?.length ? { members: principals } : {}),
-          ...(internalAudience === true &&
-          caller.surfaceOrigin?.audience !== "external" &&
-          principals.every((p) => p.type === "internal")
-            ? { internalAudience: true }
-            : {}),
-          sessionId: binding.session.id,
-        };
-        const resolved = await deps.conversations?.roomAudience(capability);
-        const live = capability.internalAudience === true && resolved?.internalRoom === true ? resolved.members : [];
-        const turnAudience = caller.conversation.audience.length ? caller.conversation.audience : [caller.actor];
-        return { capability, members: live, audience: live.length ? live : turnAudience };
-      }
-
-      async function rootOf(session: Session): Promise<Session> {
-        const parent = session.parentSessionId ? await deps.sessions.get(session.parentSessionId) : null;
-        return parent ? rootOf(parent) : session;
-      }
-
       const visibleTitle = (target: Session) =>
         (sessionVisibleTo(binding.request, target) && target.title?.trim()) || target.id;
 
@@ -795,7 +764,10 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
         return null;
       }
 
-      async function visibleHistory(target: Session, audience: readonly Principal[]): Promise<Item[]> {
+      async function visibleHistory(target: Session): Promise<Item[]> {
+        const audience = binding.request.conversation.audience.length
+          ? binding.request.conversation.audience
+          : [binding.request.actor];
         const members = await deps.sessions.participantsOf(target.id);
         if (!audience.every((p) => members.includes(p.id))) return [];
         return deps.sessions.visibleItems(target.id, binding.request.actor.id);
@@ -1173,14 +1145,14 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
         },
 
         async read(input) {
-          const room = await liveRoom(await currentCaller());
+          await currentCaller();
           if (!input.target?.trim()) {
             const summaries: SessionChildSummary[] = [];
             for (const { session: child, activity } of await subagentActivity(
               deps,
               await visibleChildren(deps, binding, await deps.sessions.childrenOf(binding.session.id)),
             )) {
-              const said = lastAssistantText((await visibleHistory(child, room.audience)).slice(-LAST_SAID_SCAN));
+              const said = lastAssistantText((await visibleHistory(child)).slice(-LAST_SAID_SCAN));
               summaries.push({
                 sessionId: child.id,
                 title: visibleTitle(child),
@@ -1203,14 +1175,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             return { ok: false, message: "you are not a participant in that session." };
           if (deps.reaches && !(await deps.reaches(target, binding.request, binding.session)))
             return { ok: false, message: AMBIENT_REACH_REFUSAL };
-          const [root, ownRoot] = await Promise.all([rootOf(target), rootOf(binding.session)]);
-          if (
-            root.id !== ownRoot.id &&
-            !selfReadAudience(room.capability, binding.request.actor.id).inOwnPrivate &&
-            !(await deps.conversations?.list(room.capability))?.some((listed) => listed.id === root.id)
-          )
-            return { ok: false, message: "that session is not shared with everyone in this conversation." };
-          const items = await visibleHistory(target, room.audience);
+          const items = await visibleHistory(target);
           const lines: string[] = [];
           for (const item of items.slice(-limit)) {
             const text = itemText(item);
@@ -1240,29 +1205,40 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           const caller = await currentCaller();
           const refusal = sidebarRefusal();
           if (refusal) throw new Error(refusal);
-          const conversations = deps.conversations;
-          if (!conversations?.search) throw new Error("session search isn't available on this deployment.");
-          if (caller.conversation.kind !== "dm" && !caller.conversation.publishMembers?.length)
+          const search = deps.conversations?.search;
+          if (!search) throw new Error("session search isn't available on this deployment.");
+          const members = caller.conversation.publishMembers;
+          if (caller.conversation.kind !== "dm" && !members?.length)
             throw new Error("search requires the complete principal set for a shared conversation");
-          const { capability, members } = await liveRoom(caller);
-          if (!members.length) throw new Error("search requires an all-internal conversation");
+          const principals = [caller.actor, ...caller.conversation.audience, ...(members ?? [])];
+          const destination = caller.origin?.kind === "automation" ? caller.origin.destination : undefined;
+          if (
+            caller.surfaceOrigin?.audience === "external" ||
+            principals.some((p) => p.type !== "internal") ||
+            (destination !== undefined &&
+              destination.audienceScopeId !== binding.scopeId &&
+              !ownPrivateConversation(caller.actor.id, binding.scopeId, destination.audienceScopeId))
+          )
+            throw new Error("search requires an all-internal conversation");
           if (!input.query.trim()) throw new Error("search requires a query");
-          return conversations.search({
+          return search({
             query: input.query,
-            principals: members,
-            capability,
+            principals,
             ...(input.limit !== undefined ? { limit: input.limit } : {}),
             botActor: caller.botActor,
           });
         },
         async list() {
-          const caller = await currentCaller();
+          await currentCaller();
           const conversations = deps.conversations;
           if (!conversations) return { ok: false, message: "sessions aren't available on this deployment." };
           const refusal = sidebarRefusal();
           if (refusal) return { ok: false, message: refusal };
-          const { capability, audience } = await liveRoom(caller);
-          const candidates = (await conversations.list(capability)).filter(
+          const audience = binding.request.conversation.audience.length
+            ? binding.request.conversation.audience
+            : [binding.request.actor];
+          const viewer = { actorId: binding.request.actor.id, botActor: binding.request.botActor };
+          const candidates = (await conversations.list(viewer)).filter(
             (s) => s.scopeId === binding.scopeId && isSidebarSession(s) && !s.archived,
           );
           const visible: Session[] = [];

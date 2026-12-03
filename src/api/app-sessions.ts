@@ -856,22 +856,8 @@ export function createSessionMethods(
       return decorated ?? null;
     },
 
-    async searchSessions(
-      viewer,
-      query,
-      limit = SEARCH_HIT_LIMIT,
-      capability,
-      resolvedRoom,
-    ): Promise<SessionSearchHit[]> {
+    async searchSessions(viewer, query, limit = SEARCH_HIT_LIMIT, room): Promise<SessionSearchHit[]> {
       const principalId = viewer.actorId;
-      let room: SessionSearchRoom | undefined;
-      if (resolvedRoom !== undefined) {
-        room = resolvedRoom ?? undefined;
-      } else {
-        const audience = await sessionAudienceFor(capability ?? viewer);
-        if (!audience) return [];
-        room = audience.room;
-      }
       const capped = Math.max(1, Math.min(Math.floor(limit), 100));
       const [hits, titleHits] = await Promise.all([
         deps.sessions.searchEntries(principalId, query, capped, viewer.botActor, room),

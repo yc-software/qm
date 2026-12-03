@@ -15,12 +15,12 @@ import type { AppHelpers } from "./app-helpers.ts";
 import { ambientTenant } from "../tenants/context.ts";
 
 function conversationBackend(app: App, helpers: AppHelpers, publicWebUrl: string | undefined): SearchBackend {
-  const searchWithRoom = (room: SessionSearchRoom | null) =>
+  const searchWithRoom = (room?: SessionSearchRoom) =>
     createIntersectionBackend({
       name: "conversations",
       key: (hit) => hit.id,
       searchForPrincipal: async (principal, { query, limit, botActor }) =>
-        (await app.searchSessions({ actorId: principal.id, botActor }, query, limit, undefined, room)).map((hit) => {
+        (await app.searchSessions({ actorId: principal.id, botActor }, query, limit, room)).map((hit) => {
           const url = conversationWebUrl(publicWebUrl, hit.sessionId);
           return {
             id: `${hit.sessionId}:${hit.seq}`,
@@ -44,11 +44,11 @@ function conversationBackend(app: App, helpers: AppHelpers, publicWebUrl: string
   return {
     name: "conversations",
     async search(request) {
-      let room: SessionSearchRoom | null = null;
+      let room: SessionSearchRoom | undefined;
       if (request.capability) {
         const audience = await helpers.sessionAudienceFor(request.capability);
         if (!audience) return [];
-        room = audience.room ?? null;
+        room = audience.room;
       }
       return searchWithRoom(room).search(request);
     },

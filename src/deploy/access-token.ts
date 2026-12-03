@@ -1,6 +1,5 @@
 import { createHmac } from "node:crypto";
 import { mintSignedPayload, verifySignedPayload } from "../auth/signed-token.ts";
-import type { ScopeId } from "../types.ts";
 
 export function viewerIdentityKey(secret: string, appId: string): string {
   return createHmac("sha256", secret).update(`viewer:${appId}`).digest("base64url");
@@ -10,7 +9,6 @@ export interface DeployGitAccess {
   deploymentId: string;
   permission: "read" | "write";
   principalId?: string;
-  scopeId?: ScopeId;
   version: 1;
   exp: number;
 }
@@ -33,7 +31,6 @@ export async function verifyDeployGitAccess(
   )
     return null;
   if (access.principalId !== undefined && typeof access.principalId !== "string") return null;
-  if (access.scopeId !== undefined && typeof access.scopeId !== "string") return null;
   if (typeof access.exp !== "number" || now >= access.exp) return null;
   return access;
 }

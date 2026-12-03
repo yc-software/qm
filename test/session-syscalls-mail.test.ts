@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { stopSessionTree, PARENT_INTERRUPT, ANCESTOR_STOP } from "../src/sessions/session-syscalls.ts";
+import {
+  createSessionSyscalls,
+  stopSessionTree,
+  PARENT_INTERRUPT,
+  ANCESTOR_STOP,
+} from "../src/sessions/session-syscalls.ts";
 import {
   deliverSubagentMail,
   renderSubagentMail,
@@ -23,7 +28,6 @@ import {
   recordContext,
   freshSession,
   parentRun,
-  testSessionSyscalls,
 } from "./support/session-syscalls.ts";
 
 test("write refuses self, cross-scope, and nonparticipant targets", async () => {
@@ -462,7 +466,7 @@ test("stopped mail quotes only its own run's text that the whole parent audience
     },
   });
   await r.runs.claimById(origin.id, "worker", 60_000);
-  const opened = await testSessionSyscalls({ ...r, maxAttempts: 3 })
+  const opened = await createSessionSyscalls({ ...r, maxAttempts: 3 })
     .forTurn({ session: r.room, scopeId: scope, request: { ...origin.request, runId: origin.id } })
     .open({ task: "summarize", name: "summarizer" });
   assert.ok(opened.ok);
@@ -540,7 +544,7 @@ test("session reads show a late joiner the history from before they joined", asy
 
 test("child runs retain the managed roster and read-only floor", async () => {
   const r = await rig();
-  const tool = testSessionSyscalls({
+  const tool = createSessionSyscalls({
     mailbox: r.mailbox,
     sessions: r.sessions,
     runs: r.runs,
@@ -580,7 +584,7 @@ test("a notebook-only turn's subagent stays notebook-only, and so do later turns
     advisoryLock: r.advisoryLock,
     maxAttempts: 3,
   };
-  const tidy = testSessionSyscalls(deps).forTurn({
+  const tidy = createSessionSyscalls(deps).forTurn({
     session: r.room,
     scopeId: scope,
     request: { surface: "cron", actor, conversation, memoryNotebookOnly: true },
@@ -593,7 +597,7 @@ test("a notebook-only turn's subagent stays notebook-only, and so do later turns
   assert.equal(run!.request.memoryNotebookOnly, true);
   const claimed = await r.runs.claimById(run!.id, "worker", 60_000);
   await r.runs.complete(run!.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
-  const conversationTurn = testSessionSyscalls(deps).forTurn({
+  const conversationTurn = createSessionSyscalls(deps).forTurn({
     session: r.room,
     scopeId: scope,
     request: { surface: "web", actor, conversation },
@@ -742,7 +746,7 @@ async function webPeer(r: Rig, name: string, audience: Principal[] = [actor]): P
 }
 
 function peerApi(r: Rig, session: Session, extra: Partial<OrchestratorInput> = {}) {
-  return testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  return createSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session,
     scopeId: scope,
     request: {
@@ -937,7 +941,7 @@ test("read-only callers cannot steer writable children and preserve the floor wh
   const child = await freshSession(r.sessions, opened.sessionId);
   const [run] = await r.runs.inFlightForThread(child.threadRef);
   const claimed = await r.runs.claimById(run!.id, "worker", 60_000);
-  const api = testSessionSyscalls({
+  const api = createSessionSyscalls({
     mailbox: r.mailbox,
     sessions: r.sessions,
     runs: r.runs,
@@ -975,7 +979,7 @@ test("a notebook-only turn cannot start work in or interrupt a session that isn'
   const ordinary = await freshSession(r.sessions, opened.sessionId);
   const [run] = await r.runs.inFlightForThread(ordinary.threadRef);
   const claimed = await r.runs.claimById(run!.id, "worker", 60_000);
-  const tidy = testSessionSyscalls(deps).forTurn({
+  const tidy = createSessionSyscalls(deps).forTurn({
     session: r.room,
     scopeId: scope,
     request: { surface: "cron", actor, conversation, memoryNotebookOnly: true },
@@ -1011,7 +1015,7 @@ test("writes revalidate access even while a target is running", async () => {
   const child = await freshSession(r.sessions, opened.sessionId);
   const [run] = await r.runs.inFlightForThread(child.threadRef);
   await r.runs.claimById(run!.id, "worker", 60_000);
-  const api = testSessionSyscalls({
+  const api = createSessionSyscalls({
     mailbox: r.mailbox,
     sessions: r.sessions,
     runs: r.runs,
@@ -1027,7 +1031,7 @@ test("writes revalidate access even while a target is running", async () => {
 
 test("a refused helper start names who was refused where", async () => {
   const r = await rig();
-  const api = testSessionSyscalls({
+  const api = createSessionSyscalls({
     mailbox: r.mailbox,
     sessions: r.sessions,
     runs: r.runs,
@@ -1073,7 +1077,7 @@ test("a finished child still reaches a parent whose audience grew while it ran",
   const received = await r.syscallsFor(r.room).receive!();
   assert.equal(received.length, 1);
   assert.match(received[0]!.text, /private result/);
-  const joined = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  const joined = createSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session: r.room,
     scopeId: scope,
     request: {
@@ -1095,7 +1099,7 @@ test("private session replies stay read-only, queue behind running work, and do 
   const initial = (await r.runs.inFlightForThread(child.threadRef))[0]!;
   assert.equal(initial.request.origin.kind, "automation");
   await r.runs.claimById(initial.id, "worker", 30_000);
-  const factory = testSessionSyscalls({
+  const factory = createSessionSyscalls({
     mailbox: r.mailbox,
     sessions: r.sessions,
     runs: r.runs,
@@ -1137,7 +1141,7 @@ test("session tools cannot bypass swarm worker admission or message budgets", as
   assert.equal((await r.syscallsFor(worker).open({ task: "escape" })).ok, false);
   assert.equal((await r.syscallsFor(worker).write({ target: r.room.id, text: "escape" })).ok, false);
   assert.equal((await r.syscallsFor(r.room).write({ target: worker.id, text: "escape" })).ok, false);
-  const factory = testSessionSyscalls({
+  const factory = createSessionSyscalls({
     mailbox: r.mailbox,
     sessions: r.sessions,
     runs: r.runs,

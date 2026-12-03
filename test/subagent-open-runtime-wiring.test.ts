@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildApp } from "../src/wiring.ts";
 import { testConfig } from "./support/test-config.ts";
-import { turnClaims } from "./support/session-syscalls.ts";
 import { stopAtEnd } from "./support/build-app.ts";
 import { scopeId, type Principal } from "../src/types.ts";
 import type { RuntimeChoice } from "../src/agent/agent.ts";
@@ -27,7 +26,6 @@ async function opener(
   const syscalls = built.sessionSyscalls.forTurn({
     session: room,
     scopeId: scope,
-    capability: turnClaims(actor.id, scope),
     request: {
       surface: "web",
       conversation: { kind: "dm", threadRef: "web:room", audience: [actor] },

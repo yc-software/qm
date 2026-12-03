@@ -11,7 +11,7 @@ import { createResolutionService } from "../src/resolution/resolution-service.ts
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createSessionMailbox, type SessionMessage } from "../src/sessions/session-mailbox.ts";
-import { stopSessionRuns } from "../src/sessions/session-syscalls.ts";
+import { createSessionSyscalls, stopSessionRuns } from "../src/sessions/session-syscalls.ts";
 import { liveTurnOf } from "../src/wake/route-incoming.ts";
 import type { Principal } from "../src/types.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
@@ -26,7 +26,6 @@ import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
 import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
 import { testAdvisoryLock, testConfigStore, testDatabaseUrl, testMap } from "./support/test-database.ts";
-import { testSessionSyscalls } from "./support/session-syscalls.ts";
 
 const bot: Principal = { id: "B1", type: "internal", displayName: "Release bot" };
 const alice: Principal = { id: "U1", type: "internal", displayName: "Alice" };
@@ -97,7 +96,7 @@ test("subagents a Slack bot's turns open and message keep the bot marker and its
     deploy: {} as never,
     deliveries: createDeliveryStore(),
     users: { record: async () => true, markApps: async (ids: readonly string[]) => apps.push(...ids) },
-    sessionSyscalls: testSessionSyscalls({
+    sessionSyscalls: createSessionSyscalls({
       advisoryLock: testAdvisoryLock(),
       sessions,
       runs,

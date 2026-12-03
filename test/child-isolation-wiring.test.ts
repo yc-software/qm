@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildApp } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
-import { turnClaims } from "./support/session-syscalls.ts";
 import { scopeId, type Principal } from "../src/types.ts";
 
 const actor: Principal = { id: "U1", type: "internal" };
@@ -17,7 +16,6 @@ test("a child's turn carries its placement note in the system prompt", async () 
   const syscalls = built.sessionSyscalls.forTurn({
     session: room,
     scopeId: scope,
-    capability: turnClaims(actor.id, scope),
     request: { surface: "web", conversation: { kind: "dm", threadRef: "web:room", audience: [actor] }, actor },
   });
   const plain = await syscalls.open({ task: "say hello" });

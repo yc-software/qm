@@ -27,7 +27,6 @@ import {
   personalScope,
 } from "../src/types.ts";
 import { testAdvisoryLock, testDatabaseUrl, testMap } from "./support/test-database.ts";
-import { testSessionSyscalls } from "./support/session-syscalls.ts";
 
 const actor: Principal = { id: "alice", type: "internal", displayName: "Alice" };
 const scope: ScopeId = scopeId("personal", "alice");
@@ -38,7 +37,7 @@ async function syscallsRig() {
   const sessions = createPostgresSessionStore(testDatabaseUrl());
   const { runs } = createPostgresRunStore(testDatabaseUrl());
   const signals = createPostgresRunSignalStore(testDatabaseUrl());
-  const factory = testSessionSyscalls({
+  const factory = createSessionSyscalls({
     mailbox: createSessionMailbox(testMap<SessionMessage>()),
     sessions,
     runs,

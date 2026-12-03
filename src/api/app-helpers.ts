@@ -403,18 +403,6 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return [];
   }
 
-  async function authorizesRoomGitAccess(principalId: string, roomScope: ScopeId): Promise<boolean> {
-    await deps.identity.refresh?.();
-    if (!deps.identity.isInternal(deps.identity.classify(principalId))) return false;
-    const { kind, ref } = parseScopeId(roomScope);
-    if (kind === "group" && deps.projects?.recognizes(ref) === true) {
-      if (!(await principalCanManageScope(principalId, roomScope))) return false;
-    } else if (!(await app.belongsToScope(principalId, roomScope))) {
-      return false;
-    }
-    return (await liveInternalMembers(roomScope)) !== null;
-  }
-
   async function roomAudience(capability: CapabilityClaims) {
     const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(capability, capability.actorId);
     const denied = { internalRoom: false, members: [], audienceSets: async () => [] };
@@ -1273,7 +1261,6 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     managedProjectMembership,
     managedProjectMemberships,
     authorizesAudienceScope,
-    authorizesRoomGitAccess,
     isPrivateWebRoomSession,
     roomAudience,
     roomAudienceSets,

@@ -20,8 +20,7 @@ import { scopeId } from "../src/types.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
-import { createProjectStore, projectGroupRef } from "../src/projects/project-store.ts";
-import { testAdvisoryLock, testDatabaseUrl, testDeployBackings, testMap } from "./support/test-database.ts";
+import { testDatabaseUrl, testDeployBackings, testMap } from "./support/test-database.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
@@ -54,22 +53,15 @@ function fixture(urls: { apiBaseUrl?: string; publicUrl?: string } = {}) {
     deployDir: mkdtempSync(join(tmpdir(), "git-rw-deploy-")),
   });
   const identity = createIdentityService(testMap(), { externalMembers: testMap() });
-  const directory = createPostgresDirectoryStore(testDatabaseUrl());
-  const projects = createProjectStore(testMap(), singleProcessDeps());
   const app = createApp({
     deploy,
     acl,
-    directory,
-    projects,
+    directory: createPostgresDirectoryStore(testDatabaseUrl()),
     sessions: createPostgresSessionStore(backings.databaseUrl),
     identity,
   } as unknown as Parameters<typeof createApp>[0]);
   const server: Server = createServer(app, {
     ...testCore(),
-    deploy,
-    advisoryLock: testAdvisoryLock(),
-    appPins: testMap(),
-    featureFlags: { enabled: async () => true } as never,
     replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
     signingSecret: SECRET,
     identity,
@@ -77,16 +69,7 @@ function fixture(urls: { apiBaseUrl?: string; publicUrl?: string } = {}) {
   });
   server.listen(0);
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  return {
-    app,
-    deploy,
-    acl,
-    directory,
-    projects,
-    identity,
-    base,
-    close: () => new Promise<void>((r) => server.close(() => r())),
-  };
+  return { app, deploy, acl, identity, base, close: () => new Promise<void>((r) => server.close(() => r())) };
 }
 
 async function gitUrl(base: string, appId: string, permission: "read" | "write"): Promise<string> {
@@ -389,108 +372,6 @@ test("a garbage push body that git rejects early fails the request without crash
     assert.deepEqual(uncaught, []);
   } finally {
     process.off("uncaughtException", onUncaught);
-    await f.close();
-  }
-});
-
-test("room-issued app Git credentials, pins, and connector changes fail closed once a guest joins", async () => {
-  const f = fixture();
-  const members = [
-    { id: "U1", type: "internal" as const },
-    { id: "U2", type: "internal" as const },
-  ];
-  const sync = (ids: string[]) =>
-    f.directory.replaceChannels(
-      [{ channelId: "C1", name: "priv", isPrivate: true }],
-      ids.map((principalId) => ({ channelId: "C1", principalId })),
-      Date.now(),
-      ["C1"],
-      [],
-      true,
-    );
-  try {
-    await f.directory.replace([
-      ...members.map((m) => ({ principalId: m.id, displayName: m.id, type: m.type })),
-      { principalId: "G1", displayName: "Guest", type: "guest" },
-    ]);
-    await sync(["U1", "U2"]);
-    const d = await f.app.deploy({
-      ownerScopeId: scopeId("personal", "U1"),
-      createdBy: "U1",
-      name: "secret-app",
-      entrypoint: "node server.js",
-      files: [{ path: "server.js", data: "console.log('v1')" }],
-    });
-    const c1 = scopeId("channel", "C1");
-    const cap = await mintCapabilityToken(
-      {
-        actorId: "U1",
-        scopeId: c1,
-        audienceScopeId: c1,
-        internalAudience: true,
-        personAuthority: true,
-        members,
-        aud: CONTROL_PLANE_AUD,
-        exp: Date.now() + CAPABILITY_TTL_MS,
-      },
-      SECRET,
-    );
-    const call = (method: string, path: string, body?: object) =>
-      fetch(`${f.base}${path}`, {
-        method,
-        headers: { ...(body ? { "content-type": "application/json" } : {}), "x-agent-capability": cap },
-        ...(body ? { body: JSON.stringify(body) } : {}),
-      });
-    assert.equal((await call("PUT", `/v1/app-pins/${d.id}`)).status, 200);
-    assert.ok(((await (await call("GET", "/v1/app-pins")).json()) as any).pins.some((p: any) => p.id === d.id));
-    const { url: roomGitUrl } = (await (await call("GET", `/v1/apps/${d.id}/git-url`)).json()) as { url: string };
-    const gitRefs = (u: string) => {
-      const p = new URL(u);
-      const auth = Buffer.from(`${decodeURIComponent(p.username)}:${decodeURIComponent(p.password)}`).toString(
-        "base64",
-      );
-      p.username = p.password = "";
-      return fetch(`${p}/info/refs?service=git-upload-pack`, { headers: { authorization: `Basic ${auth}` } });
-    };
-    assert.equal((await gitRefs(roomGitUrl)).status, 200);
-    const proj = (await f.app.createProject("U1", "GitProj"))!;
-    const projCap = await mintCapabilityToken(
-      {
-        actorId: "U1",
-        scopeId: proj.scopeId,
-        audienceScopeId: proj.scopeId,
-        scopeVersion: await f.projects.version(projectGroupRef(proj.id)),
-        internalAudience: true,
-        personAuthority: true,
-        members: [members[0]!],
-        aud: CONTROL_PLANE_AUD,
-        exp: Date.now() + CAPABILITY_TTL_MS,
-      },
-      SECRET,
-    );
-    const { url: projGitUrl } = (await (
-      await fetch(`${f.base}/v1/apps/${d.id}/git-url`, { headers: { "x-agent-capability": projCap } })
-    ).json()) as { url: string };
-    assert.equal((await gitRefs(projGitUrl)).status, 200);
-    await f.identity.deactivate("G1");
-    await f.projects.addMember(proj.id, "U1", "G1");
-    assert.equal((await gitRefs(projGitUrl)).status, 403);
-    await sync(["U1", "U2", "G1"]);
-    for (const [m, p, b] of [
-      ["GET", "/v1/apps"],
-      ["GET", `/v1/apps/${d.id}/git-url`],
-      ["POST", `/v1/apps/${d.id}/connectors`, { connectors: [] }],
-      ["POST", `/v1/shares/deploy/${d.id}`, { public: true }],
-      ["GET", "/v1/app-pins"],
-      ["PUT", `/v1/app-pins/${d.id}`],
-      ["DELETE", `/v1/app-pins/${d.id}`],
-    ] as const) {
-      const res = await call(m, p, b);
-      assert.equal(res.status, 403, `${m} ${p}`);
-      assert.doesNotMatch(await res.text(), /secret-app/);
-    }
-    assert.equal((await gitRefs(roomGitUrl)).status, 403);
-  } finally {
     await f.close();
   }
 });
