@@ -20,6 +20,7 @@ const app = (id: string, name: string, permission: "read" | "write", reloads = 0
   displayName: name,
   status: "running",
   permission,
+  manage: permission === "write",
   currentVersion: 1,
   webUrl: `https://${name}.apps.example.com/`,
   ...(permission === "write" ? { served: { version: 1, ...(reloads ? { live: reloads } : {}) } } : {}),
@@ -58,7 +59,7 @@ test("a pinned app you manage has a chat that opens over it, edits it, and stays
       if (path === "/api/app-pins")
         return Response.json({ limit: 2, pins: [pin("app-1", "demo"), pin("app-2", "notes")] });
       if (path === "/api/apps/app-1") return Response.json({ app: app("app-1", "demo", "write", reloads) });
-      if (path === "/api/apps/app-2") return Response.json({ app: app("app-2", "notes", "write") });
+      if (path === "/api/apps/app-2") return Response.json({ app: { ...app("app-2", "notes", "read"), manage: true } });
       if (path.includes("/api/runs/active"))
         return Response.json(
           path.includes(encodeURIComponent(session.threadRef)) ? { runId: "r1", run: run(), queued: [] } : {},
@@ -105,7 +106,7 @@ test("a pinned app you manage has a chat that opens over it, edits it, and stays
     await until(() => panel().hidden === false);
     document.querySelector<HTMLAnchorElement>('.navrow[data-pin="app-2"]')!.click();
     await until(() => frame()?.src.startsWith("https://notes.") === true);
-    assert.equal(panel().hidden, true, "another app's chat starts collapsed");
+    assert.equal(panel().hidden, true, "another app's chat, here one only an admin manages, starts collapsed");
 
     document.querySelector<HTMLAnchorElement>('.navrow[data-pin="app-1"]')!.click();
     await until(() => frame()?.src.startsWith("https://demo.") === true);

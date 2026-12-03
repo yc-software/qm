@@ -449,7 +449,7 @@ export interface TurnRequest {
   displayText?: string;
   turnWallClockMs?: number;
   timezone?: string;
-  approval?: { requestId: string; approved: boolean; scope?: ApprovalScope };
+  approval?: { requestId: string; approved: boolean; scope?: ApprovalScope; also?: string[] };
   declinePendingApprovals?: boolean;
   proactiveOpener?: boolean;
   spawned?: boolean;
@@ -470,6 +470,7 @@ export interface ActorAssertion {
 
 export interface PendingApproval {
   requestId: string;
+  sessionId?: string;
   command: string;
   reason: string;
   matched?: string;

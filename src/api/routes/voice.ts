@@ -10,7 +10,17 @@ import { reportBackendError } from "../../../plugins/chassis/src/error-reporting
 import { errChain } from "../../../plugins/chassis/src/errors.ts";
 import { orgId } from "../../config.ts";
 import { MAX_BLOB_BYTES } from "../../persistence/blob-transfer.ts";
-import { createLiveVoice, dictationFormats, LIVE_MODEL, transcribe, VoiceProviderError } from "../../voice/voice.ts";
+import { storeUiState, uiStateId } from "../../surfaces/ui-state.ts";
+import {
+  createLiveVoice,
+  DEFAULT_LIVE_VOICE,
+  dictationFormats,
+  LIVE_MODEL,
+  LIVE_VOICES,
+  liveVoiceName,
+  transcribe,
+  VoiceProviderError,
+} from "../../voice/voice.ts";
 import { extendBodyDeadline, sendJson } from "../http.ts";
 import type { ApiCtx, Route } from "./route.ts";
 
@@ -167,13 +177,47 @@ async function dictate(ctx: ApiCtx): Promise<void> {
   });
 }
 
+const VOICE_PREFERENCE_KEY = "live-voice";
+
+async function savedVoice(ctx: ApiCtx): Promise<string | undefined> {
+  try {
+    return liveVoiceName((await ctx.deps.uiState.get(uiStateId(ctx.actor!.p, VOICE_PREFERENCE_KEY)))?.value);
+  } catch (error) {
+    reportVoiceError(error, "voice_preference");
+    return undefined;
+  }
+}
+
+async function voiceSettings(ctx: ApiCtx): Promise<void> {
+  const enabled = Boolean(voiceKey(ctx));
+  return sendJson(ctx.res, 200, {
+    enabled,
+    model: LIVE_MODEL,
+    ...(enabled ? { voice: (await savedVoice(ctx)) ?? DEFAULT_LIVE_VOICE, voices: LIVE_VOICES } : {}),
+  });
+}
+
+async function chooseVoice(ctx: ApiCtx): Promise<void> {
+  if (!voiceKey(ctx)) return sendJson(ctx.res, 404, { error: "voice_disabled" });
+  const voice = liveVoiceName((ctx.body as { voice?: unknown } | null)?.voice);
+  if (!voice) return sendJson(ctx.res, 400, { error: "invalid_voice" });
+  await storeUiState(ctx.deps.uiState, uiStateId(ctx.actor!.p, VOICE_PREFERENCE_KEY), {
+    value: voice,
+    updatedAt: Date.now(),
+  });
+  return sendJson(ctx.res, 200, { voice });
+}
+
 async function liveVoice(ctx: ApiCtx): Promise<void> {
   const { req, res } = ctx;
   const apiKey = voiceKey(ctx);
   if (!apiKey) return sendJson(res, 404, { error: "voice_disabled" });
-  let offer: { sdp?: unknown } | null;
+  let offer: { sdp?: unknown; briefing?: unknown } | null;
   try {
-    offer = JSON.parse((await readBodyBytes(req, 65_536)).toString("utf8")) as { sdp?: unknown } | null;
+    offer = JSON.parse((await readBodyBytes(req, 65_536)).toString("utf8")) as {
+      sdp?: unknown;
+      briefing?: unknown;
+    } | null;
   } catch (error) {
     if (error instanceof PayloadTooLargeError) {
       res.setHeader("connection", "close");
@@ -185,7 +229,16 @@ async function liveVoice(ctx: ApiCtx): Promise<void> {
   if (typeof sdp !== "string" || !sdp.startsWith("v=0") || sdp.length > 60_000)
     return sendJson(res, 400, { error: "invalid_offer" });
   return callProvider(ctx, apiKey, false, async (caller) =>
-    sendJson(res, 201, await createLiveVoice(sdp, caller(LIVE_SESSION_TIMEOUT_MS))),
+    sendJson(
+      res,
+      201,
+      await createLiveVoice(
+        sdp,
+        caller(LIVE_SESSION_TIMEOUT_MS),
+        typeof offer?.briefing === "string" ? offer.briefing : undefined,
+        await savedVoice(ctx),
+      ),
+    ),
   );
 }
 
@@ -216,7 +269,15 @@ export const voiceRoutes: ReadonlyArray<Route<ApiCtx>> = [
     browser: true,
     actor: "person",
     auth: "source",
-    handle: (ctx) => sendJson(ctx.res, 200, { enabled: Boolean(voiceKey(ctx)), model: LIVE_MODEL }),
+    handle: voiceSettings,
+  },
+  {
+    method: "PUT",
+    path: "/v1/web/voice",
+    browser: true,
+    actor: "person",
+    auth: "source",
+    handle: chooseVoice,
   },
   {
     method: "POST",

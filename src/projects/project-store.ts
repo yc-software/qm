@@ -6,7 +6,7 @@ import { scopeId, type ScopeId } from "../types.ts";
 import { samePerson } from "../directory/person.ts";
 import { createKeyedQueue } from "../util/async.ts";
 
-const PROJECT_GROUP_PREFIX = "web-project-";
+export const PROJECT_GROUP_PREFIX = "web-project-";
 
 interface ProjectSlackChannel {
   channelId: string;
@@ -148,6 +148,17 @@ function visible(project: Project): Project {
   };
 }
 
+function effectiveMemberIds(project: Pick<Project, "memberIds" | "channelMemberIds">): string[] {
+  return [...new Set([...project.memberIds, ...(project.channelMemberIds ?? [])])];
+}
+
+export function activeMemberIds(
+  project: Pick<Project, "ownerId" | "memberIds" | "channelMemberIds">,
+  isActiveMember: (principalId: string) => boolean = () => true,
+): string[] {
+  return isActiveMember(project.ownerId) ? effectiveMemberIds(project).filter(isActiveMember) : [];
+}
+
 export function createProjectStore(
   backing: DurableMap<Project>,
   opts: {
@@ -172,16 +183,8 @@ export function createProjectStore(
     return project?.orgId === configOrgId() ? project : undefined;
   }
 
-  function effectiveMemberIds(project: Project): string[] {
-    return [...new Set([...project.memberIds, ...(project.channelMemberIds ?? [])])];
-  }
-
-  function activeMemberIds(project: Project): string[] {
-    return isActiveMember(project.ownerId) ? effectiveMemberIds(project).filter(isActiveMember) : [];
-  }
-
   function rosterOf(project: Project): { members: string[]; version: string } {
-    return { members: activeMemberIds(project), version: String(project.updatedAt) };
+    return { members: activeMemberIds(project, isActiveMember), version: String(project.updatedAt) };
   }
 
   async function mutate(
@@ -420,7 +423,7 @@ export function createProjectStore(
     async members(groupRef) {
       const project = await projectForGroup(groupRef);
       if (!project) return undefined;
-      return activeMemberIds(project);
+      return activeMemberIds(project, isActiveMember);
     },
     async roster(groupRef) {
       const project = await projectForGroup(groupRef);

@@ -2,7 +2,7 @@ import type { DurableMap } from "../persistence/durable-map.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { PublishedApp } from "./deploy-store.ts";
 
-export const APP_PIN_LIMIT = 2;
+export const APP_PIN_LIMIT = 4;
 
 export interface AppPin {
   appId?: string;

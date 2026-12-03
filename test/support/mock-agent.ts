@@ -589,6 +589,9 @@ export function createMockAgent(): Agent {
           const ran = await turn.tools.execute(command);
           reply = (ran.stdout || ran.stderr).trim();
         }
+      } else if (command0 === "!skills") {
+        usedTool = true;
+        reply = `skills: ${(await turn.tools.listSkills()).skills.map((s) => s.name).join(",")}`;
       } else if (command0.startsWith("!skill ")) {
         const [name, path] = command0.slice(7).trim().split(/\s+/);
         const r = await turn.tools.skill(name!, path ? { path } : undefined);

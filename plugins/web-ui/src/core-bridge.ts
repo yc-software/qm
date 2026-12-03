@@ -462,12 +462,16 @@ function withItems<T extends { items: Item[] }>(page: T): T {
 
 const resolvedCredentialApprovals = new Set<string>();
 
-const decidedDuringRunApprovals = new Set<string>();
+const decidedApprovals = new Set<string>();
+
+export function hideDecidedApprovals(requestIds: string[]): () => void {
+  for (const id of requestIds) decidedApprovals.add(id);
+  return () => requestIds.forEach((id) => decidedApprovals.delete(id));
+}
 
 export function unresolvedApprovals(approvals: PendingApproval[]): PendingApproval[] {
   const pending = approvals.filter(
-    (approval) =>
-      !resolvedCredentialApprovals.has(approval.requestId) && !decidedDuringRunApprovals.has(approval.requestId),
+    (approval) => !resolvedCredentialApprovals.has(approval.requestId) && !decidedApprovals.has(approval.requestId),
   );
   return pending.length === approvals.length ? approvals : pending;
 }
@@ -552,6 +556,7 @@ export function workPausedForApproval(work: WorkBlock): boolean {
 
 export interface PendingApproval {
   requestId: string;
+  sessionId?: string;
   command: string;
   reason?: string;
   purpose?: string;
@@ -571,6 +576,7 @@ export interface ApprovalDecision {
   requestId: string;
   approved: boolean;
   scope?: "once" | "session" | "always";
+  also?: string[];
 }
 export type AssistantWork = AssistantMessage & {
   persisted?: boolean;
@@ -1228,7 +1234,7 @@ export async function resolveApproval(decision: ApprovalDecision): Promise<Appro
     `/api/approvals/${encodeURIComponent(decision.requestId)}`,
     {
       method: "POST",
-      body: JSON.stringify({ approved: decision.approved, ...(decision.scope ? { scope: decision.scope } : {}) }),
+      body: JSON.stringify({ approved: decision.approved, scope: decision.scope, also: decision.also }),
     },
   ).catch((err: unknown) => {
     if (err instanceof ApiError && err.status === 404) return null;
@@ -1237,7 +1243,7 @@ export async function resolveApproval(decision: ApprovalDecision): Promise<Appro
   if (!submit) return { status: "gone" };
   if (!submit.runId && submit.status === "queued") return { status: "queued" };
   if (!submit.runId) throw new Error("Could not continue after the approval.");
-  if (submit.steered) decidedDuringRunApprovals.add(decision.requestId);
+  if (submit.steered) decidedApprovals.add(decision.requestId);
   return { status: "resumed", runId: submit.runId };
 }
 
