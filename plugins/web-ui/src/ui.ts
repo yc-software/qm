@@ -280,9 +280,13 @@ export function attachmentGallery<T>(
 
 const copyFeedback = new WeakMap<HTMLButtonElement, ReturnType<typeof setTimeout>>();
 
-export async function copyText(text: string, btn?: HTMLButtonElement): Promise<void> {
+export async function copyText(text: string | Promise<string>, btn?: HTMLButtonElement): Promise<void> {
   try {
-    await navigator.clipboard.writeText(text);
+    await (typeof text === "string"
+      ? navigator.clipboard.writeText(text)
+      : navigator.clipboard.write([
+          new ClipboardItem({ "text/plain": text.then((value) => new Blob([value], { type: "text/plain" })) }),
+        ]));
   } catch {
     return;
   }

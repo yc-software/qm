@@ -119,6 +119,7 @@ import {
 } from "./personas";
 import { onCustomEmojiLoaded, projectIconTpl } from "./project-icon";
 import { openFileById, openFileLink, renderFiles } from "./files";
+import { watchFileLinkHovers } from "./file-link-actions";
 import { setScopedSession } from "./session-scope";
 import { openChatSearch } from "./search";
 import { openSessionAtMessage, showLinkedSession } from "./open-message";
@@ -1289,6 +1290,8 @@ document.addEventListener("click", (e) => {
     if (!found) location.assign(anchor.href);
   });
 });
+
+watchFileLinkHovers();
 
 export async function boot(): Promise<void> {
   if (new URLSearchParams(location.search).get("themeOnly") === "1") return;

@@ -2317,7 +2317,7 @@ button.subagent-chip:hover {
 .assistant-body .message-meta {
   margin-left: -2px;
 }
-.message-row:hover .message-meta,
+.message-row:is(:hover, :has([data-file-link-anchor])) .message-meta,
 .message-meta:focus-within {
   opacity: 1;
   pointer-events: auto;
@@ -2399,7 +2399,9 @@ button.subagent-chip:hover {
 :is(.assistant-body, .user-bubble) :is(markdown-block, qm-markdown) :is(th, td) a {
   text-decoration: none;
 }
-:is(.assistant-body, .user-bubble) :is(markdown-block, qm-markdown) a:is(:hover, :focus-visible) {
+:is(.assistant-body, .user-bubble)
+  :is(markdown-block, qm-markdown)
+  a:is(:hover, :focus-visible, [data-file-link-anchor]) {
   text-decoration: underline;
   text-decoration-color: currentColor;
 }

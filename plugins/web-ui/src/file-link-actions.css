@@ -1,0 +1,36 @@
+[data-file-link-anchor] {
+  anchor-name: --file-link-anchor;
+}
+
+.file-link-actions {
+  position: fixed;
+  position-anchor: --file-link-anchor;
+  position-area: top span-all;
+  justify-self: anchor-center;
+  position-try-fallbacks: flip-block;
+  position-visibility: anchors-visible;
+  inset: auto;
+  margin: 4px;
+  padding: 2px;
+  gap: 1px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--popover);
+  box-shadow: var(--chat-surface-shadow);
+  display: none;
+}
+.file-link-actions:popover-open {
+  display: flex;
+  animation: file-link-actions-in 120ms ease-out;
+}
+@keyframes file-link-actions-in {
+  from {
+    opacity: 0;
+    translate: 0 2px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .file-link-actions:popover-open {
+    animation: none;
+  }
+}
