@@ -1,15 +1,9 @@
+FROM litestream/litestream:0.3.13@sha256:027eda2a89a86015b9797d2129d4dd447e8953097b4190e1d5a30b73e76d8d58 AS litestream
 FROM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5
+COPY --from=litestream /usr/local/bin/litestream /usr/local/bin/litestream
 RUN apk add --no-cache bash ca-certificates curl git python3 py3-pip make g++ util-linux tini \
   && addgroup -g 10001 -S app \
-  && adduser -S -D -u 10001 -G app -h /home/app app
-RUN ARCH="$(uname -m)" && case "$ARCH" in \
-      x86_64) LS_ARCH=amd64; LS_SHA=eb75a3de5cab03875cdae9f5f539e6aedadd66607003d9b1e7a9077948818ba0 ;; \
-      aarch64) LS_ARCH=arm64; LS_SHA=9585f5a508516bd66af2b2376bab4de256a5ef8e2b73ec760559e679628f2d59 ;; \
-      *) echo "unsupported arch $ARCH" && exit 1 ;; esac \
-  && curl -fsSL "https://github.com/benbjohnson/litestream/releases/download/v0.3.13/litestream-v0.3.13-linux-${LS_ARCH}.tar.gz" -o /tmp/litestream.tgz \
-  && echo "${LS_SHA}  /tmp/litestream.tgz" | sha256sum -c - \
-  && tar -xzf /tmp/litestream.tgz -C /usr/local/bin litestream \
-  && rm /tmp/litestream.tgz \
+  && adduser -S -D -u 10001 -G app -h /home/app app \
   && litestream version
 COPY start.mjs sqlite.mjs /opt/qm/
 WORKDIR /app

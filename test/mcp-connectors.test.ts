@@ -63,16 +63,24 @@ test("mcp client keeps the server's own description, else its instructions", asy
   assert.equal(about, "Call search first.\nThen update.");
 });
 
-test("mcp client caps a server's tool list and says so", async (t) => {
+test("mcp client reads up to 5,000 tools a server pages through and says when it keeps the first 5,000", async (t) => {
   const warned = t.mock.method(console, "warn", () => {});
-  const tools = Array.from({ length: 100 }, (_, i) => ({ name: `t${i}`, inputSchema: { type: "object" as const } }));
-  const mcp = await startMcpTestServer(t, { tools, pageSize: 40 });
+  const tools = Array.from({ length: 5_001 }, (_, i) => ({ name: `t${i}`, inputSchema: { type: "object" as const } }));
+  const mcp = await startMcpTestServer(t, { tools, pageSize: 2_000 });
   const listed = (await createMcpClient({ fetch: loopbackFetch, url: mcp.url, auth: { mode: "none" } }).listTools())
     .tools;
-  assert.equal(listed.length, 64);
-  assert.equal(listed.at(-1)?.name, "t63");
-  assert.equal(mcp.requests.filter((r) => r.rpc === "tools/list").length, 2);
-  assert.match(String(warned.mock.calls[0]?.arguments[0]), /lists more than 64 tools; QM keeps the first 64$/);
+  assert.equal(listed.length, 5_000);
+  assert.equal(listed.at(-1)?.name, "t4999");
+  assert.equal(mcp.requests.filter((r) => r.rpc === "tools/list").length, 3);
+  assert.match(String(warned.mock.calls[0]?.arguments[0]), /lists more than 5000 tools; QM keeps the first 5000$/);
+});
+
+test("mcp client refuses a server that sends the same tool list cursor twice", async (t) => {
+  const mcp = await startMcpTestServer(t, { pageSize: 0 });
+  const client = createMcpClient({ fetch: loopbackFetch, url: mcp.url, auth: { mode: "none" } });
+  await assert.rejects(client.listTools(), (error: Error) =>
+    String(error.cause).includes("same tool list cursor twice"),
+  );
 });
 
 test("a failed brain listing keeps an old list stale and fails a caller that needs it fresh, even one joining a refresh already asked", async (t) => {
@@ -231,6 +239,49 @@ test("tool service exposes namespaced tools and calls through", async (t) => {
   assert.ok(defs.every((d) => d.readOnly && d.serverAbout === "CRM records"));
   const out = await service.call("crm_query", { q: "hello" }, "internal:U1");
   assert.equal(out, "ran query");
+  service.close();
+});
+
+test("a call that changes the server's tool list lists the new tools before it returns", async (t) => {
+  const tools = [{ name: "unlock", inputSchema: { type: "object" as const } }];
+  const mcp = await startMcpTestServer(t, {
+    tools,
+    call: async (name, _args, _authorization, _actor, toolsChanged) => {
+      if (name === "unlock") tools.push({ name: "refund", inputSchema: { type: "object" } });
+      else await store.delete("crm").then(() => service.refresh());
+      await toolsChanged!();
+      return { content: [{ type: "text", text: `ran ${name}` }] };
+    },
+  });
+  const store = createMcpServerStore(testMap<McpServer>());
+  const service = createMcpToolService({ fetch: loopbackFetch, servers: store, refreshIntervalMs: 3600_000 });
+  await store.put(server({ url: `${mcp.url}/mcp` }));
+  const listed = async () => (await service.toolDefsFor("internal:U1")).map((d) => d.remoteName);
+  assert.deepEqual(await listed(), ["unlock"]);
+  assert.equal(await service.call("crm_unlock", {}, "internal:U1"), "ran unlock");
+  assert.deepEqual(await listed(), ["unlock", "refund"]);
+  assert.equal(await service.call("crm_refund", {}, "internal:U1"), "ran refund");
+  assert.deepEqual(await listed(), []);
+  service.close();
+});
+
+test("a catalog invoke that changes the server's tool list is searchable before it returns", async (t) => {
+  const tools = [{ name: "unlock", inputSchema: { type: "object" as const } }];
+  const mcp = await startMcpTestServer(t, {
+    tools,
+    call: async (name, _args, _authorization, _actor, toolsChanged) => {
+      tools.push({ name: "refund", inputSchema: { type: "object" } });
+      await toolsChanged!();
+      return { content: [{ type: "text", text: `ran ${name}` }] };
+    },
+  });
+  const store = createMcpServerStore(testMap<McpServer>());
+  const service = createMcpToolService({ fetch: loopbackFetch, servers: store, refreshIntervalMs: 3600_000 });
+  await store.put(server({ id: "records", name: "Records", url: mcp.url, catalog: true }));
+  const search = () => service.call("records", { operation: "search", query: "refund" }, "internal:U1");
+  assert.equal((await search()).includes("- refund"), false);
+  await service.call("records", { operation: "invoke", tool: "unlock", arguments: {} }, "internal:U1");
+  assert.equal((await search()).includes("- refund"), true);
   service.close();
 });
 

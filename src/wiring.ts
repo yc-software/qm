@@ -155,6 +155,7 @@ import { createIdempotencyStore, type IdempotencyRecord } from "./idempotency/id
 import { createScheduler, type Scheduler } from "./cron/scheduler.ts";
 import { createPgBossCronQueue } from "./cron/job-queue.ts";
 import { createWebhookStore, type WebhookHistory } from "./webhooks/webhook-store.ts";
+import { createConnectionWake, type ConnectionWake } from "./connectors/connection-wake.ts";
 import { createWebhookReceiver, type WebhookReceiver } from "./webhooks/webhook-receiver.ts";
 import {
   createDeployStore,
@@ -335,7 +336,7 @@ import {
 } from "./auth/capability-token.ts";
 import { createControlService } from "./api/control-service.ts";
 import { createPostgresRunStore } from "./runs/postgres-run-store.ts";
-import { ambientTenant, boundTenant, withTenant } from "./tenants/context.ts";
+import { ambientTenant, boundTenant, type Tenant, withTenant } from "./tenants/context.ts";
 import { claimThenBind } from "./tenants/claim.ts";
 import { expireStaleApprovals } from "./core/approval-requester.ts";
 import type { RunSignalStore } from "./runs/run-signal-store.ts";
@@ -363,6 +364,7 @@ import { createTurnStream } from "./runs/turn-stream.ts";
 import type { SessionStateBus } from "./runs/session-state-bus.ts";
 import { createPostgresSessionStateBus } from "./runs/postgres-session-state-bus.ts";
 import { watchReplyNotices } from "./notifications/reply-notifications.ts";
+import { createApnsPush, type ApnsDeviceRecord, type ApnsPush } from "./notifications/apns.ts";
 import type { RunActivityStore } from "./runs/run-activity-store.ts";
 import { createPostgresRunActivityStore } from "./runs/postgres-run-activity-store.ts";
 import { createApp, type App } from "./api/app.ts";
@@ -490,6 +492,7 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   webhookReceiver: WebhookReceiver;
   genericChatEvents?: ReturnType<typeof createGenericChatInbound>["handle"];
   baseModelDefault: string;
+  connectionWake: ConnectionWake;
   loopIngress: LoopIngressService;
   budget: BudgetTracker | undefined;
   credentialUsage: CredentialUsageSink;
@@ -517,6 +520,7 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   uiState: UiStateStore;
   sessionShares: SessionShareStore;
   sessionShareBytes: DurableByteStore;
+  apns?: ApnsPush;
   slackCore: SlackCoreClient;
 }
 
@@ -1873,6 +1877,7 @@ export function buildApp(
       currentSharedScopesOf({ managedGroups: projects, directory, identity }, principalId, scopes),
     config: configStore,
     ...(keychain ? { keychain } : {}),
+    ...(agent.oneShot ? { suggestModel: (system, prompt) => agent.oneShot!(system, prompt, "persona_suggest") } : {}),
   });
   const personaHandover = createPersonaHandover({
     store: personaStore,
@@ -2424,7 +2429,6 @@ export function buildApp(
           ambientJudge: (s: string, pr: string, signal?: AbortSignal) => agent.judge!(s, pr, signal, "ambient_judge"),
         }
       : {}),
-    ambientCursors: artifactMap<{ lastJudgedAt: number }>("ambient_cursors"),
     ambientJudgments,
     ackEmojiPicks,
     judgeModelId,
@@ -2450,6 +2454,7 @@ export function buildApp(
       })
     : undefined;
   const slackCore = createSlackCoreClient({
+    shutdown: () => turnWaitShutdown.signal,
     identity,
     memory,
     ...(keychainApprovals ? { keychainApprovals } : {}),
@@ -2513,10 +2518,14 @@ export function buildApp(
       if (root) await settle(root);
     })().catch(swallowAs("session-state: terminal emit", undefined));
   });
+  const apns = config.apns
+    ? createApnsPush({ devices: artifactMap<ApnsDeviceRecord>("apns_devices", ["principalId"]), key: config.apns })
+    : undefined;
   watchReplyNotices({
     bus: sessionStateBus,
     sessions,
     notifiable: () => enabledPeople(featureFlags, "web_notifications"),
+    ...(apns ? { send: apns.send } : {}),
   });
   let lastSignalPrune = 0;
   const returnSessionRun = (run: Run) =>
@@ -2549,6 +2558,7 @@ export function buildApp(
         runs,
         turnStream,
         pickAckEmoji: slackCore.pickAckEmoji,
+        shutdown: () => turnWaitShutdown.signal,
       })
     : null;
   const genericChatInbound =
@@ -2831,6 +2841,7 @@ export function buildApp(
     reconcile: (id) => app.syncSkillPack(id),
     leaderLease,
   });
+  const connectionWake = createConnectionWake(triggerDeps);
   const webhookReceiver = createWebhookReceiver({
     webhooks,
     deliveries,
@@ -2897,7 +2908,7 @@ export function buildApp(
   const LLM_CAPTURE_SWEEP_MS = 5 * 60_000;
   const LLM_CAPTURE_SWEEP_BUDGET_MS = 30_000;
   const spendSweeper = sessions.refreshSpendRollup
-    ? createSweeper(() => leaderLease.hold("spend:refresh", () => sessions.refreshSpendRollup!()), 60_000, {
+    ? createSweeper(() => leaderLease.hold("spend:refresh", () => sessions.refreshSpendRollup!()), 5 * 60_000, {
         label: "spend-refresh",
         immediate: true,
       })
@@ -2932,13 +2943,19 @@ export function buildApp(
   const personaOwnerSweeper = createSweeper(
     () =>
       leaderLease.hold("personas:owner-handover", async () => {
-        const handOver = async () => {
+        const handOver = async (tenant?: Tenant) => {
           await identity.refresh(true);
           await personaHandover.adoptOrphans();
+          if (tenant) await personas.fillMissingIcons(tenant);
         };
         const claim = personaStore.claimTenants;
-        if (bootTenant() !== undefined || !tenancyBooted() || !claim) await inBootTenant(bootTenant(), handOver);
-        else await claimThenBind(() => claim(), handOver);
+        if (bootTenant() !== undefined || !tenancyBooted() || !claim)
+          await inBootTenant(bootTenant(), (tenant) => handOver(tenant));
+        else
+          await claimThenBind(
+            () => claim(),
+            (_id, tenant) => handOver(tenant),
+          );
       }),
     5 * 60_000,
     { label: "persona-owner-handover" },
@@ -3176,6 +3193,7 @@ export function buildApp(
     scheduler,
     loops,
     webhookReceiver,
+    connectionWake,
     ...(genericChatInbound ? { genericChatEvents: genericChatInbound.handle } : {}),
     loopIngress,
     credentialUsage,
@@ -3203,6 +3221,7 @@ export function buildApp(
     ...(config.suggestedActivitiesEnabled && config.backgroundWorkEnabled ? { suggestedActivities } : {}),
     drain,
     uiState,
+    ...(apns ? { apns } : {}),
     sessionShares: artifactMap<SessionShare>("session_shares"),
     sessionShareBytes:
       config.snapshotStore === "s3" && config.s3Bucket

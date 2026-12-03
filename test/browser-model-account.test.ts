@@ -2,6 +2,7 @@ import "./support/auto-fake-sprites.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
+import { zstdDecompressSync } from "node:zlib";
 import { buildApp } from "../src/wiring.ts";
 import { createServer } from "../src/api/server.ts";
 import { BROWSER_MODEL_AUD, mintCapabilityToken, type CapabilityClaims } from "../src/auth/capability-token.ts";
@@ -52,7 +53,9 @@ async function browserEndpoint(
     const call = {
       host: url.host,
       headers: new Headers(input instanceof Request ? input.headers : init?.headers),
-      body: (typeof raw === "string" ? JSON.parse(raw) : {}) as Record<string, unknown>,
+      body: (raw
+        ? JSON.parse(typeof raw === "string" ? raw : String(zstdDecompressSync(raw as Uint8Array)))
+        : {}) as Record<string, unknown>,
     };
     calls.push(call);
     return respond(call);
@@ -101,6 +104,13 @@ const structuredRequest = {
   },
 };
 
+const toolRequest = {
+  messages: [{ role: "user", content: "Look it up" }],
+  tools: [{ type: "function", function: { name: "lookup" } }],
+  tool_choice: "required",
+  parallel_tool_calls: false,
+};
+
 test("browser requests run on the person's own Claude key, as their session does", async (t) => {
   const { built, calls, post } = await browserEndpoint(t, () => anthropicToolResult({ done: true }));
   await built.config.setPersonalModelAuth("U1", true, "anthropic");
@@ -118,6 +128,10 @@ test("browser requests run on the person's own Claude key, as their session does
   assert.deepEqual(calls[0]?.body.tool_choice, { type: "tool", name: "structured_result" });
   assert.match(JSON.stringify(calls[0]?.body.system), /Browse safely/);
   assert.match(JSON.stringify(calls[0]?.body.messages), /"media_type":"image\/png"/);
+  await post(claims, { ...toolRequest, model: "claude-opus-5" });
+  assert.deepEqual(calls.pop()?.body.tool_choice, { type: "any", disable_parallel_tool_use: true });
+  await post(claims, { ...toolRequest, model: "claude-opus-5", tool_choice: "none" });
+  assert.deepEqual(calls.pop()?.body.tool_choice, { type: "none" });
 
   await built.userModelCredentials.delete("U1", "anthropic");
   await built.userModelCredentials.setOAuth("U1", "anthropic", {
@@ -178,6 +192,11 @@ test("a ChatGPT login serves the browser on the person's subscription", async (t
   assert.match(await response.text(), /billed to the person's own account/);
   assert.equal(calls[0]?.host, "chatgpt.com");
   assert.equal(calls[0]?.headers.get("authorization"), `Bearer ${chatgptToken}`);
+  await post(
+    { browserAccount: "openai", browserModel: "codex/gpt-6.1-sol" },
+    { ...toolRequest, model: "codex/gpt-6.1-sol" },
+  );
+  assert.deepEqual([calls[1]?.body.tool_choice, calls[1]?.body.parallel_tool_calls], ["required", false]);
 });
 
 test("a company ChatGPT subscription serves company browsing without an API-key fallback", async (t) => {

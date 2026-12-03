@@ -70,9 +70,15 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
           await q("UPDATE sessions SET channel_name = $2 WHERE id = $1", [s.id, channelName]);
           s.channelName = channelName;
         }
-        if (surface && !s.surface) {
-          await q("UPDATE sessions SET surface = $2 WHERE id = $1", [s.id, surface]);
-          s.surface = surface;
+        const healSurface = !!surface && !s.surface;
+        const healFire = facts?.fireAndForget === true && !s.fireAndForget;
+        if (healSurface || healFire) {
+          await q(
+            "UPDATE sessions SET surface = COALESCE(surface, $2), fire_and_forget = fire_and_forget OR $3 WHERE id = $1",
+            [s.id, surface ?? null, healFire],
+          );
+          if (healSurface) s.surface = surface;
+          if (healFire) s.fireAndForget = true;
         }
         if (facts?.surfaceBinding && !s.surfaceBinding) {
           await q("UPDATE sessions SET slack_binding = $2::jsonb WHERE id = $1 AND slack_binding IS NULL", [
@@ -262,13 +268,18 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       await q("UPDATE sessions SET persona_id = $2 WHERE id = $1", [sessionId, personaId]);
     },
 
-    async threadsWithPersona(personaId, threadRefs): Promise<Set<string>> {
-      if (!threadRefs.length) return new Set();
-      const rows = await q("SELECT thread_ref FROM sessions WHERE thread_ref = ANY($1::text[]) AND persona_id = $2", [
-        threadRefs,
-        personaId,
-      ]);
-      return new Set(rows.map((r) => r.thread_ref as string));
+    async personasOfThreads(threadRefs): Promise<Map<string, Set<string>>> {
+      const found = new Map<string, Set<string>>();
+      if (!threadRefs.length) return found;
+      const rows = await q(
+        "SELECT DISTINCT thread_ref, persona_id FROM sessions WHERE thread_ref = ANY($1::text[]) AND persona_id IS NOT NULL",
+        [threadRefs],
+      );
+      for (const r of rows) {
+        const ref = r.thread_ref as string;
+        found.set(ref, (found.get(ref) ?? new Set()).add(r.persona_id as string));
+      }
+      return found;
     },
 
     async endedInFailure(sessionIds): Promise<Set<string>> {

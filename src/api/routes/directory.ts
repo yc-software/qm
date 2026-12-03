@@ -4,7 +4,9 @@ import { canonicalPerson } from "../../directory/person.ts";
 import { cleanDisplayName } from "../../identity/user-store.ts";
 import { personLabel } from "../../identity/person-names.ts";
 import { sendJson } from "../http.ts";
-import { audit, isObj, orgScope, resolveSelfRead } from "./shared.ts";
+import { audit, isObj, orgScope, personalCapability, resolveSelfRead } from "./shared.ts";
+import { swallowAs } from "../../util/errors.ts";
+import { selfReadAudience } from "../../auth/self-read-audience.ts";
 import { withActor, type ApiCtx, type Route } from "./route.ts";
 import { trimTrailingSlashes } from "../../util/text.ts";
 
@@ -66,6 +68,7 @@ async function pushDirectory(ctx: ApiCtx): Promise<void> {
     groupMembers?: unknown;
     groupIds?: unknown;
     groupRosterIds?: unknown;
+    groupObservedIds?: unknown;
     workspaceUrl?: unknown;
     appIconUrl?: unknown;
     membersSyncedAt?: unknown;
@@ -166,7 +169,10 @@ async function pushDirectory(ctx: ApiCtx): Promise<void> {
     const groupRosterIds = Array.isArray(b.groupRosterIds)
       ? b.groupRosterIds.filter((groupId): groupId is string => typeof groupId === "string")
       : undefined;
-    await app.upsertGroups(groupMembers, numOrUndef(b.groupsSyncedAt), groupIds, groupRosterIds);
+    const observed = Array.isArray(b.groupObservedIds)
+      ? b.groupObservedIds.filter((id): id is string => typeof id === "string")
+      : undefined;
+    await app.upsertGroups(groupMembers, numOrUndef(b.groupsSyncedAt), groupIds, groupRosterIds, observed);
     groupMemberCount = groupMembers.length;
   }
   return sendJson(res, 200, {
@@ -199,10 +205,17 @@ async function resolveDirectory(ctx: ApiCtx): Promise<void> {
   return sendJson(res, 200, { matches });
 }
 
+async function audienceChannels(ctx: Pick<ApiCtx, "app" | "capability">, viewer: string) {
+  const { inOwnPrivate, roomScope } = selfReadAudience(ctx.capability, viewer);
+  return (await ctx.app.directoryChannelsFor(viewer)).filter(
+    (channel) => inOwnPrivate || !channel.isPrivate || scopeId("channel", channel.channelId) === roomScope,
+  );
+}
+
 async function channelsFor(ctx: ApiCtx): Promise<void> {
   const access = resolveSelfRead(ctx, { botMessage: "bot turns cannot list channels" });
   if (!access) return;
-  const { principalId, inOwnPrivate, roomScope } = access;
+  const { principalId } = access;
   const typed = (ctx.url.searchParams.get("q") ?? "").trim().toLowerCase();
   const term = typed.startsWith("#") ? typed.slice(1) : typed;
   const rank = (name: string) => {
@@ -210,12 +223,8 @@ async function channelsFor(ctx: ApiCtx): Promise<void> {
     if (lower === term) return 0;
     return lower.startsWith(term) ? 1 : 2;
   };
-  const channels = (await ctx.app.directoryChannelsFor(principalId))
-    .filter(
-      (channel) =>
-        channel.name.toLowerCase().includes(term) &&
-        (inOwnPrivate || !channel.isPrivate || scopeId("channel", channel.channelId) === roomScope),
-    )
+  const channels = (await audienceChannels(ctx, principalId))
+    .filter((channel) => channel.name.toLowerCase().includes(term))
     .sort((a, b) => rank(a.name) - rank(b.name) || Number(a.name > b.name) - Number(a.name < b.name))
     .map((channel) => ({
       scopeId: `channel:${channel.channelId}`,
@@ -226,9 +235,26 @@ async function channelsFor(ctx: ApiCtx): Promise<void> {
   return sendJson(ctx.res, 200, { channels });
 }
 
+export async function viewerScopeLabels(
+  ctx: Pick<ApiCtx, "app" | "capability">,
+  viewer: string | undefined,
+  scopes: string[],
+): Promise<Record<string, string>> {
+  const labels: Record<string, string> = {};
+  for (const scope of scopes) if (!scope.startsWith("channel:")) labels[scope] = scopeLabel(scope);
+  if (!viewer || !scopes.some((scope) => scope.startsWith("channel:"))) return labels;
+  const visible = await audienceChannels(ctx, viewer).catch(swallowAs("scope labels: channel names", []));
+  for (const channel of visible) {
+    const scope = scopeId("channel", channel.channelId);
+    if (scopes.includes(scope)) labels[scope] = `#${channel.name}`;
+  }
+  return labels;
+}
+
 async function scopeLabels(ctx: ApiCtx): Promise<void> {
-  const scopes = ctx.url.searchParams.getAll("scope");
-  return sendJson(ctx.res, 200, { labels: Object.fromEntries(scopes.map((scope) => [scope, scopeLabel(scope)])) });
+  const viewer = personalCapability(ctx)?.actorId;
+  const labels = await viewerScopeLabels(ctx, viewer, ctx.url.searchParams.getAll("scope"));
+  return sendJson(ctx.res, 200, { labels });
 }
 
 async function channelMembership(ctx: ApiCtx): Promise<void> {

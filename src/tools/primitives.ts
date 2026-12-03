@@ -15,7 +15,7 @@ import { MaskedExecutionError, executionSecretEnv, createExactSecretValueMasker 
 import { withAbort, withTimeout } from "../util/async.ts";
 import type { RuntimeRequest, RuntimeResult } from "../agent/runtime-types.ts";
 import { readContextFile } from "../resolution/context-files.ts";
-import { type TurnContext } from "../resolution/turn-context.ts";
+import type { TurnContext } from "../resolution/turn-context.ts";
 import { canReadNotebook, readNotebook, searchNotebooks } from "../memory/cross-scope.ts";
 import type { SandboxAccessPlan, SandboxResource, SandboxResources } from "../sandbox/sandbox-resources.ts";
 import { posix } from "node:path";
@@ -37,9 +37,9 @@ import type {
   Principal,
   ScopeId,
 } from "../types.ts";
-import { parseScopeId, scopeId } from "../types.ts";
+import { isSharedScope, parseScopeId, scopeId } from "../types.ts";
 import { type PublishAudienceKind } from "../resolution/publish-audience.ts";
-import type { BotPolicy } from "../surface-cache/channel-policy-store.ts";
+import type { TriggerBot } from "../surface-cache/channel-policy-store.ts";
 import type { SessionSyscalls } from "../sessions/session-syscalls.ts";
 import { evaluateCommandWithLayer } from "../policy/command-policy.ts";
 import { waitForClientResult, type RunSignalStore } from "../runs/run-signal-store.ts";
@@ -66,7 +66,14 @@ import { tracePhase } from "../../plugins/chassis/src/error-reporting.ts";
 import { quotedData, trimTrailingSlashes, tryDecodeUtf8 } from "../util/text.ts";
 import type { FileArtifactStore } from "../files/file-artifact-store.ts";
 import type { ScopedConfigStore } from "../resolution/config-store.ts";
-import { MEMORY_FILE, turnAuthority, type MemoryEdit, type MemoryService } from "../memory/memory-service.ts";
+import { renderFacts } from "../memory/facts.ts";
+import {
+  MEMORY_FILE,
+  readMemoryNotebook,
+  turnAuthority,
+  type MemoryEdit,
+  type MemoryService,
+} from "../memory/memory-service.ts";
 import { brainRefused, providerRef } from "../memory/provider-router.ts";
 import {
   forgetFacts,
@@ -77,7 +84,7 @@ import {
   type MemoryWrite,
   type OutcomeReport,
 } from "../memory/provider-outcome.ts";
-import type { McpToolService } from "../mcp/mcp-tool-service.ts";
+import type { McpToolDescriptor, McpToolService } from "../mcp/mcp-tool-service.ts";
 import type {
   ControlService,
   CronCreateRequest,
@@ -270,7 +277,13 @@ export interface ToolContext extends SurfaceToolDeps {
   memoryDelete(ids: string[], callId: string): Promise<MemoryForget | null>;
   history(q: string, limit?: number): Promise<string[]>;
   historyOpen(seq: number): Promise<string | null>;
-  callMcpTool(name: string, args: Record<string, unknown>, approval?: string): Promise<string>;
+  callMcpTool(
+    name: string,
+    args: Record<string, unknown>,
+    approval?: string,
+    onToolsChanged?: () => void,
+  ): Promise<string>;
+  mcpTools(): Promise<McpToolDescriptor[] | undefined>;
   lookupBrain(brain: string, tool: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>;
   mcpToolNeedsApproval(name: string, args: Record<string, unknown>): Promise<boolean>;
   awaitClientResult(
@@ -443,7 +456,13 @@ export interface SurfaceSearchResult {
 }
 
 type SurfaceStandingOrderResult =
-  | { ok: true; orders: string; bots?: Record<string, BotPolicy>; ambientEnabled?: boolean }
+  | {
+      ok: true;
+      orders: string;
+      bots?: Record<string, TriggerBot>;
+      otherBots?: Array<{ id: string; name?: string }>;
+      ambientEnabled?: boolean;
+    }
   | { ok: false; message: string };
 
 export interface SurfaceToolDeps {
@@ -468,7 +487,7 @@ export interface SurfaceToolDeps {
   getStandingOrder(): Promise<SurfaceStandingOrderResult>;
   setStandingOrder(
     orders: string | undefined,
-    bots?: Record<string, BotPolicy>,
+    bots?: Record<string, boolean>,
     ambientEnabled?: boolean | null,
     expectedOrders?: string,
   ): Promise<SurfaceStandingOrderResult>;
@@ -515,7 +534,7 @@ export interface ToolContextDeps {
   authorizeCommand: (command: string, approvalKey?: string, exactApprovalKey?: boolean) => boolean;
   restoreCommand?: (command: string) => void;
   grantedHandles: GrantedHandle[];
-  context?: TurnContext;
+  context?: Pick<TurnContext, "memory" | "readFile" | "searchMemory" | "readMemory" | "shownRoomSources">;
   sandboxResources?: SandboxResources;
   invalidateProvision?: () => void;
   deploy: DeployService;
@@ -536,8 +555,9 @@ export interface ToolContextDeps {
   config?: ScopedConfigStore;
   memory?: MemoryService;
   memoryScopeId?: ScopeId;
-  memoryAccess?: { write?: ScopeId; read: ScopeId[]; notebookOnly?: true };
+  memoryAccess?: { write?: ScopeId; orgWrite?: ScopeId; read: ScopeId[]; notebookOnly?: true };
   mcp?: McpToolService;
+  mcpTools?: () => Promise<McpToolDescriptor[] | undefined>;
   audienceScopeId?: ScopeId;
   actAsActor?: boolean;
   sessionHistory?: {
@@ -996,6 +1016,13 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         if (!deps.memoryAccess?.read.includes(deps.memoryScopeId)) {
           throw new Error("memory recall is not enabled for this conversation; use the `memory` tool when enabled");
         }
+        if (deps.context && parseScopeId(writableScopeId).kind === "personal") {
+          const result = await withAbort(() => readMemoryNotebook(memory, deps.memoryScopeId!), signal);
+          if ("content" in result) return { content: result.content, sourceScopeId: deps.memoryScopeId };
+          for (const fact of result.facts)
+            for (const source of fact.sources) if (isSharedScope(source)) deps.context.shownRoomSources.add(source);
+          return { content: renderFacts(result.facts), sourceScopeId: deps.memoryScopeId };
+        }
         const content = await withAbort(() => memory.read(deps.memoryScopeId!), signal);
         return { content, sourceScopeId: deps.memoryScopeId };
       }
@@ -1204,11 +1231,14 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
 
     async memoryRead(scope?: ScopeId): Promise<string | null> {
       const target = scope ?? deps.memoryAccess?.write ?? deps.memoryScopeId;
-      if (!memory || !target || !canReadNotebook(deps.memoryAccess ?? { read: [] }, target)) return null;
-      const body =
-        deps.context && deps.memoryAccess?.read.includes(target)
-          ? await deps.context.readMemory(target)
-          : await readNotebook(memory, target);
+      if (!memory || !target) return null;
+      const access = deps.memoryAccess ?? { read: [] };
+      const allowed = canReadNotebook(access, target);
+      if (!deps.context && !allowed) return null;
+      const body = deps.context
+        ? ((await deps.context.readMemory(target)) ??
+          (allowed && !access.read.includes(target) ? await readNotebook(memory, target) : null))
+        : await readNotebook(memory, target);
       if (body === null || !body.trim()) return body;
       return scope !== undefined ? `### ${target}\n${quotedData(body)}` : quotedData(body);
     },
@@ -1216,6 +1246,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     async memoryAdd(facts: string[]) {
       const write = deps.memoryAccess?.write;
       if (!memory || !write) return null;
+      const sources = deps.context?.shownRoomSources.size ? [...deps.context.shownRoomSources] : undefined;
       return writeFacts(
         memory,
         write,
@@ -1226,6 +1257,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
           mode: "explicit",
           ...(deps.audienceScopeId ? { audienceScopeId: deps.audienceScopeId } : {}),
           conversationScopeId: writableScopeId,
+          ...(sources ? { sources } : {}),
         },
         deps.runId,
       );
@@ -1234,9 +1266,11 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     async memoryEdit(edits: MemoryEdit[]): Promise<true | null> {
       const write = deps.memoryAccess?.write;
       if (!memory?.edit || !write) return null;
+      const sources = deps.context?.shownRoomSources.size ? [...deps.context.shownRoomSources] : undefined;
       await memory.edit(write, edits, turnAuthority(deps.createdBy, deps.memoryAccess), {
         ...(deps.sessionId ? { sessionId: deps.sessionId } : {}),
         conversationScopeId: writableScopeId,
+        ...(sources ? { sources } : {}),
       });
       return true;
     },
@@ -1268,12 +1302,26 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       return deps.sessionHistory.open(seq);
     },
 
-    async callMcpTool(name: string, args: Record<string, unknown>, approval?: string): Promise<string> {
+    async callMcpTool(
+      name: string,
+      args: Record<string, unknown>,
+      approval?: string,
+      onToolsChanged?: () => void,
+    ): Promise<string> {
       if (!deps.mcp) throw new Error("no MCP connectors are configured");
-      return deps.mcp.call(name, args, deps.createdBy, approval, deps.audienceScopeId, {
-        actAsActor: deps.actAsActor,
-        botActor: deps.botActor,
-      });
+      return deps.mcp.call(
+        name,
+        args,
+        deps.createdBy,
+        approval,
+        deps.audienceScopeId,
+        { actAsActor: deps.actAsActor, botActor: deps.botActor },
+        onToolsChanged,
+      );
+    },
+
+    async mcpTools(): Promise<McpToolDescriptor[] | undefined> {
+      return deps.mcpTools?.();
     },
 
     async lookupBrain(

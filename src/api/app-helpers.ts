@@ -194,6 +194,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     const visible = opts.viewer ? await approvalsVisibleToViewer(session, opts.viewer, candidates) : candidates;
     return visible.map(({ key, record: r }) => ({
       requestId: key,
+      sessionId,
       command: r.command,
       reason: r.reason ?? "requires approval",
       ...(r.matched ? { matched: r.matched } : {}),
@@ -1025,9 +1026,10 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     });
   }
 
-  async function syncLinkedProjectRosters(): Promise<void> {
+  async function syncLinkedProjectRosters(channelIds?: ReadonlySet<string>): Promise<void> {
     if (!deps.projects) return;
     for (const project of await deps.projects.listLinked().catch(() => [])) {
+      if (channelIds && (!project.slackChannel || !channelIds.has(project.slackChannel.channelId))) continue;
       await syncProjectChannelRoster(project, "directory-sync").catch((err) =>
         swallow(`projects: channel roster sync for ${project.id}`, err),
       );

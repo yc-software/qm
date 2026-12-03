@@ -52,6 +52,7 @@ export function newApprovalRecord(
 export function approvalView(requestId: string, record: PendingApprovalRecord): PendingApproval {
   return {
     requestId,
+    sessionId: record.sessionId,
     command: record.command,
     reason: record.reason ?? "requires approval",
     blocksInput: record.blocksInput !== false,
@@ -84,6 +85,11 @@ export function visibleCall(record: Pick<PendingApprovalRecord, "call">): Pick<P
 
 const APPROVED_CALL_RAN_NOTE =
   "The requesting human approved the pending call, and QM has already attempted it exactly as approved; its result, or the error that stopped it, is recorded just before this message. Do not call it again. Continue the original task from that result. All other permission and screening checks remain in force.";
+
+const approvedCallsRanNote = (count: number): string =>
+  count < 2
+    ? APPROVED_CALL_RAN_NOTE
+    : `The requesting human approved ${count} pending calls together, and QM has already attempted each one exactly as approved; each result, or the error that stopped it, is recorded just before this message. Do not make any of those calls again. Continue the original task from those results. All other permission and screening checks remain in force.`;
 
 export const APPROVAL_DECISION_SIGNAL_TEXT = "[approval decision]";
 
@@ -470,9 +476,18 @@ export async function applyTurnApprovals(
       detail: JSON.stringify({ requestId: call.requestId, attempt: input.attempt }),
     });
   }
-  const recovered = !!input.approval && earlier?.decided.has(input.approval.requestId) === true;
-  if (earlier?.unstarted.length || recovered) turnEvents.push(APPROVED_CALL_RAN_NOTE);
-  if (input.approval && !recovered) return decideApproval(turn, decisions, input.approval);
+  const asked = input.approval ? [input.approval.requestId, ...(input.approval.also ?? [])] : [];
+  const undecided = asked.filter((requestId) => !earlier?.decided.has(requestId));
+  let proceeds = undecided.length < asked.length;
+  let refusal: TurnResult | undefined;
+  for (const requestId of undecided) {
+    const outcome = await decideApproval(turn, decisions, { ...input.approval!, requestId });
+    if (outcome) refusal ??= outcome;
+    else proceeds = true;
+  }
+  if (refusal && !proceeds) return refusal;
+  if (approvedCalls.length || undecided.length < asked.length)
+    turnEvents.push(approvedCallsRanNote(approvedCalls.length));
   if (input.declinePendingApprovals && !input.approval) await declinePendingOnReply(turn, decisions);
   return undefined;
 }
@@ -658,7 +673,6 @@ async function approveDecision(
     status: "ok",
   });
   if (call) approvedCalls.push(call);
-  if (call) turnEvents.push(APPROVED_CALL_RAN_NOTE);
   else
     turnEvents.push(
       releasesQuarantinedContent(p)

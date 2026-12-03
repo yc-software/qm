@@ -9,6 +9,8 @@ import { zeroUsage, buildModelRuntime, piUsageToCallUsage, wantsFastMode } from 
 for (const [baseId, shortCost, longCost] of [
   ["gpt-6-astra", 0.3, 6.35],
   ["gpt-6.1-sol", 0.055, 1.26],
+  ["gpt-6.2-sol", 0.055, 1.26],
+  ["gpt-6.2-astra", 0.22, 5.04],
 ] as const) {
   const id = `${baseId}-ultrafast`;
 

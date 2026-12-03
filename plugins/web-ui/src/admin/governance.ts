@@ -79,10 +79,8 @@ const cards: Record<string, (s: GovernanceState) => TemplateResult> = {
         <h2>Ambient reply policy</h2>
         <p>
           What the agent proactively acts on in this channel. The standing order is plain prose the ambient judge weighs
-          each batch of new messages against. Empty means it stays silent unless addressed. The bot ledger says how each
-          automated poster is treated: <b>ignore</b> never wakes the judge, <b>rollup</b> batches its posts (judged at
-          most once per the given hours), <b>action</b> marks its posts as triggers to act on, <b>user</b> reads it like
-          a person.
+          each batch of new messages against. Empty means it stays silent unless addressed. Bot posts are context when a
+          person speaks and never wake the agent on their own, except from bots switched on below as triggers.
         </p>
         ${viewLink("judgments", "View judgment log ›")}
       </div>
@@ -113,10 +111,9 @@ const cards: Record<string, (s: GovernanceState) => TemplateResult> = {
           <table class="rules">
             <thead>
               <tr>
-                <th style="width: 34%">Bot (author name)</th>
-                <th style="width: 30%">Handling</th>
-                <th>Rollup hours</th>
-                <th></th>
+                <th style="width: 34%">Bot</th>
+                <th style="width: 30%">Slack bot ID</th>
+                <th>Trigger</th>
               </tr>
             </thead>
             <tbody id="ambient-bots">
@@ -129,10 +126,10 @@ const cards: Record<string, (s: GovernanceState) => TemplateResult> = {
           </table>
         </div>
         <p class=${classMap({ hint: true, "rules-empty": true, hidden: s.bots.length > 0 })} id="ambient-bots-empty">
-          No bots in the ledger yet.
+          No bots have posted here recently.
         </p>
         <button class="btn" id="add-bot" type="button" @click=${() => addBot(s)} style="margin-top: 10px">
-          + Add bot
+          + Add bot by ID
         </button>
       </div>
       <div class="foot">${saveButton(s, "Save", s.disabled)}${settingStatus(s)}</div>
@@ -310,7 +307,7 @@ function addRule(s: GovernanceState) {
   document.querySelector<HTMLInputElement>("#rules .policy-pattern")?.focus();
 }
 function addBot(s: GovernanceState) {
-  s.bots.push({ id: --rowId, name: "", mode: "ignore", hours: "" });
+  s.bots.push({ id: --rowId, botId: "", name: "", on: true });
   s.changed();
   document.querySelector<HTMLInputElement>("#ambient-bots tr:last-child input")?.focus();
 }
@@ -372,54 +369,38 @@ function ruleTemplate(s: GovernanceState, r: GovernanceState["rules"][number], i
   </div>`;
 }
 function botTemplate(s: GovernanceState, b: GovernanceState["bots"][number]) {
-  const change = (key: "name" | "mode" | "hours", e: Event) => {
-    b[key] = (e.currentTarget as HTMLInputElement).value;
-    s.changed();
-  };
   return html`<tr>
+    <td>${b.name || "Unnamed bot"}</td>
     <td>
-      <input
-        type="text"
-        .value=${b.name}
-        placeholder="e.g. GitHub"
-        spellcheck="false"
-        @input=${(e: Event) => change("name", e)}
-      />
+      ${
+        b.id < 0
+          ? html`<input
+              type="text"
+              .value=${b.botId}
+              placeholder="e.g. B0123456789"
+              spellcheck="false"
+              aria-label="Slack bot ID"
+              @input=${(e: Event) => {
+                b.botId = (e.currentTarget as HTMLInputElement).value;
+                s.changed();
+              }}
+            />`
+          : html`<code>${b.botId}</code>`
+      }
     </td>
     <td>
-      <select @change=${(e: Event) => change("mode", e)}>
-        ${[
-          ["ignore", "ignore (never wakes the judge)"],
-          ["rollup", "rollup (batch, judge periodically)"],
-          ["action", "action (posts are triggers)"],
-          ["user", "user (read like a person)"],
-        ].map(([value, label]) => html`<option value=${value} ?selected=${b.mode === value}>${label}</option>`)}
-      </select>
-    </td>
-    <td>
-      <input
-        type="number"
-        min="1"
-        step="1"
-        placeholder="24"
-        .value=${b.hours}
-        ?disabled=${b.mode !== "rollup"}
-        @input=${(e: Event) => change("hours", e)}
-      />
-    </td>
-    <td class="rule-action">
-      <button
-        type="button"
-        class="btn compact rowbtn danger"
-        title="Remove this bot from the ledger"
-        aria-label="Remove bot ledger entry"
-        @click=${() => {
-          s.bots = s.bots.filter((bot) => bot !== b);
-          s.changed();
-        }}
+      <label
+        ><input
+          type="checkbox"
+          .checked=${b.on}
+          aria-label=${`Let ${b.name || b.botId || "this bot"}'s posts wake the agent`}
+          @change=${(e: Event) => {
+            b.on = (e.currentTarget as HTMLInputElement).checked;
+            s.changed();
+          }}
+        />
+        Posts wake the agent</label
       >
-        Remove
-      </button>
     </td>
   </tr>`;
 }

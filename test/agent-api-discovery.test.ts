@@ -127,7 +127,7 @@ test("discovery for an org admin's turn with person authority includes the admin
     const p = paths(body);
     assert.ok(p.includes("/v1/admin/scopes"));
     assert.ok(p.includes("/v1/admin/users"));
-    assert.ok(!p.includes("/v1/admin/grants"), "grant management is portal-only and must not be advertised");
+    assert.ok(p.includes("/v1/admin/grants"));
     assert.ok(body.guidance.some((g: string) => g.includes("confirm before any mutation")));
     assert.doesNotMatch(JSON.stringify(body), /DM only|only from a DM|bulk config imports require/);
     assert.equal(p.filter((x: string) => x === "/v1/admin/whoami").length, 1, "whoami listed once, not duplicated");

@@ -60,10 +60,10 @@ async function change(ctx: ApiCtx) {
   }
 }
 
-async function receive(ctx: BaseCtx) {
+async function receive(ctx: BaseCtx, sourceId: string) {
   try {
     const rawBody = await readRawBody(ctx.req);
-    const result = await ctx.deps.loopIngress.receive(ctx.params.id!, { headers: ctx.req.headers, rawBody });
+    const result = await ctx.deps.loopIngress.receive(sourceId, { headers: ctx.req.headers, rawBody });
     ctx.res.writeHead(result.status, { "content-type": "text/plain", "cache-control": "no-store" });
     ctx.res.end(result.body);
   } catch (error) {
@@ -84,12 +84,18 @@ export const loopIngressRoutes: ReadonlyArray<Route<ApiCtx>> = [
 ];
 
 export const loopIngressRawRoutes: ReadonlyArray<Route<BaseCtx>> = [
-  { method: "POST", path: "/v1/loop-ingress/gmail", auth: "public", tenant: "none", handle: receive },
+  {
+    method: "POST",
+    path: "/v1/loop-ingress/gmail",
+    auth: "public",
+    tenant: "none",
+    handle: (ctx) => receive(ctx, "gmail"),
+  },
   {
     method: "POST",
     path: "/v1/loop-ingress/:id",
     auth: "public",
     tenant: { by: "loop_ingress", key: (params) => params.id },
-    handle: receive,
+    handle: (ctx) => receive(ctx, ctx.params.id!),
   },
 ];

@@ -39,6 +39,11 @@
 	<string>QM uses the camera when you take a photo to attach to a conversation.</string>
 	<key>QMBaseURL</key>
 	<string>$(QM_BASE_URL)</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+		<string>voip</string>
+	</array>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>

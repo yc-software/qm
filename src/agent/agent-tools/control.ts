@@ -4,7 +4,6 @@ import { Type } from "typebox";
 import { splitToScope } from "../../api/artifact-share.ts";
 import { errMessage } from "../../util/errors.ts";
 import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
-import { BOT_MODES } from "../../surface-cache/channel-policy-store.ts";
 import { WEBHOOK_SCHEMES } from "../../webhooks/verifiers.ts";
 import { NeedsApproval } from "../../tools/primitives.ts";
 import { text, type ToolKit } from "./kit.ts";
@@ -192,17 +191,10 @@ export function controlPlaneTools(kit: ToolKit) {
         }),
       ),
       bots: Type.Optional(
-        Type.Record(
-          Type.String(),
-          Type.Object({
-            mode: Type.Union(BOT_MODES.map((m) => Type.Literal(m))),
-            rollupHours: Type.Optional(Type.Number()),
-          }),
-          {
-            description:
-              "Channel only, per bot author name: ignore, rollup (judge at most every rollupHours), action (posts are triggers), user (treat like a person).",
-          },
-        ),
+        Type.Record(Type.String(), Type.Boolean(), {
+          description:
+            "Channel only, keyed by Slack bot ID (read lists bots seen here): true lets that bot's posts wake you, false stops it. Other bots' posts are only context when a person speaks.",
+        }),
       ),
     }),
     async execute(callId, params) {
@@ -255,13 +247,16 @@ export function controlPlaneTools(kit: ToolKit) {
         if (params.action === "read") {
           const soul = tc.soulRead();
           const convoExists = !isUnavailable(soul) && !!soul.soul && soul.soul.trim().length > 0;
+          const triggers = channel!.bots ?? {};
+          const botLine = (id: string, name?: string) => `- ${id}${name ? ` (${name})` : ""}`;
+          const enabled = Object.entries(triggers).map(([id, b]) => botLine(id, b.name));
+          const others = channel!.otherBots ?? [];
           const ledger =
-            channel!.bots && Object.keys(channel!.bots).length
-              ? "\n\nBot ledger:\n" +
-                Object.entries(channel!.bots)
-                  .map(([n, b]) => `- ${n}: ${b.mode}${b.rollupHours ? ` (every ${b.rollupHours}h)` : ""}`)
-                  .join("\n")
-              : "";
+            (enabled.length ? "\n\nTrigger bots (their posts can wake you here):\n" + enabled.join("\n") : "") +
+            (others.length
+              ? "\n\nOther bots posting here recently (context only; enable with `bots`):\n" +
+                others.map((b) => botLine(b.id, b.name)).join("\n")
+              : "");
           const note = convoExists
             ? "\n\n(conversation-scope guidance also exists — read with scope=conversation)"
             : "";
@@ -542,8 +537,8 @@ export function controlPlaneTools(kit: ToolKit) {
   if (ref.current === null || ref.current.admin?.operationsAvailable)
     admin.description =
       (adminRole === "owner"
-        ? "Admin API (org owner); authority is rechecked on every call and audited. Org-wide settings, org memory, models, connectors, spend, and member roster/external invites are available; reading other people's private content requires org_admin. Role changes and teammate invitations are portal-only. Confirm every mutation and report exactly what changed. Never put secrets in arguments.\n\n"
-        : "Admin API; authority is rechecked on every call and audited. Private content needs the admin in a DM or Open conversation; a cron, webhook or loop fire carries its owner's authority. Admin-role changes, impersonation, identity links and teammate invitations are portal-only. Confirm every mutation, report exactly what changed, and disclose only what this conversation needs. Never put secrets in arguments.\n\n") +
+        ? "Admin API (org owner); authority is rechecked on every call and audited. Org-wide settings, org memory, models, connectors, spend, and member roster/external invites are available; reading other people's private content requires org_admin. Teammate invitations are portal-only. Confirm every mutation and report exactly what changed. Never put secrets in arguments.\n\n"
+        : "Admin API; authority is rechecked on every call and audited. Private content needs the admin in a DM or Open conversation; a cron, webhook or loop fire carries its owner's authority. Impersonation, identity links and teammate invitations are portal-only. Confirm every mutation, report exactly what changed, and disclose only what this conversation needs. Never put secrets in arguments.\n\n") +
       admin.description;
 
   return { webhook, guidance, sharingTool, admin };

@@ -6,6 +6,7 @@ import { icon } from "./icons";
 import "./slack-account.css";
 import { withBase } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
+import { reportHandledError } from "./browser-errors";
 
 interface SlackAttempt {
   user: string;
@@ -29,9 +30,14 @@ export class SlackAccount extends LitElement {
     error: { state: true },
     connected: { state: true },
     label: { state: true },
+    checked: { state: true },
+    pending: { type: Boolean },
   };
   user = "";
   reply = false;
+  pending = false;
+  private checked = false;
+  private retry: ReturnType<typeof setTimeout> | undefined;
   private busy = false;
   private error = "";
   private connected = false;
@@ -51,6 +57,7 @@ export class SlackAccount extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    clearTimeout(this.retry);
     window.removeEventListener("focus", this.refreshStatus);
     document.removeEventListener("visibilitychange", this.refreshStatus);
   }
@@ -69,6 +76,7 @@ export class SlackAccount extends LitElement {
     } catch {
       this.attempt = null;
     }
+    this.checked = Boolean(state) || url.searchParams.get("connect") === "slack";
     if (state) {
       const cancelled = url.searchParams.has("error");
       for (const key of ["slackReturn", "status", "error", "connectedAccountId"]) url.searchParams.delete(key);
@@ -102,13 +110,15 @@ export class SlackAccount extends LitElement {
         cache: "no-store",
         signal: AbortSignal.timeout(10_000),
       });
-      if (!response.ok) return;
+      if (!response.ok) throw new Error("Slack status unavailable");
       const result = await response.json();
       this.nativeOAuth = result.nativeOAuth === true;
       this.connected = result.connected === true;
       this.label = [result.user, result.workspace].filter(Boolean).join(" · ");
-    } catch {
-      return;
+      this.checked = true;
+    } catch (error) {
+      reportHandledError("slack_account_status", error);
+      if (this.isConnected && !this.checked) this.retry = setTimeout(this.refreshStatus, 3000);
     }
   }
 
@@ -192,13 +202,20 @@ export class SlackAccount extends LitElement {
   }
 
   protected render() {
+    const waiting = this.pending || !this.checked;
     return html`<section class="slack-account" aria-label="Your Slack account">
       ${
         this.connected && !this.reply
           ? html`<div class="slack-connected" role="status">
               ${icon(Check, 14)}<span>Your Slack account is linked${this.label ? ` · ${this.label}` : ""}</span>
             </div>`
-          : html`<button class="welcome-slack" type="button" ?disabled=${this.busy} @click=${() => void this.connect()}>
+          : html`<button
+              class=${waiting ? "welcome-slack pending" : "welcome-slack"}
+              type="button"
+              aria-busy=${waiting ? "true" : "false"}
+              ?disabled=${this.busy || waiting}
+              @click=${() => void this.connect()}
+            >
               <div class="slack-link-icon" aria-hidden="true">
                 <span class="slack-link-person">${icon(UserRound, 17)}</span>
                 <span class="slack-link-service">${slackMark(18)}</span>

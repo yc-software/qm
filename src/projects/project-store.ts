@@ -6,7 +6,7 @@ import { scopeId, type ScopeId } from "../types.ts";
 import { samePerson } from "../directory/person.ts";
 import { createKeyedQueue } from "../util/async.ts";
 
-const PROJECT_GROUP_PREFIX = "web-project-";
+export const PROJECT_GROUP_PREFIX = "web-project-";
 
 interface ProjectSlackChannel {
   channelId: string;
@@ -90,20 +90,34 @@ export function isProjectGroupRef(ref: string): boolean {
 }
 
 export type ProjectIcon =
-  { kind: "emoji"; value: string } | { kind: "custom"; name: string } | { kind: "image"; url: string };
+  | { kind: "emoji"; value: string; bg?: string }
+  | { kind: "custom"; name: string; bg?: string }
+  | { kind: "image"; url: string; bg?: string };
 
 const ONE_EMOJI = /^\p{RGI_Emoji}$/v;
+const ICON_BGS = new Set(["coral", "amber", "gold", "sage", "teal", "sky", "indigo", "violet", "rose", "slate"]);
+
+function validIconBg(icon: Record<string, unknown>): boolean {
+  if (!("bg" in icon) || icon.bg === undefined) return true;
+  return typeof icon.bg === "string" && ICON_BGS.has(icon.bg);
+}
+
+function validIconKeys(icon: Record<string, unknown>, key: string): boolean {
+  return Object.keys(icon).every((k) => k === "kind" || k === key || k === "bg") && validIconBg(icon);
+}
+
+export const PROJECT_ICON_HINT =
+  'icon must be {kind:"emoji",value:<one emoji>}, {kind:"custom",name:<workspace custom emoji>}, {kind:"image",url:<https image URL>}, or null';
 
 export function validProjectIcon(value: unknown): value is ProjectIcon | null {
   if (value === null) return true;
   if (typeof value !== "object" || !value) return false;
   const icon = value as Record<string, unknown>;
   if (icon.kind === "emoji")
-    return Object.keys(icon).length === 2 && typeof icon.value === "string" && ONE_EMOJI.test(icon.value);
+    return validIconKeys(icon, "value") && typeof icon.value === "string" && ONE_EMOJI.test(icon.value);
   if (icon.kind === "custom")
-    return Object.keys(icon).length === 2 && typeof icon.name === "string" && icon.name.length > 0;
-  if (icon.kind === "image")
-    return Object.keys(icon).length === 2 && typeof icon.url === "string" && imageUrl(icon.url);
+    return validIconKeys(icon, "name") && typeof icon.name === "string" && icon.name.length > 0;
+  if (icon.kind === "image") return validIconKeys(icon, "url") && typeof icon.url === "string" && imageUrl(icon.url);
   return false;
 }
 
@@ -133,6 +147,17 @@ function visible(project: Project): Project {
   };
 }
 
+function effectiveMemberIds(project: Pick<Project, "memberIds" | "channelMemberIds">): string[] {
+  return [...new Set([...project.memberIds, ...(project.channelMemberIds ?? [])])];
+}
+
+export function activeMemberIds(
+  project: Pick<Project, "ownerId" | "memberIds" | "channelMemberIds">,
+  isActiveMember: (principalId: string) => boolean = () => true,
+): string[] {
+  return isActiveMember(project.ownerId) ? effectiveMemberIds(project).filter(isActiveMember) : [];
+}
+
 export function createProjectStore(
   backing: DurableMap<Project>,
   opts: {
@@ -155,14 +180,6 @@ export function createProjectStore(
     if (!id) return undefined;
     const project = await backing.get(id);
     return project?.orgId === configOrgId() ? project : undefined;
-  }
-
-  function effectiveMemberIds(project: Project): string[] {
-    return [...new Set([...project.memberIds, ...(project.channelMemberIds ?? [])])];
-  }
-
-  function activeMemberIds(project: Project): string[] {
-    return isActiveMember(project.ownerId) ? effectiveMemberIds(project).filter(isActiveMember) : [];
   }
 
   async function mutate(
@@ -395,13 +412,13 @@ export function createProjectStore(
       return new Map(
         projects
           .filter((p) => wanted.has(p.id) && p.orgId === configOrgId())
-          .map((p) => [projectGroupRef(p.id), activeMemberIds(p)]),
+          .map((p) => [projectGroupRef(p.id), activeMemberIds(p, isActiveMember)]),
       );
     },
     async members(groupRef) {
       const project = await projectForGroup(groupRef);
       if (!project) return undefined;
-      return activeMemberIds(project);
+      return activeMemberIds(project, isActiveMember);
     },
     async version(groupRef) {
       const project = await projectForGroup(groupRef);

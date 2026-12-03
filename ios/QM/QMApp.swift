@@ -7,9 +7,9 @@ extension EnvironmentValues {
 
 @main
 struct QMApp: App {
-  @State private var model = AppModel()
+  @UIApplicationDelegateAdaptor private var delegate: QMAppDelegate
   var body: some Scene {
-    WindowGroup { RootView(model: model).tint(QMTheme.ink) }
+    WindowGroup { RootView(model: delegate.model).tint(QMTheme.ink) }
   }
 }
 
@@ -175,6 +175,11 @@ struct RootView: View {
         listVisible: homePath.isEmpty, phase: phase, model: model)
     )
     .task(id: webOnly) { await model.narrow(webOnly: webOnly) }
+    .onChange(of: model.notifiedConversation, initial: true) { _, conversation in
+      guard let conversation else { return }
+      model.notifiedConversation = nil
+      open(conversation)
+    }
     .onChange(of: model.client?.hasSession) { _, hasSession in
       if hasSession == false {
         selectedConversation = nil

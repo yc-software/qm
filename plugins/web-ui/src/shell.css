@@ -197,7 +197,7 @@ body.resizing-sidebar .sidebar {
 .layout.sidebar-closed #sidebar-footer .user-menu {
   display: none;
 }
-.layout.sidebar-closed #sidebar-top .navrow span,
+.layout.sidebar-closed #sidebar-top .navrow span:not(.project-icon),
 .layout.sidebar-closed #sidebar-top .section-label {
   display: none;
 }
@@ -8059,7 +8059,6 @@ h3.ambient-field-label {
   line-height: 1.5;
 }
 .ambient-orders:focus-visible,
-.ambient-bot-hours input:focus-visible,
 .ambient-bot-add input:focus-visible {
   border-color: var(--foreground);
   outline: 2px solid color-mix(in srgb, var(--foreground) 65%, transparent);
@@ -8088,7 +8087,6 @@ h3.ambient-field-label {
   white-space: nowrap;
   font-size: var(--font-13);
 }
-.ambient-bot-hours input,
 .ambient-bot-add input {
   box-sizing: border-box;
   border: 1px solid var(--border);
@@ -8099,19 +8097,9 @@ h3.ambient-field-label {
   font: inherit;
   font-size: var(--font-12-5);
 }
-.ambient-bot-mode {
-  max-width: 150px;
-}
-.ambient-bot-hours {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+.ambient-bot-id {
   color: var(--muted-foreground);
-  font-size: 12px;
-}
-.ambient-bot-hours input {
-  width: 54px;
-  padding: 5px 6px;
+  font-size: var(--font-12);
 }
 .ambient-bot-add {
   display: flex;
@@ -8143,19 +8131,6 @@ h3.ambient-field-label {
 }
 .ambient-policy-status.error {
   color: var(--destructive);
-}
-@media (max-width: 430px) {
-  .ambient-bot-row {
-    align-items: flex-start;
-    flex-wrap: wrap;
-  }
-  .ambient-bot-name {
-    flex-basis: calc(100% - 38px);
-  }
-  .ambient-bot-mode {
-    flex: 1;
-    max-width: none;
-  }
 }
 
 .split-canvas {
@@ -13715,22 +13690,39 @@ body.app-edit-embed .main {
   color: var(--muted-foreground);
 }
 .session-persona-badge {
-  cursor: default;
-  gap: 4px;
+  flex: none;
+  display: inline-flex;
+  min-width: 0;
 }
 .session-persona-open {
   display: inline-flex;
   align-items: center;
-  gap: inherit;
-  padding: 0;
+  gap: 6px;
+  min-width: 0;
+  padding: 2px 9px 2px 2px;
   border: 0;
-  background: transparent;
-  color: inherit;
+  border-radius: 999px;
+  background: hsl(var(--bot-hue, 220) calc(80% * var(--bot-sat, 1)) 55% / 0.1);
+  color: color-mix(in srgb, var(--foreground) 80%, var(--background));
   font: inherit;
+  font-size: var(--font-12-5);
+  font-weight: 550;
+  line-height: 1.35;
+  white-space: nowrap;
   cursor: pointer;
+  transition:
+    background-color 0.12s ease,
+    color 0.12s ease;
 }
 .session-persona-open:hover {
-  text-decoration: underline;
+  background: hsl(var(--bot-hue, 220) calc(80% * var(--bot-sat, 1)) 55% / 0.17);
+  color: var(--foreground);
+}
+.session-persona-open .bot-avatar-tile {
+  box-shadow: inset 0 0 0 1px var(--bot-tile-edge);
+}
+.session-persona-open .bot-avatar-tile .project-icon {
+  filter: none;
 }
 .dockview-theme-qm .dv-tabs-and-actions-container:not(.dv-single-tab) .session-persona-badge {
   flex: 0 1 auto;
@@ -14379,8 +14371,7 @@ button:disabled .qm-switch {
   font-size: 0.93em;
 }
 .ac-scopes button,
-.ac-dismiss,
-.ac-link {
+.ac-dismiss {
   padding: 4px 6px;
   border: 0;
   border-radius: 6px;
@@ -14394,8 +14385,7 @@ button:disabled .qm-switch {
   text-underline-offset: 3px;
 }
 .ac-scopes button:hover:not(:disabled),
-.ac-dismiss:hover:not(:disabled),
-.ac-link:hover:not(:disabled) {
+.ac-dismiss:hover:not(:disabled) {
   color: var(--foreground);
 }
 .ac-actions {
@@ -14439,7 +14429,7 @@ button:disabled .qm-switch {
 }
 .ac-item {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 26px;
+  grid-template-columns: minmax(0, 1fr) 26px 26px;
   column-gap: 6px;
   align-items: start;
   border-top: 1px solid var(--ac-rule);

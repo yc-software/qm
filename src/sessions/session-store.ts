@@ -3,7 +3,7 @@ import type { TenantLookup } from "../tenants/lookup.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { ScopeId, Session, SessionType, SpawnMeta } from "../types.ts";
 import type { GoalRecord } from "../agent/goal.ts";
-import { isUserItem, type Item, type NewItem } from "./items.ts";
+import { isUserItem, ROOM_SOURCES_FIELD, type Item, type NewItem } from "./items.ts";
 
 export const LLM_CAPTURE_RETENTION_MS = 30 * 24 * 60 * 60_000;
 export const EPHEMERAL_SESSION_TTL_MS = 24 * 60 * 60_000;
@@ -276,10 +276,12 @@ const MESSAGE_MODEL_CONTEXT: ReadonlySet<string> = new Set([
   "rosterSnapshot",
   "memoryRecall",
   "memoryRecallOutcomes",
+  ROOM_SOURCES_FIELD,
 ]);
 const MODEL_ONLY_FIELDS: Partial<Record<Item["kind"], ReadonlySet<string>>> = {
   UserMessage: MESSAGE_MODEL_CONTEXT,
   SteeringMessage: MESSAGE_MODEL_CONTEXT,
+  ToolResult: new Set([ROOM_SOURCES_FIELD]),
   Reasoning: new Set(["thinkingSignature"]),
 };
 const WALK_DEPTH = 8;
@@ -325,16 +327,16 @@ function withoutModelContext(item: Item, fields: ReadonlySet<string>): Transcrip
 
 function projectItem(item: Item): TranscriptItem {
   const modelOnly = MODEL_ONLY_FIELDS[item.kind];
-  if (modelOnly) return withoutModelContext(item, modelOnly);
+  const base = modelOnly ? withoutModelContext(item, modelOnly) : item;
   if (
-    (item.kind !== "ToolCall" && item.kind !== "ToolResult") ||
-    (item.kind === "ToolCall" && item.body.action === "post")
+    (base.kind !== "ToolCall" && base.kind !== "ToolResult") ||
+    (base.kind === "ToolCall" && base.body.action === "post")
   )
-    return item;
-  const body = shortenStrings(item.body, 0);
-  const text = shortenStrings(item.text, 0);
-  if (!body.truncated && !text.truncated) return item;
-  return { ...item, body: body.value as Record<string, unknown>, text: text.value as string | null, truncated: true };
+    return base;
+  const body = shortenStrings(base.body, 0);
+  const text = shortenStrings(base.text, 0);
+  if (!body.truncated && !text.truncated) return base;
+  return { ...base, body: body.value as Record<string, unknown>, text: text.value as string | null, truncated: true };
 }
 
 function payloadBytes(value: unknown, depth: number): number {
@@ -420,7 +422,7 @@ export interface SessionStore {
   setSpawnMeta(sessionId: string, meta: SpawnMeta): Promise<void>;
   setRuntime(sessionId: string, runtime: NonNullable<Session["runtime"]>): Promise<void>;
   setPersona(sessionId: string, personaId: string | null): Promise<void>;
-  threadsWithPersona(personaId: string, threadRefs: readonly string[]): Promise<Set<string>>;
+  personasOfThreads(threadRefs: readonly string[]): Promise<Map<string, Set<string>>>;
   endedInFailure(sessionIds: readonly string[]): Promise<Set<string>>;
   childrenOf(parentSessionId: string): Promise<Session[]>;
   sideChatsOf(sessionId: string, principalId?: string): Promise<Session[]>;
@@ -438,6 +440,7 @@ export interface SessionStore {
   append(writer: SessionWriter, item: NewItem): Promise<Item>;
   appendMany(writer: SessionWriter, items: readonly NewItem[]): Promise<Item[]>;
   getItems(sessionId: string, opts?: GetItemsOptions): Promise<Item[]>;
+  turnRoomSources(tenant: Tenant, sessionId: string, turnId: string): Promise<ScopeId[]>;
   appendDelivery(writer: SessionWriter, item: NewItem): Promise<boolean>;
   countItemsBefore(sessionId: string, beforeSeq: number, principalId?: string): Promise<number>;
   getContextWindow(sessionId: string): Promise<ContextWindow>;

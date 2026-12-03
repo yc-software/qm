@@ -121,6 +121,16 @@ sender holds write or owner on it (override with `persona: null`); persona-owned
 managed by the persona's owners and write holders, and when posting to a DM they fan out into
 linked per-person copies when shared with teammates.
 
+A persona's skills do not need the persona to be worn. In any conversation, `skills` list
+and search include the skills of every persona the sender holds a role on (counting the
+conversation's channel), each labelled with its `persona:<id>` source, and the agent can read
+them. This needs a turn that carries a person's authority (their message, or a cron, loop or
+webhook fire that runs as them): bot work, swarm members and turns with anyone external in
+the audience get only the persona they wear. They are not in the skill index and nothing
+about them is sent with a turn: the roles are looked up when the agent lists, searches or
+reads. The conversation's own skills and the organization's win a name clash. Notes and
+credentials still come only from the persona a turn wears.
+
 A channel or group that pins a persona uses the persona's notebook in place of its own:
 automatic capture and the `memory` tool save there, and the room's own notebook is kept but
 not read by those turns. Every conversation that uses the persona reads the persona's

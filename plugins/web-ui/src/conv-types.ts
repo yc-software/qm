@@ -72,6 +72,7 @@ interface ChatState {
 
 export interface ChatSurface {
   state: ChatState;
+  currentSession(): CoreSession | null;
   hasLiveRun(): boolean;
   signalLiveRun(
     kind: "abort" | "steer",
@@ -115,6 +116,7 @@ export interface ChatSurface {
   setTurnRuntime(runtime: TurnRuntime | null): void;
   requestBackgroundPanel(sessionId: string | null, threadRef: string | null): void;
   activePendingApprovals(): PendingApproval[];
+  decidedTogether(approval: PendingApproval): boolean;
   resolveCommandApproval(decision: ApprovalDecision): Promise<void>;
   notePendingSessionOnSend(): void;
   syncPaneState(): void;
