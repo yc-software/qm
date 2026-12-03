@@ -270,20 +270,13 @@ export function keychainOwners(
 }
 
 export function keychainAccountLabels(
-  actorId: string,
   grants: ReadonlyArray<{ credential: KeychainCredentialMeta }>,
-): Array<{ id: string; label: string }> {
+): Array<{ id: string; ownerId: string; label: string }> {
   return grants.flatMap(({ credential }) => {
     const label = credential.accountLabel?.trim();
-    if (
-      !label ||
-      credential.kind === "broker" ||
-      credential.managed === "connector" ||
-      isBackendCredential(credential) ||
-      samePerson(credential.ownerId, actorId)
-    )
+    if (!label || credential.kind === "broker" || credential.managed === "connector" || isBackendCredential(credential))
       return [];
-    return [{ id: credential.id, label }];
+    return [{ id: credential.id, ownerId: credential.ownerId, label }];
   });
 }
 

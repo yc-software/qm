@@ -3,11 +3,17 @@ import cronstrue from "cronstrue";
 import { CronPattern } from "croner";
 import { retainedSnapshot } from "../../agent/context-snapshot.ts";
 import { DEFAULT_CRON_TIMEZONE } from "../../cron/schedule.ts";
-import type { CandidateDestination, GatewayContext, GrantedHandle, ScopeId } from "../../types.ts";
+import {
+  isSystemActor,
+  type CandidateDestination,
+  type GatewayContext,
+  type GrantedHandle,
+  type ScopeId,
+} from "../../types.ts";
 import type { SandboxResource, SandboxResources } from "../../sandbox/sandbox-resources.ts";
 import { IO_SATURATED_FULL60, type LoadSample } from "../../sandbox/load-probe.ts";
 import type { Item } from "../../sessions/items.ts";
-import type { RetainedSpeaker } from "../../sessions/session-store.ts";
+import type { ScreenedLabels } from "../../sessions/session-store.ts";
 import type { Cron, Monitor, Webhook } from "../../triggers/types.ts";
 import type { DirectoryMember } from "../../directory/directory-store.ts";
 import { personKey, samePerson } from "../../directory/person.ts";
@@ -60,34 +66,62 @@ function screenedNames(previous: RosterSnapshot | undefined): Map<string, string
   );
 }
 
-function unscreenedPriorSpeakers(
-  actorId: string,
-  turns: readonly RetainedSpeaker[],
-): Array<{ id: string; name: string }> {
-  const freshScreenedAt = new Map<string, number>();
-  let prevScreened = new Map<string, string>();
-  for (const [index, turn] of turns.entries()) {
-    if (!turn.hasRoster) continue;
-    const current = new Map(turn.screened.map((entry) => [personKey(entry.id), entry.name]));
-    for (const [key, name] of current) {
-      if ((!turn.speakerId || !samePerson(turn.speakerId, key)) && prevScreened.get(key) !== name)
-        freshScreenedAt.set(key, index);
-    }
-    prevScreened = current;
+const pairKey = (id: string, value: string): string => `${id}\0${value}`;
+
+function validScreenedPairs<K extends "name" | "label">(
+  list: unknown,
+  field: K,
+): Array<{ id: string } & Record<K, string>> {
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((entry) => {
+    if (!entry || typeof entry !== "object") return [];
+    const id = (entry as Record<string, unknown>).id;
+    const value = (entry as Record<string, unknown>)[field];
+    return typeof id === "string" && id.trim() && typeof value === "string" && value.trim()
+      ? ([{ id, [field]: value.trim() }] as Array<{ id: string } & Record<K, string>>)
+      : [];
+  });
+}
+
+export function unscreenedCredentialLabels(
+  credentials: ReadonlyArray<{ id: string; label: string }>,
+  previous: ScreenedLabels | undefined,
+): Array<{ id: string; label: string }> {
+  const cleared = new Set(validScreenedPairs(previous?.credentials, "label").map((c) => pairKey(c.id, c.label)));
+  return credentials.filter((c) => !cleared.has(pairKey(c.id, c.label)));
+}
+
+export function nextScreenedLabels(
+  previous: ScreenedLabels | undefined,
+  retained: {
+    speakers: ReadonlyArray<{ id: string; name: string }>;
+    credentials: ReadonlyArray<{ id: string; label: string }>;
+  },
+  screenedNow: {
+    speakers: ReadonlyArray<{ id: string; name: string }>;
+    credentials: ReadonlyArray<{ id: string; label: string }>;
+  },
+): ScreenedLabels | undefined {
+  const speakerSet = new Set(retained.speakers.map((s) => pairKey(personKey(s.id), s.name.trim())));
+  const speakersByKey = new Map<string, { id: string; name: string }>();
+  for (const s of [...validScreenedPairs(previous?.speakers, "name"), ...screenedNow.speakers]) {
+    const trimmed = s.name.trim();
+    const key = pairKey(personKey(s.id), trimmed);
+    if (trimmed && speakerSet.has(key) && !speakersByKey.has(key)) speakersByKey.set(key, { id: s.id, name: trimmed });
   }
-  const out: Array<{ id: string; name: string }> = [];
-  for (const [index, turn] of turns.entries()) {
-    const speakerId = turn.speakerId;
-    if (!speakerId || speakerId.startsWith("system:") || samePerson(speakerId, actorId)) continue;
-    const name = turn.name?.trim();
-    if (!name) continue;
-    const key = personKey(speakerId);
-    const screenedOwn = turn.screened.find((entry) => personKey(entry.id) === key)?.name.trim();
-    if (screenedOwn === name) continue;
-    if ((freshScreenedAt.get(key) ?? -1) > index) continue;
-    out.push({ id: speakerId, name });
+  const credSet = new Set(retained.credentials.map((c) => pairKey(c.id, c.label.trim())));
+  const credsByKey = new Map<string, { id: string; label: string }>();
+  for (const c of [...validScreenedPairs(previous?.credentials, "label"), ...screenedNow.credentials]) {
+    const trimmed = c.label.trim();
+    const key = pairKey(c.id, trimmed);
+    if (trimmed && credSet.has(key) && !credsByKey.has(key)) credsByKey.set(key, { id: c.id, label: trimmed });
   }
-  return out;
+  const speakers = [...speakersByKey.values()].sort((a, b) => a.id.localeCompare(b.id) || a.name.localeCompare(b.name));
+  const credentials = [...credsByKey.values()].sort(
+    (a, b) => a.id.localeCompare(b.id) || a.label.localeCompare(b.label),
+  );
+  if (!speakers.length && !credentials.length) return undefined;
+  return { ...(speakers.length ? { speakers } : {}), ...(credentials.length ? { credentials } : {}) };
 }
 
 export function peopleToScreen(
@@ -95,20 +129,25 @@ export function peopleToScreen(
   roster: readonly DirectoryMember[] | undefined,
   previous: RosterSnapshot | undefined,
   owners: ReadonlyArray<{ id: string; name?: string }>,
-  priorSpeakers: readonly RetainedSpeaker[] = [],
+  priorSpeakers: ReadonlyArray<{ id: string; name: string }> = [],
+  previousScreened?: ScreenedLabels,
 ): Array<{ id: string; name: string }> {
   const screened = screenedNames(previous);
+  const clearedSpeakers = new Set(
+    validScreenedPairs(previousScreened?.speakers, "name").map((s) => pairKey(personKey(s.id), s.name)),
+  );
   const { joined, left } = roster && previous ? rosterChanges(roster, previous) : { joined: [], left: [] };
   return [
     ...[...rosterShown(roster ?? []), ...joined].map((m) => ({ id: m.principalId, name: m.displayName })),
     ...left,
     ...owners,
-    ...unscreenedPriorSpeakers(actorId, priorSpeakers),
+    ...priorSpeakers,
   ].flatMap(({ id, name }) => {
     const trimmed = name?.trim();
-    return trimmed && !samePerson(id, actorId) && screened.get(personKey(id))?.trim() !== trimmed
-      ? [{ id, name: trimmed }]
-      : [];
+    const key = personKey(id);
+    if (!trimmed || isSystemActor(id) || samePerson(id, actorId)) return [];
+    if (screened.get(key)?.trim() === trimmed || clearedSpeakers.has(pairKey(key, trimmed))) return [];
+    return [{ id, name: trimmed }];
   });
 }
 

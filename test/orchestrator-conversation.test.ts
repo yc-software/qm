@@ -800,6 +800,11 @@ test("a renamed opener's old unscreened name and shared credential account label
   const clean = await turn("ch:rename:t3", 1);
   assert.equal(clean.status, "ok");
   assert.ok(clean.reply?.includes("github (prod-ops)") && screened.join().includes("prod-ops"));
+  assert.equal((await turn("ch:rename:t3", 0)).status, "ok");
+  screened.length = 0;
+  const cached = await turn("ch:rename:t3", 1);
+  assert.equal(cached.status, "ok");
+  assert.ok(cached.reply?.includes("github (prod-ops)") && !screened.join().includes("prod-ops"));
 });
 
 test("a reply in a thread the agent STARTED chimes in, even as a bare statement (deploy-notification-reply bug)", async () => {

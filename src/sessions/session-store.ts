@@ -274,6 +274,7 @@ const MESSAGE_MODEL_CONTEXT: ReadonlySet<string> = new Set([
   "environmentSnapshot",
   "appSource",
   "rosterSnapshot",
+  "screenedLabels",
   "memoryRecall",
   "memoryRecallOutcomes",
   ROOM_SOURCES_FIELD,
@@ -390,11 +391,14 @@ export class DuplicateCallError extends Error {
   }
 }
 
-export interface RetainedSpeaker {
-  speakerId?: string;
-  name?: string;
-  screened: Array<{ id: string; name: string }>;
-  hasRoster: boolean;
+export interface ScreenedLabels {
+  speakers?: Array<{ id: string; name: string }>;
+  credentials?: Array<{ id: string; label: string }>;
+}
+
+export interface SessionScreeningState {
+  speakers: Array<{ id: string; name: string }>;
+  screened?: ScreenedLabels;
 }
 
 interface SessionFacts {
@@ -452,7 +456,7 @@ export interface SessionStore {
   countItemsBefore(sessionId: string, beforeSeq: number, principalId?: string): Promise<number>;
   getContextWindow(sessionId: string): Promise<ContextWindow>;
   latestRosterItem(sessionId: string): Promise<Item | undefined>;
-  retainedSpeakers(tenant: Tenant, sessionId: string): Promise<RetainedSpeaker[]>;
+  screeningState(tenant: Tenant, sessionId: string, includeSpeakers: boolean): Promise<SessionScreeningState>;
   getItem(sessionId: string, seq: number): Promise<Item | undefined>;
   latestItemSeq(sessionId: string): Promise<number>;
   latestToolSteps(turnIds: readonly string[]): Promise<Map<string, ToolStep>>;
