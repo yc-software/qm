@@ -13,7 +13,7 @@ export interface CronEditDetail {
   change?: string;
 }
 
-const CRON_EDIT_SUMMARY_TIMEOUT_MS = 5_000;
+const CRON_EDIT_SUMMARY_TIMEOUT_MS = 30_000;
 
 function scheduleClause(s: CronSchedule | undefined): string {
   if (s?.everyMs) {
