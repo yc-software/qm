@@ -186,3 +186,57 @@ test("secret-drop resolution does not resume a paused recurring cron", async () 
   assert.equal(outcome.authzFailed, true);
   assert.equal(f.requests.length, 0);
 });
+
+test("credential approval does not resume a paused shared copy after its one-time fire", async () => {
+  const f = await fixture();
+  const schedule = { firstFireAt: Date.now() + 60_000 };
+  const source = await f.crons.create({
+    owner: "U_BOB",
+    createdBy: "U_BOB",
+    ownerScopeId: personalScope("U_BOB"),
+    schedule,
+    action: "report",
+  });
+  const { cron: copy } = await f.crons.createSharedCopy(
+    {
+      owner: "U_ALICE",
+      createdBy: "U_ALICE",
+      ownerScopeId: personalScope("U_ALICE"),
+      schedule,
+      action: "report",
+      destination: recipient,
+      sharedFrom: source.id,
+      sharedOrigin: { ownerScopeId: source.ownerScopeId },
+    },
+    source,
+  );
+  const threadRef = `cron:${copy.id}:fire:123456789abc`;
+  await f.crons.recordFire(copy.id, {
+    fireKey: `cron:${copy.id}:manual:1`,
+    threadRef,
+    firedAt: Date.now(),
+    status: "ok",
+  });
+
+  const outcome = await fireAskResolution(f.deps, { ...f.ask, requesterThreadRef: threadRef });
+
+  assert.equal(outcome.ran, false);
+  assert.equal(f.requests.length, 0);
+});
+
+test("a secret drop supplied by a teammate resumes the cron that requested it", async () => {
+  const f = await fixture();
+  const outcome = await fireDropResolution(f.deps, {
+    id: "drop-2",
+    ownerId: "U_BOB",
+    requestedBy: "U_ALICE",
+    service: "github",
+    purpose: "test",
+    audienceScopeId: f.cron.ownerScopeId,
+    destination: recipient,
+    threadRef: f.ask.requesterThreadRef,
+    granted: true,
+  });
+  assert.equal(outcome.ran, true);
+  assert.equal(f.requests.length, 1);
+});

@@ -222,7 +222,7 @@ export function createMessagingMethods(
       return deps.crons.list(ids);
     },
     async cronReviewer(actor, crons) {
-      if (!actor.actorId || actor.isActor) return actor;
+      if (!actor.actorId || actor.isActor || !crons.some((c) => c.sharedOrigin)) return actor;
       const run = actor.runId && actor.personAuthority ? await deps.runs.get(actor.runId) : null;
       const fired = run !== null && runStarter(run.request, false) !== "person";
       const ids = [actor.actorId, ...crons.flatMap((c) => (c.sharedOrigin ? [c.owner, c.createdBy] : []))];

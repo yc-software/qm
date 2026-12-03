@@ -17,7 +17,7 @@ import { CRON_PATCH_NOTHING_TO_CHANGE } from "../control-service.ts";
 import { tenantOf, withActor, withInternalAudience, type ApiCtx, type Route } from "./route.ts";
 
 function browserEditor(ctx: ApiCtx, actorId: string): CronEditor {
-  return { actorId, personAuthority: !ctx.actor?.imp };
+  return { actorId, personAuthority: Boolean(ctx.actor && !ctx.actor.imp) };
 }
 
 function defaultTimezoneFor(capability: CapabilityClaims | null): string {

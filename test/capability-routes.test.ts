@@ -1139,6 +1139,17 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
       (await patch(`/v1/crons/${copy.id}`, { enabled: true, reviewedRevision: "0".repeat(64) }, u2)).status,
       412,
     );
+    const unsignedIn = `/v1/crons/${copy.id}/enable?principalId=U2`;
+    const unsignedInBody = JSON.stringify({ reviewedRevision: copy.reviewRevision });
+    const withoutActor = await fetch(`${base}${unsignedIn}`, {
+      method: "POST",
+      headers: {
+        ...signedRequestHeaders(SECRET, "POST", unsignedIn, unsignedInBody),
+        "content-type": "application/json",
+      },
+      body: unsignedInBody,
+    });
+    assert.equal(withoutActor.status, 403);
     const accept = await post(`/v1/crons/${copy.id}/enable`, { reviewedRevision: copy.reviewRevision }, u2);
     assert.equal(accept.status, 202);
     assert.equal(((await accept.json()) as any).error, "approval_required");

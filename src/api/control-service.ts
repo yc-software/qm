@@ -495,7 +495,12 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       throw e;
     }
     const shown = {
-      task: cron.action ?? cron.message,
+      task: cron.message ?? cron.action,
+      script: cron.script && {
+        command: cron.script.command,
+        credentialHandles: cron.script.credentials,
+        sandbox: cron.script.sandboxId,
+      },
       schedule: cron.schedule,
       destination: cron.destination?.target,
       persona: cron.sharedOrigin?.personaId,
@@ -878,7 +883,8 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
           message: "destinationKey is not one of the destinations available for this conversation",
         };
       }
-      if (isDeepStrictEqual(cron.destination, resolved.destination)) return { ok: true, cron: reviewableCron(cron) };
+      if (isDeepStrictEqual(cron.destination, resolved.destination))
+        return { ok: true, cron: await reviewed(cron, capability) };
       try {
         const updated = await app.setCronDestination(id, resolved.destination, capability, cron);
         if (!updated) return { ok: false, code: "not_found", message: `no cron ${id}` };

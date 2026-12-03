@@ -116,7 +116,7 @@ export async function notifyLinkedCronPause(
   const webHomes = new Map(participants ? dmRooms.map((room) => [room.threadRef, room] as const) : []);
   const deliveries = affected.map((copy) => {
     const title = copy.title ?? "Shared cron";
-    const what = copy.action ?? copy.message ?? "";
+    const what = copy.message ?? copy.action ?? "";
     const script = copy.script ? `\nScript: \`${copy.script.command}\`` : "";
     const body = what ? `\n> ${what}` : "";
     const text = `${editor} updated their shared cron "${title}", so your copy ${copy.id} is paused until you review it. It would run as you, ${scheduleText(copy.schedule)}${runtimeSuffix(copy.runtime)}, delivering to ${copy.destination?.target ?? "no destination"}.${body}${script}\n${acceptance(copy)}`;
@@ -246,7 +246,7 @@ export function createCronShareMethods(
         if ((await deps.deliveries.existingKeys([idempotencyKey])).has(idempotencyKey)) return undefined;
         const sharer = (await app.directoryMember(by))?.displayName ?? by;
         const persona = await lendPersona(copy.sharedOrigin?.personaId, originScopeId, recipient, by, sharer);
-        const what = copy.action ?? copy.message ?? "";
+        const what = copy.message ?? copy.action ?? "";
         const linked = `${persona?.toRecipient ? `${persona.toRecipient} ` : ""}It stays linked to ${sharer}'s cron until it is edited here; their edits update and pause it until you turn it back on.`;
         const text = `${sharer} wants to share their cron "${copy.title ?? title}" with you. It would run as you, ${scheduleText(copy.schedule)}${runtimeSuffix(copy.runtime)}, posting here.\n> ${what}\nIt is in your crons, paused. ${linked} ${acceptance(copy)}`;
         const room = copy.destination?.type === "web" ? await deps.sessions.getByThread(copy.destination.target) : null;

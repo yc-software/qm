@@ -44,7 +44,8 @@ async function resolveCronContinuation(
   const cron = await deps.getCron?.(cronId);
   if (cron && !cron.archived && cron.ownerScopeId === scopeId && samePerson(cron.owner, actorId)) {
     const recurring = cron.schedule.everyMs !== undefined || cron.schedule.cron !== undefined;
-    if (cron.enabled || (!recurring && (await deps.latestCronFire?.(cron.id, threadRef)))) return { ok: true, cron };
+    if (cron.enabled || (!cron.sharedOrigin && !recurring && (await deps.latestCronFire?.(cron.id, threadRef))))
+      return { ok: true, cron };
   }
   return {
     ok: false,
@@ -106,6 +107,7 @@ export async function fireAskResolution(
 export interface DropResolution {
   id: string;
   ownerId: string;
+  requestedBy?: string;
   service: string;
   purpose: string;
   audienceScopeId: ScopeId;
@@ -141,15 +143,21 @@ function dropFallbackText(drop: DropResolution): string {
 }
 
 export async function fireDropResolution(deps: AskResolutionDeps, drop: DropResolution): Promise<TriggerOutcome> {
-  const resolved = await resolveCronContinuation(deps, drop.threadRef, drop.audienceScopeId, drop.ownerId);
-  if (!resolved.ok) {
+  const refused = (outcome: TriggerOutcome) => {
     reportFailure(
       "secret-drop: resolution refused",
-      new Error(resolved.outcome.note),
+      new Error(outcome.note),
       `drop=${drop.id} thread=${drop.threadRef}`,
     );
-    return resolved.outcome;
-  }
+    return outcome;
+  };
+  const resolved = await resolveCronContinuation(
+    deps,
+    drop.threadRef,
+    drop.audienceScopeId,
+    drop.requestedBy ?? drop.ownerId,
+  );
+  if (!resolved.ok) return refused(resolved.outcome);
   const cron = resolved.cron;
   const destination = cron ? cron.destination : drop.destination;
   let cutOff = false;
@@ -174,7 +182,7 @@ export async function fireDropResolution(deps: AskResolutionDeps, drop: DropReso
     return { authzFailed: false, ran: false, note: errMessage(error) };
   });
   if (outcome.ran && (outcome.status === "ok" || outcome.status === "pending_approval")) return outcome;
-  if (cron && !cutOff && !outcome.ran) return outcome;
+  if (cron && !cutOff && !outcome.ran) return outcome.authzFailed ? refused(outcome) : outcome;
   const fallback = cron ? principalDestination(drop.ownerId, drop.ownerId) : drop.destination;
   if (fallback && (await destinationVisible(deps, drop.ownerId, fallback))) {
     await deps.deliveries.enqueue({

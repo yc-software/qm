@@ -1256,6 +1256,33 @@ test("a persona's writers give it a webhook and a file; its readers get them and
   assert.equal((await control.setCronEnabled(loopCron.id, false, person("U2"))).ok, false);
 });
 
+test("the approval card for a shared copy shows its script and the text the fire sends", async () => {
+  const { built, control } = setup();
+  const created = await control.createCron(
+    { title: "Weekly", schedule: { everyMs: 3_600_000 }, action: "check updates" },
+    claims("U1"),
+  );
+  assert.ok(created.ok);
+  const shared = await control.shareArtifact(
+    { type: "cron", id: created.cron.id, scope: personalScope("U2") },
+    claims("U1"),
+  );
+  assert.ok(shared.ok && shared.copy);
+  const u2 = claims("U2", undefined, { personAuthority: true });
+  await built.crons.update(shared.copy.id, {
+    message: "exact text",
+    script: { command: "echo hi", credentials: ["gh"], sandboxId: "sb1" },
+  });
+  const got = await control.getCron(shared.copy.id, u2);
+  assert.ok(got.ok && got.cron.reviewRevision);
+  const shows = (e: unknown) =>
+    e instanceof NeedsApproval &&
+    ["exact text", "echo hi", "gh", "sb1"].every((part) => e.command.includes(part)) &&
+    !e.command.includes("check updates");
+  const card = inTurnSignOff(() => false);
+  await assert.rejects(control.setCronEnabled(shared.copy.id, true, u2, got.cron.reviewRevision, card), shows);
+});
+
 test("shared copy review revision flows through control-service, retarget error handling, and agent cron tool", async () => {
   const { built, control } = setup();
   await built.app.upsertDirectory([

@@ -556,6 +556,7 @@ async function redeemDrop(ctx: ApiCtx): Promise<void> {
         await deps.fireDropResolution?.({
           id: params.id!,
           ownerId: drop.ownerId,
+          requestedBy: drop.requestedBy,
           service: meta.service,
           purpose: drop.purpose,
           audienceScopeId: drop.audienceScopeId!,
