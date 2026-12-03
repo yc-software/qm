@@ -4,7 +4,12 @@ import { randomUUID } from "node:crypto";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { withWebTranscriptDeliveries } from "../src/delivery/web-transcript-delivery.ts";
 import { ApnsError, type Notification } from "apns2";
-import { createApnsPush, type ApnsDeviceRecord, type ApnsSender } from "../src/notifications/apns.ts";
+import {
+  createApnsPush,
+  WEB_ACTIVE_QUIET_MS,
+  type ApnsDeviceRecord,
+  type ApnsSender,
+} from "../src/notifications/apns.ts";
 import {
   fitReplyNotice,
   watchReplyNotices,
@@ -150,4 +155,36 @@ test("a claimed reply is pushed to the person's iPhones over APNs, and a dead de
     threadRef,
   });
   assert.deepEqual((await devices.all()).map((d) => d.token).sort(), ["aaaa", "cccc"]);
+});
+
+test("no iPhone push while the person is using QM on the web, and pushes resume once they go quiet", async () => {
+  const devices = testMap<ApnsDeviceRecord>(["principalId"]);
+  const sent: string[] = [];
+  let clock = 1_000_000;
+  const sender: ApnsSender = {
+    send: async (notification) => {
+      sent.push(notification.deviceToken);
+      return { notification, statusCode: 200, headers: {} };
+    },
+  };
+  const push = createApnsPush({
+    devices,
+    key: { keyId: "KEY123", teamId: "TEAM456", privateKey: "unused" },
+    senders: { development: sender, production: sender },
+    now: () => clock,
+  });
+  await push.register("alice@example.com", { token: "aaaa", topic: "org.example.qm", environment: "production" });
+  await push.register("bob@example.com", { token: "cccc", topic: "org.example.qm", environment: "production" });
+  await push.markWebActive("Alice@example.com");
+  const notices = ["alice@example.com", "bob@example.com"].map((principalId) => ({
+    principalId,
+    threadRef: "web:alice@example.com:t",
+    notice: { sessionId: "s", title: "t", body: "b" },
+  }));
+  clock += WEB_ACTIVE_QUIET_MS - 1;
+  await push.send(notices);
+  assert.deepEqual(sent, ["cccc"]);
+  clock += 1;
+  await push.send(notices);
+  assert.deepEqual(sent.sort(), ["aaaa", "cccc", "cccc"]);
 });
