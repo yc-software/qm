@@ -201,14 +201,15 @@ export function codeTools(kit: ToolKit) {
   ) {
     await recordCall(callId, summary);
     const attached: Attached = { guides: "", ids: [] };
-    const result = (s: string) => ({ ...text(`${s}${attached.guides}`), details: { guides: attached.ids } });
+    const guides = () => (attached.ids.length ? { guides: attached.ids } : {});
+    const result = (s: string) => ({ ...text(`${s}${attached.guides}`), details: guides() });
     try {
       const done = await work(attached);
-      return await recordResult(callId, { ...summary, ...done.body }, result(done.result));
+      return await recordResult(callId, { ...summary, ...done.body, ...guides() }, result(done.result));
     } catch (e) {
       if (e instanceof CodeError || e instanceof CommandDenied || e instanceof MaskedExecutionError) {
         const msg = e instanceof CommandDenied ? `[denied by policy] ${e.message}` : `[code failed] ${e.message}`;
-        return recordResult(callId, { ...summary, error: e.message }, result(msg), true);
+        return recordResult(callId, { ...summary, error: e.message, ...guides() }, result(msg), true);
       }
       throw e;
     }

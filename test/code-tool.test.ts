@@ -40,9 +40,9 @@ async function machine() {
   const call = async (name: keyof typeof tools, params: Record<string, unknown>) => {
     const r = (await (tools[name].execute as unknown as (id: string, p: unknown) => Promise<unknown>)("c", params)) as {
       content: Array<{ text: string }>;
-      details: { guides: string[] };
+      details: { guides?: string[] };
     };
-    guides.push(...r.details.guides);
+    guides.push(...(r.details.guides ?? []));
     return r.content[0]!.text;
   };
   return { dir, call, guides, scripts, ref, hooks, done: () => rm(dir, { recursive: true, force: true }) };
