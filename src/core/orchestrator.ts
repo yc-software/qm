@@ -2458,10 +2458,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           const { promptSnapshot, promptDelta } = currentPromptState;
           const clientSurface = clientSurfaceEvent(input.clientSurface, segmentHistory, session.id);
           let promptBodyRecorded = appEdit || snapshotLastBody(promptSnapshot) === freshBody;
-          const header = conversationHeaderEvent(
-            input.conversationHeader,
-            segmentHistory.filter((item) => item.seq < (spine.turnUserEntrySeq ?? Infinity)),
-          );
+          const header = conversationHeaderEvent(input.conversationHeader, segmentHistory);
           const turnEnvironmentContents = buildTurnEnvironmentContents(
             promptSnapshot,
             promptDelta,

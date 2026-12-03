@@ -383,7 +383,7 @@ test("reply-or-decline nudge preserves the trigger image and environment", async
     assert.equal(request.images?.length, 1);
     assert.equal(request.images?.[0]?.mimeType, "image/png");
     assert.equal(request.images?.[0]?.dataBase64, image.toString("base64"));
-    assert.match(request.messages?.at(-1)?.content ?? "", /QA-IMAGE-ENVIRONMENT/);
+    assert.match(request.messages?.at(-1)?.content ?? "", /<environment>\nThis message is from @U1/);
     const items = await built.sessions.getItems(session!.id);
     assert.equal(items.filter((item) => Array.isArray(item.body.attachments)).length, 1);
   } finally {
