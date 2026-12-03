@@ -16,7 +16,8 @@ let dragged: readonly CoreSession[] = [];
 
 function movable(e: DragEvent, arrives: (session: CoreSession) => boolean): CoreSession[] {
   if (!e.dataTransfer?.types.includes(SESSION_DRAG_TYPE)) return [];
-  return dragged.filter(
+  const current = dragged.map((s) => sessionsState.list.find((row) => row.id === s.id) ?? s);
+  return current.filter(
     (s) => Boolean(s.id) && !s.parentSessionId && (repliesAsViewer(s) || Boolean(s.canContinue)) && arrives(s),
   );
 }
@@ -67,7 +68,7 @@ async function moveToBot(sessions: readonly CoreSession[], personaId: string | n
     return result.status === "rejected" ? [{ id: s.id, reason: result.reason as unknown }] : [];
   });
   if (!refused.length) return;
-  for (const { id, reason } of refused) reportHandledError(`web:move_to_bot ${id}`, reason);
+  for (const { reason } of refused) reportHandledError("web:move_to_bot", reason);
   const back = new Set(refused.map(({ id }) => id));
   sessionsState.list = sessionsState.list.map((s) =>
     back.has(s.id) && s.personaId === worn ? { ...s, personaId: before.get(s.id) } : s,
@@ -100,7 +101,7 @@ export function botDropHandlers(
       endBotDrag();
       if (!sessions.length) return;
       e.preventDefault();
-      void moveToBot(sessions, personaId);
+      moveToBot(sessions, personaId).catch((error: unknown) => reportHandledError("web:move_to_bot", error));
     },
   };
 }
