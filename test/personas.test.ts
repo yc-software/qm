@@ -834,7 +834,19 @@ function suggesting(reply: () => Promise<string | undefined>) {
 }
 
 test("a brief suggests a name, description and emoji, and anything the model gets wrong falls back", async () => {
-  let reply = JSON.stringify({ name: "Inbox Triage", description: "Sorts my inbox each morning", emoji: "📥" });
+  let reply = JSON.stringify({
+    name: "Inbox Triage",
+    description: "Sorts my inbox each morning",
+    emoji: "📥",
+    jobs: [
+      { title: "Clear my inbox to zero", schedule: "Weekdays at 8am" },
+      { title: "No schedule" },
+      "nonsense",
+      { title: "Chase unanswered threads", schedule: "Every afternoon" },
+      { title: "Unsubscribe from noise", schedule: "Weekly" },
+      { title: "One too many", schedule: "Daily" },
+    ],
+  });
   const { built, enable } = suggesting(async () => reply);
   const server = createInsecureTestServer(built.app, testCore(built));
   server.listen(0);
@@ -853,14 +865,23 @@ test("a brief suggests a name, description and emoji, and anything the model get
     const icon = (value: string) => ({ kind: "emoji", value });
     assert.deepEqual(await suggest(brief), [
       200,
-      { name: "Inbox Triage", description: "Sorts my inbox each morning", icon: icon("📥") },
+      {
+        name: "Inbox Triage",
+        description: "Sorts my inbox each morning",
+        icon: icon("📥"),
+        jobs: [
+          { title: "Clear my inbox to zero", schedule: "Weekdays at 8am" },
+          { title: "Chase unanswered threads", schedule: "Every afternoon" },
+          { title: "Unsubscribe from noise", schedule: "Weekly" },
+        ],
+      },
     ]);
     reply = JSON.stringify({ name: "Mailman", emoji: "🤖" });
-    assert.deepEqual(await suggest(brief), [200, { name: "Mailman", description: brief, icon: icon("📬") }]);
+    assert.deepEqual(await suggest(brief), [200, { name: "Mailman", description: brief, icon: icon("📬"), jobs: [] }]);
     reply = "Sure! Here you go.";
     assert.deepEqual(await suggest(brief), [
       200,
-      { name: "Summarize Email Every", description: brief, icon: icon("📬") },
+      { name: "Summarize Email Every", description: brief, icon: icon("📬"), jobs: [] },
     ]);
     assert.equal((await suggest(" "))[0], 400);
     assert.equal((await suggest("x".repeat(4001)))[0], 400);

@@ -69,6 +69,10 @@ const { vite, dom, close } = await browserEnv({
         name: "Night Watch",
         description: "Reports new CI failures",
         icon: { kind: "emoji", value: "🔭" },
+        jobs: [
+          { title: "Triage new CI failures", schedule: "Weekdays at 8am" },
+          { title: "Retry flaky tests and file the real ones", schedule: "Every hour" },
+        ],
       });
     if (path.startsWith("/api/skills")) return json({ skills: [] });
     if (path === "/api/keychain/overview")
@@ -379,6 +383,59 @@ test("New bot suggests a name, icon and one-liner from the job, keeps what the p
     icon: { kind: "emoji", value: "🔭" },
   });
   assert.equal(main.querySelector(".bot-new-form"), null);
+});
+
+test("New bot offers jobs it could take on, and the picked ones become its first chat", async () => {
+  const { main } = await mountPage();
+  button(main, "New bot").click();
+  const job = main.querySelector<HTMLTextAreaElement>('.bot-new-form [name="instructions"]')!;
+  job.value = "Keep CI green.";
+  job.dispatchEvent(new window.Event("input"));
+  job.dispatchEvent(new window.Event("blur"));
+  await settle();
+  const picks = [...main.querySelectorAll<HTMLButtonElement>(".bot-new-jobpick")];
+  assert.deepEqual(
+    picks.map((b) => [b.querySelector(".bot-new-jobpick-title")?.textContent, b.getAttribute("aria-pressed")]),
+    [
+      ["Triage new CI failures", "false"],
+      ["Retry flaky tests and file the real ones", "false"],
+    ],
+  );
+  picks[1]!.click();
+  await settle();
+  assert.match(main.querySelector(".bot-new-jobnote")?.textContent ?? "", /sets up this job in its first chat/);
+  calls = [];
+  main.querySelector<HTMLButtonElement>('.bot-new-form button[type="submit"]')!.click();
+  await settle();
+  await settle();
+  assert.ok(calls.some((c) => c.method === "POST" && c.path === "/api/personas"));
+  assert.deepEqual(calls.find((c) => c.method === "PUT" && c.path.endsWith("/persona"))?.body, { personaId: "p-fork" });
+});
+
+test("New bot takes a color from the avatar's picker and saves it with the icon", async () => {
+  const { main } = await mountPage();
+  button(main, "New bot").click();
+  const job = main.querySelector<HTMLTextAreaElement>('.bot-new-form [name="instructions"]')!;
+  job.value = "Keep CI green.";
+  job.dispatchEvent(new window.Event("input"));
+  job.dispatchEvent(new window.Event("blur"));
+  await settle();
+  main.querySelector<HTMLButtonElement>(".bot-new-avatar")!.click();
+  await settle();
+  dom.window.document.querySelector<HTMLButtonElement>('.project-icon-picker-header [aria-label="Teal"]')!.click();
+  await settle();
+  assert.equal(
+    dom.window.document.querySelector('.project-icon-picker-header [aria-label="Teal"]')?.getAttribute("aria-pressed"),
+    "true",
+  );
+  calls = [];
+  main.querySelector<HTMLButtonElement>('.bot-new-form button[type="submit"]')!.click();
+  await settle();
+  assert.deepEqual(calls.find((c) => c.method === "POST" && c.path === "/api/personas")?.body?.icon, {
+    kind: "emoji",
+    value: "🔭",
+    bg: "teal",
+  });
 });
 
 test("a reader sees each part of the persona with nothing to add or remove", async () => {

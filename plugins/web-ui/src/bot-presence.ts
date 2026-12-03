@@ -192,14 +192,14 @@ function emojiTint(emoji: string): { hue: number; sat: number } | null {
   return tint;
 }
 
-export interface BotBgColor {
+interface BotBgColor {
   key: string;
   label: string;
   hue: number;
   sat: number;
 }
 
-export const BOT_BG_COLORS: readonly BotBgColor[] = [
+const BOT_BG_COLORS: readonly BotBgColor[] = [
   { key: "coral", label: "Coral", hue: 14, sat: 0.9 },
   { key: "amber", label: "Amber", hue: 34, sat: 0.92 },
   { key: "gold", label: "Gold", hue: 48, sat: 0.88 },
@@ -214,10 +214,17 @@ export const BOT_BG_COLORS: readonly BotBgColor[] = [
 
 const BOT_BG_BY_KEY = new Map(BOT_BG_COLORS.map((c) => [c.key, c]));
 
-export function botTintStyle(bot: { id: string; icon?: ProjectIcon | null }): string {
+export interface BotLook {
+  id: string;
+  icon?: ProjectIcon | null;
+  bg?: string | null;
+}
+
+export function botTintStyle(bot: BotLook): string {
   const hash = hashOf(bot.id);
   const fallback = { hue: FALLBACK_HUES[hash % FALLBACK_HUES.length]!, sat: bot.icon ? 0.55 : 1 };
-  const explicit = bot.icon?.bg ? BOT_BG_BY_KEY.get(bot.icon.bg) : undefined;
+  const bg = bot.bg ?? bot.icon?.bg;
+  const explicit = bg ? BOT_BG_BY_KEY.get(bg) : undefined;
   const emoji = bot.icon?.kind === "emoji" ? emojiTint(bot.icon.value) : null;
   const tint = explicit ?? emoji ?? fallback;
   return `--bot-hue:${tint.hue};--bot-sat:${tint.sat}`;
@@ -254,11 +261,42 @@ function faceTpl(key: string, state: BotState): TemplateResult {
   </svg>`;
 }
 
-export function botAvatarTpl(
-  bot: { id: string; icon?: ProjectIcon | null },
-  size: number,
-  state: BotState | null = null,
+export function withIconBg(iconValue: ProjectIcon | null, bg: string | null): ProjectIcon | null {
+  if (!bg) {
+    if (!iconValue) return null;
+    const { bg: _bg, ...rest } = iconValue;
+    return rest;
+  }
+  const base: ProjectIcon = iconValue ?? { kind: "emoji", value: "✨" };
+  return { ...base, bg };
+}
+
+export function botColorSwatchesTpl(
+  currentBg: string | null | undefined,
+  onPick: (bg: string | null) => void,
 ): TemplateResult {
+  return html`<div class="bot-color-row">
+    <button type="button" class="bot-color-auto ${!currentBg ? "is-active" : ""}" @click=${() => onPick(null)}>
+      Auto
+    </button>
+    <div class="bot-color-swatches">
+      ${BOT_BG_COLORS.map(
+        (c) =>
+          html`<button
+            type="button"
+            class="bot-color-swatch ${currentBg === c.key ? "is-active" : ""}"
+            style=${`--bot-hue:${c.hue};--bot-sat:${c.sat}`}
+            title=${c.label}
+            aria-label=${c.label}
+            aria-pressed=${currentBg === c.key ? "true" : "false"}
+            @click=${() => onPick(c.key)}
+          ></button>`,
+      )}
+    </div>
+  </div>`;
+}
+
+export function botAvatarTpl(bot: BotLook, size: number, state: BotState | null = null): TemplateResult {
   const unresolved = bot.icon?.kind === "custom" && !projectIconUrl(bot.icon);
   const glyph = unresolved ? null : projectIconTpl(bot.icon ?? undefined, Math.round(size * 0.58));
   return html`<span

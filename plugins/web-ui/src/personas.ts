@@ -3,12 +3,12 @@ import { repeat } from "lit/directives/repeat.js";
 import { Bot, GitFork, MessageSquare, Share2, Sparkles } from "lucide";
 import "./bots.css";
 import { api, ApiError, type CoreSession, type ProjectIcon } from "./core-bridge";
-import { errMessage } from "../../chassis/src/errors";
+import { errMessage, swallow } from "../../chassis/src/errors";
 import { icon } from "./icons";
 import { listBackLink, listPageTpl } from "./list-page";
 import { appState } from "./shell-state";
 import { watchBots } from "./bot-watch";
-import { openPersonaChat } from "./bot-chat";
+import { openPersonaChat, sendToNewChat } from "./bot-chat";
 import { renderList, sessionsState, sessionTitle, startNewChat } from "./sessions";
 import { newChatDraftKey, saveDraft } from "./drafts";
 import { deepLinkPath, parseDeepLink, UI_BASE } from "./deep-link";
@@ -221,9 +221,13 @@ function drawPersonasPage(): void {
               onClick: () =>
                 showNewPersonaForm(paneHost(), {
                   onBack: backToList,
-                  onCreated: (created) => {
+                  onCreated: (created, kickoff) => {
                     setPersonaList([...personasState.list.filter((p) => p.id !== created.id), created]);
-                    void openPersona(created.id, "");
+                    if (!kickoff) return void openPersona(created.id, "");
+                    sendToNewChat(created.id, kickoff).catch((err: unknown) => {
+                      swallow("bot first chat", err);
+                      void openPersona(created.id, "");
+                    });
                   },
                 }),
             },

@@ -4,13 +4,13 @@ import { Building2, KeyRound, Pin, Plus, Trash2, X } from "lucide";
 import { errMessage } from "../../chassis/src/errors";
 import { api, isSharedScopeId, type ProjectIcon } from "./core-bridge";
 import { listBackLink } from "./list-page";
-import { openProjectIconPicker } from "./project-icon";
+import { openProjectIconPicker, redrawProjectIconPicker } from "./project-icon";
 import { icon } from "./icons";
 import { avatarTpl, menuSelect } from "./ui";
 import { contextModelSection, loadContextModel, resetContextModel } from "./context-model";
 import { loadPersonaSlack, personaSlackSection, resetPersonaSlack } from "./persona-slack";
 import { sendToNewChat } from "./bot-chat";
-import { BOT_BG_COLORS, botAvatarTpl, botTintStyle } from "./bot-presence";
+import { botAvatarTpl, botColorSwatchesTpl, botTintStyle, withIconBg } from "./bot-presence";
 import { stopWatchingBots } from "./bot-watch";
 import { openChannelPicker, openCredentialPicker } from "./bot-pickers";
 import { scopeGlyph, scopeTitle } from "./contexts";
@@ -388,16 +388,6 @@ interface InlineManageState {
   savedTimer: ReturnType<typeof setTimeout> | null;
 }
 
-function withIconBg(iconValue: ProjectIcon | null, bg: string | null): ProjectIcon | null {
-  if (!bg) {
-    if (!iconValue) return null;
-    const { bg: _bg, ...rest } = iconValue;
-    return rest;
-  }
-  const base: ProjectIcon = iconValue ?? { kind: "emoji", value: "✨" };
-  return { ...base, bg };
-}
-
 function resizeInlineTextarea(el: HTMLTextAreaElement | null): void {
   if (!el) return;
   el.style.height = "auto";
@@ -411,23 +401,7 @@ function colorPopoverTpl(currentBg: string | undefined, onPick: (bg: string | nu
     aria-label="Choose background color"
     @click=${(e: Event) => e.stopPropagation()}
   >
-    <button type="button" class="bot-color-auto ${!currentBg ? "is-active" : ""}" @click=${() => onPick(null)}>
-      Auto
-    </button>
-    <div class="bot-color-swatches">
-      ${BOT_BG_COLORS.map(
-        (c) =>
-          html`<button
-            type="button"
-            class="bot-color-swatch ${currentBg === c.key ? "is-active" : ""}"
-            style=${`--bot-hue:${c.hue};--bot-sat:${c.sat}`}
-            title=${c.label}
-            aria-label=${c.label}
-            aria-pressed=${currentBg === c.key ? "true" : "false"}
-            @click=${() => onPick(c.key)}
-          ></button>`,
-      )}
-    </div>
+    ${botColorSwatchesTpl(currentBg, onPick)}
   </div>`;
 }
 
@@ -544,6 +518,11 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
     openProjectIconPicker({
       anchor: e.currentTarget as HTMLElement,
       current: state.icon ?? undefined,
+      header: () =>
+        botColorSwatchesTpl(state.icon?.bg, (bg) => {
+          pickBg(bg);
+          redrawProjectIconPicker();
+        }),
       onPick: async (value) => {
         const next = value && state.icon?.bg ? { ...value, bg: state.icon.bg } : value;
         state.icon = next;

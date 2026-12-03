@@ -2,10 +2,12 @@ import { html, nothing, render, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { live } from "lit/directives/live.js";
 import { errMessage, swallow } from "../../chassis/src/errors";
+import { Check, Plus } from "lucide";
 import { api, type ProjectIcon } from "./core-bridge";
+import { icon } from "./icons";
 import { listBackLink } from "./list-page";
-import { openProjectIconPicker } from "./project-icon";
-import { botAvatarTpl, type BotState } from "./bot-presence";
+import { openProjectIconPicker, redrawProjectIconPicker } from "./project-icon";
+import { botAvatarTpl, botColorSwatchesTpl, withIconBg, type BotState } from "./bot-presence";
 import { stopWatchingBots } from "./bot-watch";
 import { resetContextModel } from "./context-model";
 import { resetPersonaSlack } from "./persona-slack";
@@ -14,19 +16,33 @@ import { sheenLabel } from "./ui";
 import { modKeyLabel } from "./viewport";
 import type { PersonaView } from "./bot-types";
 
+interface SuggestedJob {
+  title: string;
+  schedule: string;
+}
+
 interface BotSuggestion {
   name: string;
   description: string;
   icon: ProjectIcon;
+  jobs?: SuggestedJob[];
 }
 
-type SuggestedField = keyof BotSuggestion;
+type SuggestedField = "name" | "description" | "icon";
+
+interface JobChoice extends SuggestedJob {
+  picked: boolean;
+}
+
+type NewBotCreated = (created: PersonaView, kickoff?: string) => void;
 
 interface NewBotState {
   brief: string;
   name: string;
   description: string;
   icon: ProjectIcon | null;
+  bg: string | null;
+  jobs: JobChoice[];
   touched: Record<SuggestedField, boolean>;
   suggesting: boolean;
   suggestedFor: string;
@@ -40,13 +56,14 @@ interface NewBotState {
 const DRAFT_BOT_ID = "new-bot";
 const SUGGEST_MIN_CHARS = 12;
 const SUGGEST_DELAY_MS = 700;
+const SHOWN_JOBS = 3;
 
 const awaitsSuggestion = (state: NewBotState): boolean =>
   !state.touched.name || !state.touched.description || !state.touched.icon;
 
 async function suggestBot(state: NewBotState, redraw: () => void): Promise<void> {
   const brief = state.brief.trim();
-  if (brief.length < SUGGEST_MIN_CHARS || brief === state.suggestedFor || !awaitsSuggestion(state)) return;
+  if (brief.length < SUGGEST_MIN_CHARS || brief === state.suggestedFor) return;
   const seq = ++state.seq;
   state.suggesting = true;
   redraw();
@@ -65,6 +82,7 @@ async function suggestBot(state: NewBotState, redraw: () => void): Promise<void>
       state.arrived.push("description");
     }
     if (!state.touched.icon) state.icon = got.icon;
+    state.jobs = mergeJobs(state.jobs, got.jobs ?? []);
     state.suggestedFor = brief;
   } catch (err) {
     swallow("bot suggestion", err);
@@ -74,6 +92,50 @@ async function suggestBot(state: NewBotState, redraw: () => void): Promise<void>
       redraw();
     }
   }
+}
+
+function mergeJobs(current: readonly JobChoice[], suggested: readonly SuggestedJob[]): JobChoice[] {
+  const picked = current.filter((job) => job.picked);
+  const fresh = suggested
+    .filter((job) => !picked.some((p) => p.title === job.title))
+    .map((job) => ({ ...job, picked: false }));
+  return [...picked, ...fresh].slice(0, Math.max(SHOWN_JOBS, picked.length));
+}
+
+function jobsKickoff(jobs: readonly SuggestedJob[]): string | undefined {
+  if (!jobs.length) return undefined;
+  return ["Set up these recurring jobs for yourself:", ...jobs.map((job) => `- ${job.title} (${job.schedule})`)].join(
+    "\n",
+  );
+}
+
+function jobsTpl(state: NewBotState, redraw: () => void): TemplateResult | typeof nothing {
+  if (!state.jobs.length) return nothing;
+  return html`<div class="bot-new-jobs" role="group" aria-labelledby="bot-new-jobs-label">
+    <div class="bot-new-jobs-label" id="bot-new-jobs-label">Jobs it could take on</div>
+    ${state.jobs.map(
+      (job) =>
+        html`<button
+          type="button"
+          class="bot-new-jobpick"
+          aria-pressed=${job.picked ? "true" : "false"}
+          @click=${() => {
+            job.picked = !job.picked;
+            redraw();
+          }}
+        >
+          <span class="bot-new-jobpick-mark" aria-hidden="true">${icon(job.picked ? Check : Plus, 13)}</span>
+          <span class="bot-new-jobpick-title" dir="auto">${job.title}</span>
+          <span class="bot-new-jobpick-when" dir="auto">${job.schedule}</span>
+        </button>`,
+    )}
+  </div>`;
+}
+
+function jobbarNote(state: NewBotState): string {
+  const picked = state.jobs.filter((job) => job.picked).length;
+  if (!picked) return "This becomes its instructions. You can edit it later.";
+  return `It sets up ${picked === 1 ? "this job" : `these ${picked} jobs`} in its first chat.`;
 }
 
 function fitTextarea(el: HTMLTextAreaElement | null): void {
@@ -106,11 +168,7 @@ function suggestionNote(state: NewBotState): TemplateResult | string {
   return "A name, icon and one-liner are suggested as you type.";
 }
 
-function newBotFormTpl(
-  state: NewBotState,
-  redraw: () => void,
-  onCreated: (created: PersonaView) => void,
-): TemplateResult {
+function newBotFormTpl(state: NewBotState, redraw: () => void, onCreated: NewBotCreated): TemplateResult {
   const queueSuggest = () => {
     if (state.timer) clearTimeout(state.timer);
     state.timer = setTimeout(() => void suggestBot(state, redraw), SUGGEST_DELAY_MS);
@@ -139,7 +197,8 @@ function newBotFormTpl(
       description: state.description.trim(),
       instructions: state.brief,
     };
-    if (state.icon) body.icon = state.icon;
+    const look = state.icon || state.bg ? withIconBg(state.icon, state.bg) : null;
+    if (look) body.icon = look;
     state.saving = true;
     state.error = "";
     redraw();
@@ -148,7 +207,7 @@ function newBotFormTpl(
         method: "POST",
         body: JSON.stringify(body),
       });
-      onCreated(saved.persona);
+      onCreated(saved.persona, jobsKickoff(state.jobs.filter((job) => job.picked)));
     } catch (err) {
       state.error = errMessage(err, "Couldn't save this bot.");
       state.saving = false;
@@ -163,6 +222,12 @@ function newBotFormTpl(
     openProjectIconPicker({
       anchor: e.currentTarget as HTMLElement,
       current: state.icon ?? undefined,
+      header: () =>
+        botColorSwatchesTpl(state.bg, (bg) => {
+          state.bg = bg;
+          redraw();
+          redrawProjectIconPicker();
+        }),
       onPick: async (value) => {
         state.icon = value;
         state.touched.icon = true;
@@ -170,7 +235,7 @@ function newBotFormTpl(
         return null;
       },
     });
-  const bot = { id: DRAFT_BOT_ID, icon: state.icon };
+  const bot = { id: DRAFT_BOT_ID, icon: state.icon, bg: state.bg };
   return html`
     <form class="bot-new-form" @submit=${submit}>
       <header class="bot-head">
@@ -182,7 +247,7 @@ function newBotFormTpl(
           ${tip("Choose an icon")}
           @click=${pickIcon}
         >
-          ${keyed(JSON.stringify(state.icon), botAvatarTpl(bot, 60, avatarState(state)))}
+          ${keyed(JSON.stringify([state.icon, state.bg]), botAvatarTpl(bot, 60, avatarState(state)))}
         </button>
         <div class="bot-head-text">
           <input
@@ -248,10 +313,11 @@ function newBotFormTpl(
               if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) submitFrom(e);
             }}
           ></textarea>
+          ${jobsTpl(state, redraw)}
           <div class="bot-new-jobbar">
             <div class="bot-new-jobnote">
               <span class="form-error" role="alert">${state.error}</span>
-              ${state.error ? nothing : html`<span>This becomes its instructions. You can edit it later.</span>`}
+              ${state.error ? nothing : html`<span>${jobbarNote(state)}</span>`}
             </div>
             <button class="btn primary" type="submit" ?disabled=${state.saving || !state.brief.trim()}>
               ${state.saving ? "Creating…" : html`Create bot<kbd aria-hidden="true">${modKeyLabel()}↵</kbd>`}
@@ -265,7 +331,7 @@ function newBotFormTpl(
 
 export function showNewPersonaForm(
   host: HTMLElement | null,
-  deps: { onBack: () => void; onCreated: (created: PersonaView) => void },
+  deps: { onBack: () => void; onCreated: NewBotCreated },
 ): void {
   if (!host) return;
   stopWatchingBots();
@@ -276,6 +342,8 @@ export function showNewPersonaForm(
     name: "",
     description: "",
     icon: null,
+    bg: null,
+    jobs: [],
     touched: { name: false, description: false, icon: false },
     suggesting: false,
     suggestedFor: "",

@@ -165,6 +165,7 @@ interface PickerOptions {
   current: ProjectIcon | undefined;
   onPick: (value: ProjectIcon | null) => Promise<string | null>;
   onClose?: () => void;
+  header?: () => TemplateResult;
 }
 
 interface PickerState extends PickerOptions {
@@ -194,6 +195,10 @@ export function openProjectIconPicker(options: PickerOptions): void {
     place();
     host?.querySelector<HTMLInputElement>(".project-icon-search input")?.focus();
   });
+}
+
+export function redrawProjectIconPicker(): void {
+  draw();
 }
 
 function focusLeft(): void {
@@ -340,6 +345,7 @@ function draw(): void {
       @keydown=${onKey}
       ${ref((el) => el && requestAnimationFrame(place))}
     >
+      ${state.header ? html`<div class="project-icon-picker-header">${state.header()}</div>` : nothing}
       ${
         current
           ? html`<div class="project-icon-picker-top">

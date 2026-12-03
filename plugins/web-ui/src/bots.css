@@ -829,6 +829,76 @@ button.bot-head-description:focus-visible svg {
   color: var(--muted-foreground);
   opacity: 0.8;
 }
+.bot-new-jobs {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 10px 10px 4px 18px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+}
+.bot-new-jobs-label {
+  margin-bottom: 4px;
+  font-size: var(--font-12);
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+.bot-new-jobpick {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 0 -8px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--font-13);
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+.bot-new-jobpick:hover {
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
+}
+.bot-new-jobpick-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted-foreground);
+  transition:
+    background 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+.bot-new-jobpick[aria-pressed="true"] .bot-new-jobpick-mark {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+.bot-new-jobpick-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.bot-new-jobpick-when {
+  color: var(--muted-foreground);
+  font-size: var(--font-12);
+  white-space: nowrap;
+}
+@media (max-width: 560px) {
+  .bot-new-jobpick {
+    grid-template-columns: 18px minmax(0, 1fr);
+    row-gap: 1px;
+  }
+  .bot-new-jobpick-when {
+    grid-column: 2;
+  }
+}
 .bot-new-jobbar {
   display: flex;
   align-items: center;
@@ -961,15 +1031,21 @@ button.bot-head-description:focus-visible svg {
   top: calc(100% + 8px);
   right: 0;
   z-index: 30;
-  display: flex;
-  align-items: center;
-  gap: 10px;
   padding: 10px 12px;
   border-radius: 12px;
   border: 1px solid var(--border);
   background: var(--popover, var(--background));
   box-shadow: 0 12px 32px -10px rgb(0 0 0 / 0.24);
   cursor: default;
+}
+.bot-color-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.project-icon-picker-header {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
 }
 .bot-color-auto {
   padding: 4px 10px;
