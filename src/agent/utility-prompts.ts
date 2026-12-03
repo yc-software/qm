@@ -156,6 +156,19 @@ export const ACK_EMOJI_PROMPT = [
   'Output STRICT JSON only: {"emoji":"<name>"}. Nothing else.',
 ].join("\n");
 
+export const CRON_EDIT_SUMMARY_MODEL_ID = "claude-sonnet-5-5";
+
+export const CRON_EDIT_SUMMARY_PROMPT = [
+  "Someone edited a scheduled job (a cron) that belongs to another person. You get the cron's definition",
+  "before and after the edit as JSON: title, task (instructions an AI agent follows each time it fires),",
+  "text (a message posted verbatim), schedule, and script (a shell command run before each fire).",
+  "Tell the owner, in ONE plain-English sentence under 30 words, what the edit changed in substance,",
+  'for example: "It now summarizes open support tickets instead of new signups, and skips weekends."',
+  "Name the concrete difference; don't restate what stayed the same or describe fields mechanically.",
+  "Output ONLY the sentence, ending with a period: no quotes, no prefix, no markdown. If you can't tell",
+  "what changed, output exactly: NONE",
+].join("\n");
+
 export const APPROVAL_SUMMARY_PROMPT = [
   "A command hit a human-approval gate. Explain, in ONE plain-English sentence, what running THIS",
   "specific command would actually do — concrete enough that a non-expert can decide whether to allow it.",
