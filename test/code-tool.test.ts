@@ -32,13 +32,15 @@ async function machine() {
     } as unknown as ToolContext,
   };
   const tools = codeTools(createToolKit(ref));
-  const call = async (name: keyof typeof tools, params: Record<string, unknown>) => {
-    const r = (await (tools[name].execute as unknown as (id: string, p: unknown) => Promise<unknown>)("c", params)) as {
-      content: Array<{ text: string }>;
-    };
-    return r.content[0]!.text;
-  };
-  return { dir, call, scripts, ref, hooks, done: () => rm(dir, { recursive: true, force: true }) };
+  const content = async (name: keyof typeof tools, params: Record<string, unknown>) =>
+    (
+      (await (tools[name].execute as unknown as (id: string, p: unknown) => Promise<unknown>)("c", params)) as {
+        content: Array<{ type: string; text: string; data?: string; mimeType?: string }>;
+      }
+    ).content;
+  const call = async (name: keyof typeof tools, params: Record<string, unknown>) =>
+    (await content(name, params))[0]!.text;
+  return { dir, call, content, scripts, ref, hooks, done: () => rm(dir, { recursive: true, force: true }) };
 }
 
 test("read numbers lines and pages with offset", async () => {
@@ -51,6 +53,31 @@ test("read numbers lines and pages with offset", async () => {
       "[a.txt lines 2-2 of 3; read on with offset 3]\n2\ttwo",
     );
     assert.match(await m.call("read", { path: "missing.txt" }), /no such file: missing\.txt/);
+  } finally {
+    await m.done();
+  }
+});
+
+test("read returns png, jpeg, gif and webp files as images the model sees, typed by their bytes", async () => {
+  const m = await machine();
+  try {
+    const png = Buffer.alloc(33);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(png);
+    png.write("IHDR", 12, "ascii");
+    png.writeUInt32BE(40, 16);
+    png.writeUInt32BE(30, 20);
+    await writeFile(join(m.dir, "shot.JPG"), png);
+    assert.deepEqual(await m.content("read", { path: "shot.JPG" }), [
+      { type: "text", text: "[shot.JPG: image/png image, 40x30]" },
+      { type: "image", mimeType: "image/png", data: png.toString("base64") },
+    ]);
+    await writeFile(join(m.dir, "fake.png"), "not an image");
+    assert.match(
+      await m.call("read", { path: "fake.png" }),
+      /fake\.png is not a readable png, jpeg, gif or webp image/,
+    );
+    await writeFile(join(m.dir, "huge.webp"), Buffer.alloc(5_000_001));
+    assert.match(await m.call("read", { path: "huge.webp" }), /huge\.webp is 5000001 bytes; images over 5000000 bytes/);
   } finally {
     await m.done();
   }
