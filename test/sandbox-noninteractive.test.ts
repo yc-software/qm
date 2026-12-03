@@ -1,5 +1,9 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { createSpritesSandbox } from "../src/sandbox/sprites-sandbox.ts";
 import { scopeId } from "../src/types.ts";
 import { nonInteractiveShellPrefix, NONINTERACTIVE_ENV } from "../src/sandbox/sandbox-env.ts";
@@ -56,4 +60,19 @@ test("an explicit per-turn env value wins over the non-interactive default", asy
   const handle = await sandbox.provision(scope, env ? { env } : undefined);
   const r = await sandbox.run(handle, 'printf "%s" "$PAGER"');
   assert.equal(r.stdout, "less");
+});
+
+test("commands run under bash, or sh on a computer without bash", async (t) => {
+  const bin = mkdtempSync(join(homedir(), ".only-sh-"));
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  symlinkSync(execFileSync("sh", ["-c", "command -v sh"], { encoding: "utf8" }).trim(), join(bin, "sh"));
+  for (const [env, shell] of [
+    [undefined, "bash"],
+    [{ PATH: bin }, "sh"],
+  ] as const) {
+    const { sandbox, scope } = spritesHandle(env);
+    const handle = await sandbox.provision(scope, env ? { env } : undefined);
+    const r = await sandbox.run(handle, '[ -n "$BASH_VERSION" ] && echo bash || echo sh');
+    assert.equal(r.stdout.trim(), shell);
+  }
 });

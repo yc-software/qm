@@ -87,6 +87,7 @@ interface TurnPool {
   boundSandboxId: string | undefined;
   assertDefaultUsable: (sandboxId?: string) => Promise<void>;
   turnDefault: () => Promise<SandboxResource | undefined>;
+  firstDefault: () => Promise<SandboxResource | undefined>;
   turnAccess: ProvisionOptions;
   scratchKey: () => string;
   holdResource: (handle: SandboxHandle) => Promise<void>;
@@ -211,6 +212,7 @@ async function openScoped(t: TurnPool, slot: Slot, eager: boolean): Promise<Sand
     boundSandboxId,
     assertDefaultUsable,
     turnDefault,
+    firstDefault,
     turnAccess,
     holdResource,
     notePersonUse,
@@ -228,7 +230,7 @@ async function openScoped(t: TurnPool, slot: Slot, eager: boolean): Promise<Sand
       personUsed: !input.botActor,
     });
   if (boundSandboxId) await assertDefaultUsable();
-  const resource = boundSandboxId ? undefined : await turnDefault();
+  const resource = boundSandboxId ? undefined : await (eager ? turnDefault() : firstDefault());
   if (input.surfaceOrigin?.audience === "external" && resource && resource.ownerScopeId !== scopeId)
     throw new Error("External Slack requires its own sandbox.");
   const sandboxId = boundSandboxId ?? resource?.id;
@@ -357,6 +359,35 @@ export function createTurnSandboxes(ctx: TurnSandboxContext) {
   const assertDefaultUsable = (sandboxId = boundSandboxId): Promise<void> =>
     assertBotMayUseComputer(deps.sandboxResources, resolution.writableScopeId, sandboxId, botMayUse);
   const turnDefault = () => defaultComputer(deps.sandboxResources, resolution.writableScopeId, botMayUse);
+  const createDefault = async (): Promise<SandboxResource> => {
+    const resources = deps.sandboxResources!;
+    const scope = resolution.writableScopeId;
+    return deps.advisoryLock.withLock(`sandbox-first-default:${scope}`, async () => {
+      const existing = await resources.resolve(scope);
+      if (existing) return existing;
+      const created = await resources.create(
+        actor.id,
+        scope,
+        await resources.defaultBackend(),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+      );
+      await resources.setDefault(actor.id, scope, created.id);
+      audit("scoped.default_created", undefined, { sandboxId: created.id, backend: created.backend });
+      return created;
+    });
+  };
+  const firstDefault = () =>
+    defaultComputer(
+      deps.sandboxResources,
+      resolution.writableScopeId,
+      botMayUse,
+      input.botActor ? undefined : createDefault,
+    );
   const personUsed = new Map<string, Promise<void>>();
   const notePersonUse = async (handle: SandboxHandle): Promise<void> => {
     const sandboxId = handle.resourceId ?? boundSandboxId;
@@ -476,6 +507,7 @@ export function createTurnSandboxes(ctx: TurnSandboxContext) {
     boundSandboxId,
     assertDefaultUsable,
     turnDefault,
+    firstDefault,
     turnAccess,
     scratchKey,
     holdResource,

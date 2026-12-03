@@ -186,9 +186,10 @@ export async function defaultComputer(
   resources: Pick<SandboxResources, "resolve"> | undefined,
   scopeId: ScopeId,
   botMayUse: ((resource: SandboxResource) => Promise<boolean>) | undefined,
+  createDefault?: () => Promise<SandboxResource>,
 ): Promise<SandboxResource | undefined> {
   if (!resources) return;
-  const resource = await resources.resolve(scopeId);
+  const resource = (await resources.resolve(scopeId)) ?? (await createDefault?.());
   if (!resource) throw new NoDefaultSandboxError();
   if (botMayUse && !(await botMayUse(resource))) throw new BotComputerRefusedError();
   return resource;
