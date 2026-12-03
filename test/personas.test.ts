@@ -884,6 +884,18 @@ test("a channel's grant follows its members, and a persona's own Slack app answe
   assert.equal((await dm(BOB, stop)).refusalKind, "persona_access");
   await holdThread(built.runs, `dm:D_${BOB}`);
   assert.equal((await dm(BOB, stop)).stopped, true);
+  const followUp = (who: string, channel: string, through: Partial<TurnRequest> = {}) =>
+    dm(who, { conversation: { kind: "channel", threadRef: `ch:${channel}:1.0` }, text: "and then?", ...through });
+  assert.deepEqual(
+    [
+      (await followUp(CAROL, "C_LAB")).persona?.id,
+      (await followUp(CAROL, "C_OPS")).persona?.id,
+      (await followUp(BOB, "C_OPS")).refusalKind,
+      (await followUp(BOB, "C_OPS", { surfaceOrigin: undefined, personaId: undefined })).refusalKind,
+    ],
+    [ada.id, ada.id, "persona_access", undefined],
+    "a thread reply reaching the persona's app is answered for people the persona is shared with, in any channel, and the shared bot answers anyone",
+  );
 });
 
 test("in a thread two of the deployment's Slack apps share, a turn wears only what its own app brought", async () => {

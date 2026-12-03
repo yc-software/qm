@@ -47,7 +47,7 @@ async function deliver(
   const posts: Record<string, unknown>[] = [];
   const updates: Record<string, unknown>[] = [];
   const failures: Array<[string, string]> = [];
-  const marks: Array<{ channel: string; ts: string }> = [];
+  const marks: Array<{ channel: string; ts: string; app?: string }> = [];
   const probes: Record<string, unknown>[] = [];
   const history = row.history ?? [];
   const conversationsOpened: Record<string, unknown>[] = [];
@@ -131,7 +131,12 @@ async function deliver(
   const accounts = ["default", ...(row.apps ?? [])];
   const deliverer = createSlackDeliverer({
     clientForAccount: (id: string) => (accounts.includes(id) ? as(id) : undefined),
-    forAccount: () => ({ ids: { botUserId: "UADA" } }),
+    forAccount: (app: string) => ({
+      ids: { botUserId: "UADA" },
+      ...(app === "default"
+        ? {}
+        : { threads: { mark: (channel: string, ts: string) => void marks.push({ channel, ts, app }) } as never }),
+    }),
     core: core as never,
     webUiPublicUrl,
     flow: {
@@ -378,6 +383,16 @@ test("a persona's message goes out through its own Slack app, which the shared b
     [await acked({ target: "C1" }), await acked({ type: "principal", target: "U1" }), await acked({ target: "D9" })],
     ["persona:a", "persona:a", undefined],
     "the acknowledgement names the app a message went out through",
+  );
+  const tracked = async (target: string) =>
+    (await deliver({ persona: ada, target }, undefined, undefined, "Hi", { apps: ["persona:a"] })).marks;
+  assert.deepEqual(
+    [await tracked("C1"), await tracked("C1:100.200")],
+    [
+      [{ channel: "C1", ts: "separate-message", app: "persona:a" }],
+      [{ channel: "C1", ts: "100.200", app: "persona:a" }],
+    ],
+    "the app that posts keeps the thread, so a follow-up there reaches that app",
   );
 });
 
