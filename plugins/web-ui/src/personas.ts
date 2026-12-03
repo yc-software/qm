@@ -150,6 +150,7 @@ export async function renderPersonasPage(): Promise<void> {
 }
 
 function showNewBot(search: string, push = false): void {
+  if (appState.currentView !== "personas") return;
   showNewPersonaForm(
     paneHost(),
     {
