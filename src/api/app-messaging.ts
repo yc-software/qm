@@ -4,6 +4,7 @@ import type { ScopeId } from "../types.ts";
 import { orgId as orgIdOf } from "../config.ts";
 import { parseScopeId, scopeId } from "../types.ts";
 import { personIds, personKey, personKeys, samePersonInDirectory, samePersonMatcher } from "../directory/person.ts";
+import type { DirectoryMember } from "../directory/directory-store.ts";
 import type { Destination } from "../types.ts";
 import type { SurfaceContextRequest, SurfaceContextResult } from "../reach/reach.ts";
 import { reportFailureAs } from "../util/errors.ts";
@@ -127,6 +128,7 @@ export function createMessagingMethods(
   | "directoryChannels"
   | "directoryChannelsFor"
   | "directoryMember"
+  | "directoryMembersById"
   | "loopAdministration"
   | "cronAdministration"
   | "samePerson"
@@ -150,6 +152,22 @@ export function createMessagingMethods(
       ...(deps.users ? { users: deps.users } : {}),
       ...(deps.emailAuthMembers ? { emailAuthMembers: deps.emailAuthMembers } : {}),
     });
+  const membersById = async (principalIds: readonly string[]): Promise<Map<string, DirectoryMember>> => {
+    const found = new Map(await deps.directory.getMany(principalIds));
+    const missing = principalIds.filter((id) => !found.has(id));
+    if (!missing.length) return found;
+    await deps.identity.refresh();
+    const aliasesOf = (id: string) => personIds(id).filter((alias) => alias !== id);
+    const byAlias = await deps.directory.getMany([...new Set(missing.flatMap(aliasesOf))]);
+    let signedIn: DirectoryMember[] | undefined;
+    for (const id of missing) {
+      const member =
+        aliasesOf(id).flatMap((alias) => byAlias.get(alias) ?? [])[0] ??
+        (signedIn ??= await identityMembers()).find((other) => personKey(other.principalId) === personKey(id));
+      if (member) found.set(id, member);
+    }
+    return found;
+  };
   const mergedDirectoryMembers = async () => {
     const [stored, viaEmail] = await Promise.all([deps.directory.list(), identityMembers()]);
     const seen = new Set(stored.map((member) => personKey(member.principalId)));
@@ -280,10 +298,11 @@ export function createMessagingMethods(
     },
     async listWebhookEvents(id, viewer) {
       const events = await deps.webhooks.listEvents(id);
+      const memberships = new Map<string, Promise<boolean | undefined>>();
       return Promise.all(
         events.map(async (event) => {
           const session = await deps.sessions.getByThread(`webhook:${id}:${event.deliveryId}`);
-          const visible = session && (await h.sessionForViewer(session.id, viewer));
+          const visible = session && (await h.sessionForViewer(session.id, viewer, memberships));
           return { ...event, ...(visible ? { sessionId: session.id } : {}) };
         }),
       );
@@ -512,17 +531,9 @@ export function createMessagingMethods(
     directoryChannelsFor(principalId) {
       return deps.directory.listChannelsFor(principalId);
     },
+    directoryMembersById: membersById,
     async directoryMember(principalId) {
-      const direct = await deps.directory.get(principalId);
-      if (direct) return direct;
-      await deps.identity.refresh();
-      for (const alias of personIds(principalId).filter((id) => id !== principalId)) {
-        const member = await deps.directory.get(alias);
-        if (member) return member;
-      }
-      return (
-        (await identityMembers()).find((member) => personKey(member.principalId) === personKey(principalId)) ?? null
-      );
+      return (await membersById([principalId])).get(principalId) ?? null;
     },
     loopAdministration: (actor, loops) => loopAdministration(deps, actor, loops),
     cronAdministration: (tenant, actor, crons) => cronAdministration(deps, tenant, actor, crons),

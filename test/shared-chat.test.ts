@@ -84,6 +84,8 @@ test("adding a colleague turns a private chat into a group chat in place, after 
   assert.equal((await built.app.removeSessionParticipant(tenant, session.id, "member", "owner")).status, "forbidden");
   assert.equal((await built.app.removeSessionParticipant(tenant, session.id, "owner", "member")).status, "ok");
   assert.equal(await built.app.getSessionForViewer(session.id, { actorId: "member" }), null);
+  assert.deepEqual(await built.sessions.participantsOf(fire.id), []);
+  await built.sessions.addParticipant(fire.id, "member");
   assert.equal(await built.app.getSessionForViewer(fire.id, { actorId: "member" }), null);
   assert.equal(await built.app.forkSession(fire.id, "member"), null);
   assert.equal((await say("member", shared, "after removal")).status, "refused");

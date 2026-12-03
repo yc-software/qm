@@ -146,8 +146,9 @@ export function createSharedChats(deps: SharedChatDeps) {
         const hold = await held(tree, admittedRunId);
         if (hold) return hold;
         const ref = root!.threadRef;
-        const ids = (await members(ref)) ?? [];
-        const audience = ids.flatMap((id) => deps.member(id) ?? []);
+        const current = await roster(ref);
+        if (!current) return "private";
+        const audience = current.members.flatMap((id) => deps.member(id) ?? []);
         await deps.sessions.rehomeSharedChat(
           tenant,
           root!.id,
@@ -156,7 +157,7 @@ export function createSharedChats(deps: SharedChatDeps) {
           new Map(
             tree.flatMap((session) =>
               session.spawnMeta
-                ? [[session.id, sharedSpawnMeta(session.spawnMeta, ref, audience, hashId(ids))] as const]
+                ? [[session.id, sharedSpawnMeta(session.spawnMeta, ref, audience, current.version)] as const]
                 : [],
             ),
           ),

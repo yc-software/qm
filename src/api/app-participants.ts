@@ -50,7 +50,7 @@ export function createParticipantMethods(
 
   const chatSessions = async (session: Session): Promise<string[]> =>
     sharedChatState(session) === "open"
-      ? [session.id, ...(await deps.sessions.descendantsOf([session.id])).map((descendant) => descendant.id)]
+      ? (await deps.sessions.listByScope(session.scopeId)).map((inScope) => inScope.id)
       : [session.id];
 
   return {
@@ -65,14 +65,14 @@ export function createParticipantMethods(
       if (!shareable(session, principalId) || !(await h.mayWriteSession(principalId, session)))
         return { status: "forbidden" };
       const ids = [...new Set(memberIds)];
-      const known = await deps.directory.getMany(ids);
-      const people = await Promise.all(ids.map((id) => known.get(id) ?? h.directoryMember(id)));
-      const invited = people.flatMap((member) =>
-        member?.type === "internal" && deps.identity.isInternal(deps.identity.classify(member.principalId))
+      const known = await h.directoryMembersById(ids);
+      const invited = ids.flatMap((id) => {
+        const member = known.get(id);
+        return member?.type === "internal" && deps.identity.isInternal(deps.identity.classify(member.principalId))
           ? [member]
-          : [],
-      );
-      if (!invited.length || invited.length !== people.length) return { status: "invalid_member" };
+          : [];
+      });
+      if (!invited.length || invited.length !== ids.length) return { status: "invalid_member" };
       const outcome = await deps.sharedChats.rosterLock(session.threadRef, async () => {
         const present = await deps.sessions.participantsOf(session.id);
         const gains = invited

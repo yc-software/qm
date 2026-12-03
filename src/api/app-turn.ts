@@ -93,6 +93,7 @@ export function createTurnMethods(
     pendingApprovalForSession,
     pendingApprovalResultForThread,
     viewerMayUseRun,
+    runsVisibleTo,
     sessionForViewer,
     ownedSignalRun,
     resolveSteeredSignal,
@@ -843,9 +844,7 @@ export function createTurnMethods(
 
     async activeRunForThread(threadRef, viewer) {
       const inFlight = await deps.runs.inFlightForThread(threadRef);
-      const visible: typeof inFlight = [];
-      const decided = new Map<string, Promise<boolean>>();
-      for (const run of inFlight) if (!viewer || (await viewerMayUseRun(run, viewer, decided))) visible.push(run);
+      const visible = viewer ? await runsVisibleTo(inFlight, viewer) : inFlight;
       const live = visible[0];
       if (!live) return null;
       const queued = visible

@@ -84,7 +84,7 @@ import { personLabel } from "../identity/person-names.ts";
 
 type AppAccess = Pick<PublishedApp, "id" | "ownerScopeId" | "createdBy" | "createdInScope">;
 
-function once(decided: Map<string, Promise<boolean>>, key: string, decide: () => Promise<boolean>): Promise<boolean> {
+function once<T>(decided: Map<string, Promise<T>>, key: string, decide: () => Promise<T>): Promise<T> {
   if (!decided.has(key)) decided.set(key, decide());
   return decided.get(key)!;
 }
@@ -295,34 +295,39 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return principalCanAccessCurrentScope(actor.id, scopeId(kind, ref));
   }
 
-  async function viewerMayUseRoom(
-    kind: "channel" | "group",
-    ref: string,
-    scopeVersion: string | undefined,
-    viewer: string,
-  ): Promise<boolean> {
+  type RoomRule = (scopeVersion: string | undefined) => boolean;
+
+  async function viewerRoomRule(kind: "channel" | "group", ref: string, viewer: string): Promise<RoomRule> {
     const scope = scopeId(kind, ref);
     if (await principalIsCurrentSharedScopeMember(viewer, scope)) {
-      if (kind !== "group" || !deps.managedGroups.recognizes(ref)) return true;
-      return scopeVersion === (await deps.managedGroups.version(ref));
+      if (kind !== "group" || !deps.managedGroups.recognizes(ref)) return () => true;
+      const current = await deps.managedGroups.version(ref);
+      return (scopeVersion) => scopeVersion === current;
     }
-    if (kind !== "channel") return false;
-    const isPublic = (await deps.directory.channelPrivacy?.(ref).catch(() => undefined)) === false;
+    const isPublic =
+      kind === "channel" && (await deps.directory.channelPrivacy?.(ref).catch(() => undefined)) === false;
     const active = deps.identity.isInternal(deps.identity.classify(viewer));
-    return isPublic && active && principalCanReadScope(viewer, scope);
+    const readable = isPublic && active && (await principalCanReadScope(viewer, scope));
+    return () => readable;
   }
 
   async function viewerMayUseRun(
     run: Run,
     viewer: string,
-    decided = new Map<string, Promise<boolean>>(),
+    rooms = new Map<string, Promise<RoomRule>>(),
   ): Promise<boolean> {
     const { kind, channelRef } = run.request.conversation;
     if (kind === "dm") return samePerson(run.request.actor.id, viewer);
     if (!channelRef) return false;
-    return once(decided, `${kind} ${channelRef} ${run.request.scopeVersion}`, () =>
-      viewerMayUseRoom(kind, channelRef, run.request.scopeVersion, viewer),
-    );
+    const rule = await once(rooms, `${kind} ${channelRef}`, () => viewerRoomRule(kind, channelRef, viewer));
+    return rule(run.request.scopeVersion);
+  }
+
+  async function runsVisibleTo(runs: readonly Run[], viewer: string): Promise<Run[]> {
+    const rooms = new Map<string, Promise<RoomRule>>();
+    const visible: Run[] = [];
+    for (const run of runs) if (await viewerMayUseRun(run, viewer, rooms)) visible.push(run);
+    return visible;
   }
 
   async function memberViews(ids: readonly string[]) {
@@ -558,10 +563,15 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return scopes.filter((scope) => allowed.get(scope.scopeId) !== false);
   }
 
-  async function sessionForViewer(sessionId: string, principalId: string): Promise<Session | null> {
+  async function sessionForViewer(
+    sessionId: string,
+    principalId: string,
+    memberships = new Map<string, Promise<boolean | undefined>>(),
+  ): Promise<Session | null> {
     const session = await deps.sessions.getForParticipant(sessionId, principalId);
     if (!session) return null;
-    return (await managedGroupMembership(session.scopeId, principalId)) === false ? null : session;
+    const member = await once(memberships, session.scopeId, () => managedGroupMembership(session.scopeId, principalId));
+    return member === false ? null : session;
   }
 
   async function contextsFor(principalId: string): Promise<ContextSummary[]> {
@@ -1311,6 +1321,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     adminBase,
     adminLink,
     directoryMember: (principalId: string) => app.directoryMember(principalId),
+    directoryMembersById: (principalIds: readonly string[]) => app.directoryMembersById(principalIds),
     withAdminLink,
     resolveReachTargetFor,
     approvalRecordIsCurrent,
@@ -1322,6 +1333,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     awaitRun,
     mayUseSharedScope,
     viewerMayUseRun,
+    runsVisibleTo,
     memberViews,
     projectView,
     projectsForViewer,
