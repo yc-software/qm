@@ -166,8 +166,13 @@ export function createSharedChats(deps: SharedChatDeps) {
     ): Promise<"open" | "private" | "work" | "approval"> {
       const chat = await deps.sessions.get(sessionId);
       if (!chat) return "private";
-      return rosterLock(chat.threadRef, () => deps.advisoryLock.withLock("session-tree-admission", moved));
-      async function moved(): Promise<"open" | "private" | "work" | "approval"> {
+      return rosterLock(chat.threadRef, async () => {
+        const outcome = await deps.advisoryLock.withLock("session-tree-admission", moved);
+        if (outcome !== "moved") return outcome;
+        await shareFiles(tenant, chat);
+        return "open";
+      });
+      async function moved(): Promise<"moved" | "open" | "private" | "work" | "approval"> {
         const root = await deps.sessions.get(sessionId);
         const state = root && sharedChatState(root);
         if (state !== "pending") return state ?? "private";
@@ -192,8 +197,7 @@ export function createSharedChats(deps: SharedChatDeps) {
             ),
           ),
         );
-        await shareFiles(tenant, root!);
-        return "open";
+        return "moved";
       }
     },
   };
