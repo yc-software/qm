@@ -3,14 +3,10 @@ import { CalendarClock } from "lucide";
 import { errMessage } from "../../chassis/src/errors";
 import { reportHandledError } from "./browser-errors";
 import { cronTitle } from "./bot-types";
-import { cronNextFire, cronRunSummary, describeSchedule } from "./cron-format";
+import { cronNextFire, cronRunSummary, cronSpent, describeSchedule } from "./cron-format";
 import { canManageCron, cronSwitch, listCrons, switchCron } from "./cron-switch";
 import type { CronView } from "./crons";
 import { icon } from "./icons";
-
-function spent(cron: CronView): boolean {
-  return !cron.schedule.cron && cron.schedule.everyMs == null && cron.lastFiredAt != null;
-}
 
 export class WelcomeSetup extends LitElement {
   static properties = {
@@ -38,7 +34,7 @@ export class WelcomeSetup extends LitElement {
         ...listed.crons.map((cron) => ({ cron, mine: true })),
         ...(listed.visible ?? []).map((cron) => ({ cron, mine: false })),
       ]
-        .filter(({ cron }) => !cron.archived && !spent(cron))
+        .filter(({ cron }) => !cron.archived && !cronSpent(cron))
         .sort((a, b) => (cronNextFire(a.cron) ?? Infinity) - (cronNextFire(b.cron) ?? Infinity));
       this.dispatchEvent(new CustomEvent("welcome-running", { detail: this.crons.length }));
     } catch (error) {

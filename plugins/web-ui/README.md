@@ -88,7 +88,8 @@ flag) shows for the organization: `jobs` (`icon`, `title`, `trigger`, `needs` ap
 `apps` (`title`, `description`, `kind` of `dashboard`, `tracker`, `tool` or `page`,
 `prompt`) and an optional `code` (`title`, `prompt`). With the flag on, the welcome page
 shows `page` only, not `activities` or the `apps` lists; bot tiles also need bots to be
-enabled for the person.
+enabled for the person. Seeds that carry a `page` and no `activities` leave people
+without the flag on the standard welcome.
 
 The authenticated `/me` response supplies the configured fallback and whether generation is enabled.
 Fixed starters are organization-wide; keep them free of personal activity or credentials.

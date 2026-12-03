@@ -57,5 +57,8 @@ test("everyone gets the welcome on /onboard and in their first chat, seeds or no
   const seeds = { activities: [{ id: "a", title: "A", prompt: "A", icon: "yc" }], apps: {} };
   const seeded = welcomeLayout({ ...view, me: { ...me, welcome: seeds }, threadRef: welcomeThreadRef("alex") });
   assert.deepEqual(seeded, { show: true, hideSuggestions: true, hideComposer: true });
+  const pageOnly = { activities: [], apps: {}, page: { jobs: [], bots: [], apps: [] } };
+  const unseeded = welcomeLayout({ ...view, me: { ...me, welcome: pageOnly }, threadRef: welcomeThreadRef("alex") });
+  assert.equal(unseeded.hideComposer, false);
   assert.equal(welcomeLayout({ ...view, me: null, threadRef: welcomeThreadRef("alex") }).show, false);
 });

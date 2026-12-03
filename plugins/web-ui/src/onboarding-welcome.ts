@@ -16,6 +16,7 @@ import { mountConnectionPicker, type ConnectionService } from "./connection-pick
 import { connectionActions, connectionCard, type ConnectionOutcome } from "./connection-card";
 import { suggestedActivities } from "./suggested-activities";
 import { welcomeActivities } from "./welcome-ideas";
+import { welcomeIdeas } from "./welcome-session";
 import { errMessage } from "../../chassis/src/errors.ts";
 
 interface ConnectedAccount {
@@ -528,7 +529,8 @@ export class OnboardingWelcome extends LitElement {
     }
   }
   private get seeded(): ActivitySeeds | undefined {
-    return this.setupOnly ? undefined : this.me?.welcome;
+    if (this.setupOnly) return undefined;
+    return this.rework ? this.me?.welcome : welcomeIdeas(this.me);
   }
   private get company(): string {
     return this.me?.companyName?.trim() || "your company";
@@ -588,6 +590,7 @@ export class OnboardingWelcome extends LitElement {
   private reworked(person: string, connected: string[], apps: TemplateResult) {
     const company = this.company;
     const page = this.seeded?.page;
+    const stale = this.staleToolkits();
     const jobApps = new Map<string, JobApp>(
       this.services.map((service) => [
         service.id,
@@ -595,7 +598,7 @@ export class OnboardingWelcome extends LitElement {
           id: service.id,
           name: service.name,
           logoUrl: service.logoUrl,
-          connected: connected.includes(service.id),
+          connected: connected.includes(service.id) && !stale.has(service.id),
           connect: () => void this.authorize(service, this.staleAccount(service.id)),
         },
       ]),

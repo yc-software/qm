@@ -52,6 +52,10 @@ export function cronNextFire(c: CronTimingView): number | null {
   return c.lastFiredAt + c.schedule.everyMs;
 }
 
+export function cronSpent(c: CronTimingView): boolean {
+  return !c.schedule.cron && c.schedule.everyMs == null && c.lastFiredAt != null && c.nextFireAt == null;
+}
+
 export function cronRunSummary(c: CronTimingView, now = Date.now()): string {
   const next = cronNextFire(c);
   const tz = c.schedule.cron ? calendarTimezone(c.schedule) : c.schedule.timezone;
