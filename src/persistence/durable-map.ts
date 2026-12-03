@@ -8,7 +8,6 @@ export interface DurableMapSelect<T, K extends Extract<keyof T, string>> {
   omit?: readonly K[];
   pickNested?: Partial<Record<Extract<keyof T, string>, readonly string[]>>;
   where?: { field: Extract<keyof T, string>; anyOfFold: readonly string[] };
-  andWhere?: { field: Extract<keyof T, string>; anyOfFold: readonly string[] };
   limit?: number;
   afterId?: string;
 }
@@ -114,22 +113,19 @@ export function createPostgresMap<T>(
           jsonb_build_object(${fieldParam}::text, ${nested}) ELSE '{}'::jsonb END)`;
     }
     let sql = `SELECT id, ${projection} - $1::text[] AS json FROM ${table}`;
-    const clauses: string[] = [];
-    for (const cond of [query.where, query.andWhere]) {
-      if (!cond) continue;
-      const field = cond.field;
+    if (query.where) {
+      const field = query.where.field;
       if (!/^[a-z_][a-z0-9_]*$/i.test(field)) throw new Error(`invalid select field: ${field}`);
-      params.push(cond.anyOfFold.map((v) => v.toLowerCase()));
-      clauses.push(`id IN (
+      params.push(query.where.anyOfFold.map((v) => v.toLowerCase()));
+      sql += ` WHERE id IN (
           SELECT id FROM ${table} WHERE lower(json->>'${field}') = ANY($${params.length}::text[])
           UNION
-          SELECT id FROM ${table} WHERE json->>'${field}' ~ '[^\\x01-\\x7f]')`);
+          SELECT id FROM ${table} WHERE json->>'${field}' ~ '[^\\x01-\\x7f]')`;
     }
     if (query.afterId !== undefined) {
       params.push(query.afterId);
-      clauses.push(`id > $${params.length}`);
+      sql += `${query.where ? " AND" : " WHERE"} id > $${params.length}`;
     }
-    if (clauses.length) sql += ` WHERE ${clauses.join(" AND ")}`;
     sql += " ORDER BY id";
     if (query.limit !== undefined) {
       params.push(query.limit);

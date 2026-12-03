@@ -86,16 +86,7 @@ export function pausesCronOnly(patch: CronPatch): boolean {
     (patch.enabled === false || patch.archived === true) &&
     patch.enabled !== true &&
     patch.archived !== false &&
-    patch.runtime === undefined &&
-    patch.title === undefined &&
-    patch.action === undefined &&
-    patch.message === undefined &&
-    patch.schedule === undefined &&
-    !("destination" in patch) &&
-    patch.owner === undefined &&
-    patch.sessionRef === undefined &&
-    patch.script === undefined &&
-    patch.sharedFrom === undefined
+    Object.entries(patch).every(([key, value]) => value === undefined || key === "enabled" || key === "archived")
   );
 }
 

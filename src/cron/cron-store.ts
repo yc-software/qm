@@ -253,12 +253,7 @@ export function createCronStore(
     copiesOf: async (id) =>
       (await backing.select({ where: { field: "sharedFrom", anyOfFold: [id] } })).filter((c) => c.sharedFrom === id),
     copyFor: async (id, recipient) => {
-      const ids = rosterIds(recipient);
-      if (!ids.length) return null;
-      const rows = await backing.select({
-        where: { field: "sharedFrom", anyOfFold: [id] },
-        andWhere: { field: "owner", anyOfFold: ids },
-      });
+      const rows = await backing.select({ where: { field: "sharedFrom", anyOfFold: [id] } });
       return rows.find((c) => c.sharedFrom === id && samePerson(c.owner, recipient)) ?? null;
     },
     update: async (id, patch, context) => (await updateLinked(id, patch, context))[0] ?? null,
