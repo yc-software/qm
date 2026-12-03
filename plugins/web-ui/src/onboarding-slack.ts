@@ -6,7 +6,7 @@ import { slackMark } from "./slack-mark";
 import { icon } from "./icons";
 import { UI_BASE } from "./deep-link";
 import { reportHandledError } from "./browser-errors";
-import { SLACK_INSTALL_ERRORS } from "./slack-install-errors";
+import { slackInstallErrorMessage } from "./slack-install-errors";
 
 const INSTALLATION_API = `${UI_BASE}/api/admin/slack-installation`;
 const SLACK_SETTINGS = `${UI_BASE}/settings/slack-settings`;
@@ -21,7 +21,6 @@ export class OnboardingSlack extends LitElement {
   };
   private connected = false;
   private installStarted = false;
-  private returnedInstalled = false;
   private returnError = "";
   private justInstalled = false;
   private installAvailable: boolean | undefined;
@@ -49,10 +48,8 @@ export class OnboardingSlack extends LitElement {
     const outcome = url.searchParams.get("slack");
     const failure = url.searchParams.get("slack_error");
     if (outcome !== "connected" && !failure) return;
-    this.returnedInstalled = outcome === "connected";
-    if (failure)
-      this.error = this.returnError =
-        SLACK_INSTALL_ERRORS[failure] ?? `Slack wasn't connected (${failure}). Try Add to Slack again.`;
+    this.justInstalled = outcome === "connected";
+    if (failure) this.error = this.returnError = slackInstallErrorMessage(failure);
     url.searchParams.delete("slack");
     url.searchParams.delete("slack_error");
     history.replaceState(history.state, "", url.href);
@@ -92,10 +89,6 @@ export class OnboardingSlack extends LitElement {
         this.installStarted = false;
         this.justInstalled = true;
         this.dispatchEvent(new window.CustomEvent("slack-installed", { bubbles: true }));
-      }
-      if (this.connected && this.returnedInstalled) {
-        this.returnedInstalled = false;
-        this.justInstalled = true;
       }
       if (!this.connected) this.justInstalled = false;
       this.unavailable = status.setupUnavailable === true && !this.installAvailable;

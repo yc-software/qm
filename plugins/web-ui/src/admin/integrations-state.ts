@@ -1,6 +1,6 @@
 import { openDesktopBrowser } from "../../../chassis/src/desktop-browser.ts";
 import { SettingState } from "./setting-state.ts";
-import { SLACK_INSTALL_ERRORS as SLACK_ERRORS } from "../slack-install-errors.ts";
+import { slackInstallErrorMessage } from "../slack-install-errors.ts";
 export type Api = (
   method: string,
   path: string,
@@ -192,8 +192,7 @@ class SlackInstallationState extends Status {
     if (step === "connected" && this.data.configured && this.data.setup?.connected)
       this.setStatus("Connected. You can return to your QM conversation.", "ok");
     const failure = params.get("slack_error");
-    if (failure && !this.data.configured)
-      this.setStatus(SLACK_ERRORS[failure] ?? `Slack wasn't connected (${failure}). Try Add to Slack again.`, "err");
+    if (failure && !this.data.configured) this.setStatus(slackInstallErrorMessage(failure), "err");
   }
   async run(busy: string, work: () => Promise<unknown>, failure?: string) {
     this.busy = busy;
