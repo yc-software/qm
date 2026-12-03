@@ -6,7 +6,7 @@ import type { ClientConfig, Pool, PoolClient, QueryResult } from "pg";
 import { parseIntoClientConfig } from "pg-connection-string";
 import { boundTenant, explicitTenantId, pinTenant, type Tenant } from "../tenants/context.ts";
 import { createKeyedQueue, sleep, withAbort } from "../util/async.ts";
-import { errMessage, swallow, swallowAs } from "../util/errors.ts";
+import { errMessage, swallow } from "../util/errors.ts";
 import { tracePoolCheckout, untraced } from "../../plugins/chassis/src/error-reporting.ts";
 
 export type { Pool, PoolClient };
@@ -444,9 +444,10 @@ export async function applyPgMigrations(pool: Pool, migrations: readonly PgMigra
       }
     }
   } finally {
-    await client
-      .query("SELECT pg_advisory_unlock(hashtext('qm:schema-migrations'))")
-      .catch(swallowAs("pg-pool: schema-migrations unlock", undefined));
+    await client.query("SELECT pg_advisory_unlock(hashtext('qm:schema-migrations'))").catch((error: unknown) => {
+      swallow("pg-pool: schema-migrations unlock", error);
+      discard ??= error instanceof Error ? error : new Error(String(error));
+    });
     client.release(discard);
   }
 }
