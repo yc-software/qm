@@ -1,0 +1,115 @@
+import { html, nothing, type TemplateResult } from "lit";
+import { X } from "lucide";
+import { botAvatarTpl } from "./bot-presence";
+import type { PersonaView } from "./bot-types";
+import { reportHandledError } from "./browser-errors";
+import { api, setBotRouting } from "./core-bridge";
+import { icon } from "./icons";
+import { personaById } from "./personas";
+import { tip } from "./tooltip";
+import { brandName } from "./ui";
+
+const TYPING_PAUSE_MS = 400;
+
+interface BotRoute {
+  consider(draft: string, eligible: boolean): boolean;
+  target(): PersonaView | null;
+  button(): TemplateResult | typeof nothing;
+  notice(): TemplateResult | typeof nothing;
+  reset(): void;
+}
+
+const keepFocus = (e: Event): void => e.preventDefault();
+
+export function createBotRoute(redraw: () => void): BotRoute {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let asked = "";
+  let request = 0;
+  let nominated: string | null = null;
+  let declined: string | null = null;
+  let switchedOff = false;
+
+  function stop(): boolean {
+    clearTimeout(timer);
+    request++;
+    asked = "";
+    const had = nominated !== null;
+    nominated = null;
+    return had;
+  }
+
+  async function ask(draft: string, mine: number): Promise<void> {
+    let picked: string | null = null;
+    try {
+      const out = await api<{ personaId: string | null }>("/api/personas/route", {
+        method: "POST",
+        body: JSON.stringify({ draft }),
+      });
+      picked = out.personaId;
+    } catch (error) {
+      reportHandledError("bot_route", error);
+    }
+    if (mine !== request) return;
+    const next = picked && personaById(picked) ? picked : null;
+    if (next === nominated) return;
+    nominated = next;
+    redraw();
+  }
+
+  const target = (): PersonaView | null => personaById(nominated ?? undefined) ?? null;
+
+  function decline(): void {
+    declined = target()?.name ?? null;
+    stop();
+    redraw();
+  }
+
+  function switchOff(): void {
+    setBotRouting(false);
+    switchedOff = true;
+    redraw();
+  }
+
+  return {
+    consider(draft, eligible) {
+      const text = draft.trim();
+      if (!eligible || !text || declined !== null) return stop();
+      if (text === asked) return false;
+      asked = text;
+      clearTimeout(timer);
+      const mine = ++request;
+      timer = setTimeout(() => void ask(text, mine), TYPING_PAUSE_MS);
+      return false;
+    },
+    target,
+    button() {
+      const bot = target();
+      if (!bot) return nothing;
+      const label = `Sending to ${bot.name}. Click to send to ${brandName()} instead`;
+      return html`<button
+        class="route-bot"
+        type="button"
+        aria-label=${label}
+        ${tip(label)}
+        @mousedown=${keepFocus}
+        @click=${decline}
+      >
+        ${botAvatarTpl(bot, 24)}<span class="route-bot-x" aria-hidden="true">${icon(X, 10)}</span>
+      </button>`;
+    },
+    notice() {
+      if (switchedOff)
+        return html`<div class="composer-note">Bot suggestions are off. Turn them back on in Settings.</div>`;
+      if (declined === null) return nothing;
+      return html`<div class="composer-note route-note">
+        <span>Not sending to ${declined}.</span>
+        <button type="button" @mousedown=${keepFocus} @click=${switchOff}>Stop suggesting bots</button>
+      </div>`;
+    },
+    reset() {
+      stop();
+      declined = null;
+      switchedOff = false;
+    },
+  };
+}

@@ -1,3 +1,4 @@
+import type { Attachment } from "@earendil-works/pi-web-ui";
 import { rememberThreadPick } from "./composer";
 import { ensureContexts, personalScopeId } from "./contexts";
 import { allConversations } from "./conversations";
@@ -31,11 +32,12 @@ export async function openPersonaChat(personaId: string, draft = ""): Promise<Co
 
 export const composeKey = (personaId: string): string => `bot-compose:${appState.me?.user ?? "anon"}:${personaId}`;
 
-export async function sendToNewChat(personaId: string, text: string): Promise<void> {
+export async function sendToNewChat(personaId: string, text: string, attachments: Attachment[] = []): Promise<void> {
   const session = await openPersonaChat(personaId, text);
   const conversation = allConversations().find((conv) => conv.state.threadRef === session.threadRef);
   const agent = conversation?.state.agent;
   if (!conversation || !agent) return;
+  if (attachments.length) conversation.composer.restageAttachments(attachments, "");
   await conversation.composer.refreshRuntimeSelection(conversation.state.scopeId, agent);
   if (conversation.state.threadRef === session.threadRef) void conversation.composer.submit();
 }

@@ -5,10 +5,12 @@ import { openModelConnectManager, type StatusResponse } from "./model-connect";
 import {
   alwaysSteer,
   api,
+  botRouting,
   fetchUiState,
   pinLatestPrompt,
   putUiState,
   setAlwaysSteer,
+  setBotRouting,
   setPinLatestPrompt,
   withBase,
 } from "./core-bridge";
@@ -363,6 +365,20 @@ function sendWhileWorkingRow(): TemplateResult {
   );
 }
 
+function botRoutingRow(): TemplateResult | typeof nothing {
+  if (!can("bot_routing")) return nothing;
+  return choiceRow(
+    "Suggest a bot as I type",
+    `In a new chat, picks the bot your message is for and shows it next to Send. Click the bot to send to ${brandName()} instead.`,
+    [
+      { value: true, label: "On" },
+      { value: false, label: "Off" },
+    ],
+    botRouting(),
+    setBotRouting,
+  );
+}
+
 const SURFACE_OPTIONS: Array<{ webOnly: boolean; label: string }> = [
   { webOnly: false, label: "All conversations" },
   { webOnly: true, label: "Web only" },
@@ -643,7 +659,7 @@ function generalPane(): TemplateResult {
   return html`
     <div class="settings-general">
       ${titledSection("Plan", aiAccountsRow())} ${titledSection("Appearance", themeRow())}
-      ${titledSection("Chat", html`${openBehaviorRow()} ${pinPromptRow()} ${sendWhileWorkingRow()}`)}
+      ${titledSection("Chat", html`${openBehaviorRow()} ${pinPromptRow()} ${sendWhileWorkingRow()} ${botRoutingRow()}`)}
       ${titledSection("Sidebar", html`${sidebarSurfaceRow()} ${sidebarGroupingRow()}`)}
       ${titledSection("Desktop", html`${notificationsSettingsRow()} ${desktopRow()}`)}
       ${titledSection(

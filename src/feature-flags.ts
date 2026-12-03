@@ -17,6 +17,11 @@ export const FEATURES = {
     personalOnly: true,
     hint: "Lets the selected people send a request from the web app and walk away: Cmd+Enter in a new chat, Cmd-click New session, or Fire and forget in the new-chat menu. The session runs without asking them and stays out of their sidebar; it comes back only if it messages them or needs an approval, and a finished one stays under Archived. Turning it on or off applies on their next page load.",
   },
+  bot_routing: {
+    label: "Bot suggestions while typing (experimental)",
+    personalOnly: true,
+    hint: "While one of the selected people types the first message of a new web chat, a small model picks which of their bots, if any, the message is for and shows that bot next to Send. Sending starts the chat with that bot; clicking the bot sends to the default assistant instead. Each pause in typing is one small model call, and it needs Bots turned on for them. They can switch it off in Settings. Applies on their next page load.",
+  },
   inbox_loops: { label: "Inbox Loops" },
   pinned_apps: {
     label: "Pinned apps",
