@@ -77,9 +77,15 @@ test("adding a colleague turns a private chat into a group chat in place, after 
   const fork = await built.app.forkSession(session.id, "member");
   assert.deepEqual([fork?.session.type, fork?.session.scopeId], ["dm", personalScope("member")]);
 
+  const fire = await built.sessions.getOrCreateByThread("cron:fire", "group", sharedChatScope(threadRef));
+  await built.sessions.addParticipant(fire.id, "member");
+  assert.equal((await built.app.getSessionForViewer(fire.id, { actorId: "member" }))?.session.id, fire.id);
+
   assert.equal((await built.app.removeSessionParticipant(tenant, session.id, "member", "owner")).status, "forbidden");
   assert.equal((await built.app.removeSessionParticipant(tenant, session.id, "owner", "member")).status, "ok");
   assert.equal(await built.app.getSessionForViewer(session.id, { actorId: "member" }), null);
+  assert.equal(await built.app.getSessionForViewer(fire.id, { actorId: "member" }), null);
+  assert.equal(await built.app.forkSession(fire.id, "member"), null);
   assert.equal((await say("member", shared, "after removal")).status, "refused");
   assert.equal((await say("owner", shared, "alone again")).status, "ok");
 });

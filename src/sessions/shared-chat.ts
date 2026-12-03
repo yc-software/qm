@@ -11,7 +11,7 @@ import { worksBeyondRuns, type SessionWorkReader } from "./session-work.ts";
 type Roster = { members: string[]; version: string };
 
 export type ManagedGroups = ManagedGroupDirectory & {
-  membersMany(groupIds: readonly string[]): Promise<Map<string, string[]>>;
+  rostersMany(groupIds: readonly string[]): Promise<Map<string, Roster>>;
   roster(groupId: string): Promise<Roster | undefined>;
 };
 
@@ -52,9 +52,9 @@ export function managedGroupsOf(...directories: ManagedGroups[]): ManagedGroups 
     withVersion: async (ref, version, fn) => of(ref)?.withVersion(ref, version, fn),
     slackChannel: async (ref) => of(ref)?.slackChannel?.(ref),
     roster: async (ref) => of(ref)?.roster(ref),
-    async membersMany(refs) {
+    async rostersMany(refs) {
       const found = await Promise.all(
-        directories.map((directory) => directory.membersMany(refs.filter((ref) => of(ref) === directory))),
+        directories.map((directory) => directory.rostersMany(refs.filter((ref) => of(ref) === directory))),
       );
       return new Map(found.flatMap((rosters) => [...rosters]));
     },
@@ -85,22 +85,19 @@ export interface SharedChatDeps {
 }
 
 export function createSharedChats(deps: SharedChatDeps) {
-  const rosters = async (refs: readonly string[]): Promise<Map<string, string[]>> => {
+  const rosters = async (refs: readonly string[]): Promise<Map<string, Roster>> => {
     const chats = (await deps.sessions.sessionsByThreadRefs(refs)).filter((chat) => sharedChatState(chat));
     if (!chats.length) return new Map();
     const stored = await deps.sessions.participantsOfMany(chats.map((chat) => chat.id));
     return new Map(
-      chats.map((chat) => [
-        chat.threadRef,
-        (stored.get(chat.id) ?? []).filter((id) => deps.member(id) !== null).sort(),
-      ]),
+      chats.map((chat) => {
+        const members = (stored.get(chat.id) ?? []).filter((id) => deps.member(id) !== null).sort();
+        return [chat.threadRef, { members, version: hashId(members) }];
+      }),
     );
   };
-  const members = async (ref: string) => (await rosters([ref])).get(ref);
-  const roster = async (ref: string) => {
-    const current = await members(ref);
-    return current && { members: current, version: hashId(current) };
-  };
+  const roster = async (ref: string) => (await rosters([ref])).get(ref);
+  const members = async (ref: string) => (await roster(ref))?.members;
   const version = async (ref: string) => (await roster(ref))?.version;
   const rosterLock = <T>(ref: string, fn: () => Promise<T>) => deps.advisoryLock.withLock(`chat-roster:${ref}`, fn);
 
@@ -108,7 +105,7 @@ export function createSharedChats(deps: SharedChatDeps) {
     recognizes: isWebThread,
     members,
     roster,
-    membersMany: rosters,
+    rostersMany: rosters,
     membership: async (ref, principalId) => (await members(ref))?.includes(principalId),
     version,
     withVersion: (ref, expected, fn) =>

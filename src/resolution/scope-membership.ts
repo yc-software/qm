@@ -11,6 +11,8 @@ import type {
 import { swallowAs } from "../util/errors.ts";
 import { type Tenant, ambientTenant } from "../tenants/context.ts";
 
+type ManagedRoster = { members: string[]; version: string };
+
 export interface ManagedGroupDirectory {
   recognizes(groupId: string): boolean;
   membership(groupId: string, principalId: string): Promise<boolean | undefined>;
@@ -300,7 +302,7 @@ export async function rosterAudience(
 type ScopeMembershipSources = Omit<ScopeMembershipDeps, "directory" | "managedGroups" | "personas" | "teams"> & {
   directory: Pick<DirectoryStore, "getMany" | "channelMemberships" | "groupMemberships">;
   managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "members"> & {
-    membersMany(groupIds: readonly string[]): Promise<Map<string, string[]>>;
+    rostersMany(groupIds: readonly string[]): Promise<Map<string, ManagedRoster>>;
   };
   personas?: { roles(principalId: string): Promise<Map<string, PersonaRole>> };
   teams?: { memberTeams(principalId: string, teamIds: readonly string[]): Promise<ReadonlySet<string>> };
@@ -329,7 +331,7 @@ export async function scopeMembershipSnapshot(
     .catch(swallowAs("scope membership: directory lookup", new Map<string, DirectoryMember>()));
   const member = members.get(principalId);
   const aliases = [...new Set([principalId, member?.principalId, member?.slackId].filter((id): id is string => !!id))];
-  const [channelFacts, groupFacts, projectMembers, roles, memberTeams] = await Promise.all([
+  const [channelFacts, groupFacts, rosters, roles, memberTeams] = await Promise.all([
     Promise.all(
       aliases.map(
         async (id) =>
@@ -353,8 +355,8 @@ export async function scopeMembershipSnapshot(
       ),
     ),
     managedGroups
-      ?.membersMany(groups.filter((ref) => managedGroups.recognizes(ref)))
-      .catch(swallowAs("scope membership: managed group", new Map<string, string[]>())),
+      ?.rostersMany(groups.filter((ref) => managedGroups.recognizes(ref)))
+      .catch(swallowAs("scope membership: managed group", new Map<string, ManagedRoster>())),
     scopes.some((scope) => parseScopeId(scope).kind === "persona")
       ? personas?.roles(principalId).catch(swallowAs("scope membership: persona roles", new Map<string, PersonaRole>()))
       : undefined,
@@ -364,7 +366,7 @@ export async function scopeMembershipSnapshot(
   ]);
   const channelsBy = new Map(channelFacts);
   const groupsBy = new Map(groupFacts);
-  return {
+  const snapshot = {
     ...(sources.identity ? { identity: sources.identity } : {}),
     ...(teams
       ? {
@@ -385,10 +387,11 @@ export async function scopeMembershipSnapshot(
       ? {
           managedGroups: {
             ...managedGroups,
-            membership: async (ref: string, id: string) => projectMembers?.get(ref)?.includes(id),
+            membership: async (ref: string, id: string) => rosters?.get(ref)?.members.includes(id),
           },
         }
       : {}),
     ...(personas ? { personas: { role: async (_id: string, persona: string) => roles?.get(persona) ?? null } } : {}),
   } satisfies ScopeMembershipDeps;
+  return { ...snapshot, managedVersion: async (ref: string) => rosters?.get(ref)?.version };
 }

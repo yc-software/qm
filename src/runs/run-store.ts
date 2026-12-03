@@ -152,6 +152,7 @@ export interface RunStore {
   rehome(
     tenant: Tenant,
     runId: string,
+    leaseToken: string,
     request: Pick<OrchestratorInput, "conversation" | "sessionParticipantIds" | "scopeVersion">,
   ): Promise<void>;
 

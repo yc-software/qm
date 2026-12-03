@@ -153,7 +153,7 @@ import { appState, can, canView, isView, type AuthMode, type Me, type View } fro
 import { welcomeThreadRef } from "./welcome-session";
 import { trapDialogFocus } from "./dialog-focus";
 import { activeSessionForDocumentTitle, updateDocumentTitle } from "./document-title";
-export { appState, can, type Me, type View } from "./shell-state";
+export { appState, can, type View } from "./shell-state";
 
 let userMenuOpen = false;
 let footerEl: HTMLElement | null = null;
@@ -226,7 +226,7 @@ setSigninRequiredHandler((detail) => {
 onExitCanvas(() => exitSplitIfActive());
 
 export const ADMIN_HOME_URL = `${UI_BASE}/settings/history`;
-export const adminHomeUrl = (): string => (can("admin") ? ADMIN_HOME_URL : `${UI_BASE}/settings/governance`);
+const adminHomeUrl = (): string => (can("admin") ? ADMIN_HOME_URL : `${UI_BASE}/settings/governance`);
 
 export function syncUrlFromState(sessionOverride?: string | null, historyMode: "push" | "replace" = "replace"): void {
   if (navigationInFlight()) return;
@@ -391,7 +391,7 @@ export async function signOut(): Promise<void> {
   location.href = redirectTo;
 }
 
-export async function exitImpersonation(): Promise<void> {
+async function exitImpersonation(): Promise<void> {
   try {
     await fetch("/auth/impersonate/stop", { method: "POST", headers: { accept: "application/json" } });
   } catch {
@@ -545,7 +545,7 @@ function devGate(gate: { value?: string; error?: string; pending?: boolean }) {
   `);
 }
 
-export type AuthGate =
+type AuthGate =
   { kind: "portal" } | { kind: "unreachable" } | { kind: "dev"; value?: string; error?: string; pending?: boolean };
 
 export function renderAuthGate(gate: AuthGate): void {
@@ -660,7 +660,7 @@ function inboxNavRow(): TemplateResult {
   </a>`;
 }
 
-export function renderSidebarFooter(): void {
+function renderSidebarFooter(): void {
   if (!footerEl) return;
   render(
     html`
@@ -1062,7 +1062,7 @@ function refreshActiveView(v: View): void {
   }
 }
 
-export function showMainEmpty(text: string): void {
+function showMainEmpty(text: string): void {
   exitSplitIfActive();
   mainConversation().state.host = null;
   if (appState.mainEl)

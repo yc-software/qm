@@ -72,7 +72,7 @@ import {
   type ReachDirectory,
 } from "../reach/reach.ts";
 import { createSurfaceContextPuller } from "./surface-context-puller.ts";
-import { sharedChatScope, sharedChatState } from "../sessions/shared-chat.ts";
+import { isSharedChatScope, sharedChatScope, sharedChatState } from "../sessions/shared-chat.ts";
 import { authorPublishesSkill } from "./artifact-share.ts";
 import { projectGroupRef, projectIdFromGroupRef, projectScopeId, type Project } from "../projects/project-store.ts";
 
@@ -127,28 +127,50 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return { ...result, sessionId, ...(adminUrl ? { adminUrl } : {}) };
   }
 
+  function inManagedGroup(scope: ScopeId): boolean {
+    const { kind, ref } = parseScopeId(scope);
+    return kind === "group" && deps.managedGroups.recognizes(ref);
+  }
+
+  async function currentApprovals<T extends { record: PendingApprovalRecord; session: Pick<Session, "scopeId"> }>(
+    pending: readonly T[],
+  ): Promise<T[]> {
+    const managed = pending.filter(({ session }) => inManagedGroup(session.scopeId));
+    const actors = [...new Set(managed.flatMap(({ record }) => record.request?.actor.externalId ?? []))];
+    const snapshot = actors.length
+      ? await scopeMembershipSnapshot(
+          { directory: deps.directory, identity: deps.identity, managedGroups: deps.managedGroups },
+          actors[0]!,
+          [...new Set(managed.map(({ session }) => session.scopeId))],
+          actors,
+        )
+      : undefined;
+    const rules = snapshot ? scopeRules(snapshot, snapshot.managedVersion) : live;
+    const current: T[] = [];
+    for (const row of pending) if (await approvalCurrentForSession(row.session, row.record, rules)) current.push(row);
+    return current;
+  }
+
   async function approvalCurrentForSession(
-    session: Session,
+    session: Pick<Session, "scopeId">,
     record: PendingApprovalRecord,
-    decided = new Map<string, Promise<boolean>>(),
+    rules = live,
   ): Promise<boolean> {
     if (!actorAssertionActive(deps.identity, record.request?.actor)) return false;
-    const parsed = parseScopeId(session.scopeId);
-    if (parsed.kind !== "group" || !deps.managedGroups.recognizes(parsed.ref)) return true;
-    const actorId = record.request!.actor.externalId;
-    const scopeVersion = record.request?.scopeVersion;
-    return once(decided, `${actorId} ${session.scopeId} ${scopeVersion}`, () =>
-      authorizesCapabilityScope({ actorId, scopeId: session.scopeId, scopeVersion }),
+    if (!inManagedGroup(session.scopeId)) return true;
+    return authorizesCapabilityScope(
+      {
+        actorId: record.request!.actor.externalId,
+        scopeId: session.scopeId,
+        scopeVersion: record.request?.scopeVersion,
+      },
+      rules,
     );
   }
 
-  async function approvalRecordIsCurrent(
-    record: PendingApprovalRecord,
-    knownSession?: Session,
-    decided?: Map<string, Promise<boolean>>,
-  ): Promise<boolean> {
+  async function approvalRecordIsCurrent(record: PendingApprovalRecord, knownSession?: Session): Promise<boolean> {
     const session = knownSession ?? (await deps.sessions.get(record.sessionId));
-    return !!session && approvalCurrentForSession(session, record, decided);
+    return !!session && approvalCurrentForSession(session, record);
   }
 
   async function approvalsVisibleToViewer<T extends { record: PendingApprovalRecord }>(
@@ -158,7 +180,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   ): Promise<T[]> {
     const own = candidates.filter(({ record }) => samePerson(record.request?.actor.externalId, viewer));
     if (!own.length) return [];
-    if ((await managedProjectMembership(session.scopeId, viewer)) === false) return [];
+    if ((await managedGroupMembership(session.scopeId, viewer)) === false) return [];
     const parsed = parseScopeId(session.scopeId);
     if (parsed.kind !== "group" || !deps.managedGroups.recognizes(parsed.ref)) return own;
     const participants = await deps.sessions.participantsOf(session.id);
@@ -195,11 +217,11 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       deps.sessions.get(sessionId),
     ]);
     if (!session) return [];
-    const candidates: Array<{ key: string; record: PendingApprovalRecord }> = [];
-    for (const [key, record] of entries) {
-      if (record.sessionId !== sessionId || (opts.blockingOnly && record.blocksInput === false)) continue;
-      if (await approvalRecordIsCurrent(record, session)) candidates.push({ key, record });
-    }
+    const candidates = await currentApprovals(
+      entries
+        .filter(([, record]) => record.sessionId === sessionId && !(opts.blockingOnly && record.blocksInput === false))
+        .map(([key, record]) => ({ key, record, session })),
+    );
     const visible = opts.viewer ? await approvalsVisibleToViewer(session, opts.viewer, candidates) : candidates;
     return visible.map(({ key, record: r }) => ({
       requestId: key,
@@ -321,13 +343,15 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   }
 
   async function projectViews(projects: Project[]): Promise<ProjectView[]> {
-    const rosters = await deps.projects?.membersMany(projects.map((project) => projectGroupRef(project.id)));
+    const rosters = await deps.projects?.rostersMany(projects.map((project) => projectGroupRef(project.id)));
     const ids = [
-      ...new Set(projects.flatMap((project) => rosters?.get(projectGroupRef(project.id)) ?? project.memberIds)),
+      ...new Set(
+        projects.flatMap((project) => rosters?.get(projectGroupRef(project.id))?.members ?? project.memberIds),
+      ),
     ];
     const viewOf = await memberViews(ids);
     return projects.map((project) => {
-      const memberIds = rosters?.get(projectGroupRef(project.id)) ?? project.memberIds;
+      const memberIds = rosters?.get(projectGroupRef(project.id))?.members ?? project.memberIds;
       const manual = new Set([project.ownerId, ...project.memberIds]);
       const members = memberIds.map((principalId) => ({
         ...viewOf(principalId),
@@ -349,30 +373,41 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return projectViews(projects);
   }
 
-  async function managedProjectMemberships(
+  async function managedGroupMemberships(
     scopes: readonly ScopeId[],
     principalId: string,
   ): Promise<Map<ScopeId, boolean>> {
     const projectScopes = new Map<ScopeId, string>();
+    const chatScopes = new Map<ScopeId, string>();
     for (const scope of scopes) {
       const { kind, ref } = parseScopeId(scope);
       const id = kind === "group" ? projectIdFromGroupRef(ref) : null;
       if (id) projectScopes.set(scope, id);
+      else if (isSharedChatScope(scope)) chatScopes.set(scope, ref);
     }
-    const projects =
-      deps.projects && deps.identity.isInternal(deps.identity.classify(principalId)) && projectScopes.size
-        ? await deps.projects.listForMember(principalId, [...new Set(projectScopes.values())])
-        : [];
+    const internal = deps.identity.isInternal(deps.identity.classify(principalId));
+    const [projects, rosters] = await Promise.all([
+      deps.projects && internal && projectScopes.size
+        ? deps.projects.listForMember(principalId, [...new Set(projectScopes.values())])
+        : [],
+      internal && chatScopes.size ? deps.managedGroups.rostersMany([...new Set(chatScopes.values())]) : undefined,
+    ]);
     const allowed = new Set(
       projects
         .filter((project) => deps.identity.isInternal(deps.identity.classify(project.ownerId)))
         .map((project) => project.id),
     );
-    return new Map([...projectScopes].map(([scope, id]) => [scope, allowed.has(id)]));
+    return new Map<ScopeId, boolean>([
+      ...[...projectScopes].map(([scope, id]) => [scope, allowed.has(id)] as const),
+      ...[...chatScopes].map(
+        ([scope, ref]) =>
+          [scope, rosters?.get(ref)?.members.some((id) => samePerson(id, principalId)) === true] as const,
+      ),
+    ]);
   }
 
-  async function managedProjectMembership(scope: ScopeId, principalId: string): Promise<boolean | undefined> {
-    return (await managedProjectMemberships([scope], principalId)).get(scope);
+  async function managedGroupMembership(scope: ScopeId, principalId: string): Promise<boolean | undefined> {
+    return (await managedGroupMemberships([scope], principalId)).get(scope);
   }
 
   async function authorizesAudienceScope(capability: CapabilityClaims, roomScope: ScopeId): Promise<boolean> {
@@ -505,7 +540,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       botActor: viewer.botActor,
       ...(audience.roomScope ? { scopeId: audience.roomScope } : {}),
     });
-    const allowed = await managedProjectMemberships(
+    const allowed = await managedGroupMemberships(
       sessions.map((session) => session.scopeId),
       viewer.actorId,
     );
@@ -516,7 +551,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
 
   async function scopesForViewer(principalId: string): Promise<ParticipantScope[]> {
     const scopes = await deps.sessions.participantScopes(principalId);
-    const allowed = await managedProjectMemberships(
+    const allowed = await managedGroupMemberships(
       scopes.map((scope) => scope.scopeId),
       principalId,
     );
@@ -526,7 +561,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   async function sessionForViewer(sessionId: string, principalId: string): Promise<Session | null> {
     const session = await deps.sessions.getForParticipant(sessionId, principalId);
     if (!session) return null;
-    return (await managedProjectMembership(session.scopeId, principalId)) === false ? null : session;
+    return (await managedGroupMembership(session.scopeId, principalId)) === false ? null : session;
   }
 
   async function contextsFor(principalId: string): Promise<ContextSummary[]> {
@@ -710,7 +745,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     ...(deps.personas ? { personas: deps.personas } : {}),
   };
 
-  function scopeRules(membership: ScopeMembershipDeps) {
+  function scopeRules(membership: ScopeMembershipDeps, managedVersion: (ref: string) => Promise<string | undefined>) {
     const canReadScope = createCanReadScope(membership);
     const canWriteScope = createCanWriteScope(membership);
     const canManageScope = createCanManageScope(membership);
@@ -761,10 +796,11 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       canAccessCurrentScope,
       canUseWriteGrant,
       appPermission,
+      managedVersion,
     };
   }
 
-  const live = scopeRules(scopeMembershipDeps);
+  const live = scopeRules(scopeMembershipDeps, (ref) => deps.managedGroups.version(ref));
   const {
     canReadScope: principalCanReadScope,
     canWriteScope: principalCanWriteScope,
@@ -806,7 +842,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   const membershipControlsScope = createMembershipControlsScope(scopeMembershipDeps);
   const currentCompleteMembers = createCurrentScopeMembers(scopeMembershipDeps, true);
 
-  async function authorizesCapabilityScope(claims: ScopeAuthorizationClaims): Promise<boolean> {
+  async function authorizesCapabilityScope(claims: ScopeAuthorizationClaims, rules = live): Promise<boolean> {
     await deps.identity.refresh?.();
     if (!deps.identity.isInternal(deps.identity.classify(claims.actorId))) return false;
     const { kind, ref } = parseScopeId(claims.scopeId);
@@ -827,16 +863,16 @@ export function createAppHelpers(deps: AppDeps, app: App) {
         !(
           actsAsScope(claims.actorId, claims.scopeId) ||
           attestedBot ||
-          (capabilityMembership ?? (await principalCanAccessCurrentScope(claims.actorId, claims.scopeId)))
+          (capabilityMembership ?? (await rules.canAccessCurrentScope(claims.actorId, claims.scopeId)))
         )) ||
-      (kind === "group" && !(await principalCanWriteScope(claims.actorId, claims.scopeId)))
+      (kind === "group" && !(await rules.canWriteScope(claims.actorId, claims.scopeId)))
     ) {
       return false;
     }
     if (kind !== "group" || !deps.managedGroups.recognizes(ref)) return true;
     return (
-      (await principalCanManageScope(claims.actorId, claims.scopeId)) &&
-      claims.scopeVersion === (await deps.managedGroups.version(ref))
+      (await rules.canManageScope(claims.actorId, claims.scopeId)) &&
+      claims.scopeVersion === (await rules.managedVersion(ref))
     );
   }
 
@@ -960,25 +996,24 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   }
 
   async function snapshotRules(tenant: Tenant, principalId: string, scopes: readonly ScopeId[]) {
-    return scopeRules(
-      await scopeMembershipSnapshot(
-        {
-          directory: deps.directory,
-          ...(deps.identity ? { identity: deps.identity } : {}),
-          managedGroups: deps.managedGroups,
-          ...(deps.personas ? { personas: deps.personas } : {}),
-          ...(deps.teams
-            ? {
-                teams: {
-                  memberTeams: (id: string, teamIds: readonly string[]) => deps.teams!.memberTeams(tenant, id, teamIds),
-                },
-              }
-            : {}),
-        },
-        principalId,
-        scopes,
-      ),
+    const snapshot = await scopeMembershipSnapshot(
+      {
+        directory: deps.directory,
+        ...(deps.identity ? { identity: deps.identity } : {}),
+        managedGroups: deps.managedGroups,
+        ...(deps.personas ? { personas: deps.personas } : {}),
+        ...(deps.teams
+          ? {
+              teams: {
+                memberTeams: (id: string, teamIds: readonly string[]) => deps.teams!.memberTeams(tenant, id, teamIds),
+              },
+            }
+          : {}),
+      },
+      principalId,
+      scopes,
     );
+    return scopeRules(snapshot, snapshot.managedVersion);
   }
 
   async function belongsToScopes(
@@ -1279,6 +1314,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     withAdminLink,
     resolveReachTargetFor,
     approvalRecordIsCurrent,
+    currentApprovals,
     approvalResumable,
     approvalVisibleToViewer,
     pendingApprovalForSession,
@@ -1289,8 +1325,8 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     memberViews,
     projectView,
     projectsForViewer,
-    managedProjectMembership,
-    managedProjectMemberships,
+    managedGroupMembership,
+    managedGroupMemberships,
     authorizesAudienceScope,
     isPrivateWebRoomSession,
     roomAudience,

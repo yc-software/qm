@@ -137,7 +137,7 @@ export async function sharedChatInput(
     sessionParticipantIds: members,
     scopeVersion,
   };
-  if (input.runId) await deps.runs?.rehome(tenant, input.runId, rehomed);
+  if (input.runId && input.runLeaseToken) await deps.runs?.rehome(tenant, input.runId, input.runLeaseToken, rehomed);
   return { ...input, ...rehomed };
 }
 

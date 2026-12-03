@@ -167,10 +167,6 @@ export function clearSessionSelection(): boolean {
   return true;
 }
 
-export function hasSessionSelection(): boolean {
-  return selection.ids.size > 0;
-}
-
 let selectColorOpen = false;
 
 function redrawSelection(): void {
@@ -929,7 +925,7 @@ export function drawChatsPage(): void {
   );
 }
 
-export const syncWorkingPulse = (el?: Element): void => {
+const syncWorkingPulse = (el?: Element): void => {
   if (!(el instanceof Element)) return;
   const running = (): Animation[] => el.getAnimations({ subtree: true });
   const pin = (): void => {
