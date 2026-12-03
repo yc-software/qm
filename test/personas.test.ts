@@ -26,6 +26,7 @@ import type { DecisionBackend, DecisionRule } from "../src/decisions/decisions.t
 import { testTenant } from "./support/test-tenant.ts";
 import { resolveCapabilityDestination } from "../src/api/capability-destination.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
+import { ambientTenant } from "../src/tenants/context.ts";
 
 const ALICE = "U_ALICE";
 const BOB = "U_BOB";
@@ -570,6 +571,7 @@ test("what a persona conversation posts carries the persona, so Slack can name i
   assert.deepEqual(claims.destination?.persona, { id: ada.id, name: "Ada", icon: ada.icon });
   await built.app.upsertDirectory([{ principalId: BOB, displayName: "Bob", type: "internal" }]);
   const reached = await built.app.reachNow({
+    tenant: ambientTenant(),
     senderId: ALICE,
     senderScope: claims.scopeId,
     recipient: "Bob",

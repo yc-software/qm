@@ -188,9 +188,15 @@ out through the app. When the shared bot cannot add it, because it is not in the
 or the conversation is a group DM, which takes no new members, the delivery fails and says why:
 the app is not in that conversation, and in a channel someone can add it with `/invite`. The
 agent reads that where it reads any failed delivery, in the `post` or `reach` result and in a
-cron's next fire. Any other failure of the app, such as an edit of a message it did not write,
-is reported like any failed delivery, and a destination that names an app which is not connected
-waits for it and expires like any other undelivered message.
+cron's next fire. Any other failure of the app is reported like any failed delivery, and a
+destination that names an app which is not connected waits for it and expires like any other
+undelivered message.
+
+An edit or a delete goes through the app that posted the message, whichever app the destination
+names, because Slack lets only that app change it. Each delivery records the app it went out
+through, and the edit finds the message there by its channel and timestamp. A message with no
+such record is edited through the app the destination names, or the shared bot when it names
+none.
 
 The persona's app joins a channel without the welcome message or pinned header. When it shares
 a channel with another of the deployment's bots, each counts the other's posts as the

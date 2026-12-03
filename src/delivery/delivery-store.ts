@@ -57,7 +57,8 @@ export interface DeliveryStore {
   claimDue(type: string, ttlMs: number): Promise<ClaimedDelivery[]>;
   undeliveredTenants(type: string): Promise<ClaimedRow[]>;
   listShadow(opts?: { limit?: number }): Promise<Delivery[]>;
-  ack(id: string, at: number, slackApiMs?: number, messageTs?: string): Promise<void>;
+  ack(id: string, at: number, slackApiMs?: number, messageTs?: string, account?: string): Promise<void>;
+  posted(tenant: Tenant, target: string, messageTs: string): Promise<Delivery | null>;
   claimHead(
     tenant: Tenant,
     type: string,
@@ -189,9 +190,10 @@ export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore
         .sort((a, b) => b.createdAt - a.createdAt)
         .slice(0, limit);
     },
-    async ack(id, at, slackApiMs, messageTs) {
+    async ack(id, at, slackApiMs, messageTs, account) {
       const d = deliveries.get(id);
       if (d && d.deliveredAt === null) {
+        if (account && !d.destination.account) d.destination = { ...d.destination, account: { id: account } };
         d.deliveredAt = at;
         delete d.expiredAt;
         delete d.failedReason;
@@ -259,6 +261,15 @@ export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore
     },
     async get(id) {
       return deliveries.get(id) ?? null;
+    },
+    async posted(_tenant, target, messageTs) {
+      const channel = (t: string) => t.split(":")[0];
+      return (
+        [...deliveries.values()].find(
+          (d) =>
+            d.messageTs === messageTs && d.deliveredAt !== null && channel(d.destination.target) === channel(target),
+        ) ?? null
+      );
     },
     async existingKeys(idempotencyKeys) {
       return new Set(idempotencyKeys.filter((key) => byKey.has(key)));

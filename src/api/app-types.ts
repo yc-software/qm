@@ -177,6 +177,7 @@ export function appView(d: PublishedApp): AppView {
   };
 }
 interface ReachNowInput {
+  tenant: Tenant;
   senderId: string;
   senderScope: ScopeId;
   sessionId?: string;
@@ -637,7 +638,7 @@ export interface App {
     container: string,
     opts?: { reason?: "messages" | "scheduled" },
   ): Promise<AmbientDecision>;
-  ackDelivery(id: string, slackApiMs?: number, messageTs?: string): Promise<void>;
+  ackDelivery(id: string, slackApiMs?: number, messageTs?: string, account?: string): Promise<void>;
   failDelivery(id: string, reason: string): Promise<Delivery | null>;
   ackDeliveryByKey(idempotencyKey: string): Promise<void>;
   setRunDeliveryState(runId: string, state: RunDeliveryState): Promise<boolean>;

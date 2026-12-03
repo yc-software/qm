@@ -110,7 +110,7 @@ export interface SlackCoreClient {
   ): Promise<boolean>;
   ackDelivery(
     id: string,
-    body?: { recipientThreadRef?: string; slackApiMs?: number; messageTs?: string },
+    body?: { recipientThreadRef?: string; slackApiMs?: number; messageTs?: string; account?: string },
   ): Promise<void>;
   reportDeliveryUndeliverable?(id: string, reason: string): Promise<void>;
   failDelivery(id: string, reason: string): Promise<void>;
@@ -372,7 +372,7 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
 
     async ackDelivery(id, body) {
       if (body?.recipientThreadRef) await deps.app.recordPrincipalDelivery(id, body.recipientThreadRef);
-      await deps.app.ackDelivery(id, body?.slackApiMs, body?.messageTs);
+      await deps.app.ackDelivery(id, body?.slackApiMs, body?.messageTs, body?.account);
     },
 
     async reportDeliveryUndeliverable(id, reason) {

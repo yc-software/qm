@@ -13,6 +13,7 @@ import type {
 import {
   openGroupViaSurface,
   reachEnqueue,
+  throughItsPoster,
   resolveReachTarget,
   withReact,
   withEdit,
@@ -325,7 +326,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       const idempotencyKey = postKeys.key(destination, seq);
       const delivery = await reachEnqueue({
         deliveries: deps.deliveries,
-        destination,
+        destination: await throughItsPoster(deps.deliveries, tenant, destination),
         text: postText,
         ...(attachments?.length ? { attachments } : {}),
         idempotencyKey,

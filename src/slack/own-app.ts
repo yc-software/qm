@@ -16,7 +16,7 @@ export function ownAppFirst(
     if (inDm || to.identity || !to.persona) return undefined;
     const id = personaSlackAccount(to.persona.id);
     if (to.account) return to.account.id === id ? to.account : undefined;
-    return !to.react && !to.pin && connected(id) ? { id } : undefined;
+    return !to.react && !to.pin && !to.edit && !to.delete && connected(id) ? { id } : undefined;
   };
   return async (d) => {
     const account = ownApp(d.destination);

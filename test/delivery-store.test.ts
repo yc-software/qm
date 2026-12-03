@@ -4,11 +4,16 @@ import {
   exerciseDeliveryExpiry,
   exerciseDeliveryExpiryRevive,
   exerciseDeliveryFail,
+  exerciseDeliveryPosted,
   exerciseDeliveryStore,
 } from "./delivery-store-contract.ts";
 
 test("memory delivery store: idempotent enqueue, pending-by-type, ack, get", async () => {
   await exerciseDeliveryStore(createDeliveryStore());
+});
+
+test("memory delivery store: a delivery records the app it went out through and is found by the message it posted", async () => {
+  await exerciseDeliveryPosted(createDeliveryStore());
 });
 
 test("memory delivery store: undelivered rows expire after the TTL instead of clogging the queue", async () => {

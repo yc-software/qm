@@ -124,6 +124,7 @@ async function deliver(
     },
     chat: {
       update: refusable(id, client.chat.update),
+      delete: refusable(id, async () => ({ ok: true })),
       postMessage: refusable(id, client.chat.postMessage),
     },
   });
@@ -344,8 +345,15 @@ test("a persona's message goes out through its own Slack app, which the shared b
     ],
     [{ type: "principal", target: "U1" }, { refuse }, ["persona:a", undefined, undefined]],
     [{ target: "C1" }, { refuse: "token_revoked" }, ["persona:a", undefined, undefined]],
+    [{ target: "C1", edit: { messageTs: "9.9" } }, {}, ["default", "Ada", undefined]],
+    [{ target: "C1", delete: { messageTs: "9.9" } }, {}, ["default", undefined, undefined]],
     [
-      { target: "C1", edit: { messageTs: "9.9" } },
+      { target: "C1", edit: { messageTs: "9.9" }, account: { id: "persona:a" } },
+      {},
+      ["persona:a", undefined, undefined],
+    ],
+    [
+      { target: "C1", edit: { messageTs: "9.9" }, account: { id: "persona:a" } },
       { refuse: "cant_update_message" },
       ["persona:a", undefined, "cant_update_message"],
     ],
@@ -363,6 +371,14 @@ test("a persona's message goes out through its own Slack app, which the shared b
   ];
   for (const [destination, row, expected] of cases)
     assert.deepEqual(await sent(destination, row), expected, JSON.stringify([destination, row]));
+  const acked = async (destination: Record<string, unknown>) =>
+    (await deliver({ persona: ada, ...destination }, undefined, undefined, "Hi", { apps: ["persona:a"] })).ackBodies[0]!
+      .account;
+  assert.deepEqual(
+    [await acked({ target: "C1" }), await acked({ type: "principal", target: "U1" }), await acked({ target: "D9" })],
+    ["persona:a", "persona:a", undefined],
+    "the acknowledgement names the app a message went out through",
+  );
 });
 
 test("ordinary deliveries omit cron settings even with a configured web UI", async () => {

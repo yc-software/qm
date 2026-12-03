@@ -300,8 +300,9 @@ async function ackDelivery(ctx: ApiCtx): Promise<void> {
       : undefined;
   const messageTs =
     isObj(body) && typeof body.messageTs === "string" && body.messageTs.trim() ? body.messageTs : undefined;
+  const account = isObj(body) && typeof body.account === "string" && body.account.trim() ? body.account : undefined;
   if (recipientThreadRef) await app.recordPrincipalDelivery(id, recipientThreadRef);
-  await app.ackDelivery(id, slackApiMs, messageTs);
+  await app.ackDelivery(id, slackApiMs, messageTs, account);
   return sendJson(res, 200, { ok: true });
 }
 

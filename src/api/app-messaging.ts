@@ -14,6 +14,7 @@ import { randomUUID } from "node:crypto";
 import { surfaceFiredSession } from "../sessions/session-syscalls.ts";
 import {
   reachEnqueue,
+  throughItsPoster,
   withSlackUnfurlOption,
   withReact,
   withDelete,
@@ -413,8 +414,8 @@ export function createMessagingMethods(
       );
       return merged != null;
     },
-    async ackDelivery(id, slackApiMs, messageTs) {
-      await deps.deliveries.ack(id, Date.now(), slackApiMs, messageTs);
+    async ackDelivery(id, slackApiMs, messageTs, account) {
+      await deps.deliveries.ack(id, Date.now(), slackApiMs, messageTs, account);
     },
     async failDelivery(id, reason) {
       const approvalId = (await deps.deliveries.get(id))?.destination.commandApprovalId;
@@ -624,9 +625,13 @@ export function createMessagingMethods(
         baseDestination = { ...baseDestination, ...(persona ? { persona } : {}), ...(project ? { project } : {}) };
       const delivery = await reachEnqueue({
         deliveries: deps.deliveries,
-        destination: withEdit(
-          withDelete(withReact(withSlackUnfurlOption(baseDestination, input.unfurlLinks), input.react), input.delete),
-          input.edit?.messageTs,
+        destination: await throughItsPoster(
+          deps.deliveries,
+          input.tenant,
+          withEdit(
+            withDelete(withReact(withSlackUnfurlOption(baseDestination, input.unfurlLinks), input.react), input.delete),
+            input.edit?.messageTs,
+          ),
         ),
         text: input.text ?? "",
         idempotencyKey: `reach:${randomUUID()}`,

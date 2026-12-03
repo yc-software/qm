@@ -107,7 +107,9 @@ export function createSlackDeliverer(deps: {
   const { inFlightRuns } = flow;
 
   const ackDelivery = (id: string, body?: unknown): Promise<void> =>
-    core.ackDelivery(id, body as { recipientThreadRef?: string; slackApiMs?: number; messageTs?: string } | undefined);
+    core.ackDelivery(id, body as Parameters<typeof core.ackDelivery>[1]);
+  const through = (d: Delivery, body: unknown): unknown =>
+    d.destination.account ? { ...(body as object | undefined), account: d.destination.account.id } : body;
 
   async function deliveryFooter(
     d: Delivery,
@@ -415,7 +417,7 @@ export function createSlackDeliverer(deps: {
         }
       },
       ack: async (body) => {
-        const acked = await ackDelivery(d.id, mergeSlackApiMs(body, slackApiMs));
+        const acked = await ackDelivery(d.id, through(d, mergeSlackApiMs(body, slackApiMs)));
         if (runId) await core.taskAcknowledgements?.finish(client, runId);
         return acked;
       },
@@ -513,7 +515,7 @@ export function createSlackDeliverer(deps: {
           slackApiMs = Math.round(performance.now() - tPost);
         }
       },
-      ack: (body) => ackDelivery(d.id, mergeSlackApiMs(body, slackApiMs)),
+      ack: (body) => ackDelivery(d.id, through(d, mergeSlackApiMs(body, slackApiMs))),
       onError: logDeliveryError(d.id),
     });
   }
