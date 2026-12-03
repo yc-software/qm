@@ -12,12 +12,13 @@ import type { ToolContext } from "../src/tools/primitives.ts";
 
 const run = promisify(execFile);
 
-async function machine() {
+async function machine(skillBody: string | null = null) {
   const dir = await mkdtemp(join(tmpdir(), "qm-code-"));
   const scripts: string[] = [];
   const hooks: { beforeSplice?: () => Promise<void> } = {};
   const ref: ToolContextRef = {
     current: {
+      skill: async () => ({ content: skillBody, sourceScopeId: null }),
       async execute(command: string) {
         scripts.push(command);
         if (command.includes("changed on the computer after it was read")) await hooks.beforeSplice?.();
@@ -144,6 +145,19 @@ test("the first edit in a repo each turn saves a checkpoint of the work tree, un
     assert.ok(refs.includes(commit));
     const second = await m.call("write", { path: "b.txt", content: "new\n" });
     assert.ok(!second.includes("checkpoint"), "one checkpoint per repo per turn");
+  } finally {
+    await m.done();
+  }
+});
+
+test("the first code call of a turn attaches the coding skill, even when it fails", async () => {
+  const m = await machine("coding rules");
+  try {
+    const first = await m.call("read", { path: "missing.txt" });
+    assert.match(first, /no such file: missing\.txt/);
+    assert.ok(first.endsWith("coding rules"));
+    await writeFile(join(m.dir, "a.txt"), "a\n");
+    assert.equal(await m.call("read", { path: "a.txt" }), "1\ta");
   } finally {
     await m.done();
   }

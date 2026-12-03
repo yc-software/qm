@@ -12,7 +12,7 @@ import { Type } from "typebox";
 import { CommandDenied } from "../../tools/primitives.ts";
 import { MaskedExecutionError } from "../../security/secret-masking.ts";
 import { tempPathBeside } from "../../sandbox/exec-file-ops.ts";
-import { errMessage } from "../../util/errors.ts";
+import { errMessage, swallowAs } from "../../util/errors.ts";
 import { shq } from "../../util/shell.ts";
 import { sandboxSelector, text, type ToolKit } from "./kit.ts";
 
@@ -20,6 +20,7 @@ const EDIT_ROOT = "/code";
 const SHELL_ARG_MAX_BYTES = 128 * 1024;
 const PAYLOAD_CHUNK_BYTES = SHELL_ARG_MAX_BYTES / 2;
 const GUIDE_NAMES = ["AGENTS.md", "CLAUDE.md"];
+const CODING_SKILL = "coding";
 
 class CodeError extends Error {}
 
@@ -191,6 +192,18 @@ export function codeTools(kit: ToolKit) {
     return data;
   }
 
+  async function codingSkill(): Promise<string> {
+    const tc = ref.current;
+    if (ref.codingSkillShown || !tc) return "";
+    ref.codingSkillShown = true;
+    const { content } = await tc
+      .skill(CODING_SKILL, ref.abortSignal ? { signal: ref.abortSignal } : {})
+      .catch(swallowAs("code: load coding skill", { content: null }));
+    return content
+      ? `\n\n[skill ${CODING_SKILL}, loaded with this turn's first code call; follow it for this task]\n${content}`
+      : "";
+  }
+
   async function settle(
     callId: string,
     summary: Record<string, unknown>,
@@ -199,11 +212,11 @@ export function codeTools(kit: ToolKit) {
     await recordCall(callId, summary);
     try {
       const done = await work();
-      return await recordResult(callId, { ...summary, ...done.body }, text(done.result));
+      return await recordResult(callId, { ...summary, ...done.body }, text(`${done.result}${await codingSkill()}`));
     } catch (e) {
       if (e instanceof CodeError || e instanceof CommandDenied || e instanceof MaskedExecutionError) {
         const msg = e instanceof CommandDenied ? `[denied by policy] ${e.message}` : `[code failed] ${e.message}`;
-        return recordResult(callId, { ...summary, error: e.message }, text(msg), true);
+        return recordResult(callId, { ...summary, error: e.message }, text(`${msg}${await codingSkill()}`), true);
       }
       throw e;
     }
