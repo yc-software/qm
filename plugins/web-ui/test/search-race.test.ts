@@ -237,6 +237,21 @@ test("title matches render before message search returns and stay first", async 
   assert.deepEqual(opened, ["first"]);
 });
 
+test("selection stays on the same chat when its title row becomes message rows", async () => {
+  type("zzq");
+  await fire();
+  titleRequests[0]!.resolve({
+    hits: ["first", "second"].map((id) => ({ ...hit(id), entryType: "title", snippet: `${id} title` })),
+  });
+  await settle();
+  press("ArrowDown");
+  requests[0]!.resolve({ hits: [hit("first"), { ...hit("first"), seq: 2 }, hit("second")] });
+  await settle();
+  press("Enter");
+  await settle();
+  assert.deepEqual(opened, ["second"]);
+});
+
 test("a late title reply cannot replace finished message results", async () => {
   type("zzq");
   await fire();

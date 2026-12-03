@@ -118,14 +118,22 @@ function resourceHits(): ResourceHit[] {
 
 function rowKeys(): string[] {
   return [
-    ...searchState.hits.map((hit) => `chat:${hit.sessionId}:${hit.entryType}:${hit.seq}`),
+    ...searchState.hits.map((hit) => `chat:${hit.entryType}:${hit.seq}:${hit.sessionId}`),
     ...resourceHits().map((hit) => `resource:${hit.href}`),
     ...(askRowShown() ? ["ask"] : []),
   ];
 }
 
 function selIndex(): number {
-  return searchState.selectionMoved ? Math.max(0, rowKeys().indexOf(searchState.selKey)) : 0;
+  if (!searchState.selectionMoved) return 0;
+  const keys = rowKeys();
+  const exact = keys.indexOf(searchState.selKey);
+  if (exact >= 0 || !searchState.selKey.startsWith("chat:")) return Math.max(0, exact);
+  const session = `:${searchState.selKey.split(":").slice(3).join(":")}`;
+  return Math.max(
+    0,
+    keys.findIndex((key) => key.startsWith("chat:") && key.endsWith(session)),
+  );
 }
 
 function select(index: number): void {
