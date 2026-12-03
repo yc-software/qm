@@ -403,7 +403,7 @@ export function codeTools(kit: ToolKit) {
           const r = await runAction(
             [
               `cd ${shq(path)} || exit 3`,
-              `if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then git ls-files -co --exclude-standard -- ${shq(`:(glob)${anywhere(params.pattern)}`)}; else find . \\( -name .git -o -name node_modules \\) -prune -o -type f ${test} -print | cut -c3-; fi | head -n ${DEFAULT_MAX_LINES + 1}`,
+              `if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then git ls-files -co --exclude-standard -- ${shq(`:(glob)${anywhere(params.pattern)}`)} || echo "git ls-files exited $?" >&2; else find . \\( -name .git -o -name node_modules \\) -prune -o -type f ${test} -print | cut -c3-; fi | head -n ${DEFAULT_MAX_LINES + 1}`,
             ].join("\n"),
             path,
             params.sandbox_id,
@@ -411,11 +411,12 @@ export function codeTools(kit: ToolKit) {
           );
           if (r.code !== 0) throw failed(r);
           const files = r.stdout.split("\n").filter(Boolean);
-          if (!files.length) return { body: { files: 0 }, result: `No files match.` };
+          const errors = r.stderr.trim() ? `\n[stderr]\n${r.stderr.trim()}` : "";
+          if (!files.length) return { body: { files: 0 }, result: `No files match.${errors}` };
           const more = files.length > DEFAULT_MAX_LINES ? `\n[more files; narrow the pattern or path]` : "";
           return {
             body: { files: Math.min(files.length, DEFAULT_MAX_LINES) },
-            result: `${files.slice(0, DEFAULT_MAX_LINES).join("\n")}${more}`,
+            result: `${files.slice(0, DEFAULT_MAX_LINES).join("\n")}${more}${errors}`,
           };
         },
       ),
