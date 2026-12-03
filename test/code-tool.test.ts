@@ -135,6 +135,9 @@ test("repository instructions are attached once, root first, when work touches a
     assert.equal(await read("pkg/x.txt"), "1\tx", "instructions still in context are not attached again");
     await writeFile(join(m.dir, "pkg/AGENTS.md"), "late rules\n");
     assert.match(await read("pkg/missing.txt"), /no such file[^]*late rules/);
+    m.ref.repoGuidesShown = undefined;
+    context.splice(0, context.length, first.slice(0, first.indexOf("root rules")));
+    assert.ok(!(await read("pkg/x.txt")).includes("root rules"), "a cut-short copy in context still counts");
     context.length = 0;
     m.ref.repoGuidesShown = undefined;
     assert.match(await read("pkg/x.txt"), /root rules/, "attached again once compaction drops them");

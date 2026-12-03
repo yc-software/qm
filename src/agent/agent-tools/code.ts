@@ -121,13 +121,17 @@ export function codeTools(kit: ToolKit) {
     const r = await sh(withGuides(action, dir, marker), sandboxId);
     const [stdout, listed] = splitOnce(r.stdout, marker);
     attached.guides += guidesIn(listed, marker)
-      .map(({ path, body }) => `\n\n[instructions from ${path}; follow them for work in this repository]\n${body}`)
-      .filter((guide) => {
+      .map(({ path, body }) => ({
+        header: `[instructions from ${path} (sha256 ${sha256(Buffer.from(body)).slice(0, 12)}); follow them for work in this repository]`,
+        body,
+      }))
+      .filter(({ header }) => {
         const shown = (ref.repoGuidesShown ??= new Set());
-        if (shown.has(guide) || ref.contextHas?.(guide)) return false;
-        shown.add(guide);
+        if (shown.has(header) || ref.contextHas?.(header)) return false;
+        shown.add(header);
         return true;
       })
+      .map(({ header, body }) => `\n\n${header}\n${body}`)
       .join("");
     return { stdout, stderr: r.stderr, code: r.timedOut ? 124 : r.code, timedOut: r.timedOut };
   }
