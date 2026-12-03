@@ -127,6 +127,8 @@ test("repository instructions are attached once, root first, when work touches a
     assert.ok(first.indexOf("root rules") > 0 && first.indexOf("root rules") < first.indexOf("pkg rules"));
     const again = await m.call("read", { path: "pkg/x.txt" });
     assert.equal(again, "1\tx");
+    await writeFile(join(m.dir, "pkg/AGENTS.md"), "late rules\n");
+    assert.match(await m.call("read", { path: "pkg/missing.txt" }), /no such file[^]*late rules/);
   } finally {
     await m.done();
   }

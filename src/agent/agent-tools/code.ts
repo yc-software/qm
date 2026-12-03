@@ -21,7 +21,16 @@ const SHELL_ARG_MAX_BYTES = 128 * 1024;
 const PAYLOAD_CHUNK_BYTES = SHELL_ARG_MAX_BYTES / 2;
 const GUIDE_NAMES = ["AGENTS.md", "CLAUDE.md"];
 
-class CodeError extends Error {}
+class CodeError extends Error {
+  guides: string;
+  constructor(message: string, guides = "") {
+    super(message);
+    this.guides = guides;
+  }
+}
+
+const failed = (r: { stderr: string; code: number; guides: string }) =>
+  new CodeError(r.stderr.trim() || `exit ${r.code}`, r.guides);
 
 const sandboxParam = sandboxSelector("Sandbox; omit for the default.");
 const pathParam = Type.String({
@@ -203,7 +212,12 @@ export function codeTools(kit: ToolKit) {
     } catch (e) {
       if (e instanceof CodeError || e instanceof CommandDenied || e instanceof MaskedExecutionError) {
         const msg = e instanceof CommandDenied ? `[denied by policy] ${e.message}` : `[code failed] ${e.message}`;
-        return recordResult(callId, { ...summary, error: e.message }, text(msg), true);
+        return recordResult(
+          callId,
+          { ...summary, error: e.message },
+          text(`${msg}${e instanceof CodeError ? e.guides : ""}`),
+          true,
+        );
       }
       throw e;
     }
@@ -234,7 +248,7 @@ export function codeTools(kit: ToolKit) {
           posix.dirname(params.path),
           params.sandbox_id,
         );
-        if (r.code !== 0) throw new CodeError(r.stderr.trim() || `exit ${r.code}`);
+        if (r.code !== 0) throw failed(r);
         const total = Number(r.stderr.trim().split("\n").pop());
         const lines = r.stdout.endsWith("\n") ? r.stdout.slice(0, -1).split("\n") : r.stdout.split("\n");
         const shownLines = r.stdout ? lines : [];
@@ -315,7 +329,7 @@ export function codeTools(kit: ToolKit) {
           posix.dirname(params.path),
           params.sandbox_id,
         );
-        if (r.code !== 0) throw new CodeError(r.stderr.trim() || `exit ${r.code}`);
+        if (r.code !== 0) throw failed(r);
         return {
           body: { bytes: data.length },
           result: `Wrote ${params.path} (${data.length} bytes).${saved}${r.guides}`,
@@ -358,7 +372,7 @@ export function codeTools(kit: ToolKit) {
           path,
           params.sandbox_id,
         );
-        if (r.code !== 0) throw new CodeError(r.stderr.trim() || `exit ${r.code}`);
+        if (r.code !== 0) throw failed(r);
         const lines = r.stdout.split("\n").filter(Boolean);
         if (!lines.length) return { body: { matches: 0 }, result: `No matches.${r.guides}` };
         const more = lines.length > DEFAULT_MAX_LINES ? `\n[more matches; narrow the path, glob or pattern]` : "";
@@ -390,7 +404,7 @@ export function codeTools(kit: ToolKit) {
           path,
           params.sandbox_id,
         );
-        if (r.code !== 0) throw new CodeError(r.stderr.trim() || `exit ${r.code}`);
+        if (r.code !== 0) throw failed(r);
         const files = r.stdout.split("\n").filter(Boolean);
         if (!files.length) return { body: { files: 0 }, result: `No files match.${r.guides}` };
         const more = files.length > DEFAULT_MAX_LINES ? `\n[more files; narrow the pattern or path]` : "";
