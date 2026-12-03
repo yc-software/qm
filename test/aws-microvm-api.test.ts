@@ -276,15 +276,15 @@ test("writeAbs splits writes above the chunk size into parts, joins them in the 
   assert.deepEqual(execs, [`rm -f '${other}'.part-* '${other}'.joined`]);
 });
 
-test("execRaw re-sends an exec dropped with an empty 502 only when it never started", async () => {
-  const codes = [502, 0, 0, 502, 1];
-  const f = fakeFetch((_r, n) => (codes[n] === 502 ? { status: 502 } : { status: 200, body: { code: codes[n] } }));
+test("execRaw re-sends an exec dropped with a 502 only when it never started", async () => {
+  const f = fakeFetch((_r, n) => ({ status: [502, 404, 200, 502, 200, 502, 500][n]!, body: { code: 0, b64: "" } }));
   const api = { createAuthToken: async () => "tok" } as unknown as AwsMicrovmApi;
   const client = createMicrovmClient(api, { agentPort: 8080, tokenTtlMinutes: 30, fetchImpl: f.fetchImpl });
   await client.execRaw("mvm-1", "mvm-1.example.on.aws", "echo hi", 60);
   await assert.rejects(client.execRaw("mvm-1", "mvm-1.example.on.aws", "echo hi", 60), /after the command started/);
-  const [cmd, probe, retry] = f.calls.map((c) => (JSON.parse(c.body!) as { cmd: string }).cmd);
-  assert.deepEqual([f.calls.length, probe, retry], [5, `test ! -e ${cmd!.split(" ")[2]}`, cmd]);
+  await assert.rejects(client.execRaw("mvm-1", "mvm-1.example.on.aws", "echo hi", 60), /could not check .*: 500\)$/);
+  const [exec, read, retry] = f.calls.map((c) => c.body!);
+  assert.deepEqual([f.calls.length, read, retry], [7, `{"path":"${JSON.parse(exec!).cmd.split(" ")[2]}"}`, exec]);
 });
 
 test("findImage filters by name, follows nextToken, and signs the query string it sends", async () => {
