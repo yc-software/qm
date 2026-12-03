@@ -3,8 +3,12 @@ import type { SessionOrigin } from "./session-store.ts";
 import { isWebThread } from "./session-store.ts";
 import { UNLISTED_SESSION_SURFACES } from "../../plugins/chassis/src/session-surfaces.ts";
 
+const MEETING_ID =
+  "(SELECT m.id FROM meetings m WHERE m.tenant_id = s.tenant_id AND m.session_id = s.id) AS meeting_id";
 export const LIST_COLUMNS = `s.id, s.type, s.scope_id, s.thread_ref, s.surface, s.created_at, s.title, s.channel_name,
-  s.forked_from_session_id, s.forked_from_title, s.fork_boundary_seq, s.parent_session_id, s.origin, s.side_chat, s.persona_id, s.fire_and_forget, s.meeting_id`;
+  s.forked_from_session_id, s.forked_from_title, s.fork_boundary_seq, s.parent_session_id, s.origin, s.side_chat, s.persona_id, s.fire_and_forget,
+  ${MEETING_ID}`;
+export const PARTICIPANT_SESSION_COLUMNS = `s.*, ${MEETING_ID}`;
 const UNLISTED_SURFACES = `(${[...UNLISTED_SESSION_SURFACES].map((s) => `'${s}'`).join(", ")})`;
 export const NOT_AUTOMATION_SURFACE = (s: string): string =>
   `(${s}.surface IS NULL OR ${s}.surface NOT IN ${UNLISTED_SURFACES})`;

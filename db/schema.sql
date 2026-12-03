@@ -2773,6 +2773,22 @@ CREATE TABLE public.mcp_servers (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
 
+CREATE TABLE public.meetings (
+    id uuid NOT NULL,
+    session_id text NOT NULL,
+    owner text NOT NULL,
+    app text,
+    timezone text NOT NULL,
+    started_at bigint NOT NULL,
+    last_seen_at bigint NOT NULL,
+    ended_at bigint,
+    calendar jsonb NOT NULL,
+    start_run_id text,
+    stop_run_id text,
+    notes jsonb DEFAULT '{}'::jsonb NOT NULL,
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+);
+
 CREATE TABLE public.memory_facts (
     id bigint NOT NULL,
     scope_id text NOT NULL,
@@ -3208,7 +3224,6 @@ CREATE TABLE public.sessions (
     bot_work boolean GENERATED ALWAYS AS (public.session_bot_work(spawn_meta)) STORED NOT NULL,
     ephemeral boolean DEFAULT false NOT NULL,
     fire_and_forget boolean DEFAULT false NOT NULL,
-    meeting_id uuid,
     CONSTRAINT sessions_fork_provenance_pair CHECK (((forked_from_session_id IS NULL) = (fork_boundary_seq IS NULL)))
 )
 WITH (fillfactor='70');
@@ -3726,6 +3741,12 @@ ALTER TABLE ONLY public.loops
 
 ALTER TABLE ONLY public.mcp_servers
     ADD CONSTRAINT mcp_servers_pkey PRIMARY KEY (tenant_id, id);
+
+ALTER TABLE ONLY public.meetings
+    ADD CONSTRAINT meetings_pkey PRIMARY KEY (tenant_id, id);
+
+ALTER TABLE ONLY public.meetings
+    ADD CONSTRAINT meetings_session_key UNIQUE (tenant_id, session_id);
 
 ALTER TABLE ONLY public.memory_facts
     ADD CONSTRAINT memory_facts_pkey PRIMARY KEY (tenant_id, id);
@@ -4610,6 +4631,12 @@ ALTER TABLE ONLY public.loops
 ALTER TABLE ONLY public.mcp_servers
     ADD CONSTRAINT mcp_servers_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
+ALTER TABLE ONLY public.meetings
+    ADD CONSTRAINT meetings_session_id_fkey FOREIGN KEY (tenant_id, session_id) REFERENCES public.sessions(tenant_id, id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.meetings
+    ADD CONSTRAINT meetings_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
 ALTER TABLE ONLY public.memory_facts
     ADD CONSTRAINT memory_facts_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
@@ -5025,6 +5052,8 @@ ALTER TABLE public.loops ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.mcp_servers ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.meetings ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.memory_facts ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.memory_registry ENABLE ROW LEVEL SECURITY;
@@ -5321,6 +5350,8 @@ CREATE POLICY tenant_isolation ON public.loops USING ((tenant_id = public.qm_bou
 
 CREATE POLICY tenant_isolation ON public.mcp_servers USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.meetings USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.memory_facts USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.memory_registry USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5494,4 +5525,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0013-d
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0014-pg-trgm', '1f7309074c0c2a1a618f6d18c5c647a2d87a40c89d4617534f402646f556f508');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0015-audit-log-resource-trgm', '6813bd2df2196eb260b01661bd54ff72494188a19d29fdcdfce8b573c3882e78');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0016-drop-partner-chat-account', '5ed2e71dda1705ad3086b8a3ee1b911b58def078060520a8e2b344a14f8e8c53');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0017-session-meeting-id', 'e88aad2a7ef87e7b712f6de03f6c8f9b61afc3f3aaffd2314bfac74b8149e08b');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0017-meetings', '9a01256c92df0fd1e91b42926426c0f2b44065738c3000977b31a0acf9d0efb9');

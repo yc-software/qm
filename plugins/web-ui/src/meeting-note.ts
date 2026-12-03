@@ -44,8 +44,8 @@ interface Note {
   writing: boolean;
 }
 
-const POLL_MS = 3_000;
-const SAVE_MS = 800;
+const NOTE_REFRESH_MS = 3_000;
+const SAVE_NOTES_AFTER_TYPING_PAUSE_MS = 800;
 
 let enabled = false;
 let flag: Promise<boolean> | null = null;
@@ -270,12 +270,11 @@ export function mountMeetingNote(
   let saveTimer: number | undefined;
   let saveError: string | null = null;
   let connectError: string | null = null;
-  const session = `session=${encodeURIComponent(sessionId)}`;
   const save = async () => {
     window.clearTimeout(saveTimer);
     if (notes === null) return;
     try {
-      await api(`/api/meetings/${encodeURIComponent(id)}/notes?${session}`, {
+      await api(`/api/meetings/${encodeURIComponent(id)}/notes`, {
         method: "PUT",
         body: JSON.stringify({ notes }),
       });
@@ -288,7 +287,7 @@ export function mountMeetingNote(
   const onNotes = (e: Event) => {
     notes = (e.target as HTMLTextAreaElement).value;
     window.clearTimeout(saveTimer);
-    saveTimer = window.setTimeout(() => void save(), SAVE_MS);
+    saveTimer = window.setTimeout(() => void save(), SAVE_NOTES_AFTER_TYPING_PAUSE_MS);
   };
   const ours = () => recorder.recording && sessionOf(recorder.path ?? "") === sessionId;
   const view = (): TemplateResult => {
@@ -394,14 +393,15 @@ export function mountMeetingNote(
     if (!host.isConnected) return;
     try {
       const after = note?.transcript.at(-1)?.seq ?? -1;
-      const next = await api<Note>(`/api/meetings/${encodeURIComponent(id)}?${session}&after=${after}`);
+      const next = await api<Note>(`/api/meetings/${encodeURIComponent(id)}?after=${after}`);
       note = { ...next, transcript: [...(note?.transcript ?? []), ...next.transcript] };
       failed = null;
     } catch (error) {
       failed = problem(error);
     }
     draw();
-    if (!note || note.endedAt === null || note.writing) pollTimer = window.setTimeout(() => void load(), POLL_MS);
+    if (!note || note.endedAt === null || note.writing)
+      pollTimer = window.setTimeout(() => void load(), NOTE_REFRESH_MS);
   };
   listeners.add(redraw);
   draw();

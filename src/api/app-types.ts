@@ -462,7 +462,7 @@ export interface App {
   ): Promise<{ resumed: true; goal: GoalView } | { resumed: false; reason: "no_open_goal" | "busy" } | null>;
   spawnSession(
     principalId: string,
-    opts: { scopeId: ScopeId; title?: string; meeting?: { threadRef: string; id: string } },
+    opts: { scopeId: ScopeId; title?: string; threadRef?: string },
   ): Promise<{ session: Session } | null>;
   deleteSession(
     tenant: Tenant,

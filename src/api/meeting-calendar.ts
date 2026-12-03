@@ -1,9 +1,8 @@
 const EVENTS_URL = "https://www.googleapis.com/calendar/v3/calendars/primary/events";
-const SOON_MS = 15 * 60_000;
-const TIMEOUT_MS = 5_000;
-const DESCRIPTION_CHARS = 2_000;
+const UPCOMING_WITHIN_MS = 15 * 60_000;
+const CALENDAR_REQUEST_TIMEOUT_MS = 5_000;
 const NOT_MEETINGS = new Set(["workingLocation", "outOfOffice", "focusTime"]);
-const PROMPT_LATE_MS = 5 * 60_000;
+const JOINABLE_AFTER_START_MS = 5 * 60_000;
 const VIDEO_LINK =
   /\b(zoom\.us|meet\.google\.com|teams\.microsoft\.com|teams\.live\.com|webex\.com|whereby\.com|around\.co)\//i;
 
@@ -54,7 +53,7 @@ function meetingEvent(item: GoogleEvent): MeetingEvent | null {
   if (item.status === "cancelled" || NOT_MEETINGS.has(item.eventType ?? "") || !start || !end) return null;
   const people = (item.attendees ?? []).filter((a) => a.email && !a.resource);
   if (people.some((a) => a.self && a.responseStatus === "declined")) return null;
-  const description = item.description?.trim().slice(0, DESCRIPTION_CHARS);
+  const description = item.description?.trim();
   const video = Boolean(
     item.hangoutLink || item.conferenceData || VIDEO_LINK.test(`${item.location ?? ""} ${item.description ?? ""}`),
   );
@@ -78,7 +77,13 @@ const withOthers = (e: MeetingEvent) => e.attendees.some((a) => !a.self);
 
 export function upcomingMeeting(events: readonly MeetingEvent[], at: number): UpcomingMeeting | null {
   const [next] = events
-    .filter((e) => e.id && (withOthers(e) || e.video) && e.start > at - PROMPT_LATE_MS && e.start <= at + SOON_MS)
+    .filter(
+      (e) =>
+        e.id &&
+        (withOthers(e) || e.video) &&
+        e.start > at - JOINABLE_AFTER_START_MS &&
+        e.start <= at + UPCOMING_WITHIN_MS,
+    )
     .sort((a, b) => a.start - b.start);
   return next ? { id: next.id!, title: next.title, start: next.start } : null;
 }
@@ -98,21 +103,20 @@ export async function calendarLookup(
   url.search = new URLSearchParams({
     singleEvents: "true",
     orderBy: "startTime",
-    timeMin: new Date(at - PROMPT_LATE_MS).toISOString(),
-    timeMax: new Date(at + SOON_MS).toISOString(),
-    maxResults: "50",
+    timeMin: new Date(at - JOINABLE_AFTER_START_MS).toISOString(),
+    timeMax: new Date(at + UPCOMING_WITHIN_MS).toISOString(),
   }).toString();
   const res = await fetchImpl(url, {
     headers: { authorization: `Bearer ${token}`, accept: "application/json" },
-    signal: AbortSignal.timeout(TIMEOUT_MS),
+    signal: AbortSignal.timeout(CALENDAR_REQUEST_TIMEOUT_MS),
   });
   if (res.status === 401 || res.status === 403) return { match: { calendar: "not_connected" }, next: null };
-  if (!res.ok) throw new Error(`Google Calendar answered ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  if (!res.ok) throw new Error(`Google Calendar answered ${res.status}: ${await res.text()}`);
   const { items = [] } = (await res.json()) as { items?: GoogleEvent[] };
   const events = items.map(meetingEvent).filter((e): e is MeetingEvent => e !== null);
   const rank = (e: MeetingEvent) => (withOthers(e) ? 0 : 2) + (e.start <= at ? 0 : 1);
   const [event] = events
-    .filter((e) => e.end > at && e.start <= at + SOON_MS)
+    .filter((e) => e.end > at && e.start <= at + UPCOMING_WITHIN_MS)
     .sort((a, b) => rank(a) - rank(b) || Math.abs(a.start - at) - Math.abs(b.start - at));
   return { match: event ? { calendar: "found", event } : { calendar: "none" }, next: upcomingMeeting(events, at) };
 }

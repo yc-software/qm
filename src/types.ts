@@ -446,6 +446,7 @@ export interface TurnRequest {
   ephemeral?: boolean;
   fireAndForget?: boolean;
   skipMemory?: boolean;
+  replyOptional?: boolean;
   memoryNotebookOnly?: boolean;
   surfaceTools?: boolean;
   addressed?: boolean;

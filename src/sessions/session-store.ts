@@ -3,6 +3,7 @@ import type { TenantLookup } from "../tenants/lookup.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { ScopeId, Session, SessionType, SpawnMeta } from "../types.ts";
 import type { GoalRecord } from "../agent/goal.ts";
+import type { Meeting, NewMeeting } from "./session-meetings.ts";
 import { isUserItem, ROOM_SOURCES_FIELD, type Item, type NewItem } from "./items.ts";
 
 export const LLM_CAPTURE_RETENTION_MS = 30 * 24 * 60 * 60_000;
@@ -400,12 +401,18 @@ interface SessionFacts {
   surfaceBinding?: Session["surfaceBinding"];
   context?: SpawnMeta;
   ephemeral?: true;
-  meetingId?: string;
   fireAndForget?: true;
 }
 
 export interface SessionStore {
   tenantLookup: TenantLookup;
+  openMeeting(tenant: Tenant, meeting: NewMeeting): Promise<Meeting>;
+  getMeeting(tenant: Tenant, id: string): Promise<Meeting | null>;
+  meetingOfThread(tenant: Tenant, threadRef: string): Promise<Meeting | null>;
+  meetingRan(tenant: Tenant, id: string, step: "start" | "stop", runId: string): Promise<void>;
+  meetingSeen(tenant: Tenant, id: string, at: number): Promise<boolean>;
+  endMeeting(tenant: Tenant, id: string, endedAt: number): Promise<number>;
+  saveMeetingNotes(tenant: Tenant, id: string, person: string, notes: string): Promise<void>;
   getOrCreateByThread(
     threadRef: string,
     type: SessionType,

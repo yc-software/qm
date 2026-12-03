@@ -7,6 +7,7 @@ import { calendarEventAt, upcomingMeeting } from "../src/api/meeting-calendar.ts
 import { recorderState } from "../src/api/routes/meetings.ts";
 import { createServer } from "../src/api/server.ts";
 import type { NewItem } from "../src/sessions/items.ts";
+import type { Meeting, NewMeeting } from "../src/sessions/session-meetings.ts";
 import { personalScope, type TurnRequest } from "../src/types.ts";
 import { testCore } from "./support/build-app.ts";
 import { browserImpersonationCookie, browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
@@ -20,7 +21,8 @@ const runs = new Map<
   string,
   { id: string; status: string; createdAt: number; result: { reply?: string; status?: string }; request: TurnRequest }
 >();
-const pins: { id: string; text: string; addedBy: string }[] = [];
+const meetings = new Map<string, Meeting>();
+const meeting = () => meetings.get(id)!;
 const updates: [string, string, unknown][] = [];
 const titles: (string | undefined)[] = [];
 const participants: [string, string][] = [];
@@ -59,8 +61,8 @@ const app = {
       "bot@example.com": { principalId: "bot", displayName: "Bot", isBot: true },
       "alice@example.com": { principalId: "alice", displayName: "Alice" },
     })[email] ?? null,
-  spawnSession: async (_user: string, opts: { meeting?: { threadRef: string; id: string }; title?: string }) => {
-    assert.deepEqual(opts.meeting, { threadRef: thread, id });
+  spawnSession: async (_user: string, opts: { threadRef?: string; title?: string }) => {
+    assert.equal(opts.threadRef, thread);
     titles.push(opts.title);
     return { session: { id: "meeting-session", title: opts.title } };
   },
@@ -77,7 +79,7 @@ const app = {
       result: { reply: "Weekly sync with Dana Kowalczyk" },
       request: req,
     });
-    return { status: "queued", runId: "run" };
+    return { status: "queued", runId: req.idempotencyKey };
   },
 } as unknown as App;
 
@@ -94,11 +96,30 @@ const deps = {
       host === "www.googleapis.com" && owner === "alice" && kind === "personal" ? googleToken : null,
   },
   sessions: {
-    getByThread: async (ref: string) => (ref === thread ? { id: "meeting-session", meetingId: id } : null),
+    getMeeting: async (_tenant: unknown, meetingId: string) => meetings.get(meetingId) ?? null,
+    meetingOfThread: async (_tenant: unknown, ref: string) =>
+      [...meetings.values()].find((m) => m.threadRef === ref) ?? null,
+    openMeeting: async (_tenant: unknown, opened: NewMeeting) => {
+      if (!meetings.has(opened.id)) meetings.set(opened.id, { ...opened, threadRef: thread, notes: {} });
+      return meetings.get(opened.id)!;
+    },
+    meetingRan: async (_tenant: unknown, meetingId: string, step: "start" | "stop", runId: string) => {
+      meetings.get(meetingId)![step === "start" ? "startRunId" : "stopRunId"] ??= runId;
+    },
+    meetingSeen: async (_tenant: unknown, meetingId: string, at: number) => {
+      const seen = meetings.get(meetingId)!;
+      if (seen.endedAt !== undefined) return false;
+      seen.lastSeenAt = Math.max(seen.lastSeenAt, at);
+      return true;
+    },
+    endMeeting: async (_tenant: unknown, meetingId: string, at: number) => (meetings.get(meetingId)!.endedAt ??= at),
+    saveMeetingNotes: async (_tenant: unknown, meetingId: string, person: string, notes: string) => {
+      const saved = meetings.get(meetingId)!.notes;
+      if (notes) saved[person] = notes;
+      else delete saved[person];
+    },
     getForParticipant: async (sessionId: string, who: string) =>
-      sessionId === "meeting-session" && participants.some(([, p]) => p === who)
-        ? { id: sessionId, meetingId: id, threadRef: thread }
-        : null,
+      sessionId === "meeting-session" && participants.some(([, p]) => p === who) ? { id: sessionId } : null,
     addParticipant: async (sessionId: string, who: string) => void participants.push([sessionId, who]),
     getItems: async (_session: string, opts?: { sinceSeq?: number }) =>
       appended.map((item, seq) => ({ ...item, seq, createdAt: 0 })).slice(opts?.sinceSeq ?? 0),
@@ -107,16 +128,9 @@ const deps = {
       appended.push(item);
       return true;
     },
-    listPins: async () => [...pins],
-    removePin: async (_session: string, pinId: string) =>
-      pins.splice(
-        pins.findIndex((pin) => pin.id === pinId),
-        1,
-      ),
-    addPin: async (_session: string, pin: { text: string; addedBy: string }) => pins.push({ ...pin, id: pin.text }),
   },
   runs: {
-    getByDedupKey: async (key: string) => runs.get(key) ?? null,
+    get: async (key: string) => runs.get(key) ?? null,
     waitFor: async (key: string) => runs.get(key),
     inFlightForThread: async () => (pending ? [{ status: "pending" }] : []),
     list: async (opts: { surface?: string }) =>
@@ -174,7 +188,6 @@ test("a meeting opens with a brief, stores speech once as overheard lines, check
     turns[0]!.conversationHeader!,
     /never on the recording person's private email, Slack, files or memory\.$/,
   );
-  runs.get(`${thread}:start`)!.createdAt = Date.now() - 150_000;
   pending = true;
   const speech = (at: number) =>
     post(`/api/meetings/${id}/speech?speaker=others&at=${at}`, "audio", { "content-type": "audio/webm" });
@@ -206,6 +219,11 @@ test("a meeting opens with a brief, stores speech once as overheard lines, check
     [turns[1]!.surface, turns[1]!.origin, turns[1]!.deliveryTarget, turns[1]!.skipMemory],
     ["meeting", { kind: "automation" }, undefined, true],
   );
+  assert.deepEqual(
+    [turns[1]!.text, turns[1]!.replyOptional, turns[0]!.replyOptional],
+    ["Meeting check-in.", true, true],
+  );
+  assert.match(turns[1]!.conversationHeader!, /arrives|periodically sends a turn that says only "Meeting check-in\."/);
   assert.equal(turns[1]!.conversationHeader, turns[0]!.conversationHeader);
   const stop = await post(`/api/meetings/${id}/stop`, { endedAt: Date.UTC(2026, 10, 23, 18, 47) });
   assert.equal(stop.status, 202);
@@ -256,18 +274,9 @@ test("the meeting note carries the brief, lines heard, flags and the person's no
       body: JSON.stringify({ notes }),
     });
   assert.equal((await put(7)).status, 400);
-  pins.push({ id: "qm", text: "Pinned by QM", addedBy: "alice" });
   await put("Ask about churn");
   await put(" Ask about churn and hiring ");
-  assert.deepEqual(
-    pins
-      .filter((pin) => !["meeting-calendar", "meeting-alive"].includes(pin.addedBy))
-      .map((pin) => [pin.text, pin.addedBy]),
-    [
-      ["Pinned by QM", "alice"],
-      ["Ask about churn and hiring", "meeting-notes:alice"],
-    ],
-  );
+  assert.deepEqual(meeting().notes, { alice: "Ask about churn and hiring" });
   const checkIn = (slot: number, status: string, reply: string) =>
     runs.set(`${thread}:check-in:${slot}`, {
       id: String(slot),
@@ -328,22 +337,19 @@ test("a brief QM found nothing for stays hidden instead of explaining", async ()
 test("an attendee shared into the meeting reads the whole note and keeps their own notes, but cannot run it", async () => {
   flagged.add(`meeting_recorder:${personalScope("dana")}`);
   const dana = { cookie: browserSessionCookie("dana"), origin: browserSessionDeps.portalUrl };
-  const read = (query = "") => fetch(`${base}/api/meetings/${id}${query}`, { headers: dana });
-  assert.equal((await read()).status, 404);
-  assert.equal((await read("?session=someone-else")).status, 404);
-  const note = (await (await read("?session=meeting-session")).json()) as Record<string, unknown>;
+  const bob = { cookie: browserSessionCookie("bob"), origin: browserSessionDeps.portalUrl };
+  flagged.add(`meeting_recorder:${personalScope("bob")}`);
+  assert.equal((await fetch(`${base}/api/meetings/${id}`, { headers: bob })).status, 404);
+  const note = (await (await fetch(`${base}/api/meetings/${id}`, { headers: dana })).json()) as Record<string, unknown>;
   assert.deepEqual([note.calendar, (note.event as { title: string }).title, note.notes], [null, "Weekly sync", ""]);
-  const put = await fetch(`${base}/api/meetings/${id}/notes?session=meeting-session`, {
+  const put = await fetch(`${base}/api/meetings/${id}/notes`, {
     method: "PUT",
     headers: { ...dana, "content-type": "application/json" },
     body: JSON.stringify({ notes: "Dana's own" }),
   });
   assert.equal(put.status, 200);
-  assert.deepEqual(
-    pins.filter((pin) => pin.addedBy.startsWith("meeting-notes:")).map((pin) => pin.addedBy),
-    ["meeting-notes:alice", "meeting-notes:dana"],
-  );
-  const stop = await fetch(`${base}/api/meetings/${id}/stop?session=meeting-session`, {
+  assert.deepEqual(Object.keys(meeting().notes), ["alice", "dana"]);
+  const stop = await fetch(`${base}/api/meetings/${id}/stop`, {
     method: "POST",
     headers: { ...dana, "content-type": "application/json" },
     body: JSON.stringify({ endedAt: 1 }),
@@ -379,10 +385,7 @@ test("the Mac app can name the calendar event under way when it detects a meetin
 
 test("without a calendar connection the start turn ends silently and the note offers the connection", async () => {
   googleToken = null;
-  pins.splice(
-    pins.findIndex((pin) => pin.addedBy === "meeting-calendar"),
-    1,
-  );
+  meetings.delete(id);
   runs.delete(`${thread}:start`);
   await post("/api/meetings", { id, startedAt: Date.UTC(2026, 10, 23, 18, 2), timezone: "America/Los_Angeles" });
   assert.equal(titles.at(-1), "Meeting · Nov 23, 10:02 AM");
@@ -470,40 +473,29 @@ test("Google events carry their id and whether they have a video link", async ()
 });
 
 test("a meeting reads as recording only while a recorder has checked in recently", () => {
-  const start = 1_000_000;
-  assert.deepEqual(recorderState(start, null, undefined, start + 60_000), {
-    live: true,
-    lastSeenAt: start,
-    abandoned: false,
-  });
-  assert.deepEqual(recorderState(start, null, undefined, start + 120_000), {
-    live: false,
-    lastSeenAt: start,
-    abandoned: false,
-  });
-  assert.equal(recorderState(start, null, start + 600_000, start + 650_000).live, true);
-  assert.equal(recorderState(start, start + 10, start + 5, start + 30_000).live, false);
-  assert.equal(recorderState(start, null, start + 60_000, start + 660_000).abandoned, true);
-  assert.equal(recorderState(start, start + 60_000, start + 60_000, start + 6_000_000).abandoned, false);
+  const seen = 1_000_000;
+  assert.deepEqual(recorderState({ lastSeenAt: seen }, seen + 60_000), { live: true, abandoned: false });
+  assert.deepEqual(recorderState({ lastSeenAt: seen }, seen + 120_000), { live: false, abandoned: false });
+  assert.equal(recorderState({ lastSeenAt: seen, endedAt: seen + 10 }, seen + 30_000).live, false);
+  assert.equal(recorderState({ lastSeenAt: seen }, seen + 600_000).abandoned, true);
+  assert.equal(recorderState({ lastSeenAt: seen, endedAt: seen }, seen + 6_000_000).abandoned, false);
 });
 
 test("the note stops saying Recording when the Mac stops checking in, and closes out a meeting abandoned for ten minutes", async () => {
-  const started = runs.get(`${thread}:start`)!;
   runs.delete(`${thread}:stop`);
-  const keep = pins.filter((pin) => pin.addedBy !== "meeting-alive");
-  pins.splice(0, pins.length, ...keep);
+  delete meeting().endedAt;
+  delete meeting().stopRunId;
   const read = async () =>
     (await (await fetch(`${base}/api/meetings/${id}`, { headers })).json()) as Record<string, unknown>;
-  started.createdAt = Date.now() - 60_000;
+  meeting().lastSeenAt = Date.now() - 60_000;
   assert.deepEqual(await read().then((n) => [n.live, n.endedAt]), [true, null]);
-  started.createdAt = Date.now() - 5 * 60_000;
-  assert.deepEqual(await read().then((n) => [n.live, n.endedAt, n.lastSeenAt]), [false, null, started.createdAt]);
+  const quiet = Date.now() - 5 * 60_000;
+  meeting().lastSeenAt = quiet;
+  assert.deepEqual(await read().then((n) => [n.live, n.endedAt, n.lastSeenAt]), [false, null, quiet]);
   assert.equal((await post(`/api/meetings/${id}/alive`, {})).status, 200);
   assert.equal((await read()).live, true);
-  started.createdAt = Date.now() - 30 * 60_000;
   const beat = Date.now() - 11 * 60_000;
-  for (const pin of pins)
-    if (pin.addedBy === "meeting-alive") Object.assign(pin, { id: String(beat), text: String(beat) });
+  meeting().lastSeenAt = beat;
   const before = turns.length;
   const closed = await read();
   assert.equal(turns.length, before + 1);

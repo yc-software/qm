@@ -472,6 +472,7 @@ export function createTurnMethods(
         ...(req.ephemeral ? { ephemeral: true } : {}),
         ...(req.fireAndForget ? { fireAndForget: true } : {}),
         ...(req.skipMemory ? { skipMemory: true } : {}),
+        ...(req.replyOptional ? { replyOptional: true } : {}),
         ...(req.memoryNotebookOnly ? { memoryNotebookOnly: true } : {}),
         ...(req.cronScript && origin.kind === "automation" ? { cronScript: req.cronScript } : {}),
         ...(req.cronScriptTrial && origin.kind === "automation" ? { cronScriptTrial: true } : {}),

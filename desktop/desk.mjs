@@ -115,11 +115,11 @@ function request(cmd, owner, deadline = Date.now() + 45_000) {
 export function watchMicrophone(onApps, onFailure) {
   const proc = spawn(binary, ["microphone"], { stdio: ["ignore", "pipe", "pipe"] });
   let stopped = false;
-  let stderr = "";
-  proc.stderr.on("data", (chunk) => (stderr += chunk));
+  let lastStderr = "";
+  proc.stderr.on("data", (chunk) => (lastStderr = String(chunk)));
   proc.on("error", (error) => onFailure(error.message));
   proc.on("exit", (code, signal) => {
-    if (!stopped) onFailure(stderr.trim() || `desk microphone exited with ${code ?? signal}`);
+    if (!stopped) onFailure(lastStderr.trim() || `desk microphone exited with ${code ?? signal}`);
   });
   createInterface({ input: proc.stdout }).on("line", (line) => {
     try {
@@ -137,17 +137,17 @@ export function watchMicrophone(onApps, onFailure) {
 export function startWhisper(models) {
   const proc = spawn(binary, ["whisper", ...models], { stdio: ["pipe", "pipe", "pipe"] });
   const waiting = [];
-  let stderr = "";
+  let lastStderr = "";
   let failure;
   const end = (problem) => {
     failure ??= problem;
     for (const reply of waiting.splice(0)) reply.reject(new Error(failure));
   };
-  proc.stderr.on("data", (chunk) => (stderr = (stderr + chunk).slice(-2000)));
+  proc.stderr.on("data", (chunk) => (lastStderr = String(chunk)));
   proc.stdin.on("error", (error) => console.error("desk whisper input failed", error));
   proc.on("error", (error) => end(error.message));
   proc.on("exit", (code, signal) =>
-    end(`desk whisper exited with ${code ?? signal}${stderr.trim() ? `: ${stderr.trim()}` : ""}`),
+    end(`desk whisper exited with ${code ?? signal}${lastStderr.trim() ? `: ${lastStderr.trim()}` : ""}`),
   );
   createInterface({ input: proc.stdout }).on("line", (line) => {
     const reply = waiting.shift();

@@ -78,13 +78,18 @@
     opacity: 0.3;
   }
 }
+.meeting-host {
+  container: meeting-note / inline-size;
+}
 .meeting-note {
+  --meeting-text: max(min(12px, var(--chat-font-size)), calc(var(--chat-font-size) * var(--text-scale)));
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(260px, 340px);
   height: 100%;
   min-height: 0;
   overflow: hidden;
   background: var(--background);
+  font-size: var(--meeting-text);
 }
 .meeting-body {
   min-width: 0;
@@ -93,7 +98,7 @@
 }
 .meeting-body h1 {
   margin: 0 0 4px;
-  font-size: var(--font-26);
+  font-size: calc(var(--meeting-text) * 26 / 15);
 }
 .meeting-meta {
   display: flex;
@@ -102,7 +107,7 @@
   gap: 10px;
   margin-bottom: 22px;
   color: var(--muted-foreground);
-  font-size: var(--font-13);
+  font-size: calc(var(--meeting-text) * 13 / 15);
 }
 .meeting-rec {
   display: inline-flex;
@@ -114,7 +119,7 @@
 .meeting-people {
   margin: 0 0 6px;
   color: var(--muted-foreground);
-  font-size: var(--font-13);
+  font-size: calc(var(--meeting-text) * 13 / 15);
 }
 .meeting-people .member {
   color: var(--foreground);
@@ -125,7 +130,7 @@
   gap: 8px;
   margin: -12px 0 22px;
   color: var(--muted-foreground);
-  font-size: var(--font-13);
+  font-size: calc(var(--meeting-text) * 13 / 15);
 }
 .meeting-connect button {
   padding: 0;
@@ -146,14 +151,14 @@
   padding: 12px 14px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  font-size: var(--font-14);
+  font-size: calc(var(--meeting-text) * 14 / 15);
 }
 .meeting-brief b,
 .meeting-qm {
   display: block;
   margin-bottom: 4px;
   color: var(--muted-foreground);
-  font-size: var(--font-12);
+  font-size: calc(var(--meeting-text) * 12 / 15);
   font-weight: 600;
   letter-spacing: 0.05em;
   text-transform: uppercase;
@@ -173,7 +178,6 @@
   background: transparent;
   color: var(--foreground);
   font: inherit;
-  font-size: var(--font-15);
   field-sizing: content;
 }
 .meeting-writeup {
@@ -183,7 +187,7 @@
 }
 .meeting-empty {
   color: var(--muted-foreground);
-  font-size: var(--font-13);
+  font-size: calc(var(--meeting-text) * 13 / 15);
 }
 .meeting-transcript {
   display: flex;
@@ -194,14 +198,14 @@
 .meeting-transcript header {
   padding: 14px 16px;
   border-bottom: 1px solid var(--border);
-  font-size: var(--font-13);
+  font-size: calc(var(--meeting-text) * 13 / 15);
   font-weight: 600;
 }
 .meeting-lines {
   flex: 1;
   padding: 12px 16px;
   overflow: auto;
-  font-size: var(--font-13-5);
+  font-size: calc(var(--meeting-text) * 13.5 / 15);
 }
 .meeting-line {
   margin: 0 0 10px;
@@ -209,7 +213,7 @@
 .meeting-who {
   display: block;
   color: var(--muted-foreground);
-  font-size: var(--font-12);
+  font-size: calc(var(--meeting-text) * 12 / 15);
   font-weight: 700;
   text-transform: uppercase;
 }
@@ -222,12 +226,12 @@
   border: 1px solid color-mix(in srgb, var(--warning) 45%, transparent);
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--warning) 12%, transparent);
-  font-size: var(--font-12-5);
+  font-size: calc(var(--meeting-text) * 12.5 / 15);
 }
 .meeting-flag .meeting-qm {
   color: var(--warning);
 }
-@media (max-width: 760px) {
+@container meeting-note (max-width: 760px) {
   .meeting-note {
     grid-template-columns: 1fr;
     grid-template-rows: auto minmax(240px, 40vh);
