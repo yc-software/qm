@@ -20,7 +20,7 @@ after(close);
 
 test("a pause in typing nominates a bot, clicking it declines for that message, and declining offers the off switch", async () => {
   const { createBotRoute } = await vite.ssrLoadModule("/src/bot-route.ts");
-  const { personasState } = await vite.ssrLoadModule("/src/personas.ts");
+  const { personasState } = await vite.ssrLoadModule("/src/shell-state.ts");
   const { botRouting } = await vite.ssrLoadModule("/src/core-bridge.ts");
   const { html, render } = await vite.ssrLoadModule("lit");
   personasState.list = [{ id: "p1", name: "Atlas", description: "Books travel", icon: { kind: "emoji", value: "🧭" } }];

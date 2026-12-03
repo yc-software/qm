@@ -67,7 +67,7 @@ import {
 import { modelSupportsFastMode } from "./pi-models";
 import type { ComposerSurface, ConvCtx, SteeringRun } from "./conv-types";
 import { bumpSessionActivity, dropPendingSession, renderList } from "./sessions";
-import { appState, can, freshThreadRef } from "./shell-state";
+import { appState, can, freshThreadRef, personasState } from "./shell-state";
 import { closeSessionSurfaces } from "./split";
 import { base64ToBytes, base64ToText, bytesToBase64, insertIntoDraft, pasteChipLabel } from "./paste-text";
 import { dataUrl, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
@@ -91,7 +91,6 @@ import {
 import { createModelPicker } from "./model-picker";
 import { nextPromptSuggestion } from "./next-prompt";
 import { createBotRoute } from "./bot-route";
-import { personasState } from "./personas";
 import { sendToNewChat } from "./bot-chat";
 
 export type ComposerMenu = "effort" | "model" | "settings" | "loadout";
