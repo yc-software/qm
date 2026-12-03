@@ -847,7 +847,7 @@ button.bot-head-description:focus-visible svg {
   grid-template-columns: 18px minmax(0, 1fr) auto;
   align-items: center;
   gap: 10px;
-  margin: 0 0 0 -8px;
+  margin: 0 -8px;
   padding: 6px 8px;
   border: 0;
   border-radius: 8px;
@@ -1046,6 +1046,10 @@ button.bot-head-description:focus-visible svg {
 .project-icon-picker-header {
   padding: 10px 12px;
   border-bottom: 1px solid var(--border);
+}
+.project-icon-picker-header .bot-color-swatches {
+  flex: 1;
+  justify-content: space-between;
 }
 .bot-color-auto {
   padding: 4px 10px;
