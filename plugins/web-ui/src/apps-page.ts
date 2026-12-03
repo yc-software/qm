@@ -5,6 +5,7 @@ import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
 import { AppWindow, Archive, Check, Copy, ExternalLink, Plus, RotateCcw, Trash2, X } from "lucide";
 import { isPinned, onPinsChange, pinButton, pinnedAppsEnabled, pinsState, refreshPins, startAppDrag } from "./app-pins";
+import { watchAppThumbs } from "./app-thumb";
 import { api, withBase } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
 import { copyText, relTime } from "./ui";
@@ -152,36 +153,12 @@ function appTabs(): TemplateResult {
   `;
 }
 
-let thumbFrames: IntersectionObserver | undefined;
-
-function showThumbFrames(entries: IntersectionObserverEntry[]): void {
-  for (const { isIntersecting, target } of entries) {
-    if (!isIntersecting) continue;
-    thumbFrames?.unobserve(target);
-    const src = target.getAttribute("src")!;
-    render(html`<iframe sandbox="" scrolling="no" tabindex="-1" src=${src}></iframe>`, target as HTMLElement);
-  }
-}
-
-class AppThumb extends HTMLElement {
-  connectedCallback(): void {
-    if (!this.firstElementChild) thumbFrames?.observe(this);
-  }
-
-  disconnectedCallback(): void {
-    thumbFrames?.unobserve(this);
-  }
-}
-
-if (!customElements.get("qm-app-thumb")) customElements.define("qm-app-thumb", AppThumb);
-
 function appThumb(d: AppView): TemplateResult {
   const src = d.thumbnailAt && withBase(`/api/apps/${encodeURIComponent(d.id)}/thumbnail?at=${d.thumbnailAt}`);
-  return src
-    ? html`${keyed(src, html`<qm-app-thumb class="app-card-screen" aria-hidden="true" src=${src}></qm-app-thumb>`)}`
-    : html`<span class="app-card-screen" aria-hidden="true">
-        <span class="app-card-fallback">${icon(AppWindow, 20)}</span>
-      </span>`;
+  return html`<span class="app-card-screen" aria-hidden="true">
+    ${src ? keyed(src, html`<qm-app-thumb src=${src}></qm-app-thumb>`) : nothing}
+    <span class="app-card-fallback">${icon(AppWindow, 20)}</span>
+  </span>`;
 }
 
 function appCard(d: AppView, shown: boolean): TemplateResult {
@@ -295,8 +272,7 @@ function drawAppsPage(): void {
     appsPageHost = document.createElement("div");
     appsPageHost.className = "pane apps-page";
     appState.mainEl.replaceChildren(appsPageHost);
-    thumbFrames?.disconnect();
-    thumbFrames = new IntersectionObserver(showThumbFrames, { root: appsPageHost, rootMargin: "100% 0px" });
+    watchAppThumbs(appsPageHost);
   }
   const viewer = appState.me;
   const pinned = pinsState.pins.flatMap((pin) => (pin.appId ? [pin.appId] : []));
