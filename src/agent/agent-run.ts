@@ -129,6 +129,7 @@ import {
 import {
   EMPTY_ENDING_MIN_BUDGET_MS,
   emptyEndingNote,
+  createTurnClock,
   raceTurnWallClock,
   wallClockTurnFailure,
   type TurnWallClockOutcome,
@@ -735,6 +736,7 @@ export function createAgent(opts?: AgentOptions): Agent {
           promptStart,
           turnWallClockMs,
         });
+        entry.ref.turnClock = createTurnClock({ startedAt: promptStart, timeLeftMs: floorCap.timeLeftMs });
         const raceCapMs = floorCap.raceCapMs;
         const roomToReprompt = () => turnWallClockMs <= 0 || raceCapMs() >= EMPTY_ENDING_MIN_BUDGET_MS;
         const reprompt = (note: string) =>

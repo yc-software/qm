@@ -83,3 +83,40 @@ export function wallClockTurnFailure(
   if (wallClock === "ok" || userAborted) return false;
   return !cancelAborted || wallClock === "abandoned";
 }
+
+export interface TurnClock {
+  note(): string | undefined;
+  capSeconds(requested: number): number;
+}
+
+function minutesText(ms: number): string {
+  return ms < 60_000 ? "under 1 min" : `${Math.floor(ms / 60_000)} min`;
+}
+
+export function createTurnClock(opts: {
+  startedAt: number;
+  timeLeftMs: () => number | undefined;
+  now?: () => number;
+}): TurnClock {
+  const now = opts.now ?? Date.now;
+  const render = (): string => {
+    const elapsed = `${minutesText(now() - opts.startedAt)} elapsed`;
+    const left = opts.timeLeftMs();
+    return left === undefined
+      ? `[clock] ${elapsed} this turn`
+      : `[clock] ${elapsed} this turn, ${minutesText(left)} left before it is stopped`;
+  };
+  let last = opts.timeLeftMs() === undefined ? render() : undefined;
+  return {
+    note() {
+      const next = render();
+      if (next === last) return undefined;
+      last = next;
+      return next;
+    },
+    capSeconds(requested) {
+      const left = opts.timeLeftMs();
+      return left === undefined ? requested : Math.min(requested, Math.max(1, Math.floor(left / 1000)));
+    },
+  };
+}
