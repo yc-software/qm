@@ -275,7 +275,8 @@ struct NativeCronDetail: View {
                   !cron.enabled && cron.sharedOrigin != nil
                   ? cron.reviewRevision.map { ["reviewedRevision": $0] }
                   : nil
-                _ = await model.mutate(cron, action: cron.enabled ? "disable" : "enable", patch: body)
+                _ = await model.mutate(
+                  cron, action: cron.enabled ? "disable" : "enable", patch: body)
               }
             }
             .disabled(
