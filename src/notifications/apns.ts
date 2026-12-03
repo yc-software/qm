@@ -15,6 +15,11 @@ export interface ApnsDeviceRecord {
   updatedAt: number;
 }
 
+export interface WebActivityRecord {
+  principalId: string;
+  at: number;
+}
+
 export interface ApnsKey {
   keyId: string;
   teamId: string;
@@ -26,10 +31,12 @@ export type ApnsSender = Pick<ApnsClient, "send">;
 export interface ApnsPush {
   register(principalId: string, device: Pick<ApnsDeviceRecord, "token" | "topic" | "environment">): Promise<void>;
   unregister(principalId: string, token: string): Promise<void>;
+  markWebActive(principalId: string): Promise<void>;
   send(notices: readonly AddressedReplyNotice[]): Promise<void>;
 }
 
 const APNS_PAYLOAD_LIMIT_BYTES = 4096;
+export const WEB_ACTIVE_QUIET_MS = 2 * 60_000;
 const DEAD_TOKEN_REASONS = new Set<string>([Errors.badDeviceToken, Errors.deviceTokenNotForTopic, Errors.unregistered]);
 
 const personKey = (principalId: string): string => foldPrincipalId(canonicalPerson(principalId));
@@ -51,9 +58,12 @@ function apnsNotification(device: ApnsDeviceRecord, threadRef: string, notice: R
 
 export function createApnsPush(deps: {
   devices: DurableMap<ApnsDeviceRecord>;
+  activity: DurableMap<WebActivityRecord>;
   key: ApnsKey;
   senders?: Record<ApnsEnvironment, ApnsSender>;
+  now?: () => number;
 }): ApnsPush {
+  const now = deps.now ?? Date.now;
   const client = (environment: ApnsEnvironment) =>
     new ApnsClient({
       team: deps.key.teamId,
@@ -87,12 +97,15 @@ export function createApnsPush(deps: {
         token,
         topic,
         environment,
-        updatedAt: Date.now(),
+        updatedAt: now(),
       });
     },
     async unregister(principalId, token) {
       const owner = personKey(principalId);
       await deps.devices.deleteIf(token, (stored) => personKey(stored.principalId) === owner);
+    },
+    async markWebActive(principalId) {
+      await deps.activity.put(personKey(principalId), { principalId: canonicalPerson(principalId), at: now() });
     },
     async send(notices) {
       const byPerson = new Map<string, { threadRef: string; notice: ReplyNotice }[]>();
@@ -100,6 +113,9 @@ export function createApnsPush(deps: {
         const owner = personKey(principalId);
         byPerson.set(owner, [...(byPerson.get(owner) ?? []), { threadRef, notice }]);
       }
+      const quietSince = now() - WEB_ACTIVE_QUIET_MS;
+      for (const active of await deps.activity.getMany([...byPerson.keys()]))
+        if (active.at > quietSince) byPerson.delete(personKey(active.principalId));
       if (!byPerson.size) return;
       const devices = await deps.devices.select({ where: { field: "principalId", anyOfFold: [...byPerson.keys()] } });
       const sends = devices.flatMap((device) =>
