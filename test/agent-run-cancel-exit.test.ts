@@ -198,7 +198,35 @@ test("a user Stop before the model writes anything records only the Stop and rep
     () => ({ signals, runId: "user-stop-silent" }),
   );
   assert.equal(result.stopped, true);
+  assert.equal(result.stoppedByUser, true);
   assert.equal(result.reply, "");
+  assert.deepEqual(
+    sink.entries.filter((entry) => entry.kind !== "UserMessage").map((entry) => [entry.kind, entry.body]),
+    [["Stop", { reason: "by user" }]],
+  );
+});
+
+test("a user Stop racing worker shutdown keeps stoppedByUser and records Stop", async () => {
+  const signals = createPostgresRunSignalStore(testDatabaseUrl());
+  const shutdown = new AbortController();
+  const { result, sink } = await runCancel(
+    "user-stop-racing-shutdown",
+    (_u, init) => {
+      void signals.send("user-stop-racing-shutdown", { kind: "abort", reason: "by user" });
+      return abortOnSignal(init);
+    },
+    ({ cancel }) => ({
+      signals,
+      runId: "user-stop-racing-shutdown",
+      shutdown: shutdown.signal,
+      recordLlmRequest: () => {
+        shutdown.abort();
+        cancel.abort();
+      },
+    }),
+  );
+  assert.equal(result.stopped, true);
+  assert.equal(result.stoppedByUser, true);
   assert.deepEqual(
     sink.entries.filter((entry) => entry.kind !== "UserMessage").map((entry) => [entry.kind, entry.body]),
     [["Stop", { reason: "by user" }]],

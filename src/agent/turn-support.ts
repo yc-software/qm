@@ -75,14 +75,19 @@ export async function recordStoppedTurn(
   partial: string,
   reason: string = STOPPED_FALLBACK_REASON,
   replay: StepFields | null = null,
+  stoppedByUser = false,
 ): Promise<Item | null> {
-  if (turn.shutdown?.aborted) return null;
+  if (turn.shutdown?.aborted && !stoppedByUser) return null;
   const answer = partial.trim()
     ? await turn.emit({
         kind: "AgentMessage",
         text: partial,
         step: replay?.step ?? null,
-        body: { stopped: true, ...(turn.cancel?.aborted ? { cancelled: true } : {}), ...replay?.body },
+        body: {
+          stopped: true,
+          ...(turn.cancel?.aborted && !stoppedByUser ? { cancelled: true } : {}),
+          ...replay?.body,
+        },
       })
     : null;
   const note = await turn.emit({ kind: "Stop", body: { reason } });

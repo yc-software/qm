@@ -34,6 +34,7 @@ export async function replayRecordedAnswer(
     `[orchestrator] turn.already_answered attempt=${input.attempt} run=${input.runId} thread=${conversation.threadRef} answerSeq=${recordedAnswer.seq}`,
   );
   const stopped = recordedAnswer.stopped ? { stopped: true } : {};
+  if (recordedAnswer.stopped && !recordedAnswer.cancelled) input.onUserStop?.();
   const surfaceTools = surfaceToolsActive({ input, strictReadOnly, defaultDestination });
   if (recordedAnswer.surfaceReplyPending && !surfaceTools) return { status: "silent", sessionId: session.id };
   const held = heldReplyResult({

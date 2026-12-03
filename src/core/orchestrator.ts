@@ -2925,7 +2925,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           return fb?.closed && text ? text : undefined;
         })();
         const reply = stripAckPrefix(result.reply ?? "", harvestedAck);
-        const cancelStopped = input.cancel?.aborted === true && result.stopped === true;
+        if (result.stoppedByUser) input.onUserStop?.();
+        const cancelStopped = input.cancel?.aborted === true && result.stopped === true && !result.stoppedByUser;
 
         const outcome = deriveTurnOutcome({
           ...(reply !== undefined ? { reply } : {}),

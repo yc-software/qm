@@ -103,6 +103,7 @@ async function attemptRun(
   else opts?.shutdown?.addEventListener("abort", onShutdown, { once: true });
   let started = false;
   let completed = false;
+  let userStopped = false;
   let consecutiveLost = 0;
   let leaseLost = false;
   const beat = setInterval(() => {
@@ -150,6 +151,9 @@ async function attemptRun(
       ...(opts?.shutdown ? { shutdown: opts.shutdown } : {}),
       ...(opts?.park ? { park: opts.park } : {}),
       ...(run.startedAt !== null ? { runStartedAt: run.startedAt } : {}),
+      onUserStop: () => {
+        userStopped = true;
+      },
     });
     const result = await Promise.race([turn, strand.promise]);
     clearTimeout(strandTimer);
@@ -160,7 +164,7 @@ async function attemptRun(
       shutdown?.aborted &&
       (shutdown.reason === CRASHED ||
         result.status === "queued" ||
-        (result.status === "silent" && result.stopped === true && result.stopScope === undefined))
+        (!userStopped && result.status === "silent" && result.stopped === true && result.stopScope === undefined))
     )
       return result;
     if (!(await deps.runs.complete(run.id, token, result))) {

@@ -1086,8 +1086,13 @@ export function createAgent(opts?: AgentOptions): Agent {
             partial,
             userAborted ? abortReason : "because the run was cancelled",
             steps.closing(reply),
+            userAborted,
           );
-          return result(reply, { stopped: true, ...(abortScope ? { stopScope: abortScope } : {}) });
+          return result(reply, {
+            stopped: true,
+            ...(userAborted ? { stoppedByUser: true } : {}),
+            ...(abortScope ? { stopScope: abortScope } : {}),
+          });
         }
 
         await settleGoal(false);
