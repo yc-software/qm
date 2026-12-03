@@ -3,6 +3,7 @@ import { peopleResults, type DirectoryMatch } from "./people-results";
 import { html, nothing, render, type TemplateResult } from "lit";
 import {
   ArrowLeft,
+  Bot,
   Boxes,
   Folder,
   FolderPlus,
@@ -32,6 +33,7 @@ import { actionSnippet, avatarTpl, fieldSelect, formatBytes, menuSelect, relTime
 import { chatSurfaceMark } from "./surface-mark";
 import { icon } from "./icons";
 import { appState, renderSidebarTop, replacePanePreservingFocus, switchView, syncUrlFromState } from "./shell";
+import { personasState } from "./shell-state";
 import { startNewChat } from "./sessions";
 import { groupDmTitle, loadScopeSessions, openSession, refreshSessions, renderList, sessionsState } from "./sessions";
 import { activityOf, sidebarSessions, surfaceOf } from "./session-list";
@@ -259,6 +261,11 @@ function metaForScope(scopeId: string | null, fallbackName?: string | null): { t
   }
   const shared = sharedContextLabel(scopeId, fallbackName ?? scopeName(scopeId));
   if (shared) return { title: shared, glyph: scopeId?.startsWith("group:") ? Users : Hash };
+  if (scopeId?.startsWith("persona:")) {
+    const id = scopeId.slice("persona:".length);
+    const title = personasState.list.find((p) => p.id === id)?.name?.trim() || fallbackName?.trim() || "Bot";
+    return { title, glyph: Bot };
+  }
   if (scopeId?.startsWith("personal:") && scopeId !== personalScopeId())
     return { title: "Shared personal space", glyph: User };
   return { title: fallbackName?.trim() || "Personal", glyph: User };

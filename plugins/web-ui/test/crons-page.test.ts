@@ -159,7 +159,7 @@ test("shared copy consent shows provenance and settings, sends reviewedRevision,
     createdAt: 10,
     sharedFrom: "src-1",
     sharedBy: "alice",
-    sharedOrigin: { ownerScopeId: "group:proj", personaId: "p-helper" },
+    sharedOrigin: { ownerScopeId: "persona:p-helper", personaId: "p-helper" },
     reviewRevision: revA,
   };
   const otherCopy = { ...copyBase, id: "shared-other", owner: "other", createdBy: "other", permission: "manage" };
@@ -181,6 +181,7 @@ test("shared copy consent shows provenance and settings, sends reviewedRevision,
     assert.equal(enables.length, 0);
     const detailText = main.textContent ?? "";
     assert.match(detailText, /p-helper/);
+    assert.match(detailText, /Origin\s*Bot/);
     assert.match(detailText, /owner can change/);
     assert.match(detailText, /gpt-test.*effort high.*fast mode on/);
     assert.match(detailText, /link previews off/);
