@@ -507,7 +507,7 @@ a.chat-row-open {
   min-width: 0;
   margin: 3px 0 5px 4px;
 }
-.session-drop-over {
+.recent-project.session-drop-over {
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--foreground) 6%, transparent);
   transition: background-color 0.12s ease;
