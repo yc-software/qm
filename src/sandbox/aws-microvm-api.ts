@@ -376,7 +376,7 @@ export function createMicrovmClient(api: AwsMicrovmApi, opts: MicrovmClientOptio
         note = `, could not check whether the command started (${seen.status} ${seen.text}) after ${first}`;
       else {
         note = `, sent again after ${first}`;
-        res = await send();
+        res = await send().catch((e: unknown) => ({ status: 0, text: errMessage(e) }));
         if (res.status === 200) console.warn(`[aws-microvm] ${id}: exec never started, sent again after ${first}`);
       }
     }
