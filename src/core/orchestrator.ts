@@ -940,6 +940,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         useMemory,
         ownScopeBotWork,
         notebookOnly,
+        personas: deps.personas,
         ...(persona && (actsAsScope(actor.id, persona.scope) || (persona.pinned && allInternal && !notebookOnly))
           ? { sharedNotebook: persona.scope }
           : {}),
@@ -1831,7 +1832,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           boundSandboxId,
           workdir,
           useSkill,
-          listSkills: (source) => visibleSkillsForTurn(source ? [source] : [scopeId, resolution.orgScopeId]),
+          listSkills: async (source) =>
+            visibleSkillsForTurn(
+              source ? [source] : [scopeId, resolution.orgScopeId, ...(await context.personaSkillScopes())],
+            ),
           writableScopeId: resolution.writableScopeId,
           readOnlyScopeIds: resolution.readOnlyScopeIds,
           commandPolicy: () => commandPolicy,
