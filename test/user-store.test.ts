@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
+import pg from "pg";
 import { foldPrincipalId, installPrincipalLinks } from "../src/directory/person.ts";
 import { createPrincipalLinkService, PrincipalLinkError } from "../src/identity/principal-links.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
@@ -29,6 +31,35 @@ test("a person joins the roster once, folded to one row, and keeps their first a
   await roster.record({ id: pat, source: "admin", at: Date.now() });
   assert.deepEqual([(await roster.get(pat))!.source, (await roster.get(pat))!.firstSeenAt], ["turn", row.firstSeenAt]);
   assert.equal((await roster.list()).filter((u) => u.principalId === pat).length, 1);
+});
+
+test("an admin can link a sign-in to a person while a turn is still recording that person's user", async () => {
+  const roster = store();
+  const email = unique("jordan");
+  const query = pg.Client.prototype.query;
+  const reached = Promise.withResolvers<void>();
+  let held = false;
+  pg.Client.prototype.query = function (this: pg.Client, ...args: Parameters<typeof query>) {
+    if (!held && String(args[0]).startsWith("INSERT INTO user_links(alias_id, user_id, evidence, created_at)")) {
+      held = true;
+      reached.resolve();
+      return sleep(500).then(() => query.apply(this, args));
+    }
+    return query.apply(this, args);
+  } as typeof query;
+  try {
+    const link = {
+      principalId: `oidc:${randomUUID()}`,
+      canonicalId: email,
+      evidence: "qa",
+      linkedBy: "qa",
+      createdAt: 1,
+    };
+    const [users, linked] = await Promise.all([roster.ensure([email]), reached.promise.then(() => roster.link(link))]);
+    assert.equal(linked.userId, users.get(email));
+  } finally {
+    pg.Client.prototype.query = query;
+  }
 });
 
 test("a user is a person until QM records it as an app by its own sign-in; then what its sign-ins made is bot work, and a person's is not", async () => {
