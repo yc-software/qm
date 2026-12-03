@@ -1,4 +1,5 @@
 import { cronTriggerAuthority } from "./authority.ts";
+import { cronDeliveryError, type CronDeliveryDeps } from "./delivery.ts";
 import { WorkAdmissionClosed, type AdmittedWork } from "../util/admitted-work.ts";
 import { randomUUID } from "node:crypto";
 import { type ScopeId, type TurnRequest, type TurnResult } from "../types.ts";
@@ -39,7 +40,8 @@ export type ScriptTrialCron = Pick<Cron, "owner" | "ownerScopeId" | "botActor">;
 type RunNowResult =
   | { started: true; fireKey: string; settled: Promise<void> }
   | { started: false; reason: "unavailable" }
-  | { started: false; reason: "already_running"; running: CronFireLogEntry };
+  | { started: false; reason: "already_running"; running: CronFireLogEntry }
+  | { started: false; reason: "refused"; message: string };
 
 export function describeRunNowRefusal(
   id: string,
@@ -54,6 +56,7 @@ export function describeRunNowRefusal(
       message: `cron ${id} is already firing (fire ${result.running.fireKey}, started ${ageMin}m ago) — wait for it to finish instead of firing again`,
     };
   }
+  if (result.reason === "refused") return { error: "bad_request", message: result.message };
   return { error: "bad_request", message: `cron ${id} can't be fired on demand right now` };
 }
 
@@ -87,7 +90,9 @@ export interface SchedulerDeps {
   };
   sweepAsks?: (now: number) => Promise<void>;
   jobQueue?: CronJobQueue;
-  sessions?: NonNullable<TriggerDeps["sessions"]>;
+  sessions?: TriggerDeps["sessions"];
+  surfaces?: CronDeliveryDeps["surfaces"];
+  surfaceCache?: CronDeliveryDeps["surfaceCache"];
   cronOrigin?: (cron: Cron) => Promise<CronOrigin>;
   resolveRecipient?: TriggerDeps["resolveRecipient"];
   skipFire?: (cron: Cron) => Promise<string | undefined>;
@@ -219,6 +224,8 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
   const leaderLease = deps.leaderLease;
   const triggerDeps: Omit<TriggerDeps, "run"> = {
     deliveries: deps.deliveries,
+    surfaceCache: deps.surfaceCache,
+    surfaces: deps.surfaces,
     idempotency: deps.idempotency,
     identity: deps.identity,
     ...(deps.directory ? { directory: deps.directory } : {}),
@@ -626,6 +633,8 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         const preparing = withWork(async (): Promise<RunNowResult> => {
           const cron = await deps.crons.get(cronId);
           if (!cron || cron.archived || !cron.enabled) return { started: false, reason: "unavailable" };
+          const deliveryRefusal = await cronDeliveryError(cron, deps);
+          if (deliveryRefusal) return { started: false, reason: "refused", message: deliveryRefusal };
           const t = now();
           const fireKey = `cron:${cron.id}:manual:${randomUUID()}`;
           const begin = await deps.crons.beginFire(

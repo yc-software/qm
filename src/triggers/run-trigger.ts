@@ -1,3 +1,5 @@
+import { cronDeliveryError, type CronDeliveryDeps } from "../cron/delivery.ts";
+import { cronIdOf } from "../sessions/session-store.ts";
 import type {
   DeliveryProvenance,
   Destination,
@@ -28,7 +30,7 @@ const MEMBERSHIP_SKIP_NOTE = "the acting person is no longer a member of this tr
 const UNKNOWN_HOME_SKIP_NOTE =
   "this trigger's home scope is missing from the directory snapshot (roster sync gap) and the acting person has no session there — run skipped";
 
-export interface TriggerDeps {
+export interface TriggerDeps extends CronDeliveryDeps {
   deliveries: DeliveryStore;
   idempotency: IdempotencyStore;
   identity: IdentityService;
@@ -40,7 +42,9 @@ export interface TriggerDeps {
     groupMembership?(groupId: string, principalId: string): Promise<boolean | undefined>;
     conversationMembers?: DirectoryStore["conversationMembers"];
   };
-  sessions?: { participantScopes(principalId: string): Promise<readonly { scopeId: ScopeId }[]> };
+  sessions?: CronDeliveryDeps["sessions"] & {
+    participantScopes(principalId: string): Promise<readonly { scopeId: ScopeId }[]>;
+  };
   resolveRecipient?: (query: string) => Promise<RecipientResolution>;
 }
 
@@ -270,7 +274,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
     );
   }
   const destinationIsHome = spec.destination?.audienceScopeId === spec.ownerScopeId;
-  const deliverable = spec.destination
+  let deliverable = spec.destination
     ? (destinationIsHome && homeAccess.ok) || (await destinationVisible(deps, actorId, spec.destination))
     : true;
   const notVisibleNote = "destination is no longer visible to the cron owner — delivery skipped";
@@ -294,8 +298,19 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       ...(spec.shadow ? { shadow: true } : {}),
     });
   };
+  const cronDelivery = spec.surface === "cron" || cronIdOf(spec.threadRef) !== null;
+  const checkDelivery = async () => {
+    if (!cronDelivery) return true;
+    const refusal = await cronDeliveryError(spec, deps);
+    if (!refusal) return true;
+    deliverable = false;
+    status = "refused";
+    note = refusal;
+    return false;
+  };
   const ran = await deps.idempotency.once(spec.fireKey, async () => {
     await spec.onClaimed?.();
+    if (!(await checkDelivery())) return;
     if (spec.message !== undefined) {
       status = "ok";
       if (!spec.destination) return;
@@ -358,6 +373,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       if (!spec.redrivesHandOff) await sendErrorNotice(userFacingFailureClause(res));
       throw new TransientTurnFailure(`turn ${res.runId ?? ""} was still waiting to finish when this process shut down`);
     }
+    if (!(await checkDelivery())) return;
     status = res.status;
     errorCode = res.errorCode;
     reply = res.reply;

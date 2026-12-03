@@ -12,7 +12,10 @@ function fmtCronSchedule(c: {
 }): string {
   const s = c.schedule;
   if (s.cron) return `${s.cron}${s.timezone ? ` (${s.timezone})` : ""}`;
-  if (s.everyMs != null) return `every ${Math.max(1, Math.round(s.everyMs / 60_000))}m`;
+  if (s.everyMs != null) {
+    const cadence = `every ${s.everyMs / 60_000}m`;
+    return s.firstFireAt != null ? `${cadence}, starting ${new Date(s.firstFireAt).toISOString()}` : cadence;
+  }
   if (s.firstFireAt != null) return `once at ${new Date(s.firstFireAt).toISOString()}`;
   return "no schedule";
 }
@@ -20,6 +23,8 @@ function fmtCronSchedule(c: {
 interface CronLike {
   runtime?: import("../agent.ts").RuntimeChoice | null;
   id: string;
+  owner?: string;
+  ownerScopeId?: string;
   title?: string;
   enabled: boolean;
   archived?: boolean;
@@ -27,14 +32,23 @@ interface CronLike {
   action?: string;
   message?: string;
   nextFireAt?: number;
-  destination?: { type: string; target: string };
+  destination?: {
+    type: string;
+    target: string;
+    audienceScopeId?: string;
+    unfurlLinks?: boolean;
+    onBehalfOf?: string;
+  };
+  sessionRef?: string;
   lastFireNote?: { text: string; at: number; by?: string };
-  script?: { command: string };
+  script?: { command: string; credentials?: string[]; sandboxId?: string };
   botActor?: boolean;
   loopId?: string;
   sharedFrom?: string;
+  sharedOrigin?: { ownerScopeId?: string; personaId?: string };
   sharedBy?: string;
   forkedAt?: number;
+  reviewRevision?: string;
   copies?: Array<{ id: string; owner: string; status: string }>;
 }
 
@@ -44,6 +58,16 @@ function fmtSharing(c: CronLike): string {
     out += c.forkedAt
       ? `\n    shared copy of ${c.sharedFrom}${c.sharedBy ? ` (${c.sharedBy})` : ""}, since edited here: the original's edits no longer reach it`
       : `\n    linked copy of ${c.sharedFrom}${c.sharedBy ? ` (${c.sharedBy})` : ""}: source edits update and pause it until edited here${c.enabled ? "" : "; paused until its owner turns it on"}`;
+  else if (c.sharedOrigin) out += "\n    shared copy (unlinked from original)";
+  if (c.sharedFrom || c.sharedOrigin) {
+    if (c.owner || c.ownerScopeId)
+      out += `\n    runs as: ${c.owner ?? "owner"}${c.ownerScopeId ? ` (${c.ownerScopeId})` : ""}`;
+    out += c.sharedOrigin?.personaId
+      ? `\n    persona: ${c.sharedOrigin.personaId} (when you have access; live resource maintained by its owner — its instructions, grants, and skills can change later)`
+      : "\n    persona: none";
+    if (c.sharedOrigin?.ownerScopeId) out += `\n    origin scope: ${c.sharedOrigin.ownerScopeId}`;
+    if (c.reviewRevision) out += `\n    reviewRevision: ${c.reviewRevision}`;
+  }
   if (c.copies?.length) out += `\n    shared with: ${c.copies.map((k) => `${k.owner} (${k.status})`).join(", ")}`;
   return out;
 }
@@ -56,19 +80,42 @@ function fmtCronLine(c: CronLike, preview = false): string {
   let state = " [paused]";
   if (c.archived) state = " [archived]";
   else if (c.enabled) state = "";
-  const dest = c.destination ? ` → ${c.destination.type}:${c.destination.target}` : "";
+  const destOpts =
+    !preview && c.destination
+      ? [
+          c.destination.unfurlLinks === false ? "unfurlLinks=false" : "",
+          c.destination.onBehalfOf ? `onBehalfOf=${c.destination.onBehalfOf}` : "",
+        ]
+          .filter(Boolean)
+          .join(", ")
+      : "";
+  const dest = c.destination
+    ? ` → ${c.destination.type}:${c.destination.target}${destOpts ? ` (${destOpts})` : ""}`
+    : "";
   const next = c.nextFireAt ? ` (next ${new Date(c.nextFireAt).toISOString()})` : "";
   const note =
     !preview && c.lastFireNote && Number.isFinite(c.lastFireNote.at)
       ? `\n    shift-change note (${utcMinute(c.lastFireNote.at)}${c.lastFireNote.by ? `, by ${c.lastFireNote.by}` : ""}): ${c.lastFireNote.text}`
       : "";
-  const runtime = c.runtime ? `\n    runtime: ${formatCronRuntime(c.runtime)}` : "";
-  const script = c.script && !preview ? `\n    script: ${c.script.command}` : "";
+  const runtime = c.runtime
+    ? `\n    runtime: ${formatCronRuntime(c.runtime)}${c.runtime.fastMode === undefined ? "" : ` (fast mode ${c.runtime.fastMode ? "on" : "off"})`}`
+    : "";
+  const session = !preview && c.sessionRef ? `\n    session: ${c.sessionRef}` : "";
+  const scriptMeta =
+    !preview && c.script
+      ? [
+          c.script.credentials?.length ? `credentials=${c.script.credentials.join(",")}` : "",
+          c.script.sandboxId ? `sandbox=${c.script.sandboxId}` : "",
+        ]
+          .filter(Boolean)
+          .join("; ")
+      : "";
+  const script = c.script && !preview ? `\n    script: ${c.script.command}${scriptMeta ? ` (${scriptMeta})` : ""}` : "";
   const authority =
     !preview && c.botActor
       ? `\n    bot-made: bot work made or edited this ${c.loopId ? "loop" : "cron"}, so it carries no person's authority; its owner can recreate it to run it as themselves`
       : "";
-  return `${c.id}${c.title ? ` "${c.title}"` : ""} — ${fmtCronSchedule(c)}${dest}${state}${next}${what ? `\n    ${what}` : ""}${runtime}${script}${authority}${preview ? "" : fmtSharing(c)}${note}`;
+  return `${c.id}${c.title ? ` "${c.title}"` : ""} — ${fmtCronSchedule(c)}${dest}${state}${next}${what ? `\n    ${what}` : ""}${runtime}${session}${script}${authority}${preview ? "" : fmtSharing(c)}${note}`;
 }
 
 function fmtCronCreated(r: {
@@ -126,7 +173,7 @@ export function cronTools(kit: ToolKit) {
       "AUTHORITY: a fire runs as its owner with the owner's own standing — the same credentials, connections and (for org admins) admin authority the owner has; private-content admin reads still need the cron to live in the owner's DM or an Open conversation. Before a cron that will read admin data posts anywhere but its owner's DM, tell the owner who will see that output and act only on their explicit yes. Whoever rewrites a shared cron's task becomes its owner, except an org admin, whose rewrite keeps the owner. A cron bot work made or edited carries no person's authority.\n" +
       "ACCESS: a cron belongs to its creator (or active persona) and runs as its owner; everyone here can see it, only the owner, a persona write/owner holder, or an org admin can change it unless shared with permission=write; deleted at its next fire if the owner has left its private channel or group.\n" +
       'list: 25 per page. get: one in full. runs: the fire log (a fire shows as "running" from the moment it starts). ' +
-      "patch: edit in place; it keeps its destination (after →), so retarget it or create one to post here instead. `task` is the standing instructions; durable run-state goes in this conversation's Files with the file ID left in the note (recurring non-loop crons only), never only in `task` or on sandbox disk; small progress state can live in the note itself. " +
+      "patch: edit in place; it keeps its destination (after →), so retarget it or create one to post here instead. Enabling a shared copy requires its owner to pass reviewedRevision from the full settings the user reviewed; on review_changed, show the updated settings and confirm before retrying. `task` is the standing instructions; durable run-state goes in this conversation's Files with the file ID left in the note (recurring non-loop crons only), never only in `task` or on sandbox disk; small progress state can live in the note itself. " +
       "delete: remove for good. run: fire once now (refused while a fire is running). disable: pause.\n" +
       `note (inside a fire): a one- or two-sentence shift-change note (max ${CRON_FIRE_NOTE_MAX_CHARS} chars) the next fire reads first; overwrites the previous one; never secret values (credential handles are fine).`,
     parameters: Type.Object({
@@ -237,6 +284,12 @@ export function cronTools(kit: ToolKit) {
       ),
       enabled: Type.Optional(Type.Boolean({ description: "patch: false pauses, true resumes." })),
       archived: Type.Optional(Type.Boolean({ description: "patch: true archives the cron." })),
+      reviewedRevision: Type.Optional(
+        Type.String({
+          description:
+            "patch: required when enabling a shared copy — pass the exact reviewRevision shown to the user; never refetch to retry after review_changed without re-confirming the updated settings.",
+        }),
+      ),
       limit: Type.Optional(
         Type.Integer({
           minimum: 1,
@@ -391,6 +444,7 @@ export function cronTools(kit: ToolKit) {
             ...(params.unfurlLinks !== undefined ? { unfurlLinks: params.unfurlLinks } : {}),
             ...(params.session !== undefined ? { session: params.session } : {}),
             ...(params.script !== undefined ? { script: params.script } : {}),
+            ...(params.reviewedRevision !== undefined ? { reviewedRevision: params.reviewedRevision } : {}),
           });
           if (isUnavailable(r)) return unavailable(callId, "cron");
           if (!r.ok) return recordResult(callId, { tool: "cron", error: r.code }, text(`[error] ${r.message}`), true);

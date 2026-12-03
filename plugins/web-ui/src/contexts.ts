@@ -36,7 +36,7 @@ import { startNewChat } from "./sessions";
 import { groupDmTitle, loadScopeSessions, openSession, refreshSessions, renderList, sessionsState } from "./sessions";
 import { activityOf, sidebarSessions, surfaceOf } from "./session-list";
 import type { WebhookView } from "./webhooks";
-import type { CronView } from "./crons";
+import { openCronById, type CronView } from "./crons";
 import { cronRunSummary, cronRunSummaryTitle, cronScheduleSummary } from "./cron-format";
 import { restoreDialogFocus } from "./dialog-focus";
 import { ambientPolicySection, loadAmbientPolicy, resetAmbientPolicy } from "./ambient-policy";
@@ -972,14 +972,32 @@ function cronRow(c: CronView, manage = false): TemplateResult {
         ${
           manage && !c.archived
             ? html`
-                <button
-                  class="context-resource-action"
-                  type="button"
-                  ?disabled=${busy}
-                  @click=${() => void manageCron(c.id, c.enabled ? "disable" : "enable")}
-                >
-                  ${c.enabled ? "Disable" : "Enable"}
-                </button>
+                ${
+                  !c.enabled && (c.sharedFrom || c.sharedOrigin)
+                    ? html`
+                        <button
+                          class="context-resource-action"
+                          type="button"
+                          ?disabled=${busy}
+                          @click=${() => {
+                            openCronById(c.id);
+                            switchView("crons");
+                          }}
+                        >
+                          Review
+                        </button>
+                      `
+                    : html`
+                        <button
+                          class="context-resource-action"
+                          type="button"
+                          ?disabled=${busy}
+                          @click=${() => void manageCron(c.id, c.enabled ? "disable" : "enable")}
+                        >
+                          ${c.enabled ? "Disable" : "Enable"}
+                        </button>
+                      `
+                }
                 <button
                   class="context-resource-action danger"
                   type="button"

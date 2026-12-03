@@ -134,6 +134,30 @@ test("cron credential approval does not restore a removed delivery destination",
   assert.equal((await f.deliveries.pending("principal")).length, 0);
 });
 
+test("a resumed cron only delivers while its destination remains private", async () => {
+  const f = await fixture();
+  const target = "web:reminders";
+  await f.crons.setDestination(f.cron.id, { type: "web", target });
+  const members = [f.cron.owner];
+  f.deps.sessions = {
+    participantScopes: async () => [],
+    getByThread: async () => ({
+      id: "room",
+      type: "dm",
+      scopeId: f.cron.ownerScopeId,
+      threadRef: target,
+      createdAt: 1,
+    }),
+    participantsOf: async () => members,
+  };
+  f.deps.run = async () => {
+    members.push("another-member");
+    return { status: "ok", reply: "Finished" };
+  };
+  assert.equal((await fireAskResolution(f.deps, f.ask)).status, "refused");
+  assert.deepEqual(await f.deliveries.pending("web"), []);
+});
+
 for (const schedule of [{ everyMs: 60_000 }, { cron: "0 9 * * *", timezone: "UTC" }]) {
   test(`cron credential approval does not resume a paused recurring job (${JSON.stringify(schedule)})`, async () => {
     const f = await fixture();

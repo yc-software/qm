@@ -1,6 +1,8 @@
 import { isCronRuntime } from "../../cron/runtime.ts";
+import { CronReviewError, reviewableCron } from "../../cron/review.ts";
 import { CRON_SCRIPT_TOOL_ONLY } from "../../cron/script.ts";
 import type { Cron } from "../../triggers/types.ts";
+import type { VisibleCron } from "../app-types.ts";
 import type { CreateCronInput, CronPatch } from "../../cron/cron-store.ts";
 import { describeRunNowRefusal } from "../../cron/scheduler.ts";
 import { DEFAULT_CRON_TIMEZONE, userScheduleFromBody } from "../../cron/schedule.ts";
@@ -17,6 +19,13 @@ function defaultTimezoneFor(capability: CapabilityClaims | null): string {
   return typeof capability?.timezone === "string" && capability.timezone.trim()
     ? capability.timezone
     : DEFAULT_CRON_TIMEZONE;
+}
+
+const SERVER_MANAGED_CRON_FIELDS = ["sharedOrigin", "sharedFrom", "reviewRevision", "forkedAt"] as const;
+const SERVER_MANAGED_CRON_MESSAGE = "sharedOrigin, sharedFrom, forkedAt, and reviewRevision cannot be set by clients";
+
+function hasServerManagedCronField(b: Record<string, unknown>): boolean {
+  return SERVER_MANAGED_CRON_FIELDS.some((key) => Object.hasOwn(b, key));
 }
 
 function isCreateCron(b: unknown): b is CreateCronInput {
@@ -76,7 +85,7 @@ async function gateSourceCron(ctx: ApiCtx, id: string): Promise<Cron | null> {
   return null;
 }
 
-async function gateSourceCronRead(ctx: ApiCtx, id: string): Promise<Cron | null> {
+async function gateSourceCronRead(ctx: ApiCtx, id: string): Promise<VisibleCron | null> {
   const { res, app, url } = ctx;
   const cron = await app.getCron(id);
   if (!cron) {
@@ -84,9 +93,10 @@ async function gateSourceCronRead(ctx: ApiCtx, id: string): Promise<Cron | null>
     return null;
   }
   const principalId = url.searchParams.get("principalId");
-  if (principalId && (await administersCron(app, cron, { actorId: principalId }))) return cron;
-  if (principalId && (await app.listCronsForViewer(principalId)).visible.some((candidate) => candidate.id === id))
-    return cron;
+  if (principalId && (await administersCron(app, cron, { actorId: principalId }))) return reviewableCron(cron);
+  if (principalId) {
+    if ((await app.listCronsForViewer(principalId)).visible.some((c) => c.id === id)) return reviewableCron(cron);
+  }
   sendJson(res, 404, { error: "not_found" });
   return null;
 }
@@ -103,8 +113,10 @@ function isCronPatch(b: unknown): b is {
   archived?: boolean;
   unfurlLinks?: boolean;
   session?: boolean;
+  reviewedRevision?: string;
 } {
   if (!isObj(b) || !isCronRuntime(b.runtime)) return false;
+  if (b.reviewedRevision !== undefined && typeof b.reviewedRevision !== "string") return false;
   if (!hasCronPatchFields(b)) return true;
   if (b.title !== undefined && typeof b.title !== "string") return false;
   if (b.action !== undefined && typeof b.action !== "string") return false;
@@ -151,12 +163,16 @@ const CRON_ERROR_STATUS: Record<string, number> = {
   unavailable: 404,
   cron_update_failed: 400,
   already_running: 409,
+  review_required: 428,
+  review_changed: 412,
 };
 
 async function createCron(ctx: ApiCtx): Promise<void> {
   const { res, app, body, capability } = ctx;
   if (isObj(body) && body.script !== undefined)
     return sendJson(res, 400, { error: "bad_request", message: CRON_SCRIPT_TOOL_ONLY });
+  if (isObj(body) && hasServerManagedCronField(body))
+    return sendJson(res, 400, { error: "bad_request", message: SERVER_MANAGED_CRON_MESSAGE });
   if (capability) {
     const b = body as CapabilityCronBody;
     const schedule = userScheduleFromBody(b.schedule, defaultTimezoneFor(capability));
@@ -212,7 +228,7 @@ async function createCron(ctx: ApiCtx): Promise<void> {
   if (!isCreateCron(body)) return sendJson(res, 400, { error: "bad_request", message: "expected a CreateCronInput" });
   try {
     const cron = await app.createCron(body);
-    return sendJson(res, 200, { cron });
+    return sendJson(res, 200, { cron: reviewableCron(cron) });
   } catch (e) {
     return sendJson(res, 400, { error: "cron_create_failed", message: errMessage(e) });
   }
@@ -240,18 +256,42 @@ async function listCrons(ctx: ApiCtx): Promise<void> {
 
 function toggleCron(enabled: boolean): (ctx: ApiCtx) => Promise<void> {
   return async (ctx) => {
-    const { res, app, capability } = ctx;
+    const { res, app, body, capability } = ctx;
     const id = ctx.params.id!;
+    let reviewedRevision: string | undefined;
+    if (enabled) {
+      if (!isObj(body))
+        return sendJson(res, 400, { error: "bad_request", message: "expected an optional JSON object body" });
+      if (Object.keys(body).some((key) => key !== "reviewedRevision"))
+        return sendJson(res, 400, { error: "bad_request", message: "enable only accepts reviewedRevision (string)" });
+      if (body.reviewedRevision !== undefined) {
+        if (typeof body.reviewedRevision !== "string")
+          return sendJson(res, 400, { error: "bad_request", message: "reviewedRevision must be a string" });
+        reviewedRevision = body.reviewedRevision;
+      }
+    }
     if (capability) {
-      const r = await ctx.deps.control.setCronEnabled(id, enabled, capability);
+      const r = await ctx.deps.control.setCronEnabled(id, enabled, capability, reviewedRevision);
       if (!r.ok) return sendJson(res, CRON_ERROR_STATUS[r.code] ?? 400, { error: r.code, message: r.message });
       return sendJson(res, 200, { ok: true });
     }
     const cron = await gateSourceCron(ctx, id);
     if (!cron) return;
-    if (enabled) return patchCronAsPerson(ctx, cron, { enabled: true, archived: false });
-    await app.setCronEnabled(id, false);
-    return sendJson(res, 200, { ok: true });
+    if (enabled)
+      return patchCronAsPerson(ctx, cron, {
+        enabled: true,
+        archived: false,
+        ...(reviewedRevision !== undefined ? { reviewedRevision } : {}),
+      });
+    const editor = ctx.url.searchParams.get("principalId")!;
+    try {
+      await app.updateCron(id, { enabled: false }, { actorId: editor }, undefined, cron);
+      return sendJson(res, 200, { ok: true });
+    } catch (e) {
+      if (e instanceof CronReviewError)
+        return sendJson(res, CRON_ERROR_STATUS[e.code] ?? 400, { error: e.code, message: e.message });
+      return sendJson(res, 400, { error: "cron_update_failed", message: errMessage(e) });
+    }
   };
 }
 
@@ -319,17 +359,19 @@ async function cronRuns(ctx: ApiCtx): Promise<void> {
     return sendJson(res, 400, { error: "bad_request", message: "limit must be a positive integer" });
   }
   const { runs, total } = await app.listCronFires(id, limit !== undefined ? { limit } : {});
-  return sendJson(res, 200, { cron, runs, total });
+  return sendJson(res, 200, { cron: reviewableCron(cron), runs, total });
 }
 
 const CRON_PATCH_BAD_REQUEST =
-  "expected a cron patch: title (string), task (string), text (string), schedule, enabled (boolean), archived (boolean), unfurlLinks (boolean), and/or session (boolean)";
+  "expected a cron patch: title (string), task (string), text (string), schedule, enabled (boolean), archived (boolean), unfurlLinks (boolean), session (boolean), and/or reviewedRevision (string)";
 
 async function cronById(ctx: ApiCtx): Promise<void> {
   const { res, app, url, pathname, method, body, capability } = ctx;
   const id = decodeURIComponent(pathname.slice("/v1/crons/".length));
   if (method === "PATCH" && isObj(body) && body.script !== undefined)
     return sendJson(res, 400, { error: "bad_request", message: CRON_SCRIPT_TOOL_ONLY });
+  if (method === "PATCH" && isObj(body) && hasServerManagedCronField(body))
+    return sendJson(res, 400, { error: "bad_request", message: SERVER_MANAGED_CRON_MESSAGE });
   if (capability) {
     if (method === "GET") {
       const r = await ctx.deps.control.getCron(id, capability);
@@ -363,6 +405,7 @@ async function cronById(ctx: ApiCtx): Promise<void> {
         ...(body.archived !== undefined ? { archived: body.archived } : {}),
         ...(body.unfurlLinks !== undefined ? { unfurlLinks: body.unfurlLinks } : {}),
         ...(body.session !== undefined ? { session: body.session } : {}),
+        ...(body.reviewedRevision !== undefined ? { reviewedRevision: body.reviewedRevision } : {}),
       },
       capability,
     );
@@ -386,10 +429,18 @@ async function cronById(ctx: ApiCtx): Promise<void> {
   return patchCronAsPerson(ctx, cron, body);
 }
 
-const PERSON_CRON_PATCH_FIELDS = new Set(["runtime", "title", "task", "schedule", "enabled", "archived"]);
+const PERSON_CRON_PATCH_FIELDS = new Set([
+  "runtime",
+  "title",
+  "task",
+  "schedule",
+  "enabled",
+  "archived",
+  "reviewedRevision",
+]);
 
 const PERSON_CRON_PATCH_BAD_REQUEST =
-  "expected a cron patch: title (string), task (non-empty string), schedule, enabled (boolean), archived (boolean), and/or runtime";
+  "expected a cron patch: title (string), task (non-empty string), schedule, enabled (boolean), archived (boolean), runtime, and/or reviewedRevision (string)";
 
 function isPersonCronPatch(b: unknown): b is {
   runtime?: Cron["runtime"];
@@ -398,6 +449,7 @@ function isPersonCronPatch(b: unknown): b is {
   schedule?: unknown;
   enabled?: boolean;
   archived?: boolean;
+  reviewedRevision?: string;
 } {
   return (
     isCronPatch(b) &&
@@ -422,9 +474,10 @@ async function patchCronAsPerson(ctx: ApiCtx, cron: Cron, body: unknown): Promis
     ...(schedule !== undefined ? { schedule } : {}),
     ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
     ...(body.archived !== undefined ? { archived: body.archived } : {}),
+    ...(body.reviewedRevision !== undefined ? { reviewedRevision: body.reviewedRevision } : {}),
   };
   try {
-    const updated = await app.updateCron(cron.id, patch, { actorId: editor });
+    const updated = await app.updateCron(cron.id, patch, { actorId: editor }, undefined, cron);
     if (updated)
       await notifyOwnerOfCronEdit(app, {
         cron: { ...updated, owner: cron.owner },
@@ -441,8 +494,10 @@ async function patchCronAsPerson(ctx: ApiCtx, cron: Cron, body: unknown): Promis
         ],
         ...(schedule !== undefined ? { detail: { schedule } } : {}),
       });
-    return sendJson(res, 200, { cron: updated ?? null });
+    return sendJson(res, 200, { cron: updated ? reviewableCron(updated) : null });
   } catch (e) {
+    if (e instanceof CronReviewError)
+      return sendJson(res, CRON_ERROR_STATUS[e.code] ?? 400, { error: e.code, message: e.message });
     return sendJson(res, 400, { error: "cron_update_failed", message: errMessage(e) });
   }
 }

@@ -144,9 +144,10 @@ export async function fireDropResolution(deps: TriggerDeps, drop: DropResolution
     return { authzFailed: false, ran: false, note: errMessage(error) };
   });
   if (outcome.ran && (outcome.status === "ok" || outcome.status === "pending_approval")) return outcome;
-  if (drop.destination && (await destinationVisible(deps, drop.ownerId, drop.destination))) {
+  const fallback = cronIdOf(drop.threadRef) ? principalDestination(drop.ownerId, drop.ownerId) : drop.destination;
+  if (fallback && (await destinationVisible(deps, drop.ownerId, fallback))) {
     await deps.deliveries.enqueue({
-      destination: withWebTranscriptText(drop.destination),
+      destination: withWebTranscriptText(fallback),
       text: dropFallbackText(drop),
       idempotencyKey: `drop:${drop.id}:fallback`,
     });

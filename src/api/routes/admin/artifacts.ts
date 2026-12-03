@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { isCronRuntime } from "../../../cron/runtime.ts";
+import { CronReviewError } from "../../../cron/review.ts";
 import { errMessage } from "../../../util/errors.ts";
 import { parseScopeId, scopeId, type Destination } from "../../../types.ts";
 import { sendJson } from "../../http.ts";
@@ -127,7 +128,13 @@ export async function putAdminCronRuntime(ctx: ApiCtx): Promise<void> {
   )
     return sendJson(res, 400, { error: "bad_request", message: "runtime is required; use null to inherit" });
   try {
-    const updated = await app.updateCron(id, { runtime: body.runtime }, { actorId: scoped.actor.id });
+    const updated = await app.updateCron(
+      id,
+      { runtime: body.runtime },
+      { actorId: scoped.actor.id },
+      undefined,
+      scoped.record,
+    );
     audit(ctx, {
       principalId: scoped.actor.id,
       action: "cron.runtime.update",
@@ -136,6 +143,7 @@ export async function putAdminCronRuntime(ctx: ApiCtx): Promise<void> {
     });
     return sendJson(res, 200, { cron: updated ? { id: updated.id, runtime: updated.runtime } : null });
   } catch (error) {
+    if (error instanceof CronReviewError) return sendJson(res, 412, { error: error.code, message: error.message });
     return sendJson(res, 400, { error: "bad_request", message: errMessage(error) });
   }
 }
@@ -165,7 +173,13 @@ export async function putAdminCronDestination(ctx: ApiCtx): Promise<void> {
   }
   if (isDeepStrictEqual(cron.destination, next))
     return sendJson(res, 200, { cron: { id: cron.id, destination: cron.destination } });
-  const updated = await app.setCronDestination(id, next, { actorId: actor.id });
+  let updated;
+  try {
+    updated = await app.setCronDestination(id, next, { actorId: actor.id }, cron);
+  } catch (error) {
+    if (error instanceof CronReviewError) return sendJson(res, 412, { error: error.code, message: error.message });
+    return sendJson(res, 400, { error: "bad_request", message: errMessage(error) });
+  }
   await notifyOwnerOfCronEdit(app, {
     cron,
     editorId: actor.id,

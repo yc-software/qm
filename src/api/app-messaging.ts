@@ -27,8 +27,10 @@ import { hasRevisionEvents, recordMessageRevisions } from "../slack/message-revi
 import { answerWebContextRequest } from "./web-context.ts";
 import { availableRuntimeError, validateRuntimeChoice } from "./runtime-config.ts";
 import { assertCronRuntime } from "../cron/runtime.ts";
+import { assertCronReview } from "../cron/review.ts";
+import { assertCronDelivery, assertCronPatchDelivery } from "../cron/delivery.ts";
 import type { Cron } from "../triggers/types.ts";
-import { linkedChanges, notifyLinkedCronPause, withSharing } from "./app-cron-share.ts";
+import { notifyLinkedCronPause, withSharing } from "./app-cron-share.ts";
 import { validateUserSchedule } from "../cron/schedule.ts";
 import { editableIn, SLACK } from "../surfaces/registry.ts";
 import { trialBeforeSave } from "../cron/script.ts";
@@ -178,11 +180,12 @@ export function createMessagingMethods(
     });
 
   return {
-    async createCron(input, trial) {
+    async createCron(input, trial, beforeSource) {
+      await assertCronDelivery(input, deps);
       await validateRuntime(input);
       validateUserSchedule(input.schedule);
       await trialBeforeSave(input.script, input.schedule, trial);
-      const cron = await deps.crons.create(input);
+      const cron = await deps.crons.create(input, beforeSource);
       auditCron("cron_create", cron, { actorId: cron.createdBy, botActor: cron.botActor });
       return cron;
     },
@@ -215,9 +218,11 @@ export function createMessagingMethods(
         });
       return { owned, visible };
     },
-    async updateCron(id, patch, by, trial) {
-      const before = await deps.crons.get(id);
+    async updateCron(id, patch, by, trial, authorized) {
+      const before = authorized ?? (await deps.crons.get(id));
       if (!before) return null;
+      assertCronReview(before, patch, by.actorId);
+      await assertCronPatchDelivery(before, patch, deps);
       if (patch.runtime !== undefined)
         await validateRuntime({
           ...before,
@@ -227,20 +232,10 @@ export function createMessagingMethods(
         });
       if (patch.schedule) validateUserSchedule(patch.schedule);
       await trialBeforeSave(patch.script, patch.schedule, trial);
-      const linked = linkedChanges(before, patch);
-      const edited = Object.keys(linked).length > 0;
-      const forks = edited && before.sharedFrom !== undefined && before.forkedAt === undefined;
-      const own = forks ? { ...patch, forkedAt: Date.now() } : patch;
-      let updated: Cron | null;
-      if (edited) {
-        const [source, ...copies] = await deps.crons.updateLinked(id, own, linked);
-        updated = source ?? null;
-        if (copies.length) await notifyLinkedCronPause(deps, app, id, copies, by.actorId);
-      } else {
-        updated = await deps.crons.update(id, own);
-      }
+      const [updated, ...copies] = await deps.crons.updateLinked(id, patch, { before, actorId: by.actorId });
+      if (copies.length) await notifyLinkedCronPause(deps, app, id, copies, by.actorId);
       auditCron("cron_update", before, by);
-      return updated;
+      return updated ?? null;
     },
     async deleteCron(id, by) {
       const before = await deps.crons.get(id);
@@ -257,10 +252,11 @@ export function createMessagingMethods(
       if (outcome === "applied") auditCron("cron_note", before, by);
       return outcome;
     },
-    async setCronDestination(id, destination, by) {
-      const before = await deps.crons.get(id);
+    async setCronDestination(id, destination, by, authorized) {
+      const before = authorized ?? (await deps.crons.get(id));
       if (!before) return null;
-      await deps.crons.setDestination(id, destination);
+      await assertCronDelivery({ ...before, destination }, deps);
+      await deps.crons.setDestination(id, destination, { before, actorId: by.actorId });
       auditCron("cron_retarget", before, by);
       return deps.crons.get(id);
     },

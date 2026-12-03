@@ -15,6 +15,10 @@ import { testTenant } from "./support/test-tenant.ts";
 import { runNowSettled } from "./support/settle.ts";
 import { failedTurnError } from "./support/failed-turn.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
+import { CronReviewError } from "../src/cron/review.ts";
+import { cronTools } from "../src/agent/agent-tools/cron.ts";
+import { createToolKit } from "../src/agent/agent-tools/kit.ts";
+import type { ToolContext } from "../src/tools/primitives.ts";
 
 const SECRET = "control-service-test";
 
@@ -165,13 +169,13 @@ test("cron create with a destinationKey resolves to that menu destination, and r
       destinationKey: ROOM.key,
       unfurlLinks: false,
     },
-    claims("U1"),
+    claims("U1", ROOM.audienceScopeId),
   );
   assert.ok(r.ok, JSON.stringify(r));
   assert.equal(r.cron.title, "Gmail digest");
   assert.equal(r.cron.action, "check gmail");
   assert.equal(r.cron.owner, "U1");
-  assert.equal(r.cron.ownerScopeId, scopeId("personal", "U1"));
+  assert.equal(r.cron.ownerScopeId, ROOM.audienceScopeId);
   assert.equal(r.cron.destination?.target, "C9");
   assert.equal(r.cron.destination?.unfurlLinks, false);
 });
@@ -629,8 +633,8 @@ test("cron list / get / patch / delete / run round-trip with owner authz", async
   assert.ok(ran.ok, JSON.stringify(ran));
 
   const retargeted = await control.retargetCron(id, ROOM.key, claims("U1"));
-  assert.ok(retargeted.ok, JSON.stringify(retargeted));
-  assert.equal(retargeted.cron.destination?.target, "C9");
+  assert.equal(retargeted.ok, false);
+  assert.equal((await built.app.getCron(id))?.destination?.target, "D1");
 
   const del = await control.deleteCron(id, claims("U1"));
   assert.ok(del.ok);
@@ -1240,4 +1244,81 @@ test("a persona's writers give it a webhook and a file; its readers get them and
   const tick = { owner: "U1", createdBy: "U1", ownerScopeId: home, schedule: { everyMs: 60_000 }, action: "fire" };
   const loopCron = await built.app.createCron({ ...tick, loopId: "L1" });
   assert.equal((await control.setCronEnabled(loopCron.id, false, person("U2"))).ok, false);
+});
+
+test("shared copy review revision flows through control-service, retarget error handling, and agent cron tool", async () => {
+  const { built, control } = setup();
+  await built.app.upsertDirectory([
+    { principalId: "U1", displayName: "Alice", type: "internal" },
+    { principalId: "U2", displayName: "Bob", type: "internal" },
+  ]);
+  const created = await control.createCron(
+    { title: "Weekly", schedule: { everyMs: 3_600_000 }, action: "check updates" },
+    claims("U1"),
+  );
+  assert.ok(created.ok);
+  const shared = await control.shareArtifact(
+    { type: "cron", id: created.cron.id, scope: personalScope("U2") },
+    claims("U1"),
+  );
+  assert.ok(shared.ok && shared.copy);
+  const copyId = shared.copy.id;
+  const got = await control.getCron(copyId, claims("U2"));
+  assert.ok(got.ok && got.cron.reviewRevision);
+  const rev = got.cron.reviewRevision;
+  const missing = await control.setCronEnabled(copyId, true, claims("U2"));
+  assert.equal(missing.ok ? "" : missing.code, "review_required");
+  const stale = await control.patchCron(copyId, { enabled: true, reviewedRevision: "0".repeat(64) }, claims("U2"));
+  assert.equal(stale.ok ? "" : stale.code, "review_changed");
+  const enabled = await control.setCronEnabled(copyId, true, claims("U2"), rev);
+  assert.ok(enabled.ok && enabled.cron.enabled && enabled.cron.reviewRevision !== rev);
+  const noopMissing = await control.setCronEnabled(copyId, true, claims("U2"));
+  assert.equal(noopMissing.ok ? "" : noopMissing.code, "review_required");
+  const noopStale = await control.patchCron(copyId, { enabled: true, reviewedRevision: rev }, claims("U2"));
+  assert.equal(noopStale.ok ? "" : noopStale.code, "review_changed");
+
+  const origSetDest = built.app.setCronDestination.bind(built.app);
+  let passedBefore = false;
+  built.app.setCronDestination = async (id, _dest, _by, before) => {
+    passedBefore = before?.id === id;
+    throw new Error("delivery destination refused");
+  };
+  const guarded = await control.retargetCron(copyId, ROOM.key, claims("U2"));
+  assert.equal(passedBefore, true);
+  assert.equal(guarded.ok ? "" : guarded.code, "cron_update_failed");
+  built.app.setCronDestination = async () => {
+    throw new CronReviewError("review_changed");
+  };
+  const raced = await control.retargetCron(copyId, ROOM.key, claims("U2"));
+  assert.equal(raced.ok ? "" : raced.code, "review_changed");
+  built.app.setCronDestination = origSetDest;
+
+  let getCalls = 0;
+  const patchRevs: Array<string | undefined> = [];
+  const fakeTc = {
+    cronGet: async (id: string) => {
+      getCalls++;
+      return control.getCron(id, claims("U2"));
+    },
+    cronPatch: async (id: string, req: Parameters<ControlService["patchCron"]>[1]) => {
+      patchRevs.push(req.reviewedRevision);
+      return control.patchCron(id, req, claims("U2"));
+    },
+  } as unknown as ToolContext;
+  const { cron } = cronTools(createToolKit({ current: fakeTc }));
+  const shown = await cron.execute("c1", { action: "get", id: copyId }, undefined, undefined, undefined as never);
+  const shownText = (shown.content[0] as { text: string }).text;
+  assert.match(shownText, /reviewRevision:/);
+  assert.match(shownText, /runs as: U2/);
+  const callsBeforePatch = getCalls;
+  const staleTool = await cron.execute(
+    "c2",
+    { action: "patch", id: copyId, enabled: true, reviewedRevision: rev },
+    undefined,
+    undefined,
+    undefined as never,
+  );
+  assert.equal(getCalls, callsBeforePatch);
+  assert.deepEqual(patchRevs, [rev]);
+  assert.match((staleTool.content[0] as { text: string }).text, /cron changed/i);
 });

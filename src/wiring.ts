@@ -2003,23 +2003,23 @@ export function buildApp(
   });
   const crons: CronStore = {
     ...cronsBase,
-    async create(input) {
-      const cron = await cronsBase.create(input);
+    async create(input, beforeSource) {
+      const cron = await cronsBase.create(input, beforeSource);
       cronChanged.notify?.(cron.id);
       return cron;
     },
-    async update(id, patch) {
-      const cron = await cronsBase.update(id, patch);
+    async update(id, patch, context) {
+      const cron = await cronsBase.update(id, patch, context);
       cronChanged.notify?.(id);
       return cron;
     },
-    async updateLinked(id, patch, linked) {
-      const updated = await cronsBase.updateLinked(id, patch, linked);
+    async updateLinked(id, patch, context) {
+      const updated = await cronsBase.updateLinked(id, patch, context);
       for (const cron of updated) if (cron.enabled && !cron.archived) cronChanged.notify?.(cron.id);
       return updated;
     },
-    async setEnabled(id, enabled) {
-      await cronsBase.setEnabled(id, enabled);
+    async setEnabled(id, enabled, context) {
+      await cronsBase.setEnabled(id, enabled, context);
       cronChanged.notify?.(id);
     },
   };
@@ -2681,6 +2681,8 @@ export function buildApp(
     return app.turn({ ...req, surfaceOrigin: { ...internal, audience: "internal" } });
   };
   const triggerDeps = {
+    surfaces,
+    surfaceCache,
     deliveries,
     idempotency,
     identity,
@@ -2704,10 +2706,7 @@ export function buildApp(
           grant,
         )
     : undefined;
-  const dropResolution = keychain
-    ? (drop: DropResolution) =>
-        fireDropResolution({ deliveries, idempotency, identity, run: runTriggered, directory, resolveRecipient }, drop)
-    : undefined;
+  const dropResolution = keychain ? (drop: DropResolution) => fireDropResolution(triggerDeps, drop) : undefined;
   const inboxClients =
     keychain &&
     createSourceClients({

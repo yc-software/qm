@@ -25,6 +25,8 @@ export const SHARE_ERROR_STATUS: Record<string, number> = {
   ambiguous_recipient: 409,
   share_failed: 400,
   approval_required: 202,
+  review_required: 428,
+  review_changed: 412,
 };
 
 export function sendShareFailure(res: ApiCtx["res"], e: unknown): void {

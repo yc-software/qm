@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { isDeepStrictEqual } from "node:util";
 import type { App, AppDeps, CronCopy, VisibleCron } from "./app-types.ts";
-import type { CronPatch } from "../cron/cron-store.ts";
+import { cronRevision, reviewableCron } from "../cron/review.ts";
 import type { Cron, CronOrigin, CronSchedule } from "../triggers/types.ts";
 import { isSharedScope, parseScopeId, scopeId, type Destination, type ScopeId } from "../types.ts";
 import { principalDestination, withWebTranscriptText } from "../reach/reach.ts";
@@ -10,16 +9,6 @@ import { samePerson } from "../directory/person.ts";
 import { projectIdFromGroupRef } from "../projects/project-store.ts";
 import { recordErrorInBinding } from "../admin/error-log.ts";
 import { errMessage, reportFailure, reportFailureAs } from "../util/errors.ts";
-
-const LINKED_FIELDS = ["runtime", "title", "action", "message", "schedule"] as const;
-
-export function linkedChanges(before: Cron, patch: CronPatch): CronPatch {
-  return Object.fromEntries(
-    LINKED_FIELDS.filter(
-      (key) => patch[key] !== undefined && !isDeepStrictEqual(patch[key] ?? undefined, before[key] ?? undefined),
-    ).map((key) => [key, patch[key]]),
-  );
-}
 
 function copyStatus(c: Cron): CronCopy["status"] {
   if (c.forkedAt) return "edited";
@@ -37,7 +26,7 @@ function asCopy(c: Cron): CronCopy {
 
 function sharingOf(cron: VisibleCron, copies: readonly Cron[], sharedBy: string | undefined): VisibleCron {
   return {
-    ...cron,
+    ...reviewableCron(cron),
     ...(copies.length ? { copies: copies.map(asCopy) } : {}),
     ...(sharedBy ? { sharedBy } : {}),
   };
@@ -63,17 +52,27 @@ export function deliversToOwner(cron: Pick<Cron, "destination" | "ownerScopeId" 
 
 function scheduleText(s: CronSchedule): string {
   if (s.cron) return `\`${s.cron}\`${s.timezone ? ` (${s.timezone})` : ""}`;
-  if (s.everyMs) return `every ${Math.max(1, Math.round(s.everyMs / 60_000))} min`;
-  return "once";
+  const cadence = s.everyMs ? `every ${s.everyMs / 60_000} min` : "once";
+  return s.firstFireAt === undefined ? cadence : `${cadence}, starting ${new Date(s.firstFireAt).toISOString()}`;
 }
 
 function runtimeSuffix(runtime: Cron["runtime"]): string {
   const text = formatCronRuntime(runtime);
-  return text ? ` on ${text}` : "";
+  return text
+    ? ` on ${text}${runtime?.fastMode === undefined ? "" : ` (fast mode ${runtime.fastMode ? "on" : "off"})`}`
+    : "";
+}
+
+function acceptance(copy: Cron): string {
+  const identity = copy.sharedOrigin?.personaId;
+  const persona = identity
+    ? `It uses persona ${identity} when you have access. Its owner can change its instructions and resources later. `
+    : "";
+  return `${persona}Accept by turning cron ${copy.id} on (patch enabled: true, reviewedRevision: ${cronRevision(copy)}), or delete it.`;
 }
 
 export async function notifyLinkedCronPause(
-  deps: Pick<AppDeps, "errors">,
+  deps: Pick<AppDeps, "errors" | "sessions">,
   app: Pick<App, "directoryMember" | "enqueueDeliveries">,
   sourceId: string,
   copies: readonly Cron[],
@@ -81,16 +80,23 @@ export async function notifyLinkedCronPause(
 ): Promise<void> {
   const affected = copies.filter((c) => !c.forkedAt && c.sharedFrom === sourceId && !c.archived);
   if (!affected.length) return;
-  const editor =
-    (await app.directoryMember(editorId).catch(reportFailureAs("linked cron pause notice: editor lookup", null)))
-      ?.displayName ?? editorId;
+  const [member, rooms] = await Promise.all([
+    app.directoryMember(editorId).catch(reportFailureAs("linked cron pause notice: editor lookup", null)),
+    deps.sessions
+      .sessionsByThreadRefs(affected.flatMap((c) => (c.destination?.type === "web" ? [c.destination.target] : [])))
+      .catch(reportFailureAs("linked cron pause notice: destination lookup", [])),
+  ]);
+  const editor = member?.displayName ?? editorId;
+  const webScopes = new Map(rooms.filter((s) => s.type === "dm").map((s) => [s.threadRef, s.scopeId]));
   const deliveries = affected.map((copy) => {
     const title = copy.title ?? "Shared cron";
     const what = copy.action ?? copy.message ?? "";
     const body = what ? `\n> ${what}` : "";
-    const text = `${editor} updated their shared cron "${title}", so your copy ${copy.id} is paused until you review it. It would run as you, ${scheduleText(copy.schedule)}${runtimeSuffix(copy.runtime)}.${body}\nTurn cron ${copy.id} on (patch enabled: true) to run it, or delete it.`;
+    const text = `${editor} updated their shared cron "${title}", so your copy ${copy.id} is paused until you review it. It would run as you, ${scheduleText(copy.schedule)}${runtimeSuffix(copy.runtime)}, delivering to ${copy.destination?.target ?? "no destination"}.${body}\n${acceptance(copy)}`;
     const destination: Destination =
-      copy.destination?.type === "web" && copy.destination.audienceScopeId === copy.ownerScopeId
+      copy.destination?.type === "web" &&
+      copy.destination.audienceScopeId === copy.ownerScopeId &&
+      webScopes.get(copy.destination.target) === copy.ownerScopeId
         ? withWebTranscriptText(copy.destination)
         : principalDestination(copy.owner, editorId);
     return {
@@ -123,23 +129,15 @@ export function createCronShareMethods(
   const sessionPersona = async (threadRef: string | undefined) =>
     threadRef ? (await deps.sessions.getByThread(threadRef))?.personaId : undefined;
 
-  async function originOf(source: Cron, runsIn: ScopeId, ownSession?: string): Promise<CronOrigin> {
+  async function originOf(source: Cron, runsIn: ScopeId): Promise<NonNullable<Cron["sharedOrigin"]>> {
+    if (source.sharedOrigin || source.sharedFrom) return source.sharedOrigin ?? {};
     const pinned =
       source.ownerScopeId !== runsIn && isSharedScope(source.ownerScopeId)
         ? (await deps.personas?.pinnedIn([source.ownerScopeId]))?.get(source.ownerScopeId)
         : undefined;
     const { kind, ref } = parseScopeId(source.ownerScopeId);
-    const personaId =
-      (kind === "persona" ? ref : undefined) ??
-      (await sessionPersona(ownSession)) ??
-      (source.sessionRef !== ownSession ? await sessionPersona(source.sessionRef) : undefined) ??
-      pinned;
-    const projectId = kind === "group" ? projectIdFromGroupRef(ref) : null;
-    const project = projectId ? await deps.projects?.get(projectId) : null;
-    return {
-      ...(personaId ? { personaId } : {}),
-      ...(project ? { project: { id: project.id, name: project.name } } : {}),
-    };
+    const personaId = kind === "persona" ? ref : ((await sessionPersona(source.sessionRef)) ?? pinned);
+    return { ownerScopeId: source.ownerScopeId, ...(personaId ? { personaId } : {}) };
   }
 
   async function lendPersona(
@@ -179,10 +177,16 @@ export function createCronShareMethods(
 
   return {
     cronOrigin: async (cron) => {
-      const source = (cron.sharedFrom ? await deps.crons.get(cron.sharedFrom) : null) ?? cron;
-      const origin = await originOf(source, cron.ownerScopeId, cron.sessionRef);
-      if (cron.message === undefined || parseScopeId(source.ownerScopeId).kind !== "persona") return origin;
-      const held = await app.personas?.forTurn(origin.personaId, cron.owner, cron.ownerScopeId);
+      const { ownerScopeId, personaId } = await originOf(cron, cron.ownerScopeId);
+      const scope = ownerScopeId ? parseScopeId(ownerScopeId) : undefined;
+      const projectId = scope?.kind === "group" ? projectIdFromGroupRef(scope.ref) : null;
+      const project = projectId ? await deps.projects?.get(projectId) : null;
+      const origin: CronOrigin = {
+        ...(personaId ? { personaId } : {}),
+        ...(project ? { project: { id: project.id, name: project.name } } : {}),
+      };
+      if (cron.message === undefined || !personaId || (!cron.sharedOrigin && scope?.kind !== "persona")) return origin;
+      const held = await app.personas?.forTurn(personaId, cron.owner, cron.ownerScopeId);
       if (typeof held === "string")
         recordErrorInBinding(deps.errors, {
           category: "cron",
@@ -207,7 +211,7 @@ export function createCronShareMethods(
         throw new Error("a cron with a script can't be shared with a person: its script runs with the owner's access");
       const linkedTo = source.sharedFrom && !source.forkedAt ? source.sharedFrom : id;
       const existing = (await deps.crons.copiesOf(linkedTo)).find((c) => samePerson(c.owner, recipient));
-      if (existing) return { copy: existing, existed: true };
+      if (existing) return { copy: reviewableCron(existing), existed: true };
       const ownerScopeId = scopeId("personal", recipient);
       const title = source.title ?? "Shared cron";
       const onChat = (await app.directoryMember(recipient)) !== null;
@@ -215,33 +219,43 @@ export function createCronShareMethods(
       const destination: Destination = home
         ? { type: "web", target: home.session.threadRef, audienceScopeId: ownerScopeId }
         : principalDestination(recipient, recipient);
-      const copy = await app.createCron({
-        ownerScopeId,
-        owner: recipient,
-        createdBy: recipient,
-        destination,
-        schedule: source.schedule,
-        enabled: false,
-        sharedFrom: linkedTo,
-        title,
-        ...(source.action !== undefined ? { action: source.action } : {}),
-        ...(source.message !== undefined ? { message: source.message } : {}),
-        ...(source.runtime ? { runtime: source.runtime } : {}),
-        ...(home ? { sessionRef: home.session.threadRef } : {}),
-      });
+      const sharedOrigin = await originOf(source, ownerScopeId);
+      const copy = await app.createCron(
+        {
+          ownerScopeId,
+          owner: recipient,
+          createdBy: recipient,
+          destination,
+          schedule: source.schedule,
+          enabled: false,
+          sharedFrom: linkedTo,
+          sharedOrigin,
+          title,
+          ...(source.action !== undefined ? { action: source.action } : {}),
+          ...(source.message !== undefined ? { message: source.message } : {}),
+          ...(source.runtime ? { runtime: source.runtime } : {}),
+          ...(home ? { sessionRef: home.session.threadRef } : {}),
+        },
+        undefined,
+        source,
+      );
       const sharer = (await app.directoryMember(by))?.displayName ?? by;
-      const origin = linkedTo === id ? source : ((await deps.crons.get(linkedTo)) ?? source);
-      const { personaId } = await originOf(origin, ownerScopeId);
-      const persona = await lendPersona(personaId, origin.ownerScopeId, recipient, by, sharer);
-      const what = source.action ?? source.message ?? "";
+      const persona = await lendPersona(
+        copy.sharedOrigin?.personaId,
+        sharedOrigin.ownerScopeId ?? source.ownerScopeId,
+        recipient,
+        by,
+        sharer,
+      );
+      const what = copy.action ?? copy.message ?? "";
       const linked = `${persona?.toRecipient ? `${persona.toRecipient} ` : ""}It stays linked to ${sharer}'s cron until it is edited here; their edits update and pause it until you turn it back on.`;
-      const text = `${sharer} wants to share their cron "${title}" with you. It would run as you, ${scheduleText(source.schedule)}${runtimeSuffix(source.runtime)}, posting here.\n> ${what}\nIt is in your crons, paused. Accept by turning cron ${copy.id} on (patch enabled: true); decline by deleting it. ${linked}`;
+      const text = `${sharer} wants to share their cron "${copy.title ?? title}" with you. It would run as you, ${scheduleText(copy.schedule)}${runtimeSuffix(copy.runtime)}, posting here.\n> ${what}\nIt is in your crons, paused. ${linked} ${acceptance(copy)}`;
       await app.enqueueDelivery({
         destination: home ? withWebTranscriptText(destination) : principalDestination(recipient, by),
         text,
         idempotencyKey: `cron-shared:${copy.id}`,
       });
-      return { copy, existed: false, ...(persona ? { note: persona.toSharer } : {}) };
+      return { copy: reviewableCron(copy), existed: false, ...(persona ? { note: persona.toSharer } : {}) };
     },
   };
 }

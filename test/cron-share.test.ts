@@ -10,6 +10,7 @@ import { testConfig } from "./support/test-config.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { projectScopeId } from "../src/projects/project-store.ts";
 import { principalDestination } from "../src/reach/reach.ts";
+import { cronRevision } from "../src/cron/review.ts";
 import { createCronStore } from "../src/cron/cron-store.ts";
 import { createPostgresCronFireStore } from "../src/cron/fire-store.ts";
 import { personalScope } from "../src/types.ts";
@@ -30,6 +31,10 @@ test("a cron shared with a person starts paused even from an org admin, and sour
   });
 
   const { copy } = await app.shareCron(source.id, "U2", "U1");
+  const enable = async (id: string, actorId: string) => {
+    const current = (await app.getCron(id))!;
+    return app.updateCron(id, { enabled: true, reviewedRevision: cronRevision(current) }, { actorId });
+  };
   assert.equal(copy.owner, "U2");
   assert.equal(copy.ownerScopeId, personalScope("U2"));
   assert.equal(copy.enabled, false);
@@ -50,7 +55,7 @@ test("a cron shared with a person starts paused even from an org admin, and sour
   });
   assert.equal(directCopy.enabled, false);
 
-  await app.updateCron(copy.id, { enabled: true }, { actorId: "U2" });
+  await enable(copy.id, "U2");
   await app.updateCron(source.id, { enabled: false }, { actorId: "U1" });
   assert.equal((await app.getCron(copy.id))?.enabled, true);
 
@@ -64,7 +69,7 @@ test("a cron shared with a person starts paused even from an org admin, and sour
     ],
     [{ action: null, message: "Sunny today", runtime: null }, (c: typeof copy) => c.message === "Sunny today"],
   ] as const) {
-    await app.updateCron(copy.id, { enabled: true }, { actorId: "U2" });
+    await enable(copy.id, "U2");
     await app.updateCron(source.id, patch, { actorId: "U1" });
     const after = (await app.getCron(copy.id))!;
     assert.equal(after.enabled, false);
@@ -76,11 +81,11 @@ test("a cron shared with a person starts paused even from an org admin, and sour
   assert.equal(updateNotices.length, 5);
   assert.match(updateNotices.at(-1)?.text ?? "", /paused until you review it/);
 
-  await app.updateCron(copy.id, { enabled: true }, { actorId: "U2" });
-  await built.crons.updateLinked(source.id, { message: "Forced" }, { message: "Forced", enabled: true });
+  await enable(copy.id, "U2");
+  await built.crons.updateLinked(source.id, { message: "Forced" });
   assert.equal((await app.getCron(copy.id))?.enabled, false);
 
-  await app.updateCron(copy.id, { enabled: true }, { actorId: "U2" });
+  await enable(copy.id, "U2");
   await app.updateCron(copy.id, { title: "My weather" }, { actorId: "U2" });
   await app.updateCron(source.id, { message: "weather in Berkeley" }, { actorId: "U1" });
   const forked = await app.getCron(copy.id);
@@ -110,7 +115,7 @@ test("a cron shared with a person starts paused even from an org admin, and sour
   const retargeted = (await app.shareCron(source.id, "U6", "U1")).copy;
   const sharedWeb = { type: "web" as const, target: "web:shared:1", audienceScopeId: "group:G1" as const };
   await app.setCronDestination(retargeted.id, sharedWeb, { actorId: "U6" });
-  await app.updateCron(retargeted.id, { enabled: true }, { actorId: "U6" });
+  await enable(retargeted.id, "U6");
   await app.updateCron(source.id, { message: "After retarget" }, { actorId: "U1" });
   assert.equal((await app.getCron(retargeted.id))?.enabled, false);
   assert.equal((await principalNoticesFor(directCopy.id)).length, beforeArchive);
@@ -118,7 +123,7 @@ test("a cron shared with a person starts paused even from an org admin, and sour
   assert.equal((await principalNoticesFor(retargeted.id)).length, 1);
 
   const failing = (await app.shareCron(source.id, "U5", "U1")).copy;
-  await app.updateCron(failing.id, { enabled: true }, { actorId: "U5" });
+  await enable(failing.id, "U5");
   const enqueueBatch = app.enqueueDeliveries.bind(app);
   app.enqueueDeliveries = async (inputs) => {
     if (inputs.some((i) => i.idempotencyKey.startsWith(`cron-linked-update:${failing.id}:`)))
@@ -135,13 +140,13 @@ test("updateLinked handles concurrent copy or source deletion without throwing o
   let deleteBeforeMutate: string | undefined;
   const racing: typeof backing = {
     ...backing,
-    mutateMany: async (updates) => {
+    withLockedRow: async (...args) => {
       if (deleteBeforeMutate) {
         const target = deleteBeforeMutate;
         deleteBeforeMutate = undefined;
         await backing.delete(target);
       }
-      return backing.mutateMany(updates);
+      return backing.withLockedRow(...args);
     },
   };
   const crons = createCronStore(racing, { fires: createPostgresCronFireStore(testDatabaseUrl()) });
@@ -168,11 +173,17 @@ test("updateLinked handles concurrent copy or source deletion without throwing o
     action: "v1",
     sharedFrom: source.id,
   });
-  await crons.setEnabled(copyA.id, true);
-  await crons.setEnabled(copyB.id, true);
+  await crons.setEnabled(copyA.id, true, {
+    actorId: copyA.owner,
+    reviewedRevision: cronRevision((await crons.get(copyA.id))!),
+  });
+  await crons.setEnabled(copyB.id, true, {
+    actorId: copyB.owner,
+    reviewedRevision: cronRevision((await crons.get(copyB.id))!),
+  });
 
   deleteBeforeMutate = copyA.id;
-  const rows = await crons.updateLinked(source.id, { action: "v2" }, { action: "v2" });
+  const rows = await crons.updateLinked(source.id, { action: "v2" });
   assert.deepEqual(
     rows.map((c) => c.id),
     [source.id, copyB.id],
@@ -181,9 +192,12 @@ test("updateLinked handles concurrent copy or source deletion without throwing o
   assert.equal((await crons.get(copyB.id))?.enabled, false);
   assert.equal((await crons.get(copyB.id))?.action, "v2");
 
-  await crons.setEnabled(copyB.id, true);
+  await crons.setEnabled(copyB.id, true, {
+    actorId: copyB.owner,
+    reviewedRevision: cronRevision((await crons.get(copyB.id))!),
+  });
   deleteBeforeMutate = source.id;
-  assert.deepEqual(await crons.updateLinked(source.id, { action: "v3" }, { action: "v3" }), []);
+  assert.deepEqual(await crons.updateLinked(source.id, { action: "v3" }), []);
   assert.equal(await crons.get(source.id), null);
   assert.equal((await crons.get(copyB.id))?.enabled, true);
   assert.equal((await crons.get(copyB.id))?.action, "v2");
@@ -204,8 +218,11 @@ test("updateLinked handles concurrent copy or source deletion without throwing o
     runtime: { modelId: "claude-sonnet-5-5" },
     sharedFrom: switched.id,
   });
-  await crons.setEnabled(drifted.id, true);
-  await crons.updateLinked(switched.id, { message: "text-mode-2" }, { message: "text-mode-2" });
+  await crons.setEnabled(drifted.id, true, {
+    actorId: drifted.owner,
+    reviewedRevision: cronRevision((await crons.get(drifted.id))!),
+  });
+  await crons.updateLinked(switched.id, { message: "text-mode-2" });
   const healed = await crons.get(drifted.id);
   assert.equal(healed?.enabled, false);
   assert.equal(healed?.message, "text-mode-2");
@@ -229,10 +246,13 @@ test("updateLinked handles concurrent copy or source deletion without throwing o
     action: "daily digest",
     sharedFrom: staleSrc.id,
   });
-  await crons.setEnabled(activeCopy.id, true);
+  await crons.setEnabled(activeCopy.id, true, {
+    actorId: activeCopy.owner,
+    reviewedRevision: cronRevision((await crons.get(activeCopy.id))!),
+  });
   const copyNextBefore = (await crons.get(activeCopy.id))!.nextFireAt!;
   await backing.merge(staleSrc.id, { nextFireAt: copyNextBefore - 30 * 86_400_000 });
-  await crons.updateLinked(staleSrc.id, { title: "Daily digest" }, { title: "Daily digest" });
+  await crons.updateLinked(staleSrc.id, { title: "Daily digest" });
   const copyAfterTitle = (await crons.get(activeCopy.id))!;
   assert.equal(copyAfterTitle.enabled, false);
   assert.equal(copyAfterTitle.nextFireAt, copyNextBefore);
@@ -249,7 +269,7 @@ test("unsharing a cron detaches each copy and leaves it with its owner", async (
   });
   const paused = (await app.shareCron(source.id, "U2", "U1")).copy;
   const accepted = (await app.shareCron(source.id, "U3", "U1")).copy;
-  await app.updateCron(accepted.id, { enabled: true }, { actorId: "U3" });
+  await app.updateCron(accepted.id, { enabled: true, reviewedRevision: cronRevision(accepted) }, { actorId: "U3" });
 
   await app.unshareCron(source.id, "U2");
   await app.unshareCron(source.id, "U3");
@@ -279,7 +299,14 @@ test("a copy of a project cron keeps its persona and project, and the persona's 
   });
 
   const { copy, note } = await app.shareCron(source.id, "U2", "U1");
+  assert.deepEqual(copy.sharedOrigin, { ownerScopeId: projectScopeId(project.id), personaId });
+  await built.sessions.setPersona(session.id, null);
   assert.match(note ?? "", /posts as the persona Ada: they now have read access/);
   assert.equal(await app.personas!.role("U2", personaId), "read");
-  assert.deepEqual(await app.cronOrigin(copy), { personaId, project: { id: project.id, name: "Launch" } });
+  const expected = { personaId, project: { id: project.id, name: "Launch" } };
+  assert.deepEqual(await app.cronOrigin(copy), expected);
+  const fork = (await app.updateCron(copy.id, { title: "My launch" }, { actorId: "U2" }))!;
+  assert.deepEqual(await app.cronOrigin(fork), expected);
+  await app.unshareCron(source.id, "U2");
+  assert.deepEqual(await app.cronOrigin((await app.getCron(copy.id))!), expected);
 });

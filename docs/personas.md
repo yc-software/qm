@@ -163,6 +163,10 @@ A cron set up in a conversation with a persona fires as that persona: when it fi
 scheduler looks up the persona of the cron's home conversation and the fire's turn wears it
 under the same role check.
 
+A shared copy keeps the persona named in its invitation, even if the original conversation
+later switches personas. The recipient reviews the copy before turning it on. The identity
+is fixed, but its owners and writers can still change that persona's instructions and resources.
+
 Whatever a turn wearing a persona posts carries the persona's id and name on its delivery
 destination: replies, posts to other conversations, and cron output. Slack posts and
 edits those messages under the persona's name and icon, ahead of any deployment-wide

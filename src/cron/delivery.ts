@@ -1,0 +1,80 @@
+import { attestableActor, samePerson } from "../directory/person.ts";
+import type { SessionStore } from "../sessions/session-store.ts";
+import { parseDeliveryTarget } from "../slack/delivery.ts";
+import type { SurfaceCache } from "../surface-cache/types.ts";
+import { GENERIC_CHAT, genericChatContainer, parseGenericChatRef } from "../surfaces/generic-chat/protocol.ts";
+import { SLACK, type SurfaceRegistry } from "../surfaces/registry.ts";
+import type { Cron } from "../triggers/types.ts";
+import { parseScopeId, type Destination } from "../types.ts";
+import type { CronPatch } from "./cron-store.ts";
+
+type Candidate = Pick<Cron, "ownerScopeId" | "destination" | "action" | "message" | "script" | "loopId">;
+
+export interface CronDeliveryDeps {
+  sessions?: Partial<Pick<SessionStore, "getByThread" | "participantsOf">>;
+  surfaces?: Pick<SurfaceRegistry, "get">;
+  surfaceCache?: Pick<SurfaceCache, "containerState">;
+}
+
+async function privateDestination(d: Destination, deps: CronDeliveryDeps): Promise<boolean> {
+  if (typeof d.target !== "string" || !d.target.trim() || d.type === "group") return false;
+  if (d.type === "principal") return Boolean(attestableActor(d.target)) && !d.target.includes(",");
+  if (d.type === "web") {
+    if (d.webTranscript?.kind === "slack_reply") return false;
+    const session = await deps.sessions?.getByThread?.(d.target);
+    if (session?.type !== "dm" || !deps.sessions?.participantsOf) return false;
+    const home = parseScopeId(session.scopeId);
+    return (
+      home.kind === "personal" &&
+      (await deps.sessions.participantsOf(session.id)).every((id) => samePerson(id, home.ref))
+    );
+  }
+  if (d.type === SLACK) {
+    const { channel } = parseDeliveryTarget(d.target);
+    return channel.length > 1 && channel.startsWith("D");
+  }
+  const ref = d.type === GENERIC_CHAT ? parseGenericChatRef(d.target) : undefined;
+  if (d.type === GENERIC_CHAT && ref?.kind !== "dm") return false;
+  const container = ref ? genericChatContainer(d.target) : deps.surfaces?.get(d.type)?.containerOf(d.target);
+  if (!container) return false;
+  return (
+    (await deps.surfaceCache?.containerState(container, { surface: d.type, account: ref?.account ?? d.account?.id }))
+      ?.kind === "dm"
+  );
+}
+
+export async function cronDeliveryError(cron: Candidate, deps: CronDeliveryDeps): Promise<string | null> {
+  if (!cron.destination || cron.loopId || (cron.message !== undefined && !cron.action && !cron.script)) return null;
+  const home = parseScopeId(cron.ownerScopeId);
+  if (home.ref && (home.kind === "channel" || home.kind === "group")) return null;
+  return (await privateDestination(cron.destination, deps))
+    ? null
+    : "A personal scheduled task needs a verified DM for generated replies. Schedule the task in the room or send an exact message instead.";
+}
+
+export async function assertCronDelivery(cron: Candidate, deps: CronDeliveryDeps): Promise<void> {
+  const refusal = await cronDeliveryError(cron, deps);
+  if (refusal) throw new Error(refusal);
+}
+
+export async function assertCronPatchDelivery(before: Cron, patch: CronPatch, deps: CronDeliveryDeps): Promise<void> {
+  const pausesOnly =
+    (patch.enabled === false || patch.archived === true) &&
+    patch.action === undefined &&
+    patch.message === undefined &&
+    patch.script === undefined &&
+    !("destination" in patch) &&
+    patch.owner === undefined;
+  if (pausesOnly) return;
+  await assertCronDelivery(
+    {
+      ownerScopeId: before.ownerScopeId,
+      destination: "destination" in patch ? patch.destination : before.destination,
+      action: patch.action === undefined ? before.action : (patch.action ?? undefined),
+      message: patch.message === undefined ? before.message : (patch.message ?? undefined),
+      script: patch.script === undefined ? before.script : (patch.script ?? undefined),
+      ...(before.loopId !== undefined ? { loopId: before.loopId } : {}),
+    },
+    deps,
+  );
+}

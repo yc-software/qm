@@ -12,7 +12,8 @@ import { listBackLink, listPageTpl } from "./list-page";
 import { contextsState, ensureContexts, scopeChip } from "./contexts";
 import { scopedSession, scopedViewTopbar } from "./session-scope";
 import { appState } from "./shell";
-import { startNewChat } from "./sessions";
+import { sessionsState, sessionTitle, startNewChat } from "./sessions";
+import { personaById, viewPersona } from "./personas";
 import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
 import {
   cronNextFire,
@@ -31,11 +32,23 @@ export interface CronView {
   id: string;
   ownerScopeId: string;
   owner: string;
+  createdBy?: string;
+  botActor?: boolean;
+  loopId?: string;
+  sessionRef?: string;
+  runtime?: { modelId: string; effortLevel?: string; fastMode?: boolean } | null;
+  script?: { command: string; credentials?: string[]; sandboxId?: string };
   title?: string;
   action?: string;
   message?: string;
   schedule: { everyMs?: number; firstFireAt?: number; cron?: string; timezone?: string };
-  destination?: { type: string; target: string; audienceScopeId?: string } | null;
+  destination?: {
+    type: string;
+    target: string;
+    audienceScopeId?: string;
+    unfurlLinks?: boolean;
+    onBehalfOf?: string;
+  } | null;
   enabled: boolean;
   archived?: boolean;
   createdAt: number;
@@ -45,9 +58,39 @@ export interface CronView {
   scopeName?: string;
   permission?: "read" | "manage";
   sharedFrom?: string;
+  sharedOrigin?: { ownerScopeId?: string; personaId?: string };
   sharedBy?: string;
   forkedAt?: number;
+  reviewRevision?: string;
   copies?: Array<{ id: string; owner: string; status: "on" | "paused" | "edited"; deliversTo?: string }>;
+}
+
+function isSharedCopy(c: Pick<CronView, "sharedFrom" | "sharedOrigin">): boolean {
+  return Boolean(c.sharedFrom || c.sharedOrigin);
+}
+
+function isCopyOwner(c: Pick<CronView, "owner" | "createdBy">): boolean {
+  const me = appState.me?.user;
+  if (!me) return false;
+  const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  if (c.createdBy && !same(c.createdBy, me)) return false;
+  return same(c.owner, me);
+}
+
+function formatRuntime(runtime: CronView["runtime"]): string {
+  if (!runtime) return "Default";
+  const bits = [runtime.modelId];
+  if (runtime.effortLevel) bits.push(`effort ${runtime.effortLevel}`);
+  if (runtime.fastMode !== undefined) bits.push(`fast mode ${runtime.fastMode ? "on" : "off"}`);
+  return bits.join(" · ");
+}
+
+function personaOriginLabel(personaId: string): TemplateResult {
+  const persona = personaById(personaId);
+  const label = persona ? `${persona.name} (${personaId})` : personaId;
+  return persona
+    ? html`<button class="link-button" type="button" @click=${() => viewPersona(personaId)}>${label}</button>`
+    : html`<code>${personaId}</code>`;
 }
 
 interface CronRunView {
@@ -377,17 +420,29 @@ function cronPageRow(c: CronView, mine: boolean): TemplateResult {
 }
 
 function cronRowActions(c: CronView): TemplateResult {
-  let stateAction = html`
-    <button
-      class="icon-btn subtle compact"
-      type="button"
-      ${tip("Enable")}
-      aria-label="Enable cron"
-      @click=${() => void setCronEnabled(c.id, true)}
-    >
-      ${icon(Play, 14)}
-    </button>
-  `;
+  let stateAction = isSharedCopy(c)
+    ? html`
+        <button
+          class="icon-btn subtle compact"
+          type="button"
+          ${tip("Review to enable")}
+          aria-label="Review cron to enable"
+          @click=${() => openCron(c, { push: true })}
+        >
+          ${icon(Play, 14)}
+        </button>
+      `
+    : html`
+        <button
+          class="icon-btn subtle compact"
+          type="button"
+          ${tip("Enable")}
+          aria-label="Enable cron"
+          @click=${() => void setCronEnabled(c, true)}
+        >
+          ${icon(Play, 14)}
+        </button>
+      `;
   if (c.archived) {
     stateAction = html`
       <button
@@ -407,7 +462,7 @@ function cronRowActions(c: CronView): TemplateResult {
         type="button"
         ${tip("Disable")}
         aria-label="Disable cron"
-        @click=${() => void setCronEnabled(c.id, false)}
+        @click=${() => void setCronEnabled(c, false)}
       >
         ${icon(Pause, 14)}
       </button>
@@ -476,7 +531,7 @@ function openCron(c: CronView, opts: { push?: boolean; refreshRuns?: boolean } =
         <div class="resource-heading cron-heading">
           ${cronTitleTpl(c, manageable)}
           <div class="actions">
-            ${manageable && !c.archived ? cronSwitch(c) : nothing}
+            ${manageable && !c.archived && (!isSharedCopy(c) || c.enabled || isCopyOwner(c)) ? cronSwitch(c) : nothing}
             ${
               manageable && c.enabled && !c.archived
                 ? html`<button class="btn" @click=${() => void runCronNow(c.id)}>
@@ -510,6 +565,7 @@ function openCron(c: CronView, opts: { push?: boolean; refreshRuns?: boolean } =
             : html`<div class="cron-banner">Shared from ${cronScopeLabel(c)}. You can view it, but not change it.</div>`
         }
         ${cronCopyBanner(c)} ${cronInstructions(c, manageable)} ${cronScheduleSection(c, manageable)}
+        ${cronSettingsSection(c)}
         ${cronSection(
           "Delivers to",
           cronDeliveryList(c, mine, mine && !c.copies ? (cronShares.get(c.id) ?? []) : [], () =>
@@ -592,19 +648,89 @@ function cronTitleTpl(c: CronView, manageable: boolean): TemplateResult {
 }
 
 function cronCopyBanner(c: CronView): TemplateResult | typeof nothing {
-  if (!c.sharedFrom) return nothing;
+  if (!isSharedCopy(c)) return nothing;
   const from = c.sharedBy ? friendlyPrincipal(c.sharedBy) : "a teammate";
-  if (c.forkedAt || c.enabled)
+  const personaId = c.sharedOrigin?.personaId;
+  const personaNote = personaId
+    ? html`<div class="cron-banner-note">
+        Uses persona ${personaOriginLabel(personaId)} when you have access. Its owner can change its instructions,
+        grants and skills later.
+      </div>`
+    : html`<div class="cron-banner-note">No inherited persona.</div>`;
+  let linkStatus = " · unlinked";
+  if (c.forkedAt) linkStatus = " · your edited copy";
+  else if (c.sharedFrom) linkStatus = " · linked to their cron";
+  if (c.enabled || c.archived)
     return html`<div class="cron-banner">
-      <span>Shared by <strong>${from}</strong>${c.forkedAt ? " · your edited copy" : " · linked to their cron"}</span>
+      <div class="cron-banner-copy">
+        <div>${c.sharedFrom ? html`Shared by <strong>${from}</strong>` : "Shared copy"}${linkStatus}</div>
+        ${personaId ? personaNote : nothing}
+      </div>
     </div>`;
+  const canAccept = isCopyOwner(c);
+  const recipient = canAccept ? "you" : friendlyPrincipal(c.owner);
+  let linkNote = "Unlinked from its original cron.";
+  if (c.forkedAt) linkNote = "Edited here — original edits no longer update it.";
+  else if (c.sharedFrom)
+    linkNote = `Edits to the original update and pause it until ${canAccept ? "you review and turn" : `${recipient} reviews and turns`} it back on.`;
   return html`<div class="cron-banner">
-    <span><strong>${from}</strong> shared this with you. It runs as you once you turn it on.</span>
-    <span class="cron-banner-actions">
-      <button class="btn" type="button" @click=${() => showCronDialog("delete", c)}>Decline</button>
-      <button class="btn primary" type="button" @click=${() => void setCronEnabled(c.id, true)}>Turn on</button>
-    </span>
+    <div class="cron-banner-copy">
+      <div>
+        ${c.sharedFrom ? html`<strong>${from}</strong> shared this with ${recipient}.` : "Paused shared copy."} It runs
+        as ${recipient} once turned on. ${linkNote}
+      </div>
+      ${personaNote}
+    </div>
+    ${
+      canAccept
+        ? html`<span class="cron-banner-actions">
+            <button class="btn" type="button" @click=${() => showCronDialog("delete", c)}>Decline</button>
+            <button class="btn primary" type="button" @click=${() => void setCronEnabled(c, true)}>Turn on</button>
+          </span>`
+        : html`<span class="cron-banner-note">Only ${friendlyPrincipal(c.owner)} can turn on this copy.</span>`
+    }
   </div>`;
+}
+
+function cronSettingRow(label: string, value: TemplateResult | string): TemplateResult {
+  return html`<div class="cron-delivery-row cron-setting-row">
+    <span class="cron-setting-key">${label}</span>
+    <span class="cron-setting-value">${value}</span>
+  </div>`;
+}
+
+function cronSessionValue(sessionRef: string): TemplateResult | string {
+  const session = sessionsState.list.find((s) => s.threadRef === sessionRef);
+  return session
+    ? html`<a href=${deepLinkPath(UI_BASE, "chats", session.id)}>${sessionTitle(session)}</a>`
+    : html`<code>${sessionRef}</code>`;
+}
+
+function cronSettingsSection(c: CronView): TemplateResult | typeof nothing {
+  if (!isSharedCopy(c) || c.enabled || !isCopyOwner(c)) return nothing;
+  const rows = [
+    cronSettingRow("Runs as", html`${friendlyPrincipal(c.owner)} ${scopeChip(c.ownerScopeId, c.scopeName ?? null)}`),
+    cronSettingRow("Type", c.message !== undefined ? "Exact message" : "Agent task"),
+    cronSettingRow("Runtime", formatRuntime(c.runtime)),
+  ];
+  if (c.sharedOrigin?.ownerScopeId) rows.push(cronSettingRow("Origin", scopeChip(c.sharedOrigin.ownerScopeId)));
+  if (c.sessionRef) rows.push(cronSettingRow("Session", cronSessionValue(c.sessionRef)));
+  if (c.script) {
+    const meta = [
+      c.script.credentials?.length ? `credentials: ${c.script.credentials.join(", ")}` : "",
+      c.script.sandboxId ? `sandbox: ${c.script.sandboxId}` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    rows.push(
+      cronSettingRow(
+        "Script",
+        html`<code>${c.script.command}</code
+          >${meta ? html` <span class="cron-banner-note">(${meta})</span>` : nothing}`,
+      ),
+    );
+  }
+  return cronSection("Settings", html`<div class="cron-card cron-settings-list">${rows}</div>`);
 }
 
 function cronSwitch(c: CronView): TemplateResult {
@@ -614,7 +740,7 @@ function cronSwitch(c: CronView): TemplateResult {
     role="switch"
     aria-checked=${c.enabled ? "true" : "false"}
     ${tip(c.enabled ? "Pause this cron" : "Turn this cron on")}
-    @click=${() => void setCronEnabled(c.id, !c.enabled)}
+    @click=${() => void setCronEnabled(c, !c.enabled)}
   >
     <span class="cron-switch-track"><span></span></span><span>${c.enabled ? "On" : "Off"}</span>
   </button>`;
@@ -733,6 +859,9 @@ function cronScheduleSection(c: CronView, manageable: boolean): TemplateResult {
   const next = cronNextFire(c);
   const sub = [
     c.schedule.cron ? timezoneLabel(c.schedule.timezone) : "",
+    c.schedule.everyMs != null && c.schedule.firstFireAt != null
+      ? `starting ${formatCronDateTime(c.schedule.firstFireAt, Date.now(), c.schedule.timezone)}`
+      : "",
     next != null ? `next ${formatCronDateTime(next, Date.now(), c.schedule.timezone)}` : "",
   ]
     .filter(Boolean)
@@ -981,17 +1110,21 @@ async function archiveCron(id: string, archived: boolean): Promise<void> {
   await reopenCron(id, { refresh: false });
 }
 
-function setCronEnabled(id: string, enabled: boolean): Promise<void> {
+function setCronEnabled(c: CronView, enabled: boolean): Promise<void> {
   return cronMutate(async () => {
     cronActionNotice = null;
+    const init: RequestInit = { method: "POST" };
+    if (enabled && isSharedCopy(c) && c.reviewRevision) {
+      init.body = JSON.stringify({ reviewedRevision: c.reviewRevision });
+    }
     try {
-      await api(`/api/crons/${encodeURIComponent(id)}/${enabled ? "enable" : "disable"}`, { method: "POST" });
+      await api(`/api/crons/${encodeURIComponent(c.id)}/${enabled ? "enable" : "disable"}`, init);
       cronTab = "yours";
       if (!enabled) showDisabledCrons = true;
     } catch (e) {
-      setCronNoticeFor(id, errMessage(e, enabled ? "enable failed" : "disable failed"));
+      setCronNoticeFor(c.id, errMessage(e, enabled ? "enable failed" : "disable failed"));
     }
-    await reopenCron(id);
+    await reopenCron(c.id);
   }, undefined);
 }
 

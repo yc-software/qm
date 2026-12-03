@@ -389,7 +389,7 @@ test("admin cron runtime edits preserve task authority and reject unavailable or
     const listed = await json(await fetch(`${s.base}/v1/admin/crons?scope=personal:U1`, { headers: ALICE_ADMIN }));
     assert.deepEqual(listed.crons[0].runtime, runtime);
     const copy = (await s.built.app.shareCron(cron.id, "U2", "U1")).copy;
-    await s.built.app.updateCron(copy.id, { enabled: true }, { actorId: "U2" });
+    await s.built.app.updateCron(copy.id, { enabled: true, reviewedRevision: copy.reviewRevision }, { actorId: "U2" });
     assert.equal((await put({ runtime: null })).status, 200);
     assert.deepEqual(await s.built.app.getCron(cron.id), { ...cron, runtime: null });
     assert.equal((await s.built.app.getCron(copy.id))?.enabled, false);
@@ -435,8 +435,8 @@ test("an admin edit's destination audience follows its target and cannot be supp
       "another thread in the same conversation keeps the conversation's audience",
     );
 
-    assert.equal((await put({ type: "slack", target: "C9:3.4" })).status, 200);
-    assert.deepEqual(await stored(), { type: "slack", target: "C9:3.4", audienceScopeId: "channel:C9" });
+    assert.equal((await put({ type: "slack", target: "C9:3.4" })).status, 400);
+    assert.deepEqual(await stored(), { ...dm, target: "D1:5.6" });
 
     assert.equal((await put({ type: "principal", target: "oidc:H:alice" })).status, 200);
     assert.equal((await put({ type: "principal", target: "oidc:H:bob" })).status, 200);
@@ -451,7 +451,7 @@ test("an admin edit's destination audience follows its target and cannot be supp
       owner: "U1",
       createdBy: "U1",
       schedule: { everyMs: 60_000 },
-      action: "ping",
+      message: "ping",
       destination: { type: "group", target: "G1", audienceScopeId: "group:G1" },
     });
     assert.equal((await put({ type: "slack", target: "G1:3.4" }, groupCron.id)).status, 200);
