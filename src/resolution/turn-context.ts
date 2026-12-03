@@ -181,7 +181,8 @@ export async function resolveTurnContext(input: ContextInput) {
         : input.personas
             .summaries(input.tenant, input.actor.id, input.targetScope)
             .then((held) => held.map((persona) => scopeId("persona", persona.id))));
-  const handles = [...resolution.grantedHandles, ...(await carriedFileHandles(sharingSources, input.files))];
+  const carried = resolution.personaScopeId ? [...sharingSources, resolution.personaScopeId] : sharingSources;
+  const handles = [...resolution.grantedHandles, ...(await carriedFileHandles(carried, input.files))];
   const memoryLabels = await memoryRecallLabels(read, input.directory, input.projects);
   return {
     sharingSources,

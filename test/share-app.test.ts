@@ -65,7 +65,7 @@ function makeDeploy(
   return { deploy, acl, aclUrl };
 }
 
-function apiHarness(directory?: Dir) {
+function apiHarness(directory?: Dir, personas?: { role: (who: string) => Promise<string | undefined> }) {
   const { deploy, acl } = makeDeploy();
   const app = createApp({
     advisoryLock: testAdvisoryLock(),
@@ -74,6 +74,7 @@ function apiHarness(directory?: Dir) {
     auditLog: { record() {} },
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     ...(directory ? { directory } : {}),
+    ...(personas ? { personas } : {}),
   } as unknown as Parameters<typeof createApp>[0]);
   return { app, deploy, acl };
 }
@@ -487,6 +488,25 @@ test("transferAppOwner re-homes the app to the teammate: they own it, prior gran
     () => deploy.shareApp(d.id, scopeId("personal", "U5"), "read", { createdBy: "U1" }),
     /only the owner/,
   );
+});
+
+test("an app moved into a persona is managed by its writers and opens for its readers", async () => {
+  const roles: Record<string, string> = { U1: "owner", U2: "write", U3: "read" };
+  const { app, deploy } = apiHarness(undefined, { role: async (who: string) => roles[who] });
+  const owner = { ownerScopeId: scopeId("personal", "U1"), createdBy: "U1" };
+  const d = await deploy.deploy({ ...owner, entrypoint: "x", files: [], name: "ada-board" });
+  const home = scopeId("persona", "P1");
+  const move = (who: string, id = d.id) =>
+    createControlService(app).shareArtifact({ type: "deploy", id, scope: home, move: true }, cap(who), approved);
+  const mine = { ownerScopeId: scopeId("personal", "U3"), createdBy: "U3", entrypoint: "x", files: [], name: "mine" };
+  const theirs = await deploy.deploy(mine);
+  assert.equal((await move("U3")).ok, false);
+  assert.match(JSON.stringify(await move("U3", theirs.id)), /need write or owner access on that persona/);
+  assert.ok((await move("U1")).ok);
+  const after = (await deploy.getApp(d.id))!;
+  assert.equal(after.ownerScopeId, home);
+  const reach = (who: string) => app.effectiveAppPermission(after, who);
+  assert.deepEqual(await Promise.all(["U1", "U2", "U3", "U9"].map(reach)), ["write", "write", "read", null]);
 });
 
 test("a manage grantee may redeploy but cannot make the owner's app public", async () => {

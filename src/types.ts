@@ -56,6 +56,10 @@ export function isSystemActor(actorId: string | undefined): boolean {
   return !!actorId?.startsWith("system:");
 }
 
+export function actingScope(principalId: string): ScopeId | undefined {
+  return isSystemActor(principalId) ? (principalId.slice(scopeActor("" as ScopeId).length) as ScopeId) : undefined;
+}
+
 export function parseScopeId(id: ScopeId): { kind: ScopeKind | null; ref: string } {
   const sep = id.indexOf(":");
   if (sep < 0) return { kind: null, ref: "" };
@@ -197,6 +201,7 @@ export interface Session {
 export interface Resolution {
   writableScopeId: ScopeId;
   readOnlyScopeIds: ScopeId[];
+  personaScopeId?: ScopeId;
   systemPrompt: string;
   egress: EgressPolicy;
   commandPolicy: CommandPolicy;

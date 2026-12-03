@@ -523,6 +523,7 @@ export interface App {
   loopAdministration(
     actor: Pick<CapabilityClaims, "actorId" | "botActor">,
     loops: readonly Pick<TriggerBase, "owner" | "ownerScopeId" | "botActor">[],
+    scopeManagers?: boolean,
   ): Promise<boolean[]>;
   cronAdministration(
     tenant: Tenant,
@@ -574,7 +575,7 @@ export interface App {
   canManageArtifactHome(homeScopeId: ScopeId, createdBy: string, principalId: string): Promise<boolean>;
   artifactGrantPermission(ownerScopeId: ScopeId, ref: string, principalId: string): Promise<Permission | null>;
   getArtifactHome(type: ArtifactType, idOrName: string): Promise<ArtifactHome | null>;
-  moveArtifactHome(type: ArtifactType, id: string, toScope: ScopeId, movedBy: string): Promise<void>;
+  moveArtifactHome(tenant: Tenant, type: ArtifactType, id: string, toScope: ScopeId, movedBy: string): Promise<void>;
   getSoul(
     scopeId: ScopeId,
     reader: { actorId: string; ownScopeBotWork: boolean },

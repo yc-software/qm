@@ -192,6 +192,7 @@ export interface SkillResult {
 
 export interface CommandCredential {
   handle: string;
+  grantScope?: ScopeId;
   scratchOnly?: boolean;
   env?: Array<{ key: string; value: string; secret?: boolean }>;
   resolve?: () => Promise<{
@@ -234,7 +235,14 @@ export interface ToolContext extends SurfaceToolDeps {
   ): Promise<ExecResult & { scratchReroute?: boolean }>;
   sandboxResources?(
     action: "list" | "create" | "default" | "retire",
-    input?: { backend?: string; name?: string; sandboxId?: string | null; memoryGb?: number; image?: string },
+    input?: {
+      backend?: string;
+      name?: string;
+      sandboxId?: string | null;
+      memoryGb?: number;
+      image?: string;
+      persona?: boolean;
+    },
   ): Promise<unknown>;
   computerStatus(sandboxId?: string): Promise<ComputerStatus>;
   restartComputer(sandboxId?: string, memoryGb?: number): Promise<void>;
@@ -520,6 +528,7 @@ export interface ToolContextDeps {
   useSkill?: (name: string, path: string, sandboxId?: string, source?: string) => Promise<SkillResult>;
   writableScopeId: ScopeId;
   readOnlyScopeIds: ScopeId[];
+  personaScopeId?: ScopeId;
   commandPolicy: () => CommandPolicy;
   layerCommandRules?: () => readonly CommandRule[];
   authorizeCommand: (command: string, approvalKey?: string, exactApprovalKey?: boolean) => boolean;
@@ -630,6 +639,11 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     });
     const resource = access.resource;
     return { handle, resource, crossScope: access.crossScope };
+  };
+
+  const refuseForeignCredentials = (access: SandboxAccessPlan, requested: readonly CommandCredential[]): void => {
+    if (access.crossScope && requested.some((c) => c.grantScope !== access.resource.ownerScopeId))
+      throw new Error("command credentials cannot be copied to another scope's computer");
   };
 
   const authorizeExecution = (command: string, access?: SandboxAccessPlan, policy = deps.commandPolicy()): boolean => {
@@ -797,7 +811,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       ? {
           async sandboxResources(
             action: "list" | "create" | "default" | "retire",
-            input?: { backend?: string; name?: string; sandboxId?: string | null; memoryGb?: number; image?: string },
+            input?: Parameters<NonNullable<ToolContext["sandboxResources"]>>[1],
           ): Promise<unknown> {
             const resources = deps.sandboxResources!;
             if (action === "list") {
@@ -821,9 +835,11 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
               return { defaultSandboxId: input.sandboxId };
             }
             if (!input?.backend || !deps.provisionResource) throw new Error("create requires an available backend");
+            if (input.persona && !deps.personaScopeId)
+              throw new Error("this conversation has no persona to own a computer");
             const record = await resources.create(
               deps.createdBy,
-              writableScopeId,
+              input.persona ? deps.personaScopeId! : writableScopeId,
               input.backend,
               input.name,
               undefined,
@@ -909,8 +925,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
             if (!deps.sandboxResources || !deps.provisionResource) throw new Error("sandbox inventory unavailable");
             const access = await accessSandbox(execOpts.sandboxId);
             const named = await deps.provisionResource(access, (current) => {
-              if (current.crossScope && requestedCredentials.length)
-                throw new Error("command credentials cannot be copied to another scope's computer");
+              refuseForeignCredentials(current, requested);
               authorizeExecution(command, current, executionPolicy());
             });
             return { handle: named, script: command };
@@ -1370,8 +1385,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
             if (!deps.sandboxResources || !deps.provisionResource) throw new Error("sandbox inventory unavailable");
             const access = await accessSandbox(opts.sandboxId);
             const named = await deps.provisionResource(access, (current) => {
-              if (current.crossScope && requestedCredentials.length)
-                throw new Error("command credentials cannot be copied to another scope's computer");
+              refuseForeignCredentials(current, requested);
               authorizeExecution(command, current, policy());
             });
             return { handle: named, script: command };

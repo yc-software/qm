@@ -774,6 +774,10 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       return canReadScope(principalId, targetScope);
     }
 
+    function ownerReaches(principalId: string, owner: ScopeId): Promise<boolean> {
+      return (parseScopeId(owner).kind === "persona" ? canReadScope : canAccessCurrentScope)(principalId, owner);
+    }
+
     async function canUseWriteGrant(principalId: string, targetScope: ScopeId): Promise<boolean> {
       const { kind, ref } = parseScopeId(targetScope);
       const publicChannel = kind === "channel" && (await channelPrivacy(ref)) === false;
@@ -798,7 +802,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
         canRead = true;
       }
       if (canRead) return "read";
-      return (await canAccessCurrentScope(principalId, d.ownerScopeId)) ? "read" : null;
+      return (await ownerReaches(principalId, d.ownerScopeId)) ? "read" : null;
     }
 
     return {
@@ -808,6 +812,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       managesArtifactHome,
       canAccessCurrentScope,
       canUseWriteGrant,
+      ownerReaches,
       appPermission,
       managedVersion,
     };
@@ -983,7 +988,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     if (await principalCanWriteScope(principalId, d.ownerScopeId)) return "write";
     const granted = await artifactGrantPermission(d.ownerScopeId, encodeRef(deployRef(d.id)), principalId);
     if (granted) return granted;
-    return (await principalCanAccessCurrentScope(principalId, d.ownerScopeId)) ? "read" : null;
+    return (await live.ownerReaches(principalId, d.ownerScopeId)) ? "read" : null;
   }
 
   async function principalCanReadApp(d: PublishedApp, principalId: string): Promise<boolean> {
