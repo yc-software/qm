@@ -1,3 +1,4 @@
+import type { PersonaView } from "./bot-types";
 import type { ActivitySeeds, SuggestedActivity } from "../../chassis/src/suggested-activities.ts";
 
 export type AuthMode = "portal" | "dev";
@@ -71,3 +72,5 @@ export function canView(view: View): boolean {
   if (view === "app") return can("pinned_apps");
   return true;
 }
+
+export const personasState = { enabled: false, list: [] as PersonaView[] };
