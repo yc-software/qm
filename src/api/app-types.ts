@@ -59,7 +59,7 @@ import type { AuditLog } from "../audit/audit-log.ts";
 import type { CapabilityClaims, ScopeAuthorizationClaims } from "../auth/capability-token.ts";
 import type { ScopedConfigStore } from "../resolution/config-store.ts";
 import { type AdminService } from "../admin/admin-service.ts";
-import type { CronStore, CreateCronInput, CronPatch } from "../cron/cron-store.ts";
+import type { CronStore, CreateCronInput, CronPatch, SharedCronInput } from "../cron/cron-store.ts";
 import type { CronFireRecord } from "../cron/fire-store.ts";
 import type { WebhookStore, WebhookEvent, CreateWebhookInput, WebhookPatch } from "../webhooks/webhook-store.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
@@ -580,14 +580,14 @@ export interface App {
     opts?: { allowSharedScope?: boolean; botActor?: boolean; expectedVersion?: number; sessionId?: string },
   ): Promise<number>;
   createCron(input: CreateCronInput, trial?: CronScriptTrial): Promise<Cron>;
-  createSharedCron(input: CreateCronInput, beforeSource?: Cron): Promise<{ cron: Cron; created: boolean }>;
+  createSharedCron(input: SharedCronInput, beforeSource?: Cron): Promise<{ cron: Cron; created: boolean }>;
   getCron(id: string): Promise<Cron | null>;
   listCrons(ids?: readonly string[]): Promise<Cron[]>;
   listCronsForViewer(
     principalId: string,
     viewer?: CronReviewActor,
   ): Promise<{ owned: VisibleCron[]; visible: VisibleCron[] }>;
-  cronReviewer<A extends CronReviewActor>(
+  cronReviewer<A extends CronReviewActor & Pick<CapabilityClaims, "runId">>(
     actor: A,
     crons: readonly Pick<Cron, "owner" | "createdBy" | "sharedOrigin">[],
   ): Promise<A>;

@@ -117,7 +117,7 @@ export function withWebTranscriptDeliveries(
     session: Pick<Session, "id" | "type" | "scopeId"> | null,
   ): Promise<boolean> => {
     if (!requiresPrivateWebDm(d)) return false;
-    if (session && (await isSingleOwnerWebDm(session, (id) => sessions.participantsOf(id)))) return false;
+    if (session && isSingleOwnerWebDm(session, await sessions.participantsOf(session.id))) return false;
     await store.fail(d.id, CRON_PRIVATE_DM_REFUSAL, Date.now());
     return true;
   };

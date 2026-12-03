@@ -1299,6 +1299,18 @@ test("shared copy review revision flows through control-service, retarget error 
   const unattended = claims("U2", undefined, { personAuthority: true, origin: "cron" });
   const refused = await control.setCronEnabled(copyId, true, unattended, rev, async () => true);
   assert.equal(refused.ok ? "" : refused.code, "forbidden");
+  const { run: wake } = await built.runs.enqueue({
+    sessionId: "dm:U2",
+    request: {
+      surface: "monitor",
+      actor: { id: "U2", type: "internal" },
+      conversation: { kind: "dm", threadRef: "dm:U2", audience: [] },
+      origin: { kind: "automation", fire: true },
+      text: "poll",
+    },
+  });
+  const woken = await control.setCronEnabled(copyId, true, { ...u2, runId: wake.id }, rev, async () => true);
+  assert.equal(woken.ok ? "" : woken.code, "forbidden");
   const linked = await control.getCron(copyId, claims("bob@example.com", undefined, { personAuthority: true }));
   assert.ok(linked.ok && linked.cron.canAccept === true, JSON.stringify(linked));
   const enabled = await control.setCronEnabled(copyId, true, u2, rev, async () => true);

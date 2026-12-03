@@ -2028,8 +2028,8 @@ export function buildApp(
       for (const cron of updated) if (cron.enabled && !cron.archived) cronChanged.notify?.(cron.id);
       return updated;
     },
-    async setEnabled(id, enabled, context) {
-      await cronsBase.setEnabled(id, enabled, context);
+    async setEnabled(id, enabled) {
+      await cronsBase.setEnabled(id, enabled);
       cronChanged.notify?.(id);
     },
   };

@@ -155,8 +155,9 @@ export function validateUserSchedule(schedule: CronSchedule, now: number = Date.
   }
 }
 
-export function restartedSchedule(schedule: CronSchedule): CronSchedule {
-  if (schedule.everyMs === undefined) return schedule;
+export function restartedSchedule(schedule: CronSchedule, now: number): CronSchedule {
+  if (schedule.everyMs === undefined || schedule.firstFireAt === undefined || schedule.firstFireAt > now)
+    return schedule;
   const { firstFireAt: _historical, ...recurring } = schedule;
   return recurring;
 }

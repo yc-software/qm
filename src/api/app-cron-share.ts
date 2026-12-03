@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { App, AppDeps, CronCopy, VisibleCron } from "./app-types.ts";
 import { cronRevision, reviewableCron, type CronReviewActor } from "../cron/review.ts";
 import type { Cron, CronOrigin, CronSchedule } from "../triggers/types.ts";
-import { isSharedScope, parseScopeId, scopeId, type Destination, type ScopeId } from "../types.ts";
+import { isSharedScope, parseScopeId, scopeId, type Destination, type ScopeId, type Session } from "../types.ts";
 import { principalDestination, withWebTranscriptText } from "../reach/reach.ts";
 import { formatCronRuntime } from "../cron/runtime.ts";
 import { restartedSchedule } from "../cron/schedule.ts";
@@ -79,6 +79,19 @@ function acceptance(copy: Cron): string {
   return `${persona}Accept by turning cron ${copy.id} on (patch enabled: true, reviewedRevision: ${cronRevision(copy)}), or delete it.`;
 }
 
+function recipientWebHome(
+  copy: Pick<Cron, "destination" | "ownerScopeId">,
+  room: Pick<Session, "type" | "scopeId"> | null | undefined,
+  participants: readonly string[],
+): Destination | null {
+  return copy.destination?.type === "web" &&
+    copy.destination.audienceScopeId === copy.ownerScopeId &&
+    room?.scopeId === copy.ownerScopeId &&
+    isSingleOwnerWebDm(room, participants)
+    ? { ...withWebTranscriptText(copy.destination), privateDmOnly: true }
+    : null;
+}
+
 export async function notifyLinkedCronPause(
   deps: Pick<AppDeps, "errors" | "sessions">,
   app: Pick<App, "directoryMember" | "enqueueDeliveries">,
@@ -101,26 +114,17 @@ export async function notifyLinkedCronPause(
         .participantsBySessions(dmRooms.map((s) => s.id))
         .catch(reportFailureAs("linked cron pause notice: participants lookup", null))
     : new Map<string, string[]>();
-  const webScopes = new Map<string, ScopeId>();
-  if (participants) {
-    for (const room of dmRooms) {
-      const home = parseScopeId(room.scopeId);
-      if (home.kind === "personal" && (participants.get(room.id) ?? []).every((id) => samePerson(id, home.ref)))
-        webScopes.set(room.threadRef, room.scopeId);
-    }
-  }
+  const webHomes = new Map(participants ? dmRooms.map((room) => [room.threadRef, room] as const) : []);
   const deliveries = affected.map((copy) => {
     const title = copy.title ?? "Shared cron";
     const what = copy.action ?? copy.message ?? "";
     const script = copy.script ? `\nScript: \`${copy.script.command}\`` : "";
     const body = what ? `\n> ${what}` : "";
     const text = `${editor} updated their shared cron "${title}", so your copy ${copy.id} is paused until you review it. It would run as you, ${scheduleText(copy.schedule)}${runtimeSuffix(copy.runtime)}, delivering to ${copy.destination?.target ?? "no destination"}.${body}${script}\n${acceptance(copy)}`;
-    const destination: Destination =
-      copy.destination?.type === "web" &&
-      copy.destination.audienceScopeId === copy.ownerScopeId &&
-      webScopes.get(copy.destination.target) === copy.ownerScopeId
-        ? withWebTranscriptText(copy.destination)
-        : principalDestination(copy.owner, editorId);
+    const room = copy.destination?.type === "web" ? webHomes.get(copy.destination.target) : undefined;
+    const destination =
+      recipientWebHome(copy, room, (room && participants?.get(room.id)) ?? []) ??
+      principalDestination(copy.owner, editorId);
     return {
       destination,
       text,
@@ -246,14 +250,10 @@ export function createCronShareMethods(
         const what = copy.action ?? copy.message ?? "";
         const linked = `${persona?.toRecipient ? `${persona.toRecipient} ` : ""}It stays linked to ${sharer}'s cron until it is edited here; their edits update and pause it until you turn it back on.`;
         const text = `${sharer} wants to share their cron "${copy.title ?? title}" with you. It would run as you, ${scheduleText(copy.schedule)}${runtimeSuffix(copy.runtime)}, posting here.\n> ${what}\nIt is in your crons, paused. ${linked} ${acceptance(copy)}`;
-        const webHome =
-          copy.destination?.type === "web" && copy.destination.audienceScopeId === copy.ownerScopeId
-            ? await deps.sessions.getByThread(copy.destination.target)
-            : null;
+        const room = copy.destination?.type === "web" ? await deps.sessions.getByThread(copy.destination.target) : null;
         const inviteDestination =
-          webHome && (await isSingleOwnerWebDm(webHome, (sessionId) => deps.sessions.participantsOf(sessionId)))
-            ? withWebTranscriptText(copy.destination!)
-            : principalDestination(recipient, by);
+          recipientWebHome(copy, room, room ? await deps.sessions.participantsOf(room.id) : []) ??
+          principalDestination(recipient, by);
         await app.enqueueDelivery({ destination: inviteDestination, text, idempotencyKey });
         return persona;
       };
@@ -282,7 +282,7 @@ export function createCronShareMethods(
             owner: recipient,
             createdBy: recipient,
             destination,
-            schedule: restartedSchedule(source.schedule),
+            schedule: restartedSchedule(source.schedule, Date.now()),
             enabled: false,
             sharedFrom: linkedTo,
             sharedOrigin,

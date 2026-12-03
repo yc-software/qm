@@ -41,9 +41,9 @@ export interface CreateCronInput extends CreateTriggerInput {
   loopId?: string;
   sessionRef?: string;
   script?: CronScript;
-  sharedFrom?: string;
-  sharedOrigin?: Cron["sharedOrigin"];
 }
+
+export type SharedCronInput = CreateCronInput & Required<Pick<Cron, "sharedFrom" | "sharedOrigin">>;
 
 export interface CronPatch {
   runtime?: Cron["runtime"];
@@ -74,7 +74,7 @@ export const FIRE_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 
 export interface CronStore {
   create(input: CreateCronInput): Promise<Cron>;
-  createSharedCopy(input: CreateCronInput, beforeSource?: Cron): Promise<{ cron: Cron; created: boolean }>;
+  createSharedCopy(input: SharedCronInput, beforeSource?: Cron): Promise<{ cron: Cron; created: boolean }>;
   get(id: string): Promise<Cron | null>;
   list(ids?: readonly string[]): Promise<Cron[]>;
   claimTenants(): Promise<ClaimedRow[]>;
@@ -84,7 +84,7 @@ export interface CronStore {
   update(id: string, patch: CronPatch, context?: EditContext): Promise<Cron | null>;
   updateLinked(id: string, patch: CronPatch, context?: EditContext): Promise<Cron[]>;
   delete(id: string): Promise<void>;
-  setEnabled(id: string, enabled: boolean, context?: EditContext & { reviewedRevision?: string }): Promise<void>;
+  setEnabled(id: string, enabled: boolean): Promise<void>;
   setDestination(id: string, destination: Destination | undefined, context?: EditContext): Promise<void>;
   beginFire(id: string, entry: CronFireLogEntry, opts?: { exclusive?: boolean }): Promise<BeginFireResult>;
   sweepStrandedFires(now: number): Promise<number>;
@@ -189,13 +189,16 @@ export function createCronStore(
       }
       return tx.update(updates);
     });
-  function prepareCreate(input: CreateCronInput): { id: string; now: number; cron: Cron } {
+  function prepareCreate(
+    input: CreateCronInput,
+    shared?: Pick<SharedCronInput, "sharedFrom" | "sharedOrigin">,
+  ): { id: string; now: number; cron: Cron } {
     assertNoEscalation(input);
     assertCronRuntime(input);
     const now = Date.now();
     const title = normalizeTitle(input.title);
     const { schedule, nextFireAt } = normalizeSchedule(input.schedule, now);
-    const id = input.sharedFrom
+    const id = shared
       ? randomBytes(8).toString("hex")
       : hashId([
           contentPart(input.owner),
@@ -211,7 +214,7 @@ export function createCronStore(
         ]);
     const cron: Cron = {
       ...buildTriggerBase(input, id, now),
-      enabled: input.sharedFrom ? false : input.enabled !== false,
+      enabled: shared ? false : input.enabled !== false,
       schedule,
       ...(nextFireAt !== undefined ? { nextFireAt } : {}),
       ...(title ? { title } : {}),
@@ -221,14 +224,13 @@ export function createCronStore(
       ...(input.sessionRef ? { sessionRef: input.sessionRef } : {}),
       ...(input.runtime ? { runtime: input.runtime } : {}),
       ...(input.script ? { script: input.script } : {}),
-      ...(input.sharedFrom ? { sharedFrom: input.sharedFrom, sharedOrigin: input.sharedOrigin ?? {} } : {}),
+      ...(shared ? { sharedFrom: shared.sharedFrom, sharedOrigin: shared.sharedOrigin } : {}),
     };
     return { id, now, cron };
   }
 
   const createSharedCopy: CronStore["createSharedCopy"] = async (input, beforeSource) => {
-    if (!input.sharedFrom) throw new Error("sharedFrom is required for a shared cron copy");
-    const { id, now, cron } = prepareCreate(input);
+    const { id, now, cron } = prepareCreate(input, input);
     return backing.withLockedRow(input.sharedFrom, async (root, tx) => {
       if (!root) throw new CronReviewError("review_changed");
       const copies = await tx.related("sharedFrom", {
@@ -249,7 +251,7 @@ export function createCronStore(
         action: source.action,
         message: source.message,
         runtime: source.runtime,
-        ...normalizeSchedule(restartedSchedule(source.schedule), now),
+        ...normalizeSchedule(restartedSchedule(source.schedule, now), now),
       });
       return { cron: inserted, created: true };
     });
@@ -257,7 +259,6 @@ export function createCronStore(
 
   return {
     async create(input) {
-      if (input.sharedFrom) return (await createSharedCopy(input)).cron;
       const { id, cron } = prepareCreate(input);
       return backing.putIfAbsent(id, cron);
     },
@@ -280,12 +281,8 @@ export function createCronStore(
     update: async (id, patch, context) => (await updateLinked(id, patch, context))[0] ?? null,
     updateLinked,
     delete: (id) => backing.delete(id),
-    async setEnabled(id, enabled, context) {
-      await updateLinked(
-        id,
-        { enabled, ...(enabled ? { archived: false } : {}), reviewedRevision: context?.reviewedRevision },
-        context,
-      );
+    async setEnabled(id, enabled) {
+      await updateLinked(id, { enabled, ...(enabled ? { archived: false } : {}) });
     },
     async setDestination(id, destination, context) {
       await updateLinked(id, { destination }, context);

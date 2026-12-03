@@ -5,7 +5,7 @@ import type { SurfaceCache } from "../surface-cache/types.ts";
 import { GENERIC_CHAT, genericChatContainer, parseGenericChatRef } from "../surfaces/generic-chat/protocol.ts";
 import { SLACK, type SurfaceRegistry } from "../surfaces/registry.ts";
 import type { Cron } from "../triggers/types.ts";
-import { parseScopeId, type Destination, type ScopeId, type ScopeKind, type Session } from "../types.ts";
+import { isSharedScope, parseScopeId, type Destination, type ScopeId, type Session } from "../types.ts";
 import type { CronPatch } from "./cron-store.ts";
 import { pausesCronOnly } from "./review.ts";
 
@@ -14,18 +14,8 @@ type Candidate = Pick<Cron, "ownerScopeId" | "destination" | "action" | "message
 export const CRON_PRIVATE_DM_REFUSAL =
   "A personal scheduled task needs a verified DM for generated replies. Schedule the task in the room or send an exact message instead.";
 
-const SHARED_HOME_SCOPE: Record<ScopeKind, boolean> = {
-  channel: true,
-  group: true,
-  team: false,
-  org: false,
-  personal: false,
-  persona: false,
-};
-
 export function isSharedCronHome(scopeId: ScopeId): boolean {
-  const home = parseScopeId(scopeId);
-  return Boolean(home.kind && home.ref && SHARED_HOME_SCOPE[home.kind]);
+  return isSharedScope(scopeId) && Boolean(parseScopeId(scopeId).ref);
 }
 
 export function privateCronDestination(ownerScopeId: ScopeId, destination: Destination): Destination {
@@ -34,13 +24,13 @@ export function privateCronDestination(ownerScopeId: ScopeId, destination: Desti
     : destination;
 }
 
-export async function isSingleOwnerWebDm(
-  session: Pick<Session, "id" | "type" | "scopeId">,
-  participantsOf: (sessionId: string) => Promise<string[]>,
-): Promise<boolean> {
+export function isSingleOwnerWebDm(
+  session: Pick<Session, "type" | "scopeId">,
+  participants: readonly string[],
+): boolean {
   if (session.type !== "dm") return false;
   const home = parseScopeId(session.scopeId);
-  return home.kind === "personal" && (await participantsOf(session.id)).every((id) => samePerson(id, home.ref));
+  return home.kind === "personal" && participants.every((id) => samePerson(id, home.ref));
 }
 
 export interface CronDeliveryDeps {
@@ -56,7 +46,7 @@ async function privateDestination(d: Destination, deps: CronDeliveryDeps): Promi
     if (d.webTranscript?.kind === "slack_reply") return false;
     const session = await deps.sessions?.getByThread?.(d.target);
     if (!session || !deps.sessions?.participantsOf) return false;
-    return isSingleOwnerWebDm(session, (id) => deps.sessions!.participantsOf!(id));
+    return isSingleOwnerWebDm(session, await deps.sessions.participantsOf(session.id));
   }
   if (d.type === SLACK) {
     const { channel } = parseDeliveryTarget(d.target);

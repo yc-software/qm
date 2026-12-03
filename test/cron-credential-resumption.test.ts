@@ -189,6 +189,8 @@ test("cron credential approval resumes a disabled one-shot job in its original f
   await f.crons.setEnabled(f.cron.id, false);
   assert.equal((await fireAskResolution(f.deps, f.ask)).ran, false);
   await f.crons.markFired((await f.crons.get(f.cron.id))!, Date.now());
+  const fired = (await f.crons.get(f.cron.id))!;
+  f.deps.getCron = async () => ({ ...fired, sharedOrigin: {} });
 
   const outcome = await fireAskResolution(f.deps, f.ask);
 

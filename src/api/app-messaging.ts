@@ -8,6 +8,7 @@ import type { Destination } from "../types.ts";
 import type { SurfaceContextRequest, SurfaceContextResult } from "../reach/reach.ts";
 import { reportFailureAs } from "../util/errors.ts";
 import { declineUnreachableApproval } from "../core/approval-requester.ts";
+import { runStarter } from "../core/turn-origin.ts";
 import { tenantListeners } from "../tenants/cache.ts";
 import { adminCronHistoryUrl } from "../util/admin-links.ts";
 import { randomUUID } from "node:crypto";
@@ -217,6 +218,8 @@ export function createMessagingMethods(
     },
     async cronReviewer(actor, crons) {
       if (!actor.actorId || actor.isActor) return actor;
+      const run = actor.runId && actor.personAuthority ? await deps.runs.get(actor.runId) : null;
+      const fired = run !== null && runStarter(run.request, false) !== "person";
       const matches = await samePersonMatcher(deps.directory, actor.actorId);
       const ids = new Set([actor.actorId, ...crons.flatMap((c) => (c.sharedOrigin ? [c.owner, c.createdBy] : []))]);
       const own = new Set<string>();
@@ -225,7 +228,7 @@ export function createMessagingMethods(
           if (await matches(id)) own.add(personKey(id));
         }),
       );
-      return { ...actor, isActor: (id) => own.has(personKey(id)) };
+      return { ...actor, ...(fired ? { personAuthority: false } : {}), isActor: (id) => own.has(personKey(id)) };
     },
     async listCronsForViewer(principalId, viewer) {
       const all = await deps.crons.list();

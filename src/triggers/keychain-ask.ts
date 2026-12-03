@@ -47,7 +47,7 @@ async function resolveCronContinuation(
   if (
     !cron ||
     cron.archived ||
-    (!cron.enabled && (recurring || cron.sharedOrigin !== undefined || cron.lastFiredAt === undefined)) ||
+    (!cron.enabled && (recurring || cron.lastFiredAt === undefined)) ||
     !(isSharedCronHome(cron.ownerScopeId)
       ? cron.ownerScopeId === scopeId
       : home.kind === "personal" && samePerson(home.ref, cron.owner)) ||
