@@ -1,4 +1,3 @@
-import { snippet } from "../util/text.ts";
 import { toolSummary, TRUNCATED_MARK, type McpToolDescriptor } from "../mcp/mcp-tool-service.ts";
 
 const SEARCH_LIMIT = 5;
@@ -52,6 +51,7 @@ export function searchMcpTools(tools: readonly McpToolDescriptor[], query: strin
     JSON.stringify({
       server: tool.serverId,
       tool: tool.remoteName,
+      ...(tool.serverAbout ? { serverAbout: tool.serverAbout } : {}),
       description: mcpToolDescription(tool),
       parameters: tool.inputSchema,
     }),
@@ -80,7 +80,7 @@ function serverLine(server: McpToolDescriptor, count: number, shown: number): st
   let label = count === 1 ? "1 tool" : `${count} tools`;
   if (shown === 0) label += ", none shown";
   else if (shown < count) label += `, ${shown} shown`;
-  const about = server.serverAbout ? snippet(server.serverAbout, LINE_DESCRIPTION_CHARS) : "";
+  const about = server.serverAbout ? toolSummary(server.serverAbout, LINE_DESCRIPTION_CHARS) : "";
   return `- ${server.serverName} [${server.serverId}] (${label})${about ? ` // ${about}` : ""}`;
 }
 
