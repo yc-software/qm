@@ -33,9 +33,8 @@ description: How to do coding and file work well, from exploring to a checked de
 ## 3. Deliverable first
 
 As soon as something works, save it to its final path, in the required form, and
-confirm it is there. Then improve it. A working answer in place beats a better one
-still in progress when time or the turn runs out. Keep the last passing version so an
-experiment can never leave you with nothing.
+confirm it is there. Then improve it. Keep the last passing version so an experiment
+can never leave you with nothing.
 
 Once the deliverable meets the spec and passes your independent check (section 5),
 finish and report. Don't keep polishing unless the person asked for more.
@@ -44,8 +43,8 @@ finish and report. Don't keep polishing unless the person asked for more.
 
 - Time a small run first (a slice of the data, fewer iterations) and estimate the full
   cost before launching it.
-- Anything longer than a few minutes runs in the background, prints progress as it
-  goes, and carries its own timeout (`timeout 20m cmd`). Never block on a silent job.
+- Anything longer than a few minutes runs in the background and prints progress as it
+  goes. Never block on a silent job.
 - If the estimate does not fit the time you have, change the approach rather than
   hoping.
 
