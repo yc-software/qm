@@ -19,7 +19,12 @@ import type { ScopedConfigStore } from "../resolution/config-store.ts";
 import type { IsCurrentSharedScopeMember } from "../resolution/scope-membership.ts";
 import { intersectEgressPolicies } from "../resolution/egress-policy.ts";
 import { isOpenScopeMember } from "../resolution/sharing-access.ts";
-import { NoDefaultSandboxError, type SandboxBackendName } from "./sandbox-routing.ts";
+import {
+  NoDefaultSandboxError,
+  requireTenantSeparation,
+  tenantMayUse,
+  type SandboxBackendName,
+} from "./sandbox-routing.ts";
 import type { Sandbox, AgentComputerSpec, ProvisionOptions, ComputerStatus, EgressEnforcement } from "./sandbox.ts";
 import type { SandboxImages } from "./sandbox-settings.ts";
 import { JOB_COMPUTER_SCOPE_PREFIX } from "./home-snapshot.ts";
@@ -269,7 +274,7 @@ export function createSandboxResources(opts: {
   };
   const profiles = (): SandboxProviderProfile[] =>
     (Object.entries(opts.backends) as Array<[SandboxBackendName, Sandbox]>)
-      .filter(([, backend]) => !!backend)
+      .filter(([name, backend]) => !!backend && tenantMayUse(name))
       .map(([name, backend]) => ({
         name,
         ...(backend.profile.spec ? { spec: backend.profile.spec } : {}),
@@ -383,6 +388,7 @@ export function createSandboxResources(opts: {
     access: agentRecord,
     async status(actorId, id) {
       const record = await agentRecord(actorId, id);
+      requireTenantSeparation(record.backend);
       const backend = opts.backends[record.backend];
       if (!backend?.computerStatus) throw new Error(`sandbox status unavailable: ${record.backend}`);
       return use(id, () => backend.computerStatus!(record.backingScopeId));
@@ -391,6 +397,7 @@ export function createSandboxResources(opts: {
       await initialize();
       const record = await agentRecord(actorId, id);
       if (record.state === "retired") throw new Error("sandbox has been retired");
+      requireTenantSeparation(record.backend);
       const backend = opts.backends[record.backend];
       if (!backend?.restartComputer) throw new Error(`sandbox restart unavailable: ${record.backend}`);
       checkMemory(backend, memoryGb);
@@ -439,6 +446,7 @@ export function createSandboxResources(opts: {
       await authorize(actorId, scopeId);
       if (!Object.hasOwn(opts.backends, backend) || !opts.backends[backend as SandboxBackendName])
         throw new Error(`sandbox backend unavailable: ${backend}`);
+      requireTenantSeparation(backend as SandboxBackendName);
       const { memoryGb, image } = machine ?? {};
       checkMemory(opts.backends[backend as SandboxBackendName]!, memoryGb);
       imageRef({ backend: backend as SandboxBackendName, image });
