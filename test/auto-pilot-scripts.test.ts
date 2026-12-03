@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -7,7 +7,9 @@ import { fileURLToPath } from "node:url";
 import { test, type TestContext } from "node:test";
 
 const validateScript = new URL("../skills-seed/auto-pilot/scripts/validate-guardrails.mjs", import.meta.url);
+const tierScript = new URL("../skills-seed/auto-pilot/scripts/tier.mjs", import.meta.url);
 const { checkRules } = await import(validateScript.href);
+const { classify, tier } = await import(tierScript.href);
 
 function directory(t: TestContext, files: Record<string, string>) {
   const root = mkdtempSync(join(tmpdir(), "auto-pilot-"));
@@ -120,4 +122,78 @@ test("validate-guardrails rejects text that carries a URL, a command, markup or 
   assert.equal(allowsSkipping.accepted.length, 0);
   const forbidsSkipping = verdicts(repo, [{ ...sound, never: "skip the ownership check for staff" }]);
   assert.equal(forbidsSkipping.accepted.length, 1);
+});
+
+test("tier allows only docs, styles and views", () => {
+  const expected: Record<string, string[]> = {
+    held: [
+      "db/migrate/20240101_add_nickname.rb",
+      "ledger/config.py",
+      "config/initializers/session_store.rb",
+      "test/date_format_test.rb",
+      ".github/workflows/ci.yml",
+      ".github/pull_request_template.md",
+      "package.json",
+      "requirements.txt",
+      ".env.example",
+      ".auto-pilot/guardrails.md",
+      "docs/CODEOWNERS",
+      "AGENTS.md",
+      "skills/review/notes.md",
+      "config/database.yml.erb",
+      "src/auth/AuthContext.tsx",
+      "app/api/session/route.tsx",
+      "src/components/__tests__/avatar-test.jsx",
+      "src/components/Button.stories.tsx",
+    ],
+    allowed: [
+      "README.md",
+      "LICENSE",
+      "docs/authentication.md",
+      "app/assets/login.css",
+      "app/views/settings/show.html.erb",
+      "src/components/SignIn.tsx",
+    ],
+  };
+  for (const [kind, paths] of Object.entries(expected)) {
+    for (const path of paths) assert.equal(classify(path).class, kind, path);
+  }
+});
+
+test("tier labels a change from its files alone", () => {
+  const file = (path: string) => ({ path, added: 1, removed: 1 });
+  assert.equal(tier([file("README.md"), file("app/views/reports/index.html.erb")]).label, "review");
+  assert.equal(tier([file("README.md"), file("db/schema.rb")]).label, "needs-human");
+  assert.equal(tier([]).label, "review");
+});
+
+test("tier.mjs follows a rename and reads the change from git", (t) => {
+  const repo = directory(t, { "app/auth/session.rb": "one\ntwo\nthree\nfour\nfive\n", "README.md": "hello\n" });
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.test", ...args]);
+  git("init", "--quiet", "--initial-branch=main");
+  git("add", "--all");
+  git("commit", "--quiet", "--message", "base");
+  git("checkout", "--quiet", "-b", "change");
+  git("rm", "--quiet", "app/auth/session.rb");
+  write(repo, { "lib/util.rb": "one\ntwo\nthree\nfour\nsix\n", "README.md": "hello there\n" });
+  git("add", "--all");
+  git("commit", "--quiet", "--message", "move and edit");
+  const moved = script(tierScript, ["--repo", repo, "--base", "main"]).json;
+  assert.equal(moved.label, "needs-human");
+  assert.deepEqual(moved.files, [
+    { path: "README.md", class: "allowed", added: 1, removed: 1 },
+    { path: "app/auth/session.rb", class: "held", added: 0, removed: 0 },
+    { path: "lib/util.rb", class: "held", added: 1, removed: 1 },
+  ]);
+  assert.equal(moved.reasons.length, 2);
+  git("checkout", "--quiet", "-b", "docs", "main");
+  symlinkSync("/etc/hostname", join(repo, "NOTES.md"));
+  git("add", "--all");
+  git("commit", "--quiet", "--message", "link");
+  const linked = script(tierScript, ["--repo", repo, "--base", "main"]).json;
+  assert.deepEqual(linked.files.at(0), { path: "NOTES.md", class: "held", added: 1, removed: 0 });
+  const badBase = script(tierScript, ["--repo", repo, "--base", "no-such-ref"]);
+  assert.equal(badBase.status, 2);
+  assert.ok(badBase.stderr.includes("no-such-ref"));
 });
