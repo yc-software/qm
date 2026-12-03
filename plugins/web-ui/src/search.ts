@@ -102,10 +102,14 @@ function draw(): void {
   render(searchState.open ? paletteTpl() : nothing, ensureHost());
 }
 
-function resourceHits(): ResourceHit[] {
+function allResourceHits(): ResourceHit[] {
   const shortcuts = destinations().map((d) => ({ title: d.label, description: d.blurb, group: "Go to", href: d.href }));
+  return [...matchResources(shortcuts, searchState.query), ...searchState.resources];
+}
+
+function resourceHits(): ResourceHit[] {
   const perGroup = new Map<string, number>();
-  return [...matchResources(shortcuts, searchState.query), ...searchState.resources].filter((hit) => {
+  return allResourceHits().filter((hit) => {
     const n = (perGroup.get(hit.group) ?? 0) + 1;
     perGroup.set(hit.group, n);
     return n <= RESOURCES_PER_GROUP;
@@ -183,9 +187,9 @@ async function runChatSearch(path: string, ctl: AbortController, seq: number, co
     searchState.hits = groupHitsBySession(r.hits ?? []);
     searchState.failed = false;
   } catch (e) {
-    if (seq !== fetchSeq || ctl.signal.aborted || !complete) return;
-    swallow("web-ui: chat search", e);
-    searchState.failed = true;
+    if (seq !== fetchSeq || ctl.signal.aborted) return;
+    swallow(complete ? "web-ui: chat search" : "web-ui: chat title search", e);
+    if (complete) searchState.failed = true;
   }
   if (complete) searchState.loading = false;
   draw();
@@ -427,7 +431,7 @@ function paletteTpl(): TemplateResult {
           ${body} ${resourceRows()}
           ${searchState.resourcesLoading ? html`<div class="chat-search-empty">Loading resources…</div>` : nothing}
           ${searchState.resourceFailures.length ? html`<div class="chat-search-empty chat-search-failed">Could not search: ${searchState.resourceFailures.join(", ")}. Try searching again.</div>` : nothing}
-          ${searchState.resourcesLimited ? html`<div class="chat-search-empty">Refine your search to see more resource matches.</div>` : nothing}
+          ${searchState.resourcesLimited || resourceHits().length < allResourceHits().length ? html`<div class="chat-search-empty">Refine your search to see more resource matches.</div>` : nothing}
         </div>
         ${askRowShown() ? html`<div class="chat-search-askbar">${askRow()}</div>` : nothing}
         <div class="chat-search-foot">

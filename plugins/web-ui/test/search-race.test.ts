@@ -254,6 +254,7 @@ test("resources are capped per kind", async () => {
   resourceRequests[0]!.resolve({ hits: ["A", "B", "C", "D", "E"].map(resource), failed: [] });
   await settle();
   assert.deepEqual(resourceRows(), ["A", "B", "C"]);
+  assert.match(results(), /Refine your search to see more resource matches/);
 });
 
 test("chat results do not wait for resource results, and stale resource replies are ignored", async () => {
