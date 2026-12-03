@@ -54,8 +54,8 @@ test("a meeting row owns its recording state and goes with its conversation", as
   const id = "6f1c2a4e-0b7d-4c55-9a8e-3d2f1e0c9b8a";
   const session = await store.getOrCreateByThread("web:U1:m", "dm", scopeId("personal", "U1"), undefined, "web");
   await store.addParticipant(session.id, "U1");
-  await store.addParticipants(session.id, ["U2", "U3", "U2", "U1"]);
-  await store.addParticipants(session.id, []);
+  await store.addMeetingAttendees(tenant, session.id, ["U2", "U3", "U2", "U1"]);
+  await store.addMeetingAttendees(tenant, session.id, []);
   assert.deepEqual((await store.participantsOf(session.id)).sort(), ["U1", "U2", "U3"]);
   const fresh = {
     id,

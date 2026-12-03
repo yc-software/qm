@@ -407,6 +407,7 @@ interface SessionFacts {
 export interface SessionStore {
   tenantLookup: TenantLookup;
   openMeeting(tenant: Tenant, meeting: NewMeeting): Promise<Meeting>;
+  addMeetingAttendees(tenant: Tenant, sessionId: string, principalIds: readonly string[]): Promise<void>;
   getMeeting(tenant: Tenant, id: string): Promise<Meeting | null>;
   meetingRan(tenant: Tenant, id: string, step: "start" | "stop", runId: string): Promise<void>;
   meetingSeen(tenant: Tenant, id: string, at: number): Promise<boolean>;
@@ -470,7 +471,6 @@ export interface SessionStore {
   purgeLlmCaptures?(cutoff: number, opts?: { deadline?: number; stop?: () => boolean }): Promise<number>;
 
   addParticipant(sessionId: string, principalId: string, title?: string): Promise<void>;
-  addParticipants(sessionId: string, principalIds: readonly string[]): Promise<void>;
   removeParticipant(sessionId: string, principalId: string): Promise<void>;
   listByParticipant(
     principalId: string,

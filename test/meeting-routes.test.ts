@@ -124,7 +124,8 @@ const deps = {
       sessionId === "meeting-session" && participants.some(([, ...members]) => members.includes(who))
         ? { id: sessionId }
         : null,
-    addParticipants: async (sessionId: string, who: string[]) => void participants.push([sessionId, ...who]),
+    addMeetingAttendees: async (_tenant: unknown, sessionId: string, who: string[]) =>
+      void participants.push([sessionId, ...who]),
     getItems: async (_session: string, opts?: { sinceSeq?: number }) =>
       appended.map((item, seq) => ({ ...item, seq, createdAt: 0 })).slice(opts?.sinceSeq ?? 0),
     appendDelivery: async (_writer: unknown, item: NewItem) => {

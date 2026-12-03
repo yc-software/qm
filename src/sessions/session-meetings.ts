@@ -50,7 +50,16 @@ function rowToMeeting(r: Record<string, unknown>): Meeting {
 
 export function createSessionMeetings(
   db: PgPool,
-): Pick<SessionStore, "openMeeting" | "getMeeting" | "meetingRan" | "meetingSeen" | "endMeeting" | "saveMeetingNotes"> {
+): Pick<
+  SessionStore,
+  | "openMeeting"
+  | "addMeetingAttendees"
+  | "getMeeting"
+  | "meetingRan"
+  | "meetingSeen"
+  | "endMeeting"
+  | "saveMeetingNotes"
+> {
   const getMeeting = async (tenant: Tenant, id: string): Promise<Meeting | null> => {
     const rows = await db
       .forTenant(tenant)
@@ -58,6 +67,14 @@ export function createSessionMeetings(
     return rows[0] ? rowToMeeting(rows[0]) : null;
   };
   return {
+    async addMeetingAttendees(tenant, sessionId, principalIds) {
+      if (!principalIds.length) return;
+      await db.forTenant(tenant).q(
+        `INSERT INTO participants(tenant_id, session_id, principal_id) SELECT $1, $2, unnest($3::text[])
+         ON CONFLICT (tenant_id, session_id, principal_id) DO NOTHING`,
+        [tenant.id, sessionId, [...new Set(principalIds)]],
+      );
+    },
     async openMeeting(tenant, meeting) {
       await db.forTenant(tenant).q(
         `INSERT INTO meetings(tenant_id, id, session_id, owner, app, timezone, started_at, last_seen_at, calendar)
