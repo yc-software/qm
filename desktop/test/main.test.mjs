@@ -62,6 +62,7 @@ test(
       fetch: (url, options) => new Promise((resolve) => requests.push({ url, options, resolve })),
     };
     let menu = [];
+    const updater = new EventEmitter();
     class BrowserWindow extends EventEmitter {
       static getFocusedWindow() {
         return windows.at(-1);
@@ -106,7 +107,7 @@ test(
     mock.module("electron", {
       namedExports: {
         app,
-        autoUpdater: {},
+        autoUpdater: updater,
         BrowserWindow,
         ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
         Menu: {
@@ -271,6 +272,16 @@ test(
       assert.equal(active.enabled, false, "prepared windows remain quiescent until restart");
       assert.equal(JSON.parse(await readFile(path.join(directory, "instance.json"), "utf8")).url, active.url);
       resumeUpdate();
+      const platform = Object.getOwnPropertyDescriptor(process, "platform");
+      const closeOnMac = (window) => {
+        let kept = false;
+        Object.defineProperty(process, "platform", { value: "darwin" });
+        window.emit("close", { preventDefault: () => (kept = true) });
+        Object.defineProperty(process, "platform", platform);
+        return kept;
+      };
+      active.isFullScreen = () => false;
+      assert.equal(closeOnMac(active) && active.visible === false && !active.isDestroyed(), true);
       const child = new BrowserWindow({});
       child.url = "https://new.example/file.pdf";
       active.webContents.emit("did-create-window", child);
@@ -309,6 +320,8 @@ test(
       await tick();
       assert.equal(requests.length, 2);
       assert.deepEqual(errors, []);
+      updater.emit("before-quit-for-update");
+      assert.equal(closeOnMac(active), false);
     } finally {
       if (original === undefined) delete process.env.QM_DESKTOP_URL;
       else process.env.QM_DESKTOP_URL = original;
