@@ -73,12 +73,12 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
         const healSurface = !!surface && !s.surface;
         const healFire = facts?.fireAndForget === true && !s.fireAndForget;
         if (healSurface || healFire) {
-          await q(
-            "UPDATE sessions SET surface = COALESCE(surface, $2), fire_and_forget = fire_and_forget OR $3 WHERE id = $1",
+          const [healed] = await q(
+            "UPDATE sessions SET surface = COALESCE(surface, $2), fire_and_forget = fire_and_forget OR ($3 AND type = 'dm') WHERE id = $1 RETURNING fire_and_forget",
             [s.id, surface ?? null, healFire],
           );
           if (healSurface) s.surface = surface;
-          if (healFire) s.fireAndForget = true;
+          if (healed?.fire_and_forget === true) s.fireAndForget = true;
         }
         if (facts?.surfaceBinding && !s.surfaceBinding) {
           await q("UPDATE sessions SET slack_binding = $2::jsonb WHERE id = $1 AND slack_binding IS NULL", [
@@ -323,7 +323,8 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
     async shareChat(tenant, sessionIds, memberIds) {
       await db.forTenant(tenant).q(
         `WITH shared AS (
-           UPDATE sessions SET type = 'group' WHERE tenant_id = $1 AND id = ANY($2::text[]) RETURNING id
+           UPDATE sessions SET type = 'group', fire_and_forget = false
+            WHERE tenant_id = $1 AND id = ANY($2::text[]) RETURNING id
          )
          INSERT INTO participants(tenant_id, session_id, principal_id)
          SELECT $1, shared.id, member FROM shared CROSS JOIN unnest($3::text[]) AS member

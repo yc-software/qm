@@ -60,6 +60,8 @@ test("adding a colleague turns a private chat into a group chat in place, after 
   const forgotten = (await built.sessions.getByThread(fired.threadRef))!;
   const refused = await built.app.addSessionParticipants(tenant, forgotten.id, "owner", ["member"], ["member"]);
   assert.equal(refused.status, "forbidden");
+  await built.sessions.shareChat(tenant, [forgotten.id], ["member"]);
+  assert.equal((await built.sessions.get(forgotten.id))!.fireAndForget, undefined);
 
   const added = await built.app.addSessionParticipants(tenant, session.id, "owner", ["member"], ["member"]);
   assert.equal(added.status, "ok");
@@ -74,6 +76,9 @@ test("adding a colleague turns a private chat into a group chat in place, after 
   const view = await built.app.getSessionForViewer(session.id, { actorId: "member" });
   assert.match(JSON.stringify(view?.items), /SOLO_TOPIC/);
   assert.equal(view?.session.canContinue, true);
+  const late = { surface: "web", actor: { externalId: "owner" }, conversation: solo, text: "LATE" } as const;
+  assert.equal((await built.app.turn({ ...late, fireAndForget: true })).status, "ok");
+  assert.equal((await current()).fireAndForget, undefined);
 
   assert.equal(await built.app.entersSharedChat(tenant, threadRef, "member"), true);
   assert.equal((await say("member", shared, "hello from the newcomer")).status, "ok");
