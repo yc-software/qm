@@ -12,7 +12,7 @@ import { scopeId, type ScopeId, personalScope } from "../src/types.ts";
 import { CAPABILITY_TTL_MS, type CapabilityClaims } from "../src/auth/capability-token.ts";
 import { testConfig } from "./support/test-config.ts";
 import { testTenant } from "./support/test-tenant.ts";
-import { runNowSettled } from "./support/settle.ts";
+import { runNowSettled, settle } from "./support/settle.ts";
 import { failedTurnError } from "./support/failed-turn.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
 
@@ -101,8 +101,10 @@ test("a write grantee who rewrites a shared cron's task becomes its owner, and t
   assert.equal(rewritten.cron.ownerScopeId, chanScope, "the cron stays homed in the channel");
   assert.equal((await built.app.getCron(id))?.owner, "U2");
 
-  const notices = (await built.deliveries.pending("principal")).filter((d) => d.destination.target === "U1");
-  assert.equal(notices.length, 1, "the previous owner is told their cron was rewritten");
+  const noticesTo = async (target: string) =>
+    (await built.deliveries.pending("principal")).filter((d) => d.destination.target === target);
+  await settle(async () => (await noticesTo("U1")).length > 0);
+  assert.equal((await noticesTo("U1")).length, 1, "the previous owner is told their cron was rewritten");
 
   const asText = await control.patchCron(id, { text: "digest is done" }, chanClaims("U1"));
   assert.ok(asText.ok, JSON.stringify(asText));

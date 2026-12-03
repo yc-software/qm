@@ -96,14 +96,13 @@ function cronDefinition(cron: Cron) {
     title: cron.title,
     task: cron.action,
     text: cron.message,
-    schedule: cron.schedule,
     script: cron.script?.command,
   };
 }
 
 async function describeCronEdit(sink: CronEditNoticeSink, before: Cron, after: Cron): Promise<string | undefined> {
   if (!sink.summarizeCronEdit) return undefined;
-  const change = JSON.stringify({ before: cronDefinition(before), after: cronDefinition(after) }, null, 2);
+  const change = JSON.stringify({ before: cronDefinition(before), after: cronDefinition(after) });
   return sink
     .summarizeCronEdit(change, AbortSignal.timeout(CRON_EDIT_SUMMARY_TIMEOUT_MS))
     .catch(reportFailureAs("cron edit notice: change summary", undefined));

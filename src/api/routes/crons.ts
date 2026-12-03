@@ -5,7 +5,7 @@ import type { CreateCronInput, CronPatch } from "../../cron/cron-store.ts";
 import { describeRunNowRefusal } from "../../cron/scheduler.ts";
 import { DEFAULT_CRON_TIMEZONE, userScheduleFromBody } from "../../cron/schedule.ts";
 import type { CapabilityClaims } from "../../auth/capability-token.ts";
-import { errMessage } from "../../util/errors.ts";
+import { errMessage, reportFailureAs } from "../../util/errors.ts";
 import { sendJson } from "../http.ts";
 import { isObj } from "./shared.ts";
 import { notifyOwnerOfCronEdit } from "../../triggers/edit-notice.ts";
@@ -426,7 +426,7 @@ async function patchCronAsPerson(ctx: ApiCtx, cron: Cron, body: unknown): Promis
   try {
     const updated = await app.updateCron(cron.id, patch, { actorId: editor });
     if (updated)
-      await notifyOwnerOfCronEdit(app, {
+      notifyOwnerOfCronEdit(app, {
         cron: { ...updated, owner: cron.owner },
         editorId: editor,
         changeSummary: [
@@ -440,7 +440,7 @@ async function patchCronAsPerson(ctx: ApiCtx, cron: Cron, body: unknown): Promis
           ...(body.archived !== undefined ? [`archived=${body.archived}`] : []),
         ],
         detail: { before: cron, ...(schedule !== undefined ? { schedule } : {}) },
-      });
+      }).catch(reportFailureAs("cron edit notice", undefined));
     return sendJson(res, 200, { cron: updated ?? null });
   } catch (e) {
     return sendJson(res, 400, { error: "cron_update_failed", message: errMessage(e) });
