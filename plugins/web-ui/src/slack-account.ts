@@ -1,5 +1,5 @@
 import { openDesktopBrowser } from "../../chassis/src/desktop-browser";
-import { LitElement, html, nothing } from "lit";
+import { LitElement, html, nothing, type TemplateResult } from "lit";
 import { ArrowUpRight, Check, Link2, UserRound } from "lucide";
 import { slackMark } from "./slack-mark";
 import { icon } from "./icons";
@@ -38,7 +38,7 @@ export class SlackAccount extends LitElement {
   pending = false;
   private checked = false;
   private retry: ReturnType<typeof setTimeout> | undefined;
-  private busy = false;
+  protected busy = false;
   private error = "";
   private connected = false;
   private label = "";
@@ -201,6 +201,16 @@ export class SlackAccount extends LitElement {
     }
   }
 
+  protected linkTitle(): TemplateResult | string {
+    return "Link your Slack account";
+  }
+
+  protected linkNote(): string {
+    return this.reply
+      ? "Send replies here as yourself in Slack."
+      : "Let QM search Slack and take action on your behalf.";
+  }
+
   protected render() {
     const waiting = this.pending || !this.checked;
     return html`<section class="slack-account" aria-label="Your Slack account">
@@ -222,10 +232,8 @@ export class SlackAccount extends LitElement {
                 <span class="slack-link-chain">${icon(Link2, 13)}</span>
               </div>
               <span
-                ><strong>${this.busy ? "Linking Slack…" : "Link your Slack account"}</strong
-                ><small
-                  >${this.reply ? "Send replies here as yourself in Slack." : "Let QM search Slack and take action on your behalf."}</small
-                ></span
+                ><strong>${this.busy ? "Linking Slack…" : this.linkTitle()}</strong
+                ><small>${this.linkNote()}</small></span
               >
               ${icon(ArrowUpRight, 16)}
             </button>`

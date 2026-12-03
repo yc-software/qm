@@ -194,8 +194,8 @@ import { htmlPreviewCard } from "./html-preview";
 import { filePreviewKind } from "./file-open";
 import { audioPlayer, dataUrl, mediaFeed, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
 import { checkedReplyStep, createLiveStepLine, currentStep, preStepWork } from "./live-step";
-import { appState, renderSidebarTop, switchView, syncUrlFromState } from "./shell";
-import { freshThreadRef } from "./shell-state";
+import { appState, can, renderSidebarTop, switchView, syncUrlFromState } from "./shell";
+import { freshThreadRef, personasState } from "./shell-state";
 import { contextsState, scopeTitle } from "./contexts";
 import { openProjectPage, scopeToolCount, sessionTopbarTpl, setScopedSession } from "./session-scope";
 import { setPaneHeaderExtra } from "./pane-header-extras";
@@ -239,7 +239,7 @@ import { newChatDraftKey, saveDraft, storedDraft } from "./drafts";
 import { ephemeralEmptyTpl, ephemeralTopbarTpl } from "./ephemeral-chat";
 import { fireAndForgetHint } from "./fire-and-forget";
 import { createForkOriginController, forkOriginView } from "./fork-origin";
-import { personaById, sessionPersonaChip } from "./personas";
+import { openNewBot, personaById, sessionPersonaChip } from "./personas";
 import { projectIconUrl } from "./project-icon";
 import { base64ToBytes } from "./paste-text";
 import { pageAnchor, storeTranscript } from "./transcript-cache";
@@ -1493,6 +1493,8 @@ export function createChatSurface(
             .me=${appState.me}
             .animateWelcome=${animate}
             .onIdea=${(prompt: string) => chatState.agent && ctx.composer.fillSuggestedPrompt(prompt, chatState.agent)}
+            .rework=${can("welcome_rework")}
+            .onNewBot=${personasState.enabled ? openNewBot : undefined}
             .base=${withBase("")}
           ></qm-onboarding-welcome>
         </div>

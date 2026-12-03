@@ -18,13 +18,13 @@ export class OnboardingSlack extends LitElement {
     error: { state: true },
     justInstalled: { state: true },
   };
-  private connected = false;
+  protected connected = false;
   private installStarted = false;
   private justInstalled = false;
-  private installAvailable: boolean | undefined;
+  protected installAvailable: boolean | undefined;
   private unavailable = false;
-  private busy = false;
-  private error = "";
+  protected busy = false;
+  protected error = "";
   private request?: AbortController;
   private timer?: ReturnType<typeof setTimeout>;
   private pollUntil = 0;
@@ -97,7 +97,7 @@ export class OnboardingSlack extends LitElement {
     void this.refresh();
   }
 
-  private async install(): Promise<void> {
+  async install(): Promise<void> {
     if (this.busy || this.installAvailable === undefined) return;
     try {
       if (await openDesktopBrowser(`${SLACK_SETTINGS}?slack=install`)) {

@@ -1,25 +1,48 @@
 import { z } from "zod";
 import {
+  ideaSeeds,
+  validEmoji,
   validIcon,
+  WELCOME_APP_KINDS,
   type ActivitySeeds,
   type SuggestedActivity,
 } from "../../plugins/chassis/src/suggested-activities.ts";
 import type { ScopedConfigStore } from "../resolution/config-store.ts";
 import type { ScopeId } from "../types.ts";
 
+const text = z.string().trim().min(1);
+const emoji = z.string().refine(validEmoji, "must be one emoji");
+
 const activity = {
   id: z.string().min(1).max(64, "must be at most 64 characters, the longest id a dismissal accepts"),
-  title: z.string().trim().min(1),
-  prompt: z.string().trim().min(1),
+  title: text,
+  prompt: text,
   icon: z.string().refine(validIcon, "must be one emoji or a built-in icon name"),
 };
 
+const pageSchema = z.strictObject({
+  jobs: z.array(
+    z.strictObject({
+      icon: emoji,
+      title: text,
+      trigger: text,
+      needs: z.array(z.string().min(1)),
+      prompt: text,
+      source: text.optional(),
+    }),
+  ),
+  bots: z.array(z.strictObject({ name: text, emoji, mandate: text, owns: z.array(text), prompt: text })),
+  apps: z.array(z.strictObject({ title: text, description: text, kind: z.enum(WELCOME_APP_KINDS), prompt: text })),
+  code: z.strictObject({ title: text, prompt: text }).optional(),
+});
+
 const seedsSchema = z
   .strictObject({
-    activities: z.array(z.strictObject({ ...activity, source: z.string().trim().min(1).optional() })),
+    activities: z.array(z.strictObject({ ...activity, source: text.optional() })),
     apps: z
       .record(z.string().min(1), z.array(z.strictObject({ ...activity, replaces: z.string().min(1).optional() })))
       .default({}),
+    page: pageSchema.optional(),
   })
   .superRefine((seeds, ctx) => {
     const base = new Set(seeds.activities.map((entry) => entry.id));
@@ -55,5 +78,5 @@ export async function starterActivities(
   org: ScopeId,
 ): Promise<{ welcome?: ActivitySeeds; activities: SuggestedActivity[] }> {
   const welcome = (await deps.config?.getActivitySeeds(org)) ?? undefined;
-  return welcome ? { welcome, activities: welcome.activities } : { activities: deps.fallback };
+  return { ...(welcome ? { welcome } : {}), activities: ideaSeeds(welcome)?.activities ?? deps.fallback };
 }

@@ -11,7 +11,7 @@ import { scopedSession, scopedViewTopbar } from "./session-scope";
 import { listBackLink, listGroupsTpl, listPageTpl, listRowsTpl } from "./list-page";
 import { tip } from "./tooltip";
 import { copyText } from "./ui";
-import { navigationInFlight } from "./url-history";
+import { writePageUrl } from "./url-history";
 import {
   connectorName,
   credentialKeys,
@@ -104,11 +104,7 @@ function showToast(text: string): void {
 }
 
 function syncUrl(push = false): void {
-  if (navigationInFlight()) return;
-  const next = deepLinkPath(UI_BASE, "keychain", null, null, openId);
-  if (`${location.pathname}${location.search}` === next) return;
-  if (push) history.pushState(null, "", next);
-  else history.replaceState(null, "", next);
+  writePageUrl(deepLinkPath(UI_BASE, "keychain", null, null, openId), push);
 }
 
 function rowOf(id: string | null): HTMLElement | undefined {

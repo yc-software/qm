@@ -12,18 +12,59 @@ interface AppActivity extends SuggestedActivity {
   replaces?: string;
 }
 
+export const WELCOME_APP_KINDS = ["dashboard", "tracker", "tool", "page"] as const;
+
+export interface WelcomeJob {
+  icon: string;
+  title: string;
+  trigger: string;
+  needs: string[];
+  prompt: string;
+  source?: string;
+}
+
+export interface WelcomeBot {
+  name: string;
+  emoji: string;
+  mandate: string;
+  owns: string[];
+  prompt: string;
+}
+
+export interface WelcomeApp {
+  title: string;
+  description: string;
+  kind: (typeof WELCOME_APP_KINDS)[number];
+  prompt: string;
+}
+
+export interface WelcomePage {
+  jobs: WelcomeJob[];
+  bots: WelcomeBot[];
+  apps: WelcomeApp[];
+  code?: { title: string; prompt: string };
+}
+
 export interface ActivitySeeds {
   activities: SuggestedActivity[];
   apps: Record<string, AppActivity[]>;
+  page?: WelcomePage;
 }
 
-export function validIcon(value: string): boolean {
-  if ([...activityIcons, "yc"].includes(value)) return true;
+export function ideaSeeds(seeds: ActivitySeeds | undefined): ActivitySeeds | undefined {
+  return seeds && (seeds.activities.length || !seeds.page) ? seeds : undefined;
+}
+
+export function validEmoji(value: string): boolean {
   return (
     value.length <= 32 &&
     [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(value)].length === 1 &&
     /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(value)
   );
+}
+
+export function validIcon(value: string): boolean {
+  return [...activityIcons, "yc"].includes(value) || validEmoji(value);
 }
 
 export function parseSuggestedActivities(value: string | undefined): SuggestedActivity[] {

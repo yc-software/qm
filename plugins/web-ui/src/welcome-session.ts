@@ -1,3 +1,4 @@
+import { ideaSeeds } from "../../chassis/src/suggested-activities.ts";
 import type { CoreSession } from "./core-bridge";
 import type { Me } from "./shell-state.ts";
 
@@ -42,5 +43,6 @@ export function welcomeLayout(view: {
   const requested = Boolean(threadRef?.startsWith(`web:${me.user}:welcome:`));
   const first = isWelcomeConversation(view.sessions, me, threadRef, view.scopeId);
   const show = (requested || first) && empty;
-  return { show, hideSuggestions: show, hideComposer: show && Boolean(me.welcome) && !view.draft };
+  const seededOnly = Boolean(ideaSeeds(me.welcome)) && !me.permissions?.includes("welcome_rework");
+  return { show, hideSuggestions: show, hideComposer: show && seededOnly && !view.draft };
 }

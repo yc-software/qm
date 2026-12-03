@@ -30,6 +30,7 @@ import { SkillsRefreshSequence } from "./skills-refresh";
 import { SkillsMutationSequence } from "./skills-mutation";
 import { tip } from "./tooltip";
 import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
+import { writePageUrl } from "./url-history";
 
 let skillRows: SkillItem[] = [];
 let skillsNotice = "";
@@ -84,10 +85,7 @@ export function openSkillById(id: string): void {
 
 function syncSkillUrl(skillId: string | null, push = false): void {
   if (appState.currentView !== "skills") return;
-  const next = deepLinkPath(UI_BASE, "skills", null, null, skillId);
-  if (`${location.pathname}${location.search}` === next) return;
-  if (push) history.pushState(null, "", next);
-  else history.replaceState(null, "", next);
+  writePageUrl(deepLinkPath(UI_BASE, "skills", null, null, skillId), push);
 }
 
 export function routeSkillsHistory(skillId: string | null): void {

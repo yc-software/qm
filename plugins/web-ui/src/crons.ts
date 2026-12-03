@@ -14,6 +14,7 @@ import { scopedSession, scopedViewTopbar } from "./session-scope";
 import { appState } from "./shell";
 import { startNewChat } from "./sessions";
 import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
+import { writePageUrl } from "./url-history";
 import {
   cronNextFire,
   cronRunSummary,
@@ -24,6 +25,7 @@ import {
   timezoneLabel,
 } from "./cron-format";
 import { tip } from "./tooltip";
+import { canManageCron, cronSwitch, listCrons, switchCron } from "./cron-switch";
 import { focusDialogCancel, restoreDialogFocus, trapDialogFocus } from "./dialog-focus";
 import { rememberScopeLabels } from "./scope-labels";
 
@@ -120,10 +122,7 @@ export function openCronById(id: string): void {
 
 function syncCronUrl(cronId: string | null, push = false): void {
   if (appState.currentView !== "crons") return;
-  const next = deepLinkPath(UI_BASE, "crons", null, null, cronId);
-  if (`${location.pathname}${location.search}` === next) return;
-  if (push) history.pushState(null, "", next);
-  else history.replaceState(null, "", next);
+  writePageUrl(deepLinkPath(UI_BASE, "crons", null, null, cronId), push);
 }
 
 export function routeCronsHistory(cronId: string | null): void {
@@ -142,7 +141,7 @@ async function refreshCrons(opts: { showLoading?: boolean } = {}): Promise<boole
     cronsNotice = "";
   }
   try {
-    const r = await api<{ crons: CronView[]; visible?: CronView[] }>("/api/crons");
+    const r = await listCrons();
     if (seq !== cronRefreshSeq) return false;
     cronList = r.crons ?? [];
     visibleCronList = r.visible ?? [];
@@ -348,10 +347,6 @@ function cronDisabledToggle(count: number): TemplateResult {
   `;
 }
 
-function canManageCron(c: CronView, mine: boolean): boolean {
-  return c.permission ? c.permission === "manage" : mine;
-}
-
 function cronPageRow(c: CronView, mine: boolean): TemplateResult {
   const status = cronStatusLabel(c);
   return html`
@@ -476,7 +471,7 @@ function openCron(c: CronView, opts: { push?: boolean; refreshRuns?: boolean } =
         <div class="resource-heading cron-heading">
           ${cronTitleTpl(c, manageable)}
           <div class="actions">
-            ${manageable && !c.archived ? cronSwitch(c) : nothing}
+            ${manageable && !c.archived ? cronSwitch(c, (enabled) => void setCronEnabled(c.id, enabled)) : nothing}
             ${
               manageable && c.enabled && !c.archived
                 ? html`<button class="btn" @click=${() => void runCronNow(c.id)}>
@@ -605,19 +600,6 @@ function cronCopyBanner(c: CronView): TemplateResult | typeof nothing {
       <button class="btn primary" type="button" @click=${() => void setCronEnabled(c.id, true)}>Turn on</button>
     </span>
   </div>`;
-}
-
-function cronSwitch(c: CronView): TemplateResult {
-  return html`<button
-    class="cron-switch ${c.enabled ? "on" : ""}"
-    type="button"
-    role="switch"
-    aria-checked=${c.enabled ? "true" : "false"}
-    ${tip(c.enabled ? "Pause this cron" : "Turn this cron on")}
-    @click=${() => void setCronEnabled(c.id, !c.enabled)}
-  >
-    <span class="cron-switch-track"><span></span></span><span>${c.enabled ? "On" : "Off"}</span>
-  </button>`;
 }
 
 function cronMenu(c: CronView): TemplateResult {
@@ -985,7 +967,7 @@ function setCronEnabled(id: string, enabled: boolean): Promise<void> {
   return cronMutate(async () => {
     cronActionNotice = null;
     try {
-      await api(`/api/crons/${encodeURIComponent(id)}/${enabled ? "enable" : "disable"}`, { method: "POST" });
+      await switchCron(id, enabled);
       cronTab = "yours";
       if (!enabled) showDisabledCrons = true;
     } catch (e) {

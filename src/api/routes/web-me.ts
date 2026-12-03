@@ -3,6 +3,7 @@ import { analyticsHookConfig } from "../../../plugins/chassis/src/analytics-conf
 import { browserErrorConfig } from "../../../plugins/chassis/src/browser-error-config.ts";
 import { parseSuggestedActivities, type SuggestedActivity } from "../../../plugins/chassis/src/suggested-activities.ts";
 import { orgId } from "../../config.ts";
+import type { FeatureName } from "../../feature-flags.ts";
 import { starterActivities } from "../../suggestions/company-seeds.ts";
 import { resolveBranding } from "../../resolution/branding.ts";
 import { swallowAs } from "../../util/errors.ts";
@@ -33,7 +34,7 @@ export function webMeConfig(env: NodeJS.ProcessEnv): WebMeConfig {
 }
 
 async function permissionsOf(ctx: ApiCtx, user: string): Promise<string[]> {
-  const [admin, preview, notifications, pinnedApps, fireAndForget] = await Promise.all([
+  const [admin, preview, notifications, flags, fireAndForget] = await Promise.all([
     ctx.actor?.imp
       ? null
       : adminPermissions(ctx.deps, tenantOf(ctx), { id: user, type: "internal" }).catch(
@@ -42,16 +43,17 @@ async function permissionsOf(ctx: ApiCtx, user: string): Promise<string[]> {
     inboxPreviewEnabled(ctx.deps, user).catch(swallowAs("web: /me inbox preview flag", false)),
     webNotificationsOn(ctx.deps, user).catch(swallowAs("web: /me notifications flag", false)),
     ctx.deps.featureFlags
-      .enabled("pinned_apps", personalScope(user))
-      .catch(swallowAs("web: /me pinned apps flag", false)),
+      .enabledFor(personalScope(user))
+      .catch(swallowAs("web: /me feature flags", new Set<FeatureName>())),
     fireAndForgetAllowed(ctx, user).catch(swallowAs("web: /me fire-and-forget flag", false)),
   ]);
   const permissions = [...(admin?.permissions ?? [])];
   if (preview) permissions.push("loops", "inbox");
   if (notifications) permissions.push("notifications");
   if (notifications && ctx.deps.apns) permissions.push("push");
-  if (pinnedApps) permissions.push("pinned_apps");
+  if (flags.has("pinned_apps")) permissions.push("pinned_apps");
   if (fireAndForget) permissions.push("fire_and_forget");
+  if (flags.has("welcome_rework")) permissions.push("welcome_rework");
   return permissions;
 }
 

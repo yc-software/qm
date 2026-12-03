@@ -1,5 +1,5 @@
-import { html, render, type TemplateResult } from "lit";
-import { Bot } from "lucide";
+import { html, nothing, render, type TemplateResult } from "lit";
+import { Bot, Check, Plus } from "lucide";
 import { errMessage, swallow } from "../../chassis/src/errors";
 import { api, type ProjectIcon } from "./core-bridge";
 import { icon } from "./icons";
@@ -10,10 +10,20 @@ import { resetContextModel } from "./context-model";
 import { resetPersonaSlack } from "./persona-slack";
 import type { PersonaView } from "./bot-types";
 
+type NewBotCreated = (created: PersonaView, kickoff?: string) => void;
+
 interface BotSuggestion {
   name: string;
   description: string;
   icon: ProjectIcon;
+}
+
+interface NewBotPrefill {
+  name: string;
+  emoji: string;
+  description: string;
+  brief: string;
+  jobs: string[];
 }
 
 interface NewBotState {
@@ -21,6 +31,7 @@ interface NewBotState {
   name: string;
   description: string;
   icon: ProjectIcon | null;
+  jobs: Array<{ title: string; picked: boolean }>;
   touched: { name: boolean; description: boolean; icon: boolean };
   suggesting: boolean;
   suggestedFor: string;
@@ -34,9 +45,69 @@ const NEW_BOT_ICON: ProjectIcon = { kind: "emoji", value: "🤖" };
 const SUGGEST_MIN_CHARS = 12;
 const SUGGEST_DELAY_MS = 700;
 
+export function newBotQuery(prefill: NewBotPrefill): string {
+  const params = new URLSearchParams({
+    name: prefill.name,
+    emoji: prefill.emoji,
+    description: prefill.description,
+    brief: prefill.brief,
+  });
+  for (const job of prefill.jobs) params.append("job", job);
+  return `?${params}`;
+}
+
+function newBotPrefill(search: string): NewBotPrefill | null {
+  const params = new URLSearchParams(search);
+  const brief = params.get("brief")?.trim();
+  if (!brief) return null;
+  return {
+    name: params.get("name")?.trim() ?? "",
+    emoji: params.get("emoji")?.trim() ?? "",
+    description: params.get("description")?.trim() ?? "",
+    brief,
+    jobs: params.getAll("job").flatMap((job) => (job.trim() ? [job.trim()] : [])),
+  };
+}
+
+function jobsKickoff(jobs: readonly string[]): string | undefined {
+  if (!jobs.length) return undefined;
+  return ["Set up these recurring jobs for yourself:", ...jobs.map((job) => `- ${job}`)].join("\n");
+}
+
+function jobsTpl(state: NewBotState, redraw: () => void): TemplateResult | typeof nothing {
+  if (!state.jobs.length) return nothing;
+  const picked = state.jobs.filter((job) => job.picked).length;
+  return html`<div class="bot-new-jobs" role="group" aria-labelledby="bot-new-jobs-label">
+    <span class="bot-new-jobs-label" id="bot-new-jobs-label">Jobs it could take on</span>
+    ${state.jobs.map(
+      (job) =>
+        html`<button
+          type="button"
+          class="bot-new-jobpick"
+          aria-pressed=${job.picked ? "true" : "false"}
+          @click=${() => {
+            job.picked = !job.picked;
+            redraw();
+          }}
+        >
+          <span class="bot-new-jobpick-mark" aria-hidden="true">${icon(job.picked ? Check : Plus, 13)}</span>
+          <span dir="auto">${job.title}</span>
+        </button>`,
+    )}
+    <span class="hint" aria-live="polite"
+      >${
+        picked
+          ? `It sets up ${picked === 1 ? "this job" : `these ${picked} jobs`} in its first chat.`
+          : "This becomes its instructions. You can edit it later."
+      }</span
+    >
+  </div>`;
+}
+
 async function suggestBot(state: NewBotState, redraw: () => void): Promise<void> {
   const brief = state.brief.trim();
   if (brief.length < SUGGEST_MIN_CHARS || brief === state.suggestedFor) return;
+  if (state.touched.name && state.touched.description && state.touched.icon) return;
   const seq = ++state.seq;
   state.suggesting = true;
   redraw();
@@ -60,11 +131,7 @@ async function suggestBot(state: NewBotState, redraw: () => void): Promise<void>
   }
 }
 
-function newBotFormTpl(
-  state: NewBotState,
-  redraw: () => void,
-  onCreated: (created: PersonaView) => void,
-): TemplateResult {
+function newBotFormTpl(state: NewBotState, redraw: () => void, onCreated: NewBotCreated): TemplateResult {
   const queueSuggest = () => {
     if (state.timer) clearTimeout(state.timer);
     state.timer = setTimeout(() => void suggestBot(state, redraw), SUGGEST_DELAY_MS);
@@ -101,7 +168,7 @@ function newBotFormTpl(
         method: "POST",
         body: JSON.stringify(body),
       });
-      onCreated(saved.persona);
+      onCreated(saved.persona, jobsKickoff(state.jobs.flatMap((job) => (job.picked ? [job.title] : []))));
     } catch (err) {
       state.error = errMessage(err, "Couldn't save this bot.");
       state.saving = false;
@@ -139,6 +206,7 @@ function newBotFormTpl(
           }}
         ></textarea>
       </label>
+      ${jobsTpl(state, redraw)}
       <div class="persona-form-identity">
         <button class="persona-icon-button" type="button" aria-label="Choose an icon" @click=${pickIcon}>
           ${projectIconTpl(state.icon ?? NEW_BOT_ICON, 22) ?? icon(Bot, 22)}
@@ -181,18 +249,25 @@ function newBotFormTpl(
 
 export function showNewPersonaForm(
   host: HTMLElement | null,
-  deps: { onBack: () => void; onCreated: (created: PersonaView) => void },
+  deps: { onBack: () => void; onCreated: NewBotCreated },
+  search = "",
 ): void {
   if (!host) return;
   stopWatchingBots();
   resetContextModel();
   resetPersonaSlack();
+  const prefill = newBotPrefill(search);
   const state: NewBotState = {
-    brief: "",
-    name: "",
-    description: "",
-    icon: null,
-    touched: { name: false, description: false, icon: false },
+    brief: prefill?.brief ?? "",
+    name: prefill?.name ?? "",
+    description: prefill?.description ?? "",
+    icon: prefill?.emoji ? { kind: "emoji", value: prefill.emoji } : null,
+    jobs: (prefill?.jobs ?? []).map((title) => ({ title, picked: true })),
+    touched: {
+      name: Boolean(prefill?.name),
+      description: Boolean(prefill?.description),
+      icon: Boolean(prefill?.emoji),
+    },
     suggesting: false,
     suggestedFor: "",
     seq: 0,
