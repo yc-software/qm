@@ -15,6 +15,7 @@ import { MaskedExecutionError, executionSecretEnv, createExactSecretValueMasker 
 import { withAbort, withTimeout } from "../util/async.ts";
 import type { RuntimeRequest, RuntimeResult } from "../agent/runtime-types.ts";
 import { readContextFile, storedFileBytes } from "../resolution/context-files.ts";
+import { isOwnScopeBotWork } from "../resolution/context-filter.ts";
 import type { TurnContext } from "../resolution/turn-context.ts";
 import { canReadNotebook, readNotebook, searchNotebooks } from "../memory/cross-scope.ts";
 import type { SandboxAccessPlan, SandboxResource, SandboxResources } from "../sandbox/sandbox-resources.ts";
@@ -641,9 +642,14 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         })
       : undefined);
 
+  const library =
+    deps.filesScopeId &&
+    !isOwnScopeBotWork({ actorId: deps.createdBy, scopeId: deps.filesScopeId, botActor: deps.botActor })
+      ? deps.filesScopeId
+      : null;
   const openOwnFile = async (id: string) => {
-    const record = deps.filesScopeId ? await deps.files?.get(id) : null;
-    if (!record || record.ownerScopeId !== deps.filesScopeId) return (await deps.openStoredFile?.(id)) ?? null;
+    const record = library ? await deps.files?.get(id) : null;
+    if (!record || record.ownerScopeId !== library) return (await deps.openStoredFile?.(id)) ?? null;
     const opened = await deps.files!.open(id);
     return opened && { ...record, sizeBytes: opened.sizeBytes, stream: opened.stream };
   };
@@ -1121,7 +1127,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       if (!deps.files) throw new Error("Files are not available in this conversation");
       const home = deps.filesScopeId;
       const page = await deps.files.listDocuments(
-        home ? [home] : [],
+        library ? [library] : [],
         deps.grantedHandles.map(({ ownerScopeId, fileId }) => ({ ownerScopeId, id: fileId })),
         { ...(opts?.query ? { nameQuery: opts.query } : {}), ...(opts?.cursor ? { cursor: opts.cursor } : {}) },
       );

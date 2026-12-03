@@ -110,7 +110,7 @@ for (const carried of [false, true]) {
   });
 }
 
-test("a cron fire reads back the checkpoint it saved; bot work in a person's scope saves nothing", async () => {
+test("a cron fire reads back the checkpoint it saved; bot work in a person's scope saves but cannot read the library", async () => {
   const { files, acl } = fixture();
   const channel = scopeId("channel", "C1");
   const fires = [
@@ -118,10 +118,9 @@ test("a cron fire reads back the checkpoint it saved; bot work in a person's sco
     { destination: { type: "slack", target: "C1", audienceScopeId: channel } },
     { audienceScopeId: owner, internalAudience: true, botActor: true },
   ];
-  const homes = [];
+  const seen = [];
   for (const fire of fires) {
     const home = filesHomeScope({ actorId: "U1", scopeId: owner, exp: 0, ...fire }, "U1");
-    homes.push(home);
     const ctx = createToolContext({
       tenant,
       sandbox: {} as Sandbox,
@@ -139,19 +138,15 @@ test("a cron fire reads back the checkpoint it saved; bot work in a person's sco
       createdBy: "U1",
       ...(fire.botActor ? { botActor: true } : {}),
     });
-    const save = ctx.saveFile({ name: "checkpoint.json", data: `{"home":"${home}"}` });
-    if (!home) {
-      await assert.rejects(save, /cannot save to Files/);
-      continue;
-    }
-    const { id } = await save;
-    assert.equal((await ctx.readFile(id)).content, `{"home":"${home}"}`);
-    assert.deepEqual(
-      (await ctx.listFiles()).files.map((file) => file.id),
-      [id],
-    );
+    const { id } = await ctx.saveFile({ name: "checkpoint.json", data: `{"home":"${home}"}` });
+    const listed = (await ctx.listFiles()).files.map((file) => file.id);
+    seen.push([home, (await ctx.readFile(id)).content, listed.includes(id)]);
   }
-  assert.deepEqual(homes, [owner, channel, null]);
+  assert.deepEqual(seen, [
+    [owner, `{"home":"${owner}"}`, true],
+    [channel, `{"home":"${channel}"}`, true],
+    [owner, null, false],
+  ]);
 });
 
 test("workspace paths cannot be granted even when a Files record has that path", async () => {
