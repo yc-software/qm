@@ -13,7 +13,7 @@ export const TOOL_OUTPUT_RETENTION_DAYS = 30;
 const SETTING_CACHE_MS = 30_000;
 const TOOL_OUTPUT_PATH = "tool-output/";
 const DIGEST_DIR = "md5/";
-const UNPARKED_NOTE =
+export const UNPARKED_NOTE =
   " The full output was not kept; rerun the call narrower (filter or paginate it) if you need the rest.";
 
 export interface ToolOutputRef {
@@ -60,7 +60,10 @@ export function cutToInline(
   inlineTokens: number,
   where = "",
 ): { text: string; shownChars: number } | null {
-  const budget = inlineChars(inlineTokens);
+  return cutToChars(text, inlineChars(inlineTokens), where);
+}
+
+export function cutToChars(text: string, budget: number, where: string): { text: string; shownChars: number } | null {
   if (text.length <= budget) return null;
   const head = headSlice(text, Math.floor(budget / 2));
   const tail = tailSlice(text, Math.floor(budget / 2));
@@ -80,7 +83,7 @@ export function cutToolOutput(
   return cutToInline(
     text,
     inlineTokens,
-    ` To get all of it, read ${TOOL_OUTPUT_PATH}${DIGEST_DIR}${md5Hex(callId)} with the files tool. That copies the full output onto the computer at that path (it is not there until you do), where execute can grep or page through it. If you cannot run commands, a subagent can do both. Kept ${TOOL_OUTPUT_RETENTION_DAYS} days.`,
+    ` To get all of it, read ${TOOL_OUTPUT_PATH}${DIGEST_DIR}${md5Hex(callId)} with the files tool, which copies the full output to that path on the computer for execute to grep or page through; a subagent can do this for you. Kept ${TOOL_OUTPUT_RETENTION_DAYS} days.`,
   );
 }
 

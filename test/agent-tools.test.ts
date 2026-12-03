@@ -735,7 +735,7 @@ test("a giant tool result is capped for the model, keeping the tail and matching
   };
   const seen = ret.content.map((c) => c.text).join("\n");
   assert.ok(seen.length <= 100_000, `model-facing text stays within the declared cap (got ${seen.length} chars)`);
-  assert.ok(seen.startsWith("[Output cut: the full result was "), "the cut is announced first");
+  assert.ok(seen.startsWith("[Output cut: you are seeing only the first "), "the cut is announced first");
   assert.ok(seen.endsWith("[exit 1]"), "the tail — stderr and exit marker — survives the cut");
   assert.ok(seen.includes("[stderr]\nboom"), "stderr survives the cut");
   const result = emitted.find((e) => e.kind === "ToolResult")!;

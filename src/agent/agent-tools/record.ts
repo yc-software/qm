@@ -1,12 +1,17 @@
 import { PEER_TASK_BANNER } from "../../sessions/session-mailbox.ts";
-import { cutIfOverCap, parkFullText, type ToolOutputRef } from "../../sessions/tool-output.ts";
+import {
+  cutIfOverCap,
+  cutToChars,
+  parkFullText,
+  UNPARKED_NOTE,
+  type ToolOutputRef,
+} from "../../sessions/tool-output.ts";
 import { handbackStop } from "../../runs/run-store.ts";
 import { createKeyedQueue } from "../../util/async.ts";
 import type { ScopeId } from "../../types.ts";
 import { swallowAs } from "../../util/errors.ts";
 import { tracePhase } from "../../../plugins/chassis/src/error-reporting.ts";
 import { isObj } from "../../util/objects.ts";
-import { headSlice, tailSlice } from "../../util/text.ts";
 import { GOAL_INBOX_POLL_MS, goalInboxHeld, GOAL_SWARM_HELD_NOTE, takeGoalMessages } from "../goal.ts";
 import {
   toolLabelOf,
@@ -24,20 +29,10 @@ function isPolicyNotice(summary: Record<string, unknown>): boolean {
 }
 
 export const MAX_TOOL_RESULT_CHARS = 100_000;
-const TRUNCATED_TAIL_CHARS = 10_000;
+const CUT_NOTICE_ROOM = 1_000;
 
 export function capResultText(t: string): string {
-  if (t.length <= MAX_TOOL_RESULT_CHARS) return t;
-  const notice =
-    `[Output cut: the full result was ${t.length} chars and you are seeing only its start and end; the middle is missing. ` +
-    `Refetch narrower (filter or paginate the call, or redirect to a file and read it in pieces) if you need it.]\n`;
-  const gap = "\n…[middle cut here]…\n";
-  return (
-    notice +
-    headSlice(t, MAX_TOOL_RESULT_CHARS - TRUNCATED_TAIL_CHARS - notice.length - gap.length) +
-    gap +
-    tailSlice(t, TRUNCATED_TAIL_CHARS)
-  );
+  return cutToChars(t, MAX_TOOL_RESULT_CHARS - CUT_NOTICE_ROOM, UNPARKED_NOTE)?.text ?? t;
 }
 
 function capPayloadStrings(v: unknown): unknown {
