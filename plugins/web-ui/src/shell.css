@@ -14127,7 +14127,6 @@ button:disabled .qm-switch {
   display: block;
   width: 100%;
   aspect-ratio: 360 / 220;
-  container-type: inline-size;
   border-radius: 7px 7px 0 0;
   background: var(--background);
   box-shadow:
@@ -14144,16 +14143,17 @@ button:disabled .qm-switch {
 .app-card:has(.app-card-link[href]):hover {
   border-color: var(--muted-foreground);
 }
-.app-card-screen iframe {
+.app-card-screen qm-app-thumb {
   position: absolute;
-  top: 0;
-  left: 0;
-  width: 360px;
-  height: 220px;
-  border: 0;
-  background: #fff;
-  transform-origin: 0 0;
-  transform: scale(tan(atan2(100cqw, 360px)));
+  inset: 0;
+}
+.app-card-screen qm-app-thumb:not(:has([hidden])) + .app-card-fallback {
+  display: none;
+}
+.app-card-screen canvas {
+  display: block;
+  width: 100%;
+  width: round(up, 100%, 1px);
   pointer-events: none;
 }
 .app-card-fallback {
