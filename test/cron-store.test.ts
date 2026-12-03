@@ -269,6 +269,7 @@ test("shared cron acceptance binds to the recipient and reviewed settings, not s
     ownerScopeId: scopeId("personal", "U4"),
   });
   assert.ok((await store.update(scriptedCopy.id, { script: { command: "true" } }))?.forkedAt);
+  await store.delete(scriptedCopy.id);
   await assert.rejects(store.create({ ...base, schedule: { firstFireAt: 9e15 } }), /valid timestamp/);
   const archived = await store.update(copy.id, { sharedFrom: null, enabled: true, archived: true });
   assert.equal(archived?.enabled, false);
