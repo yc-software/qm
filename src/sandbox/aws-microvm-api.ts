@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { SignatureV4 } from "@smithy/signature-v4";
 import { Sha256 } from "@aws-crypto/sha256-js";
 import { defaultProvider } from "@aws-sdk/credential-provider-node";
@@ -357,7 +358,16 @@ export function createMicrovmClient(api: AwsMicrovmApi, opts: MicrovmClientOptio
   }
 
   async function execRaw(id: string, endpoint: string, cmd: string, timeoutSec: number): Promise<MicrovmExecResult> {
-    const res = await daemon(id, endpoint, "/exec", { cmd, timeoutSec }, (timeoutSec + 15) * 1000);
+    const mark = `/tmp/.qm-exec-${randomBytes(8).toString("hex")}`;
+    const send = (body: { cmd: string; timeoutSec: number }) =>
+      daemon(id, endpoint, "/exec", body, (body.timeoutSec + 15) * 1000);
+    let res = await send({ cmd: `: > ${mark} 2>/dev/null; ${cmd}`, timeoutSec });
+    if (res.status === 502 && !res.text.trim()) {
+      const probe = await send({ cmd: `test ! -e ${mark}`, timeoutSec: 5 }).catch(() => null);
+      const started = probe?.status === 200 ? JSON.parse(probe.text).code !== 0 : null;
+      if (started === false) res = await send({ cmd: `: > ${mark} 2>/dev/null; ${cmd}`, timeoutSec });
+      if (started) throw new Error("microVM exec failed (502): connection dropped after the command started");
+    }
     if (res.status !== 200) throw new Error(`microVM exec failed (${res.status}): ${res.text.slice(0, 300)}`);
     const j = JSON.parse(res.text) as { stdout?: string; stderr?: string; code: number; timedOut?: boolean };
     return { stdout: j.stdout ?? "", stderr: j.stderr ?? "", code: j.code, timedOut: !!j.timedOut };
