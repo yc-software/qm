@@ -5,6 +5,7 @@ import {
   DEFAULT_MAX_BYTES,
   DEFAULT_MAX_LINES,
   defineTool,
+  type ToolDefinition,
   truncateHead,
   truncateLine,
 } from "@earendil-works/pi-coding-agent";
@@ -30,8 +31,7 @@ type Attached = { guides: string };
 
 const sandboxParam = sandboxSelector("Sandbox; omit for the default.");
 const pathParam = Type.String({
-  description:
-    "File path: absolute, or relative to the working directory `execute` uses. `~` is not expanded; write the full home path.",
+  description: "File path: absolute, relative to the working directory `execute` uses, or starting with `~/`.",
 });
 
 function guideScript(dir: string, marker: string): string {
@@ -45,7 +45,7 @@ function guideScript(dir: string, marker: string): string {
 }
 
 function withGuides(action: string, dir: string, marker: string): string {
-  return `( ${action}\n); rc=$?\necho ${shq(marker)}\n( ${guideScript(dir, `${marker}-guide`)}\n)\nexit $rc`;
+  return `( ${action}\n); rc=$?\necho ${shq(marker)}\n( ${guideScript(dir, `${marker}-guide`)}\n) 2>&1 || echo "instruction lookup exited $?"\nexit $rc`;
 }
 
 function guidesIn(listed: string, marker: string): { path: string; body: string }[] {
@@ -121,6 +121,10 @@ export function codeTools(kit: ToolKit) {
     const marker = `--qm-guides-${randomBytes(8).toString("hex")}--`;
     const r = await sh(withGuides(action, dir, marker), sandboxId);
     const [stdout, listed] = splitOnce(r.stdout, marker);
+    const stray = r.stdout.includes(`${marker}\n`)
+      ? listed.split(`${marker}-guide\n`)[0]!.trim()
+      : "no marker in output";
+    if (stray) console.warn(`[code] repository instruction lookup in ${dir}: ${stray}`);
     attached.guides += guidesIn(listed, marker)
       .map(({ path, body }) => ({
         header: `[instructions from ${path} (sha256 ${sha256(Buffer.from(body)).slice(0, 12)}); follow them for work in this repository]`,
@@ -417,5 +421,25 @@ export function codeTools(kit: ToolKit) {
       ),
   });
 
-  return { read, edit, write, grep, find };
+  async function homeResolved<P extends { path?: string; sandbox_id?: string }>(params: P): Promise<P> {
+    const path = params.path;
+    if (path === undefined || (path !== "~" && !path.startsWith("~/"))) return params;
+    const home = await shOk('printf %s "$HOME"', params.sandbox_id);
+    return { ...params, path: `${home}${path.slice(1)}` };
+  }
+
+  const resolvingHome = <T extends ToolDefinition>(tool: T): T =>
+    ({
+      ...tool,
+      execute: async (callId: string, params: { path?: string; sandbox_id?: string }, ...rest: unknown[]) =>
+        (tool.execute as (...a: unknown[]) => unknown)(callId, await homeResolved(params), ...rest),
+    }) as T;
+
+  return {
+    read: resolvingHome(read),
+    edit: resolvingHome(edit),
+    write: resolvingHome(write),
+    grep: resolvingHome(grep),
+    find: resolvingHome(find),
+  };
 }

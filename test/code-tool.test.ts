@@ -22,7 +22,11 @@ async function machine() {
         scripts.push(command);
         if (command.includes("changed on the computer after it was read")) await hooks.beforeSplice?.();
         try {
-          const r = await run("sh", ["-c", command], { cwd: dir, maxBuffer: 64 * 1024 * 1024 });
+          const r = await run("sh", ["-c", command], {
+            cwd: dir,
+            env: { ...process.env, HOME: dir },
+            maxBuffer: 64 * 1024 * 1024,
+          });
           return { stdout: r.stdout, stderr: r.stderr, code: 0, timedOut: false };
         } catch (e) {
           const err = e as { stdout: string; stderr: string; code: number };
@@ -51,6 +55,7 @@ test("read numbers lines and pages with offset", async () => {
       "[a.txt lines 2-2 of 3; read on with offset 3]\n2\ttwo",
     );
     assert.match(await m.call("read", { path: "missing.txt" }), /no such file: missing\.txt/);
+    assert.equal(await m.call("read", { path: "~/a.txt" }), "1\tone\n2\ttwo\n3\tthree");
   } finally {
     await m.done();
   }
