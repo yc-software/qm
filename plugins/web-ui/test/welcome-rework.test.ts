@@ -74,7 +74,13 @@ test("the reworked welcome shows a company's jobs, bots and apps: an app fills t
           welcome: { activities: [], apps: {}, page },
         });
       if (path === "/api/composio/slack") return Response.json({ connected: false, workspaceInstalled: false });
-      if (path === "/api/crons") return Response.json({ crons: [cron] });
+      if (path === "/api/crons")
+        return Response.json({
+          crons: [
+            cron,
+            { ...cron, id: "c2", title: "Kickoff", schedule: { firstFireAt: 1 }, enabled: false, lastFiredAt: 2 },
+          ],
+        });
       if (path === "/api/personas") return Response.json({ personas: [] });
       if (init?.method === "POST" && ["/api/chat-platform-requests", "/api/crons/c1/disable"].includes(path)) {
         posted.push([path, init.body ? JSON.parse(String(init.body)) : null]);
@@ -108,7 +114,7 @@ test("the reworked welcome shows a company's jobs, bots and apps: an app fills t
       "QM is also on Mac, where it can use your computer, and iPhone.",
     ])
       assert.ok(text().includes(shown), shown);
-    assert.ok(!text().includes("Where to start") && !text().includes("Microsoft Teams"));
+    for (const hidden of ["Where to start", "Microsoft Teams", "Kickoff"]) assert.ok(!text().includes(hidden), hidden);
     assert.equal(document.querySelector<HTMLTextAreaElement>(".composer-input")!.value, "");
 
     await click("qm-welcome-jobs .welcome-row", "retail buyer");

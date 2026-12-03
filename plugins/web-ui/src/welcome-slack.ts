@@ -63,7 +63,7 @@ export class WelcomeSlackCard extends OnboardingSlack {
           >
         </span>
       </button>
-      ${this.error ? html`<p role="status">${this.error}</p>` : nothing}`;
+      ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
   }
 }
 

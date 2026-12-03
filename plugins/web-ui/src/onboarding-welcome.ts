@@ -647,29 +647,39 @@ export class OnboardingWelcome extends LitElement {
       ></qm-welcome-setup>
       ${
         page?.jobs.length
-          ? html`<div class="welcome-section">
+          ? html`<div class="welcome-section welcome-beat" style="--welcome-delay:900ms">
                 <h2>${this.running ? "More recurring" : "Recurring"} jobs for ${company}</h2>
                 <p>QM runs these on a schedule or when something happens.</p>
               </div>
-              <qm-welcome-jobs .jobs=${page.jobs} .apps=${jobApps} .onPick=${fill}></qm-welcome-jobs>`
+              <qm-welcome-jobs
+                class="welcome-beat"
+                style="--welcome-delay:900ms"
+                .jobs=${page.jobs}
+                .apps=${jobApps}
+                .onPick=${fill}
+              ></qm-welcome-jobs>`
           : nothing
       }
       ${page ? welcomeBuild(page, company, { bot: this.onNewBot, prompt: fill }) : nothing}
-      <div class="welcome-section">
+      <div class="welcome-section welcome-beat" style="--welcome-delay:1300ms">
         <h2>Connect your accounts</h2>
         <p>It’s many times more useful with maximal context.</p>
       </div>
       ${apps}
       ${
         this.admin
-          ? html`<div class="welcome-section">
+          ? html`<div class="welcome-section welcome-beat" style="--welcome-delay:1500ms">
                 <h2>Invite your team</h2>
                 <p>Teammates each get their own QM, plus the jobs and apps you share.</p>
               </div>
-              <qm-welcome-invite .domain=${domain}></qm-welcome-invite>`
+              <qm-welcome-invite
+                class="welcome-beat"
+                style="--welcome-delay:1500ms"
+                .domain=${domain}
+              ></qm-welcome-invite>`
           : nothing
       }
-      <p class="welcome-also">
+      <p class="welcome-also welcome-beat" style="--welcome-delay:1700ms">
         QM is also on
         <a href=${`${this.base}api/desktop/download`} target="_blank" rel="noreferrer noopener">Mac</a>, where it can
         use your computer, and iPhone.
@@ -756,7 +766,7 @@ export class OnboardingWelcome extends LitElement {
       ${
         this.error
           ? html`<div class="welcome-load">
-              ${this.seeded ? nothing : html`<strong>Connect your apps</strong>`}
+              ${this.guided ? nothing : html`<strong>Connect your apps</strong>`}
               <p role="status">${this.error}</p>
               <button
                 type="button"

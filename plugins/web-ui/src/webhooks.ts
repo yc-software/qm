@@ -9,6 +9,7 @@ import { listBackLink, listPageTpl } from "./list-page";
 import { ensureContexts, scopeChip } from "./contexts";
 import { appState } from "./shell";
 import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
+import { writePageUrl } from "./url-history";
 import { tip } from "./tooltip";
 
 export interface WebhookView {
@@ -89,10 +90,7 @@ export function openWebhookById(id: string): void {
 
 function syncWebhookUrl(webhookId: string | null, push = false): void {
   if (appState.currentView !== "webhooks") return;
-  const next = deepLinkPath(UI_BASE, "webhooks", null, null, webhookId);
-  if (`${location.pathname}${location.search}` === next) return;
-  if (push) history.pushState(null, "", next);
-  else history.replaceState(null, "", next);
+  writePageUrl(deepLinkPath(UI_BASE, "webhooks", null, null, webhookId), push);
 }
 
 export function routeWebhooksHistory(webhookId: string | null): void {

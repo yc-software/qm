@@ -44,16 +44,16 @@ export function welcomeBuild(
     page.apps.length ? "Apps are real software QM builds and runs, with live data and team sign-in." : "",
   ];
   const code = page.code;
-  return html`<div class="welcome-section">
+  return html`<div class="welcome-section welcome-beat" style="--welcome-delay:1100ms">
       <h2>${bots.length ? `Bots${page.apps.length ? " and apps" : ""}` : "Apps"} for ${company}</h2>
       <p>${about.filter(Boolean).join(" ")}</p>
     </div>
-    <div class="welcome-build">
+    <div class="welcome-build welcome-beat" style="--welcome-delay:1100ms">
       ${bots.map((bot) => botTile(bot, on.bot!))} ${page.apps.map((app) => appTile(app, on.prompt))}
     </div>
     ${
       code
-        ? html`<p class="welcome-code-line">
+        ? html`<p class="welcome-code-line welcome-beat" style="--welcome-delay:1100ms">
             QM also writes code in your repo, like
             <button type="button" class="welcome-more-ideas" @click=${() => on.prompt(code.prompt)}>
               ${code.title.charAt(0).toLowerCase()}${code.title.slice(1)}</button

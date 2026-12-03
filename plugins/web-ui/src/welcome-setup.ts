@@ -8,6 +8,10 @@ import { canManageCron, cronSwitch, listCrons, switchCron } from "./cron-switch"
 import type { CronView } from "./crons";
 import { icon } from "./icons";
 
+function spent(cron: CronView): boolean {
+  return !cron.schedule.cron && cron.schedule.everyMs == null && cron.lastFiredAt != null;
+}
+
 export class WelcomeSetup extends LitElement {
   static properties = {
     company: {},
@@ -34,7 +38,7 @@ export class WelcomeSetup extends LitElement {
         ...listed.crons.map((cron) => ({ cron, mine: true })),
         ...(listed.visible ?? []).map((cron) => ({ cron, mine: false })),
       ]
-        .filter(({ cron }) => !cron.archived)
+        .filter(({ cron }) => !cron.archived && !spent(cron))
         .sort((a, b) => (cronNextFire(a.cron) ?? Infinity) - (cronNextFire(b.cron) ?? Infinity));
       this.dispatchEvent(new CustomEvent("welcome-running", { detail: this.crons.length }));
     } catch (error) {
@@ -47,6 +51,7 @@ export class WelcomeSetup extends LitElement {
     try {
       await switchCron(cron.id, enabled);
     } catch (error) {
+      reportHandledError("welcome_setup_switch", error);
       this.error = errMessage(error, enabled ? "Couldn’t turn that job on." : "Couldn’t turn that job off.");
     }
     await this.load();
@@ -73,7 +78,7 @@ export class WelcomeSetup extends LitElement {
                   }${cronRunSummary(cron)}</span
                 ></span
               >
-              ${canManageCron(cron, mine) ? cronSwitch(cron, (enabled) => void this.toggle(cron, enabled)) : nothing}
+              ${canManageCron(cron, mine) ? cronSwitch(cron, (enabled) => void this.toggle(cron, enabled), "job") : nothing}
             </li>`,
         )}
       </ul>

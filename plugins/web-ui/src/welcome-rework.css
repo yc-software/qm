@@ -24,9 +24,14 @@
 :is(qm-welcome-slack, qm-welcome-chat-platform, qm-welcome-setup, qm-welcome-jobs, qm-welcome-invite) {
   display: block;
 }
-.welcome-slack-area {
+.welcome-rework.welcome-seeded > .welcome-slack-area {
   max-width: 660px;
   margin-inline: auto;
+}
+.welcome-rework p[role="alert"] {
+  margin: 8px 0 0;
+  color: var(--destructive);
+  font-size: var(--font-13);
 }
 .welcome-slack-card {
   position: relative;
@@ -218,10 +223,7 @@
   background: color-mix(in srgb, var(--markdown-link) 12%, transparent);
   color: var(--markdown-link);
 }
-.welcome-slack-area p[role="status"] {
-  margin: 8px 0 0;
-  color: var(--muted-foreground);
-  font-size: 12px;
+.welcome-slack-area p[role="alert"] {
   text-align: center;
 }
 .welcome-slack-area qm-welcome-slack-link {
@@ -287,11 +289,6 @@
 }
 .welcome-noslack-panel p[role="status"] {
   color: var(--success);
-}
-.welcome-noslack-panel p[role="alert"],
-.welcome-team p[role="alert"] {
-  margin-top: 8px;
-  color: var(--destructive);
 }
 
 .welcome-rows {
@@ -569,8 +566,7 @@ button.welcome-row[aria-expanded="true"] {
   margin: 6px 12px 0;
 }
 .welcome-team p[role="alert"] {
-  margin: 8px 12px 0;
-  font-size: var(--font-13);
+  margin-inline: 12px;
 }
 .welcome-team .inbox-avatar {
   width: 28px;

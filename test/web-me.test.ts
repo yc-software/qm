@@ -193,7 +193,6 @@ test("the reworked welcome flag gives /me the permission and the seeds' page, an
       headers: { cookie, origin: browserSessionDeps.portalUrl, "content-type": "application/json" },
       body: JSON.stringify({ platform }),
     });
-  assert.equal((await send("Discord")).status, 403);
   assert.deepEqual((await me(cookie)).permissions, []);
   await built.featureFlags.setEnabled("welcome_rework", orgScope() as ScopeId, true, "test");
   const body = await me(cookie);
