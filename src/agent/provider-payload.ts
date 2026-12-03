@@ -138,6 +138,27 @@ function redactBinary(v: unknown): unknown {
   );
 }
 
+type PayloadBlock = Record<string, unknown> & { type?: unknown; text?: unknown; cache_control?: unknown };
+
+function environmentSplit(message: unknown, environments: ReadonlySet<string>): unknown[] {
+  if (!isRecord(message) || message.role !== "user" || !Array.isArray(message.content)) return [message];
+  const content = message.content as PayloadBlock[];
+  const at = content.findLastIndex((block) => block.type === "text");
+  const text = typeof content[at]?.text === "string" ? content[at].text : "";
+  const environment = [...environments].find((env) => text.endsWith(env));
+  const head = environment ? text.slice(0, -environment.length).trimEnd() : "";
+  if (!environment || !head) return [message];
+  const cacheControl = content.find((block) => block.cache_control !== undefined)?.cache_control;
+  const kept = content.map(({ cache_control: _c, ...block }, i) => (i === at ? { ...block, text: head } : block));
+  const tail = { type: "text", text: environment, ...(cacheControl ? { cache_control: cacheControl } : {}) };
+  return [{ ...message, content: kept }, { role: "system", content: [tail] }];
+}
+
+export function environmentAfterUserTurns(payload: unknown, environments: ReadonlySet<string>): unknown {
+  if (!environments.size || !isRecord(payload) || !Array.isArray(payload.messages)) return payload;
+  return { ...payload, messages: payload.messages.flatMap((message) => environmentSplit(message, environments)) };
+}
+
 export function promptEnvelopeWithoutHistory(payload: unknown): unknown {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return payload;
   const envelope: Record<string, unknown> = {};

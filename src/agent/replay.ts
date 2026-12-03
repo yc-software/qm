@@ -209,6 +209,11 @@ export function userPromptText(payload: {
     .join("\n\n");
 }
 
+export function turnEnvironments(history: readonly Item[], current: string | undefined): Set<string> {
+  const stored = history.filter(isUserItem).map((e) => e.body.environment);
+  return new Set([...stored, current].filter((s): s is string => typeof s === "string" && !!s.trim()));
+}
+
 function itemText(e: Item): string {
   return (e.text ?? "").trim();
 }

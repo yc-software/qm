@@ -17,7 +17,12 @@ import {
   type SteerIntake,
 } from "./turn-support.ts";
 import { withDocumentInputs, type DocumentModel } from "./document-inputs.ts";
-import { guardOutputBudget, sanitizeLlmPayload, trimPayloadToByteBudget } from "./provider-payload.ts";
+import {
+  environmentAfterUserTurns,
+  guardOutputBudget,
+  sanitizeLlmPayload,
+  trimPayloadToByteBudget,
+} from "./provider-payload.ts";
 import { mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -445,11 +450,12 @@ export function createAgent(opts?: AgentOptions): Agent {
       ref.stepPhase = undefined;
       ref.firstTokenPhase?.end();
       ref.firstTokenPhase = startPhase("model.first_token");
-      applyFastSpeed(payload, ref.fast, (model as { api?: string } | undefined)?.api);
+      const api = (model as { api?: string } | undefined)?.api;
+      applyFastSpeed(payload, ref.fast, api);
       applyReasoningMode(payload, model as Model<Api>, ref.effortLevel);
       const capturedPayload = ref.llmCapture ? sanitizeLlmPayload(payload, model) : undefined;
       let finalPayload = await withDocumentInputs(
-        payload,
+        api === "anthropic-messages" ? environmentAfterUserTurns(payload, ref.environments ?? new Set()) : payload,
         model as DocumentModel,
         ref.documents ?? [],
         ref.abortSignal,

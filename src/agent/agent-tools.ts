@@ -29,6 +29,7 @@ import type { SurfaceToolPrompt } from "../surfaces/registry.ts";
 export interface ToolContextRef {
   documents?: DocumentInput[];
   documentsStubbed?: boolean;
+  environments?: ReadonlySet<string>;
   runtimeHandoff?: TurnHandoff;
   runtimeActorId?: string;
   runtimeMutationPending?: boolean;

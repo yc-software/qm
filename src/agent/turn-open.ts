@@ -2,7 +2,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { isUserItem, type Item } from "../sessions/items.ts";
 import type { AgentTurnInput } from "./agent.ts";
 import { goalPausedNote, goalSteeringNote, type GrindMeter } from "./goal.ts";
-import { dayMarkerPrefix, userPromptText } from "./replay.ts";
+import { dayMarkerPrefix, turnEnvironments, userPromptText } from "./replay.ts";
 import { imageRefs, runApprovedToolCall, type BridgedTool } from "./turn-support.ts";
 import type { TurnSession } from "./turn-session.ts";
 
@@ -10,6 +10,7 @@ export function turnToolRef(dispatched: AgentTurnInput): TurnSession["ref"] {
   return {
     current: dispatched.tools,
     documents: dispatched.documents,
+    environments: turnEnvironments(dispatched.history, dispatched.environment),
     runtimeHandoff: undefined,
     runtimeMutationPending: false,
     runtimeInFlight: new Set(),
