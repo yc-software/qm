@@ -530,6 +530,8 @@ test("sandbox creation and default routing remain independent", async () => {
   assert.deepEqual(calls, [{ action: "create", input: { backend: "modal", name: "analysis", sandboxId: undefined } }]);
   await call(sandbox, { action: "set_default", sandbox_id: null, purpose: "p" });
   assert.deepEqual(calls[1], { action: "default", input: { backend: undefined, name: undefined, sandboxId: null } });
+  await call(sandbox, { action: "create", backend: "modal", persona: true, purpose: "p" });
+  assert.equal((calls[2] as { input: { persona?: boolean } }).input.persona, true);
   assert.match(
     textOut(await call(sandbox, { action: "list", sandbox_id: null, backend: "", name: "", purpose: "p" })),
     /list doesn't take `sandbox_id`, `backend`, `name`; omit them/,

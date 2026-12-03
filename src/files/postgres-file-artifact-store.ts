@@ -49,7 +49,7 @@ export function createPostgresFileArtifactStore(
   connectionString: string,
   byteStore: DurableByteStore,
 ): FileArtifactStore {
-  const { q, query, pool } = createPgPool(connectionString);
+  const { q, query, pool, forTenant } = createPgPool(connectionString);
 
   async function getRows(ids: readonly string[]): Promise<FileArtifact[]> {
     if (ids.length === 0) return [];
@@ -217,6 +217,13 @@ export function createPostgresFileArtifactStore(
 
     async setEnabled(id, enabled) {
       await query("UPDATE file_artifacts SET enabled = $2, updated_at = $3 WHERE id = $1", [id, enabled, Date.now()]);
+    },
+
+    async setOwnerScope(tenant, id, ownerScopeId) {
+      await forTenant(tenant).q(
+        "UPDATE file_artifacts SET owner_scope_id = $3, updated_at = $4 WHERE tenant_id = $1 AND id = $2",
+        [tenant.id, id, ownerScopeId, Date.now()],
+      );
     },
 
     async delete(id) {

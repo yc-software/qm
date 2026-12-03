@@ -41,6 +41,7 @@ import { isSharedScope, parseScopeId, scopeId } from "../types.ts";
 import { type PublishAudienceKind } from "../resolution/publish-audience.ts";
 import type { TriggerBot } from "../surface-cache/channel-policy-store.ts";
 import type { SessionSyscalls } from "../sessions/session-syscalls.ts";
+import { carriesPersonAuthority } from "../api/artifact-share.ts";
 import { evaluateCommandWithLayer } from "../policy/command-policy.ts";
 import { waitForClientResult, type RunSignalStore } from "../runs/run-signal-store.ts";
 import type {
@@ -192,6 +193,7 @@ export interface SkillResult {
 
 export interface CommandCredential {
   handle: string;
+  grantScope?: ScopeId;
   scratchOnly?: boolean;
   env?: Array<{ key: string; value: string; secret?: boolean }>;
   resolve?: () => Promise<{
@@ -234,7 +236,14 @@ export interface ToolContext extends SurfaceToolDeps {
   ): Promise<ExecResult & { scratchReroute?: boolean }>;
   sandboxResources?(
     action: "list" | "create" | "default" | "retire",
-    input?: { backend?: string; name?: string; sandboxId?: string | null; memoryGb?: number; image?: string },
+    input?: {
+      backend?: string;
+      name?: string;
+      sandboxId?: string | null;
+      memoryGb?: number;
+      image?: string;
+      persona?: boolean;
+    },
   ): Promise<unknown>;
   computerStatus(sandboxId?: string): Promise<ComputerStatus>;
   restartComputer(sandboxId?: string, memoryGb?: number): Promise<void>;
@@ -520,6 +529,7 @@ export interface ToolContextDeps {
   useSkill?: (name: string, path: string, sandboxId?: string, source?: string) => Promise<SkillResult>;
   writableScopeId: ScopeId;
   readOnlyScopeIds: ScopeId[];
+  personaScopeId?: ScopeId;
   commandPolicy: () => CommandPolicy;
   layerCommandRules?: () => readonly CommandRule[];
   authorizeCommand: (command: string, approvalKey?: string, exactApprovalKey?: boolean) => boolean;
@@ -568,6 +578,7 @@ export interface ToolContextDeps {
   monitorBroker?: MonitorBroker;
   control?: ControlService;
   controlClaims?: CapabilityClaims;
+  inInternalRoom?: () => Promise<boolean>;
   webhookPublicUrl?: string;
   surface?: SurfaceToolDeps;
   attach?: AttachFiles;
@@ -632,6 +643,11 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     return { handle, resource, crossScope: access.crossScope };
   };
 
+  const refuseForeignCredentials = (access: SandboxAccessPlan, requested: readonly CommandCredential[]): void => {
+    if (access.crossScope && requested.some((c) => c.grantScope !== access.resource.ownerScopeId))
+      throw new Error("command credentials cannot be copied to another scope's computer");
+  };
+
   const authorizeExecution = (command: string, access?: SandboxAccessPlan, policy = deps.commandPolicy()): boolean => {
     const source = evaluateCommandWithLayer(command, policy, deps.layerCommandRules?.() ?? []);
     if (source.decision === "deny") throw new CommandDenied(command, source.reason ?? "denied by policy");
@@ -688,6 +704,13 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
   ): Promise<R | ControlUnavailable> {
     if (!deps.control || !deps.controlClaims) return Promise.resolve(CONTROL_UNAVAILABLE);
     return run(deps.control, deps.controlClaims);
+  }
+
+  async function assertInternalRoom(action: string): Promise<void> {
+    const check =
+      deps.inInternalRoom ??
+      (deps.control && deps.controlClaims ? () => deps.control!.inInternalRoom(deps.controlClaims!) : undefined);
+    if (check && !(await check())) throw new Error(`${action} requires an all-internal conversation`);
   }
 
   function surfaceOp<R>(run: (surface: SurfaceToolDeps) => Promise<R>): Promise<R | { ok: false; message: string }> {
@@ -797,7 +820,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       ? {
           async sandboxResources(
             action: "list" | "create" | "default" | "retire",
-            input?: { backend?: string; name?: string; sandboxId?: string | null; memoryGb?: number; image?: string },
+            input?: Parameters<NonNullable<ToolContext["sandboxResources"]>>[1],
           ): Promise<unknown> {
             const resources = deps.sandboxResources!;
             if (action === "list") {
@@ -821,9 +844,11 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
               return { defaultSandboxId: input.sandboxId };
             }
             if (!input?.backend || !deps.provisionResource) throw new Error("create requires an available backend");
+            if (input.persona && !deps.personaScopeId)
+              throw new Error("this conversation has no persona to own a computer");
             const record = await resources.create(
               deps.createdBy,
-              writableScopeId,
+              input.persona ? deps.personaScopeId! : writableScopeId,
               input.backend,
               input.name,
               undefined,
@@ -909,8 +934,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
             if (!deps.sandboxResources || !deps.provisionResource) throw new Error("sandbox inventory unavailable");
             const access = await accessSandbox(execOpts.sandboxId);
             const named = await deps.provisionResource(access, (current) => {
-              if (current.crossScope && requestedCredentials.length)
-                throw new Error("command credentials cannot be copied to another scope's computer");
+              refuseForeignCredentials(current, requested);
               authorizeExecution(command, current, executionPolicy());
             });
             return { handle: named, script: command };
@@ -1116,6 +1140,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     },
 
     async publish(input: PublishInput): Promise<PublishResult> {
+      await assertInternalRoom("publishing apps");
       if (input.share !== undefined || input.public !== undefined)
         throw new Error("publish does not accept sharing options; use apps action share to change access");
       const owner: ScopeId = scopeId("personal", deps.createdBy);
@@ -1192,6 +1217,9 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     },
 
     async setAppPublic(id: string, isPublic: boolean) {
+      if (deps.controlClaims && !carriesPersonAuthority(deps.controlClaims))
+        throw new Error("changing an app's public link needs its owner's authority");
+      await assertInternalRoom("changing an app's public link");
       const actor = { createdBy: deps.createdBy, botActor: deps.botActor, signOff };
       const d = await deps.deploy.setAppPublic(id, isPublic, actor);
       return { id: d.id, ...(d.name ? { name: d.name } : {}), public: d.public === true };
@@ -1370,8 +1398,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
             if (!deps.sandboxResources || !deps.provisionResource) throw new Error("sandbox inventory unavailable");
             const access = await accessSandbox(opts.sandboxId);
             const named = await deps.provisionResource(access, (current) => {
-              if (current.crossScope && requestedCredentials.length)
-                throw new Error("command credentials cannot be copied to another scope's computer");
+              refuseForeignCredentials(current, requested);
               authorizeExecution(command, current, policy());
             });
             return { handle: named, script: command };

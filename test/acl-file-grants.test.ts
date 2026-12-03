@@ -126,6 +126,7 @@ test("legacy paths, missing Files records and wrong-owner references never produ
     ],
     put: async () => assert.fail("read-only fixture"),
     remove: async () => assert.fail("read-only fixture"),
+    rehome: async () => assert.fail("read-only fixture"),
     replaceForResourceIfCurrent: async () => assert.fail("read-only fixture"),
   };
   for (const opts of [{}, { resolveFiles: (refs: readonly FileArtifactRef[]) => files.resolveByIds(refs) }]) {

@@ -18,6 +18,7 @@ import { listBackLink, listGroupsTpl, listRowsTpl } from "./list-page";
 import { resetPersonaSlack } from "./persona-slack";
 import { activityOf } from "./session-list";
 import { openSession, sessionTitle } from "./sessions";
+import { botDropHandlers } from "./bot-drop";
 import { isTouch } from "./viewport";
 import { tip } from "./tooltip";
 import { relTime, workingWave } from "./ui";
@@ -139,12 +140,20 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
         },
       })}
     </div>`;
+  const drop = botDropHandlers(persona.id);
   const draw = (): void => {
     const status = deps.statusOf(persona);
     render(
-      html`<div class="bot-page persona-detail bot-detail">
+      html`<div
+        class="bot-page persona-detail bot-detail"
+        style=${botTintStyle(persona)}
+        @dragenter=${drop.dragenter}
+        @dragover=${drop.dragover}
+        @dragleave=${drop.dragleave}
+        @drop=${drop.drop}
+      >
         ${listBackLink("Bots", deps.onBack)}
-        <header class="bot-head" style=${botTintStyle(persona)}>
+        <header class="bot-head">
           ${botAvatarTpl(persona, 60, status.state)}
           <div class="bot-head-text">
             <div class="bot-head-top">

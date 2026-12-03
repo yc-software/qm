@@ -105,7 +105,7 @@ import { appEditTurnPolicy } from "./orchestrator/app-edit.ts";
 import { currentModelRequestContext, withModelRequestContext } from "../model/request-context.ts";
 import { supportsScopeProfile } from "../sandbox/sandbox.ts";
 import { firedByPoll } from "../triggers/run-trigger.ts";
-import { askResolutionEvents, type KeychainAsk } from "../credentials/keychain.ts";
+import { askResolutionEvents } from "../credentials/keychain.ts";
 import { configuredConnectorProviders } from "../credentials/connector-status.ts";
 import { estimateCostUsd } from "../ratelimit/budget.ts";
 import { createSpendLimits, spendLimitNote } from "../ratelimit/spend-limits.ts";
@@ -204,8 +204,11 @@ import {
   currentTimeBlock,
   defaultSandboxLoadLine,
   environmentNote,
+  peopleToScreen,
+  previousRoster,
   renderGatewayContext,
   renderSandboxProviders,
+  screenedRoster,
   sharedFilesSystemSection,
   renderProjectHomeChannel,
   type SystemContextBlocks,
@@ -229,7 +232,10 @@ import { replayRecordedAnswer } from "./orchestrator/turn-replay.ts";
 import {
   addConversationBlocks,
   appendTurnGuidance,
+  conversationKeychain,
+  conversationRoster,
   finishSystemPrompt,
+  keychainOwners,
   replacesReply,
   replyToRewrite,
   rewriteTargets,
@@ -252,6 +258,7 @@ import {
 import { createTurnSandboxes } from "./orchestrator/sandboxes.ts";
 import {
   createCredentialCatalog,
+  type CredentialCatalogTurn,
   loadServiceCredentialGrants,
   registerBrokeredTools,
   registerConnectorCredentials,
@@ -660,6 +667,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               ? { classifiedAttachments: releasedAttachments }
               : {}),
             ...(fields.kind !== "input" && heldInputAllowedBy ? { allowedInputBy: heldInputAllowedBy } : {}),
+            ...(fields.kind !== "input" && heldInputAllowedBy && heldPeople.size ? { people: [...heldPeople] } : {}),
           },
           input,
           resolution.approvalGrantModes,
@@ -700,12 +708,66 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               ?.slackChannel?.(conversation.channelRef)
               .catch(swallowAs("orchestrator: project home channel read", undefined))
           : undefined;
+      const childFloor = delegatedSession?.spawnMeta?.readOnly === true;
+      const strictReadOnly = input.readOnly === true || input.privateSessionMessage === true || childFloor;
+      const hasRoster = !external && conversation.kind !== "dm";
+      const grantReads = new Map<ScopeId | undefined, ReturnType<CredentialCatalogTurn["scopeKeychainGrants"]>>();
+      const credentialGrants = (personaScope: ScopeId | undefined) => {
+        const read =
+          grantReads.get(personaScope) ??
+          Promise.all(
+            [scopeId, ...(personaScope ? [personaScope] : [])].map(async (grantScope) =>
+              (
+                (await deps.keychain?.grantsForScope(grantScope, {
+                  includePersonGrants: input.botActor !== true || grantScope === personaScope,
+                })) ?? []
+              ).map((row) => ({ ...row, grantScope })),
+            ),
+          ).then((scopes) => {
+            const rows = scopes.flat();
+            return rows.filter((row, i) => rows.findIndex((r) => r.credential.id === row.credential.id) === i);
+          });
+        grantReads.set(personaScope, read);
+        return read;
+      };
+      const personaRead =
+        external || !deps.personas
+          ? Promise.resolve(null)
+          : deps.personas.forTurn(input.personaId ?? storedSession?.personaId, actor.id, scopeId);
+      const [rosterMembers, rosterItem, keychainView, boundPersona, boundGrants] = await Promise.all([
+        hasRoster
+          ? conversationRoster(actor, conversation, () => directoryIndexFor(tenant, deps.directory)).catch(
+              swallowAs("orchestrator: conversation roster", undefined),
+            )
+          : undefined,
+        hasRoster && storedSession ? deps.sessions.latestRosterItem(storedSession.id) : undefined,
+        strictReadOnly ? undefined : conversationKeychain(deps, actor, conversation, scopeId, external),
+        personaRead,
+        strictReadOnly || external
+          ? []
+          : personaRead.then((bound) => credentialGrants(bound && typeof bound === "object" ? bound.scope : undefined)),
+      ]);
+      const rosterHistory = rosterItem ? [rosterItem] : [];
+      const previousNames = previousRoster(rosterHistory);
+      const knownNames = new Map<string, string>();
+      for (const { id, displayName } of [
+        ...conversation.audience,
+        ...(rosterMembers ?? []).map((m) => ({ id: m.principalId, displayName: m.displayName })),
+      ]) {
+        const key = personKey(id);
+        if (key && displayName !== undefined && !knownNames.has(key)) knownNames.set(key, displayName);
+      }
+      const nameOf = (id: string): string | undefined => knownNames.get(personKey(id));
+      const keychainNames = keychainOwners(keychainView, boundGrants, nameOf);
+      const shownPeople = peopleToScreen(actor.id, rosterMembers, previousNames, keychainNames);
+      const people = [...new Set(shownPeople.map((p) => p.name))].sort();
       const approvalSession = input.approval ? storedSession : null;
       const approvalRecord = input.approval ? await pending.get(input.approval.requestId) : undefined;
+      const heldPeople = new Set(approvalRecord?.people);
       const approvalReplaysFlaggedRequest =
         !!approvalRecord?.request &&
-        canonicalJson(screenedFields(approvalRecord.request, approvalRecord.homeChannel)) ===
-          canonicalJson(screenedFields(input, homeChannel?.channelName));
+        canonicalJson(screenedFields(approvalRecord.request, approvalRecord.homeChannel, [])) ===
+          canonicalJson(screenedFields(input, homeChannel?.channelName, []));
       const approvalReplaysOwnRequest =
         !!approvalSession && approvalRecord?.sessionId === approvalSession.id && approvalReplaysFlaggedRequest;
       const heldInputAllowedBy =
@@ -714,7 +776,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         (approvalRecord?.kind === "input" || samePerson(approvalRecord?.allowedInputBy, actor.id))
           ? actor.id
           : undefined;
-      const replaysHeldInput = (approvalReplaysOwnRequest && approvalRecord?.kind === "input") || !!heldInputAllowedBy;
+      const replaysHeldInput =
+        ((approvalReplaysOwnRequest && approvalRecord?.kind === "input") || !!heldInputAllowedBy) &&
+        people.every((name) => heldPeople.has(name));
       const releasedAttachments = approvalReplaysOwnRequest ? approvalRecord?.classifiedAttachments : undefined;
       const screenInbound =
         securityPolicy.screening !== "off" && !replaysHeldInput && input.approval?.approved !== false;
@@ -742,12 +806,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             origin: input.origin.kind,
             ...context,
           });
-      const { flaggedScreenedInput, inputUnscreened } = await screenInboundInput({
+      const { flaggedScreenedInput, inputUnscreened, screenedClean } = await screenInboundInput({
         deps,
         input,
         actor,
         conversation,
         homeChannelName: homeChannel?.channelName,
+        people,
         scopeId,
         resolution,
         screenInbound,
@@ -761,6 +826,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         audit,
         approvalGrantsFor,
       });
+      const screenedPeople = screenedRoster(rosterMembers, previousNames, screenedClean ? shownPeople : []);
       const sessionMode = {
         ...(input.ephemeral ? { ephemeral: true as const } : {}),
         ...(input.fireAndForget ? { fireAndForget: true as const } : {}),
@@ -796,6 +862,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               command: "security-screen",
               summary: "Let through a message held by the security screen",
               reason: heldReason,
+              ...(people.length ? { people } : {}),
               blocksInput: true,
               kind: "input",
               classifiedAttachments: flaggedScreenedInput.classifiedAttachments,
@@ -809,8 +876,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           throw err;
         }
       }
-      const childFloor = delegatedSession?.spawnMeta?.readOnly === true;
-      const strictReadOnly = input.readOnly === true || input.privateSessionMessage === true || childFloor;
       const notebookOnly =
         input.memoryNotebookOnly === true ||
         delegatedSession?.spawnMeta?.memoryNotebookOnly === true ||
@@ -900,26 +965,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               deps.personas,
               routed,
               input.personaId ?? storedSession?.personaId,
+              boundPersona,
               actor.id,
               scopeId,
             );
       const persona = personaTurn && typeof personaTurn === "object" ? personaTurn : null;
-      if (persona && !notebookOnly) resolution.readOnlyScopeIds.push(persona.scope);
-      const credentialScopes = persona ? [scopeId, persona.scope] : [scopeId];
-      const scopeKeychainGrants = async () => {
-        const rows = (
-          await Promise.all(
-            credentialScopes.map(async (grantScope) =>
-              (
-                (await deps.keychain?.grantsForScope(grantScope, {
-                  includePersonGrants: input.botActor !== true || grantScope === persona?.scope,
-                })) ?? []
-              ).map((row) => ({ ...row, grantScope })),
-            ),
-          )
-        ).flat();
-        return rows.filter((row, i) => rows.findIndex((r) => r.credential.id === row.credential.id) === i);
-      };
+      if (persona && !notebookOnly) {
+        resolution.readOnlyScopeIds.push(persona.scope);
+        resolution.personaScopeId = persona.scope;
+      }
+      const scopeKeychainGrants = () => credentialGrants(persona?.scope);
 
       const context = await resolveTurnContext({
         tenant,
@@ -940,6 +995,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         useMemory,
         ownScopeBotWork,
         notebookOnly,
+        personas: deps.personas,
         ...(persona && (actsAsScope(actor.id, persona.scope) || (persona.pinned && allInternal && !notebookOnly))
           ? { sharedNotebook: persona.scope }
           : {}),
@@ -1015,11 +1071,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const turnEvents: string[] = [];
       if (spendLimit) turnEvents.push(spendLimitNote(spendLimit));
       if (personaNote) turnEvents.push(personaNote);
-      let rosterMembers: DirectoryMember[] | undefined;
-      let scopeAskList: KeychainAsk[] = [];
-      const nameOf = (id: string): string | undefined =>
-        conversation.audience.find((p) => samePerson(p.id, id))?.displayName ??
-        rosterMembers?.find((m) => samePerson(m.principalId, id))?.displayName;
       if (input.privateSessionMessage)
         turnEvents.push(
           "This is a private message from another session. You may read context and reply using session.write with the sender session ID. Replies remain private and read-only. Do not open children or interrupt work. Reply only when there is useful information to send; reply chains are bounded.",
@@ -1569,21 +1620,20 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ephemeral,
           ...(session.fireAndForget ? { fireAndForgetSessionId: session.id } : {}),
         });
-        ({ rosterMembers, scopeAskList } = await addConversationBlocks({
+        await addConversationBlocks({
           deps,
           actor,
           conversation,
           scopeId,
           external,
-          strictReadOnly,
           turnContextBlocks,
           credentialDescriptions,
           openOwnerKeychain,
           scopeKeychainGrants,
-          directoryIndexFor: (directory) => directoryIndexFor(tenant, directory),
           rosterMembers,
-          scopeAskList,
-        }));
+          keychain: keychainView,
+          keychainNames,
+        });
         const turnCompactionSettings = await compactionSettings();
         const finished = await finishSystemPrompt({
           deps,
@@ -1756,6 +1806,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           provisionResource,
           ownScopeBotWork,
         });
+        const runtimeClaims: CapabilityClaims = controlClaims ?? {
+          ...scopeAttestation,
+          exp: Date.now() + CAPABILITY_TTL_MS,
+          ...(personAuthorityTurn ? { personAuthority: true } : {}),
+        };
+        const inInternalRoom = deps.control ? () => deps.control!.inInternalRoom(runtimeClaims) : undefined;
         const surfaceToolDeps = createSurfaceToolDeps({
           tenant,
           deps,
@@ -1765,6 +1821,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           session,
           scopeId,
           internalAudience: internalAudience && audienceScopeId !== undefined,
+          ...(inInternalRoom ? { inInternalRoom } : {}),
           strictReadOnly,
           defaultDestination,
           blobTransfer,
@@ -1797,11 +1854,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         });
         const liveNote = async () =>
           (await turnSessionSyscalls?.liveSubagents?.().catch(swallowAs("live note", ""))) ?? "";
-        const runtimeClaims: CapabilityClaims = controlClaims ?? {
-          ...scopeAttestation,
-          exp: Date.now() + CAPABILITY_TTL_MS,
-          ...(personAuthorityTurn ? { personAuthority: true } : {}),
-        };
         const personAuthority = carriesPersonAuthority(runtimeClaims);
         const turnMcpTools = connectorTurn ? context.mcpTools(personAuthority, mcpToolsReady) : undefined;
         const baseTools = createToolContext({
@@ -1831,9 +1883,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           boundSandboxId,
           workdir,
           useSkill,
-          listSkills: (source) => visibleSkillsForTurn(source ? [source] : [scopeId, resolution.orgScopeId]),
+          listSkills: async (source) =>
+            visibleSkillsForTurn(
+              source ? [source] : [scopeId, resolution.orgScopeId, ...(await context.personaSkillScopes())],
+            ),
           writableScopeId: resolution.writableScopeId,
           readOnlyScopeIds: resolution.readOnlyScopeIds,
+          ...(resolution.personaScopeId ? { personaScopeId: resolution.personaScopeId } : {}),
           commandPolicy: () => commandPolicy,
           layerCommandRules: () => layerCommandRules,
           authorizeCommand,
@@ -1881,6 +1937,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             ...(conversation.publishMembers ? { publishMembers: conversation.publishMembers } : {}),
           },
           config: deps.config,
+          ...(inInternalRoom ? { inInternalRoom } : {}),
           ...(deps.control && controlClaims ? { control: deps.control, controlClaims } : {}),
           ...(deps.apiBaseUrl && connectorEnv.AGENT_API_TOKEN
             ? {
@@ -2190,7 +2247,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const initialLiveNote = sessionTurn || automatedTurn || compactedSinceLastTurn(history) ? await liveNote() : "";
         const initialAskEvents = deps.keychain
           ? await askResolutionEvents(
-              scopeAskList,
+              keychainView?.asks ?? [],
               lastUserAt ?? session.createdAt,
               (ownerId) => nameOf(ownerId) ?? ownerId,
               deps.keychain.getCredential,
@@ -2410,6 +2467,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             context,
             recallOutcomes,
             rosterMembers,
+            screenedPeople,
+            rosterHistory,
             rawEntries,
             session,
             deps,

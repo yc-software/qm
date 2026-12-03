@@ -524,7 +524,7 @@ export function createMessagingMethods(
         (await identityMembers()).find((member) => personKey(member.principalId) === personKey(principalId)) ?? null
       );
     },
-    loopAdministration: (actor, loops) => loopAdministration(deps, actor, loops),
+    loopAdministration: (actor, loops, scopeManagers) => loopAdministration(deps, actor, loops, scopeManagers),
     cronAdministration: (tenant, actor, crons) => cronAdministration(deps, tenant, actor, crons),
     samePerson(a, b) {
       return samePersonInDirectory(deps.directory, a, b);

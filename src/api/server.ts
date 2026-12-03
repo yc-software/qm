@@ -205,7 +205,8 @@ async function gate(
   pathname: string,
   url: URL,
   raw: string,
-  route: Pick<Route, "auth" | "actor" | "admin" | "allowedInStrict" | "browser" | "tenant"> | undefined,
+  route:
+    Pick<Route, "auth" | "actor" | "admin" | "allowedInStrict" | "internalAudience" | "browser" | "tenant"> | undefined,
   params: Record<string, string>,
   tenant: Tenant | undefined,
   boot: string | undefined,
@@ -274,6 +275,13 @@ async function gate(
     !(method === "POST" && EPHEMERAL_READ_POST_PATHS.has(pathname))
   ) {
     sendJson(res, 403, { error: "ephemeral_read_only", message: "Ephemeral sessions cannot write durable state" });
+    return null;
+  }
+  if (capability && route.internalAudience && !(await wiring.app.roomAudience(capability)).internalRoom) {
+    sendJson(res, 403, {
+      error: "internal_audience_required",
+      message: "this operation requires an all-internal conversation",
+    });
     return null;
   }
   if (

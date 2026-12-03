@@ -57,6 +57,11 @@ export function controlPlaneTools(kit: ToolKit) {
       destinationKey: Type.Optional(
         Type.String({ description: 'create: a key from the "Where scheduled tasks post" menu.' }),
       ),
+      persona: Type.Optional(
+        Type.Union([Type.Null(), Type.String()], {
+          description: "create: persona (name, id or persona:<id>) that owns it.",
+        }),
+      ),
       limit: Type.Optional(Type.Integer({ minimum: 1, description: "list: page size (default 25, max 100)." })),
       offset: Type.Optional(Type.Integer({ minimum: 0, description: "list: page offset from the previous footer." })),
     }),
@@ -83,6 +88,7 @@ export function controlPlaneTools(kit: ToolKit) {
               verification: params.verification,
               ...(params.filters?.length ? { filters: params.filters } : {}),
               ...(params.destinationKey !== undefined ? { destinationKey: params.destinationKey } : {}),
+              ...(params.persona !== undefined ? { persona: params.persona } : {}),
             })
             .catch((e: unknown) => {
               if (e instanceof NeedsApproval) return e;
@@ -362,11 +368,11 @@ export function controlPlaneTools(kit: ToolKit) {
           type === "deploy"
             ? Type.Optional(
                 Type.String({
-                  description: '"org", channel:<id>, team:<id>, personal:<id>, or a teammate name.',
+                  description: '"org", channel:<id>, team:<id>, personal:<id>, persona:<id>, or a teammate name.',
                 }),
               )
             : Type.String({
-                description: '"org", channel:<id>, team:<id>, personal:<id>, or a teammate name.',
+                description: '"org", channel:<id>, team:<id>, personal:<id>, persona:<id>, or a teammate name.',
               }),
         ...(type === "deploy"
           ? {
@@ -392,6 +398,11 @@ export function controlPlaneTools(kit: ToolKit) {
             description: "read (default), write (manage), or none (remove their access).",
           }),
         ),
+        ...(type === "cron"
+          ? {}
+          : {
+              move: Type.Optional(Type.Boolean({ description: "true: move it into toScope instead of sharing." })),
+            }),
       }),
       async execute(callId, args) {
         const params = args as {
@@ -401,6 +412,7 @@ export function controlPlaneTools(kit: ToolKit) {
           public?: boolean;
           permission?: "read" | "write" | "none";
           notify?: boolean;
+          move?: boolean;
         };
         const tc = ref.current;
         if (!tc) return text("[error] no active tool context");
@@ -435,6 +447,7 @@ export function controlPlaneTools(kit: ToolKit) {
           ...(params.email !== undefined ? { email: params.email } : {}),
           ...(params.permission !== undefined ? { permission: params.permission } : {}),
           ...(params.notify !== undefined ? { notify: params.notify } : {}),
+          ...(params.move ? { move: true } : {}),
         });
         if (isUnavailable(r)) return unavailable(callId, tool);
         if (!r.ok) {
@@ -464,7 +477,7 @@ export function controlPlaneTools(kit: ToolKit) {
           text(
             r.verb === "unshare"
               ? `Removed ${r.target.label}'s access to ${r.type} ${r.id}.`
-              : `Shared ${r.type} ${r.id} → ${r.target.label}${r.verb === "share" ? ` (${r.permission})` : ""}.${invitationNote}`,
+              : `${r.verb === "move" ? "Moved" : "Shared"} ${r.type} ${r.id} → ${r.target.label}${r.verb === "share" ? ` (${r.permission})` : ""}.${invitationNote}`,
           ),
         );
       },

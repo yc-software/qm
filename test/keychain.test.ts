@@ -149,6 +149,13 @@ test("listing and per-owner reads use the store's projected select and never a f
   assert.ok(calls.includes("select:secretEnc:unfiltered"), "listAllMetadata projects the secret away");
 });
 
+test("a persona's own automation can't save a credential: a persona holds grants, never credentials", async () => {
+  await assert.rejects(
+    kc().save({ ...GH, ownerId: "system:persona:P1" }),
+    (e) => e instanceof KeychainError && e.status === 403,
+  );
+});
+
 test("envKey defaults from the service name (github → GITHUB_TOKEN)", async () => {
   const k = kc();
   const meta = await k.save({ ownerId: "U1", service: "GitHub", secret: "x" });

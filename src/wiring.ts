@@ -1877,7 +1877,12 @@ export function buildApp(
       currentSharedScopesOf({ managedGroups: projects, directory, identity }, principalId, scopes),
     config: configStore,
     ...(keychain ? { keychain } : {}),
-    ...(agent.oneShot ? { suggestModel: (system, prompt) => agent.oneShot!(system, prompt, "persona_suggest") } : {}),
+    ...(agent.oneShot
+      ? {
+          suggestModel: (system, prompt) => agent.oneShot!(system, prompt, "persona_suggest"),
+          routeModel: (system, prompt) => agent.oneShot!(system, prompt, "persona_route"),
+        }
+      : {}),
   });
   const personaHandover = createPersonaHandover({
     store: personaStore,

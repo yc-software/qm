@@ -464,9 +464,9 @@ const resolvedCredentialApprovals = new Set<string>();
 
 const decidedApprovals = new Set<string>();
 
-export function hideDecidedApproval(requestId: string): () => void {
-  decidedApprovals.add(requestId);
-  return () => decidedApprovals.delete(requestId);
+export function hideDecidedApprovals(requestIds: string[]): () => void {
+  for (const id of requestIds) decidedApprovals.add(id);
+  return () => requestIds.forEach((id) => decidedApprovals.delete(id));
 }
 
 export function unresolvedApprovals(approvals: PendingApproval[]): PendingApproval[] {
@@ -556,6 +556,7 @@ export function workPausedForApproval(work: WorkBlock): boolean {
 
 export interface PendingApproval {
   requestId: string;
+  sessionId?: string;
   command: string;
   reason?: string;
   purpose?: string;
@@ -575,6 +576,7 @@ export interface ApprovalDecision {
   requestId: string;
   approved: boolean;
   scope?: "once" | "session" | "always";
+  also?: string[];
 }
 export type AssistantWork = AssistantMessage & {
   persisted?: boolean;
@@ -906,12 +908,14 @@ export function putUiState(
 
 const PIN_LATEST_PROMPT_KEY = "pin-latest-prompt";
 const ALWAYS_STEER_KEY = "always-steer";
+const BOT_ROUTING_KEY = "bot-routing";
 
-type ChatPrefKey = typeof PIN_LATEST_PROMPT_KEY | typeof ALWAYS_STEER_KEY;
+type ChatPrefKey = typeof PIN_LATEST_PROMPT_KEY | typeof ALWAYS_STEER_KEY | typeof BOT_ROUTING_KEY;
 
 const CHAT_PREF_DEFAULTS: Record<ChatPrefKey, boolean> = {
   [PIN_LATEST_PROMPT_KEY]: true,
   [ALWAYS_STEER_KEY]: false,
+  [BOT_ROUTING_KEY]: true,
 };
 
 const CHAT_PREF_CACHE_PREFIX = "chat-pref:";
@@ -966,12 +970,20 @@ export function alwaysSteer(): boolean {
   return readChatPref(ALWAYS_STEER_KEY);
 }
 
+export function botRouting(): boolean {
+  return readChatPref(BOT_ROUTING_KEY);
+}
+
 export function setPinLatestPrompt(value: boolean): void {
   writeChatPref(PIN_LATEST_PROMPT_KEY, value);
 }
 
 export function setAlwaysSteer(value: boolean): void {
   writeChatPref(ALWAYS_STEER_KEY, value);
+}
+
+export function setBotRouting(value: boolean): void {
+  writeChatPref(BOT_ROUTING_KEY, value);
 }
 
 export function onChatPrefsChange(listener: () => void): () => void {
@@ -1232,7 +1244,7 @@ export async function resolveApproval(decision: ApprovalDecision): Promise<Appro
     `/api/approvals/${encodeURIComponent(decision.requestId)}`,
     {
       method: "POST",
-      body: JSON.stringify({ approved: decision.approved, ...(decision.scope ? { scope: decision.scope } : {}) }),
+      body: JSON.stringify({ approved: decision.approved, scope: decision.scope, also: decision.also }),
     },
   ).catch((err: unknown) => {
     if (err instanceof ApiError && err.status === 404) return null;

@@ -118,7 +118,6 @@ import {
   loadPersonas,
   openPersonaById,
   personaGlyph,
-  personasState,
   renderPersonasPage,
   routePersonasHistory,
 } from "./personas";
@@ -154,7 +153,7 @@ import { watchAppAnnotations } from "./app-annotations";
 import { watchAppPage } from "./app-page";
 import { applyTheme, renderSettings, loadOpenNewChat, watchSystemTheme } from "./settings";
 import { contextsState, ensureContexts, renderContexts, resetContextsState, resolveProjectScope } from "./contexts";
-import { appState, can, canView, isView, type AuthMode, type Me, type View } from "./shell-state";
+import { appState, can, canView, isView, personasState, type AuthMode, type Me, type View } from "./shell-state";
 import { welcomeThreadRef } from "./welcome-session";
 import { trapDialogFocus } from "./dialog-focus";
 import { activeSessionForDocumentTitle, updateDocumentTitle } from "./document-title";

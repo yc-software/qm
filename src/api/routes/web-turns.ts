@@ -183,10 +183,12 @@ function attachmentsOf(raw: unknown): NonNullable<TurnRequest["attachments"]> {
 
 function approvalOf(raw: unknown): TurnRequest["approval"] {
   if (!isObj(raw) || typeof raw.requestId !== "string" || typeof raw.approved !== "boolean") return undefined;
+  const also = Array.isArray(raw.also) ? raw.also.filter((id): id is string => typeof id === "string") : [];
   return {
     requestId: raw.requestId,
     approved: raw.approved,
     ...(APPROVAL_SCOPES.has(raw.scope as string) ? { scope: raw.scope as "once" | "session" | "always" } : {}),
+    ...(also.length ? { also } : {}),
   };
 }
 
