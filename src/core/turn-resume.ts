@@ -61,8 +61,15 @@ export function turnAtSeq(items: readonly Item[], userSeq: number): RecordedTurn
   for (let i = start + 1; i < items.length; i++) {
     const e = items[i]!;
     if (differentTurn(e, items[start]!) || isToolPost(e)) continue;
-    if (e.kind === "Stop" && answer?.surfaceReplyPending) {
-      answer = { seq: e.seq, text: "", stopped: true };
+    if (e.kind === "Stop") {
+      if (!answer || answer.surfaceReplyPending) {
+        answer = {
+          seq: e.seq,
+          text: "",
+          stopped: true,
+          ...(e.body.cancelled === true ? { cancelled: true } : {}),
+        };
+      }
       continue;
     }
     if (isAgentReply(e)) {

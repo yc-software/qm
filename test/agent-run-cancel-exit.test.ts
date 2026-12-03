@@ -171,7 +171,7 @@ test("a mid-prompt cancel takes the stopped exit and persists the stopped partia
     "no placeholder assistant reply is recorded when the model wrote nothing",
   );
   assert.equal(sink.entries.at(-1)?.kind, "Stop");
-  assert.deepEqual(sink.entries.at(-1)?.body, { reason: "because the run was cancelled" });
+  assert.deepEqual(sink.entries.at(-1)?.body, { reason: "because the run was cancelled", cancelled: true });
 });
 
 test("a cancel that lands before the model request starts still stops the turn", { timeout: 10_000 }, async () => {

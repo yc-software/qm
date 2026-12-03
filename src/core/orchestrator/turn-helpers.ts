@@ -1,6 +1,7 @@
 import type {
   CandidateDestination,
   CommandApprovalGrant,
+  Delivery,
   Destination,
   EgressPolicy,
   Principal,
@@ -256,18 +257,8 @@ function candidateKey(target: string, audienceScopeId: ScopeId): string {
 
 const SURFACE_ENQUEUE_ACTIONS = new Set(["post", "reach", "react", "edit", "delete"]);
 
-export function surfaceEnqueueCounts(
-  items: readonly Item[],
-  sinceSeq: number,
-  surfaceTool: string,
-): { succeeded: number; consumed: number } {
-  const calls: Array<{
-    enqueues: boolean;
-    callId: string | null;
-    done: boolean;
-    succeeded: boolean;
-    consumed: boolean;
-  }> = [];
+export function completedSurfaceEnqueues(items: readonly Item[], sinceSeq: number, surfaceTool: string): number {
+  const calls: Array<{ enqueues: boolean; callId: string | null; done: boolean; succeeded: boolean }> = [];
   for (const e of items) {
     if (e.seq <= sinceSeq) continue;
     if (e.kind === "ToolCall") {
@@ -276,7 +267,6 @@ export function surfaceEnqueueCounts(
         callId: e.callId,
         done: false,
         succeeded: false,
-        consumed: false,
       });
     } else if (e.kind === "ToolResult") {
       const cid = e.callId;
@@ -284,17 +274,31 @@ export function surfaceEnqueueCounts(
       if (!call) continue;
       call.done = true;
       call.succeeded = !e.isError && e.body.ok !== false && e.body.interrupted !== true;
-      call.consumed = call.succeeded || (typeof e.body.deliveryId === "string" && e.body.deliveryId.length > 0);
     }
   }
-  return {
-    succeeded: calls.filter((c) => c.enqueues && c.succeeded).length,
-    consumed: calls.filter((c) => c.enqueues && c.consumed).length,
-  };
+  return calls.filter((c) => c.enqueues && c.succeeded).length;
 }
 
-export function completedSurfaceEnqueues(items: readonly Item[], sinceSeq: number, surfaceTool: string): number {
-  return surfaceEnqueueCounts(items, sinceSeq, surfaceTool).succeeded;
+export function parseNonNegativeOrdinal(tail: string): number | undefined {
+  if (!tail) return undefined;
+  const seq = Number(tail);
+  return Number.isInteger(seq) && seq >= 0 && String(seq) === tail ? seq : undefined;
+}
+
+export function nextPostOrdinal(
+  deliveries: readonly Pick<Delivery, "id" | "idempotencyKey">[],
+  turnKey: string,
+  onlyIds?: ReadonlySet<string>,
+): number {
+  const prefix = `post:${turnKey}:`;
+  let next = 0;
+  for (const d of deliveries) {
+    if (onlyIds && !onlyIds.has(d.id)) continue;
+    if (!d.idempotencyKey.startsWith(prefix)) continue;
+    const seq = parseNonNegativeOrdinal(d.idempotencyKey.slice(d.idempotencyKey.lastIndexOf(":") + 1));
+    if (seq !== undefined && seq >= next) next = seq + 1;
+  }
+  return next;
 }
 
 export interface TurnPostKeys {

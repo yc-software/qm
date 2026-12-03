@@ -8,7 +8,7 @@ import { buildApp } from "./support/build-app.ts";
 import type { TurnRequest } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
 import { firstAttemptFailed } from "./support/settle.ts";
-import { completedSurfaceEnqueues, surfaceEnqueueCounts, turnPostKeys } from "../src/core/orchestrator/turn-helpers.ts";
+import { completedSurfaceEnqueues, nextPostOrdinal, turnPostKeys } from "../src/core/orchestrator/turn-helpers.ts";
 import { type NewItem, storedItem } from "../src/sessions/items.ts";
 
 function freshApp() {
@@ -127,12 +127,14 @@ test("completedSurfaceEnqueues counts only completed surface enqueue calls after
     result(14, "slack", "g", { ok: false, message: "failed delivery", deliveryId: "del-0" }),
   ];
   assert.equal(completedSurfaceEnqueues(entries, 0, "slack"), 2, "interrupted and failed posts are not counted");
-  assert.deepEqual(
-    surfaceEnqueueCounts(entries, 0, "slack"),
-    { succeeded: 2, consumed: 3 },
-    "failed settled deliveries still consume a delivery key slot without counting as succeeded",
-  );
   assert.equal(completedSurfaceEnqueues(entries, 5, "slack"), 0, "entries at or before sinceSeq are excluded");
+  const d = (id: string, idempotencyKey: string) => ({ id, idempotencyKey });
+  assert.equal(
+    nextPostOrdinal([d("d1", "post:r1:slack:C1:t1:1"), d("d2", "post:r1:slack:C1:t1:0:interim")], "r1"),
+    2,
+    "seeds past the highest persisted ordinal even when slot 0 threw before enqueueing",
+  );
+  assert.equal(nextPostOrdinal([d("d0", "post:r1:slack:C1:t1:0")], "r1", new Set()), 0);
 
   const noCallIds = [
     entry(0, { kind: "UserMessage", text: "!go" }),

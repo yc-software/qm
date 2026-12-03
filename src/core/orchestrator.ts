@@ -195,7 +195,8 @@ import type { Orchestrator, OrchestratorDeps, OrchestratorInput } from "./orches
 import { personalModelId } from "../model/pi-models.ts";
 import { createSessionTitles } from "./session-title.ts";
 import {
-  surfaceEnqueueCounts,
+  completedSurfaceEnqueues,
+  nextPostOrdinal,
   resolveTurnDelivery,
   filterConnectorSkills,
   recentPrincipalDeliveryNote,
@@ -2298,12 +2299,23 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             .join("\n\n");
         const baseText = input.proactiveOpener && !input.text.trim() ? PROACTIVE_OPENER_PROMPT : input.text;
         if (partial) {
-          const { succeeded, consumed } = surfaceEnqueueCounts(
-            filterHistory(await deps.sessions.getItems(session.id, { sinceSeq: partial.userSeq })),
-            partial.userSeq,
-            surfaceName,
+          const turnItems = filterHistory(await deps.sessions.getItems(session.id, { sinceSeq: partial.userSeq }));
+          const succeeded = completedSurfaceEnqueues(turnItems, partial.userSeq, surfaceName);
+          const settledIds = new Set(
+            turnItems
+              .filter(
+                (e) => e.seq > partial.userSeq && e.kind === "ToolResult" && typeof e.body.deliveryId === "string",
+              )
+              .map((e) => e.body.deliveryId as string),
           );
-          postKeys.seed(consumed);
+          const persistedNext = settledIds.size
+            ? nextPostOrdinal(
+                await deps.deliveries.listBySourceSession(session.id, session.threadRef, { limit: 100 }),
+                turnKey,
+                settledIds,
+              )
+            : 0;
+          postKeys.seed(Math.max(persistedNext, succeeded));
           if (!recordedTurn?.answer?.surfaceReplyPending) spine.surfaceOutboundCount += succeeded;
         }
         if (partial) {

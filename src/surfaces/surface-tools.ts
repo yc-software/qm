@@ -47,7 +47,9 @@ import { isoFromTs } from "../util/message-tag.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
 import { adminSessionUrl } from "../util/admin-links.ts";
 import {
-  surfaceEnqueueCounts,
+  completedSurfaceEnqueues,
+  nextPostOrdinal,
+  parseNonNegativeOrdinal,
   replaceThreadSegment,
   stripAckPrefix,
   turnPostKeys,
@@ -183,11 +185,25 @@ export async function replayRecordedSurfaceAnswer(ctx: {
   const { deps, input, defaultDestination } = ctx;
   if ((!input.addressed && ctx.pendingSince === undefined) || !defaultDestination || !input.runId) return "settled";
   const items = ctx.turnItems.filter((item) => item.turnId === null || item.turnId === input.runId);
-  const { succeeded, consumed } = surfaceEnqueueCounts(items, ctx.pendingSince ?? ctx.userSeq, ctx.surfaceName);
+  const succeeded = completedSurfaceEnqueues(items, ctx.pendingSince ?? ctx.userSeq, ctx.surfaceName);
   if (succeeded > 0) return "settled";
+  const sessionDeliveries = await deps.deliveries.listBySourceSession(ctx.session.id, ctx.session.threadRef, {
+    limit: 100,
+  });
   const keys = turnPostKeys(input.runId);
-  const directKey = keys.key(defaultDestination, consumed);
-  const fallbackKey = keys.key(defaultDestination, consumed + 1);
+  const destPrefix = `post:${input.runId}:${defaultDestination.type}:${defaultDestination.target}:`;
+  if (
+    sessionDeliveries.some(
+      (d) =>
+        !d.failedReason &&
+        d.idempotencyKey.startsWith(destPrefix) &&
+        parseNonNegativeOrdinal(d.idempotencyKey.slice(destPrefix.length)) !== undefined,
+    )
+  )
+    return "settled";
+  const nextSeq = Math.max(nextPostOrdinal(sessionDeliveries, input.runId), succeeded);
+  const directKey = keys.key(defaultDestination, nextSeq);
+  const fallbackKey = keys.key(defaultDestination, nextSeq + 1);
   if ((await deps.deliveries.existingKeys([directKey, fallbackKey])).size) return "settled";
   if (ctx.pendingSince !== undefined) {
     const since = ctx.pendingSince;
@@ -198,9 +214,7 @@ export async function replayRecordedSurfaceAnswer(ctx: {
       ? "settled"
       : "nudge";
   }
-  const ack = (await deps.deliveries.listBySourceSession(ctx.session.id, ctx.session.threadRef)).find(
-    (d) => d.idempotencyKey === keys.ackKey,
-  )?.text;
+  const ack = sessionDeliveries.find((d) => d.idempotencyKey === keys.ackKey)?.text;
   const text = stripAckPrefix(ctx.text, ack).trim();
   if (!text) return "settled";
   await enqueueDirectReply({
@@ -333,6 +347,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
     postText: string,
     attachments?: OutgoingAttachment[],
   ): Promise<SurfacePostResult> => {
+    let deliveryId: string | undefined;
     try {
       const idempotencyKey = postKeys.key(destination, postKeys.take());
       const delivery = await reachEnqueue({
@@ -343,6 +358,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
         idempotencyKey,
         provenance: postProvenance(idempotencyKey),
       });
+      deliveryId = delivery.id;
       spine.surfaceOutboundCount += 1;
       if (input.runId) deps.turnStream.markSurfacePosted(input.runId);
       if (deliversOwnMessageTs(destination)) {
@@ -357,7 +373,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       }
       return { ok: true, deliveryId: delivery.id };
     } catch (e) {
-      return { ok: false, message: errMessage(e) };
+      return { ok: false, message: errMessage(e), ...(deliveryId ? { deliveryId } : {}) };
     }
   };
   const buildDebugFooter = (): string | undefined => {

@@ -574,7 +574,7 @@ test("a retried surface-tool turn does not re-send a reply its first attempt del
   assert.equal(turns.length, 0);
 });
 
-test("a resumed turn after a failed delivery and a succeeded post seeds past both keys", async () => {
+test("a resumed turn after a thrown enqueue and a persisted post seeds past the highest ordinal", async () => {
   const scenario = buildScenario(false, async (turn) => {
     await turn.tools.post!("after resume");
     await turn.emit({ kind: "AgentMessage", text: "done" });
@@ -584,20 +584,53 @@ test("a resumed turn after a failed delivery and a succeeded post seeds past bot
   const run = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
   const destination = { type: "slack", target: "slack:C1:100.1" };
   const keys = turnPostKeys(run.id);
-  const d0 = await deliveries.enqueue({ destination, text: "failed first", idempotencyKey: keys.key(destination, 0) });
-  const d1 = await deliveries.enqueue({ destination, text: "sent second", idempotencyKey: keys.key(destination, 1) });
+  const key1 = keys.key(destination, 1);
+  const d1 = await deliveries.enqueue({
+    destination,
+    text: "sent at slot 1",
+    idempotencyKey: key1,
+    provenance: turnDeliveryProvenance({
+      origin: { kind: "direct" },
+      surface: "slack",
+      fireKey: key1,
+      sourceScopeId: scopeId("channel", "C1"),
+      sourceThreadRef: slackThread,
+    }),
+  });
   await seedSlackTurn(scenario, run.id, [
     { kind: "UserMessage", text: ASK },
     { kind: "ToolCall", tool: "slack", callId: "p0", body: { action: "post" } },
-    { kind: "ToolResult", tool: "slack", callId: "p0", body: { ok: false, message: "failed", deliveryId: d0.id } },
+    { kind: "ToolResult", tool: "slack", callId: "p0", body: { ok: false, message: "enqueue threw" } },
     { kind: "ToolCall", tool: "slack", callId: "p1", body: { action: "post" } },
     { kind: "ToolResult", tool: "slack", callId: "p1", body: { ok: true, deliveryId: d1.id } },
   ]);
   await orchestrator.handleTurn(slackInput(run.id, 2));
   assert.deepEqual(
     (await deliveries.pending("slack")).map((d) => d.text),
-    ["failed first", "sent second", "after resume"],
+    ["sent at slot 1", "after resume"],
   );
+});
+
+test("a retry after a bare Stop replays user Stop vs worker cancel without rerunning", async () => {
+  const scenario = buildScenario();
+  const { orchestrator, runs, turns } = scenario;
+  const userRun = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
+  await seedSlackTurn(scenario, userRun.id, [
+    { kind: "UserMessage", text: ASK },
+    { kind: "Stop", body: { reason: "by user" } },
+  ]);
+  const userRetry = await orchestrator.handleTurn(slackInput(userRun.id, 2));
+  assert.deepEqual([userRetry.status, userRetry.stopped, userRetry.stoppedByUser], ["silent", true, true]);
+
+  const cancelRun = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
+  await seedSlackTurn(scenario, cancelRun.id, [
+    { kind: "UserMessage", text: ASK },
+    { kind: "AgentMessage", text: "draft", body: { surfaceReplyPending: true } },
+    { kind: "Stop", body: { reason: "because the run was cancelled", cancelled: true } },
+  ]);
+  const cancelRetry = await orchestrator.handleTurn(slackInput(cancelRun.id, 2));
+  assert.deepEqual([cancelRetry.status, cancelRetry.stopped, cancelRetry.stoppedByUser], ["silent", true, undefined]);
+  assert.equal(turns.length, 0);
 });
 
 test("a retry of a stopped surface-tool turn stays silent, keeps the stop, and posts nothing", async () => {
