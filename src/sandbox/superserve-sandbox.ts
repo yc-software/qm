@@ -6,7 +6,7 @@ import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { createKeyedQueue } from "../util/async.ts";
 import { swallowAs, errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
-import { nonInteractiveShellPrefix, DROPPED_PROXY_ENV } from "./sandbox-env.ts";
+import { nonInteractiveShellPrefix, inPreferredShell, DROPPED_PROXY_ENV } from "./sandbox-env.ts";
 import { createExecProcessSessions, type ExecProcessIo } from "./exec-process-session.ts";
 import { createLayerToolInstaller } from "./layer-tool-install.ts";
 import type { LayerInstallFile } from "../deployment/load-layer.ts";
@@ -612,7 +612,7 @@ export function createSuperserveSandbox(opts: SuperserveSandboxOptions): Sandbox
         const exports = Object.entries(handle.env ?? {})
           .map(([k, v]) => `export ${k}=${shq(v)}`)
           .join("; ");
-        const script = `${nonInteractiveShellPrefix()}${exports ? exports + "; " : ""}cd ${shq(handle.rootDir)} || exit 1; ${command}`;
+        const script = `${nonInteractiveShellPrefix()}${exports ? exports + "; " : ""}cd ${shq(handle.rootDir)} || exit 1; ${inPreferredShell(command)}`;
         return runAbortable(
           execOpts?.signal,
           script,

@@ -9,7 +9,10 @@ import {
   truncateHead,
   truncateLine,
 } from "@earendil-works/pi-coding-agent";
+import type { ImageContent } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
+import { isVisionAttachment, MAX_VISION_IMAGE_BYTES } from "../../core/attachments.ts";
+import { downscaleVisionImage, sniffImageDimensions } from "../../core/image-downscale.ts";
 import { CommandDenied } from "../../tools/primitives.ts";
 import { MaskedExecutionError } from "../../security/secret-masking.ts";
 import { tempPathBeside } from "../../sandbox/exec-file-ops.ts";
@@ -104,7 +107,7 @@ function checkpointScript(dir: string, saved: Iterable<string>): string {
 const anywhere = (glob: string): string => (glob.includes("/") ? glob : `**/${glob}`);
 
 export function codeTools(kit: ToolKit) {
-  const { ref, recordCall, recordResult } = kit;
+  const { ref, recordCall, recordResult, codingSkill } = kit;
 
   async function sh(script: string, sandboxId: string | undefined) {
     const tc = ref.current;
@@ -178,38 +181,85 @@ export function codeTools(kit: ToolKit) {
     );
   }
 
+  const bytesScript = (f: string) => `sha256sum < ${f} | cut -c1-64\nbase64 < ${f}`;
+
+  function verifiedBytes(out: string, path: string): Buffer {
+    const newline = out.indexOf("\n");
+    const data = Buffer.from(out.slice(newline + 1), "base64");
+    if (sha256(data) !== out.slice(0, newline))
+      throw new CodeError(`${path} did not come back whole from the computer; use execute instead`);
+    return data;
+  }
+
   async function readBytes(path: string, sandboxId: string | undefined, attached: Attached): Promise<Buffer> {
     const f = shq(path);
     const r = await runAction(
-      `[ -f ${f} ] || { echo ${shq(`no such file: ${path}`)} >&2; exit 3; }\nsha256sum < ${f} | cut -c1-64\nbase64 < ${f}`,
+      `[ -f ${f} ] || { echo ${shq(`no such file: ${path}`)} >&2; exit 3; }\n${bytesScript(f)}`,
       posix.dirname(path),
       sandboxId,
       attached,
     );
     if (r.code !== 0) throw failed(r);
-    const newline = r.stdout.indexOf("\n");
-    const data = Buffer.from(r.stdout.slice(newline + 1), "base64");
-    if (sha256(data) !== r.stdout.slice(0, newline))
-      throw new CodeError(`${path} did not come back whole from the computer; edit it with execute instead`);
-    return data;
+    return verifiedBytes(r.stdout, path);
+  }
+
+  async function readImage(path: string, sandboxId: string | undefined, attached: Attached) {
+    const f = shq(path);
+    const r = await runAction(
+      [
+        `[ -f ${f} ] || { echo ${shq(`no such file: ${path}`)} >&2; exit 3; }`,
+        `n=$(wc -c < ${f}); [ "$n" -le ${MAX_VISION_IMAGE_BYTES} ] || { echo "$n" >&2; exit 5; }`,
+        bytesScript(f),
+      ].join("\n"),
+      posix.dirname(path),
+      sandboxId,
+      attached,
+    );
+    if (r.code === 5)
+      throw new CodeError(
+        `${path} is ${r.stderr.trim()} bytes; images over ${MAX_VISION_IMAGE_BYTES} bytes cannot be shown, so shrink a copy with execute and read that`,
+      );
+    if (r.code !== 0) throw failed(r);
+    const bytes = verifiedBytes(r.stdout, path);
+    const size = sniffImageDimensions(bytes);
+    if (!size) throw new CodeError(`${path} is not a readable png, jpeg, gif or webp image; inspect it with execute`);
+    const mimeType = `image/${size.format}`;
+    const shown = await downscaleVisionImage(bytes, mimeType);
+    const scaled = shown === bytes ? undefined : sniffImageDimensions(shown);
+    const image: ImageContent = { type: "image", mimeType, data: Buffer.from(shown).toString("base64") };
+    return {
+      body: { image: { mimeType, width: size.width, height: size.height, bytes: bytes.length } },
+      result: `[${path}: ${mimeType} image, ${size.width}x${size.height}${scaled ? `, shown at ${scaled.width}x${scaled.height}` : ""}]`,
+      images: [image],
+    };
   }
 
   async function settle(
     callId: string,
     summary: Record<string, unknown>,
-    work: (attached: Attached) => Promise<{ result: string; body?: Record<string, unknown> }>,
+    work: (attached: Attached) => Promise<{ result: string; body?: Record<string, unknown>; images?: ImageContent[] }>,
   ) {
     await recordCall(callId, summary);
     const attached: Attached = { guides: "", ids: [] };
-    const guides = () => (attached.ids.length ? { guides: attached.ids } : {});
-    const result = (s: string) => ({ ...text(`${s}${attached.guides}`), details: guides() });
+    const finish = async (body: Record<string, unknown>, s: string, images: ImageContent[] = [], isError = false) => {
+      const skill = await codingSkill();
+      const ids = [...attached.ids, ...skill.ids];
+      const guides = ids.length ? { guides: ids } : {};
+      const result = text(`${s}${attached.guides}${skill.text}`);
+      return recordResult(
+        callId,
+        { ...body, ...guides },
+        { content: [...result.content, ...images], details: guides },
+        isError,
+      );
+    };
     try {
       const done = await work(attached);
-      return await recordResult(callId, { ...summary, ...done.body, ...guides() }, result(done.result));
+      return await finish({ ...summary, ...done.body }, done.result, done.images);
     } catch (e) {
       if (e instanceof CodeError || e instanceof CommandDenied || e instanceof MaskedExecutionError) {
         const msg = e instanceof CommandDenied ? `[denied by policy] ${e.message}` : `[code failed] ${e.message}`;
-        return recordResult(callId, { ...summary, error: e.message, ...guides() }, result(msg), true);
+        return finish({ ...summary, error: e.message }, msg, [], true);
       }
       throw e;
     }
@@ -218,7 +268,7 @@ export function codeTools(kit: ToolKit) {
   const read = defineTool({
     name: "read",
     label: "read",
-    description: `Read a text file on the computer, with line numbers (a number and a tab start each line; they are not part of the file). Shows up to ${DEFAULT_MAX_LINES} lines from \`offset\`; continue with a larger offset for more.`,
+    description: `Read a text file on the computer, with line numbers (a number and a tab start each line; they are not part of the file). Shows up to ${DEFAULT_MAX_LINES} lines from \`offset\`; continue with a larger offset for more. A png, jpeg, gif or webp file comes back as an image you can see.`,
     parameters: Type.Object({
       path: pathParam,
       offset: Type.Optional(Type.Integer({ minimum: 1, description: "First line to show, counting from 1." })),
@@ -227,6 +277,8 @@ export function codeTools(kit: ToolKit) {
     }),
     execute: (callId, params) =>
       settle(callId, { tool: "code", action: "read", path: params.path }, async (attached) => {
+        if (isVisionAttachment({ name: params.path, mimetype: "" }))
+          return readImage(params.path, params.sandbox_id, attached);
         const first = params.offset ?? 1;
         const last = first + Math.min(params.limit ?? DEFAULT_MAX_LINES, DEFAULT_MAX_LINES) - 1;
         const f = shq(params.path);

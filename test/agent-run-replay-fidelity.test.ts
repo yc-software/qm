@@ -171,6 +171,7 @@ test("the next turn's anthropic request replays the previous turn byte-for-byte:
     "where is the budget doc?",
     [],
     [() => anthropicSse(step1, "tool_use"), () => anthropicSse(step2, "end_turn")],
+    { turnWallClockMs: 900_000 },
   );
   assert.equal(first.result.reply, "It is in shared/q2.md.");
   assert.equal(first.bodies.length, 2);
@@ -188,6 +189,7 @@ test("the next turn's anthropic request replays the previous turn byte-for-byte:
   ]);
   const before = withoutCacheControl(first.bodies[1]!.messages) as unknown[];
   const after = withoutCacheControl(second.bodies[0]!.messages) as unknown[];
+  assert.match(JSON.stringify(before), /\[clock\] under 1 min elapsed this turn, 14 min left before it is stopped/);
   const finalAssistant = {
     role: "assistant",
     content: [

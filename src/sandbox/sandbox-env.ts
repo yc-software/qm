@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { SandboxHandle } from "./sandbox.ts";
 import { shq } from "../util/shell.ts";
 export const NONINTERACTIVE_ENV: ReadonlyArray<readonly [string, string]> = [
@@ -14,6 +15,20 @@ export function nonInteractiveShellPrefix(): string {
     def === "" ? `export ${name}="\${${name}-}"` : `export ${name}="\${${name}:-${def}}"`,
   ).join("; ");
   return `exec </dev/null; ${exports}; `;
+}
+
+export const PREFERRED_SHELL = `"$(command -v bash || echo sh)"`;
+
+export function inPreferredShell(command: string): string {
+  const delimiter = `QM_CMD_${randomUUID().replaceAll("-", "")}`;
+  return `${PREFERRED_SHELL} /dev/fd/3 3<<'${delimiter}'\n${command}\n${delimiter}`;
+}
+
+export function commandScript(handle: Pick<SandboxHandle, "rootDir" | "env">, command: string): string {
+  const exports = Object.entries(handle.env ?? {})
+    .map(([k, v]) => `export ${k}=${shq(v)}`)
+    .join("; ");
+  return `${nonInteractiveShellPrefix()}${exports ? exports + "; " : ""}cd ${handle.rootDir} 2>/dev/null; ${inPreferredShell(command)}`;
 }
 
 export const DROPPED_PROXY_ENV = new Set([
