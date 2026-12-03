@@ -5667,6 +5667,7 @@ a.connector-widget:focus-visible {
     min-height: 44px;
   }
   :where(html:not(.desktop-embed)) .composer-toolbar .icon-btn,
+  :where(html:not(.desktop-embed)) .composer-toolbar .route-bot,
   :where(html:not(.desktop-embed)) .composer-toolbar .send-btn {
     width: 44px;
     height: 44px;
