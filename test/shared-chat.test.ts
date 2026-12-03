@@ -166,6 +166,9 @@ test("a colleague added while the agent replies reads at once and their message 
     assert.equal((await built.sessions.listLlmRequests(session.id)).at(-1)!.scopeLabel, sharedChatScope(threadRef));
     assert.equal((await built.runs.get(earlier.runId!))?.request.conversation.kind, "group");
     assert.equal((await built.app.getRun(earlier.runId!, "member"))?.status, "done");
+    await built.app.addSessionParticipants(tenant, session.id, "owner", ["outsider"], ["outsider"]);
+    assert.equal((await built.app.getRun(earlier.runId!, "owner"))?.status, "done");
+    assert.equal(await built.app.getRun(queued.runId!, "owner"), null);
   } finally {
     resume();
     built.sessions.recordLlmRequest = record;

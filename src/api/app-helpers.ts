@@ -296,14 +296,14 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return principalCanAccessCurrentScope(actor.id, scopeId(kind, ref));
   }
 
-  type RoomRule = (scopeVersion: string | undefined) => boolean;
+  type RoomRule = (scopeVersion: string | undefined, own: boolean) => boolean;
 
   async function viewerRoomRule(kind: "channel" | "group", ref: string, viewer: string): Promise<RoomRule> {
     const scope = scopeId(kind, ref);
     if (await principalIsCurrentSharedScopeMember(viewer, scope)) {
       if (kind !== "group" || !deps.managedGroups.recognizes(ref)) return () => true;
       const current = await deps.managedGroups.version(ref);
-      return (scopeVersion) => scopeVersion === current;
+      return (scopeVersion, own) => own || scopeVersion === current;
     }
     const isPublic =
       kind === "channel" &&
@@ -323,7 +323,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     if (kind === "dm") return samePerson(run.request.actor.id, viewer);
     if (!channelRef) return false;
     const rule = await once(rooms, `${kind} ${channelRef}`, () => viewerRoomRule(kind, channelRef, viewer));
-    return rule(run.request.scopeVersion);
+    return rule(run.request.scopeVersion, samePerson(run.request.actor.id, viewer));
   }
 
   async function runsVisibleTo(runs: readonly Run[], viewer: string): Promise<Run[]> {
