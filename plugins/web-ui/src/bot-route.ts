@@ -109,7 +109,7 @@ export function createBotRoute(redraw: () => void): BotRoute {
       const bot = target();
       if (bot)
         return html`<div class="route-note">
-          Sending direct to your ${bot.name}. Click X to start a plain session instead.
+          Sending to ${bot.name}. Click X to start a plain session instead.
         </div>`;
       if (declined === null) return nothing;
       return html`<div class="route-note">
