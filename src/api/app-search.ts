@@ -17,7 +17,7 @@ function conversationBackend(app: App, publicWebUrl: string | undefined): Search
     name: "conversations",
     key: (hit) => hit.id,
     searchForPrincipal: async (principal, { query, limit, botActor }) =>
-      (await app.searchSessions({ actorId: principal.id, botActor }, query, limit)).map((hit) => {
+      (await app.searchSessions({ actorId: principal.id, botActor }, query, { limit })).map((hit) => {
         const url = conversationWebUrl(publicWebUrl, hit.sessionId);
         return {
           id: `${hit.sessionId}:${hit.seq}`,

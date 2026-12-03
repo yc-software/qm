@@ -583,10 +583,9 @@ async function searchSessions(ctx: ApiCtx): Promise<void> {
   const principalId = url.searchParams.get("principalId");
   if (!principalId) return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
   const query = url.searchParams.get("q") ?? "";
-  const rawLimit = Number(url.searchParams.get("limit") ?? "");
-  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : undefined;
+  const limit = Math.max(0, Number(url.searchParams.get("limit"))) || undefined;
   const titlesOnly = url.searchParams.get("titles") === "1";
-  return sendJson(res, 200, { hits: await app.searchSessions({ actorId: principalId }, query, limit, titlesOnly) });
+  return sendJson(res, 200, { hits: await app.searchSessions({ actorId: principalId }, query, { limit, titlesOnly }) });
 }
 
 async function listContexts(ctx: ApiCtx): Promise<void> {

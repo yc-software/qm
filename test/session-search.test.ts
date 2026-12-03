@@ -144,7 +144,7 @@ test("app.searchSessions ranks title matches first by recency, then message matc
       [message, "user"],
     ],
   );
-  const titles = await app.searchSessions({ actorId: "U1" }, "lighthouse", undefined, true);
+  const titles = await app.searchSessions({ actorId: "U1" }, "lighthouse", { titlesOnly: true });
   assert.deepEqual(
     titles.map((h) => h.sessionId),
     [newer, older],

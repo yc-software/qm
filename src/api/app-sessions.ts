@@ -850,7 +850,7 @@ export function createSessionMethods(
       return decorated ?? null;
     },
 
-    async searchSessions(viewer, query, limit = SEARCH_HIT_LIMIT, titlesOnly = false): Promise<SessionSearchHit[]> {
+    async searchSessions(viewer, query, { limit = SEARCH_HIT_LIMIT, titlesOnly = false } = {}) {
       const principalId = viewer.actorId;
       const capped = Math.max(1, Math.min(Math.floor(limit), 100));
       const titles = titleSearchHits(principalId, query, Math.min(capped, TITLE_HIT_LIMIT), viewer.botActor);
@@ -859,7 +859,6 @@ export function createSessionMethods(
         deps.sessions.searchEntries(principalId, query, capped, viewer.botActor),
         titles,
       ]);
-      if (!hits.length) return titleHits;
       const allowed = await managedProjectMemberships(
         hits.map((hit) => hit.scopeId),
         principalId,
