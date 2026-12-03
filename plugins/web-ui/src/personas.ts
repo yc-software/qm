@@ -245,7 +245,9 @@ function drawPersonasPage(): void {
   );
   watchBots(
     () => presenceKeyOf(personasState.list),
-    drawPersonasPage,
+    () => {
+      if (pageHost?.isConnected) drawPersonasPage();
+    },
     loadPersonas,
     () => personasState.list.flatMap((persona) => persona.crons ?? []),
   );

@@ -58,9 +58,9 @@ test("Calendar is pinned once by default, resolves to the seeded app, and unpinn
   assert.deepEqual(await pins.list("ada@example.com", ada), []);
 });
 
-test("pins are personal, capped at two, and idempotent; archived and unreadable apps are refused", async () => {
+test("pins are personal, capped at four, and idempotent; archived and unreadable apps are refused", async () => {
   const { pins, add, readers, access } = fixture();
-  for (const id of ["a", "b", "c", "old"]) add(id, "ada@example.com");
+  for (const id of ["a", "b", "c", "d", "old"]) add(id, "ada@example.com");
   add("team", "bo@example.com");
   readers.get("team")!.add("ada@example.com");
   const ada = access("ada@example.com");
@@ -73,7 +73,9 @@ test("pins are personal, capped at two, and idempotent; archived and unreadable 
       ["a", 1, "A"],
     ],
   );
-  await assert.rejects(pins.pin("ada@example.com", "b", ada), (e: AppPinError) => e.code === "pin_limit");
+  await pins.pin("ada@example.com", "b", ada);
+  await pins.pin("ada@example.com", "c", ada);
+  await assert.rejects(pins.pin("ada@example.com", "d", ada), (e: AppPinError) => e.code === "pin_limit");
   assert.deepEqual(await pins.list("bo@example.com", access("bo@example.com")), []);
   await pins.unpin("ada@example.com", "team", ada);
   await assert.rejects(
@@ -87,11 +89,11 @@ test("pins are personal, capped at two, and idempotent; archived and unreadable 
     (e: AppPinError) => e.code === "archived",
   );
   const racing = fixture();
-  for (const id of ["x", "y", "z"]) racing.add(id, "ada@example.com");
+  for (const id of ["v", "w", "x", "y", "z"]) racing.add(id, "ada@example.com");
   const results = await Promise.allSettled(
-    ["x", "y", "z"].map((id) => racing.pins.pin("ada@example.com", id, racing.access("ada@example.com"))),
+    ["v", "w", "x", "y", "z"].map((id) => racing.pins.pin("ada@example.com", id, racing.access("ada@example.com"))),
   );
-  assert.equal(results.filter((r) => r.status === "fulfilled").length, 2);
+  assert.equal(results.filter((r) => r.status === "fulfilled").length, 4);
 });
 
 test("pins grey out without leaking, and pinning opens framing only for apps the person manages", async () => {

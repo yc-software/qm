@@ -1080,14 +1080,19 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const resolving = ctx.chat.state.resolvingApprovals;
     for (const a of approvals) settling.add(a.requestId);
     try {
-      for (const a of approvals) {
-        if (resolving.has(a.requestId)) continue;
+      let left = [...approvals];
+      for (let first = left.shift(); first; first = left.shift()) {
+        if (resolving.has(first.requestId)) continue;
+        const together = ctx.chat.decidedTogether;
+        const also = together(first) ? left.filter(together).map((a) => a.requestId) : [];
+        left = left.filter((a) => !also.includes(a.requestId));
         const submitted = resolve({
-          requestId: a.requestId,
+          requestId: first.requestId,
           approved,
           ...(approved ? { scope: "once" as const } : {}),
+          ...(also.length ? { also } : {}),
         });
-        settling.delete(a.requestId);
+        for (const id of [first.requestId, ...also]) settling.delete(id);
         await submitted;
       }
     } finally {

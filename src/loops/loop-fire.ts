@@ -7,7 +7,13 @@ import type { CronStore } from "../cron/cron-store.ts";
 import { boundLoopCron } from "./authority.ts";
 import type { TurnRequest, TurnResult } from "../types.ts";
 import type { Loop, LoopItem, LoopOutput } from "./types.ts";
-import { destinationVisible, runTrigger, type TriggerDeps, type TriggerOutcome } from "../triggers/run-trigger.ts";
+import {
+  destinationVisible,
+  ownerPersona,
+  runTrigger,
+  type TriggerDeps,
+  type TriggerOutcome,
+} from "../triggers/run-trigger.ts";
 import { reachEnqueue } from "../reach/reach.ts";
 import { hashId } from "../util/crypto.ts";
 import { fencedCodeBlocks, type FencedCodeBlock } from "../util/markdown.ts";
@@ -583,6 +589,7 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
       fireKey,
       threadRef,
       surface: "loop",
+      ...ownerPersona(loop.ownerScopeId),
       ...(options?.model ? { model: options.model } : {}),
       ...(options?.thinkingLevel ? { thinkingLevel: options.thinkingLevel } : {}),
       ...(typeof options?.fastMode === "boolean" ? { fastMode: options.fastMode } : {}),

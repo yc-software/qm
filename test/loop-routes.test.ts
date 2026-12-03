@@ -81,6 +81,7 @@ interface CallOptions {
   managesScope?: boolean;
   botActor?: boolean;
   guest?: boolean;
+  personas?: Array<{ id: string; name: string }>;
 }
 
 async function call(
@@ -90,7 +91,7 @@ async function call(
   body?: unknown,
   actor = "josh",
   mode: "capability" | "source" = "capability",
-  { signed = true, isAdmin = true, managesScope = false, botActor = false, guest = false }: CallOptions = {},
+  { signed = true, isAdmin = true, managesScope = false, botActor = false, guest = false, personas }: CallOptions = {},
 ): Promise<{ status: number; body: unknown }> {
   const found = findRoute(loopRoutes as ReadonlyArray<Route<ApiCtx>>, method, path);
   assert.ok(found, `no route for ${method} ${path}`);
@@ -130,6 +131,7 @@ async function call(
       loopAdministration: async ({ actorId: actor }: { actorId: string }, loops: { owner: string }[]) =>
         loops.map((loop) => loop.owner === actor || managesScope),
       samePerson: async (a: string, b: string) => a === b,
+      ...(personas ? { personas: { list: async () => ({ status: "ok", value: personas }) } } : {}),
     },
     deps: {
       ...testCore(),
@@ -366,6 +368,23 @@ test("only the owner may read, patch, or delete a personal loop", async () => {
   assert.equal((await call(deps, "DELETE", `/v1/loops/${id}`, undefined, "mallory")).status, 403);
   const list = await call(deps, "GET", "/v1/loops", undefined, "mallory");
   assert.deepEqual((list.body as { loops: unknown[] }).loops, []);
+});
+
+test("a loop made for a persona belongs to it, for people who can write to the persona", async () => {
+  const deps = services();
+  const ada = { personas: [{ id: "P1", name: "Ada" }] };
+  const body = { ...CREATE, persona: "Ada", schedule: { everyMs: 3_600_000 } };
+  assert.equal((await call(deps, "POST", "/v1/loops", body, "josh", "capability", ada)).status, 403);
+  const out = await call(deps, "POST", "/v1/loops", body, "josh", "capability", { ...ada, managesScope: true });
+  const loop = (out.body as { loop: Loop }).loop;
+  assert.deepEqual([loop.ownerScopeId, loop.owner], ["persona:P1", "josh"]);
+  assert.equal((await deps.crons.get(loop.cronId!))?.ownerScopeId, "persona:P1");
+  const writer = await call(deps, "GET", `/v1/loops/${loop.id}`, undefined, "mallory", "capability", {
+    ...ada,
+    isAdmin: false,
+    managesScope: true,
+  });
+  assert.equal(writer.status, 403);
 });
 
 test("pausing a loop pauses its child cron; re-enabling resumes it", async () => {

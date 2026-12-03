@@ -20,7 +20,8 @@ import { CAPABILITY_TTL_MS, mintCapabilityToken, verifyCapabilityToken } from ".
 import { TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
 import { holdThread, liveRunClaims, liveRunStore } from "./support/live-run.ts";
 import type { ProvisionOptions } from "../src/sandbox/sandbox.ts";
-import { runNowSettled } from "./support/settle.ts";
+import { runNowSettled, settle } from "./support/settle.ts";
+import { encodeRef, serviceCredRef } from "../src/acl/resource-ref.ts";
 import type { DecisionBackend, DecisionRule } from "../src/decisions/decisions.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { resolveCapabilityDestination } from "../src/api/capability-destination.ts";
@@ -212,6 +213,25 @@ test("skills written into a persona show for everyone with a role on it, and nob
   assert.equal(await sees(CAROL), false);
   await built.app.updateOwnedSkill(skill!.id, ALICE, { body: "Check tests last." }, { personAuthority: true });
   assert.equal(await sees(BOB), true);
+  const person = { origin: { kind: "human" as const } };
+  const ask = async (who: string, text: string, as: Partial<TurnRequest> = person, thread = "plain") =>
+    (
+      await built.app.turn({
+        surface: "test",
+        actor: { externalId: who },
+        text,
+        ...as,
+        conversation: { kind: "dm", threadRef: `dm:${who}:${thread}` },
+      })
+    ).reply ?? "";
+  assert.match(await ask(BOB, "!skills"), /review-checklist/);
+  assert.equal(await ask(BOB, "!skill review-checklist"), "Check tests last.");
+  assert.doesNotMatch(await ask(CAROL, "!skills"), /review-checklist/);
+  assert.match(await ask(CAROL, "!skill review-checklist"), /no skill file/);
+  const fire = { surface: "cron", origin: { kind: "automation" as const } };
+  assert.equal(await ask(BOB, "!skill review-checklist", fire, "cron"), "Check tests last.");
+  assert.match(await ask(BOB, "!skill review-checklist", { ...person, botActor: true }, "bot"), /no skill file/);
+  assert.match(await ask(BOB, "!skill review-checklist", { ...fire, botActor: true }, "botcron"), /no skill file/);
 });
 
 test("a persona's page lists its skills and the crons from conversations with it or channels it is pinned in, to people who can see them", async () => {
@@ -293,6 +313,76 @@ test("credentials attached by an owner reach every turn that uses the persona, a
 
   ok(await personas.remove(ALICE, ada.id, () => {}));
   assert.ok(!(await sysprompt(BOB, dm)).reply.includes(handle));
+});
+
+const ownerOf = (who: string) => ({ scopeId: scopeId("personal", who), role: "owner" as const });
+
+test("what a persona holds reaches the turns that wear it, and only its writers can give it a computer", async () => {
+  const { built, personas, enable, sysprompt, say } = setup();
+  await enable(ALICE);
+  const ada = ok(await personas.create(ALICE, { name: "Ada" }));
+  const home = scopeId("persona", ada.id);
+  const org = scopeId("org", orgId());
+  const credential = { slug: "ada-search", name: "Ada search", secret: "synthetic-key", host: "search.example.com" };
+  await built.serviceCreds.setServiceCredential(org, credential);
+  await built.acl.grant(testTenant, {
+    ownerScopeId: org,
+    ref: encodeRef(serviceCredRef("ada-search")),
+    granteeScopeId: home,
+    permission: "read",
+    grantedBy: ALICE,
+  });
+  const note = { id: "ada-notes", name: "notes.txt", path: "notes.txt", mimetype: "text/plain" };
+  await built.files.put({
+    ...note,
+    ownerScopeId: home,
+    createdBy: ALICE,
+    direction: "in",
+    data: Buffer.from("tag it"),
+  });
+  await enable(BOB);
+  ok(await personas.setAccess(ALICE, ada.id, [ownerOf(ALICE), { scopeId: scopeId("personal", BOB), role: "read" }]));
+  const backend = await built.sandboxResources.defaultBackend();
+  await assert.rejects(built.sandboxResources.create(BOB, home, backend), /permission/);
+  const box = await built.sandboxResources.create(ALICE, home, backend);
+  assert.equal(box.ownerScopeId, home);
+  const dm = { kind: "dm" as const, threadRef: "dm:U_ALICE:org-cred" };
+  const reads = async () => [
+    (await sysprompt(ALICE, dm)).reply.includes("ada-search"),
+    (await say(ALICE, dm, `!read shared/open-persona-${ada.id}/ada-notes/notes.txt`)).includes("tag it"),
+  ];
+  assert.deepEqual(await reads(), [false, false]);
+  ok(await personas.assign(ALICE, (await built.sessions.getByThread(dm.threadRef))!, ada.id));
+  assert.deepEqual(await reads(), [true, true]);
+  const onBox = {
+    command: 'test -n "$AGENT_CREDENTIAL_TOKEN" && echo "lent to ${AGENT_API_URL%%:*}"',
+    credentials: ["ada-search"],
+    sandboxId: box.id,
+  };
+  assert.equal(await say(ALICE, dm, `!execute ${JSON.stringify(onBox)}`), "lent to https");
+});
+
+test("a webhook a persona holds fires wearing the persona", async () => {
+  const { built, personas, enable } = setup();
+  await enable(ALICE);
+  const ada = ok(await personas.create(ALICE, { name: "Ada" }));
+  const hook = await built.app.createWebhook({
+    ownerScopeId: scopeId("persona", ada.id),
+    owner: ALICE,
+    createdBy: ALICE,
+    action: "triage the event",
+    verification: { scheme: "token", secret: "synthetic-hook-token" },
+    destination: { type: "slack", target: "D_ALICE", audienceScopeId: scopeId("personal", ALICE) },
+  });
+  const delivery = { headers: {}, rawBody: "{}", presentedToken: "synthetic-hook-token" };
+  assert.equal((await built.webhookReceiver.deliver(hook.id, delivery)).status, 202);
+  const fired = async () =>
+    (await built.deliveries.pending("slack")).filter((d) => d.provenance?.trigger === "webhook");
+  await settle(async () => (await fired()).length > 0);
+  assert.deepEqual(
+    (await fired()).map((d) => d.destination.persona?.name),
+    ["Ada"],
+  );
 });
 
 test("credentials attached to a persona reach a Slack bot's turns that use it", async () => {

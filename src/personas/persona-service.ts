@@ -100,7 +100,7 @@ export async function unsharedAppRefusal(
 }
 
 const PERSONAS_HINT =
-  "A persona changes your name, icon and instructions. Anyone can give one conversation a persona; an owner can pin one in a channel or group so every conversation there wears it (personas in /v1/apis).";
+  "A persona changes your name, icon and instructions. Anyone can give one conversation a persona; an owner can pin one in a channel or group so every conversation there wears it (personas in /v1/apis). Skills list and search include the skills of personas the sender can use, with or without wearing one.";
 
 const GRANTEE_KINDS = new Set(["personal", "team", "org", "channel", "group"]);
 function fieldsFrom(input: unknown, requireName: boolean): PersonaFields | string {
@@ -400,7 +400,8 @@ export function createPersonaService(deps: {
 export function personaPrompt({ persona, scope, pinned }: PersonaForTurn, sharesNotebook: boolean): string {
   const lines = [
     `## Persona: ${persona.name}`,
-    `You are acting as the persona "${persona.name}" (${scope}). Its skills, notes and credentials come from that scope; who is in the room and where your writes land still come from this conversation. Organization instructions take precedence over the persona's.`,
+    `You are acting as the persona "${persona.name}" (${scope}). Its skills, notes and credential grants come from that scope, along with whatever else it holds (files, apps, computers, crons, webhooks, loops); who is in the room and where your writes land still come from this conversation. Organization instructions take precedence over the persona's.`,
+    `${persona.name} never owns a credential: each one it uses belongs to a person or the organization and is only granted to it. Personas in /v1/apis says how to give it anything else.`,
   ];
   if (pinned)
     lines.push(

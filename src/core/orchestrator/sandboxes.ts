@@ -314,9 +314,11 @@ async function openResource(
     key,
     async (slot) => {
       const egressToken = crossScope ? await egressTokenForPolicy(egress) : egressTokenForTurn;
+      const address = connectorEnv.AGENT_API_URL;
+      const env = crossScope ? address && { AGENT_API_URL: address } : connectorEnv;
       const handle = await deps.sandbox.provision(crossScope ? resource.ownerScopeId : writableScopeId, {
         sandboxId: resource.id,
-        ...(!crossScope ? { env: connectorEnv } : {}),
+        ...(env ? { env } : {}),
         egress,
         ...(egressToken ? { egressToken } : {}),
       });
