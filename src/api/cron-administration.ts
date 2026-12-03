@@ -1,5 +1,10 @@
 import type { App, AppDeps } from "./app-types.ts";
-import { asOrgAdmin, personOrOwningBot, type CapabilityClaims } from "../auth/capability-token.ts";
+import {
+  asOrgAdmin,
+  personOrOwningBot,
+  scopeAuthorizationClaims,
+  type CapabilityClaims,
+} from "../auth/capability-token.ts";
 import { actsAsScope, parseScopeId, type Grant, type Permission, type ScopeId } from "../types.ts";
 import { samePersonInDirectory } from "../directory/person.ts";
 import { cronRef, encodeRef } from "../acl/resource-ref.ts";
@@ -61,6 +66,18 @@ export async function administersCron(
   actor: Pick<CapabilityClaims, "actorId" | "botActor">,
 ): Promise<boolean> {
   return (await canAdministerCron(app, cron, actor)) || asOrgAdmin(app, actor);
+}
+
+export async function retiresCron(
+  app: Parameters<typeof administersCron>[0] & Pick<App, "authorizesCapabilityScope">,
+  cron: Cron,
+  actor: Pick<CapabilityClaims, "actorId" | "botActor"> | CapabilityClaims,
+): Promise<boolean> {
+  if (await administersCron(app, cron, actor)) return true;
+  if (actsAsScope(cron.owner, cron.ownerScopeId)) return false;
+  if ("scopeId" in actor && !(await app.authorizesCapabilityScope(scopeAuthorizationClaims(actor)))) return false;
+  const owns = () => app.samePerson(cron.owner, actor.actorId);
+  return (await personOrOwningBot(actor, owns, cron)) && owns();
 }
 
 const grantKey = (r: { ownerScopeId: ScopeId; ref: string }) => `${r.ownerScopeId}\n${r.ref}`;

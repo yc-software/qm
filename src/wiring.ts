@@ -1869,6 +1869,8 @@ export function buildApp(
   const sharedChats = createSharedChats({
     sessions,
     runs,
+    files,
+    acl,
     work: { of: (threadRef, surface) => sessionWork.of(threadRef, surface) },
     awaitingApproval: (sessionIds) => blockingApprovalSessions(sessionIds),
     advisoryLock,

@@ -35,7 +35,13 @@ import {
   shareOffers,
 } from "./artifact-share.ts";
 import { actsAsScope, parseScopeId, scopeId, type Permission, type ScopeId } from "../types.ts";
-import { administersCron, canAdministerCron, managesPersonaCron, ownsCron } from "./cron-administration.ts";
+import {
+  administersCron,
+  canAdministerCron,
+  managesPersonaCron,
+  ownsCron,
+  retiresCron,
+} from "./cron-administration.ts";
 import { deliversToOwner, withSharing } from "./app-cron-share.ts";
 import type { App, VisibleCron } from "./app.ts";
 import { ambientTenant, type Tenant } from "../tenants/context.ts";
@@ -213,7 +219,7 @@ function soulWriteFailureCode(e: unknown): SoulWriteFailureCode {
   return "soul_update_failed";
 }
 
-export { administersCron, canAdministerCron };
+export { administersCron, canAdministerCron, retiresCron };
 
 async function fileInShareAudience(app: App, home: ArtifactHome, capability: CapabilityClaims): Promise<boolean> {
   const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(capability, capability.actorId);
@@ -741,7 +747,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     async deleteCron(id, capability) {
       const cron = await app.getCron(id);
       if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
-      if (!(await administersCron(app, cron, capability)))
+      if (!(await retiresCron(app, cron, capability)))
         return { ok: false, code: "forbidden", message: "not your cron" };
       await app.deleteCron(id, capability);
       await notifyEdit(cron, capability, ["deleted"]);
@@ -751,7 +757,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     async setCronEnabled(id, enabled, capability) {
       const cron = await app.getCron(id);
       if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
-      if (!(await administersCron(app, cron, capability)))
+      if (!(await (enabled ? administersCron : retiresCron)(app, cron, capability)))
         return { ok: false, code: "forbidden", message: "not your cron" };
       if (cron.enabled === enabled) return { ok: true, cron };
       await app.setCronEnabled(id, enabled);

@@ -1974,7 +1974,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const messages = agent.state.messages;
     const last = messages[messages.length - 1] as
       { role?: string; sendBlocked?: string; errorMessage?: string } | undefined;
-    if (last?.role !== "assistant" || last.sendBlocked !== "pending_approval") return;
+    if (last?.role !== "assistant" || !last.sendBlocked) return;
     if (agent !== ctx.chat.state.agent) {
       if (sentFromThread && !ctx.chat.state.ephemeral) saveDraft(sentFromThread, text);
       return;

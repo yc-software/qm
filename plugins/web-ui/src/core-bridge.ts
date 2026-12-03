@@ -585,7 +585,7 @@ export type AssistantWork = AssistantMessage & {
   deliveredFiles?: DeliveredFile[];
   retryableSend?: boolean;
   interruptedRunId?: string;
-  sendBlocked?: "pending_approval";
+  sendBlocked?: "pending_approval" | "resend";
   sendFailed?: "attachments";
   droppedAttachmentIds?: string[];
   continuing?: string;
@@ -1698,6 +1698,8 @@ function applyRun(
     return "terminal";
   }
   if (!paused && !quiet && (run.status === "failed" || (res && res.status !== "ok"))) {
+    if (res?.refusalKind === "shared_chat_held" || res?.refusalKind === "project_version_changed")
+      (partial as AssistantWork).sendBlocked = "resend";
     fail(stream, partial, userFacingFailureText(res ?? { status: "failed" }));
     return "terminal";
   }

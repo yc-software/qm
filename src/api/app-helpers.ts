@@ -391,6 +391,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       if (id) projectScopes.set(scope, id);
       else if (isSharedChatScope(scope)) chatScopes.set(scope, ref);
     }
+    if (!projectScopes.size && !chatScopes.size) return new Map();
     const internal = deps.identity.isInternal(deps.identity.classify(principalId));
     const [projects, rosters] = await Promise.all([
       deps.projects && internal && projectScopes.size
@@ -737,6 +738,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       }
       for (const groupId of groups) scopes.add(scopeId("group", groupId));
       for (const project of projects) scopes.add(project.scopeId);
+      for (const scope of historical) if (isSharedChatScope(scope)) scopes.add(scope);
       if (personas?.status === "ok") for (const persona of personas.value) scopes.add(scopeId("persona", persona.id));
     } catch (error) {
       swallow("app: current resource scopes for viewer", error);

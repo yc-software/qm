@@ -1,3 +1,5 @@
+import type { AclStore } from "../acl/acl-store.ts";
+import type { FileArtifactStore } from "../files/file-artifact-store.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { ManagedGroupDirectory } from "../resolution/scope-membership.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
@@ -5,6 +7,7 @@ import type { RunStore } from "../runs/run-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { parseScopeId, scopeId, type Principal, type ScopeId, type Session, type SpawnMeta } from "../types.ts";
 import { hashId } from "../util/crypto.ts";
+import { attachmentIds } from "./session-share.ts";
 import { isWebThread, type SessionStore } from "./session-store.ts";
 import { worksBeyondRuns, type SessionWorkReader } from "./session-work.ts";
 
@@ -75,8 +78,16 @@ function sharedSpawnMeta(meta: SpawnMeta, ref: string, audience: Principal[], ve
 export interface SharedChatDeps {
   sessions: Pick<
     SessionStore,
-    "get" | "getMany" | "descendantsOf" | "sessionsByThreadRefs" | "participantsOfMany" | "rehomeSharedChat"
+    | "get"
+    | "getMany"
+    | "getItems"
+    | "descendantsOf"
+    | "sessionsByThreadRefs"
+    | "participantsOfMany"
+    | "rehomeSharedChat"
   >;
+  files: Pick<FileArtifactStore, "resolveByIds">;
+  acl: Pick<AclStore, "grant">;
   runs: Pick<RunStore, "inFlightForThread">;
   work: SessionWorkReader;
   awaitingApproval(sessionIds: readonly string[]): Promise<Set<string>>;
@@ -111,6 +122,24 @@ export function createSharedChats(deps: SharedChatDeps) {
     withVersion: (ref, expected, fn) =>
       rosterLock(ref, async () => (expected && (await version(ref)) === expected ? fn() : undefined)),
   };
+
+  async function shareFiles(tenant: Tenant, chat: Session): Promise<void> {
+    const items = await deps.sessions.getItems(chat.id);
+    const ids = new Set(
+      items.flatMap((item) => [...attachmentIds(item.body.attachments), ...attachmentIds(item.body.files)]),
+    );
+    if (!ids.size) return;
+    const owner = parseScopeId(chat.scopeId).ref;
+    const files = await deps.files.resolveByIds([...ids].map((id) => ({ id, ownerScopeId: chat.scopeId })));
+    for (const file of files)
+      await deps.acl.grant(tenant, {
+        ownerScopeId: file.ownerScopeId,
+        ref: file.id,
+        granteeScopeId: sharedChatScope(chat.threadRef),
+        permission: "read",
+        grantedBy: owner,
+      });
+  }
 
   async function held(tree: readonly Session[], admittedRunId?: string): Promise<"work" | "approval" | undefined> {
     const root = tree[0]!;
@@ -162,6 +191,7 @@ export function createSharedChats(deps: SharedChatDeps) {
             ),
           ),
         );
+        await shareFiles(tenant, root!);
         return "open";
       }
     },

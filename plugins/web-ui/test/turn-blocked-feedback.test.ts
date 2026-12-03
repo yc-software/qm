@@ -77,6 +77,19 @@ test("a pending_approval turn is not an empty success — the stream errors with
   assert.equal(outcome.errorMessage, "Approve or deny the pending command to continue.");
 });
 
+test("a send refused because the shared chat is still busy is marked to go back to the composer", async () => {
+  const reason = "QM hasn't finished earlier work in this chat yet. Send that again once it has.";
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/api/turn") && init?.method === "POST") return Response.json({ status: "queued", runId: "r-1" });
+    if (url.includes("/api/runs/r-1"))
+      return Response.json({ status: "done", result: { status: "refused", refusalKind: "shared_chat_held", reason } });
+    throw new Error(`unexpected fetch: ${url}`);
+  }) as typeof fetch;
+  const outcome = await driveOutcome();
+  assert.deepEqual([outcome.sendBlocked, outcome.errorMessage], ["resend", reason]);
+});
+
 test("a pending_approval turn without a reason still explains itself", async () => {
   stubTurnResponse(200, { status: "pending_approval" });
   const outcome = await driveOutcome();

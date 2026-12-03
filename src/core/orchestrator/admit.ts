@@ -110,6 +110,7 @@ export async function admitSharedChat(
   if (hold === "open") return undefined;
   return {
     status: "refused",
+    refusalKind: "shared_chat_held",
     sessionId: session.id,
     reason:
       hold === "approval"

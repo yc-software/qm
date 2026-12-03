@@ -551,7 +551,8 @@ export interface TurnResult {
     | "internal_only"
     | "linked_bot"
     | "persona_access"
-    | "project_version_changed";
+    | "project_version_changed"
+    | "shared_chat_held";
   errorCode?: string;
   adminUrl?: string;
   runId?: string;

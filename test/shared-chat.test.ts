@@ -5,6 +5,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { createControlService } from "../src/api/control-service.ts";
 import { sharedChatScope, sharedChatState } from "../src/sessions/shared-chat.ts";
 import { personalScope } from "../src/types.ts";
 import { buildApp } from "./support/build-app.ts";
@@ -94,12 +95,25 @@ test("adding a colleague turns a private chat into a group chat in place, after 
   assert.deepEqual([fork?.session.type, fork?.session.scopeId], ["dm", personalScope("member")]);
 
   const fire = await built.sessions.getOrCreateByThread("cron:fire", "group", sharedChatScope(threadRef));
+  const cron = await built.app.createCron({
+    ownerScopeId: sharedChatScope(threadRef),
+    owner: "member",
+    createdBy: "member",
+    action: "check in",
+    schedule: { everyMs: 60_000 },
+  });
   await built.sessions.addParticipant(fire.id, "member");
   assert.equal((await built.app.getSessionForViewer(fire.id, { actorId: "member" }))?.session.id, fire.id);
 
   assert.equal((await built.app.removeSessionParticipant(tenant, session.id, "member", "owner")).status, "forbidden");
   assert.equal((await built.app.removeSessionParticipant(tenant, session.id, "owner", "member")).status, "ok");
   assert.equal(await built.app.getSessionForViewer(session.id, { actorId: "member" }), null);
+  const control = createControlService(built.app, built.scheduler);
+  const removed = { actorId: "member", scopeId: personalScope("member"), exp: Date.now() + 60_000 };
+  assert.equal((await control.patchCron(cron.id, { title: "renamed" }, removed)).ok, false);
+  assert.equal((await control.setCronEnabled(cron.id, false, removed)).ok, true);
+  assert.equal((await control.setCronEnabled(cron.id, true, removed)).ok, false);
+  assert.equal((await control.deleteCron(cron.id, removed)).ok, true);
   assert.deepEqual(await built.sessions.participantsOf(fire.id), []);
   await built.sessions.addParticipant(fire.id, "member");
   assert.equal(await built.app.getSessionForViewer(fire.id, { actorId: "member" }), null);
@@ -176,10 +190,11 @@ test("a subagent's pending approval holds the switch, and sessions started from 
     "ok",
   );
   assert.equal(sharedChatState(await current()), "pending");
-  assert.deepEqual(
-    await say("member", shared, "hello?").then((turn) => [turn.status, "reason" in turn && turn.reason]),
-    ["refused", "This conversation is waiting for someone else to resolve a pending approval."],
-  );
+  assert.deepEqual(await say("member", shared, "hello?").then((turn) => [turn.status, turn.refusalKind, turn.reason]), [
+    "refused",
+    "shared_chat_held",
+    "This conversation is waiting for someone else to resolve a pending approval.",
+  ]);
   const early = await built.app.forkSession(child.id, "owner");
   assert.deepEqual([early?.session.type, early?.session.scopeId], ["dm", personalScope("owner")]);
 
@@ -192,4 +207,32 @@ test("a subagent's pending approval holds the switch, and sessions started from 
     [fork?.session.type, fork?.session.scopeId, spawned?.session.type, spawned?.session.scopeId],
     ["dm", personalScope("owner"), "dm", personalScope("member")],
   );
+});
+
+test("members open files attached in the chat, before and after it was shared", async () => {
+  const { built, session } = await chatWith("shared-chat-files-");
+  const attach = async (who: string, conversation: typeof solo | typeof shared, name: string) => {
+    const blob = await built.blobTransfer.put(Buffer.from(name));
+    const attachments = [{ name, mimetype: "text/plain", sizeBytes: blob.sizeBytes, blobId: blob.blobId }];
+    assert.equal(
+      (await built.app.turn({ surface: "web", actor: { externalId: who }, conversation, text: name, attachments }))
+        .status,
+      "ok",
+    );
+    const sent = (await built.sessions.getItems(session.id)).flatMap((item) =>
+      Array.isArray(item.body.attachments) ? (item.body.attachments as Array<{ artifactId: string }>) : [],
+    );
+    return sent.at(-1)!.artifactId;
+  };
+  const opens = async (who: string, id: string) => (await built.app.fileForViewer(tenant, id, who, false)) !== null;
+  const before = await attach("owner", solo, "before.txt");
+  assert.equal(await opens("member", before), false);
+  assert.equal(
+    (await built.app.addSessionParticipants(tenant, session.id, "owner", ["member"], ["member"])).status,
+    "ok",
+  );
+  assert.equal(await opens("member", before), true);
+  const after = await attach("member", shared, "after.txt");
+  assert.equal(await opens("owner", after), true);
+  assert.equal(await opens("outsider", before), false);
 });
