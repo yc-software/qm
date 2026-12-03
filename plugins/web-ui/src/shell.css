@@ -1726,18 +1726,6 @@ a.chat-row-open {
   background: color-mix(in srgb, var(--secondary) 70%, transparent);
   color: var(--foreground);
 }
-.session-heading.as-link {
-  border: 0;
-  background: transparent;
-  padding: 0;
-  cursor: pointer;
-  text-align: left;
-  color: inherit;
-  font: inherit;
-}
-.session-heading.as-link:hover .session-title {
-  text-decoration: underline;
-}
 .pane .session-topbar {
   margin: -28px -28px 12px;
   position: sticky;
