@@ -17,6 +17,10 @@ struct NativeCron: Decodable, Identifiable {
     let type: String
     let target: String
   }
+  struct SharedOrigin: Decodable {
+    let ownerScopeId: String?
+    let personaId: String?
+  }
   let id: String
   let ownerScopeId: String
   let owner: String
@@ -33,6 +37,10 @@ struct NativeCron: Decodable, Identifiable {
   let createdAt: Double?
   let scopeName: String?
   let permission: String?
+  let sharedOrigin: SharedOrigin?
+  let sharedBy: String?
+  let reviewRevision: String?
+  let canAccept: Bool?
   var label: String { title ?? action ?? message ?? "Scheduled task" }
   var task: String { message ?? action ?? "" }
   var canEditTask: Bool { message == nil && loopId == nil && action != nil }
@@ -109,7 +117,7 @@ final class CronsModel {
     do {
       let _: MutationReceipt = try await client.fetch(
         "api/crons/\(cron.id.apiComponent)" + (action.map { "/\($0)" } ?? ""),
-        body: patch ?? [:], method: deleting ? "DELETE" : patch != nil ? "PATCH" : "POST")
+        body: patch ?? [:], method: deleting ? "DELETE" : action != nil ? "POST" : "PATCH")
       await load(afterMutation: true)
       return true
     } catch {
@@ -219,6 +227,25 @@ struct NativeCronDetail: View {
   var body: some View {
     QMList {
       if let error = model.error { Text(error).foregroundStyle(.red) }
+      if let origin = cron.sharedOrigin {
+        Section("Shared copy") {
+          Text(
+            "Shared by \(cron.sharedBy ?? "a teammate"). Runs as \(cron.owner) (\(cron.ownerScopeId))."
+          )
+          if let personaId = origin.personaId {
+            Text(
+              "Uses bot \(personaId) when you have access. Its owner can change its instructions, grants and skills later."
+            )
+          }
+          if !cron.enabled && cron.archived != true {
+            Text(
+              cron.canAccept == false
+                ? "Only \(cron.owner) can turn on this copy."
+                : "Review the task, schedule and delivery settings below before turning it on."
+            )
+          }
+        }
+      }
       Section("Task") { Text(cron.task).textSelection(.enabled) }
       Section("Schedule") {
         LabeledContent("Timing", value: cron.schedule.label)
@@ -243,14 +270,30 @@ struct NativeCronDetail: View {
             Button(
               cron.enabled ? "Pause" : "Enable", systemImage: cron.enabled ? "pause" : "play.circle"
             ) {
-              Task { _ = await model.mutate(cron, action: cron.enabled ? "disable" : "enable") }
+              Task {
+                let body: [String: Any]? =
+                  !cron.enabled && cron.sharedOrigin != nil
+                  ? cron.reviewRevision.map { ["reviewedRevision": $0] }
+                  : nil
+                _ = await model.mutate(cron, action: cron.enabled ? "disable" : "enable", patch: body)
+              }
             }
+            .disabled(
+              !cron.enabled && cron.sharedOrigin != nil
+                && (cron.canAccept == false || cron.reviewRevision == nil)
+            )
           }
           Button(
             cron.archived == true ? "Restore from archive" : "Archive",
             systemImage: cron.archived == true ? "arrow.uturn.backward" : "archivebox"
           ) {
-            Task { _ = await model.mutate(cron, patch: ["archived": cron.archived != true]) }
+            Task {
+              var patch: [String: Any] = ["archived": cron.archived != true]
+              if cron.archived == true && cron.sharedOrigin != nil && cron.enabled {
+                patch["enabled"] = false
+              }
+              _ = await model.mutate(cron, patch: patch)
+            }
           }
           Button("Delete cron", role: .destructive) { deleting = true }
         }.disabled(model.busy)

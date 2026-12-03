@@ -8,6 +8,7 @@ export interface DurableMapSelect<T, K extends Extract<keyof T, string>> {
   omit?: readonly K[];
   pickNested?: Partial<Record<Extract<keyof T, string>, readonly string[]>>;
   where?: { field: Extract<keyof T, string>; anyOfFold: readonly string[] };
+  andWhere?: { field: Extract<keyof T, string>; anyOfFold: readonly string[] };
   limit?: number;
   afterId?: string;
 }
@@ -31,7 +32,10 @@ export interface DurableMap<T> {
     work: (
       row: T | null,
       tx: {
-        related(field: Extract<keyof T, string>): Promise<T[]>;
+        related(
+          field: Extract<keyof T, string>,
+          filter?: { field: Extract<keyof T, string>; anyOfFold: readonly string[]; orIds?: readonly string[] },
+        ): Promise<T[]>;
         update(rows: readonly [string, T][]): Promise<T[]>;
         insert(id: string, value: T): Promise<T>;
       },
@@ -110,19 +114,22 @@ export function createPostgresMap<T>(
           jsonb_build_object(${fieldParam}::text, ${nested}) ELSE '{}'::jsonb END)`;
     }
     let sql = `SELECT id, ${projection} - $1::text[] AS json FROM ${table}`;
-    if (query.where) {
-      const field = query.where.field;
+    const clauses: string[] = [];
+    for (const cond of [query.where, query.andWhere]) {
+      if (!cond) continue;
+      const field = cond.field;
       if (!/^[a-z_][a-z0-9_]*$/i.test(field)) throw new Error(`invalid select field: ${field}`);
-      params.push(query.where.anyOfFold.map((v) => v.toLowerCase()));
-      sql += ` WHERE id IN (
+      params.push(cond.anyOfFold.map((v) => v.toLowerCase()));
+      clauses.push(`id IN (
           SELECT id FROM ${table} WHERE lower(json->>'${field}') = ANY($${params.length}::text[])
           UNION
-          SELECT id FROM ${table} WHERE json->>'${field}' ~ '[^\\x01-\\x7f]')`;
+          SELECT id FROM ${table} WHERE json->>'${field}' ~ '[^\\x01-\\x7f]')`);
     }
     if (query.afterId !== undefined) {
       params.push(query.afterId);
-      sql += `${query.where ? " AND" : " WHERE"} id > $${params.length}`;
+      clauses.push(`id > $${params.length}`);
     }
+    if (clauses.length) sql += ` WHERE ${clauses.join(" AND ")}`;
     sql += " ORDER BY id";
     if (query.limit !== undefined) {
       params.push(query.limit);
@@ -225,12 +232,25 @@ export function createPostgresMap<T>(
         const scope = tenanted ? " AND tenant_id = qm_bound_tenant()" : "";
         const current = await client.query(`SELECT json FROM ${table} WHERE id = $1${scope} FOR UPDATE`, [id]);
         return work((current.rows[0]?.json as T | undefined) ?? null, {
-          async related(field) {
+          async related(field, filter) {
             assertTableName(field);
+            const params: unknown[] = [id];
+            let extra = "";
+            if (filter) {
+              assertTableName(filter.field);
+              params.push([...new Set(filter.anyOfFold.map((v) => v.toLowerCase()))]);
+              const match = `lower(json->>'${filter.field}') = ANY($${params.length}::text[])`;
+              if (filter.orIds?.length) {
+                params.push(filter.orIds);
+                extra = ` AND (${match} OR id = ANY($${params.length}::text[]))`;
+              } else {
+                extra = ` AND ${match}`;
+              }
+            }
             const rows = await client.query(
-              `SELECT json FROM ${table} WHERE lower(json->>'${field}') = lower($1) AND json->>'${field}' = $1${scope}
+              `SELECT json FROM ${table} WHERE lower(json->>'${field}') = lower($1) AND json->>'${field}' = $1${scope}${extra}
                ORDER BY id FOR UPDATE`,
-              [id],
+              params,
             );
             return rows.rows.map((r) => r.json as T);
           },

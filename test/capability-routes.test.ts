@@ -1086,7 +1086,9 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
 
   it("shared copy HTTP routes reject client provenance fields and enforce 428/412 on enable and patch", async () => {
     const u1 = { "x-agent-capability": await capFor("U1") };
-    const u2 = { "x-agent-capability": await capFor("U2") };
+    const u2 = { "x-agent-capability": await capFor("U2", undefined, { personAuthority: true }) };
+    const u2NoAuth = { "x-agent-capability": await capFor("U2") };
+    const u2Bot = { "x-agent-capability": await capFor("U2", undefined, { personAuthority: true, botActor: true }) };
     for (const extra of [
       { sharedOrigin: { personaId: "p1" } },
       { sharedFrom: "src" },
@@ -1102,6 +1104,14 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     assert.ok(copy.reviewRevision);
     const got = (await (await get(`/v1/crons/${copy.id}`, u2)).json()) as any;
     assert.equal(got.cron.reviewRevision, copy.reviewRevision);
+    assert.equal(
+      (await post(`/v1/crons/${copy.id}/enable`, { reviewedRevision: copy.reviewRevision }, u2NoAuth)).status,
+      403,
+    );
+    assert.equal(
+      (await post(`/v1/crons/${copy.id}/enable`, { reviewedRevision: copy.reviewRevision }, u2Bot)).status,
+      403,
+    );
     assert.equal((await post(`/v1/crons/${copy.id}/enable`, {}, u2)).status, 428);
     assert.equal((await post(`/v1/crons/${copy.id}/enable`, { reviewedRevision: "0".repeat(64) }, u2)).status, 412);
     assert.equal((await patch(`/v1/crons/${copy.id}`, { enabled: true }, u2)).status, 428);

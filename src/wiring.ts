@@ -2711,7 +2711,9 @@ export function buildApp(
           grant,
         )
     : undefined;
-  const dropResolution = keychain ? (drop: DropResolution) => fireDropResolution(triggerDeps, drop) : undefined;
+  const dropResolution = keychain
+    ? (drop: DropResolution) => fireDropResolution({ ...triggerDeps, getCron: (id) => crons.get(id) }, drop)
+    : undefined;
   const inboxClients =
     keychain &&
     createSourceClients({

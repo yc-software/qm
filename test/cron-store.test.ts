@@ -231,12 +231,21 @@ test("shared cron acceptance binds to the recipient and reviewed settings, not s
   assert.equal(reviewableCron(source).reviewRevision, undefined);
   const reviewedRevision = reviewableCron(copy).reviewRevision!;
   assert.match(reviewedRevision, /^[a-f0-9]{64}$/);
-  await assert.rejects(store.update(copy.id, { enabled: true }, { actorId }), { code: "review_required" });
-  await assert.rejects(store.setEnabled(copy.id, true, { actorId: source.owner, reviewedRevision }), {
+  const actor = { actorId, personAuthority: true };
+  await assert.rejects(store.update(copy.id, { enabled: true }, { actor }), { code: "review_required" });
+  await assert.rejects(
+    store.setEnabled(copy.id, true, { actor: { actorId: source.owner, personAuthority: true }, reviewedRevision }),
+    { code: "forbidden" },
+  );
+  await assert.rejects(store.setEnabled(copy.id, true, { actor: { actorId }, reviewedRevision }), {
     code: "forbidden",
   });
+  await assert.rejects(
+    store.setEnabled(copy.id, true, { actor: { actorId, personAuthority: true, botActor: true }, reviewedRevision }),
+    { code: "forbidden" },
+  );
   await store.markAttempted(copy.id, 10);
-  await store.setEnabled(copy.id, true, { actorId, reviewedRevision, before: copy });
+  await store.setEnabled(copy.id, true, { actor, reviewedRevision, before: copy });
   assert.equal((await store.update(source.id, { title: " Forecast " }))?.title, "Forecast");
   assert.equal((await store.get(copy.id))?.enabled, true);
   await store.update(source.id, { action: "Weekday forecast" });
@@ -244,19 +253,27 @@ test("shared cron acceptance binds to the recipient and reviewed settings, not s
   assert.equal(paused.enabled, false);
   assert.equal(paused.action, "Weekday forecast");
   await assert.rejects(store.create({ ...invite, owner: "U3", createdBy: "U3" }, source), { code: "review_changed" });
-  await assert.rejects(store.updateLinked(copy.id, { title: "My copy" }, { before: copy, actorId }), {
+  await assert.rejects(store.updateLinked(copy.id, { title: "My copy" }, { before: copy, actor }), {
     code: "review_changed",
   });
   const patch = { enabled: true, title: "My copy", reviewedRevision };
-  await assert.rejects(store.update(copy.id, patch, { actorId }), { code: "review_changed" });
+  await assert.rejects(store.update(copy.id, patch, { actor }), { code: "review_changed" });
   assert.deepEqual(await store.get(copy.id), paused);
-  const fork = await store.update(copy.id, { ...patch, reviewedRevision: cronRevision(paused) }, { actorId });
+  const fork = await store.update(copy.id, { ...patch, reviewedRevision: cronRevision(paused) }, { actor });
   assert.equal(fork?.enabled, true);
   assert.ok(fork.forkedAt);
+  const scriptedCopy = await store.create({
+    ...invite,
+    owner: "U4",
+    createdBy: "U4",
+    ownerScopeId: scopeId("personal", "U4"),
+  });
+  assert.ok((await store.update(scriptedCopy.id, { script: { command: "true" } }))?.forkedAt);
+  await assert.rejects(store.create({ ...base, schedule: { firstFireAt: 9e15 } }), /valid timestamp/);
   const archived = await store.update(copy.id, { sharedFrom: null, enabled: true, archived: true });
   assert.equal(archived?.enabled, false);
   assert.ok(reviewableCron(archived).reviewRevision);
-  await assert.rejects(store.setEnabled(copy.id, true, { actorId }), { code: "review_required" });
+  await assert.rejects(store.setEnabled(copy.id, true, { actor }), { code: "review_required" });
   const latest = (await store.get(source.id))!;
   const [offer, edit] = await Promise.allSettled([
     store.create(invite, latest),

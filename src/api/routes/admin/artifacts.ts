@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { isCronRuntime } from "../../../cron/runtime.ts";
-import { CronReviewError } from "../../../cron/review.ts";
+import { CRON_REVIEW_HTTP_STATUS, CronReviewError } from "../../../cron/review.ts";
 import { errMessage } from "../../../util/errors.ts";
 import { parseScopeId, scopeId, type Destination } from "../../../types.ts";
 import { sendJson } from "../../http.ts";
@@ -143,7 +143,8 @@ export async function putAdminCronRuntime(ctx: ApiCtx): Promise<void> {
     });
     return sendJson(res, 200, { cron: updated ? { id: updated.id, runtime: updated.runtime } : null });
   } catch (error) {
-    if (error instanceof CronReviewError) return sendJson(res, 412, { error: error.code, message: error.message });
+    if (error instanceof CronReviewError)
+      return sendJson(res, CRON_REVIEW_HTTP_STATUS[error.code], { error: error.code, message: error.message });
     return sendJson(res, 400, { error: "bad_request", message: errMessage(error) });
   }
 }
@@ -177,7 +178,8 @@ export async function putAdminCronDestination(ctx: ApiCtx): Promise<void> {
   try {
     updated = await app.setCronDestination(id, next, { actorId: actor.id }, cron);
   } catch (error) {
-    if (error instanceof CronReviewError) return sendJson(res, 412, { error: error.code, message: error.message });
+    if (error instanceof CronReviewError)
+      return sendJson(res, CRON_REVIEW_HTTP_STATUS[error.code], { error: error.code, message: error.message });
     return sendJson(res, 400, { error: "bad_request", message: errMessage(error) });
   }
   await notifyOwnerOfCronEdit(app, {

@@ -6,6 +6,7 @@ export const DEFAULT_CRON_TIMEZONE = "America/Los_Angeles";
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MIN_RECURRING_CRON_MS = 60_000;
 const PAST_FIRE_GRACE_MS = 5 * 60_000;
+const MAX_DATE_MS = 8_640_000_000_000_000;
 
 export interface NormalizedSchedule {
   schedule: CronSchedule;
@@ -49,8 +50,8 @@ export function isCalendarSchedule(schedule: CronSchedule): boolean {
 
 function finiteEpochMs(value: number | undefined, name: string): number | undefined {
   if (value === undefined) return undefined;
-  if (!Number.isFinite(value) || !Number.isSafeInteger(value))
-    throw new Error(`${name} must be a finite integer timestamp in ms`);
+  if (!Number.isFinite(value) || !Number.isSafeInteger(value) || Math.abs(value) > MAX_DATE_MS)
+    throw new Error(`${name} must be a valid timestamp in ms`);
   return value;
 }
 

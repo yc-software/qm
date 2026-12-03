@@ -32,6 +32,34 @@ function fallbackText(ask: KeychainAsk): string {
   return ask.status === "declined" ? "Access was declined." : "The access request expired.";
 }
 
+async function resolveCronContinuation(
+  deps: AskResolutionDeps,
+  threadRef: string | undefined,
+  scopeId: ScopeId,
+  actorId: string,
+): Promise<{ ok: true; cron?: Cron } | { ok: false; outcome: TriggerOutcome }> {
+  const cronId = cronIdOf(threadRef);
+  if (!cronId) return { ok: true };
+  const cron = await deps.getCron?.(cronId);
+  if (
+    !cron ||
+    cron.archived ||
+    (!cron.enabled && (cron.schedule.everyMs !== undefined || cron.schedule.cron !== undefined)) ||
+    cron.ownerScopeId !== scopeId ||
+    !samePerson(cron.owner, actorId)
+  ) {
+    return {
+      ok: false,
+      outcome: {
+        ran: false,
+        authzFailed: true,
+        note: "the originating cron is unavailable or no longer authorizes this request",
+      },
+    };
+  }
+  return { ok: true, cron };
+}
+
 export async function fireAskResolution(
   deps: AskResolutionDeps,
   ask: KeychainAsk,
@@ -40,22 +68,10 @@ export async function fireAskResolution(
   if (!grant && ask.status === "approved" && ask.grantId) {
     grant = (await deps.getGrant?.(ask.grantId)) ?? undefined;
   }
-  const cronId = cronIdOf(ask.requesterThreadRef);
-  const cron = cronId ? await deps.getCron?.(cronId) : undefined;
-  if (
-    cronId &&
-    (!cron ||
-      cron.archived ||
-      (!cron.enabled && (cron.schedule.everyMs !== undefined || cron.schedule.cron !== undefined)) ||
-      cron.ownerScopeId !== ask.requesterScopeId ||
-      !samePerson(cron.owner, ask.requesterId))
-  ) {
-    return {
-      ran: false,
-      authzFailed: true,
-      note: "the originating cron is unavailable or no longer authorizes this request",
-    };
-  }
+  const resolved = await resolveCronContinuation(deps, ask.requesterThreadRef, ask.requesterScopeId, ask.requesterId);
+  if (!resolved.ok) return resolved.outcome;
+  const cron = resolved.cron;
+  const cronId = cron?.id;
   const destination = cron ? cron.destination : ask.requesterDestination;
   const outcome = await runTrigger(deps, {
     ...cronTriggerAuthority(
@@ -128,15 +144,24 @@ function dropFallbackText(drop: DropResolution): string {
   );
 }
 
-export async function fireDropResolution(deps: TriggerDeps, drop: DropResolution): Promise<TriggerOutcome> {
+export async function fireDropResolution(deps: AskResolutionDeps, drop: DropResolution): Promise<TriggerOutcome> {
+  const resolved = await resolveCronContinuation(deps, drop.threadRef, drop.audienceScopeId, drop.ownerId);
+  if (!resolved.ok) return resolved.outcome;
+  const cron = resolved.cron;
+  const destination = cron ? cron.destination : drop.destination;
   const outcome = await runTrigger(deps, {
-    owner: drop.ownerId,
-    ownerScopeId: drop.audienceScopeId,
+    ...cronTriggerAuthority(
+      cron ?? {
+        owner: drop.ownerId,
+        ownerScopeId: drop.audienceScopeId,
+        ...(drop.botActor ? { botActor: true } : {}),
+      },
+    ),
     input: dropResolutionInput(drop),
     fireKey: `drop:${drop.id}`,
     surface: "secret-drop",
-    ...(drop.botActor ? { botActor: true } : {}),
-    ...(drop.destination ? { destination: drop.destination } : {}),
+    ...(cron?.runtime ? { runtime: cron.runtime } : {}),
+    ...(destination ? { destination } : {}),
     ...(drop.threadRef ? { threadRef: drop.threadRef } : {}),
   }).catch((error: unknown): TriggerOutcome => {
     if (!isTransientFailure(error)) throw error;
@@ -144,7 +169,8 @@ export async function fireDropResolution(deps: TriggerDeps, drop: DropResolution
     return { authzFailed: false, ran: false, note: errMessage(error) };
   });
   if (outcome.ran && (outcome.status === "ok" || outcome.status === "pending_approval")) return outcome;
-  const fallback = cronIdOf(drop.threadRef) ? principalDestination(drop.ownerId, drop.ownerId) : drop.destination;
+  if (cron && (!outcome.ran || outcome.status === "refused")) return outcome;
+  const fallback = cron ? principalDestination(drop.ownerId, drop.ownerId) : drop.destination;
   if (fallback && (await destinationVisible(deps, drop.ownerId, fallback))) {
     await deps.deliveries.enqueue({
       destination: withWebTranscriptText(fallback),

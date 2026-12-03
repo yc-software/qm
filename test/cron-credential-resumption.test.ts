@@ -5,7 +5,7 @@ import { createCronStore } from "../src/cron/cron-store.ts";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
-import { fireAskResolution, type AskResolutionDeps } from "../src/triggers/keychain-ask.ts";
+import { fireAskResolution, fireDropResolution, type AskResolutionDeps } from "../src/triggers/keychain-ask.ts";
 import type { KeychainAsk } from "../src/credentials/keychain.ts";
 import type { Destination, TurnRequest } from "../src/types.ts";
 import type { Cron } from "../src/triggers/types.ts";
@@ -183,4 +183,22 @@ test("cron credential approval resumes a disabled one-shot job in its original f
   assert.equal(f.requests.length, 1);
   assert.equal(f.requests[0]!.conversation.threadRef, f.ask.requesterThreadRef);
   assert.equal((await f.deliveries.pending("principal")).length, 1);
+});
+
+test("secret-drop resolution does not resume a paused recurring cron", async () => {
+  const f = await fixture();
+  await f.crons.setEnabled(f.cron.id, false);
+  const outcome = await fireDropResolution(f.deps, {
+    id: "drop-1",
+    ownerId: "U_ALICE",
+    service: "github",
+    purpose: "test",
+    audienceScopeId: f.cron.ownerScopeId,
+    destination: recipient,
+    threadRef: f.ask.requesterThreadRef,
+    granted: true,
+  });
+  assert.equal(outcome.ran, false);
+  assert.equal(outcome.authzFailed, true);
+  assert.equal(f.requests.length, 0);
 });

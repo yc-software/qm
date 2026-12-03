@@ -1,6 +1,6 @@
 WITH changed AS (
   UPDATE crons SET json = json || '{"sharedOrigin":{},"enabled":false}'::jsonb
-  WHERE json ? 'sharedFrom'
+  WHERE json ? 'sharedFrom' OR json ? 'forkedAt'
   RETURNING tenant_id
 )
 UPDATE durable_map_versions SET v = v + 1

@@ -980,7 +980,7 @@ function cronRow(c: CronView, manage = false): TemplateResult {
           manage && !c.archived
             ? html`
                 ${
-                  !c.enabled && (c.sharedFrom || c.sharedOrigin)
+                  !c.enabled && c.sharedOrigin
                     ? html`
                         <button
                           class="context-resource-action"

@@ -5,10 +5,20 @@ import type { SurfaceCache } from "../surface-cache/types.ts";
 import { GENERIC_CHAT, genericChatContainer, parseGenericChatRef } from "../surfaces/generic-chat/protocol.ts";
 import { SLACK, type SurfaceRegistry } from "../surfaces/registry.ts";
 import type { Cron } from "../triggers/types.ts";
-import { parseScopeId, type Destination } from "../types.ts";
+import { parseScopeId, type Destination, type ScopeKind } from "../types.ts";
 import type { CronPatch } from "./cron-store.ts";
+import { pausesCronOnly } from "./review.ts";
 
 type Candidate = Pick<Cron, "ownerScopeId" | "destination" | "action" | "message" | "script" | "loopId">;
+
+const SHARED_HOME_SCOPE: Record<ScopeKind, boolean> = {
+  channel: true,
+  group: true,
+  team: true,
+  org: true,
+  personal: false,
+  persona: false,
+};
 
 export interface CronDeliveryDeps {
   sessions?: Partial<Pick<SessionStore, "getByThread" | "participantsOf">>;
@@ -38,15 +48,19 @@ async function privateDestination(d: Destination, deps: CronDeliveryDeps): Promi
   const container = ref ? genericChatContainer(d.target) : deps.surfaces?.get(d.type)?.containerOf(d.target);
   if (!container) return false;
   return (
-    (await deps.surfaceCache?.containerState(container, { surface: d.type, account: ref?.account ?? d.account?.id }))
-      ?.kind === "dm"
+    (
+      await deps.surfaceCache?.containerState(
+        container,
+        d.type === GENERIC_CHAT ? { surface: d.type } : { surface: d.type, account: d.account?.id },
+      )
+    )?.kind === "dm"
   );
 }
 
 export async function cronDeliveryError(cron: Candidate, deps: CronDeliveryDeps): Promise<string | null> {
   if (!cron.destination || cron.loopId || (cron.message !== undefined && !cron.action && !cron.script)) return null;
   const home = parseScopeId(cron.ownerScopeId);
-  if (home.ref && (home.kind === "channel" || home.kind === "group")) return null;
+  if (home.kind && home.ref && SHARED_HOME_SCOPE[home.kind]) return null;
   return (await privateDestination(cron.destination, deps))
     ? null
     : "A personal scheduled task needs a verified DM for generated replies. Schedule the task in the room or send an exact message instead.";
@@ -58,14 +72,7 @@ export async function assertCronDelivery(cron: Candidate, deps: CronDeliveryDeps
 }
 
 export async function assertCronPatchDelivery(before: Cron, patch: CronPatch, deps: CronDeliveryDeps): Promise<void> {
-  const pausesOnly =
-    (patch.enabled === false || patch.archived === true) &&
-    patch.action === undefined &&
-    patch.message === undefined &&
-    patch.script === undefined &&
-    !("destination" in patch) &&
-    patch.owner === undefined;
-  if (pausesOnly) return;
+  if (pausesCronOnly(patch)) return;
   await assertCronDelivery(
     {
       ownerScopeId: before.ownerScopeId,

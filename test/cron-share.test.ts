@@ -33,7 +33,11 @@ test("a cron shared with a person starts paused even from an org admin, and sour
   const { copy } = await app.shareCron(source.id, "U2", "U1");
   const enable = async (id: string, actorId: string) => {
     const current = (await app.getCron(id))!;
-    return app.updateCron(id, { enabled: true, reviewedRevision: cronRevision(current) }, { actorId });
+    return app.updateCron(
+      id,
+      { enabled: true, reviewedRevision: cronRevision(current) },
+      { actorId, personAuthority: true },
+    );
   };
   assert.equal(copy.owner, "U2");
   assert.equal(copy.ownerScopeId, personalScope("U2"));
@@ -174,11 +178,11 @@ test("updateLinked handles concurrent copy or source deletion without throwing o
     sharedFrom: source.id,
   });
   await crons.setEnabled(copyA.id, true, {
-    actorId: copyA.owner,
+    actor: { actorId: copyA.owner, personAuthority: true },
     reviewedRevision: cronRevision((await crons.get(copyA.id))!),
   });
   await crons.setEnabled(copyB.id, true, {
-    actorId: copyB.owner,
+    actor: { actorId: copyB.owner, personAuthority: true },
     reviewedRevision: cronRevision((await crons.get(copyB.id))!),
   });
 
@@ -193,7 +197,7 @@ test("updateLinked handles concurrent copy or source deletion without throwing o
   assert.equal((await crons.get(copyB.id))?.action, "v2");
 
   await crons.setEnabled(copyB.id, true, {
-    actorId: copyB.owner,
+    actor: { actorId: copyB.owner, personAuthority: true },
     reviewedRevision: cronRevision((await crons.get(copyB.id))!),
   });
   deleteBeforeMutate = source.id;
@@ -219,7 +223,7 @@ test("updateLinked handles concurrent copy or source deletion without throwing o
     sharedFrom: switched.id,
   });
   await crons.setEnabled(drifted.id, true, {
-    actorId: drifted.owner,
+    actor: { actorId: drifted.owner, personAuthority: true },
     reviewedRevision: cronRevision((await crons.get(drifted.id))!),
   });
   await crons.updateLinked(switched.id, { message: "text-mode-2" });
@@ -247,7 +251,7 @@ test("updateLinked handles concurrent copy or source deletion without throwing o
     sharedFrom: staleSrc.id,
   });
   await crons.setEnabled(activeCopy.id, true, {
-    actorId: activeCopy.owner,
+    actor: { actorId: activeCopy.owner, personAuthority: true },
     reviewedRevision: cronRevision((await crons.get(activeCopy.id))!),
   });
   const copyNextBefore = (await crons.get(activeCopy.id))!.nextFireAt!;
@@ -269,7 +273,11 @@ test("unsharing a cron detaches each copy and leaves it with its owner", async (
   });
   const paused = (await app.shareCron(source.id, "U2", "U1")).copy;
   const accepted = (await app.shareCron(source.id, "U3", "U1")).copy;
-  await app.updateCron(accepted.id, { enabled: true, reviewedRevision: cronRevision(accepted) }, { actorId: "U3" });
+  await app.updateCron(
+    accepted.id,
+    { enabled: true, reviewedRevision: cronRevision(accepted) },
+    { actorId: "U3", personAuthority: true },
+  );
 
   await app.unshareCron(source.id, "U2");
   await app.unshareCron(source.id, "U3");

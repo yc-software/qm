@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { App, AppDeps, CronCopy, VisibleCron } from "./app-types.ts";
-import { cronRevision, reviewableCron } from "../cron/review.ts";
+import { cronRevision, reviewableCron, type CronReviewActor } from "../cron/review.ts";
 import type { Cron, CronOrigin, CronSchedule } from "../triggers/types.ts";
 import { isSharedScope, parseScopeId, scopeId, type Destination, type ScopeId } from "../types.ts";
 import { principalDestination, withWebTranscriptText } from "../reach/reach.ts";
@@ -24,24 +24,29 @@ function asCopy(c: Cron): CronCopy {
   };
 }
 
-function sharingOf(cron: VisibleCron, copies: readonly Cron[], sharedBy: string | undefined): VisibleCron {
+function sharingOf(
+  cron: VisibleCron,
+  copies: readonly Cron[],
+  sharedBy: string | undefined,
+  actor?: CronReviewActor,
+): VisibleCron {
   return {
-    ...reviewableCron(cron),
+    ...reviewableCron(cron, actor),
     ...(copies.length ? { copies: copies.map(asCopy) } : {}),
     ...(sharedBy ? { sharedBy } : {}),
   };
 }
 
-export function withSharing(all: readonly Cron[]): (cron: VisibleCron) => VisibleCron {
+export function withSharing(all: readonly Cron[], actor?: CronReviewActor): (cron: VisibleCron) => VisibleCron {
   const owners = new Map(all.map((c) => [c.id, c.owner]));
   const copies = new Map<string, Cron[]>();
   for (const c of all) if (c.sharedFrom) copies.set(c.sharedFrom, [...(copies.get(c.sharedFrom) ?? []), c]);
-  return (cron) => sharingOf(cron, copies.get(cron.id) ?? [], cron.sharedFrom && owners.get(cron.sharedFrom));
+  return (cron) => sharingOf(cron, copies.get(cron.id) ?? [], cron.sharedFrom && owners.get(cron.sharedFrom), actor);
 }
 
-async function sharingFor(crons: AppDeps["crons"], cron: VisibleCron): Promise<VisibleCron> {
+async function sharingFor(crons: AppDeps["crons"], cron: VisibleCron, actor?: CronReviewActor): Promise<VisibleCron> {
   const source = cron.sharedFrom ? await crons.get(cron.sharedFrom) : null;
-  return sharingOf(cron, await crons.copiesOf(cron.id), source?.owner);
+  return sharingOf(cron, await crons.copiesOf(cron.id), source?.owner, actor);
 }
 
 export function deliversToOwner(cron: Pick<Cron, "destination" | "ownerScopeId" | "owner">): boolean {
@@ -53,14 +58,15 @@ export function deliversToOwner(cron: Pick<Cron, "destination" | "ownerScopeId" 
 function scheduleText(s: CronSchedule): string {
   if (s.cron) return `\`${s.cron}\`${s.timezone ? ` (${s.timezone})` : ""}`;
   const cadence = s.everyMs ? `every ${s.everyMs / 60_000} min` : "once";
-  return s.firstFireAt === undefined ? cadence : `${cadence}, starting ${new Date(s.firstFireAt).toISOString()}`;
+  if (s.firstFireAt === undefined) return cadence;
+  const date = new Date(s.firstFireAt);
+  const start = Number.isFinite(date.getTime()) ? date.toISOString() : String(s.firstFireAt);
+  return `${cadence}, starting ${start}`;
 }
 
 function runtimeSuffix(runtime: Cron["runtime"]): string {
   const text = formatCronRuntime(runtime);
-  return text
-    ? ` on ${text}${runtime?.fastMode === undefined ? "" : ` (fast mode ${runtime.fastMode ? "on" : "off"})`}`
-    : "";
+  return text ? ` on ${text}` : "";
 }
 
 function acceptance(copy: Cron): string {
@@ -91,8 +97,9 @@ export async function notifyLinkedCronPause(
   const deliveries = affected.map((copy) => {
     const title = copy.title ?? "Shared cron";
     const what = copy.action ?? copy.message ?? "";
+    const script = copy.script ? `\nScript: \`${copy.script.command}\`` : "";
     const body = what ? `\n> ${what}` : "";
-    const text = `${editor} updated their shared cron "${title}", so your copy ${copy.id} is paused until you review it. It would run as you, ${scheduleText(copy.schedule)}${runtimeSuffix(copy.runtime)}, delivering to ${copy.destination?.target ?? "no destination"}.${body}\n${acceptance(copy)}`;
+    const text = `${editor} updated their shared cron "${title}", so your copy ${copy.id} is paused until you review it. It would run as you, ${scheduleText(copy.schedule)}${runtimeSuffix(copy.runtime)}, delivering to ${copy.destination?.target ?? "no destination"}.${body}${script}\n${acceptance(copy)}`;
     const destination: Destination =
       copy.destination?.type === "web" &&
       copy.destination.audienceScopeId === copy.ownerScopeId &&
@@ -130,7 +137,7 @@ export function createCronShareMethods(
     threadRef ? (await deps.sessions.getByThread(threadRef))?.personaId : undefined;
 
   async function originOf(source: Cron, runsIn: ScopeId): Promise<NonNullable<Cron["sharedOrigin"]>> {
-    if (source.sharedOrigin || source.sharedFrom) return source.sharedOrigin ?? {};
+    if (source.sharedOrigin) return source.sharedOrigin;
     const pinned =
       source.ownerScopeId !== runsIn && isSharedScope(source.ownerScopeId)
         ? (await deps.personas?.pinnedIn([source.ownerScopeId]))?.get(source.ownerScopeId)
@@ -199,18 +206,18 @@ export function createCronShareMethods(
       return { ...origin, persona: { id, name, ...(icon ? { icon } : {}) } };
     },
     cronCopies: async (id) => (await deps.crons.copiesOf(id)).map(asCopy),
-    cronSharing: (cron) => sharingFor(deps.crons, cron),
+    cronSharing: (cron, actor) => sharingFor(deps.crons, cron, actor),
     async unshareCron(id, recipient) {
-      const copy = (await deps.crons.copiesOf(id)).find((c) => samePerson(c.owner, recipient));
+      const copy = await deps.crons.copyFor(id, recipient);
       if (copy) await deps.crons.update(copy.id, { sharedFrom: null });
     },
-    async shareCron(id, recipient, by) {
-      const source = await deps.crons.get(id);
+    async shareCron(id, recipient, by, authorized) {
+      const source = authorized ?? (await deps.crons.get(id));
       if (!source) throw new Error(`no cron ${id}`);
       if (source.script)
         throw new Error("a cron with a script can't be shared with a person: its script runs with the owner's access");
       const linkedTo = source.sharedFrom && !source.forkedAt ? source.sharedFrom : id;
-      const existing = (await deps.crons.copiesOf(linkedTo)).find((c) => samePerson(c.owner, recipient));
+      const existing = await deps.crons.copyFor(linkedTo, recipient);
       if (existing) return { copy: reviewableCron(existing), existed: true };
       const ownerScopeId = scopeId("personal", recipient);
       const title = source.title ?? "Shared cron";

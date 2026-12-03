@@ -2,6 +2,7 @@ import type { PersonaHandover } from "../personas/persona-handover.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { PersonaService } from "../personas/persona-service.ts";
 import type { TeamStore } from "../teams/teams.ts";
+import type { CronReviewActor } from "../cron/review.ts";
 import type { CronScriptTrial } from "../cron/script.ts";
 import type { ExternalSlackPolicies } from "../resolution/external-slack.ts";
 import type { Mailer } from "../../plugins/chassis/src/resend.ts";
@@ -221,9 +222,10 @@ export type VisibleCron = Cron & {
   copies?: CronCopy[];
   sharedBy?: string;
   reviewRevision?: string;
+  canAccept?: boolean;
 };
 
-export type CronEditor = Pick<CapabilityClaims, "actorId" | "runId" | "botActor">;
+export type CronEditor = Pick<CapabilityClaims, "actorId" | "runId" | "botActor" | "personAuthority">;
 
 export type SessionViewer = Pick<CapabilityClaims, "actorId" | "botActor"> | CapabilityClaims;
 
@@ -580,10 +582,11 @@ export interface App {
     id: string,
     recipient: string,
     by: string,
+    authorized?: Cron,
   ): Promise<{ copy: Cron & { reviewRevision?: string }; existed: boolean; note?: string }>;
   cronOrigin(cron: Cron): Promise<CronOrigin>;
   cronCopies(id: string): Promise<CronCopy[]>;
-  cronSharing(cron: VisibleCron): Promise<VisibleCron>;
+  cronSharing(cron: VisibleCron, actor?: CronReviewActor): Promise<VisibleCron>;
   unshareCron(id: string, recipient: string): Promise<void>;
   updateCron(
     id: string,

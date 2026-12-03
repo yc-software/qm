@@ -62,14 +62,16 @@ export interface CronView {
   sharedBy?: string;
   forkedAt?: number;
   reviewRevision?: string;
+  canAccept?: boolean;
   copies?: Array<{ id: string; owner: string; status: "on" | "paused" | "edited"; deliversTo?: string }>;
 }
 
-function isSharedCopy(c: Pick<CronView, "sharedFrom" | "sharedOrigin">): boolean {
-  return Boolean(c.sharedFrom || c.sharedOrigin);
+function isSharedCopy(c: Pick<CronView, "sharedOrigin">): boolean {
+  return Boolean(c.sharedOrigin);
 }
 
-function isCopyOwner(c: Pick<CronView, "owner" | "createdBy">): boolean {
+function isCopyOwner(c: Pick<CronView, "owner" | "createdBy" | "canAccept">): boolean {
+  if (c.canAccept !== undefined) return c.canAccept;
   const me = appState.me?.user;
   if (!me) return false;
   const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
@@ -87,9 +89,8 @@ function formatRuntime(runtime: CronView["runtime"]): string {
 
 function personaOriginLabel(personaId: string): TemplateResult {
   const persona = personaById(personaId);
-  const label = persona ? `${persona.name} (${personaId})` : personaId;
   return persona
-    ? html`<button class="link-button" type="button" @click=${() => viewPersona(personaId)}>${label}</button>`
+    ? html`<button class="link-button" type="button" @click=${() => viewPersona(personaId)}>${persona.name}</button>`
     : html`<code>${personaId}</code>`;
 }
 
@@ -653,10 +654,10 @@ function cronCopyBanner(c: CronView): TemplateResult | typeof nothing {
   const personaId = c.sharedOrigin?.personaId;
   const personaNote = personaId
     ? html`<div class="cron-banner-note">
-        Uses persona ${personaOriginLabel(personaId)} when you have access. Its owner can change its instructions,
-        grants and skills later.
+        Uses bot ${personaOriginLabel(personaId)} when you have access. Its owner can change its instructions, grants
+        and skills later.
       </div>`
-    : html`<div class="cron-banner-note">No inherited persona.</div>`;
+    : html`<div class="cron-banner-note">No inherited bot.</div>`;
   let linkStatus = " · unlinked";
   if (c.forkedAt) linkStatus = " · your edited copy";
   else if (c.sharedFrom) linkStatus = " · linked to their cron";

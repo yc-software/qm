@@ -21,8 +21,8 @@ import { assertCronRuntime } from "./runtime.ts";
 import { hashId } from "../util/crypto.ts";
 import { advanceNextFireAt, isCalendarSchedule, normalizeSchedule, recoverNextFireAt } from "./schedule.ts";
 import { claimThenBind, type ClaimedRow } from "../tenants/claim.ts";
-import { samePerson } from "../directory/person.ts";
-import { assertCronReview, cronRevision, CronReviewError } from "./review.ts";
+import { rosterIds, samePerson } from "../directory/person.ts";
+import { assertCronReview, cronRevision, CronReviewError, pausesCronOnly, type CronReviewActor } from "./review.ts";
 
 export interface CreateCronInput extends CreateTriggerInput {
   runtime?: Cron["runtime"];
@@ -56,7 +56,7 @@ export interface CronPatch {
 
 interface EditContext {
   before?: Cron;
-  actorId?: string;
+  actor?: CronReviewActor;
 }
 
 export const DEFAULT_FIRE_RUNNING_STALE_MS = 24 * 60 * 60 * 1000;
@@ -72,6 +72,7 @@ export interface CronStore {
   claimTenants(): Promise<ClaimedRow[]>;
   ownedBy(scopeId: string): Promise<Cron[]>;
   copiesOf(id: string): Promise<Cron[]>;
+  copyFor(id: string, recipient: string): Promise<Cron | null>;
   update(id: string, patch: CronPatch, context?: EditContext): Promise<Cron | null>;
   updateLinked(id: string, patch: CronPatch, context?: EditContext): Promise<Cron[]>;
   delete(id: string): Promise<void>;
@@ -145,16 +146,15 @@ export function createCronStore(
   const updateLinked: CronStore["updateLinked"] = (id, patch, context) =>
     backing.withLockedRow(id, async (current, tx) => {
       if (!current) return [];
-      if (context?.before && cronRevision(context.before) !== cronRevision(current))
+      if (context?.before && !pausesCronOnly(patch) && cronRevision(context.before) !== cronRevision(current))
         throw new CronReviewError("review_changed");
-      assertCronReview(current, patch, context?.actorId);
+      assertCronReview(current, patch, context?.actor);
       const fields = cronFields(patch);
       if (fields.schedule && isDeepStrictEqual(current.schedule, fields.schedule)) delete fields.nextFireAt;
       const next = { ...current, ...fields };
-      if (current.sharedFrom && !next.sharedFrom) next.sharedOrigin ??= {};
       assertCronRuntime(next);
       if (isDeepStrictEqual(current, next)) return [current];
-      const changed = (["runtime", "title", "action", "message", "schedule"] as const).some(
+      const changed = (["runtime", "title", "action", "message", "schedule", "script"] as const).some(
         (key) => !isDeepStrictEqual(current[key] ?? undefined, next[key] ?? undefined),
       );
       if (changed && next.sharedFrom && next.forkedAt === undefined) next.forkedAt = Date.now();
@@ -219,7 +219,11 @@ export function createCronStore(
       if (!input.sharedFrom) return backing.putIfAbsent(id, cron);
       return backing.withLockedRow(input.sharedFrom, async (root, tx) => {
         if (!root) throw new CronReviewError("review_changed");
-        const copies = await tx.related("sharedFrom");
+        const copies = await tx.related("sharedFrom", {
+          field: "createdBy",
+          anyOfFold: rosterIds(cron.createdBy),
+          ...(beforeSource && beforeSource.id !== root.id ? { orIds: [beforeSource.id] } : {}),
+        });
         const source =
           beforeSource && beforeSource.id !== root.id ? copies.find((c) => c.id === beforeSource.id) : root;
         if (!source || (beforeSource && cronRevision(beforeSource) !== cronRevision(source)))
@@ -248,6 +252,15 @@ export function createCronStore(
     ownedBy: (scopeId) => ownedBy(backing, scopeId),
     copiesOf: async (id) =>
       (await backing.select({ where: { field: "sharedFrom", anyOfFold: [id] } })).filter((c) => c.sharedFrom === id),
+    copyFor: async (id, recipient) => {
+      const ids = rosterIds(recipient);
+      if (!ids.length) return null;
+      const rows = await backing.select({
+        where: { field: "sharedFrom", anyOfFold: [id] },
+        andWhere: { field: "owner", anyOfFold: ids },
+      });
+      return rows.find((c) => c.sharedFrom === id && samePerson(c.owner, recipient)) ?? null;
+    },
     update: async (id, patch, context) => (await updateLinked(id, patch, context))[0] ?? null,
     updateLinked,
     delete: (id) => backing.delete(id),

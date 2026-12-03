@@ -12,12 +12,14 @@ test("scheduled personal tasks use the actual destination when checking their au
       participantsOf: async () => participants,
     },
     surfaceCache: {
-      containerState: async (container: string) =>
-        container === "partner-chat:test:dm:known" ? { container, kind: "dm" as const, updatedAt: 1 } : null,
+      containerState: async (container: string, opts?: { surface?: string; account?: string }) =>
+        container === "partner-chat:test:dm:known" && opts?.account === undefined
+          ? { container, kind: "dm" as const, updatedAt: 1 }
+          : null,
     },
   };
-  const allowed = async (destination: Destination) =>
-    (await cronDeliveryError({ ownerScopeId: "personal:alex", action: "Report", destination }, deps)) === null;
+  const allowed = async (destination: Destination, ownerScopeId = "personal:alex") =>
+    (await cronDeliveryError({ ownerScopeId, action: "Report", destination }, deps)) === null;
   for (const [type, target, expected] of [
     ["web", "web:home", true],
     ["web", "web:missing", false],
@@ -34,4 +36,13 @@ test("scheduled personal tasks use the actual destination when checking their au
     assert.equal(await allowed({ type, target, audienceScopeId: "personal:alex" }), expected, target);
   participants = ["alex", "sam"];
   assert.equal(await allowed({ type: "web", target: "web:home" }), false);
+  for (const [scope, ok] of [
+    ["channel:C1", true],
+    ["group:G1", true],
+    ["team:T1", true],
+    ["org:O1", true],
+    ["personal:alex", false],
+    ["persona:p1", false],
+  ] as const)
+    assert.equal(await allowed({ type: "slack", target: "C1" }, scope), ok, scope);
 });

@@ -207,7 +207,7 @@ export function createMessagingMethods(
     async listCronsForViewer(principalId) {
       const all = await deps.crons.list();
       const { viewersOwn, scopeNames, canSee } = await cronVisibility(deps, h, principalId);
-      const sharing = withSharing(all);
+      const sharing = withSharing(all, { actorId: principalId, personAuthority: true });
       const owned = all.filter((c) => viewersOwn(c.owner) && canSee(c)).map(sharing);
       const visible = all
         .filter((c) => !viewersOwn(c.owner))
@@ -221,7 +221,6 @@ export function createMessagingMethods(
     async updateCron(id, patch, by, trial, authorized) {
       const before = authorized ?? (await deps.crons.get(id));
       if (!before) return null;
-      assertCronReview(before, patch, by.actorId);
       await assertCronPatchDelivery(before, patch, deps);
       if (patch.runtime !== undefined)
         await validateRuntime({
@@ -231,8 +230,9 @@ export function createMessagingMethods(
           message: patch.message === undefined ? before.message : (patch.message ?? undefined),
         });
       if (patch.schedule) validateUserSchedule(patch.schedule);
+      if (trial && patch.script) assertCronReview(before, patch, by);
       await trialBeforeSave(patch.script, patch.schedule, trial);
-      const [updated, ...copies] = await deps.crons.updateLinked(id, patch, { before, actorId: by.actorId });
+      const [updated, ...copies] = await deps.crons.updateLinked(id, patch, { before, actor: by });
       if (copies.length) await notifyLinkedCronPause(deps, app, id, copies, by.actorId);
       auditCron("cron_update", before, by);
       return updated ?? null;
@@ -256,7 +256,7 @@ export function createMessagingMethods(
       const before = authorized ?? (await deps.crons.get(id));
       if (!before) return null;
       await assertCronDelivery({ ...before, destination }, deps);
-      await deps.crons.setDestination(id, destination, { before, actorId: by.actorId });
+      await deps.crons.setDestination(id, destination, { before, actor: by });
       auditCron("cron_retarget", before, by);
       return deps.crons.get(id);
     },

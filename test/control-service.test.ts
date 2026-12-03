@@ -1263,18 +1263,31 @@ test("shared copy review revision flows through control-service, retarget error 
   );
   assert.ok(shared.ok && shared.copy);
   const copyId = shared.copy.id;
-  const got = await control.getCron(copyId, claims("U2"));
-  assert.ok(got.ok && got.cron.reviewRevision);
+  const u2 = claims("U2", undefined, { personAuthority: true });
+  const got = await control.getCron(copyId, u2);
+  assert.ok(got.ok && got.cron.reviewRevision && got.cron.canAccept === true);
   const rev = got.cron.reviewRevision;
-  const missing = await control.setCronEnabled(copyId, true, claims("U2"));
+  assert.equal((await control.setCronEnabled(copyId, true, claims("U2"), rev)).ok, false);
+  assert.equal(
+    (
+      await control.setCronEnabled(
+        copyId,
+        true,
+        claims("U2", undefined, { personAuthority: true, botActor: true }),
+        rev,
+      )
+    ).ok,
+    false,
+  );
+  const missing = await control.setCronEnabled(copyId, true, u2);
   assert.equal(missing.ok ? "" : missing.code, "review_required");
-  const stale = await control.patchCron(copyId, { enabled: true, reviewedRevision: "0".repeat(64) }, claims("U2"));
+  const stale = await control.patchCron(copyId, { enabled: true, reviewedRevision: "0".repeat(64) }, u2);
   assert.equal(stale.ok ? "" : stale.code, "review_changed");
-  const enabled = await control.setCronEnabled(copyId, true, claims("U2"), rev);
+  const enabled = await control.setCronEnabled(copyId, true, u2, rev);
   assert.ok(enabled.ok && enabled.cron.enabled && enabled.cron.reviewRevision !== rev);
-  const noopMissing = await control.setCronEnabled(copyId, true, claims("U2"));
+  const noopMissing = await control.setCronEnabled(copyId, true, u2);
   assert.equal(noopMissing.ok ? "" : noopMissing.code, "review_required");
-  const noopStale = await control.patchCron(copyId, { enabled: true, reviewedRevision: rev }, claims("U2"));
+  const noopStale = await control.patchCron(copyId, { enabled: true, reviewedRevision: rev }, u2);
   assert.equal(noopStale.ok ? "" : noopStale.code, "review_changed");
 
   const origSetDest = built.app.setCronDestination.bind(built.app);
@@ -1298,11 +1311,11 @@ test("shared copy review revision flows through control-service, retarget error 
   const fakeTc = {
     cronGet: async (id: string) => {
       getCalls++;
-      return control.getCron(id, claims("U2"));
+      return control.getCron(id, u2);
     },
     cronPatch: async (id: string, req: Parameters<ControlService["patchCron"]>[1]) => {
       patchRevs.push(req.reviewedRevision);
-      return control.patchCron(id, req, claims("U2"));
+      return control.patchCron(id, req, u2);
     },
   } as unknown as ToolContext;
   const { cron } = cronTools(createToolKit({ current: fakeTc }));

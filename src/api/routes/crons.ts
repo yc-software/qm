@@ -1,5 +1,5 @@
 import { isCronRuntime } from "../../cron/runtime.ts";
-import { CronReviewError, reviewableCron } from "../../cron/review.ts";
+import { CRON_REVIEW_HTTP_STATUS, CronReviewError, reviewableCron } from "../../cron/review.ts";
 import { CRON_SCRIPT_TOOL_ONLY } from "../../cron/script.ts";
 import type { Cron } from "../../triggers/types.ts";
 import type { VisibleCron } from "../app-types.ts";
@@ -93,9 +93,11 @@ async function gateSourceCronRead(ctx: ApiCtx, id: string): Promise<VisibleCron 
     return null;
   }
   const principalId = url.searchParams.get("principalId");
-  if (principalId && (await administersCron(app, cron, { actorId: principalId }))) return reviewableCron(cron);
+  const viewer = principalId ? { actorId: principalId, personAuthority: true } : undefined;
+  if (principalId && (await administersCron(app, cron, { actorId: principalId }))) return reviewableCron(cron, viewer);
   if (principalId) {
-    if ((await app.listCronsForViewer(principalId)).visible.some((c) => c.id === id)) return reviewableCron(cron);
+    if ((await app.listCronsForViewer(principalId)).visible.some((c) => c.id === id))
+      return reviewableCron(cron, viewer);
   }
   sendJson(res, 404, { error: "not_found" });
   return null;
@@ -148,6 +150,7 @@ function hasCronPatchFields(b: Record<string, unknown>): boolean {
 }
 
 const CRON_ERROR_STATUS: Record<string, number> = {
+  ...CRON_REVIEW_HTTP_STATUS,
   bad_request: 400,
   recipient_not_found: 404,
   ambiguous_recipient: 409,
@@ -159,12 +162,9 @@ const CRON_ERROR_STATUS: Record<string, number> = {
   unknown_destination: 400,
   cron_create_failed: 400,
   not_found: 404,
-  forbidden: 403,
   unavailable: 404,
   cron_update_failed: 400,
   already_running: 409,
-  review_required: 428,
-  review_changed: 412,
 };
 
 async function createCron(ctx: ApiCtx): Promise<void> {
@@ -285,7 +285,7 @@ function toggleCron(enabled: boolean): (ctx: ApiCtx) => Promise<void> {
       });
     const editor = ctx.url.searchParams.get("principalId")!;
     try {
-      await app.updateCron(id, { enabled: false }, { actorId: editor }, undefined, cron);
+      await app.updateCron(id, { enabled: false }, { actorId: editor, personAuthority: true }, undefined, cron);
       return sendJson(res, 200, { ok: true });
     } catch (e) {
       if (e instanceof CronReviewError)
@@ -359,7 +359,12 @@ async function cronRuns(ctx: ApiCtx): Promise<void> {
     return sendJson(res, 400, { error: "bad_request", message: "limit must be a positive integer" });
   }
   const { runs, total } = await app.listCronFires(id, limit !== undefined ? { limit } : {});
-  return sendJson(res, 200, { cron: reviewableCron(cron), runs, total });
+  const principalId = url.searchParams.get("principalId");
+  return sendJson(res, 200, {
+    cron: reviewableCron(cron, principalId ? { actorId: principalId, personAuthority: true } : undefined),
+    runs,
+    total,
+  });
 }
 
 const CRON_PATCH_BAD_REQUEST =
@@ -477,7 +482,7 @@ async function patchCronAsPerson(ctx: ApiCtx, cron: Cron, body: unknown): Promis
     ...(body.reviewedRevision !== undefined ? { reviewedRevision: body.reviewedRevision } : {}),
   };
   try {
-    const updated = await app.updateCron(cron.id, patch, { actorId: editor }, undefined, cron);
+    const updated = await app.updateCron(cron.id, patch, { actorId: editor, personAuthority: true }, undefined, cron);
     if (updated)
       await notifyOwnerOfCronEdit(app, {
         cron: { ...updated, owner: cron.owner },
@@ -494,7 +499,9 @@ async function patchCronAsPerson(ctx: ApiCtx, cron: Cron, body: unknown): Promis
         ],
         ...(schedule !== undefined ? { detail: { schedule } } : {}),
       });
-    return sendJson(res, 200, { cron: updated ? reviewableCron(updated) : null });
+    return sendJson(res, 200, {
+      cron: updated ? reviewableCron(updated, { actorId: editor, personAuthority: true }) : null,
+    });
   } catch (e) {
     if (e instanceof CronReviewError)
       return sendJson(res, CRON_ERROR_STATUS[e.code] ?? 400, { error: e.code, message: e.message });

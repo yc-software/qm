@@ -161,8 +161,16 @@ test("shared copy consent shows provenance and settings, sends reviewedRevision,
     sharedBy: "alice",
     sharedOrigin: { ownerScopeId: "persona:p-helper", personaId: "p-helper" },
     reviewRevision: revA,
+    canAccept: true,
   };
-  const otherCopy = { ...copyBase, id: "shared-other", owner: "other", createdBy: "other", permission: "manage" };
+  const otherCopy = {
+    ...copyBase,
+    id: "shared-other",
+    owner: "other",
+    createdBy: "other",
+    permission: "manage",
+    canAccept: false,
+  };
   cronPayload = { crons: [copyBase], visible: [otherCopy] };
   enables.length = 0;
   try {
@@ -180,7 +188,7 @@ test("shared copy consent shows provenance and settings, sends reviewedRevision,
     main.querySelector<HTMLButtonElement>('.cron-row-actions button[aria-label="Review cron to enable"]')!.click();
     assert.equal(enables.length, 0);
     const detailText = main.textContent ?? "";
-    assert.match(detailText, /p-helper/);
+    assert.match(detailText, /Uses bot.*p-helper/);
     assert.match(detailText, /Origin\s*Bot/);
     assert.match(detailText, /owner can change/);
     assert.match(detailText, /gpt-test.*effort high.*fast mode on/);
