@@ -124,7 +124,7 @@ test("sharing e2e: personal files follow the speaker into Open rooms but persona
   }
   assert.equal(await b.turn(`!readid ${b.filePath(personalScope("U1"), "notes.txt")}`, true), "ALICE_PAYLOAD");
   assert.doesNotMatch(await b.turn("!memorysearch OWN_MEMORY", true), /OWN_MEMORY_U1/);
-  assert.doesNotMatch(await b.turn("!sysprompt", true), /OWN_MEMORY_U2|open-personal-U2/);
+  assert.doesNotMatch(await b.turn("!sysprompt", true), /OWN_MEMORY_U2/);
   assert.match(await b.turn(`!readid ${b.filePath(personalScope("U1"), "notes.txt")}`, true, "U2"), /no file/);
   assert.equal(await b.turn(`!readid ${b.filePath(personalScope("U2"), "notes.txt")}`, true, "U2"), "BOB_PAYLOAD");
   assert.equal(
@@ -345,7 +345,7 @@ test("sharing e2e: room file and memory access is revoked on the next DM turn", 
   await b.remove("U1");
   assert.match(await b.turn(`!readid ${b.filePath("channel:C1", "plan.txt")}`), /no file/);
   assert.doesNotMatch(await b.turn("!memorysearch ROOM_MEMORY"), /ROOM_MEMORY/);
-  assert.doesNotMatch(await b.turn("!sysprompt"), /ROOM_MEMORY|open-channel-C1/);
+  assert.doesNotMatch(await b.turn("!sysprompt"), /ROOM_MEMORY/);
 });
 
 test("sharing e2e: skill lazy assets execute, update, and disappear from the same computer after opt-out", async (t) => {

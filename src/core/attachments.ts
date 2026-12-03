@@ -192,7 +192,7 @@ export function inboundManifest(
       : "";
     return `${m.author ?? sharer ?? "The user"} shared ${m.name} (Files ID ${m.artifactId})${note}.`;
   });
-  const recipe = `Send a shared file with {file_id: "<Files ID>"}, or download it onto a computer with ${fileContentRequest("<Files ID>")}.`;
+  const recipe = `Read a shared file with files action read and its ID, send it with {file_id: "<Files ID>"}, or download it onto a computer with ${fileContentRequest("<Files ID>")}.`;
   return [...lines, recipe].join("\n");
 }
 

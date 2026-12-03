@@ -106,7 +106,10 @@ test("inboundManifest gives each file one line with its sharer and how to fetch 
   const [first, second, recipe] = m.split("\n");
   assert.equal(first, "The user shared a.txt (Files ID f1).");
   assert.equal(second, "eve shared b.csv (Files ID f2).");
-  assert.match(recipe!, /^Send a shared file with \{file_id: "<Files ID>"\}, .*\/v1\/files\/<Files ID>\/content/);
+  assert.match(
+    recipe!,
+    /files action read and its ID, send it with \{file_id: "<Files ID>"\}, .*\/v1\/files\/<Files ID>\/content/,
+  );
   assert.match(inboundManifest([m0()], "ada"), /^ada shared a\.txt/);
   assert.equal(inboundManifest([]), "");
 });
