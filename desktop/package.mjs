@@ -3,9 +3,11 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
+import { readFileSync } from "node:fs";
 import { mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { loadPinnedKeys, signUpdate, verifyUpdate } from "./update-signature.mjs";
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const mac = process.platform === "darwin";
@@ -13,6 +15,16 @@ const release = process.argv.includes("--release");
 const identity = process.env.QM_MAC_SIGN_IDENTITY;
 if (release && (process.platform !== "darwin" || process.arch !== "arm64" || !identity)) {
   throw new Error("Mac releases require Apple Silicon macOS, QM_MAC_SIGN_IDENTITY and a signed-in Xcode account.");
+}
+const pinnedKeys = loadPinnedKeys();
+const updateSecret = release ? readUpdateSecret() : undefined;
+function readUpdateSecret() {
+  const file = process.env.QM_UPDATE_SIGNING_KEY;
+  if (!pinnedKeys.length) throw new Error("update-keys.json pins no keys; run npm run update-keys first.");
+  if (!file) throw new Error("Mac releases require QM_UPDATE_SIGNING_KEY, the path to the update signing secret.");
+  const secret = JSON.parse(readFileSync(file, "utf8"));
+  if (!pinnedKeys.some((key) => key.id === secret.id)) throw new Error(`update key ${secret.id} is not pinned`);
+  return secret;
 }
 if (mac)
   execFileSync("cargo", ["build", "--release", "--manifest-path", path.join(directory, "desk/Cargo.toml")], {
@@ -27,7 +39,7 @@ const apps = await packager({
   out: path.join(directory, "dist"),
   overwrite: true,
   asar: true,
-  ignore: /^\/(dist|test|desk(\/|$)|README\.md|package\.mjs)/,
+  ignore: /^\/(dist|test|desk(\/|$)|README\.md|package\.mjs|update-keys\.mjs)/,
   ...(mac ? { extraResource: [path.join(directory, "desk/target/release/desk")] } : {}),
   ...(mac && identity ? { osxSign: { identity } } : {}),
 });
@@ -105,6 +117,10 @@ if (release) {
   const bytes = await readFile(path.join(output, filename));
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   await writeFile(path.join(output, "SHA256SUMS.txt"), `${sha256}  ${filename}\n`);
+  const url = `https://github.com/yc-software/qm/releases/download/desktop-v${version}/${filename}`;
+  const entry = { version, url, sha256, size: bytes.length };
+  const qmSignature = signUpdate(entry, updateSecret);
+  verifyUpdate(entry, qmSignature, pinnedKeys);
   await writeFile(
     path.join(output, "RELEASES.json"),
     JSON.stringify(
@@ -117,9 +133,10 @@ if (release) {
               version,
               name: `QM ${version}`,
               pub_date: new Date().toISOString(),
-              url: `https://github.com/yc-software/qm/releases/download/desktop-v${version}/${filename}`,
+              url,
               sha256,
               size: bytes.length,
+              qmSignature,
             },
           },
         ],
