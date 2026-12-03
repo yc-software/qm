@@ -88,7 +88,15 @@ import {
   type ChatBrowseStatus,
 } from "./session-list";
 import { tip } from "./tooltip";
-import { chatWithPersonaId, personaEditable, personaGlyph, personaName, personaSeeds, viewPersona } from "./personas";
+import {
+  chatWithPersonaId,
+  personaById,
+  personaEditable,
+  personaGlyph,
+  personaName,
+  personaSeeds,
+  viewPersona,
+} from "./personas";
 import { errMessage, swallow, swallowAs } from "../../chassis/src/errors";
 import { UNLISTED_SESSION_SURFACES } from "../../chassis/src/session-surfaces.ts";
 import { copyText, menuSelect, relTime, renameField, sheenLabel, workingWave } from "./ui";
@@ -507,10 +515,9 @@ function recentItem(item: RecentItem, shownThreads: ReadonlySet<string>): Templa
   const childrenId = `recent-${item.scopeId.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
   const menuKey = projectMenuKey(item.scopeId);
   const menuOpen = sessionsState.openMenuId === menuKey;
-  const drop = botDropHandlers(
-    personaId ? { personaId } : { personaId: null, scopeId: item.scopeId },
-    moveSessionsToBot,
-  );
+  const drop = personaId
+    ? botDropHandlers(personaId, moveSessionsToBot)
+    : botDropHandlers(null, moveSessionsToBot, (s) => s.scopeId === item.scopeId && Boolean(personaById(s.personaId)));
   return html`
     <section
       class="recent-project ${item.sessions.some(isActiveRow) ? "active" : ""}"
@@ -1371,9 +1378,9 @@ async function promoteSession(id: string): Promise<void> {
 
 export async function moveSessionsToBot(sessions: readonly CoreSession[], personaId: string | null): Promise<void> {
   endSessionDrag();
-  const generation = sessionPatchGeneration;
-  const ids = new Set(sessions.map((s) => s.id));
-  sessionsState.list = sessionsState.list.map((s) => (ids.has(s.id) ? { ...s, personaId: personaId ?? undefined } : s));
+  const worn = personaId ?? undefined;
+  const before = new Map(sessions.map((s) => [s.id, s.personaId]));
+  sessionsState.list = sessionsState.list.map((s) => (before.has(s.id) ? { ...s, personaId: worn } : s));
   redrawSessionBots();
   const moves = sessions.map((s) =>
     queueSessionWrite(
@@ -1384,12 +1391,16 @@ export async function moveSessionsToBot(sessions: readonly CoreSession[], person
       },
     ),
   );
-  const failed = (await Promise.allSettled(moves)).find((result) => result.status === "rejected");
-  if (!failed) return;
-  if (sessionPatchGeneration === generation) await refreshSessions({ silent: true, patchEpoch: sessionPatchEpoch });
+  const results = await Promise.allSettled(moves);
+  const refused = results.find((result) => result.status === "rejected");
+  if (!refused) return;
+  const back = new Set(sessions.filter((_, i) => results[i]!.status === "rejected").map((s) => s.id));
+  sessionsState.list = sessionsState.list.map((s) =>
+    back.has(s.id) && s.personaId === worn ? { ...s, personaId: before.get(s.id) } : s,
+  );
   redrawSessionBots();
-  const what = personaId ? `Couldn't move to ${personaName(personaId)}` : "Couldn't take that out of its bot";
-  canvasToast(`${what}: ${errMessage(failed.reason)}`);
+  const what = personaId ? `Couldn't move to ${personaName(personaId)}` : "Couldn't move out of the bot";
+  canvasToast(`${what}: ${errMessage(refused.reason)}`);
 }
 
 function redrawSessionBots(): void {

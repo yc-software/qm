@@ -140,7 +140,7 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
         },
       })}
     </div>`;
-  const drop = botDropHandlers({ personaId: persona.id }, moveSessionsToBot);
+  const drop = botDropHandlers(persona.id, moveSessionsToBot);
   const draw = (): void => {
     const status = deps.statusOf(persona);
     render(

@@ -327,7 +327,7 @@ function noteTpl(note: NonNullable<BotStatus["note"]>): TemplateResult {
 }
 
 function botRow(persona: PersonaView, status: BotStatus): TemplateResult {
-  const drop = botDropHandlers({ personaId: persona.id }, moveSessionsToBot);
+  const drop = botDropHandlers(persona.id, moveSessionsToBot);
   return html`
     <article
       class="bot-row"

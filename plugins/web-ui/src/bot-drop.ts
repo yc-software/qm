@@ -3,21 +3,14 @@ import { repliesAsViewer } from "./session-list";
 
 const OVER_CLASS = "session-drop-over";
 
-interface BotDropTarget {
-  personaId: string | null;
-  scopeId?: string;
-}
-
 type MoveToBot = (sessions: readonly CoreSession[], personaId: string | null) => void;
 
 let dragged: readonly CoreSession[] = [];
 
-function movableInto(sessions: readonly CoreSession[], target: BotDropTarget): CoreSession[] {
-  return sessions.filter((s) => {
-    if (!s.id || s.parentSessionId || (!repliesAsViewer(s) && !s.canContinue)) return false;
-    if (target.personaId) return s.personaId !== target.personaId;
-    return Boolean(s.personaId) && s.scopeId === target.scopeId;
-  });
+function movable(arrives: (session: CoreSession) => boolean): CoreSession[] {
+  return dragged.filter(
+    (s) => Boolean(s.id) && !s.parentSessionId && (repliesAsViewer(s) || Boolean(s.canContinue)) && arrives(s),
+  );
 }
 
 export function beginBotDrag(sessions: readonly CoreSession[]): void {
@@ -29,9 +22,13 @@ export function endBotDrag(): void {
   for (const el of document.querySelectorAll(`.${OVER_CLASS}`)) el.classList.remove(OVER_CLASS);
 }
 
-export function botDropHandlers(target: BotDropTarget, move: MoveToBot) {
+export function botDropHandlers(
+  personaId: string | null,
+  move: MoveToBot,
+  arrives = (session: CoreSession): boolean => session.personaId !== personaId,
+) {
   const accept = (e: DragEvent): void => {
-    if (!movableInto(dragged, target).length) return;
+    if (!movable(arrives).length) return;
     e.preventDefault();
     if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
     (e.currentTarget as HTMLElement).classList.add(OVER_CLASS);
@@ -44,11 +41,11 @@ export function botDropHandlers(target: BotDropTarget, move: MoveToBot) {
       if (!el.contains(e.relatedTarget as Node | null)) el.classList.remove(OVER_CLASS);
     },
     drop: (e: DragEvent): void => {
-      const sessions = movableInto(dragged, target);
+      const sessions = movable(arrives);
       endBotDrag();
       if (!sessions.length) return;
       e.preventDefault();
-      move(sessions, target.personaId);
+      move(sessions, personaId);
     },
   };
 }

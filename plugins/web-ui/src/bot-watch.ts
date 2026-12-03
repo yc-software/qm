@@ -59,7 +59,7 @@ export function watchBots(
 }
 
 export function redrawBots(): void {
-  if (!presence) return;
+  if (!presence || appState.currentView !== "personas") return;
   presence.last = presence.key();
   presence.redraw();
 }
