@@ -323,6 +323,7 @@ function toolResultMessage(
     content: wire?.content ? resultContent(wire.content) : text(re.text ?? ""),
     isError: wire?.isError ?? re.isError === true,
     timestamp: re.createdAt,
+    ...(Array.isArray(re.body.guides) ? { details: { guides: re.body.guides } } : {}),
   };
 }
 

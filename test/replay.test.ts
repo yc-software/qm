@@ -771,3 +771,13 @@ test("a scheduled task's post replays as a tagged message, never merged into the
     ],
   );
 });
+
+test("a replayed tool result keeps the instruction files it attached", () => {
+  const guides = ["/repo/AGENTS.md sha256:0123456789ab"];
+  const msgs = reconstructMessagesFromHistory([
+    at({ kind: "UserMessage", text: "fix it" }, 1),
+    at({ kind: "ToolCall", callId: "c1", tool: "read", body: { path: "/repo/a.ts" } }, 2),
+    at({ kind: "ToolResult", callId: "c1", tool: "read", text: "1\tx", body: { guides } }, 3),
+  ]);
+  assert.deepEqual((msgs[2] as { details?: unknown }).details, { guides });
+});
