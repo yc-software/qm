@@ -585,7 +585,8 @@ async function searchSessions(ctx: ApiCtx): Promise<void> {
   const query = url.searchParams.get("q") ?? "";
   const rawLimit = Number(url.searchParams.get("limit") ?? "");
   const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : undefined;
-  return sendJson(res, 200, { hits: await app.searchSessions({ actorId: principalId }, query, limit) });
+  const titlesOnly = url.searchParams.get("titles") === "1";
+  return sendJson(res, 200, { hits: await app.searchSessions({ actorId: principalId }, query, limit, titlesOnly) });
 }
 
 async function listContexts(ctx: ApiCtx): Promise<void> {

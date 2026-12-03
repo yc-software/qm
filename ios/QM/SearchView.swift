@@ -92,7 +92,7 @@ final class NativeWorkspaceSearchModel {
 
   var groups: [ResourceSearchGroup] {
     ResourceSearchKind.allCases.compactMap { kind in
-      let matching = resources.filter { $0.kind == kind.rawValue }
+      let matching = Array(resources.filter { $0.kind == kind.rawValue }.prefix(3))
       return matching.isEmpty ? nil : ResourceSearchGroup(kind: kind, hits: matching)
     }
   }
@@ -184,11 +184,11 @@ struct SearchView: View {
         NativeCollectionLoading(
           label: "Searching your workspace", symbol: "text.magnifyingglass", rows: 3)
       }
-      if model.completed && (!model.groups.isEmpty || model.resourceNotice != nil) {
-        resourcesSection
-      }
       if model.completed && (!model.hits.isEmpty || model.chatError != nil) {
         messagesSection
+      }
+      if model.completed && (!model.groups.isEmpty || model.resourceNotice != nil) {
+        resourcesSection
       }
       if model.completed && model.groups.isEmpty && model.hits.isEmpty && model.chatError == nil
         && model.resourceNotice == nil

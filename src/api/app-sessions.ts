@@ -23,7 +23,7 @@ import { windowedTranscript, type SessionOrigin } from "../sessions/session-stor
 import { createTranscriptSource } from "../sessions/transcript-source.ts";
 import { cancelGoal, goalCancelledItem, openGoal, resumeGoal } from "../agent/goal.ts";
 import { goalView } from "../runs/turn-stream.ts";
-import { SEARCH_HIT_LIMIT, searchSnippet, searchTerms } from "../sessions/entry-search.ts";
+import { SEARCH_HIT_LIMIT, searchSnippet, searchTerms, TITLE_HIT_LIMIT } from "../sessions/entry-search.ts";
 import { supportsProcessSessions } from "../sandbox/sandbox.ts";
 import { ProcessSessionGoneError } from "../sandbox/exec-process-session.ts";
 import { cronIsActive, cronTiedTo } from "../cron/cron-store.ts";
@@ -850,12 +850,14 @@ export function createSessionMethods(
       return decorated ?? null;
     },
 
-    async searchSessions(viewer, query, limit = SEARCH_HIT_LIMIT): Promise<SessionSearchHit[]> {
+    async searchSessions(viewer, query, limit = SEARCH_HIT_LIMIT, titlesOnly = false): Promise<SessionSearchHit[]> {
       const principalId = viewer.actorId;
       const capped = Math.max(1, Math.min(Math.floor(limit), 100));
+      const titles = titleSearchHits(principalId, query, Math.min(capped, TITLE_HIT_LIMIT), viewer.botActor);
+      if (titlesOnly) return titles;
       const [hits, titleHits] = await Promise.all([
         deps.sessions.searchEntries(principalId, query, capped, viewer.botActor),
-        titleSearchHits(principalId, query, capped, viewer.botActor),
+        titles,
       ]);
       if (!hits.length) return titleHits;
       const allowed = await managedProjectMemberships(
@@ -882,8 +884,7 @@ export function createSessionMethods(
           },
         ];
       });
-      const entryHitSessions = new Set(entryHits.map((hit) => hit.sessionId));
-      return [...titleHits.filter((hit) => !entryHitSessions.has(hit.sessionId)), ...entryHits].slice(0, capped);
+      return [...titleHits, ...entryHits].slice(0, capped);
     },
 
     async sessionBackground(sessionId, viewer) {

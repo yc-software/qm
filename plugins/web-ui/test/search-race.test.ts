@@ -4,6 +4,7 @@ import { browserEnv } from "./browser-env.ts";
 
 type Pending = { signal: AbortSignal; resolve: (body: unknown) => void; reject: (error: Error) => void };
 let requests: Pending[] = [];
+let titleRequests: Pending[] = [];
 let resourceRequests: Pending[] = [];
 let opened: string[] = [];
 const sessions = ["old", "document", "first", "second", "chat", "chat1"].map((id) => ({
@@ -25,9 +26,11 @@ const env = await browserEnv({
   fetch: (input, init) => {
     const path = String(input);
     const chats = path.startsWith("/api/search?");
+    let queue = resourceRequests;
+    if (chats) queue = path.endsWith("&titles=1") ? titleRequests : requests;
     if (chats || path.startsWith("/api/resources/search?"))
       return new Promise<Response>((resolve, reject) =>
-        (chats ? requests : resourceRequests).push({
+        queue.push({
           signal: init!.signal!,
           resolve: (body) => resolve(Response.json(body)),
           reject,
@@ -60,6 +63,7 @@ let openChatSearch: () => void;
 
 beforeEach(async () => {
   requests = [];
+  titleRequests = [];
   resourceRequests = [];
   opened = [];
   document.body.innerHTML = '<div id="app"></div><main></main>';
@@ -175,10 +179,11 @@ test("Enter while searching does not start an unintended agent conversation", as
   assert.equal(asked(), false);
 });
 
-test("Enter opens resources before chats and offsets chat selection correctly", async () => {
+test("chats come before resources and offset resource selection correctly", async () => {
   type("zzq");
   await fire();
   resourceRequests[0]!.resolve({ hits: [resource("Skill")], failed: [] });
+  requests[0]!.resolve({ hits: [] });
   await settle();
   press("Enter");
   assert.deepEqual(opened, ["/skills/skill"]);
@@ -188,10 +193,8 @@ test("Enter opens resources before chats and offsets chat selection correctly", 
   resourceRequests[1]!.resolve({ hits: [resource("Skill")], failed: [] });
   requests[1]!.resolve({ hits: [hit("chat1")] });
   await settle();
-  press("ArrowDown");
   press("Enter");
   await settle();
-  assert.deepEqual(opened, ["/skills/skill", "chat1"]);
   openChatSearch();
   type("zzq");
   await fire();
@@ -199,10 +202,58 @@ test("Enter opens resources before chats and offsets chat selection correctly", 
   requests[2]!.resolve({ hits: [hit("chat1")] });
   await settle();
   press("ArrowDown");
+  press("Enter");
+  await settle();
+  assert.deepEqual(opened, ["/skills/skill", "chat1", "/skills/skill"]);
+  openChatSearch();
+  type("zzq");
+  await fire();
+  resourceRequests[3]!.resolve({ hits: [resource("Skill")], failed: [] });
+  requests[3]!.resolve({ hits: [hit("chat1")] });
+  await settle();
+  press("ArrowDown");
   press("ArrowDown");
   press("Enter");
   await settle();
   assert.equal(asked(), true);
+});
+
+test("title matches render before message search returns and stay first", async () => {
+  type("zzq");
+  await fire();
+  resourceRequests[0]!.resolve({ hits: [resource("Skill")], failed: [] });
+  titleRequests[0]!.resolve({ hits: [{ ...hit("first"), entryType: "title", snippet: "first title" }] });
+  await settle();
+  assert.deepEqual(chatRows(), ["first title"]);
+  assert.match(results(), /Searching…/);
+  const rows = [...document.querySelectorAll(".chat-search-row")].map((row) => row.textContent ?? "");
+  assert.ok(rows.findIndex((t) => t.includes("first title")) < rows.findIndex((t) => t.includes("Skill")));
+  requests[0]!.resolve({ hits: [{ ...hit("first"), entryType: "title", snippet: "first title" }, hit("second")] });
+  await settle();
+  assert.deepEqual(chatRows(), ["first title", "second text"]);
+  assert.doesNotMatch(results(), /Searching…/);
+  press("Enter");
+  await settle();
+  assert.deepEqual(opened, ["first"]);
+});
+
+test("a late title reply cannot replace finished message results", async () => {
+  type("zzq");
+  await fire();
+  requests[0]!.resolve({ hits: [hit("second")] });
+  await settle();
+  titleRequests[0]!.resolve({ hits: [{ ...hit("first"), entryType: "title", snippet: "first title" }] });
+  await settle();
+  assert.deepEqual(chatRows(), ["second text"]);
+});
+
+test("resources are capped per kind", async () => {
+  type("zzq");
+  await fire();
+  requests[0]!.resolve({ hits: [] });
+  resourceRequests[0]!.resolve({ hits: ["A", "B", "C", "D", "E"].map(resource), failed: [] });
+  await settle();
+  assert.deepEqual(resourceRows(), ["A", "B", "C"]);
 });
 
 test("chat results do not wait for resource results, and stale resource replies are ignored", async () => {
