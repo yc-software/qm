@@ -206,12 +206,12 @@
 .bot-row:focus-within {
   background: color-mix(in srgb, var(--foreground) 2.5%, var(--background));
 }
-.bot-row.session-drop-over {
-  background: color-mix(in srgb, var(--foreground) 8%, var(--background));
+.bot-row.session-drop-over,
+.bot-detail.session-drop-over .bot-feed {
+  background: color-mix(in srgb, hsl(var(--bot-hue, 220) calc(70% * var(--bot-sat, 1)) 55%) 14%, var(--background));
 }
 .bot-detail.session-drop-over .bot-feed {
   border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--foreground) 6%, transparent);
   transition: background-color 0.12s ease;
 }
 .bot-row[data-state="working"]::after {
