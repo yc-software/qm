@@ -10,7 +10,7 @@ import { scopeId, type TurnRequest } from "../../types.ts";
 import { uuidSchema } from "../../util/ids.ts";
 import { readRawBody, sendJson } from "../http.ts";
 import { calendarLookup, type CalendarLookup, type CalendarMatch, type MeetingAttendee } from "../meeting-calendar.ts";
-import { MEETING_CHECK_IN, meetingHeader, sharedWith } from "../meeting-header.ts";
+import { MEETING_CHECK_IN, meetingThread, sharedWith } from "../meeting-header.ts";
 import { type ApiCtx, type Route, tenantOf } from "./route.ts";
 import { isObj } from "./shared.ts";
 import { transcribeUpload, voiceKey } from "./voice.ts";
@@ -28,8 +28,6 @@ interface Opened {
   meeting: Meeting;
   own: boolean;
 }
-
-const meetingThread = (user: string, id: string): string => `web:${user}:meeting:${id}`;
 
 async function meetingsEnabled(ctx: ApiCtx): Promise<boolean> {
   const user = ctx.actor?.p;
@@ -96,15 +94,13 @@ async function calendarNow(ctx: ApiCtx, user: string, at: number): Promise<Calen
 async function lookUpCalendar(ctx: ApiCtx, user: string, at: number): Promise<CalendarMatch> {
   const { match } = await calendarNow(ctx, user, at);
   if (match.calendar !== "found") return match;
-  const known = await ctx.deps.directory.getMany(match.event.attendees.map((attendee) => attendee.email));
-  const attendees = await Promise.all(
-    match.event.attendees.map(async (attendee): Promise<MeetingAttendee> => {
-      const member = known.get(attendee.email) ?? (await ctx.app.directoryMember(attendee.email));
-      if (!member || member.isBot) return attendee;
-      const named = { ...attendee, name: attendee.name ?? member.displayName };
-      return attendee.self || samePerson(member.principalId, user) ? named : { ...named, member: member.principalId };
-    }),
-  );
+  const known = await ctx.app.directoryMembersFor(match.event.attendees.map((attendee) => attendee.email));
+  const attendees = match.event.attendees.map((attendee): MeetingAttendee => {
+    const member = known.get(attendee.email);
+    if (!member || member.isBot) return attendee;
+    const named = { ...attendee, name: attendee.name ?? member.displayName };
+    return attendee.self || samePerson(member.principalId, user) ? named : { ...named, member: member.principalId };
+  });
   return { calendar: "found", event: { ...match.event, attendees } };
 }
 
@@ -196,7 +192,6 @@ async function startMeeting(ctx: ApiCtx): Promise<void> {
     ),
     {
       displayText: ["Recording started", meeting.app, at].filter(Boolean).join(" · "),
-      conversationHeader: meetingHeader(meeting),
       timezone: meeting.timezone,
       midTurn: "queue",
       skipMemory: true,

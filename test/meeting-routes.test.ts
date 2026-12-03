@@ -54,13 +54,17 @@ const calendarItems = [
   },
 ];
 
+const members: Record<string, { principalId: string; displayName: string; isBot?: boolean }> = {
+  "dana@example.com": { principalId: "dana", displayName: "Dana K." },
+  "bot@example.com": { principalId: "bot", displayName: "Bot", isBot: true },
+  "alice@example.com": { principalId: "alice", displayName: "Alice" },
+};
+const directoryLookups: string[][] = [];
 const app = {
-  directoryMember: async (email: string) =>
-    ({
-      "dana@example.com": { principalId: "dana", displayName: "Dana K." },
-      "bot@example.com": { principalId: "bot", displayName: "Bot", isBot: true },
-      "alice@example.com": { principalId: "alice", displayName: "Alice" },
-    })[email] ?? null,
+  directoryMembersFor: async (emails: readonly string[]) => {
+    directoryLookups.push([...emails]);
+    return new Map(emails.filter((email) => members[email]).map((email) => [email, members[email]]));
+  },
   spawnSession: async (_user: string, opts: { threadRef?: string; title?: string }) => {
     assert.equal(opts.threadRef, thread);
     titles.push(opts.title);
@@ -95,7 +99,6 @@ const deps = {
     connectorAccessToken: async (host: string, owner: string, kind?: string) =>
       host === "www.googleapis.com" && owner === "alice" && kind === "personal" ? googleToken : null,
   },
-  directory: { getMany: async () => new Map() },
   sessions: {
     getMeeting: async (_tenant: unknown, meetingId: string) => meetings.get(meetingId) ?? null,
     openMeeting: async (_tenant: unknown, opened: NewMeeting) => {
@@ -181,6 +184,7 @@ test("a meeting opens with a brief, stores speech once as overheard lines, check
     [{ kind: "human" }, "Recording started · Zoom · 10:02 AM", thread, true],
   );
   assert.deepEqual([titles, participants], [["Weekly sync"], [["meeting-session", "dana"]]]);
+  assert.deepEqual(directoryLookups, [["alice@example.com", "dana@example.com", "bot@example.com", "pat@outside.com"]]);
   assert.match(turns[0]!.text, /"title":"Weekly sync","time":"10:00 AM to 10:30 AM"/);
   assert.match(turns[0]!.text, /Dana Kowalczyk <dana@example.com> accepted/);
   assert.match(
@@ -223,7 +227,7 @@ test("a meeting opens with a brief, stores speech once as overheard lines, check
     ["Meeting check-in.", true, true],
   );
   assert.match(turns[0]!.conversationHeader!, /periodically sends a turn that says only "Meeting check-in\."/);
-  assert.equal(turns[1]!.conversationHeader, undefined);
+  assert.equal(turns[1]!.conversationHeader, turns[0]!.conversationHeader);
   const stop = await post(`/api/meetings/${id}/stop`, { endedAt: Date.UTC(2026, 10, 23, 18, 47) });
   assert.equal(stop.status, 202);
   assert.deepEqual(

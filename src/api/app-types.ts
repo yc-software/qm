@@ -673,6 +673,7 @@ export interface App {
   resolveRecipient(query: string): Promise<RecipientResolution>;
   resolveChannel(query: string): Promise<ChannelResolution>;
   directoryMember(principalId: string): Promise<DirectoryMember | null>;
+  directoryMembersFor(principalIds: readonly string[]): Promise<Map<string, DirectoryMember>>;
   samePerson(a: string, b: string): Promise<boolean>;
   personMatcher(actorId: string): Promise<(id: string) => Promise<boolean>>;
   cronAdminUrl(cron: Cron): string | undefined;

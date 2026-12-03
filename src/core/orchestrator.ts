@@ -2130,6 +2130,14 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               }),
             );
         contextRecovered = history !== visibleHistory && history.some((item) => item.body.mode === "recent");
+        const conversationHeader = input.conversationHeader?.trim();
+        const freshHeader =
+          conversationHeader &&
+          !history.some(
+            (item) => typeof item.body.environment === "string" && item.body.environment.includes(conversationHeader),
+          )
+            ? conversationHeader
+            : "";
         const rewrites =
           (wakeTurn || humanInput) && isWeb && !spineDm
             ? await rewriteTargets(deps, tenant, actor.id, wakeTurn ? history : [])
@@ -2266,7 +2274,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             manifest,
             principalDelivered,
             unscreenedNote,
-            input.conversationHeader?.trim(),
+            freshHeader,
             ...turnEvents,
             promptSnapshot.frame === modeFrame ? "" : turnFrameNote(modeFrame),
             promptDelta,

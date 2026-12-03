@@ -543,6 +543,17 @@ test("the situational conversationHeader rides in the <environment> block, not a
   assert.doesNotMatch(userText, /<environment>/);
 });
 
+test("an unchanged conversation header is sent once while it stays in the model's history", async () => {
+  const { app } = freshApp();
+  const header = "This conversation records a meeting.";
+  const first = await app.turn(channel("first", { conversationHeader: header }));
+  const again = await app.turn(channel("second", { conversationHeader: header }));
+  const changed = await app.turn(channel("third", { conversationHeader: `${header} It has ended.` }));
+  assert.match(first.reply ?? "", /This conversation records a meeting\./);
+  assert.doesNotMatch((again.reply ?? "").slice((again.reply ?? "").lastIndexOf("second")), /records a meeting/);
+  assert.match((changed.reply ?? "").slice((changed.reply ?? "").lastIndexOf("third")), /It has ended\./);
+});
+
 test("Slack names people set reach the screen as data, never in the trusted conversation header", async () => {
   const parts: Array<{ source: string; content: string }> = [];
   const screener: SecurityScreener = {
