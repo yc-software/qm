@@ -226,6 +226,11 @@ async function stopMeeting(ctx: ApiCtx): Promise<void> {
   if (!endedAt) return sendJson(ctx.res, 400, { error: "bad_request", message: "endedAt is required." });
   const started = await ctx.deps.runs!.getByDedupKey(`${meeting.threadRef}:start`);
   if (!started) return sendJson(ctx.res, 404, { error: "not_found" });
+  if (isObj(ctx.body) && ctx.body.discard === true) {
+    const discarded = await ctx.deps.sessions!.getByThread(meeting.threadRef);
+    if (discarded) await ctx.app.updateSession(discarded.id, { actorId: ctx.actor!.p }, { archived: true });
+    return sendJson(ctx.res, 202, {});
+  }
   const timezone = started.request.timezone;
   const at = clock(endedAt, timezone);
   const session = await ctx.deps.sessions!.getByThread(meeting.threadRef);

@@ -449,9 +449,9 @@ async function start() {
     assertWorkspace(event);
     return startMeeting();
   });
-  ipcMain.handle("qm:meeting-stop", (event) => {
+  ipcMain.handle("qm:meeting-stop", (event, discard) => {
     assertWorkspace(event);
-    return stopRecording();
+    return stopRecording(discard === true);
   });
   ipcMain.handle("qm:meeting-state", (event) => {
     assertWorkspace(event);

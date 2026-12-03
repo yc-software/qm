@@ -1,7 +1,7 @@
 import { openSessionShare } from "./session-share";
 import { onCustomEmojiLoaded, openProjectIconPicker, projectIconTpl } from "./project-icon";
 import { html, nothing, render, type TemplateResult } from "lit";
-import { meetingOf, meetingsReady, meetingsSidebar, mountMeetingNote } from "./meeting-note";
+import { meetingOf, meetingsPageParts, meetingsReady, mountMeetingNote } from "./meeting-note";
 import { ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
 import {
@@ -375,7 +375,6 @@ export function renderList(): void {
   if (chatsPageShowing()) drawChatsPage();
   if (!appState.listEl) return;
   const visible = visibleSessions();
-  const meetings = visible.filter((s) => !s.archived && meetingOf(s));
   const active = visible.filter((s) => !s.archived && !meetingOf(s));
   const archived = visible.filter((s) => s.archived);
   const { pinned, rest } = splitPinned(active);
@@ -386,16 +385,7 @@ export function renderList(): void {
     session,
   }));
   armMidnightRefresh();
-  const meetingsHost = appState.topEl?.querySelector<HTMLElement>(".meetings-nav");
-  if (meetingsHost)
-    render(
-      meetingsSidebar(
-        meetings.map((session) => sessionRow(session)),
-        openMeetingSession,
-        renderList,
-      ),
-      meetingsHost,
-    );
+  if (meetingsPageShowing()) drawMeetingsPage();
   render(
     html`
       ${detachDropZone()}
@@ -789,6 +779,52 @@ async function commitProjectRename(item: Extract<RecentItem, { kind: "project" }
   if (!project || !next || next === project.name) return;
   await renameProject(project, next);
   renderList();
+}
+
+let meetingsPageHost: HTMLElement | null = null;
+let showMeetingsPage: () => void = () => {};
+
+export function setMeetingsPageOpener(open: () => void): void {
+  showMeetingsPage = open;
+}
+
+function meetingsPageShowing(): boolean {
+  return Boolean(meetingsPageHost && appState.mainEl && meetingsPageHost.parentElement === appState.mainEl);
+}
+
+export async function renderMeetingsPage(): Promise<void> {
+  if (appState.currentView !== "meetings") return;
+  await meetingsReady();
+  drawMeetingsPage();
+  await refreshSessions({ silent: true });
+}
+
+export function drawMeetingsPage(): void {
+  if (appState.currentView !== "meetings" || !appState.mainEl) return;
+  mainConversation().state.host = null;
+  if (!meetingsPageHost || meetingsPageHost.parentElement !== appState.mainEl) {
+    meetingsPageHost = document.createElement("div");
+    meetingsPageHost.className = "pane chats-page meetings-page";
+    appState.mainEl.replaceChildren(meetingsPageHost);
+  }
+  const parts = meetingsPageParts({ open: openMeetingSession, showPage: showMeetingsPage, redraw: drawMeetingsPage });
+  const rows = parts.enabled
+    ? visibleSessions()
+        .filter((s) => !s.archived && meetingOf(s))
+        .map((s) => chatPageRow(s))
+    : [];
+  render(
+    listPageTpl({
+      title: "Meetings",
+      ...(parts.controls ? { controls: parts.controls } : {}),
+      ...(parts.notices.length ? { filters: html`<div class="meetings-notices">${parts.notices}</div>` } : {}),
+      rows,
+      empty: parts.enabled
+        ? "No meetings yet. Record one from the QM desktop app."
+        : "Meetings aren't turned on for you.",
+    }),
+    meetingsPageHost,
+  );
 }
 
 export async function renderChatsPage(): Promise<void> {
@@ -2241,7 +2277,7 @@ async function showSession(
   await openSessionInto(pane ?? mainConversation(), s, transcriptPrefetch, approvalsPrefetch, true);
 }
 
-function openMeetingSession(id: string): void {
+export function openMeetingSession(id: string): void {
   void refreshSessions({ silent: true });
   void (async () => {
     const session = sessionsState.list.find((s) => s.id === id) ?? (await fetchSessionRow({ id }));
@@ -2272,7 +2308,12 @@ export async function openSessionInto(
   const meeting = s.meetingId && (await meetingsReady()) ? meetingOf(s) : null;
   if (meeting) {
     if (tracked) sessionsState.openingKey = null;
-    conv.mountMeeting(s, (host) => mountMeetingNote(host, sessionTitle(s), s.id, meeting));
+    conv.mountMeeting(s, (host) =>
+      mountMeetingNote(host, sessionTitle(s), s.id, meeting, () => {
+        void refreshSessions({ silent: true });
+        showMeetingsPage();
+      }),
+    );
     renderList();
     return true;
   }

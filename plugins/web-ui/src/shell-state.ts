@@ -40,6 +40,7 @@ const VIEWS = [
   "memory",
   "skills",
   "personas",
+  "meetings",
   "settings",
 ] as const;
 export type View = (typeof VIEWS)[number];

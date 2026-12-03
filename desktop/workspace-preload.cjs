@@ -10,7 +10,7 @@ contextBridge.exposeInMainWorld("qmDesktop", {
   },
   meetings: {
     start: () => ipcRenderer.invoke("qm:meeting-start"),
-    stop: () => ipcRenderer.invoke("qm:meeting-stop"),
+    stop: (discard) => ipcRenderer.invoke("qm:meeting-stop", discard === true),
     state: () => ipcRenderer.invoke("qm:meeting-state"),
     onState: (callback) => ipcRenderer.on("qm:meeting-state", (_event, state) => callback(state)),
   },

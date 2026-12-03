@@ -361,24 +361,27 @@ async function capture(current) {
   if (current.detected && !meetingNow) endMeetingSoon();
 }
 
-export function stopRecording() {
+export function stopRecording(discard = false) {
   const current = recording;
   if (!current) return Promise.resolve();
   if (current.stopping) return current.stopping;
   clearTimeout(meetingEnded);
-  current.stopping = finishRecording(current, Date.now());
+  current.stopping = finishRecording(current, Date.now(), discard);
   render();
   return current.stopping;
 }
 
-async function finishRecording(current, endedAt) {
+async function finishRecording(current, endedAt, discard = false) {
   await current.stopCapture?.();
   await Promise.all(Object.values(current.uploads));
   current.whisper?.stop();
   try {
     await current.created;
     await call(current, `/api/meetings/${current.id}/stop`, () =>
-      request(`/api/meetings/${current.id}/stop`, "POST", undefined, "application/json", { endedAt }),
+      request(`/api/meetings/${current.id}/stop`, "POST", undefined, "application/json", {
+        endedAt,
+        ...(discard && { discard: true }),
+      }),
     );
     await rm(unfinishedPath(), { force: true });
   } catch (error) {
@@ -395,7 +398,7 @@ async function finishRecording(current, endedAt) {
     `${plural(current.dropped.length)} could not be used: ${[...new Set(current.dropped)].join(" ")}`;
   if (current.failures.length)
     notify("Meeting recording failed", [...current.failures, dropped].filter(Boolean).join(" "), open);
-  else notify("Meeting recorded", ["QM is writing notes.", dropped].filter(Boolean).join(" "), open);
+  else if (!discard) notify("Meeting recorded", ["QM is writing notes.", dropped].filter(Boolean).join(" "), open);
 }
 
 export async function quitRecording() {

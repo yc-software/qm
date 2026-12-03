@@ -1,41 +1,70 @@
-.meetings-new {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin-left: auto;
-  padding: 2px 7px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--background);
-  color: var(--foreground);
-  font: inherit;
-  font-size: var(--font-12);
-  cursor: pointer;
+.meetings-nav {
+  position: relative;
 }
-.meetings-new:hover {
-  background: var(--secondary);
+.meetings-nav > .navrow {
+  padding-right: 36px;
 }
-.meetings-new.recording {
-  color: var(--destructive);
-}
-.meetings-row {
-  cursor: default;
-}
-.meetings-row:hover {
+.meeting-record {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
   background: transparent;
+  cursor: pointer;
+  transform: translateY(-50%);
 }
-.meetings-children {
-  padding-left: 18px;
+.meeting-record:hover:not(:disabled) {
+  background: var(--border);
 }
-.layout.sidebar-closed .meetings-new,
-.layout.sidebar-closed .meetings-children,
-.layout.sidebar-closed .meetings-hint {
+.meeting-record:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.meeting-record-dot {
+  box-sizing: border-box;
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid var(--muted-foreground);
+  border-radius: 50%;
+  transition:
+    background 0.12s,
+    border-color 0.12s;
+}
+.meeting-record:hover:not(:disabled) .meeting-record-dot {
+  border-color: var(--destructive);
+  background: color-mix(in srgb, var(--destructive) 35%, transparent);
+}
+.meeting-record.on .meeting-record-dot,
+.meeting-record-dot.on {
+  border-color: var(--destructive);
+  background: var(--destructive);
+  animation: meeting-pulse 1.2s infinite;
+}
+.layout.sidebar-closed .meeting-record:not(.on) {
   display: none;
 }
-.meetings-hint {
-  margin: 2px 8px 6px 20px;
-  color: var(--muted-foreground);
-  font-size: var(--font-12);
+.layout.sidebar-closed .meeting-record.on {
+  top: 6px;
+  right: 4px;
+  width: 12px;
+  height: 12px;
+  transform: none;
+}
+.meeting-record-btn {
+  gap: 8px;
+}
+.meeting-record-btn .meeting-record-dot {
+  border-color: currentColor;
+  background: currentColor;
+}
+.meeting-record-btn .meeting-record-dot.on {
+  border-color: var(--destructive);
 }
 .meeting-dot {
   width: 7px;

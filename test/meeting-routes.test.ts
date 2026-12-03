@@ -19,12 +19,17 @@ const runs = new Map<
   { id: string; status: string; createdAt: number; result: { reply?: string; status?: string }; request: TurnRequest }
 >();
 const pins: { id: string; text: string; addedBy: string }[] = [];
+const updates: [string, string, unknown][] = [];
 let pending = false;
 
 const app = {
   spawnSession: async (_user: string, opts: { meeting?: { threadRef: string; id: string }; title?: string }) => {
     assert.deepEqual(opts.meeting, { threadRef: thread, id });
     return { session: { id: "meeting-session", title: opts.title } };
+  },
+  updateSession: async (sessionId: string, actor: { actorId: string }, patch: unknown) => {
+    updates.push([sessionId, actor.actorId, patch]);
+    return { id: sessionId };
   },
   turn: async (req: TurnRequest) => {
     turns.push(req);
@@ -232,4 +237,12 @@ test("the meeting note carries the brief, lines heard, flags and the person's no
     ],
   );
   assert.deepEqual((await read(appended.length - 1)).transcript, []);
+});
+
+test("a discarded recording is archived and not written up", async () => {
+  const before = turns.length;
+  const stop = await post(`/api/meetings/${id}/stop`, { endedAt: Date.UTC(2026, 10, 23, 18, 49), discard: true });
+  assert.equal(stop.status, 202);
+  assert.equal(turns.length, before);
+  assert.deepEqual(updates, [["meeting-session", "alice", { archived: true }]]);
 });

@@ -1,19 +1,21 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
-import { AudioLines, Plus } from "lucide";
+import { AudioLines } from "lucide";
 import "./meeting-note.css";
 import { reportHandledError } from "./browser-errors";
 import { api, type CoreSession } from "./core-bridge";
+import { deepLinkPath, UI_BASE } from "./deep-link";
 import { QM_MAC_DOWNLOAD_URL } from "./desktop-computer";
 import { icon } from "./icons";
 import { markdown } from "./message-markdown";
+import { tip } from "./tooltip";
 
 type Recorder = { recording: false } | { recording: true; path?: string; startedAt: number; stopping: boolean };
 
 interface DesktopMeetings {
   start(): Promise<{ path: string }>;
-  stop(): Promise<void>;
+  stop(discard?: boolean): Promise<void>;
   state(): Promise<Recorder>;
   onState(cb: (state: Recorder) => void): void;
 }
@@ -39,13 +41,11 @@ interface Note {
 
 const POLL_MS = 3_000;
 const SAVE_MS = 800;
-const MEETINGS_SHOWN = 3;
 
 let enabled = false;
 let flag: Promise<boolean> | null = null;
 let recorder: Recorder = { recording: false };
 let starting = false;
-let browserHint = false;
 let startError: string | null = null;
 const listeners = new Set<() => void>();
 
@@ -85,63 +85,98 @@ export function meetingOf(session: CoreSession): string | null {
 
 const sessionOf = (path: string): string => path.split("/").pop() ?? "";
 
-export function meetingsSidebar(
-  rows: TemplateResult[],
-  open: (sessionId: string) => void,
-  redraw: () => void,
+const problem = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+interface MeetingsNav {
+  open: (sessionId: string) => void;
+  showPage: () => void;
+  redraw: () => void;
+}
+
+async function begin(nav: MeetingsNav): Promise<void> {
+  startError = null;
+  const desk = desktopMeetings();
+  if (!desk) return nav.showPage();
+  if (recorder.recording && recorder.path) return nav.open(sessionOf(recorder.path));
+  starting = true;
+  changed();
+  try {
+    nav.open(sessionOf((await desk.start()).path));
+  } catch (error) {
+    startError = problem(error).split("Error: ").pop() ?? null;
+    nav.showPage();
+  } finally {
+    starting = false;
+    changed();
+  }
+}
+
+function recordLabel(): string {
+  if (starting) return "Starting…";
+  return recorder.recording ? "Open the meeting being recorded" : "Record a meeting";
+}
+
+export function meetingsNavRow(
+  nav: MeetingsNav & { active: boolean; collapsed: boolean },
 ): TemplateResult | typeof nothing {
-  listeners.add(redraw);
+  listeners.add(nav.redraw);
   void meetingsReady();
   if (!enabled) return nothing;
-  const desk = desktopMeetings();
-  const current = recorder.recording ? recorder.path : undefined;
-  const begin = async () => {
-    startError = null;
-    if (!desk) {
-      browserHint = !browserHint;
-      return changed();
-    }
-    if (current) return open(sessionOf(current));
-    starting = true;
-    changed();
-    try {
-      open(sessionOf((await desk.start()).path));
-    } catch (error) {
-      startError = (error instanceof Error ? error.message : String(error)).split("Error: ").pop() ?? null;
-    } finally {
-      starting = false;
-      changed();
-    }
-  };
-  let label = "New meeting";
-  if (starting) label = "Starting…";
-  else if (recorder.recording) label = "Recording";
-  return html`<div class="meetings-group">
-    <div class="navrow meetings-row">
+  return html`<div class="meetings-nav">
+    <a
+      class="navrow ${nav.active ? "active" : ""}"
+      href=${deepLinkPath(UI_BASE, "meetings", null)}
+      data-view="meetings"
+      aria-label="Meetings"
+      ${tip(nav.collapsed ? "Meetings" : "")}
+    >
       ${icon(AudioLines, 17)}<span>Meetings</span>
-      <button
-        class="meetings-new ${recorder.recording ? "recording" : ""}"
-        type="button"
-        ?disabled=${starting}
-        @click=${() => void begin()}
-      >
-        ${recorder.recording ? html`<span class="meeting-dot"></span>` : icon(Plus, 12)}${label}
-      </button>
-    </div>
-    ${
-      browserHint
-        ? html`<p class="meetings-hint">
-            Meetings record in the QM desktop app on your Mac.
-            <a href=${QM_MAC_DOWNLOAD_URL} target="_blank" rel="noreferrer noopener">Get the Mac app</a>
-          </p>`
-        : nothing
-    }
-    ${startError ? html`<p class="meetings-hint" role="alert">${startError}</p>` : nothing}
-    ${rows.length ? html`<div class="meetings-children">${rows.slice(0, MEETINGS_SHOWN)}</div>` : nothing}
+    </a>
+    <button
+      class="meeting-record ${recorder.recording ? "on" : ""}"
+      type="button"
+      aria-label=${recordLabel()}
+      ?disabled=${starting}
+      ${tip(recordLabel())}
+      @click=${() => void begin(nav)}
+    >
+      <span class="meeting-record-dot"></span>
+    </button>
   </div>`;
 }
 
-const problem = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+export function meetingsPageParts(nav: MeetingsNav): {
+  enabled: boolean;
+  controls?: TemplateResult;
+  notices: TemplateResult[];
+} {
+  listeners.add(nav.redraw);
+  const desk = desktopMeetings();
+  const notices: TemplateResult[] = [];
+  if (enabled && !desk)
+    notices.push(
+      html`<div class="action-notice">
+        Meetings record in the QM desktop app on your Mac.
+        <a href=${QM_MAC_DOWNLOAD_URL} target="_blank" rel="noreferrer noopener">Get the Mac app</a>
+      </div>`,
+    );
+  if (startError) notices.push(html`<div class="action-notice" role="alert">${startError}</div>`);
+  let label = "Record";
+  if (starting) label = "Starting…";
+  else if (recorder.recording) label = "Recording";
+  const controls =
+    enabled && desk
+      ? html`<button
+          class="btn primary list-page-action meeting-record-btn"
+          type="button"
+          ?disabled=${starting}
+          @click=${() => void begin(nav)}
+        >
+          <span class="meeting-record-dot ${recorder.recording ? "on" : ""}"></span><span>${label}</span>
+        </button>`
+      : undefined;
+  return { enabled, ...(controls ? { controls } : {}), notices };
+}
 
 function clock(ms: number): string {
   return new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -188,7 +223,13 @@ function status(n: Note): TemplateResult {
   return html`<span>Ended · ${duration(n.endedAt - n.startedAt)}${app}</span>`;
 }
 
-export function mountMeetingNote(host: HTMLElement, title: string, sessionId: string, id: string): void {
+export function mountMeetingNote(
+  host: HTMLElement,
+  title: string,
+  sessionId: string,
+  id: string,
+  onDiscard: () => void,
+): void {
   let note: Note | null = null;
   let failed: string | null = null;
   let notes: string | null = null;
@@ -234,13 +275,21 @@ export function mountMeetingNote(host: HTMLElement, title: string, sessionId: st
           ${
             ours()
               ? html`<button
-                  class="btn meeting-stop"
-                  type="button"
-                  ?disabled=${stopping}
-                  @click=${() => void desktopMeetings()?.stop().then(load)}
-                >
-                  ${stopping ? "Stopping…" : "Stop recording"}
-                </button>`
+                    class="btn meeting-stop"
+                    type="button"
+                    ?disabled=${stopping}
+                    @click=${() => void desktopMeetings()?.stop().then(load)}
+                  >
+                    ${stopping ? "Stopping…" : "Stop recording"}
+                  </button>
+                  <button
+                    class="btn meeting-discard"
+                    type="button"
+                    ?disabled=${stopping}
+                    @click=${() => void desktopMeetings()?.stop(true).then(onDiscard)}
+                  >
+                    Discard
+                  </button>`
               : nothing
           }
         </div>
