@@ -17,8 +17,6 @@ interface BotRoute {
   reset(): void;
 }
 
-const botLabel = (name: string): string => (name.trim().toLowerCase().endsWith("bot") ? name : `${name} Bot`);
-
 const keepFocus = (e: Event): void => e.preventDefault();
 
 export function createBotRoute(redraw: () => void): BotRoute {
@@ -98,7 +96,7 @@ export function createBotRoute(redraw: () => void): BotRoute {
       return html`<button
         class="route-bot"
         type="button"
-        aria-label=${`Start a plain session instead of sending to ${botLabel(bot.name)}`}
+        aria-label=${`Start a plain session instead of sending to ${bot.name}`}
         @mousedown=${keepFocus}
         @click=${decline}
       >
@@ -111,7 +109,7 @@ export function createBotRoute(redraw: () => void): BotRoute {
       const bot = target();
       if (bot)
         return html`<div class="route-note">
-          Sending direct to your ${botLabel(bot.name)}. Click X to start a plain session instead.
+          Sending direct to your ${bot.name}. Click X to start a plain session instead.
         </div>`;
       if (declined === null) return nothing;
       return html`<div class="route-note">
