@@ -191,6 +191,7 @@ import {
 import { icon } from "./icons";
 import { animateDetailsToggle } from "./details-motion";
 import { htmlPreviewCard } from "./html-preview";
+import { filePreviewKind } from "./file-open";
 import { audioPlayer, dataUrl, mediaFeed, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
 import { checkedReplyStep, createLiveStepLine, currentStep, preStepWork } from "./live-step";
 import { appState, renderSidebarTop, syncUrlFromState } from "./shell";
@@ -3746,11 +3747,6 @@ export function createChatSurface(
     return chipBadge(Paperclip, name, size, href, false, mimetype);
   }
 
-  function inlineHtmlName(name?: string, mimeType?: string): boolean {
-    if (mimeType?.split(";", 1)[0]?.trim().toLowerCase() === "text/html") return true;
-    return /\.html?$/i.test(name ?? "");
-  }
-
   function imageChip(name: string, size?: number, href?: string): TemplateResult {
     return chipBadge(FileImage, name, size, href, true);
   }
@@ -3886,7 +3882,7 @@ export function createChatSurface(
     }
     if (a.mimeType?.startsWith("image/"))
       return chipBadge(FileImage, a.fileName, a.size, artifactHref ?? localContentUrl(a), true);
-    if (inlineHtmlName(a.fileName, a.mimeType)) {
+    if (filePreviewKind(a.fileName, a.mimeType) === "html") {
       let src = artifactHref;
       if (!src && a.content) {
         src = dataUrl(a.content, "text/html");
@@ -3913,7 +3909,8 @@ export function createChatSurface(
     if (!file.artifactId) return fileChip(file.name, file.sizeBytes);
     const href = fileContentUrl(file.artifactId, file.name);
     if (file.mimetype?.startsWith("image/")) return imageChip(file.name, file.sizeBytes, href);
-    if (inlineHtmlName(file.name, file.mimetype)) return htmlPreviewCard(file.name, href, file.sizeBytes, href);
+    if (filePreviewKind(file.name, file.mimetype) === "html")
+      return htmlPreviewCard(file.name, href, file.sizeBytes, href);
     return fileChip(file.name, file.sizeBytes, href, file.mimetype);
   }
 

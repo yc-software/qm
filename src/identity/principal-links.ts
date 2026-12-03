@@ -3,8 +3,9 @@ import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { createTtlRefresh } from "../util/async.ts";
 import { foldPrincipalId, type PrincipalLinkResolver } from "../directory/person.ts";
 import { isSystemActor } from "../types.ts";
-import { reportFailureAs } from "../util/errors.ts";
+import { asError, reportFailure, reportFailureAs } from "../util/errors.ts";
 import type { UserLink, UserLinkStore } from "./user-store.ts";
+import DataLoader from "dataloader";
 
 interface PrincipalLinkInput {
   principalId: unknown;
@@ -45,6 +46,29 @@ export function createPrincipalLinkService(store: UserLinkStore, lock: AdvisoryL
     userOf: new Map<string, string>(),
     primaryOf: new Map<string, string>(),
     claimed: new Set<string>(),
+    ensure: new DataLoader<string, string | undefined>(
+      async (keys) => {
+        try {
+          const users = await store.ensure(keys);
+          return keys.map((key) => users.get(key));
+        } catch (error) {
+          if (keys.length === 1) throw error;
+          reportFailure(
+            `principal links: could not record ${keys.length} users together, so each is recorded alone`,
+            error,
+          );
+          return Promise.all(
+            keys.map((key) =>
+              store.ensure([key]).then(
+                (users) => users.get(key),
+                (failure: unknown) => asError(failure),
+              ),
+            ),
+          );
+        }
+      },
+      { cache: false },
+    ),
     refresh: createTtlRefresh(REFRESH_TTL_MS, async () => index(await store.links())),
   }));
 
@@ -79,13 +103,13 @@ export function createPrincipalLinkService(store: UserLinkStore, lock: AdvisoryL
       return userOf.get(key) ?? (primaryOf.has(key) ? key : undefined);
     },
     claim(key, userId) {
-      const { userOf, primaryOf, claimed } = links();
+      const { userOf, primaryOf, claimed, ensure } = links();
       if (isSystemActor(key) || claimed.has(key)) return;
       claimed.add(key);
       userOf.set(key, userId);
       primaryOf.set(userId, key);
-      void store
-        .ensure(key)
+      void ensure
+        .load(key)
         .catch(reportFailureAs(`principal links: could not record the user for ${key}`, undefined))
         .finally(() => claimed.delete(key));
     },

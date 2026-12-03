@@ -21,6 +21,7 @@ import {
 import { ambientTenant, type Tenant } from "../tenants/context.ts";
 import { resolveBranding } from "../resolution/branding.ts";
 import { MAX_BRIEF_CHARS, suggestPersona, type PersonaSuggestion, type SuggestModel } from "./persona-suggest.ts";
+import { routePersona } from "./persona-route.ts";
 
 const personaScope = (id: string): ScopeId => scopeId("persona", id);
 
@@ -55,6 +56,7 @@ export interface PersonaService {
   detail(principalId: string, id: string): Promise<PersonaResult<PersonaDetail>>;
   create(principalId: string, input: unknown): Promise<PersonaResult<PersonaView>>;
   suggest(principalId: string, brief: unknown): Promise<PersonaResult<PersonaSuggestion>>;
+  route(tenant: Tenant, principalId: string, draft: unknown): Promise<PersonaResult<{ personaId: string | null }>>;
   fillMissingIcons(tenant: Tenant): Promise<number>;
   update(principalId: string, id: string, input: unknown): Promise<PersonaResult<PersonaView>>;
   remove(principalId: string, id: string, onRevoked: (grantId: string) => void): Promise<PersonaResult<true>>;
@@ -133,6 +135,7 @@ export function createPersonaService(deps: {
   keychain?: Pick<Keychain, "grantsForScope" | "createGrant" | "revokeGrant">;
   config?: Pick<ScopedConfigStore, "getRuntimeSelectionDurable" | "getBrandingDurable">;
   suggestModel?: SuggestModel;
+  routeModel?: SuggestModel;
 }): PersonaService {
   const { store } = deps;
   const enabledFor = (principalId: string) => deps.flags.enabled("personas", scopeId("personal", principalId));
@@ -257,6 +260,12 @@ export function createPersonaService(deps: {
           botNames: bots.map((bot) => bot.name),
         }),
       };
+    },
+    async route(tenant, principalId, draft) {
+      if (!(await enabledFor(principalId))) return { status: "disabled" };
+      if (typeof draft !== "string" || !draft.trim()) return { status: "invalid", message: "draft required" };
+      const bots = await store.summariesFor(tenant, await granteeScopes(principalId, undefined, tenant));
+      return { status: "ok", value: { personaId: await routePersona(deps.routeModel, draft, bots) } };
     },
     async fillMissingIcons(tenant) {
       let filled = 0;
@@ -420,10 +429,10 @@ export async function routedPersonaTurn(
   personas: Pick<PersonaService, "forTurn">,
   routed: { persona?: string; ruleId: string } | undefined,
   personaId: string | undefined,
+  current: PersonaForTurn | string | null,
   actorId: string,
   contextScope: ScopeId,
 ): Promise<{ turn: PersonaForTurn | string | null; note?: string }> {
-  const current = await personas.forTurn(personaId, actorId, contextScope);
   const currentId = current && typeof current === "object" ? current.persona.id : personaId;
   if (!routed?.persona || routed.persona === currentId) return { turn: current };
   if (current && typeof current === "object" && (current.pinned || actsAsScope(actorId, current.scope)))

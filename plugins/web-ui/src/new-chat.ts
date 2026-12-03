@@ -31,7 +31,7 @@ export async function sendInStartedChat(
   const conversation = await openStartedChat(session, draft);
   const agent = conversation?.state.agent;
   if (!conversation || !agent) return;
-  if (attachments.length) conversation.composer.state.attachments = attachments;
+  if (attachments.length) conversation.composer.restageAttachments(attachments, "");
   await conversation.composer.refreshRuntimeSelection(conversation.state.scopeId, agent);
   if (conversation.state.threadRef === session.threadRef) void conversation.composer.submit();
 }
