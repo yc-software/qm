@@ -4,6 +4,7 @@ import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { startWhisper, watchMicrophone } from "./desk.mjs";
+import { callPrompt, scheduledPrompt } from "./meeting-prompt.mjs";
 import { pillLevel, registerPill, showPill } from "./pill.mjs";
 import { registerRecorder, startCapture } from "./recorder.mjs";
 import { downloadModel } from "./transcription.mjs";
@@ -32,6 +33,8 @@ const callApps = new Set(["Zoom", "Microsoft Teams", "FaceTime", "Webex"]);
 const trackNames = { me: "Microphone", others: "Computer audio" };
 const meetingEndGrace = 20_000;
 const calendarWait = 2_000;
+const heartbeatEvery = 30_000;
+const calendarEvery = 60_000;
 const transient = new Set([408, 429, 500, 503, 504]);
 const unusableSegment = new Set([
   "bad_request",
@@ -61,6 +64,11 @@ let meetingNow;
 let meetingEnded;
 let recording;
 let notes;
+let prompt;
+let promptHidden;
+let promptPending;
+let calendarPoll;
+const prompted = new Set();
 const notices = new Set();
 
 const settingsPath = () => path.join(app.getPath("userData"), "meetings.json");
@@ -117,14 +125,18 @@ function render() {
       });
   }
   publish?.(meetingState());
-  showPill(
-    recording && {
+  if (recording)
+    showPill({
       startedAt: recording.startedAt,
       stopping: Boolean(recording.stopping),
       line: recording.line,
       problem: problems(recording)[0],
-    },
-  );
+    });
+  else if (prompt)
+    showPill({
+      prompt: { title: prompt.title, ...(prompt.detail ? { detail: prompt.detail } : { start: prompt.start }) },
+    });
+  else showPill(undefined);
 }
 
 function prepareModel() {
@@ -225,8 +237,25 @@ function meeting(current) {
     notes = current.path;
     render();
     await saveUnfinished(current);
+    if (!current.stopping) current.beat = setInterval(() => void heartbeat(current), heartbeatEvery);
   });
   return current.created;
+}
+
+async function heartbeat(current) {
+  if (current.stopping) return;
+  try {
+    const response = await request(`/api/meetings/${current.id}/alive`, "POST", undefined, "application/json", {});
+    if (response.status === 409) {
+      console.error("QM meeting was ended elsewhere", await response.text());
+      return void stopRecording();
+    }
+    if (!response.ok) return console.error("QM meeting heartbeat failed", response.status);
+    current.lastAt = Date.now();
+    await saveUnfinished(current);
+  } catch (error) {
+    console.error("QM meeting heartbeat failed", error);
+  }
 }
 
 async function saveUnfinished(current) {
@@ -330,6 +359,7 @@ function trackProblem(current, speaker, problem) {
 
 function startRecording(detected) {
   if (recording || !enabled) return undefined;
+  dismissPrompt();
   const current = {
     id: randomUUID(),
     startedAt: Date.now(),
@@ -373,6 +403,7 @@ export function stopRecording(discard = false) {
 }
 
 async function finishRecording(current, endedAt, discard = false) {
+  clearInterval(current.beat);
   await current.stopCapture?.();
   await Promise.all(Object.values(current.uploads));
   current.whisper?.stop();
@@ -418,12 +449,61 @@ function endMeetingSoon() {
   }, meetingEndGrace);
 }
 
+async function calendar() {
+  const response = await request("/api/meeting-calendar", "GET");
+  return response.ok ? response.json() : undefined;
+}
+
 async function calendarEvent() {
-  const answer = request("/api/meeting-calendar", "GET").then(async (response) =>
-    response.ok ? ((await response.json()).title ?? undefined) : undefined,
+  const answer = calendar().then((found) =>
+    found?.title ? { title: found.title, id: found.id ?? undefined } : undefined,
   );
   const late = new Promise((resolve) => setTimeout(resolve, calendarWait));
   return Promise.race([answer, late]).catch(() => undefined);
+}
+
+function offer(next) {
+  if (recording || !enabled) return;
+  clearTimeout(promptHidden);
+  prompt = next;
+  promptHidden = setTimeout(dismissPrompt, Math.max(0, next.hideAt - Date.now()));
+  render();
+}
+
+function dismissPrompt() {
+  if (!prompt) return;
+  clearTimeout(promptHidden);
+  prompt = undefined;
+  render();
+}
+
+function takeNotes() {
+  const chosen = prompt;
+  if (!chosen) return;
+  const current = startRecording(chosen.app);
+  void current?.created.then(
+    () => openNotes(current.path),
+    () => {},
+  );
+}
+
+async function checkCalendar() {
+  if (!enabled || recording) return;
+  let found;
+  try {
+    found = await calendar();
+  } catch (error) {
+    return console.error("QM could not check the calendar", error);
+  }
+  const plan = scheduledPrompt(found?.next, Date.now(), prompted);
+  if (!plan) return;
+  const { id, title, start } = found.next;
+  clearTimeout(promptPending);
+  promptPending = setTimeout(() => {
+    if (recording || prompted.has(id)) return;
+    prompted.add(id);
+    offer({ key: id, title, start, hideAt: plan.hideAt });
+  }, plan.delay);
 }
 
 function microphoneChanged(apps) {
@@ -431,39 +511,21 @@ function microphoneChanged(apps) {
   const began = name && name !== meetingNow;
   if (name) clearTimeout(meetingEnded);
   else if (meetingNow && recording?.detected) endMeetingSoon();
+  else if (meetingNow && prompt?.app === meetingNow) dismissPrompt();
   meetingNow = name;
-  if (began && !recording) {
-    if (automatic && callApps.has(name)) {
-      const current = startRecording(name);
-      void calendarEvent().then((event) =>
-        notify(
-          `Taking notes on ${event ?? `your ${name} meeting`}`,
-          "Stop it from the recording pill at the bottom of your screen.",
-          {
-            label: "Open Notes",
-            run: () =>
-              void current?.created.then(
-                () => openNotes(current.path),
-                () => {},
-              ),
-          },
-        ),
-      );
-    } else
-      void calendarEvent().then((event) => {
-        if (meetingNow !== name || recording) return;
-        notify(event ?? `${name} meeting detected`, event ? `On ${name}` : `${name} is using the microphone.`, {
-          label: "Take Notes",
-          run: () => {
-            const current = startRecording(name);
-            void current?.created.then(
-              () => openNotes(current.path),
-              () => {},
-            );
-          },
-        });
-      });
-  }
+  if (!began || recording) return;
+  if (automatic && callApps.has(name)) return void startRecording(name);
+  void calendarEvent().then((event) => {
+    if (meetingNow !== name || recording) return;
+    if (prompt && event?.id === prompt.key) {
+      prompt = { ...prompt, app: name };
+      return;
+    }
+    const next = callPrompt(name, event, Date.now(), prompted);
+    if (!next) return;
+    prompted.add(next.key);
+    offer(next);
+  });
 }
 
 export function meetingMenu() {
@@ -532,7 +594,12 @@ export async function startMeeting() {
 export function configureMeetings(options) {
   ({ request, openNotes, publish } = options);
   registerRecorder();
-  registerPill({ open: () => recording?.path && openNotes(recording.path), stop: () => void stopRecording() });
+  registerPill({
+    open: () => recording?.path && openNotes(recording.path),
+    stop: () => void stopRecording(),
+    take: takeNotes,
+    dismiss: dismissPrompt,
+  });
 }
 
 export async function refreshMeetings() {
@@ -554,6 +621,8 @@ export async function refreshMeetings() {
   if (enabled) {
     ({ automatic, local } = await readSettings());
     if (local) void prepareModel();
+    calendarPoll = setInterval(() => void checkCalendar(), calendarEvery);
+    void checkCalendar();
     stopWatching = watchMicrophone(microphoneChanged, (problem) => {
       console.error("QM meeting detection problem", problem);
       if (!detectionProblem) notify("Meeting detection unavailable", problem);
@@ -561,7 +630,10 @@ export async function refreshMeetings() {
     });
   } else {
     stopWatching?.();
-    stopWatching = detectionProblem = meetingNow = notes = undefined;
+    clearInterval(calendarPoll);
+    clearTimeout(promptPending);
+    dismissPrompt();
+    stopWatching = detectionProblem = meetingNow = notes = calendarPoll = undefined;
   }
   render();
 }

@@ -8,7 +8,7 @@ import { isTerminal, type Run } from "../../runs/run-store.ts";
 import { scopeId, type TurnRequest } from "../../types.ts";
 import { uuidSchema } from "../../util/ids.ts";
 import { readRawBody, sendJson } from "../http.ts";
-import { calendarEventAt, type CalendarMatch, type MeetingAttendee } from "../meeting-calendar.ts";
+import { calendarLookup, type CalendarLookup, type CalendarMatch, type MeetingAttendee } from "../meeting-calendar.ts";
 import type { ApiCtx, Route } from "./route.ts";
 import { isObj } from "./shared.ts";
 import { transcribeUpload, voiceKey } from "./voice.ts";
@@ -19,6 +19,8 @@ const WHISPER_PROMPT_CHARS = 1_000;
 const PROMPT_LINES = 12;
 const TEXT_BYTES = 64_000;
 const START_WAIT_MS = 10_000;
+const LIVE_MS = 90_000;
+const ABANDONED_MS = 10 * 60_000;
 
 const CHECK_IN =
   "Meeting check-in. Reply only with something worth a glance mid-meeting: a claim you checked that is wrong or materially off (what was said, what is true, the source), or context the person would want right now. One or two lines, no summaries. Otherwise end with finish_silently.";
@@ -27,6 +29,7 @@ const SHARED_MEETING =
   "Everyone on this meeting's calendar invite who is in this organization can read this meeting's note, including your brief, check-ins and write-up. Draw only on the calendar event, what is said in the meeting and public sources, never on the recording person's private email, Slack, files or memory.";
 
 const CALENDAR_PIN = "meeting-calendar";
+const ALIVE_PIN = "meeting-alive";
 
 interface Meeting {
   user: string;
@@ -88,6 +91,7 @@ async function meetingPins(ctx: ApiCtx, sessionId: string) {
   return {
     notes: pins.find((pin) => pin.addedBy === notesAuthor(ctx.actor!.p)),
     calendar: calendar ? (JSON.parse(calendar) as CalendarMatch) : undefined,
+    alive: pins.filter((pin) => pin.addedBy === ALIVE_PIN),
   };
 }
 
@@ -109,18 +113,18 @@ async function meetingTurn(ctx: ApiCtx, meeting: Meeting, text: string): Promise
   return { ...turn, conversationHeader: [turn.conversationHeader, SHARED_MEETING].filter(Boolean).join("\n\n") };
 }
 
-async function calendarNow(ctx: ApiCtx, user: string, at: number): Promise<CalendarMatch> {
+async function calendarNow(ctx: ApiCtx, user: string, at: number): Promise<CalendarLookup> {
   try {
     const token = ctx.deps.keychain ? await tokenFor(ctx.deps.keychain, "www.googleapis.com", user) : null;
-    return await calendarEventAt(token, at);
+    return await calendarLookup(token, at);
   } catch (error) {
     reportBackendError(error, "meeting_calendar_lookup_failed", { user });
-    return { calendar: "none" };
+    return { match: { calendar: "none" }, next: null };
   }
 }
 
 async function lookUpCalendar(ctx: ApiCtx, user: string, at: number): Promise<CalendarMatch> {
-  const match = await calendarNow(ctx, user, at);
+  const { match } = await calendarNow(ctx, user, at);
   if (match.calendar !== "found") return match;
   const attendees = await Promise.all(
     match.event.attendees.map(async (attendee): Promise<MeetingAttendee> => {
@@ -284,6 +288,7 @@ async function afterSpeech(ctx: ApiCtx, meeting: Meeting, sessionId: string, sta
       state: "idle",
       at: Date.now(),
     });
+  if (!stopped) await markAlive(ctx, sessionId);
   const slot = Math.floor((Date.now() - started.createdAt) / CHECK_IN_MS);
   if (stopped || slot < 1 || inFlight.some((run) => run.status === "pending")) return;
   const { deliveryTarget: _web, clientSurface: _client, ...checkIn } = await meetingTurn(ctx, meeting, CHECK_IN);
@@ -313,11 +318,21 @@ async function stopMeeting(ctx: ApiCtx): Promise<void> {
     if (discarded) await ctx.app.updateSession(discarded.id, { actorId: ctx.actor!.p }, { archived: true });
     return sendJson(ctx.res, 202, {});
   }
+  const refused = await endMeeting(ctx, meeting, started, endedAt);
+  if (refused) return sendJson(ctx.res, 403, { error: "refused", message: refused });
+  return sendJson(ctx.res, 202, {});
+}
+
+async function endMeeting(ctx: ApiCtx, meeting: Meeting, started: Run, endedAt: number): Promise<string | null> {
   const timezone = started.request.timezone;
   const at = clock(endedAt, timezone);
-  const session = await ctx.deps.sessions!.getByThread(meeting.threadRef);
+  const [session, stopped] = await Promise.all([
+    ctx.deps.sessions!.getByThread(meeting.threadRef),
+    ctx.deps.runs!.getByDedupKey(`${meeting.threadRef}:stop`),
+  ]);
+  if (session && !stopped) await markAlive(ctx, session.id, endedAt);
   const notes = session ? (await meetingPins(ctx, session.id)).notes?.text : undefined;
-  const refused = await wake(
+  return wake(
     ctx,
     meeting,
     `The recording stopped at ${at}. Write the meeting up: a short summary, decisions, action items with owners, and a "Checked" list of the claims you verified or could not verify, with sources. Attach a corrected transcript as a Markdown file: fix misheard names and terms from context, and attribute speakers where the evidence supports it.${notes ? `\n\nThe person's own notes from the meeting; build the write-up around them:\n${notes}` : ""}`,
@@ -329,8 +344,43 @@ async function stopMeeting(ctx: ApiCtx): Promise<void> {
       idempotencyKey: `${meeting.threadRef}:stop`,
     },
   );
-  if (refused) return sendJson(ctx.res, 403, { error: "refused", message: refused });
-  return sendJson(ctx.res, 202, {});
+}
+
+export function recorderState(
+  startedAt: number,
+  endedAt: number | null,
+  seenAt: number | undefined,
+  now: number,
+): { live: boolean; lastSeenAt: number; abandoned: boolean } {
+  const lastSeenAt = Math.max(startedAt, seenAt ?? 0);
+  return {
+    live: endedAt === null && now - lastSeenAt < LIVE_MS,
+    lastSeenAt,
+    abandoned: endedAt === null && now - lastSeenAt >= ABANDONED_MS,
+  };
+}
+
+const seenAt = (alive: { text?: string }[]) => Math.max(0, ...alive.map((pin) => Number(pin.text) || 0));
+
+async function markAlive(ctx: ApiCtx, sessionId: string, at = Date.now()): Promise<void> {
+  const sessions = ctx.deps.sessions!;
+  const { alive } = await meetingPins(ctx, sessionId);
+  await sessions.addPin(sessionId, { text: String(at), addedBy: ALIVE_PIN });
+  await Promise.all(alive.map((pin) => sessions.removePin(sessionId, pin.id)));
+}
+
+async function meetingAlive(ctx: ApiCtx): Promise<void> {
+  const meeting = await openMeeting(ctx, ctx.params.id);
+  if (!meeting) return;
+  const [session, stopped] = await Promise.all([
+    ctx.deps.sessions!.getByThread(meeting.threadRef),
+    ctx.deps.runs!.getByDedupKey(`${meeting.threadRef}:stop`),
+  ]);
+  if (!session) return sendJson(ctx.res, 404, { error: "not_found" });
+  if (stopped)
+    return sendJson(ctx.res, 409, { error: "meeting_ended", message: "This meeting has already been ended." });
+  await markAlive(ctx, session.id);
+  return sendJson(ctx.res, 200, {});
 }
 
 const notesAuthor = (user: string) => `meeting-notes:${user}`;
@@ -352,23 +402,32 @@ async function meetingNote(ctx: ApiCtx): Promise<void> {
   const runs = ctx.deps.runs!;
   const after = Number(ctx.url.searchParams.get("after") ?? -1);
   const session = await sessions.getByThread(meeting.threadRef);
-  const [started, stopped] = await Promise.all([
+  const [started, stoppedRun] = await Promise.all([
     runs.getByDedupKey(`${meeting.threadRef}:start`),
     runs.getByDedupKey(`${meeting.threadRef}:stop`),
   ]);
+  let stopped = stoppedRun;
   if (!session || !started) return sendJson(ctx.res, 404, { error: "not_found" });
   const checkIns = Math.floor(((stopped?.createdAt ?? Date.now()) - started.createdAt) / CHECK_IN_MS) + 1;
-  const [items, flags, { notes, calendar }] = await Promise.all([
+  const [items, flags, { notes, calendar, alive }] = await Promise.all([
     sessions.getItems(session.id, { messagesOnly: true, sinceSeq: Number.isSafeInteger(after) ? after + 1 : 0 }),
     runs.list({ threadRef: meeting.threadRef, surface: "meeting", limit: checkIns }),
     meetingPins(ctx, session.id),
   ]);
   const briefs = (calendar?.calendar ?? "found") === "found";
+  const own = meeting.threadRef === meetingThread(meeting.user, meeting.id);
+  const recorder = recorderState(started.createdAt, stopped?.createdAt ?? null, seenAt(alive), Date.now());
+  if (own && recorder.abandoned) {
+    await endMeeting(ctx, meeting, started, recorder.lastSeenAt);
+    stopped = await runs.getByDedupKey(`${meeting.threadRef}:stop`);
+  }
   return sendJson(ctx.res, 200, {
     app: started.request.displayText?.split(" · ").slice(1, -1)[0] ?? null,
     startedAt: started.createdAt,
-    endedAt: stopped?.createdAt ?? null,
-    calendar: meeting.threadRef === meetingThread(meeting.user, meeting.id) ? (calendar?.calendar ?? null) : null,
+    endedAt: stopped && (seenAt(alive) ? recorder.lastSeenAt : stopped.createdAt),
+    live: !stopped && recorder.live,
+    lastSeenAt: recorder.lastSeenAt,
+    calendar: own ? (calendar?.calendar ?? null) : null,
     event:
       calendar?.calendar === "found"
         ? {
@@ -418,8 +477,9 @@ const route = (method: string, path: string, handle: Route<ApiCtx>["handle"]): R
 
 async function eventNow(ctx: ApiCtx): Promise<void> {
   if (!(await meetingsEnabled(ctx))) return sendJson(ctx.res, 404, { error: "meetings_disabled" });
-  const match = await calendarNow(ctx, ctx.actor!.p, Date.now());
-  return sendJson(ctx.res, 200, { title: match.calendar === "found" ? match.event.title : null });
+  const { match, next } = await calendarNow(ctx, ctx.actor!.p, Date.now());
+  const event = match.calendar === "found" ? match.event : undefined;
+  return sendJson(ctx.res, 200, { title: event?.title ?? null, id: event?.id ?? null, next });
 }
 
 export const meetingRoutes: ReadonlyArray<Route<ApiCtx>> = [
@@ -428,6 +488,7 @@ export const meetingRoutes: ReadonlyArray<Route<ApiCtx>> = [
   route("GET", "/v1/web/meeting-calendar", eventNow),
   { ...route("POST", "/v1/web/meetings/:id/speech", meetingSpeech), streamBody: true },
   route("POST", "/v1/web/meetings/:id/stop", stopMeeting),
+  route("POST", "/v1/web/meetings/:id/alive", meetingAlive),
   route("GET", "/v1/web/meetings/:id", meetingNote),
   route("PUT", "/v1/web/meetings/:id/notes", saveNotes),
 ];

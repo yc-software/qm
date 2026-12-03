@@ -73,6 +73,7 @@ setInterval(() => {}, 1000);
   const log = [];
   const stopped = Promise.withResolvers();
   let failedOnce = false;
+  const beats = new Set();
   const server = createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -88,6 +89,10 @@ setInterval(() => {}, 1000);
     }
     if (req.method === "GET") return reply(200, { enabled: true });
     const [, , , id, action] = url.pathname.split("/");
+    if (action === "alive") {
+      beats.add(id);
+      return reply(200, {});
+    }
     const entry = { action: action ?? "create", id, client: req.headers["x-qm-client"], origin: req.headers.origin };
     if (action === "speech") {
       Object.assign(entry, {
@@ -159,6 +164,7 @@ setInterval(() => {}, 1000);
       );
     }
     assert.ok(stop.endedAt >= Math.max(...speech.map((entry) => entry.at)));
+    assert.ok(beats.has(create.id), "a recording checks in while it runs");
     const menuItem = (label) =>
       Menu.getApplicationMenu()
         .items.flatMap((item) => item.submenu?.items ?? [])

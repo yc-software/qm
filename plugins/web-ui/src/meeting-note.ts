@@ -31,6 +31,8 @@ interface Note {
   app: string | null;
   startedAt: number;
   endedAt: number | null;
+  live: boolean;
+  lastSeenAt: number;
   calendar: "found" | "none" | "not_connected" | null;
   event: { title: string; attendees: { name: string; email: string; member: boolean }[] } | null;
   brief: string | null;
@@ -242,11 +244,17 @@ function people(n: Note): TemplateResult | typeof nothing {
   </p>`;
 }
 
-function status(n: Note): TemplateResult {
+function meetingStatus(n: Pick<Note, "endedAt" | "live" | "startedAt" | "lastSeenAt">, ours: boolean) {
+  if (ours || (n.endedAt === null && n.live)) return { recording: true, label: "Recording" };
+  if (n.endedAt === null) return { recording: false, label: `Interrupted · ${duration(n.lastSeenAt - n.startedAt)}` };
+  return { recording: false, label: `Ended · ${duration(n.endedAt - n.startedAt)}` };
+}
+
+function status(n: Note, ours: boolean): TemplateResult {
   const app = n.app ? ` · ${n.app}` : "";
-  if (n.endedAt === null)
-    return html`<span class="meeting-rec"><span class="meeting-dot"></span>Recording${app}</span>`;
-  return html`<span>Ended · ${duration(n.endedAt - n.startedAt)}${app}</span>`;
+  const { recording, label } = meetingStatus(n, ours);
+  if (recording) return html`<span class="meeting-rec"><span class="meeting-dot"></span>${label}${app}</span>`;
+  return html`<span>${label}${app}</span>`;
 }
 
 export function mountMeetingNote(
@@ -303,7 +311,7 @@ export function mountMeetingNote(
         <h1 dir="auto">${title}</h1>
         ${people(n)}
         <div class="meeting-meta">
-          ${status(n)}<span>${day}, ${clock(n.startedAt)}</span>
+          ${status(n, ours())}<span>${day}, ${clock(n.startedAt)}</span>
           ${
             ours()
               ? html`<button

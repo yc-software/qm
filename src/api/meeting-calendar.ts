@@ -3,6 +3,9 @@ const SOON_MS = 15 * 60_000;
 const TIMEOUT_MS = 5_000;
 const DESCRIPTION_CHARS = 2_000;
 const NOT_MEETINGS = new Set(["workingLocation", "outOfOffice", "focusTime"]);
+const PROMPT_LATE_MS = 5 * 60_000;
+const VIDEO_LINK =
+  /\b(zoom\.us|meet\.google\.com|teams\.microsoft\.com|teams\.live\.com|webex\.com|whereby\.com|around\.co)\//i;
 
 export interface MeetingAttendee {
   email: string;
@@ -13,18 +16,30 @@ export interface MeetingAttendee {
 }
 
 interface MeetingEvent {
+  id?: string;
   title: string;
   start: number;
   end: number;
   description?: string;
   attendees: MeetingAttendee[];
+  video?: boolean;
+}
+
+export interface UpcomingMeeting {
+  id: string;
+  title: string;
+  start: number;
 }
 
 export type CalendarMatch =
   { calendar: "not_connected" } | { calendar: "none" } | { calendar: "found"; event: MeetingEvent };
 
 interface GoogleEvent {
+  id?: string;
   status?: string;
+  location?: string;
+  hangoutLink?: string;
+  conferenceData?: unknown;
   summary?: string;
   description?: string;
   eventType?: string;
@@ -40,7 +55,11 @@ function meetingEvent(item: GoogleEvent): MeetingEvent | null {
   const people = (item.attendees ?? []).filter((a) => a.email && !a.resource);
   if (people.some((a) => a.self && a.responseStatus === "declined")) return null;
   const description = item.description?.trim().slice(0, DESCRIPTION_CHARS);
+  const video = Boolean(
+    item.hangoutLink || item.conferenceData || VIDEO_LINK.test(`${item.location ?? ""} ${item.description ?? ""}`),
+  );
   return {
+    ...(item.id ? { id: item.id } : {}),
     title: item.summary?.trim() || "Untitled event",
     start,
     end,
@@ -51,20 +70,35 @@ function meetingEvent(item: GoogleEvent): MeetingEvent | null {
       ...(a.self ? { self: true } : {}),
       ...(a.responseStatus ? { response: a.responseStatus } : {}),
     })),
+    ...(video ? { video } : {}),
   };
 }
 
-export async function calendarEventAt(
+const withOthers = (e: MeetingEvent) => e.attendees.some((a) => !a.self);
+
+export function upcomingMeeting(events: readonly MeetingEvent[], at: number): UpcomingMeeting | null {
+  const [next] = events
+    .filter((e) => e.id && (withOthers(e) || e.video) && e.start > at - PROMPT_LATE_MS && e.start <= at + SOON_MS)
+    .sort((a, b) => a.start - b.start);
+  return next ? { id: next.id!, title: next.title, start: next.start } : null;
+}
+
+export interface CalendarLookup {
+  match: CalendarMatch;
+  next: UpcomingMeeting | null;
+}
+
+export async function calendarLookup(
   token: string | null,
   at: number,
   fetchImpl: typeof fetch = fetch,
-): Promise<CalendarMatch> {
-  if (!token) return { calendar: "not_connected" };
+): Promise<CalendarLookup> {
+  if (!token) return { match: { calendar: "not_connected" }, next: null };
   const url = new URL(EVENTS_URL);
   url.search = new URLSearchParams({
     singleEvents: "true",
     orderBy: "startTime",
-    timeMin: new Date(at).toISOString(),
+    timeMin: new Date(at - PROMPT_LATE_MS).toISOString(),
     timeMax: new Date(at + SOON_MS).toISOString(),
     maxResults: "50",
   }).toString();
@@ -72,13 +106,21 @@ export async function calendarEventAt(
     headers: { authorization: `Bearer ${token}`, accept: "application/json" },
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
-  if (res.status === 401 || res.status === 403) return { calendar: "not_connected" };
+  if (res.status === 401 || res.status === 403) return { match: { calendar: "not_connected" }, next: null };
   if (!res.ok) throw new Error(`Google Calendar answered ${res.status}: ${(await res.text()).slice(0, 200)}`);
   const { items = [] } = (await res.json()) as { items?: GoogleEvent[] };
-  const rank = (e: MeetingEvent) => (e.attendees.some((a) => !a.self) ? 0 : 2) + (e.start <= at ? 0 : 1);
-  const [event] = items
-    .map(meetingEvent)
-    .filter((e): e is MeetingEvent => e !== null && e.end > at && e.start <= at + SOON_MS)
+  const events = items.map(meetingEvent).filter((e): e is MeetingEvent => e !== null);
+  const rank = (e: MeetingEvent) => (withOthers(e) ? 0 : 2) + (e.start <= at ? 0 : 1);
+  const [event] = events
+    .filter((e) => e.end > at && e.start <= at + SOON_MS)
     .sort((a, b) => rank(a) - rank(b) || Math.abs(a.start - at) - Math.abs(b.start - at));
-  return event ? { calendar: "found", event } : { calendar: "none" };
+  return { match: event ? { calendar: "found", event } : { calendar: "none" }, next: upcomingMeeting(events, at) };
+}
+
+export async function calendarEventAt(
+  token: string | null,
+  at: number,
+  fetchImpl: typeof fetch = fetch,
+): Promise<CalendarMatch> {
+  return (await calendarLookup(token, at, fetchImpl)).match;
 }

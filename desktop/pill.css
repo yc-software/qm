@@ -16,7 +16,11 @@ body {
   display: grid;
   place-items: center;
 }
-#pill {
+[hidden] {
+  display: none !important;
+}
+#pill,
+.prompt {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -102,4 +106,80 @@ body {
 }
 .stopping .stop {
   display: none;
+}
+.prompt {
+  gap: 10px;
+  padding: 7px 8px 7px 16px;
+  cursor: default;
+}
+.mark {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid #ff8a65;
+  box-sizing: border-box;
+}
+.what {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.what b {
+  min-width: 0;
+  max-width: 220px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+#detail {
+  flex: none;
+  color: #999;
+  font-variant-numeric: tabular-nums;
+}
+.take {
+  flex: none;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: #fff;
+  color: #111;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.take:hover {
+  background: #e8e8e8;
+}
+.dismiss {
+  flex: none;
+  position: relative;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+.dismiss:hover {
+  background: #2a2a2a;
+}
+.dismiss::before,
+.dismiss::after {
+  content: "";
+  position: absolute;
+  top: 11px;
+  left: 6px;
+  width: 12px;
+  height: 1.5px;
+  border-radius: 1px;
+  background: #888;
+  transform: rotate(45deg);
+}
+.dismiss::after {
+  transform: rotate(-45deg);
 }

@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import type { App } from "../src/api/app-types.ts";
 import type { ServerDeps } from "../src/api/deps.ts";
-import { calendarEventAt } from "../src/api/meeting-calendar.ts";
+import { calendarEventAt, upcomingMeeting } from "../src/api/meeting-calendar.ts";
+import { recorderState } from "../src/api/routes/meetings.ts";
 import { createServer } from "../src/api/server.ts";
 import type { NewItem } from "../src/sessions/items.ts";
 import { personalScope, type TurnRequest } from "../src/types.ts";
@@ -259,7 +260,9 @@ test("the meeting note carries the brief, lines heard, flags and the person's no
   await put("Ask about churn");
   await put(" Ask about churn and hiring ");
   assert.deepEqual(
-    pins.filter((pin) => pin.addedBy !== "meeting-calendar").map((pin) => [pin.text, pin.addedBy]),
+    pins
+      .filter((pin) => !["meeting-calendar", "meeting-alive"].includes(pin.addedBy))
+      .map((pin) => [pin.text, pin.addedBy]),
     [
       ["Pinned by QM", "alice"],
       ["Ask about churn and hiring", "meeting-notes:alice"],
@@ -364,9 +367,11 @@ test("the Mac app can name the calendar event under way when it detects a meetin
         })
       : realFetch(url, init),
   );
-  const title = async () =>
-    ((await (await fetch(`${base}/api/meeting-calendar`, { headers })).json()) as { title: unknown }).title;
+  const lookup = async () =>
+    (await (await fetch(`${base}/api/meeting-calendar`, { headers })).json()) as { title: unknown; next: unknown };
+  const title = async () => (await lookup()).title;
   assert.equal(await title(), "Board call");
+  assert.equal((await lookup()).next, null);
   googleToken = null;
   assert.equal(await title(), null);
   googleToken = "google-token";
@@ -412,4 +417,99 @@ test("the calendar match takes the event under way with other people, skipping d
   assert.equal(await pick([solo, soon]), "Heads down");
   assert.equal(await pick([{ ...calendarItems[2], status: "cancelled" }, calendarItems[3]]), "none");
   assert.equal(await pick([{ ...soon, start: { dateTime: at(18, 30) } }]), "none");
+});
+
+test("the next meeting to prompt for is the soonest one with other people or a video link", () => {
+  const now = Date.parse(at(18, 0));
+  const event = (id: string, start: string, extra: object = {}) => ({
+    id,
+    title: id,
+    start: Date.parse(start),
+    end: Date.parse(start) + 30 * 60_000,
+    attendees: [{ email: "me@example.com", self: true }],
+    ...extra,
+  });
+  const others = { attendees: [{ email: "me@example.com", self: true }, { email: "pat@outside.com" }] };
+  assert.equal(upcomingMeeting([event("solo", at(18, 1))], now), null);
+  assert.deepEqual(
+    upcomingMeeting([event("later", at(18, 10), others), event("zoom", at(18, 1), { video: true })], now),
+    {
+      id: "zoom",
+      title: "zoom",
+      start: Date.parse(at(18, 1)),
+    },
+  );
+  assert.equal(upcomingMeeting([event("old", at(17, 50), others)], now), null);
+  assert.equal(upcomingMeeting([event("far", at(18, 20), others)], now), null);
+});
+
+test("Google events carry their id and whether they have a video link", async () => {
+  const now = Date.parse(at(18, 0));
+  const google = (async () =>
+    Response.json({
+      items: [
+        {
+          id: "a",
+          summary: "Meet",
+          start: { dateTime: at(18, 1) },
+          end: { dateTime: at(18, 30) },
+          hangoutLink: "https://meet.google.com/x",
+        },
+        {
+          id: "b",
+          summary: "Zoom",
+          location: "https://us02web.zoom.us/j/1",
+          start: { dateTime: at(18, 2) },
+          end: { dateTime: at(18, 30) },
+        },
+        { id: "c", summary: "Lunch", start: { dateTime: at(18, 3) }, end: { dateTime: at(18, 30) } },
+      ],
+    })) as unknown as typeof fetch;
+  const found = await calendarEventAt("t", now, google);
+  assert.deepEqual(found.calendar === "found" && [found.event.id, found.event.video], ["a", true]);
+});
+
+test("a meeting reads as recording only while a recorder has checked in recently", () => {
+  const start = 1_000_000;
+  assert.deepEqual(recorderState(start, null, undefined, start + 60_000), {
+    live: true,
+    lastSeenAt: start,
+    abandoned: false,
+  });
+  assert.deepEqual(recorderState(start, null, undefined, start + 120_000), {
+    live: false,
+    lastSeenAt: start,
+    abandoned: false,
+  });
+  assert.equal(recorderState(start, null, start + 600_000, start + 650_000).live, true);
+  assert.equal(recorderState(start, start + 10, start + 5, start + 30_000).live, false);
+  assert.equal(recorderState(start, null, start + 60_000, start + 660_000).abandoned, true);
+  assert.equal(recorderState(start, start + 60_000, start + 60_000, start + 6_000_000).abandoned, false);
+});
+
+test("the note stops saying Recording when the Mac stops checking in, and closes out a meeting abandoned for ten minutes", async () => {
+  const started = runs.get(`${thread}:start`)!;
+  runs.delete(`${thread}:stop`);
+  const keep = pins.filter((pin) => pin.addedBy !== "meeting-alive");
+  pins.splice(0, pins.length, ...keep);
+  const read = async () =>
+    (await (await fetch(`${base}/api/meetings/${id}`, { headers })).json()) as Record<string, unknown>;
+  started.createdAt = Date.now() - 60_000;
+  assert.deepEqual(await read().then((n) => [n.live, n.endedAt]), [true, null]);
+  started.createdAt = Date.now() - 5 * 60_000;
+  assert.deepEqual(await read().then((n) => [n.live, n.endedAt, n.lastSeenAt]), [false, null, started.createdAt]);
+  assert.equal((await post(`/api/meetings/${id}/alive`, {})).status, 200);
+  assert.equal((await read()).live, true);
+  started.createdAt = Date.now() - 30 * 60_000;
+  const beat = Date.now() - 11 * 60_000;
+  for (const pin of pins)
+    if (pin.addedBy === "meeting-alive") Object.assign(pin, { id: String(beat), text: String(beat) });
+  const before = turns.length;
+  const closed = await read();
+  assert.equal(turns.length, before + 1);
+  assert.equal(turns.at(-1)!.idempotencyKey, `${thread}:stop`);
+  assert.deepEqual([closed.live, closed.endedAt], [false, beat]);
+  const again = await post(`/api/meetings/${id}/alive`, {});
+  assert.deepEqual([again.status, ((await again.json()) as { error: string }).error], [409, "meeting_ended"]);
+  assert.equal(turns.length, before + 1);
 });

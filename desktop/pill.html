@@ -8,7 +8,13 @@
     <script src="pill.js" defer></script>
   </head>
   <body>
-    <main id="pill" title="Open meeting notes">
+    <main id="prompt" class="prompt" hidden>
+      <span class="mark"></span>
+      <span class="what"><b id="title"></b><span id="detail"></span></span>
+      <button id="take" class="take" type="button">Take notes</button>
+      <button id="dismiss" class="dismiss" type="button" title="Dismiss" aria-label="Dismiss"></button>
+    </main>
+    <main id="pill" title="Open meeting notes" hidden>
       <span class="clock"><span class="dot"></span><span id="time">0:00</span></span>
       <span id="wave" class="wave"></span>
       <span id="line" class="line">Listening…</span>

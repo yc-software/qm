@@ -10,7 +10,7 @@ const height = 64;
 let window;
 let latest;
 
-export function registerPill({ open, stop }) {
+export function registerPill({ open, stop, take, dismiss }) {
   const handle = (channel, run) =>
     ipcMain.handle(channel, (event) => {
       if (!window || event.sender !== window.webContents || event.senderFrame?.url !== pageUrl)
@@ -22,6 +22,8 @@ export function registerPill({ open, stop }) {
     open();
   });
   handle("qm:pill-stop", stop);
+  handle("qm:pill-take", take);
+  handle("qm:pill-dismiss", dismiss);
 }
 
 export function showPill(state) {
