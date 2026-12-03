@@ -1,8 +1,6 @@
 import { reportFailure } from "../util/errors.ts";
 import { headSlice, outermostJsonObject, snippet, untrustedText } from "../util/text.ts";
-import type { SuggestModel } from "./persona-suggest.ts";
-
-const MAX_DRAFT_CHARS = 2000;
+import { MAX_BRIEF_CHARS, type SuggestModel } from "./persona-suggest.ts";
 
 const PERSONA_ROUTE_PROMPT = [
   "You decide which bot, if any, should receive a message someone is still typing.",
@@ -23,7 +21,7 @@ export async function routePersona(
   try {
     const raw = await model(
       PERSONA_ROUTE_PROMPT,
-      `<bots>\n${untrustedText(listing.join("\n"))}\n</bots>\n<draft>\n${untrustedText(headSlice(draft.trim(), MAX_DRAFT_CHARS))}\n</draft>`,
+      `<bots>\n${untrustedText(listing.join("\n"))}\n</bots>\n<draft>\n${untrustedText(headSlice(draft.trim(), MAX_BRIEF_CHARS))}\n</draft>`,
     );
     const json = raw && outermostJsonObject(raw);
     if (!json) throw new Error(`persona route was not JSON: ${snippet(raw ?? "", 200)}`);

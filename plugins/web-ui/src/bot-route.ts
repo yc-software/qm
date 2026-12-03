@@ -103,7 +103,9 @@ export function createBotRoute(redraw: () => void): BotRoute {
       if (declined === null) return nothing;
       return html`<div class="composer-note route-note">
         <span>Not sending to ${declined}.</span>
-        <button type="button" @mousedown=${keepFocus} @click=${switchOff}>Stop suggesting bots</button>
+        <button class="link-button" type="button" @mousedown=${keepFocus} @click=${switchOff}>
+          Stop suggesting bots
+        </button>
       </div>`;
     },
     reset() {

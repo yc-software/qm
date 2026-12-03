@@ -1303,15 +1303,10 @@ textarea.bot-inline-instructions:focus {
   align-items: baseline;
   gap: 6px;
 }
-.route-note button {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--foreground);
-  font: inherit;
+.route-note .link-button {
+  font-size: inherit;
   text-decoration: underline;
   text-underline-offset: 2px;
-  cursor: pointer;
 }
 @keyframes route-bot-in {
   from {
