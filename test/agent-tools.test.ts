@@ -735,7 +735,7 @@ test("a giant tool result is capped for the model, keeping the tail and matching
   };
   const seen = ret.content.map((c) => c.text).join("\n");
   assert.ok(seen.length <= 100_000, `model-facing text stays within the declared cap (got ${seen.length} chars)`);
-  assert.ok(seen.includes("…[truncated — full result was"), "truncation notice names the full size");
+  assert.ok(seen.startsWith("[Output cut: the full result was "), "the cut is announced first");
   assert.ok(seen.endsWith("[exit 1]"), "the tail — stderr and exit marker — survives the cut");
   assert.ok(seen.includes("[stderr]\nboom"), "stderr survives the cut");
   const result = emitted.find((e) => e.kind === "ToolResult")!;
@@ -781,10 +781,12 @@ test("a result over the inline cap keeps its head and tail and parks the full te
   const result = emitted.find((e) => e.kind === "ToolResult")!;
   const output = result.body.output as { chars: number; shownChars: number };
   assert.equal(result.text, seen, "the item stores exactly what the model saw");
-  assert.ok(seen.startsWith("line 0\nline 1"), "head survives");
+  assert.ok(seen.startsWith("[Output cut: you are seeing only the first"), "the cut is announced first");
+  assert.ok(seen.includes("with the files tool"), "the notice says how to fetch the rest");
+  assert.ok(seen.includes("missing.") && seen.split("\n")[1] === "line 0", "head follows the notice");
   assert.ok(seen.includes("[exit 0]"), "tail survives");
   assert.ok(seen.includes("price $' total"), "the tail reaches the model verbatim");
-  const marker = parkedOutputKey(/tool-output\/\S+(?=;)/.exec(seen)![0])!;
+  const marker = parkedOutputKey(/tool-output\/\S+/.exec(seen)![0])!;
   const parked = await outputs.read(session.id, marker);
   assert.ok(parked && "text" in parked, "the marker names the parked file");
   assert.ok(output.shownChars <= 400 && seen.length < 1_000, `cut to the 100-token budget (${seen.length})`);
@@ -831,7 +833,7 @@ test("a quarantined result over the inline cap never stores the withheld text", 
   const [execute] = createAgentTools(ref);
   await call(execute, { command: "seq", purpose: "Run test command" });
   const result = emitted.find((e) => e.kind === "ToolResult")!;
-  assert.ok(screened[0]?.includes("[output cut: showing the first"));
+  assert.ok(screened[0]?.startsWith("[Output cut: you are seeing only the first"));
   assert.ok(!screened[0]?.includes("tool-output/"), "the screened text a release would deliver names no parked file");
   assert.equal(result.body.output, undefined);
   assert.equal(result.blobSha, null);
@@ -862,7 +864,7 @@ test("a result over the inline cap that cannot be parked drops the file referenc
   };
   const result = emitted.find((e) => e.kind === "ToolResult")!;
   assert.equal(result.body.output, undefined);
-  assert.ok(result.text?.includes("[output cut: showing the first"));
+  assert.ok(result.text?.startsWith("[Output cut: you are seeing only the first"));
   assert.ok(!result.text?.includes("tool-output/"), "no marker points at a file that was never written");
   assert.ok(result.text?.includes("rerun the call narrower"));
   assert.equal(ret.content.map((c) => c.text).join("\n"), result.text);

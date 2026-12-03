@@ -29,11 +29,13 @@ const TRUNCATED_TAIL_CHARS = 10_000;
 export function capResultText(t: string): string {
   if (t.length <= MAX_TOOL_RESULT_CHARS) return t;
   const notice =
-    `\n…[truncated — full result was ${t.length} chars and the middle was dropped; ` +
-    `refetch narrower (filter or paginate the call, or redirect to a file and read it in pieces) if you need it]…\n`;
+    `[Output cut: the full result was ${t.length} chars and you are seeing only its start and end; the middle is missing. ` +
+    `Refetch narrower (filter or paginate the call, or redirect to a file and read it in pieces) if you need it.]\n`;
+  const gap = "\n…[middle cut here]…\n";
   return (
-    headSlice(t, MAX_TOOL_RESULT_CHARS - TRUNCATED_TAIL_CHARS - notice.length) +
     notice +
+    headSlice(t, MAX_TOOL_RESULT_CHARS - TRUNCATED_TAIL_CHARS - notice.length - gap.length) +
+    gap +
     tailSlice(t, TRUNCATED_TAIL_CHARS)
   );
 }
