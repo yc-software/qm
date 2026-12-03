@@ -58,8 +58,8 @@ function fmtSharing(c: CronLike): string {
     out += c.forkedAt
       ? `\n    shared copy of ${c.sharedFrom}${c.sharedBy ? ` (${c.sharedBy})` : ""}, since edited here: the original's edits no longer reach it`
       : `\n    linked copy of ${c.sharedFrom}${c.sharedBy ? ` (${c.sharedBy})` : ""}: source edits update and pause it until edited here${c.enabled ? "" : "; paused until its owner turns it on"}`;
-  else if (c.sharedOrigin) out += "\n    shared copy (unlinked from original)";
-  if (c.sharedOrigin) {
+  else if (c.sharedOrigin || c.forkedAt !== undefined) out += "\n    shared copy (unlinked from original)";
+  if (c.sharedOrigin || c.sharedFrom || c.forkedAt !== undefined) {
     if (c.owner || c.ownerScopeId)
       out += `\n    runs as: ${c.owner ?? "owner"}${c.ownerScopeId ? ` (${c.ownerScopeId})` : ""}`;
     out += c.sharedOrigin?.personaId

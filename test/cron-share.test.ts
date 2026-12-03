@@ -318,3 +318,33 @@ test("a copy of a project cron keeps its persona and project, and the persona's 
   await app.unshareCron(source.id, "U2");
   assert.deepEqual(await app.cronOrigin((await app.getCron(copy.id))!), expected);
 });
+
+test("concurrent web shares send one invite to the committed chat and pause notices avoid multi-participant web DMs", async () => {
+  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "cron-share-race-")) }));
+  const { app } = built;
+  const source = await app.createCron({
+    ownerScopeId: personalScope("U1"),
+    owner: "U1",
+    createdBy: "U1",
+    schedule: { everyMs: 60_000 },
+    action: "daily digest",
+  });
+  const [a, b] = await Promise.all([app.shareCron(source.id, "U4", "U1"), app.shareCron(source.id, "U4", "U1")]);
+  assert.equal(a.copy.id, b.copy.id);
+  assert.deepEqual([a.existed, b.existed].sort(), [false, true]);
+  const invites = (await app.pendingDeliveries("web")).filter((d) => d.idempotencyKey === `cron-shared:${a.copy.id}`);
+  assert.equal(invites.length, 1);
+  assert.equal(invites[0]!.destination.target, a.copy.destination?.target);
+  const dm = (await built.sessions.getByThread(a.copy.destination!.target))!;
+  await built.sessions.addParticipant(dm.id, "U9");
+  await app.updateCron(source.id, { action: "updated digest" }, { actorId: "U1" });
+  assert.equal(
+    (await app.pendingDeliveries("web")).filter((d) => d.idempotencyKey?.startsWith(`cron-linked-update:${a.copy.id}:`))
+      .length,
+    0,
+  );
+  const notices = (await app.pendingDeliveries("principal")).filter((d) =>
+    d.idempotencyKey?.startsWith(`cron-linked-update:${a.copy.id}:`),
+  );
+  assert.equal(notices.length, 1);
+});

@@ -529,6 +529,8 @@ export interface SessionStore {
 
   participantsOf(sessionId: string): Promise<string[]>;
 
+  participantsBySessions(sessionIds: readonly string[]): Promise<Map<string, string[]>>;
+
   claimReplyNotifications(sessionId: string, people: readonly string[] | "everyone"): Promise<ReplyNotificationClaim[]>;
 }
 

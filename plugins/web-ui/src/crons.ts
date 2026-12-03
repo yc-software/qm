@@ -66,8 +66,8 @@ export interface CronView {
   copies?: Array<{ id: string; owner: string; status: "on" | "paused" | "edited"; deliversTo?: string }>;
 }
 
-function isSharedCopy(c: Pick<CronView, "sharedOrigin">): boolean {
-  return Boolean(c.sharedOrigin);
+function isSharedCopy(c: Pick<CronView, "sharedOrigin" | "sharedFrom" | "forkedAt">): boolean {
+  return Boolean(c.sharedOrigin || c.sharedFrom || c.forkedAt !== undefined);
 }
 
 function isCopyOwner(c: Pick<CronView, "owner" | "createdBy" | "canAccept">): boolean {

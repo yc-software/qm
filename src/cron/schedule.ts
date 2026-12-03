@@ -155,15 +155,21 @@ export function validateUserSchedule(schedule: CronSchedule, now: number = Date.
   }
 }
 
+function persistedEpochMs(value: number | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  return Number.isFinite(value) && Number.isSafeInteger(value) && Math.abs(value) <= MAX_DATE_MS ? value : undefined;
+}
+
 export function recoverNextFireAt(
   schedule: CronSchedule,
   createdAt: number,
   lastFiredAt: number | undefined,
   nextFireAt: number | undefined,
 ): number | undefined {
-  if (nextFireAt !== undefined) return finiteEpochMs(nextFireAt, "nextFireAt");
+  if (nextFireAt !== undefined) return persistedEpochMs(nextFireAt);
   if (isCalendarSchedule(schedule)) return nextCalendarFireAfter(schedule, lastFiredAt ?? createdAt);
-  if (lastFiredAt === undefined) return finiteEpochMs(schedule.firstFireAt, "schedule.firstFireAt") ?? createdAt;
+  if (lastFiredAt === undefined)
+    return schedule.firstFireAt !== undefined ? persistedEpochMs(schedule.firstFireAt) : createdAt;
   const everyMs = finitePositiveMs(schedule.everyMs, "schedule.everyMs");
   return everyMs === undefined ? undefined : lastFiredAt + everyMs;
 }

@@ -75,6 +75,7 @@ export function createMessagingMethods(
 ): Pick<
   App,
   | "createCron"
+  | "createSharedCron"
   | "getCron"
   | "listCrons"
   | "listCronsForViewer"
@@ -180,14 +181,23 @@ export function createMessagingMethods(
     });
 
   return {
-    async createCron(input, trial, beforeSource) {
+    async createCron(input, trial) {
       await assertCronDelivery(input, deps);
       await validateRuntime(input);
       validateUserSchedule(input.schedule);
       await trialBeforeSave(input.script, input.schedule, trial);
-      const cron = await deps.crons.create(input, beforeSource);
+      const cron = await deps.crons.create(input);
       auditCron("cron_create", cron, { actorId: cron.createdBy, botActor: cron.botActor });
       return cron;
+    },
+    async createSharedCron(input, beforeSource) {
+      await assertCronDelivery(input, deps);
+      await validateRuntime(input);
+      validateUserSchedule(input.schedule);
+      const result = await deps.crons.createSharedCopy(input, beforeSource);
+      if (result.created)
+        auditCron("cron_create", result.cron, { actorId: result.cron.createdBy, botActor: result.cron.botActor });
+      return result;
     },
     getCron(id) {
       return deps.crons.get(id);

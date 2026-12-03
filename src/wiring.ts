@@ -2008,10 +2008,15 @@ export function buildApp(
   });
   const crons: CronStore = {
     ...cronsBase,
-    async create(input, beforeSource) {
-      const cron = await cronsBase.create(input, beforeSource);
+    async create(input) {
+      const cron = await cronsBase.create(input);
       cronChanged.notify?.(cron.id);
       return cron;
+    },
+    async createSharedCopy(input, beforeSource) {
+      const result = await cronsBase.createSharedCopy(input, beforeSource);
+      if (result.created) cronChanged.notify?.(result.cron.id);
+      return result;
     },
     async update(id, patch, context) {
       const cron = await cronsBase.update(id, patch, context);

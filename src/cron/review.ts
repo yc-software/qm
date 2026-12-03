@@ -60,21 +60,25 @@ export function cronRevision(cron: Cron): string {
   return hashId([canonicalJson({ tenant: currentTenant(), ...review })], 64);
 }
 
+export function isSharedCronCopy(cron: Pick<Cron, "sharedOrigin" | "sharedFrom" | "forkedAt">): boolean {
+  return Boolean(cron.sharedOrigin || cron.sharedFrom || cron.forkedAt !== undefined);
+}
+
 export function needsCronReview(
-  current: Pick<Cron, "sharedOrigin" | "archived" | "enabled">,
+  current: Pick<Cron, "sharedOrigin" | "sharedFrom" | "forkedAt" | "archived" | "enabled">,
   patch: Partial<Pick<Cron, "enabled" | "archived">>,
 ): boolean {
-  if (!current.sharedOrigin || patch.archived === true) return false;
+  if (!isSharedCronCopy(current) || patch.archived === true) return false;
   const restoring = Boolean(current.archived) && patch.archived === false && (patch.enabled ?? current.enabled);
   return patch.enabled === true || restoring;
 }
 
 function canAcceptCron(
-  cron: Pick<Cron, "sharedOrigin" | "createdBy" | "owner">,
+  cron: Pick<Cron, "sharedOrigin" | "sharedFrom" | "forkedAt" | "createdBy" | "owner">,
   actor: CronReviewActor | undefined,
 ): boolean {
   return (
-    Boolean(cron.sharedOrigin) &&
+    isSharedCronCopy(cron) &&
     carriesPersonAuthority(actor) &&
     samePerson(cron.createdBy, actor?.actorId) &&
     samePerson(cron.owner, actor?.actorId)
@@ -94,7 +98,7 @@ export function reviewableCron<T extends Cron>(
   cron: T,
   actor?: CronReviewActor,
 ): T & { reviewRevision?: string; canAccept?: boolean } {
-  if (!cron.sharedOrigin) return cron;
+  if (!isSharedCronCopy(cron)) return cron;
   return {
     ...cron,
     reviewRevision: cronRevision(cron),

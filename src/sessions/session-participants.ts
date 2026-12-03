@@ -49,6 +49,7 @@ export function createSessionParticipants(
   | "listParticipants"
   | "distinctParticipants"
   | "participantsOf"
+  | "participantsBySessions"
   | "claimReplyNotifications"
 > {
   const participantSessions: SessionStore["listByParticipant"] = async (principalId, opts) => {
@@ -144,6 +145,22 @@ export function createSessionParticipants(
     return rows[0] ? rowToParticipantSession(rows[0]) : null;
   };
 
+  const participantsBySessions: SessionStore["participantsBySessions"] = async (sessionIds) => {
+    const result = new Map<string, string[]>();
+    if (sessionIds.length === 0) return result;
+    const rows = await q(
+      `SELECT session_id, principal_id FROM participants WHERE tenant_id = ${TENANT} AND session_id = ANY($1)`,
+      [[...new Set(sessionIds)]],
+    );
+    for (const r of rows) {
+      const id = r.session_id as string;
+      const list = result.get(id);
+      if (list) list.push(r.principal_id as string);
+      else result.set(id, [r.principal_id as string]);
+    }
+    return result;
+  };
+
   return {
     listByParticipant: participantSessions,
     participantScopes,
@@ -213,9 +230,10 @@ export function createSessionParticipants(
     },
 
     async participantsOf(sessionId): Promise<string[]> {
-      const rows = await q("SELECT principal_id FROM participants WHERE session_id = $1", [sessionId]);
-      return rows.map((r) => r.principal_id as string);
+      return (await participantsBySessions([sessionId])).get(sessionId) ?? [];
     },
+
+    participantsBySessions,
 
     async claimReplyNotifications(sessionId, people): Promise<ReplyNotificationClaim[]> {
       const audience = people === "everyone" ? null : [...new Set(people.flatMap((id) => [id, foldPrincipalId(id)]))];

@@ -560,8 +560,12 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         for (const cron of await deps.crons.list()) {
           if (stopped) return;
           if (cron.archived || !cron.enabled) continue;
-          const job = nextJob(cron);
-          if (job && fireJobStartsAt(job) <= horizon) await deps.jobQueue!.enqueueFire(job);
+          try {
+            const job = nextJob(cron);
+            if (job && fireJobStartsAt(job) <= horizon) await deps.jobQueue!.enqueueFire(job);
+          } catch (e) {
+            reportFailure(`scheduler: reconcile cron ${cron.id}`, e);
+          }
         }
       });
     } catch (e) {
