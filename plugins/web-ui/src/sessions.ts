@@ -138,8 +138,6 @@ import { fireAndForgetMark } from "./fire-and-forget";
 import { reportSessionSwitch } from "./browser-errors.ts";
 import { emptySelection, pruneSelection, selectionClick, type SessionSelection } from "./session-select";
 import { beginBotDrag, botDropHandlers, endBotDrag, SESSION_DRAG_TYPE } from "./bot-drop";
-import { wearPersona } from "./bot-chat";
-import { redrawBots } from "./bot-watch";
 
 export const sessionsState = {
   list: [] as CoreSession[],
@@ -516,8 +514,8 @@ function recentItem(item: RecentItem, shownThreads: ReadonlySet<string>): Templa
   const menuKey = projectMenuKey(item.scopeId);
   const menuOpen = sessionsState.openMenuId === menuKey;
   const drop = personaId
-    ? botDropHandlers(personaId, moveSessionsToBot)
-    : botDropHandlers(null, moveSessionsToBot, (s) => s.scopeId === item.scopeId && Boolean(personaById(s.personaId)));
+    ? botDropHandlers(personaId)
+    : botDropHandlers(null, (s) => s.scopeId === item.scopeId && Boolean(personaById(s.personaId)));
   return html`
     <section
       class="recent-project ${item.sessions.some(isActiveRow) ? "active" : ""}"
@@ -1377,46 +1375,6 @@ async function promoteSession(id: string): Promise<void> {
   }
 }
 
-export async function moveSessionsToBot(sessions: readonly CoreSession[], personaId: string | null): Promise<void> {
-  endSessionDrag();
-  const worn = personaId ?? undefined;
-  const ids = new Set(sessions.map((s) => s.id));
-  const before = new Map(sessionsState.list.filter((s) => ids.has(s.id)).map((s) => [s.id, s.personaId]));
-  sessionsState.list = sessionsState.list.map((s) => (before.has(s.id) ? { ...s, personaId: worn } : s));
-  redrawSessionBots();
-  const moves = sessions.map((s) =>
-    queueSessionWrite(
-      s.id,
-      () => wearPersona(s, personaId),
-      (persona) => {
-        if (persona?.sessionModelId) refreshOpenRuntime(s);
-      },
-    ),
-  );
-  const results = await Promise.allSettled(moves);
-  const refused = results.find((result) => result.status === "rejected");
-  if (!refused) return;
-  const back = new Set(sessions.filter((_, i) => results[i]!.status === "rejected").map((s) => s.id));
-  sessionsState.list = sessionsState.list.map((s) =>
-    back.has(s.id) && s.personaId === worn ? { ...s, personaId: before.get(s.id) } : s,
-  );
-  redrawSessionBots();
-  const what = personaId ? `Couldn't move to ${personaName(personaId)}` : "Couldn't move out of the bot";
-  canvasToast(`${what}: ${errMessage(refused.reason)}`);
-}
-
-function redrawSessionBots(): void {
-  renderList();
-  for (const conversation of allConversations()) conversation.redraw();
-  if (splitState.active) drawCanvas();
-  redrawBots();
-}
-
-function refreshOpenRuntime(s: CoreSession): void {
-  const open = allConversations().find((conversation) => conversation.state.threadRef === s.threadRef);
-  if (open?.state.agent) void open.composer.refreshRuntimeSelection(open.state.scopeId, open.state.agent);
-}
-
 function detachDropZone(): TemplateResult {
   return html`<div
     class="detach-drop-zone"
@@ -1931,7 +1889,7 @@ function queueSessionPatch(id: string, patch: SessionPatch): Promise<CoreSession
   return queueSessionWrite(id, async () => (await updateSession(id, patch)).session, applyResolvedSession);
 }
 
-function queueSessionWrite<T>(id: string, write: () => Promise<T>, settled: (result: T) => void): Promise<T> {
+export function queueSessionWrite<T>(id: string, write: () => Promise<T>, settled: (result: T) => void): Promise<T> {
   sessionPatchEpoch++;
   const version = (sessionPatchVersions.get(id) ?? 0) + 1;
   const generation = sessionPatchGeneration;

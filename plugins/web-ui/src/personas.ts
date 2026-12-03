@@ -9,7 +9,7 @@ import { listBackLink, listPageTpl } from "./list-page";
 import { appState } from "./shell-state";
 import { watchBots } from "./bot-watch";
 import { openPersonaChat } from "./bot-chat";
-import { moveSessionsToBot, renderList, sessionsState, sessionTitle, startNewChat } from "./sessions";
+import { renderList, sessionsState, sessionTitle, startNewChat } from "./sessions";
 import { botDropHandlers } from "./bot-drop";
 import { newChatDraftKey, saveDraft } from "./drafts";
 import { deepLinkPath, parseDeepLink, UI_BASE } from "./deep-link";
@@ -327,7 +327,7 @@ function noteTpl(note: NonNullable<BotStatus["note"]>): TemplateResult {
 }
 
 function botRow(persona: PersonaView, status: BotStatus): TemplateResult {
-  const drop = botDropHandlers(persona.id, moveSessionsToBot);
+  const drop = botDropHandlers(persona.id);
   return html`
     <article
       class="bot-row"

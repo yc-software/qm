@@ -17,7 +17,7 @@ import { icon } from "./icons";
 import { listBackLink, listGroupsTpl, listRowsTpl } from "./list-page";
 import { resetPersonaSlack } from "./persona-slack";
 import { activityOf } from "./session-list";
-import { moveSessionsToBot, openSession, sessionTitle } from "./sessions";
+import { openSession, sessionTitle } from "./sessions";
 import { botDropHandlers } from "./bot-drop";
 import { isTouch } from "./viewport";
 import { tip } from "./tooltip";
@@ -140,7 +140,7 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
         },
       })}
     </div>`;
-  const drop = botDropHandlers(persona.id, moveSessionsToBot);
+  const drop = botDropHandlers(persona.id);
   const draw = (): void => {
     const status = deps.statusOf(persona);
     render(
