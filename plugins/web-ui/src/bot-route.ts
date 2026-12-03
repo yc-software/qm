@@ -108,9 +108,7 @@ export function createBotRoute(redraw: () => void): BotRoute {
         return html`<div class="route-note">Bot suggestions are off. Turn them back on in Settings.</div>`;
       const bot = target();
       if (bot)
-        return html`<div class="route-note">
-          Sending to ${bot.name}. Click X to start a plain session instead.
-        </div>`;
+        return html`<div class="route-note">Sending to ${bot.name}. Click X to start a plain session instead.</div>`;
       if (declined === null) return nothing;
       return html`<div class="route-note">
         <span>Not sending to ${declined}.</span>
