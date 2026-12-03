@@ -2796,7 +2796,8 @@ CREATE TABLE public.meetings (
     start_run_id text,
     stop_run_id text,
     notes jsonb DEFAULT '{}'::jsonb NOT NULL,
-    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    check_in_slot integer DEFAULT 0 NOT NULL
 );
 
 CREATE TABLE public.memory_facts (
@@ -5553,3 +5554,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0015-a
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0016-drop-partner-chat-account', '5ed2e71dda1705ad3086b8a3ee1b911b58def078060520a8e2b344a14f8e8c53');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0017-web-activity', 'ff854f9f7a3accc6077391ff9fe85b7242468de4da46c61a8680917c8b33b731');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0018-meetings', '9a01256c92df0fd1e91b42926426c0f2b44065738c3000977b31a0acf9d0efb9');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0019-meeting-check-in-slot', 'fd2dec2d1d16e7d28ec2da6b173ce31b5a4b0e2aacf8e1c1faea7f600b758d71');

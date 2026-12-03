@@ -102,7 +102,8 @@ const deps = {
   sessions: {
     getMeeting: async (_tenant: unknown, meetingId: string) => meetings.get(meetingId) ?? null,
     openMeeting: async (_tenant: unknown, opened: NewMeeting) => {
-      if (!meetings.has(opened.id)) meetings.set(opened.id, { ...opened, threadRef: thread, notes: {} });
+      if (!meetings.has(opened.id))
+        meetings.set(opened.id, { ...opened, threadRef: thread, notes: {}, checkInSlot: 0 });
       return meetings.get(opened.id)!;
     },
     meetingRan: async (_tenant: unknown, meetingId: string, step: "start" | "stop", runId: string) => {
@@ -112,6 +113,12 @@ const deps = {
       const seen = meetings.get(meetingId)!;
       if (seen.endedAt !== undefined) return false;
       seen.lastSeenAt = Math.max(seen.lastSeenAt, at);
+      return true;
+    },
+    claimCheckIn: async (_tenant: unknown, meetingId: string, slot: number) => {
+      const meeting = meetings.get(meetingId)!;
+      if (meeting.endedAt !== undefined || meeting.checkInSlot >= slot) return false;
+      meeting.checkInSlot = slot;
       return true;
     },
     endMeeting: async (_tenant: unknown, meetingId: string, at: number) => (meetings.get(meetingId)!.endedAt ??= at),
@@ -231,6 +238,9 @@ test("a meeting opens with a brief, stores speech once as overheard lines, check
   );
   assert.match(turns[0]!.conversationHeader!, /periodically sends a turn that says only "Meeting check-in\."/);
   assert.equal(turns[1]!.conversationHeader, turns[0]!.conversationHeader);
+  spoken.push("Costs are up.");
+  await speech(1_795_000_015_000);
+  assert.equal(turns.length, 2);
   const stop = await post(`/api/meetings/${id}/stop`, { endedAt: Date.UTC(2026, 10, 23, 18, 47) });
   assert.equal(stop.status, 202);
   assert.deepEqual(

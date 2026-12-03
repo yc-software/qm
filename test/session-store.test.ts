@@ -73,6 +73,14 @@ test("a meeting row owns its recording state and goes with its conversation", as
   await store.meetingRan(tenant, id, "start", "run-2");
   assert.equal(await store.meetingSeen(tenant, id, 4_000), true);
   assert.equal(await store.meetingSeen(tenant, id, 3_000), true);
+  assert.deepEqual(
+    [
+      await store.claimCheckIn(tenant, id, 2),
+      await store.claimCheckIn(tenant, id, 2),
+      await store.claimCheckIn(tenant, id, 1),
+    ],
+    [true, false, false],
+  );
   await store.saveMeetingNotes(tenant, id, "U1", "Ask about churn");
   await store.saveMeetingNotes(tenant, id, "U2", "Mine");
   await store.saveMeetingNotes(tenant, id, "U2", "");
@@ -86,6 +94,7 @@ test("a meeting row owns its recording state and goes with its conversation", as
     endedAt: 5_000,
     startRunId: "run-1",
     notes: { U1: "Ask about churn" },
+    checkInSlot: 2,
   });
   assert.equal((await store.listByParticipant("U1")).find((s) => s.id === session.id)?.meetingId, id);
   assert.equal((await store.getForParticipant(session.id, "U1"))?.meetingId, id);

@@ -18,6 +18,7 @@ export interface Meeting {
   startRunId?: string;
   stopRunId?: string;
   notes: Record<string, string>;
+  checkInSlot: number;
 }
 
 export type NewMeeting = Pick<
@@ -26,7 +27,7 @@ export type NewMeeting = Pick<
 >;
 
 const MEETING_COLUMNS = `m.id, m.session_id, s.thread_ref, m.owner, m.app, m.timezone, m.started_at, m.last_seen_at,
-  m.ended_at, m.calendar, m.start_run_id, m.stop_run_id, m.notes`;
+  m.ended_at, m.calendar, m.start_run_id, m.stop_run_id, m.notes, m.check_in_slot`;
 const FROM_MEETINGS =
   "FROM meetings m JOIN sessions s ON s.tenant_id = m.tenant_id AND s.id = m.session_id WHERE m.tenant_id = $1";
 
@@ -45,6 +46,7 @@ function rowToMeeting(r: Record<string, unknown>): Meeting {
     ...(r.start_run_id != null ? { startRunId: r.start_run_id as string } : {}),
     ...(r.stop_run_id != null ? { stopRunId: r.stop_run_id as string } : {}),
     notes: r.notes as Record<string, string>,
+    checkInSlot: Number(r.check_in_slot),
   };
 }
 
@@ -57,6 +59,7 @@ export function createSessionMeetings(
   | "getMeeting"
   | "meetingRan"
   | "meetingSeen"
+  | "claimCheckIn"
   | "endMeeting"
   | "saveMeetingNotes"
 > {
@@ -113,6 +116,16 @@ export function createSessionMeetings(
         .q(
           "UPDATE meetings SET last_seen_at = GREATEST(last_seen_at, $3) WHERE tenant_id = $1 AND id = $2 AND ended_at IS NULL RETURNING id",
           [tenant.id, id, at],
+        );
+      return rows.length > 0;
+    },
+
+    async claimCheckIn(tenant, id, slot) {
+      const rows = await db
+        .forTenant(tenant)
+        .q(
+          "UPDATE meetings SET check_in_slot = $3 WHERE tenant_id = $1 AND id = $2 AND ended_at IS NULL AND check_in_slot < $3 RETURNING id",
+          [tenant.id, id, slot],
         );
       return rows.length > 0;
     },

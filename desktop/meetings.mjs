@@ -4,7 +4,7 @@ import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { startWhisper, watchMicrophone } from "./desk.mjs";
-import { callPrompt, scheduledPrompt } from "./meeting-prompt.mjs";
+import { callApps, callPrompt, scheduledPrompt } from "./meeting-prompt.mjs";
 import { pillLevel, registerPill, showPill } from "./pill.mjs";
 import { registerRecorder, startCapture } from "./recorder.mjs";
 import { downloadModel } from "./transcription.mjs";
@@ -29,7 +29,6 @@ const meetingApps = [
   ["com.vivaldi.Vivaldi", "Vivaldi"],
   ["org.mozilla.firefox", "Firefox"],
 ];
-const callApps = new Set(["Zoom", "Microsoft Teams", "FaceTime", "Webex"]);
 const trackNames = { me: "Microphone", others: "Computer audio" };
 const meetingOverAfterMicReleasedMs = 20_000;
 const detectionNoticeWaitsForCalendarTitleMs = 2_000;

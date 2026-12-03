@@ -1,6 +1,6 @@
 const promptLead = 60_000;
 export const promptLinger = 5 * 60_000;
-const callApps = new Set(["Zoom", "Microsoft Teams", "FaceTime", "Webex"]);
+export const callApps = new Set(["Zoom", "Microsoft Teams", "FaceTime", "Webex"]);
 
 export function scheduledPrompt(next, now, seen) {
   if (!next?.id || seen.has(next.id) || now >= next.start + promptLinger) return undefined;

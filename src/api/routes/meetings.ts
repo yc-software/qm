@@ -287,7 +287,8 @@ async function afterSpeech(ctx: ApiCtx, opened: Opened): Promise<void> {
   const now = Date.now();
   const recording = await ctx.deps.sessions!.meetingSeen(tenantOf(ctx), meeting.id, now);
   const slot = Math.floor((now - meeting.startedAt) / CHECK_IN_EVERY_MS);
-  if (!recording || slot < 1 || inFlight.some((run) => run.status === "pending")) return;
+  if (!recording || slot <= meeting.checkInSlot || inFlight.some((run) => run.status === "pending")) return;
+  if (!(await ctx.deps.sessions!.claimCheckIn(tenantOf(ctx), meeting.id, slot))) return;
   const { deliveryTarget: _web, clientSurface: _client, ...checkIn } = await meetingTurn(ctx, opened, MEETING_CHECK_IN);
   const result = await ctx.app.turn({
     ...checkIn,
