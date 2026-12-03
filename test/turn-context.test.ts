@@ -127,10 +127,10 @@ test("one context recalls capped, source-labelled memory and shares authority wi
   );
   assert.equal(context.memoryAccess?.write, personalScope("alice"));
   const handle = context.listFiles().find((h) => h.ownerScopeId === "channel:eng")!;
-  const result = await context.readFile(handle.handlePath);
+  const result = await context.readFile(handle.fileId);
   assert.ok(result && "bytes" in result);
   assert.equal(Buffer.from(result.bytes!).toString(), "PLAN_CONTENT");
-  assert.equal(await context.readFile("shared/open-channel-other/plan.txt"), null);
+  assert.equal(await context.readFile("9".repeat(32)), null);
   const events = await auditLog.events(tenant);
   assert.ok(events.some((e) => e.resource === "memory" && e.detail?.includes("channel:eng")));
   assert.ok(events.some((e) => e.resource === "1".repeat(32) && e.detail?.includes("channel:eng")));
@@ -169,7 +169,7 @@ for (const mode of [
     assert.equal(await context.searchMemory("LAST_FACT", 20, "channel:eng"), null);
     if (!mode.startsWith("memory-")) {
       assert.deepEqual(context.listFiles(), []);
-      assert.equal(await context.readFile("shared/open-channel-eng/plan.txt"), null);
+      assert.equal(await context.readFile("1".repeat(32)), null);
     }
   });
 }
@@ -184,7 +184,7 @@ test("fresh turn re-resolves membership after an earlier successful read", async
   const next = await resolveTurnContext(input);
   assert.doesNotMatch(renderRecall(await next.recallMemory("LAST_FACT"), next.memoryLabels), /LAST_FACT/);
   assert.equal(await next.readMemory("channel:eng"), null);
-  assert.equal(await next.readFile("shared/open-channel-eng/plan.txt"), null);
+  assert.equal(await next.readFile("1".repeat(32)), null);
 });
 
 test("automatic room enrichment degrades while explicit notebook operations report a storage failure", async () => {
@@ -254,17 +254,6 @@ test("skill discovery uses the same included scopes and audience-filtered explic
   removeMember();
   await (await resolveTurnContext(input)).listSkills();
   assert.deepEqual(seen[1], { scopes: [personalScope("alice"), "org:test"], grants: [] });
-});
-
-test("ambiguous file aliases fail closed in the shared reader", async () => {
-  const { input } = await fixture();
-  input.resolution.grantedHandles = [
-    { handlePath: "shared/plan.txt", ownerScopeId: personalScope("alice"), fileId: "1".repeat(32), permission: "read" },
-    { handlePath: "shared/plan.txt", ownerScopeId: personalScope("alice"), fileId: "2".repeat(32), permission: "read" },
-  ];
-  const result = await (await resolveTurnContext(input)).readFile("shared/plan.txt");
-  assert.ok(result && "error" in result);
-  assert.match(result.error, /ambiguous shared handle/);
 });
 
 test("skill discovery refreshes carried membership and explicit grants in the same turn", async () => {

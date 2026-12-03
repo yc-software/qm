@@ -551,11 +551,11 @@ test("an unknown artifact is a not_found; a bad scope id is a bad_request; an un
   assert.equal(missing.ok, false);
   if (!missing.ok) {
     assert.equal(missing.code, "not_found");
-    assert.match(missing.message, /GET \/v1\/files\/upload-client/);
+    assert.match(missing.message, /save the file with files action write first/);
   }
   const path = await svc.shareArtifact({ type: "file", id: "artifacts/F1/doc.md", scope: "org" }, cap("U1"));
   assert.equal(path.ok, false);
-  if (!path.ok) assert.match(path.message, /GET \/v1\/files\/upload-client/);
+  if (!path.ok) assert.match(path.message, /save the file with files action write first/);
 
   const badScope = await svc.shareArtifact({ type: "file", id: "F1", scope: "not-a-scope" }, cap("U1"));
   assert.equal(badScope.ok, false);

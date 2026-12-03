@@ -1,9 +1,7 @@
-import { testTenant } from "./support/test-tenant.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import type { Sandbox, SandboxHandle } from "../src/sandbox/sandbox.ts";
-import { scopeId, type GrantedHandle, type IncomingAttachment, personalScope } from "../src/types.ts";
-import { createToolContext } from "../src/tools/primitives.ts";
+import { type GrantedHandle, type IncomingAttachment, personalScope } from "../src/types.ts";
 import { createSpritesSandbox } from "../src/sandbox/sprites-sandbox.ts";
 import { installFakeSprites } from "./support/fake-sprites.ts";
 import {
@@ -142,45 +140,18 @@ test("inboundIssuesNote names the files that were not received and is empty with
 
 test("shared files render as one count line without file names, '' when nothing is shared", () => {
   const handles: GrantedHandle[] = [
-    { handlePath: "shared/report.txt", ownerScopeId: personalScope("U2"), fileId: "1".repeat(32), permission: "read" },
+    { ownerScopeId: personalScope("U2"), fileId: "1".repeat(32), permission: "read" },
     {
-      handlePath: "shared/budget.xlsx",
       ownerScopeId: personalScope("U3"),
       fileId: "2".repeat(32),
       permission: "write",
     },
-    { handlePath: "shared/report.txt", ownerScopeId: personalScope("U4"), fileId: "1".repeat(32), permission: "read" },
+    { ownerScopeId: personalScope("U4"), fileId: "1".repeat(32), permission: "read" },
   ];
   const s = sharedFilesSystemSection(handles);
   assert.equal(s, "## Files\n2 files are shared with you; list and read them with the `files` tool.");
   assert.match(sharedFilesSystemSection(handles.slice(0, 1)), /^## Files\n1 file is shared with you; /);
   assert.equal(sharedFilesSystemSection([]), "");
-});
-
-test("reading shared/ lists the files shared with you without touching a computer", async () => {
-  const handle = (handlePath: string): GrantedHandle => ({
-    handlePath,
-    ownerScopeId: scopeId("personal", "U2"),
-    fileId: "1".repeat(32),
-    permission: "read",
-  });
-  const tc = createToolContext({
-    tenant: testTenant,
-    sandbox: {} as Sandbox,
-    provision: async () => {
-      throw new Error("must not provision");
-    },
-    writableScopeId: scopeId("personal", "U1"),
-    readOnlyScopeIds: [],
-    commandPolicy: () => ({ mode: "denylist", rules: [] }),
-    authorizeCommand: () => false,
-    grantedHandles: [handle("shared/report.txt"), handle("shared/budget.xlsx"), handle("shared/report.txt")],
-    deploy: {} as never,
-    acl: {} as never,
-    createdBy: "U1",
-  });
-  assert.equal((await tc.read("shared/")).content, "shared/budget.xlsx\nshared/report.txt");
-  assert.equal((await tc.read("shared")).content, "shared/budget.xlsx\nshared/report.txt");
 });
 
 test("environmentNote wraps turn-scoped notes in an <environment> block ('' for empty input)", () => {

@@ -126,7 +126,7 @@ test(
 
     const handles = await acl.handlesFor(tenant, [carol]);
     assert.equal(
-      handles.some((h) => h.handlePath === "shared/owner-only.md" && h.ownerScopeId === owner),
+      handles.some((h) => h.fileId === "owner-only" && h.ownerScopeId === owner),
       true,
     );
 
@@ -139,7 +139,7 @@ test(
       entitledScopes,
     );
     assert.equal(
-      surfaced.some((h) => h.handlePath === "shared/poster.png"),
+      surfaced.some((h) => h.fileId === "poster"),
       true,
     );
 

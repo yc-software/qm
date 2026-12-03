@@ -132,23 +132,19 @@ test("Open carries only the live actor's personal reads into a shared turn and a
   assert.doesNotMatch(isolated.reply ?? "", /shared\/open-personal-U1\/private\.txt/);
 
   await config.setSharingPosture(scopeId("org", ORG), "open");
-  const open = await orchestrator.handleTurn(
-    channel("C1:open", `!read shared/open-personal-U1/${privateId}/private.txt`, { kind: "human" }),
-  );
+  const open = await orchestrator.handleTurn(channel("C1:open", `!readid ${privateId}`, { kind: "human" }));
   assert.equal(open.reply, "ACTOR_PRIVATE_FILE");
-  const binary = await orchestrator.handleTurn(
-    channel("C1:binary", `!read shared/open-personal-U1/${binaryId}/private.bin`, { kind: "human" }),
-  );
+  const binary = await orchestrator.handleTurn(channel("C1:binary", `!readid ${binaryId}`, { kind: "human" }));
   assert.match(binary.reply ?? "", new RegExp(`Files ID ${binaryId}`));
   const teammateRead = await orchestrator.handleTurn(channel("C1:teammate", "!sysprompt", { kind: "human" }));
   assert.doesNotMatch(teammateRead.reply ?? "", /shared\/open-personal-U2\//);
   const nextActor = await orchestrator.handleTurn({
-    ...channel("C1:open", `!read shared/open-personal-U1/${privateId}/private.txt`, { kind: "human" }),
+    ...channel("C1:open", `!readid ${privateId}`, { kind: "human" }),
     actor: teammate,
   });
   assert.doesNotMatch(nextActor.reply ?? "", /ACTOR_PRIVATE_FILE/);
   const nextActorOwn = await orchestrator.handleTurn({
-    ...channel("C1:open", `!read shared/open-personal-U2/${teammateId}/teammate.txt`, { kind: "human" }),
+    ...channel("C1:open", `!readid ${teammateId}`, { kind: "human" }),
     actor: teammate,
   });
   assert.equal(nextActorOwn.reply, "TEAMMATE_PRIVATE_FILE");
@@ -324,7 +320,7 @@ test("Open keeps unclassified personal memory out of rooms, loads room memory in
     direction: "in",
   });
   const sharedFile = await orchestrator.handleTurn(
-    dm("dm:U1:room-file", `!read shared/open-channel-C1/${decisionId}/decision.txt`, { origin: { kind: "human" } }),
+    dm("dm:U1:room-file", `!readid ${decisionId}`, { origin: { kind: "human" } }),
   );
   assert.equal(sharedFile.reply, "ROOM_DECISION_FILE");
 
@@ -345,7 +341,7 @@ test("Open keeps unclassified personal memory out of rooms, loads room memory in
   );
   assert.doesNotMatch(revoked.reply ?? "", /ROOM_ONLY_MEMORY/);
   const revokedFile = await orchestrator.handleTurn(
-    dm("dm:U1:room-file", `!read shared/open-channel-C1/${decisionId}/decision.txt`, { origin: { kind: "human" } }),
+    dm("dm:U1:room-file", `!readid ${decisionId}`, { origin: { kind: "human" } }),
   );
   assert.doesNotMatch(revokedFile.reply ?? "", /ROOM_DECISION_FILE/);
 

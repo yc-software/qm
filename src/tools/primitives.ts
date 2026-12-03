@@ -193,7 +193,7 @@ interface ReadResult {
   outsideWorkspace?: true;
 }
 
-export interface SavedFile {
+interface SavedFile {
   id: string;
   name: string;
   mimetype: string;
@@ -1133,14 +1133,14 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     },
 
     async saveFile(input): Promise<SavedFile> {
-      const home = deps.filesScopeId;
-      if (!deps.files || !home) throw new Error("this conversation cannot save to Files");
       const source = input.name ?? input.path ?? "";
       if (deps.memory && deps.memoryScopeId && isUnderAnyDir(source, ["memory"])) {
         throw new Error(
           `your durable memory isn't a file — use the \`memory\` tool instead (actions "add", "edit" and "delete")`,
         );
       }
+      const home = deps.filesScopeId;
+      if (!deps.files || !home) throw new Error("this conversation cannot save to Files");
       let data: Uint8Array = Buffer.from(input.data ?? "");
       if (input.path !== undefined) {
         const { handle } = await machine(input.sandboxId);

@@ -16,7 +16,7 @@ import type { Config } from "../src/config.ts";
 import type { TurnRequest } from "../src/types.ts";
 import { sleep } from "../src/util/async.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
-import { parseScopeId, personalScope, scopeLabel, type ScopeId } from "../src/types.ts";
+import { parseScopeId, personalScope, type ScopeId } from "../src/types.ts";
 
 async function fixture(t: TestContext, config: Partial<Config> = {}) {
   const cfg = testConfig({ memoryCapture: "off", ...config });
@@ -106,8 +106,7 @@ async function fixture(t: TestContext, config: Partial<Config> = {}) {
     });
     return id;
   };
-  const filePath = (ownerScopeId: string, name: string) =>
-    `shared/open-${scopeLabel(ownerScopeId as ScopeId).replace(":", "-")}/${fileIds.get(`${ownerScopeId}/${name}`)}/${name}`;
+  const filePath = (ownerScopeId: string, name: string) => fileIds.get(`${ownerScopeId}/${name}`)!;
   return { ...built, cfg, turn, failure, skill, remove, file, filePath };
 }
 
@@ -123,31 +122,31 @@ test("sharing e2e: personal files follow the speaker into Open rooms but persona
       context: "conversation",
     });
   }
-  assert.equal(await b.turn(`!read ${b.filePath(personalScope("U1"), "notes.txt")}`, true), "ALICE_PAYLOAD");
+  assert.equal(await b.turn(`!readid ${b.filePath(personalScope("U1"), "notes.txt")}`, true), "ALICE_PAYLOAD");
   assert.doesNotMatch(await b.turn("!memorysearch OWN_MEMORY", true), /OWN_MEMORY_U1/);
   assert.doesNotMatch(await b.turn("!sysprompt", true), /OWN_MEMORY_U2|open-personal-U2/);
-  assert.match(await b.turn(`!read ${b.filePath(personalScope("U1"), "notes.txt")}`, true, "U2"), /no file/);
-  assert.equal(await b.turn(`!read ${b.filePath(personalScope("U2"), "notes.txt")}`, true, "U2"), "BOB_PAYLOAD");
+  assert.match(await b.turn(`!readid ${b.filePath(personalScope("U1"), "notes.txt")}`, true, "U2"), /no file/);
+  assert.equal(await b.turn(`!readid ${b.filePath(personalScope("U2"), "notes.txt")}`, true, "U2"), "BOB_PAYLOAD");
   assert.equal(
-    await b.turn(`!read ${b.filePath(personalScope("U2"), "notes.txt")}`, true, "U2", {
+    await b.turn(`!readid ${b.filePath(personalScope("U2"), "notes.txt")}`, true, "U2", {
       origin: { kind: "ambient", live: true },
     }),
     "BOB_PAYLOAD",
   );
   await b.config.setSharingPosture(personalScope("U1"), "isolated");
   await b.file(personalScope("U1"), "notes.txt", "NEW_PRIVATE_PAYLOAD");
-  assert.match(await b.turn(`!read ${b.filePath(personalScope("U1"), "notes.txt")}`, true), /no file/);
+  assert.match(await b.turn(`!readid ${b.filePath(personalScope("U1"), "notes.txt")}`, true), /no file/);
   assert.doesNotMatch(await b.turn("!memorysearch OWN_MEMORY", true), /OWN_MEMORY_U1/);
   await b.config.clearSharingPosture(personalScope("U1"));
-  assert.equal(await b.turn(`!read ${b.filePath(personalScope("U1"), "notes.txt")}`, true), "NEW_PRIVATE_PAYLOAD");
+  assert.equal(await b.turn(`!readid ${b.filePath(personalScope("U1"), "notes.txt")}`, true), "NEW_PRIVATE_PAYLOAD");
   assert.equal(
-    await b.turn(`!read ${b.filePath(personalScope("U1"), "notes.txt")}`, true, "U1", {
+    await b.turn(`!readid ${b.filePath(personalScope("U1"), "notes.txt")}`, true, "U1", {
       origin: { kind: "automation" },
     }),
     "NEW_PRIVATE_PAYLOAD",
   );
   assert.match(
-    await b.turn(`!read ${b.filePath(personalScope("U1"), "notes.txt")}`, true, "U1", { botActor: true }),
+    await b.turn(`!readid ${b.filePath(personalScope("U1"), "notes.txt")}`, true, "U1", { botActor: true }),
     /no file/,
   );
   await b.config.setSoul(personalScope("U1"), "OWN_SOUL_U1");
@@ -177,8 +176,11 @@ test("sharing e2e: personal files follow the speaker into Open rooms but persona
       conversation: { kind: "dm", threadRef: `dm:U1:bot-${origin.kind}` },
     } as const;
     assert.doesNotMatch(await b.turn("!sysprompt", false, "U1", bot), personal);
-    assert.equal(await b.turn("!read shared/", false, "U1", bot), "shared/org.txt");
-    assert.equal(await b.turn("!read shared/org.txt", false, "U1", bot), "GRANTED_org.txt");
+    assert.equal(await b.turn("!files", false, "U1", bot), "org.txt");
+    assert.equal(
+      await b.turn(`!readid ${b.filePath(personalScope("U2"), "org.txt")}`, false, "U1", bot),
+      "GRANTED_org.txt",
+    );
     assert.match(await b.turn("!skill own-helper", false, "U1", bot), /no skill file/);
     assert.match(await b.turn(`!attach file_id:${ownFile}`, false, "U1", bot), /not found/);
     await b.config.setSoul(personalScope("U1"), `OWN_SOUL_U1\nEDIT_${origin.kind}`);
@@ -207,7 +209,7 @@ test("sharing e2e: personal files follow the speaker into Open rooms but persona
     permission: "read",
   } as const;
   await b.acl.grant(tenant, { ...roomGrant, grantedBy: "U1" }, "U1");
-  assert.equal(await b.turn("!read shared/room.txt", true, "U1", { botActor: true }), "ROOM_FILE");
+  assert.equal(await b.turn(`!readid ${roomFile}`, true, "U1", { botActor: true }), "ROOM_FILE");
   assert.equal(await b.turn(`!attach file_id:${roomFile}`, true, "U1", { botActor: true }), "");
 });
 
@@ -271,7 +273,7 @@ test("sharing e2e: a delegated turn shares its parent's access under current sha
       await sleep(25);
     }
   };
-  const read = `!read ${b.filePath(personalScope("U1"), "notes.txt")}`;
+  const read = `!readid ${b.filePath(personalScope("U1"), "notes.txt")}`;
   assert.equal(await childTurn(read), "DELEGATED_PERSONAL_FILE");
   assert.equal(await childTurn("!run echo delegated"), "delegated");
   assert.ok(token);
@@ -333,15 +335,15 @@ test("sharing e2e: room file and memory access is revoked on the next DM turn", 
   await b.file("channel:C1", "plan.txt", "ROOM_FILE");
   await b.memory.capture("channel:C1", ["ROOM_MEMORY"], Date.now(), { actorId: "U1", context: "conversation" });
   await b.turn("hello", true);
-  assert.equal(await b.turn(`!read ${b.filePath("channel:C1", "plan.txt")}`), "ROOM_FILE");
+  assert.equal(await b.turn(`!readid ${b.filePath("channel:C1", "plan.txt")}`), "ROOM_FILE");
   assert.match(await b.turn("!memorysearch ROOM_MEMORY"), /ROOM_MEMORY/);
   await b.config.setSharingPosture("channel:C1", "isolated");
-  assert.match(await b.turn(`!read ${b.filePath("channel:C1", "plan.txt")}`), /no file/);
+  assert.match(await b.turn(`!readid ${b.filePath("channel:C1", "plan.txt")}`), /no file/);
   assert.doesNotMatch(await b.turn("!memorysearch ROOM_MEMORY"), /ROOM_MEMORY/);
   await b.config.clearSharingPosture("channel:C1");
-  assert.equal(await b.turn(`!read ${b.filePath("channel:C1", "plan.txt")}`), "ROOM_FILE");
+  assert.equal(await b.turn(`!readid ${b.filePath("channel:C1", "plan.txt")}`), "ROOM_FILE");
   await b.remove("U1");
-  assert.match(await b.turn(`!read ${b.filePath("channel:C1", "plan.txt")}`), /no file/);
+  assert.match(await b.turn(`!readid ${b.filePath("channel:C1", "plan.txt")}`), /no file/);
   assert.doesNotMatch(await b.turn("!memorysearch ROOM_MEMORY"), /ROOM_MEMORY/);
   assert.doesNotMatch(await b.turn("!sysprompt"), /ROOM_MEMORY|open-channel-C1/);
 });
@@ -420,10 +422,10 @@ test("sharing e2e: writes and memory capture remain local while reading carried 
     actorId: "U1",
     context: "conversation",
   });
-  assert.equal(await b.turn(`!read ${b.filePath(personalScope("U1"), "notes.txt")}`, true), "SOURCE_UNCHANGED");
+  assert.equal(await b.turn(`!readid ${b.filePath(personalScope("U1"), "notes.txt")}`, true), "SOURCE_UNCHANGED");
   assert.match(await b.turn("!write notes.txt ROOM_WRITE", true), /wrote/);
   assert.match(await b.turn("!memoryremember ROOM_CAPTURE_ONLY", true), /remembered 1/);
-  assert.equal(await b.turn(`!read ${b.filePath(personalScope("U1"), "notes.txt")}`, true), "SOURCE_UNCHANGED");
+  assert.equal(await b.turn(`!readid ${b.filePath(personalScope("U1"), "notes.txt")}`, true), "SOURCE_UNCHANGED");
   assert.equal(await b.turn("!read notes.txt", true), "ROOM_WRITE");
   assert.match(await b.memory.read("channel:C1"), /ROOM_CAPTURE_ONLY/);
   assert.doesNotMatch(await b.memory.read(personalScope("U1")), /ROOM_CAPTURE_ONLY/);
@@ -446,10 +448,10 @@ test("sharing e2e: binary carry never materializes bytes and text artifacts use 
     data: Buffer.from("CURRENT_ARTIFACT"),
     direction: "out",
   });
-  assert.equal(await b.turn(`!read shared/open-personal-U1/${id}/report.txt`, true), "CURRENT_ARTIFACT");
+  assert.equal(await b.turn(`!readid ${id}`, true), "CURRENT_ARTIFACT");
   await b.file(personalScope("U1"), "binary.dat", Buffer.from([0xff, 0xfe, 0, 1]));
   assert.match(
-    await b.turn(`!read ${b.filePath(personalScope("U1"), "binary.dat")}`, true),
+    await b.turn(`!readid ${b.filePath(personalScope("U1"), "binary.dat")}`, true),
     /binary file binary.dat, Files ID .+; send it by ID/,
   );
   assert.equal(
@@ -460,7 +462,7 @@ test("sharing e2e: binary carry never materializes bytes and text artifacts use 
     "False",
   );
   await b.config.setSharingPosture(personalScope("U1"), "isolated");
-  assert.match(await b.turn(`!read shared/open-personal-U1/${id}/report.txt`, true), /no file/);
+  assert.match(await b.turn(`!readid ${id}`, true), /no file/);
 });
 
 test("sharing e2e: explicit text-file grants survive Isolated and revoke without stale reads", async (t) => {
@@ -487,10 +489,10 @@ test("sharing e2e: explicit text-file grants survive Isolated and revoke without
     "U2",
   );
   await b.config.setSharingPosture("org:default-org", "isolated");
-  assert.equal(await b.turn("!read shared/shared-note.txt"), "EXPLICIT_TEXT");
-  assert.match(await b.turn("!read shared/shared-note.txt", true), /no file/);
+  assert.equal(await b.turn("!readid shared-note"), "EXPLICIT_TEXT");
+  assert.match(await b.turn("!readid shared-note", true), /no file/);
   await b.acl.revoke(tenant, personalScope("U2"), "shared-note", personalScope("U1"), "U2", "U2");
-  assert.match(await b.turn("!read shared/shared-note.txt"), /no file/);
+  assert.match(await b.turn("!readid shared-note"), /no file/);
 });
 
 test("sharing e2e: unavailable connector skills cannot be read or executed", async (t) => {
@@ -513,7 +515,7 @@ for (const memoryRecall of ["off", "writable"] as const) {
     assert.doesNotMatch(await b.turn("!sysprompt", true), /NO_CARRIED_MEMORY/);
     assert.doesNotMatch(await b.turn("!memorysearch NO_CARRIED_MEMORY", true), /NO_CARRIED_MEMORY/);
     assert.equal(
-      await b.turn(`!read ${b.filePath(personalScope("U1"), "notes.txt")}`, true),
+      await b.turn(`!readid ${b.filePath(personalScope("U1"), "notes.txt")}`, true),
       "FILE_WITH_MEMORY_RESTRICTED",
     );
     assert.equal(

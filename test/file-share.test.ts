@@ -78,22 +78,18 @@ for (const carried of [false, true]) {
       authorizeCommand: () => false,
       grantedHandles: handles,
       files,
+      filesScopeId: grantee,
       deploy: {} as never,
       acl,
       createdBy: "U2",
     });
-    const textHandle = handles.find((handle) => handle.fileId === text.id)!;
-    assert.deepEqual(await ctx.read(textHandle.handlePath), {
-      content: "the plan",
-      sourceScopeId: owner,
-      shared: true,
-    });
-    const imageHandle = handles.find((handle) => handle.fileId === image.id)!;
-    assert.deepEqual(await ctx.read(imageHandle.handlePath), {
-      content: `[binary file orange.jpg, Files ID ${image.id}; send it by ID]`,
-      sourceScopeId: owner,
-      shared: true,
-    });
+    assert.deepEqual(await ctx.readFile(text.id), { content: "the plan", sourceScopeId: owner, shared: true });
+    assert.match((await ctx.readFile(image.id)).content!, /^\[binary file orange\.jpg, Files ID /);
+    const saved = await ctx.saveFile({ name: "summary.md", data: "# Summary" });
+    const listed = new Map((await ctx.listFiles()).files.map((file) => [file.id, file.shared]));
+    assert.deepEqual([listed.get(saved.id), listed.get(text.id), listed.get(image.id)], [false, true, true]);
+    assert.equal((await ctx.listFiles({ query: "summary" })).files[0]?.id, saved.id);
+    assert.equal((await ctx.readFile(saved.id)).content, null, "an unshared record needs the turn's access check");
     const transfer = createMemoryBlobTransferStore();
     const staging = createAttachStaging({
       sandbox: {} as Sandbox,
@@ -135,7 +131,7 @@ test("workspace paths cannot be granted even when a Files record has that path",
     grantedBy: "U1",
   });
   assert.deepEqual(await acl.handlesFor(tenant, [grantee]), [
-    { handlePath: "shared/notes.txt", ownerScopeId: owner, fileId: file.id, permission: "read" },
+    { ownerScopeId: owner, fileId: file.id, permission: "read" },
   ]);
 });
 
@@ -156,8 +152,8 @@ test("a person-grant resolves in a shared room of {owner, grantee} — but never
 
   const inRoom = await acl.handlesForAudience(tenant, [person("U1"), person("U2")], channel, org, entitledScopes);
   assert.deepEqual(
-    inRoom.map((h) => h.handlePath),
-    ["shared/orange.jpg"],
+    inRoom.map((h) => h.fileId),
+    [image.id],
   );
   assert.equal(inRoom[0]!.ownerScopeId, alice);
 
@@ -203,7 +199,10 @@ test("an org grant surfaces for the whole audience; a team grant only when every
     org,
     entitledScopes,
   );
-  assert.deepEqual(mixed.map((h) => h.handlePath).sort(), ["shared/poster.png"]);
+  assert.deepEqual(
+    mixed.map((h) => h.fileId),
+    [poster.id],
+  );
 
   const allInTeam = await acl.handlesForAudience(
     tenant,
@@ -212,5 +211,5 @@ test("an org grant surfaces for the whole audience; a team grant only when every
     org,
     entitledScopes,
   );
-  assert.deepEqual(allInTeam.map((h) => h.handlePath).sort(), ["shared/playbook.md", "shared/poster.png"]);
+  assert.deepEqual(allInTeam.map((h) => h.fileId).sort(), [playbook.id, poster.id].sort());
 });

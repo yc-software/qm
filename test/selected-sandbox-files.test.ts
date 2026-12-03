@@ -91,19 +91,30 @@ test("a selected sandbox read never falls back to the default computer", async (
   assert.equal(h.provisions(), 0);
 });
 
-test("a selected write lands on that computer, not the conversation default", async () => {
-  const h = agent({ access: plan("sb1", conversation) });
-  await h.ctx.write("notes.md", "edited", "sb1");
-  assert.equal(h.disks.get("selected")!.get("notes.md"), "edited");
-  assert.equal(h.disks.get("default")!.get("notes.md"), "default copy");
+function saving(access = plan("sb1", conversation)) {
+  const saved: Array<{ name: string; data: Uint8Array; ownerScopeId: string }> = [];
+  const files = {
+    put: async (input: { name: string; data: Uint8Array; ownerScopeId: string; mimetype: string }) => {
+      saved.push(input);
+      return { artifact: { ...input, path: input.name, sizeBytes: input.data.length } };
+    },
+  };
+  return { ...agent({ access, extra: { files: files as never, filesScopeId: conversation } }), saved };
+}
+
+test("saving a computer file to Files reads it from the selected sandbox, not the default", async () => {
+  const h = saving();
+  const result = await h.ctx.saveFile({ path: "notes.md", sandboxId: "sb1" });
+  assert.equal(new TextDecoder().decode(h.saved[0]!.data), "selected copy");
+  assert.deepEqual([result.name, h.saved[0]!.ownerScopeId], ["notes.md", conversation]);
   assert.equal(h.provisions(), 0);
 });
 
-test("another conversation's computer can be read but not written", async () => {
-  const h = agent({ access: plan("sb2", other, true) });
+test("another conversation's computer can be read and copied into this conversation's Files", async () => {
+  const h = saving(plan("sb2", other, true));
   assert.equal((await h.ctx.read("notes.md", undefined, "sb2")).sourceScopeId, other);
-  await assert.rejects(h.ctx.write("notes.md", "x", "sb2"), /owned by this conversation/);
-  assert.equal(h.disks.get("selected")!.get("notes.md"), "selected copy");
+  await h.ctx.saveFile({ path: "notes.md", sandboxId: "sb2" });
+  assert.equal(h.saved[0]!.ownerScopeId, conversation);
 });
 
 test("publish reads files from the selected sandbox while the app stays owned by its creator", async () => {
@@ -127,16 +138,16 @@ test("metadata-only publish needs no computer but still rejects an unknown sandb
   assert.equal(h.deployed.length, 1);
 });
 
-test("an absolute path inside a computer's workspace reads and writes like its workspace path", async () => {
-  const h = agent({ access: plan("sb1", conversation) });
+test("an absolute path inside a computer's workspace reads and saves like its workspace path", async () => {
+  const h = saving();
   assert.equal((await h.ctx.read("/workspace/notes.md", undefined, "sb1")).content, "selected copy");
   assert.equal((await h.ctx.read("/workspace/./notes.md")).content, "default copy");
-  await h.ctx.write("/workspace/notes.md", "edited", "sb1");
-  assert.equal(h.disks.get("selected")!.get("notes.md"), "edited");
+  await h.ctx.saveFile({ path: "/workspace/notes.md", sandboxId: "sb1" });
+  assert.equal(new TextDecoder().decode(h.saved[0]!.data), "selected copy");
 });
 
 test("an absolute path outside the workspace reads nothing and says so", async () => {
-  const h = agent({ access: plan("sb1", conversation) });
+  const h = saving();
   for (const path of ["/elsewhere/notes.md", "/workspace/../etc/notes.md"])
     assert.deepEqual(await h.ctx.read(path, undefined, "sb1"), {
       content: null,
@@ -144,6 +155,5 @@ test("an absolute path outside the workspace reads nothing and says so", async (
       outsideWorkspace: true,
     });
   assert.deepEqual(await h.ctx.read("/workspace/absent.md", undefined, "sb1"), { content: null, sourceScopeId: null });
-  await assert.rejects(h.ctx.write("/etc/notes.md", "x", "sb1"), /not in the computer's workspace/);
-  assert.equal(h.disks.get("selected")!.has("etc/notes.md"), false);
+  await assert.rejects(h.ctx.saveFile({ path: "/etc/notes.md", sandboxId: "sb1" }), /no file at \/etc\/notes\.md/);
 });

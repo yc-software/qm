@@ -349,7 +349,7 @@ test("what a persona holds reaches the turns that wear it, and only its writers 
   const dm = { kind: "dm" as const, threadRef: "dm:U_ALICE:org-cred" };
   const reads = async () => [
     (await sysprompt(ALICE, dm)).reply.includes("ada-search"),
-    (await say(ALICE, dm, `!read shared/open-persona-${ada.id}/ada-notes/notes.txt`)).includes("tag it"),
+    (await say(ALICE, dm, "!readid ada-notes")).includes("tag it"),
   ];
   assert.deepEqual(await reads(), [false, false]);
   ok(await personas.assign(ALICE, (await built.sessions.getByThread(dm.threadRef))!, ada.id));

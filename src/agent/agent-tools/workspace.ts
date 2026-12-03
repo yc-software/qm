@@ -302,8 +302,9 @@ export function workspaceTools(kit: ToolKit) {
         outsideWorkspace: outside,
       } = id !== undefined ? await tc.readFile(id, signal) : await tc.read(path!, signal, params.sandbox_id);
       signal?.throwIfAborted();
-      const missing =
-        id !== undefined ? `[no Files record: ${id}]` : outside ? outsideWorkspace(path!) : `[no such file: ${path}]`;
+      let missing = `[no such file: ${path}]`;
+      if (id !== undefined) missing = `[no Files record: ${id}]`;
+      else if (outside) missing = outsideWorkspace(path!);
       return recordResult(
         callId,
         {
