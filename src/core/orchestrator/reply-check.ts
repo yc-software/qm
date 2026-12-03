@@ -8,6 +8,7 @@ import { enqueueDirectReply, type SpineState } from "../../surfaces/surface-tool
 import type { DeliveryProvenance, Destination, Session } from "../../types.ts";
 import { errMessage, reportFailure, swallowAs } from "../../util/errors.ts";
 import type { materializeInbound } from "../attachments.ts";
+import { spokenByPerson, type TurnOrigin } from "../turn-origin.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 import { stripAckPrefix, type TurnPostKeys } from "./turn-helpers.ts";
 
@@ -40,6 +41,24 @@ export function interimReplyDelivery(ctx: InterimReplyContext): (text: string) =
       provenance: ctx.provenance(key),
     });
     return true;
+  };
+}
+
+export function surfaceReplyAction(ctx: {
+  surfaceTools: boolean;
+  postedSoFar: () => number;
+  addressed: boolean;
+  sessionTurn: boolean;
+  origin: TurnOrigin;
+  ackText: () => string | undefined;
+  isPollFire: boolean;
+}): (result: AgentTurnResult) => "nudge" | { post: string } | undefined {
+  return (result) => {
+    if (!ctx.surfaceTools || ctx.postedSoFar() || result.stopped || result.silent) return;
+    if (!ctx.addressed && (ctx.sessionTurn || !spokenByPerson(ctx.origin))) return;
+    const text = stripAckPrefix(result.reply, ctx.ackText()).trim();
+    if (ctx.addressed && text) return { post: text };
+    if (!result.pendingApprovals?.length && (text || (ctx.addressed && !ctx.isPollFire))) return "nudge";
   };
 }
 

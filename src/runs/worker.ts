@@ -148,12 +148,16 @@ async function attemptRun(
       runLeaseToken: token,
       finalAttempt: errorParks(run, deps.runs.maxClaims),
       cancel: cancel.signal,
-      ...(opts?.shutdown ? { shutdown: opts.shutdown } : {}),
+      ...(opts?.shutdown
+        ? {
+            shutdown: opts.shutdown,
+            onUserStop: () => {
+              userStopped = true;
+            },
+          }
+        : {}),
       ...(opts?.park ? { park: opts.park } : {}),
       ...(run.startedAt !== null ? { runStartedAt: run.startedAt } : {}),
-      onUserStop: () => {
-        userStopped = true;
-      },
     });
     const result = await Promise.race([turn, strand.promise]);
     clearTimeout(strandTimer);

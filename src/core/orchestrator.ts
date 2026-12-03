@@ -78,7 +78,6 @@ import {
   isSessionTurn,
   mayDriveDesktop,
   runStarter,
-  spokenByPerson,
 } from "./turn-origin.ts";
 import { resolveTurnFastMode, turnRuntimePurpose } from "./turn-options.ts";
 import { orgId } from "../config.ts";
@@ -89,7 +88,12 @@ import { cleanBrandingLabel, resolveBranding } from "../resolution/branding.ts";
 import { resolveTurnContext } from "../resolution/turn-context.ts";
 import { isOwnScopeBotWork } from "../resolution/context-filter.ts";
 import { reachEnqueue } from "../reach/reach.ts";
-import { deliverAddressedReply, interimReplyDelivery, turnGuidance } from "./orchestrator/reply-check.ts";
+import {
+  deliverAddressedReply,
+  interimReplyDelivery,
+  surfaceReplyAction,
+  turnGuidance,
+} from "./orchestrator/reply-check.ts";
 import { turnDeliveryProvenance } from "../delivery/delivery-store.ts";
 import type { DirectoryStore, DirectoryMember } from "../directory/directory-store.ts";
 import { resolveEnvironmentId } from "../environments/environment-store.ts";
@@ -1268,7 +1272,14 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         });
 
       const isRetry = (input.attempt ?? 1) > 1;
-      if (isRetry && input.surface === "cron" && input.cronScriptTrial && input.cronScript && !input.sessionSenderId)
+      if (
+        isRetry &&
+        input.resumeCause &&
+        input.surface === "cron" &&
+        input.cronScriptTrial &&
+        input.cronScript &&
+        !input.sessionSenderId
+      )
         return {
           status: "refused",
           sessionId: session.id,
@@ -2000,7 +2011,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           withdrawCallApprovals(pending, session.id, actor.id, card, audit);
         const externalDenial = external && surfaceOrigin.guests ? GUEST_CHAT_DENIAL : undefined;
         const tools = external ? externalTools(baseTools, accessResource, externalDenial) : baseTools;
-        const script = input.surface === "cron" && !input.sessionSenderId && !isRetry ? input.cronScript : undefined;
+        const script =
+          input.surface === "cron" && !input.sessionSenderId && (!isRetry || !input.resumeCause)
+            ? input.cronScript
+            : undefined;
         if (script && input.cronScriptTrial) {
           const trial = await trialCronScript(
             script,
@@ -2439,13 +2453,15 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           },
         }).catch(swallowAs("orchestrator: reply check setup", undefined));
         const checkReply = replyCheck?.enforce ? replyCheck.check : undefined;
-        const replyAction = (result: AgentTurnResult) => {
-          if (!surfaceToolDeps || spine.surfaceOutboundCount || result.stopped || result.silent) return;
-          if (!input.addressed && (sessionTurn || !spokenByPerson(input.origin))) return;
-          const text = stripAckPrefix(result.reply, spineAckText).trim();
-          if (input.addressed && text) return { post: text };
-          if (!result.pendingApprovals?.length && (text || (input.addressed && !isPollFire))) return "nudge" as const;
-        };
+        const replyAction = surfaceReplyAction({
+          surfaceTools: Boolean(surfaceToolDeps),
+          postedSoFar: () => spine.surfaceOutboundCount,
+          addressed: input.addressed === true,
+          sessionTurn,
+          origin: input.origin,
+          ackText: () => spineAckText,
+          isPollFire,
+        });
         let primarySegment = true;
         const runAgentSegment = async (
           agentInput: string,

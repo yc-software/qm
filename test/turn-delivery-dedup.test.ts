@@ -119,8 +119,12 @@ test("completedSurfaceEnqueues counts only completed surface enqueue calls after
     result(6, "slack", "c", { action: "reach" }),
     call(7, "slack", "d", { action: "post" }),
     entry(8, { kind: "ToolResult", tool: "slack", callId: "d", isError: true, body: { interrupted: true } }),
+    call(9, "slack", "e", { action: "post" }),
+    entry(10, { kind: "ToolResult", tool: "slack", callId: "e", isError: true, body: { message: "boom" } }),
+    call(11, "slack", "f", { action: "post" }),
+    result(12, "slack", "f", { ok: false, message: "rejected" }),
   ];
-  assert.equal(completedSurfaceEnqueues(entries, 0, "slack"), 2, "the interrupted post at seq 7 is not counted");
+  assert.equal(completedSurfaceEnqueues(entries, 0, "slack"), 2, "interrupted and failed posts are not counted");
   assert.equal(completedSurfaceEnqueues(entries, 5, "slack"), 0, "entries at or before sinceSeq are excluded");
 
   const noCallIds = [

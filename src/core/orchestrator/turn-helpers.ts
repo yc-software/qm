@@ -257,7 +257,7 @@ function candidateKey(target: string, audienceScopeId: ScopeId): string {
 const SURFACE_ENQUEUE_ACTIONS = new Set(["post", "reach", "react", "edit", "delete"]);
 
 export function completedSurfaceEnqueues(items: readonly Item[], sinceSeq: number, surfaceTool: string): number {
-  const calls: Array<{ enqueues: boolean; callId: string | null; done: boolean }> = [];
+  const calls: Array<{ enqueues: boolean; callId: string | null; done: boolean; succeeded: boolean }> = [];
   for (const e of items) {
     if (e.seq <= sinceSeq) continue;
     if (e.kind === "ToolCall") {
@@ -265,15 +265,17 @@ export function completedSurfaceEnqueues(items: readonly Item[], sinceSeq: numbe
         enqueues: e.tool === surfaceTool && SURFACE_ENQUEUE_ACTIONS.has(String(e.body.action)),
         callId: e.callId,
         done: false,
+        succeeded: false,
       });
     } else if (e.kind === "ToolResult") {
-      if (e.body.interrupted === true) continue;
       const cid = e.callId;
       const call = cid ? calls.find((c) => c.callId === cid && !c.done) : calls.findLast((c) => !c.done);
-      if (call) call.done = true;
+      if (!call) continue;
+      call.done = true;
+      call.succeeded = !e.isError && e.body.ok !== false && e.body.interrupted !== true;
     }
   }
-  return calls.filter((c) => c.enqueues && c.done).length;
+  return calls.filter((c) => c.enqueues && c.succeeded).length;
 }
 
 export interface TurnPostKeys {

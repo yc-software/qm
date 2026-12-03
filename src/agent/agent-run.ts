@@ -1010,7 +1010,10 @@ export function createAgent(opts?: AgentOptions): Agent {
             const turnErr = piTurnError(entry.agentSession, err, messagesBefore);
             const recovered = await recoverFailedRound(turnErr).catch(swallowAs("pi: failed-round recovery", false));
             if (fallbackFailure) throw fallbackFailure;
-            if (!recovered && !userAborted && !cancelInterrupted) throw turnErr;
+            if (!recovered && !userAborted) {
+              if (!cancelInterrupted) throw turnErr;
+              swallow("pi: error after cancel", turnErr);
+            }
           }
           wallClock = "ok";
         } finally {

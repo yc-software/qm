@@ -139,17 +139,23 @@ function buildScenario(interruptAfterToolResult = false, runTurn?: Agent["runTur
 }
 
 test("a reclaimed cron trial refuses an unknown outcome without asking the model", async () => {
-  const { orchestrator, input, turns } = buildScenario();
-  const result = await orchestrator.handleTurn(
-    input("true", {
-      surface: "cron",
-      attempt: 2,
-      cronScriptTrial: true,
-      cronScript: { command: "true" },
-      origin: { kind: "automation" },
-    }),
-  );
-  assert.equal(result.status, "refused");
+  const { orchestrator, input, turns, sandbox } = buildScenario();
+  let runs = 0;
+  sandbox.provision = async () => ({ id: "sb-1", rootDir: "/tmp" });
+  sandbox.run = async () => ((runs += 1), { code: 0, stdout: "", stderr: "", timedOut: false });
+  sandbox.listDir = async () => [];
+  sandbox.teardown = async () => {};
+  const trialInput = {
+    surface: "cron",
+    attempt: 2,
+    cronScriptTrial: true,
+    cronScript: { command: "true" },
+    origin: { kind: "automation" as const },
+  };
+  const refused = await orchestrator.handleTurn(input("true", { ...trialInput, resumeCause: { kind: "shutdown" } }));
+  assert.deepEqual([refused.status, runs], ["refused", 0]);
+  const preDispatch = await orchestrator.handleTurn(input("true", trialInput));
+  assert.deepEqual([preDispatch.status, runs], ["silent", 1]);
   assert.deepEqual(turns, []);
 });
 

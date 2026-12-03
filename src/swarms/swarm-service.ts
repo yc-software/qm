@@ -220,6 +220,7 @@ function matchesDispatch(input: OrchestratorInput, expected: OrchestratorInput):
     park: true,
     runStartedAt: true,
     resumeCause: true,
+    onUserStop: true,
   };
   return (
     Object.keys(input).every((key) => Object.hasOwn(contract, key) || Object.hasOwn(execution, key)) &&
