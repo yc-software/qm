@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { type OrchestratorInput, type OrchestratorDeps } from "../src/core/orchestrator.ts";
 import { scopeId, type Conversation } from "../src/types.ts";
 import { FEATURE_NAMES } from "../src/feature-flags.ts";
-import { USER_REPLY_RULES_MD } from "../src/core/orchestrator/turn-prompt.ts";
+import { userReplyRules } from "../src/core/orchestrator/turn-prompt.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { testConfigStore, testDatabaseUrl } from "./support/test-database.ts";
 import {
@@ -210,7 +210,7 @@ for (const surface of ["web", "slack"]) {
       assert.equal(countOccurrences(prompt, "Use Markdown"), 1);
       const stablePrompt = prompt.split("\n\n<environment>")[0]!.trim();
       assert.equal(countOccurrences(stablePrompt, "## Rules for talking to users"), 1);
-      assert.equal(stablePrompt.includes(USER_REPLY_RULES_MD.trim()), mode !== "autonomous");
+      assert.equal(stablePrompt.includes(userReplyRules(false)), mode !== "autonomous");
       assertNoTemplateTokens(prompt, `${surface} ${mode}`);
     });
   }
