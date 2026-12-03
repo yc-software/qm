@@ -148,6 +148,70 @@ test("/me carries the activity seeds set on the organization, and a rejected wri
   assert.equal("welcome" in (await me(cookie)), false);
 });
 
+test("the reworked welcome flag gives /me the permission and the seeds' page, and saves a chat platform request", async () => {
+  const cookie = browserSessionCookie("maya@example.com");
+  const page = {
+    jobs: [
+      {
+        icon: "🔔",
+        title: "Ping me when a retail buyer replies",
+        trigger: "On new email",
+        needs: ["gmail"],
+        prompt: "When a retail buyer replies about our pilot, ping me in Slack.",
+        source: "from your application",
+      },
+    ],
+    bots: [
+      {
+        name: "Closer",
+        emoji: "🛍️",
+        mandate: "Turn the retail pilots into signed contracts.",
+        owns: ["Drafts replies to buyers", "Preps every buyer call", "Chases quiet threads"],
+        prompt: "You are Closer. You own turning StyleUp's retail pilots into signed contracts.",
+      },
+    ],
+    apps: [
+      {
+        title: "Pilot tracker",
+        description: "Stage, next step and owner for each retail pilot.",
+        kind: "tracker",
+        prompt: "Build a QM app for StyleUp: a pilot tracker behind team sign-in.",
+      },
+    ],
+    code: { title: "Fix the flaky signup test", prompt: "Fix the flaky signup test and open a PR." },
+  };
+  const resource = ADMIN_RESOURCES.find((entry) => entry.id === "activity-seeds")!;
+  const write = (seeds: unknown) =>
+    resource.apply({ body: { seeds }, deps: { config: built.config } } as never, { id: "admin" }, orgScope());
+  assert.match(
+    JSON.stringify(await write({ activities: [], page: { ...page, apps: [{ ...page.apps[0], kind: "game" }] } })),
+    /seeds\.page\.apps\.0\.kind: /,
+  );
+  assert.deepEqual(await write({ activities: [], page }), { ok: true });
+  const send = (platform: string) =>
+    fetch(`${base}/api/chat-platform-requests`, {
+      method: "POST",
+      headers: { cookie, origin: browserSessionDeps.portalUrl, "content-type": "application/json" },
+      body: JSON.stringify({ platform }),
+    });
+  assert.equal((await send("Discord")).status, 403);
+  assert.deepEqual((await me(cookie)).permissions, []);
+  await built.featureFlags.setEnabled("welcome_rework", orgScope() as ScopeId, true, "test");
+  const body = await me(cookie);
+  assert.deepEqual(body.permissions, ["welcome_rework"]);
+  assert.deepEqual(body.welcome, { activities: [], apps: {}, page });
+  assert.equal((await send("  ")).status, 400);
+  assert.equal((await send(" Discord ")).status, 201);
+  const saved = await built.chatPlatformRequests.all();
+  assert.deepEqual(
+    saved.map(({ principalId, platform }) => [principalId, platform]),
+    [["maya@example.com", "Discord"]],
+  );
+  assert.ok(Math.abs(Date.now() - saved[0]!.at) < 60_000);
+  await built.featureFlags.setEnabled("welcome_rework", orgScope() as ScopeId, false, "test");
+  assert.deepEqual(await write(null), { ok: true });
+});
+
 test("/me names another person in the directory as the teammate, skipping the asker, bots and guests", async () => {
   const cookie = browserSessionCookie("bob@example.com", { name: "Bob" });
   await built.directory.replace([

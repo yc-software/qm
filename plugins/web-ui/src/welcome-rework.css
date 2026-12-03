@@ -1,0 +1,614 @@
+.welcome-rework {
+  --slack-ink: #611f69;
+  --slack-fill: #4a154b;
+}
+.dark .welcome-rework {
+  --slack-ink: #e0b3e3;
+}
+.welcome-rework.welcome-seeded > * {
+  max-width: none;
+}
+.welcome-rework.welcome-seeded > .welcome-apps {
+  max-width: 640px;
+}
+.welcome-rework .welcome-section p {
+  margin: -10px 0 0;
+  color: var(--muted-foreground);
+  font-size: var(--font-15);
+  text-wrap: balance;
+}
+.welcome-rework .welcome-section {
+  margin-top: clamp(56px, 9vh, 88px);
+}
+
+:is(qm-welcome-slack, qm-welcome-chat-platform, qm-welcome-setup, qm-welcome-jobs, qm-welcome-invite) {
+  display: block;
+}
+.welcome-slack-area {
+  max-width: 660px;
+  margin-inline: auto;
+}
+.welcome-slack-card {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr 252px;
+  gap: 24px;
+  align-items: center;
+  width: 100%;
+  padding: 24px 22px 24px 28px;
+  border: 1px solid color-mix(in srgb, var(--slack-ink) 18%, var(--border));
+  border-radius: 22px;
+  background: radial-gradient(
+    120% 150% at 100% 0%,
+    color-mix(in srgb, var(--slack-ink) 11%, var(--background)) 0%,
+    color-mix(in srgb, var(--slack-ink) 4%, var(--background)) 46%,
+    var(--background) 100%
+  );
+  box-shadow:
+    0 1px 0 color-mix(in srgb, var(--slack-fill) 4%, transparent),
+    0 12px 32px -18px color-mix(in srgb, var(--slack-fill) 38%, transparent);
+  color: var(--foreground);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    transform 0.18s ease,
+    box-shadow 0.18s ease,
+    border-color 0.18s;
+}
+.welcome-slack-card:not(:disabled):hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--slack-ink) 34%, var(--border));
+  box-shadow:
+    0 1px 0 color-mix(in srgb, var(--slack-fill) 5%, transparent),
+    0 22px 44px -20px color-mix(in srgb, var(--slack-fill) 50%, transparent);
+}
+.welcome-slack-card:focus-visible {
+  outline: 2px solid var(--slack-ink);
+  outline-offset: 3px;
+}
+.welcome-slack-card:disabled {
+  cursor: default;
+}
+.welcome-slack-card.pending {
+  opacity: 0.6;
+}
+.welcome-slack-card-copy {
+  display: block;
+  min-width: 0;
+}
+.welcome-slack-card-eyebrow {
+  display: block;
+  margin-bottom: 8px;
+  color: var(--slack-ink);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+.welcome-slack-card strong {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+}
+.welcome-slack-card strong em {
+  padding: 0 2px;
+  font-style: normal;
+  background: linear-gradient(transparent 62%, color-mix(in srgb, var(--slack-ink) 22%, transparent) 62%);
+}
+.welcome-slack-card-note {
+  display: block;
+  margin-bottom: 18px;
+  color: color-mix(in srgb, var(--slack-ink) 30%, var(--muted-foreground));
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.welcome-slack-card-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 18px 9px 10px;
+  border-radius: 12px;
+  background: var(--slack-fill);
+  box-shadow:
+    inset 0 -2px 0 rgb(0 0 0 / 0.2),
+    0 8px 16px -8px color-mix(in srgb, var(--slack-fill) 75%, transparent);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 600;
+  transition: background 0.15s;
+}
+.welcome-slack-card:not(:disabled):hover .welcome-slack-card-button {
+  background: #611f69;
+}
+.welcome-slack-card-button > svg:last-child {
+  opacity: 0.8;
+  transition: transform 0.18s;
+}
+.welcome-slack-card:not(:disabled):hover .welcome-slack-card-button > svg:last-child {
+  transform: translateX(3px);
+  opacity: 1;
+}
+.welcome-slack-card-logo {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: #fff;
+}
+.welcome-slack-card.done .welcome-slack-card-button {
+  background: var(--success);
+  box-shadow: none;
+}
+.welcome-slack-card-hint {
+  display: block;
+  margin-top: 10px;
+  color: color-mix(in srgb, var(--slack-ink) 22%, var(--muted-foreground));
+  font-size: 12px;
+}
+.welcome-slack-preview {
+  display: block;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--slack-ink) 14%, var(--border));
+  border-radius: 14px;
+  background: var(--background);
+  box-shadow: 0 10px 22px -14px rgb(0 0 0 / 0.28);
+  font-size: 12px;
+  line-height: 1.4;
+  transform: rotate(1.2deg);
+  transition: transform 0.2s;
+}
+.welcome-slack-card:hover .welcome-slack-preview {
+  transform: none;
+}
+.welcome-slack-preview-channel {
+  display: block;
+  margin-bottom: 8px;
+  padding-bottom: 7px;
+  border-bottom: 1px solid var(--border);
+  font-weight: 600;
+}
+.welcome-slack-preview-message {
+  display: flex;
+  gap: 8px;
+}
+.welcome-slack-preview-message + .welcome-slack-preview-message {
+  margin-top: 8px;
+}
+.welcome-slack-preview-avatar {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #c36d3b;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+}
+.welcome-slack-preview-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: var(--muted);
+}
+.welcome-slack-preview-message b {
+  font-weight: 700;
+}
+.welcome-slack-preview-badge {
+  margin-left: 4px;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 14px;
+  vertical-align: 1px;
+}
+.welcome-slack-preview-mention {
+  padding: 0 2px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--markdown-link) 12%, transparent);
+  color: var(--markdown-link);
+}
+.welcome-slack-area p[role="status"] {
+  margin: 8px 0 0;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  text-align: center;
+}
+.welcome-slack-area qm-welcome-slack-link {
+  display: block;
+  margin-top: 12px;
+}
+.welcome-slack-area :is(.welcome-slack, .slack-connected) {
+  max-width: none;
+  margin-bottom: 0;
+}
+.welcome-slack-area .slack-connected {
+  justify-content: center;
+}
+.welcome-slack-area .welcome-slack strong em {
+  font-style: italic;
+}
+
+.welcome-noslack {
+  margin-top: 10px;
+  text-align: center;
+  font-size: 12.5px;
+}
+.welcome-noslack-panel {
+  max-width: 440px;
+  margin: 10px auto 0;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--background);
+}
+.welcome-noslack-panel label {
+  display: block;
+  margin-bottom: 8px;
+  color: var(--muted-foreground);
+  font-size: var(--font-13);
+  line-height: 1.45;
+  text-wrap: pretty;
+}
+.welcome-noslack-row,
+.welcome-invite {
+  display: flex;
+  gap: 6px;
+}
+:is(.welcome-noslack-row, .welcome-invite) input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--font-14);
+}
+:is(.welcome-noslack-row, .welcome-invite) input:focus {
+  outline: none;
+  border-color: color-mix(in srgb, var(--foreground) 35%, var(--border));
+}
+.welcome-noslack-panel p {
+  margin: 4px 0;
+  font-size: var(--font-13-5);
+  text-align: center;
+}
+.welcome-noslack-panel p[role="status"] {
+  color: var(--success);
+}
+.welcome-noslack-panel p[role="alert"],
+.welcome-team p[role="alert"] {
+  margin-top: 8px;
+  color: var(--destructive);
+}
+
+.welcome-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  text-align: left;
+}
+.welcome-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  padding: 11px 12px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--font-15);
+  text-align: left;
+}
+button.welcome-row {
+  cursor: pointer;
+  transition: background 0.12s;
+}
+button.welcome-row:hover,
+button.welcome-row[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--foreground) 4%, var(--background));
+}
+.welcome-row-icon {
+  flex: none;
+  width: 24px;
+  color: var(--muted-foreground);
+  font-size: 18px;
+  text-align: center;
+}
+.welcome-row-text {
+  flex: 1;
+  min-width: 0;
+}
+.welcome-row-text b {
+  font-weight: 450;
+}
+.welcome-row-meta {
+  display: block;
+  margin-top: 1px;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+}
+.welcome-row-meta .connector-logo {
+  display: inline-grid;
+  width: 13px;
+  height: 13px;
+  margin-right: 4px;
+  vertical-align: -2px;
+}
+.welcome-row-meta .connector-logo :is(svg, img) {
+  width: 13px;
+  height: 13px;
+}
+.welcome-row-dot {
+  margin: 0 6px;
+  color: color-mix(in srgb, var(--muted-foreground) 45%, transparent);
+}
+.welcome-row-go {
+  flex: none;
+  color: color-mix(in srgb, var(--muted-foreground) 70%, transparent);
+}
+.welcome-row.off .welcome-row-text {
+  opacity: 0.5;
+}
+.welcome-boxed {
+  padding: 8px 6px;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+}
+.welcome-rows-more {
+  margin: 10px 0 0;
+  font-size: var(--font-13);
+  text-align: center;
+}
+
+.welcome-job-connect {
+  margin: 0 12px 10px 50px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--foreground) 4%, var(--background));
+}
+.welcome-job-connect p {
+  margin: 0 0 10px;
+  color: var(--muted-foreground);
+  font-size: var(--font-13);
+}
+.welcome-job-connect-apps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.welcome-job-connect-apps > * {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px 6px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--font-13-5);
+  font-weight: 500;
+}
+.welcome-job-connect-apps button {
+  cursor: pointer;
+}
+.welcome-job-connect-apps button:hover {
+  border-color: color-mix(in srgb, var(--foreground) 25%, var(--border));
+}
+.welcome-job-connect-apps .connected {
+  border-color: color-mix(in srgb, var(--success) 35%, var(--border));
+  background: color-mix(in srgb, var(--success) 7%, var(--background));
+  color: var(--success);
+}
+
+.welcome-build {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  text-align: left;
+}
+.welcome-build > * {
+  display: flex;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+.welcome-build > *:hover {
+  border-color: color-mix(in srgb, var(--foreground) 22%, var(--border));
+  box-shadow: 0 6px 16px -12px rgb(0 0 0 / 0.25);
+}
+.welcome-build > *:focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: 2px;
+}
+.welcome-bot {
+  align-items: flex-start;
+  gap: 12px;
+  padding: 13px 14px;
+}
+.welcome-bot:hover .bot-avatar-tile {
+  transform: rotate(-6deg) scale(1.06);
+}
+.welcome-app {
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+.welcome-build-text {
+  display: block;
+  min-width: 0;
+}
+.welcome-build-text b {
+  display: block;
+  font-size: var(--font-14);
+  font-weight: 600;
+}
+.welcome-build-text > span {
+  display: -webkit-box;
+  margin-top: 1px;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+  line-height: 1.4;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+.welcome-app .welcome-build-text {
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--border);
+}
+.welcome-app-frame {
+  display: block;
+  height: 62px;
+  margin: 10px 10px 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-bottom: 0;
+  border-radius: 10px 10px 0 0;
+  background: linear-gradient(180deg, hsl(var(--bot-hue) 70% 50% / 0.07), transparent);
+}
+.welcome-app-chrome {
+  display: flex;
+  gap: 4px;
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.welcome-app-chrome i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--muted-foreground) 30%, transparent);
+}
+.welcome-app-preview {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+  height: calc(100% - 21px);
+  padding: 7px 10px;
+}
+.welcome-app-preview i {
+  display: block;
+  height: 6px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--muted-foreground) 22%, transparent);
+}
+.welcome-app-preview[data-kind="dashboard"] {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+.welcome-app-preview[data-kind="dashboard"] i {
+  flex: 1;
+  height: var(--bar);
+  border-radius: 4px 4px 0 0;
+  background: hsl(var(--bot-hue) 70% 62% / 0.75);
+}
+.welcome-app-preview[data-kind="tracker"] i {
+  width: 55%;
+}
+.welcome-app-preview[data-kind="tracker"] i:nth-child(2) {
+  width: 70%;
+}
+.welcome-app-preview[data-kind="tool"] {
+  grid-template-columns: 1fr 46px;
+}
+.welcome-app-preview[data-kind="tool"] i {
+  height: 14px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--background);
+}
+.welcome-app-preview[data-kind="tool"] i:nth-child(2) {
+  border: 0;
+  background: hsl(var(--bot-hue) 70% 55%);
+}
+.welcome-app-preview[data-kind="page"] i:first-child {
+  width: 50%;
+  height: 9px;
+  border-radius: 4px;
+  background: hsl(var(--bot-hue) 60% 62% / 0.8);
+}
+.welcome-code-line {
+  margin: 14px 0 0;
+  color: var(--muted-foreground);
+  font-size: var(--font-13);
+  text-align: center;
+}
+
+.welcome-team {
+  padding: 8px 6px 14px;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+}
+.welcome-team .welcome-invite {
+  margin: 6px 12px 0;
+}
+.welcome-team p[role="alert"] {
+  margin: 8px 12px 0;
+  font-size: var(--font-13);
+}
+.welcome-team-avatar {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+.welcome-also {
+  margin: 40px 0 0;
+  color: var(--muted-foreground);
+  font-size: var(--font-13);
+  text-align: center;
+}
+.welcome-also a {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 38%, transparent);
+  text-underline-offset: 3px;
+}
+
+@container chat (max-width: 640px) {
+  .welcome-slack-card {
+    grid-template-columns: 1fr;
+  }
+  .welcome-slack-preview {
+    display: none;
+  }
+  .welcome-build {
+    grid-template-columns: 1fr;
+  }
+  .welcome-job-connect {
+    margin-left: 12px;
+  }
+}

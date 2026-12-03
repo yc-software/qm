@@ -33,7 +33,7 @@ export function webMeConfig(env: NodeJS.ProcessEnv): WebMeConfig {
 }
 
 async function permissionsOf(ctx: ApiCtx, user: string): Promise<string[]> {
-  const [admin, preview, notifications, pinnedApps, fireAndForget] = await Promise.all([
+  const [admin, preview, notifications, pinnedApps, fireAndForget, welcomeRework] = await Promise.all([
     ctx.actor?.imp
       ? null
       : adminPermissions(ctx.deps, tenantOf(ctx), { id: user, type: "internal" }).catch(
@@ -45,6 +45,9 @@ async function permissionsOf(ctx: ApiCtx, user: string): Promise<string[]> {
       .enabled("pinned_apps", personalScope(user))
       .catch(swallowAs("web: /me pinned apps flag", false)),
     fireAndForgetAllowed(ctx, user).catch(swallowAs("web: /me fire-and-forget flag", false)),
+    ctx.deps.featureFlags
+      .enabled("welcome_rework", personalScope(user))
+      .catch(swallowAs("web: /me welcome rework flag", false)),
   ]);
   const permissions = [...(admin?.permissions ?? [])];
   if (preview) permissions.push("loops", "inbox");
@@ -52,6 +55,7 @@ async function permissionsOf(ctx: ApiCtx, user: string): Promise<string[]> {
   if (notifications && ctx.deps.apns) permissions.push("push");
   if (pinnedApps) permissions.push("pinned_apps");
   if (fireAndForget) permissions.push("fire_and_forget");
+  if (welcomeRework) permissions.push("welcome_rework");
   return permissions;
 }
 

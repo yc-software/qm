@@ -24,6 +24,7 @@ import {
   timezoneLabel,
 } from "./cron-format";
 import { tip } from "./tooltip";
+import { canManageCron, cronSwitch } from "./cron-switch";
 import { focusDialogCancel, restoreDialogFocus, trapDialogFocus } from "./dialog-focus";
 import { rememberScopeLabels } from "./scope-labels";
 
@@ -348,10 +349,6 @@ function cronDisabledToggle(count: number): TemplateResult {
   `;
 }
 
-function canManageCron(c: CronView, mine: boolean): boolean {
-  return c.permission ? c.permission === "manage" : mine;
-}
-
 function cronPageRow(c: CronView, mine: boolean): TemplateResult {
   const status = cronStatusLabel(c);
   return html`
@@ -476,7 +473,7 @@ function openCron(c: CronView, opts: { push?: boolean; refreshRuns?: boolean } =
         <div class="resource-heading cron-heading">
           ${cronTitleTpl(c, manageable)}
           <div class="actions">
-            ${manageable && !c.archived ? cronSwitch(c) : nothing}
+            ${manageable && !c.archived ? cronSwitch(c, (enabled) => void setCronEnabled(c.id, enabled)) : nothing}
             ${
               manageable && c.enabled && !c.archived
                 ? html`<button class="btn" @click=${() => void runCronNow(c.id)}>
@@ -605,19 +602,6 @@ function cronCopyBanner(c: CronView): TemplateResult | typeof nothing {
       <button class="btn primary" type="button" @click=${() => void setCronEnabled(c.id, true)}>Turn on</button>
     </span>
   </div>`;
-}
-
-function cronSwitch(c: CronView): TemplateResult {
-  return html`<button
-    class="cron-switch ${c.enabled ? "on" : ""}"
-    type="button"
-    role="switch"
-    aria-checked=${c.enabled ? "true" : "false"}
-    ${tip(c.enabled ? "Pause this cron" : "Turn this cron on")}
-    @click=${() => void setCronEnabled(c.id, !c.enabled)}
-  >
-    <span class="cron-switch-track"><span></span></span><span>${c.enabled ? "On" : "Off"}</span>
-  </button>`;
 }
 
 function cronMenu(c: CronView): TemplateResult {

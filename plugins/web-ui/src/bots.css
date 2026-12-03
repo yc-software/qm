@@ -733,6 +733,59 @@ button.bot-head-description:focus-visible svg {
   font-size: var(--font-12);
   color: var(--muted-foreground);
 }
+.bot-new-jobs {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-top: -6px;
+}
+.bot-new-jobs-label {
+  margin-bottom: 4px;
+  font-size: var(--font-12);
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+.bot-new-jobpick {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 -8px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--font-13);
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+.bot-new-jobpick:hover {
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
+}
+.bot-new-jobpick[aria-pressed="false"] {
+  color: var(--muted-foreground);
+}
+.bot-new-jobpick-mark {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted-foreground);
+}
+.bot-new-jobpick[aria-pressed="true"] .bot-new-jobpick-mark {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+.bot-new-jobs .hint {
+  margin-top: 4px;
+}
 
 .bot-manage-topbar {
   display: flex;

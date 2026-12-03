@@ -24,11 +24,19 @@ interface ConnectedAccount {
   missingScopes?: string[];
 }
 import type { Me } from "./shell-state";
-import type { ActivitySeeds } from "../../chassis/src/suggested-activities.ts";
+import type { ActivitySeeds, WelcomeBot } from "../../chassis/src/suggested-activities.ts";
 import "./onboarding-welcome.css";
 import "./onboarding-slack";
 import "./slack-account";
 import "./welcome-about";
+import "./welcome-chat-platform";
+import "./welcome-invite";
+import "./welcome-setup";
+import type { WelcomeSlackCard } from "./welcome-slack";
+import "./welcome-slack";
+import "./welcome-jobs";
+import type { JobApp } from "./welcome-jobs";
+import { welcomeBuild } from "./welcome-build";
 import { firstName } from "./welcome-about-scenes";
 import {
   connectionPreviewEnabled,
@@ -51,6 +59,8 @@ export class OnboardingWelcome extends LitElement {
   static properties = {
     me: { attribute: false },
     onIdea: { attribute: false },
+    onNewBot: { attribute: false },
+    rework: { type: Boolean },
     animateWelcome: { type: Boolean },
     setupOnly: { type: Boolean },
     widget: {},
@@ -68,9 +78,12 @@ export class OnboardingWelcome extends LitElement {
     workspaceConnected: { state: true },
     slackLinked: { state: true },
     about: { state: true },
+    running: { state: true },
   };
   declare me: Me | null;
   declare onIdea: ((prompt: string) => void) | undefined;
+  declare onNewBot: ((bot: WelcomeBot) => void) | undefined;
+  declare rework: boolean;
   declare animateWelcome: boolean;
   declare setupOnly: boolean;
   declare widget: "all" | "apps" | "slack" | "slack-account";
@@ -87,6 +100,7 @@ export class OnboardingWelcome extends LitElement {
   private connectionError = "";
   private workspaceConnected: boolean | null = null;
   private slackLinked = false;
+  private running = 0;
   private workspaceRetry: ReturnType<typeof setTimeout> | undefined;
   private realReturn: ConnectionAttempt | null = null;
   private connectionsController?: AbortController;
@@ -112,6 +126,7 @@ export class OnboardingWelcome extends LitElement {
     super();
     this.me = null;
     this.animateWelcome = true;
+    this.rework = false;
     this.setupOnly = false;
     this.widget = "all";
     this.toolkit = "";
@@ -131,13 +146,7 @@ export class OnboardingWelcome extends LitElement {
     return `${this.me?.org}:${this.me?.user}`;
   }
   private async refreshWorkspace(): Promise<void> {
-    if (
-      this.widget === "apps" ||
-      (this.widget !== "slack-account" &&
-        (this.me?.permissions?.includes("admin") || this.me?.permissions?.includes("owner")) &&
-        !this.seeded)
-    )
-      return;
+    if (this.widget === "apps" || (this.widget !== "slack-account" && this.admin && !this.guided)) return;
     try {
       const response = await fetch(`${this.base}api/composio/slack`, {
         cache: "no-store",
@@ -257,8 +266,8 @@ export class OnboardingWelcome extends LitElement {
         services,
         (service) => this.authorize(service, this.staleAccount(service.id)),
         this.pickerState,
-        !this.seeded,
-        this.seeded ? 15 : 6,
+        !this.guided,
+        this.guided ? 15 : 6,
       );
   }
   disconnectedCallback(): void {
@@ -520,6 +529,12 @@ export class OnboardingWelcome extends LitElement {
   private get seeded(): ActivitySeeds | undefined {
     return this.setupOnly ? undefined : this.me?.welcome;
   }
+  private get guided(): boolean {
+    return this.rework || Boolean(this.seeded);
+  }
+  private get admin(): boolean {
+    return Boolean(this.me?.permissions?.includes("admin") || this.me?.permissions?.includes("owner"));
+  }
   private async showAbout(about: boolean): Promise<void> {
     this.about = about;
     const scroller = this.closest(".chat-scroll");
@@ -539,15 +554,7 @@ export class OnboardingWelcome extends LitElement {
       ],
       ["", "success"].includes(this.connectionOutcome) ? (this.retryService?.id ?? "") : "",
     );
-    return html`<div class="welcome-hero welcome-beat" style="--welcome-delay:0ms">
-        ${greeting ? html`<p>${greeting}</p>` : nothing}
-        <h1>Welcome to QM! <img src=${`${this.base}qm.png`} alt="" /></h1>
-        <p class="welcome-what">
-          <button type="button" class="welcome-more-ideas" @click=${() => void this.showAbout(true)}>
-            What is this?
-          </button>
-        </p>
-      </div>
+    return html`${this.hero(greeting)}
       <div class="welcome-section welcome-beat" style="--welcome-delay:300ms">
         <h2>Where to start</h2>
         ${this.me?.companyName?.trim() ? html`<h3>Ideas for ${this.me.companyName.trim()}</h3>` : nothing}
@@ -562,6 +569,107 @@ export class OnboardingWelcome extends LitElement {
         <h2>Connect your accounts</h2>
         <p>It’s many times more useful with maximal context.</p>
       </div>`;
+  }
+  private hero(greeting: string) {
+    return html`<div class="welcome-hero welcome-beat" style="--welcome-delay:0ms">
+      ${greeting ? html`<p>${greeting}</p>` : nothing}
+      <h1>Welcome to QM! <img src=${`${this.base}qm.png`} alt="" /></h1>
+      <p class="welcome-what">
+        <button type="button" class="welcome-more-ideas" @click=${() => void this.showAbout(true)}>
+          What is this?
+        </button>
+      </p>
+    </div>`;
+  }
+  private connectApp(id: string): void {
+    if (id === "slack") return void this.querySelector<WelcomeSlackCard>("qm-welcome-slack")?.install();
+    const service = this.services.find((item) => item.id === id);
+    if (service) void this.authorize(service, this.staleAccount(id));
+  }
+  private reworked(person: string, connected: string[], apps: TemplateResult) {
+    const company = this.me?.companyName?.trim() || "your company";
+    const page = this.seeded?.page;
+    const jobApps = new Map<string, JobApp>(
+      this.services.map((service) => [
+        service.id,
+        { id: service.id, name: service.name, logoUrl: service.logoUrl, connected: connected.includes(service.id) },
+      ]),
+    );
+    if (this.admin) jobApps.set("slack", { id: "slack", name: "Slack", connected: this.workspaceConnected === true });
+    const fill = (prompt: string) => this.onIdea?.(prompt);
+    const domain = this.me?.user.split("@")[1] || "example.com";
+    return html`<section class="welcome-content welcome-seeded welcome-rework">
+      ${this.hero(person ? `Hi ${person}!` : "")}
+      <div class="welcome-slack-area welcome-beat" style="--welcome-delay:300ms">
+        ${
+          this.admin
+            ? html`<qm-welcome-slack
+                .company=${company}
+                .person=${person || "You"}
+                .mark=${`${this.base}qm.png`}
+                @slack-installation-status=${(event: CustomEvent<{ connected: boolean }>) => {
+                  this.workspaceConnected = event.detail.connected;
+                }}
+              ></qm-welcome-slack>`
+            : nothing
+        }
+        ${
+          this.workspaceConnected
+            ? html`<qm-welcome-slack-link
+                .user=${this.previewUser()}
+                @slack-linked=${() => void this.refreshWorkspace()}
+              ></qm-welcome-slack-link>`
+            : nothing
+        }
+        ${
+          this.workspaceConnected === false
+            ? html`<qm-welcome-chat-platform .company=${company}></qm-welcome-chat-platform>`
+            : nothing
+        }
+      </div>
+      <qm-welcome-setup
+        class="welcome-beat"
+        style="--welcome-delay:600ms"
+        .company=${company}
+        @welcome-running=${(event: CustomEvent<number>) => {
+          this.running = event.detail;
+        }}
+      ></qm-welcome-setup>
+      ${
+        page?.jobs.length
+          ? html`<div class="welcome-section">
+                <h2>${this.running ? "More recurring" : "Recurring"} jobs for ${company}</h2>
+                <p>QM runs these on a schedule or when something happens.</p>
+              </div>
+              <qm-welcome-jobs
+                .jobs=${page.jobs}
+                .apps=${jobApps}
+                .onPick=${fill}
+                .onConnect=${(id: string) => this.connectApp(id)}
+              ></qm-welcome-jobs>`
+          : nothing
+      }
+      ${page ? welcomeBuild(page, company, { bot: this.onNewBot, prompt: fill }) : nothing}
+      <div class="welcome-section">
+        <h2>Connect your accounts</h2>
+        <p>It’s many times more useful with maximal context.</p>
+      </div>
+      ${apps}
+      ${
+        this.admin
+          ? html`<div class="welcome-section">
+                <h2>Invite your team</h2>
+                <p>Co-founders and employees each get their own QM, plus the jobs and apps you share.</p>
+              </div>
+              <qm-welcome-invite .domain=${domain}></qm-welcome-invite>`
+          : nothing
+      }
+      <p class="welcome-also">
+        QM is also on
+        <a href=${`${this.base}api/desktop/download`} target="_blank" rel="noreferrer noopener">Mac</a>, where it can
+        use your computer, and iPhone.
+      </p>
+    </section>`;
   }
   private standardIntro(greeting: string) {
     const purpose = `Use it to research customers, build tools, and automate the everyday work of running ${this.me?.companyName?.trim() || "your company"}.`;
@@ -638,12 +746,49 @@ export class OnboardingWelcome extends LitElement {
       },
     }[this.connectionOutcome];
     const card = this.card(outcome.brief, listed);
+    const apps = html`<div class="welcome-beat welcome-apps" style="--welcome-delay:1300ms">
+      ${this.loading ? html`<div class="welcome-load" role="status">Loading your available apps…</div>` : nothing}
+      ${
+        this.error
+          ? html`<div class="welcome-load">
+              ${this.seeded ? nothing : html`<strong>Connect your apps</strong>`}
+              <p role="status">${this.error}</p>
+              <button
+                type="button"
+                class="btn"
+                @click=${() => {
+                  void this.loadCatalog();
+                  void this.loadConnections();
+                  void this.refreshWorkspace();
+                }}
+              >
+                Try again
+              </button>
+            </div>`
+          : nothing
+      }
+      ${
+        this.connectionOutcome && this.connectionOutcome !== "success"
+          ? html`<div class="connection-result" data-outcome=${this.connectionOutcome} role="status" aria-live="polite">
+              <strong>${outcome.title}</strong>
+              ${outcome.detail ? html`<p>${outcome.detail}</p>` : nothing}
+              ${["cancelled", "failed"].includes(this.connectionOutcome) && this.retryService ? html`<button class="btn" @click=${() => this.authorize({ ...this.retryService!, description: "", popularity: 0 })}>Try again</button>` : nothing}
+            </div>`
+          : nothing
+      }
+      ${this.connectionError && !this.error && !this.loading ? html`<div class="welcome-connection-status" role="status">${this.connectionError} <button class="btn" @click=${() => void this.loadConnections()}>Check again</button></div>` : nothing}
+      ${!this.preview && this.connectionOutcome === "failed" ? html`<button class="btn" @click=${() => void this.loadConnections()}>Check again</button>` : nothing}
+      <div class="welcome-picker" ?inert=${Boolean(this.authorizing)}></div>
+      ${connectedAccounts.length ? this.accountRows(connectedAccounts) : nothing}
+      ${this.authorizing ? html`<p class="welcome-connection-status" role="status">Opening ${this.authorizing}…</p>` : nothing}
+      ${this.authorizationError ? html`<p class="welcome-connection-status" role="alert">${this.authorizationError}</p>` : nothing}
+    </div>`;
+    if (this.rework) return this.reworked(name ?? "", connected, apps);
     return html`<section class="welcome-content ${seeds ? "welcome-seeded" : ""}">
       ${this.preview ? html`<div class="connection-preview-label">Connection preview · No accounts are linked <button @click=${() => resetPreview(this.previewUser())}>Reset</button></div>` : nothing}
       ${this.setupOnly ? nothing : this.intro(name ? `Hi ${name}!` : "", connected)}
       ${
-        !["apps", "slack-account"].includes(this.widget) &&
-        (this.me?.permissions?.includes("admin") || this.me?.permissions?.includes("owner"))
+        !["apps", "slack-account"].includes(this.widget) && this.admin
           ? html`<qm-onboarding-slack
               class="welcome-beat"
               style="--welcome-delay:900ms"
@@ -665,52 +810,7 @@ export class OnboardingWelcome extends LitElement {
             : nothing
         }
       </div>
-      ${
-        card || ["slack", "slack-account"].includes(this.widget)
-          ? (card ?? nothing)
-          : html`<div class="welcome-beat welcome-apps" style="--welcome-delay:1300ms">
-              ${this.loading ? html`<div class="welcome-load" role="status">Loading your available apps…</div>` : nothing}
-              ${
-                this.error
-                  ? html`<div class="welcome-load">
-                      ${this.seeded ? nothing : html`<strong>Connect your apps</strong>`}
-                      <p role="status">${this.error}</p>
-                      <button
-                        type="button"
-                        class="btn"
-                        @click=${() => {
-                          void this.loadCatalog();
-                          void this.loadConnections();
-                          void this.refreshWorkspace();
-                        }}
-                      >
-                        Try again
-                      </button>
-                    </div>`
-                  : nothing
-              }
-              ${
-                this.connectionOutcome && this.connectionOutcome !== "success"
-                  ? html`<div
-                      class="connection-result"
-                      data-outcome=${this.connectionOutcome}
-                      role="status"
-                      aria-live="polite"
-                    >
-                      <strong>${outcome.title}</strong>
-                      ${outcome.detail ? html`<p>${outcome.detail}</p>` : nothing}
-                      ${["cancelled", "failed"].includes(this.connectionOutcome) && this.retryService ? html`<button class="btn" @click=${() => this.authorize({ ...this.retryService!, description: "", popularity: 0 })}>Try again</button>` : nothing}
-                    </div>`
-                  : nothing
-              }
-              ${this.connectionError && !this.error && !this.loading ? html`<div class="welcome-connection-status" role="status">${this.connectionError} <button class="btn" @click=${() => void this.loadConnections()}>Check again</button></div>` : nothing}
-              ${!this.preview && this.connectionOutcome === "failed" ? html`<button class="btn" @click=${() => void this.loadConnections()}>Check again</button>` : nothing}
-              <div class="welcome-picker" ?inert=${Boolean(this.authorizing)}></div>
-              ${connectedAccounts.length ? this.accountRows(connectedAccounts) : nothing}
-              ${this.authorizing ? html`<p class="welcome-connection-status" role="status">Opening ${this.authorizing}…</p>` : nothing}
-              ${this.authorizationError ? html`<p class="welcome-connection-status" role="alert">${this.authorizationError}</p>` : nothing}
-            </div>`
-      }
+      ${card || ["slack", "slack-account"].includes(this.widget) ? (card ?? nothing) : apps}
     </section>`;
   }
 }

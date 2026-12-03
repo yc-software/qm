@@ -3,12 +3,12 @@ import { repeat } from "lit/directives/repeat.js";
 import { Bot, GitFork, MessageSquare, Share2, Sparkles } from "lucide";
 import "./bots.css";
 import { api, ApiError, type CoreSession, type ProjectIcon } from "./core-bridge";
-import { errMessage } from "../../chassis/src/errors";
+import { errMessage, swallow } from "../../chassis/src/errors";
 import { icon } from "./icons";
 import { listBackLink, listPageTpl } from "./list-page";
 import { appState, personasState } from "./shell-state";
 import { watchBots } from "./bot-watch";
-import { openPersonaChat } from "./bot-chat";
+import { openPersonaChat, sendToNewChat } from "./bot-chat";
 import { renderList, sessionsState, sessionTitle, startNewChat } from "./sessions";
 import { botDropHandlers } from "./bot-drop";
 import { newChatDraftKey, saveDraft } from "./drafts";
@@ -32,7 +32,7 @@ import {
   type BotStatus,
 } from "./bot-presence";
 import { showPersonaDetail } from "./bot-detail";
-import { showNewPersonaForm } from "./bot-new";
+import { newBotQuery, showNewPersonaForm, type NewBotPrefill } from "./bot-new";
 import { focusManageField, showPersonaManage, type ManageDeps } from "./bot-manage";
 import {
   canEditPersona,
@@ -142,8 +142,36 @@ export async function renderPersonasPage(): Promise<void> {
   loading = false;
   if (seq !== viewSeq) return;
   rosterOrder = null;
-  if (pending) await openPersona(pending, "", { manage });
+  if (pending === NEW_BOT && personasState.enabled) showNewBot(pendingNewBot);
+  else if (pending) await openPersona(pending, "", { manage });
   else drawPersonasPage();
+}
+
+function showNewBot(search: string, push = false): void {
+  showNewPersonaForm(
+    paneHost(),
+    {
+      onBack: backToList,
+      onCreated: (created, kickoff) => {
+        setPersonaList([...personasState.list.filter((p) => p.id !== created.id), created]);
+        if (!kickoff) return void openPersona(created.id, "");
+        sendToNewChat(created.id, kickoff).catch((err: unknown) => {
+          swallow("bot first chat", err);
+          void openPersona(created.id, "");
+        });
+      },
+    },
+    search,
+  );
+  const next = `${deepLinkPath(UI_BASE, "personas", null, null, NEW_BOT)}${search}`;
+  if (push) history.pushState(null, "", next);
+  else history.replaceState(null, "", next);
+}
+
+export function openNewBot(prefill: NewBotPrefill): void {
+  pendingPersonaId = NEW_BOT;
+  pendingNewBot = newBotQuery(prefill);
+  switchView("personas");
 }
 
 function backToList(): void {
@@ -217,14 +245,7 @@ function drawPersonasPage(): void {
         ? {
             action: {
               label: "New bot",
-              onClick: () =>
-                showNewPersonaForm(paneHost(), {
-                  onBack: backToList,
-                  onCreated: (created) => {
-                    setPersonaList([...personasState.list.filter((p) => p.id !== created.id), created]);
-                    void openPersona(created.id, "");
-                  },
-                }),
+              onClick: () => showNewBot("", true),
             },
             search: {
               value: query,
@@ -424,7 +445,9 @@ function shownMode(personaId: string): DetailMode | null {
   return shown.dataset.mode === "manage" ? "manage" : "chat";
 }
 
+const NEW_BOT = "new";
 let pendingPersonaId: string | null = null;
+let pendingNewBot = "";
 let pendingManage = false;
 
 function manageRouteActive(): boolean {
@@ -435,11 +458,13 @@ function manageRouteActive(): boolean {
 export function openPersonaById(id: string): void {
   pendingPersonaId = id;
   pendingManage = manageRouteActive();
+  pendingNewBot = id === NEW_BOT ? location.search : "";
 }
 
 export function routePersonasHistory(personaId: string | null): void {
   if (appState.currentView !== "personas") return;
-  if (personaId) void openPersona(personaId, "", { manage: manageRouteActive() });
+  if (personaId === NEW_BOT) showNewBot(location.search);
+  else if (personaId) void openPersona(personaId, "", { manage: manageRouteActive() });
   else drawPersonasPage();
 }
 

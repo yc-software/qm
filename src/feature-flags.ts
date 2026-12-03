@@ -46,6 +46,10 @@ export const FEATURES = {
     personalOnly: true,
     hint: "Lets the agent read the selected people's whole web UI and place live HTML/CSS/JS panels in their conversations. Canvas code runs unsandboxed in their page with their full session: it can do anything they can, including answering approvals. Personal scopes only. Turning it off stops canvases from loading on the next page load.",
   },
+  welcome_rework: {
+    label: "Reworked welcome page (experimental)",
+    hint: "Shows the selected people the reworked welcome page in the web app: an Add to Slack card first, the jobs QM already runs for them, and their organization's suggested recurring jobs, bots and apps when its activity seeds include a page. Everyone else keeps the current welcome. Applies on their next page load.",
+  },
   web_notifications: {
     label: "Reply notifications (experimental)",
     personalOnly: true,
