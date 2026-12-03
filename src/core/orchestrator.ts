@@ -201,6 +201,7 @@ import {
 } from "./orchestrator/turn-helpers.ts";
 import {
   clientSurfaceEvent,
+  conversationHeaderEvent,
   currentTimeBlock,
   defaultSandboxLoadLine,
   environmentNote,
@@ -2130,13 +2131,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               }),
             );
         contextRecovered = history !== visibleHistory && history.some((item) => item.body.mode === "recent");
-        const conversationHeader = input.conversationHeader?.trim();
-        const freshHeader =
-          conversationHeader &&
-          history.findLast((item) => typeof item.body.conversationHeader === "string")?.body.conversationHeader !==
-            conversationHeader
-            ? conversationHeader
-            : "";
         const rewrites =
           (wakeTurn || humanInput) && isWeb && !spineDm
             ? await rewriteTargets(deps, tenant, actor.id, wakeTurn ? history : [])
@@ -2264,6 +2258,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           promptSnapshot: PromptSnapshot,
           promptDelta: string,
           clientSurfaceText: string,
+          conversationHeaderText: string,
         ) =>
           [
             sender,
@@ -2273,7 +2268,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             manifest,
             principalDelivered,
             unscreenedNote,
-            freshHeader,
+            conversationHeaderText,
             ...turnEvents,
             promptSnapshot.frame === modeFrame ? "" : turnFrameNote(modeFrame),
             promptDelta,
@@ -2463,7 +2458,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           const { promptSnapshot, promptDelta } = currentPromptState;
           const clientSurface = clientSurfaceEvent(input.clientSurface, segmentHistory, session.id);
           let promptBodyRecorded = appEdit || snapshotLastBody(promptSnapshot) === freshBody;
-          const turnEnvironmentContents = buildTurnEnvironmentContents(promptSnapshot, promptDelta, clientSurface.text);
+          const header = conversationHeaderEvent(
+            input.conversationHeader,
+            segmentHistory.filter((item) => item.seq < (spine.turnUserEntrySeq ?? Infinity)),
+          );
+          const turnEnvironmentContents = buildTurnEnvironmentContents(
+            promptSnapshot,
+            promptDelta,
+            clientSurface.text,
+            header.text,
+          );
           const appSource = await appSourceShown(baseTools.appFiles, segmentHistory);
           const { recall, snapshot, guidance, environment, silentResume } = segmentEnvironment({
             recalled,
@@ -2519,7 +2523,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 if (guidance) body.guidanceSnapshot = guidance.record;
                 if (clientSurface.record) body.clientSurface = clientSurface.record;
                 if (environment) body.environment = environment;
-                if (freshHeader) body.conversationHeader = freshHeader;
+                if (header.record !== undefined) body.conversationHeader = header.record;
                 if (appSource.record) body.appSource = appSource.record;
                 if (recall.text) body.memoryRecall = recall.record;
                 if (!continuation && recallOutcomes.length) body.memoryRecallOutcomes = recallOutcomes;
