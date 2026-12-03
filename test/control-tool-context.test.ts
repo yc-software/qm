@@ -38,6 +38,8 @@ function build() {
 const claims = (actorId: string): CapabilityClaims => ({
   actorId,
   scopeId: scopeId("personal", actorId),
+  audienceScopeId: scopeId("personal", actorId),
+  internalAudience: true,
   destination: { type: "slack", target: "D1", audienceScopeId: scopeId("personal", actorId) },
   destinations: [
     { key: "k-dm", type: "slack", target: "D1", audienceScopeId: scopeId("personal", actorId), label: "this DM" },

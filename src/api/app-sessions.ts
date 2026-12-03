@@ -544,7 +544,7 @@ export function createSessionMethods(
       const participantSession = await sessionForViewer(sessionId, principalId);
       const found =
         participantSession ?? (fireScope ? await accessibleFireSession(sessionId, principalId, fireScope) : null);
-      if (!found || !sessionVisibleTo(viewer, found) || isPrivateWebRoomSession(found, viewer, audience)) return null;
+      if (!found || !sessionVisibleTo(viewer, found) || isPrivateWebRoomSession(found, audience)) return null;
       if (!audience.inOwnPrivate && found.scopeId !== audience.roomScope) return null;
       const readTranscript = (opts: { limit?: number; beforeSeq?: number; sinceSeq?: number }) =>
         participantSession
@@ -739,9 +739,9 @@ export function createSessionMethods(
           }
           return { artifacts, grants };
         })());
-      return async (id, pickRange) => {
+      const resolve = (id: string) => {
         const batch = (preloadIds?.length ?? 0) > 1 && batchSet.has(id);
-        const art = await fileArtifactForViewer(tenant, id, principalId, ownScopeBotWork, capability, {
+        return fileArtifactForViewer(tenant, id, principalId, ownScopeBotWork, capability, {
           ...(!inOwnPrivate && roomScope
             ? {
                 roomAuthorized: () => (roomAuthorized ??= authorizesAudienceScope(capability!, roomScope)),
@@ -756,8 +756,14 @@ export function createSessionMethods(
               }
             : {}),
         });
+      };
+      const open = async (id: string, pickRange?: (sizeBytes: number) => ByteRange | undefined) => {
+        const art = await resolve(id);
         return art ? openArtifact(art, pickRange) : null;
       };
+      return Object.assign(open, {
+        canView: async (id: string) => (await resolve(id)) !== null,
+      });
     },
 
     async listSessions(viewer) {
@@ -849,20 +855,21 @@ export function createSessionMethods(
       return decorated ?? null;
     },
 
-    async searchSessions(viewer, query, limit = SEARCH_HIT_LIMIT, capability): Promise<SessionSearchHit[]> {
+    async searchSessions(
+      viewer,
+      query,
+      limit = SEARCH_HIT_LIMIT,
+      capability,
+      resolvedRoom,
+    ): Promise<SessionSearchHit[]> {
       const principalId = viewer.actorId;
-      const scopeViewer = capability ?? viewer;
-      const audience = await sessionAudienceFor(scopeViewer);
-      if (!audience) return [];
       let room: SessionSearchRoom | undefined;
-      if (audience.roomScope) {
-        const { kind, ref } = parseScopeId(audience.roomScope);
-        const shared = kind === "group" && projectIdFromGroupRef(ref) !== null ? "all" : "surface";
-        room = {
-          scopeId: audience.roomScope,
-          sessionId: "scopeId" in scopeViewer ? scopeViewer.sessionId : undefined,
-          otherSessions: audience.onlySessionId ? "none" : shared,
-        };
+      if (resolvedRoom !== undefined) {
+        room = resolvedRoom ?? undefined;
+      } else {
+        const audience = await sessionAudienceFor(capability ?? viewer);
+        if (!audience) return [];
+        room = audience.room;
       }
       const capped = Math.max(1, Math.min(Math.floor(limit), 100));
       const [hits, titleHits] = await Promise.all([
@@ -1233,8 +1240,7 @@ export function createSessionMethods(
       if (!audience) return null;
       if (audience.onlySessionId && sessionId !== audience.onlySessionId) return null;
       const session = await sessionForViewer(sessionId, principalId);
-      if (!session || !sessionVisibleTo(viewer, session) || isPrivateWebRoomSession(session, viewer, audience))
-        return null;
+      if (!session || !sessionVisibleTo(viewer, session) || isPrivateWebRoomSession(session, audience)) return null;
       if (!audience.inOwnPrivate && session.scopeId !== audience.roomScope) return null;
       await deps.sessions.updateParticipantView(sessionId, principalId, patch);
       const updated = await sessionForViewer(sessionId, principalId);

@@ -52,6 +52,11 @@ function forPinnedAppsPeople(
     if (!person) return sendJson(ctx.res, 401, { error: "unauthorized" });
     if (!(await ctx.deps.featureFlags.enabled("pinned_apps", scopeId("personal", person))))
       return sendJson(ctx.res, 403, { error: "feature_disabled" });
+    if (ctx.capability && !(await ctx.app.roomAudience(ctx.capability)).internalRoom)
+      return sendJson(ctx.res, 403, {
+        error: "forbidden",
+        message: "pinned apps require an all-internal conversation",
+      });
     const pins = await pinsFor(ctx, person);
     try {
       const list = await handle(ctx, person, pins);

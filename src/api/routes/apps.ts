@@ -1258,7 +1258,7 @@ async function serveAppGit(ctx: BaseCtx): Promise<void> {
       return sendJson(ctx.res, 403, { error: "forbidden", message: "app git token is read-only" });
     if (
       access.principalId &&
-      !(await ctx.app.authorizesAppGitAccess(parts.id, access.principalId, access.permission))
+      !(await ctx.app.authorizesAppGitAccess(parts.id, access.principalId, access.permission, access.scopeId))
     ) {
       return sendJson(ctx.res, 403, { error: "forbidden", message: "app git access has been revoked" });
     }
@@ -1281,7 +1281,10 @@ async function serveAppGit(ctx: BaseCtx): Promise<void> {
       });
     const result = isPush
       ? await ctx.app.runAppGitPush(parts.id, access?.principalId, async () => {
-          if (access?.principalId && !(await ctx.app.authorizesAppGitAccess(parts.id, access.principalId, "write"))) {
+          if (
+            access?.principalId &&
+            !(await ctx.app.authorizesAppGitAccess(parts.id, access.principalId, "write", access.scopeId))
+          ) {
             const body = Buffer.from(
               JSON.stringify({ error: "forbidden", message: "app git write access has been revoked" }),
             );
@@ -1381,7 +1384,7 @@ async function listApps(ctx: ApiCtx): Promise<void> {
         ...(d.createdBy && d.ownerScopeId === personalScope(d.createdBy) ? { ownedByCreator: true } : {}),
       };
       if (!secret) return named;
-      const git = await app.appGitUrlFor(d.id, viewer, { secret, baseUrl });
+      const git = await app.appGitUrlFor(d.id, viewer, { secret, baseUrl, permission: d.permission });
       return git ? { ...named, gitUrl: git.url } : named;
     }),
   );
@@ -1496,7 +1499,11 @@ export async function getApp(ctx: ApiCtx): Promise<void> {
       : {}),
   };
   if (!secret) return sendJson(res, 200, { app: publishedApp });
-  const git = await app.appGitUrlFor(publishedApp.id, viewer, { secret, baseUrl: gitUrlBase(ctx) });
+  const git = await app.appGitUrlFor(publishedApp.id, viewer, {
+    secret,
+    baseUrl: gitUrlBase(ctx),
+    permission,
+  });
   return sendJson(res, 200, { app: git ? { ...publishedApp, gitUrl: git.url } : publishedApp });
 }
 

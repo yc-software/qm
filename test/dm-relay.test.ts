@@ -25,21 +25,14 @@ describe("agent → teammate DM: the cron recipient route (§10)", () => {
   let base: string;
   let built: Core;
 
-  const capDm = async (actorId: string) =>
-    await mintCapabilityToken(
-      { actorId, scopeId: scopeId("personal", actorId), exp: Date.now() + CAPABILITY_TTL_MS },
+  const cap = (actorId: string, s: ReturnType<typeof scopeId>) =>
+    mintCapabilityToken(
+      { actorId, scopeId: s, audienceScopeId: s, internalAudience: true, exp: Date.now() + CAPABILITY_TTL_MS },
       SECRET,
     );
-  const capChannel = async (actorId: string) =>
-    await mintCapabilityToken(
-      { actorId, scopeId: scopeId("channel", "C"), exp: Date.now() + CAPABILITY_TTL_MS },
-      SECRET,
-    );
-  const capGroup = async (actorId: string, groupId: string) =>
-    await mintCapabilityToken(
-      { actorId, scopeId: scopeId("group", groupId), exp: Date.now() + CAPABILITY_TTL_MS },
-      SECRET,
-    );
+  const capDm = (actorId: string) => cap(actorId, scopeId("personal", actorId));
+  const capChannel = (actorId: string) => cap(actorId, scopeId("channel", "C"));
+  const capGroup = (actorId: string, groupId: string) => cap(actorId, scopeId("group", groupId));
 
   const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
     fetch(`${base}${path}`, {

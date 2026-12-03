@@ -17,9 +17,12 @@ const asU1 = { actorId: "U1" };
 const THREAD = "web:U1:watching";
 
 function claims(extra: Partial<CapabilityClaims> = {}): CapabilityClaims {
+  const s = extra.scopeId ?? scopeId("personal", "U1");
   return {
     actorId: "U1",
-    scopeId: scopeId("personal", "U1"),
+    scopeId: s,
+    audienceScopeId: s,
+    internalAudience: true,
     destination: { type: "slack", target: "D1", audienceScopeId: scopeId("personal", "U1") },
     exp: Date.now() + CAPABILITY_TTL_MS,
     threadRef: THREAD,

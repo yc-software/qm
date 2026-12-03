@@ -1,9 +1,11 @@
+import { selfReadAudience } from "../auth/self-read-audience.ts";
 import { samePerson } from "../directory/person.ts";
 import { loadsScopeContext } from "../resolution/context-filter.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import { createCoreSearch, type BackendSearchHit, type SearchBackend } from "../search/core-search.ts";
 import { createIntersectionBackend } from "../search/backends.ts";
 import { matchesSearchTerms, searchSnippet, searchTerms } from "../sessions/entry-search.ts";
+import type { SessionSearchRoom } from "../sessions/session-store.ts";
 import type { Principal } from "../types.ts";
 import { conversationWebUrl } from "../util/conversation-links.ts";
 import { collectBytes } from "../util/bytes.ts";
@@ -12,32 +14,45 @@ import type { App, AppDeps } from "./app-types.ts";
 import type { AppHelpers } from "./app-helpers.ts";
 import { ambientTenant } from "../tenants/context.ts";
 
-function conversationBackend(app: App, publicWebUrl: string | undefined): SearchBackend {
-  return createIntersectionBackend({
+function conversationBackend(app: App, helpers: AppHelpers, publicWebUrl: string | undefined): SearchBackend {
+  const searchWithRoom = (room: SessionSearchRoom | null) =>
+    createIntersectionBackend({
+      name: "conversations",
+      key: (hit) => hit.id,
+      searchForPrincipal: async (principal, { query, limit, botActor }) =>
+        (await app.searchSessions({ actorId: principal.id, botActor }, query, limit, undefined, room)).map((hit) => {
+          const url = conversationWebUrl(publicWebUrl, hit.sessionId);
+          return {
+            id: `${hit.sessionId}:${hit.seq}`,
+            type: "conversation" as const,
+            ...(hit.title ? { title: hit.title } : {}),
+            snippet: hit.snippet,
+            ...(url ? { url } : {}),
+            createdAt: hit.createdAt,
+            metadata: {
+              sessionId: hit.sessionId,
+              seq: hit.seq,
+              scopeId: hit.scopeId,
+              entryType: hit.entryType,
+              ...(hit.surface ? { surface: hit.surface } : {}),
+              ...(hit.channelName ? { channelName: hit.channelName } : {}),
+              ...(hit.author ? { author: hit.author } : {}),
+            },
+          };
+        }),
+    });
+  return {
     name: "conversations",
-    key: (hit) => hit.id,
-    searchForPrincipal: async (principal, { query, limit, botActor, capability }) =>
-      (await app.searchSessions({ actorId: principal.id, botActor }, query, limit, capability)).map((hit) => {
-        const url = conversationWebUrl(publicWebUrl, hit.sessionId);
-        return {
-          id: `${hit.sessionId}:${hit.seq}`,
-          type: "conversation" as const,
-          ...(hit.title ? { title: hit.title } : {}),
-          snippet: hit.snippet,
-          ...(url ? { url } : {}),
-          createdAt: hit.createdAt,
-          metadata: {
-            sessionId: hit.sessionId,
-            seq: hit.seq,
-            scopeId: hit.scopeId,
-            entryType: hit.entryType,
-            ...(hit.surface ? { surface: hit.surface } : {}),
-            ...(hit.channelName ? { channelName: hit.channelName } : {}),
-            ...(hit.author ? { author: hit.author } : {}),
-          },
-        };
-      }),
-  });
+    async search(request) {
+      let room: SessionSearchRoom | null = null;
+      if (request.capability) {
+        const audience = await helpers.sessionAudienceFor(request.capability);
+        if (!audience) return [];
+        room = audience.room ?? null;
+      }
+      return searchWithRoom(room).search(request);
+    },
+  };
 }
 function searchableFile(mimetype: string, name: string): boolean {
   return (
@@ -93,11 +108,7 @@ function fileBackend(deps: AppDeps, app: App, helpers: AppHelpers): SearchBacken
           if (!matchesSearchTerms(text, terms)) continue;
         } else {
           if (!matchesSearchTerms(text, terms)) continue;
-          if (
-            request.capability &&
-            !(await app.fileForViewer(tenant, file.id, viewer, request.ownScopeBotWork === true, request.capability))
-          )
-            continue;
+          if (request.capability && !(await open.canView(file.id))) continue;
         }
         hits.push({
           id: file.id,
@@ -113,20 +124,22 @@ function fileBackend(deps: AppDeps, app: App, helpers: AppHelpers): SearchBacken
     },
   };
 }
-function slackBackend(deps: AppDeps, app: App): SearchBackend | null {
+function slackBackend(deps: AppDeps, app: App, helpers: AppHelpers): SearchBackend | null {
   if (!deps.surfaceCache) return null;
   const canSee = async (
     principal: Principal,
     container: string,
     ownScopeBotWork: boolean,
+    publicRoom: boolean,
     channelsByPrincipal: Map<string, Promise<Map<string, boolean>>>,
   ): Promise<boolean> => {
     const state = await deps.surfaceCache!.containerState(container);
     if (!state) return false;
     const home = conversationScope({ kind: state.kind ?? "channel", threadRef: container }, principal.id);
     if (!loadsScopeContext(principal.id, home, ownScopeBotWork)) return false;
-    if (state.kind === "group") return deps.directory.groupMember(container, principal.id);
+    if (state.kind === "group") return !publicRoom && deps.directory.groupMember(container, principal.id);
     if (state.kind === "dm") {
+      if (publicRoom) return false;
       const members = await deps.surfaceCache!.members(container);
       return members.some((member) => samePerson(member, principal.id));
     }
@@ -134,7 +147,10 @@ function slackBackend(deps: AppDeps, app: App): SearchBackend | null {
     if (!channels) {
       channels = app
         .directoryChannelsFor(principal.id)
-        .then((list) => new Map(list.map((c) => [c.channelId, c.isExternal !== true])));
+        .then(
+          (list) =>
+            new Map(list.map((c) => [c.channelId, c.isExternal !== true && (!publicRoom || c.isPrivate === false)])),
+        );
       channelsByPrincipal.set(principal.id, channels);
     }
     return (await channels).get(container) === true;
@@ -142,13 +158,19 @@ function slackBackend(deps: AppDeps, app: App): SearchBackend | null {
   return {
     name: "slack",
     async search(request) {
+      const { inOwnPrivate, roomScope } = selfReadAudience(request.capability, request.capability?.actorId ?? "");
+      const publicRoom =
+        request.capability !== undefined &&
+        !inOwnPrivate &&
+        roomScope !== undefined &&
+        !(await helpers.membershipControlsScope(roomScope));
       const messages = await app.searchSurface(request.query, { limit: Math.min(100, request.limit * 4) });
       const channelsByPrincipal = new Map<string, Promise<Map<string, boolean>>>();
       const hits: BackendSearchHit[] = [];
       for (const message of messages) {
         const visible = await Promise.all(
           request.principals.map((p) =>
-            canSee(p, message.container, request.ownScopeBotWork === true, channelsByPrincipal),
+            canSee(p, message.container, request.ownScopeBotWork === true, publicRoom, channelsByPrincipal),
           ),
         );
         if (!visible.every(Boolean)) continue;
@@ -176,12 +198,12 @@ export function createSearchMethods(
   app: App,
   helpers: AppHelpers,
 ): Pick<App, "search" | "searchConversations"> {
-  const slack = slackBackend(deps, app);
+  const slack = slackBackend(deps, app, helpers);
   const options = {
     onBackendError: (backend: string, error: unknown) =>
       console.error("%s", `[search] backend ${backend} failed:`, errMessage(error)),
   };
-  const conversationsBackend = conversationBackend(app, deps.publicWebUrl);
+  const conversationsBackend = conversationBackend(app, helpers, deps.publicWebUrl);
   const core = createCoreSearch(
     [conversationsBackend, ...(slack ? [slack] : []), fileBackend(deps, app, helpers)],
     options,

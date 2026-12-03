@@ -2120,6 +2120,7 @@ export function buildApp(
     reaches: (target, request, from) => ambientWakeReaches(sessions, request, target, from),
     conversations: {
       search: (input) => app.searchConversations(input),
+      roomAudience: (capability) => app.roomAudience(capability),
       list: (viewer) => app.listSessions(viewer),
       start: (actorId, input) => startSession(app, sessions, actorId, input),
     },

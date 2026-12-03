@@ -11,10 +11,12 @@ import { errMessage } from "../util/errors.ts";
 import { randomUUID } from "node:crypto";
 import { hashId } from "../util/crypto.ts";
 import { canonicalJson } from "../../cli/src/canonical-json.ts";
+import type { CapabilityClaims } from "../auth/capability-token.ts";
 import type { CoreSearch } from "../search/core-search.ts";
 import type {
   ChildIsolation,
   ChildIsolationMode,
+  Principal,
   ScopeId,
   Session,
   SpawnMeta,
@@ -394,6 +396,7 @@ export interface SessionSyscallDeps {
   defaultModel?: (scopeId: ScopeId) => Promise<string>;
   conversations?: {
     search?: CoreSearch["search"];
+    roomAudience?: (capability: CapabilityClaims) => Promise<{ internalRoom: boolean; members: Principal[] }>;
     list(viewer: { actorId: string; botActor?: boolean }): Promise<Session[]>;
     start(
       actorId: string,
@@ -1212,18 +1215,38 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             throw new Error("search requires the complete principal set for a shared conversation");
           const principals = [caller.actor, ...caller.conversation.audience, ...(members ?? [])];
           const destination = caller.origin?.kind === "automation" ? caller.origin.destination : undefined;
-          if (
-            caller.surfaceOrigin?.audience === "external" ||
-            principals.some((p) => p.type !== "internal") ||
-            (destination !== undefined &&
-              destination.audienceScopeId !== binding.scopeId &&
-              !ownPrivateConversation(caller.actor.id, binding.scopeId, destination.audienceScopeId))
-          )
+          const audienceScopeId =
+            !destination ||
+            destination.audienceScopeId === binding.scopeId ||
+            ownPrivateConversation(caller.actor.id, binding.scopeId, destination.audienceScopeId)
+              ? binding.scopeId
+              : undefined;
+          const internalAudience =
+            caller.surfaceOrigin?.audience !== "external" &&
+            !principals.some((p) => p.type !== "internal") &&
+            audienceScopeId !== undefined;
+          const capability: CapabilityClaims = {
+            actorId: caller.actor.id,
+            scopeId: binding.scopeId,
+            ...(audienceScopeId ? { audienceScopeId } : {}),
+            ...(caller.scopeVersion ? { scopeVersion: caller.scopeVersion } : {}),
+            ...(caller.conversation.kind !== "dm" ? { members: principals } : {}),
+            ...(internalAudience ? { internalAudience: true } : {}),
+            ...(caller.botActor ? { botActor: true } : {}),
+            ...(destination ? { destination } : {}),
+            sessionId: binding.session.id,
+            exp: Number.MAX_SAFE_INTEGER,
+          };
+          const resolved = deps.conversations?.roomAudience
+            ? await deps.conversations.roomAudience(capability)
+            : { internalRoom: internalAudience, members: principals };
+          if (!internalAudience || !resolved.internalRoom || !resolved.members.length)
             throw new Error("search requires an all-internal conversation");
           if (!input.query.trim()) throw new Error("search requires a query");
           return search({
             query: input.query,
-            principals,
+            principals: resolved.members,
+            capability,
             ...(input.limit !== undefined ? { limit: input.limit } : {}),
             botActor: caller.botActor,
           });

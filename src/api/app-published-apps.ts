@@ -11,6 +11,7 @@ import type { App, AppDeps, SessionViewer, ViewerApp } from "./app-types.ts";
 import { appView } from "./app-types.ts";
 import type { AppHelpers } from "./app-helpers.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
+import { selfReadAudience } from "../auth/self-read-audience.ts";
 import { appSubdomainUrlOf, type PublishedApp } from "../deploy/deploy-store.ts";
 import { personalScope } from "../types.ts";
 
@@ -251,26 +252,45 @@ export function createAppMethods(
       return deps.deploy.pushGit(id, runReceivePack, actor);
     },
     async appGitUrlFor(idOrName, caller, opts) {
-      const d = await deps.deploy.getApp(idOrName);
-      if (!d) return null;
-      const permission = await callerGitPermission(d, caller);
-      if (!permission) return null;
+      let id = idOrName;
+      let permission = opts.permission;
+      if (!permission) {
+        const d = await deps.deploy.getApp(idOrName);
+        if (!d) return null;
+        id = d.id;
+        permission = (await callerGitPermission(d, caller)) ?? undefined;
+        if (!permission) return null;
+      }
+      const audience = "scopeId" in caller ? selfReadAudience(caller, caller.actorId) : undefined;
+      const scopeId = audience && !audience.inOwnPrivate ? audience.roomScope : undefined;
       const token = await mintDeployGitAccess(opts.secret, {
-        deploymentId: d.id,
+        deploymentId: id,
         permission,
         principalId: caller.actorId,
+        ...(scopeId ? { scopeId } : {}),
         exp: Date.now() + (opts.ttlMs ?? 60 * 60 * 1000),
       });
-      const url = new URL(`/v1/apps/${encodeURIComponent(d.id)}/git`, opts.baseUrl);
+      const url = new URL(`/v1/apps/${encodeURIComponent(id)}/git`, opts.baseUrl);
       url.username = "app";
       url.password = token;
       return { url: url.toString(), permission };
     },
-    async authorizesAppGitAccess(id, principalId, permission) {
+    async authorizesAppGitAccess(id, principalId, permission, roomScope) {
       const d = await deps.deploy.getApp(id);
       if (!d) return false;
       const external = await deps.appGitPrincipals?.authorizes(d, principalId, permission);
       if (external !== undefined) return external;
+      if (roomScope) {
+        const roomCap: CapabilityClaims = {
+          actorId: principalId,
+          scopeId: roomScope,
+          audienceScopeId: roomScope,
+          internalAudience: true,
+          exp: Number.MAX_SAFE_INTEGER,
+        };
+        if (!(await h.authorizesAudienceScope(roomCap, roomScope)) || !(await h.roomAudience(roomCap)).internalRoom)
+          return false;
+      }
       const current = await principalGitPermission(d, principalId);
       return permission === "write" ? current === "write" : current !== null;
     },

@@ -31,7 +31,7 @@ import { type FileArtifact, type FileArtifactStore, type ListOwnedOptions } from
 import type { ByteRange } from "../files/durable-byte-store.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
 import type { UserStore } from "../identity/user-store.ts";
-import type { SessionStore, TranscriptItem } from "../sessions/session-store.ts";
+import type { SessionSearchRoom, SessionStore, TranscriptItem } from "../sessions/session-store.ts";
 import type { Item } from "../sessions/items.ts";
 import { type Sandbox } from "../sandbox/sandbox.ts";
 import type { ProcessRegistry } from "../processes/process-registry.ts";
@@ -418,6 +418,7 @@ export interface App {
     query: string,
     limit?: number,
     capability?: CapabilityClaims,
+    room?: SessionSearchRoom | null,
   ): Promise<SessionSearchHit[]>;
   search: CoreSearch["search"];
   sessionBackground(sessionId: string, viewer: string): Promise<SessionBackgroundView | null>;
@@ -533,7 +534,9 @@ export interface App {
     ownScopeBotWork: boolean,
     capability?: CapabilityClaims | null,
     preloadIds?: readonly string[],
-  ): (id: string, range?: (sizeBytes: number) => ByteRange | undefined) => Promise<OpenedFile | null>;
+  ): ((id: string, range?: (sizeBytes: number) => ByteRange | undefined) => Promise<OpenedFile | null>) & {
+    canView(id: string): Promise<boolean>;
+  };
   grant(tenant: Tenant, g: Grant, opts?: { notify?: boolean }): Promise<void>;
   revokeGrant(
     tenant: Tenant,
@@ -797,9 +800,14 @@ export interface App {
   appGitUrlFor(
     idOrName: string,
     caller: SessionViewer,
-    opts: { secret: string; baseUrl: string; ttlMs?: number },
+    opts: { secret: string; baseUrl: string; ttlMs?: number; permission?: "read" | "write" },
   ): Promise<AppGitUrl | null>;
-  authorizesAppGitAccess(id: string, principalId: string, permission: "read" | "write"): Promise<boolean>;
+  authorizesAppGitAccess(
+    id: string,
+    principalId: string,
+    permission: "read" | "write",
+    roomScope?: ScopeId,
+  ): Promise<boolean>;
   reapIdleApps(ttlMs: number, now?: number): Promise<number>;
   listEnvironments(): Promise<{ environment: Environment; attachments: EnvironmentAttachment[] }[]>;
   createEnvironment(input: { scopeId: ScopeId; name: string; actorId: string }): Promise<Environment>;

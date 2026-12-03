@@ -41,7 +41,8 @@ import {
   type ScopeAuthorizationClaims,
 } from "../auth/capability-token.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
-import { sessionVisibleTo } from "../sessions/session-rows.ts";
+import { isSharedRoomSurface, sessionVisibleTo } from "../sessions/session-rows.ts";
+import type { SessionSearchRoom } from "../sessions/session-store.ts";
 import { UNLISTED_SESSION_SURFACES } from "../../plugins/chassis/src/session-surfaces.ts";
 import {
   createCanReadScope,
@@ -354,9 +355,13 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return app.belongsToScope(capability.actorId, roomScope);
   }
 
-  async function sessionAudienceFor(
-    viewer: SessionViewer,
-  ): Promise<{ inOwnPrivate: boolean; roomScope?: ScopeId; internalRoom: boolean; onlySessionId?: string } | null> {
+  async function sessionAudienceFor(viewer: SessionViewer): Promise<{
+    inOwnPrivate: boolean;
+    roomScope?: ScopeId;
+    internalRoom: boolean;
+    onlySessionId?: string;
+    room?: SessionSearchRoom;
+  } | null> {
     if (!("scopeId" in viewer)) return { inOwnPrivate: true, internalRoom: false };
     const { inOwnPrivate, roomScope } = selfReadAudience(viewer, viewer.actorId);
     if (inOwnPrivate) return { inOwnPrivate: true, internalRoom: false };
@@ -364,27 +369,25 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     if (!(await authorizesAudienceScope(viewer, roomScope))) return null;
     const { internalRoom } = await roomAudience(viewer);
     if (!internalRoom && !viewer.sessionId) return null;
+    const { kind, ref } = parseScopeId(roomScope);
+    const shared = kind === "group" && projectIdFromGroupRef(ref) !== null ? "all" : "surface";
+    const otherSessions: SessionSearchRoom["otherSessions"] = internalRoom ? shared : "none";
     return {
       inOwnPrivate: false,
       roomScope,
       internalRoom,
       ...(!internalRoom ? { onlySessionId: viewer.sessionId } : {}),
+      room: { scopeId: roomScope, sessionId: viewer.sessionId, otherSessions },
     };
   }
 
   function isPrivateWebRoomSession(
-    session: Pick<Session, "id" | "scopeId" | "threadRef" | "surface">,
-    viewer: SessionViewer,
-    audience: { inOwnPrivate: boolean },
+    session: Pick<Session, "id" | "surface">,
+    audience: { room?: SessionSearchRoom },
   ): boolean {
-    if (audience.inOwnPrivate || !("scopeId" in viewer)) return false;
-    if (
-      (!session.threadRef.startsWith("web:") && session.surface !== "web" && session.surface !== "swarm") ||
-      session.id === viewer.sessionId
-    )
-      return false;
-    const { kind, ref } = parseScopeId(session.scopeId);
-    return !(kind === "group" && projectIdFromGroupRef(ref) !== null);
+    const room = audience.room;
+    if (!room || room.otherSessions === "all" || session.id === room.sessionId) return false;
+    return room.otherSessions === "none" || !isSharedRoomSurface(session.surface);
   }
 
   async function roomAudience(capability: CapabilityClaims) {
@@ -466,7 +469,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       viewer.actorId,
     );
     return sessions.filter(
-      (session) => !isPrivateWebRoomSession(session, viewer, audience) && allowed.get(session.scopeId) !== false,
+      (session) => !isPrivateWebRoomSession(session, audience) && allowed.get(session.scopeId) !== false,
     );
   }
 

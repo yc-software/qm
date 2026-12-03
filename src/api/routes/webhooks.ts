@@ -192,6 +192,8 @@ async function listWebhookEvents(ctx: ApiCtx): Promise<void> {
 
 async function setWebhookEnabled(ctx: ApiCtx, enabled: boolean): Promise<void> {
   const { res, app, params, capability, actor, url } = ctx;
+  if (capability && !(await app.roomAudience(capability)).internalRoom)
+    return sendJson(res, 404, { error: "not_found" });
   const id = params.id!;
   const webhook = await app.getWebhook(id);
   if (!webhook) return sendJson(res, 404, { error: "not_found" });

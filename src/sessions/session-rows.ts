@@ -12,6 +12,13 @@ export const OWN_CHAT = (s: string): string =>
   `${s}.parent_session_id IS NULL AND NOT ${s}.ephemeral AND ${NOT_AUTOMATION_SURFACE(s)}`;
 export const USER_ACTIVITY = "COALESCE(s.last_user_activity, s.created_at)";
 export const BOT_VISIBLE = (botActor: boolean | undefined): string => (botActor === true ? " AND s.bot_work" : "");
+const PRIVATE_ROOM_SURFACES = ["web", "swarm"] as const;
+const PRIVATE_ROOM_SURFACE_SET: ReadonlySet<string> = new Set(PRIVATE_ROOM_SURFACES);
+export const SHARED_ROOM_SURFACE_SQL = (s: string): string =>
+  `${s}.surface IS NOT NULL AND ${s}.surface NOT IN (${PRIVATE_ROOM_SURFACES.map((v) => `'${v}'`).join(", ")})`;
+export function isSharedRoomSurface(surface: string | undefined): boolean {
+  return surface !== undefined && !PRIVATE_ROOM_SURFACE_SET.has(surface);
+}
 
 export function sessionVisibleTo(viewer: { botActor?: boolean }, session: Pick<Session, "botWork">): boolean {
   return viewer.botActor !== true || session.botWork === true;

@@ -51,6 +51,8 @@ async function token(actorId: string, scopeId: CapabilityClaims["scopeId"], scop
     {
       actorId,
       scopeId,
+      audienceScopeId: scopeId,
+      internalAudience: true,
       ...(scopeVersion ? { scopeVersion } : {}),
       aud: CONTROL_PLANE_AUD,
       exp: Date.now() + CAPABILITY_TTL_MS,

@@ -16,24 +16,37 @@ import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-st
 const alice: Principal = { id: "alice@example.com", type: "internal" };
 const bob: Principal = { id: "bob@example.com", type: "internal" };
 
-test("session search reuses indexed search with participant intersection and bounded references", async () => {
-  const { app, sessions } = buildApp(
+test("session search reuses indexed search with live room audience and participant intersection", async () => {
+  const { app, sessions, directory } = buildApp(
     testConfig({ dataDir: mkdtempSync(join(tmpdir(), "session-search-tool-")), publicWebUrl: "https://qm.example" }),
   );
+  const guest: Principal = { id: "guest@ext.test", type: "guest" };
+  await directory.replace([
+    { principalId: alice.id, displayName: "Alice", type: "internal" },
+    { principalId: bob.id, displayName: "Bob", type: "internal" },
+    { principalId: guest.id, displayName: "Guest", type: "guest" },
+  ]);
+  await directory.replaceGroups([
+    { groupId: "room", principalId: alice.id },
+    { groupId: "room", principalId: bob.id },
+  ]);
   const scope = scopeId("group", "room");
-  const current = await sessions.getOrCreateByThread("web:room", "group", scope);
-  const source = await sessions.getOrCreateByThread("web:source", "group", scopeId("group", "source"));
-  await sessions.addParticipant(source.id, alice.id);
-  const writer = { sessionId: source.id };
-  await sessions.append(writer, {
-    kind: "UserMessage",
-    text: "memo before Bob joined",
-  });
-  await sessions.addParticipant(source.id, bob.id);
-  const shared = await sessions.append(writer, {
-    kind: "UserMessage",
-    text: "memo shared",
-  });
+  const current = await sessions.getOrCreateByThread("slack:room:1", "group", scope, undefined, "slack");
+  const source = await sessions.getOrCreateByThread("slack:room:2", "group", scope, undefined, "slack");
+  const otherRoom = await sessions.getOrCreateByThread(
+    "slack:other:1",
+    "group",
+    scopeId("group", "other"),
+    undefined,
+    "slack",
+  );
+  for (const s of [source, otherRoom]) {
+    await sessions.addParticipant(s.id, alice.id);
+    await sessions.append({ sessionId: s.id }, { kind: "UserMessage", text: "memo before Bob joined" });
+    await sessions.addParticipant(s.id, bob.id);
+  }
+  const shared = await sessions.append({ sessionId: source.id }, { kind: "UserMessage", text: "memo shared" });
+  await sessions.append({ sessionId: otherRoom.id }, { kind: "UserMessage", text: "memo shared" });
   const { runs } = createPostgresRunStore(testDatabaseUrl());
   let members: Principal[] | undefined;
   const signals = createPostgresRunSignalStore(testDatabaseUrl());
@@ -53,13 +66,14 @@ test("session search reuses indexed search with participant intersection and bou
       list: async () => [],
       start: async () => ({ error: "unused" }),
       search: (input) => app.searchConversations(input),
+      roomAudience: (capability) => app.roomAudience(capability),
     },
   });
   const tools = factory.forTurn({
     session: current,
     scopeId: scope,
     request: {
-      surface: "web",
+      surface: "slack",
       actor: alice,
       conversation: { kind: "group", threadRef: current.threadRef, audience: [alice], publishMembers: [alice] },
     },
@@ -79,7 +93,14 @@ test("session search reuses indexed search with participant intersection and bou
   assert.equal((await tools.search!({ query: "memo", limit: 1 })).hits.length, 1);
   members = [bob, { id: "outsider@example.com", type: "internal" }];
   assert.deepEqual((await tools.search!({ query: "memo" })).hits, []);
-  members = [alice, { id: "guest@ext.test", type: "guest" }];
+  members = [alice, guest];
+  await assert.rejects(() => tools.search!({ query: "memo" }), /all-internal/);
+  members = [alice, bob];
+  await directory.replaceGroups([
+    { groupId: "room", principalId: alice.id },
+    { groupId: "room", principalId: bob.id },
+    { groupId: "room", principalId: guest.id },
+  ]);
   await assert.rejects(() => tools.search!({ query: "memo" }), /all-internal/);
   members = undefined;
   const dmScope = scopeId("personal", alice.id);

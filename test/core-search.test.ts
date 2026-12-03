@@ -11,7 +11,6 @@ import { createServer } from "../src/api/server.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { CAPABILITY_TTL_MS, mintCapabilityToken, type CapabilityClaims } from "../src/auth/capability-token.ts";
-import { signedRequestHeaders } from "../plugins/chassis/src/source-auth-sign.ts";
 import { scopeId } from "../src/types.ts";
 import { artifactPath } from "../src/files/file-artifact-store.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
@@ -83,34 +82,33 @@ test("POST /v1/search derives principals from capability and shared scopes fail 
     { container: "C-ALICE", ts: "2", text: "pelican launch private", kind: "channel" },
     { container: "D-ALICE", ts: "3", text: "pelican launch dm", kind: "dm", members: [principals[0]!.id] },
     { container: "C-EXT", ts: "4", text: "pelican launch external", kind: "channel" },
+    { container: "C-PUB", ts: "5", text: "pelican launch public", kind: "channel" },
   ]);
   const [fileId, orgFileId] = ["0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"];
   await built.directory.replaceGroups([], Date.now(), ["G-UNKNOWN"], [], []);
   const c1 = scopeId("channel", "C1");
   const personal = scopeId("personal", principals[0]!.id);
-  const session = await built.sessions.getOrCreateByThread("slack:C1:1", "channel", c1);
-  const extraC1 = await built.sessions.getOrCreateByThread("slack:C1:2", "channel", c1);
+  const session = await built.sessions.getOrCreateByThread("slack:C1:1", "channel", c1, undefined, "slack");
+  const extraC1 = await built.sessions.getOrCreateByThread("slack:C1:2", "channel", c1, undefined, "slack");
+  const webC1 = await built.sessions.getOrCreateByThread("web:C1:priv", "channel", c1, undefined, "web");
   const otherSession = await built.sessions.getOrCreateByThread(
     "slack:C-ALICE:1",
     "channel",
     scopeId("channel", "C-ALICE"),
+    undefined,
+    "slack",
   );
-  for (const s of [session, extraC1, otherSession])
+  for (const s of [session, extraC1, webC1, otherSession])
     for (const principal of principals) await built.sessions.addParticipant(s.id, principal.id);
-  for (const s of [session, otherSession]) await built.sessions.updateTitle(s.id, "Pelican plan");
+  for (const s of [session, webC1, otherSession]) await built.sessions.updateTitle(s.id, "Pelican plan");
   await built.sessions.updateTitle(extraC1.id, "Standup notes");
-  const proj = (await built.app.createProject(principals[0]!.id, "Alpha"))!;
-  const own = { owner: principals[0]!.id, createdBy: principals[0]!.id, ownerScopeId: personal };
-  const cron = await built.app.createCron({ ...own, schedule: { everyMs: 60_000 }, action: "check" });
-  await built.app.createWebhook({ ...own, action: "hook", verification: { scheme: "github", secret: "s" } });
 
-  const [directTxt, directBin, c1File] = ["1".repeat(32), "2".repeat(32), "3".repeat(32)];
+  const [directTxt, directBin] = ["1".repeat(32), "2".repeat(32)];
   for (const [id, ownerScopeId, name, mimetype, text] of [
     [fileId, personal, `${fileId}.txt`, "text/plain", "the launch codename is pelican"],
     [orgFileId, scopeId("org", "default-org"), `${orgFileId}.txt`, "text/plain", "the launch codename is pelican"],
     [directTxt, personal, "direct.txt", "text/plain", "the launch codename is pelican"],
     [directBin, personal, "pelican.png", "image/png", "the launch codename is pelican"],
-    [c1File, c1, "room.txt", "text/plain", "ok"],
   ] as const)
     await built.files.put({
       id,
@@ -150,14 +148,12 @@ test("POST /v1/search derives principals from capability and shared scopes fail 
     };
   };
   const token = (members?: any, dm?: Partial<CapabilityClaims>) => mintCapabilityToken(mkClaims(members, dm), secret);
-  const req = (path: string, cap: string, body?: object) =>
-    fetch(`${base}${path}`, {
-      method: body ? "POST" : "GET",
-      headers: { ...(body ? { "content-type": "application/json" } : {}), "x-agent-capability": cap },
-      ...(body ? { body: JSON.stringify(body) } : {}),
+  const post = (cap: string) =>
+    fetch(`${base}/v1/search`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-agent-capability": cap },
+      body: JSON.stringify({ query: "pelican" }),
     });
-  const json = async (path: string, cap: string, body?: object) => (await (await req(path, cap, body)).json()) as any;
-  const post = (cap: string) => req("/v1/search", cap, { query: "pelican" });
   try {
     const c1Claims = mkClaims(principals, { sessionId: session.id, personAuthority: true });
     const c1Tok = await mintCapabilityToken(c1Claims, secret);
@@ -167,16 +163,12 @@ test("POST /v1/search derives principals from capability and shared scopes fail 
       [false, true],
     );
     assert.equal((await built.app.listSessions(c1Claims)).length, 2);
-    for (const k of ["projects", "webhooks", "crons"] as const)
-      assert.equal((await json(`/v1/${k}`, c1Tok))[k].length, 1);
-    for (const p of [`/v1/shares/file/${c1File}`, `/v1/shares/cron/${cron.id}`])
-      assert.equal((await req(p, c1Tok)).status, 200);
-    const ok = await post(await token(principals));
+    const ok = await post(c1Tok);
     assert.equal(ok.status, 200);
     const body = (await ok.json()) as { hits: Array<{ id: string }> };
     assert.deepEqual(
       body.hits.map((hit) => hit.id).sort(),
-      ["C1:1", directTxt, directBin, orgFileId, `${session.id}:0`].sort(),
+      ["C-PUB:5", "C1:1", directTxt, directBin, orgFileId, `${session.id}:0`].sort(),
       "shared search enforces room session scope and participant visibility floor",
     );
 
@@ -209,21 +201,6 @@ test("POST /v1/search derives principals from capability and shared scopes fail 
       (await built.app.listSessions(c1Claims)).map((s) => s.id),
       [session.id],
     );
-    for (const k of ["projects", "webhooks", "crons"] as const)
-      assert.deepEqual((await json(`/v1/${k}`, c1Tok))[k], []);
-    for (const [p, s, b] of [
-      [`/v1/shares/file/${c1File}`, 404],
-      [`/v1/shares/cron/${cron.id}`, 404],
-      [`/v1/shares/cron/${cron.id}`, 404, { scope: c1 }],
-      ["/v1/projects", 403, { name: "Blocked" }],
-    ] as const)
-      assert.equal((await req(p, c1Tok, b)).status, s);
-    const srcPath = `/v1/projects?principalId=${encodeURIComponent(principals[0]!.id)}`;
-    const srcHeaders = signedRequestHeaders(secret, "GET", srcPath, "");
-    assert.equal(
-      ((await (await fetch(`${base}${srcPath}`, { headers: srcHeaders })).json()) as any).projects[0]?.id,
-      proj.id,
-    );
     assert.deepEqual((await built.app.search({ query: "pelican", principals: [principals[0]!, guest] })).hits, []);
 
     const events = (await built.auditLog.events(tenant)).filter((e) => e.action === "search.query");
@@ -239,24 +216,26 @@ test("POST /v1/search derives principals from capability and shared scopes fail 
     assert.equal(pubRes.status, 200);
     assert.deepEqual(
       ((await pubRes.json()) as { hits: Array<{ id: string }> }).hits.map((hit) => hit.id).sort(),
-      ["C1:1", orgFileId].sort(),
-      "public-channel search withholds direct person-to-person files (text and binary)",
+      ["C-PUB:5", orgFileId].sort(),
+      "public-channel search withholds private messages and direct person-to-person files",
     );
     const dmHits = [
       fileId,
       directTxt,
       directBin,
       "C-ALICE:2",
+      "C-PUB:5",
       "C1:1",
       "D-ALICE:3",
       orgFileId,
       `${session.id}:0`,
+      `${webC1.id}:0`,
       `${otherSession.id}:0`,
     ];
     assert.deepEqual(await inDm({}), dmHits.sort());
     assert.deepEqual(
       await inDm({ botActor: true }),
-      ["C-ALICE:2", "C1:1", orgFileId],
+      ["C-ALICE:2", "C-PUB:5", "C1:1", orgFileId],
       "bot work in a person's DM keeps rooms and org files but loses their own files and DM",
     );
   } finally {

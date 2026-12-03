@@ -14,6 +14,11 @@ async function setAppConnectors(ctx: ApiCtx): Promise<void> {
       message: "only the app's publisher can lend it their connectors",
     });
   if (!requirePersonAuthority(ctx)) return;
+  if (capability && !(await app.roomAudience(capability)).internalRoom)
+    return sendJson(res, 403, {
+      error: "forbidden",
+      message: "changing an app's connectors requires an all-internal conversation",
+    });
   const connectors = (body as { connectors?: unknown }).connectors;
   if (!Array.isArray(connectors) || !connectors.every((host) => typeof host === "string"))
     return sendJson(res, 400, { error: "bad_request", message: "connectors (array of connected-app hosts) required" });
