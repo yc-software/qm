@@ -5252,10 +5252,10 @@ test("connector note lists servers by name with their own description and each t
     connectorToolsNote([mail, ...shopTools, ...crm]),
     [
       "## Connectors",
-      "Run these with mcp_call, passing the server id in brackets and the tool name; tool_search shows a tool's parameters. This list is complete.",
+      "Run these with mcp_call, passing the server id in brackets and the tool name; tool_search shows a tool's parameters and the full text of any [truncated] description. This list is complete.",
       "- CRM [crm] (2 tools) // Search and update customer records.",
       "  - query // Run a query. More detail.",
-      `  - update // ${"x".repeat(119)}… [description truncated; tool_search with query "update" shows it in full]`,
+      `  - update // ${"x".repeat(119)}… [truncated]`,
       "- Mail [mail] (1 tool)",
       "  - sign_in // Connect your own Mail account and load its tools.",
       "- Shop [shop] (3 tools)",
@@ -5280,7 +5280,7 @@ test("a connector note over its budget shows every server, fills shorter tool li
   const lines = note.split("\n");
   assert.equal(
     lines[1],
-    "Run these with mcp_call, passing the server id in brackets and the tool name; tool_search shows a tool's parameters and finds the ones not shown. This list is partial.",
+    "Run these with mcp_call, passing the server id in brackets and the tool name; tool_search shows a tool's parameters and the full text of any [truncated] description, and finds the ones not shown. This list is partial.",
   );
   const shopLine = lines.find((line) => line.startsWith("- Shop "))!;
   const shown = lines.filter((line) => line.startsWith("  - item_")).length;

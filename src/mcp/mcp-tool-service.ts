@@ -221,10 +221,9 @@ function headersFor(server: McpServer, principalId: string | undefined, approval
   return { ...attestedActorHeaders(actor), ...(approval ? { "x-qm-approval": approval } : {}) };
 }
 
-export function toolSummary(description: string, maxChars: number, fullDescription: string): string {
+export function toolSummary(description: string, maxChars: number, truncatedMark: string): string {
   const whole = snippet(description, Number.POSITIVE_INFINITY);
-  if (whole.length <= maxChars) return whole;
-  return `${snippet(whole, maxChars)} [description truncated; ${fullDescription} shows it in full]`;
+  return whole.length <= maxChars ? whole : `${snippet(whole, maxChars)} ${truncatedMark}`;
 }
 
 function catalogSearch(server: McpServer, tools: RemoteTool[], query: string): string {
@@ -235,7 +234,11 @@ function catalogSearch(server: McpServer, tools: RemoteTool[], query: string): s
   });
   if (!hits.length) return `No ${server.name} tools match "${query}".`;
   const lines = hits.slice(0, CATALOG_SEARCH_LIMIT).map((t) => {
-    const summary = toolSummary(t.description, CATALOG_SUMMARY_CHARS, `describe with tool "${t.name}"`);
+    const summary = toolSummary(
+      t.description,
+      CATALOG_SUMMARY_CHARS,
+      `[description truncated; describe with tool "${t.name}" shows it in full]`,
+    );
     return `- ${t.name}${mcpToolNeedsApproval(server, t.annotations) ? " (needs approval)" : ""}: ${summary}`;
   });
   if (hits.length > CATALOG_SEARCH_LIMIT)

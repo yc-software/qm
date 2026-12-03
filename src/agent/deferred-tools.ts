@@ -26,7 +26,12 @@ export function deferredMcpTools(
 export function searchMcpTools(tools: readonly McpToolDescriptor[], query: string): string {
   const wanted = query.trim().toLowerCase();
   if (!wanted || wanted === "*")
-    return tools.map((tool) => `- ${tool.serverId} ${tool.remoteName}: ${summary(tool)}`).join("\n");
+    return tools
+      .map(
+        (tool) =>
+          `- ${tool.serverId} ${tool.remoteName}: ${summary(tool, `[description truncated; tool_search with query "${tool.remoteName}" shows it in full]`)}`,
+      )
+      .join("\n");
   const words = wanted.split(/\s+/);
   const ranked = tools
     .map((tool, index) => {
@@ -57,8 +62,8 @@ const LINE_DESCRIPTION_CHARS = 120;
 const CHARS_PER_TOKEN = 4;
 const CONNECTORS_TOKENS = 2_000;
 
-function summary(tool: McpToolDescriptor): string {
-  return toolSummary(tool.description, LINE_DESCRIPTION_CHARS, `tool_search with query "${tool.remoteName}"`);
+function summary(tool: McpToolDescriptor, truncatedMark: string): string {
+  return toolSummary(tool.description, LINE_DESCRIPTION_CHARS, truncatedMark);
 }
 
 function firstLine(text: string): string {
@@ -90,7 +95,7 @@ export function connectorToolsNote(tools: readonly McpToolDescriptor[]): string 
     .map((group) => {
       const listings = group
         .map((tool) => {
-          const description = summary(tool);
+          const description = summary(tool, "[truncated]");
           return { name: tool.remoteName, line: `  - ${tool.remoteName}${description ? ` // ${description}` : ""}` };
         })
         .sort((a, b) => byText(a.name, b.name));
@@ -115,8 +120,8 @@ export function connectorToolsNote(tools: readonly McpToolDescriptor[]): string 
   return [
     "## Connectors",
     complete
-      ? "Run these with mcp_call, passing the server id in brackets and the tool name; tool_search shows a tool's parameters. This list is complete."
-      : "Run these with mcp_call, passing the server id in brackets and the tool name; tool_search shows a tool's parameters and finds the ones not shown. This list is partial.",
+      ? "Run these with mcp_call, passing the server id in brackets and the tool name; tool_search shows a tool's parameters and the full text of any [truncated] description. This list is complete."
+      : "Run these with mcp_call, passing the server id in brackets and the tool name; tool_search shows a tool's parameters and the full text of any [truncated] description, and finds the ones not shown. This list is partial.",
     ...servers.flatMap((s) => [
       serverLine(s.server, s.listings.length, s.shown.size),
       ...s.listings.filter((listing) => s.shown.has(listing)).map((listing) => listing.line),
