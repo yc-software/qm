@@ -12,7 +12,7 @@ import { Type } from "typebox";
 import { CommandDenied } from "../../tools/primitives.ts";
 import { MaskedExecutionError } from "../../security/secret-masking.ts";
 import { tempPathBeside } from "../../sandbox/exec-file-ops.ts";
-import { errMessage, swallowAs } from "../../util/errors.ts";
+import { errMessage } from "../../util/errors.ts";
 import { shq } from "../../util/shell.ts";
 import { sandboxSelector, text, type ToolKit } from "./kit.ts";
 
@@ -33,18 +33,29 @@ const pathParam = Type.String({
   description: "File path, absolute or relative to the working directory `execute` uses.",
 });
 
-function guideListScript(dir: string): string {
+function guideScript(dir: string, marker: string): string {
   const names = GUIDE_NAMES.map(shq).join(" ");
   return [
     `cd ${shq(dir)} 2>/dev/null || exit 0`,
     `top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0`,
     `d=$(pwd -P)`,
-    `while :; do for n in ${names}; do if [ -f "$d/$n" ]; then echo "$d/$n"; break; fi; done; [ "$d" = "$top" ] || [ "$d" = / ] && break; d=$(dirname "$d"); done`,
+    `while :; do for n in ${names}; do if [ -f "$d/$n" ]; then printf '%s\\n%s\\n' ${shq(marker)} "$d/$n"; cat "$d/$n"; echo; break; fi; done; [ "$d" = "$top" ] || [ "$d" = / ] && break; d=$(dirname "$d"); done`,
   ].join("\n");
 }
 
-function withGuideList(action: string, dir: string, marker: string): string {
-  return `( ${action}\n); rc=$?\necho ${shq(marker)}\n( ${guideListScript(dir)}\n)\nexit $rc`;
+function withGuides(action: string, dir: string, marker: string): string {
+  return `( ${action}\n); rc=$?\necho ${shq(marker)}\n( ${guideScript(dir, `${marker}-guide`)}\n)\nexit $rc`;
+}
+
+function guidesIn(listed: string, marker: string): { path: string; body: string }[] {
+  return listed
+    .split(`${marker}-guide\n`)
+    .slice(1)
+    .map((chunk) => {
+      const nl = chunk.indexOf("\n");
+      return { path: chunk.slice(0, nl), body: chunk.slice(nl + 1, -1) };
+    })
+    .reverse();
 }
 
 function splitOnce(s: string, marker: string): [string, string] {
@@ -105,23 +116,14 @@ export function codeTools(kit: ToolKit) {
     return r.stdout;
   }
 
-  async function guidesFor(listed: string, sandboxId: string | undefined): Promise<string> {
-    const fresh = listed.split("\n").filter(Boolean).reverse();
-    if (!fresh.length) return "";
-    const marker = `--qm-guide-${randomBytes(8).toString("hex")}--`;
-    const out = await shOk(fresh.map((path) => `echo ${shq(marker)}; cat ${shq(path)}`).join("\n"), sandboxId);
-    const bodies = out.split(`${marker}\n`).slice(1);
-    return fresh
-      .map((path, i) => `\n\n[instructions from ${path}; follow them for work in this repository]\n${bodies[i] ?? ""}`)
-      .filter((guide) => !ref.contextHas?.(guide))
-      .join("");
-  }
-
   async function runAction(action: string, dir: string, sandboxId: string | undefined, attached: Attached) {
     const marker = `--qm-guides-${randomBytes(8).toString("hex")}--`;
-    const r = await sh(withGuideList(action, dir, marker), sandboxId);
+    const r = await sh(withGuides(action, dir, marker), sandboxId);
     const [stdout, listed] = splitOnce(r.stdout, marker);
-    attached.guides += await guidesFor(listed, sandboxId).catch(swallowAs("code: load repository instructions", ""));
+    attached.guides += guidesIn(listed, marker)
+      .map(({ path, body }) => `\n\n[instructions from ${path}; follow them for work in this repository]\n${body}`)
+      .filter((guide) => !ref.contextHas?.(guide))
+      .join("");
     return { stdout, stderr: r.stderr, code: r.timedOut ? 124 : r.code, timedOut: r.timedOut };
   }
 
