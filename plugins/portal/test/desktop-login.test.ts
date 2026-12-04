@@ -94,7 +94,7 @@ test("GET requires explicit confirmation and cannot mint a code", async () => {
   const response = await fetch(`${base}${requestPath}`, { headers: { cookie } });
   const html = await response.text();
   assert.equal(response.status, 200);
-  assert.match(html, /person@example.test/);
+  assert.match(html, /Continue to the QM app\./);
   assert.match(html, /method="post"/);
   assert.doesNotMatch(html, /qm-desktop:\/\//);
   assert.equal(response.headers.get("set-cookie"), null);

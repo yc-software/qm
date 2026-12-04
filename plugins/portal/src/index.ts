@@ -1131,7 +1131,7 @@ function withoutInternalHeaders(req: IncomingMessage): IncomingMessage {
 async function desktopContinueLine(session: SessionClaims): Promise<string> {
   const canonical = session.name?.trim() ? null : await canonicalPrincipal(session.sub, session.t);
   const known = canonical instanceof IdentityRejected ? undefined : canonical?.name;
-  const label = session.name?.trim() || known || (session.sub.includes("@") ? session.sub : "");
+  const label = session.name?.trim() || known;
   return label ? `Continue as ${label}.` : "Continue to the QM app.";
 }
 
