@@ -1,4 +1,5 @@
 import { html, nothing, render } from "lit";
+import { conversationSourceLabel } from "../../../chassis/src/client-surface.ts";
 import { fieldSelect, relTime } from "../ui.ts";
 import { bareCard, card, denseList, pageHeader } from "./shared.ts";
 import type { AdminPage } from "./sections.ts";
@@ -95,9 +96,11 @@ function rowOf(row: Row, orgWide: boolean, cron: string | null) {
     if (row.lastMessage && row.lastMessage !== row.result) preview = row.lastMessage;
   } else if (row.lastMessage && row.lastMessage !== name) preview = row.lastMessage;
   const tag = orgWide && row.scopeId ? html`<span class="dense-tag">${shortName(row.scopeId)}</span>` : nothing;
+  const source = row.category !== "background" ? conversationSourceLabel(row.surface, row.clientSurface) : null;
+  const sourceTag = source ? html`<span class="dense-tag">${source}</span>` : nothing;
   return {
     name,
-    preview: html`<span>${tag}${preview}</span>`,
+    preview: html`<span>${tag}${sourceTag}${preview}</span>`,
     time: row.lastActivity ? relTime(row.lastActivity) : "—",
   };
 }

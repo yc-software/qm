@@ -58,7 +58,7 @@ test("an allowlisted origin's preflight for a chat route is answered without a s
   assert.equal(r.headers.get("access-control-allow-origin"), EMBEDDER);
   assert.equal(r.headers.get("access-control-allow-credentials"), "true");
   assert.match(r.headers.get("access-control-allow-methods") ?? "", /POST/);
-  assert.equal(r.headers.get("access-control-allow-headers"), "content-type");
+  assert.equal(r.headers.get("access-control-allow-headers"), "content-type, x-qm-client");
   assert.equal(r.headers.get("vary"), "Origin");
 });
 

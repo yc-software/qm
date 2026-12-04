@@ -255,6 +255,7 @@ test("each web turn and steer records the client surface it was sent from", asyn
   for (const [headers, surface] of [
     [{ "x-qm-client": "ios", "user-agent": SAFARI_IPHONE }, "ios"],
     [{ "x-qm-client": "desktop", "user-agent": SAFARI_IPHONE }, "desktop"],
+    [{ "x-qm-client": "embedded", "user-agent": SAFARI_IPHONE }, "embedded"],
     [{ "x-qm-client": "browser", "user-agent": QM_IOS }, "browser"],
     [{ "user-agent": QM_IOS }, "ios"],
     [{ "x-qm-client": "watch", "user-agent": QM_IOS }, "ios"],

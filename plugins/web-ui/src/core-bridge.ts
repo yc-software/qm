@@ -1,6 +1,6 @@
 import { desktopTurnId, desktopTurnName, webClientSurface } from "./desktop-computer.ts";
 import { appPageTurnFields } from "./app-page.ts";
-import { CLIENT_SURFACE_HEADER } from "../../chassis/src/client-surface.ts";
+import { CLIENT_SURFACE_HEADER, type ClientSurface } from "../../chassis/src/client-surface.ts";
 import { reportHandledError, reportRequestTiming, stopBrowserErrors } from "./browser-errors.ts";
 import { captureMessage, stopAnalytics } from "./product-analytics.ts";
 import { streamedAnswer } from "./timeline.ts";
@@ -176,6 +176,7 @@ export interface CoreSession {
   sideChat?: { entrySeq: number; quote: string; occurrence: number; expanded: boolean };
   parentSessionId?: string;
   surface?: string;
+  clientSurface?: ClientSurface;
   subagents?: { running: number; waiting: number };
   workingSince?: number;
   workingRun?: string;

@@ -193,6 +193,7 @@ const CLIENT_LINES: Record<ClientSurface, string> = {
   desktop: "Client: desktop app",
   browser: "Client: browser",
   ios: "Client: iOS app",
+  embedded: "Client: embedded chat",
 };
 
 interface ClientSurfaceSnapshot {

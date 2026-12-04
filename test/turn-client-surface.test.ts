@@ -106,3 +106,62 @@ test("each message a person sends gets its own QM id on any surface, kept on its
 test("an unknown client surface is refused", async () => {
   assert.equal((await postTurn({ clientSurface: "watch" }, "web:alice:client-surface-bad")).status, 400);
 });
+
+test("conversations keep their initial client surface while each turn records its own source", async () => {
+  const { app, sessions, runtime } = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "client-origin-")) }));
+  try {
+    const threadRef = "web:U1:embedded-origin";
+    await app.turn({
+      surface: "web",
+      clientSurface: "embedded",
+      actor: { externalId: "U1" },
+      conversation: { kind: "dm", threadRef },
+      text: "started in embedded chat",
+      origin: { kind: "human" },
+    });
+    await app.turn({
+      surface: "web",
+      clientSurface: "browser",
+      actor: { externalId: "U1" },
+      conversation: { kind: "dm", threadRef },
+      text: "continued in web",
+      origin: { kind: "human" },
+    });
+    await app.turn({
+      surface: "slack",
+      actor: { externalId: "U1" },
+      conversation: { kind: "dm", threadRef },
+      text: "continued in slack",
+      origin: { kind: "human" },
+    });
+    const session = (await sessions.getByThread(threadRef))!;
+    assert.equal(session.surface, "web");
+    assert.equal(session.clientSurface, "embedded");
+    const summaries = await sessions.scopeSessionSummaries(session.scopeId, false, { limit: 10 });
+    const summary = summaries.find((s) => s.id === session.id)!;
+    assert.equal(summary.surface, "web");
+    assert.equal(summary.clientSurface, "embedded");
+    const userItems = (await sessions.getItems(session.id)).filter((i) => i.kind === "UserMessage");
+    assert.deepEqual(
+      userItems.map((i) => [i.body.surface, (i.body.clientSurface as { client?: string } | undefined)?.client]),
+      [
+        ["web", "embedded"],
+        ["web", "browser"],
+        ["slack", undefined],
+      ],
+    );
+    const legacyRef = "web:U1:legacy-no-origin";
+    await sessions.getOrCreateByThread(legacyRef, "dm", session.scopeId, undefined, "web");
+    await app.turn({
+      surface: "web",
+      clientSurface: "embedded",
+      actor: { externalId: "U1" },
+      conversation: { kind: "dm", threadRef: legacyRef },
+      text: "continued legacy chat",
+      origin: { kind: "human" },
+    });
+    assert.equal((await sessions.getByThread(legacyRef))?.clientSurface, undefined);
+  } finally {
+    await runtime.stop();
+  }
+});

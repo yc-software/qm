@@ -1,7 +1,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { CLIENT_SURFACE_HEADER } from "../../chassis/src/client-surface.ts";
 
 const ALLOWED_METHODS = "GET, POST";
-const ALLOWED_HEADERS = "content-type";
+const ALLOWED_HEADERS = `content-type, ${CLIENT_SURFACE_HEADER}`;
 const EXPOSED_HEADERS = "content-disposition";
 const PREFLIGHT_MAX_AGE_S = 600;
 
