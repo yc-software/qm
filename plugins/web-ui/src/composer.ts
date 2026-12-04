@@ -1772,6 +1772,8 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       )
     )
       return;
+    const pane = target?.closest?.(".custom-chat");
+    if (pane && pane !== host) return;
     if (composerState.draft.trim() || composerState.attachments.length || !readyToSend()) return;
     const docked = dockedApprovals(agent);
     if (!docked.length) return;
