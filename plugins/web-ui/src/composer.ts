@@ -1759,29 +1759,6 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   };
   window.addEventListener("qm:prepare-update", preventUnsafeUpdate);
 
-  const approveFromPage = (e: KeyboardEvent): void => {
-    if (e.defaultPrevented || e.repeat || e.key !== "Enter" || !(e.metaKey || e.ctrlKey)) return;
-    if (e.shiftKey || e.altKey || imeComposing(e)) return;
-    const host = ctx.chat.state.host;
-    const agent = ctx.chat.state.agent;
-    if (!host?.isConnected || !agent || !ctx.visible()) return;
-    const target = e.target as Element | null;
-    if (
-      target?.closest?.(
-        "input, textarea, select, [contenteditable]:not([contenteditable='false']), dialog, [role='dialog']",
-      )
-    )
-      return;
-    const pane = target?.closest?.(".custom-chat");
-    if (pane && pane !== host) return;
-    if (composerState.draft.trim() || composerState.attachments.length || !readyToSend()) return;
-    const docked = dockedApprovals(agent);
-    if (!docked.length) return;
-    e.preventDefault();
-    approveDocked(docked);
-  };
-  document.addEventListener("keydown", approveFromPage);
-
   async function sendPrompt(agent: Agent, flipSteer = false, fromKey = false): Promise<void> {
     pendingSubmissions++;
     try {
@@ -2326,7 +2303,6 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     stopTrackingFlip();
     if (!pendingSubmissions) window.removeEventListener("qm:prepare-update", preventUnsafeUpdate);
     window.removeEventListener("model-account-changed", refreshAccount);
-    document.removeEventListener("keydown", approveFromPage);
     document.removeEventListener("visibilitychange", revalidateRuntime);
     window.removeEventListener("online", revalidateRuntime);
     modelPicker.dispose();
@@ -2338,8 +2314,22 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     autosizedTa = null;
   }
 
+  function keyboardApproval(): (() => void) | null {
+    const docked = dockedApprovals();
+    if (
+      !ctx.visible() ||
+      !docked.length ||
+      composerState.draft.trim() ||
+      composerState.attachments.length ||
+      !readyToSend()
+    )
+      return null;
+    return () => approveDocked(docked);
+  }
+
   return {
     state: composerState,
+    keyboardApproval,
     submit: async (instruction = "") => {
       if (submitting || !getRuntimeConfig(scopeKey())) return;
       const agent = ctx.chat.state.agent;

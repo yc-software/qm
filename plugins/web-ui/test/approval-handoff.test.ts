@@ -124,7 +124,8 @@ test("approval handoff unlocks queue and steer without losing pending decisions"
     await vite.ssrLoadModule("/src/shell.ts");
     const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
     const { sessionsState } = await vite.ssrLoadModule("/src/sessions.ts");
-    const { createConversation } = await vite.ssrLoadModule("/src/conversations.ts");
+    const { createConversation, approveFromPage } = await vite.ssrLoadModule("/src/conversations.ts");
+    document.addEventListener("keydown", approveFromPage);
     const { itemsToMessages, attachPendingApprovals } = await vite.ssrLoadModule("/src/core-bridge.ts");
     const { transcriptModel } = await vite.ssrLoadModule("/src/model-options.ts");
     const { seedRuntimeConfig } = await vite.ssrLoadModule("/src/runtime-config-store.ts");
