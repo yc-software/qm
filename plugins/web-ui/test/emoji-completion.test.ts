@@ -98,7 +98,7 @@ test("emoji completion converts names and accepts suggestions without sending", 
     type(":smile");
     render(null, root);
     assert.equal(root.querySelector('[role="listbox"]'), null);
-    const { renameField } = await server.ssrLoadModule("/src/ui.ts");
+    const { renameField } = await server.ssrLoadModule("/src/rename-field.ts");
     let commits = 0;
     const rename = { label: "Rename", value: "", commit: () => commits++, cancel: () => commits++ };
     render(renameField({ ...rename, input: (value: string) => (draft = value) }), root);
