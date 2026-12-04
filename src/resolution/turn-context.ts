@@ -82,7 +82,7 @@ export function withBrainTools(
       brain.tools.map((tool) => ({
         ...connectorTool(
           { id: `brain.${brain.id}`, name: recallLabel(brain.label), readOnly: true },
-          index === 0 ? BRAIN_ABOUT : undefined,
+          index === 0 ? { about: BRAIN_ABOUT } : {},
           tool,
         ),
         brain: brain.id,
