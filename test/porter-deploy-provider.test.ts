@@ -371,7 +371,7 @@ test("an app that only answers 5xx fails publish, and the failure reaches the er
   const [e] = reported;
   assert.equal(e!.code, "app_start_failed");
   assert.equal(e!.scopeLabel, d.ownerScopeId);
-  assert.match(e!.message, /app broken \(deployment dep-5f\): app answered HTTP 500[\s\S]*booting/);
+  assert.match(e!.message, /app broken \(id dep-5f\): app answered HTTP 500[\s\S]*booting/);
   assert.doesNotMatch(e!.message, /sk-livevalue|hunter2/);
   assert.match(e!.message, /connecting to <redacted:DATABASE_URL>/);
 });
