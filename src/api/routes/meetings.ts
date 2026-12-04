@@ -89,10 +89,12 @@ async function openMeeting(ctx: ApiCtx, id: unknown, attendees = false): Promise
   return undefined;
 }
 
+const googleToken = async (ctx: ApiCtx, user: string) =>
+  ctx.deps.keychain ? await tokenFor(ctx.deps.keychain, "www.googleapis.com", user) : null;
+
 async function calendarNow(ctx: ApiCtx, user: string, at: number): Promise<CalendarLookup> {
   try {
-    const token = ctx.deps.keychain ? await tokenFor(ctx.deps.keychain, "www.googleapis.com", user) : null;
-    return await calendarLookup(token, at);
+    return await calendarLookup(await googleToken(ctx, user), at);
   } catch (error) {
     reportBackendError(error, "meeting_calendar_lookup_failed", { user });
     return { match: { calendar: "none" }, next: null };
@@ -450,8 +452,7 @@ async function agenda(ctx: ApiCtx): Promise<void> {
   const now = Date.now();
   const calendar = (async () => {
     try {
-      const token = ctx.deps.keychain ? await tokenFor(ctx.deps.keychain, "www.googleapis.com", user) : null;
-      return await calendarAgenda(token, now, now + AGENDA_COVERS_TODAY_AND_TOMORROW_MS);
+      return await calendarAgenda(await googleToken(ctx, user), now, now + AGENDA_COVERS_TODAY_AND_TOMORROW_MS);
     } catch (error) {
       reportBackendError(error, "meeting_agenda_lookup_failed", { user });
       return { calendar: "unavailable" as const, events: [] };

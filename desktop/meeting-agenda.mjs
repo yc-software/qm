@@ -9,7 +9,7 @@ const parts = (at, timeZone) =>
       .map(({ type, value }) => [type, value]),
   );
 
-function clock(at, timeZone, meridiem = true) {
+export function clock(at, timeZone, meridiem = true) {
   const { hour, minute: minutes, dayPeriod } = parts(at, timeZone);
   return `${hour}${minutes === "00" ? "" : `:${minutes}`}${meridiem ? dayPeriod.toLowerCase() : ""}`;
 }
@@ -39,8 +39,7 @@ function span(ms) {
 
 function elapsed(ms) {
   const seconds = Math.max(0, Math.floor(ms / 1000));
-  const clockText = `${Math.floor(seconds / 60) % 60}:${String(seconds % 60).padStart(2, "0")}`;
-  return seconds >= 3600 ? `${Math.floor(seconds / 3600)}:${clockText.padStart(5, "0")}` : clockText;
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
 export function trayTitle({ events = [], recording, now, timeZone }) {

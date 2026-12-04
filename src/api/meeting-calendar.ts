@@ -67,7 +67,7 @@ function meetingEvent(item: GoogleEvent): MeetingEvent | null {
   const people = (item.attendees ?? []).filter((a) => a.email && !a.resource);
   if (people.some((a) => a.self && a.responseStatus === "declined")) return null;
   const description = item.description?.trim();
-  const video = Boolean(item.hangoutLink || item.conferenceData || videoLocation(item.location));
+  const video = Boolean(item.conferenceData || joinLink(item));
   return {
     ...(item.id ? { id: item.id } : {}),
     title: item.summary?.trim() || "Untitled event",
@@ -85,16 +85,11 @@ function meetingEvent(item: GoogleEvent): MeetingEvent | null {
 }
 
 const withOthers = (e: MeetingEvent) => e.attendees.some((a) => !a.self);
+const isMeeting = (e: MeetingEvent) => withOthers(e) || e.video;
 
 export function upcomingMeeting(events: readonly MeetingEvent[], at: number): UpcomingMeeting | null {
   const [next] = events
-    .filter(
-      (e) =>
-        e.id &&
-        (withOthers(e) || e.video) &&
-        e.start > at - JOINABLE_AFTER_START_MS &&
-        e.start <= at + UPCOMING_WITHIN_MS,
-    )
+    .filter((e) => e.id && isMeeting(e) && e.start > at - JOINABLE_AFTER_START_MS && e.start <= at + UPCOMING_WITHIN_MS)
     .sort((a, b) => a.start - b.start);
   return next ? { id: next.id!, title: next.title, start: next.start } : null;
 }
@@ -165,8 +160,8 @@ export async function calendarAgenda(
   if (!items) return { calendar: "not_connected" };
   const events = items.flatMap((item) => {
     const event = meetingEvent(item);
+    if (!event?.id || event.end <= at || !isMeeting(event)) return [];
     const join = joinLink(item);
-    if (!event?.id || event.end <= at || !(withOthers(event) || event.video || join)) return [];
     return [{ id: event.id, title: event.title, start: event.start, end: event.end, ...(join ? { join } : {}) }];
   });
   return { calendar: "connected", events };

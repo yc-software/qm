@@ -1,7 +1,7 @@
 import { Menu, Tray, nativeImage, powerMonitor, shell } from "electron";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { agendaDays, dayLabel, trayTitle } from "./meeting-agenda.mjs";
+import { agendaDays, clock, dayLabel, trayTitle } from "./meeting-agenda.mjs";
 
 const agendaEvery = 5 * 60_000;
 const icon = path.join(path.dirname(fileURLToPath(import.meta.url)), "assets", "trayTemplate.png");
@@ -21,6 +21,7 @@ async function refreshAgenda() {
     agenda = await response.json();
   } catch (error) {
     console.error("QM could not load the meeting agenda", error);
+    agenda = { ...agenda, calendar: "unavailable", events: [] };
   }
   draw();
 }
@@ -28,9 +29,7 @@ async function refreshAgenda() {
 function pastNote(meeting, now) {
   const timeZone = zone();
   const day = dayLabel(meeting.startedAt, now, timeZone);
-  const time = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone }).format(
-    meeting.startedAt,
-  );
+  const time = clock(meeting.startedAt, timeZone);
   return {
     label: meeting.title,
     sublabel: day === "Today" ? time : `${day}, ${time}`,
@@ -76,18 +75,22 @@ function menu(now) {
   ]);
 }
 
+function title(now = Date.now()) {
+  tray?.setTitle(trayTitle({ events: agenda?.events ?? [], recording, now, timeZone: zone() }), {
+    fontType: "monospacedDigit",
+  });
+}
+
 function draw() {
   if (!tray) return;
   const now = Date.now();
-  tray.setTitle(trayTitle({ events: agenda?.events ?? [], recording, now, timeZone: zone() }), {
-    fontType: "monospacedDigit",
-  });
+  title(now);
   tray.setContextMenu(menu(now));
 }
 
 function schedule() {
   clearInterval(tick);
-  tick = setInterval(draw, recording ? 1000 : 30_000);
+  tick = recording ? setInterval(title, 1000) : setInterval(draw, 30_000);
 }
 
 export function showMeetingTray(options) {
