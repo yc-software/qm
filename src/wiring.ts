@@ -313,7 +313,7 @@ import {
 import { refreshChatGPTTokens, refreshClaudeTokens } from "./model/subscription-oauth.ts";
 import { createUserModelCredentialStore } from "./model/user-model-credential-store.ts";
 import { type ModelGatewayTransportConfig, setProviderBaseUrls } from "./model/provider-endpoints.ts";
-import { setCustomProviders } from "./model/custom-providers.ts";
+import { KEYLESS_ENDPOINT, setCustomProviders } from "./model/custom-providers.ts";
 import { createPostgresSessionStore } from "./sessions/postgres-session-store.ts";
 import { bootTenant, inBootTenant, tenancyBooted } from "./tenants/boot.ts";
 import { createPostgresToolOutputStore } from "./sessions/tool-output.ts";
@@ -1427,7 +1427,7 @@ export function buildApp(
         await Promise.all(
           enabledCustom.map(async (p) => {
             try {
-              return [p.id, await customProviders.resolveKey(p.id)] as const;
+              return [p.id, (await customProviders.resolveKey(p.id)) ?? KEYLESS_ENDPOINT] as const;
             } catch (e) {
               console.error(`[model] custom provider ${p.id}: key unreadable: ${errMessage(e)}`);
               return [p.id, null] as const;
