@@ -1506,7 +1506,8 @@ export async function boot(): Promise<void> {
     exitSplitIfActive();
     await openSession(recent, undefined, undefined, "replace");
   } else if (bareEntry && !storedFlag(getStartedKey(me.user)) && isFirstWebVisit(sessionsState.list, me)) {
-    openNewChat(null, null, welcomeThreadRef(me.user));
+    if (restoreLast) openNewChat(null, null, welcomeThreadRef(me.user));
+    else mainConversation().newChat(undefined, welcomeThreadRef(me.user));
     renderSidebarTop();
   } else if (!(restoreLast && mountRestoredCanvas()) && !mainConversation().state.threadRef) {
     mainConversation().newChat();
