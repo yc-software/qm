@@ -1337,7 +1337,7 @@ function approvalFailureMessage(e: unknown): string {
 
 async function postTurn<T>(body: Record<string, unknown>): Promise<T> {
   const submit = await api<T>("/api/turn", { method: "POST", body: JSON.stringify(body) });
-  if (typeof window !== "undefined") window.dispatchEvent(new Event(WEB_MESSAGE_SENT_EVENT));
+  window.dispatchEvent(new Event(WEB_MESSAGE_SENT_EVENT));
   return submit;
 }
 

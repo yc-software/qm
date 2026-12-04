@@ -20,6 +20,7 @@ async function declaredSurface(): Promise<string | null> {
     declared = new Headers(init?.headers).get("x-qm-client");
     return Response.json({ status: "queued", runId: "run-1" }, { status: 202 });
   }) as typeof fetch;
+  (globalThis as { window?: unknown }).window ??= new EventTarget();
   await queueTurn("web:u:t", "hello", agent);
   return declared;
 }
