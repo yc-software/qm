@@ -355,14 +355,16 @@ async function meetingAlive(ctx: ApiCtx): Promise<void> {
   return sendJson(ctx.res, 200, {});
 }
 
-function splitFollowUps(reply: string) {
+function splitFollowUps(reply: string, meetingId: string) {
   const start = reply.indexOf(FOLLOW_UPS_FENCE);
+  if (start < 0) return { writeup: reply, followUps: [] };
   const end = reply.indexOf("```", start + FOLLOW_UPS_FENCE.length);
-  if (start < 0 || end < 0) return { writeup: reply, followUps: [] };
   try {
+    if (end < 0) throw new Error("The write-up's followups block is never closed.");
     const followUps = parseSuggestedActivities(reply.slice(start + FOLLOW_UPS_FENCE.length, end));
     return { writeup: `${reply.slice(0, start)}${reply.slice(end + 3)}`.trim(), followUps };
-  } catch {
+  } catch (error) {
+    reportBackendError(error, "meeting_follow_ups_unreadable", { meetingId });
     return { writeup: reply, followUps: [] };
   }
 }
@@ -397,7 +399,7 @@ async function meetingNote(ctx: ApiCtx): Promise<void> {
   const { calendar } = meeting;
   const briefs = calendar.calendar === "found";
   const reply = stopped?.result?.reply;
-  const { writeup, followUps } = reply ? splitFollowUps(reply) : { writeup: null, followUps: [] };
+  const { writeup, followUps } = reply ? splitFollowUps(reply, meeting.id) : { writeup: null, followUps: [] };
   return sendJson(ctx.res, 200, {
     app: meeting.app ?? null,
     startedAt: meeting.startedAt,
