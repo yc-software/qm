@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
 import { createRunPreemption, createWorker, type Worker } from "../src/runs/worker.ts";
 import type { Orchestrator, OrchestratorInput } from "../src/core/orchestrator.ts";
-import { handbackStop, PARKED, type Run, type RunStore } from "../src/runs/run-store.ts";
+import { PARKED, type Run, type RunStore } from "../src/runs/run-store.ts";
 import type { Principal, TurnResult } from "../src/types.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 
@@ -313,15 +313,26 @@ test("subagents of a person's turn and thrice-parked runs keep their worker", ()
   );
 });
 
-test("a tool result written after a park records the park, not a deploy", () => {
-  const parked = new AbortController();
-  parked.abort(PARKED);
-  const deploy = new AbortController();
-  deploy.abort();
-  assert.deepEqual(
-    [handbackStop(parked.signal), handbackStop(deploy.signal)],
-    [{ kind: "parked" }, { kind: "shutdown" }],
-  );
+test("a superseded or stopping worker hands its turn back at its next step as a deploy, and it resumes", async () => {
+  const { runs, close } = createPostgresRunStore(testDatabaseUrl());
+  const log: string[] = [];
+  let newer = false;
+  const worker = createWorker({ runs, orchestrator: scripted(log), leaseTtlMs: 60_000, canClaim: () => !newer });
+  const hops = [
+    [() => (newer = true), () => (newer = false)],
+    [() => worker.stopClaims(), () => worker.start()],
+  ] as const;
+  worker.start();
+  for (const [i, [leave, rejoin]] of hops.entries()) {
+    const run = (await runs.enqueue({ sessionId: `s${i}`, request: cron(`long ${i}`) })).run;
+    await until(held(worker, run));
+    leave();
+    await until(status(runs, run, "pending"));
+    rejoin();
+    await until(status(runs, run, "done"));
+    assert.deepEqual([(await runs.get(run.id))!.preemptions, log.at(-2)], [0, `start long ${i} #2 after shutdown`]);
+  }
+  await worker.releaseInFlight().then(close);
 });
 
 test("each run in a batch claim gets its own lease token", async () => {
