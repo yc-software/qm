@@ -197,7 +197,7 @@ body.resizing-sidebar .sidebar {
 .layout.sidebar-closed #sidebar-footer .user-menu {
   display: none;
 }
-.layout.sidebar-closed #sidebar-top .navrow span:not(.project-icon),
+.layout.sidebar-closed #sidebar-top .navrow span:not(.project-icon, .get-started-emoji),
 .layout.sidebar-closed #sidebar-top .section-label {
   display: none;
 }
@@ -14639,4 +14639,32 @@ button:disabled .qm-switch {
   .ac-receipt {
     animation-timing-function: steps(1, end);
   }
+}
+
+.get-started-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.get-started-row .navrow {
+  padding-right: 36px;
+  background: var(--secondary);
+}
+.get-started-row .navrow:hover,
+.get-started-row .navrow.active {
+  background: color-mix(in srgb, var(--secondary), var(--foreground) 7%);
+}
+.get-started-emoji {
+  flex: 0 0 17px;
+  font-size: 15px;
+  line-height: 17px;
+  text-align: center;
+}
+.get-started-row .get-started-close {
+  position: absolute;
+  right: 4px;
+  opacity: 1;
+}
+.layout.sidebar-closed #sidebar-top .get-started-close {
+  display: none;
 }
