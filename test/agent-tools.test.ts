@@ -19,7 +19,7 @@ import { testDatabaseUrl } from "./support/test-database.ts";
 import { scopeId, type ChildIsolation, type ClientToolDeclaration, personalScope } from "../src/types.ts";
 import type { ComputerStatus } from "../src/sandbox/sandbox.ts";
 import type { McpToolDescriptor } from "../src/mcp/mcp-tool-service.ts";
-import { connectorToolsNote, deferredMcpTools } from "../src/agent/deferred-tools.ts";
+import { connectorInstructionsNote, connectorToolsNote, deferredMcpTools } from "../src/agent/deferred-tools.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
 import { testSurfaces } from "./support/single-process.ts";
 
@@ -5245,6 +5245,23 @@ test("connector note lists servers by name with their own description and each t
       "  - get_cart // Show the cart contents.",
     ].join("\n"),
   );
+});
+
+test("connector instructions show each server's whole text once, catalogs included", () => {
+  assert.equal(connectorInstructionsNote(shopTools), "");
+  const told = (serverId: string, serverInstructions: string, extra: Partial<McpToolDescriptor> = {}) =>
+    connectorTool(serverId, "", { serverId, serverName: serverId.toUpperCase(), serverInstructions, ...extra });
+  const long = `Start here.\n${"y".repeat(9_000)}`;
+  const note = connectorInstructionsNote([
+    told("long", long),
+    told("cat", "Pages first.\n- /a", { catalog: true }),
+    told("long", long),
+  ]);
+  const [heading, , cat, whole, ...rest] = note.split("\n\n");
+  assert.equal(heading, "## Connector instructions");
+  assert.equal(cat, "### CAT [cat]\nPages first.\n- /a");
+  assert.equal(whole, `### LONG [long]\n${long}`);
+  assert.deepEqual(rest, []);
 });
 
 test("a connector note over its budget shows every server, fills shorter tool lines first in turns, and says it is partial", () => {
