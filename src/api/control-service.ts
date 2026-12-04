@@ -753,8 +753,10 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
           if (patch.script !== undefined) changeSummary.push("script");
           if (req.session !== undefined)
             changeSummary.push(req.session ? "tied to a session" : "untied from its session");
-          const detail: CronEditDetail =
-            req.schedule !== undefined ? { schedule: withDefaultTimezone(req.schedule, capability) } : {};
+          const detail: CronEditDetail = {
+            before,
+            ...(req.schedule !== undefined ? { schedule: withDefaultTimezone(req.schedule, capability) } : {}),
+          };
           await notifyEdit({ ...cron, owner: before.owner }, capability, changeSummary, detail);
         }
         return { ok: true, cron: await reviewed(cron, capability) };

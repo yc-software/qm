@@ -2439,6 +2439,9 @@ export function buildApp(
           ambientJudge: (s: string, pr: string, signal?: AbortSignal) => agent.judge!(s, pr, signal, "ambient_judge"),
         }
       : {}),
+    ...(agent.summarizeCronEdit
+      ? { summarizeCronEdit: (change: string, signal?: AbortSignal) => agent.summarizeCronEdit!(change, signal) }
+      : {}),
     ambientJudgments,
     ackEmojiPicks,
     judgeModelId,

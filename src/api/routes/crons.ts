@@ -511,7 +511,7 @@ async function patchCronAsPerson(ctx: ApiCtx, cron: Cron, body: unknown): Promis
           ...(body.enabled !== undefined ? [`enabled=${body.enabled}`] : []),
           ...(body.archived !== undefined ? [`archived=${body.archived}`] : []),
         ],
-        ...(schedule !== undefined ? { detail: { schedule } } : {}),
+        detail: { before: cron, ...(schedule !== undefined ? { schedule } : {}) },
       });
     return sendJson(res, 200, {
       cron: updated ? reviewableCron(updated, by) : null,

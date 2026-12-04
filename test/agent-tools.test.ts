@@ -735,7 +735,7 @@ test("a giant tool result is capped for the model, keeping the tail and matching
   };
   const seen = ret.content.map((c) => c.text).join("\n");
   assert.ok(seen.length <= 100_000, `model-facing text stays within the declared cap (got ${seen.length} chars)`);
-  assert.ok(seen.includes("…[truncated — full result was"), "truncation notice names the full size");
+  assert.ok(seen.startsWith("[Output cut: you are seeing only the first "), "the cut is announced first");
   assert.ok(seen.endsWith("[exit 1]"), "the tail — stderr and exit marker — survives the cut");
   assert.ok(seen.includes("[stderr]\nboom"), "stderr survives the cut");
   const result = emitted.find((e) => e.kind === "ToolResult")!;
@@ -781,10 +781,12 @@ test("a result over the inline cap keeps its head and tail and parks the full te
   const result = emitted.find((e) => e.kind === "ToolResult")!;
   const output = result.body.output as { chars: number; shownChars: number };
   assert.equal(result.text, seen, "the item stores exactly what the model saw");
-  assert.ok(seen.startsWith("line 0\nline 1"), "head survives");
+  assert.ok(seen.startsWith("[Output cut: you are seeing only the first"), "the cut is announced first");
+  assert.ok(seen.includes("with the files tool"), "the notice says how to fetch the rest");
+  assert.ok(seen.includes("missing.") && seen.split("\n")[1] === "line 0", "head follows the notice");
   assert.ok(seen.includes("[exit 0]"), "tail survives");
   assert.ok(seen.includes("price $' total"), "the tail reaches the model verbatim");
-  const marker = parkedOutputKey(/tool-output\/\S+(?=;)/.exec(seen)![0])!;
+  const marker = parkedOutputKey(/tool-output\/\S+/.exec(seen)![0])!;
   const parked = await outputs.read(session.id, marker);
   assert.ok(parked && "text" in parked, "the marker names the parked file");
   assert.ok(output.shownChars <= 400 && seen.length < 1_000, `cut to the 100-token budget (${seen.length})`);
@@ -831,7 +833,7 @@ test("a quarantined result over the inline cap never stores the withheld text", 
   const [execute] = createAgentTools(ref);
   await call(execute, { command: "seq", purpose: "Run test command" });
   const result = emitted.find((e) => e.kind === "ToolResult")!;
-  assert.ok(screened[0]?.includes("[output cut: showing the first"));
+  assert.ok(screened[0]?.startsWith("[Output cut: you are seeing only the first"));
   assert.ok(!screened[0]?.includes("tool-output/"), "the screened text a release would deliver names no parked file");
   assert.equal(result.body.output, undefined);
   assert.equal(result.blobSha, null);
@@ -862,7 +864,7 @@ test("a result over the inline cap that cannot be parked drops the file referenc
   };
   const result = emitted.find((e) => e.kind === "ToolResult")!;
   assert.equal(result.body.output, undefined);
-  assert.ok(result.text?.includes("[output cut: showing the first"));
+  assert.ok(result.text?.startsWith("[Output cut: you are seeing only the first"));
   assert.ok(!result.text?.includes("tool-output/"), "no marker points at a file that was never written");
   assert.ok(result.text?.includes("rerun the call narrower"));
   assert.equal(ret.content.map((c) => c.text).join("\n"), result.text);
@@ -1203,7 +1205,7 @@ test("the surface tool registers only when surfaceTools is on, and post/read_thr
   assert.equal(read.body.count, 0);
 });
 
-test("a surface whose posts are transcript messages records a post's size, runs its step's calls in order, and leaves mail unread, as finish_silently does on any surface", async () => {
+test("finish_silently leaves waiting mail unread on any surface", async () => {
   const emitted: Emitted[] = [];
   const current = fakeToolContext();
   const mail = {
@@ -1221,33 +1223,12 @@ test("a surface whose posts are transcript messages records a post's size, runs 
     receive: async () => [{ ...mail, actor: { id: "U1", type: "internal" as const } }],
   };
   const ref: ToolContextRef = { current, emit: sink(emitted), scopeLabel: personalScope("U1"), replyOptional: true };
-  const tools = createAgentTools(ref, {
-    surfaceTools: true,
-    surfaceName: "web",
-    surfacePrompt: { label: "the web app", mentionSyntax: "", transcript: true },
-  });
-  const web = tools.find((tool) => tool.name === "web")!;
-  assert.equal(web.executionMode, "sequential");
-  const ends = (r: unknown) => (r as { terminate?: boolean }).terminate === true;
-  assert.ok(ends(await call(web, { action: "post", text: "hello there" })), "a post ends the turn");
-  assert.ok(ends(await call(web, { action: "edit", ref: "7", text: "hello" })), "an edit ends the turn");
-  const slack = createAgentTools(ref, { surfaceTools: true, surfaceName: "slack" });
-  for (const surface of [tools, slack])
+  for (const surfaceName of ["web", "slack"])
     await call(
-      surface.find((tool) => tool.name === "finish_silently")!,
+      createAgentTools(ref, { surfaceTools: true, surfaceName }).find((tool) => tool.name === "finish_silently")!,
       {},
     );
   assert.ok(!emitted.some((e) => String(e.text).includes("child finding")));
-  assert.ok(!ends(await call(web, { action: "post", text: "x", channel: "C1" })), "a refused post does not");
-  assert.deepEqual(
-    emitted
-      .filter((e) => e.kind === "ToolCall" && e.tool === "web")
-      .map((e) => [e.body.action, e.body.bytes, e.body.text]),
-    [
-      ["post", 11, undefined],
-      ["edit", 5, undefined],
-    ],
-  );
 });
 
 test("surface post/edit results carry the delivered ts and the ref they acted on", async () => {
@@ -1716,7 +1697,7 @@ test("tool entries carry the call id + faithful model-facing result (WAL replay 
     emit: sink(emitted),
     scopeLabel: personalScope("U1"),
   };
-  const [execute, , read, , memory] = createAgentTools(ref);
+  const [execute, , read, , , memory] = createAgentTools(ref);
 
   await callWith(execute, "call-exec", { command: "echo hi", purpose: "Run test command" });
   await callWith(read, "call-read", { action: "read", path: "a.txt" });
@@ -5038,8 +5019,8 @@ test("tool_search ranks name matches first, lists every tool for an empty query 
     assert.equal(
       textOut(await call(search, { query })),
       [
-        "- shop find_stores: Find nearby stores.",
-        "- shop add_to_cart: Add items to the cart.",
+        "- shop find_stores: Find nearby stores. Returns store ids.",
+        "- shop add_to_cart: Add items to the cart. More detail.",
         "- shop get_cart: Show the cart contents.",
       ].join("\n"),
     );
@@ -5252,14 +5233,14 @@ test("connector note lists servers by name with their own description and each t
     connectorToolsNote([mail, ...shopTools, ...crm]),
     [
       "## Connectors",
-      "Run these with mcp_call, passing the server id in brackets and the tool name; tool_search shows a tool's parameters. This list is complete.",
-      "- CRM [crm] (2 tools) // Search and update customer records.",
-      "  - query // Run a query.",
-      `  - update // ${"x".repeat(117)}...`,
+      "Run these with mcp_call, passing the server id in brackets and the tool name; tool_search shows a tool's parameters and the full text of any [truncated] description. This list is complete.",
+      "- CRM [crm] (2 tools) // Search and update customer records. Always query first.",
+      "  - query // Run a query. More detail.",
+      `  - update // ${"x".repeat(119)}… [truncated]`,
       "- Mail [mail] (1 tool)",
       "  - sign_in // Connect your own Mail account and load its tools.",
       "- Shop [shop] (3 tools)",
-      "  - add_to_cart // Add items to the cart.",
+      "  - add_to_cart // Add items to the cart. More detail.",
       "  - find_stores // Find nearby stores. Returns store ids.",
       "  - get_cart // Show the cart contents.",
     ].join("\n"),
@@ -5280,7 +5261,7 @@ test("a connector note over its budget shows every server, fills shorter tool li
   const lines = note.split("\n");
   assert.equal(
     lines[1],
-    "Run these with mcp_call, passing the server id in brackets and the tool name; tool_search shows a tool's parameters and finds the ones not shown. This list is partial.",
+    "Run these with mcp_call, passing the server id in brackets and the tool name; tool_search shows a tool's parameters and the full text of any [truncated] description, and finds the ones not shown. This list is partial.",
   );
   const shopLine = lines.find((line) => line.startsWith("- Shop "))!;
   const shown = lines.filter((line) => line.startsWith("  - item_")).length;

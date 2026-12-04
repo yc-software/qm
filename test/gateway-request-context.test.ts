@@ -179,6 +179,7 @@ test("every helper call keeps its work's context and names its own purpose", asy
       }),
     title: () => harness.generateTitle!("User:\nSummarize the nightly report"),
     approval_summary: () => harness.summarizeApproval!("rm -rf build", "deletes files"),
+    cron_edit_summary: () => harness.summarizeCronEdit!("{}"),
     security_screen: () =>
       harness.screenSecurity!({ payload: "[]", signal: AbortSignal.timeout(10_000), recordModelCall: () => {} }),
     judge: () => harness.judge!("Judge the answer.", "answer"),

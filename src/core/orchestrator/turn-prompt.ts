@@ -4,9 +4,8 @@ import { renderKeychainManifest } from "../../credentials/keychain.ts";
 import { loadProtocolFile } from "../../resolution/prompt-vars.ts";
 import { isolationBrief } from "../../sessions/child-isolation.ts";
 import { firedByPoll } from "../../triggers/run-trigger.ts";
-import { personalScope, type ScopeId, type Session } from "../../types.ts";
+import type { ScopeId, Session } from "../../types.ts";
 import { isAgentReply, isNarration, isShownReply, typedBy, type Item, type NewItem } from "../../sessions/items.ts";
-import type { FeatureName } from "../../feature-flags.ts";
 import { snippet } from "../../util/text.ts";
 import { conversationWebUrl } from "../../util/conversation-links.ts";
 import { adminStatusFromGrants } from "../../admin/admin-service.ts";
@@ -155,13 +154,11 @@ const supersededIn = (items: readonly Item[]): Set<number> =>
   new Set(items.flatMap((item) => (Array.isArray(item.body.supersedes) ? item.body.supersedes : []))) as Set<number>;
 
 export async function rewriteTargets(
-  deps: Pick<OrchestratorDeps, "featureFlags" | "runs">,
+  deps: Pick<OrchestratorDeps, "runs">,
   tenant: TurnCapabilities["tenant"],
   personId: string,
   history: readonly Item[],
-  flag: FeatureName = "wake_reply_rewrite",
-): Promise<Item[] | undefined> {
-  if (!(await deps.featureFlags?.enabled(flag, personalScope(personId)))) return undefined;
+): Promise<Item[]> {
   const since = history.slice(history.findLastIndex(typedBy) + 1);
   const replaced = supersededIn(since);
   const spoken = since.filter((item) => isSpoken(item) && !!item.turnId && !replaced.has(item.seq));
@@ -171,10 +168,6 @@ export async function rewriteTargets(
     const source = sources?.get(item.turnId!);
     return !!source && samePerson(source.actorId, personId) && !firedByPoll(source);
   });
-}
-
-export async function replyToRewrite(...args: Parameters<typeof rewriteTargets>): Promise<Item | undefined> {
-  return (await rewriteTargets(...args))?.findLast(isShownReply);
 }
 
 export function supersedeMarker(prior: readonly Item[], emitted: readonly Item[]): Record<string, unknown> {
