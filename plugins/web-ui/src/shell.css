@@ -1161,6 +1161,7 @@ a.chat-row-open {
     flip-block,
     flip-inline,
     flip-block flip-inline;
+  max-height: min(320px, calc((100vh - anchor-size(height)) / 2 - 8px));
   margin: 4px 0;
 }
 .session-rename-input:focus,
