@@ -210,10 +210,13 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
             (e: unknown) => deps.reportError(errMessage(e, `Couldn't open ${persona.name}'s Drive.`)),
           ),
         more: () =>
-          void fetchDrive(chat!.id, drive?.next).then((page) => {
-            drive = { files: [...(drive?.files ?? []), ...page.files], ...(page.next ? { next: page.next } : {}) };
-            draw();
-          }),
+          void fetchDrive(chat!.id, drive?.next).then(
+            (page) => {
+              drive = { files: [...(drive?.files ?? []), ...page.files], ...(page.next ? { next: page.next } : {}) };
+              draw();
+            },
+            (e: unknown) => deps.reportError(errMessage(e, `Couldn't load more of ${persona.name}'s Drive.`)),
+          ),
       });
     const chats = chatRowsOf(status);
     return chats.length

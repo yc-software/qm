@@ -7,7 +7,7 @@ export type BotRoomMember = Pick<Session, "botRootId">;
 export type BotAccess = { allowed: true } | { allowed: false; personaId: string };
 
 export interface BotAccessDeps {
-  personas?: Pick<PersonaService, "roles" | "getMany">;
+  personas?: Pick<PersonaService, "held" | "getMany">;
   sessions: Pick<SessionStore, "getMany">;
 }
 
@@ -19,10 +19,10 @@ export function createBotAccess(deps: BotAccessDeps) {
     const personas = deps.personas;
     const rootIds = [...new Set(rows.flatMap((row) => (row.botRootId ? [row.botRootId] : [])))];
     if (!personas || !rootIds.length) return principalIds.map(() => new Map());
-    const [roots, held] = await Promise.all([
-      deps.sessions.getMany({ ids: rootIds, threadRefs: [] }),
-      Promise.all(principalIds.map((principalId) => personas.roles(principalId))),
-    ]);
+    const roots = await deps.sessions.getMany({ ids: rootIds, threadRefs: [] });
+    const rooted = [...new Set(roots.flatMap((root) => (root.personaId ? [root.personaId] : [])))];
+    if (!rooted.length) return principalIds.map(() => new Map());
+    const held = await personas.held(principalIds, rooted);
     const unheld = principalIds.map((principalId, i) =>
       roots.flatMap((root): Array<[string, string]> => {
         const bot = root.personaId;

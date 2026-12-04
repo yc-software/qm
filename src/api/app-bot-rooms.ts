@@ -39,12 +39,12 @@ export function createBotRoomMethods(
     async standingBotSession(tenant, principalId, { scopeId: requested, personaId }) {
       const personas = deps.personas;
       const persona = await personas?.get(personaId);
-      if (!personas || !persona) return null;
-      const scopeId = requested ?? (await personas.home(principalId, personaId));
+      const hold = persona ? await personas?.hold(principalId, personaId) : null;
+      if (!personas || !persona || !hold) return null;
+      const scopeId = requested ?? hold.homeScopeId;
       const { kind, ref } = parseScopeId(scopeId);
       const ownChat = scopeId === scopeOf("personal", principalId);
       if (!ownChat && !(kind === "group" && projectIdFromGroupRef(ref) !== null)) return null;
-      if (!(await personas.roles(principalId)).has(personaId)) return null;
       const standing = async () => {
         const root = await deps.sessions.standingBotRoot(tenant, scopeId, personaId);
         return { root, row: root && (await app.sessionRow(principalId, root)) };

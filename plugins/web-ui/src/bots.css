@@ -630,6 +630,12 @@ button.bot-head-description:focus-visible svg {
   flex: 1;
   margin: 0;
 }
+@media (max-width: 620px) {
+  .bot-tabs {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
 .bot-tabs + .bot-feed {
   margin-top: 12px;
 }
@@ -639,6 +645,15 @@ button.bot-head-description:focus-visible svg {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+.bot-worker-row,
+.bot-drive-row,
+.bot-drive-version {
+  cursor: default;
+}
+.bot-worker-row:hover,
+.bot-drive-version:hover {
+  background: transparent;
 }
 .bot-worker-row {
   flex-direction: column;
@@ -690,6 +705,8 @@ button.bot-head-description:focus-visible svg {
 }
 .bot-drive-head .hint {
   margin: 0;
+  font-size: var(--font-13);
+  line-height: 1.45;
 }
 .bot-drive-open {
   display: flex;
@@ -713,6 +730,10 @@ button.bot-head-description:focus-visible svg {
 .bot-drive-dialog .resource-form {
   max-width: none;
   margin-top: 16px;
+}
+.bot-drive-dialog .list-group h2,
+.bot-drive-dialog .bot-drive-version {
+  padding-inline: 0;
 }
 .bot-drive-dialog .bot-drive-text {
   min-height: 240px;
