@@ -205,12 +205,13 @@ import {
   currentTimeBlock,
   defaultSandboxLoadLine,
   environmentNote,
+  nextScreenedLabels,
   peopleToScreen,
   previousRoster,
   renderGatewayContext,
   renderSandboxProviders,
-  screenedRoster,
   sharedFilesSystemSection,
+  unscreenedCredentialLabels,
   renderProjectHomeChannel,
   type SystemContextBlocks,
 } from "./orchestrator/prompt-blocks.ts";
@@ -237,6 +238,7 @@ import {
   conversationRoster,
   finishSystemPrompt,
   forkTurnEvent,
+  keychainAccountLabels,
   keychainOwners,
   replacesReply,
   rewriteTargets,
@@ -726,13 +728,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         external || !deps.personas
           ? Promise.resolve(null)
           : deps.personas.forTurn(input.personaId ?? storedSession?.personaId, actor.id, scopeId);
-      const [rosterMembers, rosterItem, keychainView, boundPersona, boundGrants] = await Promise.all([
+      const [rosterMembers, rosterItem, screeningState, keychainView, boundPersona, boundGrants] = await Promise.all([
         hasRoster
           ? conversationRoster(actor, conversation, () => directoryIndexFor(tenant, deps.directory)).catch(
               swallowAs("orchestrator: conversation roster", undefined),
             )
           : undefined,
         hasRoster && storedSession ? deps.sessions.latestRosterItem(storedSession.id) : undefined,
+        storedSession && securityPolicy.screening !== "off"
+          ? deps.sessions.screeningState(tenant, storedSession.id, conversation.kind !== "dm")
+          : { speakers: [], screened: undefined },
         strictReadOnly ? undefined : conversationKeychain(deps, actor, conversation, scopeId, external),
         personaRead,
         strictReadOnly || external
@@ -751,8 +756,20 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       }
       const nameOf = (id: string): string | undefined => knownNames.get(personKey(id));
       const keychainNames = keychainOwners(keychainView, boundGrants, nameOf);
-      const shownPeople = peopleToScreen(actor.id, rosterMembers, previousNames, keychainNames);
-      const people = [...new Set(shownPeople.map((p) => p.name))].sort();
+      const allCredentialLabels = keychainAccountLabels(boundGrants);
+      const otherCredentialLabels = allCredentialLabels.filter((c) => !samePerson(c.ownerId, actor.id));
+      const unscreenedCredentials = unscreenedCredentialLabels(otherCredentialLabels, screeningState.screened);
+      const shownPeople = peopleToScreen(
+        actor.id,
+        rosterMembers,
+        previousNames,
+        keychainNames,
+        screeningState.speakers,
+        screeningState.screened,
+      );
+      const people = [
+        ...new Set([...shownPeople.map((p) => p.name), ...unscreenedCredentials.map((c) => c.label)]),
+      ].sort();
       const approvalSession = input.approval ? storedSession : null;
       const approvalRecord = input.approval ? await pending.get(input.approval.requestId) : undefined;
       const heldPeople = new Set(approvalRecord?.people);
@@ -818,7 +835,18 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         audit,
         approvalGrantsFor,
       });
-      const screenedPeople = screenedRoster(rosterMembers, previousNames, screenedClean ? shownPeople : []);
+      const retainedSpeakers = [
+        ...screeningState.speakers,
+        ...(rosterMembers ?? []).map((m) => ({ id: m.principalId, name: m.displayName })),
+        ...keychainNames.flatMap((o) => (o.name?.trim() ? [{ id: o.id, name: o.name.trim() }] : [])),
+      ];
+      const screenedLabels = nextScreenedLabels(
+        screeningState.screened,
+        { speakers: retainedSpeakers, credentials: allCredentialLabels },
+        screenedClean
+          ? { speakers: shownPeople, credentials: unscreenedCredentials }
+          : { speakers: [], credentials: [] },
+      );
       const sessionMode = {
         ...(input.ephemeral ? { ephemeral: true as const } : {}),
         ...(input.fireAndForget ? { fireAndForget: true as const } : {}),
@@ -1623,6 +1651,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           rosterMembers,
           keychain: keychainView,
           keychainNames,
+          screenedAccountLabels: new Map(otherCredentialLabels.map((c) => [c.id, c.label])),
         });
         const turnCompactionSettings = await compactionSettings();
         const finished = await finishSystemPrompt({
@@ -2455,7 +2484,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             context,
             recallOutcomes,
             rosterMembers,
-            screenedPeople,
             rosterHistory,
             rawEntries,
             session,
@@ -2497,6 +2525,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               if (!recordedRecall && !steered && !overheard) {
                 recordedRecall = true;
                 if (snapshot.record) body.rosterSnapshot = snapshot.record;
+                if (screenedLabels) body.screenedLabels = screenedLabels;
                 if (guidance) body.guidanceSnapshot = guidance.record;
                 if (clientSurface.record) body.clientSurface = clientSurface.record;
                 if (environment) body.environment = environment;
@@ -2509,8 +2538,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               if (!steered) delete body.speakerId;
               if (personSpoke && !syntheticPrompt && !continuation && !steered && !overheard) body.speakerId = actor.id;
               const ownWords = !steered || !entry.author || samePerson(entry.author, actor.id);
-              if (ownWords && actor.displayName?.trim() && typeof body.name !== "string")
-                body.name = actor.displayName.trim();
+              const speakerDisplayName = actor.displayName?.trim() || nameOf(actor.id)?.trim();
+              if (ownWords && speakerDisplayName && typeof body.name !== "string") body.name = speakerDisplayName;
               if (
                 input.displayText?.trim() &&
                 (entry.text ?? "") === pgTextSafe(input.text) &&

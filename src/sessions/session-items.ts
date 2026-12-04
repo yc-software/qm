@@ -2,7 +2,13 @@ import { type PgPool, type PoolClient, withPgTransaction } from "../persistence/
 import { jsonbStringify, pgTextSafe } from "../util/text.ts";
 import type { GoalRecord } from "../agent/goal.ts";
 import { isSharedScope } from "../types.ts";
-import type { GetItemsOptions, SessionStore, SessionWriter } from "./session-store.ts";
+import type {
+  GetItemsOptions,
+  ScreenedLabels,
+  SessionScreeningState,
+  SessionStore,
+  SessionWriter,
+} from "./session-store.ts";
 import { DuplicateCallError, userMessagePreview } from "./session-store.ts";
 import {
   authoredUserTurn,
@@ -53,9 +59,11 @@ function rowToItem(r: Record<string, unknown>): Item {
 
 const ITEM_FIELDS = `i.session_id, i.seq, ${ITEM_COLUMNS.map(([column, key]) => `${column === "blob_sha" ? "encode(i.blob_sha, 'hex')" : `i.${column}`} AS "${key}"`).join(",")}, ${msOf("i.created_at")} AS created_at`;
 const ITEM_FROM = "items i";
-const RETAINED_FROM = `coalesce((SELECT c.through_seq + 1 FROM items c
-  WHERE c.tenant_id = ${TENANT} AND c.session_id = $1 AND c.kind = 'ContextCompaction'
-    AND c.through_seq IS NOT NULL AND c.text IS NOT NULL ORDER BY c.seq DESC LIMIT 1), 0)`;
+const retainedFrom = (tenant: string, session: string): string =>
+  `coalesce((SELECT c.through_seq + 1 FROM items c
+    WHERE c.tenant_id = ${tenant} AND c.session_id = ${session} AND c.kind = 'ContextCompaction'
+      AND c.through_seq IS NOT NULL AND c.text IS NOT NULL ORDER BY c.seq DESC LIMIT 1), 0)`;
+const RETAINED_FROM = retainedFrom(TENANT, "$1");
 const tsOf = (ms: string): string => `to_timestamp((${ms})::double precision / 1000)`;
 
 const LAST_ACTIVITY_DEBOUNCE_MS = 60_000;
@@ -98,6 +106,7 @@ export function createSessionItems(deps: {
   | "userItemSeqs"
   | "getContextWindow"
   | "latestRosterItem"
+  | "screeningState"
   | "getItem"
   | "visibleItems"
   | "latestVisiblePromptAt"
@@ -394,6 +403,44 @@ export function createSessionItems(deps: {
         [sessionId],
       );
       return row ? rowToItem(row) : undefined;
+    },
+
+    async screeningState(tenant, sessionId, includeSpeakers): Promise<SessionScreeningState> {
+      const since = retainedFrom("$1", "$2");
+      const speakerExpr =
+        "COALESCE(NULLIF(i.body ->> 'speakerId', ''), CASE WHEN i.hidden IS DISTINCT FROM true OR NULLIF(BTRIM(i.body ->> 'name'), '') IS NOT NULL THEN i.author END)";
+      const [screenedRows, speakerRows] = await Promise.all([
+        db.forTenant(tenant).q(
+          `SELECT i.body -> 'screenedLabels' AS screened_labels
+           FROM items i
+           WHERE i.tenant_id = $1 AND i.session_id = $2
+             AND ${userTurn("i")}
+             AND i.body ? 'screenedLabels'
+             AND i.seq >= ${since}
+           ORDER BY i.seq DESC LIMIT 1`,
+          [tenant.id, sessionId],
+        ),
+        includeSpeakers
+          ? db.forTenant(tenant).q(
+              `SELECT DISTINCT
+                 ${speakerExpr} AS speaker_id,
+                 NULLIF(BTRIM(i.body ->> 'name'), '') AS name
+               FROM items i
+               WHERE i.tenant_id = $1 AND i.session_id = $2
+                 AND ${userTurn("i")}
+                 AND NOT (i.body @> '{"slackReplyReceipt":true}')
+                 AND i.seq >= ${since}`,
+              [tenant.id, sessionId],
+            )
+          : Promise.resolve([]),
+      ]);
+      const speakers = speakerRows.flatMap((row) =>
+        typeof row.speaker_id === "string" && row.speaker_id && typeof row.name === "string" && row.name
+          ? [{ id: row.speaker_id, name: row.name }]
+          : [],
+      );
+      const raw = screenedRows[0]?.screened_labels;
+      return { speakers, ...(raw && typeof raw === "object" ? { screened: raw as ScreenedLabels } : {}) };
     },
 
     async getItem(sessionId, seq): Promise<Item | undefined> {
