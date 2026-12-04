@@ -196,6 +196,12 @@ export const AGENT_OPENED_TEXT = "[The agent opened this conversation.]";
 
 export const OMITTED_IMAGE_TEXT = "[image omitted from replay]";
 
+export const replayText = Symbol("replayText");
+
+export function toolReplayText(result: object): string | undefined {
+  return replayText in result && typeof result[replayText] === "string" ? result[replayText] : undefined;
+}
+
 export function userPromptText(payload: {
   text?: unknown;
   environment?: unknown;

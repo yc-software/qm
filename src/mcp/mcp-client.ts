@@ -3,7 +3,7 @@ import { ClientCredentialsProvider } from "@modelcontextprotocol/sdk/client/auth
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { OAuthError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
-import { McpError, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { McpError, type CallToolResult, type Implementation } from "@modelcontextprotocol/sdk/types.js";
 import { LRUCache } from "lru-cache";
 import { z } from "zod";
 import { boundedResponse } from "../util/bytes.ts";
@@ -238,6 +238,7 @@ export function createMcpClient(opts: {
   auth: McpAuth;
   fetch?: AddressFetch;
   maxResponseBytes?: number;
+  checkServer?: (info?: Implementation) => void;
 }): McpClient & McpSkillClient {
   const trimmed = trimTrailingSlashes(opts.url);
   const endpoint = new URL(new URL(trimmed).pathname === "/" ? `${trimmed}/mcp` : trimmed);
@@ -296,6 +297,7 @@ export function createMcpClient(opts: {
     let opened = false;
     try {
       await client.connect(transport, { signal: stop });
+      opts.checkServer?.(client.getServerVersion());
       opened = true;
       return await work(client, stop);
     } catch (e) {

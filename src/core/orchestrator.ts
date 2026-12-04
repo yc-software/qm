@@ -978,6 +978,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         external,
         actor,
         audience: conversation.audience,
+        publishMembers: conversation.publishMembers,
+        teams: deps.teams,
         sessionParticipantIds: input.sessionParticipantIds,
         acl: deps.acl,
         personAuthority: personAuthorityTurn,
@@ -1241,7 +1243,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         (input.proactiveOpener && !input.text.trim()) ||
         ((automatedTurn || (sessionTurn && input.envelopeWrapped)) && !delegatedTask);
       const titleText = input.displayText?.trim() || input.text;
-      const memberText = isPersonAuthored(input.origin.kind) && !sessionTurn ? titleText : undefined;
+      const speakerText = input.envelopeWrapped ? (input.displayText?.trim() ?? "") : titleText;
+      const memberText = isPersonAuthored(input.origin.kind) && !sessionTurn ? speakerText : undefined;
       let firstMessageTitle: ReturnType<typeof titles.titleFromFirstMessage>;
       const assignSessionTitle = () => {
         if (!ephemeral && !session.title && !syntheticInput && !input.approval)
@@ -2454,7 +2457,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             header.text,
           );
           const appSource = await appSourceShown(baseTools.appFiles, segmentHistory);
-          const { recall, snapshot, guidance, environment, silentResume } = segmentEnvironment({
+          const { recall, snapshot, guidance, environment, turnLocalMemory, silentResume } = segmentEnvironment({
             recalled,
             cards,
             continuation,
@@ -2687,6 +2690,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             ...(!partial && messageTs ? { triggerTs: messageTs } : {}),
             ...(!partial && entryTs ? { entryTs } : {}),
             ...(environment ? { environment } : {}),
+            ...(turnLocalMemory ? { turnLocalMemory } : {}),
             ...(extras.priorTurns?.length ? { priorTurns: extras.priorTurns } : {}),
             ...(extras.overheard?.length ? { overheard: extras.overheard } : {}),
             ...(extras.attachments?.length ? { attachments: extras.attachments } : {}),
