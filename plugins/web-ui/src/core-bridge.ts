@@ -865,12 +865,11 @@ export class NetworkError extends TypeError {
 
 export async function webFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const startMs = Date.now();
-  const request = input instanceof Request ? input : null;
-  const url = request?.url ?? String(input);
-  const method = init?.method ?? request?.method ?? "GET";
+  const request = new Request(input, init);
+  const { url, method } = request;
   let response: Response;
   try {
-    response = await fetch(input, init);
+    response = await fetch(request);
   } catch (error) {
     reportRequestTiming(url, method, startMs, null);
     throw error instanceof TypeError ? new NetworkError(error) : error;
