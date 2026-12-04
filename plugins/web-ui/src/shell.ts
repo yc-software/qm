@@ -646,7 +646,9 @@ export function mountShell(): void {
 function getStartedRow(): TemplateResult | typeof nothing {
   const user = appState.me?.user;
   if (!user || storedFlag(getStartedKey(user))) return nothing;
-  const active = appState.currentView === "chats" && isWelcomeThread(user, mainConversation().state.threadRef);
+  const active =
+    appState.currentView === "chats" &&
+    isWelcomeThread(user, (focusedPaneConversation() ?? mainConversation()).state.threadRef);
   return html`<div class="get-started-row">
     <button
       class="navrow ${active ? "active" : ""}"
@@ -1498,15 +1500,16 @@ export async function boot(): Promise<void> {
     return;
   }
 
+  const me = appState.me;
   if (connectedProvider && sessionsState.list.length) {
     const recent = [...sessionsState.list].sort((a, b) => activityOf(b) - activityOf(a))[0]!;
     exitSplitIfActive();
     await openSession(recent, undefined, undefined, "replace");
+  } else if (bareEntry && !storedFlag(getStartedKey(me.user)) && isFirstWebVisit(sessionsState.list, me)) {
+    openNewChat(null, null, welcomeThreadRef(me.user));
+    renderSidebarTop();
   } else if (!(restoreLast && mountRestoredCanvas()) && !mainConversation().state.threadRef) {
-    const me = appState.me;
-    const landOnGetStarted =
-      bareEntry && !storedFlag(getStartedKey(me.user)) && isFirstWebVisit(sessionsState.list, me);
-    mainConversation().newChat(undefined, landOnGetStarted ? welcomeThreadRef(me.user) : undefined);
+    mainConversation().newChat();
   }
 }
 
