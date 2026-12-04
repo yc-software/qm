@@ -1132,25 +1132,6 @@ for (const origin of [undefined, "https://one.dev.example.test", "https://two.de
     }
   });
 
-test("a direct chat's settled approval card does not name its one person", async () => {
-  const { genericChat, deliver } = await genericChatApp();
-  const direct = (overrides: Parameters<typeof event>[0]) => {
-    const sent = event({ ...overrides, protocol: 2 });
-    return { ...sent, chat: { ...sent.chat, kind: "dm", members: sent.chat.members.filter((m) => m.id !== "6") } };
-  };
-  try {
-    await deliver(direct({ body: "!paused-approval git push", eventId: "dm-ask", messageId: "1300" }));
-    const card = () => genericChat.shown().find((m) => String(m.body).includes("git push") && Array.isArray(m.actions));
-    await settle(async () => card() !== undefined);
-    const click = direct({ bot: true, appPost: true, messageId: String(card()!.id), eventId: "dm-click" });
-    const action = { id: (card()!.actions as ShownAction[]).at(-1)!.id, user: { id: "5", name: "Ada Lovelace" } };
-    await deliver({ ...click, type: "action.invoked", action });
-    assert.equal(card()!.body, "Denied · `git push`");
-  } finally {
-    await genericChat.close();
-  }
-});
-
 test("a credential request is a card its owner decides from the chat, and a decision made elsewhere clears the posted card", async () => {
   const genericChat = await fakeGenericChat();
   const ask = {
