@@ -100,6 +100,8 @@ import {
   resetSessionsState,
   sessionTitle,
   sessionsState,
+  storedFlag,
+  storeFlag,
   sessionSelectionBar,
   revealSessionSurface,
   startNewChat,
@@ -150,13 +152,7 @@ import { watchAppPage } from "./app-page";
 import { applyTheme, renderSettings, loadOpenNewChat, watchSystemTheme } from "./settings";
 import { contextsState, ensureContexts, renderContexts, resetContextsState, resolveProjectScope } from "./contexts";
 import { appState, can, canView, isView, personasState, type AuthMode, type Me, type View } from "./shell-state";
-import {
-  dismissGetStarted,
-  getStartedDismissed,
-  isFirstWebVisit,
-  isWelcomeThread,
-  welcomeThreadRef,
-} from "./welcome-session";
+import { getStartedKey, isFirstWebVisit, isWelcomeThread, welcomeThreadRef } from "./welcome-session";
 import { trapDialogFocus } from "./dialog-focus";
 import { activeSessionForDocumentTitle, updateDocumentTitle } from "./document-title";
 export { appState, can, type Me, type View } from "./shell-state";
@@ -647,11 +643,9 @@ export function mountShell(): void {
   syncSidebarAccessibility(false);
 }
 
-let getStartedClosed = false;
-
 function getStartedRow(): TemplateResult | typeof nothing {
   const user = appState.me?.user;
-  if (!user || getStartedClosed || getStartedDismissed(user)) return nothing;
+  if (!user || storedFlag(getStartedKey(user))) return nothing;
   const active = appState.currentView === "chats" && isWelcomeThread(user, mainConversation().state.threadRef);
   return html`<div class="get-started-row">
     <button
@@ -667,14 +661,13 @@ function getStartedRow(): TemplateResult | typeof nothing {
       ${icon(Sparkles, 17)}<span>Get started</span>
     </button>
     <button
-      class="get-started-close"
+      class="session-menu-btn get-started-close"
       type="button"
       aria-label="Close Get started"
       ${tip("Close Get started")}
       @click=${() => {
         hideTooltip();
-        getStartedClosed = true;
-        dismissGetStarted(user);
+        storeFlag(getStartedKey(user), true);
         renderSidebarTop();
       }}
     >
@@ -1511,7 +1504,8 @@ export async function boot(): Promise<void> {
     await openSession(recent, undefined, undefined, "replace");
   } else if (!(restoreLast && mountRestoredCanvas()) && !mainConversation().state.threadRef) {
     const me = appState.me;
-    const landOnGetStarted = bareEntry && !getStartedDismissed(me.user) && isFirstWebVisit(sessionsState.list, me);
+    const landOnGetStarted =
+      bareEntry && !storedFlag(getStartedKey(me.user)) && isFirstWebVisit(sessionsState.list, me);
     mainConversation().newChat(undefined, landOnGetStarted ? welcomeThreadRef(me.user) : undefined);
   }
 }

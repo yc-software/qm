@@ -13,14 +13,20 @@ const first: CoreSession = {
   createdAt: 1,
 };
 
-test("a first web visit ignores Slack, Bookface, shared and ideas chats", () => {
+test("a first web visit counts only chats the person started in the web composer", () => {
   assert.equal(isFirstWebVisit([], ALEX), true);
-  const bookface = { ...first, threadRef: "bookface:alex:1" };
-  const shared = { ...first, scopeId: "group:team", threadRef: "web:alex:shared" };
-  const ideas = { ...first, threadRef: "web:alex:ideas:12345678-1234-4123-8123-123456789abc" };
-  assert.equal(isFirstWebVisit([bookface, shared, ideas], ALEX), true);
-  assert.equal(isFirstWebVisit([bookface, first], ALEX), false);
-  assert.equal(isFirstWebVisit([{ ...first, archived: true }], ALEX), false);
+  const id = "12345678-1234-4123-8123-123456789abc";
+  const notStarted = [
+    "chathost:alex:1",
+    "web:alex:direct",
+    "web:alex:inbox",
+    "web:alex:app-edit:crm",
+    `web:alex:ideas:${id}`,
+  ];
+  const others = [...notStarted.map((threadRef) => ({ ...first, threadRef })), { ...first, scopeId: "group:team" }];
+  assert.equal(isFirstWebVisit(others, ALEX), true);
+  assert.equal(isFirstWebVisit([...others, { ...first, threadRef: `web:alex:${id}`, archived: true }], ALEX), false);
+  assert.equal(isFirstWebVisit([{ ...first, threadRef: `web:alex:welcome:${id}` }], ALEX), false);
 });
 
 test("only a Get started thread shows the welcome; New chat always keeps its composer", () => {

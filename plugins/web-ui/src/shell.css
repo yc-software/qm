@@ -14647,36 +14647,15 @@ button:disabled .qm-switch {
   align-items: center;
 }
 .get-started-row .navrow {
-  padding-right: 32px;
+  padding-right: 36px;
 }
-.get-started-close {
+.get-started-row .get-started-close {
   position: absolute;
-  right: 6px;
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--muted-foreground);
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity 0.12s ease;
+  right: 4px;
 }
 .get-started-row:hover .get-started-close,
-.get-started-close:focus-visible {
+.get-started-row .get-started-close:focus-visible {
   opacity: 1;
-}
-.get-started-close:hover {
-  background: var(--border);
-  color: var(--foreground);
-}
-@media (hover: none) {
-  .get-started-close {
-    opacity: 1;
-  }
 }
 .layout.sidebar-closed #sidebar-top .get-started-close {
   display: none;

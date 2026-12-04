@@ -6,16 +6,24 @@ export const welcomeThreadRef = (user: string): string => `web:${user}:welcome:$
 export const isWelcomeThread = (user: string, threadRef: string | null): boolean =>
   Boolean(threadRef?.startsWith(`web:${user}:welcome:`));
 
+const isUuid = (value: string): boolean =>
+  value
+    .split("-")
+    .map((part) => part.length)
+    .join() === "8,4,4,4,12";
+
+const startedInComposer = (user: string, threadRef: string): boolean => {
+  const prefix = `web:${user}:`;
+  if (!threadRef.startsWith(prefix)) return false;
+  const rest = threadRef.slice(prefix.length);
+  return isUuid(rest.startsWith("welcome:") ? rest.slice("welcome:".length) : rest);
+};
+
 export function isFirstWebVisit(
   sessions: readonly CoreSession[],
   { user, personalScope }: Pick<Me, "user" | "personalScope">,
 ): boolean {
-  return !sessions.some(
-    (session) =>
-      session.scopeId === personalScope &&
-      session.threadRef.startsWith(`web:${user}:`) &&
-      !session.threadRef.startsWith(`web:${user}:ideas:`),
-  );
+  return !sessions.some((session) => session.scopeId === personalScope && startedInComposer(user, session.threadRef));
 }
 
 export function welcomeLayout(view: { me: Me | null; threadRef: string | null; empty: boolean; draft: boolean }): {
@@ -29,20 +37,4 @@ export function welcomeLayout(view: { me: Me | null; threadRef: string | null; e
   return { show, hideSuggestions: show, hideComposer: show && Boolean(me.welcome) && !view.draft };
 }
 
-const dismissedKey = (user: string) => `qm:get-started-dismissed:${user}`;
-
-export function getStartedDismissed(user: string): boolean {
-  try {
-    return localStorage.getItem(dismissedKey(user)) === "1";
-  } catch {
-    return false;
-  }
-}
-
-export function dismissGetStarted(user: string): void {
-  try {
-    localStorage.setItem(dismissedKey(user), "1");
-  } catch {
-    return;
-  }
-}
+export const getStartedKey = (user: string): string => `qm:get-started-dismissed:${user}`;
