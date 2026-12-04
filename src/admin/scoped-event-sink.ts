@@ -1,5 +1,5 @@
 import type { ScopeId } from "../types.ts";
-import { createPgPool, type PgPool } from "../persistence/pg-pool.ts";
+import { createPgPool, createPgReadPool, type PgPool } from "../persistence/pg-pool.ts";
 import { reportFailureAs } from "../util/errors.ts";
 import type { Tenant } from "../tenants/context.ts";
 
@@ -113,6 +113,7 @@ export interface PostgresEventSink<E> {
 
 export function createPostgresEventSink<E>(cfg: PostgresEventSinkConfig<E>): PostgresEventSink<E> {
   const pg = createPgPool(cfg.connectionString);
+  const replica = createPgReadPool(cfg.connectionString);
 
   const dbCols = cfg.columns.map(([db]) => db).join(", ");
   const insertSql = `INSERT INTO ${cfg.table}(${dbCols}, tenant_id) VALUES (${[...cfg.columns, null].map((_, i) => `$${i + 1}`).join(",")})`;
@@ -163,7 +164,7 @@ export function createPostgresEventSink<E>(cfg: PostgresEventSinkConfig<E>): Pos
       const { where, params } = buildWhere(tenant, opts);
       params.push(opts.limit ?? cfg.defaultLimit);
       params.push(opts.offset ?? 0);
-      const rows = await pg
+      const rows = await replica
         .forTenant(tenant)
         .q(
           `SELECT ${dbCols} FROM ${cfg.table} ${where} ORDER BY ts DESC, id DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
@@ -174,7 +175,9 @@ export function createPostgresEventSink<E>(cfg: PostgresEventSinkConfig<E>): Pos
     async count(tenant, input = {}) {
       await settleWrites();
       const { where, params } = buildWhere(tenant, input as Record<string, unknown>);
-      const rows = await pg.forTenant(tenant).q(`SELECT COUNT(*)::bigint AS total FROM ${cfg.table} ${where}`, params);
+      const rows = await replica
+        .forTenant(tenant)
+        .q(`SELECT COUNT(*)::bigint AS total FROM ${cfg.table} ${where}`, params);
       return Number(rows[0]?.total ?? 0);
     },
   };

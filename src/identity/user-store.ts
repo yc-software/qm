@@ -1,5 +1,5 @@
 import type { PoolClient } from "pg";
-import { createPgPool, withPgTransaction } from "../persistence/pg-pool.ts";
+import { createPgPool, createPgReadPool, withPgTransaction } from "../persistence/pg-pool.ts";
 import { authoredUserTurn, msOf, TENANT } from "../sessions/items.ts";
 import { foldPrincipalId } from "../directory/person.ts";
 import { orgId } from "../config.ts";
@@ -296,6 +296,7 @@ async function linkInTransaction(client: PoolClient, link: Omit<UserLink, "userI
 export function createPostgresUserStore(connectionString: string): UserStore {
   const pg = createPgPool(connectionString);
   const { q } = pg;
+  const replica = createPgReadPool(connectionString);
   const transaction = async <T>(fn: (client: PoolClient) => Promise<T>): Promise<T> =>
     withPgTransaction(await pg.pool(), fn);
   const ensureUsers = async (aliases: readonly string[]): Promise<Map<string, string>> => {
@@ -334,7 +335,7 @@ export function createPostgresUserStore(connectionString: string): UserStore {
       return new Map(rows.map((r) => [r.requested as string, toRecord(r)]));
     },
     async activity() {
-      return (await q(ACTIVITY)).map(toActivity);
+      return (await replica.q(ACTIVITY)).map(toActivity);
     },
     async record({ id, source, at }) {
       const alias = foldPrincipalId(id);

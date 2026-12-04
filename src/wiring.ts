@@ -600,6 +600,7 @@ export function buildApp(
   configurePgPooling({
     databaseUrl,
     ...(config.databasePoolUrl ? { poolUrl: config.databasePoolUrl } : {}),
+    ...(config.databaseReadUrl ? { readUrl: config.databaseReadUrl } : {}),
     ...(config.databasePoolCaCert ? { caCert: config.databasePoolCaCert } : {}),
     ...(config.databasePoolProcesses ? { processes: config.databasePoolProcesses } : {}),
     workers: config.workers,
