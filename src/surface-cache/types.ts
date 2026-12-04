@@ -79,7 +79,7 @@ export interface IngestEvent extends SurfaceKey {
   source?: SurfaceSource;
 }
 
-export interface RoomHold {
+interface RoomHold {
   container: string;
   source: SurfaceSource;
   left?: string;
