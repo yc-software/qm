@@ -118,13 +118,12 @@ export function fileLinkTarget(href: string, origin: string, base: string): stri
 }
 
 export function legacyFileLinkPath(base: string, pathname: string, search: string): string | null {
-  const b = base.replace(/\/$/, "");
   const params = new URLSearchParams(search);
   const file = params.get("file");
-  if (!file || pathname.replace(/\/+$/, "") !== `${b}/files`) return null;
+  if (!file || (pathname !== `${base}/files` && pathname !== `${base}/files/`)) return null;
   params.delete("file");
   const rest = params.toString();
-  return `${deepLinkPath(b, "files", null, null, file)}${rest ? `?${rest}` : ""}`;
+  return `${deepLinkPath(base, "files", null, null, file)}${rest ? `?${rest}` : ""}`;
 }
 
 export function isPlainLeftClick(e: MouseEvent): boolean {
