@@ -162,27 +162,18 @@ export function withWebTranscriptDeliveries(
     return out;
   };
 
-  const recordSlackReply = async (delivery: Delivery): Promise<void> => {
-    if (delivery.destination.webTranscript?.kind !== "slack_reply") return;
-    try {
-      await recordedForDelivery(delivery);
-    } catch (error) {
-      swallow("slack reply transcript write (will retry)", error);
-    }
-  };
-
   return {
     ...store,
     async enqueue(input) {
       const delivery = await store.enqueue(input);
-      await recordSlackReply(delivery);
+      if (delivery.destination.webTranscript?.kind === "slack_reply") {
+        try {
+          await recordedForDelivery(delivery);
+        } catch (error) {
+          swallow("slack reply transcript write (will retry)", error);
+        }
+      }
       return delivery;
-    },
-    async enqueueMany(inputs) {
-      if (!inputs.length) return [];
-      const deliveries = await store.enqueueMany(inputs);
-      for (const delivery of deliveries) await recordSlackReply(delivery);
-      return deliveries;
     },
     async pending(type, sourceThreadRef) {
       const rows = await store.pending(type, sourceThreadRef);

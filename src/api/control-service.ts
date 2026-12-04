@@ -1046,7 +1046,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
                 ? "that cron is already yours"
                 : "that cron already posts to their DM",
             };
-          const { copy, existed, note } = await app.shareCron(home.id, copyTo, capability.actorId);
+          const { copy, existed, note } = await app.shareCron(tenant, home.id, copyTo, capability.actorId);
           return {
             ok: true,
             verb: "share",

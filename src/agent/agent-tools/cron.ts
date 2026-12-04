@@ -1,7 +1,6 @@
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { CronFireLogEntry } from "../../triggers/types.ts";
-import { formatCronRuntime } from "../../cron/runtime.ts";
 import { CRON_FIRE_NOTE_MAX_CHARS } from "../../api/control-service.ts";
 import { utcMinute } from "../../util/time.ts";
 import { text, type ToolKit } from "./kit.ts";
@@ -43,7 +42,7 @@ function fmtSharing(c: CronLike): string {
   if (c.sharedFrom)
     out += c.forkedAt
       ? `\n    shared copy of ${c.sharedFrom}${c.sharedBy ? ` (${c.sharedBy})` : ""}, since edited here: the original's edits no longer reach it`
-      : `\n    linked copy of ${c.sharedFrom}${c.sharedBy ? ` (${c.sharedBy})` : ""}: source edits update and pause it until edited here${c.enabled ? "" : "; paused until its owner turns it on"}`;
+      : `\n    linked copy of ${c.sharedFrom}${c.sharedBy ? ` (${c.sharedBy})` : ""}: the original's edits reach it until it is edited here${c.enabled ? "" : "; paused until its owner turns it on"}`;
   if (c.copies?.length) out += `\n    shared with: ${c.copies.map((k) => `${k.owner} (${k.status})`).join(", ")}`;
   return out;
 }
@@ -62,7 +61,9 @@ function fmtCronLine(c: CronLike, preview = false): string {
     !preview && c.lastFireNote && Number.isFinite(c.lastFireNote.at)
       ? `\n    shift-change note (${utcMinute(c.lastFireNote.at)}${c.lastFireNote.by ? `, by ${c.lastFireNote.by}` : ""}): ${c.lastFireNote.text}`
       : "";
-  const runtime = c.runtime ? `\n    runtime: ${formatCronRuntime(c.runtime)}` : "";
+  const runtime = c.runtime
+    ? `\n    runtime: ${c.runtime.modelId}${c.runtime.effortLevel ? ` (${c.runtime.effortLevel})` : ""}`
+    : "";
   const script = c.script && !preview ? `\n    script: ${c.script.command}` : "";
   const authority =
     !preview && c.botActor

@@ -423,9 +423,6 @@ export interface SessionStore {
     surface?: string,
     facts?: SessionFacts,
   ): Promise<Session>;
-  ensureWebHomes(
-    homes: readonly { threadRef: string; scopeId: ScopeId; principalId: string }[],
-  ): Promise<Map<string, string>>;
   getByThread(threadRef: string): Promise<Session | null>;
   get(sessionId: string): Promise<Session | null>;
   getMany(refs: { ids: readonly string[]; threadRefs: readonly string[] }): Promise<Session[]>;

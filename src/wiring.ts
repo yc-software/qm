@@ -2020,7 +2020,7 @@ export function buildApp(
     },
     async updateLinked(id, patch, linked) {
       const updated = await cronsBase.updateLinked(id, patch, linked);
-      for (const cron of updated) if (cron.enabled && !cron.archived) cronChanged.notify?.(cron.id);
+      for (const cron of updated) cronChanged.notify?.(cron.id);
       return updated;
     },
     async setEnabled(id, enabled) {
