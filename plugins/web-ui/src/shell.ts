@@ -1485,6 +1485,7 @@ export async function boot(): Promise<void> {
     history.replaceState(null, "", deepLinkPath(UI_BASE, "chats", null));
     exitSplitIfActive();
     mainConversation().newChat(undefined, welcomeThreadRef(appState.me.user));
+    renderSidebarTop();
     return;
   }
 

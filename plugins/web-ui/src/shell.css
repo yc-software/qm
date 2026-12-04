@@ -197,7 +197,7 @@ body.resizing-sidebar .sidebar {
 .layout.sidebar-closed #sidebar-footer .user-menu {
   display: none;
 }
-.layout.sidebar-closed #sidebar-top .navrow span:not(.project-icon),
+.layout.sidebar-closed #sidebar-top .navrow span:not(.project-icon, .get-started-emoji),
 .layout.sidebar-closed #sidebar-top .section-label {
   display: none;
 }
