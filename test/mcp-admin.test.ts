@@ -330,7 +330,7 @@ test("MCP admin accepts per-user OAuth servers, discovers endpoints only from pu
   assert.deepEqual(record.oauthScopes, ["a", "b"]);
 });
 
-test("MCP admin save stores the server's own description from the probe", async (t) => {
+test("MCP admin save stores the server's own instructions from the probe", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "mcp-admin-about-"));
   const built = buildApp(testConfig({ dataDir: dir }));
   const store = createMcpServerStore(testMap<McpServer>());
@@ -355,5 +355,5 @@ test("MCP admin save stores the server's own description from the probe", async 
   });
   assert.equal(res.status, 200);
   assert.deepEqual(((await res.json()) as { tools: string[] }).tools, ["query", "update"]);
-  assert.equal((await store.get("crm"))!.about, "Search and update CRM records.\nAlways query first.");
+  assert.equal((await store.get("crm"))!.instructions, "Search and update CRM records.\nAlways query first.");
 });
