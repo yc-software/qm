@@ -171,8 +171,10 @@ test("Render SDK adapter pins create, listLive, importImage, and deleteImage to 
   const client = createSdkRenderClient({ apiKey: "secret", workspaceId: "tea-test", sandboxGroupId: "sbg-dedicated" });
   await client.create({ name: "qm-test", lifetimeSec: 60 });
   assert.equal((seen[0]!.body as { sandboxGroupId?: string }).sandboxGroupId, "sbg-dedicated");
+  await client.create({ snapshotId: "snp-old", sandboxGroupId: "sbg-old" });
+  assert.equal((seen[2]!.body as { sandboxGroupId?: string }).sandboxGroupId, "sbg-old");
   assert.equal((await client.listLive("qm-test")).length, 1);
-  assert.match(seen[2]!.query, /sandboxGroupId=sbg-dedicated/);
+  assert.match(seen[4]!.query, /sandboxGroupId=sbg-dedicated/);
   assert.equal((await client.importImage("ghcr.io/acme/base:v1", "qm-base")).id, "sbb-1");
   await client.deleteImage("qm-base", digest);
   assert.ok(

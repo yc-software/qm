@@ -934,8 +934,10 @@ export function buildApp(
       store: renderBaseStore,
       image,
       ...(chosenImage ? { chosenImage } : {}),
+      ...(config.renderSandbox.sandboxGroupId ? { sandboxGroupId: config.renderSandbox.sandboxGroupId } : {}),
       keepImages: renderImages,
-      hold: (work) => leaderLease.hold(`render:sandbox-base:${image}`, work),
+      hold: (work) =>
+        leaderLease.hold(`render:sandbox-base:${config.renderSandbox.sandboxGroupId ?? "default"}:${image}`, work),
       onError: sandboxOnError,
     });
   const renderBase =

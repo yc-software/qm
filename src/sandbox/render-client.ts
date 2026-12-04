@@ -52,6 +52,7 @@ interface RenderCreateOptions {
   name?: string;
   snapshotId?: string;
   image?: string;
+  sandboxGroupId?: string;
   lifetimeSec?: number;
   egressAllowlist?: string[];
   onCreated?: (sandboxId: string) => Promise<void>;
@@ -243,10 +244,12 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
     }
   };
   return {
-    async create({ name, snapshotId, image, lifetimeSec, egressAllowlist, onCreated }) {
+    async create({ name, snapshotId, image, sandboxGroupId, lifetimeSec, egressAllowlist, onCreated }) {
       let source: { snapshotId: string } | { image: string } | Record<string, never> = {};
       if (snapshotId) source = { snapshotId };
       else if (image) source = { image };
+      const groupId = sandboxGroupId ?? opts.sandboxGroupId;
+      const group = groupId ? { sandboxGroupId: groupId } : {};
       const label = name ? { name } : {};
       const created = await retryOperation(
         () =>
@@ -257,7 +260,7 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
             networkPolicy: egressAllowlist
               ? { type: "allow-list", rules: egressAllowlist.map((domain) => ({ domain })) }
               : { type: "allow-all" },
-            ...configuredGroup,
+            ...group,
             ...label,
             ...source,
           }),

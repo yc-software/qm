@@ -46,6 +46,7 @@ import {
   coordinates,
   createResource,
   describeRelease,
+  listCollection,
   locked,
   readState,
   recordRelease,
@@ -53,6 +54,7 @@ import {
   resolveRollbackTarget,
   saveState,
   statePath,
+  type Collection,
   type State,
 } from "../render-state.ts";
 import {
@@ -270,14 +272,11 @@ async function inventory(ctx: DeployContext, request: RenderRequest, state: Stat
 }
 async function assertAvailable(
   request: RenderRequest,
-  path: string,
-  key: string,
+  collection: Collection,
   name: string,
   ownerId: string,
-  filterByName = true,
 ): Promise<void> {
-  const query = new URLSearchParams({ ownerId, ...(filterByName ? { name } : {}) });
-  const found = await list<{ name: string }>(request, `${path}?${query}`, key);
+  const found = await listCollection<{ name: string }>(request, collection, ownerId, name);
   if (found.some((item) => item.name === name))
     throw new CliError(
       `Render ${name} already exists without a saved resource ID. Refusing to adopt it; inspect the resource and restore this deployment's render.resources.json`,
@@ -437,7 +436,7 @@ async function provision(
   const render = coordinates(ctx.config);
   if (!state.projectId) {
     const name = `${state.appPrefix}-qm`;
-    await assertAvailable(request, "/projects", "project", name, state.workspaceId);
+    await assertAvailable(request, "projects", name, state.workspaceId);
     const project = await createResource<Project>(ctx, request, state, "projects", {
       name,
       ownerId: state.workspaceId,
@@ -458,7 +457,7 @@ async function provision(
   }
   if (!state.postgresId) {
     const name = `${state.appPrefix}-pg`;
-    await assertAvailable(request, "/postgres", "postgres", name, state.workspaceId);
+    await assertAvailable(request, "postgres", name, state.workspaceId);
     const postgres = await createResource<RenderPostgres>(ctx, request, state, "postgres", {
       name,
       ownerId: state.workspaceId,
@@ -492,7 +491,7 @@ async function provision(
   );
   if (!state.sandboxGroupId) {
     const name = `${state.appPrefix}-sandboxes`;
-    await assertAvailable(request, "/sandbox-groups", "sandboxGroup", name, state.workspaceId, false);
+    await assertAvailable(request, "sandbox-groups", name, state.workspaceId);
     const group = await createResource<RenderSandboxGroup>(ctx, request, state, "sandbox-groups", {
       name,
       ownerId: state.workspaceId,
@@ -751,7 +750,7 @@ export function createRenderBackend(ctx: DeployContext): Backend {
           let env = service ? await envVars(request, service.id) : {};
           if (!service) {
             const name = `${state.appPrefix}-${workload.name}`;
-            await assertAvailable(request, "/services", "service", name, state.workspaceId);
+            await assertAvailable(request, "services", name, state.workspaceId);
             env = serviceEnv(ctx, workload, values, connections, state, services, env);
             const spec = serviceSpec(workload, bootstrapCommand);
             const result = await createResource<{ service: RenderService }>(ctx, request, state, "services", {

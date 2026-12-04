@@ -6,13 +6,23 @@ import { CliError } from "./log.ts";
 import { list, RenderApiError, type RenderRequest, type ServiceType } from "./render-api.ts";
 import { withDeploymentLock } from "./state.ts";
 
-type Collection = "projects" | "postgres" | "services" | "sandbox-groups";
-const collectionItemKey: Record<Collection, string> = {
-  projects: "project",
-  postgres: "postgres",
-  services: "service",
-  "sandbox-groups": "sandboxGroup",
+export type Collection = "projects" | "postgres" | "services" | "sandbox-groups";
+const COLLECTIONS: Record<Collection, { key: string; filterByName: boolean }> = {
+  projects: { key: "project", filterByName: true },
+  postgres: { key: "postgres", filterByName: true },
+  services: { key: "service", filterByName: true },
+  "sandbox-groups": { key: "sandboxGroup", filterByName: false },
 };
+export function listCollection<T>(
+  request: RenderRequest,
+  collection: Collection,
+  ownerId: string,
+  name?: string,
+): Promise<T[]> {
+  const { key, filterByName } = COLLECTIONS[collection];
+  const query = new URLSearchParams({ ownerId, ...(filterByName && name ? { name } : {}) });
+  return list<T>(request, `/${collection}?${query}`, key);
+}
 export interface State {
   version: 1;
   orgId: string;
@@ -159,15 +169,12 @@ export async function recoverPendingCreate(
   const component = name.slice(state.appPrefix.length + 1);
   const desiredType = collection === "services" ? desired.find((item) => item.name === component)?.type : undefined;
   const scoped = collection === "postgres" || collection === "services" || collection === "sandbox-groups";
-  const query = new URLSearchParams({
-    ownerId: state.workspaceId,
-    ...(collection === "sandbox-groups" ? {} : { name }),
-  });
   const found = (
-    await list<{ id: string; name: string; type: ServiceType; environmentId?: string | null }>(
+    await listCollection<{ id: string; name: string; type: ServiceType; environmentId?: string | null }>(
       request,
-      `/${collection}?${query}`,
-      collectionItemKey[collection],
+      collection,
+      state.workspaceId,
+      name,
     )
   ).filter(
     (item) =>

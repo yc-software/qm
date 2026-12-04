@@ -370,7 +370,7 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
     onStatus?: (text: string) => void,
     kind: SandboxSnapshotKind = "runtime",
   ): Promise<{ coldStart: boolean }> {
-    let snapshotId: string | undefined;
+    let checkpointSnapshot: RenderSnapshot | undefined;
     if (stored) {
       if (info?.status === "running") {
         const running = stored;
@@ -391,9 +391,9 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
           if (error instanceof SandboxSnapshotNotFoundError) return null;
           throw error;
         });
-        if (snapshot?.status === "available") snapshotId = snapshot.id;
+        if (snapshot?.status === "available") checkpointSnapshot = snapshot;
       }
-      if (!snapshotId) {
+      if (!checkpointSnapshot) {
         throw new Error(
           "Render sandbox has no available native snapshot; refusing an empty replacement. Restore a recovery copy or delete this computer to start again.",
         );
@@ -403,7 +403,11 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
     const chosenBase = chosen ? opts.chosenBases?.get(chosen) : undefined;
     if (chosen && !chosenBase) throw new Error(`Render sandbox image ${chosen} has no prepared base`);
     const source = stored
-      ? { ref: stored.baseImage, snapshotId: snapshotId! }
+      ? {
+          ref: stored.baseImage,
+          snapshotId: checkpointSnapshot!.id,
+          sandboxGroupId: checkpointSnapshot!.sandboxGroupId,
+        }
       : await (chosenBase ? chosenBase.ready(onStatus) : readyGolden(onStatus));
     onStatus?.(stored ? "Restoring your computer…" : "Starting your computer…");
     await start(scope, stored, source).catch(async (error: unknown) => {
@@ -430,11 +434,12 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
   async function start(
     scope: string,
     stored: StoredRenderSandbox | null,
-    source: { ref: string; snapshotId: string },
+    source: { ref: string; snapshotId: string; sandboxGroupId?: string },
   ): Promise<void> {
     const created = await client.create({
       name: await nameSandbox(),
       snapshotId: source.snapshotId,
+      ...(source.sandboxGroupId ? { sandboxGroupId: source.sandboxGroupId } : {}),
       ...egress,
       onCreated: (sandboxId) => holdForCleanup(scope, sandboxId),
     });
