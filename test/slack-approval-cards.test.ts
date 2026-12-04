@@ -409,12 +409,13 @@ test("the decision card says what was decided and quotes what it was, with the a
   const denying = approvalDecisionMessage(catalogCall, { decision: "deny", state: "pending" });
   assert.equal(receipt(denying)[0], "rich_text_section: ⏳ Denying…");
 
-  const shell = approvalDecisionMessage({ command: "rm *.log <!here>" }, { decision: "always", state: "done" }, [
-    "Later.",
+  const shell = approvalDecisionMessage({ command: "rm *.log <!here>\n" }, { decision: "always", state: "done" }, [
+    "Ok.",
   ]);
   assert.deepEqual(receipt(shell), ["rich_text_section: ✅ Allowed always", "rich_text_quote: rm *.log <!here>"]);
-  assert.equal(shell.text, "✅ Allowed always\n> rm *.log &lt;!here&gt;\nLater.");
-  assert.equal(shell.blocks.length, 2, "a short command needs no detail line");
+  assert.equal(shell.text, "✅ Allowed always\n> rm *.log &lt;!here&gt;\nOk.");
+  const long = approvalDecisionMessage({ command: "x".repeat(400) }, { decision: "once", state: "done" });
+  assert.deepEqual([long.blocks.length, receipt(long)[1]], [1, `rich_text_quote: ${"x".repeat(150)}…`]);
 
   const screened = approvalDecisionMessage({ command: "x", kind: "input" }, { decision: "once", state: "done" });
   assert.deepEqual(receipt(screened), ["rich_text_section: ✅ Allowed once · flagged message"]);

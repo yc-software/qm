@@ -165,22 +165,17 @@ function approvalDecisionStatus(kind: string | undefined, record: ApprovalDecisi
 function approvalDecisionSubject(p: { command: string; summary?: string; kind?: string }): string {
   if (p.kind === "input") return "";
   const view = toolCallView(p);
-  if (!view) return clip(p.command, DECISION_SUBJECT_MAX);
+  if (!view) return clip(p.command.trim(), DECISION_SUBJECT_MAX);
   return view.tool ? `${view.label} · ${view.tool}` : view.label;
 }
 
 function approvalDecisionDetail(p: { command: string; summary?: string; kind?: string }): string | null {
-  if (p.kind === "input") return null;
-  const view = toolCallView(p);
-  if (view) {
-    const entries = Object.entries(view.args);
-    if (!entries.length) return null;
-    return clip(
-      entries.map(([key, value]) => `${escapeSlackText(key)}: ${escapeSlackText(argText(value))}`).join(" · "),
-      DECISION_DETAIL_MAX,
-    );
-  }
-  return p.command.length > DECISION_SUBJECT_MAX ? inlineCode(clip(p.command, DECISION_DETAIL_MAX)) : null;
+  const entries = Object.entries(toolCallView(p)?.args ?? {});
+  if (!entries.length) return null;
+  return clip(
+    entries.map(([key, value]) => `${escapeSlackText(key)}: ${escapeSlackText(argText(value))}`).join(" · "),
+    DECISION_DETAIL_MAX,
+  );
 }
 
 export function approvalDecisionMessage(
