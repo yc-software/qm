@@ -239,20 +239,19 @@ onExitCanvas(() => exitSplitIfActive());
 export const ADMIN_HOME_URL = `${UI_BASE}/settings/history`;
 export const adminHomeUrl = (): string => (can("admin") ? ADMIN_HOME_URL : `${UI_BASE}/settings/governance`);
 
+function viewUrlItem(): string | null {
+  if (appState.currentView === "app") return pinnedAppTarget();
+  if (appState.currentView === "files") return linkedFileShown();
+  return null;
+}
+
 export function syncUrlFromState(sessionOverride?: string | null, historyMode: "push" | "replace" = "replace"): void {
   if (navigationInFlight()) return;
   const chatState = mainConversation().state;
   const fromState =
     sessionOverride !== undefined ? sessionOverride : (chatState.sessionId ?? chatState.rememberedSessionId);
   const sessionId = splitState.active ? singlePaneSessionId() : fromState;
-  const itemFor: Partial<Record<View, () => string | null>> = { app: pinnedAppTarget, files: linkedFileShown };
-  let next = deepLinkPath(
-    UI_BASE,
-    appState.currentView,
-    sessionId,
-    contextsState.selected,
-    itemFor[appState.currentView]?.() ?? null,
-  );
+  let next = deepLinkPath(UI_BASE, appState.currentView, sessionId, contextsState.selected, viewUrlItem());
   const linked = parseDeepLink(UI_BASE, location.pathname, location.search);
   if (appState.currentView === "settings" && linked.view === "settings") return;
   const seq = messageLinkSeq(location.search);
