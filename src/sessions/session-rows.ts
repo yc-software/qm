@@ -4,6 +4,8 @@ import { isWebThread } from "./session-store.ts";
 import { isClientSurface } from "../../plugins/chassis/src/client-surface.ts";
 import { UNLISTED_SESSION_SURFACES } from "../../plugins/chassis/src/session-surfaces.ts";
 
+export const AWAITING_CLIENT = "awaiting";
+
 const MEETING_ID =
   "(SELECT m.id FROM meetings m WHERE m.tenant_id = s.tenant_id AND m.session_id = s.id) AS meeting_id";
 export const LIST_COLUMNS = `s.id, s.type, s.scope_id, s.thread_ref, s.surface, s.client_surface, s.created_at, s.title, s.channel_name,

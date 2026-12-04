@@ -295,10 +295,12 @@ async function webApproval(ctx: ApiCtx): Promise<void> {
     return sendJson(res, 404, { error: "not_found" });
   const { idempotencyKey: _stored, ...replay } = request;
   const idempotencyKey = namespacedSendKey(user, p.idempotencyKey);
+  const approval = approvalOf({ ...p, requestId });
+  const client = clientSurfaceOf(ctx.req.headers);
   return submitTurn(ctx, {
     ...replay,
-    approval: approvalOf({ ...p, requestId }),
-    clientSurface: clientSurfaceOf(ctx.req.headers),
+    ...(approval ? { approval: { ...approval, source: { surface: "web", client } } } : {}),
+    clientSurface: client,
     ...(idempotencyKey ? { idempotencyKey } : {}),
   });
 }

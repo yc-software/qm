@@ -1,3 +1,4 @@
+import type { MessageSource } from "../../plugins/chassis/src/client-surface.ts";
 import type { ModelRequestPurpose } from "../model/provider-endpoints.ts";
 import type { ReplayImageLoader } from "./replay-images.ts";
 import type { ResumableToolCall } from "../core/turn-resume.ts";
@@ -94,8 +95,7 @@ export interface AgentTurnInput {
     author?: string;
     speakerId?: string;
     authorName?: string;
-    surface?: string;
-    clientSurface?: { client: import("../../plugins/chassis/src/client-surface.ts").ClientSurface; sessionId: string };
+    source?: MessageSource;
     withheld?: boolean;
   }>;
   documents?: DocumentInput[];

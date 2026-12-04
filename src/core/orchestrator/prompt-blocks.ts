@@ -1,4 +1,4 @@
-import type { ClientSurface } from "../../../plugins/chassis/src/client-surface.ts";
+import type { ClientSurface, ClientSurfaceSnapshot } from "../../../plugins/chassis/src/client-surface.ts";
 import cronstrue from "cronstrue";
 import { CronPattern } from "croner";
 import { retainedSnapshot } from "../../agent/context-snapshot.ts";
@@ -193,13 +193,9 @@ const CLIENT_LINES: Record<ClientSurface, string> = {
   desktop: "Sent from the QM desktop app.",
   browser: "Sent from a web browser.",
   ios: "Sent from the QM iOS app.",
-  embedded: "Sent from embedded chat.",
+  embedded:
+    "Sent from a QM chat embedded in another website; the person sees only this conversation, without the QM sidebar or other QM pages.",
 };
-
-interface ClientSurfaceSnapshot {
-  client: ClientSurface;
-  sessionId: string;
-}
 
 export function clientSurfaceEvent(
   client: ClientSurface | undefined,

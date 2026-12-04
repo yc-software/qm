@@ -1,3 +1,4 @@
+import type { MessageSource } from "../../plugins/chassis/src/client-surface.ts";
 import { steerWithheldItem } from "../core/turn-error.ts";
 import type { ResumableToolCall } from "../core/turn-resume.ts";
 import type { ReplayImageRef } from "./replay.ts";
@@ -35,8 +36,7 @@ export interface SteerIntake {
   author?: string;
   speakerId?: string;
   authorName?: string;
-  surface?: string;
-  clientSurface?: { client: import("../../plugins/chassis/src/client-surface.ts").ClientSurface; sessionId: string };
+  source?: MessageSource;
   withheld?: boolean;
   acknowledge?: () => Promise<void>;
 }
@@ -52,7 +52,7 @@ export function imageRefs(images: AgentTurnInput["images"]): { images?: ReplayIm
 }
 
 export async function recordSteerIntake(turn: AgentTurnInput, steer: SteerIntake): Promise<void> {
-  if (steer.withheld) await turn.emit(steerWithheldItem(steer.authorName ?? steer.author ?? ""));
+  if (steer.withheld) await turn.emit(steerWithheldItem(steer.authorName ?? steer.author ?? "", steer.source));
   else
     await turn.emit({
       kind: "SteeringMessage",
@@ -61,8 +61,7 @@ export async function recordSteerIntake(turn: AgentTurnInput, steer: SteerIntake
       body: {
         ...(steer.authorName ? { name: steer.authorName } : {}),
         ...(steer.speakerId ? { speakerId: steer.speakerId } : {}),
-        ...(steer.surface ? { surface: steer.surface } : {}),
-        ...(steer.clientSurface ? { clientSurface: steer.clientSurface } : {}),
+        ...(steer.source ? { source: steer.source } : {}),
         ...(steer.prompt !== undefined && steer.prompt !== steer.text ? { prompt: steer.prompt } : {}),
         ...(steer.ts ? { ts: steer.ts } : {}),
         ...(steer.attachments?.length ? { attachments: steer.attachments } : {}),

@@ -64,9 +64,11 @@ const head = (label: unknown, at: number, extra: unknown = nothing) =>
   html`<span class="entry-label">${label}</span>${extra}<span class="when">${formatMessageTime(at)}</span>`;
 
 function itemSource(item: Item): string | null {
-  const client = (item.body.clientSurface as { client?: unknown } | undefined)?.client;
-  const surface = typeof item.body.surface === "string" ? item.body.surface : undefined;
-  return conversationSourceLabel(surface, typeof client === "string" ? client : undefined);
+  const source = item.body.source as { surface?: unknown; client?: unknown } | undefined;
+  return conversationSourceLabel(
+    typeof source?.surface === "string" ? source.surface : undefined,
+    typeof source?.client === "string" ? source.client : undefined,
+  );
 }
 
 function unit(u: Row, session: Row) {
