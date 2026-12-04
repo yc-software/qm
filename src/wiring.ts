@@ -603,6 +603,7 @@ export function buildApp(
     ...(config.databasePoolCaCert ? { caCert: config.databasePoolCaCert } : {}),
     ...(config.databasePoolProcesses ? { processes: config.databasePoolProcesses } : {}),
     workers: config.workers,
+    queryTimeouts: { statementMs: 10_000, idleInTransactionMs: 30_000 },
   });
   configurePgCaTrust({
     ...(config.databaseCaCert ? { cert: config.databaseCaCert } : {}),
