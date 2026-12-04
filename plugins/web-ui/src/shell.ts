@@ -124,7 +124,7 @@ import {
   routePersonasHistory,
 } from "./personas";
 import { onCustomEmojiLoaded, projectIconTpl } from "./project-icon";
-import { openFileById, openFileLink, renderFiles } from "./files";
+import { linkedFileShown, openFileById, openFileLink, renderFiles } from "./files";
 import { setScopedSession } from "./session-scope";
 import { openChatSearch } from "./search";
 import { openSessionAtMessage, showLinkedSession } from "./open-message";
@@ -239,19 +239,19 @@ onExitCanvas(() => exitSplitIfActive());
 export const ADMIN_HOME_URL = `${UI_BASE}/settings/history`;
 export const adminHomeUrl = (): string => (can("admin") ? ADMIN_HOME_URL : `${UI_BASE}/settings/governance`);
 
+function viewUrlItem(): string | null {
+  if (appState.currentView === "app") return pinnedAppTarget();
+  if (appState.currentView === "files") return linkedFileShown();
+  return null;
+}
+
 export function syncUrlFromState(sessionOverride?: string | null, historyMode: "push" | "replace" = "replace"): void {
   if (navigationInFlight()) return;
   const chatState = mainConversation().state;
   const fromState =
     sessionOverride !== undefined ? sessionOverride : (chatState.sessionId ?? chatState.rememberedSessionId);
   const sessionId = splitState.active ? singlePaneSessionId() : fromState;
-  let next = deepLinkPath(
-    UI_BASE,
-    appState.currentView,
-    sessionId,
-    contextsState.selected,
-    appState.currentView === "app" ? pinnedAppTarget() : null,
-  );
+  let next = deepLinkPath(UI_BASE, appState.currentView, sessionId, contextsState.selected, viewUrlItem());
   const linked = parseDeepLink(UI_BASE, location.pathname, location.search);
   if (appState.currentView === "settings" && linked.view === "settings") return;
   const seq = messageLinkSeq(location.search);
@@ -1356,6 +1356,7 @@ export async function boot(): Promise<void> {
     view: wanted,
     session: wantedSession,
     item: wantedItem,
+    file: wantedFile,
   } = parseDeepLink(UI_BASE, location.pathname, location.search);
   if (wanted === "app-share") {
     await import("./app-share-embed")
@@ -1492,8 +1493,7 @@ export async function boot(): Promise<void> {
         params.get("scope") ?? (wantedItem ? resolveProjectScope(await ensureContexts(), wantedItem) : null);
       if (scope) contextsState.selected = scope;
     }
-    const linkedFile = fileLinkTarget(location.href, location.origin, UI_BASE);
-    if (linkedFile) openFileById(linkedFile);
+    if (wantedFile) openFileById(wantedFile);
     openViewAt(wanted as View, wantedItem, "push");
     return;
   }
