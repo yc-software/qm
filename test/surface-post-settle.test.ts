@@ -10,7 +10,9 @@ const handle = { rootDir: "/root/workspace" } as SandboxHandle;
 function toolsWithDeliveries(opts: {
   settle?: (id: string, poll: number) => Record<string, unknown> | null;
   audience?: Array<{ id: string }>;
-  directory?: (ids: readonly string[]) => Promise<Map<string, { principalId: string; slackId?: string }>>;
+  directory?: (
+    ids: readonly string[],
+  ) => Promise<Map<string, { principalId: string; displayName?: string; slackId?: string }>>;
 }) {
   const enqueued: Array<{ destination: Record<string, unknown>; text: string }> = [];
   const polls = new Map<string, number>();
@@ -112,4 +114,19 @@ test("mentions are left untouched when the roster can't be read", async () => {
   assert.equal(r.ok, true);
   assert.equal(enqueued[0]!.text, "ping <@U999>", "an unreadable roster neither rewrites nor flags the message");
   assert.equal(r.notes, undefined);
+});
+
+test("a typed @name of someone here is refused with their id, and the id form goes out", async () => {
+  const { tools, enqueued } = toolsWithDeliveries({
+    audience: [{ id: "eric@acme.com" }, { id: "U0" }],
+    directory: async () =>
+      new Map([["eric@acme.com", { principalId: "eric@acme.com", displayName: "eric", slackId: "U5ERIC" }]]),
+  });
+  const refused = await tools.post("@eric Agents chose models from memory", undefined);
+  assert.equal(refused.ok, false);
+  assert.match(refused.message ?? "", /nothing was sent; write <@U5ERIC> for eric/);
+  assert.equal(enqueued.length, 0);
+  const sent = await tools.post("<@U5ERIC> Agents chose models from memory", undefined);
+  assert.equal(sent.ok, true);
+  assert.equal(enqueued[0]?.text, "<@U5ERIC> Agents chose models from memory");
 });

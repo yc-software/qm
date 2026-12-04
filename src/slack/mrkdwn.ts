@@ -38,22 +38,15 @@ export function neutralizeMassMentions(text: string): string {
   return text.replace(MASS_MENTION, (_m, word: string) => `@\u200b${word.toLowerCase()}`);
 }
 
-const RESERVED_MENTION_NAMES = new Set(["here", "channel", "everyone"]);
-
-const mentionIndex = perTenant(() => ({
-  idByName: new Map<string, string>() as ReadonlyMap<string, string>,
-  nameById: new Map<string, string>() as ReadonlyMap<string, string>,
-}));
-export function setMentionIndex(index: ReadonlyMap<string, string>): void {
-  const byId = new Map<string, string>();
-  for (const [name, id] of index) if (!byId.has(id)) byId.set(id, name);
-  Object.assign(mentionIndex(), { idByName: index, nameById: byId });
+const mentionNames = perTenant(() => ({ byId: new Map<string, string>() as ReadonlyMap<string, string> }));
+export function setMentionNames(byId: ReadonlyMap<string, string>): void {
+  mentionNames().byId = byId;
 }
 const WIRE_MENTION = /(?<!<)<+(@[UW]\w+|!(?:here|channel|everyone|subteam\^\w+))(?:\|([^<>]*))?(?:>|(?=<))/gi;
 
 function neutralizedMention(kind: string, label: string | undefined): string {
   const name = label?.trim().replace(/^@/, "") || "";
-  if (kind.startsWith("@")) return `@${name || mentionIndex().nameById.get(kind.slice(1)) || kind.slice(1)}`;
+  if (kind.startsWith("@")) return `@${name || mentionNames().byId.get(kind.slice(1)) || kind.slice(1)}`;
   const command = kind.slice(1);
   if (command.toLowerCase().startsWith("subteam^")) return `@${name || command.slice("subteam^".length)}`;
   return `@\u200b${command.toLowerCase()}`;
@@ -67,35 +60,6 @@ export function neutralizeMentions(text: string, only?: ReadonlySet<string>): st
   return text.replace(WIRE_MENTION, (m, kind: string, label?: string) =>
     only && !only.has(kind.toLowerCase()) ? m : neutralizedMention(kind, label),
   );
-}
-
-export function isReservedMentionName(name: string): boolean {
-  return RESERVED_MENTION_NAMES.has(name);
-}
-
-const MENTION_SEGMENT = String.raw`[\p{L}\p{N}](?:[\p{L}\p{N}_'-]*[\p{L}\p{N}])?`;
-const MENTION_WORD = String.raw`${MENTION_SEGMENT}(?:\.${MENTION_SEGMENT})*`;
-const PLAIN_MENTION = new RegExp(
-  String.raw`(?<![\p{L}\p{N}<@])@(${MENTION_WORD}(?: ${MENTION_WORD}){0,2})(?![/@])`,
-  "gu",
-);
-
-function armUserMentions(text: string, wrap: (armed: string) => string = (s) => s): string {
-  const { idByName } = mentionIndex();
-  if (!idByName.size || !text.includes("@")) return text;
-  return text.replace(PLAIN_MENTION, (match, name: string) => {
-    const words = name.split(" ");
-    for (let n = words.length; n >= 1; n--) {
-      const candidate = words.slice(0, n).join(" ");
-      const key = candidate.toLowerCase();
-      if (RESERVED_MENTION_NAMES.has(key)) continue;
-      const id = idByName.get(key);
-      if (!id) continue;
-      if (n < words.length && /^\p{Lu}/u.test(words[n] ?? "")) return match;
-      return `${wrap(`<@${id}>`)}${name.slice(candidate.length)}`;
-    }
-    return match;
-  });
 }
 
 const TILDE_OPENER = /^[ \t]*~{3,}[^\n]*$/m;
@@ -144,6 +108,28 @@ function stashFencedBlocks(text: string, keep: (s: string) => string): string {
   return out + text.slice(i);
 }
 
+const TYPED_AT = /(?<![\p{L}\p{N}<@/])@/gu;
+const NAME_CONTINUES = /^(?:[\p{L}\p{N}_/@-]|\.[\p{L}\p{N}])/u;
+
+export function typedMentions<P extends { name: string }>(text: string, people: readonly P[]): P[] {
+  if (!people.length || !text.includes("@")) return [];
+  const prose = stashFencedBlocks(text.replace(/\r\n/g, "\n"), () => "")
+    .replace(/`[^`\n]+`/g, "")
+    .toLowerCase();
+  const names = people.map((p) => p.name.toLowerCase());
+  const longest = Math.max(...names.map((n) => n.length));
+  const found = new Set<P>();
+  for (const at of prose.matchAll(TYPED_AT)) {
+    const rest = prose.slice(at.index + 1, at.index + longest + 3);
+    const named = names.flatMap((n, i) =>
+      rest.startsWith(n) && !NAME_CONTINUES.test(rest.slice(n.length)) ? [i] : [],
+    );
+    const length = Math.max(...named.map((i) => names[i]!.length));
+    for (const i of named) if (names[i]!.length === length) found.add(people[i]!);
+  }
+  return [...found];
+}
+
 export function toSlackMrkdwn(md: string): string {
   if (!md) return md;
   const stash: string[] = [];
@@ -166,8 +152,6 @@ export function toSlackMrkdwn(md: string): string {
     const kept = trimUrlTail(url);
     return keep(`<${kept}>`) + url.slice(kept.length);
   });
-
-  text = armUserMentions(text, keep);
 
   text = text.replace(/^[ \t]*([-*_])\1{2,}[ \t]*$/gm, "──────────");
 

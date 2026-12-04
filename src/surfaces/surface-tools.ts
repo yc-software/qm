@@ -59,7 +59,8 @@ import { replyEditNote } from "../delivery/run-result-delivery.ts";
 import { editableIn, SLACK, turnCapabilities } from "./registry.ts";
 import { sleep } from "../util/async.ts";
 import { foldPrincipalId } from "../directory/person.ts";
-import { mentionedUserIds } from "../slack/mrkdwn.ts";
+import { mentionedUserIds, typedMentions } from "../slack/mrkdwn.ts";
+import { slackMentionId } from "../directory/directory-store.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import type { Item } from "../sessions/items.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "../core/orchestrator/types.ts";
@@ -71,9 +72,13 @@ const SURFACE_SEARCH_MAX = 40;
 const DELIVERY_SETTLE_WAIT_MS = 1_000;
 const DELIVERY_SETTLE_POLL_MS = 40;
 
+function onSlack(destination: Destination): boolean {
+  return destination.type === SLACK || destination.type === "group";
+}
+
 function deliversOwnMessageTs(destination: Destination): boolean {
   return (
-    (destination.type === SLACK || destination.type === "group") &&
+    onSlack(destination) &&
     !destination.react &&
     !destination.delete &&
     !destination.keychainAskId &&
@@ -242,10 +247,12 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       ? { rateLimitRecipient: { target: currentDestination.target, user: actor.id } }
       : {};
   let editRefConsumed = false;
-  let mentionRoster: { ids: Set<string>; known: boolean } | undefined;
-  const rosterForMentions = async (): Promise<{ ids: Set<string>; known: boolean }> => {
+  type MentionRoster = { ids: Set<string>; people: Array<{ name: string; id: string }>; known: boolean };
+  let mentionRoster: MentionRoster | undefined;
+  const rosterForMentions = async (): Promise<MentionRoster> => {
     mentionRoster ??= await (async () => {
       const ids = new Set<string>();
+      const people: MentionRoster["people"] = [];
       for (const p of [actor, ...conversation.audience]) {
         const key = foldPrincipalId(p.id);
         if (key) ids.add(key);
@@ -255,13 +262,28 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
           const key = foldPrincipalId(m.principalId);
           if (key) ids.add(key);
           if (m.slackId) ids.add(m.slackId);
+          const id = slackMentionId(m);
+          if (id && m.displayName) people.push({ name: m.displayName, id });
         }
-        return { ids, known: true };
+        return { ids, people, known: true };
       } catch {
-        return { ids, known: false };
+        return { ids, people, known: false };
       }
     })();
     return mentionRoster;
+  };
+  const typedMentionRefusal = async (
+    destination: Destination,
+    text: string,
+  ): Promise<SurfacePostResult | undefined> => {
+    if (!onSlack(destination) || !text.includes("@")) return undefined;
+    const typed = typedMentions(text, (await rosterForMentions()).people);
+    if (!typed.length) return undefined;
+    const ids = typed.map((p) => `<@${p.id}> for ${p.name}`).join(", ");
+    return {
+      ok: false,
+      message: `a typed @name is plain text on Slack and pings no one — nothing was sent; write ${ids} to ping, or drop the @ to name them without a ping`,
+    };
   };
   const resolveDestination = async (
     target?: {
@@ -418,6 +440,8 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       }
       if (files?.length && textOnly(destination))
         return { ok: false, message: "This conversation takes text messages only; nothing was sent." };
+      const typed = await typedMentionRefusal(destination, postText);
+      if (typed) return typed;
       const f = await resolveFiles(files, sandboxId);
       if (!f.ok) return { ok: false, message: f.message };
       let unknownMentions: string[] | undefined;
@@ -463,6 +487,8 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       const sending = postText.trim().length > 0 || (f.attachments?.length ?? 0) > 0;
       const d = await resolveDestination(target, { mayOpenGroup: sending });
       if (!d.ok) return { ok: false, message: d.message };
+      const typed = await typedMentionRefusal(d.destination, postText);
+      if (typed) return typed;
       const r0 = await enqueue(d.destination, postText, seq, f.attachments);
       if (!r0.ok) return r0;
       const r = f.attachments?.length ? { ...r0, attachments: postedFileMetas(f.attachments) } : r0;
@@ -493,6 +519,8 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       if (!d.ok) return { ok: false, message: d.message };
       if (!editable(d.destination))
         return { ok: false, message: "I can only edit a Slack message in a channel, group DM, or this conversation." };
+      const typed = await typedMentionRefusal(d.destination, input.text);
+      if (typed) return typed;
       return enqueue(withEdit(d.destination, input.ref), input.text, seq);
     },
     delete: async (input: SurfaceDeleteInput) => {
