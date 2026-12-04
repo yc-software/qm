@@ -47,7 +47,8 @@ test("a new person sees their company's seeded activities, only apps they connec
     for (let i = 0; i < 100 && !rows()[0]?.includes("Gmail"); i++)
       await new Promise((resolve) => setTimeout(resolve, 10));
     assert.match(h.mainText(), /Hi Maya!\s*Welcome to QM/);
-    assert.ok(document.querySelector(".composer-input"));
+    assert.ok(document.querySelector("qm-onboarding-welcome .welcome-start > .welcome-composer .composer-input"));
+    assert.equal(document.querySelector(".chat-bottom-dock .composer-input"), null);
     assert.deepEqual(
       rows().map((row) => row.replace(/^\S+ /, "")),
       [
@@ -80,7 +81,7 @@ test("a new person sees their company's seeded activities, only apps they connec
     assert.ok(h.requests.includes("/api/turn"));
     assert.equal(document.querySelector("qm-onboarding-welcome"), null);
     assert.match(h.mainText(), /Find the pilot replies I still owe/);
-    assert.equal(document.querySelector<HTMLTextAreaElement>(".composer-input")!.value, "");
+    assert.equal(document.querySelector<HTMLTextAreaElement>(".chat-bottom-dock .composer-input")!.value, "");
   } finally {
     await h.close();
     restoreMotion();

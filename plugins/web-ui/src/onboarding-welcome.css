@@ -337,7 +337,7 @@ qm-onboarding-welcome.inline-setup + .streaming-text {
   font-weight: 600;
   text-align: left;
 }
-.welcome-seeded > :not(.welcome-hero, .welcome-section, .connection-preview-label) {
+.welcome-seeded > :not(.welcome-start, .welcome-section, .connection-preview-label) {
   max-width: 480px;
   margin-inline: auto;
 }
@@ -364,4 +364,32 @@ qm-onboarding-welcome.inline-setup + .streaming-text {
   .message-stack.empty-stack:has(.welcome-seeded) {
     width: min(720px, 100%);
   }
+}
+
+.welcome-start {
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100cqb - 52px);
+}
+.welcome-lead,
+.welcome-start::after {
+  flex: 1 0 0;
+}
+.welcome-start::after {
+  content: "";
+}
+.welcome-lead {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+.welcome-lead > .welcome-hero {
+  margin-bottom: clamp(20px, 3vh, 32px);
+}
+.welcome-lead > .welcome-section {
+  margin-bottom: 24px;
+}
+.custom-chat-shell.empty-chat .welcome-composer .composer-wrap {
+  width: auto;
+  margin: 0;
 }
