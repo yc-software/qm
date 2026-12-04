@@ -75,3 +75,17 @@ test("a linked row is focused, centered and highlighted afresh on every visit", 
   assert.equal(dom.window.document.activeElement, row);
   assert.equal(highlightMessage(host, 999), false);
 });
+
+test("the highlight lasts until its own flash ends", () => {
+  const dom = new JSDOM('<main><article class="message-row" data-entry-seqs="120"><p></p></article></main>');
+  const host = dom.window.document.querySelector("main")!;
+  const row = host.querySelector("article")!;
+  row.scrollIntoView = () => {};
+  const end = (target: Element, animationName: string) =>
+    target.dispatchEvent(Object.assign(new dom.window.Event("animationend", { bubbles: true }), { animationName }));
+  highlightMessage(host, 120);
+  end(row.querySelector("p")!, "tok-in");
+  assert.equal(row.classList.contains("linked-message"), true);
+  end(row, "linked-message-flash");
+  assert.equal(row.classList.contains("linked-message"), false);
+});

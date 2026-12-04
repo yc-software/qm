@@ -46,5 +46,11 @@ export function highlightMessage(host: HTMLElement, seq: number): boolean {
   row.focus({ preventScroll: true });
   row.scrollIntoView({ block: "center", behavior: "instant" });
   row.classList.add("linked-message");
+  const flashed = (event: AnimationEvent) => {
+    if (event.animationName !== "linked-message-flash") return;
+    row.classList.remove("linked-message");
+    row.removeEventListener("animationend", flashed);
+  };
+  row.addEventListener("animationend", flashed);
   return true;
 }

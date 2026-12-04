@@ -2019,6 +2019,9 @@ a.chat-row-open {
     background: color-mix(in srgb, var(--primary) 10%, transparent);
   }
 }
+.inbox-chat-log .message-row.linked-message::after {
+  inset-inline: 0;
+}
 @media (prefers-reduced-motion: reduce) {
   .message-row.linked-message::after {
     animation-timing-function: step-end;
