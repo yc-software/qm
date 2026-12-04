@@ -31,7 +31,7 @@ const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
 const { pinnedRows, refreshPins, pinsState } = await vite.ssrLoadModule("/src/app-pins.ts");
 const { renderApps } = await vite.ssrLoadModule("/src/apps-page.ts");
 const { render } = await vite.ssrLoadModule("lit");
-appState.me = { user: "ada", personalScope: "personal:ada", org: "o", permissions: ["pinned_apps"] };
+appState.me = { user: "ada", personalScope: "personal:ada", org: "o", permissions: [] };
 const nav = document.createElement("nav");
 document.body.append(nav);
 const draw = () => render(pinnedRows({ activeId: null, collapsed: false }), nav);

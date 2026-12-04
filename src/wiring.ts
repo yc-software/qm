@@ -313,7 +313,7 @@ import {
 import { refreshChatGPTTokens, refreshClaudeTokens } from "./model/subscription-oauth.ts";
 import { createUserModelCredentialStore } from "./model/user-model-credential-store.ts";
 import { type ModelGatewayTransportConfig, setProviderBaseUrls } from "./model/provider-endpoints.ts";
-import { setCustomProviders } from "./model/custom-providers.ts";
+import { KEYLESS_ENDPOINT, setCustomProviders } from "./model/custom-providers.ts";
 import { createPostgresSessionStore } from "./sessions/postgres-session-store.ts";
 import { bootTenant, inBootTenant, tenancyBooted } from "./tenants/boot.ts";
 import { createPostgresToolOutputStore } from "./sessions/tool-output.ts";
@@ -1427,7 +1427,7 @@ export function buildApp(
         await Promise.all(
           enabledCustom.map(async (p) => {
             try {
-              return [p.id, await customProviders.resolveKey(p.id)] as const;
+              return [p.id, (await customProviders.resolveKey(p.id)) ?? KEYLESS_ENDPOINT] as const;
             } catch (e) {
               console.error(`[model] custom provider ${p.id}: key unreadable: ${errMessage(e)}`);
               return [p.id, null] as const;
@@ -2434,6 +2434,9 @@ export function buildApp(
           ambientJudge: (s: string, pr: string, signal?: AbortSignal) => agent.judge!(s, pr, signal, "ambient_judge"),
         }
       : {}),
+    ...(agent.summarizeCronEdit
+      ? { summarizeCronEdit: (change: string, signal?: AbortSignal) => agent.summarizeCronEdit!(change, signal) }
+      : {}),
     ambientJudgments,
     ackEmojiPicks,
     judgeModelId,
@@ -2860,7 +2863,14 @@ export function buildApp(
     directory,
     currentScopeMembers,
     resolveRecipient,
+    advisoryLock,
+    admittedWork,
   });
+  const webhookRedriveSweeper = createSweeper(
+    () => advisoryLock.tryWithLock("webhook-redrive-sweep", () => webhookReceiver.redriveHandedOff()),
+    60_000,
+    { label: "webhook-redrive" },
+  );
   const deploymentKey = config.backgroundDeploymentId ?? config.buildSha;
   const instanceRegistry: InstanceRegistry =
     pgArtifactMap && deploymentKey && config.backgroundWorkEnabled
@@ -3059,6 +3069,7 @@ export function buildApp(
       orphanedSignalSweeper.start();
       sessionReturnSweeper.start();
       runResultSweeper.start();
+      webhookRedriveSweeper.start();
       approvalDeliverySweeper.start();
       webTranscriptSweeper.start();
       genericChatDelivery?.start();
@@ -3097,6 +3108,7 @@ export function buildApp(
       orphanedSignalSweeper.stop(),
       sessionReturnSweeper.stop(),
       runResultSweeper.stop(),
+      webhookRedriveSweeper.stop(),
       approvalDeliverySweeper.stop(),
       webTranscriptSweeper.stop(),
       genericChatDelivery?.stop(),

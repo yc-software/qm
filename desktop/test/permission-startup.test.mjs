@@ -57,6 +57,7 @@ test("pending permission setup takes activation and does not open a workspace af
   mock.module("electron", {
     namedExports: {
       app,
+      autoUpdater: new EventEmitter(),
       BrowserWindow: class {
         constructor() {
           created++;

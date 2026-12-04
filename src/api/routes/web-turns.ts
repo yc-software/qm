@@ -4,7 +4,7 @@ import { LIVE_EDIT_PUBLISH_DELAY_MS } from "../../deploy/live-edits.ts";
 
 const FAILURE_HEADER_LINES = 5;
 import { isSubagentThreadRef } from "../../sessions/session-syscalls.ts";
-import { personalScope, type TurnRequest } from "../../types.ts";
+import type { TurnRequest } from "../../types.ts";
 import type { Meeting } from "../../sessions/session-meetings.ts";
 import { refuseImpersonated, sendJson } from "../http.ts";
 import { inboxView } from "./inbox.ts";
@@ -198,10 +198,6 @@ function trimmed(raw: unknown, max: number): string | undefined {
   return typeof raw === "string" && raw.trim() ? raw.trim().slice(0, max) : undefined;
 }
 
-export async function fireAndForgetAllowed(ctx: ApiCtx, user: string): Promise<boolean> {
-  return !ctx.actor?.imp && (await ctx.deps.featureFlags.enabled("fire_and_forget", personalScope(user)));
-}
-
 async function webTurn(ctx: ApiCtx): Promise<void> {
   const user = ctx.actor?.p;
   if (!user) return sendJson(ctx.res, 401, { error: "unauthorized" });
@@ -232,7 +228,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     (!privateConversation ||
       ephemeral ||
       !freshWebThread(threadRef, user) ||
-      !(await fireAndForgetAllowed(ctx, user)) ||
+      ctx.actor?.imp ||
       (await ctx.deps.sessions.getByThread(threadRef).then((s) => s?.ephemeral || s?.sideChat)))
   )
     return sendJson(ctx.res, 403, { error: "forbidden", message: "fire and forget is not available for this chat" });

@@ -450,7 +450,7 @@ export interface App {
     tenant: Tenant,
     sessionId: string,
     principalId: string,
-  ): Promise<{ enabled: boolean; suggestion: string | null } | null>;
+  ): Promise<{ suggestion: string | null } | null>;
   detachSession(sessionId: string, principalId: string): Promise<{ detached: true } | null>;
   cancelSessionGoal(
     sessionId: string,
@@ -679,6 +679,7 @@ export interface App {
   cronAdminUrl(cron: Cron): string | undefined;
   channelName(channelId: string): Promise<string | undefined>;
   ambientJudge?(systemPrompt: string, prompt: string): Promise<string | undefined>;
+  summarizeCronEdit?(change: string, signal?: AbortSignal): Promise<string | undefined>;
   directoryMembers(): Promise<DirectoryMember[]>;
   directoryChannels(): Promise<DirectoryChannel[]>;
   directoryChannelsFor(principalId: string): Promise<DirectoryChannel[]>;
@@ -892,6 +893,7 @@ export interface AppDeps {
   surfaces: SurfaceRegistry;
   channelPolicy: ChannelPolicyStore;
   ambientJudge?: (systemPrompt: string, prompt: string, signal?: AbortSignal) => Promise<string | undefined>;
+  summarizeCronEdit?: (change: string, signal?: AbortSignal) => Promise<string | undefined>;
   ambientJudgments?: AmbientJudgmentStore;
   errors: ErrorLog;
   ackEmojiPicks?: AckEmojiPickStore;

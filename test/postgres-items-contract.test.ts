@@ -195,11 +195,22 @@ test(
             body: { output: {} },
           },
         ]);
-        const markerPath = /tool-output\/\S+(?=;)/.exec(cutToolOutput(full, 1, callId)!.text)![0];
+        const markerPath = /tool-output\/\S+/.exec(cutToolOutput(full, 1, callId)!.text)![0];
         assert.deepEqual(await outputs.read(session.id, parkedOutputKey(markerPath)!), { text: full });
         assert.deepEqual(await outputs.read(session.id, parkedOutputKey("tool-output/toolu_short")!), { text: full });
         assert.equal(await outputs.read(session.id, parkedOutputKey("tool-output/missing")!), null);
         assert.equal(await outputs.read("other-session", parkedOutputKey(markerPath)!), null);
+        const child = await store.getOrCreateByThread("agent:main:subagent:tool-output", "dm", scope);
+        const grandchild = await store.getOrCreateByThread("agent:main:subagent:tool-output-2", "dm", scope);
+        await store.setParentSession(child.id, session.id);
+        await store.setParentSession(grandchild.id, child.id);
+        assert.deepEqual(await outputs.read(grandchild.id, parkedOutputKey(markerPath)!), { text: full });
+        await store.append({ sessionId: child.id }, { kind: "ToolCall", tool: "execute", callId: "toolu_child" });
+        await store.append(
+          { sessionId: child.id },
+          { kind: "ToolResult", tool: "execute", callId: "toolu_child", text: "cut", blobSha: blob, body: {} },
+        );
+        assert.equal(await outputs.read(session.id, parkedOutputKey("tool-output/toolu_child")!), null);
         const row = (
           await raw.query(
             "SELECT size, storage_key, (extract(epoch FROM expires_at - created_at) / 86400)::int AS days FROM blobs",

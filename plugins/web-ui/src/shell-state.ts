@@ -70,7 +70,6 @@ export function can(key: string): boolean {
 export function canView(view: View): boolean {
   if (view === "loops") return can("loops");
   if (view === "inbox" || view === "calendar") return can("inbox");
-  if (view === "app") return can("pinned_apps");
   return true;
 }
 
