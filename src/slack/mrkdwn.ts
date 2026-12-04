@@ -109,22 +109,19 @@ function stashFencedBlocks(text: string, keep: (s: string) => string): string {
 }
 
 const stashCode = (md: string, keep: (s: string) => string): string =>
-  stashFencedBlocks(md.replace(/\r\n/g, "\n"), keep).replace(/`[^`\n]+`/g, keep);
+  stashFencedBlocks(md.replaceAll("\r\n", "\n"), keep).replace(/`[^`\n]+`/g, keep);
 
 const BEFORE_TYPED_AT = " \t\n([{\"'*_~>";
 const AFTER_TYPED_NAME = " \t\n,;:!?)]}\"'*_~";
 
-export function typedMentions(
-  text: string,
-  people: ReadonlyArray<{ name: string; id: string }>,
-): Array<{ name: string; id: string }> {
+export function typedMentions<T extends { name: string }>(text: string, people: readonly T[]): T[] {
   const prose = stashCode(text, () => " ").toLowerCase();
   const names = people.map((p) => p.name.toLowerCase());
   const ends = (i: number): boolean =>
     i >= prose.length ||
     AFTER_TYPED_NAME.includes(prose[i]!) ||
     (prose[i] === "." && (i + 1 >= prose.length || " \t\n".includes(prose[i + 1]!)));
-  const found = new Set<{ name: string; id: string }>();
+  const found = new Set<T>();
   for (let at = prose.indexOf("@"); at >= 0; at = prose.indexOf("@", at + 1)) {
     if (at > 0 && !BEFORE_TYPED_AT.includes(prose[at - 1]!)) continue;
     const named = names.flatMap((n, i) => (prose.startsWith(n, at + 1) && ends(at + 1 + n.length) ? [i] : []));

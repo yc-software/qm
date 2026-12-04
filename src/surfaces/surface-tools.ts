@@ -60,7 +60,6 @@ import { editableIn, SLACK, turnCapabilities } from "./registry.ts";
 import { sleep } from "../util/async.ts";
 import { foldPrincipalId } from "../directory/person.ts";
 import { mentionedUserIds, typedMentions } from "../slack/mrkdwn.ts";
-import { slackMentionId } from "../directory/directory-store.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import type { Item } from "../sessions/items.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "../core/orchestrator/types.ts";
@@ -247,7 +246,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       ? { rateLimitRecipient: { target: currentDestination.target, user: actor.id } }
       : {};
   let editRefConsumed = false;
-  type MentionRoster = { ids: Set<string>; people: Array<{ name: string; id: string }>; known: boolean };
+  type MentionRoster = { ids: Set<string>; people: Array<{ name: string; id?: string }>; known: boolean };
   let mentionRoster: MentionRoster | undefined;
   const rosterForMentions = async (): Promise<MentionRoster> => {
     mentionRoster ??= await (async () => {
@@ -262,8 +261,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
           const key = foldPrincipalId(m.principalId);
           if (key) ids.add(key);
           if (m.slackId) ids.add(m.slackId);
-          const id = slackMentionId(m);
-          if (id && m.displayName) people.push({ name: m.displayName, id });
+          if (m.displayName) people.push({ name: m.displayName, id: m.slackId });
         }
         return { ids, people, known: true };
       } catch {
@@ -279,7 +277,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
     if (!onSlack(destination) || !text.includes("@")) return undefined;
     const typed = typedMentions(text, (await rosterForMentions()).people);
     if (!typed.length) return undefined;
-    const ids = typed.map((p) => `<@${p.id}> for ${p.name}`).join(", ");
+    const ids = typed.map((p) => `${p.id ? `<@${p.id}>` : "the <@U…> id"} for ${p.name}`).join(", ");
     return {
       ok: false,
       message: `a typed @name does not reliably ping anyone on Slack — nothing was sent; write ${ids} to ping, or drop the @ to name them without a ping`,
