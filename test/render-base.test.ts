@@ -312,3 +312,14 @@ test("Render base keeps a golden another configured image still uses", async (t)
   assert.deepEqual(await source(chosen), { ref: REF_A, snapshotId: (await store.get(DIGEST_A))!.snapshot!.id });
   assert.equal((await store.get(DIGEST_A))?.retiredAtMs, undefined);
 });
+
+test("Render base scopes golden snapshots by sandboxGroupId", async (t) => {
+  const { fake, store } = setup(t);
+  const options = { client: fake.client, store, image: REF_A, pollMs: 5, prepareMs: 5, retryMs: 5, waitMs: 20 };
+  await prepare(createRenderBase(options));
+  const dedicated = createRenderBase({ ...options, sandboxGroupId: "sbg-dedicated" });
+  await assert.rejects(dedicated.ready(), /still being prepared/);
+  await prepare(dedicated);
+  assert.equal((await store.get(`sbg-dedicated:${DIGEST_A}`))?.sandboxGroupId, "sbg-dedicated");
+  assert.notEqual((await dedicated.ready()).snapshotId, (await store.get(DIGEST_A))!.snapshot!.id);
+});

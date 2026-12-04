@@ -96,6 +96,7 @@ export function renderServiceEnv(
     coreUrl: string;
     projectId?: string;
     environmentId?: string;
+    sandboxGroupId?: string;
     minioServiceId?: string;
     commit?: string;
     storage?: { endpoint: string; secretKey: string };
@@ -149,6 +150,7 @@ export function renderServiceEnv(
       ...(connections.projectId ? { RENDER_PROJECT_ID: connections.projectId } : {}),
       ...(connections.minioServiceId ? { RENDER_MINIO_SERVICE_ID: connections.minioServiceId } : {}),
       ...(connections.environmentId ? { RENDER_ENVIRONMENT_ID: connections.environmentId } : {}),
+      ...(connections.sandboxGroupId ? { RENDER_SANDBOX_GROUP_ID: connections.sandboxGroupId } : {}),
       RENDER_DEPLOY_REPO: render.source.repo,
       RENDER_DEPLOY_BRANCH: render.source.branch,
       ...(connections.commit ? { GIT_SHA: connections.commit } : {}),

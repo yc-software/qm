@@ -18,6 +18,7 @@ const TOOL_PROBE = `for c in ${RENDER_BASE_TOOLS.map(([, command]) => shq(comman
 export interface StoredRenderBase {
   ref: string;
   chosenImage?: string;
+  sandboxGroupId?: string;
   snapshot?: RenderSnapshot;
   tools?: string[];
   readyAtMs?: number;
@@ -43,6 +44,7 @@ export interface RenderBaseOptions {
   store: DurableMap<StoredRenderBase>;
   image: string;
   chosenImage?: string;
+  sandboxGroupId?: string;
   keepImages?: readonly string[];
   hold?: <T>(work: () => Promise<T>) => Promise<T | null>;
   pollMs?: number;
@@ -51,9 +53,6 @@ export interface RenderBaseOptions {
   retryMs?: number;
   onError?: (e: { category: string; code: string; message: string }) => void;
 }
-
-const isReady = (record: StoredRenderBase): boolean =>
-  record.readyAtMs !== undefined && record.snapshot?.status === "available";
 
 const goldenOf = (record: StoredRenderBase): RenderGolden => ({
   ref: record.ref,
@@ -64,7 +63,13 @@ const goldenOf = (record: StoredRenderBase): RenderGolden => ({
 export function createRenderBase(opts: RenderBaseOptions): RenderBase {
   const { client, store } = opts;
   const image = parseRenderSandboxImage(opts.image);
-  const kept = new Set([image.digest, ...(opts.keepImages ?? []).map((ref) => parseRenderSandboxImage(ref).digest)]);
+  const keyOf = (digest: string): string => (opts.sandboxGroupId ? `${opts.sandboxGroupId}:${digest}` : digest);
+  const key = keyOf(image.digest);
+  const kept = new Set([key, ...(opts.keepImages ?? []).map((ref) => keyOf(parseRenderSandboxImage(ref).digest))]);
+  const isReady = (record: StoredRenderBase): boolean =>
+    record.readyAtMs !== undefined &&
+    record.snapshot?.status === "available" &&
+    record.sandboxGroupId === opts.sandboxGroupId;
   const hold = opts.hold ?? (<T>(work: () => Promise<T>) => work());
   const pollMs = opts.pollMs ?? READY_POLL_MS;
   const waitMs = opts.waitMs ?? READY_WAIT_MS;
@@ -74,7 +79,7 @@ export function createRenderBase(opts: RenderBaseOptions): RenderBase {
   async function finish(snapshot: RenderSnapshot): Promise<Progress> {
     try {
       const available = await client.waitSnapshot(snapshot);
-      await store.update(image.digest, (value) => ({
+      await store.update(key, (value) => ({
         ...value,
         snapshot: available,
         readyAtMs: value.readyAtMs ?? Date.now(),
@@ -98,7 +103,7 @@ export function createRenderBase(opts: RenderBaseOptions): RenderBase {
       await store
         .mutateMany([
           {
-            id: image.digest,
+            id: key,
             apply: (value) => ({ ...value!, ...(value?.snapshot?.id === snapshot.id ? { snapshot: undefined } : {}) }),
           },
         ])
@@ -119,7 +124,7 @@ export function createRenderBase(opts: RenderBaseOptions): RenderBase {
       const found = new Set(probe.stdout.split("\n"));
       const tools = RENDER_BASE_TOOLS.filter(([, command]) => found.has(command)).map(([label]) => label);
       const staged = await client.createSnapshot(builder.id, image.name, "runtime");
-      await store.merge(image.digest, { snapshot: staged, tools });
+      await store.merge(key, { snapshot: staged, tools });
       progress = await finish(staged);
       return progress;
     } finally {
@@ -130,14 +135,15 @@ export function createRenderBase(opts: RenderBaseOptions): RenderBase {
 
   async function step(): Promise<Progress> {
     const record =
-      (await store.get(image.digest)) ??
-      (await store.putIfAbsent(image.digest, {
+      (await store.get(key)) ??
+      (await store.putIfAbsent(key, {
         ref: image.ref,
         ...(opts.chosenImage ? { chosenImage: opts.chosenImage } : {}),
+        ...(opts.sandboxGroupId ? { sandboxGroupId: opts.sandboxGroupId } : {}),
       }));
     if (isReady(record)) return "ready";
     try {
-      if (record.error) await store.merge(image.digest, { error: undefined });
+      if (record.error) await store.merge(key, { error: undefined });
       if (record.snapshot) return await finish(record.snapshot);
       const imported = await client.importImage(image.source, image.name);
       if (imported.status === "failed")
@@ -149,21 +155,20 @@ export function createRenderBase(opts: RenderBaseOptions): RenderBase {
     } catch (error) {
       const message = errMessage(error);
       opts.onError?.({ category: "sandbox_image", code: "base_image_failed", message });
-      await store
-        .merge(image.digest, { error: message })
-        .catch(swallowAs("render-base: record the build error", undefined));
+      await store.merge(key, { error: message }).catch(swallowAs("render-base: record the build error", undefined));
       return "failed";
     }
   }
 
   async function retireSuperseded(): Promise<void> {
     const entries = await store.entries();
-    const readyAtMs = entries.find(([digest]) => digest === image.digest)?.[1].readyAtMs;
+    const readyAtMs = entries.find(([entryKey]) => entryKey === key)?.[1].readyAtMs;
     if (readyAtMs === undefined) return;
-    for (const [digest, record] of entries) {
+    for (const [entryKey, record] of entries) {
       if (
-        kept.has(digest) ||
+        kept.has(entryKey) ||
         record.chosenImage !== opts.chosenImage ||
+        record.sandboxGroupId !== opts.sandboxGroupId ||
         record.retiredAtMs ||
         record.readyAtMs === undefined ||
         record.readyAtMs >= readyAtMs
@@ -172,11 +177,11 @@ export function createRenderBase(opts: RenderBaseOptions): RenderBase {
       try {
         if (record.snapshot) {
           await client.deleteSnapshot(record.snapshot);
-          await store.merge(digest, { snapshot: undefined });
+          await store.merge(entryKey, { snapshot: undefined });
         }
         const retired = parseRenderSandboxImage(record.ref);
         await client.deleteImage(retired.name, retired.digest);
-        await store.merge(digest, { retiredAtMs: Date.now() });
+        await store.merge(entryKey, { retiredAtMs: Date.now() });
       } catch (error) {
         if (error instanceof SandboxImageInUseError) continue;
         swallow(`render-base: retire superseded golden ${record.ref}`, error);
@@ -202,7 +207,7 @@ export function createRenderBase(opts: RenderBaseOptions): RenderBase {
     async ready(onStatus) {
       const deadline = Date.now() + waitMs;
       for (let announced = false; ; announced = true) {
-        const own = await store.get(image.digest);
+        const own = await store.get(key);
         if (own && isReady(own)) return goldenOf(own);
         const other = (await store.entries())
           .map(([, record]) => record)
