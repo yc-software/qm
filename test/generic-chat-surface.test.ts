@@ -1394,7 +1394,7 @@ test("a person's reaction to the agent's message starts one turn, while the agen
 
 test("a browser reply is saved at the host and its event continues the original direct session once", async () => {
   const { built, genericChat, deliver } = await genericChatApp();
-  const server = createApiServer(built.app, { ...built, ...browserSessionDeps });
+  const server = createApiServer(built.app, { ...built, ...browserSessionDeps, signingSecret: SECRET });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/generic-chat/reply`;
   const direct = (body: string, messageId: string) => {
