@@ -705,8 +705,7 @@ export function createAgent(opts?: AgentOptions): Agent {
                       author: prepared?.author,
                       speakerId: prepared?.speakerId,
                       authorName: prepared?.authorName,
-                      surface: prepared?.surface,
-                      clientSurface: prepared?.clientSurface,
+                      source: prepared?.source,
                       withheld: prepared?.withheld,
                       acknowledge,
                     };

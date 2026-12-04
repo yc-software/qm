@@ -13,6 +13,9 @@ import { testConfig } from "./support/test-config.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { recordSteerIntake } from "../src/agent/turn-support.ts";
+import { isUserItem } from "../src/sessions/items.ts";
+import type { ClientSurface } from "../plugins/chassis/src/client-surface.ts";
 
 const SECRET = "core-signing-secret".repeat(3);
 const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "turn-client-surface-")) }));
@@ -107,60 +110,63 @@ test("an unknown client surface is refused", async () => {
   assert.equal((await postTurn({ clientSurface: "watch" }, "web:alice:client-surface-bad")).status, 400);
 });
 
-test("conversations keep their initial client surface while each turn records its own source", async () => {
-  const { app, sessions, runtime } = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "client-origin-")) }));
+test("a conversation keeps the first client that sent to it, each message keeps its own, and legacy ones stay unknown", async () => {
+  const say = (text: string, clientSurface: ClientSurface | undefined, threadRef: string, surface = "web") => ({
+    surface,
+    ...(clientSurface ? { clientSurface } : {}),
+    actor: { externalId: "U1" },
+    conversation: { kind: "dm" as const, threadRef },
+    text,
+    origin: { kind: "human" as const },
+  });
+  const environments: string[] = [];
+  const mock = createMockAgent();
+  const { app, sessions, runtime } = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "client-origin-")) }), {
+    agent: {
+      ...mock,
+      async runTurn(turn) {
+        environments.push(turn.environment ?? "");
+        const result = await mock.runTurn(turn);
+        if (turn.input === "steer from embedded")
+          await recordSteerIntake(
+            turn,
+            await turn.prepareSteer!("steer", say("steer", "embedded", turn.session.threadRef)),
+          );
+        return result;
+      },
+    },
+  });
   try {
-    const threadRef = "web:U1:embedded-origin";
-    await app.turn({
-      surface: "web",
-      clientSurface: "embedded",
-      actor: { externalId: "U1" },
-      conversation: { kind: "dm", threadRef },
-      text: "started in embedded chat",
-      origin: { kind: "human" },
-    });
-    await app.turn({
-      surface: "web",
-      clientSurface: "browser",
-      actor: { externalId: "U1" },
-      conversation: { kind: "dm", threadRef },
-      text: "continued in web",
-      origin: { kind: "human" },
-    });
-    await app.turn({
-      surface: "slack",
-      actor: { externalId: "U1" },
-      conversation: { kind: "dm", threadRef },
-      text: "continued in slack",
-      origin: { kind: "human" },
-    });
+    const threadRef = "web:U1:client-origin";
+    await app.turn(say("steer from embedded", "browser", threadRef));
+    await app.turn(say("embedded again", "embedded", threadRef));
+    await app.turn(say("from slack", undefined, threadRef, "slack"));
+    assert.match(environments[1]!, /embedded/i, "the model hears about the switch even after an embedded steer");
     const session = (await sessions.getByThread(threadRef))!;
-    assert.equal(session.surface, "web");
-    assert.equal(session.clientSurface, "embedded");
-    const summaries = await sessions.scopeSessionSummaries(session.scopeId, false, { limit: 10 });
-    const summary = summaries.find((s) => s.id === session.id)!;
-    assert.equal(summary.surface, "web");
-    assert.equal(summary.clientSurface, "embedded");
-    const userItems = (await sessions.getItems(session.id)).filter((i) => i.kind === "UserMessage");
-    assert.deepEqual(
-      userItems.map((i) => [i.body.surface, (i.body.clientSurface as { client?: string } | undefined)?.client]),
-      [
-        ["web", "embedded"],
-        ["web", "browser"],
-        ["slack", undefined],
-      ],
-    );
-    const legacyRef = "web:U1:legacy-no-origin";
-    await sessions.getOrCreateByThread(legacyRef, "dm", session.scopeId, undefined, "web");
-    await app.turn({
-      surface: "web",
-      clientSurface: "embedded",
-      actor: { externalId: "U1" },
-      conversation: { kind: "dm", threadRef: legacyRef },
-      text: "continued legacy chat",
-      origin: { kind: "human" },
-    });
-    assert.equal((await sessions.getByThread(legacyRef))?.clientSurface, undefined);
+    assert.equal(session.clientSurface, "browser");
+    const summary = (await sessions.scopeSessionSummaries(session.scopeId, false, { limit: 10 })).find(
+      (s) => s.id === session.id,
+    )!;
+    assert.deepEqual([summary.surface, summary.clientSurface], ["web", "browser"]);
+    const sources = (await sessions.getItems(session.id)).filter(isUserItem).map((item) => item.body.source);
+    assert.deepEqual(sources, [
+      { surface: "web", client: "browser" },
+      { surface: "web", client: "embedded" },
+      { surface: "web", client: "embedded" },
+      { surface: "slack" },
+    ]);
+
+    const spawned = (await app.spawnSession("U1", { scopeId: session.scopeId }))!.session;
+    const forked = (await app.forkSession(session.id, "U1"))!.session;
+    await sessions.getOrCreateByThread("web:U1:legacy", "dm", session.scopeId, undefined, "web");
+    for (const ref of [spawned.threadRef, forked.threadRef, "web:U1:legacy"]) {
+      assert.equal((await sessions.getByThread(ref))?.clientSurface, undefined);
+      await app.turn(say("first real message", "embedded", ref));
+      await app.turn(say("later message", "ios", ref));
+    }
+    assert.equal((await sessions.getByThread(spawned.threadRef))?.clientSurface, "embedded");
+    assert.equal((await sessions.getByThread(forked.threadRef))?.clientSurface, "embedded");
+    assert.equal((await sessions.getByThread("web:U1:legacy"))?.clientSurface, undefined);
   } finally {
     await runtime.stop();
   }

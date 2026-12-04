@@ -403,6 +403,7 @@ export class DuplicateCallError extends Error {
 
 interface SessionFacts {
   clientSurface?: ClientSurface;
+  awaitingClient?: true;
   surfaceBinding?: Session["surfaceBinding"];
   context?: SpawnMeta;
   ephemeral?: true;

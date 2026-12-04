@@ -10,8 +10,28 @@ const CLIENT_SURFACE_LABELS: Record<ClientSurface, string> = {
   embedded: "Embedded chat",
 };
 
+export interface ClientSurfaceSnapshot {
+  client: ClientSurface;
+  sessionId: string;
+  desktopClientId?: string;
+  desktopName?: string;
+}
+
+export interface MessageSource {
+  surface?: string;
+  client?: ClientSurface;
+}
+
 export function isClientSurface(value: unknown): value is ClientSurface {
   return typeof value === "string" && (CLIENT_SURFACES as readonly string[]).includes(value);
+}
+
+export function messageSource(surface?: string | null, client?: unknown): MessageSource | undefined {
+  const source: MessageSource = {
+    ...(surface ? { surface } : {}),
+    ...(isClientSurface(client) ? { client } : {}),
+  };
+  return source.surface || source.client ? source : undefined;
 }
 
 export function conversationSourceLabel(surface?: string | null, clientSurface?: string | null): string | null {

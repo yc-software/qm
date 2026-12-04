@@ -1,3 +1,4 @@
+import { messageSource } from "../../../plugins/chassis/src/client-surface.ts";
 import type { ApprovedToolCall, SteeredApproval } from "../../agent/agent.ts";
 import { samePerson } from "../../directory/person.ts";
 import type { DurableMap } from "../../persistence/durable-map.ts";
@@ -382,7 +383,7 @@ export function createApprovalDecisions(turn: ApprovalDecisionTurn) {
     decided: { approved: boolean; scope?: "once" | "session" | "always" },
     author: string,
     call?: ApprovedToolCall,
-    source: Pick<OrchestratorInput, "surface" | "clientSurface"> = turn.input,
+    source = messageSource(turn.input.surface, turn.input.clientSurface),
   ): Promise<boolean> => {
     const claimed = await pending.take(requestId);
     if (!claimed) return false;
@@ -398,8 +399,7 @@ export function createApprovalDecisions(turn: ApprovalDecisionTurn) {
           ...(record.summary && record.call ? { summary: record.summary } : {}),
           ...(decided.scope ? { scope: decided.scope } : {}),
           ...(call && record.approvalKey ? { call, approvalKey: record.approvalKey } : {}),
-          ...(source.surface ? { surface: source.surface } : {}),
-          ...(source.clientSurface ? { clientSurface: { client: source.clientSurface, sessionId: session.id } } : {}),
+          ...(source ? { source } : {}),
         },
       }),
     ).catch(async (error: unknown) => {
@@ -504,6 +504,9 @@ async function declinePendingOnReply(turn: ApprovalDecisionTurn, decisions: Appr
   }
 }
 
+const decidedFrom = (approval: NonNullable<OrchestratorInput["approval"]>) =>
+  messageSource(approval.source?.surface, approval.source?.client);
+
 async function decideApproval(
   turn: ApprovalDecisionTurn,
   decisions: ApprovalDecisions,
@@ -546,7 +549,16 @@ async function decideApproval(
     const messagePrefix = "security-screen-release:session_message_";
     if (p.approvalKey?.startsWith(messagePrefix))
       await deps.sessionSyscalls?.rejectMessage?.(session.id, p.approvalKey.slice(messagePrefix.length));
-    if (!(await recordApprovalDecision(approval.requestId, p, { approved: false }, actor.id)))
+    if (
+      !(await recordApprovalDecision(
+        approval.requestId,
+        p,
+        { approved: false },
+        actor.id,
+        undefined,
+        decidedFrom(approval),
+      ))
+    )
       return alreadyDecided(approval.requestId);
     if (p.kind !== "input" && !p.screenedOutput)
       await withManagedRosterVersion(() =>
@@ -641,7 +653,16 @@ async function approveDecision(
       );
   }
   const call = quarantineRelease ? undefined : approvedToolCall(approval.requestId, p);
-  if (!(await recordApprovalDecision(approval.requestId, p, { approved: true, scope }, actor.id, call)))
+  if (
+    !(await recordApprovalDecision(
+      approval.requestId,
+      p,
+      { approved: true, scope },
+      actor.id,
+      call,
+      decidedFrom(approval),
+    ))
+  )
     return alreadyDecided(approval.requestId);
   const useKey = p.approvalKey ?? p.command;
   if (p.screenedOutput && quarantineRelease) {
