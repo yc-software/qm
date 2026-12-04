@@ -1,6 +1,7 @@
 import type { Delivery, DeliveryProvenance, Destination, IncomingAttachment, OutgoingAttachment } from "../types.ts";
 import { scopeId as makeScopeId } from "../types.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
+import type { Tenant } from "../tenants/context.ts";
 import type { ChannelResolution, GroupResolution, RecipientResolution } from "../directory/directory-store.ts";
 import { isVisible } from "../directory/visibility.ts";
 import { swallow } from "../util/errors.ts";
@@ -328,6 +329,18 @@ export function withEdit(destination: Destination, messageTs: string | undefined
 
 export function withWebTranscriptText(destination: Destination): Destination {
   return destination.type === "web" ? { ...destination, webTranscript: { kind: "reply" } } : destination;
+}
+
+export async function throughItsPoster(
+  deliveries: Pick<DeliveryStore, "posted">,
+  tenant: Tenant,
+  made: Destination,
+): Promise<Destination> {
+  const ts = (made.edit ?? made.delete)?.messageTs;
+  const posted = ts ? await deliveries.posted(tenant, made.target, ts) : null;
+  if (!posted) return made;
+  const { account: _made, ...destination } = made;
+  return posted.destination.account ? { ...destination, account: posted.destination.account } : destination;
 }
 
 export async function reachEnqueue(input: ReachEnqueueInput): Promise<Delivery> {

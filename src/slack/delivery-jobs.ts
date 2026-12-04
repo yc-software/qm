@@ -4,13 +4,12 @@ import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import { inTenant } from "../tenants/claim.ts";
 import { type Tenant, withoutTenant } from "../tenants/context.ts";
-import type { Delivery } from "../types.ts";
+import { SLACK_DELIVERY_TYPES, type Delivery } from "../types.ts";
 import { errorAlreadyReported, reportFailure, reportFailureAs, swallowAs } from "../util/errors.ts";
 import { slackRetryAfterMs } from "./delivery.ts";
 
 export const SLACK_DELIVERY_CLAIM_MS = 15_000;
 const SLACK_DELIVERY_WORKERS = 10;
-const SLACK_DELIVERY_TYPES = ["slack", "group", "principal"];
 const QUEUE = "slack-delivery";
 const SWEEP = "slack-delivery-sweep";
 

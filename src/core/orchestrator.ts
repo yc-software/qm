@@ -1,4 +1,4 @@
-import { personaPrompt, routedPersonaTurn } from "../personas/persona-service.ts";
+import { personaPrompt, routedPersonaTurn, threadPersona } from "../personas/persona-service.ts";
 import { personLabel } from "../identity/person-names.ts";
 import {
   isAgentReply,
@@ -727,10 +727,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         grantReads.set(personaScope, read);
         return read;
       };
+      const thread = threadPersona(storedSession, input.surface === "slack" ? input.surfaceOrigin : undefined);
       const personaRead =
         external || !deps.personas
           ? Promise.resolve(null)
-          : deps.personas.forTurn(input.personaId ?? storedSession?.personaId, actor.id, scopeId);
+          : deps.personas.forTurn(input.personaId ?? thread.kept, actor.id, scopeId);
       const [rosterMembers, rosterItem, keychainView, boundPersona, boundGrants] = await Promise.all([
         hasRoster
           ? conversationRoster(actor, conversation, () => directoryIndexFor(tenant, deps.directory)).catch(
@@ -960,7 +961,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           : await routedPersonaTurn(
               deps.personas,
               routed,
-              input.personaId ?? storedSession?.personaId,
+              input.personaId ?? thread.kept,
               boundPersona,
               actor.id,
               scopeId,
@@ -1196,14 +1197,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       );
       const adoptPersona =
         persona &&
-        (persona.routedBy ||
-          (input.surface === "slack" && input.personaId === persona.persona.id && !threadSession.personaId));
+        (persona.routedBy || (input.surface === "slack" && input.personaId === persona.persona.id && thread.adopts));
       const session =
         persona && deps.personas
-          ? await (adoptPersona ? deps.personas.adopt : deps.personas.startOnDefaultModel)(
-              threadSession,
-              persona.persona.id,
-            )
+          ? await (adoptPersona
+              ? deps.personas.adopt(threadSession, persona.persona.id)
+              : deps.personas.startOnDefaultModel(threadSession, persona.persona.id))
           : threadSession;
       screenSession.id = session.id;
       const origin = await originOf(session);
@@ -3024,7 +3023,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           err,
         );
         const failureText = budget
-          ? await handleModelBudgetCap(deps, tenant, conversation, actor, external)
+          ? await handleModelBudgetCap(deps, tenant, conversation, actor, external, wornPersona)
           : turnFailureMessage(err);
         if ((isNonRetryable(err) || input.finalAttempt) && !input.cancel?.aborted) {
           if (failureUserItem) {

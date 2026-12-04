@@ -79,6 +79,12 @@ export interface IngestEvent extends SurfaceKey {
   source?: SurfaceSource;
 }
 
+interface RoomHold {
+  container: string;
+  source: SurfaceSource;
+  left?: string;
+}
+
 export interface ContainerSummary extends ContainerState {
   members: string[];
   messageCount: number;
@@ -125,7 +131,7 @@ export interface RecalledRoomMessage {
 export type LiveFallback = (container: string, opts: ReadMessagesOpts) => Promise<CachedMessage[] | null>;
 
 export interface SurfaceCache {
-  ingest(events: IngestEvent[]): Promise<{ upserted: number }>;
+  ingest(events: IngestEvent[], opts?: { rooms?: readonly RoomHold[] }): Promise<{ upserted: number }>;
   markHandled(container: string, ts: string, key?: SurfaceKey): Promise<void>;
   claimForAmbient(container: string, timestamps: string[], key?: SurfaceKey): Promise<string[]>;
   readMessages(container: string, opts?: ReadMessagesOpts): Promise<CachedMessage[]>;

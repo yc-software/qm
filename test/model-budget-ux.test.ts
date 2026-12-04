@@ -12,6 +12,7 @@ const URL = "https://qm.example.com";
 const admin1: Principal = { id: "admin1@example.com", type: "internal" };
 const member: Principal = { id: "member@example.com", type: "internal" };
 const guest: Principal = { id: "guest@other.com", type: "guest" };
+const ADA = { id: "p1", name: "Ada" };
 const grants: AdminGrant[] = [
   { principalId: "admin1@example.com", role: "org_admin", scopeId: scopeId("org", "acme") },
   { principalId: "owner1@example.com", role: "owner", scopeId: scopeId("org", "acme") },
@@ -27,25 +28,32 @@ test("cap hit in DM tailors copy for admin vs member, notifies admins once per d
     const deliveries = createDeliveryStore();
     const deps = { admin: fakeAdmin, deliveries, publicWebUrl: URL, userModelCredentials: userCreds };
 
-    const adminMsg = await handleModelBudgetCap(deps, tenant, { kind: "dm" }, admin1, false);
+    const adminMsg = await handleModelBudgetCap(deps, tenant, { kind: "dm" }, admin1, false, {
+      ...ADA,
+      app: "persona:p1",
+    });
     assert.match(adminMsg, /https:\/\/qm\.example\.com\/settings\/onboarding/);
     const afterAdmin = await deliveries.claimPending("principal", 60_000);
     assert.deepEqual(
-      afterAdmin.map((d) => d.destination.target),
-      ["owner1@example.com", "dev1@example.com"],
+      afterAdmin.map((d) => [d.destination.target, d.destination.persona, d.destination.account]),
+      [
+        ["owner1@example.com", undefined, { id: "persona:p1" }],
+        ["dev1@example.com", undefined, { id: "persona:p1" }],
+      ],
+      "a persona with its own app sends the notice through that app, under the app's own name",
     );
 
-    const memberMsg = await handleModelBudgetCap(deps, tenant, { kind: "dm" }, member, false);
+    const memberMsg = await handleModelBudgetCap(deps, tenant, { kind: "dm" }, member, false, ADA);
     assert.match(memberMsg, /https:\/\/qm\.example\.com\/settings\b/);
     assert.match(memberMsg, /Claude or ChatGPT/);
     const afterMember = await deliveries.claimPending("principal", 60_000);
     assert.deepEqual(
-      afterMember.map((d) => d.destination.target),
-      ["admin1@example.com"],
-      "owner1 already notified today; admin1 now gets the DM",
+      afterMember.map((d) => [d.destination.target, d.destination.persona, d.destination.account]),
+      [["admin1@example.com", undefined, undefined]],
+      "owner1 already notified today; admin1 now gets the DM, from the shared bot as itself for a persona with no app",
     );
 
-    const extMsg = await handleModelBudgetCap(deps, tenant, { kind: "channel" }, guest, true);
+    const extMsg = await handleModelBudgetCap(deps, tenant, { kind: "channel" }, guest, true, undefined);
     assert.equal(extMsg, MODEL_BUDGET_TEXT);
     assert.doesNotMatch(extMsg, /qm\.example\.com/);
   }));

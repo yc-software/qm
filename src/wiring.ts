@@ -11,7 +11,7 @@ import { createDecisionBackend } from "./decisions/providers.ts";
 import { createPostgresDecisionStore, type DecisionStore } from "./decisions/store.ts";
 import type { SlackSessionStatusState } from "./slack/session-status.ts";
 import { availableRuntimeError, requestedRuntimeError, type RuntimeDeps } from "./api/runtime-config.ts";
-import { slackApprovalCardRoute } from "./slack/approval-cards.ts";
+import { slackApprovalCard, slackApprovalCardRoute } from "./slack/approval-cards.ts";
 import { createApprovalStore } from "./surfaces/approval-store.ts";
 import { createApprovalContinuation } from "./triggers/approval-continuation.ts";
 import { createRenderDeployProvider, type StoredRenderDeploy } from "./deploy/render-deploy-provider.ts";
@@ -1888,6 +1888,7 @@ export function buildApp(
           routeModel: (system, prompt) => agent.oneShot!(system, prompt, "persona_route"),
         }
       : {}),
+    hasApp: (personaId) => slackInstallation.hasPersonaApp(personaId),
   });
   const personaHandover = createPersonaHandover({
     store: personaStore,
@@ -2046,9 +2047,9 @@ export function buildApp(
       const generic = genericChatApprovalCardRoute(request);
       if (generic) return generic;
       if (request.origin?.kind === "automation" && request.origin.destination?.type === "web") return undefined;
-      const home = (await sessions.get(sessionId))?.surface;
-      if (home === "web" || home === "swarm") return undefined;
-      return slackApprovalCardRoute(request);
+      const session = await sessions.get(sessionId);
+      if (session?.surface === "web" || session?.surface === "swarm") return undefined;
+      return slackApprovalCard({ personas, errors }, request, session);
     },
   );
   let securityScreener = overrides.securityScreener;

@@ -27,6 +27,7 @@ export async function continueInPrivate(
         teamId: string;
         policy?: ExternalSlackAccess;
         inFlightRuns?: { add(id: string): void; delete(id: string): void };
+        personaId?: string;
       }
     | undefined,
   webUiPublicUrl?: string,
@@ -51,7 +52,12 @@ export async function continueInPrivate(
   const key = `private-continuation:${runId}`;
   await postWithVerify(
     client,
-    { ...slackReplyArgs(channel, PRIVATE_CONTINUATION_ACK, threadTs, { threadOnly: true }) },
+    {
+      ...slackReplyArgs(channel, PRIVATE_CONTINUATION_ACK, threadTs, {
+        threadOnly: true,
+        appPersonaId: current.personaId,
+      }),
+    },
     `${key}:ack`,
     { verifyFirst: true, verifyOldest: sourceTs },
   );
@@ -105,6 +111,7 @@ export async function continueInPrivate(
           slackPersonaReplyArgs(dm, text, undefined, {
             unfurlLinks: false,
             persona: outcome.persona,
+            appPersonaId: current.personaId,
             webUiPublicUrl,
           }),
           `run:${dmRunId}`,
@@ -118,6 +125,7 @@ export async function continueInPrivate(
             dm,
             `I couldn't finish the private continuation: ${userFacingFailureClause(outcome)}`,
             undefined,
+            { appPersonaId: current.personaId },
           ),
         },
         `run:${dmRunId}`,

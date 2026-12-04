@@ -1,6 +1,8 @@
 import { clip, inlineCode } from "./util.ts";
 import { escapeSlackText, slackSectionBlocks } from "./mrkdwn.ts";
-import { isSystemActor, type Destination, type TurnRequest } from "../types.ts";
+import { isSystemActor, wornOn, type Destination, type Session, type TurnRequest } from "../types.ts";
+import { personaWornBy } from "../personas/persona-service.ts";
+import { accountOf } from "../surfaces/contract.ts";
 import { principalDestination } from "../reach/reach.ts";
 import { parseDeliveryTarget } from "./delivery.ts";
 import { turnSurface } from "../surfaces/turn-flow.ts";
@@ -57,8 +59,20 @@ export function slackApprovalCardRoute(request: TurnRequest): Destination | unde
     ...principalDestination(actorId, actorId),
     target: recipient,
     ...(threadTs ? { threadTs } : {}),
-    ...(origin ? { account: { id: origin.author.account, workspace: origin.workspace } } : {}),
+    ...(origin ? { account: accountOf(origin) } : {}),
   };
+}
+
+export async function slackApprovalCard(
+  deps: Parameters<typeof personaWornBy>[0],
+  request: TurnRequest,
+  session: Pick<Session, "id" | "scopeId"> | null,
+): Promise<Destination | undefined> {
+  const card = slackApprovalCardRoute(request);
+  if (!card || !session) return card;
+  const what = `an approval card for session ${session.id}`;
+  const persona = await personaWornBy(deps, request.personaId, request.actor.externalId, session.scopeId, what);
+  return persona ? wornOn(card, persona) : card;
 }
 
 export interface ApprovalCardDestination {

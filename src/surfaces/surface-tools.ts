@@ -10,9 +10,11 @@ import type {
   ScopeId,
   Session,
 } from "../types.ts";
+import { slackAppOf, wornOn } from "../types.ts";
 import {
   openGroupViaSurface,
   reachEnqueue,
+  throughItsPoster,
   resolveReachTarget,
   withReact,
   withEdit,
@@ -308,8 +310,11 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       { mayOpenGroup: opts?.mayOpenGroup === true },
     );
     if (!r.ok) return { ok: false, message: r.message };
-    const persona = currentDestination.persona;
-    return { ok: true, destination: persona ? { ...r.destination, persona } : r.destination };
+    const { persona } = currentDestination;
+    return {
+      ok: true,
+      destination: persona ? wornOn(r.destination, persona, slackAppOf(currentDestination)) : r.destination,
+    };
   };
   const enqueue = async (
     destination: Destination,
@@ -321,7 +326,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       const idempotencyKey = postKeys.key(destination, seq);
       const delivery = await reachEnqueue({
         deliveries: deps.deliveries,
-        destination,
+        destination: await throughItsPoster(deps.deliveries, tenant, destination),
         text: postText,
         ...(attachments?.length ? { attachments } : {}),
         idempotencyKey,

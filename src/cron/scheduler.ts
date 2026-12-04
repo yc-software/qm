@@ -1,7 +1,7 @@
 import { cronTriggerAuthority } from "./authority.ts";
 import { WorkAdmissionClosed, type AdmittedWork } from "../util/admitted-work.ts";
 import { randomUUID } from "node:crypto";
-import { type ScopeId, type TurnRequest, type TurnResult } from "../types.ts";
+import { wornOn, type ScopeId, type TurnRequest, type TurnResult } from "../types.ts";
 import type { Cron, CronFireLogEntry, CronFireNote, CronOrigin, CronScript } from "../triggers/types.ts";
 import type { RuntimeChoice } from "../agent/agent.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
@@ -314,10 +314,8 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     try {
       const runtimeProblem = cron.runtime ? await deps.runtimeError?.(cron.ownerScopeId, cron.runtime) : null;
       const { personaId, project, persona } = (await deps.cronOrigin?.(cron)) ?? {};
-      const destination =
-        cron.destination && (project || persona)
-          ? { ...cron.destination, ...(project ? { project } : {}), ...(persona ? { persona } : {}) }
-          : cron.destination;
+      const withProject = cron.destination && project ? { ...cron.destination, project } : cron.destination;
+      const destination = withProject && persona ? wornOn(withProject, persona) : withProject;
       const refusedDelivery =
         previous && cron.destination
           ? (await deps.deliveries.listBySourceSession(previous.sessionId ?? "", previous.threadRef))

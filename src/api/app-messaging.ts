@@ -2,7 +2,7 @@ import { loopAdministration } from "./loop-administration.ts";
 import { cronAdministration } from "./cron-administration.ts";
 import type { ScopeId } from "../types.ts";
 import { orgId as orgIdOf } from "../config.ts";
-import { parseScopeId, scopeId } from "../types.ts";
+import { parseScopeId, scopeId, slackAppOf, wornOn } from "../types.ts";
 import { personIds, personKey, personKeys, samePersonInDirectory, samePersonMatcher } from "../directory/person.ts";
 import type { Destination } from "../types.ts";
 import type { DirectoryMember } from "../directory/directory-store.ts";
@@ -15,6 +15,7 @@ import { randomUUID } from "node:crypto";
 import { surfaceFiredSession } from "../sessions/session-syscalls.ts";
 import {
   reachEnqueue,
+  throughItsPoster,
   withSlackUnfurlOption,
   withReact,
   withDelete,
@@ -95,6 +96,7 @@ export function createMessagingMethods(
   | "enqueueDelivery"
   | "enqueueDeliveries"
   | "ingestSurfaceEvents"
+  | "holdSurfaceRoom"
   | "surfaceMirrored"
   | "chatSurfaces"
   | "searchSurface"
@@ -339,7 +341,8 @@ export function createMessagingMethods(
     },
     async ingestSurfaceEvents(events, surface = "slack", self) {
       if (!deps.surfaceCache || !events.length) return { upserted: 0 };
-      if (self && (self.name || self.mentionId)) ambientSelf.set(`${orgIdOf()}:${surface}`, self);
+      if (self && (self.name || self.mentionId))
+        ambientSelf.set(`${orgIdOf()}:${surface}:${events[0]?.source?.account ?? ""}`, self);
       const out = await deps.surfaceCache.ingest(events);
       if (surface === "slack" && hasRevisionEvents(events)) {
         void recordMessageRevisions(deps.sessions, deps.runs, events).catch(
@@ -350,6 +353,9 @@ export function createMessagingMethods(
         void judgeAmbientContainer(surface, container).catch(reportFailureAs("ambient: judge", undefined));
       }
       return out;
+    },
+    async holdSurfaceRoom(container, source, left) {
+      await deps.surfaceCache?.ingest([], { rooms: [{ container, source, ...(left ? { left } : {}) }] });
     },
     async searchSurface(queryText, opts) {
       if (!deps.surfaceCache) return [];
@@ -635,13 +641,17 @@ export function createMessagingMethods(
         await surfaceFiredSession(deps.sessions, input.sessionId, extra.recipient.principalId);
       const sender = await deps.directory.get(input.senderId).catch(() => null);
       const { persona, project } = input.currentDestination ?? {};
-      if (!input.react && !input.delete)
-        baseDestination = { ...baseDestination, ...(persona ? { persona } : {}), ...(project ? { project } : {}) };
+      if (persona) baseDestination = wornOn(baseDestination, persona, slackAppOf(input.currentDestination!));
+      if (project && !input.react && !input.delete) baseDestination = { ...baseDestination, project };
       const delivery = await reachEnqueue({
         deliveries: deps.deliveries,
-        destination: withEdit(
-          withDelete(withReact(withSlackUnfurlOption(baseDestination, input.unfurlLinks), input.react), input.delete),
-          input.edit?.messageTs,
+        destination: await throughItsPoster(
+          deps.deliveries,
+          input.tenant,
+          withEdit(
+            withDelete(withReact(withSlackUnfurlOption(baseDestination, input.unfurlLinks), input.react), input.delete),
+            input.edit?.messageTs,
+          ),
         ),
         text: input.text ?? "",
         idempotencyKey: `reach:${randomUUID()}`,

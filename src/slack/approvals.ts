@@ -75,6 +75,7 @@ export interface Approvals {
 }
 
 export function createApprovals(deps: {
+  personaId?: string;
   externalAccess?: boolean;
   core: SlackCoreClient;
   flow: TurnFlow;
@@ -154,6 +155,7 @@ export function createApprovals(deps: {
       threadOnly: ctx.threadOnly,
       unfurlLinks: false,
       persona,
+      appPersonaId: deps.personaId,
       webUiPublicUrl: deps.webUiPublicUrl,
     });
     for (const batch of batchPostMessageArgs(args)) {
