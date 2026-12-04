@@ -520,12 +520,14 @@ test("a withdrawn approval card can no longer be approved", async () => {
 
 for (const approved of [true, false]) {
   test(`${approved ? "approving" : "denying"} while the requester's next turn runs hands the decision to that run`, async () => {
-    const { app, signals } = freshApp();
+    const { app, sessions, signals } = freshApp();
     const args = { to: "a@example.com", body: approved ? "hi" : "bye" };
-    const raised = await app.turn(dm(`!declared-noted ${JSON.stringify(args)}`));
+    const raised = await app.turn(
+      dm(`!declared-noted ${JSON.stringify(args)}`, { surface: "web", clientSurface: "browser" }),
+    );
     const { requestId } = raised.pendingApprovals![0]!;
     const hold = `live-${approved}`;
-    const holding = app.turn(dm(`!hold ${hold}`));
+    const holding = app.turn(dm(`!hold ${hold}`, { surface: "web", clientSurface: "browser" }));
     let live = mockHeldTurns.get(hold);
     for (let i = 0; !live && i < 200; i++) {
       await new Promise((resolve) => setTimeout(resolve, 25));
@@ -533,9 +535,19 @@ for (const approved of [true, false]) {
     }
     assert.ok(live?.resolveSteeredApproval, "the live run exposes the approval hook");
     try {
+      if (approved && live.prepareSteer) {
+        const prepared = await live.prepareSteer(
+          "embedded steer",
+          dm("embedded steer", { surface: "web", clientSurface: "embedded" }),
+        );
+        assert.equal(prepared.surface, "web");
+        assert.equal(prepared.clientSurface?.client, "embedded");
+      }
       const routed = await app.turn(
         dm(`!declared-noted ${JSON.stringify(args)}`, {
           async: true,
+          surface: "web",
+          clientSurface: "embedded",
           approval: { requestId, approved, ...(approved ? { scope: "once" as const } : {}) },
         }),
       );
@@ -566,6 +578,12 @@ for (const approved of [true, false]) {
       mockHeldTurns.release(hold);
       await holding;
     }
+    const session = (await sessions.get(raised.sessionId!))!;
+    assert.equal(session.clientSurface, "browser");
+    const items = await sessions.getItems(session.id);
+    const decision = items.find((item) => item.kind === "ElicitationResponse" && item.elicitId === requestId);
+    assert.equal(decision?.body.surface, "web");
+    assert.equal((decision?.body.clientSurface as { client?: string } | undefined)?.client, "embedded");
   });
 }
 
@@ -755,17 +773,27 @@ test("accepted approval decisions are durably recorded in the conversation", asy
   for (const approved of [false, true]) {
     const { app, sessions, runs } = await withCommandRules(freshApp());
     const command = "git push --force origin main";
-    const first = await app.turn(dm(`!run ${command}`));
+    const first = await app.turn(dm(`!run ${command}`, { surface: "web", clientSurface: "browser" }));
     const requestId = first.pendingApprovals![0]!.requestId;
-    await app.turn(dm(`!run ${command}`, { approval: { requestId, approved } }));
+    await app.turn(
+      dm(`!run ${command}`, { surface: "web", clientSurface: "embedded", approval: { requestId, approved } }),
+    );
+    const session = (await sessions.get(first.sessionId!))!;
+    assert.equal(session.clientSurface, "browser");
     const decisions = (await sessions.getItems(first.sessionId!)).filter((item) => item.kind === "ElicitationResponse");
     assert.equal(decisions.length, 1);
     const replay = (await runs.list()).find((run) => run.request.approval?.requestId === requestId);
     assert.ok(replay);
+    const expectedBody = {
+      command,
+      ...(approved ? { scope: "once" } : {}),
+      surface: "web",
+      clientSurface: { client: "embedded", sessionId: first.sessionId! },
+    };
     const { elicitId, approved: recorded, turnId, body } = decisions[0]!;
     assert.deepEqual(
       { elicitId, approved: recorded, turnId, body },
-      { elicitId: requestId, approved, turnId: replay.id, body: { command, ...(approved ? { scope: "once" } : {}) } },
+      { elicitId: requestId, approved, turnId: replay.id, body: expectedBody },
     );
     const live = await app.getRun(replay.id);
     const liveDecisions = live?.activity?.flatMap((entry) =>
@@ -775,7 +803,7 @@ test("accepted approval decisions are durably recorded in the conversation", asy
     const shown = liveDecisions![0]!;
     assert.deepEqual(
       { elicitId: shown.elicitId, approved: shown.approved, turnId: shown.turnId, body: shown.body },
-      { elicitId: requestId, approved, turnId: replay.id, body: { command, ...(approved ? { scope: "once" } : {}) } },
+      { elicitId: requestId, approved, turnId: replay.id, body: expectedBody },
     );
   }
 });
