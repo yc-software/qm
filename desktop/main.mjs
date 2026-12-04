@@ -1,4 +1,14 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, powerMonitor, shell, session as electronSession } from "electron";
+import {
+  app,
+  autoUpdater,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  powerMonitor,
+  shell,
+  session as electronSession,
+} from "electron";
 import { readFile, writeFile, rename } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { hostname } from "node:os";
@@ -301,6 +311,13 @@ async function showInstance(url) {
     });
   };
   configureNavigation(window);
+  window.on("close", (event) => {
+    if (quitting || process.platform !== "darwin") return;
+    event.preventDefault();
+    if (!window.isFullScreen()) return window.hide();
+    window.once("leave-full-screen", () => window.hide());
+    window.setFullScreen(false);
+  });
   window.on("closed", () => {
     stopComputer();
     for (const child of children) if (!child.isDestroyed()) child.destroy();
@@ -531,6 +548,9 @@ async function start() {
 app.on("before-quit", () => {
   quitting = true;
   stopComputer();
+});
+autoUpdater.on("before-quit-for-update", () => {
+  quitting = true;
 });
 app.on("window-all-closed", () => {
   stopComputer();
