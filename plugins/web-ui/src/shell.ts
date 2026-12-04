@@ -245,12 +245,13 @@ export function syncUrlFromState(sessionOverride?: string | null, historyMode: "
   const fromState =
     sessionOverride !== undefined ? sessionOverride : (chatState.sessionId ?? chatState.rememberedSessionId);
   const sessionId = splitState.active ? singlePaneSessionId() : fromState;
+  const itemFor: Partial<Record<View, () => string | null>> = { app: pinnedAppTarget, files: linkedFileShown };
   let next = deepLinkPath(
     UI_BASE,
     appState.currentView,
     sessionId,
     contextsState.selected,
-    appState.currentView === "app" ? pinnedAppTarget() : appState.currentView === "files" ? linkedFileShown() : null,
+    itemFor[appState.currentView]?.() ?? null,
   );
   const linked = parseDeepLink(UI_BASE, location.pathname, location.search);
   if (appState.currentView === "settings" && linked.view === "settings") return;
