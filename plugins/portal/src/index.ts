@@ -575,7 +575,13 @@ async function handleSecretDrop(
   }
   const bodyText = await r.text();
   const ct = r.headers.get("content-type") ?? (isPost ? "application/json" : "text/html; charset=utf-8");
-  res.writeHead(r.status, { "content-type": ct, "cache-control": "no-store" });
+  const csp = r.headers.get("content-security-policy");
+  res.writeHead(r.status, {
+    "content-type": ct,
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+    ...(csp ? { "content-security-policy": csp } : {}),
+  });
   return void res.end(bodyText);
 }
 
