@@ -19,6 +19,12 @@ export const AUDIT_EXCEPTIONS: AuditException[] = [
       "cross-spawn's argument injection needs backslashes before a double quote on Windows and core runs on Linux; the patched releases (7.1.0 and later) are younger than min-release-age allows until this date",
   },
   {
+    advisory: "GHSA-w3gc-668g-rf8f",
+    until: "2026-12-05",
+    reason:
+      "cross-spawn's command injection needs a command that is not a plain program name or path to reach cmd.exe on Windows and core runs on Linux; the patched releases (7.1.1 and later) are younger than min-release-age allows until this date",
+  },
+  {
     advisory: "GHSA-25mm-r35j-6hgm",
     until: "2026-12-05",
     reason:

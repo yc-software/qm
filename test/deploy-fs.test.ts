@@ -13,7 +13,7 @@ test("git metadata names are still caught behind trailing dots or whitespace", (
     ".git\ufeff/x",
   ]) {
     assert.equal(carriesGitMetadata(path), true, path);
-    assert.throws(() => normalizeRelPath(path), /invalid deploy path/, path);
+    assert.throws(() => normalizeRelPath(path), /invalid app path/, path);
   }
   for (const path of ["wrap.git/config", ".git-credentials", ".git.x/y", "digit~1/x"]) {
     assert.equal(carriesGitMetadata(path), false, path);

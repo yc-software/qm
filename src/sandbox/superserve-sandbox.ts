@@ -6,7 +6,12 @@ import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { createKeyedQueue } from "../util/async.ts";
 import { swallowAs, errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
-import { nonInteractiveShellPrefix, DROPPED_PROXY_ENV } from "./sandbox-env.ts";
+import {
+  nonInteractiveShellPrefix,
+  inPreferredShell,
+  DROPPED_PROXY_ENV,
+  LINK_DEV_FD_IF_MISSING,
+} from "./sandbox-env.ts";
 import { createExecProcessSessions, type ExecProcessIo } from "./exec-process-session.ts";
 import { createLayerToolInstaller } from "./layer-tool-install.ts";
 import type { LayerInstallFile } from "../deployment/load-layer.ts";
@@ -582,7 +587,11 @@ export function createSuperserveSandbox(opts: SuperserveSandboxOptions): Sandbox
             assertCurrent(handle);
             if (!(await ownsGuest(name))) return handle;
             const credLinks = scratch ? "" : ` && ${ephemeralCredLinkScript(homeDir, opts.credentialPaths ?? [])}`;
-            const prep = await execRaw(name, `mkdir -p ${shq(workspaceDir)}${credLinks}`, PREP_TIMEOUT_SEC);
+            const prep = await execRaw(
+              name,
+              `mkdir -p ${shq(workspaceDir)}${credLinks}${LINK_DEV_FD_IF_MISSING}`,
+              PREP_TIMEOUT_SEC,
+            );
             if (prep.code !== 0)
               throw new Error(`superserve provision prep failed: ${(prep.stderr || prep.stdout).slice(0, 200)}`);
             if (installLayerTools)
@@ -612,7 +621,7 @@ export function createSuperserveSandbox(opts: SuperserveSandboxOptions): Sandbox
         const exports = Object.entries(handle.env ?? {})
           .map(([k, v]) => `export ${k}=${shq(v)}`)
           .join("; ");
-        const script = `${nonInteractiveShellPrefix()}${exports ? exports + "; " : ""}cd ${shq(handle.rootDir)} || exit 1; ${command}`;
+        const script = `${nonInteractiveShellPrefix()}${exports ? exports + "; " : ""}cd ${shq(handle.rootDir)} || exit 1; ${inPreferredShell(command)}`;
         return runAbortable(
           execOpts?.signal,
           script,
