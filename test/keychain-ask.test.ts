@@ -539,7 +539,9 @@ test("fireAskResolution: a turn that fires but doesn't land falls back to a plai
   assert.match(prompts[0]!, /until revoked/, "mode comes from the looked-up grant");
   assert.match(prompts[1]!, /for one credential use/);
   for (const prompt of prompts) {
-    assert.match(prompt, /Re-run the blocked command/);
+    assert.match(prompt, /^<wake reason="credential-access" surface="keychain-ask" status="approved"/);
+    assert.match(prompt, /a notification, not an order to resume/);
+    assert.ok(!/re-run|rerun/i.test(prompt), "the wake reports the decision and never replays a command");
     assert.ok(!/fa11bacc|g-standing|g-once/.test(prompt), "no ask or grant ids in the resume prompt");
     assert.ok(!prompt.includes(ask.purpose) && !prompt.includes("payments work"), "no purpose text");
   }
@@ -547,6 +549,16 @@ test("fireAskResolution: a turn that fires but doesn't land falls back to a plai
   const ok = mkDeps(async () => ({ status: "ok", reply: "done" }) as TurnResult);
   await fireAskResolution(ok, ask);
   assert.deepEqual(await texts(ok), ["done"], "just the turn's reply, no fallback");
+
+  const subagent = { ...ask, requesterThreadRef: "agent:main:subagent:x" };
+  for (const result of [{ status: "ok", reply: "pushed" }, { status: "refused" }] as TurnResult[]) {
+    const seen: TurnRequest[] = [];
+    const deps = mkDeps(async (req) => (seen.push(req), result), subagent);
+    await fireAskResolution(deps, subagent);
+    assert.equal(seen[0]!.conversation.threadRef, subagent.requesterThreadRef, "the subagent's own session wakes");
+    assert.ok(!(seen[0]!.origin as { destination?: unknown }).destination, "its report returns to the parent");
+    assert.deepEqual(await texts(deps), [], "nothing posts to the requester's Slack thread");
+  }
 });
 
 test("an ask's resolution is one event line, shown only to the first turn after it resolved", async () => {
@@ -820,9 +832,11 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
       await bobInInfra(),
     );
     assert.equal(res.status, 200);
-    const { ask, existing } = (await res.json()) as any;
+    const { ask, existing, message } = (await res.json()) as any;
     assert.equal(existing, false);
     assert.equal(ask.status, "pending");
+    assert.match(message, /Don't wait for it/, "the request returns at once; nothing is suspended");
+    assert.match(message, /woken in this session when the owner approves or denies/);
     assert.equal(ask.ownerId, "U_ALICE");
     assert.equal(ask.requesterScopeId, "channel:C_INFRA", "scope comes from the token, not the body");
     assert.equal(ask.requesterThreadRef, "ch:C_INFRA-thread");

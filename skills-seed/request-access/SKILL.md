@@ -1,6 +1,6 @@
 ---
 name: request-access
-description: Ask a person for access to one of their keychain credentials when a command needs it and this conversation has no grant yet. The platform posts an approval card where this conversation is happening; the owner clicks it, and the blocked command re-runs.
+description: Ask a person for access to one of their keychain credentials when a command needs it and this conversation has no grant yet. The platform posts an approval card where this conversation is happening; when the owner decides, this session gets a wake saying so.
 ---
 
 # Request access to someone's credential
@@ -31,7 +31,12 @@ destination. Only the credential's owner can click it; nothing said in chat is a
 
 ## Then
 
-- Tell the person in one short line that you asked the owner for access. No request ids, no request text, no "paused".
-- Stop. Don't retry, poll, or work around the missing credential.
-- When the owner approves, this conversation re-runs the blocked command on its own. Continue with one short line.
+The request returns at once. Nothing is paused or held for you, and no command re-runs by itself.
+
+- Tell the person in one short line that you asked the owner for access. No request ids, no request text.
+- Don't retry, poll, or work around the missing credential. Carry on with anything that doesn't need it, or end your turn.
+- When the owner decides, this session is woken with a notification, the way a watched background job's exit is.
+  It queues behind anything already sent here, so treat it as news, not an instruction: if you've since been
+  told to stop, hold or change course, follow that.
+- On approval, run what still needs the credential (request its handle in `execute.credentials`) and say so in one short line.
 - If they deny or it expires, say so in one line and offer another way.
