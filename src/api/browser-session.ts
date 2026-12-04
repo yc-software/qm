@@ -262,7 +262,7 @@ export function browserSessionTenant(req: IncomingMessage, deps: BrowserLaneDeps
   return sessionCookieTenant(req, deps.portalSession!.secret, deps.portalSession!.maxAgeSeconds);
 }
 
-const RELAY_IDENTITY_HEADERS = ["x-admin-actor", "x-as-principal", "x-consent-clicker", "x-drop-owner"];
+const RELAY_IDENTITY_HEADERS = ["x-admin-actor", "x-as-principal"];
 
 interface BrowserRefusal {
   status: 401 | 403 | 503;
