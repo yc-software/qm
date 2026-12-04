@@ -316,7 +316,7 @@ test("destructive annotations mark MCP tools for approval unless the server over
   service.close();
 });
 
-test("a catalog server's instructions reach a person's turn from their own listing, never from a call without them", async (t) => {
+test("a catalog server's instructions reach a person's turn from their own listing, and a failed listing is not retried every turn", async (t) => {
   const mcp = await startMcpTestServer(t, { instructions: "Search before invoking." });
   const store = createMcpServerStore(testMap<McpServer>());
   const service = createMcpToolService({ fetch: loopbackFetch, servers: store, refreshIntervalMs: 3600_000 });
@@ -327,6 +327,14 @@ test("a catalog server's instructions reach a person's turn from their own listi
   const [records] = await service.toolDefsFor("U1", personalScope("U1"));
   assert.equal(records!.serverInstructions, "Search before invoking.");
   assert.deepEqual(new Set(mcp.requests.map((r) => r.actor)), new Set(["U1"]));
+  const down = await startMcpTestServer(t, { status: 503 });
+  await store.put(server({ id: "down", name: "Down", url: down.url, catalog: true, attestActor: true }));
+  await service.refresh();
+  await service.toolDefsFor("U1", personalScope("U1"));
+  const tried = down.requests.length;
+  await service.toolDefsFor("U1", personalScope("U1"));
+  assert.ok(tried > 0);
+  assert.equal(down.requests.length, tried, "a failed listing is not retried by the next turn");
 });
 
 test("a catalog server is one tool that searches, describes, and invokes as the attested person", async (t) => {

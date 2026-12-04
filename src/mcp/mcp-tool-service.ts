@@ -8,6 +8,7 @@ import { LRUCache } from "lru-cache";
 import { onTenantLoad, perTenant } from "../tenants/cache.ts";
 import {
   createMcpClient,
+  failedListings,
   mcpResultText,
   toolListings,
   type McpRemoteTool,
@@ -294,6 +295,7 @@ export function createMcpToolService(opts: {
     perUserServers: Map<string, McpServer>;
     servers: Map<string, McpServer>;
     catalogs: ToolListings<McpListing>;
+    unlisted: LRUCache<string, true>;
     loadedAt?: number;
     version?: string;
     pending?: Promise<void>;
@@ -303,6 +305,7 @@ export function createMcpToolService(opts: {
     perUserServers: new Map(),
     servers: new Map(),
     catalogs: toolListings<McpListing>(),
+    unlisted: failedListings(),
   }));
 
   function signInMessage(server: McpServer): string {
@@ -389,19 +392,32 @@ export function createMcpToolService(opts: {
     server: McpServer,
     principalId: string | undefined,
   ): Promise<McpToolDescriptor> {
-    if (server.credentialScope === "per-user" && !(await connected(server, principalId))) return tool;
-    const cached = tenantState().catalogs.peek(catalogKey(server, principalId), { allowStale: true });
+    const key = catalogKey(server, principalId);
     const listing =
-      cached ??
-      (await withTimeout(
-        () => catalogListing(server, principalId, { allowStale: true }),
-        CATALOG_INSTRUCTIONS_WAIT_MS,
-        `mcp ${server.id}: catalog listing for the turn's instructions`,
-      ).catch((e: unknown) => {
-        if (e instanceof TimeoutError) console.warn(`[mcp] ${errMessage(e)}; the turn goes ahead without them`);
-        return undefined;
-      }));
+      tenantState().catalogs.peek(key, { allowStale: true }) ?? (await coldListing(server, principalId, key));
     return listing?.instructions ? { ...tool, serverInstructions: listing.instructions } : tool;
+  }
+
+  async function coldListing(
+    server: McpServer,
+    principalId: string | undefined,
+    key: string,
+  ): Promise<McpListing | undefined> {
+    const { unlisted } = tenantState();
+    if (unlisted.has(key)) return undefined;
+    const listing =
+      server.credentialScope === "per-user" && !(await connected(server, principalId))
+        ? undefined
+        : await withTimeout(
+            () => catalogListing(server, principalId, { allowStale: true }),
+            CATALOG_INSTRUCTIONS_WAIT_MS,
+            `mcp ${server.id}: catalog listing for the turn's instructions`,
+          ).catch((e: unknown) => {
+            if (e instanceof TimeoutError) console.warn(`[mcp] ${errMessage(e)}; turns go ahead without them`);
+            return undefined;
+          });
+    if (!listing) unlisted.set(key, true);
+    return listing;
   }
 
   async function catalogEntry(server: McpServer, principalId: string | undefined, name: unknown): Promise<RemoteTool> {

@@ -125,6 +125,10 @@ interface ToolListing<T> {
 
 export type ToolListings<T extends object = McpRemoteTool[]> = LRUCache<string, T, ToolListing<T>>;
 
+export function failedListings(): LRUCache<string, true> {
+  return new LRUCache<string, true>({ max: LISTING_CACHE_MAX, ttl: LISTING_TTL_MS });
+}
+
 export function toolListings<T extends object = McpRemoteTool[]>(): ToolListings<T> {
   return new LRUCache<string, T, ToolListing<T>>({
     max: LISTING_CACHE_MAX,
