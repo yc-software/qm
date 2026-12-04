@@ -1495,6 +1495,7 @@ export async function boot(): Promise<void> {
     }
     if (wantedFile) openFileById(wantedFile);
     openViewAt(wanted as View, wantedItem, "push");
+    if (wantedFile) history.replaceState(null, "", deepLinkPath(UI_BASE, "files", null, null, wantedFile));
     return;
   }
 

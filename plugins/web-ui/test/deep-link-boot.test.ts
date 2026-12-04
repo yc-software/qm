@@ -449,6 +449,7 @@ for (const path of ["/files/doc1", "/files?file=doc1"])
     try {
       assert.equal(await viewerShows(), "# Housing index");
       assert.equal(document.querySelector(".file-viewer-head strong")?.textContent, "housing index.md");
+      assert.equal(location.pathname + location.search, "/files/doc1");
     } finally {
       h.releaseRemoteSplit();
       h.releaseSessions();
