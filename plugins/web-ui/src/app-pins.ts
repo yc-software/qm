@@ -6,6 +6,7 @@ import { onCustomEmojiLoaded, projectIconTpl } from "./project-icon";
 import { tip, hideTooltip } from "./tooltip";
 import { deepLinkPath, UI_BASE } from "./deep-link";
 import { errMessage } from "../../chassis/src/errors";
+import { reportHandledError } from "./browser-errors";
 import { trapDialogFocus, focusDialogCancel } from "./dialog-focus";
 import type { AppView } from "./app-view";
 
@@ -57,9 +58,12 @@ export async function refreshPins(): Promise<void> {
   try {
     apply(await api<PinList>("/api/app-pins"));
   } catch (cause) {
-    pinsState.error = errMessage(cause, "Couldn't load your pinned apps.");
-    emit();
+    reportHandledError("app_pins_refresh", cause);
   }
+}
+
+function pinActionError(cause: unknown, fallback: string): string {
+  return cause instanceof ApiError ? errMessage(cause, fallback) : fallback;
 }
 
 export function isPinned(appId: string): boolean {
@@ -113,7 +117,8 @@ async function replacePin(pin: AppPinRow): Promise<void> {
     await pinApp(replaceTarget.appId, replaceTarget.title);
     replaceTarget = null;
   } catch (cause) {
-    replaceError = errMessage(cause, "Couldn't replace that pin.");
+    reportHandledError("app_pin_replace", cause);
+    replaceError = pinActionError(cause, "Couldn't replace that pin.");
   } finally {
     replaceBusy = false;
     drawReplaceDialog();
@@ -206,7 +211,8 @@ async function togglePin(id: string, title: string): Promise<void> {
     if (pin) await unpinApp(pin.id);
     else await pinApp(id, title);
   } catch (cause) {
-    pinsState.error = errMessage(cause, pin ? "Couldn't unpin that app." : "Couldn't pin that app.");
+    reportHandledError("app_pin_toggle", cause);
+    pinsState.error = pinActionError(cause, pin ? "Couldn't unpin that app." : "Couldn't pin that app.");
     emit();
   }
 }
