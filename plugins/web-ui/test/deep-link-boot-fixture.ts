@@ -1,6 +1,5 @@
 import { item } from "./item-fixture.ts";
 import { browserEnv } from "./browser-env.ts";
-import { welcomeThreadRef } from "../src/welcome-session.ts";
 import type { Conversation } from "../src/conv-types.ts";
 import type { ActivitySeeds } from "../../chassis/src/suggested-activities.ts";
 import type { CoreContext, CoreSession, TranscriptPage } from "../src/core-bridge.ts";
@@ -89,7 +88,7 @@ export function connectWidget(): HTMLElement {
 }
 
 export async function harness(opts: HarnessOptions): Promise<Harness> {
-  const session = opts.session ?? (opts.welcome ? { ...SESSION, threadRef: welcomeThreadRef("tester") } : SESSION);
+  const session = opts.session ?? SESSION;
   let transcriptStatus = opts.transcriptStatus;
   const requests: string[] = [];
   const inFlight = new Set<Promise<Response>>();
