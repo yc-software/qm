@@ -926,12 +926,29 @@ export function createAgent(opts?: AgentOptions): Agent {
             !entry.ref.pendingApprovals?.length &&
             !endedOnPurpose(entry.ref) &&
             roomToReprompt();
+          const investigativeToolCalls = () => {
+            const skip = new Set([turn.surfaceName ?? "slack", "finish_silently"]);
+            let count = 0;
+            for (const m of entry.agentSession.messages.slice(messagesBefore)) {
+              const toolName =
+                (m as { role?: string; toolName?: string }).role === "toolResult"
+                  ? (m as { toolName?: string }).toolName
+                  : undefined;
+              if (toolName && !skip.has(toolName)) count += 1;
+            }
+            return count;
+          };
           while (turn.checkReply && checkable()) {
-            const draft = (entry.agentSession.getLastAssistantText() ?? "").trim();
+            const posted = turn.surfaceTools ? turn.lastSurfacePost?.() : undefined;
+            const postedText = posted?.text.trim() ?? "";
+            const draft = postedText || (entry.agentSession.getLastAssistantText() ?? "").trim();
             if (!draft) break;
-            const verdict = await turn.checkReply(draft).catch(swallowAs("pi: reply check", undefined));
+            const verdict = await turn
+              .checkReply(draft, { toolCalls: investigativeToolCalls() })
+              .catch(swallowAs("pi: reply check", undefined));
             if (!verdict || checked[verdict.action].length >= REPLY_CHECK_LIMITS[verdict.action] || !checkable()) break;
             if (
+              !postedText &&
               verdict.action === "prod" &&
               !(await Promise.resolve(turn.onInterimReply?.(draft) ?? false).catch(
                 swallowAs("pi: interim reply", false),
@@ -946,11 +963,14 @@ export function createAgent(opts?: AgentOptions): Agent {
             await thinkTail;
             if (persistError) throw persistError;
             await turn.onTextBlockStart?.();
-            const prompt = replyCheckPrompt(verdict);
+            const prompt = replyCheckPrompt(
+              verdict,
+              postedText ? { ...(posted?.ts ? { ts: posted.ts } : {}), surfaceTool: turn.surfaceName } : undefined,
+            );
             const before = entry.agentSession.agent.state.messages.length;
-            if (verdict.action === "retry") unrecordedPrompts.add(prompt);
+            if (!postedText && verdict.action === "retry") unrecordedPrompts.add(prompt);
             wallClock = await reprompt(prompt);
-            if (verdict.action === "retry")
+            if (!postedText && verdict.action === "retry")
               for (const m of entry.agentSession.agent.state.messages.slice(before - 1, before + 1))
                 retractedMessages.add(m);
             if (wallClock === "ok" && !entry.ref.runtimeHandoff) await recoverFailedRound();
