@@ -1,10 +1,12 @@
 import type { CoreSession } from "./core-bridge";
 import type { Me } from "./shell-state.ts";
 
-export const welcomeThreadRef = (user: string): string => `web:${user}:welcome:${crypto.randomUUID()}`;
+const welcomePrefix = (user: string): string => `web:${user}:welcome:`;
+
+export const welcomeThreadRef = (user: string): string => welcomePrefix(user) + crypto.randomUUID();
 
 export const isWelcomeThread = (user: string, threadRef: string | null): boolean =>
-  Boolean(threadRef?.startsWith(`web:${user}:welcome:`));
+  Boolean(threadRef?.startsWith(welcomePrefix(user)));
 
 const isUuid = (value: string): boolean =>
   value
@@ -13,10 +15,8 @@ const isUuid = (value: string): boolean =>
     .join() === "8,4,4,4,12";
 
 const startedInComposer = (user: string, threadRef: string): boolean => {
-  const prefix = `web:${user}:`;
-  if (!threadRef.startsWith(prefix)) return false;
-  const rest = threadRef.slice(prefix.length);
-  return isUuid(rest.startsWith("welcome:") ? rest.slice("welcome:".length) : rest);
+  const prefix = isWelcomeThread(user, threadRef) ? welcomePrefix(user) : `web:${user}:`;
+  return threadRef.startsWith(prefix) && isUuid(threadRef.slice(prefix.length));
 };
 
 export function isFirstWebVisit(

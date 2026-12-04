@@ -642,25 +642,37 @@ export function mountShell(): void {
   syncSidebarAccessibility(false);
 }
 
+const actionRow = (glyph: IconNode | TemplateResult, label: string, run: (event: MouseEvent) => void, active = false) =>
+  html`<button
+    class="navrow ${active ? "active" : ""}"
+    type="button"
+    aria-label=${label}
+    ${tip(sidebarOpen ? "" : label)}
+    @click=${(event: MouseEvent) => {
+      closeSidebarOnNarrowView();
+      run(event);
+    }}
+  >
+    ${Array.isArray(glyph) ? icon(glyph, 17) : glyph}<span>${label}</span>
+  </button>`;
+
 function getStartedRow(): TemplateResult | typeof nothing {
   const user = appState.me?.user;
   if (!user || storedFlag(getStartedKey(user))) return nothing;
   const active =
     appState.currentView === "chats" &&
     isWelcomeThread(user, (focusedPaneConversation() ?? mainConversation()).state.threadRef);
+  const wave = html`<span class="get-started-emoji" aria-hidden="true">👋</span>`;
   return html`<div class="get-started-row">
-    <button
-      class="navrow get-started-navrow ${active ? "active" : ""}"
-      type="button"
-      aria-label="Get started"
-      ${tip(sidebarOpen ? "" : "Get started")}
-      @click=${() => {
+    ${actionRow(
+      wave,
+      "Get started",
+      () => {
         hideTooltip();
         startNewChat(null, null, welcomeThreadRef(user));
-      }}
-    >
-      <span class="get-started-emoji" aria-hidden="true">👋</span><span>Get started</span>
-    </button>
+      },
+      active,
+    )}
     <button
       class="session-menu-btn get-started-close"
       type="button"
@@ -748,19 +760,6 @@ export function renderSidebarTop(): void {
     >
       ${icon(glyph, 17)}<span>${label}</span>
     </a>`;
-  const actionRow = (glyph: IconNode, label: string, run: (event: MouseEvent) => void, active = false) =>
-    html`<button
-      class="navrow ${active ? "active" : ""}"
-      type="button"
-      aria-label=${label}
-      ${tip(sidebarOpen ? "" : label)}
-      @click=${(event: MouseEvent) => {
-        closeSidebarOnNarrowView();
-        run(event);
-      }}
-    >
-      ${icon(glyph, 17)}<span>${label}</span>
-    </button>`;
   const newChatLabel = splitState.active ? "New session" : "Create New Chat";
   const personas = personasState.enabled ? personasState.list : [];
   const projects = contextsState.list.filter((c) => Boolean(c.project));

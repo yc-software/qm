@@ -14646,12 +14646,12 @@ button:disabled .qm-switch {
   display: flex;
   align-items: center;
 }
-.get-started-row .get-started-navrow {
+.get-started-row .navrow {
   padding-right: 36px;
   background: var(--secondary);
 }
-.get-started-row .get-started-navrow:hover,
-.get-started-row .get-started-navrow.active {
+.get-started-row .navrow:hover,
+.get-started-row .navrow.active {
   background: color-mix(in srgb, var(--secondary), var(--foreground) 7%);
 }
 .get-started-emoji {
