@@ -1,6 +1,5 @@
 import type { PersonaHandover } from "../personas/persona-handover.ts";
 import type { DriveStore } from "../drive/drive-store.ts";
-import type { BotGatedSession } from "../sessions/bot-access.ts";
 import type { BotDrive } from "./app-bot-rooms.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { PersonaService } from "../personas/persona-service.ts";
@@ -469,7 +468,10 @@ export interface App {
     principalId: string,
     opts: { scopeId: ScopeId; title?: string; threadRef?: string },
   ): Promise<{ session: Session } | null>;
-  liveBotAccess(principalId: string, session: BotGatedSession): Promise<boolean>;
+  botReadable<S extends Pick<Session, "botRootId">>(
+    principalIds: readonly string[],
+    sessions: readonly S[],
+  ): Promise<S[]>;
   sessionUnavailable(
     sessionId: string,
     principalId: string,

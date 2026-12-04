@@ -222,24 +222,28 @@ export async function fetchSessionChildren(id: string): Promise<CoreSession[] | 
   }
 }
 
-export async function sessionUnavailable(id: string): Promise<{ message: string; botAccess: boolean } | null> {
-  try {
-    await api(`/api/sessions/${encodeURIComponent(id)}?tailTurns=1`);
-  } catch (err) {
-    const body =
-      err instanceof ApiError && err.status === 404 ? (err.body as { message?: string; reason?: string }) : {};
-    if (body.message) return { message: body.message, botAccess: body.reason === "bot_access" };
-  }
-  return null;
+export interface SessionDenial {
+  message: string;
+  botAccess: boolean;
 }
 
-export async function fetchSessionRow(ref: { id: string } | { threadRef: string }): Promise<CoreSession | null> {
+export function sessionDenial(err: unknown): SessionDenial | null {
+  const body =
+    err instanceof ApiError && err.status === 404 ? (err.body as { message?: string; reason?: string }) : null;
+  return body?.message ? { message: body.message, botAccess: body.reason === "bot_access" } : null;
+}
+
+export async function fetchSessionRow(
+  ref: { id: string } | { threadRef: string },
+  denied?: (denial: SessionDenial | null) => void,
+): Promise<CoreSession | null> {
   const qs = new URLSearchParams("id" in ref ? { id: ref.id } : { threadRef: ref.threadRef });
   try {
     return (await api<{ session: CoreSession }>(`/api/sessions/row?${qs.toString()}`)).session;
   } catch (err) {
-    if (err instanceof ApiError && err.status === 404) return null;
-    throw err;
+    if (!(err instanceof ApiError && err.status === 404)) throw err;
+    denied?.(sessionDenial(err));
+    return null;
   }
 }
 

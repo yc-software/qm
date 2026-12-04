@@ -34,7 +34,7 @@ export async function fetchDrive(chatId: string, after?: string): Promise<{ file
 async function save(chatId: string, change: DriveChange): Promise<void> {
   await api(driveUrl(chatId), {
     method: "POST",
-    body: JSON.stringify({ changes: [{ opId: crypto.randomUUID(), ...change }] }),
+    body: JSON.stringify({ opId: crypto.randomUUID(), ...change }),
   });
 }
 

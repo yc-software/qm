@@ -2486,12 +2486,6 @@ CREATE TABLE public.do_managed_agents_sandbox_bodies (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
 
-CREATE TABLE public.drive_cursors (
-    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
-    root_id text NOT NULL,
-    seq bigint DEFAULT 0 NOT NULL
-);
-
 CREATE TABLE public.drive_revisions (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     root_id text NOT NULL,
@@ -2505,7 +2499,6 @@ CREATE TABLE public.drive_revisions (
     actor text NOT NULL,
     created_at bigint NOT NULL,
     op_id text NOT NULL,
-    fingerprint text NOT NULL,
     CONSTRAINT drive_revisions_tombstone CHECK (((deleted = (blob_key IS NULL)) AND (deleted = (sha256 IS NULL)) AND ((NOT deleted) OR (size = 0))))
 );
 
@@ -3689,9 +3682,6 @@ ALTER TABLE ONLY public.directory_sync
 ALTER TABLE ONLY public.do_managed_agents_sandbox_bodies
     ADD CONSTRAINT do_managed_agents_sandbox_bodies_pkey PRIMARY KEY (tenant_id, id);
 
-ALTER TABLE ONLY public.drive_cursors
-    ADD CONSTRAINT drive_cursors_pkey PRIMARY KEY (tenant_id, root_id);
-
 ALTER TABLE ONLY public.drive_revisions
     ADD CONSTRAINT drive_revisions_op_id_key UNIQUE (tenant_id, root_id, op_id);
 
@@ -4598,14 +4588,8 @@ ALTER TABLE ONLY public.directory_sync
 ALTER TABLE ONLY public.do_managed_agents_sandbox_bodies
     ADD CONSTRAINT do_managed_agents_sandbox_bodies_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
-ALTER TABLE ONLY public.drive_cursors
-    ADD CONSTRAINT drive_cursors_root_id_fkey FOREIGN KEY (tenant_id, root_id) REFERENCES public.sessions(tenant_id, id) ON DELETE CASCADE;
-
-ALTER TABLE ONLY public.drive_cursors
-    ADD CONSTRAINT drive_cursors_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
-
 ALTER TABLE ONLY public.drive_revisions
-    ADD CONSTRAINT drive_revisions_cursor_fkey FOREIGN KEY (tenant_id, root_id) REFERENCES public.drive_cursors(tenant_id, root_id) ON DELETE CASCADE;
+    ADD CONSTRAINT drive_revisions_root_id_fkey FOREIGN KEY (tenant_id, root_id) REFERENCES public.sessions(tenant_id, id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.drive_revisions
     ADD CONSTRAINT drive_revisions_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -5075,8 +5059,6 @@ ALTER TABLE public.directory_sync ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.do_managed_agents_sandbox_bodies ENABLE ROW LEVEL SECURITY;
 
-ALTER TABLE public.drive_cursors ENABLE ROW LEVEL SECURITY;
-
 ALTER TABLE public.drive_revisions ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.durable_map_versions ENABLE ROW LEVEL SECURITY;
@@ -5377,8 +5359,6 @@ CREATE POLICY tenant_isolation ON public.directory_sync USING ((tenant_id = publ
 
 CREATE POLICY tenant_isolation ON public.do_managed_agents_sandbox_bodies USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
-CREATE POLICY tenant_isolation ON public.drive_cursors USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
-
 CREATE POLICY tenant_isolation ON public.drive_revisions USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.durable_map_versions USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5624,6 +5604,6 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0019-m
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0020-meeting-check-in-slot', 'fd2dec2d1d16e7d28ec2da6b173ce31b5a4b0e2aacf8e1c1faea7f600b758d71');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0021-meeting-opt-in-sharing', 'bfd673c6c10247405fcfe1dce8a8ba532810cd5553cda97de299ccbc8d28c332');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0022-deliveries-message-ts-index', '1445b3321353095c53e1e3d7cc339791036ca2efced977adea5f932525e65b40');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0023-bot-rooms-and-drive', 'a1d7775b9afb271f9515add7ec05caa913de81ca1c1668020344c80ae75be032');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0023-bot-rooms-and-drive', '853b2959e8eb4fe2d6e320e8164368ebc1e7c7e0706202f2e5e49ea092268ca0');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0024-sessions-standing-bot-root-index', '6b48d54a1f3076edb5e64f6333db78a5b09b3b03a87fdcc9ad3e1f6bdd831318');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0025-sessions-bot-root-members-index', '4dc8482f5479bea097c9b7182acbe24f27f036c32fef48261d7e932bf1122301');

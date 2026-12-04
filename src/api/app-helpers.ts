@@ -476,26 +476,24 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       botActor: viewer.botActor,
       ...(audience.roomScope ? { scopeId: audience.roomScope } : {}),
     });
-    const allowed = await managedProjectMemberships(
-      sessions.map((session) => session.scopeId),
+    return viewable(
       viewer.actorId,
-    );
-    return withBotAccess(
-      viewer.actorId,
-      sessions.filter(
-        (session) => !isPrivateWebRoomSession(session, audience) && allowed.get(session.scopeId) !== false,
-      ),
+      sessions.filter((session) => !isPrivateWebRoomSession(session, audience)),
     );
   }
 
-  async function withBotAccess<S extends Pick<Session, "scopeId" | "personaId" | "botRootId">>(
+  async function viewable<S extends Pick<Session, "scopeId" | "botRootId">>(
     principalId: string,
     rows: readonly S[],
-    idOf: (row: S) => string = (row) => (row as S & { id: string }).id,
   ): Promise<S[]> {
-    const check = botAccess.botAccessFor(principalId);
-    const verdicts = await Promise.all(rows.map((row) => check({ ...row, id: idOf(row) })));
-    return rows.filter((_, i) => verdicts[i]!.allowed);
+    const allowed = await managedProjectMemberships(
+      rows.map((row) => row.scopeId),
+      principalId,
+    );
+    return botAccess.readable(
+      [principalId],
+      rows.filter((row) => allowed.get(row.scopeId) !== false),
+    );
   }
 
   async function scopesForViewer(principalId: string): Promise<ParticipantScope[]> {
@@ -511,7 +509,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     const session = await deps.sessions.getForParticipant(sessionId, principalId);
     if (!session) return null;
     if ((await managedProjectMembership(session.scopeId, principalId)) === false) return null;
-    return (await botAccess.liveBotAccess(principalId, session)) ? session : null;
+    return (await botAccess.readable([principalId], [session]))[0] ?? null;
   }
 
   async function contextsFor(principalId: string): Promise<ContextSummary[]> {
@@ -759,6 +757,15 @@ export function createAppHelpers(deps: AppDeps, app: App) {
 
   async function mayWriteSession(
     principalId: string,
+    session: Pick<Session, "threadRef" | "scopeId" | "botRootId">,
+  ): Promise<boolean> {
+    return (
+      (await mayWriteScope(principalId, session)) && (await botAccess.readable([principalId], [session])).length > 0
+    );
+  }
+
+  async function mayWriteScope(
+    principalId: string,
     session: Pick<Session, "threadRef" | "scopeId">,
     sharedAccess = new Map<string, Promise<boolean>>(),
   ): Promise<boolean> {
@@ -783,7 +790,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     sharedAccess?: Map<string, Promise<boolean>>,
   ): Promise<boolean> {
     if (!session.threadRef.startsWith("web:") && !isSubagentThreadRef(session.threadRef)) return false;
-    return mayWriteSession(principalId, session, sharedAccess);
+    return mayWriteScope(principalId, session, sharedAccess);
   }
 
   const principalIsCurrentSharedScopeMember = createIsCurrentSharedScopeMember(scopeMembershipDeps);
@@ -793,8 +800,6 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   const botAccess = createBotAccess({
     ...(deps.personas ? { personas: deps.personas } : {}),
     sessions: deps.sessions,
-    completeMembers: currentCompleteMembers,
-    isMember: principalIsCurrentSharedScopeMember,
   });
 
   async function authorizesCapabilityScope(claims: ScopeAuthorizationClaims): Promise<boolean> {
@@ -1289,7 +1294,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     sessionAudienceFor,
     sessionsForViewer,
     sessionForViewer,
-    withBotAccess,
+    viewable,
     botAccess,
     contextsFor,
     filesForViewer,

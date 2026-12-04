@@ -1,66 +1,52 @@
-import { samePerson } from "../directory/person.ts";
 import type { PersonaService } from "../personas/persona-service.ts";
-import type { CurrentScopeMembers, IsCurrentSharedScopeMember } from "../resolution/scope-membership.ts";
-import { actsAsScope, isSharedScope, parseScopeId, scopeId, type ScopeId, type Session } from "../types.ts";
+import { actsAsScope, scopeId, type Session } from "../types.ts";
 import type { SessionStore } from "./session-store.ts";
 
-export type BotAccess = { allowed: true } | { allowed: false; ownerId?: string };
+export type BotRoomMember = Pick<Session, "botRootId">;
 
-export type BotGatedSession = Pick<Session, "id" | "scopeId" | "personaId" | "botRootId">;
+export type BotAccess = { allowed: true } | { allowed: false; personaId: string };
 
 export interface BotAccessDeps {
-  personas?: Pick<PersonaService, "role" | "get" | "access">;
-  sessions: Pick<SessionStore, "get">;
-  completeMembers: CurrentScopeMembers;
-  isMember: IsCurrentSharedScopeMember;
+  personas?: Pick<PersonaService, "roles" | "get">;
+  sessions: Pick<SessionStore, "getMany">;
 }
 
 const ALLOWED: BotAccess = { allowed: true };
 
 export function createBotAccess(deps: BotAccessDeps) {
-  async function inRoom(principalId: string, scope: ScopeId): Promise<boolean> {
-    if (!isSharedScope(scope)) return true;
-    const members = await deps.completeMembers(scope);
-    if (members) return members.some((member) => samePerson(member.id, principalId));
-    return deps.isMember(principalId, scope);
-  }
-
-  async function verdict(principalId: string, personaId: string, scope: ScopeId): Promise<BotAccess> {
-    const personas = deps.personas!;
-    if (actsAsScope(principalId, scopeId("persona", personaId))) return ALLOWED;
-    if (!(await inRoom(principalId, scope))) return { allowed: false };
-    if (await personas.role(principalId, personaId, scope)) return ALLOWED;
-    if (!(await personas.get(personaId))) return ALLOWED;
-    const owner = (await personas.access(personaId))
-      .filter((held) => held.role === "owner")
-      .map((held) => parseScopeId(held.scopeId))
-      .find((held) => held.kind === "personal");
-    return { allowed: false, ...(owner ? { ownerId: owner.ref } : {}) };
-  }
-
-  function botAccessFor(principalId: string): (session: BotGatedSession) => Promise<BotAccess> {
-    const roots = new Map<string, Promise<Session | null>>();
-    const verdicts = new Map<string, Promise<BotAccess>>();
-    return async (session) => {
-      if (!deps.personas) return ALLOWED;
-      let bot: Pick<Session, "scopeId" | "personaId"> | null = session;
-      if (!session.personaId && session.botRootId) {
-        if (!roots.has(session.botRootId)) roots.set(session.botRootId, deps.sessions.get(session.botRootId));
-        bot = await roots.get(session.botRootId)!;
-      }
-      if (!bot?.personaId) return ALLOWED;
-      const key = `${bot.personaId}\n${bot.scopeId}`;
-      if (!verdicts.has(key)) verdicts.set(key, verdict(principalId, bot.personaId, bot.scopeId));
-      return verdicts.get(key)!;
-    };
+  async function verdicts(principalId: string, rows: readonly BotRoomMember[]): Promise<BotAccess[]> {
+    const personas = deps.personas;
+    const rootIds = [...new Set(rows.flatMap((row) => (row.botRootId ? [row.botRootId] : [])))];
+    if (!personas || !rootIds.length) return rows.map(() => ALLOWED);
+    const [roots, held] = await Promise.all([
+      deps.sessions.getMany({ ids: rootIds, threadRefs: [] }),
+      personas.roles(principalId),
+    ]);
+    const lost = new Map<string, string>();
+    for (const root of roots) {
+      const bot = root.personaId;
+      if (!bot || held.has(bot)) continue;
+      if (actsAsScope(principalId, scopeId("persona", bot)) || actsAsScope(principalId, root.scopeId)) continue;
+      lost.set(root.id, bot);
+    }
+    const bots = [...new Set(lost.values())];
+    const found = await Promise.all(bots.map((bot) => personas.get(bot)));
+    const deleted = new Set(bots.filter((_, i) => !found[i]));
+    return rows.map((row) => {
+      const bot = row.botRootId ? lost.get(row.botRootId) : undefined;
+      return bot && !deleted.has(bot) ? { allowed: false, personaId: bot } : ALLOWED;
+    });
   }
 
   return {
-    inRoom,
-    botAccessFor,
-    botAccess: (principalId: string, session: BotGatedSession): Promise<BotAccess> =>
-      botAccessFor(principalId)(session),
-    liveBotAccess: async (principalId: string, session: BotGatedSession): Promise<boolean> =>
-      (await botAccessFor(principalId)(session)).allowed,
+    verdicts,
+    async readable<S extends BotRoomMember>(principalIds: readonly string[], rows: readonly S[]): Promise<S[]> {
+      let kept = [...rows];
+      for (const principalId of principalIds) {
+        const checked = await verdicts(principalId, kept);
+        kept = kept.filter((_, i) => checked[i]!.allowed);
+      }
+      return kept;
+    },
   };
 }

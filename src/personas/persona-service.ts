@@ -4,6 +4,7 @@ import { validProjectIcon } from "../projects/project-store.ts";
 import type { FeatureFlagStore } from "../feature-flags.ts";
 import type { TeamStore } from "../teams/teams.ts";
 import type { Keychain } from "../credentials/keychain.ts";
+import { projectIdFromGroupRef } from "../projects/project-store.ts";
 import { actsAsScope, isSharedScope, parseScopeId, personaSlackAccount, scopeId, wornPersona } from "../types.ts";
 import type { ScopeId, Session, WornPersona } from "../types.ts";
 import { recordErrorInBinding, type ErrorLog } from "../admin/error-log.ts";
@@ -32,6 +33,7 @@ interface PersonaView extends Persona {
 }
 
 interface PersonaDetail extends PersonaView {
+  homeScopeId: ScopeId;
   access: Array<PersonaAccess & { personasEnabled: boolean }>;
   credentials: Array<{ grantId: string; service: string; ownerId: string }>;
 }
@@ -55,6 +57,7 @@ export interface PersonaService {
   role(principalId: string, personaId: string, contextScope?: ScopeId): Promise<PersonaRole | null>;
   get(id: string): Promise<Persona | null>;
   access(id: string): Promise<PersonaAccess[]>;
+  home(principalId: string, id: string): Promise<ScopeId>;
   list(principalId: string): Promise<PersonaResult<PersonaView[]>>;
   summaries(tenant: Tenant, principalId: string, contextScope?: ScopeId): Promise<PersonaSummary[]>;
   detail(principalId: string, id: string): Promise<PersonaResult<PersonaDetail>>;
@@ -159,6 +162,14 @@ export function createPersonaService(deps: {
     ];
   }
 
+  async function home(principalId: string, id: string): Promise<ScopeId> {
+    const teams = (await granteeScopes(principalId, undefined, undefined, id)).filter((held) => {
+      const { kind, ref } = parseScopeId(held);
+      return kind === "group" && projectIdFromGroupRef(ref) !== null;
+    });
+    return teams.sort()[0] ?? scopeId("personal", principalId);
+  }
+
   async function role(principalId: string, personaId: string, contextScope?: ScopeId) {
     const grantees = await granteeScopes(principalId, contextScope, undefined, personaId);
     return (await store.roles(grantees, personaId)).get(personaId) ?? null;
@@ -214,6 +225,7 @@ export function createPersonaService(deps: {
   return {
     get: (id) => store.get(id),
     access: (id) => store.access(id),
+    home,
     enabledFor,
     role,
     roles: async (principalId) => store.roles(await granteeScopes(principalId)),
@@ -234,7 +246,16 @@ export function createPersonaService(deps: {
             return { ...grant, personasEnabled: kind === "personal" ? await enabledFor(ref) : orgEnabled };
           }),
         );
-        return { status: "ok", value: { ...persona, role: held, access, credentials: await credentialsOf(id) } };
+        return {
+          status: "ok",
+          value: {
+            ...persona,
+            role: held,
+            access,
+            credentials: await credentialsOf(id),
+            homeScopeId: await home(principalId, id),
+          },
+        };
       });
     },
     async create(principalId, input) {

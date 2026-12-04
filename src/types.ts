@@ -186,7 +186,6 @@ export interface SpawnMeta {
   isolation?: ChildIsolation;
   persistent?: boolean;
   retired?: boolean;
-  worker?: boolean;
 }
 
 export interface Session {

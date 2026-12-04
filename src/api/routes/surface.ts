@@ -567,7 +567,8 @@ async function getSessionRow(ctx: ApiCtx): Promise<void> {
   if (!principalId || (!id && !threadRef))
     return sendJson(res, 400, { error: "bad_request", message: "principalId and id or threadRef required" });
   const session = await app.sessionRow(principalId, id ? { id } : { threadRef });
-  if (!session) return sendJson(res, 404, { error: "not_found" });
+  if (!session)
+    return sendJson(res, 404, { error: "not_found", ...(id ? await app.sessionUnavailable(id, principalId) : {}) });
   return sendJson(res, 200, { session });
 }
 

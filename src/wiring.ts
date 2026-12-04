@@ -2125,7 +2125,7 @@ export function buildApp(
     advisoryLock,
     prepareRequest: prepareSessionRequest,
     authorize: (target, request) => canActInScope(request, target.scopeId),
-    botAccess: (principalId, target) => app.liveBotAccess(principalId, target),
+    botAccess: (principalIds, targets) => app.botReadable(principalIds, targets),
     reaches: (target, request, from) => ambientWakeReaches(sessions, request, target, from),
     conversations: {
       search: (input) => app.searchConversations(input),

@@ -61,12 +61,14 @@ test("losing access to a Bot or leaving its Team closes every way to read its ch
   const { built, app, project, team, share, standing } = await room();
   const root = (await standing(BOB))!;
   await standing(ALICE);
-  await app.turn({
-    surface: "web",
-    actor: { externalId: BOB },
-    conversation: { kind: "group", channelRef: team.slice("group:".length), threadRef: root.threadRef },
-    text: "zanzibar launch checklist",
-  });
+  const say = (who: string) =>
+    app.turn({
+      surface: "web",
+      actor: { externalId: who },
+      conversation: { kind: "group", channelRef: team.slice("group:".length), threadRef: root.threadRef },
+      text: "zanzibar launch checklist",
+    });
+  assert.notEqual((await say(BOB)).status, "refused");
   const worker = await built.sessions.getOrCreateByThread("subagent:w2", "group", team);
   await built.sessions.addParticipant(worker.id, BOB);
   await built.sessions.setParentSession(worker.id, root.id);
@@ -110,6 +112,8 @@ test("losing access to a Bot or leaving its Team closes every way to read its ch
   await share([]);
   assert.deepEqual(await reads(BOB), all(false), "revoked Bot access");
   assert.deepEqual(await agentReads(BOB), [false, false], "an agent working for them is refused too");
+  assert.equal((await agent(BOB).write({ target: root.id, text: "still there?" })).ok, false);
+  assert.equal((await say(BOB)).status, "refused", "and they can no longer send to the chat");
   const unavailable = async (id: string, who: string) => (await app.sessionUnavailable(id, who)).message;
   assert.equal(await unavailable(root.id, BOB), "Request access from ALICE");
   assert.equal(await unavailable(root.id, CAROL), "Conversation unavailable");
@@ -137,39 +141,35 @@ test("Drive keeps every saved version, and a Worker's brief reaches its Bot", as
   };
   const revision = (commit: DriveCommit) => {
     assert.equal(commit.ok, true, JSON.stringify(commit));
-    return (commit as Extract<DriveCommit, { ok: true }>).revisions[0]!;
+    return (commit as Extract<DriveCommit, { ok: true }>).revision;
   };
   const refusal = (commit: DriveCommit) => (commit.ok ? "ok" : commit.reason);
   const write = (opId: string, path: string, body: string, baseEtag?: string | null) =>
-    workerDrive.commit([{ opId, path, content: Buffer.from(body), ...(baseEtag !== undefined ? { baseEtag } : {}) }]);
+    workerDrive.commit({ opId, path, content: Buffer.from(body), ...(baseEtag !== undefined ? { baseEtag } : {}) });
 
   const first = revision(await write("op-1", "reports/brief.md", "draft one", null));
   assert.equal(await text("reports/brief.md"), "draft one", "the Bot reads what its Worker saved");
   assert.deepEqual([first.seq, first.actor, first.size], [1, BOB, 9]);
 
   assert.deepEqual(revision(await write("op-1", "reports/brief.md", "draft one", null)), first, "a retry is a no-op");
-  assert.equal(refusal(await write("op-1", "reports/brief.md", "something else", null)), "op_reused");
   assert.equal(refusal(await write("op-2", "reports/brief.md", "stale", "not-the-etag")), "conflict");
   assert.equal(refusal(await write("op-3", "reports/brief.md", "clobber", null)), "conflict");
   assert.equal(refusal(await write("op-4", "../escape", "x")), "invalid_path");
   const second = revision(await write("op-5", "reports/brief.md", "draft two", first.etag));
   assert.equal(second.seq, 2);
 
-  const gone = revision(await botDrive.commit([{ opId: "op-6", path: "reports/brief.md", delete: true }]));
+  const gone = revision(await botDrive.commit({ opId: "op-6", path: "reports/brief.md", delete: true }));
   assert.deepEqual([gone.deleted, gone.size, gone.sha256], [true, 0, undefined]);
   assert.equal(await text("reports/brief.md"), null);
   assert.deepEqual(await botDrive.list({ limit: 10 }), []);
-  assert.equal(
-    refusal(await botDrive.commit([{ opId: "op-7", path: "reports/brief.md", restoreSeq: 3 }])),
-    "not_found",
-  );
+  assert.equal(refusal(await botDrive.commit({ opId: "op-7", path: "reports/brief.md", restoreSeq: 3 })), "not_found");
 
-  const restored = revision(await botDrive.commit([{ opId: "op-8", path: "reports/brief.md", restoreSeq: 1 }]));
+  const restored = revision(await botDrive.commit({ opId: "op-8", path: "reports/brief.md", restoreSeq: 1 }));
   assert.equal(restored.seq, 4);
   assert.notEqual(restored.etag, first.etag, "a restore is a new version");
   assert.deepEqual([await text("reports/brief.md"), await text("reports/brief.md", 2)], ["draft one", "draft two"]);
   assert.deepEqual(
-    (await botDrive.history("reports/brief.md", { limit: 10 })).map((r) => [r.seq, r.deleted]),
+    (await botDrive.history("reports/brief.md", 10)).map((r) => [r.seq, r.deleted]),
     [
       [4, false],
       [3, true],
@@ -178,16 +178,5 @@ test("Drive keeps every saved version, and a Worker's brief reaches its Bot", as
     ],
   );
 
-  revision(await write("op-9", "notes.md", "keep"));
-  const sweep = await botDrive.commit([
-    { opId: "op-10", path: "notes.md", delete: true },
-    { opId: "op-11", path: "extra.md", content: Buffer.from("new") },
-  ]);
-  assert.equal(refusal(sweep), "mass_delete", "a sync that would delete half the Drive is refused");
-  assert.deepEqual(
-    (await botDrive.list({ limit: 10 })).map((file) => file.path),
-    ["notes.md", "reports/brief.md"],
-    "and it changes nothing",
-  );
   assert.equal(await app.botDrive(ambientTenant(), CAROL, root.id), null);
 });

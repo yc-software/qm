@@ -2,52 +2,49 @@ import type { DriveChange, DriveCommit, DriveStore } from "../drive/drive-store.
 import type { App, AppDeps } from "./app-types.ts";
 import type { AppHelpers } from "./app-helpers.ts";
 import { projectIdFromGroupRef } from "../projects/project-store.ts";
-import { parseScopeId, personalScope, type ScopeId } from "../types.ts";
+import { parseScopeId, scopeId as scopeOf } from "../types.ts";
 
 export const CONVERSATION_UNAVAILABLE = "Conversation unavailable";
 
 export interface BotDrive {
   list(page: Parameters<DriveStore["list"]>[2]): ReturnType<DriveStore["list"]>;
-  history(path: string, page: Parameters<DriveStore["history"]>[3]): ReturnType<DriveStore["history"]>;
+  history(path: string, limit: number): ReturnType<DriveStore["history"]>;
   open(path: string, seq?: number): ReturnType<DriveStore["open"]>;
-  commit(changes: readonly DriveChange[]): Promise<DriveCommit>;
+  commit(change: DriveChange): Promise<DriveCommit>;
 }
 
 export function createBotRoomMethods(
   deps: AppDeps,
   app: App,
   helpers: AppHelpers,
-): Pick<App, "liveBotAccess" | "sessionUnavailable" | "standingBotSession" | "botDrive"> {
-  async function homeRoom(principalId: string, personaId: string): Promise<ScopeId> {
-    const teams = (await deps.personas!.access(personaId))
-      .map((held) => held.scopeId)
-      .filter((held) => {
-        const { kind, ref } = parseScopeId(held);
-        return kind === "group" && projectIdFromGroupRef(ref) !== null;
-      })
-      .sort();
-    for (const team of teams) if (await helpers.botAccess.inRoom(principalId, team)) return team;
-    return personalScope(principalId);
-  }
-
+): Pick<App, "botReadable" | "sessionUnavailable" | "standingBotSession" | "botDrive"> {
   return {
-    liveBotAccess: helpers.botAccess.liveBotAccess,
+    botReadable: helpers.botAccess.readable,
 
     async sessionUnavailable(sessionId, principalId) {
+      const unavailable = { reason: "unavailable" as const, message: CONVERSATION_UNAVAILABLE };
       const session = await deps.sessions.getForParticipant(sessionId, principalId);
-      const access = session ? await helpers.botAccess.botAccess(principalId, session) : undefined;
-      const ownerId = access && !access.allowed ? access.ownerId : undefined;
-      if (!ownerId) return { reason: "unavailable", message: CONVERSATION_UNAVAILABLE };
-      const owner = (await deps.directory.get(ownerId))?.displayName;
-      return { reason: "bot_access", message: `Request access from ${owner ?? "this Bot's owner"}` };
+      if (!session || (await helpers.managedProjectMembership(session.scopeId, principalId)) === false)
+        return unavailable;
+      const [access] = await helpers.botAccess.verdicts(principalId, [session]);
+      if (!access || access.allowed) return unavailable;
+      const owner = (await deps.personas!.access(access.personaId))
+        .filter((held) => held.role === "owner")
+        .map((held) => parseScopeId(held.scopeId))
+        .find((held) => held.kind === "personal");
+      const name = owner ? (await deps.directory.get(owner.ref))?.displayName : undefined;
+      return { reason: "bot_access", message: `Request access from ${name ?? "this Bot's owner"}` };
     },
 
     async standingBotSession(tenant, principalId, { scopeId: requested, personaId }) {
       const personas = deps.personas;
       const persona = await personas?.get(personaId);
       if (!personas || !persona) return null;
-      const scopeId = requested ?? (await homeRoom(principalId, personaId));
-      if (!(await personas.role(principalId, personaId, scopeId))) return null;
+      const scopeId = requested ?? (await personas.home(principalId, personaId));
+      const { kind, ref } = parseScopeId(scopeId);
+      const ownChat = scopeId === scopeOf("personal", principalId);
+      if (!ownChat && !(kind === "group" && projectIdFromGroupRef(ref) !== null)) return null;
+      if (!(await personas.roles(principalId)).has(personaId)) return null;
       return deps.advisoryLock.withLock(`standing-bot:${scopeId}:${personaId}`, async () => {
         const root = await deps.sessions.standingBotRoot(tenant, scopeId, personaId);
         if (root && (await helpers.sessionForViewer(root.id, principalId))) return app.sessionRow(principalId, root);
@@ -71,9 +68,9 @@ export function createBotRoomMethods(
       if (!drive || !rootId) return null;
       return {
         list: (page) => drive.list(tenant, rootId, page),
-        history: (path, page) => drive.history(tenant, rootId, path, page),
+        history: (path, limit) => drive.history(tenant, rootId, path, limit),
         open: (path, seq) => drive.open(tenant, rootId, path, seq),
-        commit: (changes) => drive.commit(tenant, rootId, principalId, changes),
+        commit: (change) => drive.commit(tenant, rootId, principalId, change),
       };
     },
   };

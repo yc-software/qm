@@ -389,7 +389,7 @@ export interface SessionSyscallDeps {
   advisoryLock: AdvisoryLock;
   prepareRequest?: (request: OrchestratorInput) => Promise<OrchestratorInput>;
   authorize?: (target: Session, request: SessionSyscallBinding["request"]) => Promise<boolean>;
-  botAccess?: (principalId: string, target: Session) => Promise<boolean>;
+  botAccess?: (principalIds: readonly string[], targets: readonly Session[]) => Promise<Session[]>;
   reaches?: (target: Session, request: SessionSyscallBinding["request"], from: Session) => Promise<boolean>;
   validateRuntime?: (input: SessionOpenInput, scopeId: ScopeId) => Promise<void>;
   defaultModel?: (scopeId: ScopeId) => Promise<string>;
@@ -765,11 +765,16 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
         return null;
       }
 
-      async function botAccessFor(people: readonly { id: string }[], target: Session): Promise<boolean> {
-        const check = deps.botAccess;
-        if (!check) return true;
-        return (await Promise.all(people.map((person) => check(person.id, target)))).every(Boolean);
+      async function botReadable(targets: readonly Session[]): Promise<Session[]> {
+        if (!deps.botAccess) return [...targets];
+        const { audience } = binding.request.conversation;
+        return deps.botAccess(
+          (audience.length ? audience : [binding.request.actor]).map((person) => person.id),
+          targets,
+        );
       }
+
+      const botAllows = async (target: Session): Promise<boolean> => (await botReadable([target])).length > 0;
 
       async function visibleHistory(target: Session): Promise<Item[]> {
         const audience = binding.request.conversation.audience.length
@@ -777,7 +782,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           : [binding.request.actor];
         const members = await deps.sessions.participantsOf(target.id);
         if (!audience.every((p) => members.includes(p.id))) return [];
-        if (!(await botAccessFor(audience, target))) return [];
+        if (!(await botAllows(target))) return [];
         return deps.sessions.visibleItems(target.id, binding.request.actor.id);
       }
 
@@ -820,6 +825,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
               const sender = await deps.sessions.getForParticipant(message.senderId, caller.actor.id);
               if (!sender || sender.scopeId !== binding.scopeId) continue;
               if (deps.authorize && !(await deps.authorize(sender, caller))) continue;
+              if (!(await botAllows(sender))) continue;
               visible.push(message);
               if (visible.length >= 4) break;
             }
@@ -905,7 +911,6 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                 ...(binding.request.surfaceOrigin ? { surfaceOrigin: binding.request.surfaceOrigin } : {}),
                 ...(isolation ? { isolation } : {}),
                 ...(input.persistent ? { persistent: true } : {}),
-                ...(binding.session.botRootId ? { worker: true } : {}),
               };
               if (!existing?.spawnMeta) {
                 await deps.sessions.setParentSession(child.id, binding.session.id);
@@ -961,7 +966,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                   message:
                     "that subagent finished and retired; open a fresh one with `open` (its result is already in your transcript).",
                 };
-              if (deps.authorize && !(await deps.authorize(target, caller)))
+              if ((deps.authorize && !(await deps.authorize(target, caller))) || !(await botAllows(target)))
                 return { ok: false, message: "you no longer have access to the target session" };
               if (deps.reaches && !(await deps.reaches(target, caller, binding.session)))
                 return { ok: false, message: AMBIENT_REACH_REFUSAL };
@@ -1182,7 +1187,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           const maxChars = Math.min(Math.max(200, input.maxChars ?? READ_DEFAULT_MAX_CHARS), READ_MAX_CHARS_CEILING);
           if (
             !(await deps.sessions.getForParticipant(target.id, binding.request.actor.id)) ||
-            !(await botAccessFor([binding.request.actor], target))
+            !(await botAllows(target))
           )
             return { ok: false, message: "you are not a participant in that session." };
           if (deps.reaches && !(await deps.reaches(target, binding.request, binding.session)))
@@ -1254,11 +1259,11 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             (s) => s.scopeId === binding.scopeId && isSidebarSession(s) && !s.archived,
           );
           const visible: Session[] = [];
-          for (const session of candidates) {
+          for (const session of await botReadable(candidates)) {
             const seen = await Promise.all(
               audience.map((person) => deps.sessions.getForParticipant(session.id, person.id)),
             );
-            if (seen.every(Boolean) && (await botAccessFor(audience, session))) visible.push(session);
+            if (seen.every(Boolean)) visible.push(session);
           }
           const recent = visible
             .sort((a, b) => (b.lastActivityAt ?? b.createdAt) - (a.lastActivityAt ?? a.createdAt))

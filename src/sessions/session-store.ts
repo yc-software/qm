@@ -240,7 +240,7 @@ export interface SessionSearchRoom {
 
 export interface EntrySearchHit extends Pick<
   Session,
-  "scopeId" | "title" | "channelName" | "surface" | "archived" | "personaId"
+  "scopeId" | "title" | "channelName" | "surface" | "archived" | "botRootId"
 > {
   sessionId: string;
   seq: number;

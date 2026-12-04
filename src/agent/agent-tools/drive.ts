@@ -31,10 +31,10 @@ export function driveTools(kit: ToolKit) {
   }
 
   async function commit(drive: BotDrive, change: DriveChange): Promise<string> {
-    const result = await drive.commit([change]);
-    if (result.ok) return `Saved ${versionLine(result.revisions[0]!)}`;
+    const result = await drive.commit(change);
+    if (result.ok) return `Saved ${versionLine(result.revision)}`;
     const head = result.head ? ` Current: ${versionLine(result.head)}.` : "";
-    throw new Error(`${result.reason.replace("_", " ")} on ${result.path}.${head}`);
+    throw new Error(`${result.reason.replace("_", " ")} on ${change.path}.${head}`);
   }
 
   const list = defineTool({
@@ -98,7 +98,7 @@ export function driveTools(kit: ToolKit) {
     parameters: Type.Object({ path: PATH }),
     execute: (callId, params) =>
       run(callId, { action: "history", path: params.path }, async (drive) => {
-        const revisions = await drive.history(params.path, { limit: PAGE });
+        const revisions = await drive.history(params.path, PAGE);
         return revisions.length ? revisions.map(versionLine).join("\n") : `no such file: ${params.path}`;
       }),
   });

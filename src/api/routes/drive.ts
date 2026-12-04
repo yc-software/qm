@@ -2,7 +2,12 @@ import { relayStream } from "../../../plugins/chassis/src/http.ts";
 import type { DriveChange, DriveRefusal, DriveRevision } from "../../drive/drive-store.ts";
 import { errMessage } from "../../util/errors.ts";
 import { mimeFromName } from "../../core/attachments.ts";
-import { contentTypeWithUtf8Charset, sendJson, UNTRUSTED_CONTENT_SANDBOX_CSP } from "../http.ts";
+import {
+  contentDispositionAttachment,
+  contentTypeWithUtf8Charset,
+  sendJson,
+  UNTRUSTED_CONTENT_SANDBOX_CSP,
+} from "../http.ts";
 import { principalOf } from "./personas.ts";
 import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
 import { isObj } from "./shared.ts";
@@ -11,11 +16,8 @@ const PAGE = 200;
 
 const REFUSAL_STATUS: Record<DriveRefusal, number> = {
   invalid_path: 400,
-  duplicate_path: 400,
-  op_reused: 409,
   conflict: 409,
   not_found: 404,
-  mass_delete: 422,
 };
 
 async function driveOf(ctx: ApiCtx, from: "query" | "body") {
@@ -50,11 +52,7 @@ async function listDrive(ctx: ApiCtx): Promise<void> {
 async function driveHistory(ctx: ApiCtx): Promise<void> {
   const bound = await driveOf(ctx, "query");
   if (!bound) return;
-  const before = Number(ctx.url.searchParams.get("before") ?? "");
-  const revisions = await bound.drive.history(ctx.url.searchParams.get("path") ?? "", {
-    ...(Number.isInteger(before) && before > 0 ? { before } : {}),
-    limit: PAGE,
-  });
+  const revisions = await bound.drive.history(ctx.url.searchParams.get("path") ?? "", PAGE);
   sendJson(ctx.res, 200, { revisions: await named(ctx, revisions) });
 }
 
@@ -68,7 +66,7 @@ async function driveContent(ctx: ApiCtx): Promise<void> {
   ctx.res.writeHead(200, {
     "content-type": contentTypeWithUtf8Charset(mimeFromName(path)),
     "content-length": String(opened.revision.size),
-    "content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(path.split("/").at(-1)!)}`,
+    "content-disposition": contentDispositionAttachment(path.split("/").at(-1)!, "inline"),
     "content-security-policy": UNTRUSTED_CONTENT_SANDBOX_CSP,
     "x-content-type-options": "nosniff",
     etag: `"${opened.revision.etag}"`,
@@ -86,7 +84,6 @@ function changeOf(raw: unknown): DriveChange | null {
     ...(typeof raw.baseEtag === "string" || raw.baseEtag === null ? { baseEtag: raw.baseEtag } : {}),
   };
   if (typeof raw.text === "string") return { ...base, content: Buffer.from(raw.text, "utf8") };
-  if (typeof raw.base64 === "string") return { ...base, content: Buffer.from(raw.base64, "base64") };
   if (raw.delete === true) return { ...base, delete: true };
   if (Number.isInteger(raw.restoreSeq)) return { ...base, restoreSeq: raw.restoreSeq as number };
   return null;
@@ -95,18 +92,16 @@ function changeOf(raw: unknown): DriveChange | null {
 async function commitDrive(ctx: ApiCtx): Promise<void> {
   const bound = await driveOf(ctx, "body");
   if (!bound) return;
-  const raw = isObj(ctx.body) && Array.isArray(ctx.body.changes) ? ctx.body.changes : [];
-  const changes = raw.map(changeOf);
-  if (!changes.length || changes.some((change) => change === null))
+  const change = changeOf(ctx.body);
+  if (!change)
     return sendJson(ctx.res, 400, {
       error: "bad_request",
-      message: "changes need opId, path and one of text, base64, delete or restoreSeq",
+      message: "a save needs opId, path and one of text, delete or restoreSeq",
     });
-  const result = await bound.drive.commit(changes as DriveChange[]);
-  if (result.ok) return sendJson(ctx.res, 200, { revisions: result.revisions });
+  const result = await bound.drive.commit(change);
+  if (result.ok) return sendJson(ctx.res, 200, { revision: result.revision });
   sendJson(ctx.res, REFUSAL_STATUS[result.reason], {
     error: result.reason,
-    path: result.path,
     ...(result.head ? { head: result.head } : {}),
   });
 }

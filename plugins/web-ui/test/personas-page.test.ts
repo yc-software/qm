@@ -111,6 +111,7 @@ const { vite, dom, close } = await browserEnv({
           access,
           version: 3,
           credentials: [{ grantId: "g-1", service: "github", ownerId: "tester" }],
+          homeScopeId: "personal:tester",
         },
         ...(method === "PATCH" && calls.at(-1)!.body!.icon ? { slackIconWarning: "Slack app icon not set." } : {}),
       });

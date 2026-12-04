@@ -73,7 +73,8 @@ export async function conversationWriteAccess(
       !target?.spawnMeta ||
       target.scopeId !== claimed ||
       !(await deps.sessions.getForParticipant(target.id, actor.id)) ||
-      !(await h.principalCanWriteScope(actor.id, target.scopeId))
+      !(await h.principalCanWriteScope(actor.id, target.scopeId)) ||
+      !(await h.botAccess.readable([actor.id], [target])).length
     )
       return { ok: false, reason: "you cannot continue that subagent session" };
   }

@@ -150,7 +150,7 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
   let drive: { files: DriveFile[]; next?: string } | null = null;
   const openDetails = new Set<string>();
   const rooms = (): Array<[string, string]> => botRooms(persona);
-  const roomScope = (): string => (rooms().some(([scope]) => scope === room) ? room : (rooms()[0]?.[0] ?? ""));
+  const roomScope = (): string => (rooms().some(([scope]) => scope === room) ? room : persona.homeScopeId);
   const botChatIn = (scope: string): CoreSession | null =>
     sessionsState.list.find(
       (session) => session.botRootId === session.id && session.personaId === persona.id && session.scopeId === scope,
