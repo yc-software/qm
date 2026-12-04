@@ -70,7 +70,7 @@ function dropPage(title: string, content: string): string {
   .icon{width:40px;height:40px;margin:0 0 20px;border-radius:10px;background:var(--secondary);display:grid;place-items:center}
   .icon svg{width:22px;height:22px;stroke:var(--text);fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
   h1{font-size:20px;font-weight:600;letter-spacing:-.02em;line-height:1.35;margin:0 0 8px}
-  h1 code{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:.85em;font-weight:500;letter-spacing:0;background:color-mix(in srgb,var(--cta) 18%,var(--surface));border:1px solid color-mix(in srgb,var(--cta) 35%,var(--border));border-radius:6px;padding:2px 6px;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+  h1 code,.request code{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:.85em;font-weight:500;letter-spacing:0;background:color-mix(in srgb,var(--cta) 18%,var(--surface));border:1px solid color-mix(in srgb,var(--cta) 35%,var(--border));border-radius:6px;padding:2px 6px;box-decoration-break:clone;-webkit-box-decoration-break:clone}
   p{color:var(--muted);margin:0}
   .request{margin:22px 0;text-align:left;background:var(--secondary);border:1px solid var(--border);border-radius:10px;padding:12px 14px}
   .request strong{display:block;color:var(--text);font-weight:500;margin-top:4px}
@@ -252,7 +252,7 @@ function dropFormHtml(
     "Provide a credential",
     `<h1 id="title">Provide your <code>${service_}</code> ${multi ? "login" : "credential"}</h1>
 <div class="request"><p>The agent asked for this so it can:</p><strong>${purpose_}</strong><span class="requested">${requested_}</span></div>
-${brain ? "" : dropDisclosureHtml(rec.service, disclosure)}
+${dropDisclosureHtml(rec.service, disclosure)}
 ${
   brain
     ? `<div class="request"><p>Where conversation text goes:</p><strong>${escapeHtml(brain.label)} at ${escapeHtml(brain.endpoint)}</strong><span class="requested">Once the secret is saved, QM sends this brain recall queries and saved facts for ${escapeHtml(brain.scopes.length ? brain.scopes.join(", ") : "no one yet: nothing is bound to it")}.</span></div>`
@@ -486,7 +486,7 @@ async function dropDisclosure(ctx: ApiCtx, rec: SecretDropRecord): Promise<DropD
     ),
   ]);
   const name = context?.name;
-  const conversation = name && context.kind === "channel" && !name.startsWith("#") ? `#${name}` : name;
+  const conversation = name && context.kind === "channel" ? `#${name}` : name;
   return {
     ...(requester ? { requester } : {}),
     ...(conversation ? { conversation } : {}),
