@@ -1,5 +1,6 @@
 import type { Webhook } from "../triggers/types.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
+import type { ClaimedRow } from "../tenants/claim.ts";
 import {
   assertNoEscalation,
   buildTriggerBase,
@@ -38,6 +39,8 @@ export interface WebhookHistory {
 export interface WebhookStore {
   recordEvent(id: string, event: WebhookEvent): Promise<void>;
   listEvents(id: string): Promise<WebhookEvent[]>;
+  listRecentEvents(since: number, until: number): Promise<Array<{ webhookId: string; event: WebhookEvent }>>;
+  claimHistoryTenants(): Promise<ClaimedRow[]>;
   create(input: CreateWebhookInput): Promise<Webhook>;
   get(id: string): Promise<Webhook | null>;
   list(): Promise<Webhook[]>;
@@ -70,6 +73,16 @@ export function createWebhookStore(backing: DurableMap<Webhook>, history: Durabl
     async listEvents(id) {
       return structuredClone((await history.get(id))?.events ?? []);
     },
+    async listRecentEvents(since, until) {
+      const out: Array<{ webhookId: string; event: WebhookEvent }> = [];
+      for (const [webhookId, { events }] of await history.entries()) {
+        for (const event of events) {
+          if (event.receivedAt >= since && event.receivedAt <= until) out.push({ webhookId, event: { ...event } });
+        }
+      }
+      return out;
+    },
+    claimHistoryTenants: () => history.claimTenants(),
     async create(input) {
       assertNoEscalation(input);
       const verifier = getVerifier(input.verification.scheme);
