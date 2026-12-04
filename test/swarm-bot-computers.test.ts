@@ -314,6 +314,42 @@ test("outside a swarm, a Slack bot's turn can use a computer it made only until 
   assert.notEqual((await f.records.get(bots.id))!.state, "retired");
 });
 
+test("a first command with no default creates one on any turn that is not bot work, whatever its origin, and never on bot work", async () => {
+  const f = await channelSwarm();
+  if (f.caller.kind !== "agent") throw new Error("wrong caller");
+  await f.runs.complete(f.caller.claims.runId!, f.caller.claims.runLeaseToken!, { status: "ok", reply: "idle" });
+  const ran = recordRuns(f);
+  const origins: OrchestratorInput["origin"][] = [
+    { kind: "human", messageTs: "1700000000.000100" },
+    { kind: "ambient" },
+    { kind: "automation", fire: true },
+    { kind: "direct" },
+  ];
+  for (const origin of origins)
+    for (const bot of [false, true]) {
+      await f.sandboxes.setDefault(alice.id, f.root.scopeId, null);
+      const actor = bot ? releaseBot : alice;
+      const { run } = await f.runs.enqueue({
+        sessionId: f.root.threadRef,
+        request: { ...channelRequest(f, actor, bot), origin },
+        maxAttempts: 1,
+      });
+      const { out } = await drive(f, run, async (call) => ({
+        out: await call("execute", { command: "ls", purpose: "Listing" }),
+      }));
+      await f.runs.complete(run.id, (await f.runs.get(run.id))!.leaseToken!, { status: "ok", reply: "done" });
+      const created = await f.sandboxes.resolve(f.root.scopeId);
+      if (bot) {
+        assert.equal(created, null, `${origin.kind} bot work`);
+        assert.match(String(out), /no default sandbox/);
+        continue;
+      }
+      assert.ok(created, `${origin.kind}: ${String(out)}`);
+      assert.equal(created.createdBy, alice.id);
+      assert.equal(ran.at(-1)?.on, created.backingScopeId);
+    }
+});
+
 test("outside a swarm, a Slack bot's background job on its own computer is stopped once a person's turn uses that computer, and the person's job there keeps running", async () => {
   const computers = jobComputers();
   const f = await channelSwarm(computers.backend);

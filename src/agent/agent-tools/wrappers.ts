@@ -63,6 +63,18 @@ export function withRetrySafety(tool: ToolDefinition, marks: Map<string, RetryMa
   } as ToolDefinition;
 }
 
+export function withTurnClock(tool: ToolDefinition, ref: Pick<ToolContextRef, "turnClock">): ToolDefinition {
+  const inner = tool.execute.bind(tool);
+  return {
+    ...tool,
+    async execute(...args: Parameters<ToolDefinition["execute"]>) {
+      const result = await inner(...args);
+      const note = ref.turnClock?.note();
+      return note ? { ...result, content: [...(result.content ?? []), { type: "text", text: note }] } : result;
+    },
+  } as ToolDefinition;
+}
+
 const RESOURCE_TOOL_NAMES = new Set([
   "sandbox",
   "background",

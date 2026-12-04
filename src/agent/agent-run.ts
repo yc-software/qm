@@ -131,6 +131,7 @@ import {
 import {
   EMPTY_ENDING_MIN_BUDGET_MS,
   emptyEndingNote,
+  createTurnClock,
   raceTurnWallClock,
   wallClockTurnFailure,
   type TurnWallClockOutcome,
@@ -627,7 +628,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         let wallClock!: TurnWallClockOutcome;
         const messagesBefore = entry.agentSession.messages.length;
         entry.ref.goalRecentWork = () => piGoalWork(entry.agentSession.messages.slice(-80));
-        entry.ref.repoGuidesShown = entry.ref.repoCheckpoints = undefined;
+        entry.ref.repoGuidesShown = entry.ref.repoCheckpoints = entry.ref.codingSkillShown = undefined;
         entry.ref.guideInContext = (id) =>
           entry.agentSession.messages.some((m) => {
             const guides = (m as { details?: { guides?: unknown } }).details?.guides;
@@ -747,6 +748,7 @@ export function createAgent(opts?: AgentOptions): Agent {
           promptStart,
           turnWallClockMs,
         });
+        entry.ref.turnClock = createTurnClock({ startedAt: promptStart, timeLeftMs: floorCap.timeLeftMs });
         const raceCapMs = floorCap.raceCapMs;
         const roomToReprompt = () => turnWallClockMs <= 0 || raceCapMs() >= EMPTY_ENDING_MIN_BUDGET_MS;
         const reprompt = (note: string) =>
