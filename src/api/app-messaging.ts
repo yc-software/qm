@@ -2,7 +2,7 @@ import { loopAdministration } from "./loop-administration.ts";
 import { cronAdministration } from "./cron-administration.ts";
 import type { ScopeId } from "../types.ts";
 import { orgId as orgIdOf } from "../config.ts";
-import { parseScopeId, scopeId, wornOn } from "../types.ts";
+import { parseScopeId, scopeId, slackAppOf, wornOn } from "../types.ts";
 import { personIds, personKey, personKeys, samePersonInDirectory, samePersonMatcher } from "../directory/person.ts";
 import type { Destination } from "../types.ts";
 import type { SurfaceContextRequest, SurfaceContextResult } from "../reach/reach.ts";
@@ -628,7 +628,7 @@ export function createMessagingMethods(
       const sender = await deps.directory.get(input.senderId).catch(() => null);
       const { persona, project } = input.currentDestination ?? {};
       if (!input.react && !input.delete) {
-        if (persona) baseDestination = wornOn(baseDestination, persona);
+        if (persona) baseDestination = wornOn(baseDestination, persona, slackAppOf(input.currentDestination!));
         if (project) baseDestination = { ...baseDestination, project };
       }
       const delivery = await reachEnqueue({

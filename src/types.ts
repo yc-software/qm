@@ -58,8 +58,14 @@ export function viaApp<D extends Destination>(destination: D, account: SurfaceAc
   return destination.account || !account ? destination : { ...destination, account };
 }
 
-export function wornOn<D extends Destination>(destination: D, persona: WornPersona): D {
-  return { ...viaApp(destination, appAccount(persona)), persona };
+export function wornOn<D extends Destination>(destination: D, persona: WornPersona, account?: SurfaceAccount): D {
+  return { ...viaApp(destination, account ?? appAccount(persona)), persona };
+}
+
+export const SLACK_DELIVERY_TYPES = ["slack", "group", "principal"];
+
+export function slackAppOf(destination: Pick<Destination, "type" | "account">): SurfaceAccount | undefined {
+  return SLACK_DELIVERY_TYPES.includes(destination.type) ? destination.account : undefined;
 }
 
 export function personaSlackAccount(personaId: string): string {

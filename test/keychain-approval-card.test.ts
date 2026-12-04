@@ -311,7 +311,7 @@ test("the card goes where the request came from, never to someone else's DM", ()
   const ada = { id: "p1", name: "Ada", app: app.id };
   const asAda = {
     ...cronToCarol,
-    requesterDestination: { ...cronToCarol.requesterDestination, persona: ada, account: { id: "default" } },
+    requesterDestination: { ...cronToCarol.requesterDestination, persona: ada },
   };
   const card = approvalCardDestination(asAda)!;
   assert.deepEqual(

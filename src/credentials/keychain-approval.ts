@@ -3,7 +3,7 @@ import type { App } from "../api/app.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { recordAuditInBinding, type AuditLog } from "../audit/audit-log.ts";
-import { wornOn, type ActorAssertion, type Destination } from "../types.ts";
+import { slackAppOf, wornOn, type ActorAssertion, type Destination } from "../types.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import { principalDestination } from "../reach/reach.ts";
 import { samePerson } from "../directory/person.ts";
@@ -38,7 +38,7 @@ export function approvalCardDestination(ask: KeychainAsk): Destination | null {
   )
     return { ...d!, keychainAskId: ask.id };
   const card = { ...principalDestination(ask.ownerId, ask.requesterId), keychainAskId: ask.id };
-  return d?.persona ? wornOn(card, d.persona) : card;
+  return d?.persona ? wornOn(card, d.persona, slackAppOf(d)) : card;
 }
 
 export function createKeychainApprovals(deps: {
