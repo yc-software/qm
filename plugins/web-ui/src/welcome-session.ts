@@ -3,44 +3,46 @@ import type { Me } from "./shell-state.ts";
 
 export const welcomeThreadRef = (user: string): string => `web:${user}:welcome:${crypto.randomUUID()}`;
 
-export function isWelcomeConversation(
+export const isWelcomeThread = (user: string, threadRef: string | null): boolean =>
+  Boolean(threadRef?.startsWith(`web:${user}:welcome:`));
+
+export function isFirstWebVisit(
   sessions: readonly CoreSession[],
   { user, personalScope }: Pick<Me, "user" | "personalScope">,
-  threadRef: string | null,
-  scopeId: string | null,
 ): boolean {
-  if (threadRef?.startsWith(`web:${user}:ideas:`)) return false;
-  if (!threadRef?.startsWith(`web:${user}:`) || (scopeId && scopeId !== personalScope)) return false;
-  const personal = sessions.filter(
+  return !sessions.some(
     (session) =>
       session.scopeId === personalScope &&
       session.threadRef.startsWith(`web:${user}:`) &&
       !session.threadRef.startsWith(`web:${user}:ideas:`),
   );
-  const first = personal.reduce<CoreSession | undefined>(
-    (oldest, session) =>
-      !oldest ||
-      session.createdAt < oldest.createdAt ||
-      (session.createdAt === oldest.createdAt && session.threadRef < oldest.threadRef)
-        ? session
-        : oldest,
-    undefined,
-  );
-  return !first || first.threadRef === threadRef;
 }
 
-export function welcomeLayout(view: {
-  me: Me | null;
-  sessions: readonly CoreSession[];
-  threadRef: string | null;
-  scopeId: string | null;
-  empty: boolean;
-  draft: boolean;
-}): { show: boolean; hideSuggestions: boolean; hideComposer: boolean } {
+export function welcomeLayout(view: { me: Me | null; threadRef: string | null; empty: boolean; draft: boolean }): {
+  show: boolean;
+  hideSuggestions: boolean;
+  hideComposer: boolean;
+} {
   const { me, threadRef, empty } = view;
   if (!me) return { show: false, hideSuggestions: false, hideComposer: false };
-  const requested = Boolean(threadRef?.startsWith(`web:${me.user}:welcome:`));
-  const first = isWelcomeConversation(view.sessions, me, threadRef, view.scopeId);
-  const show = (requested || first) && empty;
+  const show = isWelcomeThread(me.user, threadRef) && empty;
   return { show, hideSuggestions: show, hideComposer: show && Boolean(me.welcome) && !view.draft };
+}
+
+const dismissedKey = (user: string) => `qm:get-started-dismissed:${user}`;
+
+export function getStartedDismissed(user: string): boolean {
+  try {
+    return localStorage.getItem(dismissedKey(user)) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function dismissGetStarted(user: string): void {
+  try {
+    localStorage.setItem(dismissedKey(user), "1");
+  } catch {
+    return;
+  }
 }

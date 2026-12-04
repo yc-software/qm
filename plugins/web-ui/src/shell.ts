@@ -28,7 +28,9 @@ import {
   Search,
   Settings,
   ShieldUser,
+  Sparkles,
   Webhook,
+  X,
   type IconNode,
 } from "lucide";
 import {
@@ -148,7 +150,13 @@ import { watchAppPage } from "./app-page";
 import { applyTheme, renderSettings, loadOpenNewChat, watchSystemTheme } from "./settings";
 import { contextsState, ensureContexts, renderContexts, resetContextsState, resolveProjectScope } from "./contexts";
 import { appState, can, canView, isView, personasState, type AuthMode, type Me, type View } from "./shell-state";
-import { welcomeThreadRef } from "./welcome-session";
+import {
+  dismissGetStarted,
+  getStartedDismissed,
+  isFirstWebVisit,
+  isWelcomeThread,
+  welcomeThreadRef,
+} from "./welcome-session";
 import { trapDialogFocus } from "./dialog-focus";
 import { activeSessionForDocumentTitle, updateDocumentTitle } from "./document-title";
 export { appState, can, type Me, type View } from "./shell-state";
@@ -639,6 +647,42 @@ export function mountShell(): void {
   syncSidebarAccessibility(false);
 }
 
+let getStartedClosed = false;
+
+function getStartedRow(): TemplateResult | typeof nothing {
+  const user = appState.me?.user;
+  if (!user || getStartedClosed || getStartedDismissed(user)) return nothing;
+  const active = appState.currentView === "chats" && isWelcomeThread(user, mainConversation().state.threadRef);
+  return html`<div class="get-started-row">
+    <button
+      class="navrow ${active ? "active" : ""}"
+      type="button"
+      aria-label="Get started"
+      ${tip(sidebarOpen ? "" : "Get started")}
+      @click=${() => {
+        hideTooltip();
+        startNewChat(null, null, welcomeThreadRef(user));
+      }}
+    >
+      ${icon(Sparkles, 17)}<span>Get started</span>
+    </button>
+    <button
+      class="get-started-close"
+      type="button"
+      aria-label="Close Get started"
+      ${tip("Close Get started")}
+      @click=${() => {
+        hideTooltip();
+        getStartedClosed = true;
+        dismissGetStarted(user);
+        renderSidebarTop();
+      }}
+    >
+      ${icon(X, 14)}
+    </button>
+  </div>`;
+}
+
 function inboxNavRow(): TemplateResult {
   const count = inboxOpenCount();
   return html`<a
@@ -735,7 +779,7 @@ export function renderSidebarTop(): void {
         @dragleave=${pinDrop.dragleave}
         @drop=${pinDrop.drop}
       >
-        ${can("inbox") ? inboxNavRow() : nothing}
+        ${getStartedRow()} ${can("inbox") ? inboxNavRow() : nothing}
         ${pinnedRows({
           activeId: appState.currentView === "app" ? pinnedAppTarget() : null,
           collapsed: !sidebarOpen,
@@ -1466,7 +1510,9 @@ export async function boot(): Promise<void> {
     exitSplitIfActive();
     await openSession(recent, undefined, undefined, "replace");
   } else if (!(restoreLast && mountRestoredCanvas()) && !mainConversation().state.threadRef) {
-    mainConversation().newChat();
+    const me = appState.me;
+    const landOnGetStarted = bareEntry && !getStartedDismissed(me.user) && isFirstWebVisit(sessionsState.list, me);
+    mainConversation().newChat(undefined, landOnGetStarted ? welcomeThreadRef(me.user) : undefined);
   }
 }
 
