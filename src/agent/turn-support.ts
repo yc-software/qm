@@ -35,6 +35,8 @@ export interface SteerIntake {
   author?: string;
   speakerId?: string;
   authorName?: string;
+  surface?: string;
+  clientSurface?: { client: import("../../plugins/chassis/src/client-surface.ts").ClientSurface; sessionId: string };
   withheld?: boolean;
   acknowledge?: () => Promise<void>;
 }
@@ -59,6 +61,8 @@ export async function recordSteerIntake(turn: AgentTurnInput, steer: SteerIntake
       body: {
         ...(steer.authorName ? { name: steer.authorName } : {}),
         ...(steer.speakerId ? { speakerId: steer.speakerId } : {}),
+        ...(steer.surface ? { surface: steer.surface } : {}),
+        ...(steer.clientSurface ? { clientSurface: steer.clientSurface } : {}),
         ...(steer.prompt !== undefined && steer.prompt !== steer.text ? { prompt: steer.prompt } : {}),
         ...(steer.ts ? { ts: steer.ts } : {}),
         ...(steer.attachments?.length ? { attachments: steer.attachments } : {}),

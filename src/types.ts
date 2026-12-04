@@ -194,6 +194,7 @@ export interface Session {
   scopeId: ScopeId;
   threadRef: string;
   surface?: string;
+  clientSurface?: ClientSurface;
   createdAt: number;
   channelName?: string;
   title?: string | null;

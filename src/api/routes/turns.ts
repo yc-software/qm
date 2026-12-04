@@ -123,7 +123,7 @@ function sanitizedTurnRequest(body: TurnRequest): { request: TurnRequest } | { e
   if (rest.desktopClientId !== undefined && !z.uuid().safeParse(rest.desktopClientId).success)
     return { error: "desktopClientId must be a UUID" };
   if (rest.clientSurface !== undefined && !isClientSurface(rest.clientSurface))
-    return { error: "clientSurface must be browser, desktop or ios" };
+    return { error: "clientSurface must be browser, desktop, ios or embedded" };
   let clientTools: ClientToolDeclaration[] | undefined;
   if (rawClientTools !== undefined) {
     const parsed = clientToolsSchema.safeParse(rawClientTools);

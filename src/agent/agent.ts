@@ -94,6 +94,8 @@ export interface AgentTurnInput {
     author?: string;
     speakerId?: string;
     authorName?: string;
+    surface?: string;
+    clientSurface?: { client: import("../../plugins/chassis/src/client-surface.ts").ClientSurface; sessionId: string };
     withheld?: boolean;
   }>;
   documents?: DocumentInput[];

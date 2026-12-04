@@ -228,6 +228,7 @@ function agentConversation(session: Session) {
     scopeId: session.scopeId,
     threadRef: session.threadRef,
     surface: session.surface,
+    ...(session.clientSurface ? { clientSurface: session.clientSurface } : {}),
     createdAt: session.createdAt,
     archived: session.archived === true,
     pinned: session.pinned === true,

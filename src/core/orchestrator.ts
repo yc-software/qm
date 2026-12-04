@@ -826,6 +826,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       });
       const screenedPeople = screenedRoster(rosterMembers, previousNames, screenedClean ? shownPeople : []);
       const sessionMode = {
+        ...(input.clientSurface ? { clientSurface: input.clientSurface } : {}),
         ...(input.ephemeral ? { ephemeral: true as const } : {}),
         ...(input.fireAndForget ? { fireAndForget: true as const } : {}),
       };
@@ -2333,6 +2334,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 externalId: messageTs ?? entryTs ?? null,
                 body: {
                   ...(inboundIssues.length ? { environment: environmentNote(inboundIssuesNote(inboundIssues)) } : {}),
+                  ...(input.surface ? { surface: input.surface } : {}),
+                  ...(input.clientSurface
+                    ? { clientSurface: { client: input.clientSurface, sessionId: session.id } }
+                    : {}),
                   ...(personSpoke ? { speakerId: actor.id } : {}),
                   ...(actor.displayName?.trim() ? { name: actor.displayName.trim() } : {}),
                   ...(input.displayText?.trim() ? { display: input.displayText } : {}),
@@ -2506,7 +2511,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 recordedRecall = true;
                 if (snapshot.record) body.rosterSnapshot = snapshot.record;
                 if (guidance) body.guidanceSnapshot = guidance.record;
-                if (clientSurface.record) body.clientSurface = clientSurface.record;
+                if (input.surface && !syntheticPrompt && !continuation) body.surface = input.surface;
+                if (input.clientSurface && !syntheticPrompt && !continuation)
+                  body.clientSurface = { client: input.clientSurface, sessionId: session.id };
+                else if (clientSurface.record) body.clientSurface = clientSurface.record;
                 if (environment) body.environment = environment;
                 if (header.record !== undefined) body.conversationHeader = header.record;
                 if (appSource.record) body.appSource = appSource.record;

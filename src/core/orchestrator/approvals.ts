@@ -397,6 +397,10 @@ export function createApprovalDecisions(turn: ApprovalDecisionTurn) {
           ...(record.summary && record.call ? { summary: record.summary } : {}),
           ...(decided.scope ? { scope: decided.scope } : {}),
           ...(call && record.approvalKey ? { call, approvalKey: record.approvalKey } : {}),
+          ...(turn.input.surface ? { surface: turn.input.surface } : {}),
+          ...(turn.input.clientSurface
+            ? { clientSurface: { client: turn.input.clientSurface, sessionId: session.id } }
+            : {}),
         },
       }),
     ).catch(async (error: unknown) => {

@@ -185,6 +185,8 @@ export function createSteerPreparer(turn: SteerTurn): NonNullable<AgentTurnInput
       author,
       ...(speaker.origin.kind !== "automation" && !speaker.fromSession ? { speakerId: author } : {}),
       ...(samePerson(author, actor.id) ? {} : { authorName: speakerName(speaker, nameOf) }),
+      ...(request?.surface ? { surface: request.surface } : {}),
+      ...(request?.clientSurface ? { clientSurface: { client: request.clientSurface, sessionId: session.id } } : {}),
     };
     let said =
       request?.sessionSenderId && request.text.trim()

@@ -1,4 +1,5 @@
 import { html, nothing, render } from "lit";
+import { conversationSourceLabel } from "../../../chassis/src/client-surface.ts";
 import { markdown } from "../message-markdown.ts";
 import { formatMessageTime } from "../message-time.ts";
 import { relTime } from "../ui.ts";
@@ -62,6 +63,12 @@ function units(data: Row) {
 const head = (label: unknown, at: number, extra: unknown = nothing) =>
   html`<span class="entry-label">${label}</span>${extra}<span class="when">${formatMessageTime(at)}</span>`;
 
+function itemSource(item: Item): string | null {
+  const client = (item.body.clientSurface as { client?: unknown } | undefined)?.client;
+  const surface = typeof item.body.surface === "string" ? item.body.surface : undefined;
+  return conversationSourceLabel(surface, typeof client === "string" ? client : undefined);
+}
+
 function unit(u: Row, session: Row) {
   if (u.event) {
     const e = u.event;
@@ -89,8 +96,12 @@ function unit(u: Row, session: Row) {
       type === "assistant"
         ? "Assistant"
         : e.body.name || (session.origin && e === session.first ? session.origin.label : "User");
+    const source = type === "user" ? itemSource(e) : null;
+    const meta = html`${source ? html`<span class="dense-tag">${source}</span>` : nothing}<span class="when"
+        >#${e.seq}</span
+      >`;
     return html`<div class=${"entry message-entry " + type + "-entry"}>
-      <div class="who">${head(label, e.createdAt, html`<span class="when">#${e.seq}</span>`)}</div>
+      <div class="who">${head(label, e.createdAt, meta)}</div>
       <div class="message-body">${markdown(text)}</div>
     </div>`;
   }
@@ -99,10 +110,12 @@ function unit(u: Row, session: Row) {
       ? String(e.tool || e.body.name || "tool") +
         (u.result ? (u.result.body.error && " · error") || "" : " · pending result")
       : type.replaceAll("_", " ");
+  const source = itemSource(e);
+  const meta = source ? html`<span class="dense-tag">${source}</span>` : nothing;
   return html`<details
     class=${"entry " + ({ thinking: "thinking-entry", system: "system-entry" }[type] ?? "tool-entry")}
   >
-    <summary class="who">${head(label, e.createdAt)}</summary>
+    <summary class="who">${head(label, e.createdAt, meta)}</summary>
     <pre>${text}</pre>
     ${u.result ? html`<pre>${itemText(u.result)}</pre>` : nothing}
   </details>`;
@@ -153,7 +166,13 @@ export async function mount(page: AdminPage) {
           href: page.href("history", { scope: scope.startsWith("org:") ? null : scope }),
         },
         title: data.origin?.label || "Conversation",
-        context: shortName(scope) + (session.createdAt ? " · created " + relTime(session.createdAt) : ""),
+        context: [
+          shortName(scope),
+          conversationSourceLabel(session.surface, session.clientSurface),
+          session.createdAt ? "created " + relTime(session.createdAt) : "",
+        ]
+          .filter(Boolean)
+          .join(" · "),
       })}
       <div class="detail">
         ${

@@ -193,6 +193,7 @@ const CLIENT_LINES: Record<ClientSurface, string> = {
   desktop: "Sent from the QM desktop app.",
   browser: "Sent from a web browser.",
   ios: "Sent from the QM iOS app.",
+  embedded: "Sent from embedded chat.",
 };
 
 interface ClientSurfaceSnapshot {

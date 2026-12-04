@@ -1,4 +1,5 @@
 import type { PgPool } from "../persistence/pg-pool.ts";
+import { isClientSurface } from "../../plugins/chassis/src/client-surface.ts";
 import type { ScopeId, Session } from "../types.ts";
 import type {
   ScopeActivity,
@@ -44,7 +45,7 @@ export function createSessionAdminReads(
       }
       params.push(page.limit);
       const rows = await q(
-        `SELECT s.id, s.type, s.scope_id, s.thread_ref, s.origin, s.created_at, s.messages, s.turns,
+        `SELECT s.id, s.type, s.scope_id, s.thread_ref, s.surface, s.client_surface, s.origin, s.created_at, s.messages, s.turns,
                 ${lastActivityExpr("s")} AS last_activity, s.first_user_preview, s.last_user_preview, s.title
            FROM sessions s
           WHERE NOT s.ephemeral AND ($1::boolean OR s.scope_id = $2)${categoryClause}${originClause}${cronClause}${keysetClause}
@@ -59,6 +60,8 @@ export function createSessionAdminReads(
         origin: r.origin as SessionOrigin,
         scopeId: r.scope_id as Session["scopeId"],
         threadRef: r.thread_ref as Session["threadRef"],
+        ...(r.surface != null ? { surface: r.surface as string } : {}),
+        ...(isClientSurface(r.client_surface) ? { clientSurface: r.client_surface } : {}),
         turns: Number(r.turns ?? 0),
         messages: Number(r.messages ?? 0),
         lastActivity: Number(r.last_activity),
