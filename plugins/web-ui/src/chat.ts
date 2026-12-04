@@ -10,7 +10,7 @@ import { appEditSlug } from "../../chassis/src/app-edit";
 import { isConnectionReturn } from "./connection-return";
 import "./onboarding-welcome";
 import { setupCardsIn, type SetupCard } from "./setup-cards";
-import { welcomeLayout } from "./welcome-session";
+import { showsWelcome } from "./welcome-session";
 import { connectorCard } from "./connector-widget";
 import {
   activityDescription,
@@ -1507,7 +1507,7 @@ export function createChatSurface(
           <qm-onboarding-welcome
             .me=${appState.me}
             .animateWelcome=${animate}
-            .onIdea=${(prompt: string) => chatState.agent && ctx.composer.fillSuggestedPrompt(prompt, chatState.agent)}
+            .onIdea=${(prompt: string) => chatState.agent && void ctx.composer.sendSuggestedPrompt(prompt, chatState.agent)}
             .base=${withBase("")}
           ></qm-onboarding-welcome>
         </div>
@@ -1725,13 +1725,8 @@ export function createChatSurface(
     const messages = isReadOnlySlackView() ? slackRows(transcript) : transcript;
     prepareMessageRows(messages);
     const editingApp = appEditSlug(chatState.threadRef, appState.me?.user);
-    const welcome = welcomeLayout({
-      me: appState.me,
-      threadRef: chatState.threadRef,
-      empty: !messages.length,
-      draft: Boolean(ctx.composer.state.draft),
-    });
-    const showWelcome = !chatState.ephemeral && !ctx.inbox && !editingApp && welcome.show;
+    const welcome = showsWelcome({ me: appState.me, threadRef: chatState.threadRef, empty: !messages.length });
+    const showWelcome = !chatState.ephemeral && !ctx.inbox && !editingApp && welcome;
     let messageContent: Array<TemplateResult | typeof nothing> | TemplateResult | typeof nothing = nothing;
     const inheritedOffset = chatState.inheritedExpanded ? chatState.inheritedMessages.length : 0;
     if (messages.length) {
@@ -1748,7 +1743,7 @@ export function createChatSurface(
       emptyChat &&
       !chatState.ephemeral &&
       !editingApp &&
-      !welcome.hideSuggestions &&
+      !welcome &&
       !glanceTier &&
       (!ctx.pane || tier === "full") &&
       !chatState.sessionId &&
@@ -1898,8 +1893,7 @@ export function createChatSurface(
             </section>
             <div class="chat-bottom-dock">
               ${goalStrip(agent)} ${ctx.composer.queuedStrip(agent)} ${subagentStrip()}
-              ${swarmUi.strip(chatState.sessionId)} ${backgroundActivityStrip()}
-              ${showWelcome && welcome.hideComposer ? nothing : ctx.composer.composerForm(agent)}
+              ${swarmUi.strip(chatState.sessionId)} ${backgroundActivityStrip()} ${ctx.composer.composerForm(agent)}
               ${ctx.pane ? nothing : suggestions} ${scrollBottomButton()}
             </div>
           </div>
