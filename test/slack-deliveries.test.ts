@@ -392,7 +392,7 @@ for (const type of ["group", "principal"]) {
       assert.equal(posts.length, 1);
       assert.equal(posts[0]!.text, "Ship it");
       assert.deepEqual(posts[0]!.blocks, [
-        { type: "section", text: { type: "mrkdwn", text: "Ship it", verbatim: true } },
+        { type: "section", text: { type: "mrkdwn", text: "Ship it" } },
         {
           type: "context",
           elements: [{ type: "plain_text", text: `Sent for @${sender.replace(/^@+/, "")}`, emoji: false }],

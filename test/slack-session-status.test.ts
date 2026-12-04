@@ -22,7 +22,7 @@ function deferred() {
 const ACK = {
   text: "On it.",
   blocks: [
-    { type: "section", text: { type: "mrkdwn", text: "On it.", verbatim: true } },
+    { type: "section", text: { type: "mrkdwn", text: "On it." } },
     { type: "context", elements: [{ type: "mrkdwn", text: "From Cron Doctor" }] },
   ],
 };

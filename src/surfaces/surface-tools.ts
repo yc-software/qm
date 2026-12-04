@@ -281,7 +281,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
     const ids = typed.map((p) => `<@${p.id}> for ${p.name}`).join(", ");
     return {
       ok: false,
-      message: `a typed @name is plain text on Slack and pings no one — nothing was sent; write ${ids} to ping, or drop the @ to name them without a ping`,
+      message: `a typed @name does not reliably ping anyone on Slack — nothing was sent; write ${ids} to ping, or drop the @ to name them without a ping`,
     };
   };
   const resolveDestination = async (

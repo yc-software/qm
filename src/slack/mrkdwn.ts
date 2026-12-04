@@ -262,10 +262,7 @@ export function blocksWithContext(
 
 export function slackSectionBlocks(text: string, opts?: { code?: boolean }): Array<Record<string, unknown>> {
   if (!opts?.code)
-    return safeChunks(text, 2_900).map((chunk) => ({
-      type: "section",
-      text: { type: "mrkdwn", text: chunk, verbatim: true },
-    }));
+    return safeChunks(text, 2_900).map((chunk) => ({ type: "section", text: { type: "mrkdwn", text: chunk } }));
   const blocks: Array<Record<string, unknown>> = [];
   let rest = text.replace(/`/g, "'");
   while (rest) {
