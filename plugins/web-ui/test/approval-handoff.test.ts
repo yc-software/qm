@@ -308,10 +308,12 @@ test("approval handoff unlocks queue and steer without losing pending decisions"
       await until(() => chat.state.resolvingApprovals.size === 0 && !!host.querySelector(".ac-card"));
       assert.match(chat.composer.state.error, /unavailable/i);
     });
-    await t.test("one call on a card holding several can be approved on its own", async () => {
-      pending = ["b1", "b2"].map((requestId) => ({ ...approval, requestId }));
+    await t.test("one sign-off on a card holding several reads once and can be approved on its own", async () => {
+      const call = (to: string) => ({ tool: "api_request", input: { to } });
+      pending = ["b1", "b2"].map((id) => ({ ...approval, requestId: id, summary: `Share to ${id}`, call: call(id) }));
       decision = deferred<Response>();
       mount();
+      assert.equal(host.querySelector(".ac-summary")?.textContent?.trim(), "Share to b1");
       click("Approve this one");
       decision.resolve(Response.json({ error: "unavailable" }, { status: 503 }));
       await until(() => chat.state.resolvingApprovals.size === 0);

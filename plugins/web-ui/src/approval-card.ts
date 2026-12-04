@@ -197,7 +197,7 @@ function rowView(row: Row, i: number, o: ApprovalCardOptions, titled: boolean): 
                 >`
               : nothing
           }
-          <span class="ac-preview" dir="auto">${row.preview}</span>
+          ${row.preview ? html`<span class="ac-preview" dir="auto">${row.preview}</span>` : nothing}
         </span>
       </summary>
       <div class="ac-item-body">${approvalBody(row.approval)}</div>
@@ -208,11 +208,13 @@ function rowView(row: Row, i: number, o: ApprovalCardOptions, titled: boolean): 
 
 function rowsView(rows: Row[], o: ApprovalCardOptions): TemplateResult {
   const titled = new Set(rows.map((r) => r.heading)).size > 1 || rows.some((r) => !r.preview);
+  const signedOff = (r: Row): boolean =>
+    r.approval.call?.tool === "api_request" && rows.filter((x) => x.heading === r.heading).length === 1;
   return html`<ol class="ac-items">
     ${repeat(
       rows,
       (r) => r.approval.requestId,
-      (r, i) => rowView(r, i, o, titled),
+      (r, i) => rowView(signedOff(r) ? { ...r, preview: "" } : r, i, o, titled),
     )}
   </ol>`;
 }
