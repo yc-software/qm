@@ -470,8 +470,12 @@ export function openFileById(id: string): void {
   linkedFileId = id;
 }
 
+export function fetchFileItem(id: string): Promise<FileItem> {
+  return api<FileItem>(`/api/files/${encodeURIComponent(id)}`);
+}
+
 async function previewFileById(id: string): Promise<string | undefined> {
-  const file = await api<FileItem>(`/api/files/${encodeURIComponent(id)}`);
+  const file = await fetchFileItem(id);
   const href = fileContentUrl(file.id, file.name);
   return openFilePreview(file.name, href, file.mimetype) ? undefined : href;
 }
