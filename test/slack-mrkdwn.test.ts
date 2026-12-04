@@ -180,7 +180,8 @@ test("typedMentions finds the typed names of the people given and nothing else",
   assert.deepEqual(ids("cc @Eric, and @chris hall."), ["U1", "U3"]);
   assert.deepEqual(ids("thanks @Chris!"), ["U2"]);
   assert.deepEqual(ids("<@U1> mailed a@eric.com, see https://x.com/@eric, @erica and @eric.b"), []);
-  assert.deepEqual(ids("`@eric` and ```\n@eric\n``` and @eric/shared"), []);
+  assert.deepEqual(ids("`@eric` and ```\n@eric\n``` and @eric/shared\n~~~\n@eric\n~~~"), []);
+  assert.deepEqual(ids("the 5` mark,\r\ncc @eric"), ["U1"]);
 });
 
 test("tilde fences are stashed like backtick fences, contents unconverted", () => {

@@ -108,23 +108,22 @@ function stashFencedBlocks(text: string, keep: (s: string) => string): string {
   return out + text.slice(i);
 }
 
-const BEFORE_TYPED_AT = " \t\r\n([{\"'*_~>";
-const AFTER_TYPED_NAME = " \t\r\n,;:!?)]}\"'*_~";
+const stashCode = (md: string, keep: (s: string) => string): string =>
+  stashFencedBlocks(md.replace(/\r\n/g, "\n"), keep).replace(/`[^`\n]+`/g, keep);
+
+const BEFORE_TYPED_AT = " \t\n([{\"'*_~>";
+const AFTER_TYPED_NAME = " \t\n,;:!?)]}\"'*_~";
 
 export function typedMentions(
   text: string,
   people: ReadonlyArray<{ name: string; id: string }>,
 ): Array<{ name: string; id: string }> {
-  const prose = text
-    .split("`")
-    .filter((_, i) => i % 2 === 0)
-    .join(" ")
-    .toLowerCase();
+  const prose = stashCode(text, () => " ").toLowerCase();
   const names = people.map((p) => p.name.toLowerCase());
   const ends = (i: number): boolean =>
     i >= prose.length ||
     AFTER_TYPED_NAME.includes(prose[i]!) ||
-    (prose[i] === "." && (i + 1 >= prose.length || " \t\r\n".includes(prose[i + 1]!)));
+    (prose[i] === "." && (i + 1 >= prose.length || " \t\n".includes(prose[i + 1]!)));
   const found = new Set<{ name: string; id: string }>();
   for (let at = prose.indexOf("@"); at >= 0; at = prose.indexOf("@", at + 1)) {
     if (at > 0 && !BEFORE_TYPED_AT.includes(prose[at - 1]!)) continue;
@@ -140,10 +139,7 @@ export function toSlackMrkdwn(md: string): string {
   const stash: string[] = [];
   const keep = (s: string): string => `${STASH_OPEN}${stash.push(s) - 1}${STASH_OPEN}`;
 
-  let text = md.replace(/\r\n/g, "\n");
-
-  text = stashFencedBlocks(text, keep);
-  text = text.replace(/`[^`\n]+`/g, keep);
+  let text = stashCode(md, keep);
   text = neutralizeMassMentions(text);
 
   text = reformatTables(text, keep);
