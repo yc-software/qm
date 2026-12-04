@@ -2863,7 +2863,14 @@ export function buildApp(
     directory,
     currentScopeMembers,
     resolveRecipient,
+    advisoryLock,
+    admittedWork,
   });
+  const webhookRedriveSweeper = createSweeper(
+    () => advisoryLock.tryWithLock("webhook-redrive-sweep", () => webhookReceiver.redriveHandedOff()),
+    60_000,
+    { label: "webhook-redrive" },
+  );
   const deploymentKey = config.backgroundDeploymentId ?? config.buildSha;
   const instanceRegistry: InstanceRegistry =
     pgArtifactMap && deploymentKey && config.backgroundWorkEnabled
@@ -3062,6 +3069,7 @@ export function buildApp(
       orphanedSignalSweeper.start();
       sessionReturnSweeper.start();
       runResultSweeper.start();
+      webhookRedriveSweeper.start();
       approvalDeliverySweeper.start();
       webTranscriptSweeper.start();
       genericChatDelivery?.start();
@@ -3100,6 +3108,7 @@ export function buildApp(
       orphanedSignalSweeper.stop(),
       sessionReturnSweeper.stop(),
       runResultSweeper.stop(),
+      webhookRedriveSweeper.stop(),
       approvalDeliverySweeper.stop(),
       webTranscriptSweeper.stop(),
       genericChatDelivery?.stop(),
