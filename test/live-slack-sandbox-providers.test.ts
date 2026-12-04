@@ -20,7 +20,7 @@ function evidence(sandboxId = "box", stdout = "nonce\n"): Item[] {
       tool: "execute",
       callId: "call",
       isError: false,
-      text: `${stdout}\n[exit 0]`,
+      text: `${stdout}\n[exit 0]\n\n[skill coding, loaded with the first computer call]`,
       body: { code: 0, timedOut: false },
     }),
   ];
