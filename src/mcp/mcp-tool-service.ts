@@ -30,6 +30,7 @@ import type { AddressFetch } from "../util/network.ts";
 import type { ScopeId } from "../types.ts";
 
 const REFRESH_INTERVAL_MS = 5 * 60_000;
+const CATALOG_INSTRUCTIONS_WAIT_MS = 3_000;
 const CATALOG_SEARCH_LIMIT = 50;
 const CATALOG_SUMMARY_CHARS = 512;
 const CATALOG_OPERATIONS = ["search", "describe", "invoke"];
@@ -366,10 +367,10 @@ export function createMcpToolService(opts: {
   async function catalogListing(
     server: McpServer,
     principalId: string | undefined,
-    allowStale: boolean,
+    options: { allowStale: boolean; allowStaleOnFetchAbort?: boolean; signal?: AbortSignal },
   ): Promise<McpListing | undefined> {
     return tenantState().catalogs.fetch(catalogKey(server, principalId), {
-      allowStale,
+      ...options,
       context: {
         label: `mcp ${server.id}: tools/list`,
         list: async () =>
@@ -379,7 +380,7 @@ export function createMcpToolService(opts: {
   }
 
   async function catalogTools(server: McpServer, principalId?: string): Promise<RemoteTool[]> {
-    return (await catalogListing(server, principalId, false))?.tools ?? [];
+    return (await catalogListing(server, principalId, { allowStale: false }))?.tools ?? [];
   }
 
   async function withCatalogInstructions(
@@ -387,7 +388,11 @@ export function createMcpToolService(opts: {
     server: McpServer,
     principalId: string | undefined,
   ): Promise<McpToolDescriptor> {
-    const listing = await catalogListing(server, principalId, true).catch(() => undefined);
+    const listing = await catalogListing(server, principalId, {
+      allowStale: true,
+      allowStaleOnFetchAbort: true,
+      signal: AbortSignal.timeout(CATALOG_INSTRUCTIONS_WAIT_MS),
+    }).catch(() => undefined);
     return listing?.instructions ? { ...tool, serverInstructions: listing.instructions } : tool;
   }
 
@@ -528,7 +533,6 @@ export function createMcpToolService(opts: {
   }
 
   async function load(state: ReturnType<typeof tenantState>): Promise<void> {
-    state.catalogs.clear();
     const version = await opts.servers.version();
     const all = await opts.servers.list();
     setPublicOAuthClients(mcpPublicOAuthClients(all));

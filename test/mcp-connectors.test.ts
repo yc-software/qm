@@ -344,7 +344,8 @@ test("a catalog server is one tool that searches, describes, and invokes as the 
   });
   const store = createMcpServerStore(testMap<McpServer>());
   const service = createMcpToolService({ fetch: loopbackFetch, servers: store, refreshIntervalMs: 3600_000 });
-  await store.put(server({ id: "records", name: "Records", url: mcp.url, catalog: true, attestActor: true }));
+  const records = server({ id: "records", name: "Records", url: mcp.url, catalog: true, attestActor: true });
+  await store.put(records);
   await service.refresh();
   assert.deepEqual(
     (await service.toolDefs()).map((d) => [d.name, d.catalog]),
@@ -427,6 +428,7 @@ test("a catalog server is one tool that searches, describes, and invokes as the 
     service.call("records", { operation: "search" }),
     /answers only to them in their own private conversation/,
   );
+  await store.put({ ...records, updatedAt: 1 });
   await service.refresh();
   const lists = mcp.requests.filter((r) => r.rpc === "tools/list").length;
   await Promise.all([
@@ -448,7 +450,7 @@ test("a catalog server is one tool that searches, describes, and invokes as the 
   assert.equal(
     mcp.requests.filter((r) => r.rpc === "tools/list").length,
     lists + 1,
-    "refresh drops the cache and parallel lookups share one listing",
+    "editing the server drops its cached catalog and parallel lookups share one listing",
   );
   service.close();
 });
