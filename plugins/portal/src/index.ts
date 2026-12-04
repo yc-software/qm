@@ -579,7 +579,6 @@ async function handleSecretDrop(
   res.writeHead(r.status, {
     "content-type": ct,
     "cache-control": "no-store",
-    "x-content-type-options": "nosniff",
     ...(csp ? { "content-security-policy": csp } : {}),
   });
   return void res.end(bodyText);
