@@ -222,10 +222,14 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
     const scope = base.scopeFor(name);
     if (!scope) throw error;
     if (!(error instanceof SandboxEndedError)) {
-      const info = await client.get(sandboxId).catch(() => undefined);
+      const info = await client
+        .get(sandboxId)
+        .catch(swallowAs("render-sandbox: check ended sandbox status", undefined));
       if (info === undefined || (info && info.status !== "terminated" && info.status !== "errored")) throw error;
     }
-    const current = await store.update(scope, (row) => (row.sandboxId === sandboxId ? { ...row, stopped: true } : row));
+    const current = await store
+      .update(scope, (row) => (row.sandboxId === sandboxId ? { ...row, stopped: true } : row))
+      .catch(swallowAs("render-sandbox: mark stopped sandbox", undefined));
     if (current && (current.sandboxId !== sandboxId || current.stopping))
       throw new Error(RESTARTED_MESSAGE, { cause: error });
     throw new Error("This Render computer has stopped; the next turn restores it from its last checkpoint", {
