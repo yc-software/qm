@@ -233,6 +233,11 @@ export function createSandboxResources(opts: {
       ...(backend.destroyScope ? ["retire"] : []),
     ];
   };
+  const provider = (name: string): Sandbox | undefined => {
+    if (!Object.hasOwn(opts.backends, name)) return undefined;
+    requireTenantSeparation(name as SandboxBackendName);
+    return opts.backends[name as SandboxBackendName];
+  };
   const authorize = async (actorId: string, scopeId: ScopeId): Promise<void> => {
     if (!parseScopeId(scopeId).kind || !(await opts.canUseScope(actorId, scopeId)))
       throw new SandboxAccessError("sandbox access requires permission to use its owning scope");
@@ -388,8 +393,7 @@ export function createSandboxResources(opts: {
     access: agentRecord,
     async status(actorId, id) {
       const record = await agentRecord(actorId, id);
-      requireTenantSeparation(record.backend);
-      const backend = opts.backends[record.backend];
+      const backend = provider(record.backend);
       if (!backend?.computerStatus) throw new Error(`sandbox status unavailable: ${record.backend}`);
       return use(id, () => backend.computerStatus!(record.backingScopeId));
     },
@@ -397,8 +401,7 @@ export function createSandboxResources(opts: {
       await initialize();
       const record = await agentRecord(actorId, id);
       if (record.state === "retired") throw new Error("sandbox has been retired");
-      requireTenantSeparation(record.backend);
-      const backend = opts.backends[record.backend];
+      const backend = provider(record.backend);
       if (!backend?.restartComputer) throw new Error(`sandbox restart unavailable: ${record.backend}`);
       checkMemory(backend, memoryGb);
       await use(
@@ -429,7 +432,9 @@ export function createSandboxResources(opts: {
       for (const record of await opts.records.all()) {
         if (record.jobOnly || !(await canUse(record.ownerScopeId))) continue;
         const backend = opts.backends[record.backend];
-        let availableActions = actionsFor(backend).filter((action) => action !== "create");
+        let availableActions = actionsFor(backend).filter(
+          (action) => action !== "create" && (action === "retire" || tenantMayUse(record.backend)),
+        );
         if (record.state === "retired")
           availableActions = (record.cleanupPending || record.error) && backend?.destroyScope ? ["retire"] : [];
         sandboxes.push({ ...record, holders: undefined, availableActions });
@@ -444,13 +449,12 @@ export function createSandboxResources(opts: {
     async create(actorId, scopeId, backend, name, reservationId, jobOnly, machine, swarmId, personUsed) {
       await initialize();
       await authorize(actorId, scopeId);
-      if (!Object.hasOwn(opts.backends, backend) || !opts.backends[backend as SandboxBackendName])
-        throw new Error(`sandbox backend unavailable: ${backend}`);
-      requireTenantSeparation(backend as SandboxBackendName);
+      const sandbox = provider(backend);
+      if (!sandbox) throw new Error(`sandbox backend unavailable: ${backend}`);
       const { memoryGb, image } = machine ?? {};
-      checkMemory(opts.backends[backend as SandboxBackendName]!, memoryGb);
+      checkMemory(sandbox, memoryGb);
       imageRef({ backend: backend as SandboxBackendName, image });
-      if (jobOnly && !opts.backends[backend as SandboxBackendName]?.destroyScope)
+      if (jobOnly && !sandbox.destroyScope)
         throw new Error(
           `background jobs with private credentials need a computer that ${backend} can retire; run the command in the foreground`,
         );
@@ -488,7 +492,6 @@ export function createSandboxResources(opts: {
             error: undefined,
           }));
         else await opts.records.put(id, record);
-        const sandbox = opts.backends[record.backend]!;
         try {
           await sandbox.provision(record.backingScopeId, {
             ...(await opts.provisionOptions?.(scopeId)),
