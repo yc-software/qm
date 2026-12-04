@@ -5247,7 +5247,7 @@ test("connector note lists servers by name with their own description and each t
   );
 });
 
-test("connector instructions show each server's text once, catalogs included, and cut only a text over its own cap", () => {
+test("connector instructions show each server's whole text once, catalogs included", () => {
   assert.equal(connectorInstructionsNote(shopTools), "");
   const told = (serverId: string, serverInstructions: string, extra: Partial<McpToolDescriptor> = {}) =>
     connectorTool(serverId, "", { serverId, serverName: serverId.toUpperCase(), serverInstructions, ...extra });
@@ -5257,10 +5257,11 @@ test("connector instructions show each server's text once, catalogs included, an
     told("cat", "Pages first.\n- /a", { catalog: true }),
     told("long", long),
   ]);
-  const [heading, , cat, cut] = note.split("\n\n");
+  const [heading, , cat, whole, ...rest] = note.split("\n\n");
   assert.equal(heading, "## Connector instructions");
   assert.equal(cat, "### CAT [cat]\nPages first.\n- /a");
-  assert.equal(cut, `### LONG [long]\nStart here.\n${"y".repeat(8_000 - 12)} [truncated]`);
+  assert.equal(whole, `### LONG [long]\n${long}`);
+  assert.deepEqual(rest, []);
 });
 
 test("a connector note over its budget shows every server, fills shorter tool lines first in turns, and says it is partial", () => {
