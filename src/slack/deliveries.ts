@@ -450,7 +450,9 @@ export function createSlackDeliverer(deps: {
               {
                 ...slackReplyArgs(channel, text, threadTs, {
                   unfurlLinks: d.destination.unfurlLinks,
-                  ...(card ? {} : { persona: d.destination.persona, account: d.destination.account?.id }),
+                  ...(card
+                    ? { account: d.destination.account?.id }
+                    : { persona: d.destination.persona, account: d.destination.account?.id }),
                 }),
                 ...(blocks ? { blocks } : {}),
               },

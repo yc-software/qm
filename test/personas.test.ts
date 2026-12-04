@@ -628,6 +628,19 @@ test("what a persona conversation posts carries the persona, so Slack can name i
     currentDestination: withApp.destination!,
   });
   assert.deepEqual(reachedApp.ok && named(reachedApp.delivery), [worn, app]);
+  const fromChat = await built.app.reachNow({
+    tenant: ambientTenant(),
+    senderId: ALICE,
+    senderScope: withApp.scopeId,
+    recipient: "Bob",
+    text: "Hello from another chat surface",
+    currentDestination: { type: "chat-x", target: "chat-x:room", persona: worn, account: { id: "chat-x-1" } },
+  });
+  assert.deepEqual(
+    fromChat.ok && named(fromChat.delivery),
+    [worn, undefined],
+    "an account from another chat surface is not taken to Slack",
+  );
   await runNowSettled(built.scheduler, cron.id);
   const fires = (await built.deliveries.pending("slack")).filter((d) => d.provenance?.trigger === "cron");
   assert.deepEqual(named(fires.at(-1)), [worn, app], "the cron's next fire goes out through the app");

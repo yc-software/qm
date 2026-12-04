@@ -10,7 +10,7 @@ import type {
   ScopeId,
   Session,
 } from "../types.ts";
-import { wornOn } from "../types.ts";
+import { slackAppOf, wornOn } from "../types.ts";
 import {
   openGroupViaSurface,
   reachEnqueue,
@@ -310,8 +310,11 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       { mayOpenGroup: opts?.mayOpenGroup === true },
     );
     if (!r.ok) return { ok: false, message: r.message };
-    const { persona, account } = currentDestination;
-    return { ok: true, destination: persona ? wornOn(r.destination, persona, account) : r.destination };
+    const { persona } = currentDestination;
+    return {
+      ok: true,
+      destination: persona ? wornOn(r.destination, persona, slackAppOf(currentDestination)) : r.destination,
+    };
   };
   const enqueue = async (
     destination: Destination,

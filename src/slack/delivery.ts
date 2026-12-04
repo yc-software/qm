@@ -6,7 +6,7 @@ import type { WornPersona } from "../types.ts";
 import { emojiNameOf } from "./emoji-map.ts";
 import { blocksWithContext, escapeSlackText } from "./mrkdwn.ts";
 import { projectScopeId } from "../projects/project-store.ts";
-import { parseScopeId, personaSlackAccount, type ScopeId } from "../types.ts";
+import { isPersonaSlackAccount, parseScopeId, personaSlackAccount, type ScopeId } from "../types.ts";
 import type { CachedMessage, ReadMessagesOpts } from "../surface-cache/types.ts";
 
 export interface SlackReplyArgs {
@@ -50,7 +50,7 @@ const fromItsOwnApp = (persona: WornPersona | undefined, account: string | undef
   Boolean(persona && account === personaSlackAccount(persona.id));
 
 export function botIdentityArgs(persona?: WornPersona, account?: string): BotIdentityOverride {
-  if (fromItsOwnApp(persona, account)) return {};
+  if (isPersonaSlackAccount(account)) return {};
   const id = defaultIdentity.identity;
   const username = persona?.name.trim() || id.username;
   if (persona?.icon?.kind === "image") return { ...(username ? { username } : {}), icon_url: persona.icon.url };

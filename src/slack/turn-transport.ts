@@ -92,7 +92,14 @@ export function createSlackTurnTransport(at: {
     },
     async edit(ref, text) {
       if (!notices.has(ref)) await updateSlackMessage(client, channel, ref, text);
-      else await client.chat.update({ channel, ts: ref, text, blocks: noticeBlocks(text), ...botIdentityArgs() });
+      else
+        await client.chat.update({
+          channel,
+          ts: ref,
+          text,
+          blocks: noticeBlocks(text),
+          ...botIdentityArgs(undefined, at.account),
+        });
     },
     remove: (ref) => client.chat.delete({ channel, ts: ref }).then(() => {}),
     react: (ref, name, on) => client.reactions[on ? "add" : "remove"]({ channel, timestamp: ref, name }).then(() => {}),

@@ -67,6 +67,17 @@ export function personaSlackAccount(personaId: string): string {
   return `persona:${personaId}`;
 }
 
+export function isPersonaSlackAccount(account: string | undefined): boolean {
+  return Boolean(account?.startsWith(personaSlackAccount("")));
+}
+
+export const SLACK_DELIVERY_TYPES = ["slack", "group", "principal"];
+
+export function slackAppOf(destination: Pick<Destination, "type" | "account">): SurfaceAccount | undefined {
+  const { type, account } = destination;
+  return account && (SLACK_DELIVERY_TYPES.includes(type) || isPersonaSlackAccount(account.id)) ? account : undefined;
+}
+
 export function personalScope(principalId: string): ScopeId {
   return scopeId("personal", principalId);
 }

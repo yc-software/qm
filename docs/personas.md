@@ -174,8 +174,9 @@ link when there is one. The in-progress task card wears the persona too: it sits
 persona's latest message, or is posted under its name and icon when it stands alone. File
 uploads still show the app's own identity, since Slack doesn't let an app rename those.
 
-A persona with its own Slack app speaks through that app. Posts from the app keep the app's own
-name and icon, with no name override and no `Answered as` line.
+A persona with its own Slack app speaks through that app. Everything the app posts keeps the
+app's own name and icon, with no name override, and its persona's posts carry no `Answered as`
+line.
 
 Which app posts is settled when a destination is made, and the delivery keeps it. A reply
 goes back through the app the message came in on, and a destination saved from a conversation

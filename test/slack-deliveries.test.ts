@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createSlackDeliverer } from "../src/slack/deliveries.ts";
+import { setDefaultBotIdentity } from "../src/slack/delivery.ts";
 import { SLACK_POST_SPLIT_LIMIT } from "../src/slack/lib.ts";
 
 const mixedFiles = [
@@ -347,6 +348,27 @@ test("a message goes out through the app its destination names, wearing the pers
       [{ channel: "C1", ts: "100.200", app: "persona:a" }],
     ],
     "the app that posts keeps the thread, so a follow-up there reaches that app",
+  );
+});
+
+test("a persona's own app posts under its own name, even with a display name set for the shared bot", async (t) => {
+  setDefaultBotIdentity({ username: "Atom", icon_emoji: ":robot_face:" });
+  t.after(() => setDefaultBotIdentity(undefined));
+  const sent = async (destination: Record<string, unknown>) => {
+    const out = await deliver(destination, undefined, undefined, "Budget notice", { apps: ["persona:a"] });
+    return [out.via.join(">"), out.posts[0]?.username];
+  };
+  assert.deepEqual(
+    [
+      await sent({ type: "principal", target: "U1", account: { id: "persona:a" } }),
+      await sent({ type: "principal", target: "U1" }),
+      await sent({ target: "C1", account: { id: "persona:a" }, persona: { id: "b", name: "Bea" } }),
+    ],
+    [
+      ["persona:a", undefined],
+      ["default", "Atom"],
+      ["persona:a", undefined],
+    ],
   );
 });
 
