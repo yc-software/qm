@@ -13,6 +13,12 @@ export const AUDIT_EXCEPTIONS: AuditException[] = [
       "cross-spawn's command injection needs a batch file spawned on Windows and core runs on Linux; the patched releases (7.1.0 and later) are younger than min-release-age allows until this date",
   },
   {
+    advisory: "GHSA-m6qr-m48x-3xhh",
+    until: "2026-12-05",
+    reason:
+      "cross-spawn's argument injection needs backslashes before a double quote on Windows and core runs on Linux; the patched releases (7.1.0 and later) are younger than min-release-age allows until this date",
+  },
+  {
     advisory: "GHSA-25mm-r35j-6hgm",
     until: "2026-12-05",
     reason:
