@@ -124,7 +124,7 @@ import {
   routePersonasHistory,
 } from "./personas";
 import { onCustomEmojiLoaded, projectIconTpl } from "./project-icon";
-import { openFileById, openFileLink, renderFiles } from "./files";
+import { linkedFileShown, openFileById, openFileLink, renderFiles } from "./files";
 import { setScopedSession } from "./session-scope";
 import { openChatSearch } from "./search";
 import { openSessionAtMessage, showLinkedSession } from "./open-message";
@@ -250,7 +250,7 @@ export function syncUrlFromState(sessionOverride?: string | null, historyMode: "
     appState.currentView,
     sessionId,
     contextsState.selected,
-    appState.currentView === "app" ? pinnedAppTarget() : null,
+    appState.currentView === "app" ? pinnedAppTarget() : appState.currentView === "files" ? linkedFileShown() : null,
   );
   const linked = parseDeepLink(UI_BASE, location.pathname, location.search);
   if (appState.currentView === "settings" && linked.view === "settings") return;
@@ -1495,7 +1495,6 @@ export async function boot(): Promise<void> {
     }
     if (wantedFile) openFileById(wantedFile);
     openViewAt(wanted as View, wantedItem, "push");
-    if (wantedFile) history.replaceState(null, "", deepLinkPath(UI_BASE, "files", null, null, wantedFile));
     return;
   }
 

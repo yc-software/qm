@@ -465,6 +465,9 @@ async function loadFiles(seq: number): Promise<void> {
 }
 
 let linkedFileId: string | null = null;
+let shownFileId: string | null = null;
+
+export const linkedFileShown = (): string | null => shownFileId;
 
 export function openFileById(id: string): void {
   linkedFileId = id;
@@ -494,6 +497,7 @@ export function openFileLink(id: string, link: string): void {
 async function openLinkedFile(): Promise<void> {
   const id = linkedFileId;
   linkedFileId = null;
+  shownFileId = id;
   if (!id) return;
   try {
     const unpreviewed = await previewFileById(id);
