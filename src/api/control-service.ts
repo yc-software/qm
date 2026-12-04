@@ -26,7 +26,7 @@ import { canAdministerLoop } from "./loop-administration.ts";
 import { resolveCapabilityDestination } from "./capability-destination.ts";
 import { withSlackUnfurlOption, principalDestination } from "../reach/reach.ts";
 import { notifyOwnerOfCronEdit, type CronEditDetail } from "../triggers/edit-notice.ts";
-import { errMessage } from "../util/errors.ts";
+import { errMessage, swallowAs } from "../util/errors.ts";
 import { SoulUpdateDeniedError, SoulVersionConflictError, type SessionViewer } from "./app-types.ts";
 import { AdminError } from "../admin/admin-service.ts";
 import { DeployAccessError } from "../deploy/deploy-service.ts";
@@ -1027,9 +1027,14 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
               : `you can't ${req.move ? "move" : "share"} into ${target.label} — you're not a member of that context`,
         };
       }
-      const summary = `${req.move ? "Move" : "Share"} ${req.type} ${req.id} to ${target.label}`;
       const needsCard = (req.type === "deploy" && !remove) || orgSkillCede;
-      if (needsCard && !(await signOff({ summary, key: `share:${JSON.stringify(req)}` })))
+      if (
+        needsCard &&
+        !(await signOff({
+          summary: await shareSummary(app, req, home, toScope, target.label),
+          key: `share:${JSON.stringify(req)}`,
+        }))
+      )
         return { ok: false, code: "approval_required", message: SIGN_OFF_PENDING };
 
       const tenant = ambientTenant();
@@ -1130,6 +1135,24 @@ type ArtifactTarget =
   | { kind: "none" }
   | { kind: "ambiguous"; candidates: Array<{ id: string; label: string }> }
   | { kind: "invalid"; message: string };
+
+const SHARE_NOUN: Record<ArtifactType, string> = { deploy: "app", cron: "cron", skill: "skill", file: "file" };
+
+async function shareSummary(
+  app: App,
+  req: ShareArtifactRequest,
+  home: ArtifactHome,
+  toScope: ScopeId,
+  label: string,
+): Promise<string> {
+  const subject = `${SHARE_NOUN[req.type]} ${home.name ? JSON.stringify(home.name) : home.id}`;
+  const { kind, ref } = parseScopeId(toScope);
+  const audience =
+    kind === "channel" || kind === "group"
+      ? ((await app.channelName(ref).catch(swallowAs(`share card channel name ${toScope}`, undefined))) ?? label)
+      : label;
+  return `${req.move ? "Move" : "Share"} ${subject} ${req.move ? "to" : "with"} ${audience}`;
+}
 
 async function resolveArtifactTarget(app: App, req: ShareArtifactRequest): Promise<ArtifactTarget> {
   const r = await resolveShareTarget(
