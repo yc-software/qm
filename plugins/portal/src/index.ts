@@ -1128,6 +1128,17 @@ function withoutInternalHeaders(req: IncomingMessage): IncomingMessage {
   return req;
 }
 
+async function desktopContinueLine(session: SessionClaims): Promise<string> {
+  let label = session.name?.trim() ?? "";
+  if (!label) {
+    const canonical = await canonicalPrincipal(session.sub, session.t);
+    if (canonical && !(canonical instanceof IdentityRejected))
+      label = canonical.name ?? (canonical.id.includes("@") ? canonical.id : "");
+  }
+  if (!label && session.sub.includes("@")) label = session.sub;
+  return label ? `Continue as ${label}.` : "Continue to the QM app.";
+}
+
 async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
   res.setHeader("cache-control", "no-store");
   if (!SESSION_SECRET || SESSION_SECRET.trim().length < 32 || !CORE_SIGNING_SECRET) {
@@ -1199,7 +1210,7 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
         title: "Open QM",
         heading: "Sign in to the QM app",
         icon: LOCK_ICON,
-        msg: `Continue as ${session.sub}.`,
+        msg: await desktopContinueLine(session),
         actions: `<form method="post" action="${escapeHtml(`${url.pathname}${url.search}`)}"><button class="btn primary" type="submit">Open QM</button></form>`,
         help: "Only continue if you just started sign-in in the QM app on this device.",
       }),

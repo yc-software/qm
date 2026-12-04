@@ -21,12 +21,18 @@ const browser: SessionClaims = {
   iat: now - 30,
   exp: now + 3600,
 };
+const namedOidc = "oidc:11f23f7cabe8a3778c0651be5112f1cd";
 const cookie = `portal_session=${seal(browser, deriveKey(secret, "portal.session.v1"))}`;
 const claims = new Set<string>();
 let claimsUnavailable = false;
 const core = createServer((req, res) => {
   void (async () => {
-    if (new URL(req.url!, origin).pathname !== "/v1/auth/broker/claim") return void res.end("{}");
+    const path = new URL(req.url!, origin).pathname;
+    if (path === `/v1/principals/${encodeURIComponent(namedOidc)}/canonical`) {
+      res.setHeader("content-type", "application/json");
+      return void res.end(JSON.stringify({ canonicalId: namedOidc, displayName: "Ada Lovelace" }));
+    }
+    if (path !== "/v1/auth/broker/claim") return void res.end("{}");
     if (claimsUnavailable) {
       res.statusCode = 503;
       return void res.end("{}");
@@ -97,6 +103,21 @@ test("GET requires explicit confirmation and cannot mint a code", async () => {
   assert.doesNotMatch(html, /qm-desktop:\/\//);
   assert.equal(response.headers.get("set-cookie"), null);
   assert.equal(response.headers.get("cache-control"), "no-store");
+});
+
+test("confirmation names the person instead of an opaque sign-in id", async () => {
+  const key = deriveKey(secret, "portal.session.v1");
+  const page = async (claims: SessionClaims) =>
+    (await fetch(`${base}${requestPath}`, { headers: { cookie: `portal_session=${seal(claims, key)}` } })).text();
+  const fromSession = await page({ ...browser, sub: "oidc:session-named", name: "Grace Hopper" });
+  assert.match(fromSession, /Continue as Grace Hopper\./);
+  assert.doesNotMatch(fromSession, /oidc:/);
+  const fromProfile = await page({ ...browser, sub: namedOidc });
+  assert.match(fromProfile, /Continue as Ada Lovelace\./);
+  assert.doesNotMatch(fromProfile, /oidc:/);
+  const unnamed = await page({ ...browser, sub: "oidc:no-name-anywhere" });
+  assert.match(unnamed, /Continue to the QM app\./);
+  assert.doesNotMatch(unnamed, /oidc:/);
 });
 
 test("confirmed sign-in launches the app with a CSP-authorized script and retains the fallback link", async () => {
