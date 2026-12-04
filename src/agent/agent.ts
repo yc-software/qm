@@ -78,6 +78,7 @@ export interface AgentTurnInput {
   triggerTs?: string;
   entryTs?: string;
   environment?: string;
+  turnLocalMemory?: string;
   timezone?: string;
   priorTurns?: ConversationTurn[];
   overheard?: OverheardEntryPayload[];

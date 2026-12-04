@@ -1,5 +1,5 @@
-import { disclosedMemory, MemoryRecallWithheld } from "./disclosure.ts";
-import { isSystemActor, parseScopeId, type ScopeId, type ScopeKind } from "../types.ts";
+import { disclosedMemory, MemoryRecallWithheld, type MemoryDisclosure } from "./disclosure.ts";
+import { isSharedScope, isSystemActor, parseScopeId, type ScopeId, type ScopeKind } from "../types.ts";
 import { McpCallError, type McpEnvelope } from "../mcp/mcp-client.ts";
 import {
   brainActsAsPerson,
@@ -31,6 +31,7 @@ export type MemoryCapturePolicy = "off" | "explicit" | "automatic";
 export interface MemoryProviderRoute {
   provider: string;
   scopes: readonly (ScopeKind | ScopeId)[];
+  sourceId?: string;
   recall?: boolean;
   capture?: MemoryCapturePolicy;
   manage?: boolean;
@@ -67,6 +68,7 @@ function settleChange(added: unknown, envelope: McpEnvelope): Pick<MemoryProvide
 export function createRoutedMemoryService(opts: {
   providers: Readonly<Record<string, MemoryService>>;
   routes: readonly MemoryProviderRoute[];
+  disclosure?: MemoryDisclosure;
   onError?: (error: unknown, provider: string, operation: "recall" | "query" | "capture" | "forget" | "lookup") => void;
 }): MemoryService {
   const routesFor = (scopeId: ScopeId): MemoryProviderRoute[] => opts.routes.filter((route) => matches(route, scopeId));
@@ -83,10 +85,27 @@ export function createRoutedMemoryService(opts: {
           ...(ref === undefined || !opts.providers[route.provider]?.delete
             ? {}
             : { ref: providerRef(route.provider, ref) }),
-          source: { provider: route.provider, label: route.label ?? route.provider },
+          source: {
+            provider: route.provider,
+            label: route.label ?? route.provider,
+            ...(route.sourceId ? { turnLocal: true as const } : {}),
+          },
         }));
   const recallRoutes = (scopeId: ScopeId): MemoryProviderRoute[] =>
     routesFor(scopeId).filter((route) => route.recall !== false);
+  const readContext = (route: MemoryProviderRoute, scopeId: ScopeId, context?: MemoryRecallContext) => {
+    if (!route.sourceId) return context;
+    const access = opts.disclosure;
+    if (
+      !access?.sharedRead ||
+      context?.actorId !== access.actor.id ||
+      isSystemActor(context.actorId) ||
+      context?.audienceScopeId !== access.targetScope ||
+      !isSharedScope(access.targetScope)
+    )
+      throw new MemoryRecallWithheld(scopeId);
+    return { ...context, sourceId: route.sourceId };
+  };
   const brainRoutes = (scopeId: ScopeId): MemoryProviderRoute[] =>
     recallRoutes(scopeId)
       .filter((route) => opts.providers[route.provider]?.brain)
@@ -137,6 +156,7 @@ export function createRoutedMemoryService(opts: {
     withDisclosure(access) {
       return createRoutedMemoryService({
         ...opts,
+        disclosure: access,
         providers: Object.fromEntries(
           Object.entries(opts.providers).map(([name, provider]) => [name, disclosedMemory(provider, access)]),
         ),
@@ -155,7 +175,7 @@ export function createRoutedMemoryService(opts: {
               scopeId,
               "recall",
               context,
-              () => providerFor(route).recall(scopeId, context),
+              () => providerFor(route).recall(scopeId, readContext(route, scopeId, context)),
               (rows) => ({ outcome: rows.length ? "ok" : "empty" }),
               [],
             ),
@@ -203,7 +223,7 @@ export function createRoutedMemoryService(opts: {
               scopeId,
               "query",
               context,
-              () => providerFor(route).query(scopeId, q, limit, context),
+              () => providerFor(route).query(scopeId, q, limit, readContext(route, scopeId, context)),
               (hits) => ({ outcome: hits.length ? "ok" : "empty" }),
               [],
             ),

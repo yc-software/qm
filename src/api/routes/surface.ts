@@ -784,7 +784,7 @@ const searchMemory = agentMemory("read", async (ctx, memory, capability) => {
     return sendJson(res, 403, { error: "forbidden", message: "memory recall is not enabled for this conversation" });
   }
   const query = b.query;
-  const { value: results, problems } = await withProviders("search", (report) =>
+  const { value: hits, problems } = await withProviders("search", (report) =>
     searchAcrossScopes(memory, scopes, query, typeof b.limit === "number" ? b.limit : 20, {
       actorId: capability.actorId,
       ...(capability.audienceScopeId ? { audienceScopeId: capability.audienceScopeId } : {}),
@@ -792,6 +792,7 @@ const searchMemory = agentMemory("read", async (ctx, memory, capability) => {
       report,
     }),
   );
+  const results = hits?.map(({ scopeId, fact }) => ({ scopeId, fact }));
   audit(ctx, {
     principalId: capability.actorId,
     action: "memory.agent.search",
