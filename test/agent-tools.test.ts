@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { Check } from "typebox/value";
 import { fromJSONSchema, z, type ZodObject } from "zod";
 import { createAgentTools, pauseStampAfterToolCall, type ToolContextRef } from "../src/agent/agent-tools.ts";
+import { createTurnClock } from "../src/agent/turn-wall-clock.ts";
 import { surfaceToolPrompt } from "../src/surfaces/registry.ts";
 import { reconcile } from "../src/core/turn-resume.ts";
 import { reconstructMessagesFromHistory } from "../src/agent/replay.ts";
@@ -1788,6 +1789,69 @@ test("execute forwards the agent's timeout_seconds into tc.execute; omitting it 
 
   await call(execute, { command: "echo hi", purpose: "Run test command" });
   assert.equal(sink.lastExecOpts, undefined);
+});
+
+const textsOf = (r: unknown): string[] => (r as { content: Array<{ text: string }> }).content.map((c) => c.text);
+
+test("a known deadline caps execute timeouts and poll waits to the time left, not background lifetimes", async () => {
+  const seen: unknown[] = [];
+  const tc: ToolContext = {
+    ...fakeToolContext(),
+    execute: async (_command, opts) => {
+      seen.push(opts?.timeoutSeconds);
+      return { stdout: "", stderr: "", code: 124, timedOut: true };
+    },
+    backgroundStart: async (_command, opts) => {
+      seen.push(opts.ttlSeconds);
+      return { processId: "bg-1", output: "", cursor: 0, status: { state: "running" }, reattached: false };
+    },
+    backgroundPoll: async (processId, opts) => {
+      seen.push(opts?.waitSeconds);
+      return { processId, chunks: "", cursor: 0, status: { state: "exited", code: 0 } };
+    },
+  };
+  const turnClock = createTurnClock({ startedAt: Date.now(), timeLeftMs: () => 72_500 });
+  const tools = createAgentTools({ current: tc, turnClock }, { sandboxResources: true });
+  const execute = tools.find((t) => t.name === "execute");
+  const timedOut = textOut(await call(execute, { command: "make", purpose: "Building" }));
+  await call(execute, { command: "ls", timeout_seconds: 5, purpose: "Listing" });
+  await call(execute, { command: "srv", background: true, purpose: "Serving" });
+  await call(
+    tools.find((t) => t.name === "background"),
+    { action: "poll", process_id: "bg-1", wait_seconds: 300 },
+  );
+  assert.deepEqual(seen, [42, 5, undefined, 42]);
+  assert.match(timedOut, /timed-out: capped to 42s, leaving 30s of this turn to answer/);
+});
+
+test("the turn clock note reaches tool results only when its text changes", async () => {
+  let now = 0;
+  let left: number | undefined = 600_000;
+  const turnClock = createTurnClock({ startedAt: 0, timeLeftMs: () => left, now: () => now });
+  const [execute] = createAgentTools({ current: fakeToolContext(), turnClock });
+  const run = async () => textsOf(await call(execute, { command: "true", purpose: "Checking" }));
+  assert.deepEqual(await run(), [
+    "ran true\n[exit 0]",
+    "[clock] under 1 min elapsed this turn, 10 min left before it is stopped",
+  ]);
+  assert.deepEqual(await run(), ["ran true\n[exit 0]"]);
+  now = 90_000;
+  left = undefined;
+  assert.deepEqual(await run(), ["ran true\n[exit 0]", "[clock] 1 min elapsed this turn"]);
+  assert.equal(turnClock.capSeconds(300), 300);
+  assert.equal(createTurnClock({ startedAt: 0, timeLeftMs: () => undefined, now: () => 0 }).note(), undefined);
+});
+
+test("the coding skill loads with the first execute call too, once", async () => {
+  const tc: ToolContext = {
+    ...fakeToolContext(),
+    skill: async () => ({ content: "coding rules", sourceScopeId: null }),
+  };
+  const ref: ToolContextRef = { current: tc };
+  const execute = createAgentTools(ref).find((t) => t.name === "execute");
+  const first = textsOf(await call(execute, { command: "true", purpose: "Checking" }));
+  assert.ok(first.at(-1)?.endsWith("coding rules"));
+  assert.deepEqual(textsOf(await call(execute, { command: "true", purpose: "Checking" })), ["ran true\n[exit 0]"]);
 });
 
 test("publish reply states owner + resolved audience in human terms (ADR 0003 D7)", async () => {

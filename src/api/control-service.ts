@@ -41,6 +41,7 @@ import {
   type ShareArtifactResult,
   SHARED_SKILL_REFUSAL,
   shareOffers,
+  ARTIFACT_NOUN,
 } from "./artifact-share.ts";
 import { actsAsScope, parseScopeId, scopeId, type Permission, type ScopeId } from "../types.ts";
 import { administersCron, canAdministerCron, managesPersonaCron, ownsCron } from "./cron-administration.ts";
@@ -913,13 +914,13 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     async shareAccess(type, id, capability, tenant): Promise<ShareAccessResult> {
       const home = await app.getArtifactHome(type, id);
       if (!home || !(await inShareAudience(app, type, home, capability)))
-        return { ok: false, code: "not_found", message: `no ${type} "${id}"` };
+        return { ok: false, code: "not_found", message: `no ${ARTIFACT_NOUN[type]} "${id}"` };
       const cron = type === "cron" ? await app.getCron(home.id) : null;
       if (!(await mayShare(app, home, cron, capability)))
         return {
           ok: false,
           code: "forbidden",
-          message: `only the ${type}'s owner can see and change who it is shared with`,
+          message: `only the ${ARTIFACT_NOUN[type]}'s owner can see and change who it is shared with`,
         };
       return {
         ok: true,

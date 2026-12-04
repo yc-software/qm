@@ -52,6 +52,13 @@ export function carriesPersonAuthority(c: { personAuthority?: boolean; botActor?
 export const ARTIFACT_TYPES = ["file", "skill", "deploy", "cron"] as const;
 export type ArtifactType = (typeof ARTIFACT_TYPES)[number] & ResourceKind;
 
+export const ARTIFACT_NOUN: Record<ArtifactType, string> = {
+  file: "file",
+  skill: "skill",
+  deploy: "app",
+  cron: "cron",
+};
+
 export function isArtifactType(s: string): s is ArtifactType {
   return (ARTIFACT_TYPES as readonly string[]).includes(s);
 }

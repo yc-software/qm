@@ -9,7 +9,9 @@ export function pgidMarkerPath(uid: string): string {
 
 export function killableScript(innerScript: string, uid: string): string {
   const marker = shq(pgidMarkerPath(uid));
-  const inner = `echo $$ > ${marker} 2>/dev/null; ${innerScript}
+  const inner = `trap 'trap "" TERM; kill -TERM -$$ 2>/dev/null; exit 124' TERM
+echo $$ > ${marker} 2>/dev/null; { ${innerScript}
+} & wait $!
 __pi_exec_rc=$?
 rm -f ${marker} 2>/dev/null
 exit $__pi_exec_rc`;

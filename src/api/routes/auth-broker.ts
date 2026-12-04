@@ -8,6 +8,7 @@ import { isObj, authorizeAdmin, orgScope, audit, activePrincipal } from "./share
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 import { inTenant } from "../../tenants/claim.ts";
 import { isTenantId, withTenant } from "../../tenants/context.ts";
+import type { TenantKey } from "../../tenants/lookup.ts";
 import { tenantAllowsEmail } from "../../tenants/settings.ts";
 import { bootTenant } from "../../tenants/boot.ts";
 import { labelOfAppHost } from "../../tenants/app-handle.ts";
@@ -155,6 +156,15 @@ async function hostTenant(ctx: ApiCtx): Promise<void> {
   if (!host || host.length > 253) return sendJson(ctx.res, 400, { error: "bad_request", message: "host required" });
   const app = await appHostTenant(ctx, host);
   return sendJson(ctx.res, 200, app ? { tenant: app, app: true } : { tenant: null });
+}
+
+const LINK_KEYS: ReadonlyArray<TenantKey> = ["secret_drop", "consent_link"];
+
+async function linkTenant(ctx: ApiCtx): Promise<void> {
+  const key = LINK_KEYS.find((k) => k === ctx.url.searchParams.get("kind"));
+  const id = (ctx.url.searchParams.get("id") ?? "").trim();
+  if (!key || !id) return sendJson(ctx.res, 400, { error: "bad_request", message: "kind and id required" });
+  return sendJson(ctx.res, 200, { tenant: (await ctx.app.tenantFor(key, id)) ?? null });
 }
 
 async function brokerSession(ctx: ApiCtx): Promise<void> {
@@ -430,4 +440,5 @@ export const authBrokerRoutes: ReadonlyArray<Route<ApiCtx>> = [
     handle: principalTenants,
   },
   { method: "GET", path: "/v1/auth/broker/host-tenant", auth: "source", tenant: "none", handle: hostTenant },
+  { method: "GET", path: "/v1/auth/broker/link-tenant", auth: "source", tenant: "none", handle: linkTenant },
 ];
