@@ -33,7 +33,7 @@ export function createSlackTurnTransport(at: {
   triggerTs: string;
   threadTs: string | undefined;
   reactable(): ReadonlySet<string>;
-  webUiPublicUrl?: string;
+  chatWebUrl?: string;
   readSurfaceMessages?: SurfaceMessageReader;
   onEngaged?: (runId: string, channel: string, threadTs?: string) => void;
   onSettled?: () => void;
@@ -48,7 +48,7 @@ export function createSlackTurnTransport(at: {
       ? { ...slackReplyArgs(channel, msg, threadTs, baseOpts), blocks: noticeBlocks(msg) }
       : slackPersonaReplyArgs(channel, msg, threadTs, {
           ...baseOpts,
-          webUiPublicUrl: at.webUiPublicUrl,
+          chatWebUrl: at.chatWebUrl,
           ...(opts.note ? { footer: [plainContext(opts.note)] } : {}),
           hideOrigin: await personaContinues(at.readSurfaceMessages, { channel, threadTs }, opts.persona),
         });

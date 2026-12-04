@@ -317,7 +317,7 @@ test("onBotJoinedChannel: posts welcome with the deep link and asks the ensurer 
     channel: "C123",
     joinerUserId: BOT,
     botUserId: BOT,
-    webUiPublicUrl: WEB_BASE,
+    chatWebUrl: WEB_BASE,
     syncDirectory: async () => {
       synced++;
     },
@@ -339,7 +339,7 @@ test("onBotJoinedChannel: ignores a human joining (only the bot itself triggers 
     channel: "C123",
     joinerUserId: "UHUMAN",
     botUserId: BOT,
-    webUiPublicUrl: WEB_BASE,
+    chatWebUrl: WEB_BASE,
     syncDirectory: async () => {
       synced++;
     },
@@ -357,7 +357,7 @@ test("onBotJoinedChannel: an ensureHeader failure is swallowed and never blocks 
       channel: "C123",
       joinerUserId: BOT,
       botUserId: BOT,
-      webUiPublicUrl: WEB_BASE,
+      chatWebUrl: WEB_BASE,
       syncDirectory: async () => {
         synced++;
       },
@@ -379,7 +379,7 @@ test("onBotJoinedChannel: a welcome-post failure still runs the directory sync",
       channel: "C123",
       joinerUserId: BOT,
       botUserId: BOT,
-      webUiPublicUrl: WEB_BASE,
+      chatWebUrl: WEB_BASE,
       syncDirectory: async () => {
         synced++;
       },
@@ -397,7 +397,7 @@ test("onBotJoinedChannel: stays silent in an externally-shared (Slack Connect) c
     channel: "C123",
     joinerUserId: BOT,
     botUserId: BOT,
-    webUiPublicUrl: WEB_BASE,
+    chatWebUrl: WEB_BASE,
     syncDirectory: async () => {
       synced++;
     },
@@ -415,7 +415,7 @@ test("onBotJoinedChannel: welcomes a normal internal channel and hands the pinne
     channel: "C123",
     joinerUserId: BOT,
     botUserId: BOT,
-    webUiPublicUrl: WEB_BASE,
+    chatWebUrl: WEB_BASE,
     syncDirectory: async () => {
       synced++;
     },
@@ -726,7 +726,7 @@ function headerHarness(
   const raw = createSurfaceHeaderEnsurer({
     headerFacts: async () => ({ modelName: model }),
     channelPinEnabled: async () => flags.channelPinEnabled,
-    webUiPublicUrl: "https://claw.acme.dev",
+    chatWebUrl: "https://claw.acme.dev",
     ids: { botUserId: "U0BOT" },
   });
   const scope = kind === "dm" ? "personal:josh@acme.dev" : "channel:C1";
@@ -769,7 +769,7 @@ test("surface header ensurer collapses a burst on one channel into a single writ
   const ensure = createSurfaceHeaderEnsurer({
     headerFacts: async () => ({ modelName: "Claude Opus 4.8" }),
     channelPinEnabled: async () => true,
-    webUiPublicUrl: "https://claw.acme.dev",
+    chatWebUrl: "https://claw.acme.dev",
     ids: { botUserId: "U0BOT" },
   });
   for (let i = 0; i < 5; i++) ensure(client as any, "D1", "personal:user.one@acme.dev", "dm");
@@ -810,7 +810,7 @@ test("a model change during an in-flight ensure is re-run, not dropped", async (
   const ensure = createSurfaceHeaderEnsurer({
     headerFacts: async () => ({ modelName: model }),
     channelPinEnabled: async () => true,
-    webUiPublicUrl: "https://claw.acme.dev",
+    chatWebUrl: "https://claw.acme.dev",
     ids: { botUserId: "U0BOT" },
   });
   ensure(client as any, "C1", "channel:C1", "channel", { pinNew: true });
@@ -831,7 +831,7 @@ test("surface header ensurer caps its per-channel memo", async () => {
   const ensure = createSurfaceHeaderEnsurer({
     headerFacts: async () => ({ modelName: "Claude Opus 4.8" }),
     channelPinEnabled: async () => true,
-    webUiPublicUrl: "https://claw.acme.dev",
+    chatWebUrl: "https://claw.acme.dev",
     ids: { botUserId: "U0BOT" },
     maxTracked: 3,
   });
@@ -907,7 +907,7 @@ test("the pinned header is off by default — join creates nothing until the sco
   };
   const ensure = createSurfaceHeaderEnsurer({
     headerFacts: async () => ({ modelName: "Claude Opus 4.8" }),
-    webUiPublicUrl: "https://claw.acme.dev",
+    chatWebUrl: "https://claw.acme.dev",
     ids: { botUserId: "U0BOT" },
   });
   ensure(client as any, "C1", "channel:C1", "channel", { pinNew: true });
@@ -995,7 +995,7 @@ test("surface header ensurer writes no channel header where an external member c
     const ensure = createSurfaceHeaderEnsurer({
       headerFacts: async () => ({ modelName: "Claude Opus 4.8" }),
       channelPinEnabled: async () => true,
-      webUiPublicUrl: "https://claw.acme.dev",
+      chatWebUrl: "https://claw.acme.dev",
       ids: { botUserId: "U0BOT" },
     });
     ensure(client as any, "C1", "channel:C1", "channel", { pinNew: true });
@@ -1026,7 +1026,7 @@ test("surface header ensurer never edits a pinned message the bot does not own",
   const ensure = createSurfaceHeaderEnsurer({
     headerFacts: async () => ({ modelName: "Claude Opus 4.8" }),
     channelPinEnabled: async () => true,
-    webUiPublicUrl: "https://claw.acme.dev",
+    chatWebUrl: "https://claw.acme.dev",
     ids: { botUserId: "U0BOT" },
   });
   ensure(client as any, "C1", "channel:C1", "channel");
@@ -1067,7 +1067,7 @@ test("surface header ensurer swallows a Slack failure instead of surfacing it to
     headerFacts: async () => {
       throw new Error("core unreachable");
     },
-    webUiPublicUrl: "https://claw.acme.dev",
+    chatWebUrl: "https://claw.acme.dev",
     ids: { botUserId: "U0BOT" },
   });
   assert.doesNotThrow(() => ensure({} as any, "D1", "personal:user.one@acme.dev", "dm"));

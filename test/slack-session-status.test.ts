@@ -103,10 +103,10 @@ function fixture() {
     },
     () => at,
   );
-  const manager = (rows = store, publicWebUrl = "https://qm.example.test/web-ui/") =>
+  const manager = (rows = store, chatWebUrl = "https://qm.example.test/web-ui/") =>
     createSlackSessionStatus(rows, createNoopLeaderLease(), runs, () => at, {
       work,
-      publicWebUrl,
+      chatWebUrl,
       persona: () => persona,
     });
   const status = manager();

@@ -2217,6 +2217,7 @@ export function buildApp(
     capabilityTokenCompression: config.capabilityTokenCompression,
     apiBaseUrl: config.apiBaseUrl,
     publicWebUrl: config.publicWebUrl,
+    chatWebUrl: config.chatWebUrl,
     webhookPublicUrl: config.publicUrl,
     memoryPolicy: { recall: config.memoryRecall, capture: config.memoryCapture, card: config.memoryCard },
     memoryStrategy,
@@ -2260,7 +2261,7 @@ export function buildApp(
   };
   const orchestrator = createOrchestrator(orchestratorDeps);
 
-  const recoveryAdminBase = config.publicWebUrl?.replace(/\/$/, "");
+  const recoveryAdminBase = config.chatWebUrl?.replace(/\/$/, "");
   const recoveryAdminUrlFor = recoveryAdminBase
     ? (sessionId: string): string | undefined =>
         uuidSchema.safeParse(sessionId).success ? adminSessionUrl(recoveryAdminBase, sessionId) : undefined
@@ -2382,6 +2383,7 @@ export function buildApp(
     identity,
     users,
     publicWebUrl: config.publicWebUrl,
+    chatWebUrl: config.chatWebUrl,
     sessions,
     orchestrator,
     surfaces,
@@ -2479,7 +2481,7 @@ export function buildApp(
     sessionStatus: artifactMap<SlackSessionStatusState>("slack_session_status"),
     statusActivity: {
       work: createSessionWork({ runs, sessions, ...(processes ? { processes } : {}), monitors, deliveries }),
-      publicWebUrl: config.publicWebUrl,
+      chatWebUrl: config.chatWebUrl,
     },
     inboxEvent: (event) => inboxRealtime.onConversationEvent(event),
     app,
