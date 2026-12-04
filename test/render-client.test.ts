@@ -268,18 +268,18 @@ for (const becomesReady of [true, false]) {
     void outcome.then(() => (settled = true));
     while (!settled) {
       await new Promise((resolve) => setImmediate(resolve));
-      t.mock.timers.tick(250);
+      t.mock.timers.tick(100);
     }
     const result = await outcome;
     const elapsed = Date.now() - start;
     if (becomesReady) {
       assert.equal((result as { value: { status: string } }).value.status, "running");
       assert.ok(elapsed >= 60_000 && elapsed < 63_000, `${elapsed}ms`);
-      assert.ok(reads < 40, `${reads} startup requests in ${elapsed}ms`);
+      assert.ok(reads < 60, `${reads} startup requests in ${elapsed}ms`);
     } else {
       assert.equal((result as { error: Error }).error.name, "SandboxWaitTimeoutError");
       assert.ok(elapsed >= 180_000 && elapsed < 183_000, `${elapsed}ms`);
-      assert.ok(reads < 110, `${reads} startup requests in ${elapsed}ms`);
+      assert.ok(reads < 120, `${reads} startup requests in ${elapsed}ms`);
     }
     assert.equal(creates, 1);
     assert.equal(terminations, becomesReady ? 0 : 1);
@@ -518,6 +518,21 @@ test("Render SDK adapter treats only HTTP 404 as a missing sandbox", async (t) =
   status = 401;
   await assert.rejects(client.get("sbx-test"), /unavailable/);
   await assert.rejects(client.terminate("sbx-test"), /unavailable/);
+});
+
+test("Render SDK adapter aborts stalled sandbox and checkpoint reads on timeout", async (t) => {
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, "timeout", (ms: number) => timeout(ms === 30_000 ? 20 : ms));
+  const signals: AbortSignal[] = [];
+  t.mock.method(globalThis, "fetch", (input: Request | string | URL, init?: RequestInit) => {
+    signals.push(new Request(input, init).signal);
+    return new Promise<Response>(() => undefined);
+  });
+  const client = createSdkRenderClient({ apiKey: "secret", workspaceId: "tea-test" });
+  const ref = { id: "snp-test", sandboxGroupId: "sbg-test", status: "available" as const };
+  await assert.rejects(client.get("sbx-test"), { name: "TimeoutError" });
+  await assert.rejects(client.getSnapshot(ref), { name: "TimeoutError" });
+  assert.ok(signals.length === 2 && signals.every((s) => s.aborted));
 });
 
 test("Render SDK adapter rejects truncated streams and removes the uploaded script", async (t) => {

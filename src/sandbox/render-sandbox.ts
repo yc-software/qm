@@ -1,5 +1,10 @@
 import { bootTenant, tenancyBooted } from "../tenants/boot.ts";
-import { SandboxSnapshotNotFoundError, type SandboxPlan, type SandboxSnapshotKind } from "@renderinc/sdk";
+import {
+  SandboxEndedError,
+  SandboxSnapshotNotFoundError,
+  type SandboxPlan,
+  type SandboxSnapshotKind,
+} from "@renderinc/sdk";
 import { randomUUID } from "node:crypto";
 import { orgId } from "../config.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
@@ -219,24 +224,29 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
     if (lost) throw new Error(lost);
     return result;
   };
+  const failIfEnded = async (name: string, sandboxId: string, error: unknown): Promise<never> => {
+    const scope = base.scopeFor(name);
+    if (!scope) throw error;
+    if (!(error instanceof SandboxEndedError)) {
+      const info = await client
+        .get(sandboxId)
+        .catch(swallowAs("render-sandbox: check ended sandbox status", undefined));
+      if (info === undefined || (info && info.status !== "terminated" && info.status !== "errored")) throw error;
+    }
+    const current = await store
+      .update(scope, (row) => (row.sandboxId === sandboxId ? { ...row, stopped: true } : row))
+      .catch(swallowAs("render-sandbox: mark stopped sandbox", undefined));
+    if (current && (current.sandboxId !== sandboxId || current.stopping))
+      throw new Error(RESTARTED_MESSAGE, { cause: error });
+    throw new Error("This Render computer has stopped; the next turn restores it from its last checkpoint", {
+      cause: error,
+    });
+  };
   const exec = async (name: string, script: string, timeoutSec: number): Promise<ExecResult> => {
     const sandboxId = await idFor(name, true);
     const startedAtMs = Date.now();
     const result = await settleWrite(name, sandboxId, () =>
-      client.runScript(sandboxId, script, timeoutSec).catch(async (error: unknown) => {
-        const scope = base.scopeFor(name);
-        const info = scope ? await client.get(sandboxId).catch(() => undefined) : undefined;
-        if (!scope || info === undefined || (info && info.status !== "terminated" && info.status !== "errored"))
-          throw error;
-        const current = await store.update(scope, (row) =>
-          row.sandboxId === sandboxId ? { ...row, stopped: true } : row,
-        );
-        if (current && (current.sandboxId !== sandboxId || current.stopping))
-          throw new Error(RESTARTED_MESSAGE, { cause: error });
-        throw new Error("This Render computer has stopped; the next turn restores it from its last checkpoint", {
-          cause: error,
-        });
-      }),
+      client.runScript(sandboxId, script, timeoutSec).catch((error: unknown) => failIfEnded(name, sandboxId, error)),
     );
     const timedOut =
       (result.exitCode === 124 || result.exitCode === 137) && Date.now() - startedAtMs >= timeoutSec * 1000;
@@ -244,10 +254,14 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
   };
   const writeAbsBytes = async (name: string, path: string, data: Uint8Array): Promise<void> => {
     const sandboxId = await idFor(name, true);
-    await settleWrite(name, sandboxId, () => client.writeFileBytes(sandboxId, path, data));
+    await settleWrite(name, sandboxId, () =>
+      client.writeFileBytes(sandboxId, path, data).catch((error: unknown) => failIfEnded(name, sandboxId, error)),
+    );
   };
-  const readAbsBytes = async (name: string, path: string): Promise<Uint8Array | null> =>
-    client.readFileBytes(await idFor(name), path);
+  const readAbsBytes = async (name: string, path: string): Promise<Uint8Array | null> => {
+    const sandboxId = await idFor(name);
+    return client.readFileBytes(sandboxId, path).catch((error: unknown) => failIfEnded(name, sandboxId, error));
+  };
 
   const resourcesFor = (stored: StoredRenderSandbox): RenderSandboxResources => ({
     sandboxId: stored.sandboxId,
