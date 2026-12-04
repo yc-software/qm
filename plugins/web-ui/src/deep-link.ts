@@ -90,7 +90,7 @@ function inAppLink(
   href: string,
   origin: string,
   base: string,
-): { url: URL; view: string | null; session: string | null } | null {
+): { url: URL; view: string | null; session: string | null; item: string | null } | null {
   let url: URL;
   try {
     url = new URL(href, origin);
@@ -114,7 +114,17 @@ export function sessionLinkTarget(
 
 export function fileLinkTarget(href: string, origin: string, base: string): string | null {
   const link = inAppLink(href, origin, base);
-  return link?.view === "files" ? link.url.searchParams.get("file") : null;
+  return link?.view === "files" ? (link.item ?? link.url.searchParams.get("file")) : null;
+}
+
+export function legacyFileLinkPath(base: string, pathname: string, search: string): string | null {
+  const b = base.replace(/\/$/, "");
+  const params = new URLSearchParams(search);
+  const file = params.get("file");
+  if (!file || pathname.replace(/\/+$/, "") !== `${b}/files`) return null;
+  params.delete("file");
+  const rest = params.toString();
+  return `${deepLinkPath(b, "files", null, null, file)}${rest ? `?${rest}` : ""}`;
 }
 
 export function isPlainLeftClick(e: MouseEvent): boolean {

@@ -441,20 +441,21 @@ const viewerShows = async (): Promise<string | undefined> => {
   return shown();
 };
 
-test("a file link opens that file in the viewer with its Markdown rendered", async () => {
-  const h = await harness({ path: "/files?file=doc1", api: markdownFile });
-  stubShowModal();
-  const booted = h.boot();
-  try {
-    assert.equal(await viewerShows(), "# Housing index");
-    assert.equal(document.querySelector(".file-viewer-head strong")?.textContent, "housing index.md");
-  } finally {
-    h.releaseRemoteSplit();
-    h.releaseSessions();
-    await booted;
-    await h.close();
-  }
-});
+for (const path of ["/files/doc1", "/files?file=doc1"])
+  test(`${path} opens that file in the viewer with its Markdown rendered`, async () => {
+    const h = await harness({ path, api: markdownFile });
+    stubShowModal();
+    const booted = h.boot();
+    try {
+      assert.equal(await viewerShows(), "# Housing index");
+      assert.equal(document.querySelector(".file-viewer-head strong")?.textContent, "housing index.md");
+    } finally {
+      h.releaseRemoteSplit();
+      h.releaseSessions();
+      await booted;
+      await h.close();
+    }
+  });
 
 test("a file link clicked in a chat previews the file over that chat", async () => {
   const h = await harness({ path: "/s/sess-deep", api: markdownFile });
@@ -463,7 +464,7 @@ test("a file link clicked in a chat previews the file over that chat", async () 
   const opened = { opener: document.defaultView };
   document.defaultView!.open = (url) => (windows.push(url), opened as Window);
   const click = (file: string): boolean => {
-    const link = Object.assign(document.createElement("a"), { href: `/files?file=${file}`, target: "_blank" });
+    const link = Object.assign(document.createElement("a"), { href: `/files/${file}`, target: "_blank" });
     document.body.append(link);
     return !link.dispatchEvent(new document.defaultView!.MouseEvent("click", { bubbles: true, cancelable: true }));
   };
