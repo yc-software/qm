@@ -232,7 +232,7 @@ export function createGenericChatApprovals(deps: {
         return tell(
           `${queued.reason ?? AWAITING_APPROVAL} This approval stays pending; try again once the conversation is unblocked.`,
         );
-      const line = commandDecisionBody(record, decision, click.actor.displayName);
+      const line = commandDecisionBody(record, decision, click.kind === "dm" ? undefined : click.actor.displayName);
       return settle({
         body:
           queued.runId || queued.status === "queued"

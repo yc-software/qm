@@ -155,25 +155,18 @@ export function approvalMessage(approvals: readonly PendingApproval[]): SlackApp
   return { text, blocks };
 }
 
-function slackDate(at: number): string {
-  const seconds = Math.floor(at / 1000);
-  return `<!date^${seconds}^{date_short_pretty} at {time}|${new Date(at).toISOString()}>`;
+function approvalDecisionStatus(kind: string | undefined, record: ApprovalDecisionRecord): string {
+  const what = kind === "input" ? " · flagged message" : "";
+  const label = `${APPROVAL_DECISION_LABEL[record.decision]}${what}`;
+  if (record.state === "pending") return record.decision === "deny" ? `⏳ Denying${what}…` : `⏳ ${label} — running…`;
+  return record.decision === "deny" ? label : `✅ ${label}`;
 }
 
-function approvalDecisionLine(
-  p: { command: string; summary?: string; kind?: string },
-  record: ApprovalDecisionRecord,
-): string {
+function approvalDecisionSubject(p: { command: string; summary?: string; kind?: string }): string {
+  if (p.kind === "input") return "";
   const view = toolCallView(p);
-  let subject = view ? toolTitle(view) : inlineCode(clip(p.command, DECISION_SUBJECT_MAX));
-  if (p.kind === "input") subject = "flagged message";
-  const by = record.by ? ` by <@${record.by}>` : "";
-  if (record.state === "pending")
-    return record.decision === "deny"
-      ? `:hourglass_flowing_sand: Denying · ${subject}…`
-      : `:hourglass_flowing_sand: ${APPROVAL_DECISION_LABEL[record.decision]}${by} · ${subject} — running…`;
-  const icon = record.decision === "deny" ? "" : ":white_check_mark: ";
-  return `${icon}${APPROVAL_DECISION_LABEL[record.decision]}${by} · ${subject} · ${slackDate(record.at)}`;
+  if (!view) return clip(p.command, DECISION_SUBJECT_MAX);
+  return view.tool ? `${view.label} · ${view.tool}` : view.label;
 }
 
 function approvalDecisionDetail(p: { command: string; summary?: string; kind?: string }): string | null {
@@ -195,12 +188,21 @@ export function approvalDecisionMessage(
   record: ApprovalDecisionRecord,
   extra: string[] = [],
 ): SlackApprovalMessage {
-  const line = approvalDecisionLine(p, record);
+  const status = approvalDecisionStatus(p.kind, record);
+  const subject = approvalDecisionSubject(p);
   const detail = approvalDecisionDetail(p);
+  const quoted = subject ? subject.split("\n").map((line) => `> ${escapeSlackText(line)}`) : [];
   return {
-    text: [line, ...extra].join("\n"),
+    text: [status, ...quoted, ...extra].join("\n"),
     blocks: [
-      { type: "section", text: { type: "mrkdwn", text: clip([line, ...extra].join("\n"), 2900) } },
+      {
+        type: "rich_text",
+        elements: [
+          { type: "rich_text_section", elements: [{ type: "text", text: status }] },
+          ...(subject ? [{ type: "rich_text_quote", elements: [{ type: "text", text: subject }] }] : []),
+        ],
+      },
+      ...(extra.length ? [{ type: "section", text: { type: "mrkdwn", text: clip(extra.join("\n"), 2900) } }] : []),
       ...(detail ? [{ type: "context", elements: [{ type: "mrkdwn", text: detail }] }] : []),
     ],
   };
