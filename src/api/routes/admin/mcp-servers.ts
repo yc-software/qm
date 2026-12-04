@@ -270,8 +270,8 @@ export async function putMcpServer(ctx: ApiCtx): Promise<void> {
     try {
       const listing = await ctx.deps.mcpToolService.probe(server, authorized.id);
       toolNames = listing.tools.map((t) => t.name);
-      if (listing.about) server.about = listing.about;
-      if (listing.instructions) server.instructions = listing.instructions;
+      server.about = listing.about;
+      server.instructions = listing.instructions;
     } catch (e) {
       return sendJson(ctx.res, 400, {
         error: "unreachable",
