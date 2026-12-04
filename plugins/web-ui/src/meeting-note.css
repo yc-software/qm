@@ -254,9 +254,6 @@
   color: var(--destructive);
 }
 
-.meetings-mac-download {
-  text-decoration: none;
-}
 .meetings-get-app {
   display: grid;
   justify-items: center;

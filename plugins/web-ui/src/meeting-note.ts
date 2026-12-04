@@ -1,13 +1,14 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
-import { AudioLines, Download } from "lucide";
+import { AudioLines } from "lucide";
 import "./meeting-note.css";
 import { reportHandledError } from "./browser-errors";
-import { api, type CoreSession, startGoogleConnect, withBase } from "./core-bridge";
+import { api, type CoreSession, startGoogleConnect } from "./core-bridge";
 import { deepLinkPath, UI_BASE } from "./deep-link";
 import { inDesktopApp } from "./desktop-computer";
 import { icon } from "./icons";
+import { MAC_APP_REQUIRES, macAppDownload } from "./mac-app";
 import { markdown } from "./message-markdown";
 import { tip } from "./tooltip";
 
@@ -151,28 +152,16 @@ export function meetingsNavRow(
   </div>`;
 }
 
-function macDownload(kind: string, label: string): TemplateResult {
-  return html`<a
-    class="btn ${kind} meetings-mac-download"
-    href=${withBase("/api/desktop/download")}
-    target="_blank"
-    rel="noreferrer noopener"
-  >
-    ${icon(Download, 15)}<span>${label}</span>
-  </a>`;
-}
-
 function noMeetings(canRecord: boolean): string | TemplateResult {
   if (!enabled) return "Meetings aren't turned on for you.";
   if (canRecord) return "No meetings yet. Press Record to start one.";
-  if (inDesktopApp())
-    return "No meetings yet. Recording needs a newer QM for Mac. The app updates itself when one is ready.";
+  if (inDesktopApp()) return "No meetings yet. Recording needs a newer QM for Mac.";
   return html`<div class="meetings-get-app">
     <span class="meetings-get-app-mark">${icon(AudioLines, 24)}</span>
     <h2>Record meetings with QM for Mac</h2>
     <p>QM listens to your calls on your Mac and writes up the transcript and notes here.</p>
-    ${macDownload("primary", "Download for Mac")}
-    <small>Apple Silicon · macOS 13 or later</small>
+    ${macAppDownload("primary")}
+    <small>${MAC_APP_REQUIRES}</small>
   </div>`;
 }
 
@@ -196,7 +185,7 @@ export function meetingsPageParts(
     >
       <span class="meeting-record-dot ${recorder.recording ? "on" : ""}"></span><span>${label}</span>
     </button>`;
-  else if (hasMeetings && !inDesktopApp()) controls = macDownload("list-page-action", "Get the Mac app");
+  else if (hasMeetings && !inDesktopApp()) controls = macAppDownload("list-page-action", "Get the Mac app");
   return { ...(controls ? { controls } : {}), notices, empty: noMeetings(canRecord) };
 }
 

@@ -4905,6 +4905,9 @@ summary.stopped-head:focus-visible {
   border-color: var(--destructive);
   background: transparent;
 }
+.mac-app-download {
+  text-decoration: none;
+}
 
 .pane {
   flex: 1;

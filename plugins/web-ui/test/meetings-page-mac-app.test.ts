@@ -21,8 +21,11 @@ async function meetingsPage(opts: {
     await h.boot();
     await settle(() => document.querySelectorAll(".meetings-page .chat-row-open").length === (opts.meetings ?? 0));
     await settle(() => /meetings yet|Mac/.test(h.mainText()) || Boolean(opts.meetings));
-    const offers = [...document.querySelectorAll('.main a[href="/api/desktop/download"]')];
-    return { offers: offers.map((a) => a.textContent!.trim()), text: h.mainText() };
+    const offers = [...document.querySelectorAll(".meetings-page a")].filter((a) => /Mac/.test(a.textContent!));
+    return {
+      offers: offers.map((a) => `${a.textContent!.trim()} → ${a.getAttribute("href")}`),
+      text: h.mainText(),
+    };
   } finally {
     Reflect.deleteProperty(window, "qmDesktop");
     await h.close();
@@ -30,8 +33,8 @@ async function meetingsPage(opts: {
 }
 
 test("a browser gets one offer of the Mac app on the meetings page", async () => {
-  assert.deepEqual((await meetingsPage({})).offers, ["Download for Mac"]);
-  assert.deepEqual((await meetingsPage({ meetings: 1 })).offers, ["Get the Mac app"]);
+  assert.deepEqual((await meetingsPage({})).offers, ["Download for Mac → /api/desktop/download"]);
+  assert.deepEqual((await meetingsPage({ meetings: 1 })).offers, ["Get the Mac app → /api/desktop/download"]);
 });
 
 test("the desktop app is never offered the Mac app, even one too old to record", async () => {
