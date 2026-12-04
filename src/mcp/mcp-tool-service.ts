@@ -2,7 +2,6 @@ import type { ConnectorTokenStore } from "../credentials/keychain.ts";
 import { recordAuditInBinding, type AuditLog } from "../audit/audit-log.ts";
 import { errMessage, reportFailureAs } from "../util/errors.ts";
 import { snippet } from "../util/text.ts";
-import { TimeoutError, withTimeout } from "../util/async.ts";
 import { setPublicOAuthClientSource, setPublicOAuthClients, type PublicOAuthClient } from "../connectors/oauth.ts";
 import { LRUCache } from "lru-cache";
 import { onTenantLoad, perTenant } from "../tenants/cache.ts";
@@ -32,7 +31,6 @@ import type { AddressFetch } from "../util/network.ts";
 import type { ScopeId } from "../types.ts";
 
 const REFRESH_INTERVAL_MS = 5 * 60_000;
-const CATALOG_INSTRUCTIONS_WAIT_MS = 3_000;
 const CATALOG_SEARCH_LIMIT = 50;
 const CATALOG_SUMMARY_CHARS = 512;
 const CATALOG_OPERATIONS = ["search", "describe", "invoke"];
@@ -408,14 +406,7 @@ export function createMcpToolService(opts: {
     const listing =
       server.credentialScope === "per-user" && !(await connected(server, principalId))
         ? undefined
-        : await withTimeout(
-            () => catalogListing(server, principalId, { allowStale: true }),
-            CATALOG_INSTRUCTIONS_WAIT_MS,
-            `mcp ${server.id}: catalog listing for the turn's instructions`,
-          ).catch((e: unknown) => {
-            if (e instanceof TimeoutError) console.warn(`[mcp] ${errMessage(e)}; turns go ahead without them`);
-            return undefined;
-          });
+        : await catalogListing(server, principalId, { allowStale: true }).catch(() => undefined);
     if (!listing) unlisted.set(key, true);
     return listing;
   }
