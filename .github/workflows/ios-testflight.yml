@@ -31,7 +31,7 @@ jobs:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           persist-credentials: false
-      - run: brew install xcodegen
+      - run: brew install xcodegen fastlane
       - run: xcodegen generate
       - env:
           ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
@@ -46,15 +46,23 @@ jobs:
             QM_BASE_URL="${{ vars.QM_BASE_URL }}" \
             CURRENT_PROJECT_VERSION="$(date -u +%Y%m%d.%H%M)" \
             archive
-      - name: Upload to TestFlight
+      - name: Export
         run: |
           plutil -create xml1 "$RUNNER_TEMP/export.plist"
           plutil -insert method -string app-store-connect "$RUNNER_TEMP/export.plist"
-          plutil -insert destination -string upload "$RUNNER_TEMP/export.plist"
           plutil -insert teamID -string "$TEAM_ID" "$RUNNER_TEMP/export.plist"
           xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/QM.xcarchive" \
             -exportOptionsPlist "$RUNNER_TEMP/export.plist" -exportPath "$RUNNER_TEMP/export" \
             -allowProvisioningUpdates -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" \
             -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+      - name: Upload to TestFlight
+        env:
+          GROUP_ID: ${{ vars.TESTFLIGHT_EXTERNAL_GROUP_ID }}
+        run: |
+          jq -n --arg key_id "$ASC_KEY_ID" --arg issuer_id "$ASC_ISSUER_ID" --rawfile key "$RUNNER_TEMP/AuthKey.p8" \
+            '{$key_id, $issuer_id, $key}' > "$RUNNER_TEMP/asc.json"
+          fastlane pilot upload --ipa "$RUNNER_TEMP/export/QM.ipa" --api_key_path "$RUNNER_TEMP/asc.json" \
+            --changelog "$(git log -1 --format=%s)" --groups "${GROUP_ID:?TESTFLIGHT_EXTERNAL_GROUP_ID is not set}" \
+            --distribute_external true --reject_build_waiting_for_review true
       - if: always()
-        run: rm -f "$RUNNER_TEMP/AuthKey.p8"
+        run: rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/asc.json"
