@@ -240,7 +240,7 @@ test("a rejected grant scope preserves the same approval card instead of promisi
   assert.equal(f.posts.length, 0);
 });
 
-test("a deny click replaces the buttons before the resumed turn runs, then records who denied", async () => {
+test("a deny click replaces the buttons before the resumed turn runs, then records the denial", async () => {
   const f = fixture();
   let release!: () => void;
   f.state.hold = new Promise<void>((resolve) => (release = resolve));
@@ -250,18 +250,18 @@ test("a deny click replaces the buttons before the resumed turn runs, then recor
   for (let i = 0; i < 20 && !f.submitted.length; i++) await new Promise((resolve) => setImmediate(resolve));
   assert.equal(f.submitted.length, 1, "the resumed turn is in flight");
   assert.equal(f.updates.length, 1, "the card was rewritten before the turn finished");
-  assert.match(String(f.updates[0].text), /^:hourglass_flowing_sand: Denying · `rm -rf \/tmp\/x`…$/);
+  assert.equal(f.updates[0].text, "⏳ Denying…\n> rm -rf /tmp/x");
   assert.equal(JSON.stringify(f.updates[0].blocks).includes("hilo_"), false, "no buttons remain to click again");
 
   release();
   await clicked;
   const final = f.updates.at(-1);
-  assert.match(String(final.text), /^Denied by <@U2> · `rm -rf \/tmp\/x` · <!date\^\d+\^/);
+  assert.equal(final.text, "Denied\n> rm -rf /tmp/x");
   assert.equal(JSON.stringify(final.blocks).includes("hilo_"), false);
   assert.equal(f.ephemerals.length, 0);
 });
 
-test("an allow click shows who allowed it while running and keeps that record under the reply", async () => {
+test("an allow click shows what was allowed while running and keeps that record under the reply", async () => {
   const f = fixture();
   let release!: () => void;
   f.state.hold = new Promise<void>((resolve) => (release = resolve));
@@ -269,10 +269,7 @@ test("an allow click shows who allowed it while running and keeps that record un
 
   const clicked = f.click("U2", "hilo_allow_once");
   for (let i = 0; i < 20 && !f.submitted.length; i++) await new Promise((resolve) => setImmediate(resolve));
-  assert.match(
-    String(f.updates[0]?.text),
-    /^:hourglass_flowing_sand: Allowed once by <@U2> · `rm -rf \/tmp\/x` — running…$/,
-  );
+  assert.equal(f.updates[0]?.text, "⏳ Allowed once — running…\n> rm -rf /tmp/x");
   assert.equal(JSON.stringify(f.updates[0].blocks).includes("hilo_"), false);
 
   release();
@@ -280,8 +277,10 @@ test("an allow click shows who allowed it while running and keeps that record un
   const final = f.updates.at(-1);
   assert.equal(final.text, "Removed it.");
   const decision = final.blocks.at(-1);
-  assert.equal(decision.type, "section");
-  assert.match(decision.text.text, /^:white_check_mark: Allowed once by <@U2> · `rm -rf \/tmp\/x` · /);
+  assert.deepEqual(
+    decision.elements.map((e: any) => e.elements[0].text),
+    ["✅ Allowed once", "rm -rf /tmp/x"],
+  );
 });
 
 test("an allowed channel turn that answered through its own post settles the card without a failure note", async () => {
@@ -290,6 +289,6 @@ test("an allowed channel turn that answered through its own post settles the car
 
   await f.click("U2", "hilo_allow_once");
   const final = f.updates.at(-1);
-  assert.match(String(final.text), /^:white_check_mark: Allowed once by <@U2> · `rm -rf \/tmp\/x` · /);
+  assert.equal(final.text, "✅ Allowed once\n> rm -rf /tmp/x");
   assert.doesNotMatch(JSON.stringify(final), /can't continue/);
 });
