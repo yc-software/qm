@@ -100,7 +100,7 @@ import type {
 } from "../api/control-service.ts";
 import type { ShareArtifactRequest, ShareArtifactResult } from "../api/artifact-share.ts";
 import { inTurnSignOff, signOffForget } from "./sign-off.ts";
-import type { Cron, Webhook } from "../triggers/types.ts";
+import type { Webhook } from "../triggers/types.ts";
 import type { WebhookPatch } from "../webhooks/webhook-store.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import type { VisibleCron } from "../api/app.ts";
@@ -311,8 +311,10 @@ export interface ToolContext extends SurfaceToolDeps {
   ): Promise<BackgroundWatchResult>;
   backgroundUnwatch(monitorId: string): Promise<BackgroundUnwatchResult>;
   cronCreate(req: CronCreateRequest): Promise<CronCreateResult | ControlUnavailable>;
-  cronList(): Promise<{ crons: Cron[]; visible: VisibleCron[] } | ControlUnavailable>;
-  cronGet(id: string): Promise<ControlOk<{ cron: Cron }> | ControlErr<"not_found" | "forbidden"> | ControlUnavailable>;
+  cronList(): Promise<{ crons: VisibleCron[]; visible: VisibleCron[] } | ControlUnavailable>;
+  cronGet(
+    id: string,
+  ): Promise<ControlOk<{ cron: VisibleCron }> | ControlErr<"not_found" | "forbidden"> | ControlUnavailable>;
   cronRuns(
     id: string,
     req?: CronRunsRequest,
@@ -321,8 +323,16 @@ export interface ToolContext extends SurfaceToolDeps {
     id: string,
     req: CronPatchRequest,
   ): Promise<
-    | ControlOk<{ cron: Cron }>
-    | ControlErr<"not_found" | "forbidden" | "bad_request" | "cron_update_failed">
+    | ControlOk<{ cron: VisibleCron }>
+    | ControlErr<
+        | "not_found"
+        | "forbidden"
+        | "bad_request"
+        | "cron_update_failed"
+        | "review_required"
+        | "review_changed"
+        | "approval_required"
+      >
     | ControlUnavailable
   >;
   cronNote(
@@ -337,7 +347,14 @@ export interface ToolContext extends SurfaceToolDeps {
   cronSetEnabled(
     id: string,
     enabled: boolean,
-  ): Promise<ControlOk<{ cron: Cron }> | ControlErr<"not_found" | "forbidden"> | ControlUnavailable>;
+    reviewedRevision?: string,
+  ): Promise<
+    | ControlOk<{ cron: VisibleCron }>
+    | ControlErr<
+        "not_found" | "forbidden" | "review_required" | "review_changed" | "cron_update_failed" | "approval_required"
+      >
+    | ControlUnavailable
+  >;
   cronRun(
     id: string,
   ): Promise<
@@ -349,7 +366,11 @@ export interface ToolContext extends SurfaceToolDeps {
     id: string,
     destinationKey: string,
   ): Promise<
-    ControlOk<{ cron: Cron }> | ControlErr<"not_found" | "forbidden" | "unknown_destination"> | ControlUnavailable
+    | ControlOk<{ cron: VisibleCron }>
+    | ControlErr<
+        "not_found" | "forbidden" | "unknown_destination" | "review_required" | "review_changed" | "cron_update_failed"
+      >
+    | ControlUnavailable
   >;
   webhookCreate(req: WebhookCreateRequest): Promise<WebhookCreateResult | ControlUnavailable>;
   webhookList(): Promise<Webhook[] | ControlUnavailable>;
@@ -1487,10 +1508,11 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     cronList: () => controlOp((c, cl) => c.listCrons(cl, deps.tenant)),
     cronGet: (id) => controlOp((c, cl) => c.getCron(id, cl)),
     cronRuns: (id, req) => controlOp((c, cl) => c.getCronRuns(id, req ?? {}, cl)),
-    cronPatch: (id, req) => controlOp((c, cl) => c.patchCron(id, req, cl)),
+    cronPatch: (id, req) => controlOp((c, cl) => c.patchCron(id, req, cl, signOff)),
     cronNote: (id, note) => controlOp((c, cl) => c.noteCron(id, note, cl)),
     cronDelete: (id) => controlOp((c, cl) => c.deleteCron(id, cl)),
-    cronSetEnabled: (id, enabled) => controlOp((c, cl) => c.setCronEnabled(id, enabled, cl)),
+    cronSetEnabled: (id, enabled, reviewedRevision) =>
+      controlOp((c, cl) => c.setCronEnabled(id, enabled, cl, reviewedRevision, signOff)),
     cronRun: (id) => controlOp((c, cl) => c.runCron(id, cl)),
     cronRetarget: (id, destinationKey) => controlOp((c, cl) => c.retargetCron(id, destinationKey, cl)),
     webhookCreate: (req) => controlOp((c, cl) => c.createWebhook(req, cl, deps.webhookPublicUrl, signOff)),

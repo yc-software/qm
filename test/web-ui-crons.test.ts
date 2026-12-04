@@ -11,7 +11,7 @@ import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
-import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
+import { browserImpersonationCookie, browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
 import { personalScope } from "../src/types.ts";
 
@@ -353,4 +353,91 @@ test("a browser cron edit accepts only the fields the web app edits", async () =
   assert.deepEqual(((await edited.json()) as CronBody).cron.enabled, false);
   assert.equal((await built.app.getCron(cron.id))!.owner, "alice", "an owner editing their own task stays owner");
   await built.app.deleteCron(cron.id, { actorId: cron.owner });
+});
+
+test("browser cron API exposes reviewRevision on copies, enforces 428/412/403, and keeps admin enable for noncopies", async () => {
+  await built.app.upsertDirectory([
+    { principalId: "alice", displayName: "Alice", type: "internal" },
+    { principalId: "bob", displayName: "Bob", type: "internal" },
+    { principalId: "admin-alice", displayName: "Org Admin", type: "internal" },
+  ]);
+  const source = await built.app.createCron({
+    title: "Digest",
+    action: "summarize",
+    schedule: { everyMs: 3_600_000 },
+    owner: "alice",
+    createdBy: "alice",
+    ownerScopeId: personalScope("alice"),
+    enabled: false,
+  });
+  const { copy } = await built.app.shareCron(source.id, "bob", "alice");
+  assert.ok(copy.reviewRevision);
+  assert.equal("reviewRevision" in ((await built.crons.get(copy.id)) ?? {}), false);
+
+  const bobList = (await (await fetch(`${coreBase}/api/crons`, asUser("bob"))).json()) as {
+    crons: Array<{ id: string; reviewRevision?: string }>;
+  };
+  assert.equal(bobList.crons.find((c) => c.id === copy.id)?.reviewRevision, copy.reviewRevision);
+  const bobGet = (await (await fetch(`${coreBase}/api/crons/${copy.id}`, asUser("bob"))).json()) as {
+    cron: { reviewRevision?: string };
+  };
+  assert.equal(bobGet.cron.reviewRevision, copy.reviewRevision);
+  const aliceGet = (await (await fetch(`${coreBase}/api/crons/${source.id}`, asUser("alice"))).json()) as {
+    cron: { reviewRevision?: string };
+  };
+  assert.equal(aliceGet.cron.reviewRevision, undefined);
+
+  const missing = await fetch(`${coreBase}/api/crons/${copy.id}/enable`, asUser("bob", { method: "POST" }));
+  assert.deepEqual([missing.status, ((await missing.json()) as { error: string }).error], [428, "review_required"]);
+  const stale = await fetch(
+    `${coreBase}/api/crons/${copy.id}/enable`,
+    asUser("bob", { method: "POST", body: JSON.stringify({ reviewedRevision: "0".repeat(64) }) }),
+  );
+  assert.deepEqual([stale.status, ((await stale.json()) as { error: string }).error], [412, "review_changed"]);
+  const adminCopyEnable = await fetch(
+    `${coreBase}/api/crons/${copy.id}/enable`,
+    asUser("admin-alice", { method: "POST", body: JSON.stringify({ reviewedRevision: copy.reviewRevision }) }),
+  );
+  assert.deepEqual(
+    [adminCopyEnable.status, ((await adminCopyEnable.json()) as { error: string }).error],
+    [403, "forbidden"],
+  );
+  const impersonated = await fetch(
+    `${coreBase}/api/crons/${copy.id}/enable`,
+    asUser("bob", {
+      method: "POST",
+      headers: {
+        cookie: `${browserSessionCookie("admin-alice")}; ${browserImpersonationCookie("admin-alice", "bob")}`,
+      },
+      body: JSON.stringify({ reviewedRevision: copy.reviewRevision }),
+    }),
+  );
+  assert.equal(impersonated.status, 403);
+  const ok = await fetch(
+    `${coreBase}/api/crons/${copy.id}/enable`,
+    asUser("bob", { method: "POST", body: JSON.stringify({ reviewedRevision: copy.reviewRevision }) }),
+  );
+  assert.equal(ok.status, 200);
+  const enabledBody = (await ok.json()) as { cron: { enabled: boolean; reviewRevision?: string } };
+  assert.equal(enabledBody.cron.enabled, true);
+  assert.ok(enabledBody.cron.reviewRevision && enabledBody.cron.reviewRevision !== copy.reviewRevision);
+
+  const noopStale = await fetch(
+    `${coreBase}/api/crons/${copy.id}`,
+    asUser("bob", { method: "PATCH", body: JSON.stringify({ enabled: true, reviewedRevision: copy.reviewRevision }) }),
+  );
+  assert.equal(noopStale.status, 412);
+  const adminDisable = await fetch(
+    `${coreBase}/api/crons/${copy.id}/disable`,
+    asUser("admin-alice", { method: "POST" }),
+  );
+  assert.equal(adminDisable.status, 200);
+  const adminNonCopyEnable = await fetch(
+    `${coreBase}/api/crons/${source.id}/enable`,
+    asUser("admin-alice", { method: "POST" }),
+  );
+  assert.equal(adminNonCopyEnable.status, 200);
+
+  await built.app.deleteCron(copy.id, { actorId: "bob" });
+  await built.app.deleteCron(source.id, { actorId: "alice" });
 });

@@ -35,6 +35,21 @@ test("malformed request bodies are 400", async () => {
     assert.equal((await post(s.base, "/v1/grants", JSON.stringify({ path: "x" }))).status, 400);
     assert.equal((await post(s.base, "/v1/apps", JSON.stringify({ entrypoint: "x" }))).status, 400);
     assert.equal((await post(s.base, "/v1/crons", JSON.stringify({ action: "x" }))).status, 400);
+    const baseCron = {
+      action: "x",
+      schedule: { everyMs: 60_000 },
+      ownerScopeId: "personal:u1",
+      owner: "u1",
+      createdBy: "u1",
+    };
+    for (const extra of [
+      { sharedOrigin: { personaId: "p1" } },
+      { sharedFrom: "src-1" },
+      { reviewRevision: "a".repeat(64) },
+      { forkedAt: 1 },
+    ]) {
+      assert.equal((await post(s.base, "/v1/crons", JSON.stringify({ ...baseCron, ...extra }))).status, 400);
+    }
   } finally {
     await s.close();
   }

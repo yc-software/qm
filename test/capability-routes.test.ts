@@ -1104,6 +1104,59 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     }
   });
 
+  it("shared copy HTTP routes reject client provenance fields and enforce 428/412 on enable and patch", async () => {
+    const u1 = { "x-agent-capability": await capFor("U1") };
+    const u2 = { "x-agent-capability": await capFor("U2", undefined, { personAuthority: true }) };
+    const u2NoAuth = { "x-agent-capability": await capFor("U2") };
+    const u2Bot = { "x-agent-capability": await capFor("U2", undefined, { personAuthority: true, botActor: true }) };
+    for (const extra of [
+      { sharedOrigin: { personaId: "p1" } },
+      { sharedFrom: "src" },
+      { reviewRevision: "a".repeat(64) },
+    ]) {
+      assert.equal((await post("/v1/crons", { schedule: { everyMs: 60_000 }, action: "x", ...extra }, u1)).status, 400);
+    }
+    const created = (await (
+      await post("/v1/crons", { schedule: { everyMs: 60_000 }, action: "orig" }, u1)
+    ).json()) as any;
+    assert.equal((await patch(`/v1/crons/${created.cron.id}`, { title: "t", sharedOrigin: {} }, u1)).status, 400);
+    const { copy } = await built.app.shareCron(created.cron.id, "U2", "U1");
+    assert.ok(copy.reviewRevision);
+    const got = (await (await get(`/v1/crons/${copy.id}`, u2)).json()) as any;
+    assert.equal(got.cron.reviewRevision, copy.reviewRevision);
+    assert.equal(
+      (await post(`/v1/crons/${copy.id}/enable`, { reviewedRevision: copy.reviewRevision }, u2NoAuth)).status,
+      403,
+    );
+    assert.equal(
+      (await post(`/v1/crons/${copy.id}/enable`, { reviewedRevision: copy.reviewRevision }, u2Bot)).status,
+      403,
+    );
+    assert.equal((await post(`/v1/crons/${copy.id}/enable`, {}, u2)).status, 428);
+    assert.equal((await post(`/v1/crons/${copy.id}/enable`, { reviewedRevision: "0".repeat(64) }, u2)).status, 412);
+    assert.equal((await patch(`/v1/crons/${copy.id}`, { enabled: true }, u2)).status, 428);
+    assert.equal(
+      (await patch(`/v1/crons/${copy.id}`, { enabled: true, reviewedRevision: "0".repeat(64) }, u2)).status,
+      412,
+    );
+    const unsignedIn = `/v1/crons/${copy.id}/enable?principalId=U2`;
+    const unsignedInBody = JSON.stringify({ reviewedRevision: copy.reviewRevision });
+    const withoutActor = await fetch(`${base}${unsignedIn}`, {
+      method: "POST",
+      headers: {
+        ...signedRequestHeaders(SECRET, "POST", unsignedIn, unsignedInBody),
+        "content-type": "application/json",
+      },
+      body: unsignedInBody,
+    });
+    assert.equal(withoutActor.status, 403);
+    const accept = await post(`/v1/crons/${copy.id}/enable`, { reviewedRevision: copy.reviewRevision }, u2);
+    assert.equal(accept.status, 202);
+    assert.equal(((await accept.json()) as any).error, "approval_required");
+    assert.equal((await built.app.getCron(copy.id))?.enabled, false);
+    assert.equal((await patch(`/v1/crons/${copy.id}`, { enabled: true }, u2)).status, 428);
+  });
+
   it("projects, crons, webhooks, and sharing fail closed once a guest joins a channel", async () => {
     const members = [
       { id: "U1", type: "internal" as const },

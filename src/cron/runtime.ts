@@ -27,5 +27,7 @@ export function assertCronRuntime(cron: Pick<Cron, "runtime" | "loopId" | "actio
 
 export function formatCronRuntime(runtime: Cron["runtime"]): string {
   if (!runtime) return "";
-  return `${runtime.modelId}${runtime.effortLevel ? ` (${runtime.effortLevel})` : ""}`;
+  const effort = runtime.effortLevel ? ` (${runtime.effortLevel})` : "";
+  const fast = runtime.fastMode === undefined ? "" : ` (fast mode ${runtime.fastMode ? "on" : "off"})`;
+  return `${runtime.modelId}${effort}${fast}`;
 }

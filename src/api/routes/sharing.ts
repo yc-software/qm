@@ -1,4 +1,5 @@
 import { externalAppSharingAllowed } from "../../feature-flags.ts";
+import { CRON_REVIEW_HTTP_STATUS } from "../../cron/review.ts";
 import { DeployAccessError, type DeployAccessErrorCode } from "../../deploy/deploy-service.ts";
 import { errMessage } from "../../util/errors.ts";
 import { sendJson } from "../http.ts";
@@ -20,6 +21,7 @@ const DEPLOY_ACCESS_STATUS: Record<DeployAccessErrorCode, number> = {
 
 export const SHARE_ERROR_STATUS: Record<string, number> = {
   ...DEPLOY_ACCESS_STATUS,
+  ...CRON_REVIEW_HTTP_STATUS,
   bad_request: 400,
   recipient_not_found: 404,
   ambiguous_recipient: 409,

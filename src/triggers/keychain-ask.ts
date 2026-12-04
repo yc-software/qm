@@ -2,10 +2,10 @@ import { cronTriggerAuthority } from "../cron/authority.ts";
 import type { Keychain, KeychainAsk, KeychainGrant } from "../credentials/keychain.ts";
 import type { AuditLog } from "../audit/audit-log.ts";
 import type { Destination, ScopeId } from "../types.ts";
-import type { Cron } from "./types.ts";
+import type { Cron, CronFireLogEntry } from "./types.ts";
 import { runTrigger, destinationVisible, type TriggerDeps, type TriggerOutcome } from "./run-trigger.ts";
 import { principalDestination, withWebTranscriptText } from "../reach/reach.ts";
-import { errMessage, swallow } from "../util/errors.ts";
+import { errMessage, reportFailure, swallow } from "../util/errors.ts";
 import { isTransientFailure } from "../core/turn-error.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
 import { samePerson } from "../directory/person.ts";
@@ -22,6 +22,7 @@ function resolutionInput(ask: KeychainAsk, grant?: KeychainGrant): string {
 
 export interface AskResolutionDeps extends TriggerDeps {
   getCron?: (id: string) => Promise<Cron | null>;
+  latestCronFire?: (id: string, threadRef: string) => Promise<CronFireLogEntry | undefined>;
   getAsk?: (id: string) => Promise<KeychainAsk | null>;
   getGrant?: (id: string) => Promise<KeychainGrant | null>;
 }
@@ -32,6 +33,30 @@ function fallbackText(ask: KeychainAsk): string {
   return ask.status === "declined" ? "Access was declined." : "The access request expired.";
 }
 
+async function resolveCronContinuation(
+  deps: AskResolutionDeps,
+  threadRef: string | undefined,
+  scopeId: ScopeId,
+  actorId: string,
+): Promise<{ ok: true; cron?: Cron } | { ok: false; outcome: TriggerOutcome }> {
+  const cronId = cronIdOf(threadRef);
+  if (!threadRef || !cronId) return { ok: true };
+  const cron = await deps.getCron?.(cronId);
+  if (cron && !cron.archived && cron.ownerScopeId === scopeId && samePerson(cron.owner, actorId)) {
+    const recurring = cron.schedule.everyMs !== undefined || cron.schedule.cron !== undefined;
+    if (cron.enabled || (!cron.sharedOrigin && !recurring && (await deps.latestCronFire?.(cron.id, threadRef))))
+      return { ok: true, cron };
+  }
+  return {
+    ok: false,
+    outcome: {
+      ran: false,
+      authzFailed: true,
+      note: "the originating cron is unavailable or no longer authorizes this request",
+    },
+  };
+}
+
 export async function fireAskResolution(
   deps: AskResolutionDeps,
   ask: KeychainAsk,
@@ -40,22 +65,10 @@ export async function fireAskResolution(
   if (!grant && ask.status === "approved" && ask.grantId) {
     grant = (await deps.getGrant?.(ask.grantId)) ?? undefined;
   }
-  const cronId = cronIdOf(ask.requesterThreadRef);
-  const cron = cronId ? await deps.getCron?.(cronId) : undefined;
-  if (
-    cronId &&
-    (!cron ||
-      cron.archived ||
-      (!cron.enabled && (cron.schedule.everyMs !== undefined || cron.schedule.cron !== undefined)) ||
-      cron.ownerScopeId !== ask.requesterScopeId ||
-      !samePerson(cron.owner, ask.requesterId))
-  ) {
-    return {
-      ran: false,
-      authzFailed: true,
-      note: "the originating cron is unavailable or no longer authorizes this request",
-    };
-  }
+  const resolved = await resolveCronContinuation(deps, ask.requesterThreadRef, ask.requesterScopeId, ask.requesterId);
+  if (!resolved.ok) return resolved.outcome;
+  const cron = resolved.cron;
+  const cronId = cron?.id;
   const destination = cron ? cron.destination : ask.requesterDestination;
   const outcome = await runTrigger(deps, {
     ...cronTriggerAuthority(
@@ -94,6 +107,7 @@ export async function fireAskResolution(
 export interface DropResolution {
   id: string;
   ownerId: string;
+  requestedBy?: string;
   service: string;
   purpose: string;
   audienceScopeId: ScopeId;
@@ -128,25 +142,51 @@ function dropFallbackText(drop: DropResolution): string {
   );
 }
 
-export async function fireDropResolution(deps: TriggerDeps, drop: DropResolution): Promise<TriggerOutcome> {
+export async function fireDropResolution(deps: AskResolutionDeps, drop: DropResolution): Promise<TriggerOutcome> {
+  const refused = (outcome: TriggerOutcome) => {
+    reportFailure(
+      "secret-drop: resolution refused",
+      new Error(outcome.note),
+      `drop=${drop.id} thread=${drop.threadRef}`,
+    );
+    return outcome;
+  };
+  const resolved = await resolveCronContinuation(
+    deps,
+    drop.threadRef,
+    drop.audienceScopeId,
+    drop.requestedBy ?? drop.ownerId,
+  );
+  if (!resolved.ok) return refused(resolved.outcome);
+  const cron = resolved.cron;
+  const destination = cron ? cron.destination : drop.destination;
+  let cutOff = false;
   const outcome = await runTrigger(deps, {
-    owner: drop.ownerId,
-    ownerScopeId: drop.audienceScopeId,
+    ...cronTriggerAuthority(
+      cron ?? {
+        owner: drop.ownerId,
+        ownerScopeId: drop.audienceScopeId,
+        ...(drop.botActor ? { botActor: true } : {}),
+      },
+    ),
     input: dropResolutionInput(drop),
     fireKey: `drop:${drop.id}`,
     surface: "secret-drop",
-    ...(drop.botActor ? { botActor: true } : {}),
-    ...(drop.destination ? { destination: drop.destination } : {}),
+    ...(cron?.runtime ? { runtime: cron.runtime } : {}),
+    ...(destination ? { destination } : {}),
     ...(drop.threadRef ? { threadRef: drop.threadRef } : {}),
   }).catch((error: unknown): TriggerOutcome => {
     if (!isTransientFailure(error)) throw error;
     swallow("secret-drop: resolution resume cut off", error);
+    cutOff = true;
     return { authzFailed: false, ran: false, note: errMessage(error) };
   });
   if (outcome.ran && (outcome.status === "ok" || outcome.status === "pending_approval")) return outcome;
-  if (drop.destination && (await destinationVisible(deps, drop.ownerId, drop.destination))) {
+  if (cron && !cutOff && !outcome.ran) return outcome.authzFailed ? refused(outcome) : outcome;
+  const fallback = cron ? principalDestination(drop.ownerId, drop.ownerId) : drop.destination;
+  if (fallback && (await destinationVisible(deps, drop.ownerId, fallback))) {
     await deps.deliveries.enqueue({
-      destination: withWebTranscriptText(drop.destination),
+      destination: withWebTranscriptText(fallback),
       text: dropFallbackText(drop),
       idempotencyKey: `drop:${drop.id}:fallback`,
     });

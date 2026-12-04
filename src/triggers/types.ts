@@ -59,6 +59,7 @@ export interface Cron extends TriggerBase {
   sessionRef?: string;
   script?: CronScript;
   sharedFrom?: string;
+  sharedOrigin?: { ownerScopeId?: ScopeId; personaId?: string };
   forkedAt?: number;
 
   lastFireNote?: CronFireNote;

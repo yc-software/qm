@@ -3,6 +3,7 @@ import { peopleResults, type DirectoryMatch } from "./people-results";
 import { html, nothing, render, type TemplateResult } from "lit";
 import {
   ArrowLeft,
+  Bot,
   Boxes,
   Folder,
   FolderPlus,
@@ -32,11 +33,12 @@ import { actionSnippet, avatarTpl, fieldSelect, formatBytes, menuSelect, relTime
 import { chatSurfaceMark } from "./surface-mark";
 import { icon } from "./icons";
 import { appState, renderSidebarTop, replacePanePreservingFocus, switchView, syncUrlFromState } from "./shell";
+import { personasState } from "./shell-state";
 import { startNewChat } from "./sessions";
 import { groupDmTitle, loadScopeSessions, openSession, refreshSessions, renderList, sessionsState } from "./sessions";
 import { activityOf, sidebarSessions, surfaceOf } from "./session-list";
 import type { WebhookView } from "./webhooks";
-import type { CronView } from "./crons";
+import { openCronById, type CronView } from "./crons";
 import { cronRunSummary, cronRunSummaryTitle, cronScheduleSummary } from "./cron-format";
 import { restoreDialogFocus } from "./dialog-focus";
 import { ambientPolicySection, loadAmbientPolicy, resetAmbientPolicy } from "./ambient-policy";
@@ -259,6 +261,11 @@ function metaForScope(scopeId: string | null, fallbackName?: string | null): { t
   }
   const shared = sharedContextLabel(scopeId, fallbackName ?? scopeName(scopeId));
   if (shared) return { title: shared, glyph: scopeId?.startsWith("group:") ? Users : Hash };
+  if (scopeId?.startsWith("persona:")) {
+    const id = scopeId.slice("persona:".length);
+    const title = personasState.list.find((p) => p.id === id)?.name?.trim() || fallbackName?.trim() || "Bot";
+    return { title, glyph: Bot };
+  }
   if (scopeId?.startsWith("personal:") && scopeId !== personalScopeId())
     return { title: "Shared personal space", glyph: User };
   return { title: fallbackName?.trim() || "Personal", glyph: User };
@@ -972,14 +979,32 @@ function cronRow(c: CronView, manage = false): TemplateResult {
         ${
           manage && !c.archived
             ? html`
-                <button
-                  class="context-resource-action"
-                  type="button"
-                  ?disabled=${busy}
-                  @click=${() => void manageCron(c.id, c.enabled ? "disable" : "enable")}
-                >
-                  ${c.enabled ? "Disable" : "Enable"}
-                </button>
+                ${
+                  !c.enabled && c.sharedOrigin
+                    ? html`
+                        <button
+                          class="context-resource-action"
+                          type="button"
+                          ?disabled=${busy}
+                          @click=${() => {
+                            openCronById(c.id);
+                            switchView("crons");
+                          }}
+                        >
+                          Review
+                        </button>
+                      `
+                    : html`
+                        <button
+                          class="context-resource-action"
+                          type="button"
+                          ?disabled=${busy}
+                          @click=${() => void manageCron(c.id, c.enabled ? "disable" : "enable")}
+                        >
+                          ${c.enabled ? "Disable" : "Enable"}
+                        </button>
+                      `
+                }
                 <button
                   class="context-resource-action danger"
                   type="button"

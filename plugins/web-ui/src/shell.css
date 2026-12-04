@@ -5880,6 +5880,29 @@ a.connector-widget:focus-visible {
   background: var(--secondary);
   font-size: var(--font-13-5);
 }
+.cron-banner-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.cron-banner-note {
+  color: var(--muted-foreground);
+  font-size: var(--font-12-5);
+}
+.cron-setting-row {
+  align-items: baseline;
+}
+.cron-setting-key {
+  flex: none;
+  min-width: 112px;
+  color: var(--muted-foreground);
+  font-size: var(--font-12-5);
+}
+.cron-setting-value {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .cron-banner-actions {
   display: flex;
   flex: none;

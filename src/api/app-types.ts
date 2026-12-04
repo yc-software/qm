@@ -2,6 +2,7 @@ import type { PersonaHandover } from "../personas/persona-handover.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { PersonaService } from "../personas/persona-service.ts";
 import type { TeamStore } from "../teams/teams.ts";
+import type { CronReviewActor } from "../cron/review.ts";
 import type { CronScriptTrial } from "../cron/script.ts";
 import type { ExternalSlackPolicies } from "../resolution/external-slack.ts";
 import type { Mailer } from "../../plugins/chassis/src/resend.ts";
@@ -58,7 +59,7 @@ import type { AuditLog } from "../audit/audit-log.ts";
 import type { CapabilityClaims, ScopeAuthorizationClaims } from "../auth/capability-token.ts";
 import type { ScopedConfigStore } from "../resolution/config-store.ts";
 import { type AdminService } from "../admin/admin-service.ts";
-import type { CronStore, CreateCronInput, CronPatch } from "../cron/cron-store.ts";
+import type { CronStore, CreateCronInput, CronPatch, SharedCronInput } from "../cron/cron-store.ts";
 import type { CronFireRecord } from "../cron/fire-store.ts";
 import type { WebhookStore, WebhookEvent, CreateWebhookInput, WebhookPatch } from "../webhooks/webhook-store.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
@@ -216,9 +217,16 @@ export interface CronCopy {
   deliversTo?: string;
 }
 
-export type VisibleCron = Cron & { scopeName?: string; copies?: CronCopy[]; sharedBy?: string };
+export type VisibleCron = Cron & {
+  scopeName?: string;
+  copies?: CronCopy[];
+  sharedBy?: string;
+  reviewRevision?: string;
+  canAccept?: boolean;
+};
 
-export type CronEditor = Pick<CapabilityClaims, "actorId" | "runId" | "botActor">;
+export type CronEditor = Pick<CapabilityClaims, "actorId" | "runId" | "botActor" | "personAuthority" | "origin"> &
+  Pick<CronReviewActor, "isActor">;
 
 export type SessionViewer = Pick<CapabilityClaims, "actorId" | "botActor"> | CapabilityClaims;
 
@@ -571,15 +579,34 @@ export interface App {
     opts?: { allowSharedScope?: boolean; botActor?: boolean; expectedVersion?: number; sessionId?: string },
   ): Promise<number>;
   createCron(input: CreateCronInput, trial?: CronScriptTrial): Promise<Cron>;
+  createSharedCron(input: SharedCronInput, beforeSource: Cron): Promise<{ cron: Cron; created: boolean }>;
   getCron(id: string): Promise<Cron | null>;
   listCrons(ids?: readonly string[]): Promise<Cron[]>;
-  listCronsForViewer(principalId: string): Promise<{ owned: VisibleCron[]; visible: VisibleCron[] }>;
-  shareCron(id: string, recipient: string, by: string): Promise<{ copy: Cron; existed: boolean; note?: string }>;
+  listCronsForViewer(
+    principalId: string,
+    viewer?: CronReviewActor,
+  ): Promise<{ owned: VisibleCron[]; visible: VisibleCron[] }>;
+  cronReviewer<A extends CronReviewActor & Pick<CapabilityClaims, "runId">>(
+    actor: A,
+    crons: readonly Pick<Cron, "owner" | "createdBy" | "sharedOrigin">[],
+  ): Promise<A>;
+  shareCron(
+    id: string,
+    recipient: string,
+    by: string,
+    authorized?: Cron,
+  ): Promise<{ copy: Cron & { reviewRevision?: string }; existed: boolean; note?: string }>;
   cronOrigin(cron: Cron): Promise<CronOrigin>;
   cronCopies(id: string): Promise<CronCopy[]>;
-  cronSharing(cron: VisibleCron): Promise<VisibleCron>;
+  cronSharing(cron: VisibleCron, actor?: CronReviewActor): Promise<VisibleCron>;
   unshareCron(id: string, recipient: string): Promise<void>;
-  updateCron(id: string, patch: CronPatch, by: CronEditor, trial?: CronScriptTrial): Promise<Cron | null>;
+  updateCron(
+    id: string,
+    patch: CronPatch,
+    by: CronEditor,
+    trial?: CronScriptTrial,
+    before?: Cron,
+  ): Promise<Cron | null>;
   deleteCron(id: string, by: CronEditor): Promise<void>;
   setCronEnabled(id: string, enabled: boolean): Promise<void>;
   setCronFireNote(id: string, note: CronFireNote, by: CronEditor): Promise<"applied" | "superseded" | "missing">;
@@ -587,7 +614,12 @@ export interface App {
   cronFiresByThreadRefs(threadRefs: readonly string[]): Promise<CronFireRecord[]>;
   latestCronFireForThread(id: string, threadRef: string): Promise<CronFireLogEntry | undefined>;
 
-  setCronDestination(id: string, destination: Destination | undefined, by: CronEditor): Promise<Cron | null>;
+  setCronDestination(
+    id: string,
+    destination: Destination | undefined,
+    by: CronEditor,
+    before?: Cron,
+  ): Promise<Cron | null>;
   createWebhook(input: CreateWebhookInput): Promise<Webhook>;
   getWebhook(id: string): Promise<Webhook | null>;
   listWebhookEvents(id: string, viewer: string): Promise<Array<WebhookEvent & { sessionId?: string }>>;

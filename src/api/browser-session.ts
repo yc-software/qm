@@ -46,6 +46,7 @@ export const API_ALIASES: ReadonlyMap<string, string> = new Map([
   ["GET /api/ui-state", "/v1/ui-state"],
   ["GET /api/custom-emoji", "/v1/custom-emoji"],
   ["GET /api/crons/:id/runs", "/v1/crons/:id/runs"],
+  ["GET /api/crons/:id", "/v1/crons/:id"],
   ["GET /api/runs/active", "/v1/runs"],
   ["GET /api/runs/:id/events", "/v1/runs/:id/events"],
   ["GET /api/runs/:id", "/v1/runs/:id"],

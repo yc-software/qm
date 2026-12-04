@@ -164,6 +164,8 @@ export type ShareArtifactResult =
         | "ambiguous_recipient"
         | "share_failed"
         | "approval_required"
+        | "review_required"
+        | "review_changed"
         | DeployAccessErrorCode;
       message: string;
       candidates?: Array<{ id: string; label: string }>;

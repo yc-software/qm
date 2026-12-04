@@ -6,6 +6,7 @@ export const DEFAULT_CRON_TIMEZONE = "America/Los_Angeles";
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MIN_RECURRING_CRON_MS = 60_000;
 const PAST_FIRE_GRACE_MS = 5 * 60_000;
+const MAX_DATE_MS = 8_640_000_000_000_000;
 
 export interface NormalizedSchedule {
   schedule: CronSchedule;
@@ -49,8 +50,8 @@ export function isCalendarSchedule(schedule: CronSchedule): boolean {
 
 function finiteEpochMs(value: number | undefined, name: string): number | undefined {
   if (value === undefined) return undefined;
-  if (!Number.isFinite(value) || !Number.isSafeInteger(value))
-    throw new Error(`${name} must be a finite integer timestamp in ms`);
+  if (!Number.isFinite(value) || !Number.isSafeInteger(value) || Math.abs(value) > MAX_DATE_MS)
+    throw new Error(`${name} must be a valid timestamp in ms`);
   return value;
 }
 
@@ -154,6 +155,13 @@ export function validateUserSchedule(schedule: CronSchedule, now: number = Date.
   }
 }
 
+export function restartedSchedule(schedule: CronSchedule, now: number): CronSchedule {
+  if (schedule.everyMs === undefined || schedule.firstFireAt === undefined || schedule.firstFireAt > now)
+    return schedule;
+  const { firstFireAt: _historical, ...recurring } = schedule;
+  return recurring;
+}
+
 export function recoverNextFireAt(
   schedule: CronSchedule,
   createdAt: number,
@@ -162,13 +170,14 @@ export function recoverNextFireAt(
 ): number | undefined {
   if (nextFireAt !== undefined) return finiteEpochMs(nextFireAt, "nextFireAt");
   if (isCalendarSchedule(schedule)) return nextCalendarFireAfter(schedule, lastFiredAt ?? createdAt);
-  if (lastFiredAt === undefined) return finiteEpochMs(schedule.firstFireAt, "schedule.firstFireAt") ?? createdAt;
+  if (lastFiredAt === undefined)
+    return schedule.firstFireAt !== undefined ? finiteEpochMs(schedule.firstFireAt, "schedule.firstFireAt") : createdAt;
   const everyMs = finitePositiveMs(schedule.everyMs, "schedule.everyMs");
-  return everyMs === undefined ? undefined : lastFiredAt + everyMs;
+  return everyMs === undefined ? undefined : finiteEpochMs(lastFiredAt + everyMs, "nextFireAt");
 }
 
 export function advanceNextFireAt(schedule: CronSchedule, firedAt: number): number | undefined {
   if (isCalendarSchedule(schedule)) return nextCalendarFireAfter(schedule, firedAt);
   const everyMs = finitePositiveMs(schedule.everyMs, "schedule.everyMs");
-  return everyMs === undefined ? undefined : firedAt + everyMs;
+  return everyMs === undefined ? undefined : finiteEpochMs(firedAt + everyMs, "nextFireAt");
 }

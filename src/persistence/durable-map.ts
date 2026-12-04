@@ -26,6 +26,20 @@ export interface DurableMap<T> {
   insertIfAbsent(id: string, value: T): Promise<boolean>;
   merge(id: string, patch: Partial<T>): Promise<T | null>;
   update(id: string, fn: (value: T) => T): Promise<T | null>;
+  withLockedRow<R>(
+    id: string,
+    work: (
+      row: T | null,
+      tx: {
+        related(
+          field: Extract<keyof T, string>,
+          filter?: { field: Extract<keyof T, string>; anyOfFold: readonly string[]; orIds?: readonly string[] },
+        ): Promise<T[]>;
+        update(rows: readonly [string, T][]): Promise<T[]>;
+        insert(id: string, value: T): Promise<T>;
+      },
+    ) => Promise<R>,
+  ): Promise<R>;
   mutateMany(updates: readonly { id: string; apply: (value: T | null) => T | null }[]): Promise<T[]>;
   deleteIf(id: string, predicate: (value: T) => boolean): Promise<boolean>;
   delete(id: string): Promise<void>;
@@ -207,6 +221,52 @@ export function createPostgresMap<T>(
         const next = fn(current.rows[0].json as T);
         await client.query(`UPDATE ${table} SET json = $2 WHERE id = $1`, [id, jsonbStringify(next)]);
         return next;
+      });
+    },
+    async withLockedRow(id, work) {
+      return withBump(async (client) => {
+        const scope = tenanted ? " AND tenant_id = qm_bound_tenant()" : "";
+        const current = await client.query(`SELECT json FROM ${table} WHERE id = $1${scope} FOR UPDATE`, [id]);
+        return work((current.rows[0]?.json as T | undefined) ?? null, {
+          async related(field, filter) {
+            assertTableName(field);
+            const params: unknown[] = [id];
+            let extra = "";
+            if (filter) {
+              assertTableName(filter.field);
+              params.push([...new Set(filter.anyOfFold.map((v) => v.toLowerCase()))]);
+              const match = `lower(json->>'${filter.field}') = ANY($${params.length}::text[])`;
+              if (filter.orIds?.length) {
+                params.push(filter.orIds);
+                extra = ` AND (${match} OR id = ANY($${params.length}::text[]))`;
+              } else {
+                extra = ` AND ${match}`;
+              }
+            }
+            const rows = await client.query(
+              `SELECT json FROM ${table} WHERE lower(json->>'${field}') = lower($1) AND json->>'${field}' = $1${scope}${extra}
+               ORDER BY id FOR UPDATE`,
+              params,
+            );
+            return rows.rows.map((r) => r.json as T);
+          },
+          async update(rows) {
+            const updated = await client.query(
+              `UPDATE ${table} SET json = batch.json FROM jsonb_to_recordset($1::jsonb) AS batch(id text, json jsonb)
+               WHERE ${table}.id = batch.id${scope} RETURNING ${table}.id, ${table}.json`,
+              [jsonbStringify(rows.map(([id, json]) => ({ id, json })))],
+            );
+            const byId = new Map(updated.rows.map((row) => [row.id, row.json as T]));
+            return rows.map(([id]) => byId.get(id)!);
+          },
+          async insert(id, value) {
+            const res = await client.query(`INSERT INTO ${table} (id, json) VALUES ($1, $2) RETURNING json`, [
+              id,
+              jsonbStringify(value),
+            ]);
+            return res.rows[0]!.json as T;
+          },
+        });
       });
     },
     async mutateMany(updates) {
