@@ -91,7 +91,7 @@ function armUserMentions(text: string, wrap: (armed: string) => string = (s) => 
       if (RESERVED_MENTION_NAMES.has(key)) continue;
       const id = idByName.get(key);
       if (!id) continue;
-      if (n < words.length && /^\p{Lu}/u.test(words[n] ?? "")) return match;
+      if (n < words.length && /^\p{Lu}/u.test(candidate) && /^\p{Lu}/u.test(words[n] ?? "")) return match;
       return `${wrap(`<@${id}>`)}${name.slice(candidate.length)}`;
     }
     return match;

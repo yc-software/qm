@@ -194,6 +194,7 @@ test("armUserMentions: plain @name arms to <@id> via toSlackMrkdwn", () => {
     assert.equal(toSlackMrkdwn("ping @Renée about it"), "ping <@U999> about it");
     assert.equal(toSlackMrkdwn("hi @Ankit Gupta Sharma Rao"), "hi @Ankit Gupta Sharma Rao");
     assert.equal(toSlackMrkdwn("hi @Ankit Torres"), "hi @Ankit Torres");
+    assert.equal(toSlackMrkdwn("@ankit Agents chose models"), "<@U111> Agents chose models");
   } finally {
     setMentionIndex(new Map());
   }
