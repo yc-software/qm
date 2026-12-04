@@ -1,4 +1,5 @@
 import { reportBackendError } from "../../../plugins/chassis/src/error-reporting.ts";
+import { parseSuggestedActivities } from "../../../plugins/chassis/src/suggested-activities.ts";
 import { overheardItem } from "../../agent/replay.ts";
 import { isValidCapabilityTimezone } from "../../auth/capability-token.ts";
 import { samePerson } from "../../directory/person.ts";
@@ -6,6 +7,7 @@ import { tokenFor } from "../../loops/sources/adapter.ts";
 import { isOverheard, type Item } from "../../sessions/items.ts";
 import type { Meeting } from "../../sessions/session-meetings.ts";
 import { isTerminal, type Run } from "../../runs/run-store.ts";
+import { ACTIVITY_FIELDS } from "../../suggestions/activities.ts";
 import { scopeId, type TurnRequest } from "../../types.ts";
 import { uuidSchema } from "../../util/ids.ts";
 import { readRawBody, sendJson } from "../http.ts";
@@ -29,6 +31,7 @@ const OVERHEARD_LINES_TO_FILL_WHISPER_PROMPT = 12;
 const BRIEF_WAIT_WITHIN_SHORTEST_SEGMENT_MS = 10_000;
 const LIVE_WITHIN_THREE_MAC_HEARTBEATS_MS = 90_000;
 const AGENDA_COVERS_TODAY_AND_TOMORROW_MS = 2 * 86_400_000;
+const FOLLOW_UPS_FENCE = "```followups";
 
 interface Opened {
   user: string;
@@ -337,7 +340,7 @@ async function endMeeting(ctx: ApiCtx, opened: Opened, endedAt: number): Promise
     ctx,
     opened,
     "stop",
-    `The recording stopped at ${at}. Write the meeting up: a short summary, decisions, action items with owners, and a "Checked" list of the claims you verified or could not verify, with sources. Attach a corrected transcript as a Markdown file: fix misheard names and terms from context, and attribute speakers where the evidence supports it.${notes ? `\n\nThe person's own notes from the meeting; build the write-up around them:\n${notes}` : ""}`,
+    `The recording stopped at ${at}. Write the meeting up: a short summary, decisions, action items with owners, and a "Checked" list of the claims you verified or could not verify, with sources. Attach a corrected transcript as a Markdown file: fix misheard names and terms from context, and attribute speakers where the evidence supports it.\n\nEnd the reply with a ${FOLLOW_UPS_FENCE} fenced block holding a JSON array of up to three follow-ups: work this meeting set up that the person could start as a new QM conversation. A new conversation cannot see this meeting, so each prompt carries the context it needs. Each follow-up is an object with id, title, prompt, and icon:\n${ACTIVITY_FIELDS}${notes ? `\n\nThe person's own notes from the meeting; build the write-up around them:\n${notes}` : ""}`,
     {
       displayText: `Recording stopped · ${at}`,
       timezone: meeting.timezone,
@@ -359,6 +362,18 @@ async function meetingAlive(ctx: ApiCtx): Promise<void> {
   if (!(await ctx.deps.sessions!.meetingSeen(tenantOf(ctx), opened.meeting.id, Date.now())))
     return sendJson(ctx.res, 409, { error: "meeting_ended", message: "This meeting has already been ended." });
   return sendJson(ctx.res, 200, {});
+}
+
+function splitFollowUps(reply: string) {
+  const start = reply.indexOf(FOLLOW_UPS_FENCE);
+  const end = reply.indexOf("```", start + FOLLOW_UPS_FENCE.length);
+  if (start < 0 || end < 0) return { writeup: reply, followUps: [] };
+  try {
+    const followUps = parseSuggestedActivities(reply.slice(start + FOLLOW_UPS_FENCE.length, end));
+    return { writeup: `${reply.slice(0, start)}${reply.slice(end + 3)}`.trim(), followUps };
+  } catch {
+    return { writeup: reply, followUps: [] };
+  }
 }
 
 function heardLine(item: Item) {
@@ -390,6 +405,8 @@ async function meetingNote(ctx: ApiCtx): Promise<void> {
   ]);
   const { calendar } = meeting;
   const briefs = calendar.calendar === "found";
+  const reply = stopped?.result?.reply;
+  const { writeup, followUps } = reply ? splitFollowUps(reply) : { writeup: null, followUps: [] };
   return sendJson(ctx.res, 200, {
     app: meeting.app ?? null,
     startedAt: meeting.startedAt,
@@ -420,7 +437,8 @@ async function meetingNote(ctx: ApiCtx): Promise<void> {
       .filter((run) => run.result?.status === "ok" && run.result.reply)
       .map((run) => ({ at: run.createdAt, text: run.result!.reply! }))
       .reverse(),
-    writeup: stopped?.result?.reply ?? null,
+    writeup,
+    followUps: opened.own ? followUps : [],
     writing: Boolean(stopped && !isTerminal(stopped.status)),
   });
 }
