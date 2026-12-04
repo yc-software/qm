@@ -352,11 +352,10 @@ export async function startSlackPlugin(
         }
       })();
     });
-  const statusClient = new WebClient(BOT_TOKEN, {
-    ...CLIENT_OPTIONS,
-    timeout: 5_000,
-    rejectRateLimitedCalls: true,
-  });
+  const statusClient = Object.assign(
+    new WebClient(BOT_TOKEN, { ...CLIENT_OPTIONS, timeout: 5_000, rejectRateLimitedCalls: true }),
+    { app: ACCOUNT_LABEL },
+  );
   const statusAccount = () => `${ids.ownTeamId}:${ids.botUserId}`;
   const statusCard = (channel: string, threadTs: string) =>
     core.sessionStatus?.card(statusClient, statusAccount(), channel, threadTs);

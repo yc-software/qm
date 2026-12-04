@@ -34,6 +34,7 @@ export interface SlackSessionStatusState {
 
 interface StatusClient {
   apiCall(method: string, args: Record<string, unknown>): Promise<unknown>;
+  app?: string;
 }
 
 export interface SlackStatusActivity {
@@ -107,10 +108,7 @@ export function createSlackSessionStatus(
           try {
             if (post && ongoing) {
               const target = state.cardTs ?? state.host?.ts;
-              const identity = botIdentityArgs(
-                activity.persona?.(state.anchorRunId) ?? undefined,
-                anchor?.request.surfaceOrigin?.author.account,
-              );
+              const identity = botIdentityArgs(activity.persona?.(state.anchorRunId) ?? undefined, client.app);
               const result = (await client.apiCall(target ? "chat.update" : "chat.postMessage", {
                 channel: state.channel,
                 ...(target ? { ts: target } : { thread_ts: state.threadTs, client_msg_id: state.cardId, ...identity }),
