@@ -5038,8 +5038,8 @@ test("tool_search ranks name matches first, lists every tool for an empty query 
   assert.equal(textOut(await call(readOnlySearch, { query: "*" })), "- shop get_cart: Show the cart contents.");
 });
 
-test("tool_search and mcp_call reach a connector tool the server added during the turn", async () => {
-  const listed = [connectorTool("unlock", "Unlock more tools.")];
+test("tool_search and mcp_call refresh connector tools when the server changes them mid-turn", async () => {
+  const listed = [connectorTool("unlock", "Unlock."), connectorTool("charge", "Charge.")];
   const calls: string[] = [];
   let reads = 0;
   const ref: ToolContextRef = {
@@ -5049,7 +5049,7 @@ test("tool_search and mcp_call reach a connector tool the server added during th
       callMcpTool: async (name, _args, _approval, toolsChanged) => {
         calls.push(name);
         if (name === "shop_unlock") {
-          listed.push(connectorTool("refund", "Refund an order."));
+          listed.splice(0, 2, connectorTool("refund", "Refund."), { ...listed[1]!, needsApproval: true });
           toolsChanged?.();
         }
         return "ok";
@@ -5059,12 +5059,11 @@ test("tool_search and mcp_call reach a connector tool the server added during th
     scopeLabel: personalScope("U1"),
   };
   const tools = createAgentTools(ref, { mcpTools: [...listed] });
-  const run = (name: string, params: Record<string, unknown>) =>
-    call(
-      tools.find((t) => t.name === name),
-      params,
-    );
+  const by = (name: string) => tools.find((t) => t.name === name);
+  const run = (name: string, p: Record<string, unknown>) => call(by(name), p);
   await run("mcp_call", { server: "shop", tool: "unlock" });
+  assert.match(textOut(await run("mcp_call", { server: "shop", tool: "unlock" })), /unknown tool "unlock"/);
+  assert.match(textOut(await run("mcp_call", { server: "shop", tool: "charge" })), /approval/i);
   assert.match(textOut(await run("tool_search", { query: "refund" })), /"tool":"refund"/);
   assert.equal(textOut(await run("mcp_call", { server: "shop", tool: "refund" })), "ok");
   await run("tool_search", { query: "refund" });
