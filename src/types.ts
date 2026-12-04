@@ -50,9 +50,17 @@ export function wornPersona(persona: WornPersona, app?: string): WornPersona {
   };
 }
 
-export function wornOn<D extends Destination>(destination: D, persona: WornPersona): D {
-  const { app, ...worn } = persona;
-  return { ...destination, persona: worn, ...(destination.account || !app ? {} : { account: { id: app } }) };
+export function appAccount(persona: WornPersona | undefined): SurfaceAccount | undefined {
+  return persona?.app ? { id: persona.app } : undefined;
+}
+
+export function viaApp<D extends Destination>(destination: D, account: SurfaceAccount | undefined): D {
+  return destination.account || !account ? destination : { ...destination, account };
+}
+
+export function wornOn<D extends Destination>(destination: D, persona: WornPersona, account?: SurfaceAccount): D {
+  const { app: _, ...worn } = persona;
+  return { ...viaApp(destination, account ?? appAccount(persona)), persona: worn };
 }
 
 export function personaSlackAccount(personaId: string): string {

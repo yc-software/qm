@@ -3,7 +3,7 @@ import type { App } from "../api/app.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { recordAuditInBinding, type AuditLog } from "../audit/audit-log.ts";
-import type { ActorAssertion, Destination } from "../types.ts";
+import { wornOn, type ActorAssertion, type Destination } from "../types.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import { principalDestination } from "../reach/reach.ts";
 import { samePerson } from "../directory/person.ts";
@@ -37,11 +37,8 @@ export function approvalCardDestination(ask: KeychainAsk): Destination | null {
       : d && d.type !== "web" && d.audienceScopeId === ask.requesterScopeId
   )
     return { ...d!, keychainAskId: ask.id };
-  return {
-    ...principalDestination(ask.ownerId, ask.requesterId),
-    keychainAskId: ask.id,
-    ...(d?.persona ? { persona: d.persona, ...(d.account ? { account: d.account } : {}) } : {}),
-  };
+  const card = { ...principalDestination(ask.ownerId, ask.requesterId), keychainAskId: ask.id };
+  return d?.persona ? wornOn(card, d.persona, d.account) : card;
 }
 
 export function createKeychainApprovals(deps: {

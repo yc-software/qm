@@ -37,19 +37,20 @@ test("cap hit in DM tailors copy for admin vs member, notifies admins once per d
     assert.deepEqual(
       afterAdmin.map((d) => [d.destination.target, d.destination.persona, d.destination.account]),
       [
-        ["owner1@example.com", ADA, { id: "persona:p1" }],
-        ["dev1@example.com", ADA, { id: "persona:p1" }],
+        ["owner1@example.com", undefined, { id: "persona:p1" }],
+        ["dev1@example.com", undefined, { id: "persona:p1" }],
       ],
+      "a persona with its own app sends the notice through that app, under the app's own name",
     );
 
-    const memberMsg = await handleModelBudgetCap(deps, tenant, { kind: "dm" }, member, false, undefined);
+    const memberMsg = await handleModelBudgetCap(deps, tenant, { kind: "dm" }, member, false, ADA);
     assert.match(memberMsg, /https:\/\/qm\.example\.com\/settings\b/);
     assert.match(memberMsg, /Claude or ChatGPT/);
     const afterMember = await deliveries.claimPending("principal", 60_000);
     assert.deepEqual(
-      afterMember.map((d) => d.destination.target),
-      ["admin1@example.com"],
-      "owner1 already notified today; admin1 now gets the DM",
+      afterMember.map((d) => [d.destination.target, d.destination.persona, d.destination.account]),
+      [["admin1@example.com", undefined, undefined]],
+      "owner1 already notified today; admin1 now gets the DM, from the shared bot as itself for a persona with no app",
     );
 
     const extMsg = await handleModelBudgetCap(deps, tenant, { kind: "channel" }, guest, true, undefined);

@@ -3,7 +3,7 @@ import { adminStatusFromGrants, type AdminGrant } from "../../admin/admin-servic
 import { personKey, samePerson } from "../../directory/person.ts";
 import { principalDestination } from "../../reach/reach.ts";
 import type { Tenant } from "../../tenants/context.ts";
-import { wornOn, type Conversation, type Principal, type WornPersona } from "../../types.ts";
+import { appAccount, viaApp, type Conversation, type Principal, type WornPersona } from "../../types.ts";
 import { adminProvidersUrl, personalSettingsUrl } from "../../util/admin-links.ts";
 import { swallow } from "../../util/errors.ts";
 import { modelBudgetMessage } from "../turn-error.ts";
@@ -49,9 +49,7 @@ export async function handleModelBudgetCap(
       targets.map(({ id, key }) =>
         deps.deliveries
           .enqueue({
-            destination: persona
-              ? wornOn(principalDestination(id, actor.id), persona)
-              : principalDestination(id, actor.id),
+            destination: viaApp(principalDestination(id, actor.id), appAccount(persona)),
             text: adminNotice,
             idempotencyKey: `model-budget-cap:${key}:${dayBucket}`,
           })
