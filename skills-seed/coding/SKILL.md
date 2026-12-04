@@ -18,7 +18,7 @@ description: How to do coding and file work well, from exploring to a checked de
 - Parallel helpers each get their own worktree or computer; never share one checkout.
 - Decide from the source. When the spec, docs or source material settle a question,
   apply what they say. When they don't, pick the best-supported option and state the
-  assumption. Never keep a value or guess because of what you think will be checked.
+  assumption.
 
 ## 2. Make the change
 
@@ -33,8 +33,7 @@ description: How to do coding and file work well, from exploring to a checked de
 ## 3. Deliverable first
 
 As soon as something works, save it to its final path, in the required form, and
-confirm it is there. Then improve it. Keep the last passing version so an experiment
-can never leave you with nothing.
+confirm it is there. Then improve it, keeping the last working version.
 
 Once the deliverable meets the spec and passes your independent check (section 5),
 finish and report. Don't keep polishing unless the person asked for more.
@@ -45,14 +44,12 @@ finish and report. Don't keep polishing unless the person asked for more.
   cost before launching it.
 - Anything longer than a few minutes runs in the background and prints progress as it
   goes. Never block on a silent job.
-- If the estimate does not fit the time you have, change the approach rather than
-  hoping.
+- If the estimate does not fit the time you have, change the approach.
 
 ## 5. Check against something independent
 
 - Verify against the spec, an existing reference implementation, published examples
-  or real data. A check built from your own understanding (a model, an oracle, expected
-  values you computed) shares your mistakes and proves nothing on its own.
+  or real data. A check built only from your own understanding shares your mistakes.
 - Run the repo's own type checker, linter and covering tests after each meaningful
   change; add a test that would have caught the bug. Never skip, loosen or fake a check
   to get green.
