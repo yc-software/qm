@@ -39,7 +39,6 @@ struct ModelEffortView: View {
       if configuration.supportsFastMode(model: current.model) {
         Section {
           Toggle("Fast mode", isOn: Binding(get: { current.fast }, set: { update(nil, $0) }))
-            .tint(QMTheme.switchOn)
         }
       }
     }

@@ -66,8 +66,7 @@ enum QMTheme {
   @MainActor static var border: Color { ink.opacity(0.12) }
   static let navy = Color(red: 0.106, green: 0.188, blue: 0.263)
   static let unread = Color(red: 47 / 255, green: 129 / 255, blue: 247 / 255)
-  /// An "on" switch track — the web's `--success`. The app tints everything with `ink`, which in
-  /// dark mode is near-white and leaves a white thumb on a white track.
+  /// An "on" switch track — the web's `--success`.
   static let switchOn = Color(
     uiColor: UIColor { traits in
       traits.userInterfaceStyle == .dark
@@ -93,6 +92,14 @@ struct QMList<Content: View>: View {
     .foregroundStyle(QMTheme.ink)
     .toolbarBackground(background, for: .navigationBar)
     .toolbarBackground(.visible, for: .navigationBar)
+  }
+}
+
+/// Switches take the web's on-color instead of the app's `ink` tint, which in dark mode is
+/// near-white and leaves a white thumb on a white track.
+struct QMSwitchStyle: ToggleStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    Toggle(configuration).toggleStyle(.switch).tint(QMTheme.switchOn)
   }
 }
 

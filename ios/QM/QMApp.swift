@@ -9,7 +9,9 @@ extension EnvironmentValues {
 struct QMApp: App {
   @UIApplicationDelegateAdaptor private var delegate: QMAppDelegate
   var body: some Scene {
-    WindowGroup { RootView(model: delegate.model).tint(QMTheme.ink) }
+    WindowGroup {
+      RootView(model: delegate.model).tint(QMTheme.ink).toggleStyle(QMSwitchStyle())
+    }
   }
 }
 
@@ -260,7 +262,7 @@ struct RootView: View {
     Menu {
       Text(identity.displayName ?? identity.user)
       NavigationLink("Archived conversations", value: Page.archived)
-      Toggle("Web conversations only", isOn: $webOnly).tint(QMTheme.switchOn)
+      Toggle("Web conversations only", isOn: $webOnly)
       Button("Change workspace") { choosingWorkspace = true }
       Picker("App appearance", selection: $appearance) {
         Text("System").tag("system")

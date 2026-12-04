@@ -267,7 +267,7 @@ struct FilePreviewSheet: View {
         if markdown != nil {
           ToolbarItem(placement: .topBarTrailing) {
             Menu {
-              Toggle("Show Markdown source", isOn: $showingSource).tint(QMTheme.switchOn)
+              Toggle("Show Markdown source", isOn: $showingSource)
             } label: {
               Image(systemName: "ellipsis.circle")
             }.accessibilityLabel("Preview options")
