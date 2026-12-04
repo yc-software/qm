@@ -18,7 +18,7 @@ description: How to do coding and file work well, from exploring to a checked de
 - Parallel helpers each get their own worktree or computer; never share one checkout.
 - Decide from the source. When the spec, docs or source material settle a question,
   apply what they say. When they don't, pick the best-supported option and state the
-  assumption.
+  assumption. Don't keep a value because you guess it won't be checked.
 
 ## 2. Make the change
 
@@ -49,7 +49,8 @@ finish and report. Don't keep polishing unless the person asked for more.
 ## 5. Check against something independent
 
 - Verify against the spec, an existing reference implementation, published examples
-  or real data. A check built only from your own understanding shares your mistakes.
+  or real data. A check built only from your own understanding (a model or expected
+  values you computed) shares your mistakes.
 - Run the repo's own type checker, linter and covering tests after each meaningful
   change; add a test that would have caught the bug. Never skip, loosen or fake a check
   to get green.
