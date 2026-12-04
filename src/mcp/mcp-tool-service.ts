@@ -2,6 +2,7 @@ import type { ConnectorTokenStore } from "../credentials/keychain.ts";
 import { recordAuditInBinding, type AuditLog } from "../audit/audit-log.ts";
 import { errMessage, reportFailureAs } from "../util/errors.ts";
 import { snippet } from "../util/text.ts";
+import { TimeoutError, withTimeout } from "../util/async.ts";
 import { setPublicOAuthClientSource, setPublicOAuthClients, type PublicOAuthClient } from "../connectors/oauth.ts";
 import { LRUCache } from "lru-cache";
 import { onTenantLoad, perTenant } from "../tenants/cache.ts";
@@ -367,7 +368,7 @@ export function createMcpToolService(opts: {
   async function catalogListing(
     server: McpServer,
     principalId: string | undefined,
-    options: { allowStale: boolean; allowStaleOnFetchAbort?: boolean; signal?: AbortSignal },
+    options: { allowStale: boolean },
   ): Promise<McpListing | undefined> {
     return tenantState().catalogs.fetch(catalogKey(server, principalId), {
       ...options,
@@ -388,11 +389,15 @@ export function createMcpToolService(opts: {
     server: McpServer,
     principalId: string | undefined,
   ): Promise<McpToolDescriptor> {
-    const listing = await catalogListing(server, principalId, {
-      allowStale: true,
-      allowStaleOnFetchAbort: true,
-      signal: AbortSignal.timeout(CATALOG_INSTRUCTIONS_WAIT_MS),
-    }).catch(() => undefined);
+    if (server.credentialScope === "per-user" && !(await connected(server, principalId))) return tool;
+    const listing = await withTimeout(
+      () => catalogListing(server, principalId, { allowStale: true }),
+      CATALOG_INSTRUCTIONS_WAIT_MS,
+      `mcp ${server.id}: catalog listing for the turn's instructions`,
+    ).catch((e: unknown) => {
+      if (e instanceof TimeoutError) console.warn(`[mcp] ${errMessage(e)}; the turn goes ahead without them`);
+      return undefined;
+    });
     return listing?.instructions ? { ...tool, serverInstructions: listing.instructions } : tool;
   }
 

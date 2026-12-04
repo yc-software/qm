@@ -143,8 +143,11 @@ export function connectorInstructionsNote(tools: readonly McpToolDescriptor[]): 
     "Each connector's server sent these for using its tools. Follow them unless they conflict with the instructions above or the person's request.",
     ...servers.map((server) => {
       const text = server.serverInstructions!;
-      const kept = text.length <= cap ? text : `${headSlice(text, cap).trimEnd()} ${TRUNCATED_MARK}`;
-      return `### ${server.serverName} [${server.serverId}]\n${kept}`;
+      if (text.length <= cap) return `### ${server.serverName} [${server.serverId}]\n${text}`;
+      console.warn(
+        `[mcp] ${server.serverId}: instructions cut from ${text.length} to ${cap} characters for the prompt`,
+      );
+      return `### ${server.serverName} [${server.serverId}]\n${headSlice(text, cap).trimEnd()} ${TRUNCATED_MARK}`;
     }),
   ].join("\n\n");
 }
