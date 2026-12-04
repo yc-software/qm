@@ -49,6 +49,7 @@ interface HarnessOptions {
   items?: unknown[];
   savedCanvas?: boolean;
   welcome?: boolean;
+  sentWebMessage?: boolean;
   permissions?: string[];
   connectionReturn?: boolean;
   slackReturn?: "success" | "expired" | "cancelled" | "wrong-account";
@@ -175,6 +176,7 @@ export async function harness(opts: HarnessOptions): Promise<Harness> {
           { kind: "partner-chat", label: "Community chat" },
         ],
         ...(opts.welcome ? { welcome: welcomeSeeds } : {}),
+        ...(opts.sentWebMessage ? { hasSentWebMessage: true } : {}),
       });
     if (path === "/api/composio/slack/complete")
       return Response.json({ connected: true, user: "Alice", workspace: "Acme" });

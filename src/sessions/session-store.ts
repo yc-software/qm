@@ -525,6 +525,8 @@ export interface SessionStore {
 
   personHasAuthoredTurns(tenant: Tenant, principalIds: readonly string[]): Promise<boolean>;
 
+  personHasSentWebMessage(tenant: Tenant, principalIds: readonly string[]): Promise<boolean>;
+
   sessionsByThreadRefs(threadRefs: readonly string[]): Promise<SessionRef[]>;
 
   distinctScopes(): Promise<DistinctScope[]>;

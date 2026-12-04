@@ -151,7 +151,13 @@ import { watchAppPage } from "./app-page";
 import { applyTheme, renderSettings, loadOpenNewChat, watchSystemTheme } from "./settings";
 import { contextsState, ensureContexts, renderContexts, resetContextsState, resolveProjectScope } from "./contexts";
 import { appState, can, canView, isView, personasState, type AuthMode, type Me, type View } from "./shell-state";
-import { getStartedKey, isFirstWebVisit, isWelcomeThread, welcomeThreadRef } from "./welcome-session";
+import {
+  getStartedKey,
+  isWelcomeThread,
+  offersGetStarted,
+  WEB_MESSAGE_SENT_EVENT,
+  welcomeThreadRef,
+} from "./welcome-session";
 import { trapDialogFocus } from "./dialog-focus";
 import { activeSessionForDocumentTitle, updateDocumentTitle } from "./document-title";
 export { appState, can, type Me, type View } from "./shell-state";
@@ -657,8 +663,9 @@ const actionRow = (glyph: IconNode | TemplateResult, label: string, run: (event:
   </button>`;
 
 function getStartedRow(): TemplateResult | typeof nothing {
-  const user = appState.me?.user;
-  if (!user || storedFlag(getStartedKey(user))) return nothing;
+  const me = appState.me;
+  if (!me || !offersGetStarted(me, storedFlag)) return nothing;
+  const user = me.user;
   const active =
     appState.currentView === "chats" &&
     isWelcomeThread(user, (focusedPaneConversation() ?? mainConversation()).state.threadRef);
@@ -1504,7 +1511,7 @@ export async function boot(): Promise<void> {
     const recent = [...sessionsState.list].sort((a, b) => activityOf(b) - activityOf(a))[0]!;
     exitSplitIfActive();
     await openSession(recent, undefined, undefined, "replace");
-  } else if (bareEntry && !storedFlag(getStartedKey(me.user)) && isFirstWebVisit(sessionsState.list, me)) {
+  } else if (bareEntry && offersGetStarted(me, storedFlag)) {
     if (restoreLast) openNewChat(null, null, welcomeThreadRef(me.user));
     else mainConversation().newChat(undefined, welcomeThreadRef(me.user));
     renderSidebarTop();
@@ -1517,6 +1524,12 @@ window.addEventListener("qm:new-session", () => {
   if (!appState.me) return;
   hideTooltip();
   startNewChat();
+});
+
+window.addEventListener(WEB_MESSAGE_SENT_EVENT, () => {
+  if (!appState.me || appState.me.hasSentWebMessage) return;
+  appState.me.hasSentWebMessage = true;
+  renderSidebarTop();
 });
 
 window.addEventListener("qm:prepare-update", (event) => {
