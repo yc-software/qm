@@ -210,6 +210,21 @@ test("a mid-run send with the steer preference asks core to steer and queues onl
       setAlwaysSteer(true);
     });
 
+    await t.test("the mid-run placeholder names the preferred action and the shortcut for the other", () => {
+      const formHost = document.createElement("div");
+      document.body.append(formHost);
+      render(composer!.composerForm(agent), formHost);
+      assert.match(formHost.querySelector("textarea")!.placeholder, /^Steer the running task… .+↵ to queue$/);
+      setAlwaysSteer(false);
+      render(composer!.composerForm(agent), formHost);
+      assert.match(
+        formHost.querySelector("textarea")!.placeholder,
+        /^Queue a message for after this turn… .+↵ to steer$/,
+      );
+      formHost.remove();
+      setAlwaysSteer(true);
+    });
+
     await t.test("a run that has no live handle asks core to queue", async () => {
       live = false;
       await send("fourth");
