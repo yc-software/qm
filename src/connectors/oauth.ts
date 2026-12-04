@@ -505,6 +505,10 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
   },
 };
 
+export function selfConnectUrl(portalUrl: string, provider: string): string {
+  return `${portalUrl.replace(/\/$/, "")}/connect/${encodeURIComponent(provider)}/self-connect`;
+}
+
 export function keychainRowPath(provider: string): string {
   return `/keychain/${encodeURIComponent(provider)}`;
 }

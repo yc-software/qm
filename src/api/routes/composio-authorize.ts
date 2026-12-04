@@ -8,15 +8,8 @@ import { errMessage, reportFailure, reportFailureAs } from "../../util/errors.ts
 import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
 import { sendJson } from "../http.ts";
 import { appReturnPath } from "./connectors.ts";
-import {
-  ACCOUNT_ID,
-  composioUnavailable,
-  composioUserId,
-  composioUserIds,
-  credential,
-  externalApps,
-  request,
-} from "./composio.ts";
+import { ACCOUNT_ID, composioUserId, composioUserIds, credential, externalApps, request } from "./composio.ts";
+import { sendNoAppConnection } from "./composio-native.ts";
 import { returnPathSession } from "../../connectors/connection-wake.ts";
 import { isToolkitId } from "../../mcp/connector-apps.ts";
 import { audit, isObj, requirePersonAuthority } from "./shared.ts";
@@ -61,7 +54,7 @@ async function authorize(ctx: ApiCtx, linkSlack: boolean, callbackUrl: unknown):
       connector: external.connector,
       message: `${external.name} connects at ${external.connectUrl}, not through this API. Give the person that link; once it is connected, use the ${external.connector} connector's tools for ${external.name}.`,
     });
-  if (!access.key) return composioUnavailable(ctx, 403);
+  if (!access.key) return sendNoAppConnection(ctx, access.principal, linkSlack ? [] : [toolkit], "connect_elsewhere");
   if (callbackUrl !== undefined) {
     try {
       if (typeof callbackUrl !== "string" || callbackUrl.length > 4096) throw new Error("Invalid callback");

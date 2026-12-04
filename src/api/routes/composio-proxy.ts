@@ -13,6 +13,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { sendJson } from "../http.ts";
+import { sendNoAppConnection } from "./composio-native.ts";
 import { APP_CONNECTION_ROUTES } from "../../connectors/app-connection-routes.ts";
 import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
 import { createExactSecretValueMasker } from "../../security/secret-masking.ts";
@@ -217,7 +218,7 @@ async function relay(ctx: ApiCtx, accountId: string, result: Record<string, unkn
 
 async function proxy(ctx: ApiCtx): Promise<void> {
   if (!ctx.capability || ctx.actor) return sendJson(ctx.res, 403, { error: "agent_capability_required" });
-  const access = await credential(ctx);
+  const access = await credential(ctx, true);
   if (!access) return;
   const input = parse(ctx.body);
   if (typeof input === "string") return sendJson(ctx.res, 400, { error: "invalid_request", message: input });
@@ -227,11 +228,13 @@ async function proxy(ctx: ApiCtx): Promise<void> {
       error: "url_not_allowed",
       message: `Raw requests only reach a connected app's own API (${allowedSummary()}). For other apps use /v1/composio/execute.`,
     });
-  const mask = createExactSecretValueMasker([access.key]);
+  if (!access.key) return sendNoAppConnection(ctx, access.principal, toolkits);
+  const keyed = { key: access.key, principal: access.principal };
+  const mask = createExactSecretValueMasker([keyed.key]);
   const resource = `${input.method} ${input.url.hostname}${input.url.pathname}`;
   let account: string | null = null;
   try {
-    account = await pickAccount(ctx, access, input, toolkits);
+    account = await pickAccount(ctx, keyed, input, toolkits);
     if (!account) return;
     const contentType = input.headers.find((h) => h.name.toLowerCase() === "content-type")?.value;
     const binaryBody =
@@ -249,7 +252,7 @@ async function proxy(ctx: ApiCtx): Promise<void> {
     });
     const result = await request(
       ctx,
-      access.key,
+      keyed.key,
       "/tools/execute/proxy",
       {
         connected_account_id: account,

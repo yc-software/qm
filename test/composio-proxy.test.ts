@@ -16,6 +16,8 @@ import { testTenant } from "./support/test-tenant.ts";
 import { liveRunClaims, liveRunStore } from "./support/live-run.ts";
 import { personalScope } from "../src/types.ts";
 import { testCore } from "./support/build-app.ts";
+import { createSecretClientResolver } from "../src/connectors/oauth.ts";
+import { createEnvSecretSource } from "../src/credentials/secret-source.ts";
 
 const cap: CapabilityClaims = {
   ...liveRunClaims("alice"),
@@ -316,4 +318,42 @@ test("Composio failures surface cause and provider status without retry advice f
   assert.equal(result.data.providerStatus, 413);
   assert.ok(result.data.providerDetail);
   assert.deepEqual(f.audits, ["composio.proxy.started", "composio.proxy.failed"]);
+});
+
+test("with no Composio key, a natively connected app's raw request points to the Connectors page", async () => {
+  const f = await fixture();
+  f.deps.keychain = createKeychain({
+    creds: testMap(),
+    grants: testMap(),
+    asks: testMap(),
+    lock: testAdvisoryLock(),
+    key: deriveConnectorKey("composio-test"),
+  });
+  f.deps.serviceCreds = f.deps.keychain;
+  f.deps.admin = { listGrants: async () => [] } as unknown as ServerDeps["admin"];
+  f.deps.acl = { grantsOfKind: async () => [] } as unknown as ServerDeps["acl"];
+  const zoom = { url: "https://api.zoom.us/v2/users/me" };
+  const unavailable = await f.send(zoom);
+  assert.deepEqual(
+    [unavailable.status, unavailable.data.message],
+    [403, "App connections aren’t set up for this workspace yet. Ask an admin to add a Composio API key."],
+  );
+  f.deps.connectorTokens = f.deps.keychain;
+  f.deps.resolveClient = createSecretClientResolver(
+    createEnvSecretSource({ ZOOM_OAUTH_CLIENT_ID: "zoom-client", ZOOM_OAUTH_CLIENT_SECRET: "zoom-secret" }),
+  );
+  const result = await f.send(zoom);
+  assert.deepEqual(
+    [result.status, result.data],
+    [
+      409,
+      {
+        error: "not_connected",
+        toolkit: "zoom",
+        connector: "zoom",
+        message: "Zoom isn’t connected for you yet. Connect it on the Connectors page and try again.",
+      },
+    ],
+  );
+  assert.equal(f.calls.length, 0);
 });

@@ -51,6 +51,7 @@ function fixture() {
     config: { resolveSharingPostureDurable: async () => undefined } as unknown as ServerDeps["config"],
     composioReturns: testMap(),
     portalUrl: "https://qm.example",
+    admin: { listGrants: async () => [] } as unknown as ServerDeps["admin"],
     auditLog: {
       record: (_t: unknown, e: { action: string; resource?: string }) => audits.push(e),
     } as unknown as ServerDeps["auditLog"],
@@ -157,13 +158,18 @@ test("Composio requires a verified actor and never uses another person's key", a
 });
 
 test("company credentials require an applicable grant and must be enabled", async () => {
-  for (const [granted, enabled] of [
-    [false, true],
-    [true, false],
-  ]) {
+  for (const [granted, enabled, message] of [
+    [
+      false,
+      true,
+      "App connections aren’t available to you here yet. Ask an admin to grant you the workspace’s Composio API key.",
+    ],
+    [true, false, "App connections aren’t working for this workspace yet. Ask an admin to check its Composio API key."],
+  ] as const) {
     const f = fixture();
     await f.shared(granted, enabled);
-    assert.equal((await f.invoke("/v1/composio/toolkits")).status, 403);
+    const result = await f.invoke("/v1/composio/toolkits");
+    assert.deepEqual([result.status, result.data.message], [403, message]);
     assert.equal(f.calls.length, 0);
   }
   const f = fixture();
@@ -1588,4 +1594,130 @@ test("a first link wakes the conversation it started from once; relinks and repe
   assert.deepEqual([history.get("toolkit_slugs"), history.get("statuses")], ["gmail", "ACTIVE"]);
   await connect("ca_again", [{ id: "ca_first" }]);
   assert.deepEqual(wakes, [{ principal: "alice", connector: "gmail", linkId: "composio:ca_first", sessionId: "chat" }]);
+});
+
+const NO_KEY_MEMBER = "App connections aren’t set up for this workspace yet. Ask an admin to add a Composio API key.";
+const NO_KEY_ADMIN =
+  "App connections aren’t set up for this workspace: no Composio API key is saved. Add one under Admin → Credentials.";
+const ZOOM_NOT_CONNECTED = "Zoom isn’t connected for you yet. Connect it on the Connectors page and try again.";
+
+function asAdmin(f: ReturnType<typeof fixture>, role: string | null) {
+  f.deps.admin = {
+    listGrants: async () => (role ? [{ principalId: "alice", role, scopeId: scopeId("org", orgId()) }] : []),
+  } as unknown as ServerDeps["admin"];
+}
+
+function withNativeZoom(f: ReturnType<typeof fixture>) {
+  f.deps.connectorTokens = f.deps.keychain;
+  f.deps.resolveClient = createSecretClientResolver(
+    createEnvSecretSource({ ZOOM_OAUTH_CLIENT_ID: "zoom-client", ZOOM_OAUTH_CLIENT_SECRET: "zoom-secret" }),
+  );
+}
+
+test("with no Composio key, admins are told where to add one and members to ask an admin", async () => {
+  for (const [role, message] of [
+    [null, NO_KEY_MEMBER],
+    ["org_admin", NO_KEY_ADMIN],
+  ] as const) {
+    const f = fixture();
+    asAdmin(f, role);
+    for (const path of ["/v1/composio/toolkits", "/v1/composio/connections"]) {
+      const result = await f.invoke(path);
+      assert.deepEqual([result.status, result.data], [403, { error: "composio_unavailable", message }]);
+    }
+    const authorize = await f.invoke("/v1/composio/authorize", { toolkit: "zoom" });
+    assert.deepEqual([authorize.status, authorize.data.message], [403, message]);
+    assert.equal(f.calls.length, 0);
+  }
+  const f = fixture();
+  asAdmin(f, "owner");
+  await f.shared(false);
+  assert.equal(
+    (await f.invoke("/v1/composio/toolkits")).data.message,
+    "App connections aren’t granted here: the workspace’s Composio API key isn’t shared with this person or conversation. Grant it under Admin → Credentials.",
+  );
+  const disabled = fixture();
+  asAdmin(disabled, "owner");
+  await disabled.shared(true, false);
+  assert.equal(
+    (await disabled.invoke("/v1/composio/toolkits")).data.message,
+    "App connections aren’t working for this workspace: its Composio API key is disabled or not delivered as COMPOSIO_API_KEY. Fix it under Admin → Credentials.",
+  );
+});
+
+test("more than one company Composio key is reported apart from a missing key", async () => {
+  const f = fixture();
+  asAdmin(f, "org_admin");
+  await f.shared();
+  const org = scopeId("org", orgId());
+  await f.deps.serviceCreds!.setServiceCredential(org, {
+    slug: "composio-two",
+    name: "Composio two",
+    delivery: "env",
+    envKey: "COMPOSIO_API_KEY",
+    secret: "second-key",
+    host: "",
+    enabled: true,
+  });
+  await f.deps.acl!.grant(tenant, {
+    ownerScopeId: org,
+    ref: "service-cred:composio-two",
+    granteeScopeId: org,
+    permission: "read",
+    grantedBy: "admin",
+  });
+  const result = await f.invoke("/v1/composio/toolkits");
+  assert.deepEqual(
+    [result.status, result.data],
+    [
+      409,
+      {
+        error: "ambiguous_credential",
+        message: "More than one Composio API key is available here. Ask an admin to keep just one.",
+      },
+    ],
+  );
+  assert.equal(f.calls.length, 0);
+});
+
+test("with no Composio key, an app the org connects natively sends the person to its own connect page", async () => {
+  const f = fixture();
+  asAdmin(f, "org_admin");
+  withNativeZoom(f);
+  const zoom = {
+    id: "zoom",
+    logoUrl: "https://logos.composio.dev/api/zoom",
+    name: "Zoom",
+    description: "",
+    connectUrl: "https://qm.example/connect/zoom/self-connect",
+    connector: "zoom",
+  };
+  assert.deepEqual((await f.invoke("/v1/composio/toolkits?toolkit=zoom")).data, { items: [zoom], nextCursor: null });
+  assert.deepEqual((await f.invoke("/v1/composio/toolkits")).data, { items: [zoom], nextCursor: null });
+  const gmail = await f.invoke("/v1/composio/toolkits?toolkit=gmail");
+  assert.deepEqual([gmail.status, gmail.data.message], [403, NO_KEY_ADMIN]);
+  const authorize = await f.invoke("/v1/composio/authorize", { toolkit: "zoom" });
+  assert.deepEqual(
+    [authorize.status, authorize.data],
+    [
+      409,
+      {
+        error: "connect_elsewhere",
+        toolkit: "zoom",
+        connector: "zoom",
+        connectUrl: zoom.connectUrl,
+        message: ZOOM_NOT_CONNECTED,
+      },
+    ],
+  );
+  assert.deepEqual((await f.invoke("/v1/composio/connections")).data, { items: [], nextCursor: null });
+  await f.deps.connectorTokens!.setConnectorToken("api.zoom.us", "alice", { accessToken: "alice-zoom" });
+  assert.deepEqual((await f.invoke("/v1/composio/connections")).data.items, [
+    { id: "", toolkit: "zoom", connector: "zoom", missingScopes: [] },
+  ]);
+  f.deps.portalUrl = undefined;
+  const card = await f.invoke("/v1/composio/toolkits?toolkit=zoom");
+  assert.equal(card.status, 409);
+  assert.match(card.data.message, /^Zoom is connected for you through its own connector/);
+  assert.equal(f.calls.length, 0);
 });
