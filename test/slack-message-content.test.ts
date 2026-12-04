@@ -117,7 +117,7 @@ test("slackMessageContent renders legacy attachment fields and falls back only w
   );
 });
 
-test("slackMessageContent prefers rendered blocks over fallback text and falls back for rich_text", () => {
+test("slackMessageContent renders rich_text and other blocks, falling back to root text when blocks are empty", () => {
   const blocks = [
     { type: "header", text: { type: "plain_text", text: "Deploy report" } },
     {
@@ -135,10 +135,59 @@ test("slackMessageContent prefers rendered blocks over fallback text and falls b
     { type: "rich_text", elements: [{ type: "rich_text_section", elements: [{ type: "text", text: "shipped" }] }] },
   ];
 
-  const expected = "Deploy report\nshipped by <@U1>\n*env* prod\nvia CI";
+  const expected = "Deploy report\nshipped by <@U1>\n*env* prod\nvia CI\nshipped";
   assert.equal(slackMessageContent({ text: "", blocks }).text, expected);
-  assert.equal(slackMessageContent({ text: "shipped", blocks }).text, expected);
+  assert.equal(slackMessageContent({ text: "fallback", blocks }).text, expected);
   assert.equal(slackMessageContent({ text: "hello", blocks: [{ type: "rich_text", elements: [] }] }).text, "hello");
+});
+
+test("slackMessageContent preserves rich_text body alongside a context footer", () => {
+  const result = slackMessageContent({
+    text: "ignored fallback",
+    blocks: [
+      {
+        type: "rich_text",
+        elements: [
+          {
+            type: "rich_text_section",
+            elements: [
+              { type: "text", text: "Ask " },
+              { type: "user", user_id: "U1" },
+              { type: "text", text: " in " },
+              { type: "channel", channel_id: "C1" },
+              { type: "text", text: " " },
+              { type: "link", url: "https://example.com", text: "docs" },
+              { type: "text", text: " " },
+              { type: "emoji", name: "wave" },
+            ],
+          },
+          {
+            type: "rich_text_list",
+            style: "ordered",
+            offset: 1,
+            elements: [{ type: "rich_text_section", elements: [{ type: "text", text: "check logs" }] }],
+          },
+          { type: "rich_text_quote", elements: [{ type: "text", text: "first line\nsecond line" }] },
+          { type: "rich_text_preformatted", elements: [{ type: "text", text: "echo hi" }] },
+        ],
+      },
+      { type: "context", elements: [{ type: "mrkdwn", text: "Sent using Claude" }] },
+    ],
+  });
+
+  assert.equal(
+    result.text,
+    [
+      "Ask <@U1> in <#C1> <https://example.com|docs> :wave:",
+      "2. check logs",
+      "> first line",
+      "> second line",
+      "```",
+      "echo hi",
+      "```",
+      "Sent using Claude",
+    ].join("\n"),
+  );
 });
 
 test("slackMessageContent leaves link previews out of the text", () => {
