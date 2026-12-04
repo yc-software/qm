@@ -118,9 +118,10 @@ export function hideMeetingTray() {
 export function trayRecording(next) {
   const changed = Boolean(next) !== Boolean(recording);
   const ended = recording && !next;
+  const menuChanged = changed || next?.stopping !== recording?.stopping;
   recording = next;
   if (!tray) return;
   if (changed) schedule();
   if (ended) void refreshAgenda();
-  else draw();
+  else if (menuChanged) draw();
 }
