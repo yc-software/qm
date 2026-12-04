@@ -29,6 +29,6 @@ test("the browser declares itself as the client surface of a turn", async () => 
 });
 
 test("the desktop app declares itself as the client surface of a turn", async () => {
-  (globalThis as { window?: unknown }).window = { qmDesktop: { platform: "linux" } };
+  (globalThis as { window?: unknown }).window = { qmDesktop: { platform: "linux" }, dispatchEvent: () => true };
   assert.equal(await declaredSurface(), "desktop");
 });
