@@ -1,12 +1,12 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
-import { AudioLines } from "lucide";
+import { AudioLines, Download } from "lucide";
 import "./meeting-note.css";
 import { reportHandledError } from "./browser-errors";
-import { api, type CoreSession, startGoogleConnect } from "./core-bridge";
+import { api, type CoreSession, startGoogleConnect, withBase } from "./core-bridge";
 import { deepLinkPath, UI_BASE } from "./deep-link";
-import { QM_MAC_DOWNLOAD_URL } from "./desktop-computer";
+import { inDesktopApp } from "./desktop-computer";
 import { icon } from "./icons";
 import { markdown } from "./message-markdown";
 import { tip } from "./tooltip";
@@ -151,37 +151,53 @@ export function meetingsNavRow(
   </div>`;
 }
 
-export function meetingsPageParts(nav: MeetingsNav): {
-  enabled: boolean;
-  controls?: TemplateResult;
-  notices: TemplateResult[];
-} {
+function macDownload(kind: string, label: string): TemplateResult {
+  return html`<a
+    class="btn ${kind} meetings-mac-download"
+    href=${withBase("/api/desktop/download")}
+    target="_blank"
+    rel="noreferrer noopener"
+  >
+    ${icon(Download, 15)}<span>${label}</span>
+  </a>`;
+}
+
+function noMeetings(canRecord: boolean): string | TemplateResult {
+  if (!enabled) return "Meetings aren't turned on for you.";
+  if (canRecord) return "No meetings yet. Press Record to start one.";
+  if (inDesktopApp())
+    return "No meetings yet. Recording needs a newer QM for Mac. The app updates itself when one is ready.";
+  return html`<div class="meetings-get-app">
+    <span class="meetings-get-app-mark">${icon(AudioLines, 24)}</span>
+    <h2>Record meetings with QM for Mac</h2>
+    <p>QM listens to your calls on your Mac and writes up the transcript and notes here.</p>
+    ${macDownload("primary", "Download for Mac")}
+    <small>Apple Silicon · macOS 13 or later</small>
+  </div>`;
+}
+
+export function meetingsPageParts(
+  nav: MeetingsNav,
+  hasMeetings: boolean,
+): { controls?: TemplateResult; notices: TemplateResult[]; empty: string | TemplateResult } {
   listeners.add(nav.redraw);
-  const desk = desktopMeetings();
-  const notices: TemplateResult[] = [];
-  if (enabled && !desk)
-    notices.push(
-      html`<div class="action-notice">
-        Meetings record in the QM desktop app on your Mac.
-        <a href=${QM_MAC_DOWNLOAD_URL} target="_blank" rel="noreferrer noopener">Get the Mac app</a>
-      </div>`,
-    );
-  if (startError) notices.push(html`<div class="action-notice" role="alert">${startError}</div>`);
+  const canRecord = enabled && Boolean(desktopMeetings());
+  const notices = startError ? [html`<div class="action-notice" role="alert">${startError}</div>`] : [];
   let label = "Record";
   if (starting) label = "Starting…";
   else if (recorder.recording) label = "Recording";
-  const controls =
-    enabled && desk
-      ? html`<button
-          class="btn primary list-page-action meeting-record-btn"
-          type="button"
-          ?disabled=${starting}
-          @click=${() => void begin(nav)}
-        >
-          <span class="meeting-record-dot ${recorder.recording ? "on" : ""}"></span><span>${label}</span>
-        </button>`
-      : undefined;
-  return { enabled, ...(controls ? { controls } : {}), notices };
+  let controls: TemplateResult | undefined;
+  if (canRecord)
+    controls = html`<button
+      class="btn primary list-page-action meeting-record-btn"
+      type="button"
+      ?disabled=${starting}
+      @click=${() => void begin(nav)}
+    >
+      <span class="meeting-record-dot ${recorder.recording ? "on" : ""}"></span><span>${label}</span>
+    </button>`;
+  else if (hasMeetings && !inDesktopApp()) controls = macDownload("list-page-action", "Get the Mac app");
+  return { ...(controls ? { controls } : {}), notices, empty: noMeetings(canRecord) };
 }
 
 function clock(ms: number): string {

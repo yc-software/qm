@@ -253,3 +253,46 @@
 .meeting-share [role="alert"] {
   color: var(--destructive);
 }
+
+.meetings-mac-download {
+  text-decoration: none;
+}
+.meetings-get-app {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding-top: 7vh;
+}
+.meetings-get-app-mark {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  margin-bottom: 8px;
+  border-radius: 14px;
+  background: var(--cta);
+  color: var(--cta-foreground);
+  box-shadow: 0 8px 22px color-mix(in srgb, var(--cta) 35%, transparent);
+}
+.meetings-get-app h2 {
+  margin: 0;
+  color: var(--foreground);
+  font-size: var(--font-18);
+  font-weight: 600;
+}
+.meetings-get-app p {
+  max-width: 36ch;
+  margin: 0;
+  font-size: var(--font-14);
+  line-height: 1.5;
+}
+.meetings-get-app .btn {
+  margin-top: 12px;
+  padding: 9px 16px;
+  font-size: var(--font-14);
+  font-weight: 500;
+}
+.meetings-get-app small {
+  font-size: var(--font-12-5);
+  opacity: 0.75;
+}

@@ -823,21 +823,20 @@ export function drawMeetingsPage(): void {
     meetingsPageHost.className = "pane chats-page meetings-page";
     appState.mainEl.replaceChildren(meetingsPageHost);
   }
-  const parts = meetingsPageParts({ open: openMeetingSession, showPage: showMeetingsPage, redraw: drawMeetingsPage });
-  const rows = parts.enabled
-    ? visibleSessions()
-        .filter((s) => !s.archived && meetingOf(s))
-        .map((s) => chatPageRow(s))
-    : [];
+  const rows = visibleSessions()
+    .filter((s) => !s.archived && meetingOf(s))
+    .map((s) => chatPageRow(s));
+  const parts = meetingsPageParts(
+    { open: openMeetingSession, showPage: showMeetingsPage, redraw: drawMeetingsPage },
+    rows.length > 0,
+  );
   render(
     listPageTpl({
       title: "Meetings",
       ...(parts.controls ? { controls: parts.controls } : {}),
       ...(parts.notices.length ? { filters: html`<div class="meetings-notices">${parts.notices}</div>` } : {}),
       rows,
-      empty: parts.enabled
-        ? "No meetings yet. Record one from the QM desktop app."
-        : "Meetings aren't turned on for you.",
+      empty: parts.empty,
     }),
     meetingsPageHost,
   );
