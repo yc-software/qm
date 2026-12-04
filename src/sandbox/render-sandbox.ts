@@ -744,7 +744,6 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
       await withLifecycle(name, async () => {
         let stored = await store.get(scope);
         if (!stored) return;
-        const targetPlan = nextPlan ?? stored.plan ?? DEFAULT_RENDER_SANDBOX_PLAN.plan;
         let info = await client.get(stored.sandboxId);
         if (info?.status !== "running") {
           await replace(scope, stored, info);
@@ -752,7 +751,7 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
           if (!stored) return;
           info = await client.get(stored.sandboxId);
         }
-        await replace(scope, stored, info, undefined, "filesystem", targetPlan);
+        await replace(scope, stored, info, undefined, "filesystem", nextPlan);
       });
     },
     async reapDeepIdle(idleMs) {
