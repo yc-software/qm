@@ -6,12 +6,13 @@ import { saveDraft } from "./drafts";
 import { openSession, replacePendingSession } from "./sessions";
 import { appState } from "./shell-state";
 
-async function botChat(personaId: string, scopeId?: string): Promise<CoreSession> {
+export async function botChat(personaId: string, scopeId?: string): Promise<CoreSession> {
   const { session } = await api<{ session: CoreSession & { runtime?: { modelId?: string } } }>(
     `/api/personas/${encodeURIComponent(personaId)}/session`,
     { method: "POST", body: JSON.stringify(scopeId ? { scopeId } : {}) },
   );
   if (session.runtime?.modelId) rememberThreadPick(session.threadRef, session.runtime.modelId);
+  replacePendingSession(session.threadRef, session);
   return session;
 }
 
@@ -27,7 +28,6 @@ export async function wearPersona(session: Pick<CoreSession, "id" | "threadRef">
 export async function openBotChat(personaId: string, draft = "", scopeId?: string): Promise<CoreSession> {
   const session = await botChat(personaId, scopeId);
   if (draft) saveDraft(session.threadRef, draft);
-  replacePendingSession(session.threadRef, session);
   await openSession(session);
   return session;
 }

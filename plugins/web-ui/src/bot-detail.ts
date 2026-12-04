@@ -1,7 +1,7 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { Pencil, Settings2 } from "lucide";
-import { composeKey, sendToBotChat } from "./bot-chat";
-import { botDriveTpl, fetchDrive, type DriveFile } from "./bot-drive";
+import { botChat, composeKey, sendToBotChat } from "./bot-chat";
+import { botDriveTpl, fetchDrive, openDriveFile, type DriveFile } from "./bot-drive";
 import { botWorkersTpl } from "./bot-workers";
 import { contextsState, ensureContexts, personalScopeId } from "./contexts";
 import { fetchSessionChildren, type CoreSession } from "./core-bridge";
@@ -157,10 +157,10 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
     ) ?? null;
   const load = async (): Promise<void> => {
     const chat = botChatIn(roomScope());
-    if (!chat || tab === "chat") return;
+    if (tab === "chat" || (tab === "workers" && !chat)) return;
     try {
-      if (tab === "workers") workers = await fetchSessionChildren(chat.id);
-      else drive = await fetchDrive(chat.id);
+      if (tab === "workers") workers = await fetchSessionChildren(chat!.id);
+      else drive = chat ? await fetchDrive(chat.id) : { files: [] };
     } catch (e) {
       deps.reportError(errMessage(e, `Couldn't load ${persona.name}'s ${tab === "workers" ? "Workers" : "Drive"}.`));
     }
@@ -204,7 +204,11 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
       });
     if (tab === "drive")
       return botDriveTpl(persona.name, chat?.id ?? null, drive, {
-        reload: () => void load(),
+        open: (file) =>
+          void (async () =>
+            openDriveFile((chat ?? (await botChat(persona.id, roomScope()))).id, file, () => void load()))().catch(
+            (e: unknown) => deps.reportError(errMessage(e, `Couldn't open ${persona.name}'s Drive.`)),
+          ),
         more: () =>
           void fetchDrive(chat!.id, drive?.next).then((page) => {
             drive = { files: [...(drive?.files ?? []), ...page.files], ...(page.next ? { next: page.next } : {}) };

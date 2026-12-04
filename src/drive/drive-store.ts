@@ -26,7 +26,12 @@ export type DriveCommit =
 
 export interface DriveStore {
   list(tenant: Tenant, rootId: string, page: { after?: string; limit: number }): Promise<DriveRevision[]>;
-  history(tenant: Tenant, rootId: string, path: string, limit: number): Promise<DriveRevision[]>;
+  history(
+    tenant: Tenant,
+    rootId: string,
+    path: string,
+    page: { before?: number; limit: number },
+  ): Promise<DriveRevision[]>;
   open(
     tenant: Tenant,
     rootId: string,
@@ -77,10 +82,16 @@ export function createPostgresDriveStore(connectionString: string, bytes: Durabl
       return rows.map(toRevision);
     },
 
-    async history(tenant, rootId, path, limit) {
+    async history(tenant, rootId, path, { before, limit }) {
       const rows = await pg
         .forTenant(tenant)
-        .q(`${REVISIONS} AND path = $3 ORDER BY seq DESC LIMIT $4`, [tenant.id, rootId, path, limit]);
+        .q(`${REVISIONS} AND path = $3 AND ($4::bigint IS NULL OR seq < $4) ORDER BY seq DESC LIMIT $5`, [
+          tenant.id,
+          rootId,
+          path,
+          before ?? null,
+          limit,
+        ]);
       return rows.map(toRevision);
     },
 

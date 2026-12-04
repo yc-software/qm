@@ -1,18 +1,19 @@
-import { defineTool, truncateHead } from "@earendil-works/pi-coding-agent";
+import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { BotDrive } from "../../api/app-bot-rooms.ts";
 import type { DriveChange, DriveRevision } from "../../drive/drive-store.ts";
-import { inlineChars, inlineTokensOf } from "../../sessions/tool-output.ts";
 import { collectBytes } from "../../util/bytes.ts";
 import { errMessage } from "../../util/errors.ts";
 import { tryDecodeUtf8 } from "../../util/text.ts";
 import { text, type ToolKit } from "./kit.ts";
 
-const PAGE = 200;
+const PAGE = 50;
 const PATH = Type.String({ description: "File path inside the Drive, like reports/brief.md." });
 
+const sizeOf = (revision: DriveRevision): string => (revision.deleted ? "deleted" : `${revision.size} bytes`);
+
 const versionLine = (revision: DriveRevision): string =>
-  `${revision.path} version ${revision.seq} (${revision.deleted ? "deleted" : `${revision.size} bytes`}, etag ${revision.etag}, by ${revision.actor})`;
+  `${revision.path} version ${revision.seq} (${sizeOf(revision)}, etag ${revision.etag})`;
 
 export function driveTools(kit: ToolKit) {
   const { ref, recordCall, recordResult } = kit;
@@ -47,9 +48,12 @@ export function driveTools(kit: ToolKit) {
     }),
     execute: (callId, params) =>
       run(callId, { action: "list" }, async (drive) => {
-        const files = await drive.list({ ...(params.after ? { after: params.after } : {}), limit: PAGE });
-        const more = files.length === PAGE ? `\n[more files: list again with after "${files.at(-1)!.path}"]` : "";
-        return files.length ? files.map(versionLine).join("\n") + more : "The Drive has no files yet.";
+        const found = await drive.list({ ...(params.after ? { after: params.after } : {}), limit: PAGE + 1 });
+        const files = found.slice(0, PAGE);
+        const more = found.length > PAGE ? `\n[more files: list again with after "${files.at(-1)!.path}"]` : "";
+        return files.length
+          ? files.map((file) => `${file.path} (${sizeOf(file)}, version ${file.seq})`).join("\n") + more
+          : "The Drive has no files yet.";
       }),
   });
 
@@ -64,9 +68,7 @@ export function driveTools(kit: ToolKit) {
         if (!opened) throw new Error(`no such file: ${params.path}; list shows the Drive's files`);
         const body = tryDecodeUtf8((await collectBytes(opened.stream)).data);
         if (body === null) throw new Error(`${params.path} is not UTF-8 text, so it cannot be read here`);
-        const cut = truncateHead(body, { maxBytes: inlineChars(await inlineTokensOf(ref.current?.toolOutput)) });
-        const note = cut.truncated ? `\n[cut off after ${cut.outputLines} of ${cut.totalLines} lines]` : "";
-        return `[${versionLine(opened.revision)}]\n${cut.content}${note}`;
+        return `[${versionLine(opened.revision)}]\n${body}`;
       }),
   });
 
@@ -95,11 +97,29 @@ export function driveTools(kit: ToolKit) {
     name: "history",
     label: "history",
     description: "List the saved versions of one Drive file, newest first.",
-    parameters: Type.Object({ path: PATH }),
+    parameters: Type.Object({
+      path: PATH,
+      before: Type.Optional(
+        Type.Integer({
+          minimum: 1,
+          description: "Continue with versions older than this one when a listing was cut off.",
+        }),
+      ),
+    }),
     execute: (callId, params) =>
       run(callId, { action: "history", path: params.path }, async (drive) => {
-        const revisions = await drive.history(params.path, PAGE);
-        return revisions.length ? revisions.map(versionLine).join("\n") : `no such file: ${params.path}`;
+        const found = await drive.history(params.path, {
+          ...(params.before ? { before: params.before } : {}),
+          limit: PAGE + 1,
+        });
+        const revisions = found.slice(0, PAGE);
+        if (!revisions.length) return `no such file: ${params.path}`;
+        const more =
+          found.length > PAGE ? `\n[older versions: history again with before ${revisions.at(-1)!.seq}]` : "";
+        const lines = revisions.map(
+          (revision) => `version ${revision.seq} (${sizeOf(revision)}, by ${revision.actor})`,
+        );
+        return `${params.path}\n${lines.join("\n")}${more}`;
       }),
   });
 

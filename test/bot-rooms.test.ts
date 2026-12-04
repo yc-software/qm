@@ -169,13 +169,17 @@ test("Drive keeps every saved version, and a Worker's brief reaches its Bot", as
   assert.notEqual(restored.etag, first.etag, "a restore is a new version");
   assert.deepEqual([await text("reports/brief.md"), await text("reports/brief.md", 2)], ["draft one", "draft two"]);
   assert.deepEqual(
-    (await botDrive.history("reports/brief.md", 10)).map((r) => [r.seq, r.deleted]),
+    (await botDrive.history("reports/brief.md", { limit: 10 })).map((r) => [r.seq, r.deleted]),
     [
       [4, false],
       [3, true],
       [2, false],
       [1, false],
     ],
+  );
+  assert.deepEqual(
+    (await botDrive.history("reports/brief.md", { before: 3, limit: 1 })).map((r) => r.seq),
+    [2],
   );
 
   assert.equal(await app.botDrive(ambientTenant(), CAROL, root.id), null);

@@ -1,6 +1,6 @@
 import { sendJson } from "../http.ts";
 import { errMessage, swallowAs } from "../../util/errors.ts";
-import { audit, isObj, isOrgAdmin, orgScope, requirePersonAuthority } from "./shared.ts";
+import { audit, isObj, isOrgAdmin, orgScope, principalOf, requirePersonAuthority } from "./shared.ts";
 import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
 import { KeychainError } from "../../credentials/keychain.ts";
 import type { PersonaResult } from "../../personas/persona-service.ts";
@@ -11,24 +11,6 @@ import { sessionVisibleTo } from "../../sessions/session-rows.ts";
 import { parseScopeId, scopeId, type ScopeId } from "../../types.ts";
 import { CONVERSATION_UNAVAILABLE } from "../app-bot-rooms.ts";
 import { actionApproved } from "../action-approval.ts";
-
-export function principalOf(ctx: ApiCtx, from: "query" | "body"): string | null {
-  const body = isObj(ctx.body) && typeof ctx.body.principalId === "string" ? ctx.body.principalId : "";
-  const raw = from === "query" ? (ctx.url.searchParams.get("principalId") ?? "") : body;
-  const requested = raw.trim();
-  if (ctx.capability) {
-    if (requested && requested !== ctx.capability.actorId) {
-      sendJson(ctx.res, 404, { error: "not_found" });
-      return null;
-    }
-    return ctx.capability.actorId;
-  }
-  if (!requested) {
-    sendJson(ctx.res, 400, { error: "bad_request", message: "principalId required" });
-    return null;
-  }
-  return requested;
-}
 
 function respond<T>(ctx: ApiCtx, result: PersonaResult<T>, key: string | null, okStatus = 200): void {
   if (result.status === "ok") return sendJson(ctx.res, okStatus, key === null ? result.value : { [key]: result.value });

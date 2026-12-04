@@ -7,46 +7,46 @@ export type BotRoomMember = Pick<Session, "botRootId">;
 export type BotAccess = { allowed: true } | { allowed: false; personaId: string };
 
 export interface BotAccessDeps {
-  personas?: Pick<PersonaService, "roles" | "get">;
+  personas?: Pick<PersonaService, "roles" | "getMany">;
   sessions: Pick<SessionStore, "getMany">;
 }
 
-const ALLOWED: BotAccess = { allowed: true };
-
 export function createBotAccess(deps: BotAccessDeps) {
-  async function verdicts(principalId: string, rows: readonly BotRoomMember[]): Promise<BotAccess[]> {
+  async function closedRooms(
+    principalIds: readonly string[],
+    rows: readonly BotRoomMember[],
+  ): Promise<Array<Map<string, string>>> {
     const personas = deps.personas;
     const rootIds = [...new Set(rows.flatMap((row) => (row.botRootId ? [row.botRootId] : [])))];
-    if (!personas || !rootIds.length) return rows.map(() => ALLOWED);
+    if (!personas || !rootIds.length) return principalIds.map(() => new Map());
     const [roots, held] = await Promise.all([
       deps.sessions.getMany({ ids: rootIds, threadRefs: [] }),
-      personas.roles(principalId),
+      Promise.all(principalIds.map((principalId) => personas.roles(principalId))),
     ]);
-    const lost = new Map<string, string>();
-    for (const root of roots) {
-      const bot = root.personaId;
-      if (!bot || held.has(bot)) continue;
-      if (actsAsScope(principalId, scopeId("persona", bot)) || actsAsScope(principalId, root.scopeId)) continue;
-      lost.set(root.id, bot);
-    }
-    const bots = [...new Set(lost.values())];
-    const found = await Promise.all(bots.map((bot) => personas.get(bot)));
-    const deleted = new Set(bots.filter((_, i) => !found[i]));
-    return rows.map((row) => {
-      const bot = row.botRootId ? lost.get(row.botRootId) : undefined;
-      return bot && !deleted.has(bot) ? { allowed: false, personaId: bot } : ALLOWED;
-    });
+    const unheld = principalIds.map((principalId, i) =>
+      roots.flatMap((root): Array<[string, string]> => {
+        const bot = root.personaId;
+        if (!bot || held[i]!.has(bot)) return [];
+        if (actsAsScope(principalId, scopeId("persona", bot)) || actsAsScope(principalId, root.scopeId)) return [];
+        return [[root.id, bot]];
+      }),
+    );
+    const bots = [...new Set(unheld.flat().map(([, bot]) => bot))];
+    const live = new Set(bots.length ? (await personas.getMany(bots)).map((bot) => bot.id) : []);
+    return unheld.map((rooms) => new Map(rooms.filter(([, bot]) => live.has(bot))));
   }
 
   return {
-    verdicts,
+    async verdicts(principalId: string, rows: readonly BotRoomMember[]): Promise<BotAccess[]> {
+      const [closed] = await closedRooms([principalId], rows);
+      return rows.map((row) => {
+        const bot = row.botRootId ? closed!.get(row.botRootId) : undefined;
+        return bot ? { allowed: false, personaId: bot } : { allowed: true };
+      });
+    },
     async readable<S extends BotRoomMember>(principalIds: readonly string[], rows: readonly S[]): Promise<S[]> {
-      let kept = [...rows];
-      for (const principalId of principalIds) {
-        const checked = await verdicts(principalId, kept);
-        kept = kept.filter((_, i) => checked[i]!.allowed);
-      }
-      return kept;
+      const closed = await closedRooms(principalIds, rows);
+      return rows.filter((row) => !row.botRootId || closed.every((rooms) => !rooms.has(row.botRootId!)));
     },
   };
 }

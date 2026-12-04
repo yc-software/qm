@@ -1,13 +1,13 @@
-:where(.bot-avatar, .bot-row, .bot-roster-item, .bot-status, .bot-chat-row)[data-state="working"] {
+:where(.bot-avatar, .bot-row, .bot-roster-item, .bot-status, .bot-chat-row, .bot-worker-row)[data-state="working"] {
   --bot-state-color: var(--working-dot, #2f81f7);
 }
-:where(.bot-avatar, .bot-row, .bot-roster-item, .bot-status, .bot-chat-row)[data-state="waiting"] {
+:where(.bot-avatar, .bot-row, .bot-roster-item, .bot-status, .bot-chat-row, .bot-worker-row)[data-state="waiting"] {
   --bot-state-color: var(--awaiting-dot, var(--warning));
 }
-:where(.bot-avatar, .bot-row, .bot-roster-item, .bot-status, .bot-chat-row)[data-state="scheduled"] {
+:where(.bot-avatar, .bot-row, .bot-roster-item, .bot-status, .bot-chat-row, .bot-worker-row)[data-state="scheduled"] {
   --bot-state-color: var(--success);
 }
-:where(.bot-avatar, .bot-row, .bot-roster-item, .bot-status, .bot-chat-row)[data-state="resting"] {
+:where(.bot-avatar, .bot-row, .bot-roster-item, .bot-status, .bot-chat-row, .bot-worker-row)[data-state="resting"] {
   --bot-state-color: color-mix(in srgb, var(--muted-foreground) 55%, var(--background));
 }
 
@@ -710,12 +710,13 @@ button.bot-head-description:focus-visible svg {
 .bot-drive-dialog {
   width: min(720px, calc(100vw - 24px));
 }
-.bot-drive-text {
-  width: 100%;
+.bot-drive-dialog .resource-form {
+  max-width: none;
+  margin-top: 16px;
+}
+.bot-drive-dialog .bot-drive-text {
   min-height: 240px;
   font-family: var(--font-mono);
-  font-size: var(--font-13);
-  resize: vertical;
 }
 
 .bot-compose {

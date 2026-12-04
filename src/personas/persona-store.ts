@@ -72,6 +72,7 @@ export interface PersonaStore {
   claimTenants?(): Promise<ClaimedRow[]>;
   create(input: PersonaFields & { name: string }, owner: ScopeId, by: string): Promise<Persona>;
   get(id: string): Promise<Persona | null>;
+  getMany(ids: readonly string[]): Promise<Persona[]>;
   update(id: string, fields: PersonaFields, by: string, restoredFrom?: number): Promise<Persona | null>;
   versions(id: string, page: { before?: number; limit: number; full?: boolean }): Promise<PersonaVersionPage>;
   version(id: string, version: number): Promise<PersonaVersion | null>;
@@ -152,6 +153,8 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
   const pg = createPgPool(connectionString);
   const { q, pool } = pg;
   const nextId = opts.id ?? randomUUID;
+  const getMany = async (ids: readonly string[]): Promise<Persona[]> =>
+    (await q(`${PERSONA_SELECT} WHERE p.id = ANY($1)`, [[...ids]])).map(toPersona);
   return {
     claimTenants: () => claimRows({ q }, "claim_persona_tenants"),
     async create(input, owner, by) {
@@ -172,9 +175,9 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
       });
     },
     async get(id) {
-      const rows = await q(`${PERSONA_SELECT} WHERE p.id = $1`, [id]);
-      return rows[0] ? toPersona(rows[0]) : null;
+      return (await getMany([id]))[0] ?? null;
     },
+    getMany,
     async update(id, fields, by, restoredFrom) {
       return withPgTransaction(await pool(), async (db) => {
         const user = await ensureUserIn(db, foldPrincipalId(by));

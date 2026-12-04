@@ -56,6 +56,7 @@ export interface PersonaService {
   roles(principalId: string): Promise<Map<string, PersonaRole>>;
   role(principalId: string, personaId: string, contextScope?: ScopeId): Promise<PersonaRole | null>;
   get(id: string): Promise<Persona | null>;
+  getMany(ids: readonly string[]): Promise<Persona[]>;
   access(id: string): Promise<PersonaAccess[]>;
   home(principalId: string, id: string): Promise<ScopeId>;
   list(principalId: string): Promise<PersonaResult<PersonaView[]>>;
@@ -224,6 +225,7 @@ export function createPersonaService(deps: {
 
   return {
     get: (id) => store.get(id),
+    getMany: (ids) => store.getMany(ids),
     access: (id) => store.access(id),
     home,
     enabledFor,

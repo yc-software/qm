@@ -8,7 +8,7 @@ export const CONVERSATION_UNAVAILABLE = "Conversation unavailable";
 
 export interface BotDrive {
   list(page: Parameters<DriveStore["list"]>[2]): ReturnType<DriveStore["list"]>;
-  history(path: string, limit: number): ReturnType<DriveStore["history"]>;
+  history(path: string, page: Parameters<DriveStore["history"]>[3]): ReturnType<DriveStore["history"]>;
   open(path: string, seq?: number): ReturnType<DriveStore["open"]>;
   commit(change: DriveChange): Promise<DriveCommit>;
 }
@@ -45,9 +45,15 @@ export function createBotRoomMethods(
       const ownChat = scopeId === scopeOf("personal", principalId);
       if (!ownChat && !(kind === "group" && projectIdFromGroupRef(ref) !== null)) return null;
       if (!(await personas.roles(principalId)).has(personaId)) return null;
-      return deps.advisoryLock.withLock(`standing-bot:${scopeId}:${personaId}`, async () => {
+      const standing = async () => {
         const root = await deps.sessions.standingBotRoot(tenant, scopeId, personaId);
-        if (root && (await helpers.sessionForViewer(root.id, principalId))) return app.sessionRow(principalId, root);
+        return { root, row: root && (await app.sessionRow(principalId, root)) };
+      };
+      const joined = (await standing()).row;
+      if (joined) return joined;
+      return deps.advisoryLock.withLock(`standing-bot:${scopeId}:${personaId}`, async () => {
+        const { root, row } = await standing();
+        if (row) return row;
         const opened = await app.spawnSession(principalId, {
           scopeId,
           ...(root ? { threadRef: root.threadRef } : { title: persona.name }),
@@ -68,7 +74,7 @@ export function createBotRoomMethods(
       if (!drive || !rootId) return null;
       return {
         list: (page) => drive.list(tenant, rootId, page),
-        history: (path, limit) => drive.history(tenant, rootId, path, limit),
+        history: (path, page) => drive.history(tenant, rootId, path, page),
         open: (path, seq) => drive.open(tenant, rootId, path, seq),
         commit: (change) => drive.commit(tenant, rootId, principalId, change),
       };

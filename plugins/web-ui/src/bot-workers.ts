@@ -21,11 +21,14 @@ function stateLabel(row: SubagentRow, now: number): string {
 function workerRowTpl(row: SubagentRow, open: boolean, actions: WorkerActions, now: number): TemplateResult {
   const { session } = row;
   const state = session.needsYou ? "waiting" : row.state;
+  let mark: TemplateResult | typeof nothing = nothing;
+  if (state === "working") mark = html`<span class="bot-chat-mark">${workingWave()}</span>`;
+  else if (state === "waiting") mark = html`<span class="bot-chat-dot" aria-hidden="true"></span>`;
   return html`<div class="list-row bot-worker-row" data-state=${state}>
     <div class="bot-worker-main">
       <span class="list-row-title" dir="auto">${sessionTitle(session)}</span>
       <span class="list-row-meta bot-chat-meta">
-        ${row.state === "working" && !session.needsYou ? html`<span class="bot-chat-mark">${workingWave()}</span>` : nothing}
+        ${mark}
         <span>${stateLabel(row, now)}</span>
       </span>
       <span class="bot-worker-actions">

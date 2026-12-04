@@ -8,9 +8,8 @@ import {
   sendJson,
   UNTRUSTED_CONTENT_SANDBOX_CSP,
 } from "../http.ts";
-import { principalOf } from "./personas.ts";
 import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
-import { isObj } from "./shared.ts";
+import { isObj, principalOf } from "./shared.ts";
 
 const PAGE = 200;
 
@@ -52,8 +51,16 @@ async function listDrive(ctx: ApiCtx): Promise<void> {
 async function driveHistory(ctx: ApiCtx): Promise<void> {
   const bound = await driveOf(ctx, "query");
   if (!bound) return;
-  const revisions = await bound.drive.history(ctx.url.searchParams.get("path") ?? "", PAGE);
-  sendJson(ctx.res, 200, { revisions: await named(ctx, revisions) });
+  const before = Number(ctx.url.searchParams.get("before") ?? "");
+  const revisions = await bound.drive.history(ctx.url.searchParams.get("path") ?? "", {
+    ...(Number.isInteger(before) && before > 0 ? { before } : {}),
+    limit: PAGE + 1,
+  });
+  const page = revisions.slice(0, PAGE);
+  sendJson(ctx.res, 200, {
+    revisions: await named(ctx, page),
+    ...(revisions.length > PAGE ? { next: page.at(-1)!.seq } : {}),
+  });
 }
 
 async function driveContent(ctx: ApiCtx): Promise<void> {

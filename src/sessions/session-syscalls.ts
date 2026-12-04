@@ -782,7 +782,6 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           : [binding.request.actor];
         const members = await deps.sessions.participantsOf(target.id);
         if (!audience.every((p) => members.includes(p.id))) return [];
-        if (!(await botAllows(target))) return [];
         return deps.sessions.visibleItems(target.id, binding.request.actor.id);
       }
 
@@ -821,11 +820,13 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             if (!messages.length && !timeoutMs) return [];
             const caller = await currentCaller();
             const visible: SessionMessage[] = [];
+            const openRooms = new Map<string | undefined, boolean>();
             for (const message of messages) {
               const sender = await deps.sessions.getForParticipant(message.senderId, caller.actor.id);
               if (!sender || sender.scopeId !== binding.scopeId) continue;
               if (deps.authorize && !(await deps.authorize(sender, caller))) continue;
-              if (!(await botAllows(sender))) continue;
+              if (!openRooms.has(sender.botRootId)) openRooms.set(sender.botRootId, await botAllows(sender));
+              if (!openRooms.get(sender.botRootId)) continue;
               visible.push(message);
               if (visible.length >= 4) break;
             }
@@ -1164,7 +1165,9 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             const summaries: SessionChildSummary[] = [];
             for (const { session: child, activity } of await subagentActivity(
               deps,
-              await visibleChildren(deps, binding, await deps.sessions.childrenOf(binding.session.id)),
+              await botReadable(
+                await visibleChildren(deps, binding, await deps.sessions.childrenOf(binding.session.id)),
+              ),
             )) {
               const said = lastAssistantText((await visibleHistory(child)).slice(-LAST_SAID_SCAN));
               summaries.push({
