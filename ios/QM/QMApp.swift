@@ -260,7 +260,7 @@ struct RootView: View {
     Menu {
       Text(identity.displayName ?? identity.user)
       NavigationLink("Archived conversations", value: Page.archived)
-      Toggle("Web conversations only", isOn: $webOnly)
+      Toggle("Web conversations only", isOn: $webOnly).tint(QMTheme.switchOn)
       Button("Change workspace") { choosingWorkspace = true }
       Picker("App appearance", selection: $appearance) {
         Text("System").tag("system")

@@ -66,6 +66,14 @@ enum QMTheme {
   @MainActor static var border: Color { ink.opacity(0.12) }
   static let navy = Color(red: 0.106, green: 0.188, blue: 0.263)
   static let unread = Color(red: 47 / 255, green: 129 / 255, blue: 247 / 255)
+  /// An "on" switch track — the web's `--success`. The app tints everything with `ink`, which in
+  /// dark mode is near-white and leaves a white thumb on a white track.
+  static let switchOn = Color(
+    uiColor: UIColor { traits in
+      traits.userInterfaceStyle == .dark
+        ? UIColor(red: 63 / 255, green: 185 / 255, blue: 80 / 255, alpha: 1)
+        : UIColor(red: 26 / 255, green: 127 / 255, blue: 55 / 255, alpha: 1)
+    })
 }
 
 struct QMList<Content: View>: View {
