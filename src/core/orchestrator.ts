@@ -2679,6 +2679,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                     approved ? { approved, scope: "once" } : { approved },
                     deps.identity.resolve(request.actor).id,
                     call,
+                    request,
                   ),
                 grantOnce,
               }),

@@ -382,6 +382,7 @@ export function createApprovalDecisions(turn: ApprovalDecisionTurn) {
     decided: { approved: boolean; scope?: "once" | "session" | "always" },
     author: string,
     call?: ApprovedToolCall,
+    source: Pick<OrchestratorInput, "surface" | "clientSurface"> = turn.input,
   ): Promise<boolean> => {
     const claimed = await pending.take(requestId);
     if (!claimed) return false;
@@ -397,10 +398,8 @@ export function createApprovalDecisions(turn: ApprovalDecisionTurn) {
           ...(record.summary && record.call ? { summary: record.summary } : {}),
           ...(decided.scope ? { scope: decided.scope } : {}),
           ...(call && record.approvalKey ? { call, approvalKey: record.approvalKey } : {}),
-          ...(turn.input.surface ? { surface: turn.input.surface } : {}),
-          ...(turn.input.clientSurface
-            ? { clientSurface: { client: turn.input.clientSurface, sessionId: session.id } }
-            : {}),
+          ...(source.surface ? { surface: source.surface } : {}),
+          ...(source.clientSurface ? { clientSurface: { client: source.clientSurface, sessionId: session.id } } : {}),
         },
       }),
     ).catch(async (error: unknown) => {
