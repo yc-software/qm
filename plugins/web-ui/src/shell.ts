@@ -45,6 +45,7 @@ import {
   withBase,
   loadChatPrefs,
   fetchSessionRow,
+  sessionUnavailable,
 } from "./core-bridge";
 import { seedRuntimeConfig } from "./runtime-config-store";
 import { appEditThreadRef } from "../../chassis/src/app-edit";
@@ -288,7 +289,7 @@ async function restoreChatsEntry(sessionId: string | null): Promise<void> {
     sessionsState.list.find((s) => s.id === sessionId) ??
     (await fetchSessionRow({ id: sessionId }).catch(swallowAs("web-ui: restore history entry", null)));
   if (session) await showLinkedSession(session);
-  else showConversationError(false);
+  else showConversationError(false, sessionId);
 }
 
 const appEl = document.getElementById("app");
@@ -1130,30 +1131,41 @@ export function showMainEmpty(text: string): void {
     );
 }
 
-function showConversationError(unavailable: boolean): void {
+function showConversationError(unavailable: boolean, sessionId?: string): void {
   showMainEmpty("");
-  if (!appState.mainEl) return;
-  render(
-    html`
-      <section class="conversation-error" aria-labelledby="conversation-error-title">
-        <span class="conversation-error-code">${unavailable ? "Connection problem" : "404"}</span>
-        <h1 id="conversation-error-title" tabindex="-1">
-          ${unavailable ? "Couldn't load conversation" : "Conversation not found"}
-        </h1>
-        <p>
-          ${unavailable ? "Something went wrong loading this conversation. Please try again." : "This conversation may have been deleted, or you may be signed into an account that doesn’t have access."}
-        </p>
-        <div class="conversation-error-actions">
-          <a class="btn" href=${withBase("/")}>Back to chats</a>
-          ${unavailable ? html`<button class="btn" @click=${() => location.reload()}>Try again</button>` : nothing}
-        </div>
-      </section>
-    `,
-    appState.mainEl,
-  );
-  appState.mainEl.querySelector<HTMLElement>("h1")?.focus();
+  const host = appState.mainEl;
+  if (!host) return;
+  let title = unavailable ? "Couldn't load conversation" : "Conversation not found";
+  let detail = unavailable
+    ? "Something went wrong loading this conversation. Please try again."
+    : "This conversation may have been deleted, or you may be signed into an account that doesn’t have access.";
+  if (sessionId && !unavailable)
+    void sessionUnavailable(sessionId).then((found) => {
+      if (!found || !host.querySelector(".conversation-error")) return;
+      title = found.message;
+      if (found.botAccess) detail = "This chat belongs to a Bot that is no longer shared with you.";
+      draw();
+    });
+  const draw = (): void => {
+    render(
+      html`
+        <section class="conversation-error" aria-labelledby="conversation-error-title">
+          <span class="conversation-error-code">${unavailable ? "Connection problem" : "404"}</span>
+          <h1 id="conversation-error-title" tabindex="-1">${title}</h1>
+          <p>${detail}</p>
+          <div class="conversation-error-actions">
+            <a class="btn" href=${withBase("/")}>Back to chats</a>
+            ${unavailable ? html`<button class="btn" @click=${() => location.reload()}>Try again</button>` : nothing}
+          </div>
+        </section>
+      `,
+      host,
+    );
+    document.title = `${title} · ${brandName()}`;
+  };
+  draw();
+  host.querySelector<HTMLElement>("h1")?.focus();
   renderList();
-  document.title = `${unavailable ? "Couldn't load conversation" : "Conversation not found"} · ${brandName()}`;
 }
 
 function toggleSidebar(): void {
@@ -1477,7 +1489,7 @@ export async function boot(): Promise<void> {
       revealSessionSurface(match);
       await openSession(match, undefined, undefined, "replace");
     } else {
-      showConversationError(transcriptUnavailable);
+      showConversationError(transcriptUnavailable, wantedSession);
     }
     return;
   }

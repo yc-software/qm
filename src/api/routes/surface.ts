@@ -273,7 +273,7 @@ async function getSession(ctx: ApiCtx): Promise<void> {
     });
   }
   const found = await app.getSessionForViewer(id, { actorId: viewer }, Object.keys(window).length ? window : undefined);
-  if (!found) return sendJson(res, 404, { error: "not_found" });
+  if (!found) return sendJson(res, 404, { error: "not_found", ...(await app.sessionUnavailable(id, viewer)) });
   return sendJson(res, 200, found);
 }
 

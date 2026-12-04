@@ -59,6 +59,7 @@ import { appUrlOf } from "../deploy/deploy-store.ts";
 import { carriesGitMetadata } from "../deploy/deploy-fs.ts";
 import type { LiveEditSaved } from "../deploy/live-edits.ts";
 import { createAppFiles, type AppFiles } from "./app-files.ts";
+import type { BotDrive } from "../api/app-bot-rooms.ts";
 import type { AclStore } from "../acl/acl-store.ts";
 import type { AuditLog } from "../audit/audit-log.ts";
 import type { OutboundFile } from "../core/attachments.ts";
@@ -265,6 +266,7 @@ export interface ToolContext extends SurfaceToolDeps {
   write(path: string, data: string, sandboxId?: string): Promise<void>;
   publish(input: PublishInput): Promise<PublishResult>;
   appFiles?: AppFiles;
+  drive?: () => Promise<BotDrive | null>;
   setAppPublic(id: string, isPublic: boolean): Promise<{ id: string; name?: string; public: boolean }>;
   createPlayground(input: { title: string; html: string }): Promise<PlaygroundArtifact>;
   memorySearch(
@@ -540,6 +542,7 @@ export interface ToolContextDeps {
   invalidateProvision?: () => void;
   deploy: DeployService;
   editingApp?: string;
+  drive?: () => Promise<BotDrive | null>;
   acl: AclStore;
   files?: FileArtifactStore;
   auditLog?: AuditLog;
@@ -805,6 +808,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     ...(deps.admin ? { admin: deps.admin } : {}),
     ...(deps.selfApi ? { selfApi: deps.selfApi } : {}),
     ...(deps.toolOutput ? { toolOutput: deps.toolOutput } : {}),
+    ...(deps.drive ? { drive: deps.drive } : {}),
     ...(deps.editingApp
       ? {
           appFiles: createAppFiles({

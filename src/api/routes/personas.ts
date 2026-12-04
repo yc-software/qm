@@ -8,10 +8,11 @@ import type { ProjectIcon } from "../../projects/project-store.ts";
 import type { Cron } from "../../triggers/types.ts";
 import { isOwnScopeBotWork } from "../../resolution/context-filter.ts";
 import { sessionVisibleTo } from "../../sessions/session-rows.ts";
-import { parseScopeId, scopeId } from "../../types.ts";
+import { parseScopeId, scopeId, type ScopeId } from "../../types.ts";
+import { CONVERSATION_UNAVAILABLE } from "../app-bot-rooms.ts";
 import { actionApproved } from "../action-approval.ts";
 
-function principalOf(ctx: ApiCtx, from: "query" | "body"): string | null {
+export function principalOf(ctx: ApiCtx, from: "query" | "body"): string | null {
   const body = isObj(ctx.body) && typeof ctx.body.principalId === "string" ? ctx.body.principalId : "";
   const raw = from === "query" ? (ctx.url.searchParams.get("principalId") ?? "") : body;
   const requested = raw.trim();
@@ -316,6 +317,20 @@ async function setSessionPersona(ctx: ApiCtx): Promise<void> {
   respond(ctx, await personas.assign(principalId, viewed.session, personaId), "persona");
 }
 
+async function openStandingSession(ctx: ApiCtx): Promise<void> {
+  const personas = service(ctx);
+  const principalId = personas && principalOf(ctx, "body");
+  if (!personas || !principalId || !requirePersonAuthority(ctx)) return;
+  if (!(await personas.enabledFor(principalId))) return respond(ctx, { status: "disabled" }, null);
+  const scope = isObj(ctx.body) ? ctx.body.scopeId : undefined;
+  const session = await ctx.app.standingBotSession(tenantOf(ctx), principalId, {
+    ...(typeof scope === "string" && scope ? { scopeId: scope as ScopeId } : {}),
+    personaId: ctx.params.id!,
+  });
+  if (!session) return sendJson(ctx.res, 404, { error: "not_found", message: CONVERSATION_UNAVAILABLE });
+  sendJson(ctx.res, 200, { session });
+}
+
 async function authorizePersonaSlack(
   ctx: ApiCtx,
   principalId: string,
@@ -475,5 +490,6 @@ export const personaRoutes: ReadonlyArray<Route<ApiCtx>> = [
     { method: "PUT", path: "/v1/personas/:id/slack", browser: true, auth: "either", handle: putPersonaSlack },
     { method: "DELETE", path: "/v1/personas/:id/slack", browser: true, auth: "either", handle: deletePersonaSlack },
     { method: "PUT", path: "/v1/sessions/:id/persona", browser: true, auth: "either", handle: setSessionPersona },
+    { method: "POST", path: "/v1/personas/:id/session", browser: true, auth: "either", handle: openStandingSession },
   ]),
 ];

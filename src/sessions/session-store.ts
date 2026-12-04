@@ -238,7 +238,10 @@ export interface SessionSearchRoom {
   otherSessions: "none" | "surface" | "all";
 }
 
-export interface EntrySearchHit extends Pick<Session, "scopeId" | "title" | "channelName" | "surface" | "archived"> {
+export interface EntrySearchHit extends Pick<
+  Session,
+  "scopeId" | "title" | "channelName" | "surface" | "archived" | "personaId"
+> {
   sessionId: string;
   seq: number;
   type: "user" | "text" | "assistant";
@@ -438,6 +441,8 @@ export interface SessionStore {
   setSpawnMeta(sessionId: string, meta: SpawnMeta): Promise<void>;
   setRuntime(sessionId: string, runtime: NonNullable<Session["runtime"]>): Promise<void>;
   setPersona(sessionId: string, personaId: string | null): Promise<void>;
+  standingBotRoot(tenant: Tenant, scopeId: ScopeId, personaId: string): Promise<Session | null>;
+  claimBotRoot(tenant: Tenant, sessionId: string, personaId: string): Promise<void>;
   personasOfThreads(threadRefs: readonly string[]): Promise<Map<string, Set<string>>>;
   endedInFailure(sessionIds: readonly string[]): Promise<Set<string>>;
   childrenOf(parentSessionId: string): Promise<Session[]>;

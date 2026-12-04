@@ -54,6 +54,7 @@ export interface PersonaService {
   roles(principalId: string): Promise<Map<string, PersonaRole>>;
   role(principalId: string, personaId: string, contextScope?: ScopeId): Promise<PersonaRole | null>;
   get(id: string): Promise<Persona | null>;
+  access(id: string): Promise<PersonaAccess[]>;
   list(principalId: string): Promise<PersonaResult<PersonaView[]>>;
   summaries(tenant: Tenant, principalId: string, contextScope?: ScopeId): Promise<PersonaSummary[]>;
   detail(principalId: string, id: string): Promise<PersonaResult<PersonaDetail>>;
@@ -79,7 +80,7 @@ export interface PersonaService {
   ): Promise<PersonaResult<true>>;
   assign(
     principalId: string,
-    session: Pick<Session, "id" | "scopeId" | "runtime">,
+    session: Pick<Session, "id" | "scopeId" | "runtime" | "botRootId">,
     personaId: string | null,
   ): Promise<PersonaResult<(PersonaView & { sessionModelId?: string }) | null>>;
   startOnDefaultModel<S extends Pick<Session, "id" | "runtime">>(session: S, personaId: string): Promise<S>;
@@ -212,6 +213,7 @@ export function createPersonaService(deps: {
 
   return {
     get: (id) => store.get(id),
+    access: (id) => store.access(id),
     enabledFor,
     role,
     roles: async (principalId) => store.roles(await granteeScopes(principalId)),
@@ -375,6 +377,8 @@ export function createPersonaService(deps: {
     },
     async assign(principalId, session, personaId) {
       if (!(await enabledFor(principalId))) return { status: "disabled" };
+      if (session.botRootId === session.id)
+        return { status: "invalid", message: "This is the Bot's own chat. Start a new chat to use a different Bot." };
       if (personaId === null) {
         await deps.sessions.setPersona(session.id, null);
         return { status: "ok", value: null };

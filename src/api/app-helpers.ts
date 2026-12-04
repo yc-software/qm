@@ -42,6 +42,7 @@ import {
 } from "../auth/capability-token.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
 import { isSharedRoomSession, sessionVisibleTo } from "../sessions/session-rows.ts";
+import { createBotAccess } from "../sessions/bot-access.ts";
 import type { SessionSearchRoom } from "../sessions/session-store.ts";
 import { UNLISTED_SESSION_SURFACES } from "../../plugins/chassis/src/session-surfaces.ts";
 import {
@@ -479,9 +480,22 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       sessions.map((session) => session.scopeId),
       viewer.actorId,
     );
-    return sessions.filter(
-      (session) => !isPrivateWebRoomSession(session, audience) && allowed.get(session.scopeId) !== false,
+    return withBotAccess(
+      viewer.actorId,
+      sessions.filter(
+        (session) => !isPrivateWebRoomSession(session, audience) && allowed.get(session.scopeId) !== false,
+      ),
     );
+  }
+
+  async function withBotAccess<S extends Pick<Session, "scopeId" | "personaId" | "botRootId">>(
+    principalId: string,
+    rows: readonly S[],
+    idOf: (row: S) => string = (row) => (row as S & { id: string }).id,
+  ): Promise<S[]> {
+    const check = botAccess.botAccessFor(principalId);
+    const verdicts = await Promise.all(rows.map((row) => check({ ...row, id: idOf(row) })));
+    return rows.filter((_, i) => verdicts[i]!.allowed);
   }
 
   async function scopesForViewer(principalId: string): Promise<ParticipantScope[]> {
@@ -496,7 +510,8 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   async function sessionForViewer(sessionId: string, principalId: string): Promise<Session | null> {
     const session = await deps.sessions.getForParticipant(sessionId, principalId);
     if (!session) return null;
-    return (await managedProjectMembership(session.scopeId, principalId)) === false ? null : session;
+    if ((await managedProjectMembership(session.scopeId, principalId)) === false) return null;
+    return (await botAccess.liveBotAccess(principalId, session)) ? session : null;
   }
 
   async function contextsFor(principalId: string): Promise<ContextSummary[]> {
@@ -775,6 +790,12 @@ export function createAppHelpers(deps: AppDeps, app: App) {
 
   const membershipControlsScope = createMembershipControlsScope(scopeMembershipDeps);
   const currentCompleteMembers = createCurrentScopeMembers(scopeMembershipDeps, true);
+  const botAccess = createBotAccess({
+    ...(deps.personas ? { personas: deps.personas } : {}),
+    sessions: deps.sessions,
+    completeMembers: currentCompleteMembers,
+    isMember: principalIsCurrentSharedScopeMember,
+  });
 
   async function authorizesCapabilityScope(claims: ScopeAuthorizationClaims): Promise<boolean> {
     await deps.identity.refresh?.();
@@ -1268,6 +1289,8 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     sessionAudienceFor,
     sessionsForViewer,
     sessionForViewer,
+    withBotAccess,
+    botAccess,
     contextsFor,
     filesForViewer,
     currentResourceScopesForViewer,

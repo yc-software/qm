@@ -1,6 +1,10 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { Pencil, Settings2 } from "lucide";
-import { composeKey, sendToNewChat } from "./bot-chat";
+import { composeKey, sendToBotChat } from "./bot-chat";
+import { botDriveTpl, fetchDrive, type DriveFile } from "./bot-drive";
+import { botWorkersTpl } from "./bot-workers";
+import { contextsState, ensureContexts, personalScopeId } from "./contexts";
+import { fetchSessionChildren, type CoreSession } from "./core-bridge";
 import {
   BOT_STATE_LABELS,
   botAvatarTpl,
@@ -14,18 +18,19 @@ import { watchBots } from "./bot-watch";
 import { embeddedComposer } from "./embedded-composer";
 import { resetContextModel } from "./context-model";
 import { icon } from "./icons";
-import { listBackLink, listGroupsTpl, listRowsTpl } from "./list-page";
+import { listBackLink, listRowsTpl, listSelect } from "./list-page";
 import { resetPersonaSlack } from "./persona-slack";
 import { activityOf } from "./session-list";
-import { openSession, sessionTitle } from "./sessions";
+import { openSession, sessionsState, sessionTitle } from "./sessions";
 import { botDropHandlers } from "./bot-drop";
 import { isTouch } from "./viewport";
+import { errMessage } from "../../chassis/src/errors";
 import { tip } from "./tooltip";
 import { relTime, workingWave } from "./ui";
 import type { Flash, ManageField, PersonaDetail, PersonaView } from "./bot-types";
 
 function statusTarget(status: BotStatus, openCron: (cronId: string) => void): (() => void) | null {
-  const session = status.working[0] ?? status.waiting[0];
+  const session = status.waiting[0] ?? status.working[0];
   if (session) return () => void openSession(session);
   const next = status.upcoming[0];
   if (next) return () => openCron(next.cron.id);
@@ -45,18 +50,23 @@ interface BotRow {
 
 function chatRowsOf(status: BotStatus, now = Date.now()): BotRow[] {
   const waiting = new Set(status.waiting);
-  const working = [...status.working].sort((a, b) => activityOf(b) - activityOf(a));
-  return [...working, ...status.recent].map((session) => {
+  const working = status.working
+    .filter((session) => !waiting.has(session))
+    .sort((a, b) => activityOf(b) - activityOf(a));
+  const recent = status.recent.filter((session) => !waiting.has(session));
+  return [...status.waiting, ...working, ...recent].map((session) => {
     let state: BotRowState = "idle";
     let label = relTime(activityOf(session));
-    if (session.working) {
-      state = "working";
-      label = elapsedLabel(session.workingSince ?? activityOf(session), now);
-    } else if (waiting.has(session)) {
+    if (waiting.has(session)) {
       state = "waiting";
       label = BOT_STATE_LABELS.waiting;
+    } else if (session.working) {
+      state = "working";
+      label = elapsedLabel(session.workingSince ?? activityOf(session), now);
     } else if (session.unread) state = "unread";
-    return { id: session.id, title: sessionTitle(session), state, label, open: () => void openSession(session) };
+    const team = session.botRootId === session.id && session.type === "group" ? session.channelName : null;
+    const title = team ? `${sessionTitle(session)} · ${team}` : sessionTitle(session);
+    return { id: session.id, title, state, label, open: () => void openSession(session) };
   });
 }
 
@@ -70,6 +80,23 @@ function botRowTpl(row: BotRow): TemplateResult {
   </button>`;
 }
 
+type BotTab = "chat" | "workers" | "drive";
+
+const BOT_TABS: ReadonlyArray<[BotTab, string]> = [
+  ["chat", "Chat"],
+  ["workers", "Workers"],
+  ["drive", "Drive"],
+];
+
+function botRooms(persona: PersonaDetail): Array<[string, string]> {
+  const shared = new Set(persona.access.map((grant) => grant.scopeId));
+  const teams = contextsState.list
+    .filter((context) => context.project && shared.has(context.scopeId))
+    .map((context): [string, string] => [context.scopeId, context.name ?? context.project!.name]);
+  const personal = personalScopeId();
+  return [...teams, ...(personal ? [[personal, "Just me"] as [string, string]] : [])];
+}
+
 const rowsKey = (rows: readonly BotRow[]): string =>
   rows.map((row) => `${row.id}|${row.title}|${row.state}|${row.label}`).join("\n");
 
@@ -78,6 +105,7 @@ export interface PersonaDetailDeps {
   canEdit: boolean;
   actionError: () => string;
   clearActionError: () => void;
+  reportError: (message: string) => void;
   syncUrl: (personaId: string, push: boolean) => void;
   onBack: () => void;
   onManage: (personaId: string, field?: ManageField) => void;
@@ -116,27 +144,88 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
       <span dir="auto">${persona.description || "Add a description"}</span>${icon(Pencil, 13)}
     </button>`;
   };
-  const feed = (status: BotStatus): TemplateResult => {
-    const chats = chatRowsOf(status);
-    return html`<div class="bot-feed">
-      ${listGroupsTpl([
-        {
-          label: "Chats",
-          body: chats.length
-            ? listRowsTpl(chats.map(botRowTpl))
-            : html`<div class="bot-chat-empty">
-                No chats with ${persona.name} yet. Send a message below to start one.
-              </div>`,
-        },
-      ])}
-    </div>`;
+  let tab: BotTab = "chat";
+  let room = "";
+  let workers: CoreSession[] | null = null;
+  let drive: { files: DriveFile[]; next?: string } | null = null;
+  const openDetails = new Set<string>();
+  const rooms = (): Array<[string, string]> => botRooms(persona);
+  const roomScope = (): string => (rooms().some(([scope]) => scope === room) ? room : (rooms()[0]?.[0] ?? ""));
+  const botChatIn = (scope: string): CoreSession | null =>
+    sessionsState.list.find(
+      (session) => session.botRootId === session.id && session.personaId === persona.id && session.scopeId === scope,
+    ) ?? null;
+  const load = async (): Promise<void> => {
+    const chat = botChatIn(roomScope());
+    if (!chat || tab === "chat") return;
+    try {
+      if (tab === "workers") workers = await fetchSessionChildren(chat.id);
+      else drive = await fetchDrive(chat.id);
+    } catch (e) {
+      deps.reportError(errMessage(e, `Couldn't load ${persona.name}'s ${tab === "workers" ? "Workers" : "Drive"}.`));
+    }
+    draw();
   };
+  const show = (next: BotTab, scope = roomScope()): void => {
+    tab = next;
+    room = scope;
+    workers = null;
+    drive = null;
+    draw();
+    void load();
+  };
+  const tabs = (): TemplateResult =>
+    html`<div class="bot-tabs">
+      <div class="resource-tabs" role="tablist" aria-label=${`${persona.name} sections`}>
+        ${BOT_TABS.map(
+          ([value, label]) =>
+            html`<button
+              role="tab"
+              type="button"
+              class=${tab === value ? "active" : ""}
+              aria-selected=${tab === value}
+              @click=${() => show(value)}
+            >
+              ${label}
+            </button>`,
+        )}
+      </div>
+      ${rooms().length > 1 ? listSelect("Team/Project", roomScope(), rooms(), (scope) => show(tab, scope)) : nothing}
+    </div>`;
+  const panel = (status: BotStatus): TemplateResult => {
+    const chat = botChatIn(roomScope());
+    if (tab === "workers")
+      return botWorkersTpl(persona.name, chat, workers, openDetails, {
+        instruct: (worker) => void openSession(worker),
+        toggleDetails: (workerId) => {
+          if (!openDetails.delete(workerId)) openDetails.add(workerId);
+          draw();
+        },
+      });
+    if (tab === "drive")
+      return botDriveTpl(persona.name, chat?.id ?? null, drive, {
+        reload: () => void load(),
+        more: () =>
+          void fetchDrive(chat!.id, drive?.next).then((page) => {
+            drive = { files: [...(drive?.files ?? []), ...page.files], ...(page.next ? { next: page.next } : {}) };
+            draw();
+          }),
+      });
+    const chats = chatRowsOf(status);
+    return chats.length
+      ? listRowsTpl(chats.map(botRowTpl))
+      : html`<div class="bot-chat-empty">No chats with ${persona.name} yet. Send a message below to start.</div>`;
+  };
+  const feed = (status: BotStatus): TemplateResult =>
+    html`<div class="bot-feed" role="tabpanel" aria-label=${BOT_TABS.find(([value]) => value === tab)![1]}>
+      ${panel(status)}
+    </div>`;
   const composer = (): TemplateResult =>
     html`<div class="bot-compose">
       ${embeddedComposer(key, {
         placeholder: `Message ${persona.name}`,
         prepareSubmit: () => async (text) => {
-          await sendToNewChat(persona.id, text);
+          await sendToBotChat(persona.id, text, [], roomScope());
         },
       })}
     </div>`;
@@ -171,13 +260,14 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
         </header>
         ${flash ? html`<div class="action-notice" role="status">${flash}</div>` : nothing}
         ${deps.actionError() ? html`<div class="form-error persona-action-error" role="alert">${deps.actionError()}</div>` : nothing}
-        ${feed(status)} ${composer()}
+        ${tabs()} ${feed(status)} ${tab === "chat" ? composer() : nothing}
       </div>`,
       host,
     );
   };
   deps.setRedraw(draw);
   draw();
+  void ensureContexts().then(draw);
   watchBots(
     () => `${deps.presenceKeyOf([persona])}\n${rowsKey(chatRowsOf(deps.statusOf(persona)))}`,
     draw,

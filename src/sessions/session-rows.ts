@@ -6,7 +6,7 @@ import { UNLISTED_SESSION_SURFACES } from "../../plugins/chassis/src/session-sur
 const MEETING_ID =
   "(SELECT m.id FROM meetings m WHERE m.tenant_id = s.tenant_id AND m.session_id = s.id) AS meeting_id";
 export const LIST_COLUMNS = `s.id, s.type, s.scope_id, s.thread_ref, s.surface, s.created_at, s.title, s.channel_name,
-  s.forked_from_session_id, s.forked_from_title, s.fork_boundary_seq, s.parent_session_id, s.origin, s.side_chat, s.persona_id, s.fire_and_forget,
+  s.forked_from_session_id, s.forked_from_title, s.fork_boundary_seq, s.parent_session_id, s.origin, s.side_chat, s.persona_id, s.bot_root_id, s.fire_and_forget,
   ${MEETING_ID}`;
 export const PARTICIPANT_SESSION_COLUMNS = `s.*, ${MEETING_ID}`;
 const UNLISTED_SURFACES = `(${[...UNLISTED_SESSION_SURFACES].map((s) => `'${s}'`).join(", ")})`;
@@ -62,6 +62,7 @@ export function rowToSession(r: Record<string, unknown>): Session {
       : {}),
     ...(r.runtime != null ? { runtime: r.runtime as Session["runtime"] } : {}),
     ...(r.persona_id != null ? { personaId: r.persona_id as string } : {}),
+    ...(r.bot_root_id != null ? { botRootId: r.bot_root_id as string } : {}),
     ...(r.meeting_id != null ? { meetingId: r.meeting_id as string } : {}),
   };
 }

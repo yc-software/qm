@@ -1883,6 +1883,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           context,
           deploy: deps.deploy,
           ...(editingApp ? { editingApp } : {}),
+          ...(session.botRootId && deps.botDrive ? { drive: () => deps.botDrive!(tenant, actor.id, session.id) } : {}),
           acl: deps.acl,
           files: deps.files,
           auditLog: deps.auditLog,

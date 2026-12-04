@@ -90,7 +90,7 @@ import {
 import { createModelPicker } from "./model-picker";
 import { nextPromptSuggestion } from "./next-prompt";
 import { createBotRoute } from "./bot-route";
-import { sendToNewChat } from "./bot-chat";
+import { sendToBotChat } from "./bot-chat";
 
 export type ComposerMenu = "effort" | "model" | "settings" | "loadout";
 
@@ -1854,7 +1854,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     resetComposer();
     ctx.chat.drawActiveChat(agent);
     try {
-      await sendToNewChat(bot.id, draft, attachments);
+      await sendToBotChat(bot.id, draft, attachments);
     } catch (error) {
       restoreStagedOnFailure(draft, attachments, errMessage(error, `Couldn't start a chat with ${bot.name}.`));
       persistDraft();

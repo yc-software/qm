@@ -619,6 +619,105 @@ button.bot-head-description:focus-visible svg {
   line-height: 1.45;
 }
 
+.bot-tabs {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 20px;
+}
+.bot-tabs .resource-tabs {
+  flex: 1;
+  margin: 0;
+}
+.bot-tabs + .bot-feed {
+  margin-top: 12px;
+}
+.bot-worker-row,
+.bot-drive-row,
+.bot-drive-version {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.bot-worker-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+.bot-worker-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.bot-worker-main .list-row-title,
+.bot-drive-version .list-row-title {
+  flex: 1 1 160px;
+}
+.bot-worker-row[data-state="working"] .bot-chat-meta,
+.bot-worker-row[data-state="waiting"] .bot-chat-meta {
+  color: var(--foreground);
+}
+.bot-worker-actions {
+  display: inline-flex;
+  gap: 6px;
+}
+.bot-worker-details {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--font-13);
+}
+.bot-worker-details > div {
+  display: flex;
+  gap: 8px;
+}
+.bot-worker-details dt {
+  flex: 0 0 96px;
+}
+.bot-worker-details dd {
+  margin: 0;
+  color: var(--foreground);
+}
+.bot-drive-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 12px 8px;
+}
+.bot-drive-head .hint {
+  margin: 0;
+}
+.bot-drive-open {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.bot-drive-dialog {
+  width: min(720px, calc(100vw - 24px));
+}
+.bot-drive-text {
+  width: 100%;
+  min-height: 240px;
+  font-family: var(--font-mono);
+  font-size: var(--font-13);
+  resize: vertical;
+}
+
 .bot-compose {
   position: sticky;
   bottom: 0;

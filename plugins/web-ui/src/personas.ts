@@ -8,7 +8,7 @@ import { icon } from "./icons";
 import { listBackLink, listPageTpl } from "./list-page";
 import { appState, personasState } from "./shell-state";
 import { watchBots } from "./bot-watch";
-import { openPersonaChat } from "./bot-chat";
+import { openBotChat } from "./bot-chat";
 import { renderList, sessionsState, sessionTitle, startNewChat } from "./sessions";
 import { botDropHandlers } from "./bot-drop";
 import { newChatDraftKey, saveDraft } from "./drafts";
@@ -268,7 +268,7 @@ function rosterRank(): Map<string, number> {
 }
 
 function rosterSummary(statuses: readonly BotStatus[]): TemplateResult {
-  const states: BotState[] = ["working", "waiting", "scheduled", "resting"];
+  const states: BotState[] = ["waiting", "working", "scheduled", "resting"];
   const counts = states
     .map((state) => ({ state, count: statuses.filter((status) => status.state === state).length }))
     .filter((entry) => entry.count);
@@ -376,7 +376,7 @@ async function busy(persona: PersonaView, work: () => Promise<void>, fallback: s
 function chatWithPersona(persona: PersonaView, prompt = ""): Promise<void> {
   return busy(
     persona,
-    async () => void (await openPersonaChat(persona.id, prompt)),
+    async () => void (await openBotChat(persona.id, prompt)),
     `Couldn't start a chat with ${persona.name}.`,
   );
 }
@@ -520,6 +520,9 @@ async function openPersona(
         actionError: () => actionError,
         clearActionError: () => {
           actionError = "";
+        },
+        reportError: (message) => {
+          actionError = message;
         },
         syncUrl: (personaId, push) => syncPersonaUrl(personaId, push),
         onBack: backToList,

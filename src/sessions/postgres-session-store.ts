@@ -251,7 +251,10 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
     },
 
     async setParentSession(sessionId, parentSessionId): Promise<void> {
-      await q("UPDATE sessions SET parent_session_id = $2 WHERE id = $1", [sessionId, parentSessionId]);
+      await q(
+        "UPDATE sessions SET parent_session_id = $2, bot_root_id = (SELECT p.bot_root_id FROM sessions p WHERE p.id = $2) WHERE id = $1",
+        [sessionId, parentSessionId],
+      );
     },
 
     async setSpawnMeta(sessionId, meta): Promise<void> {
@@ -267,6 +270,27 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
 
     async setPersona(sessionId, personaId): Promise<void> {
       await q("UPDATE sessions SET persona_id = $2 WHERE id = $1", [sessionId, personaId]);
+    },
+
+    async standingBotRoot(tenant, scope, personaId): Promise<Session | null> {
+      const rows = await db
+        .forTenant(tenant)
+        .q("SELECT * FROM sessions WHERE tenant_id = $1 AND scope_id = $2 AND persona_id = $3 AND bot_root_id = id", [
+          tenant.id,
+          scope,
+          personaId,
+        ]);
+      return rows[0] ? rowToSession(rows[0]) : null;
+    },
+
+    async claimBotRoot(tenant, sessionId, personaId): Promise<void> {
+      await db
+        .forTenant(tenant)
+        .q("UPDATE sessions SET persona_id = $3, bot_root_id = id WHERE tenant_id = $1 AND id = $2", [
+          tenant.id,
+          sessionId,
+          personaId,
+        ]);
     },
 
     async personasOfThreads(threadRefs): Promise<Map<string, Set<string>>> {

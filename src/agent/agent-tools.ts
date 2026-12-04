@@ -16,6 +16,7 @@ import { cardTool } from "./agent-tools/card.ts";
 import { workspaceTools } from "./agent-tools/workspace.ts";
 import { codeTools } from "./agent-tools/code.ts";
 import { appFileTools } from "./agent-tools/app-files.ts";
+import { driveTools } from "./agent-tools/drive.ts";
 import { recallTools } from "./agent-tools/recall.ts";
 import { sessionTools } from "./agent-tools/sessions.ts";
 import { cronTools } from "./agent-tools/cron.ts";
@@ -214,6 +215,7 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
       ...(controlTools ? { share: sharingTool("deploy") } : {}),
     }),
     ...(ref.current?.appFiles ? [resourceTool("app_files", appFileTools(kit))] : []),
+    ...(ref.current?.drive ? [resourceTool("drive", driveTools(kit))] : []),
     ...(!delegateWork ? [resourceTool("code", codeTools(kit))] : []),
     memory,
     history,

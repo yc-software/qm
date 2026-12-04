@@ -1,21 +1,18 @@
 import type { Attachment } from "@earendil-works/pi-web-ui";
 import { rememberThreadPick } from "./composer";
-import { ensureContexts, personalScopeId } from "./contexts";
 import { allConversations } from "./conversations";
 import { api, type CoreSession } from "./core-bridge";
 import { saveDraft } from "./drafts";
 import { openSession, replacePendingSession } from "./sessions";
 import { appState } from "./shell-state";
 
-async function startPersonaChat(personaId: string): Promise<CoreSession> {
-  await ensureContexts();
-  const scopeId = personalScopeId() ?? appState.me?.personalScope ?? "";
-  const { session } = await api<{ session: CoreSession }>("/api/sessions", {
-    method: "POST",
-    body: JSON.stringify({ scopeId }),
-  });
-  await wearPersona(session, personaId);
-  return { ...session, personaId };
+async function botChat(personaId: string, scopeId?: string): Promise<CoreSession> {
+  const { session } = await api<{ session: CoreSession & { runtime?: { modelId?: string } } }>(
+    `/api/personas/${encodeURIComponent(personaId)}/session`,
+    { method: "POST", body: JSON.stringify(scopeId ? { scopeId } : {}) },
+  );
+  if (session.runtime?.modelId) rememberThreadPick(session.threadRef, session.runtime.modelId);
+  return session;
 }
 
 export async function wearPersona(session: Pick<CoreSession, "id" | "threadRef">, personaId: string | null) {
@@ -27,8 +24,8 @@ export async function wearPersona(session: Pick<CoreSession, "id" | "threadRef">
   return persona;
 }
 
-export async function openPersonaChat(personaId: string, draft = ""): Promise<CoreSession> {
-  const session = await startPersonaChat(personaId);
+export async function openBotChat(personaId: string, draft = "", scopeId?: string): Promise<CoreSession> {
+  const session = await botChat(personaId, scopeId);
   if (draft) saveDraft(session.threadRef, draft);
   replacePendingSession(session.threadRef, session);
   await openSession(session);
@@ -37,8 +34,13 @@ export async function openPersonaChat(personaId: string, draft = ""): Promise<Co
 
 export const composeKey = (personaId: string): string => `bot-compose:${appState.me?.user ?? "anon"}:${personaId}`;
 
-export async function sendToNewChat(personaId: string, text: string, attachments: Attachment[] = []): Promise<void> {
-  const session = await openPersonaChat(personaId, text);
+export async function sendToBotChat(
+  personaId: string,
+  text: string,
+  attachments: Attachment[] = [],
+  scopeId?: string,
+): Promise<void> {
+  const session = await openBotChat(personaId, text, scopeId);
   const conversation = allConversations().find((conv) => conv.state.threadRef === session.threadRef);
   const agent = conversation?.state.agent;
   if (!conversation || !agent) return;

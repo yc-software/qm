@@ -154,6 +154,7 @@ export function createSessionMethods(
     sessionAudienceFor,
     sessionsForViewer,
     sessionForViewer,
+    withBotAccess,
     mayWriteSession,
     managedProjectMemberships,
     filesForViewer,
@@ -350,7 +351,7 @@ export function createSessionMethods(
       matches.map((s) => s.scopeId),
       principalId,
     );
-    return matches
+    return (await withBotAccess(principalId, matches))
       .filter((s) => allowed.get(s.scopeId) !== false)
       .map((s) => ({
         sessionId: s.id,
@@ -389,7 +390,14 @@ export function createSessionMethods(
       )
         approvalRows.push(record);
     }
-    const waiting = new Set(approvalRows.filter((r) => r.blocksInput !== false).map((r) => r.sessionId));
+    const blocking = approvalRows.filter((r) => r.blocksInput !== false);
+    const waiting = new Set(blocking.map((r) => r.sessionId));
+    const rootOf = new Map(descendants.map((d) => [d.id, d.rootId]));
+    const needsYou = new Set(
+      blocking
+        .filter((r) => !r.allowedInputBy || samePerson(r.allowedInputBy, principalId))
+        .flatMap((r) => [r.sessionId, rootOf.get(r.sessionId) ?? r.sessionId]),
+    );
     const workingThreadRefs = await workingSessionThreadRefs(deps.sessions, deps.runs, waiting);
     const sharedAccess = new Map<string, Promise<boolean>>(
       all
@@ -493,6 +501,7 @@ export function createSessionMethods(
       ...s,
       ...(workingThreadRefs.has(s.threadRef) ? { working: true } : {}),
       ...(waiting.has(s.id) ? { awaitingInput: true } : {}),
+      ...(needsYou.has(s.id) ? { needsYou: true } : {}),
       ...(failedChildren.has(s.id) ? { lastTurnFailed: true } : {}),
       ...(jobCounts.has(s.threadRef) ? { backgroundJobs: jobCounts.get(s.threadRef)! } : {}),
       ...(watchCounts.has(s.threadRef) ? { watches: watchCounts.get(s.threadRef)! } : {}),
@@ -804,7 +813,10 @@ export function createSessionMethods(
           rows.map((row) => row.scopeId),
           principalId,
         );
-        return rows.filter((row) => allowed.get(row.scopeId) !== false);
+        return withBotAccess(
+          principalId,
+          rows.filter((row) => allowed.get(row.scopeId) !== false),
+        );
       };
       const rows = await viewable([...(pinned?.sessions ?? []), ...page.sessions]);
       let decorated = await decorateSessions(principalId, rows);
@@ -878,7 +890,8 @@ export function createSessionMethods(
         hits.map((hit) => hit.scopeId),
         principalId,
       );
-      const entryHits: SessionSearchHit[] = hits.flatMap((hit) => {
+      const readable = await withBotAccess(principalId, hits, (hit) => hit.sessionId);
+      const entryHits: SessionSearchHit[] = readable.flatMap((hit) => {
         if (allowed.get(hit.scopeId) === false) return [];
         return [
           {

@@ -165,6 +165,7 @@ export interface CoreSession {
   lastActivityAt?: number;
   working?: boolean;
   awaitingInput?: boolean;
+  needsYou?: boolean;
   lastTurnFailed?: boolean;
   canContinue?: boolean;
   backgroundJobs?: number;
@@ -181,6 +182,7 @@ export interface CoreSession {
   workingRun?: string;
   purpose?: string;
   personaId?: string;
+  botRootId?: string;
   meetingId?: string;
   fireAndForget?: boolean;
 }
@@ -218,6 +220,17 @@ export async function fetchSessionChildren(id: string): Promise<CoreSession[] | 
     if (err instanceof ApiError && err.status === 404) return null;
     throw err;
   }
+}
+
+export async function sessionUnavailable(id: string): Promise<{ message: string; botAccess: boolean } | null> {
+  try {
+    await api(`/api/sessions/${encodeURIComponent(id)}?tailTurns=1`);
+  } catch (err) {
+    const body =
+      err instanceof ApiError && err.status === 404 ? (err.body as { message?: string; reason?: string }) : {};
+    if (body.message) return { message: body.message, botAccess: body.reason === "bot_access" };
+  }
+  return null;
 }
 
 export async function fetchSessionRow(ref: { id: string } | { threadRef: string }): Promise<CoreSession | null> {
