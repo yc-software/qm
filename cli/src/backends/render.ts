@@ -93,6 +93,14 @@ interface RenderPostgres {
   plan: string;
   diskSizeGB: number;
 }
+interface RenderSandboxGroup {
+  id: string;
+  ownerId: string;
+  name: string;
+  region: string;
+  isDefault: boolean;
+  environmentId?: string | null;
+}
 interface RenderJob {
   id: string;
   serviceId: string;
@@ -188,13 +196,13 @@ async function inventory(ctx: DeployContext, request: RenderRequest, state: Stat
       throw new CliError("The saved Render project does not match this deployment");
     if (state.environmentId && !project.environmentIds.includes(state.environmentId))
       throw new CliError("The saved Render environment is no longer in the project");
-  } else if (state.environmentId || state.postgresId || Object.keys(state.services).length)
+  } else if (state.environmentId || state.postgresId || state.sandboxGroupId || Object.keys(state.services).length)
     throw new CliError("The Render resource record has no project binding");
   if (state.environmentId) {
     const environment = await request<Environment>(`/environments/${state.environmentId}`);
     if (environment.projectId !== state.projectId || environment.name !== "production")
       throw new CliError("The saved Render environment does not match this deployment");
-  } else if (state.postgresId || Object.keys(state.services).length)
+  } else if (state.postgresId || state.sandboxGroupId || Object.keys(state.services).length)
     throw new CliError("The Render resource record has no environment binding");
   const services = new Map<string, RenderService>();
   for (const [component, saved] of Object.entries(state.services)) {
@@ -241,7 +249,24 @@ async function inventory(ctx: DeployContext, request: RenderRequest, state: Stat
     )
       throw new CliError("The saved Render Postgres does not match this deployment");
   }
-  return { services, postgres, environmentIds: project?.environmentIds ?? [] };
+  let sandboxGroup: RenderSandboxGroup | undefined;
+  if (state.sandboxGroupId) {
+    try {
+      sandboxGroup = await request<RenderSandboxGroup>(`/sandbox-groups/${state.sandboxGroupId}`);
+    } catch (error) {
+      if (!(missing && error instanceof RenderApiError && error.status === 404)) throw error;
+    }
+    if (
+      sandboxGroup &&
+      (sandboxGroup.id !== state.sandboxGroupId ||
+        sandboxGroup.ownerId !== state.workspaceId ||
+        sandboxGroup.name !== `${state.appPrefix}-sandboxes` ||
+        sandboxGroup.environmentId !== state.environmentId ||
+        sandboxGroup.region !== state.region)
+    )
+      throw new CliError("The saved Render sandbox group does not match this deployment");
+  }
+  return { services, postgres, sandboxGroup, environmentIds: project?.environmentIds ?? [] };
 }
 async function assertAvailable(
   request: RenderRequest,
@@ -249,8 +274,10 @@ async function assertAvailable(
   key: string,
   name: string,
   ownerId: string,
+  filterByName = true,
 ): Promise<void> {
-  const found = await list<{ name: string }>(request, `${path}?${new URLSearchParams({ ownerId, name })}`, key);
+  const query = new URLSearchParams({ ownerId, ...(filterByName ? { name } : {}) });
+  const found = await list<{ name: string }>(request, `${path}?${query}`, key);
   if (found.some((item) => item.name === name))
     throw new CliError(
       `Render ${name} already exists without a saved resource ID. Refusing to adopt it; inspect the resource and restore this deployment's render.resources.json`,
@@ -463,6 +490,18 @@ async function provision(
     },
     () => postgres.status,
   );
+  if (!state.sandboxGroupId) {
+    const name = `${state.appPrefix}-sandboxes`;
+    await assertAvailable(request, "/sandbox-groups", "sandboxGroup", name, state.workspaceId, false);
+    const group = await createResource<RenderSandboxGroup>(ctx, request, state, "sandbox-groups", {
+      name,
+      ownerId: state.workspaceId,
+      region: state.region,
+      environmentId: state.environmentId,
+    });
+    state.sandboxGroupId = group.id;
+    saveState(ctx, state);
+  }
   return postgres;
 }
 interface Connections {
@@ -501,6 +540,7 @@ function serviceEnv(
       coreUrl: core ? renderInternalUrl(core) : "http://127.0.0.1:8080",
       projectId: state.projectId,
       environmentId: state.environmentId,
+      sandboxGroupId: state.sandboxGroupId,
       minioServiceId: state.services.minio?.id,
     },
     workload.plugin,
@@ -632,6 +672,7 @@ export function renderConfigErrors(
     "GIT_SHA",
     "RENDER_PROJECT_ID",
     "RENDER_ENVIRONMENT_ID",
+    "RENDER_SANDBOX_GROUP_ID",
     "RENDER_MINIO_SERVICE_ID",
   ]) {
     if (config.env.core?.[key] !== undefined || config.secretEnv?.core?.[key] !== undefined)
@@ -652,6 +693,9 @@ export function createRenderBackend(ctx: DeployContext): Backend {
       if (opts.dryRun) {
         step(`create or reconcile Render project ${appPrefixOf(ctx.config)}-qm and its production environment`);
         step(`create or reconcile Postgres (${coordinates(ctx.config).postgresPlan})`);
+        step(
+          `create or reconcile sandbox group ${appPrefixOf(ctx.config)}-sandboxes (${coordinates(ctx.config).region})`,
+        );
         for (const workload of desired)
           step(
             `${workload.name}: ${workload.type}, ${workload.plan}, ${workload.source.repo} branch ${workload.source.branch}, ${workload.dockerfile}${workload.diskSizeGB ? `, ${workload.diskSizeGB} GB persistent disk` : ""}`,
@@ -852,6 +896,8 @@ export function createRenderBackend(ctx: DeployContext): Backend {
         `project: ${state.projectId}, production: ${state.environmentId}${state.pendingPurge ? " (cleanup pending)" : ""}`,
       );
       if (bound.postgres) note(`postgres: ${bound.postgres.status} (${bound.postgres.id})`);
+      if (bound.sandboxGroup)
+        note(`sandbox group: ${bound.sandboxGroup.name} (${bound.sandboxGroup.id}, ${bound.sandboxGroup.region})`);
       for (const [name, service] of bound.services) {
         const recent = await latestDeploy(request, service);
         note(
@@ -950,6 +996,10 @@ export function createRenderBackend(ctx: DeployContext): Backend {
             );
         }
         if (opts.purge) {
+          if (bound.sandboxGroup?.isDefault)
+            throw new CliError(
+              `Render sandbox group ${bound.sandboxGroup.id} is the workspace default; set another default sandbox group in Render before qm down --purge`,
+            );
           state.pendingPurge = true;
           saveState(ctx, state);
         }
@@ -967,6 +1017,7 @@ export function createRenderBackend(ctx: DeployContext): Backend {
           }
         }
         if (opts.purge) {
+          if (bound.sandboxGroup) await request(`/sandbox-groups/${bound.sandboxGroup.id}`, "DELETE");
           if (bound.postgres) await request(`/postgres/${bound.postgres.id}`, "DELETE");
           saveState(ctx, {
             version: 1,
@@ -979,7 +1030,7 @@ export function createRenderBackend(ctx: DeployContext): Backend {
             services: {},
           });
           note(
-            "QM services, Postgres, and the MinIO disk are deleted. The project and production environment are retained for future deployment",
+            "QM services, sandbox group, Postgres, and the MinIO disk are deleted. The project and production environment are retained for future deployment",
           );
         } else note("Postgres, persistent disks, and stored objects are retained. Storage charges continue");
       }),

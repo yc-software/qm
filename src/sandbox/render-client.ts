@@ -96,10 +96,12 @@ export interface RenderClient {
 export interface SdkRenderClientOptions {
   apiKey: string;
   workspaceId: string;
+  sandboxGroupId?: string;
 }
 
 export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClient {
   const api = new Render({ token: opts.apiKey, ownerId: opts.workspaceId }).sandboxes;
+  const configuredGroup = opts.sandboxGroupId ? { sandboxGroupId: opts.sandboxGroupId } : {};
   const normalizeInfo = (value: Awaited<ReturnType<typeof api.create>>): RenderSandboxInfo => ({
     id: value.id,
     status: value.status,
@@ -255,6 +257,7 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
             networkPolicy: egressAllowlist
               ? { type: "allow-list", rules: egressAllowlist.map((domain) => ({ domain })) }
               : { type: "allow-all" },
+            ...configuredGroup,
             ...label,
             ...source,
           }),
@@ -283,19 +286,22 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
       }
     },
     async importImage(source, name) {
-      let listed = await listGroups();
-      if (!listed.length) {
-        await retryOperation(
-          () =>
-            api.createGroup({ name: "qm" }).catch((error: unknown) => {
-              if (!(error instanceof ClientError && error.statusCode === 409)) throw error;
-            }),
-          "idempotent",
-          { ...sdkErrors, timeoutMs: CONTROL_TIMEOUT_MS },
-        );
-        listed = await listGroups();
+      let sandboxGroupId = opts.sandboxGroupId;
+      if (!sandboxGroupId) {
+        let listed = await listGroups();
+        if (!listed.length) {
+          await retryOperation(
+            () =>
+              api.createGroup({ name: "qm" }).catch((error: unknown) => {
+                if (!(error instanceof ClientError && error.statusCode === 409)) throw error;
+              }),
+            "idempotent",
+            { ...sdkErrors, timeoutMs: CONTROL_TIMEOUT_MS },
+          );
+          listed = await listGroups();
+        }
+        sandboxGroupId = defaultGroupId(listed);
       }
-      const sandboxGroupId = defaultGroupId(listed);
       const image = await retryOperation(() => api.images.import({ sandboxGroupId, name, source }), "idempotent", {
         ...sdkErrors,
         timeoutMs: SUBMIT_TIMEOUT_MS,
@@ -308,7 +314,7 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
       };
     },
     async deleteImage(name, sourceDigest) {
-      const sandboxGroupId = defaultGroupId(await listGroups());
+      const sandboxGroupId = opts.sandboxGroupId ?? defaultGroupId(await listGroups());
       const versions = await listAll((after) =>
         api.images.list({ sandboxGroupId, name, limit: LIST_PAGE_SIZE, ...after }),
       );
@@ -325,7 +331,7 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
     get,
     async listLive(name) {
       const listed = await listAll((after) =>
-        api.list({ name, status: [...LIVE_STATUSES], limit: LIST_PAGE_SIZE, ...after }),
+        api.list({ name, status: [...LIVE_STATUSES], limit: LIST_PAGE_SIZE, ...configuredGroup, ...after }),
       );
       return listed.map((entry) => ({ id: entry.sandbox.id, createdAtMs: Date.parse(entry.sandbox.createdAt) }));
     },

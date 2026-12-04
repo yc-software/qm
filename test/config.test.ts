@@ -1024,6 +1024,15 @@ test("The Render sandbox backend needs a tagged, digest-pinned RENDER_SANDBOX_IM
   };
   assert.throws(() => loadConfig(env), /SANDBOX_BACKEND=render requires RENDER_SANDBOX_IMAGE/);
   assert.equal(loadConfig({ ...env, RENDER_SANDBOX_IMAGE: RENDER_IMAGE }).renderSandbox.image, RENDER_IMAGE);
+  assert.equal(
+    loadConfig({ ...env, RENDER_SANDBOX_IMAGE: RENDER_IMAGE, RENDER_SANDBOX_GROUP_ID: " sbg-acme " }).renderSandbox
+      .sandboxGroupId,
+    "sbg-acme",
+  );
+  assert.throws(
+    () => loadConfig({ ...env, RENDER_SANDBOX_IMAGE: RENDER_IMAGE, RENDER_SANDBOX_GROUP_ID: "bad-id" }),
+    /must be a sandbox group ID/,
+  );
   assert.throws(
     () => loadConfig({ ...env, RENDER_SANDBOX_IMAGE: RENDER_IMAGE.replace(/:[0-9a-f]{40}@/, "@") }),
     /must be <repository>:<tag>@sha256:<digest>/,
