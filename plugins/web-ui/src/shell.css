@@ -14646,15 +14646,23 @@ button:disabled .qm-switch {
   display: flex;
   align-items: center;
 }
-.get-started-row .navrow {
+.get-started-row .get-started-navrow {
   padding-right: 36px;
+  background: var(--secondary);
+}
+.get-started-row .get-started-navrow:hover,
+.get-started-row .get-started-navrow.active {
+  background: color-mix(in srgb, var(--secondary), var(--foreground) 7%);
+}
+.get-started-emoji {
+  flex: 0 0 17px;
+  font-size: 15px;
+  line-height: 17px;
+  text-align: center;
 }
 .get-started-row .get-started-close {
   position: absolute;
   right: 4px;
-}
-.get-started-row:hover .get-started-close,
-.get-started-row .get-started-close:focus-visible {
   opacity: 1;
 }
 .layout.sidebar-closed #sidebar-top .get-started-close {

@@ -28,7 +28,6 @@ import {
   Search,
   Settings,
   ShieldUser,
-  Sparkles,
   Webhook,
   X,
   type IconNode,
@@ -651,7 +650,7 @@ function getStartedRow(): TemplateResult | typeof nothing {
     isWelcomeThread(user, (focusedPaneConversation() ?? mainConversation()).state.threadRef);
   return html`<div class="get-started-row">
     <button
-      class="navrow ${active ? "active" : ""}"
+      class="navrow get-started-navrow ${active ? "active" : ""}"
       type="button"
       aria-label="Get started"
       ${tip(sidebarOpen ? "" : "Get started")}
@@ -660,7 +659,7 @@ function getStartedRow(): TemplateResult | typeof nothing {
         startNewChat(null, null, welcomeThreadRef(user));
       }}
     >
-      ${icon(Sparkles, 17)}<span>Get started</span>
+      <span class="get-started-emoji" aria-hidden="true">👋</span><span>Get started</span>
     </button>
     <button
       class="session-menu-btn get-started-close"
