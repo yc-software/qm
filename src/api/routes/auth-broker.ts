@@ -157,6 +157,12 @@ async function hostTenant(ctx: ApiCtx): Promise<void> {
   return sendJson(ctx.res, 200, app ? { tenant: app, app: true } : { tenant: null });
 }
 
+async function dropTenant(ctx: ApiCtx): Promise<void> {
+  const drop = (ctx.url.searchParams.get("drop") ?? "").trim();
+  if (!drop) return sendJson(ctx.res, 400, { error: "bad_request", message: "drop required" });
+  return sendJson(ctx.res, 200, { tenant: (await ctx.app.tenantFor("secret_drop", drop)) ?? null });
+}
+
 async function brokerSession(ctx: ApiCtx): Promise<void> {
   const { res, deps, body } = ctx;
   if (!deps.brokerSessions) return sendJson(res, 503, { error: "not_configured" });
@@ -430,4 +436,5 @@ export const authBrokerRoutes: ReadonlyArray<Route<ApiCtx>> = [
     handle: principalTenants,
   },
   { method: "GET", path: "/v1/auth/broker/host-tenant", auth: "source", tenant: "none", handle: hostTenant },
+  { method: "GET", path: "/v1/auth/broker/drop-tenant", auth: "source", tenant: "none", handle: dropTenant },
 ];

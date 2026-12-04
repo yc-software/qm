@@ -25,6 +25,8 @@ let shared = true;
 let email: string | null = "founder@company.test";
 let principalTenants: unknown[] = [];
 let canonicalStatus = 200;
+let canonicalAs: string | undefined;
+let dropTenants: Record<string, string> = {};
 let admitted = true;
 let orgs: unknown = undefined;
 let selfServe = false;
@@ -34,16 +36,17 @@ const principalLookups: string[] = [];
 const claimed = new Set<string>();
 const admissions: Array<string | undefined> = [];
 const surface: Array<string | undefined> = [];
-const coreCalls: Array<{ path: string; tenant: string | undefined }> = [];
+const coreCalls: Array<{ path: string; tenant: string | undefined; principal?: string }> = [];
 
-function identityTenant(header: unknown): string | undefined {
-  return typeof header === "string" ? verifyPortalIdentity(header, identitySecret, Date.now())?.t : undefined;
+function identityOf(header: unknown) {
+  return typeof header === "string" ? verifyPortalIdentity(header, identitySecret, Date.now()) : null;
 }
 
 const upstream = createServer((req, res) => {
   void (async () => {
     const path = new URL(req.url!, origin).pathname;
-    coreCalls.push({ path, tenant: identityTenant(req.headers["x-portal-identity"]) });
+    const identity = identityOf(req.headers["x-portal-identity"]);
+    coreCalls.push({ path, tenant: identity?.t, principal: identity?.p });
     res.setHeader("content-type", "application/json");
     if (path === "/keys") return void res.end(JSON.stringify({ keys: [jwk] }));
     if (path === "/token") {
@@ -75,6 +78,12 @@ const upstream = createServer((req, res) => {
       const org = claims.externalOrg as { id: string };
       return void res.end(JSON.stringify({ tenant: orgTenants[org.id] ?? null, created: true }));
     }
+    if (path.startsWith("/v1/principals/") && canonicalAs)
+      return void res.end(JSON.stringify({ canonicalId: canonicalAs }));
+    if (path === "/v1/auth/broker/drop-tenant")
+      return void res.end(
+        JSON.stringify({ tenant: dropTenants[new URL(req.url!, origin).searchParams.get("drop")!] ?? null }),
+      );
     if (path.startsWith("/v1/principals/") && canonicalStatus !== 200) {
       res.statusCode = canonicalStatus;
       return void res.end(JSON.stringify({ error: "unauthorized" }));
@@ -99,11 +108,11 @@ const upstream = createServer((req, res) => {
       );
     }
     if (path === "/v1/auth/broker/email-allowed") {
-      admissions.push(identityTenant(req.headers["x-portal-identity"]));
+      admissions.push(identityOf(req.headers["x-portal-identity"])?.t);
       return void res.end(JSON.stringify({ allowed: admitted }));
     }
     if (path === "/v1/admin/whoami") return void res.end(JSON.stringify({ isAdmin: true, role: "org_admin" }));
-    surface.push(identityTenant(req.headers["x-portal-identity"]));
+    surface.push(identityOf(req.headers["x-portal-identity"])?.t);
     res.end(JSON.stringify({ path }));
   })().catch(() => {
     res.statusCode = 500;
@@ -720,4 +729,37 @@ test("admin login binds the sole matching tenant and refuses multi-tenant ambigu
   assert.equal(ok.status, 303);
   assert.equal(sessionOf(ok)?.t, alpha);
   assert.ok(coreCalls.some((c) => c.path === "/v1/admin/whoami" && c.tenant === alpha));
+});
+
+test("a drop link opens in the workspace that minted it, as the signed-in account, only when that account belongs there", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const signedIn = "drop-owner@company.test";
+  const cookie = `portal_session=${seal({ k: "session", sub: signedIn, org: "acme", t: beta, auth: now, iat: now, exp: now + 600 }, sessionKey)}`;
+  const drops = () => coreCalls.filter((c) => c.path.startsWith("/v1/keychain/drops/"));
+  dropTenants = { "minted-in-alpha": alpha };
+  canonicalAs = "mapped-in-beta@company.test";
+  principalTenants = [{ id: alpha }, { id: beta }];
+  coreCalls.length = 0;
+  const form = await fetch(`${base}/drop/minted-in-alpha/form?t=tok`, { headers: { cookie } });
+  const submit = await fetch(`${base}/drop/minted-in-alpha?t=tok`, {
+    method: "POST",
+    headers: { cookie, origin, "content-type": "application/json" },
+    body: JSON.stringify({ secret: "s" }),
+  });
+  assert.deepEqual([form.status, submit.status], [200, 200]);
+  assert.deepEqual(
+    drops().map(({ tenant, principal }) => `${tenant} ${principal}`),
+    Array(2).fill(`${alpha} ${signedIn}`),
+  );
+  assert.equal(principalLookups.at(-1), signedIn);
+
+  principalTenants = [{ id: beta }];
+  coreCalls.length = 0;
+  const elsewhere = await fetch(`${base}/drop/minted-in-alpha/form?t=tok`, { headers: { cookie } });
+  assert.equal(elsewhere.status, 403);
+  assert.match(await elsewhere.text(), /belongs to a different workspace/);
+  assert.deepEqual(drops(), []);
+  canonicalAs = undefined;
+  dropTenants = {};
+  principalTenants = [];
 });

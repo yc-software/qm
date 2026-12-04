@@ -330,6 +330,15 @@ test("a company hostname no longer maps and only a workspace app host names its 
       assert.deepEqual(await appHost(miss), { tenant: null }, miss);
   }));
 
+test("the broker names the workspace a secret drop belongs to, and no workspace for an unknown drop", (t) =>
+  withoutTenant(async () => {
+    const srv = start(identityAdmitting(undefined, []), async () => []);
+    t.after(srv.close);
+    await owner.q(`INSERT INTO secret_drops(tenant_id, id, json) VALUES ($1, 'drop-in-beta', '{}')`, [beta]);
+    assert.deepEqual((await srv.get("/v1/auth/broker/drop-tenant?drop=drop-in-beta")).body, { tenant: beta });
+    assert.deepEqual((await srv.get("/v1/auth/broker/drop-tenant?drop=drop-nowhere")).body, { tenant: null });
+  }));
+
 test("the portal stores a signed-in person's name in their own tenant, and the canonical lookup returns it", (t) =>
   withoutTenant(async () => {
     const srv = start(identityAdmitting(undefined, []), async () => [], true);

@@ -68,6 +68,25 @@ function corePrincipalTenants(
   return coreTenants(coreApiUrl, signingSecret, `principal-tenants?principal=${encodeURIComponent(principal)}`);
 }
 
+export async function dropWorkspace(
+  coreApiUrl: string,
+  signingSecret: string | undefined,
+  drop: string,
+  signedIn: { sub: string; t?: string },
+): Promise<string | null | undefined> {
+  if (!signedIn.t) return undefined;
+  const path = withSourceAuthNonce(`/v1/auth/broker/drop-tenant?drop=${encodeURIComponent(drop)}`, signingSecret);
+  const r = await fetch(`${coreApiUrl}${path}`, {
+    headers: signedHeaders(signingSecret, "GET", path),
+    signal: AbortSignal.timeout(4_000),
+  });
+  if (!r.ok) throw new Error(`drop workspace lookup failed: HTTP ${r.status}`);
+  const { tenant } = (await r.json()) as { tenant?: unknown };
+  if (!isTenantId(tenant) || tenant === signedIn.t) return undefined;
+  const { tenants } = await corePrincipalTenants(coreApiUrl, signingSecret, signedIn.sub);
+  return tenants.some(({ id }) => id === tenant) ? tenant : null;
+}
+
 async function coreSignInTenants(
   coreApiUrl: string,
   signingSecret: string | undefined,

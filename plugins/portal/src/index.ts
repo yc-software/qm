@@ -40,6 +40,7 @@ import { coreAppHostTenant, createAppHandoff } from "./app-handoff.ts";
 import {
   coreEmailTenants,
   createTenantChoice,
+  dropWorkspace,
   verifiedEmail,
   type ExternalOrg,
   type SignInTenant,
@@ -540,7 +541,7 @@ function readRequestBody(req: IncomingMessage, maxBytes = 64 * 1024): Promise<st
 async function handleSecretDrop(
   req: IncomingMessage,
   res: ServerResponse,
-  o: { method: string; corePath: string; session: SessionClaims },
+  o: { method: string; drop: string; corePath: string; session: SessionClaims },
 ): Promise<void> {
   const isPost = o.method === "POST";
   let rawBody = "";
@@ -552,20 +553,30 @@ async function handleSecretDrop(
     }
   }
   const path = withSourceAuthNonce(o.corePath, CORE_SIGNING_SECRET);
-  const headers = {
-    ...signedHeaders(CORE_SIGNING_SECRET, isPost ? "POST" : "GET", path, rawBody),
-    "x-drop-owner": o.session.sub,
-    "x-drop-owner-org": o.session.org,
-    ...portalIdentityHeaders(o.session.sub, o.session.t),
-  };
+  const signedIn = currentSession(req) ?? o.session;
   let r: Response;
   try {
+    const elsewhere = await dropWorkspace(CORE, CORE_SIGNING_SECRET, o.drop, signedIn);
+    if (elsewhere === null) {
+      const title = "This link belongs to a different workspace";
+      const body = "Sign in to the workspace where the agent asked for it, then open the link again.";
+      if (isPost) return json(res, 403, { error: "other_workspace", message: `${title}. ${body}` });
+      return sendHtml(res, 403, connectPage({ title, body, icon: LOCK_ICON }));
+    }
     r = await fetch(`${CORE}${path}`, {
       method: isPost ? "POST" : "GET",
-      headers,
+      headers: {
+        ...signedHeaders(CORE_SIGNING_SECRET, isPost ? "POST" : "GET", path, rawBody),
+        "x-drop-owner": o.session.sub,
+        "x-drop-owner-org": o.session.org,
+        ...(elsewhere
+          ? portalIdentityHeaders(signedIn.sub, elsewhere)
+          : portalIdentityHeaders(o.session.sub, o.session.t)),
+      },
       ...(isPost ? { body: rawBody } : {}),
     });
-  } catch {
+  } catch (error) {
+    console.warn(`[portal] secret drop ${isPost ? "submit" : "form"} failed: ${errMessage(error)}`);
     if (isPost)
       return json(res, 502, {
         error: "unreachable",
@@ -1008,6 +1019,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (!session) return consentBounce();
     return handleSecretDrop(req, res, {
       method,
+      drop: dropForm[1]!,
       corePath: `/v1/keychain/drops/${dropForm[1]}/form${url.search}`,
       session,
     });
@@ -1023,6 +1035,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (!sameOriginRequest(req)) return json(res, 403, { error: "forbidden", message: "cross-origin request refused" });
     return handleSecretDrop(req, res, {
       method,
+      drop: dropSubmit[1]!,
       corePath: `/v1/keychain/drops/${dropSubmit[1]}${url.search}`,
       session,
     });
