@@ -1609,11 +1609,15 @@ export function createSessionMethods(
       if (type === "cron") throw new Error("moving a cron's home isn't supported — share it instead (add a grant)");
       if (type === "file" && parseScopeId(toScope).kind !== "persona")
         throw new Error("a file's home can only move into a persona — share it instead (add a grant)");
-      if (type === "skill") await deps.skills.move(id, toScope);
-      else {
+      if (type === "skill") {
+        const skill = await deps.skills.get(id);
+        if (!skill) throw new Error(`unknown skill: ${id}`);
+        await deps.skills.move(id, toScope);
+        if (skill.scopeId !== toScope) await deps.acl.rehome(tenant, encodeRef(skillRef(id)), skill.scopeId, toScope);
+      } else {
         const file = await deps.files.get(id);
         if (!file) throw new Error(`no Files record "${id}"`);
-        await deps.acl.rehome(tenant, id, file.ownerScopeId, toScope);
+        if (file.ownerScopeId !== toScope) await deps.acl.rehome(tenant, id, file.ownerScopeId, toScope);
         await deps.files.setOwnerScope(tenant, id, toScope);
       }
       h.recordAudit({
