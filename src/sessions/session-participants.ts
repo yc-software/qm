@@ -23,7 +23,8 @@ import {
 const samePerson = (column: string, param: string): string => `${column} = ANY(${param}::text[])`;
 const SEES_ITEMS = "COALESCE(s.messages, 0) > 0";
 export const LISTED_SIDE_CHAT = "(s.side_chat IS NULL OR s.side_chat->>'expanded' = 'true')";
-const HAS_CONTENT = `(NULLIF(btrim(COALESCE(p.title, s.title)), '') IS NOT NULL OR ${SEES_ITEMS})`;
+const HOLDS_APPROVAL = `EXISTS (SELECT 1 FROM approvals a WHERE a.tenant_id = ${TENANT} AND lower(a.json->>'sessionId') = lower(s.id))`;
+const HAS_CONTENT = `(NULLIF(btrim(COALESCE(p.title, s.title)), '') IS NOT NULL OR ${SEES_ITEMS} OR ${HOLDS_APPROVAL})`;
 export const participantSessionsSql = (extraWhere: string, columns = "s.*"): string =>
   `SELECT ${columns}, p.title AS p_title, p.archived AS p_archived, p.pinned AS p_pinned, p.color AS p_color,
           p.read_at AS p_read_at,
