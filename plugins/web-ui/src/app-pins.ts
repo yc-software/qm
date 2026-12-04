@@ -5,7 +5,6 @@ import { icon } from "./icons";
 import { onCustomEmojiLoaded, projectIconTpl } from "./project-icon";
 import { tip, hideTooltip } from "./tooltip";
 import { deepLinkPath, UI_BASE } from "./deep-link";
-import { can } from "./shell-state";
 import { errMessage } from "../../chassis/src/errors";
 import { trapDialogFocus, focusDialogCancel } from "./dialog-focus";
 import type { AppView } from "./app-view";
@@ -54,12 +53,7 @@ function apply(list: PinList): AppPinRow[] {
   return list.pins;
 }
 
-export function pinnedAppsEnabled(): boolean {
-  return can("pinned_apps");
-}
-
 export async function refreshPins(): Promise<void> {
-  if (!pinnedAppsEnabled()) return;
   try {
     apply(await api<PinList>("/api/app-pins"));
   } catch (cause) {
@@ -189,8 +183,7 @@ function unavailableReason(pin: AppPinRow): string {
   return "";
 }
 
-export function pinnedRows(opts: { activeId: string | null; collapsed: boolean }): TemplateResult | typeof nothing {
-  if (!pinnedAppsEnabled()) return nothing;
+export function pinnedRows(opts: { activeId: string | null; collapsed: boolean }): TemplateResult {
   return html`${pinsState.pins.map((pin) => {
     const reason = unavailableReason(pin);
     return html`<a
@@ -237,7 +230,7 @@ export function pinButton(id: string, title: string): TemplateResult {
 }
 
 function draggingApp(event: DragEvent): boolean {
-  return pinnedAppsEnabled() && Boolean(event.dataTransfer?.types.includes(APP_DRAG_TYPE));
+  return Boolean(event.dataTransfer?.types.includes(APP_DRAG_TYPE));
 }
 
 export function pinDropHandlers() {
@@ -268,7 +261,7 @@ export function pinDropHandlers() {
 }
 
 export function startAppDrag(event: DragEvent, app: { id: string; title: string }): void {
-  if (!pinnedAppsEnabled() || !event.dataTransfer) return;
+  if (!event.dataTransfer) return;
   event.dataTransfer.setData(APP_DRAG_TYPE, `${app.id}\n${app.title}`);
   event.dataTransfer.setData("text/plain", app.title);
   event.dataTransfer.effectAllowed = "link";

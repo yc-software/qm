@@ -72,7 +72,6 @@ interface ChatState {
 
 export interface ChatSurface {
   state: ChatState;
-  currentSession(): CoreSession | null;
   hasLiveRun(): boolean;
   signalLiveRun(
     kind: "abort" | "steer",
@@ -106,6 +105,7 @@ export interface ChatSurface {
   ): void;
   attachApprovalsWhenLoaded(sessionId: string, approvals: Promise<{ approvals: PendingApproval[] } | null>): void;
   mountLoadingPane(): () => boolean;
+  mountMeeting(s: CoreSession, draw: (host: HTMLElement, inPane: boolean) => void): void;
   mountLoadError(retry: () => void): void;
   scrollToBottom(): void;
   revealEntry(seq: number): boolean;
@@ -168,7 +168,6 @@ export interface ComposerSurface {
   focusComposerEnd(): void;
   canFireAndForget(): boolean;
   fillSuggestedPrompt(prompt: string, agent: Agent): void;
-  addAnnotations(text: string, files: File[], annotationId?: string, remove?: boolean): Promise<boolean>;
   sendSuggestedPrompt(prompt: string, agent: Agent): Promise<void>;
   readyToSend(): boolean;
   sendText(text: string, agent: Agent): Promise<void>;

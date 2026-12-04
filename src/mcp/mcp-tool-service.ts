@@ -1,6 +1,7 @@
 import type { ConnectorTokenStore } from "../credentials/keychain.ts";
 import { recordAuditInBinding, type AuditLog } from "../audit/audit-log.ts";
 import { errMessage, reportFailureAs } from "../util/errors.ts";
+import { snippet } from "../util/text.ts";
 import { setPublicOAuthClientSource, setPublicOAuthClients, type PublicOAuthClient } from "../connectors/oauth.ts";
 import { LRUCache } from "lru-cache";
 import { onTenantLoad, perTenant } from "../tenants/cache.ts";
@@ -29,6 +30,7 @@ import type { ScopeId } from "../types.ts";
 
 const REFRESH_INTERVAL_MS = 5 * 60_000;
 const CATALOG_SEARCH_LIMIT = 50;
+const CATALOG_SUMMARY_CHARS = 512;
 const CATALOG_OPERATIONS = ["search", "describe", "invoke"];
 const DROPPED_OPTIONAL_PARAMS = ["intent", "locale"];
 
@@ -219,6 +221,13 @@ function headersFor(server: McpServer, principalId: string | undefined, approval
   return { ...attestedActorHeaders(actor), ...(approval ? { "x-qm-approval": approval } : {}) };
 }
 
+export const TRUNCATED_MARK = "[truncated]";
+
+export function toolSummary(description: string, maxChars: number): string {
+  const whole = snippet(description, Number.POSITIVE_INFINITY);
+  return whole.length <= maxChars ? whole : `${snippet(whole, maxChars)} ${TRUNCATED_MARK}`;
+}
+
 function catalogSearch(server: McpServer, tools: RemoteTool[], query: string): string {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   const hits = tools.filter((t) => {
@@ -227,11 +236,13 @@ function catalogSearch(server: McpServer, tools: RemoteTool[], query: string): s
   });
   if (!hits.length) return `No ${server.name} tools match "${query}".`;
   const lines = hits.slice(0, CATALOG_SEARCH_LIMIT).map((t) => {
-    const summary = (t.description.split("\n")[0] ?? "").slice(0, 200);
+    const summary = toolSummary(t.description, CATALOG_SUMMARY_CHARS);
     return `- ${t.name}${mcpToolNeedsApproval(server, t.annotations) ? " (needs approval)" : ""}: ${summary}`;
   });
   if (hits.length > CATALOG_SEARCH_LIMIT)
     lines.push(`…and ${hits.length - CATALOG_SEARCH_LIMIT} more; narrow the query.`);
+  if (lines.some((line) => line.endsWith(TRUNCATED_MARK)))
+    lines.push(`Descriptions marked ${TRUNCATED_MARK} are cut; describe a tool to read its full description.`);
   return lines.join("\n");
 }
 

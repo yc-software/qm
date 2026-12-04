@@ -4,9 +4,11 @@ import { LIVE_EDIT_PUBLISH_DELAY_MS } from "../../deploy/live-edits.ts";
 
 const FAILURE_HEADER_LINES = 5;
 import { isSubagentThreadRef } from "../../sessions/session-syscalls.ts";
-import { personalScope, type TurnRequest } from "../../types.ts";
+import type { TurnRequest } from "../../types.ts";
+import type { Meeting } from "../../sessions/session-meetings.ts";
 import { refuseImpersonated, sendJson } from "../http.ts";
 import { inboxView } from "./inbox.ts";
+import { meetingHeader, meetingIdOf } from "../meeting-header.ts";
 import { inboxPreviewEnabled } from "./loops.ts";
 import { CLIENT_RESULT_MAX_BODY_BYTES, postRunSignal, postTurn } from "./turns.ts";
 import { isObj } from "./shared.ts";
@@ -118,7 +120,13 @@ function appEditNote(slug: string, liveEdits: boolean, failedPublish: string | u
   return `The person is looking at their running app ${JSON.stringify(slug)} in their browser tab, with this chat beside it. Requests refer to that app. Edit it with app_files: ${shows}. Do not clone the source, run a local preview, browser-test, or read the publish skill unless they ask or the change needs something app_files cannot do (installing packages, running scripts), in which case the shell and the app's git remote still work. Reply in one short line saying what changed. This context does not grant additional permissions.${failed}`;
 }
 
-async function webTurnBase(
+async function meetingIn(ctx: ApiCtx, threadRef: string): Promise<Meeting | null> {
+  const id = meetingIdOf(threadRef);
+  const meeting = id && ctx.deps.sessions ? await ctx.deps.sessions.getMeeting(tenantOf(ctx), id) : null;
+  return meeting?.threadRef === threadRef ? meeting : null;
+}
+
+export async function webTurnBase(
   ctx: ApiCtx,
   user: string,
   conversation: WebConversation,
@@ -128,6 +136,7 @@ async function webTurnBase(
   const displayName = ctx.actor?.n;
   const appSlug = appEditSlug(threadRef, user);
   const inbox = threadRef === `web:${user}:inbox` ? await inboxContext(ctx) : undefined;
+  const meeting = await meetingIn(ctx, threadRef);
   const liveEdit = appSlug ? await ctx.app.appLiveEdit(appSlug) : null;
   const failure = liveEdit?.draft?.failure;
   const failedPublish =
@@ -142,6 +151,7 @@ async function webTurnBase(
     origin: ctx.actor?.imp ? { kind: "direct" } : { kind: "human" },
     deliveryTarget: threadRef,
     ...(inbox ? { conversationHeader: inbox } : {}),
+    ...(meeting ? { conversationHeader: meetingHeader(meeting) } : {}),
     ...(appSlug ? { conversationHeader: appEditNote(appSlug, liveEdit !== null, failedPublish) } : {}),
     text,
   };
@@ -188,10 +198,6 @@ function trimmed(raw: unknown, max: number): string | undefined {
   return typeof raw === "string" && raw.trim() ? raw.trim().slice(0, max) : undefined;
 }
 
-export async function fireAndForgetAllowed(ctx: ApiCtx, user: string): Promise<boolean> {
-  return !ctx.actor?.imp && (await ctx.deps.featureFlags.enabled("fire_and_forget", personalScope(user)));
-}
-
 async function webTurn(ctx: ApiCtx): Promise<void> {
   const user = ctx.actor?.p;
   if (!user) return sendJson(ctx.res, 401, { error: "unauthorized" });
@@ -222,7 +228,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     (!privateConversation ||
       ephemeral ||
       !freshWebThread(threadRef, user) ||
-      !(await fireAndForgetAllowed(ctx, user)) ||
+      ctx.actor?.imp ||
       (await ctx.deps.sessions.getByThread(threadRef).then((s) => s?.ephemeral || s?.sideChat)))
   )
     return sendJson(ctx.res, 403, { error: "forbidden", message: "fire and forget is not available for this chat" });

@@ -13,7 +13,7 @@ import { oneShot } from "../src/agent/agent-run.ts";
 import { buildModelRuntime } from "../src/model/model-runtime.ts";
 import { configurePublicFetch } from "../src/util/network.ts";
 import { resolveModel, modelSupported, modelServiceable } from "../src/model/pi-models.ts";
-import { setCustomProviders } from "../src/model/custom-providers.ts";
+import { KEYLESS_ENDPOINT, setCustomProviders } from "../src/model/custom-providers.ts";
 import { createCustomProviderStore } from "../src/model/model-credential-store.ts";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { verificationUpstream } from "./support/model-verification-upstream.ts";
@@ -514,4 +514,60 @@ test("QA: a stored custom provider key that no HTTP header can carry stays out o
     .result();
   assert.equal(reply.stopReason, "error");
   assert.doesNotMatch(String(reply.errorMessage), /sk-legacy/);
+});
+
+test("QA: an Ollama provider saved without models or a key discovers its tool-capable models and serves a turn", async () => {
+  const seen: Array<{ path: string; auth?: string; body: string }> = [];
+  const upstream = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      seen.push({ path: req.url ?? "", auth: req.headers.authorization, body });
+      const json = (value: object) =>
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(value));
+      const name = body ? (JSON.parse(body) as { model?: string }).model : undefined;
+      if (req.url === "/api/tags")
+        return json({
+          models: [
+            { name: "embedder", capabilities: ["embedding"] },
+            { name: "qwen3:8b", capabilities: ["completion", "tools", "thinking"], details: { context_length: 40960 } },
+          ],
+        });
+      if (req.url === "/api/generate") return json({ done: true, done_reason: "load" });
+      if (req.url === "/api/ps") return json({ models: [{ name: "qwen3:8b", context_length: 4096 }] });
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      const chunk = (delta: object, finish: string | null) =>
+        `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", model: name, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+      res.end(chunk({ role: "assistant", content: "LOCAL REPLY" }, null) + chunk({}, "stop") + "data: [DONE]\n\n");
+    });
+  });
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", r));
+  const upstreamUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "qa-ollama-")) }));
+  allowUpstream(upstreamUrl);
+  const server = createInsecureTestServer(built.app, testCore(built));
+  server.listen(0);
+  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
+  try {
+    const r = await fetch(`${base}/v1/admin/custom-providers/local`, {
+      method: "PUT",
+      headers: ADMIN,
+      body: JSON.stringify({ name: "Laptop", protocol: "ollama", baseUrl: upstreamUrl, models: [] }),
+    });
+    assert.equal(r.status, 200);
+    const { status } = (await r.json()) as { status: { models: unknown[]; hasKey: boolean } };
+    assert.deepEqual(status.models, [{ id: "qwen3:8b", reasoning: true, contextWindow: 4096 }]);
+    assert.equal(status.hasKey, false);
+    const model = resolveModel("custom/local/qwen3:8b") as unknown as Model<Api>;
+    assert.equal(model.baseUrl, `${upstreamUrl}/v1`);
+    const reply = await oneShot("ollama", model, { local: KEYLESS_ENDPOINT }, "you are terse", "say anything");
+    assert.equal(reply, "LOCAL REPLY");
+    const call = seen.find((s) => s.path === "/v1/chat/completions");
+    assert.equal((JSON.parse(call!.body) as { model: string }).model, "qwen3:8b");
+    assert.equal(call!.auth, `Bearer ${KEYLESS_ENDPOINT}`);
+  } finally {
+    server.close();
+    upstream.close();
+    await built.runtime.stop();
+  }
 });

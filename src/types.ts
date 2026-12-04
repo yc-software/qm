@@ -181,6 +181,7 @@ export interface Session {
   surfaceBinding?: TurnSurfaceOrigin;
   runtime?: TurnRuntime;
   personaId?: string;
+  meetingId?: string;
   lastActivityAt?: number;
   hasEntries?: boolean;
   working?: boolean;
@@ -445,6 +446,7 @@ export interface TurnRequest {
   ephemeral?: boolean;
   fireAndForget?: boolean;
   skipMemory?: boolean;
+  replyOptional?: boolean;
   memoryNotebookOnly?: boolean;
   surfaceTools?: boolean;
   addressed?: boolean;

@@ -139,7 +139,7 @@ test("process sessions capability works end to end and holds the sprite awake wi
 
 test("the keepalive script stops renewing once the process has recorded an exit code", () => {
   const script = processKeepaliveScript("00000000-0000-0000-0000-000000000000");
-  assert.match(script, /while \[ ! -f "\$P\/code" \]/);
+  assert.match(script, /while \[ ! -s "\$P\/code" \]/);
   assert.match(script, /"expire":"5m"/);
   assert.match(script, /setsid/);
 });

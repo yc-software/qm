@@ -9,7 +9,6 @@ import { html, nothing, render, type TemplateResult } from "lit";
 import {
   Box,
   Brain,
-  CalendarDays,
   ChevronDown,
   ChevronsUp,
   Clock,
@@ -60,7 +59,7 @@ import { allConversations, ensureDeliveryStream, mainConversation, onExitCanvas 
 import { reloadIntoServedRelease } from "./stale-release";
 import { notificationPrompt, onNotificationStateChange, startNotifications } from "./notifications";
 import { clearAllDrafts, newChatDraftKey, saveDraft, storedDraft } from "./drafts";
-import { FIRE_AND_FORGET } from "./fire-and-forget";
+import { canFire, FIRE_AND_FORGET } from "./fire-and-forget";
 import { closeQuickFire, openQuickFire, quickFireOpen, quickFireShown, trackQuickFireKey } from "./quick-fire";
 import {
   deepLinkPath,
@@ -96,6 +95,9 @@ import {
   refreshSessions,
   renderChatsPage,
   renderList,
+  renderMeetingsPage,
+  openMeetingSession,
+  setMeetingsPageOpener,
   resetSessionsState,
   sessionTitle,
   sessionsState,
@@ -108,13 +110,13 @@ import {
 } from "./sessions";
 import { openCronById, renderCronsPage, resetActiveCron, routeCronsHistory } from "./crons";
 import { renderLoopsPage, resetActiveLoop } from "./loops";
+import { meetingsNavRow } from "./meeting-note";
 import { openWebhookById, renderWebhooksPage, resetActiveWebhook, routeWebhooksHistory } from "./webhooks";
 import {
   chatWithPersonaId,
   loadPersonas,
   openPersonaById,
   personaGlyph,
-  personasState,
   renderPersonasPage,
   routePersonasHistory,
 } from "./personas";
@@ -136,7 +138,7 @@ import {
 import { openAppById, renderApps } from "./apps-page";
 import { renderMemory, resetMemoryState } from "./memory";
 import { openPinnedApp, pinnedAppTarget, renderPinnedApp } from "./pinned-app";
-import { onPinsChange, pinDropHandlers, pinnedAppsEnabled, pinnedRows, pinsState, refreshPins } from "./app-pins";
+import { onPinsChange, pinDropHandlers, pinnedRows, pinsState, refreshPins } from "./app-pins";
 import {
   inboxOpenCount,
   refreshInbox,
@@ -146,11 +148,10 @@ import {
   routeInboxHistory,
 } from "./inbox";
 import { openSkillById, renderSkills, resetActiveSkill, routeSkillsHistory } from "./skills";
-import { watchAppAnnotations } from "./app-annotations";
 import { watchAppPage } from "./app-page";
 import { applyTheme, renderSettings, loadOpenNewChat, watchSystemTheme } from "./settings";
 import { contextsState, ensureContexts, renderContexts, resetContextsState, resolveProjectScope } from "./contexts";
-import { appState, can, canView, isView, type AuthMode, type Me, type View } from "./shell-state";
+import { appState, can, canView, isView, personasState, type AuthMode, type Me, type View } from "./shell-state";
 import { welcomeThreadRef } from "./welcome-session";
 import { trapDialogFocus } from "./dialog-focus";
 import { activeSessionForDocumentTitle, updateDocumentTitle } from "./document-title";
@@ -332,7 +333,6 @@ function resetSidebarWidth(): void {
 const ICON = {
   newChat: Plus,
   inbox: InboxGlyph,
-  calendar: CalendarDays,
   chats: MessageSquare,
   contexts: Folder,
   files: Files,
@@ -576,6 +576,7 @@ onNotificationStateChange(() => {
 });
 
 export function mountShell(): void {
+  setMeetingsPageOpener(() => switchView("meetings"));
   applySavedSidebarWidth();
   const impersonatedBy = appState.me?.impersonatedBy ?? null;
   let banner: TemplateResult | typeof nothing;
@@ -740,20 +741,25 @@ export function renderSidebarTop(): void {
         @drop=${pinDrop.drop}
       >
         ${can("inbox") ? inboxNavRow() : nothing}
-        ${
-          pinnedAppsEnabled()
-            ? pinnedRows({
-                activeId: appState.currentView === "app" ? pinnedAppTarget() : null,
-                collapsed: !sidebarOpen,
-              })
-            : nothing
-        }
-        ${can("inbox") && !pinnedAppsEnabled() ? navRow("calendar", ICON.calendar, "Calendar") : nothing}
+        ${pinnedRows({
+          activeId: appState.currentView === "app" ? pinnedAppTarget() : null,
+          collapsed: !sidebarOpen,
+        })}
         ${actionRow(Search, "Search", () => {
           hideTooltip();
           openChatSearch();
         })}
         ${sidebarDestinations().map((d) => navRow(d.view, d.glyph, d.label))}
+        ${meetingsNavRow({
+          active: highlighted("meetings"),
+          collapsed: !sidebarOpen,
+          open: (sessionId) => {
+            closeSidebarOnNarrowView();
+            openMeetingSession(sessionId);
+          },
+          showPage: () => switchView("meetings"),
+          redraw: renderSidebarTop,
+        })}
         ${actionRow(ICON.browse, "Browse", () => {
           hideTooltip();
           openBrowse();
@@ -766,7 +772,7 @@ export function renderSidebarTop(): void {
           (event) => {
             closeFormMenus();
             hideTooltip();
-            if (can("fire_and_forget") && (event.metaKey || event.ctrlKey))
+            if (canFire() && (event.metaKey || event.ctrlKey))
               return openQuickFire(event.currentTarget as HTMLElement, renderSidebarTop);
             closeQuickFire();
             startNewChat();
@@ -794,7 +800,7 @@ export function renderSidebarTop(): void {
             <span class="menu-option-copy"><span class="menu-option-label">Hidden chat</span></span>
           </button>
           ${
-            can("fire_and_forget")
+            canFire()
               ? html`<button class="menu-option" type="button" role="menuitem" @click=${startFireAndForgetFromMenu}>
                   <span class="new-chat-menu-icon" aria-hidden="true">${icon(ChevronsUp, 15)}</span>
                   <span class="menu-option-copy"><span class="menu-option-label">${FIRE_AND_FORGET}</span></span>
@@ -985,6 +991,9 @@ function showView(v: View): void {
     case "personas":
       void renderPersonasPage();
       break;
+    case "meetings":
+      void renderMeetingsPage();
+      break;
     case "settings":
       renderSettings();
       break;
@@ -1058,6 +1067,9 @@ function refreshActiveView(v: View): void {
       break;
     case "personas":
       void renderPersonasPage();
+      break;
+    case "meetings":
+      void renderMeetingsPage();
       break;
     case "settings":
       renderSettings();
@@ -1463,12 +1475,7 @@ export async function boot(): Promise<void> {
     const slug = (params.get("slug") ?? "").toLowerCase();
     if (/^[a-z0-9-]{1,63}$/.test(slug)) {
       await openAppEditChat(slug);
-      if (params.get("embed") === "1") {
-        watchAppPage(slug);
-        watchAppAnnotations(slug, (text, files, id, remove) =>
-          mainConversation().composer.addAnnotations(text, files, id, remove),
-        );
-      }
+      if (params.get("embed") === "1") watchAppPage(slug);
       return;
     }
     showMainEmpty("This edit link is missing a valid app name.");

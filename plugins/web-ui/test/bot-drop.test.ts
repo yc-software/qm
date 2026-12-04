@@ -37,9 +37,8 @@ const { vite, close } = await browserEnv({
 });
 after(close);
 
-const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
+const { appState, personasState } = await vite.ssrLoadModule("/src/shell-state.ts");
 const { sessionsState, renderList } = await vite.ssrLoadModule("/src/sessions.ts");
-const { personasState } = await vite.ssrLoadModule("/src/personas.ts");
 const { contextsState } = await vite.ssrLoadModule("/src/contexts.ts");
 appState.me = { user: "tester", personalScope: "personal:tester", org: "acme" };
 appState.listEl = document.querySelector("#app");

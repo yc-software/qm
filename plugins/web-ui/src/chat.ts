@@ -1381,6 +1381,21 @@ export function createChatSurface(
     return () => container.contains(host);
   }
 
+  function mountMeeting(s: CoreSession, draw: (host: HTMLElement, inPane: boolean) => void): void {
+    const container = ctx.claimContainer();
+    if (!container) return;
+    dropAbandonedNewChat(s.threadRef);
+    teardownActiveChat();
+    ctx.composer.resetComposer();
+    chatState.sessionId = s.id;
+    chatState.scopeId = s.scopeId;
+    syncLocation();
+    const host = document.createElement("div");
+    host.className = "meeting-host";
+    container.replaceChildren(host);
+    draw(host, Boolean(ctx.pane));
+  }
+
   function mountLoadError(retry: () => void): void {
     const container = ctx.container();
     if (!container) return;
@@ -1911,18 +1926,14 @@ export function createChatSurface(
     if (!roSession) postCurrentPaneState();
   }
 
-  function listedSession(): CoreSession | undefined {
-    return sessionsState.list.find((s) =>
+  function sessionTopbar(emptyChat = false): TemplateResult | typeof nothing {
+    if (chatState.ephemeral) return ephemeralTopbarTpl(emptyChat, () => newTemporaryChat());
+    const scope = chatState.scopeId;
+    const session = sessionsState.list.find((s) =>
       chatState.sessionId
         ? s.id === chatState.sessionId
         : Boolean(chatState.threadRef) && s.threadRef === chatState.threadRef,
     );
-  }
-
-  function sessionTopbar(emptyChat = false): TemplateResult | typeof nothing {
-    if (chatState.ephemeral) return ephemeralTopbarTpl(emptyChat, () => newTemporaryChat());
-    const scope = chatState.scopeId;
-    const session = listedSession();
     const currentSession = session ?? chatState.forkSession;
     const parentId = currentSession?.parentSessionId;
     const parent = parentId ? sessionsState.list.find((row) => row.id === parentId) : undefined;
@@ -3946,7 +3957,6 @@ export function createChatSurface(
 
   return {
     state: chatState,
-    currentSession: () => listedSession() ?? chatState.forkSession,
     hasLiveRun: () => hasLiveRun(runSlot),
     signalLiveRun: (kind, text, queuedRunId) =>
       signalLiveRun(
@@ -3973,6 +3983,7 @@ export function createChatSurface(
     mountReadOnly,
     attachApprovalsWhenLoaded,
     mountLoadingPane,
+    mountMeeting,
     mountLoadError,
     scrollToBottom,
     revealEntry: (seq: number) => {

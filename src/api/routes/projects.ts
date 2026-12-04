@@ -1,6 +1,6 @@
 import { sendJson } from "../http.ts";
 import { isObj } from "./shared.ts";
-import { withActor, type ApiCtx, type Route } from "./route.ts";
+import { withActor, withInternalAudience, type ApiCtx, type Route } from "./route.ts";
 import { PROJECT_ICON_HINT, validProjectIcon, type ProjectIcon } from "../../projects/project-store.ts";
 
 function capabilityPrincipal(ctx: ApiCtx, requested: string): string | null {
@@ -123,7 +123,7 @@ async function clearProjectSlackChannel(ctx: ApiCtx): Promise<void> {
   return mutationResponse(ctx, await ctx.app.setProjectSlackChannel(ctx.params.id!, principalId, null));
 }
 
-export const projectRoutes: ReadonlyArray<Route<ApiCtx>> = [
+export const projectRoutes: ReadonlyArray<Route<ApiCtx>> = withInternalAudience([
   { method: "GET", path: "/v1/projects", actor: "query.principalId", auth: "either", handle: listProjects },
   ...withActor("body.principalId", [
     {
@@ -173,4 +173,4 @@ export const projectRoutes: ReadonlyArray<Route<ApiCtx>> = [
       handle: removeProjectMember,
     },
   ]),
-];
+]);

@@ -1460,8 +1460,10 @@ a.chat-row-open {
      not by whatever the window happens to be. */
   container: chat / inline-size;
 }
-.custom-chat-shell {
+:is(.custom-chat-shell, .meeting-note) {
   --chat-font-size: 15px;
+}
+.custom-chat-shell {
   flex: 1;
   min-height: 0;
   min-width: 0;
@@ -5672,6 +5674,7 @@ a.connector-widget:focus-visible {
     min-height: 44px;
   }
   :where(html:not(.desktop-embed)) .composer-toolbar .icon-btn,
+  :where(html:not(.desktop-embed)) .composer-toolbar .route-bot,
   :where(html:not(.desktop-embed)) .composer-toolbar .send-btn {
     width: 44px;
     height: 44px;
@@ -8536,7 +8539,7 @@ h3.ambient-field-label {
   font-size: 12px;
 }
 
-.split-canvas:not(.single-pane) .split-pane-chat .custom-chat-shell {
+.split-canvas:not(.single-pane) .split-pane-chat :is(.custom-chat-shell, .meeting-note) {
   --chat-font-size: 12px;
 }
 

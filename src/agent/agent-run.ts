@@ -16,7 +16,7 @@ import {
   type BridgedTool,
   type SteerIntake,
 } from "./turn-support.ts";
-import { withDocumentInputs, type DocumentModel } from "./document-inputs.ts";
+import { createTurnDocumentInputs, type DocumentModel, type SourceMessage } from "./document-inputs.ts";
 import { guardOutputBudget, sanitizeLlmPayload, trimPayloadToByteBudget } from "./provider-payload.ts";
 import { mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -105,6 +105,8 @@ import {
   ACK_EMOJI_PROMPT,
   APPROVAL_SUMMARY_PROMPT,
   buildDetectionPrompt,
+  CRON_EDIT_SUMMARY_MODEL_ID,
+  CRON_EDIT_SUMMARY_PROMPT,
   parseDetectVerdict,
   renderDetectPrompt,
 } from "./utility-prompts.ts";
@@ -438,6 +440,7 @@ export function createAgent(opts?: AgentOptions): Agent {
       }
     }
 
+    const applyDocumentInputs = createTurnDocumentInputs();
     session.agent.onPayload = async (payload, model) => {
       ref.modelCalls = (ref.modelCalls ?? 0) + 1;
       ref.onModelRequest?.();
@@ -448,12 +451,13 @@ export function createAgent(opts?: AgentOptions): Agent {
       applyFastSpeed(payload, ref.fast, (model as { api?: string } | undefined)?.api);
       applyReasoningMode(payload, model as Model<Api>, ref.effortLevel);
       const capturedPayload = ref.llmCapture ? sanitizeLlmPayload(payload, model) : undefined;
-      let finalPayload = await withDocumentInputs(
+      let finalPayload = await applyDocumentInputs(
         payload,
         model as DocumentModel,
         ref.documents ?? [],
         ref.abortSignal,
         ref.documentsStubbed ? documentsDroppedNote(ref.documents ?? []) : undefined,
+        session.messages as readonly SourceMessage[],
       );
       const guarded = guardOutputBudget(finalPayload, model);
       if (guarded.kind === "raised") {
@@ -563,7 +567,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         const toolAbort = new AbortController();
         let steerWake = new AbortController();
         entry.ref.steered = steerWake.signal;
-        const pendingSteers: Array<SteerIntake & { prompt: string }> = [];
+        const pendingSteers: Array<SteerIntake & { prompt: string; documents?: AgentTurnInput["documents"] }> = [];
         const unrecordedPrompts = new Set<string>();
         const retractedMessages = new Set<unknown>();
         const checked = { retry: [] as string[], prod: [] as string[] };
@@ -595,6 +599,9 @@ export function createAgent(opts?: AgentOptions): Agent {
             if (unrecordedPrompts.delete(text)) return;
             const steerAt = pendingSteers.findIndex((steer) => steer.prompt === text);
             const steer = steerAt >= 0 ? pendingSteers.splice(steerAt, 1)[0]! : undefined;
+            if (steer?.documents?.length) {
+              entry.ref.documents = [...(entry.ref.documents ?? []), ...steer.documents];
+            }
             if (steerWake.signal.aborted && !entry.agentSession.agent.hasQueuedMessages()) {
               steerWake = new AbortController();
               entry.ref.steered = steerWake.signal;
@@ -620,6 +627,12 @@ export function createAgent(opts?: AgentOptions): Agent {
         let wallClock!: TurnWallClockOutcome;
         const messagesBefore = entry.agentSession.messages.length;
         entry.ref.goalRecentWork = () => piGoalWork(entry.agentSession.messages.slice(-80));
+        entry.ref.repoGuidesShown = entry.ref.repoCheckpoints = undefined;
+        entry.ref.guideInContext = (id) =>
+          entry.agentSession.messages.some((m) => {
+            const guides = (m as { details?: { guides?: unknown } }).details?.guides;
+            return Array.isArray(guides) && guides.includes(id);
+          });
         const freshAssistantStopReason = (): string | undefined => {
           const fresh = entry.agentSession.messages.slice(messagesBefore);
           const last = [...fresh].reverse().find((m) => (m as { role?: string }).role === "assistant") as
@@ -687,6 +700,7 @@ export function createAgent(opts?: AgentOptions): Agent {
                       ts,
                       attachments: prepared?.attachments,
                       images: prepared?.images,
+                      documents: prepared?.documents,
                       author: prepared?.author,
                       speakerId: prepared?.speakerId,
                       authorName: prepared?.authorName,
@@ -695,8 +709,6 @@ export function createAgent(opts?: AgentOptions): Agent {
                     };
                     pendingSteers.push(steer);
                     if (ts) steeredSeen.add(ts);
-                    if (prepared?.documents?.length)
-                      entry.ref.documents = [...(entry.ref.documents ?? []), ...prepared.documents];
                     entry.ref.silentRequested = false;
                     try {
                       await entry.agentSession.steer(
@@ -1026,7 +1038,7 @@ export function createAgent(opts?: AgentOptions): Agent {
 
         await settleGoal(false);
         const closingText = recoveryDead ? "" : (piLastAssistantTextOrThrow(entry.agentSession) ?? "");
-        const reply = entry.ref.silentRequested ? "" : (turn.closingReply?.(closingText) ?? closingText);
+        const reply = entry.ref.silentRequested ? "" : closingText;
         const closing = steps.closing(reply);
         await turn.emit({ kind: "AgentMessage", text: reply, step: closing?.step ?? null, body: { ...closing?.body } });
         const pendingApprovals = entry.ref.pendingApprovals ?? [];
@@ -1219,6 +1231,22 @@ export function createAgent(opts?: AgentOptions): Agent {
       )?.trim();
       if (!out || out === "NONE") return undefined;
       return out.replace(/^["']|["']$/g, "").slice(0, 300);
+    },
+
+    async summarizeCronEdit(change: string, signal?: AbortSignal): Promise<string | undefined> {
+      const route = (await utilityRoute(CRON_EDIT_SUMMARY_MODEL_ID)) ?? (await utilityRoute());
+      if (!route) return undefined;
+      const out = (
+        await oneShot("pi-cron-edit-summary", route.model, route.keys, CRON_EDIT_SUMMARY_PROMPT, change, {
+          modelGateway: route.gateway,
+          purpose: "cron_edit_summary",
+          ...(signal ? { signal } : {}),
+        })
+      )
+        ?.trim()
+        .split("\n")[0]
+        ?.trim();
+      return !out || out === "NONE" ? undefined : out;
     },
   };
   return agent;

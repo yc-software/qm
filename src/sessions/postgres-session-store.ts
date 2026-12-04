@@ -16,6 +16,7 @@ import type {
 import { claimRows } from "../tenants/claim.ts";
 import { ancestry } from "./session-schema.ts";
 import { createSessionSpend } from "./session-spend.ts";
+import { createSessionMeetings } from "./session-meetings.ts";
 import { createLlmCaptures } from "./llm-captures.ts";
 import { createSessionSearch } from "./session-search.ts";
 import { createSessionItems, lockSession } from "./session-items.ts";
@@ -485,5 +486,6 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
     ...createSessionParticipants(q),
     ...createSessionAdminReads(q),
     ...createSessionSpend({ db, now }),
+    ...createSessionMeetings(db),
   };
 }

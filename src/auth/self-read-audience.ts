@@ -8,7 +8,7 @@ export interface SelfReadAudience {
   internalRoom: boolean;
 }
 
-export function internalDeliveryAudience(capability: CapabilityClaims): boolean {
+function internalDeliveryAudience(capability: CapabilityClaims): boolean {
   return (
     capability.internalAudience === true &&
     capability.audienceScopeId === capability.scopeId &&
