@@ -491,6 +491,10 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   loops: LoopServiceDeps;
   webhookReceiver: WebhookReceiver;
   genericChatEvents?: ReturnType<typeof createGenericChatInbound>["handle"];
+  genericChatReply?: {
+    client: ReturnType<typeof createGenericChatClient>;
+    accountTenant: (account: string) => Promise<string | undefined>;
+  };
   baseModelDefault: string;
   connectionWake: ConnectionWake;
   loopIngress: LoopIngressService;
@@ -3225,6 +3229,9 @@ export function buildApp(
     webhookReceiver,
     connectionWake,
     ...(genericChatInbound ? { genericChatEvents: genericChatInbound.handle } : {}),
+    ...(genericChatClient && genericChatAccountTenant
+      ? { genericChatReply: { client: genericChatClient, accountTenant: genericChatAccountTenant } }
+      : {}),
     loopIngress,
     credentialUsage,
     egressAudit,

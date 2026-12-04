@@ -1,4 +1,5 @@
-qm-slack-reply {
+qm-slack-reply,
+qm-generic-chat-reply {
   display: block;
   flex: none;
 }

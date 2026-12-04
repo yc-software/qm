@@ -55,6 +55,7 @@ import { deploymentLayerRoutes } from "./deployment-layer.ts";
 import { egressAuditRoutes } from "./egress-audit.ts";
 import { slackEventRawRoutes } from "./slack-events.ts";
 import { genericChatEventRawRoutes } from "./generic-chat-events.ts";
+import { genericChatReplyRoutes } from "./generic-chat-reply.ts";
 import { authBrokerRoutes } from "./auth-broker.ts";
 import { inboxRoutes } from "./inbox.ts";
 import { loopItemRoutes } from "./loop-items.ts";
@@ -134,6 +135,7 @@ export const apiRoutes: ReadonlyArray<Route<ApiCtx>> = [
   ...deploymentLiveSmokeRoutes,
   ...turnRoutes,
   ...webTurnRoutes,
+  ...genericChatReplyRoutes,
   ...webEventRoutes,
   ...webMeRoutes,
   ...pushDeviceRoutes,
