@@ -197,6 +197,18 @@ describe("composeCronEditNotice: a heads-up with enough context to skip clicking
     );
   });
 
+  it("follows the heads-up with the model's sentence about what the edit changed", () => {
+    assert.equal(
+      composeCronEditNotice({
+        editorName: "Casey",
+        ref: link,
+        changes: ["task", "schedule"],
+        detail: { schedule: { everyMs: 3_600_000 }, change: "It now covers refunds too." },
+      }),
+      `Heads up: Casey changed your ${link} cron to run every hour. It now covers refunds too.`,
+    );
+  });
+
   it("renders lifecycle changes as their own verb", () => {
     assert.equal(
       composeCronEditNotice({ editorName: "Casey", ref: link, place: "#internal", changes: ["enabled=false"] }),
@@ -265,6 +277,29 @@ describe("notifyOwnerOfCronEdit: the one chokepoint both edit paths share", () =
     assert.match(enqueued[0]!.idempotencyKey, /^cron-edit-notice:cron_x:/);
     assert.match(enqueued[0]!.text, /^Heads up: Casey /, "names the editor, not 'someone'");
     assert.match(enqueued[0]!.text, /<https:\/\/x\/admin\/\?cron=cron_x\|Digest>/, "links the cron in admin");
+  });
+
+  it("describes a task edit from the before and after definitions, and falls back when the summary fails", async () => {
+    const { sink, enqueued } = fakeSink({ "U-mate": { displayName: "Casey" } });
+    const seen: string[] = [];
+    const edit = { cron: cron({ action: "count refunds" }), editorId: "U-mate", changeSummary: ["task"] };
+    const before = cron({ action: "count signups" });
+    sink.summarizeCronEdit = async (change) => (
+      seen.push(change),
+      "It now counts refunds <!channel> instead of signups."
+    );
+    await notifyOwnerOfCronEdit(sink, { ...edit, detail: { before } });
+    sink.summarizeCronEdit = async () => Promise.reject(new Error("gateway down"));
+    await notifyOwnerOfCronEdit(sink, { ...edit, detail: { before } });
+    assert.deepEqual(
+      [JSON.parse(seen[0]!).before.task, JSON.parse(seen[0]!).after.task],
+      ["count signups", "count refunds"],
+    );
+    assert.ok(
+      enqueued[0]!.text.endsWith("Digest> cron. It now counts refunds &lt;!channel&gt; instead of signups."),
+      enqueued[0]!.text,
+    );
+    assert.ok(enqueued[1]!.text.endsWith("Digest> cron to do something different."), enqueued[1]!.text);
   });
 
   it("does NOT notify on a cross-surface self-edit (email owner ↔ Slack-id editor, same person)", async () => {

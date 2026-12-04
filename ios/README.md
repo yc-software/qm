@@ -26,7 +26,7 @@ Choose the QM scheme and an iPhone simulator or a provisioned device, then Run. 
 
 Sign-in uses the portal’s existing desktop authentication endpoints, also used by Electron. No mobile-login deployment flag is required on a portal that already supports `/auth/desktop` and `/auth/desktop/redeem`.
 
-The app opens `/auth/desktop` in `ASWebAuthenticationSession` with a random state and S256 PKCE challenge. After ordinary portal login and confirmation, `qm-desktop://auth/callback` receives a signed code valid for up to two minutes. The app validates the callback and posts the code, verifier, and state as form data to `/auth/desktop/redeem`. It stores the returned session cookie only after checking the response and confirming that sign-in is still active. No bearer credential is placed in the callback URL. No core signing secret or model credential is shipped in the app. The portal confirmation currently calls the client “QM Desktop.”
+The app opens `/auth/desktop` in `ASWebAuthenticationSession` with a random state and S256 PKCE challenge. After ordinary portal login, `qm-desktop://auth/callback` receives a signed code valid for up to two minutes. The app validates the callback and posts the code, verifier, and state as form data to `/auth/desktop/redeem`. It stores the returned session cookie only after checking the response and confirming that sign-in is still active. No bearer credential is placed in the callback URL. No core signing secret or model credential is shipped in the app. When the identity provider authenticated the person during that login, the portal hands the code back straight away; when an existing browser or identity-provider session was reused instead, the portal first asks them to confirm with **Open QM**.
 
 Provider-connection callbacks still use the separate `qm` scheme and require the accompanying mobile connection support on the server. This is independent of signing into QM.
 
@@ -67,6 +67,10 @@ Inbox supports priorities, grouped items, a shared email filter, source manageme
 
 Native Markdown images use authenticated workspace file requests with an 8 MiB transfer limit and bounded thumbnails. External block images appear as links, and external inline images use placeholders; they do not load automatically. Oversized or unsupported images can still be opened through the existing file preview or an external browser.
 
+## Reply notifications
+
+When a reply lands in a web conversation the person isn't viewing, the server sends an APNs alert to each iPhone they signed in on; tapping it opens that conversation. It follows the same per-person `web_notifications` feature flag as desktop notifications. Set `APNS_KEY_ID`, `APNS_TEAM_ID` and `APNS_PRIVATE_KEY` (the contents of an App Store Connect APNs auth key, `.p8`) on core to send them; without them the server sends no pushes and the app never asks for notification permission. The app registers with the APNs environment its `aps-environment` entitlement names: `development` (sandbox) for Debug builds and `production` for Release. Signing out removes the device, and devices Apple reports as unregistered are dropped.
+
 ## Live voice
 
 Browse → Talk to QM opens native SwiftUI controls backed by the WebRTC iOS SDK. Web conversations also offer Talk to QM in their menu, keeping spoken tasks in that conversation. Voice and dictation are available to everyone signed in when the server has `OPENAI_API_KEY`. Never put a provider key in the iOS build settings.
@@ -95,8 +99,8 @@ This archive opens workspace selection and is not installable or distributable u
 
 ## Dictation
 
-The composer microphone records locally with AVAudioEngine and shows a live transcript using Apple's Speech framework. Recognition requires on-device support for the current language and never uploads dictation audio to the workspace. Finishing dictation transcribes the saved recording and appends the result to the editable draft; it never sends a chat message automatically. Interrupted recordings wait for an explicit Transcribe action. Failed recognition can be retried; cancellation, leaving the conversation, or backgrounding deletes the temporary audio.
+The composer microphone records with AVAudioEngine into a temporary AAC file and draws the recording's loudness as a scrolling waveform. Finishing dictation uploads the recording to the workspace's `/api/dictation` route, which transcribes it with OpenAI and returns the text. Tapping the waveform appends the text to the editable draft; the send button sends it. Interrupted recordings wait for one of those actions. A failed upload keeps the recording for retry; cancellation, leaving the conversation, or backgrounding deletes the temporary audio.
 
-QM requests microphone and Speech Recognition permission when dictation starts. If the current language lacks on-device recognition, use the device keyboard microphone. The web UI's `/api/dictation` endpoint and `WEB_UI_STT_*` settings are separate and do not control iOS dictation.
+QM requests microphone permission when dictation starts. The route answers when the server has `OPENAI_API_KEY`; on a workspace without it, the microphone reports that dictation is not enabled.
 
-For physical-device microphone QA, stop Device Hub screen sharing using More Actions → Stop Screen Sharing before recording. Selecting a simulator in the sidebar does not end the phone's sharing session. Apple documents that screen sharing can make lower-priority apps record silence; a running timer or audio engine does not prove speech was captured. Verify spoken words appear on the phone with screen sharing stopped. See [Device Hub camera and microphone conflicts](https://developer.apple.com/documentation/xcode/interacting-with-your-app-in-device-hub).
+For physical-device microphone QA, stop Device Hub screen sharing using More Actions → Stop Screen Sharing before recording. Selecting a simulator in the sidebar does not end the phone's sharing session. Apple documents that screen sharing can make lower-priority apps record silence; a running timer or audio engine does not prove speech was captured. Verify the waveform follows speech and the transcript matches it with screen sharing stopped. See [Device Hub camera and microphone conflicts](https://developer.apple.com/documentation/xcode/interacting-with-your-app-in-device-hub).

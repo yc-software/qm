@@ -197,7 +197,7 @@ body.resizing-sidebar .sidebar {
 .layout.sidebar-closed #sidebar-footer .user-menu {
   display: none;
 }
-.layout.sidebar-closed #sidebar-top .navrow span,
+.layout.sidebar-closed #sidebar-top .navrow span:not(.project-icon),
 .layout.sidebar-closed #sidebar-top .section-label {
   display: none;
 }
@@ -506,6 +506,11 @@ a.chat-row-open {
 .recent-project {
   min-width: 0;
   margin: 3px 0 5px 4px;
+}
+.recent-project.session-drop-over {
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--foreground) 6%, transparent);
+  transition: background-color 0.12s ease;
 }
 .recent-project-head {
   display: flex;
@@ -5667,6 +5672,7 @@ a.connector-widget:focus-visible {
     min-height: 44px;
   }
   :where(html:not(.desktop-embed)) .composer-toolbar .icon-btn,
+  :where(html:not(.desktop-embed)) .composer-toolbar .route-bot,
   :where(html:not(.desktop-embed)) .composer-toolbar .send-btn {
     width: 44px;
     height: 44px;
@@ -8059,7 +8065,6 @@ h3.ambient-field-label {
   line-height: 1.5;
 }
 .ambient-orders:focus-visible,
-.ambient-bot-hours input:focus-visible,
 .ambient-bot-add input:focus-visible {
   border-color: var(--foreground);
   outline: 2px solid color-mix(in srgb, var(--foreground) 65%, transparent);
@@ -8088,7 +8093,6 @@ h3.ambient-field-label {
   white-space: nowrap;
   font-size: var(--font-13);
 }
-.ambient-bot-hours input,
 .ambient-bot-add input {
   box-sizing: border-box;
   border: 1px solid var(--border);
@@ -8099,19 +8103,9 @@ h3.ambient-field-label {
   font: inherit;
   font-size: var(--font-12-5);
 }
-.ambient-bot-mode {
-  max-width: 150px;
-}
-.ambient-bot-hours {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+.ambient-bot-id {
   color: var(--muted-foreground);
-  font-size: 12px;
-}
-.ambient-bot-hours input {
-  width: 54px;
-  padding: 5px 6px;
+  font-size: var(--font-12);
 }
 .ambient-bot-add {
   display: flex;
@@ -8143,19 +8137,6 @@ h3.ambient-field-label {
 }
 .ambient-policy-status.error {
   color: var(--destructive);
-}
-@media (max-width: 430px) {
-  .ambient-bot-row {
-    align-items: flex-start;
-    flex-wrap: wrap;
-  }
-  .ambient-bot-name {
-    flex-basis: calc(100% - 38px);
-  }
-  .ambient-bot-mode {
-    flex: 1;
-    max-width: none;
-  }
 }
 
 .split-canvas {
@@ -8884,6 +8865,9 @@ h3.ambient-field-label {
   background: var(--foreground);
   color: var(--background);
   font-size: var(--font-12-5);
+}
+.split-toast-layer.floating .split-toast {
+  position: fixed;
 }
 
 [data-density="compact"] .chat-scroll {
@@ -13350,6 +13334,13 @@ body.app-edit-embed .main {
 .file-viewer-content.file-viewer-editor {
   padding: 0;
 }
+.file-viewer-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #fff;
+}
 .file-viewer-notice {
   margin: 8px 20px;
 }
@@ -14396,8 +14387,7 @@ button:disabled .qm-switch {
   font-size: 0.93em;
 }
 .ac-scopes button,
-.ac-dismiss,
-.ac-link {
+.ac-dismiss {
   padding: 4px 6px;
   border: 0;
   border-radius: 6px;
@@ -14411,8 +14401,7 @@ button:disabled .qm-switch {
   text-underline-offset: 3px;
 }
 .ac-scopes button:hover:not(:disabled),
-.ac-dismiss:hover:not(:disabled),
-.ac-link:hover:not(:disabled) {
+.ac-dismiss:hover:not(:disabled) {
   color: var(--foreground);
 }
 .ac-actions {
@@ -14456,7 +14445,7 @@ button:disabled .qm-switch {
 }
 .ac-item {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 26px;
+  grid-template-columns: minmax(0, 1fr) 26px 26px;
   column-gap: 6px;
   align-items: start;
   border-top: 1px solid var(--ac-rule);

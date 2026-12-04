@@ -66,6 +66,8 @@ export const ITEM_COLUMNS = [
 ] as const;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const normalizeTurnId = (value: string | null | undefined): string | null =>
+  value && UUID.test(value) ? value.toLowerCase() : null;
 const str = (value: unknown): string | null => (typeof value === "string" && value !== "" ? value : null);
 const AUTHORED_KINDS: ReadonlySet<ItemKind> = new Set([
   "UserMessage",
@@ -80,7 +82,7 @@ export function storedItem<K extends ItemKind>(
 ): Item<K> {
   const turnId = at.turnId ?? item.turnId;
   const columns: ItemColumns = {
-    turnId: turnId && UUID.test(turnId) ? turnId.toLowerCase() : null,
+    turnId: normalizeTurnId(turnId),
     author: AUTHORED_KINDS.has(item.kind) ? str(item.author) : null,
     callId: str(item.callId),
     elicitId: str(item.elicitId),
@@ -118,7 +120,6 @@ export const typedBy = (item: Pick<Item, "kind" | "body">): string | undefined =
   isUserItem(item) && typeof item.body.speakerId === "string" ? item.body.speakerId : undefined;
 export const isShownReply = (item: Pick<Item, "kind" | "variant" | "text" | "body">): boolean =>
   isAgentReply(item) && !!item.text?.trim() && typeof item.body.via !== "string";
-export const isToolPost = (item: Pick<Item, "body">): boolean => typeof item.body.callId === "string";
 export const isOverheard = (item: Pick<Item, "kind" | "body">): boolean =>
   item.kind === "UserMessage" && item.body.overheard === true;
 export const isHidden = (item: Pick<Item, "hidden" | "body">): boolean =>
@@ -137,8 +138,9 @@ export function proseText(item: Pick<Item, "kind" | "text" | "body">): string | 
   if (PROSE_KINDS.has(item.kind)) return item.text ?? "";
   return typeof item.body.text === "string" ? item.body.text : null;
 }
+export const ROOM_SOURCES_FIELD = "roomSources";
 export function visibleBody(item: Pick<Item, "body">): Record<string, unknown> {
-  const { wire: _wire, ...rest } = item.body;
+  const { wire: _wire, [ROOM_SOURCES_FIELD]: _roomSources, ...rest } = item.body;
   return rest;
 }
 export const compactItem = (item: Partial<Item>): Record<string, unknown> =>

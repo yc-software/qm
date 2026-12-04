@@ -18,7 +18,7 @@ const RECORD_ID = "org";
 
 const BRAIN_PRESETS = {
   "gbrain-v1": {
-    read: { tool: "memory_recall", queryArg: "query", maxCharsArg: "max_chars" },
+    read: { tool: "memory_recall", queryArg: "query", maxCharsArg: "max_chars", pagesTool: "query" },
     write: { tool: "memory_write", factsArg: "facts", idempotencyArg: "idempotency_key" },
     forget: { tool: "forget_fact", idempotencyArg: "request_id" },
   },
@@ -94,6 +94,7 @@ function isPersonalScope(scope: string): boolean {
 
 function brainConfig(brain: RegistryBrain, bindings: readonly RegistryBinding[], clientSecret: string) {
   const preset = presetOf(brain)!;
+  const { pagesTool, ...read } = preset.read;
   const credentials = { clientIdEnv: "QM_BRAIN_CLIENT_ID", clientSecretEnv: "QM_BRAIN_CLIENT_SECRET" };
   const config = parseMemoryProviderConfig(
     JSON.stringify({
@@ -104,7 +105,7 @@ function brainConfig(brain: RegistryBrain, bindings: readonly RegistryBinding[],
           url: brain.url,
           timeoutMs: brain.timeoutMs,
           attestActor: true,
-          read: { ...preset.read, ...credentials },
+          read: { ...read, ...credentials },
           write: { ...preset.write, ...credentials },
         },
       ],
@@ -122,7 +123,9 @@ function brainConfig(brain: RegistryBrain, bindings: readonly RegistryBinding[],
   return {
     ...config,
     providers: config.providers.map((provider) =>
-      provider.type === "mcp" ? { ...provider, forget: { ...preset.forget, auth: provider.read.auth } } : provider,
+      provider.type === "mcp"
+        ? { ...provider, read: { ...provider.read, pagesTool }, forget: { ...preset.forget, auth: provider.read.auth } }
+        : provider,
     ),
   };
 }

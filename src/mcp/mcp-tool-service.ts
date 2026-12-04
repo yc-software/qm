@@ -1,17 +1,18 @@
 import type { ConnectorTokenStore } from "../credentials/keychain.ts";
 import { recordAuditInBinding, type AuditLog } from "../audit/audit-log.ts";
 import { errMessage, reportFailureAs } from "../util/errors.ts";
+import { snippet } from "../util/text.ts";
 import { setPublicOAuthClientSource, setPublicOAuthClients, type PublicOAuthClient } from "../connectors/oauth.ts";
 import { LRUCache } from "lru-cache";
 import { onTenantLoad, perTenant } from "../tenants/cache.ts";
 import {
-  CATALOG_MAX_TOOLS,
   createMcpClient,
   mcpResultText,
   toolListings,
   type McpRemoteTool,
   type ToolListings,
   type McpAuth,
+  type McpCallResult,
   type McpClient,
   type McpListing,
 } from "./mcp-client.ts";
@@ -29,6 +30,7 @@ import type { ScopeId } from "../types.ts";
 
 const REFRESH_INTERVAL_MS = 5 * 60_000;
 const CATALOG_SEARCH_LIMIT = 50;
+const CATALOG_SUMMARY_CHARS = 512;
 const CATALOG_OPERATIONS = ["search", "describe", "invoke"];
 const DROPPED_OPTIONAL_PARAMS = ["intent", "locale"];
 
@@ -118,6 +120,7 @@ export interface McpToolService {
     approval?: string,
     audienceScopeId?: ScopeId,
     turn?: AttestingTurn,
+    onToolsChanged?: () => void,
   ): Promise<string>;
   needsApproval(
     name: string,
@@ -218,6 +221,13 @@ function headersFor(server: McpServer, principalId: string | undefined, approval
   return { ...attestedActorHeaders(actor), ...(approval ? { "x-qm-approval": approval } : {}) };
 }
 
+export const TRUNCATED_MARK = "[truncated]";
+
+export function toolSummary(description: string, maxChars: number): string {
+  const whole = snippet(description, Number.POSITIVE_INFINITY);
+  return whole.length <= maxChars ? whole : `${snippet(whole, maxChars)} ${TRUNCATED_MARK}`;
+}
+
 function catalogSearch(server: McpServer, tools: RemoteTool[], query: string): string {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   const hits = tools.filter((t) => {
@@ -226,11 +236,13 @@ function catalogSearch(server: McpServer, tools: RemoteTool[], query: string): s
   });
   if (!hits.length) return `No ${server.name} tools match "${query}".`;
   const lines = hits.slice(0, CATALOG_SEARCH_LIMIT).map((t) => {
-    const summary = (t.description.split("\n")[0] ?? "").slice(0, 200);
+    const summary = toolSummary(t.description, CATALOG_SUMMARY_CHARS);
     return `- ${t.name}${mcpToolNeedsApproval(server, t.annotations) ? " (needs approval)" : ""}: ${summary}`;
   });
   if (hits.length > CATALOG_SEARCH_LIMIT)
     lines.push(`…and ${hits.length - CATALOG_SEARCH_LIMIT} more; narrow the query.`);
+  if (lines.some((line) => line.endsWith(TRUNCATED_MARK)))
+    lines.push(`Descriptions marked ${TRUNCATED_MARK} are cut; describe a tool to read its full description.`);
   return lines.join("\n");
 }
 
@@ -340,17 +352,19 @@ export function createMcpToolService(opts: {
     return createMcpClient({ url: server.url, auth: { mode: "bearer", token }, fetch: opts.fetch });
   }
 
+  function catalogKey(server: McpServer, principalId?: string): string {
+    const perPerson = server.attestActor || server.credentialScope === "per-user";
+    return `${server.id}\0${server.updatedAt}\0${perPerson ? (principalId ?? "") : ""}`;
+  }
+
   async function catalogTools(server: McpServer, principalId?: string): Promise<RemoteTool[]> {
     const { catalogs } = tenantState();
     const client = await callerClient(server, principalId);
-    const perPerson = server.attestActor || server.credentialScope === "per-user";
-    const key = `${server.id}\0${server.updatedAt}\0${perPerson ? (principalId ?? "") : ""}`;
-    const listing = await catalogs.fetch(key, {
+    const listing = await catalogs.fetch(catalogKey(server, principalId), {
       allowStale: false,
       context: {
         label: `mcp ${server.id}: tools/list`,
-        list: async () =>
-          (await client.listTools({ headers: headersFor(server, principalId), maxTools: CATALOG_MAX_TOOLS })).tools,
+        list: async () => (await client.listTools({ headers: headersFor(server, principalId) })).tools,
       },
     });
     return listing ?? [];
@@ -394,7 +408,37 @@ export function createMcpToolService(opts: {
       headersFor(server, principalId, approval),
     );
     record("call", `${server.id}/${entry.name}`, approval ? "ok approved" : "ok", principalId);
+    return answered(server, client, result, principalId);
+  }
+
+  async function answered(
+    server: McpServer,
+    client: McpClient,
+    result: McpCallResult,
+    principalId: string | undefined,
+    onToolsChanged?: () => void,
+  ): Promise<string> {
+    if (result.toolsChanged) {
+      await relist(server, client, principalId).catch(reportFailureAs(`mcp ${server.id}: relist tools`, undefined));
+      onToolsChanged?.();
+    }
     return mcpResultText(result);
+  }
+
+  async function relist(server: McpServer, client: McpClient, principalId: string | undefined): Promise<void> {
+    const state = tenantState();
+    if (server.catalog) return void state.catalogs.delete(catalogKey(server, principalId));
+    if (server.auth === "oauth-user") return void (await storeCallerTools(server, client));
+    sharedListings.delete(server.url);
+    const tools = await serverTools(server, state.snapshot);
+    if (state.servers.get(server.id)?.updatedAt !== server.updatedAt) return;
+    state.snapshot = uniqueTools([...state.snapshot.filter((t) => t.serverId !== server.id), ...tools]);
+  }
+
+  async function storeCallerTools(server: McpServer, client: McpClient): Promise<RemoteTool[]> {
+    const { tools, about } = await client.listTools();
+    await opts.servers.merge(server.id, about === undefined ? { tools } : { tools, about });
+    return tools;
   }
 
   function refresh(): Promise<void> {
@@ -558,7 +602,7 @@ export function createMcpToolService(opts: {
         throw e;
       }
     },
-    async call(name, args, principalId, approval, audienceScopeId, turn) {
+    async call(name, args, principalId, approval, audienceScopeId, turn, onToolsChanged) {
       const def = (await loaded()).snapshot.find((t) => t.name === name);
       if (!def) throw new Error(`unknown MCP tool: ${name}`);
       const server = await opts.servers.get(def.serverId);
@@ -568,16 +612,14 @@ export function createMcpToolService(opts: {
         if (def.catalog) return await callCatalog(server, args, principalId, approval);
         const client = await callerClient(server, principalId);
         if (def.signIn) {
-          const { tools, about } = await client.listTools();
-          const current = await opts.servers.get(server.id);
-          if (current) await opts.servers.put({ ...current, tools, about: about ?? current.about });
+          const tools = await storeCallerTools(server, client);
           await refresh();
           record("call", `${def.serverId}/sign_in`, `ok tools=${tools.length}`, principalId);
           return `Signed in to ${server.name}. Tools now available on server "${server.id}": ${tools.map((t) => t.name).join(", ")}`;
         }
         const result = await client.callTool(def.remoteName, args, headersFor(server, principalId, approval));
         record("call", `${def.serverId}/${def.remoteName}`, approval ? "ok approved" : "ok", principalId);
-        return mcpResultText(result);
+        return await answered(server, client, result, principalId, onToolsChanged);
       } catch (e) {
         if (e instanceof SignInRequired) {
           record("call", callResource(def, args), "sign-in required", principalId);
@@ -591,7 +633,6 @@ export function createMcpToolService(opts: {
     async probe(server, principalId) {
       return createMcpClient({ url: server.url, auth: await serverAuth(server), fetch: opts.fetch }).listTools({
         headers: headersFor(server, principalId),
-        ...(server.catalog ? { maxTools: CATALOG_MAX_TOOLS } : {}),
       });
     },
     async appConnections(principalId, servers) {

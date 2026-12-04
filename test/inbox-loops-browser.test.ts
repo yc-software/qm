@@ -14,10 +14,12 @@ const SECRET = "inbox-loops-browser-signing-secret-0123456789";
 const config = testConfig({ signingSecret: SECRET, capabilitySecret: SECRET, publicWebUrl: "https://qm.test" });
 const built = stopAtEnd(buildApp(config));
 const itemImages = new Map<string, () => Response>();
+const imageAuth = new Map<string, string | null>();
 const server = createServer(built.app, {
   ...built,
   ...browserSessionDeps,
-  itemImageFetch: async (input) => {
+  itemImageFetch: async (input, init) => {
+    imageAuth.set(String(input), new Headers(init?.headers).get("authorization"));
     const fake = itemImages.get(String(input));
     if (!fake) throw new TypeError(`unexpected item image fetch ${String(input)}`);
     return fake();
@@ -137,14 +139,14 @@ test("loop grants and decisions refuse an impersonating admin and a token with n
   assert.deepEqual(await built.loops.grants.byLoop(loopId), []);
 });
 
-test("an inbox item image is served only as a sandboxed, non-sniffable image", async () => {
+test("an inbox item image is served only as a sandboxed image, sending the Slack token only for a Slack file", async () => {
   const png = Buffer.from("89504e470d0a1a0a", "hex");
-  itemImages.set("https://images.example/a.png", () => new Response(png, { headers: { "content-type": "image/png" } }));
-  itemImages.set(
-    "https://internal.example/admin",
-    () => new Response("<h1>admin</h1>", { status: 403, headers: { "content-type": "text/html" } }),
-  );
+  const file = "https://files.slack.com/files-pri/T1-F1/a.png";
+  const api = "https://slack.com/api/chat.postMessage?text=hi";
+  itemImages.set(file, () => new Response(png, { headers: { "content-type": "image/png" } }));
+  itemImages.set(api, () => new Response("<h1>admin</h1>", { status: 403, headers: { "content-type": "text/html" } }));
   await flag("ivy", true);
+  await built.keychain!.setConnectorToken("slack.com", "ivy", { accessToken: "xoxp-ivy" }, "personal");
   const loopId = await firstInboxLoop("ivy");
   await built.loops.items.ingest([
     {
@@ -153,7 +155,7 @@ test("an inbox item image is served only as a sandboxed, non-sniffable image", a
       sourcePayload: {
         title: "Photo",
         snippet: "see attached",
-        images: ["https://images.example/a.png", "https://internal.example/admin"],
+        images: [file, api],
       },
       proposal: { data: {}, by: "agent" },
     },
@@ -167,5 +169,6 @@ test("an inbox item image is served only as a sandboxed, non-sniffable image", a
   assert.deepEqual(Buffer.from(await image.arrayBuffer()), png);
   const refused = await browser("ivy", "GET", `/api/loops/${loopId}/items/${item!.id}/image?ctx=-1&i=1`);
   assert.deepEqual([refused.status, await refused.json()], [502, { error: "upstream" }]);
+  assert.deepEqual(Object.fromEntries(imageAuth), { [file]: "Bearer xoxp-ivy", [api]: null });
   await flag("ivy", false);
 });

@@ -4,6 +4,7 @@ use crate::outcome;
 mod expect;
 mod input;
 mod markers;
+mod menus;
 mod windows;
 use crate::protocol::*;
 use crate::text::{self, Key as TextKey, Stroke};
@@ -1602,7 +1603,7 @@ impl Desk {
     }
 
     pub fn handle(&mut self, cmd: Command, pace: &mut dyn FnMut(u32, Point) -> Result<(), Failure>) -> Reply {
-        if matches!(cmd, Command::Observe { .. } | Command::Act { .. }) && self.watcher.is_none() {
+        if matches!(cmd, Command::Observe { .. } | Command::Act { .. } | Command::PressMenu { .. }) && self.watcher.is_none() {
             match crate::intervention::ActivityWatcher::begin(std::sync::Arc::clone(&self.activity)) {
                 Ok(watcher) => self.watcher = Some(watcher),
                 Err(error) => return Reply::Error(error),
@@ -1616,6 +1617,8 @@ impl Desk {
             Command::Permissions { prompt } => Ok(permissions(prompt)),
             Command::Apps => apps(),
             Command::Windows { app } => windows::reply(&app),
+            Command::MenuBar { app } => menus::reply(&app),
+            Command::PressMenu { app, path } => menus::press(&app, &path),
             Command::Observe { app, screenshot, diff, tree, window: selected } => resolve(&app, |a| window(a, selected).map(drop))
                 .and_then(|a| self.observe(&a, screenshot, diff, tree, selected))
                 .map(Reply::Observation),

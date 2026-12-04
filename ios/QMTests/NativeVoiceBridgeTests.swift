@@ -78,7 +78,7 @@ final class NativeVoiceBridgeTests: XCTestCase {
         .submit(
           text: request(
             "To the team",
-            exchange: "- User: Draft an email\n- You (voice): Who should it go to?"),
+            exchange: "- Me: Draft an email\n- QM voice: Who should it go to?"),
           delegation: "d1")
       ])
     bridge.finish(run: nil, delegation: "d1", status: "ok", reply: "Sent.", reason: nil)
@@ -86,6 +86,23 @@ final class NativeVoiceBridgeTests: XCTestCase {
     XCTAssertEqual(
       bridge.receive(delegated("d2", 9300), now: 10),
       [.submit(text: request("Thanks"), delegation: "d2")])
+  }
+
+  func testTheUnpromptedGreetingStaysOutOfTheExchange() {
+    var bridge = NativeVoiceBridge()
+    _ = bridge.receive(said("Hey! What would you like to work on today?", 0), now: 0)
+    _ = bridge.receive(heard("Draft an email", 2000, 2800), now: 2)
+    _ = bridge.receive(said("Who should it go to?", 3000), now: 3)
+    _ = bridge.receive(heard("To the team", 5000, 5600), now: 5)
+    XCTAssertEqual(
+      bridge.receive(delegated("d1", 5600), now: 6),
+      [
+        .submit(
+          text: request(
+            "To the team",
+            exchange: "- Me: Draft an email\n- QM voice: Who should it go to?"),
+          delegation: "d1")
+      ])
   }
 
   func testWorkingRunIsSteeredWithEveryHandOff() {
@@ -152,10 +169,10 @@ final class NativeVoiceBridgeTests: XCTestCase {
     XCTAssertTrue(bridge.outgoing.isEmpty)
     XCTAssertEqual(
       NativeVoiceBridge.result(status: "failed", reply: "Done", reason: "Denied", requested: true),
-      "QM could not finish: Denied")
+      "I could not finish: Denied")
     XCTAssertEqual(
       NativeVoiceBridge.result(status: "ok", reply: " ", reason: nil, requested: true),
-      "QM finished without a reply to read out. The details are in the QM conversation.")
+      "I finished without a reply to read out. The details are in the conversation on screen.")
   }
 
   func testOutgoingWaitsUntilAudioCanResumeAndEventIDsAreUnique() throws {
@@ -182,7 +199,8 @@ final class NativeVoiceBridgeTests: XCTestCase {
     XCTAssertLessThan(briefing.count, 6300)
     XCTAssertTrue(briefing.contains("Message 199"))
     XCTAssertFalse(briefing.contains("Message 0 "))
-    XCTAssertTrue(briefing.hasSuffix("QM is working on a request in this conversation right now."))
+    XCTAssertTrue(
+      briefing.hasSuffix("You are working on a request in this conversation right now."))
     XCTAssertNil(NativeVoiceBridge.briefing([], working: false))
   }
 
@@ -195,7 +213,7 @@ final class NativeVoiceBridgeTests: XCTestCase {
     XCTAssertEqual(bridge.receive(delegated("d2", 600), now: 1.1), [])
     XCTAssertEqual(
       bridge.takeOutgoing(canSend: true).last?["content"] as? String,
-      "That request is already with QM; its result arrives as an update.")
+      "I'm already working on that request; its result arrives as an update.")
     bridge.finish(run: nil, delegation: "d1", status: "ok", reply: "Sent.", reason: nil)
     _ = bridge.takeOutgoing(canSend: true)
     XCTAssertEqual(bridge.receive(delegated("d3", 600), now: 9), [])

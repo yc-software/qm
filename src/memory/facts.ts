@@ -21,6 +21,7 @@ export interface MemoryFact extends MemoryProvenance {
 
 export interface MemoryCaptureMetadata {
   conversationScopeId?: ScopeId;
+  sources?: readonly ScopeId[];
   sessionId?: string;
   sensitivities?: readonly MemorySensitivity[];
 }
@@ -65,11 +66,14 @@ export function captureProvenance(
   index: number,
 ): MemoryProvenance {
   const source = parseScopeId(scope).kind === "persona" ? scope : (context?.conversationScopeId ?? scope);
-  return {
+  const home: MemoryProvenance = {
     sensitivity: context?.sensitivities?.[index] ?? "unknown",
     sources: [source],
     sourceUnknown: false,
   };
+  return context?.sources?.length
+    ? mergeProvenance([home, { ...home, sources: [context.conversationScopeId ?? source, ...context.sources] }])
+    : home;
 }
 
 type Shown = Pick<MemoryFact, "text" | "createdAt">;
@@ -93,6 +97,7 @@ export interface MemoryCandidate {
   claim?: string;
   text: string;
   source?: MemorySource;
+  sources?: readonly ScopeId[];
   sessionId?: string;
 }
 
@@ -110,6 +115,7 @@ export function factCandidate(fact: MemoryFact): MemoryCandidate {
     id: fact.id,
     claim: fact.text,
     text: renderFacts([fact]),
+    sources: fact.sources,
     ...(fact.sessionId ? { sessionId: fact.sessionId } : {}),
   };
 }

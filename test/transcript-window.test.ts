@@ -10,7 +10,7 @@ import { createInsecureTestServer } from "../src/api/server.ts";
 import { type Core } from "../src/wiring.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { ENTRY_STRING_BUDGET, windowedTranscript } from "../src/sessions/session-store.ts";
-import { isUserItem, storedItem, type Item, type NewItem } from "../src/sessions/items.ts";
+import { isUserItem, itemFields, storedItem, visibleBody, type Item, type NewItem } from "../src/sessions/items.ts";
 import { testConfig } from "./support/test-config.ts";
 
 function at(seq: number, item: NewItem): Item {
@@ -337,4 +337,19 @@ test("paging is by turns alone, however large the turns are", () => {
   const w = windowedTranscript(log, { tailTurns: 25 });
   assert.equal(w.items.filter(isUserItem).length, 25);
   assert.equal(w.earlier, 30);
+});
+
+test("roomSources metadata stays hidden from projected transcripts and visible item bodies", () => {
+  const userItem = at(0, { kind: "UserMessage", text: "status?", body: { roomSources: ["channel:C-ENG"] } });
+  const toolItem = at(1, {
+    kind: "ToolResult",
+    tool: "memory",
+    callId: "c1",
+    text: "x".repeat(ENTRY_STRING_BUDGET + 50),
+    body: { action: "read", roomSources: ["group:G-OPS"] },
+  });
+  const [projUser, projTool] = windowedTranscript([userItem, toolItem]).items;
+  assert.deepEqual([projUser!.body.roomSources, projTool!.body.roomSources], [undefined, undefined]);
+  assert.deepEqual([projTool!.text!.length, projTool!.truncated], [ENTRY_STRING_BUDGET, true]);
+  assert.deepEqual([visibleBody(userItem).roomSources, itemFields(toolItem).roomSources], [undefined, undefined]);
 });

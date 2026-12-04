@@ -9,7 +9,7 @@ interface Drawer {
 
 let drawer: Drawer | null = null;
 
-export function fromAppOrigin(origin: string, slug: string): boolean {
+function fromAppOrigin(origin: string, slug: string): boolean {
   try {
     return new URL(origin).hostname.startsWith(`${slug}.`);
   } catch {

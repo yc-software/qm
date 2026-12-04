@@ -1,4 +1,14 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, powerMonitor, shell, session as electronSession } from "electron";
+import {
+  app,
+  autoUpdater,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  powerMonitor,
+  shell,
+  session as electronSession,
+} from "electron";
 import { readFile, writeFile, rename } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { hostname } from "node:os";
@@ -301,6 +311,13 @@ async function showInstance(url) {
     });
   };
   configureNavigation(window);
+  window.on("close", (event) => {
+    if (quitting || process.platform !== "darwin") return;
+    event.preventDefault();
+    if (!window.isFullScreen()) return window.hide();
+    window.once("leave-full-screen", () => window.hide());
+    window.setFullScreen(false);
+  });
   window.on("closed", () => {
     stopComputer();
     for (const child of children) if (!child.isDestroyed()) child.destroy();
@@ -334,17 +351,28 @@ async function start() {
     await writeFile(`${configPath}.tmp`, JSON.stringify({ url }), { mode: 0o600 });
     await rename(`${configPath}.tmp`, configPath);
   };
-  const checkForUpdates = startUpdates(
-    async () => {
-      for (const page of workspaceWindows) if (!page.isDestroyed()) page.setEnabled(false);
-      for (const page of workspaceWindows) {
-        if (page.isDestroyed()) continue;
-        const ready = await page.webContents.executeJavaScript(`(() => {
+  const pagesReady = async () => {
+    for (const page of workspaceWindows) {
+      if (page.isDestroyed()) continue;
+      const ready = await page.webContents.executeJavaScript(`(() => {
         const event = new CustomEvent("qm:prepare-update", { cancelable: true, detail: { ready: false } });
         return window.dispatchEvent(event) && event.detail.ready;
       })()`);
-        if (!ready) return false;
-      }
+      if (!ready) return false;
+    }
+    return true;
+  };
+  let locked = false;
+  const lockWindows = (value) => {
+    if (locked === value) return;
+    locked = value;
+    for (const page of workspaceWindows) if (!page.isDestroyed()) page.setEnabled(!value);
+  };
+  const checkForUpdates = startUpdates(
+    async () => {
+      if (!(await pagesReady())) return false;
+      lockWindows(true);
+      if (!(await pagesReady())) return false;
       for (const page of workspaceWindows) {
         if (page.isDestroyed()) continue;
         await page.webContents.executeJavaScript('window.dispatchEvent(new Event("pagehide"))');
@@ -357,9 +385,7 @@ async function start() {
       }
       return true;
     },
-    () => {
-      for (const page of workspaceWindows) if (!page.isDestroyed()) page.setEnabled(true);
-    },
+    () => lockWindows(false),
   );
   const assertSetup = (event) => {
     if (event.sender !== setupWindow?.webContents || event.senderFrame?.url !== setupUrl) {
@@ -522,6 +548,9 @@ async function start() {
 app.on("before-quit", () => {
   quitting = true;
   stopComputer();
+});
+autoUpdater.on("before-quit-for-update", () => {
+  quitting = true;
 });
 app.on("window-all-closed", () => {
   stopComputer();

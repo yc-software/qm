@@ -1,10 +1,13 @@
 import "./fire-and-forget.css";
 import { html, render, type TemplateResult } from "lit";
-import { Check, ChevronsUp } from "lucide";
+import { ChevronsUp } from "lucide";
 import { icon } from "./icons";
 import { tip } from "./tooltip";
+import { appState } from "./shell-state";
 
 export const FIRE_AND_FORGET = "Fire and forget";
+
+export const canFire = (): boolean => !appState.me?.impersonatedBy;
 
 export function fireAndForgetHint(): TemplateResult {
   return html`<p class="ephemeral-subtitle fire-hint">
@@ -17,40 +20,24 @@ export function fireAndForgetMark(): TemplateResult {
   return html`<span class="surface-glyph fire-mark" ${tip(FIRE_AND_FORGET)}>${icon(ChevronsUp, 12)}</span>`;
 }
 
-export function sentAt(x: number, y: number, side: "above" | "beside"): void {
+export function sentAt(x: number, y: number, side: "above" | "beside"): HTMLElement {
   const chip = document.createElement("div");
   chip.className = `fire-sent ${side}`;
   chip.setAttribute("role", "status");
-  render(html`${icon(Check, 13)}<span>Sent</span>`, chip);
+  render(html`${icon(ChevronsUp, 13)}<span>Sent as fire and forget</span>`, chip);
   chip.style.left = `${x}px`;
   chip.style.top = `${y}px`;
   document.body.appendChild(chip);
   setTimeout(() => chip.remove(), 2000);
+  return chip;
 }
 
-export function sentFrom(anchor: HTMLElement | null): void {
-  if (!anchor?.isConnected) return;
+export function sentFrom(anchor: HTMLElement | null): HTMLElement | null {
+  if (!anchor?.isConnected) return null;
   const rect = anchor.getBoundingClientRect();
-  sentAt(rect.left + rect.width / 2, rect.top - 8, "above");
+  return sentAt(rect.right, rect.top - 8, "above");
 }
 
-export function launchFrom(button: HTMLElement | null): void {
-  const glyph = button?.querySelector("svg");
-  if (!button?.isConnected || !glyph || typeof glyph.animate !== "function") return;
-  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-  const rect = glyph.getBoundingClientRect();
-  const flyer = glyph.cloneNode(true) as SVGElement;
-  flyer.classList.add("send-launch");
-  flyer.style.left = `${rect.left}px`;
-  flyer.style.top = `${rect.top}px`;
-  document.body.appendChild(flyer);
-  flyer
-    .animate(
-      [
-        { transform: "translateY(0) scale(1)", opacity: 1 },
-        { transform: "translateY(-72px) scale(0.9, 1.7)", opacity: 0 },
-      ],
-      { duration: 460, easing: "cubic-bezier(0.5, 0, 0.2, 1)" },
-    )
-    .finished.finally(() => flyer.remove());
+export function nextPaint(): Promise<void> {
+  return new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
 }

@@ -1,10 +1,10 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { AppWindow, CalendarDays, Pin, PinOff } from "lucide";
-import { api, ApiError } from "./core-bridge";
+import { api, ApiError, type ProjectIcon } from "./core-bridge";
 import { icon } from "./icons";
+import { onCustomEmojiLoaded, projectIconTpl } from "./project-icon";
 import { tip, hideTooltip } from "./tooltip";
 import { deepLinkPath, UI_BASE } from "./deep-link";
-import { can } from "./shell-state";
 import { errMessage } from "../../chassis/src/errors";
 import { trapDialogFocus, focusDialogCancel } from "./dialog-focus";
 import type { AppView } from "./app-view";
@@ -30,7 +30,7 @@ interface PinList {
 
 export const pinsState = {
   loaded: false,
-  limit: 2,
+  limit: 4,
   pins: [] as AppPinRow[],
   dropActive: false,
   error: "",
@@ -53,12 +53,7 @@ function apply(list: PinList): AppPinRow[] {
   return list.pins;
 }
 
-export function pinnedAppsEnabled(): boolean {
-  return can("pinned_apps");
-}
-
 export async function refreshPins(): Promise<void> {
-  if (!pinnedAppsEnabled()) return;
   try {
     apply(await api<PinList>("/api/app-pins"));
   } catch (cause) {
@@ -171,9 +166,15 @@ function drawReplaceDialog(): void {
   );
 }
 
-function pinGlyph(pin: AppPinRow): TemplateResult {
-  return icon(pin.seed === "calendar" ? CalendarDays : AppWindow, 17);
+export function appGlyph(chosen: ProjectIcon | undefined, seed: string | null | undefined): TemplateResult {
+  return projectIconTpl(chosen, 17) ?? icon(seed === "calendar" ? CalendarDays : AppWindow, 17);
 }
+
+function pinGlyph(pin: AppPinRow): TemplateResult {
+  return appGlyph(pin.app?.icon, pin.seed);
+}
+
+onCustomEmojiLoaded(emit);
 
 function unavailableReason(pin: AppPinRow): string {
   if (pin.state === "no_access") return "You no longer have access to this app. Ask its owner to share it again.";
@@ -182,8 +183,7 @@ function unavailableReason(pin: AppPinRow): string {
   return "";
 }
 
-export function pinnedRows(opts: { activeId: string | null; collapsed: boolean }): TemplateResult | typeof nothing {
-  if (!pinnedAppsEnabled()) return nothing;
+export function pinnedRows(opts: { activeId: string | null; collapsed: boolean }): TemplateResult {
   return html`${pinsState.pins.map((pin) => {
     const reason = unavailableReason(pin);
     return html`<a
@@ -193,7 +193,7 @@ export function pinnedRows(opts: { activeId: string | null; collapsed: boolean }
       aria-label=${pin.title}
       ${tip(reason || (opts.collapsed ? pin.title : ""))}
     >
-      ${pinGlyph(pin)}<span dir="auto">${pin.title}</span>
+      ${pinGlyph(pin)}<span class="pinned-app-name" dir="auto">${pin.title}</span>
       ${pinButton(pin.id, pin.title)}
     </a>`;
   })}${pinsState.error ? html`<div class="status pinned-app-error" role="alert">${pinsState.error}</div>` : nothing}`;
@@ -230,7 +230,7 @@ export function pinButton(id: string, title: string): TemplateResult {
 }
 
 function draggingApp(event: DragEvent): boolean {
-  return pinnedAppsEnabled() && Boolean(event.dataTransfer?.types.includes(APP_DRAG_TYPE));
+  return Boolean(event.dataTransfer?.types.includes(APP_DRAG_TYPE));
 }
 
 export function pinDropHandlers() {
@@ -261,7 +261,7 @@ export function pinDropHandlers() {
 }
 
 export function startAppDrag(event: DragEvent, app: { id: string; title: string }): void {
-  if (!pinnedAppsEnabled() || !event.dataTransfer) return;
+  if (!event.dataTransfer) return;
   event.dataTransfer.setData(APP_DRAG_TYPE, `${app.id}\n${app.title}`);
   event.dataTransfer.setData("text/plain", app.title);
   event.dataTransfer.effectAllowed = "link";

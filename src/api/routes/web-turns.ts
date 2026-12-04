@@ -4,7 +4,7 @@ import { LIVE_EDIT_PUBLISH_DELAY_MS } from "../../deploy/live-edits.ts";
 
 const FAILURE_HEADER_LINES = 5;
 import { isSubagentThreadRef } from "../../sessions/session-syscalls.ts";
-import { personalScope, type TurnRequest } from "../../types.ts";
+import type { TurnRequest } from "../../types.ts";
 import { refuseImpersonated, sendJson } from "../http.ts";
 import { inboxView } from "./inbox.ts";
 import { inboxPreviewEnabled } from "./loops.ts";
@@ -175,19 +175,17 @@ function attachmentsOf(raw: unknown): NonNullable<TurnRequest["attachments"]> {
 
 function approvalOf(raw: unknown): TurnRequest["approval"] {
   if (!isObj(raw) || typeof raw.requestId !== "string" || typeof raw.approved !== "boolean") return undefined;
+  const also = Array.isArray(raw.also) ? raw.also.filter((id): id is string => typeof id === "string") : [];
   return {
     requestId: raw.requestId,
     approved: raw.approved,
     ...(APPROVAL_SCOPES.has(raw.scope as string) ? { scope: raw.scope as "once" | "session" | "always" } : {}),
+    ...(also.length ? { also } : {}),
   };
 }
 
 function trimmed(raw: unknown, max: number): string | undefined {
   return typeof raw === "string" && raw.trim() ? raw.trim().slice(0, max) : undefined;
-}
-
-export async function fireAndForgetAllowed(ctx: ApiCtx, user: string): Promise<boolean> {
-  return !ctx.actor?.imp && (await ctx.deps.featureFlags.enabled("fire_and_forget", personalScope(user)));
 }
 
 async function webTurn(ctx: ApiCtx): Promise<void> {
@@ -220,9 +218,8 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     (!privateConversation ||
       ephemeral ||
       !freshWebThread(threadRef, user) ||
-      !(await fireAndForgetAllowed(ctx, user)) ||
-      ((await ctx.deps.sessions.getByThread(threadRef)) &&
-        !(idempotencyKey && (await ctx.deps.runs.getByDedupKey(idempotencyKey)))))
+      ctx.actor?.imp ||
+      (await ctx.deps.sessions.getByThread(threadRef).then((s) => s?.ephemeral || s?.sideChat)))
   )
     return sendJson(ctx.res, 403, { error: "forbidden", message: "fire and forget is not available for this chat" });
   const desktopClientId =

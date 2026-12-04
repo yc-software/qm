@@ -1,4 +1,4 @@
-import type { McpToolDescriptor } from "../mcp/mcp-tool-service.ts";
+import { toolSummary, TRUNCATED_MARK, type McpToolDescriptor } from "../mcp/mcp-tool-service.ts";
 
 const SEARCH_LIMIT = 5;
 
@@ -23,20 +23,16 @@ export function deferredMcpTools(
   return visibleMcpTools(tools, readOnly).filter((tool) => !tool.catalog);
 }
 
-const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
-
-function firstSentence(line: string): string {
-  return [...sentences.segment(line)][0]?.segment.trim() ?? "";
-}
-
-function summary(description: string): string {
-  return firstSentence(description.trim().split("\n")[0]!.trim());
-}
-
 export function searchMcpTools(tools: readonly McpToolDescriptor[], query: string): string {
   const wanted = query.trim().toLowerCase();
-  if (!wanted || wanted === "*")
-    return tools.map((tool) => `- ${tool.serverId} ${tool.remoteName}: ${summary(tool.description)}`).join("\n");
+  if (!wanted || wanted === "*") {
+    const lines = tools.map((tool) => `- ${tool.serverId} ${tool.remoteName}: ${summary(tool)}`);
+    if (lines.some((line) => line.endsWith(TRUNCATED_MARK)))
+      lines.push(
+        `Descriptions marked ${TRUNCATED_MARK} are cut; tool_search with a tool's exact name shows it in full.`,
+      );
+    return lines.join("\n");
+  }
   const words = wanted.split(/\s+/);
   const ranked = tools
     .map((tool, index) => {
@@ -51,10 +47,14 @@ export function searchMcpTools(tools: readonly McpToolDescriptor[], query: strin
     .filter((match) => match.score > 0)
     .sort((a, b) => b.score - a.score || a.index - b.index);
   if (!ranked.length) return `No connector tools match "${query}". Search with an empty query to list them all.`;
+  const described = new Set<string>();
   const shown = ranked.slice(0, SEARCH_LIMIT).map(({ tool }) =>
     JSON.stringify({
       server: tool.serverId,
       tool: tool.remoteName,
+      ...(tool.serverAbout && !described.has(tool.serverId) && described.add(tool.serverId)
+        ? { serverAbout: tool.serverAbout }
+        : {}),
       description: mcpToolDescription(tool),
       parameters: tool.inputSchema,
     }),
@@ -67,9 +67,8 @@ const LINE_DESCRIPTION_CHARS = 120;
 const CHARS_PER_TOKEN = 4;
 const CONNECTORS_TOKENS = 2_000;
 
-function firstLine(text: string): string {
-  const line = text.trim().split("\n", 1)[0]!.trim();
-  return line.length > LINE_DESCRIPTION_CHARS ? `${line.slice(0, LINE_DESCRIPTION_CHARS - 3)}...` : line;
+function summary(tool: McpToolDescriptor): string {
+  return toolSummary(tool.description, LINE_DESCRIPTION_CHARS);
 }
 
 function lineTokens(line: string): number {
@@ -84,20 +83,19 @@ function serverLine(server: McpToolDescriptor, count: number, shown: number): st
   let label = count === 1 ? "1 tool" : `${count} tools`;
   if (shown === 0) label += ", none shown";
   else if (shown < count) label += `, ${shown} shown`;
-  const about = server.serverAbout ? firstLine(server.serverAbout) : "";
+  const about = server.serverAbout ? toolSummary(server.serverAbout, LINE_DESCRIPTION_CHARS) : "";
   return `- ${server.serverName} [${server.serverId}] (${label})${about ? ` // ${about}` : ""}`;
 }
 
 export function connectorToolsNote(tools: readonly McpToolDescriptor[]): string {
-  const groups = new Map<string, McpToolDescriptor[]>();
-  for (const tool of tools) groups.set(tool.serverId, [...(groups.get(tool.serverId) ?? []), tool]);
+  const groups = Map.groupBy(tools, (tool) => tool.serverId);
   if (!groups.size) return "";
   const servers = [...groups.values()]
     .sort((a, b) => byText(a[0]!.serverName, b[0]!.serverName) || byText(a[0]!.serverId, b[0]!.serverId))
     .map((group) => {
       const listings = group
         .map((tool) => {
-          const description = firstLine(tool.description);
+          const description = summary(tool);
           return { name: tool.remoteName, line: `  - ${tool.remoteName}${description ? ` // ${description}` : ""}` };
         })
         .sort((a, b) => byText(a.name, b.name));
@@ -122,8 +120,8 @@ export function connectorToolsNote(tools: readonly McpToolDescriptor[]): string 
   return [
     "## Connectors",
     complete
-      ? "Run these with mcp_call, passing the server id in brackets and the tool name; tool_search shows a tool's parameters. This list is complete."
-      : "Run these with mcp_call, passing the server id in brackets and the tool name; tool_search shows a tool's parameters and finds the ones not shown. This list is partial.",
+      ? "Run these with mcp_call, passing the server id in brackets and the tool name; tool_search shows a tool's parameters and the full text of any [truncated] description. This list is complete."
+      : "Run these with mcp_call, passing the server id in brackets and the tool name; tool_search shows a tool's parameters and the full text of any [truncated] description, and finds the ones not shown. This list is partial.",
     ...servers.flatMap((s) => [
       serverLine(s.server, s.listings.length, s.shown.size),
       ...s.listings.filter((listing) => s.shown.has(listing)).map((listing) => listing.line),

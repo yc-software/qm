@@ -1,5 +1,5 @@
 import { parseScopeId } from "../../types.ts";
-import { parseBotLedger } from "../../surface-cache/channel-policy-store.ts";
+import { parseTriggerBots, policyView } from "../../surface-cache/channel-policy-store.ts";
 import { sendJson } from "../http.ts";
 import { audit, isObj } from "./shared.ts";
 import { type ApiCtx, type Route } from "./route.ts";
@@ -29,15 +29,8 @@ export async function getContextPolicy(ctx: ApiCtx): Promise<void> {
       message: "ambient policy applies to channel and group scopes only",
     });
   if (!(await memberScope(ctx, principalId, scope))) return sendJson(res, 403, { error: "forbidden" });
-  const p = await deps.channelPolicy.get(container);
-  return sendJson(res, 200, {
-    policy: {
-      orders: p?.orders ?? "",
-      bots: p?.bots ?? {},
-      ambientEnabled: p?.ambientEnabled ?? null,
-      updatedAt: p?.updatedAt ?? 0,
-    },
-  });
+  const [p, seen] = await Promise.all([deps.channelPolicy.get(container), deps.surfaceCache.bots(container)]);
+  return sendJson(res, 200, { policy: policyView(p, seen) });
 }
 
 export async function setContextPolicy(ctx: ApiCtx): Promise<void> {
@@ -61,7 +54,7 @@ export async function setContextPolicy(ctx: ApiCtx): Promise<void> {
       error: "bad_request",
       message: `standing order is capped at ${MAX_ORDERS_CHARS} characters — it is rendered into every ambient judgment`,
     });
-  const parsed = parseBotLedger(b.bots ?? {});
+  const parsed = parseTriggerBots(b.bots ?? {});
   if ("error" in parsed) return sendJson(res, 400, { error: "bad_request", message: parsed.error });
   if (b.ambientEnabled !== undefined && b.ambientEnabled !== null && typeof b.ambientEnabled !== "boolean")
     return sendJson(res, 400, {
@@ -81,9 +74,7 @@ export async function setContextPolicy(ctx: ApiCtx): Promise<void> {
     ambientEnabled: b.ambientEnabled as boolean | null | undefined,
   });
   audit(ctx, { principalId, action: "surface.policy.set", resource: container, scopeLabel: scope });
-  return sendJson(res, 200, {
-    policy: { orders: p.orders, bots: p.bots, ambientEnabled: p.ambientEnabled ?? null, updatedAt: p.updatedAt },
-  });
+  return sendJson(res, 200, { policy: policyView(p, await deps.surfaceCache.bots(container)) });
 }
 
 export const contextPolicyRoutes: ReadonlyArray<Route<ApiCtx>> = [

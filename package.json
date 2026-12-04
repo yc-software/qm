@@ -61,8 +61,8 @@
     "dev-instance:doctor": "bash scripts/dev-instance.sh doctor",
     "lint:knip": "knip",
     "lint:tenancy": "node scripts/tenant-ratchet.ts",
-    "audit:prod": "node scripts/audit-prod.ts",
-    "build:app-annotations": "node scripts/build-app-devbar.mjs"
+    "lint:ci": "node scripts/ci-lint.ts",
+    "audit:prod": "node scripts/audit-prod.ts"
   },
   "lint-staged": {
     "*": "prettier --write --ignore-unknown"
@@ -89,8 +89,10 @@
     "@slack/web-api": "^7.19.0",
     "@smithy/signature-v4": "^5.6.6",
     "@superserve/sdk": "^0.8.3",
+    "apns2": "14.0.0",
     "croner": "^10.0.1",
     "cronstrue": "3.29.0",
+    "dataloader": "^2.2.3",
     "e2b": "^2.51.0",
     "emoji-datasource": "^16.0.0",
     "fastify": "^5.12.5",
@@ -147,7 +149,6 @@
     "@types/tar-stream": "^3.1.4",
     "@types/ws": "^8.18.1",
     "@yc-software/qm": "file:./cli",
-    "devbar.sh": "1.1.0",
     "esbuild": "0.28.1",
     "eslint": "^10.4.1",
     "globals": "^17.6.0",

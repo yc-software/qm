@@ -143,6 +143,15 @@
     return `[${w.id}] ${kind} "${w.title}"${size}${tags.length ? ` (${tags.join(", ")})` : ""}`;
   }
 
+  function menuLines(items, depth = 0) {
+    return items.flatMap((m) => {
+      const tags = [!m.enabled && "disabled", m.checked && "checked"].filter(Boolean);
+      const shortcut = m.shortcut ? `  ${m.shortcut}` : "";
+      const line = `${"  ".repeat(depth)}${m.title}${shortcut}${tags.length ? ` [${tags.join(", ")}]` : ""}`;
+      return [line, ...menuLines(m.items, depth + 1)];
+    });
+  }
+
   const MODIFIERS = {
     cmd: "command",
     command: "command",
@@ -233,6 +242,22 @@
         this.#window = previous;
         throw error;
       }
+    }
+
+    async getMenuBar({ emit = true } = {}) {
+      const { menus } = await desk({ type: "menu_bar", app: this.name });
+      if (emit) {
+        say(menuLines(menus).join("\n") || "(no menus)");
+        emitted.add(menus);
+      }
+      return menus;
+    }
+
+    async pressMenuItem(path, { emit = true } = {}) {
+      if (!Array.isArray(path) || path.length < 2 || !path.every((t) => typeof t === "string" && t))
+        throw new TypeError('pressMenuItem takes menu titles from the menu bar down, e.g. ["File", "Save"]');
+      const { path: pressed } = await desk({ type: "press_menu", app: this.name, path });
+      if (emit) say(`Pressed ${pressed.join(" → ")}`);
     }
 
     getAXState({ disableDiffing = false, emit = true } = {}) {
@@ -374,6 +399,27 @@
       await app.getAXState({ disableDiffing: true, emit });
       return app;
     },
+    async run(command, { cwd, timeoutMs, emit = true } = {}) {
+      if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs < 0))
+        throw new TypeError("timeoutMs must be a whole number of milliseconds");
+      const result = await host.shell({
+        command: String(command),
+        ...(cwd === undefined ? {} : { cwd: String(cwd) }),
+        ...(timeoutMs === undefined ? {} : { timeoutMs }),
+      });
+      if (emit) {
+        let status = `exit ${result.exitCode}`;
+        if (result.signal) status = `killed by ${result.signal}`;
+        if (result.timedOut) status = "timed out";
+        say(
+          [`$ ${command} (${status})`, result.stdout, result.stderr && `[stderr]\n${result.stderr}`]
+            .filter(Boolean)
+            .join("\n"),
+        );
+        emitted.add(result);
+      }
+      return result;
+    },
   });
 
   window.__docs = `computer API (JavaScript, top-level await; bindings persist within this turn; reset with desktop {code: "", reset: true}):
@@ -381,6 +427,14 @@ computer.docs() emits this API documentation again without resetting app objects
 computer.listApps() -> [{name, bundle_id, pid, active}]
 computer.getApp(nameOrBundleIdOrFullPath) -> App. Opens an installed app in the background if needed and emits its UI tree.
 All apps are available subject to macOS permissions.
+computer.run(command, {cwd, timeoutMs}) -> {exitCode, signal, timedOut, stdout, stderr} runs a command in the person's login shell
+  (cwd defaults to their home folder) without opening a window, and emits its output. Prefer it over driving Terminal
+  to inspect the Mac: ls, cat, pgrep, lsof, defaults read, mdfind, git status. It is sandboxed: it can read files and
+  run programs, but cannot write outside the temporary folder, reach the network, send Apple Events, launch apps or use
+  the clipboard, and setuid tools (ps, top) and log show refuse to run; those fail with "Operation not permitted" or
+  similar, so ask the person instead of retrying. It is killed after timeoutMs, or just before this call's deadline
+  if that comes first, and returns timedOut: true with the output so far. Without timeoutMs it can use the rest of the
+  call, leaving later commands no time, so set timeoutMs when more work follows.
 
 Observation (each emits into the result; pass {emit: false} to only return the data):
 app.getAXState({disableDiffing}) the visible part of the targeted window's accessibility tree (the focused window unless
@@ -401,6 +455,12 @@ app.listWindows() -> [{id, title, role, subrole, frame, focused, main, minimized
   the window it belongs to as parent.
 app.useWindow(id | null) targets that window for later observations and actions on this App and emits its tree; null
   returns to the focused window.
+app.getMenuBar() -> [{title, enabled, checked, shortcut, items}] the app's menu bar: every menu with its items and
+  submenus, read without opening a menu, so it works while the app is in the background. Emits one line per item,
+  indented by level, with its shortcut and [disabled] or [checked].
+app.pressMenuItem(["File", "Save"]) presses a menu item by its titles from the menu bar down (case-insensitive; "..."
+  matches "…") without opening the menu or raising the window. It fails if a title is missing (naming what is
+  there), or if the item is disabled or opens a submenu. Observe afterwards to confirm the effect.
 
 Work in the background by default: the person is usually using their Mac while you act. setValue (navigate Chrome by
 setting its address bar with submit: true) and performSecondaryAction(id, "AXPress") on buttons and checkboxes do not

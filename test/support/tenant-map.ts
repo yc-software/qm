@@ -33,7 +33,9 @@ export function tenantMap<T>(): DurableMap<T> & { reads: string[] } {
     claimTenants: unsupported,
     deleteBefore: unsupported,
     claimTenantsWhere: unsupported,
-    getMany: unsupported,
+    async getMany(ids) {
+      return ids.filter((id) => own().has(id)).map((id) => own().get(id)!);
+    },
     async get(id) {
       return own().get(id) ?? null;
     },

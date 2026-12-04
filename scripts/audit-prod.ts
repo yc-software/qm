@@ -13,6 +13,12 @@ export const AUDIT_EXCEPTIONS: AuditException[] = [
       "cross-spawn's command injection needs a batch file spawned on Windows and core runs on Linux; the patched releases (7.1.0 and later) are younger than min-release-age allows until this date",
   },
   {
+    advisory: "GHSA-m6qr-m48x-3xhh",
+    until: "2026-12-05",
+    reason:
+      "cross-spawn's argument injection needs backslashes before a double quote on Windows and core runs on Linux; the patched releases (7.1.0 and later) are younger than min-release-age allows until this date",
+  },
+  {
     advisory: "GHSA-25mm-r35j-6hgm",
     until: "2026-12-05",
     reason:
@@ -48,6 +54,12 @@ export const AUDIT_EXCEPTIONS: AuditException[] = [
     until: "2026-12-05",
     reason:
       "tar's header, PAX, path-reservation and zstd findings all need an attacker-supplied archive to be parsed or extracted, and its only production user here is the e2b SDK, which calls tar only to create archives; the patched releases (up to 8.0.2) are younger than min-release-age allows until this date",
+  })),
+  ...["GHSA-xm6h-2993-3ch9", "GHSA-9hmx-4f52-v64x"].map((advisory) => ({
+    advisory,
+    until: "2026-12-05",
+    reason:
+      "tar's memory amplification and unbuffered decompression both need an attacker-supplied archive to be extracted, and its only production user here is the e2b SDK, which calls tar only to create archives; the patched release (8.0.0) is younger than min-release-age allows until this date",
   })),
 ];
 

@@ -16,6 +16,7 @@ export interface Harness {
   releaseRemoteSplit: () => void;
   sessionsReady: () => Promise<void>;
   refreshSessions: () => Promise<boolean>;
+  refreshPins: () => Promise<void>;
   boot: () => Promise<void>;
   openChatSearch: () => void;
   switchView: (view: "chats" | "settings") => void;
@@ -177,6 +178,7 @@ export async function harness(opts: HarnessOptions): Promise<Harness> {
     if (path === "/api/composio/slack/complete")
       return Response.json({ connected: true, user: "Alice", workspace: "Acme" });
     if (path === "/api/composio/slack") return Response.json({ connected: false, workspaceInstalled: true });
+    if (path === "/api/app-pins") return Response.json({ limit: 2, pins: [] });
     if (path.startsWith("/api/composio/connections"))
       return Response.json({ items: connectedItems, nextCursor: null }, { status: connectedStatus });
     if (path.startsWith("/api/composio/toolkits")) {
@@ -270,6 +272,7 @@ export async function harness(opts: HarnessOptions): Promise<Harness> {
   const conversations = await vite.ssrLoadModule("/src/conversations.ts");
   const split = await vite.ssrLoadModule("/src/split.ts");
   const search = await vite.ssrLoadModule("/src/search.ts");
+  const pins = await vite.ssrLoadModule("/src/app-pins.ts");
   return {
     requests,
     setTranscriptStatus: (status) => {
@@ -288,6 +291,7 @@ export async function harness(opts: HarnessOptions): Promise<Harness> {
     releaseRemoteSplit,
     sessionsReady: sessions.sessionsReady as () => Promise<void>,
     refreshSessions: sessions.refreshSessions as () => Promise<boolean>,
+    refreshPins: pins.refreshPins as () => Promise<void>,
     boot: shell.boot as () => Promise<void>,
     openChatSearch: search.openChatSearch as () => void,
     switchView: shell.switchView as Harness["switchView"],

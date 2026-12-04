@@ -105,6 +105,7 @@ import {
   forkSession,
   cancelSessionGoal,
   resumeSessionGoal,
+  hideDecidedApprovals,
   inheritedRefreshItems,
   inheritedTranscript,
   loadInheritedTranscript,
@@ -190,6 +191,7 @@ import {
 import { icon } from "./icons";
 import { animateDetailsToggle } from "./details-motion";
 import { htmlPreviewCard } from "./html-preview";
+import { filePreviewKind } from "./file-open";
 import { audioPlayer, dataUrl, mediaFeed, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
 import { checkedReplyStep, createLiveStepLine, currentStep, preStepWork } from "./live-step";
 import { appState, renderSidebarTop, switchView, syncUrlFromState } from "./shell";
@@ -925,19 +927,23 @@ export function createChatSurface(
       return;
     }
     if (chatState.resolvingApprovals.size > 0) return;
-    chatState.resolvingApprovals.add(decision.requestId);
+    const ids = [decision.requestId, ...(decision.also ?? [])];
+    for (const id of ids) chatState.resolvingApprovals.add(id);
     approvalsEpoch++;
     let resolving = true;
     const releaseSubmission = (): void => {
       if (!resolving) return;
       resolving = false;
-      if (agent === chatState.agent) chatState.resolvingApprovals.delete(decision.requestId);
+      if (agent === chatState.agent) for (const id of ids) chatState.resolvingApprovals.delete(id);
     };
     ctx.composer.state.error = "";
     drawActiveChat(agent);
+    let unhide: (() => void) | undefined;
     try {
       const threadRef = chatState.threadRef;
       const submitted = await resolveApproval(decision);
+      if (submitted.status === "resumed") unhide = hideDecidedApprovals(ids);
+      drawActiveChat(agent);
       if (submitted.status === "gone" && agent === chatState.agent) ctx.composer.state.error = APPROVAL_GONE_MESSAGE;
       if (submitted.status === "resumed" && chatState.normalStreamFn && chatState.onWork)
         await resumeRun(
@@ -950,6 +956,7 @@ export function createChatSurface(
           () => {
             releaseSubmission();
             drawActiveChat(agent);
+            unhide?.();
           },
         );
     } catch (err) {
@@ -958,6 +965,7 @@ export function createChatSurface(
         drawActiveChat(agent);
       }
     } finally {
+      unhide?.();
       releaseSubmission();
       if (agent === chatState.agent) {
         clearLiveWork();
@@ -981,6 +989,11 @@ export function createChatSurface(
     const ro = readOnly.approve(decision);
     if (ro) await ro;
     else if (chatState.agent) await approveCommand(chatState.agent, decision);
+  }
+
+  function decidedTogether(a: PendingApproval): boolean {
+    if (readOnly.session() || chatState.agent?.state.isStreaming) return false;
+    return !!a.executesOnApprove && a.sessionId === chatState.sessionId;
   }
 
   function activePendingApprovals(): PendingApproval[] {
@@ -3739,11 +3752,6 @@ export function createChatSurface(
     return chipBadge(Paperclip, name, size, href, false, mimetype);
   }
 
-  function inlineHtmlName(name?: string, mimeType?: string): boolean {
-    if (mimeType?.split(";", 1)[0]?.trim().toLowerCase() === "text/html") return true;
-    return /\.html?$/i.test(name ?? "");
-  }
-
   function imageChip(name: string, size?: number, href?: string): TemplateResult {
     return chipBadge(FileImage, name, size, href, true);
   }
@@ -3879,7 +3887,7 @@ export function createChatSurface(
     }
     if (a.mimeType?.startsWith("image/"))
       return chipBadge(FileImage, a.fileName, a.size, artifactHref ?? localContentUrl(a), true);
-    if (inlineHtmlName(a.fileName, a.mimeType)) {
+    if (filePreviewKind(a.fileName, a.mimeType) === "html") {
       let src = artifactHref;
       if (!src && a.content) {
         src = dataUrl(a.content, "text/html");
@@ -3906,7 +3914,8 @@ export function createChatSurface(
     if (!file.artifactId) return fileChip(file.name, file.sizeBytes);
     const href = fileContentUrl(file.artifactId, file.name);
     if (file.mimetype?.startsWith("image/")) return imageChip(file.name, file.sizeBytes, href);
-    if (inlineHtmlName(file.name, file.mimetype)) return htmlPreviewCard(file.name, href, file.sizeBytes, href);
+    if (filePreviewKind(file.name, file.mimetype) === "html")
+      return htmlPreviewCard(file.name, href, file.sizeBytes, href);
     return fileChip(file.name, file.sizeBytes, href, file.mimetype);
   }
 
@@ -3982,6 +3991,7 @@ export function createChatSurface(
     setTurnRuntime,
     requestBackgroundPanel,
     activePendingApprovals,
+    decidedTogether,
     resolveCommandApproval,
     notePendingSessionOnSend,
     syncPaneState: postCurrentPaneState,

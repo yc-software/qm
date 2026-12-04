@@ -38,6 +38,8 @@ function build() {
 const claims = (actorId: string): CapabilityClaims => ({
   actorId,
   scopeId: scopeId("personal", actorId),
+  audienceScopeId: scopeId("personal", actorId),
+  internalAudience: true,
   destination: { type: "slack", target: "D1", audienceScopeId: scopeId("personal", actorId) },
   destinations: [
     { key: "k-dm", type: "slack", target: "D1", audienceScopeId: scopeId("personal", actorId), label: "this DM" },
@@ -224,11 +226,11 @@ test("channel guidance metadata updates preserve intervening edits and initializ
     await surface.setStandingOrder("Concurrent edit.");
     return snapshot;
   };
-  await replace({ ambientEnabled: false, bots: { news: { mode: "ignore" } } });
+  await replace({ ambientEnabled: false, bots: { B01NEWS: true } });
   const stored = (await channelPolicy.get("C1"))!;
   assert.equal(stored.orders, "Concurrent edit.");
   assert.equal(stored.ambientEnabled, false);
-  assert.deepEqual(stored.bots, { news: { mode: "ignore" } });
+  assert.deepEqual(stored.bots, { B01NEWS: {} });
   assert.equal((await channelPolicy.history("C1"))[0]!.orders, stored.orders);
   await replace({ content: "Explicit replacement." });
   assert.equal((await channelPolicy.get("C1"))!.orders, "Explicit replacement.");
@@ -243,4 +245,38 @@ test("without control/controlClaims wired, every control method returns CONTROL_
   assert.deepEqual(await ctx.cronRuns("cron-1"), CONTROL_UNAVAILABLE);
   assert.deepEqual(await ctx.webhookList(), CONTROL_UNAVAILABLE);
   assert.deepEqual(ctx.soulRead(), CONTROL_UNAVAILABLE);
+});
+
+test("native publish and setAppPublic fail closed once a guest joins the room mid-turn", async () => {
+  const { built, control } = build();
+  const c1 = scopeId("channel", "C1");
+  await built.directory.replace([
+    { principalId: "U1", displayName: "U1", type: "internal" },
+    { principalId: "U2", displayName: "U2", type: "internal" },
+    { principalId: "G1", displayName: "Guest", type: "guest" },
+  ]);
+  const sync = (ids: string[]) =>
+    built.directory.replaceChannels(
+      [{ channelId: "C1", name: "eng", isPrivate: true }],
+      ids.map((principalId) => ({ channelId: "C1", principalId })),
+      Date.now(),
+      ["C1"],
+      [],
+      true,
+    );
+  await sync(["U1", "U2"]);
+  const roomClaims: CapabilityClaims = {
+    ...claims("U1"),
+    scopeId: c1,
+    audienceScopeId: c1,
+    personAuthority: true,
+    members: [
+      { id: "U1", type: "internal" },
+      { id: "U2", type: "internal" },
+    ],
+  };
+  const ctx = ctxFor({ control, controlClaims: roomClaims });
+  await sync(["U1", "U2", "G1"]);
+  await assert.rejects(() => ctx.publish({ name: "app", entrypoint: "node a.js" }), /all-internal/);
+  await assert.rejects(() => ctx.setAppPublic("app", true), /all-internal/);
 });
