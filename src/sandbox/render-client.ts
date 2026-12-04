@@ -1,6 +1,7 @@
 import {
   ClientError,
   Render,
+  type SandboxPlan,
   type SandboxSnapshotKind,
   SandboxEndedError,
   SandboxImageNotFoundError,
@@ -13,9 +14,9 @@ import { randomUUID } from "node:crypto";
 import { retryOperation, withAbort } from "../util/async.ts";
 import { swallowAs } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
+import { DEFAULT_RENDER_SANDBOX_PLAN } from "./render-limits.ts";
 
 export const RENDER_SCRIPT_DIR = "/dev/.qm-run";
-const RENDER_SANDBOX_PLAN = "2c-4g";
 const CONTROL_TIMEOUT_MS = 30_000;
 const SUBMIT_TIMEOUT_MS = 60_000;
 const TRANSFER_TIMEOUT_MS = 300_000;
@@ -52,6 +53,7 @@ interface RenderCreateOptions {
   name?: string;
   snapshotId?: string;
   image?: string;
+  plan?: SandboxPlan;
   lifetimeSec?: number;
   egressAllowlist?: string[];
   onCreated?: (sandboxId: string) => Promise<void>;
@@ -241,7 +243,7 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
     }
   };
   return {
-    async create({ name, snapshotId, image, lifetimeSec, egressAllowlist, onCreated }) {
+    async create({ name, snapshotId, image, plan, lifetimeSec, egressAllowlist, onCreated }) {
       let source: { snapshotId: string } | { image: string } | Record<string, never> = {};
       if (snapshotId) source = { snapshotId };
       else if (image) source = { image };
@@ -249,7 +251,7 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
       const created = await retryOperation(
         () =>
           api.create({
-            plan: RENDER_SANDBOX_PLAN,
+            plan: plan ?? DEFAULT_RENDER_SANDBOX_PLAN.plan,
             timeoutSeconds: lifetimeSec ?? 0,
             idleTimeoutSeconds: 0,
             networkPolicy: egressAllowlist
