@@ -87,7 +87,6 @@ export function approvalCardDestination(threadOnly: boolean): ApprovalCardDestin
 }
 
 const ARG_VALUE_MAX = 500;
-const DECISION_SUBJECT_MAX = 150;
 const DECISION_DETAIL_MAX = 1_500;
 
 function argLines(args: Record<string, unknown>): string[] {
@@ -165,7 +164,7 @@ function approvalDecisionStatus(kind: string | undefined, record: ApprovalDecisi
 function approvalDecisionSubject(p: { command: string; summary?: string; kind?: string }): string {
   if (p.kind === "input") return "";
   const view = toolCallView(p);
-  if (!view) return clip(p.command.trim(), DECISION_SUBJECT_MAX);
+  if (!view) return clip(p.command.trim(), DECISION_DETAIL_MAX);
   return view.tool ? `${view.label} · ${view.tool}` : view.label;
 }
 

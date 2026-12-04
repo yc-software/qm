@@ -415,7 +415,7 @@ test("the decision card says what was decided and quotes what it was, with the a
   assert.deepEqual(receipt(shell), ["rich_text_section: ✅ Allowed always", "rich_text_quote: rm *.log <!here>"]);
   assert.equal(shell.text, "✅ Allowed always\n> rm *.log &lt;!here&gt;\nOk.");
   const long = approvalDecisionMessage({ command: "x".repeat(400) }, { decision: "once", state: "done" });
-  assert.deepEqual([long.blocks.length, receipt(long)[1]], [1, `rich_text_quote: ${"x".repeat(150)}…`]);
+  assert.deepEqual([long.blocks.length, receipt(long)[1]], [1, `rich_text_quote: ${"x".repeat(400)}`]);
 
   const screened = approvalDecisionMessage({ command: "x", kind: "input" }, { decision: "once", state: "done" });
   assert.deepEqual(receipt(screened), ["rich_text_section: ✅ Allowed once · flagged message"]);
