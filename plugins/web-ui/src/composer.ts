@@ -1759,9 +1759,6 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   };
   window.addEventListener("qm:prepare-update", preventUnsafeUpdate);
 
-  // ⌘↵ approves the docked approval card from anywhere on the page, not only
-  // from inside the composer. The composer's own keydown handles the textarea
-  // case and calls preventDefault, so this only fires when focus is elsewhere.
   const approveFromPage = (e: KeyboardEvent): void => {
     if (e.defaultPrevented || e.repeat || e.key !== "Enter" || !(e.metaKey || e.ctrlKey)) return;
     if (e.shiftKey || e.altKey || imeComposing(e)) return;
