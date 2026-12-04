@@ -3,6 +3,7 @@ import type { TenantLookup } from "../tenants/lookup.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { ScopeId, Session, SessionType, SpawnMeta } from "../types.ts";
 import type { GoalRecord } from "../agent/goal.ts";
+import type { Meeting, NewMeeting } from "./session-meetings.ts";
 import { isUserItem, ROOM_SOURCES_FIELD, type Item, type NewItem } from "./items.ts";
 
 export const LLM_CAPTURE_RETENTION_MS = 30 * 24 * 60 * 60_000;
@@ -278,6 +279,7 @@ export type TranscriptItem = Item & { truncated?: true };
 const MESSAGE_MODEL_CONTEXT: ReadonlySet<string> = new Set([
   "environment",
   "environmentSnapshot",
+  "conversationHeader",
   "appSource",
   "rosterSnapshot",
   "memoryRecall",
@@ -405,6 +407,14 @@ interface SessionFacts {
 
 export interface SessionStore {
   tenantLookup: TenantLookup;
+  openMeeting(tenant: Tenant, meeting: NewMeeting): Promise<Meeting>;
+  addMeetingAttendees(tenant: Tenant, sessionId: string, principalIds: readonly string[]): Promise<void>;
+  getMeeting(tenant: Tenant, id: string): Promise<Meeting | null>;
+  meetingRan(tenant: Tenant, id: string, step: "start" | "stop", runId: string): Promise<void>;
+  meetingSeen(tenant: Tenant, id: string, at: number): Promise<boolean>;
+  claimCheckIn(tenant: Tenant, id: string, slot: number): Promise<boolean>;
+  endMeeting(tenant: Tenant, id: string, endedAt: number): Promise<number>;
+  saveMeetingNotes(tenant: Tenant, id: string, person: string, notes: string): Promise<void>;
   getOrCreateByThread(
     threadRef: string,
     type: SessionType,

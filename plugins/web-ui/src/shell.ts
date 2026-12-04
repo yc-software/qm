@@ -95,6 +95,9 @@ import {
   refreshSessions,
   renderChatsPage,
   renderList,
+  renderMeetingsPage,
+  openMeetingSession,
+  setMeetingsPageOpener,
   resetSessionsState,
   sessionTitle,
   sessionsState,
@@ -107,6 +110,7 @@ import {
 } from "./sessions";
 import { openCronById, renderCronsPage, resetActiveCron, routeCronsHistory } from "./crons";
 import { renderLoopsPage, resetActiveLoop } from "./loops";
+import { meetingsNavRow } from "./meeting-note";
 import { openWebhookById, renderWebhooksPage, resetActiveWebhook, routeWebhooksHistory } from "./webhooks";
 import {
   chatWithPersonaId,
@@ -572,6 +576,7 @@ onNotificationStateChange(() => {
 });
 
 export function mountShell(): void {
+  setMeetingsPageOpener(() => switchView("meetings"));
   applySavedSidebarWidth();
   const impersonatedBy = appState.me?.impersonatedBy ?? null;
   let banner: TemplateResult | typeof nothing;
@@ -745,6 +750,16 @@ export function renderSidebarTop(): void {
           openChatSearch();
         })}
         ${sidebarDestinations().map((d) => navRow(d.view, d.glyph, d.label))}
+        ${meetingsNavRow({
+          active: highlighted("meetings"),
+          collapsed: !sidebarOpen,
+          open: (sessionId) => {
+            closeSidebarOnNarrowView();
+            openMeetingSession(sessionId);
+          },
+          showPage: () => switchView("meetings"),
+          redraw: renderSidebarTop,
+        })}
         ${actionRow(ICON.browse, "Browse", () => {
           hideTooltip();
           openBrowse();
@@ -976,6 +991,9 @@ function showView(v: View): void {
     case "personas":
       void renderPersonasPage();
       break;
+    case "meetings":
+      void renderMeetingsPage();
+      break;
     case "settings":
       renderSettings();
       break;
@@ -1049,6 +1067,9 @@ function refreshActiveView(v: View): void {
       break;
     case "personas":
       void renderPersonasPage();
+      break;
+    case "meetings":
+      void renderMeetingsPage();
       break;
     case "settings":
       renderSettings();

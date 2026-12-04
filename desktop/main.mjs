@@ -19,6 +19,16 @@ import { callComputer, registerComputerRuntime, stopComputer } from "./runtime.m
 import { registerComputerPermissions, showComputerPermissions, focusComputerPermissions } from "./permissions.mjs";
 import { createLogin, loginCallback } from "./login.mjs";
 import { startUpdates } from "./updates.mjs";
+import {
+  configureMeetings,
+  isRecording,
+  meetingMenu,
+  meetingState,
+  quitRecording,
+  refreshMeetings,
+  startMeeting,
+  stopRecording,
+} from "./meetings.mjs";
 import { tabStep } from "./shortcuts.mjs";
 import { instanceUrl, externalUrl, browserLoginUrl, loginDestination, internalUrl } from "./url.mjs";
 
@@ -162,7 +172,28 @@ async function finishBrowserSignIn(url) {
 
 const ALLOWED_PERMISSIONS = new Set(["clipboard-sanitized-write", "notifications"]);
 
+function instanceRequest(pathname, method, signal, type, body) {
+  const origin = new URL(target).origin;
+  return instanceSession(target).fetch(new URL(pathname, origin).href, {
+    method,
+    signal,
+    redirect: "error",
+    credentials: "include",
+    headers: { origin, "x-qm-client": "desktop", ...(type ? { "content-type": type } : {}) },
+    body: type === "application/json" ? JSON.stringify(body) : body,
+  });
+}
+
+function openNotes(pathname) {
+  const url = new URL(pathname, target);
+  if (url.origin !== new URL(target).origin) return;
+  if (!mainWindow) return void showInstance(url.href);
+  mainWindow.show();
+  if (mainWindow.webContents.getURL() !== url.href) void mainWindow.loadURL(url.href);
+}
+
 async function showInstance(url) {
+  void refreshMeetings();
   pendingLogin?.controller.abort();
   pendingLogin = undefined;
   if (browserLoginUrl(url, new URL(url).origin)) url = loginDestination(url, url);
@@ -370,6 +401,7 @@ async function start() {
   };
   const checkForUpdates = startUpdates(
     async () => {
+      if (isRecording()) return false;
       if (!(await pagesReady())) return false;
       lockWindows(true);
       if (!(await pagesReady())) return false;
@@ -429,6 +461,18 @@ async function start() {
     assertWorkspace(event);
     if (!Number.isFinite(deadline)) throw new Error("Invalid computer deadline");
     return callComputer(args, deskOwner(event, clientId), deadline);
+  });
+  ipcMain.handle("qm:meeting-start", (event) => {
+    assertWorkspace(event);
+    return startMeeting();
+  });
+  ipcMain.handle("qm:meeting-stop", (event, discard) => {
+    assertWorkspace(event);
+    return stopRecording(discard === true);
+  });
+  ipcMain.handle("qm:meeting-state", (event) => {
+    assertWorkspace(event);
+    return meetingState();
   });
   ipcMain.handle("qm:computer-name", async (event) => {
     assertWorkspace(event);
@@ -495,6 +539,7 @@ async function start() {
               }
             },
           },
+          ...meetingMenu(),
         ],
       },
       { role: "editMenu" },
@@ -531,6 +576,13 @@ async function start() {
       { role: "windowMenu" },
     ]),
   );
+  configureMeetings({
+    request: instanceRequest,
+    openNotes,
+    publish: (state) => {
+      for (const page of workspaceWindows) if (!page.isDestroyed()) page.webContents.send("qm:meeting-state", state);
+    },
+  });
   app.on("activate", () => {
     if (focusComputerPermissions()) return;
     if (setupWindow) setupWindow.show();
@@ -545,9 +597,12 @@ async function start() {
   else showSetup();
 }
 
-app.on("before-quit", () => {
+app.on("before-quit", (event) => {
   quitting = true;
   stopComputer();
+  if (!isRecording()) return;
+  event.preventDefault();
+  void quitRecording().finally(() => app.quit());
 });
 autoUpdater.on("before-quit-for-update", () => {
   quitting = true;
