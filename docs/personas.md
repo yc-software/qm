@@ -203,9 +203,10 @@ The persona's app joins a channel without the welcome message or pinned header. 
 a channel with another of the deployment's bots, each counts the other's posts as the
 deployment's own and leaves a thread reply the other wrote or is @mentioned in to that bot. A
 reply that @mentions an app which is not in the channel gets no answer until the app is added.
-A conversation's persona is worn by the app the conversation began on, which the session
-records when its first Slack message arrives. In a thread another of the deployment's apps
-answers in, that app answers as itself, or as its own persona.
+A conversation that begins on a persona's own app takes on that persona, and wears it only on
+that app. The session records the app a conversation began on when its first Slack message
+arrives. In a thread another of the deployment's apps answers in, that app answers as itself,
+or as its own persona. A persona chosen for a conversation any other way is worn on every app.
 A channel's default app, the one that answers when nobody is addressed, is the first of the
 deployment's apps to join the channel or see a message in it. A message never moves it. When
 the default app leaves, the app that sees it leave becomes the default. When nobody is

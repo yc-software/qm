@@ -924,7 +924,7 @@ test("a channel's grant follows its members, and a persona's own Slack app answe
   );
 });
 
-test("in a thread two of the deployment's Slack apps share, the conversation's persona is worn by the app it began on", async () => {
+test("in a thread two of the deployment's Slack apps share, a persona taken on from its own app is worn only on that app", async () => {
   const { built, personas, enable } = setup();
   await enable(ALICE);
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));
@@ -949,6 +949,9 @@ test("in a thread two of the deployment's Slack apps share, the conversation's p
   assert.deepEqual(await worn("ch:C1:2.0", [own, "default", own]), [ada.id, null, ada.id]);
   await built.sessions.setPersona((await built.sessions.getByThread("ch:C1:1.0"))!.id, ada.id);
   assert.deepEqual(await worn("ch:C1:1.0", ["default", own]), [ada.id, ada.id]);
+  const bea = ok(await personas.create(ALICE, { name: "Bea" }));
+  await built.sessions.setPersona((await built.sessions.getByThread("ch:C1:2.0"))!.id, bea.id);
+  assert.deepEqual(await worn("ch:C1:2.0", ["default"]), [bea.id], "a persona chosen another way is worn on every app");
 });
 
 test("wildcard persona turn_start rule offers only personas the sender can use in that scope", async () => {

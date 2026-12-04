@@ -452,9 +452,10 @@ export function threadPersona(
   stored: Pick<Session, "personaId" | "surfaceBinding"> | null | undefined,
   arrivedOn: Session["surfaceBinding"],
 ): { kept: string | undefined; adopts: boolean } {
-  const app = stored?.surfaceBinding?.author.account;
-  const elsewhere = Boolean(app && arrivedOn && app !== arrivedOn.author.account);
-  const kept = elsewhere ? undefined : (stored?.personaId ?? undefined);
+  const began = stored?.surfaceBinding?.author.account;
+  const persona = stored?.personaId ?? undefined;
+  const elsewhere = Boolean(began && arrivedOn && began !== arrivedOn.author.account);
+  const kept = elsewhere && persona && began === personaSlackAccount(persona) ? undefined : persona;
   return { kept, adopts: !kept && !elsewhere };
 }
 
