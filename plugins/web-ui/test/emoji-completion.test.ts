@@ -37,7 +37,7 @@ test("emoji completion converts names and accepts suggestions without sending", 
       ></textarea>`,
       root,
     );
-    const input = root.querySelector("textarea")!;
+    let input: HTMLTextAreaElement | HTMLInputElement = root.querySelector("textarea")!;
     const type = (value: string, caret = value.length, isComposing = false) => {
       input.value = value;
       input.setSelectionRange(caret, caret);
@@ -98,6 +98,19 @@ test("emoji completion converts names and accepts suggestions without sending", 
     type(":smile");
     render(null, root);
     assert.equal(root.querySelector('[role="listbox"]'), null);
+    const { renameField } = await server.ssrLoadModule("/src/ui.ts");
+    let commits = 0;
+    const rename = { label: "Rename", value: "", commit: () => commits++, cancel: () => commits++ };
+    render(renameField({ ...rename, input: (value: string) => (draft = value) }), root);
+    input = root.querySelector("input")!;
+    type("post quantum :zap:");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(draft, "post quantum ⚡");
+    type(":zap");
+    key("Enter");
+    assert.deepEqual([draft, commits], ["⚡", 0]);
+    key("Enter");
+    assert.equal(commits, 1);
   } finally {
     await server.close();
     dom.window.close();

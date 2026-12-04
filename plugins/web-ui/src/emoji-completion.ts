@@ -1,8 +1,8 @@
 import { html, nothing, render } from "lit";
 import { AsyncDirective } from "lit/async-directive.js";
 import { directive, type ElementPart } from "lit/directive.js";
-import { mentionToken } from "./mention-wire";
-import { emojiMatches, rowForName, type EmojiRow } from "./emoji-picker";
+import { mentionToken } from "./mention-wire.ts";
+import { emojiMatches, rowForName, type EmojiRow } from "./emoji-picker.ts";
 
 export interface MentionRow {
   key: string;

@@ -1,3 +1,4 @@
+import { emojiCompletion } from "./emoji-completion.ts";
 import { previewFile } from "./file-open.ts";
 import { html, nothing, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
@@ -408,6 +409,7 @@ export function renameField(opts: {
   return html`
     <input
       class="session-rename-input"
+      ${emojiCompletion(opts.value)}
       aria-label=${opts.label}
       .value=${live(opts.value)}
       @input=${(e: InputEvent) => opts.input((e.currentTarget as HTMLInputElement).value)}
