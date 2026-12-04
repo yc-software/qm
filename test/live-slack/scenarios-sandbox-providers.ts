@@ -22,12 +22,12 @@ const providerCoverage: Record<SandboxBackendName, true> = {
 
 export const sandboxProviders = Object.keys(providerCoverage) as SandboxBackendName[];
 
-function succeededWithStdout(item: Item, stdout: string): boolean {
-  const body = item.body;
+function succeededWithStdout({ body, isError, text }: Item, stdout: string): boolean {
   const structured = "code" in body || "timedOut" in body || "action" in body;
+  const output = `${stdout}\n[exit 0]`;
   return (
-    item.isError === false &&
-    item.text === `${stdout}\n[exit 0]` &&
+    isError === false &&
+    (text === output || (Array.isArray(body.guides) && text?.startsWith(`${output}\n\n`) === true)) &&
     (!structured || (body.code === 0 && body.timedOut === false))
   );
 }
