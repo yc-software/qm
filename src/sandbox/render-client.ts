@@ -4,6 +4,7 @@ import {
   type SandboxSnapshotKind,
   SandboxEndedError,
   SandboxImageNotFoundError,
+  SandboxNotFoundError,
   SandboxSnapshotFailedError,
   SandboxSnapshotNotFoundError,
   SandboxSnapshotWaitTimeoutError,
@@ -134,10 +135,9 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
     if (!id) throw new Error("Render workspace has no default sandbox group; set one in the Render dashboard");
     return id;
   };
-  const isMissing = (error: unknown): boolean => error instanceof ClientError && error.statusCode === 404;
   const get = async (sandboxId: string): Promise<RenderLiveSandbox | null> => {
     try {
-      const value = await retryOperation(() => api.get(sandboxId), "idempotent", {
+      const value = await retryOperation((signal) => api.get(sandboxId, undefined, signal), "idempotent", {
         ...sdkErrors,
         timeoutMs: CONTROL_TIMEOUT_MS,
       });
@@ -147,7 +147,7 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
         ...(type === "allow-all" ? {} : { egressAllowlist: (rules ?? []).map((rule) => rule.domain.toLowerCase()) }),
       };
     } catch (error) {
-      if (isMissing(error)) return null;
+      if (error instanceof SandboxNotFoundError) return null;
       throw error;
     }
   };
@@ -158,7 +158,7 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
         timeoutMs: CONTROL_TIMEOUT_MS,
       });
     } catch (error) {
-      if (!isMissing(error)) throw error;
+      if (!(error instanceof SandboxNotFoundError)) throw error;
     }
   };
   const exec = (sandboxId: string, command: string, signal: AbortSignal) =>
@@ -166,7 +166,7 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
   const getSnapshot = async (snapshot: RenderSnapshot): Promise<RenderSnapshot> =>
     normalizeSnapshot(
       await retryOperation(
-        () => api.snapshots.get({ sandboxGroupId: snapshot.sandboxGroupId, snapshotId: snapshot.id }),
+        (signal) => api.snapshots.get({ sandboxGroupId: snapshot.sandboxGroupId, snapshotId: snapshot.id }, signal),
         "idempotent",
         { ...sdkErrors, timeoutMs: CONTROL_TIMEOUT_MS },
       ),
