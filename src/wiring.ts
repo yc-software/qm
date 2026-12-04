@@ -2267,7 +2267,10 @@ export function buildApp(
     sessions,
     genericChatRunNotice,
   );
-  const idempotency = createIdempotencyStore(artifactMap<IdempotencyRecord>("idempotency"));
+  const idempotency = createIdempotencyStore(
+    createPostgresMap<IdempotencyRecord>(pgArtifactMap.pool, "idempotency", [], { versioned: false }),
+    { leaseTtlMs: config.leaseTtlMs, heartbeatIntervalMs: config.heartbeatIntervalMs },
+  );
   const gitSkillFetcher = createGitFetcher(
     keychain
       ? {
@@ -2806,7 +2809,8 @@ export function buildApp(
     crons,
     ...triggerDeps,
     leaderLease,
-    fireLoop: (loopId, fireKey, cronId) => loopFire.fire(loopId, fireKey, cronId),
+    fireLoop: (loopId, fireKey, cronId, onClaimed) =>
+      loopFire.fire(loopId, fireKey, cronId, onClaimed ? { onClaimed } : undefined),
     jobQueue: createPgBossCronQueue(databaseUrl, undefined, config.cronFireConcurrency),
     sweepAsks: async (now) => {
       if (!ingressMaintenance)

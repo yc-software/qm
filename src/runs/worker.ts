@@ -1,4 +1,5 @@
 import type { AdmittedWork } from "../util/admitted-work.ts";
+import { defaultHeartbeatIntervalMs } from "../config.ts";
 import { randomUUID } from "node:crypto";
 import type { ErrorLog } from "../admin/error-log.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
@@ -85,7 +86,7 @@ async function attemptRun(
 ): Promise<TurnResult> {
   const token = run.leaseToken;
   if (token === null) throw new Error(`processRun called with an unleased run ${run.id}`);
-  const intervalMs = deps.heartbeatIntervalMs ?? Math.max(1_000, Math.floor(deps.leaseTtlMs / 3));
+  const intervalMs = deps.heartbeatIntervalMs ?? defaultHeartbeatIntervalMs(deps.leaseTtlMs);
   const cancel = new AbortController();
   let stranded = false;
   let strandTimer: ReturnType<typeof setTimeout> | undefined;

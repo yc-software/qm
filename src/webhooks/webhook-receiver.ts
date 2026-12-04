@@ -132,6 +132,7 @@ export function createWebhookReceiver(deps: WebhookReceiverDeps): WebhookReceive
           ...(destination ? { destination } : {}),
           errorNotice: (s) => `⚠️ Webhook did not complete: ${s}`,
         });
+        if (!outcome.ran && !outcome.authzFailed) return;
         await settle();
         if (outcome.authzFailed) {
           await deps.webhooks.setEnabled(wh.id, false);
