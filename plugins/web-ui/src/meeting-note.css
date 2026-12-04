@@ -258,14 +258,14 @@
   display: grid;
   justify-items: center;
   gap: 10px;
-  padding-top: clamp(48px, 14vh, 160px);
+  padding-top: clamp(48px, 18vh, 220px);
 }
 .meetings-get-app-mark {
   display: grid;
   place-items: center;
   width: 52px;
   height: 52px;
-  margin-bottom: 6px;
+  margin-bottom: 10px;
   border: 1px solid var(--border);
   border-radius: 14px;
   background: color-mix(in srgb, var(--foreground) 6%, var(--background));
@@ -281,6 +281,7 @@
   max-width: 36ch;
   margin: 0;
   line-height: 1.5;
+  text-wrap: balance;
 }
 .meetings-get-app .btn {
   margin-top: 10px;
