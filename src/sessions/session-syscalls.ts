@@ -744,7 +744,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
         const children = await deps.sessions.childrenOf(binding.session.id);
         const siblings = current?.parentSessionId ? await deps.sessions.childrenOf(current.parentSessionId) : [];
         const named = [...children, ...siblings].filter(
-          (c) => c.title?.trim().toLowerCase() === trimmed.toLowerCase() && visible(c),
+          (c) => c.scopeId === binding.scopeId && c.title?.trim().toLowerCase() === trimmed.toLowerCase() && visible(c),
         );
         return named.find((c) => !c.spawnMeta?.retired) ?? named[0] ?? missing;
       }
