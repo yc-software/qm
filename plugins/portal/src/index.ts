@@ -21,6 +21,7 @@ import {
   connectPage,
   connectWrongRecipientHtml,
   LOCK_ICON,
+  OTHER_WORKSPACE,
   noWorkspaceHtml,
   notConfiguredHtml,
   serveCardScene,
@@ -40,10 +41,11 @@ import { coreAppHostTenant, createAppHandoff } from "./app-handoff.ts";
 import {
   coreEmailTenants,
   createTenantChoice,
-  dropWorkspace,
+  linkWorkspace,
   verifiedEmail,
   type ExternalOrg,
   type SignInTenant,
+  type WorkspaceLink,
   type TrustedSignIn,
   type VerifiedSignIn,
 } from "./tenant-choice.ts";
@@ -475,23 +477,34 @@ function storedSession(req: IncomingMessage): SessionClaims | null {
   return openSession(readCookie(req.headers.cookie, "portal_session"), sessionKey, Date.now(), ORG, SESSION_MAX_TTL_S);
 }
 
+async function linkIdentity(
+  req: IncomingMessage,
+  session: SessionClaims,
+  link: WorkspaceLink,
+): Promise<Record<string, string> | null> {
+  const signedIn = currentSession(req) ?? session;
+  const workspace = await linkWorkspace(CORE, CORE_SIGNING_SECRET, link, signedIn);
+  if (workspace === null) return null;
+  return workspace ? portalIdentityHeaders(signedIn.sub, workspace) : portalIdentityHeaders(session.sub, session.t);
+}
+
 async function handleConsentRedeem(
+  req: IncomingMessage,
   res: ServerResponse,
-  o: { corePath: string; session: SessionClaims },
+  o: { link: string; corePath: string; session: SessionClaims },
 ): Promise<void> {
   const path = withSourceAuthNonce(o.corePath, CORE_SIGNING_SECRET);
-  const headers = {
-    ...signedHeaders(CORE_SIGNING_SECRET, "GET", path),
-    "x-consent-clicker": o.session.sub,
-    "x-consent-clicker-org": o.session.org,
-    ...portalIdentityHeaders(o.session.sub, o.session.t),
-  };
   const errorPage = (detail: string) => connectErrorHtml(detail);
   let data: { status?: string; authorizeUrl?: string; provider?: string; clickerConnected?: boolean };
   try {
-    const r = await fetch(`${CORE}${path}`, { headers });
+    const identity = await linkIdentity(req, o.session, { kind: "consent_link", id: o.link });
+    if (!identity) return sendHtml(res, 403, connectPage({ ...OTHER_WORKSPACE, icon: LOCK_ICON }));
+    const r = await fetch(`${CORE}${path}`, {
+      headers: { ...signedHeaders(CORE_SIGNING_SECRET, "GET", path), ...identity },
+    });
     data = (await r.json().catch(() => ({}))) as typeof data;
-  } catch {
+  } catch (error) {
+    console.warn(`[portal] connect link redeem failed: ${errMessage(error)}`);
     return sendHtml(
       res,
       502,
@@ -553,26 +566,20 @@ async function handleSecretDrop(
     }
   }
   const path = withSourceAuthNonce(o.corePath, CORE_SIGNING_SECRET);
-  const signedIn = currentSession(req) ?? o.session;
   let r: Response;
   try {
-    const elsewhere = await dropWorkspace(CORE, CORE_SIGNING_SECRET, o.drop, signedIn);
-    if (elsewhere === null) {
-      const title = "This link belongs to a different workspace";
-      const body = "Sign in to the workspace where the agent asked for it, then open the link again.";
-      if (isPost) return json(res, 403, { error: "other_workspace", message: `${title}. ${body}` });
-      return sendHtml(res, 403, connectPage({ title, body, icon: LOCK_ICON }));
+    const identity = await linkIdentity(req, o.session, { kind: "secret_drop", id: o.drop });
+    if (!identity) {
+      if (isPost)
+        return json(res, 403, {
+          error: "other_workspace",
+          message: `${OTHER_WORKSPACE.title}. ${OTHER_WORKSPACE.body}`,
+        });
+      return sendHtml(res, 403, connectPage({ ...OTHER_WORKSPACE, icon: LOCK_ICON }));
     }
     r = await fetch(`${CORE}${path}`, {
       method: isPost ? "POST" : "GET",
-      headers: {
-        ...signedHeaders(CORE_SIGNING_SECRET, isPost ? "POST" : "GET", path, rawBody),
-        "x-drop-owner": o.session.sub,
-        "x-drop-owner-org": o.session.org,
-        ...(elsewhere
-          ? portalIdentityHeaders(signedIn.sub, elsewhere)
-          : portalIdentityHeaders(o.session.sub, o.session.t)),
-      },
+      headers: { ...signedHeaders(CORE_SIGNING_SECRET, isPost ? "POST" : "GET", path, rawBody), ...identity },
       ...(isPost ? { body: rawBody } : {}),
     });
   } catch (error) {
@@ -1003,7 +1010,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   const redeem = /^\/connect\/redeem\/([^/]+)$/.exec(pathname);
   if (method === "GET" && redeem) {
     if (!session) return consentBounce();
-    return handleConsentRedeem(res, {
+    return handleConsentRedeem(req, res, {
+      link: redeem[1]!,
       corePath: `/v1/connectors/oauth/consent/redeem/${redeem[1]}${url.search}`,
       session,
     });

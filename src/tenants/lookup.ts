@@ -9,6 +9,7 @@ export type TenantKey =
   | "deployment"
   | "share"
   | "secret_drop"
+  | "consent_link"
   | "slack_bridge"
   | "app_host";
 
