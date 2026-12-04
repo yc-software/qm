@@ -52,7 +52,14 @@ When the verdict is `accept`, or the person has waived every finding that remain
 ~/.auto-pilot/gate record <content id>  # an app publish; the gate's refusal names the id
 ```
 
-Then push or publish. An app publish is refused once before it can be recorded: the refusal names the id of the content it would ship, so publish, record that id, and publish again. Any commit or edit after this needs a new review and a new record. If `~/.auto-pilot/gate` does not exist, the gate is not installed on this computer: the review still happens and there is nothing to record.
+Then push or publish. Only one kind of push goes on to a pull request: a new branch that this conversation created for this change. Open a pull request from it into `<base>` if none is open, unless the person asked only for a branch, then run `approve.md`. Every other push opens no pull request and merges nothing:
+
+- a branch that already existed, such as a teammate's open pull request, a release, staging or `gh-pages` branch, or `<base>` itself;
+- a subagent's push: it stops at the push and reports the branch, and the conversation that asked for it decides.
+
+The same holds in a turn started by a cron, a webhook or another automation.
+
+An app publish is refused once before it can be recorded: the refusal names the id of the content it would ship, so publish, record that id, and publish again. Any commit or edit after this needs a new review and a new record. If `~/.auto-pilot/gate` does not exist, the gate is not installed on this computer: the review still happens and there is nothing to record.
 
 ## 5. Report
 

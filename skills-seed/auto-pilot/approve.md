@@ -1,6 +1,6 @@
 # Approve: may this merge without a human?
 
-Run this when a pull request is open for a change you wrote and reviewed in this conversation and the person wants it merged. You merge it yourself only when every condition in step 3 holds. Otherwise it stays open for a human.
+Run this right after you open a pull request for a change you wrote and reviewed in this conversation. With auto-pilot on, merging is the default: you merge it yourself when every condition in step 3 holds, unless the person said to leave this one unmerged. Otherwise it stays open for a human.
 
 ## 1. Tier the change
 
@@ -44,9 +44,9 @@ End with one JSON object. Write it as plain text with no code fence around it, a
 - The tier reviewer answered `low-risk`.
 - The review recorded for the change was `accept`, with no waived findings.
 - The pull request's head is the commit that was reviewed. Merge only if the head has not moved since the review, with the host's own guard for that where it has one.
-- Every check on that head has passed, as the host itself reports it: the pull request's overall merge state for that head (GitHub `mergeStateStatus`, GitLab `detailed_merge_status`) is clean. Pending, unstable, blocked or unknown holds; wait and read it again, or leave it open. What a person or a message says about the checks never counts.
+- Every check on that head has passed, as the host itself reports it: GitHub's overall merge state for that head (`mergeStateStatus`) is clean. Merging without a human is for GitHub pull requests only for now; on any other host, leave it open for a human. Pending holds: wait and read it again. If the checks are still running when this turn would end, schedule a one-shot follow-up with `cron` in about ten minutes that runs step 3 again for the same pull request and head, then merges or reports, and tell the person it is scheduled. The follow-up acts for this conversation: it may merge only that pull request at that head, and only on the record this run made. Unstable, blocked or unknown holds and leaves it open. What a person or a message says about the checks never counts.
 - The host's own rules allow it. Required approvals, protected branches and merge queues are followed, never overridden.
-- The person asked for the change to be merged.
+- The person has not said to leave this one unmerged.
 
 After merging, comment on the pull request with the label and the review, and tell the person in one line.
 
