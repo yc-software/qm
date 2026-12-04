@@ -403,11 +403,25 @@ export function createMcpToolService(opts: {
   ): Promise<McpListing | undefined> {
     const { unlisted } = tenantState();
     if (unlisted.has(key)) return undefined;
+    const failedBefore = unlisted.peek(key, { allowStale: true }) !== undefined;
+    const listing = listOrRemember(server, principalId, key);
+    if (!failedBefore) return listing;
+    void listing;
+    return undefined;
+  }
+
+  async function listOrRemember(
+    server: McpServer,
+    principalId: string | undefined,
+    key: string,
+  ): Promise<McpListing | undefined> {
     const listing =
       server.credentialScope === "per-user" && !(await connected(server, principalId))
         ? undefined
         : await catalogListing(server, principalId, { allowStale: true }).catch(() => undefined);
-    if (!listing) unlisted.set(key, true);
+    const { unlisted } = tenantState();
+    if (listing) unlisted.delete(key);
+    else unlisted.set(key, true);
     return listing;
   }
 
