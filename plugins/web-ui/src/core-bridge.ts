@@ -25,6 +25,7 @@ import { userFacingFailureText } from "../../chassis/src/failure-copy.ts";
 import { groupDmText } from "./group-dm-label.ts";
 import { base64ToBytes } from "./paste-text.ts";
 import { SIGNIN_REQUIRED_EVENT, signinRedirect } from "./signin-return.ts";
+import { WEB_MESSAGE_SENT_EVENT } from "./welcome-session.ts";
 import { messageEntrySeqs } from "./message-link.ts";
 import type { GoalStripState } from "./goal-strip.ts";
 import type { ComposerSubmission } from "./composer.ts";
@@ -1174,16 +1175,16 @@ export async function queueTurn(
   attachments: CoreAttachment[] = [],
   midTurn: "steer" | "queue" = "queue",
 ): Promise<QueuedRun & { steered?: boolean; steerTs?: string }> {
-  const submit = await api<{ status?: string; runId?: string; reason?: string; steered?: boolean; steerTs?: string }>(
-    "/api/turn",
-    {
-      method: "POST",
-      body: JSON.stringify({
-        ...turnRequestBody(threadRef, text, agent.state.model?.id, getTurnOptions, { idempotencyKey, attachments }),
-        midTurn,
-      }),
-    },
-  );
+  const submit = await postTurn<{
+    status?: string;
+    runId?: string;
+    reason?: string;
+    steered?: boolean;
+    steerTs?: string;
+  }>({
+    ...turnRequestBody(threadRef, text, agent.state.model?.id, getTurnOptions, { idempotencyKey, attachments }),
+    midTurn,
+  });
   if (submit.status === "pending_approval") throw new Error(submit.reason ?? PENDING_APPROVAL_REASON);
   if (!submit.runId && !submit.steered) throw new Error("Could not queue the message.");
   return {
@@ -1342,6 +1343,12 @@ function approvalFailureMessage(e: unknown): string {
   return errMessage(e);
 }
 
+async function postTurn<T>(body: Record<string, unknown>): Promise<T> {
+  const submit = await api<T>("/api/turn", { method: "POST", body: JSON.stringify(body) });
+  window.dispatchEvent(new Event(WEB_MESSAGE_SENT_EVENT));
+  return submit;
+}
+
 function turnRequestBody(
   threadRef: string,
   text: string,
@@ -1376,7 +1383,7 @@ export async function fireTurn(threadRef: string, text: string, selection: Compo
     idempotencyKey: mintSendKey(),
     attachments,
   });
-  await api("/api/turn", { method: "POST", body: JSON.stringify({ ...turn, fireAndForget: true }) });
+  await postTurn({ ...turn, fireAndForget: true });
 }
 
 interface SendKeyed {
@@ -1434,12 +1441,9 @@ async function drive(
     }
     if (issues.length) onSendIssues?.(issues, retryable);
 
-    const submit = await api<{ status?: string; runId?: string; reply?: string; reason?: string }>("/api/turn", {
-      method: "POST",
-      body: JSON.stringify({
-        ...turnRequestBody(threadRef, text, model?.id, getTurnOptions, { idempotencyKey, attachments }),
-        midTurn: "queue",
-      }),
+    const submit = await postTurn<{ status?: string; runId?: string; reply?: string; reason?: string }>({
+      ...turnRequestBody(threadRef, text, model?.id, getTurnOptions, { idempotencyKey, attachments }),
+      midTurn: "queue",
     });
 
     if (submit.runId) {

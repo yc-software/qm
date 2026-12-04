@@ -20,6 +20,7 @@ async function declaredSurface(): Promise<string | null> {
     declared = new Headers(init?.headers).get("x-qm-client");
     return Response.json({ status: "queued", runId: "run-1" }, { status: 202 });
   }) as typeof fetch;
+  (globalThis as { window?: unknown }).window ??= new EventTarget();
   await queueTurn("web:u:t", "hello", agent);
   return declared;
 }
@@ -29,6 +30,6 @@ test("the browser declares itself as the client surface of a turn", async () => 
 });
 
 test("the desktop app declares itself as the client surface of a turn", async () => {
-  (globalThis as { window?: unknown }).window = { qmDesktop: { platform: "linux" } };
+  (globalThis as { window?: unknown }).window = { qmDesktop: { platform: "linux" }, dispatchEvent: () => true };
   assert.equal(await declaredSurface(), "desktop");
 });
