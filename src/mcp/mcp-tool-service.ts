@@ -390,14 +390,17 @@ export function createMcpToolService(opts: {
     principalId: string | undefined,
   ): Promise<McpToolDescriptor> {
     if (server.credentialScope === "per-user" && !(await connected(server, principalId))) return tool;
-    const listing = await withTimeout(
-      () => catalogListing(server, principalId, { allowStale: true }),
-      CATALOG_INSTRUCTIONS_WAIT_MS,
-      `mcp ${server.id}: catalog listing for the turn's instructions`,
-    ).catch((e: unknown) => {
-      if (e instanceof TimeoutError) console.warn(`[mcp] ${errMessage(e)}; the turn goes ahead without them`);
-      return undefined;
-    });
+    const cached = tenantState().catalogs.peek(catalogKey(server, principalId), { allowStale: true });
+    const listing =
+      cached ??
+      (await withTimeout(
+        () => catalogListing(server, principalId, { allowStale: true }),
+        CATALOG_INSTRUCTIONS_WAIT_MS,
+        `mcp ${server.id}: catalog listing for the turn's instructions`,
+      ).catch((e: unknown) => {
+        if (e instanceof TimeoutError) console.warn(`[mcp] ${errMessage(e)}; the turn goes ahead without them`);
+        return undefined;
+      }));
     return listing?.instructions ? { ...tool, serverInstructions: listing.instructions } : tool;
   }
 
