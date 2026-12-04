@@ -4,6 +4,7 @@ import { adminStatusFromGrants } from "../../../admin/admin-service.ts";
 import { samePerson } from "../../../directory/person.ts";
 import { sendJson } from "../../http.ts";
 import { audit, authorizeAdmin, isObj, orgScope } from "../shared.ts";
+import { actionApproved } from "../../action-approval.ts";
 import { tenantOf, type ApiCtx } from "../route.ts";
 
 const DIRECTORY_MEMBER_IS_CANONICAL =
@@ -36,6 +37,10 @@ export async function createPrincipalLink(ctx: ApiCtx): Promise<void> {
     if (rank(b.principalId) > rank(b.canonicalId))
       return sendJson(res, 400, { error: "link_failed", message: ADMIN_SIGN_IN_NEEDS_ADMIN_CANONICAL });
   }
+  if (
+    !(await actionApproved(ctx, { summary: `Link ${String(b.principalId)} to ${String(b.canonicalId)} as one person` }))
+  )
+    return;
   try {
     const link = await deps.principalLinks.link({
       principalId: b.principalId,
@@ -62,6 +67,7 @@ export async function deletePrincipalLink(ctx: ApiCtx): Promise<void> {
   const { res, deps, params } = ctx;
   const actor = await authorizeAdmin(ctx, orgScope(deps));
   if (!actor) return;
+  if (!(await actionApproved(ctx, { summary: `Unlink ${params.principalId} from the person it belongs to` }))) return;
   const link = await deps.principalLinks.unlink(params.principalId!);
   if (!link) return sendJson(res, 404, { error: "not_found" });
   await deps.identity.refresh(true);

@@ -1,9 +1,9 @@
 # MCP connector credentials
 
 Administrators register HTTP MCP servers through `PUT /v1/admin/mcp-servers/:id`
-from an administrator session (`/api/admin/mcp-servers/:id` in the web UI behind the portal); agent tokens
-are refused, so an agent cannot change which tools it may call or which calls need
-approval. Registration controls the outbound destination and the tools available to agents.
+from an administrator session (`/api/admin/mcp-servers/:id` in the web UI behind the portal) or through
+their agent, where each change waits on an approval card naming it, so an agent never changes which
+tools it may call or which calls need approval without the admin's sign-off. Registration controls the outbound destination and the tools available to agents.
 
 `approval` decides which calls pause for a person's approval, bound to the exact
 arguments and good for one call: `annotations` (the default; tools annotated

@@ -15,22 +15,18 @@ import { errMessage } from "../../../util/errors.ts";
 import { normalizeInboundExpiresAt } from "../../expiry.ts";
 import { detectOnboardingStatus, setOnboardingStatus, type OnboardingStatus } from "../../../onboarding/onboarding.ts";
 import { sendJson } from "../../http.ts";
-import { routeSignOff } from "../../action-approval.ts";
+import { actionApproved, routeSignOff } from "../../action-approval.ts";
 import { audit, authorizeAdmin, isObj, orgScope } from "../shared.ts";
 import { tenantOf, type ApiCtx } from "../route.ts";
 import { personNamer } from "./common.ts";
 import { trimTrailingSlashes } from "../../../util/text.ts";
 
-const EXTERNAL_ROLE_BY_GRANT =
-  "this call does not grant or remove an admin role for the agent — invite them without a role, then grant it with /v1/admin/grants. If they hold a role, revoke it there first";
 const ALREADY_A_MEMBER =
   "that address already belongs to a member of the org and does not need an external invite. To make them an admin, grant the role to that address.";
 const UNINVITED_ROLE_HOLDER =
   "that address holds an admin role and has no invite. Revoke the role, invite them, then grant it again.";
 const HOLDS_OWN_GRANT =
   "that address holds an org admin grant of its own — revoke it first, or re-invite with role org_admin";
-const TEAMMATE_BY_OFFBOARD =
-  "Teammates are not removed with this call. Offboard them with /v1/admin/users/:principalId/offboard, or remove them in Admin.";
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 const FORGET_AFTER_MS = 24 * 60 * 60 * 1000;
 
@@ -131,8 +127,6 @@ async function inviteUser(ctx: ApiCtx, teammate: boolean): Promise<void> {
   const scope = orgScope(deps);
   const actor = await authorizeAdmin(ctx, scope);
   if (!actor) return;
-  if (teammate && ctx.capability)
-    return sendJson(res, 403, { error: "forbidden", message: "Teammate invitations must be made in Admin." });
   const bad = (message: string) => sendJson(res, 400, { error: "bad_request", message });
   const b = isObj(body) ? body : {};
   const email = String(b.email ?? "")
@@ -174,9 +168,13 @@ async function inviteUser(ctx: ApiCtx, teammate: boolean): Promise<void> {
     (role === "org_admin" || existingGrant.role === "org_admin" || existing?.role === "org_admin")
   )
     return sendJson(res, 403, { error: "forbidden", message: "only an org admin may manage org_admin access" });
-  if (ctx.capability && (role !== "member" || holdsGrant)) {
-    return sendJson(res, 403, { error: "forbidden", message: EXTERNAL_ROLE_BY_GRANT });
-  }
+  if (
+    (teammate || role !== "member" || holdsGrant) &&
+    !(await actionApproved(ctx, {
+      summary: `Invite ${email} as ${teammate ? "a permanent teammate" : "an external user"} with role ${role}`,
+    }))
+  )
+    return;
   if (!teammate && role === "member" && holdsGrant && !ownsGrant)
     return sendJson(res, 409, { error: "conflict", message: HOLDS_OWN_GRANT });
   const createRole: AdminRole | null = isAdminRole(role) && existingGrant.role !== role ? role : null;
@@ -288,9 +286,11 @@ export async function revokeExternalUser(ctx: ApiCtx): Promise<void> {
   const ownsGrant = existing.role === "org_admin" || existing.role === "owner";
   if (actorRole === "owner" && (existingGrant.role === "org_admin" || existing.role === "org_admin"))
     return sendJson(res, 403, { error: "forbidden", message: "only an org admin may manage org_admin access" });
-  if (ctx.capability && existing.kind === "teammate")
-    return sendJson(res, 403, { error: "forbidden", message: TEAMMATE_BY_OFFBOARD });
-  if (ctx.capability && holdsGrant) return sendJson(res, 403, { error: "forbidden", message: EXTERNAL_ROLE_BY_GRANT });
+  if (
+    (existing.kind === "teammate" || holdsGrant) &&
+    !(await actionApproved(ctx, { summary: `Remove ${existing.email}'s access${holdsGrant ? " and admin role" : ""}` }))
+  )
+    return;
   if (holdsGrant && !ownsGrant) return sendJson(res, 409, { error: "conflict", message: HOLDS_OWN_GRANT });
   if (holdsGrant && existingGrant.role) {
     try {
