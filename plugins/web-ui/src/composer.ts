@@ -1759,6 +1759,30 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   };
   window.addEventListener("qm:prepare-update", preventUnsafeUpdate);
 
+  // ⌘↵ approves the docked approval card from anywhere on the page, not only
+  // from inside the composer. The composer's own keydown handles the textarea
+  // case and calls preventDefault, so this only fires when focus is elsewhere.
+  const approveFromPage = (e: KeyboardEvent): void => {
+    if (e.defaultPrevented || e.repeat || e.key !== "Enter" || !(e.metaKey || e.ctrlKey)) return;
+    if (e.shiftKey || e.altKey || imeComposing(e)) return;
+    const host = ctx.chat.state.host;
+    const agent = ctx.chat.state.agent;
+    if (!host?.isConnected || !agent || !ctx.visible()) return;
+    const target = e.target as Element | null;
+    if (
+      target?.closest?.(
+        "input, textarea, select, [contenteditable]:not([contenteditable='false']), dialog, [role='dialog']",
+      )
+    )
+      return;
+    if (composerState.draft.trim() || composerState.attachments.length || !readyToSend()) return;
+    const docked = dockedApprovals(agent);
+    if (!docked.length) return;
+    e.preventDefault();
+    approveDocked(docked);
+  };
+  document.addEventListener("keydown", approveFromPage);
+
   async function sendPrompt(agent: Agent, flipSteer = false, fromKey = false): Promise<void> {
     pendingSubmissions++;
     try {
@@ -2303,6 +2327,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     stopTrackingFlip();
     if (!pendingSubmissions) window.removeEventListener("qm:prepare-update", preventUnsafeUpdate);
     window.removeEventListener("model-account-changed", refreshAccount);
+    document.removeEventListener("keydown", approveFromPage);
     document.removeEventListener("visibilitychange", revalidateRuntime);
     window.removeEventListener("online", revalidateRuntime);
     modelPicker.dispose();

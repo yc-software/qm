@@ -308,6 +308,28 @@ test("approval handoff unlocks queue and steer without losing pending decisions"
       await until(() => chat.state.resolvingApprovals.size === 0 && !!host.querySelector(".ac-card"));
       assert.match(chat.composer.state.error, /unavailable/i);
     });
+    await t.test("command-enter approves from anywhere on the page, but not from another field", async () => {
+      pending = [{ ...approval, requestId: "k1" }];
+      decision = deferred<Response>();
+      mount();
+      await until(() => !!host.querySelector(".ac-card"));
+      const other = document.createElement("input");
+      document.body.append(other);
+      const press = (target: Element) =>
+        target.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true }));
+      press(other);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal(
+        requests.some((r) => r.path === "/api/approvals/k1"),
+        false,
+      );
+      other.remove();
+      press(document.body);
+      await until(() => requests.some((r) => r.path === "/api/approvals/k1"));
+      assert.deepEqual(requests.find((r) => r.path === "/api/approvals/k1")?.body, { approved: true, scope: "once" });
+      decision.resolve(Response.json({ error: "unavailable" }, { status: 503 }));
+      await until(() => chat.state.resolvingApprovals.size === 0);
+    });
     await t.test("one call on a card holding several can be approved on its own", async () => {
       pending = ["b1", "b2"].map((requestId) => ({ ...approval, requestId }));
       decision = deferred<Response>();
