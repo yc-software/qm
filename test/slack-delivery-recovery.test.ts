@@ -45,10 +45,11 @@ function agent(opts: { thread?: Array<Record<string, unknown>>; errors?: Record<
     flow: { inFlightRuns: new Set<string>() } as never,
     threads: { mark: () => {} } as never,
     clientForIdentity: () => client,
-    card: (...thread) => ({
-      posted: async (...message) => void posted.push([...thread, ...message]),
+    clientForAccount: () => client,
+    card: (...[channel, threadTs, account]) => ({
+      posted: async (...message) => void posted.push([channel, threadTs, ...message, ...(account ? [account] : [])]),
       release: async (ts) => {
-        released.push({ at: [...thread, ts], before: calls.map((call) => call.method) });
+        released.push({ at: [channel, threadTs, ts], before: calls.map((call) => call.method) });
         return undefined;
       },
     }),
@@ -138,12 +139,12 @@ test("a recorded editRef skips the placeholder probe", async () => {
   assert.deepEqual(h.released, [{ at: ["C1", "100.200", "100.300"], before: [] }]);
 });
 
-test("a threaded post from a run is offered to the status card", async () => {
+test("a threaded post from a run is offered to the status card of the account that sent it", async () => {
   const h = agent({});
   await h.deliver({ destination: {}, idempotencyKey: "cron:k1", text: "On it." });
   assert.deepEqual(h.posted, []);
-  await h.deliver({ destination: {}, idempotencyKey: "post:k2", text: "On it.", run: "r1" });
-  assert.deepEqual(h.posted, [["C1", "100.200", { text: "On it." }, "900.100", "r1"]]);
+  await h.deliver({ destination: { account: { id: "a1" } }, idempotencyKey: "post:k2", text: "On it.", run: "r1" });
+  assert.deepEqual(h.posted, [["C1", "100.200", { text: "On it." }, "900.100", "r1", { id: "a1" }]]);
 });
 
 for (const [label, destination, method, error] of [

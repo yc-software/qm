@@ -4,6 +4,7 @@ import { createNoopLeaderLease } from "../src/persistence/leader-lease.ts";
 import { createSessionWork } from "../src/sessions/session-work.ts";
 import { createSlackSessionStatus, type SlackSessionStatusState } from "../src/slack/session-status.ts";
 import { createSlackCoreClient, type SlackCoreClientDeps } from "../src/api/slack-core-client.ts";
+import { accountOwner } from "../src/slack/deliveries.ts";
 import { createTurnStream } from "../src/runs/turn-stream.ts";
 import type { ProcessRecord } from "../src/processes/process-registry.ts";
 import type { Session, WornPersona } from "../src/types.ts";
@@ -336,6 +337,26 @@ test("a message QM posts carries the card after fifteen quiet seconds and gets i
   run.status = "done";
   await f.reconcile();
   assert.deepEqual([f.cards.length, f.deleted, await f.store.all()], [2, [], []]);
+});
+
+test("a reply delivered by another account's lane hosts the sending account's card", async () => {
+  const f = fixture();
+  const run = f.add("r1");
+  await f.status.start(f.client, "T1:B1", run.id, "C1", "1.0");
+  const card = (account: string) => (channel: string, ts: string) => f.status.card(f.client, account, channel, ts);
+  const accounts = new Map([
+    ["default", { teamId: "T1", card: card("T1:B1") }],
+    ["external", { teamId: "T9", card: card("T9:B9") }],
+  ]);
+  await accountOwner(accounts, "default", "T1")?.card("C1", "1.0").posted(ACK, "reply.1", run.id);
+  run.status = "done";
+  f.subagent("c1", "Worker");
+  f.advance(15_000);
+  await f.reconcile();
+  assert.deepEqual(
+    f.cards.map((call) => [call.method, call.args.ts, f.card().at(-1)?.type]),
+    [["chat.update", "reply.1", "task_card"]],
+  );
 });
 
 test("a plain-text message shows as a section above the card and returns to plain text", async () => {

@@ -33,7 +33,8 @@ import { createApprovals } from "./approvals.ts";
 import { createTurnHandler } from "./turn-handler.ts";
 import { registerSlackEvents } from "./events.ts";
 import { createSurfaceContextFulfiller } from "./surface-context.ts";
-import { createSlackDeliverer } from "./deliveries.ts";
+import { accountOwner, createSlackDeliverer } from "./deliveries.ts";
+import type { SlackStatusCard } from "./session-status.ts";
 import { createDeferredAckReceiver } from "./deferred-ack.ts";
 import { createHttpEventsReceiver } from "./http-events.ts";
 import { parseChannelPage, parseLogLevel } from "./payloads.ts";
@@ -56,6 +57,7 @@ const slackAccountClients = perTenant(
         teamId: string;
         policy?: ExternalSlackAccess;
         inFlightRuns?: { add(id: string): void; delete(id: string): void; has(id: string): boolean };
+        card?: (channel: string, threadTs: string) => SlackStatusCard | undefined;
       }
     >(),
 );
@@ -464,11 +466,7 @@ export async function startSlackPlugin(
     clientOptions: CLIENT_OPTIONS,
   });
   const deliveries = createSlackDeliverer({
-    clientForAccount: (id, teamId) => {
-      const account = slackAccountClients().get(id);
-      if (!account || (teamId && account.teamId !== teamId)) return undefined;
-      return account.deliveryClient;
-    },
+    clientForAccount: (id, teamId) => accountOwner(slackAccountClients(), id, teamId)?.deliveryClient,
     inFlightRunsForAccount: (id) => slackAccountClients().get(id)?.inFlightRuns,
     externalNamespace: (id) => {
       const account = slackAccountClients().get(id);
@@ -481,7 +479,8 @@ export async function startSlackPlugin(
     threads,
     clientForIdentity,
     webUiPublicUrl: cfg.webUiPublicUrl,
-    card: statusCard,
+    card: (channel, threadTs, account) =>
+      accountOwner(slackAccountClients(), account?.id ?? "default", account?.workspace)?.card?.(channel, threadTs),
   });
 
   let auth: AuthTestResponse;
@@ -510,6 +509,7 @@ export async function startSlackPlugin(
       client: app.client,
       deliveryClient,
       inFlightRuns: flow.inFlightRuns,
+      card: statusCard,
       teamId: ids.ownTeamId,
       ...(cfg.externalAccess ? { policy: cfg.externalAccess } : {}),
     });
