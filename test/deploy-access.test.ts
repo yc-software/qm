@@ -197,7 +197,13 @@ test("direct share paths notify only after successful grants; org, self and revo
   await f.share("read", scopeId("org", "acme"));
   const control = createControlService(f.app);
   const cap = (actorId: string) =>
-    ({ actorId, scopeId: person(actorId), internalAudience: true, personAuthority: true }) as CapabilityClaims;
+    ({
+      actorId,
+      scopeId: person(actorId),
+      audienceScopeId: person(actorId),
+      internalAudience: true,
+      personAuthority: true,
+    }) as CapabilityClaims;
   const request = { type: "deploy" as const, id: f.d.id, scope: person(requester) };
   const approved = async () => true;
   assert.equal((await control.shareArtifact(request, cap(requester), approved)).ok, false);
@@ -230,6 +236,7 @@ companyTest("notify:false grants access on every direct share path without a DM 
   const cap = {
     actorId: owner,
     scopeId: person(owner),
+    audienceScopeId: person(owner),
     internalAudience: true,
     personAuthority: true,
   } as CapabilityClaims;

@@ -10,7 +10,7 @@ import { errMessage, swallow, swallowAs } from "../../chassis/src/errors";
 import { openAppById, saveAppSetting } from "./apps-page";
 import { appTitle, type AppView } from "./app-view";
 import { appChat, appChatButton, toggleAppChat } from "./app-chat";
-import { appGlyph, findPin, onPinsChange, pinnedAppsEnabled, pinsState, refreshPins, unpinApp } from "./app-pins";
+import { appGlyph, findPin, onPinsChange, pinsState, refreshPins, unpinApp } from "./app-pins";
 import { openProjectIconPicker } from "./project-icon";
 
 type FramedApp = AppView & { webUrl?: string; permission?: "read" | "write"; manage?: boolean };
@@ -81,7 +81,7 @@ function draw(): void {
 
 async function load(reset: boolean): Promise<void> {
   const current = ++generation;
-  if (pinnedAppsEnabled() && !pinsState.loaded) await refreshPins();
+  if (!pinsState.loaded) await refreshPins();
   if (current !== generation) return;
   const pin = findPin(page.target);
   page.seed = pin?.seed ?? page.seed;
@@ -180,7 +180,7 @@ function confirmUpdate(): void {
 }
 
 const owns = (app: FramedApp | null): boolean => app?.permission === "write";
-const edits = (app: FramedApp | null): boolean => app?.manage === true && pinnedAppsEnabled();
+const edits = (app: FramedApp | null): boolean => app?.manage === true;
 
 function follow(saved: FramedApp | undefined): void {
   if (!saved || page.app?.id !== saved.id) return;
@@ -281,7 +281,7 @@ function action(label: string, glyph: TemplateResult, run: () => void): Template
 }
 
 function headTpl(app: FramedApp | null, framed: boolean, chats: boolean): TemplateResult {
-  const pinned = pinnedAppsEnabled() && Boolean(findPin(page.target));
+  const pinned = Boolean(findPin(page.target));
   return html`<div
     class="pane-head ${page.resetting || page.pickingIcon ? "held" : ""}"
     role=${framed ? "toolbar" : nothing}

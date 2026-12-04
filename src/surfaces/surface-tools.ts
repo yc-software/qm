@@ -56,13 +56,11 @@ import {
 } from "../core/orchestrator/turn-helpers.ts";
 import { replyEditNote } from "../delivery/run-result-delivery.ts";
 import { editableIn, SLACK, turnCapabilities } from "./registry.ts";
-import { webTranscript } from "./web-spine.ts";
 import { sleep } from "../util/async.ts";
 import { foldPrincipalId } from "../directory/person.ts";
 import { mentionedUserIds } from "../slack/mrkdwn.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
-import type { Item, NewItem } from "../sessions/items.ts";
-import { surfaceFiredSession } from "../sessions/session-syscalls.ts";
+import type { Item } from "../sessions/items.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "../core/orchestrator/types.ts";
 
 const SURFACE_READ_MAX = 200;
@@ -113,7 +111,6 @@ export interface SpineState {
   surfaceOutboundCount: number;
   crossConversationPosts: number;
   turnUserEntrySeq: number | undefined;
-  transcript?: NewItem[];
 }
 
 export interface SurfaceToolsContext {
@@ -125,6 +122,7 @@ export interface SurfaceToolsContext {
   session: Session;
   scopeId: ScopeId;
   internalAudience?: boolean;
+  inInternalRoom?: () => Promise<boolean>;
   strictReadOnly: boolean;
   defaultDestination: Destination | undefined;
   blobTransfer: BlobTransferStore;
@@ -220,8 +218,6 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
   } = ctx;
   if (!surfaceToolsActive(ctx) || !defaultDestination) return undefined;
   const currentDestination = defaultDestination;
-  const transcript = spine?.transcript ? webTranscript(spine, spine.transcript, deps.sessions, session.id) : undefined;
-  const inTranscript = (d: Destination) => !!transcript && d === currentDestination;
   const textOnly = (d: Destination) => turnCapabilities(deps.surfaces.get(d.type), input)?.textOnly === true;
   const editable = (d: Destination) => editableIn(deps.surfaces, d.type, input);
   const externalAccount = Boolean(
@@ -424,8 +420,6 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
         return { ok: false, message: "This conversation takes text messages only; nothing was sent." };
       const f = await resolveFiles(files, sandboxId);
       if (!f.ok) return { ok: false, message: f.message };
-      if (transcript)
-        return transcript.post(postText, f.attachments?.length ? postedFileMetas(f.attachments) : undefined);
       let unknownMentions: string[] | undefined;
       if (postText.includes("<@") && deliversOwnMessageTs(destination)) {
         const roster = await rosterForMentions();
@@ -469,8 +463,6 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       const sending = postText.trim().length > 0 || (f.attachments?.length ?? 0) > 0;
       const d = await resolveDestination(target, { mayOpenGroup: sending });
       if (!d.ok) return { ok: false, message: d.message };
-      if (d.destination.type === "principal" && d.destination.target)
-        await surfaceFiredSession(deps.sessions, session, d.destination.target);
       const r0 = await enqueue(d.destination, postText, seq, f.attachments);
       if (!r0.ok) return r0;
       const r = f.attachments?.length ? { ...r0, attachments: postedFileMetas(f.attachments) } : r0;
@@ -499,7 +491,6 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
         ...(input.participants !== undefined ? { participants: input.participants } : {}),
       });
       if (!d.ok) return { ok: false, message: d.message };
-      if (inTranscript(d.destination)) return transcript!.edit(input.ref, input.text);
       if (!editable(d.destination))
         return { ok: false, message: "I can only edit a Slack message in a channel, group DM, or this conversation." };
       return enqueue(withEdit(d.destination, input.ref), input.text, seq);
@@ -594,7 +585,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
             message:
               "live search runs as a person's own Slack login, so a Slack bot's turn cannot use it; search the mirror",
           };
-        if (!internalAudience)
+        if (!internalAudience || (ctx.inInternalRoom && !(await ctx.inInternalRoom())))
           return {
             ok: false,
             message: "live search across Slack requires an all-internal conversation; search this conversation instead",

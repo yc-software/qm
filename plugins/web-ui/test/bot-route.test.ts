@@ -1,0 +1,58 @@
+import assert from "node:assert/strict";
+import test, { after } from "node:test";
+import { setTimeout as pause } from "node:timers/promises";
+import { browserEnv } from "./browser-env.ts";
+
+const asked: string[] = [];
+const saved: unknown[] = [];
+const { vite, dom, close } = await browserEnv({
+  fetch: (input, init) => {
+    const path = String(input);
+    if (path === "/api/personas/route") {
+      asked.push((JSON.parse(String(init?.body)) as { draft: string }).draft);
+      return Promise.resolve(Response.json({ personaId: "p1" }));
+    }
+    if (path === "/api/ui-state" && init?.method === "PUT") saved.push(JSON.parse(String(init.body)));
+    return Promise.resolve(Response.json({}));
+  },
+});
+after(close);
+
+test("a pause in typing nominates a bot, clicking it declines for that message, and declining offers the off switch", async () => {
+  const { createBotRoute } = await vite.ssrLoadModule("/src/bot-route.ts");
+  const { personasState } = await vite.ssrLoadModule("/src/shell-state.ts");
+  const { botRouting } = await vite.ssrLoadModule("/src/core-bridge.ts");
+  const { html, render } = await vite.ssrLoadModule("lit");
+  personasState.list = [{ id: "p1", name: "Atlas", description: "Books travel", icon: { kind: "emoji", value: "🧭" } }];
+  const host = dom.window.document.createElement("div");
+  const draw = (): void => render(html`${route.button()}${route.notice()}`, host);
+  const route = createBotRoute(draw);
+
+  route.consider("book a fl", true);
+  route.consider("book a flight", true);
+  assert.equal(route.target(), null, "nothing is nominated before the model answers");
+  await pause(500);
+  assert.deepEqual(asked, ["book a flight"], "one call, for the draft as it stood at the pause");
+  assert.equal(route.target()?.name, "Atlas");
+
+  assert.equal(route.consider("book a flight", false), true, "an ineligible composer drops the nomination");
+  assert.equal(route.target(), null);
+  route.consider("book a flight", true);
+  await pause(500);
+  assert.equal(route.target()?.name, "Atlas");
+
+  host.querySelector<HTMLButtonElement>(".route-bot")!.click();
+  assert.equal(route.target(), null);
+  assert.match(host.textContent ?? "", /Not sending to Atlas\./);
+  route.consider("book a flight to nyc", true);
+  await pause(500);
+  assert.equal(asked.length, 2, "a declined message is not asked about again");
+
+  host.querySelector<HTMLButtonElement>(".route-note button")!.click();
+  assert.equal(botRouting(), false);
+  assert.deepEqual(
+    saved.map((s) => ({ key: (s as { key: string }).key, value: (s as { value: boolean }).value })),
+    [{ key: "bot-routing", value: false }],
+  );
+  assert.match(host.textContent ?? "", /Bot suggestions are off/);
+});

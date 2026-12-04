@@ -88,7 +88,15 @@ import {
   type ChatBrowseStatus,
 } from "./session-list";
 import { tip } from "./tooltip";
-import { chatWithPersonaId, personaEditable, personaGlyph, personaName, personaSeeds, viewPersona } from "./personas";
+import {
+  chatWithPersonaId,
+  personaById,
+  personaEditable,
+  personaGlyph,
+  personaName,
+  personaSeeds,
+  viewPersona,
+} from "./personas";
 import { errMessage, swallow, swallowAs } from "../../chassis/src/errors";
 import { UNLISTED_SESSION_SURFACES } from "../../chassis/src/session-surfaces.ts";
 import { copyText, menuSelect, relTime, renameField, sheenLabel, workingWave } from "./ui";
@@ -129,6 +137,7 @@ import { liveTurnOf } from "./working-dot";
 import { fireAndForgetMark } from "./fire-and-forget";
 import { reportSessionSwitch } from "./browser-errors.ts";
 import { emptySelection, pruneSelection, selectionClick, type SessionSelection } from "./session-select";
+import { beginBotDrag, botDropHandlers, endBotDrag, SESSION_DRAG_TYPE } from "./bot-drop";
 
 export const sessionsState = {
   list: [] as CoreSession[],
@@ -504,10 +513,17 @@ function recentItem(item: RecentItem, shownThreads: ReadonlySet<string>): Templa
   const childrenId = `recent-${item.scopeId.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
   const menuKey = projectMenuKey(item.scopeId);
   const menuOpen = sessionsState.openMenuId === menuKey;
+  const drop = personaId
+    ? botDropHandlers(personaId)
+    : botDropHandlers(null, (s) => s.scopeId === item.scopeId && Boolean(personaById(s.personaId)));
   return html`
     <section
       class="recent-project ${item.sessions.some(isActiveRow) ? "active" : ""}"
       aria-label=${`${name} ${personaId ? "bot" : "project"}`}
+      @dragenter=${drop.dragenter}
+      @dragover=${drop.dragover}
+      @dragleave=${drop.dragleave}
+      @drop=${drop.drop}
     >
       ${
         sessionsState.renamingId === menuKey
@@ -1328,15 +1344,19 @@ export function onSessionDragStart(e: DragEvent, s: CoreSession): void {
     e.preventDefault();
     return;
   }
-  e.dataTransfer?.setData("application/x-webui-session", s.id);
+  e.dataTransfer?.setData(SESSION_DRAG_TYPE, s.id);
   if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
   liftForDragSnapshot(e.currentTarget);
   draggingChildId = s.parentSessionId ? s.id : null;
   appState.listEl?.classList.toggle("detach-drop-target", Boolean(draggingChildId));
   if (!draggingChildId) beginSessionDrag(s);
+  const several = selection.ids.has(s.id) && selection.ids.size > 1;
+  if (draggingChildId) beginBotDrag([]);
+  else beginBotDrag(several ? sessionsState.list.filter((row) => selection.ids.has(row.id)) : [s]);
 }
 
 export function endSessionDrag(): void {
+  endBotDrag();
   draggingChildId = null;
   appState.listEl?.classList.remove("detach-drop-target");
   appState.listEl?.querySelector(".detach-drop-zone")?.classList.remove("over");
@@ -1866,6 +1886,10 @@ async function persistSessionPatch(id: string, patch: SessionPatch): Promise<voi
 }
 
 function queueSessionPatch(id: string, patch: SessionPatch): Promise<CoreSession> {
+  return queueSessionWrite(id, async () => (await updateSession(id, patch)).session, applyResolvedSession);
+}
+
+export function queueSessionWrite<T>(id: string, write: () => Promise<T>, settled: (result: T) => void): Promise<T> {
   sessionPatchEpoch++;
   const version = (sessionPatchVersions.get(id) ?? 0) + 1;
   const generation = sessionPatchGeneration;
@@ -1874,10 +1898,9 @@ function queueSessionPatch(id: string, patch: SessionPatch): Promise<CoreSession
   const request = prior
     .catch(() => undefined)
     .then(async () => {
-      const { session } = await updateSession(id, patch);
-      if (sessionPatchGeneration === generation && sessionPatchVersions.get(id) === version)
-        applyResolvedSession(session);
-      return session;
+      const result = await write();
+      if (sessionPatchGeneration === generation && sessionPatchVersions.get(id) === version) settled(result);
+      return result;
     });
   sessionPatchTails.set(
     id,

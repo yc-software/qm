@@ -136,6 +136,7 @@ export function createMessagingMethods(
   | "cronAdminUrl"
   | "channelName"
   | "ambientJudge"
+  | "summarizeCronEdit"
   | "recordPrincipalDelivery"
   | "reachNow"
   | "resolveReachTarget"
@@ -546,6 +547,7 @@ export function createMessagingMethods(
       return chan ? `#${chan.name.replace(/^#/, "")}` : undefined;
     },
     ...(deps.ambientJudge ? { ambientJudge: deps.ambientJudge } : {}),
+    ...(deps.summarizeCronEdit ? { summarizeCronEdit: deps.summarizeCronEdit } : {}),
     async recordPrincipalDelivery(deliveryId, recipientThreadRef) {
       const delivery = await deps.deliveries.get(deliveryId);
       if (!delivery || delivery.destination.type !== "principal") return;
