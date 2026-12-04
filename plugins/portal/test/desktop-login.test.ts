@@ -26,7 +26,9 @@ const claims = new Set<string>();
 let claimsUnavailable = false;
 const core = createServer((req, res) => {
   void (async () => {
-    if (new URL(req.url!, origin).pathname !== "/v1/auth/broker/claim") return void res.end("{}");
+    const path = new URL(req.url!, origin).pathname;
+    if (path.endsWith("/oidc%3Anamed/canonical")) return void res.end('{"displayName":"Ada Lovelace"}');
+    if (path !== "/v1/auth/broker/claim") return void res.end("{}");
     if (claimsUnavailable) {
       res.statusCode = 503;
       return void res.end("{}");
@@ -92,11 +94,17 @@ test("GET requires explicit confirmation and cannot mint a code", async () => {
   const response = await fetch(`${base}${requestPath}`, { headers: { cookie } });
   const html = await response.text();
   assert.equal(response.status, 200);
-  assert.match(html, /person@example.test/);
+  assert.match(html, /Continue to the QM app\./);
   assert.match(html, /method="post"/);
   assert.doesNotMatch(html, /qm-desktop:\/\//);
   assert.equal(response.headers.get("set-cookie"), null);
   assert.equal(response.headers.get("cache-control"), "no-store");
+});
+
+test("confirmation names the person, never the opaque sign-in id", async () => {
+  const named = `portal_session=${seal({ ...browser, sub: "oidc:named" }, deriveKey(secret, "portal.session.v1"))}`;
+  const html = await (await fetch(`${base}${requestPath}`, { headers: { cookie: named } })).text();
+  assert.ok(html.includes("Continue as Ada Lovelace.") && !html.includes("oidc:"));
 });
 
 test("confirmed sign-in launches the app with a CSP-authorized script and retains the fallback link", async () => {
