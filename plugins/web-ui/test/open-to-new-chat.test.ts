@@ -19,12 +19,8 @@ test("opting into a new chat skips the saved multiview layout on a bare visit", 
 });
 
 test("by default the saved multiview layout reopens", async () => {
-  const { harness, SESSION } = await import("./deep-link-boot-fixture.ts");
-  const h = await harness({
-    path: "/",
-    savedCanvas: true,
-    listSessions: [{ ...SESSION, threadRef: `web:tester:${crypto.randomUUID()}` }],
-  });
+  const { harness } = await import("./deep-link-boot-fixture.ts");
+  const h = await harness({ path: "/", savedCanvas: true });
   try {
     h.releaseSessions();
     await h.boot();

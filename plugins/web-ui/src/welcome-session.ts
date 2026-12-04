@@ -1,40 +1,46 @@
 import type { CoreSession } from "./core-bridge";
 import type { Me } from "./shell-state.ts";
 
-const welcomePrefix = (user: string): string => `web:${user}:welcome:`;
+export const welcomeThreadRef = (user: string): string => `web:${user}:welcome:${crypto.randomUUID()}`;
 
-export const welcomeThreadRef = (user: string): string => welcomePrefix(user) + crypto.randomUUID();
-
-export const isWelcomeThread = (user: string, threadRef: string | null): boolean =>
-  Boolean(threadRef?.startsWith(welcomePrefix(user)));
-
-const isUuid = (value: string): boolean =>
-  value
-    .split("-")
-    .map((part) => part.length)
-    .join() === "8,4,4,4,12";
-
-const startedInComposer = (user: string, threadRef: string): boolean => {
-  const prefix = isWelcomeThread(user, threadRef) ? welcomePrefix(user) : `web:${user}:`;
-  return threadRef.startsWith(prefix) && isUuid(threadRef.slice(prefix.length));
-};
-
-export function isFirstWebVisit(
+export function isWelcomeConversation(
   sessions: readonly CoreSession[],
   { user, personalScope }: Pick<Me, "user" | "personalScope">,
+  threadRef: string | null,
+  scopeId: string | null,
 ): boolean {
-  return !sessions.some((session) => session.scopeId === personalScope && startedInComposer(user, session.threadRef));
+  if (threadRef?.startsWith(`web:${user}:ideas:`)) return false;
+  if (!threadRef?.startsWith(`web:${user}:`) || (scopeId && scopeId !== personalScope)) return false;
+  const personal = sessions.filter(
+    (session) =>
+      session.scopeId === personalScope &&
+      session.threadRef.startsWith(`web:${user}:`) &&
+      !session.threadRef.startsWith(`web:${user}:ideas:`),
+  );
+  const first = personal.reduce<CoreSession | undefined>(
+    (oldest, session) =>
+      !oldest ||
+      session.createdAt < oldest.createdAt ||
+      (session.createdAt === oldest.createdAt && session.threadRef < oldest.threadRef)
+        ? session
+        : oldest,
+    undefined,
+  );
+  return !first || first.threadRef === threadRef;
 }
 
-export function welcomeLayout(view: { me: Me | null; threadRef: string | null; empty: boolean; draft: boolean }): {
-  show: boolean;
-  hideSuggestions: boolean;
-  hideComposer: boolean;
-} {
+export function welcomeLayout(view: {
+  me: Me | null;
+  sessions: readonly CoreSession[];
+  threadRef: string | null;
+  scopeId: string | null;
+  empty: boolean;
+  draft: boolean;
+}): { show: boolean; hideSuggestions: boolean; hideComposer: boolean } {
   const { me, threadRef, empty } = view;
   if (!me) return { show: false, hideSuggestions: false, hideComposer: false };
-  const show = isWelcomeThread(me.user, threadRef) && empty;
+  const requested = Boolean(threadRef?.startsWith(`web:${me.user}:welcome:`));
+  const first = isWelcomeConversation(view.sessions, me, threadRef, view.scopeId);
+  const show = (requested || first) && empty;
   return { show, hideSuggestions: show, hideComposer: show && Boolean(me.welcome) && !view.draft };
 }
-
-export const getStartedKey = (user: string): string => `qm:get-started-dismissed:${user}`;

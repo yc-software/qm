@@ -1712,7 +1712,9 @@ export function createChatSurface(
     const editingApp = appEditSlug(chatState.threadRef, appState.me?.user);
     const welcome = welcomeLayout({
       me: appState.me,
+      sessions: sessionsState.list,
       threadRef: chatState.threadRef,
+      scopeId: chatState.scopeId,
       empty: !messages.length,
       draft: Boolean(ctx.composer.state.draft),
     });
