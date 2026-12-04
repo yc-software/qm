@@ -1586,24 +1586,48 @@ export function createSessionMethods(
       if (type === "skill") {
         const s = await deps.skills.get(idOrName);
         return s
-          ? { id: s.id, ownerScopeId: s.scopeId, createdBy: s.createdBy, grantRef: encodeRef(skillRef(s.id)) }
+          ? {
+              id: s.id,
+              ownerScopeId: s.scopeId,
+              createdBy: s.createdBy,
+              grantRef: encodeRef(skillRef(s.id)),
+              name: s.manifest.name,
+            }
           : null;
       }
       if (type === "cron") {
         const c = await deps.crons.get(idOrName);
         return c
-          ? { id: c.id, ownerScopeId: c.ownerScopeId, createdBy: c.createdBy, grantRef: encodeRef(cronRef(c.id)) }
+          ? {
+              id: c.id,
+              ownerScopeId: c.ownerScopeId,
+              createdBy: c.createdBy,
+              grantRef: encodeRef(cronRef(c.id)),
+              ...(c.title ? { name: c.title } : {}),
+            }
           : null;
       }
       if (type === "file") {
         const f = await deps.files.get(idOrName);
         return f
-          ? { id: f.id, ownerScopeId: f.ownerScopeId, createdBy: f.createdBy, grantRef: encodeRef(fileRef(f.id)) }
+          ? {
+              id: f.id,
+              ownerScopeId: f.ownerScopeId,
+              createdBy: f.createdBy,
+              grantRef: encodeRef(fileRef(f.id)),
+              name: f.name,
+            }
           : null;
       }
       const d = await deps.deploy.getApp(idOrName);
       return d
-        ? { id: d.id, ownerScopeId: d.ownerScopeId, createdBy: d.createdBy, grantRef: encodeRef(deployRef(d.id)) }
+        ? {
+            id: d.id,
+            ownerScopeId: d.ownerScopeId,
+            createdBy: d.createdBy,
+            grantRef: encodeRef(deployRef(d.id)),
+            ...((d.name ?? d.displayName) ? { name: d.name ?? d.displayName } : {}),
+          }
         : null;
     },
 
