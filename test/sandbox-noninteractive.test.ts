@@ -65,7 +65,8 @@ test("an explicit per-turn env value wins over the non-interactive default", asy
 test("commands run under bash, or sh on a computer without bash", async (t) => {
   const bin = mkdtempSync(join(homedir(), ".only-sh-"));
   t.after(() => rmSync(bin, { recursive: true, force: true }));
-  symlinkSync(execFileSync("sh", ["-c", "command -v sh"], { encoding: "utf8" }).trim(), join(bin, "sh"));
+  for (const tool of ["sh", "cat", "rm"])
+    symlinkSync(execFileSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).trim(), join(bin, tool));
   for (const [env, shell] of [
     [undefined, "bash"],
     [{ PATH: bin }, "sh"],
