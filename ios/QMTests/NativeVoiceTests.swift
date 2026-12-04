@@ -393,9 +393,9 @@ final class VoiceTaskProtocol: URLProtocol, @unchecked Sendable {
       let key = object["idempotencyKey"] as? String
     {
       Self.turnKeys.withLock { $0.append(key) }
-      Self.turnRuntimes.withLock {
-        $0.append(object["model"] as? String ?? (object["fastMode"] as? Bool == true ? "fast" : ""))
-      }
+      let fast = object["fastMode"] as? Bool == true ? "fast" : ""
+      let runtime = object["model"] as? String ?? fast
+      Self.turnRuntimes.withLock { $0.append(runtime) }
       if let thread = object["threadRef"] as? String {
         Self.turnThreads.withLock { $0.append(thread) }
       }
