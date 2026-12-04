@@ -10,7 +10,7 @@ import { scopeId, type TurnRequest } from "../../types.ts";
 import { uuidSchema } from "../../util/ids.ts";
 import { readRawBody, sendJson } from "../http.ts";
 import { calendarLookup, type CalendarLookup, type CalendarMatch, type MeetingAttendee } from "../meeting-calendar.ts";
-import { MEETING_CHECK_IN, meetingThread, sharedWith } from "../meeting-header.ts";
+import { MEETING_CHECK_IN, meetingThread, shareableAttendees, sharedWith } from "../meeting-header.ts";
 import { type ApiCtx, type Route, tenantOf } from "./route.ts";
 import { isObj } from "./shared.ts";
 import { transcribeUpload, voiceKey } from "./voice.ts";
@@ -179,7 +179,6 @@ async function startMeeting(ctx: ApiCtx): Promise<void> {
     });
   }
   const opened = { user: person.user, meeting, own: true };
-  await sessions.addMeetingAttendees(tenantOf(ctx), meeting.sessionId, sharedWith(meeting.calendar));
   const at = clock(meeting.startedAt, meeting.timezone);
   const started = await wake(
     ctx,
@@ -389,6 +388,10 @@ async function meetingNote(ctx: ApiCtx): Promise<void> {
     live: recorderLive(meeting, Date.now()),
     lastSeenAt: meeting.lastSeenAt,
     calendar: opened.own ? calendar.calendar : null,
+    shareable:
+      opened.own && !meeting.sharedAt && calendar.calendar === "found"
+        ? shareableAttendees(calendar).map((a) => a.name ?? a.email)
+        : [],
     event:
       calendar.calendar === "found"
         ? {
@@ -411,6 +414,17 @@ async function meetingNote(ctx: ApiCtx): Promise<void> {
     writeup: stopped?.result?.reply ?? null,
     writing: Boolean(stopped && !isTerminal(stopped.status)),
   });
+}
+
+async function shareMeeting(ctx: ApiCtx): Promise<void> {
+  const opened = await openMeeting(ctx, ctx.params.id);
+  if (!opened) return;
+  await ctx.deps.sessions!.addMeetingAttendees(
+    tenantOf(ctx),
+    opened.meeting.sessionId,
+    sharedWith(opened.meeting.calendar),
+  );
+  return sendJson(ctx.res, 200, {});
 }
 
 async function saveNotes(ctx: ApiCtx): Promise<void> {
@@ -447,4 +461,5 @@ export const meetingRoutes: ReadonlyArray<Route<ApiCtx>> = [
   route("POST", "/v1/web/meetings/:id/alive", meetingAlive),
   route("GET", "/v1/web/meetings/:id", meetingNote),
   route("PUT", "/v1/web/meetings/:id/notes", saveNotes),
+  route("POST", "/v1/web/meetings/:id/share", shareMeeting),
 ];

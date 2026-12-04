@@ -2797,7 +2797,8 @@ CREATE TABLE public.meetings (
     stop_run_id text,
     notes jsonb DEFAULT '{}'::jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
-    check_in_slot integer DEFAULT 0 NOT NULL
+    check_in_slot integer DEFAULT 0 NOT NULL,
+    shared_at bigint
 );
 
 CREATE TABLE public.memory_facts (
@@ -5556,3 +5557,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0017-w
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0018-delete-stale-catalog-skill-copies', 'fa24b52d9df80b1231c43e3cf2cba9ca189036a98d4709c666bd8e209c3afb7d');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0019-meetings', '9a01256c92df0fd1e91b42926426c0f2b44065738c3000977b31a0acf9d0efb9');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0020-meeting-check-in-slot', 'fd2dec2d1d16e7d28ec2da6b173ce31b5a4b0e2aacf8e1c1faea7f600b758d71');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0021-meeting-opt-in-sharing', 'bfd673c6c10247405fcfe1dce8a8ba532810cd5553cda97de299ccbc8d28c332');

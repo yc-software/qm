@@ -246,3 +246,10 @@
     border-left: 0;
   }
 }
+
+.meeting-share {
+  margin: -2px 0 10px;
+}
+.meeting-share [role="alert"] {
+  color: var(--destructive);
+}

@@ -10,6 +10,7 @@ import type { NewItem } from "../src/sessions/items.ts";
 import type { Meeting, NewMeeting } from "../src/sessions/session-meetings.ts";
 import { personalScope, type TurnRequest } from "../src/types.ts";
 import { testCore } from "./support/build-app.ts";
+import { TEST_TENANT } from "./support/test-tenant.ts";
 import { browserImpersonationCookie, browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
 
 const id = "6f1c2a4e-0b7d-4c55-9a8e-3d2f1e0c9b8a";
@@ -131,8 +132,10 @@ const deps = {
       sessionId === "meeting-session" && participants.some(([, ...members]) => members.includes(who))
         ? { id: sessionId }
         : null,
-    addMeetingAttendees: async (_tenant: unknown, sessionId: string, who: string[]) =>
-      void participants.push([sessionId, ...who]),
+    addMeetingAttendees: async (_tenant: unknown, sessionId: string, who: string[]) => {
+      meeting().sharedAt ??= Date.now();
+      if (!participants.length) participants.push([sessionId, ...who]);
+    },
     getItems: async (_session: string, opts?: { sinceSeq?: number }) =>
       appended.map((item, seq) => ({ ...item, seq, createdAt: 0 })).slice(opts?.sinceSeq ?? 0),
     appendDelivery: async (_writer: unknown, item: NewItem) => {
@@ -193,14 +196,26 @@ test("a meeting opens with a brief, stores speech once as overheard lines, check
     [turns[0]!.origin, turns[0]!.displayText, turns[0]!.conversation.threadRef, Boolean(turns[0]!.conversationHeader)],
     [{ kind: "human" }, "Recording started · Zoom · 10:02 AM", thread, true],
   );
-  assert.deepEqual([titles, participants], [["Weekly sync"], [["meeting-session", "dana"]]]);
+  assert.deepEqual([titles, participants], [["Weekly sync"], []]);
   assert.deepEqual(directoryLookups, [["alice@example.com", "dana@example.com", "bot@example.com", "pat@outside.com"]]);
   assert.match(turns[0]!.text, /"title":"Weekly sync","time":"10:00 AM to 10:30 AM"/);
   assert.match(turns[0]!.text, /Dana Kowalczyk <dana@example.com> accepted/);
-  assert.match(
-    turns[0]!.conversationHeader!,
-    /never on the recording person's private email, Slack, files or memory\.$/,
+  assert.equal(turns[0]!.conversationHeader!.includes("private email"), false);
+  const before = (await (await fetch(`${base}/api/meetings/${id}`, { headers })).json()) as { shareable: string[] };
+  assert.deepEqual(before.shareable, ["Dana Kowalczyk"]);
+  flagged.add(`meeting_recorder:${personalScope("dana")}`);
+  const denied = await post(
+    `/api/meetings/${id}/share`,
+    {},
+    { cookie: browserSessionCookie("dana", { t: TEST_TENANT }), origin: browserSessionDeps.portalUrl },
   );
+  assert.equal(denied.status, 404);
+  assert.equal((await post(`/api/meetings/${id}/share`, {})).status, 200);
+  assert.equal((await post(`/api/meetings/${id}/share`, {})).status, 200);
+  assert.deepEqual(participants, [["meeting-session", "dana"]]);
+  const after = (await (await fetch(`${base}/api/meetings/${id}`, { headers })).json()) as { shareable: string[] };
+  assert.deepEqual(after.shareable, []);
+  assert.match((await import("../src/api/meeting-header.ts")).meetingHeader(meeting()), /private email/);
   pending = true;
   const speech = (at: number) =>
     post(`/api/meetings/${id}/speech?speaker=others&at=${at}`, "audio", { "content-type": "audio/webm" });
@@ -237,7 +252,7 @@ test("a meeting opens with a brief, stores speech once as overheard lines, check
     ["Meeting check-in.", true, true],
   );
   assert.match(turns[0]!.conversationHeader!, /periodically sends a turn that says only "Meeting check-in\."/);
-  assert.equal(turns[1]!.conversationHeader, turns[0]!.conversationHeader);
+  assert.match(turns[1]!.conversationHeader!, /private email/);
   spoken.push("Costs are up.");
   await speech(1_795_000_015_000);
   assert.equal(turns.length, 2);
@@ -352,8 +367,8 @@ test("a brief QM found nothing for stays hidden instead of explaining", async ()
 
 test("an attendee shared into the meeting reads the whole note and keeps their own notes, but cannot run it", async () => {
   flagged.add(`meeting_recorder:${personalScope("dana")}`);
-  const dana = { cookie: browserSessionCookie("dana"), origin: browserSessionDeps.portalUrl };
-  const bob = { cookie: browserSessionCookie("bob"), origin: browserSessionDeps.portalUrl };
+  const dana = { cookie: browserSessionCookie("dana", { t: TEST_TENANT }), origin: browserSessionDeps.portalUrl };
+  const bob = { cookie: browserSessionCookie("bob", { t: TEST_TENANT }), origin: browserSessionDeps.portalUrl };
   flagged.add(`meeting_recorder:${personalScope("bob")}`);
   assert.equal((await fetch(`${base}/api/meetings/${id}`, { headers: bob })).status, 404);
   const note = (await (await fetch(`${base}/api/meetings/${id}`, { headers: dana })).json()) as Record<string, unknown>;

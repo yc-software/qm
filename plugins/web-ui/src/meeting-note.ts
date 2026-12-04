@@ -37,6 +37,7 @@ interface Note {
   event: { title: string; attendees: { name: string; email: string; member: boolean }[] } | null;
   brief: string | null;
   briefing: boolean;
+  shareable: string[];
   notes: string;
   transcript: Line[];
   flags: { at: number; text: string }[];
@@ -259,6 +260,8 @@ export function mountMeetingNote(
   let saveTimer: number | undefined;
   let saveError: string | null = null;
   let connectError: string | null = null;
+  let sharing = false;
+  let shareError: string | null = null;
   const save = async () => {
     window.clearTimeout(saveTimer);
     if (notes === null) return;
@@ -297,6 +300,38 @@ export function mountMeetingNote(
     return html`<div class="meeting-note">
       <article class="meeting-body">
         ${inPane ? nothing : html`<h1 dir="auto">${title}</h1>`} ${people(n)}
+        ${
+          n.shareable.length
+            ? html`<p class="meeting-connect meeting-share">
+                <button
+                  type="button"
+                  ?disabled=${sharing}
+                  title=${n.shareable.join(", ")}
+                  @click=${async () => {
+                    sharing = true;
+                    shareError = null;
+                    draw();
+                    try {
+                      await api(`/api/meetings/${encodeURIComponent(id)}/share`, { method: "POST" });
+                      await load();
+                    } catch (error) {
+                      shareError = problem(error);
+                    } finally {
+                      sharing = false;
+                      draw();
+                    }
+                  }}
+                >
+                  ${sharing ? "Sharing…" : `Share with ${n.shareable.length} attendee${n.shareable.length === 1 ? "" : "s"}`}
+                </button>
+                <span
+                  >${n.shareable.join(", ")} · They can read earlier notes, which may contain your private
+                  information</span
+                >
+                ${shareError ? html`<span role="alert">${shareError}</span>` : nothing}
+              </p>`
+            : nothing
+        }
         <div class="meeting-meta">
           ${status(n, ours())}<span>${day}, ${clock(n.startedAt)}</span>
           ${

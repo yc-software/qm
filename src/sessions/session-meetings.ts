@@ -19,6 +19,7 @@ export interface Meeting {
   stopRunId?: string;
   notes: Record<string, string>;
   checkInSlot: number;
+  sharedAt?: number;
 }
 
 export type NewMeeting = Pick<
@@ -27,7 +28,7 @@ export type NewMeeting = Pick<
 >;
 
 const MEETING_COLUMNS = `m.id, m.session_id, s.thread_ref, m.owner, m.app, m.timezone, m.started_at, m.last_seen_at,
-  m.ended_at, m.calendar, m.start_run_id, m.stop_run_id, m.notes, m.check_in_slot`;
+  m.ended_at, m.calendar, m.start_run_id, m.stop_run_id, m.notes, m.check_in_slot, m.shared_at`;
 const FROM_MEETINGS =
   "FROM meetings m JOIN sessions s ON s.tenant_id = m.tenant_id AND s.id = m.session_id WHERE m.tenant_id = $1";
 
@@ -47,6 +48,7 @@ function rowToMeeting(r: Record<string, unknown>): Meeting {
     ...(r.stop_run_id != null ? { stopRunId: r.stop_run_id as string } : {}),
     notes: r.notes as Record<string, string>,
     checkInSlot: Number(r.check_in_slot),
+    ...(r.shared_at != null ? { sharedAt: Number(r.shared_at) } : {}),
   };
 }
 
@@ -73,9 +75,15 @@ export function createSessionMeetings(
     async addMeetingAttendees(tenant, sessionId, principalIds) {
       if (!principalIds.length) return;
       await db.forTenant(tenant).q(
-        `INSERT INTO participants(tenant_id, session_id, principal_id) SELECT $1, $2, unnest($3::text[])
+        `WITH shared AS (
+           UPDATE meetings SET shared_at = COALESCE(shared_at, $4)
+           WHERE tenant_id = $1 AND session_id = $2 RETURNING tenant_id, session_id
+         )
+         INSERT INTO participants(tenant_id, session_id, principal_id)
+         SELECT shared.tenant_id, shared.session_id, candidates.principal_id
+         FROM shared CROSS JOIN unnest($3::text[]) AS candidates(principal_id)
          ON CONFLICT (tenant_id, session_id, principal_id) DO NOTHING`,
-        [tenant.id, sessionId, [...new Set(principalIds)]],
+        [tenant.id, sessionId, [...new Set(principalIds)], Date.now()],
       );
     },
     async openMeeting(tenant, meeting) {

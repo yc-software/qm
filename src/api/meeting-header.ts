@@ -22,8 +22,11 @@ const CHECK_IN_NOTE = `While the recording runs, QM periodically sends a turn th
 const SHARED_MEETING =
   "Everyone on this meeting's calendar invite who is in this organization can read this meeting's note, including your brief, check-ins and write-up. Draw only on the calendar event, what is said in the meeting and public sources, never on the recording person's private email, Slack, files or memory.";
 
+export const shareableAttendees = (calendar: CalendarMatch) =>
+  calendar.calendar === "found" ? calendar.event.attendees.filter((a) => a.member && !a.self) : [];
+
 export const sharedWith = (calendar: CalendarMatch): string[] =>
-  calendar.calendar === "found" ? calendar.event.attendees.flatMap((a) => (a.member && !a.self ? [a.member] : [])) : [];
+  shareableAttendees(calendar).map((attendee) => attendee.member!);
 
 export const meetingHeader = (meeting: Meeting): string =>
-  [MEETING_NOTE, CHECK_IN_NOTE, ...(sharedWith(meeting.calendar).length ? [SHARED_MEETING] : [])].join("\n\n");
+  [MEETING_NOTE, CHECK_IN_NOTE, ...(meeting.sharedAt ? [SHARED_MEETING] : [])].join("\n\n");
