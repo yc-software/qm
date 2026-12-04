@@ -40,6 +40,12 @@ async function unregisterDevice(ctx: ApiCtx): Promise<void> {
   sendJson(ctx.res, 200, { ok: true });
 }
 
+async function markWebActive(ctx: ApiCtx): Promise<void> {
+  const push = ctx.deps.apns;
+  if (push && ctx.actor && !ctx.actor.imp) await push.markWebActive(ctx.actor.p);
+  sendJson(ctx.res, 200, { ok: true });
+}
+
 export const pushDeviceRoutes: ReadonlyArray<Route<ApiCtx>> = [
   {
     method: "PUT",
@@ -56,5 +62,13 @@ export const pushDeviceRoutes: ReadonlyArray<Route<ApiCtx>> = [
     actor: "person",
     auth: "source",
     handle: unregisterDevice,
+  },
+  {
+    method: "POST",
+    path: "/v1/web/push/active",
+    browser: true,
+    actor: "person",
+    auth: "source",
+    handle: markWebActive,
   },
 ];

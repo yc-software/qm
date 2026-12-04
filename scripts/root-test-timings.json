@@ -883,7 +883,6 @@
   "test/wall-of-shame-check.test.ts": 1,
   "test/web-context.test.ts": 1,
   "test/web-contexts.test.ts": 7,
-  "test/web-dm-spine.test.ts": 11,
   "test/web-events-tenants.test.ts": 3,
   "test/web-events.test.ts": 8,
   "test/web-me.test.ts": 5,

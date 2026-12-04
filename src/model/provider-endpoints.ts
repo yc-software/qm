@@ -95,6 +95,7 @@ export type ModelRequestPurpose =
   | "judge"
   | "ambient_judge"
   | "approval_summary"
+  | "cron_edit_summary"
   | "security_screen"
   | "ack_emoji"
   | "next_prompt"

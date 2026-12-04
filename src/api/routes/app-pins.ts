@@ -1,6 +1,5 @@
 import { appView } from "../app.ts";
 import { sendJson } from "../http.ts";
-import { scopeId } from "../../types.ts";
 import { webUiOrigins } from "../../deploy/seeded-apps.ts";
 import {
   APP_PIN_LIMIT,
@@ -10,7 +9,7 @@ import {
   type AppPinView,
 } from "../../deploy/app-pins.ts";
 import { inboxPreviewEnabled } from "./loops.ts";
-import type { ApiCtx, Route } from "./route.ts";
+import { withInternalAudience, type ApiCtx, type Route } from "./route.ts";
 
 const PIN_ERROR_STATUS = { not_found: 404, archived: 409, pin_limit: 409 } as const;
 
@@ -44,14 +43,12 @@ function pinJson(ctx: ApiCtx, { app, permission, ...pin }: AppPinView) {
   return { ...pin, app: { ...appView(app), permission, webUrl } };
 }
 
-function forPinnedAppsPeople(
+function pinsRoute(
   handle: (ctx: ApiCtx, person: string, pins: Awaited<ReturnType<typeof pinsFor>>) => Promise<AppPinView[]>,
 ): Route<ApiCtx>["handle"] {
   return async (ctx) => {
     const person = personOf(ctx);
     if (!person) return sendJson(ctx.res, 401, { error: "unauthorized" });
-    if (!(await ctx.deps.featureFlags.enabled("pinned_apps", scopeId("personal", person))))
-      return sendJson(ctx.res, 403, { error: "feature_disabled" });
     const pins = await pinsFor(ctx, person);
     try {
       const list = await handle(ctx, person, pins);
@@ -69,14 +66,14 @@ function forPinnedAppsPeople(
   };
 }
 
-export const appPinRoutes: ReadonlyArray<Route<ApiCtx>> = [
+export const appPinRoutes: ReadonlyArray<Route<ApiCtx>> = withInternalAudience([
   {
     method: "GET",
     path: "/v1/app-pins",
     browser: true,
     actor: "person",
     auth: "either",
-    handle: forPinnedAppsPeople((ctx, person, pins) => pins.list(person, accessFor(ctx, person))),
+    handle: pinsRoute((ctx, person, pins) => pins.list(person, accessFor(ctx, person))),
   },
   {
     method: "PUT",
@@ -84,7 +81,7 @@ export const appPinRoutes: ReadonlyArray<Route<ApiCtx>> = [
     browser: true,
     actor: "person",
     auth: "either",
-    handle: forPinnedAppsPeople((ctx, person, pins) => pins.pin(person, ctx.params.id!, accessFor(ctx, person))),
+    handle: pinsRoute((ctx, person, pins) => pins.pin(person, ctx.params.id!, accessFor(ctx, person))),
   },
   {
     method: "DELETE",
@@ -92,6 +89,6 @@ export const appPinRoutes: ReadonlyArray<Route<ApiCtx>> = [
     browser: true,
     actor: "person",
     auth: "either",
-    handle: forPinnedAppsPeople((ctx, person, pins) => pins.unpin(person, ctx.params.id!, accessFor(ctx, person))),
+    handle: pinsRoute((ctx, person, pins) => pins.unpin(person, ctx.params.id!, accessFor(ctx, person))),
   },
-];
+]);

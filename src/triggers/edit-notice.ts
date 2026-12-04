@@ -4,11 +4,16 @@ import { principalDestination } from "../reach/reach.ts";
 import { personKeys } from "../directory/person.ts";
 import { errMessage, reportFailure, reportFailureAs } from "../util/errors.ts";
 import { randomUUID } from "node:crypto";
+import { escapeSlackText } from "../slack/mrkdwn.ts";
 
 export interface CronEditDetail {
   schedule?: CronSchedule;
   destinationLabel?: string;
+  before?: Cron;
+  change?: string;
 }
+
+const CRON_EDIT_SUMMARY_TIMEOUT_MS = 30_000;
 
 function scheduleClause(s: CronSchedule | undefined): string {
   if (s?.everyMs) {
@@ -47,6 +52,7 @@ export function composeCronEditNotice(args: {
   detail?: CronEditDetail;
 }): string {
   const cron = `your ${args.ref} cron${args.place ? ` in ${args.place}` : ""}`;
+  const change = args.detail?.change;
   const verbs: string[] = [];
   const toClauses: string[] = [];
   for (const token of args.changes) {
@@ -54,7 +60,7 @@ export function composeCronEditNotice(args: {
     if (LIFECYCLE_VERB[token]) verbs.push(LIFECYCLE_VERB[token]!);
     else if (key === "title") verbs.push("renamed");
     else if (key === "note") verbs.push("left a shift-change note on");
-    else if (key === "task") toClauses.push("to do something different");
+    else if (key === "task" && !change) toClauses.push("to do something different");
     else if (key === "schedule") toClauses.push(scheduleClause(args.detail?.schedule));
     else if (key === "destination")
       toClauses.push(
@@ -69,11 +75,11 @@ export function composeCronEditNotice(args: {
   ];
   const body = clauses.length
     ? joinAnd(clauses.map((c, i) => (i === 0 ? c : c.replace(` ${cron}`, " it"))))
-    : `edited ${cron}`;
+    : `${change ? "changed" : "edited"} ${cron}`;
   const takeover = args.changes.includes("owner")
     ? " It now runs as them, with their access, since the task is theirs."
     : "";
-  return `Heads up: ${args.editorName} ${body}.${takeover}`;
+  return `Heads up: ${args.editorName} ${body}.${change ? ` ${change}` : ""}${takeover}`;
 }
 
 export interface CronEditNoticeSink {
@@ -83,6 +89,25 @@ export interface CronEditNoticeSink {
   ): Promise<{ displayName?: string; principalId?: string; slackId?: string } | null>;
   cronAdminUrl(cron: Cron): string | undefined;
   channelName?(channelId: string): Promise<string | undefined>;
+  summarizeCronEdit?(change: string, signal?: AbortSignal): Promise<string | undefined>;
+}
+
+function cronDefinition(cron: Cron) {
+  return {
+    title: cron.title,
+    task: cron.action,
+    text: cron.message,
+    script: cron.script?.command,
+  };
+}
+
+async function describeCronEdit(sink: CronEditNoticeSink, before: Cron, after: Cron): Promise<string | undefined> {
+  if (!sink.summarizeCronEdit) return undefined;
+  const change = JSON.stringify({ before: cronDefinition(before), after: cronDefinition(after) });
+  return sink
+    .summarizeCronEdit(change, AbortSignal.timeout(CRON_EDIT_SUMMARY_TIMEOUT_MS))
+    .then((summary) => summary && escapeSlackText(summary))
+    .catch(reportFailureAs("cron edit notice: change summary", undefined));
 }
 
 export async function notifyOwnerOfCronEdit(
@@ -105,10 +130,15 @@ export async function notifyOwnerOfCronEdit(
     if (url) ref = `<${url}|${label}>`;
     else if (cron.title) ref = `"${cron.title}"`;
     const [kind, scopeRef] = String(cron.ownerScopeId).split(":", 2) as [string, string | undefined];
-    const place =
+    const before = args.detail?.before;
+    const [place, change] = await Promise.all([
       kind === "channel" && scopeRef && sink.channelName
-        ? await sink.channelName(scopeRef).catch(reportFailureAs("cron edit notice: channel name lookup", undefined))
-        : undefined;
+        ? sink.channelName(scopeRef).catch(reportFailureAs("cron edit notice: channel name lookup", undefined))
+        : undefined,
+      before && args.changeSummary.some((key) => key === "task" || key === "script")
+        ? describeCronEdit(sink, before, cron)
+        : undefined,
+    ]);
     await sink.enqueueDelivery({
       destination: principalDestination(cron.owner, args.editorId),
       text: composeCronEditNotice({
@@ -116,7 +146,7 @@ export async function notifyOwnerOfCronEdit(
         ref,
         ...(place ? { place } : {}),
         changes: args.changeSummary,
-        ...(args.detail ? { detail: args.detail } : {}),
+        detail: { ...args.detail, ...(change ? { change } : {}) },
       }),
       idempotencyKey: `cron-edit-notice:${cron.id}:${randomUUID()}`,
     });

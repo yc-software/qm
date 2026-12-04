@@ -101,7 +101,7 @@ export function fakeDaemon(
     });
     if (u.endsWith("/health")) return ok({ ok: true });
     if (u.endsWith("/exec")) {
-      execs.push(body.cmd ?? "");
+      execs.push((body.cmd ?? "").split("; ").slice(1).join("; "));
       return ok({
         stdout: opts.execStdout?.(body.cmd ?? "") ?? "",
         stderr: "",

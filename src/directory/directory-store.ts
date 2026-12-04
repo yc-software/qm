@@ -88,7 +88,7 @@ export interface DirectoryStore {
   channelMemberIds(channelId: string): Promise<string[] | undefined>;
   rosterPrincipalIds(kind: "channel" | "group", id: string): Promise<string[]>;
   channelPrivacy(channelId: string): Promise<boolean | undefined>;
-  rosterCoversAudience(channelId: string): Promise<boolean | undefined>;
+  rosterCoversAudience(id: string, kind?: "channel" | "group"): Promise<boolean | undefined>;
   replaceGroups(
     groupMembers: GroupMembership[],
     syncedAt?: number,

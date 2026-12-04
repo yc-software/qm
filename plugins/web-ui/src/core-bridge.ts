@@ -495,8 +495,8 @@ export async function regenerateTitle(id: string): Promise<{ title: string | nul
   return api<{ title: string | null }>(`/api/sessions/${encodeURIComponent(id)}/title`, { method: "POST" });
 }
 
-export async function suggestNextPrompt(id: string): Promise<{ enabled: boolean; suggestion: string | null }> {
-  return api<{ enabled: boolean; suggestion: string | null }>(`/api/sessions/${encodeURIComponent(id)}/next-prompt`, {
+export async function suggestNextPrompt(id: string): Promise<{ suggestion: string | null }> {
+  return api<{ suggestion: string | null }>(`/api/sessions/${encodeURIComponent(id)}/next-prompt`, {
     method: "POST",
   });
 }

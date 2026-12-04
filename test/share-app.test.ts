@@ -84,6 +84,7 @@ const cap = (actorId: string, orgId = "acme"): CapabilityClaims =>
     actorId,
     orgId,
     scopeId: scopeId("personal", actorId),
+    audienceScopeId: scopeId("personal", actorId),
     exp: 9_999_999_999,
     internalAudience: true,
     personAuthority: true,

@@ -70,7 +70,7 @@ import type {
   PendingApproval,
   PendingApprovalRecord,
 } from "../types.ts";
-import { actsAsScope, isSystemActor, scopeId as toScopeId, personalScope, scopeLabel } from "../types.ts";
+import { actsAsScope, isSystemActor, scopeId as toScopeId, scopeLabel } from "../types.ts";
 import {
   desktopClientForTurn,
   introducesUser,
@@ -244,7 +244,6 @@ import {
   finishSystemPrompt,
   keychainOwners,
   replacesReply,
-  replyToRewrite,
   rewriteTargets,
   supersedeMarker,
   wakeTurnEvent,
@@ -277,7 +276,6 @@ import { createAttachStaging } from "./orchestrator/attach-tool.ts";
 import { reconcileMessageRevisions, revisionAnchorAt } from "../slack/message-revisions.ts";
 import { type ProviderKeys } from "../model/model-runtime.ts";
 import { surfaceToolPrompt, turnCapabilities } from "../surfaces/registry.ts";
-import { postedWith, spineReplies, wakeTurnNote, webDmSpine } from "../surfaces/web-spine.ts";
 import { BOT_REQUESTER_APPROVAL_NOTE, unavailableApprovalRefusal } from "./approval-requester.ts";
 import { handleModelBudgetCap } from "./orchestrator/model-budget.ts";
 
@@ -296,7 +294,6 @@ const SHARED_CORE_MD = loadProtocolFile("shared-core");
 const MODE_CONVERSATION_MD = loadProtocolFile("mode-conversation");
 const REPLY_DELIVERY_MD = loadProtocolFile("reply-delivery");
 const MODE_AUTONOMOUS_MD = loadProtocolFile("mode-autonomous");
-const MODE_WEB_SPINE_MD = loadProtocolFile("mode-web-spine");
 const MODE_FALLBACK_MD = loadProtocolFile("mode-fallback");
 
 const FIRST_BLOCK_CAPTURE_MAX_CHARS = 20_000;
@@ -505,17 +502,15 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     },
 
     async suggestNextPrompt(tenant, sessionId, principalId) {
-      if ((await deps.featureFlags?.enabled("next_prompt_suggestions", personalScope(principalId))) !== true)
-        return { enabled: false, suggestion: null };
       const session = await deps.sessions.get(sessionId);
-      if (!session) return { enabled: true, suggestion: null };
+      if (!session) return { suggestion: null };
       Object.assign(currentModelRequestContext(), {
         sessionId,
         actorId: principalId,
         scopeId: session.scopeId,
         origin: await originOf(session),
       });
-      return { enabled: true, suggestion: await nextPrompts.suggest(tenant, session, principalId) };
+      return { suggestion: await nextPrompts.suggest(tenant, session, principalId) };
     },
 
     async handleTurn(input: OrchestratorInput): Promise<TurnResult> {
@@ -592,11 +587,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const personSpoke = !sessionTurn && (humanTurn || authoredDetection);
       const speakerTurn = personSpoke || (!!delegatedOrigin && delegatedOrigin.kind !== "automation");
       const personAuthorityTurn = internalAudience && input.botActor !== true && (speakerTurn || personFireTurn);
-      const spineDm = await webDmSpine(deps.featureFlags, input, storedSession);
-      const spineWake = spineDm === true && sessionTurn && input.envelopeWrapped === true;
-      if (spineDm !== undefined && spineDm !== (input.surfaceTools === true))
-        input = { ...input, surfaceTools: spineDm };
-      if (spineWake) input = { ...input, addressed: false };
       if (
         storedSession &&
         !(swarmBinding && swarmBinding.rootSessionId !== storedSession.id) &&
@@ -910,8 +900,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const destinationSurface = automationDestination ? deps.surfaces.get(automationDestination.type) : undefined;
       const isWeb = conversationSurface === "web";
       let modeName = "mode-fallback";
-      if (spineDm) modeName = "mode-web-spine";
-      else if (input.surfaceTools) modeName = "mode-autonomous";
+      if (input.surfaceTools) modeName = "mode-autonomous";
       else if (!automatedTurn && !(sessionTurn && input.envelopeWrapped) && (conversation.kind === "dm" || isWeb))
         modeName = "mode-conversation";
       const editingApp = modeName === "mode-conversation" ? appEditSlug(conversation.threadRef, actor.id) : null;
@@ -1026,8 +1015,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const rawHandle = cleanBrandingLabel(effectiveGatewayContext?.botHandle?.replace(/^@/, ""), 40);
       const botHandle = rawHandle && rawHandle.toLowerCase() !== botName.toLowerCase() ? rawHandle : undefined;
       let frameMd = MODE_FALLBACK_MD;
-      if (modeName === "mode-web-spine") frameMd = MODE_WEB_SPINE_MD;
-      else if (modeName === "mode-autonomous") frameMd = MODE_AUTONOMOUS_MD;
+      if (modeName === "mode-autonomous") frameMd = MODE_AUTONOMOUS_MD;
       else if (modeName === "mode-conversation") frameMd = appEdit?.frameMd ?? MODE_CONVERSATION_MD;
       const frameVars: PromptVars = {
         botName,
@@ -1041,7 +1029,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         replyDelivery: REPLY_DELIVERY_MD,
         surfaceStyle: surfaceHints?.[modeName === "mode-conversation" ? "conversationStyle" : "autonomousStyle"] ?? "",
       };
-      if ((modeName === "mode-conversation" || spineDm) && conversation.kind === "dm") {
+      if (modeName === "mode-conversation" && conversation.kind === "dm") {
         frameVars.userName = cleanBrandingLabel(actor.displayName, 80) ?? "there";
         frameVars.userEmail = actor.id.includes("@") ? actor.id : undefined;
       } else if (modeName === "mode-conversation") frameVars.userName = "the people here";
@@ -1763,15 +1751,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           surfaceOutboundCount: 0,
           crossConversationPosts: 0,
           turnUserEntrySeq: undefined,
-          ...(spineDm ? { transcript: [] } : {}),
         };
-        const { publish: publishPosted, closingReply } = spineReplies({
-          runId: input.runId,
-          turnStream: deps.turnStream,
-          wake: spineWake,
-          spine,
-          sessionId: session.id,
-        });
         const turnKey = input.runId ?? randomUUID();
         const postKeys = turnPostKeys(turnKey);
         let spineFirstBlock = "";
@@ -1798,8 +1778,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             isPollFire ||
             !spineFirstBlockOpen ||
             resume ||
-            approvalReplay ||
-            spineDm
+            approvalReplay
           )
             return;
           spineFirstBlockOpen = false;
@@ -1828,6 +1807,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           provisionResource,
           ownScopeBotWork,
         });
+        const runtimeClaims: CapabilityClaims = controlClaims ?? {
+          ...scopeAttestation,
+          exp: Date.now() + CAPABILITY_TTL_MS,
+          ...(personAuthorityTurn ? { personAuthority: true } : {}),
+        };
+        const inInternalRoom = deps.control ? () => deps.control!.inInternalRoom(runtimeClaims) : undefined;
         const surfaceToolDeps = createSurfaceToolDeps({
           tenant,
           deps,
@@ -1837,6 +1822,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           session,
           scopeId,
           internalAudience: internalAudience && audienceScopeId !== undefined,
+          ...(inInternalRoom ? { inInternalRoom } : {}),
           strictReadOnly,
           defaultDestination,
           blobTransfer,
@@ -1869,11 +1855,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         });
         const liveNote = async () =>
           (await turnSessionSyscalls?.liveSubagents?.().catch(swallowAs("live note", ""))) ?? "";
-        const runtimeClaims: CapabilityClaims = controlClaims ?? {
-          ...scopeAttestation,
-          exp: Date.now() + CAPABILITY_TTL_MS,
-          ...(personAuthorityTurn ? { personAuthority: true } : {}),
-        };
         const personAuthority = carriesPersonAuthority(runtimeClaims);
         const turnMcpTools = connectorTurn ? context.mcpTools(personAuthority, mcpToolsReady) : undefined;
         const baseTools = createToolContext({
@@ -1957,6 +1938,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             ...(conversation.publishMembers ? { publishMembers: conversation.publishMembers } : {}),
           },
           config: deps.config,
+          ...(inInternalRoom ? { inInternalRoom } : {}),
           ...(deps.control && controlClaims ? { control: deps.control, controlClaims } : {}),
           ...(deps.apiBaseUrl && connectorEnv.AGENT_API_TOKEN
             ? {
@@ -2153,12 +2135,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             );
         contextRecovered = history !== visibleHistory && history.some((item) => item.body.mode === "recent");
         const rewrites =
-          (wakeTurn || humanInput) && isWeb && !spineDm
+          (wakeTurn || humanInput) && isWeb
             ? await rewriteTargets(deps, tenant, actor.id, wakeTurn ? history : [])
             : undefined;
-        if (spineWake)
-          turnEvents.push(wakeTurnNote(await replyToRewrite(deps, tenant, actor.id, history, "web_dm_spine"), history));
-        else if (childWake || rewrites?.some(isShownReply))
+        if (childWake || rewrites?.some(isShownReply))
           turnEvents.push(wakeTurnEvent(childWake, rewrites?.filter(isShownReply) ?? []));
         const screenDocuments = createDocumentScreen(fileScreenTurn);
         const documentRoom = {
@@ -2595,18 +2575,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               if (freshRoomSources.length) body[ROOM_SOURCES_FIELD] = freshRoomSources;
               stored = { ...baseStored, body };
             }
-            const posted = spine.transcript ? postedWith(spine.transcript, stored).map(stamped) : [];
-            const persisted = await tracePhase("step.persist", () =>
-              withManagedRosterVersion(async () =>
-                posted.length
-                  ? deps.sessions.appendMany(writer, [stored, ...posted])
-                  : [await deps.sessions.append(writer, stored)],
-              ),
+            const appended = await tracePhase("step.persist", () =>
+              withManagedRosterVersion(() => deps.sessions.append(writer, stored)),
             );
             for (const source of freshRoomSources) persistedRoomSources.add(source);
-            const appended = persisted[0]!;
-            emittedEntries.push(...persisted);
-            for (const post of persisted.slice(1)) if (isAgentReply(post) && post.text) publishPosted(post.text);
+            emittedEntries.push(appended);
             if (!continuation && appended.body.environment !== undefined) {
               if (mailbox) await mailbox.settle();
               if (!promptBodyRecorded) {
@@ -2761,9 +2734,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             ...(notebookOnly ? { memoryNotebookOnly: true } : {}),
             surfaceName,
             ...(toolSurface ? { surfacePrompt: surfaceToolPrompt(toolSurface, input) } : {}),
-            ...(spineDm
-              ? { surfacePrompt: { label: `the ${botName} web app`, mentionSyntax: "", transcript: true } }
-              : {}),
             delegateWork,
             clientTools: [...(input.clientTools ?? []), desktopComputerTool],
             ...(input.surfaceTools && surfaceToolDeps ? { surfaceTools: true } : {}),
@@ -2802,7 +2772,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             saveGoal,
             ...(goalInbox ? { goalInbox } : {}),
             ...(checkReply ? { checkReply } : {}),
-            ...(spineDm ? { closingReply } : {}),
             ...(primarySegment && surfaceToolDeps
               ? { surfaceReplyPending: (result: AgentTurnResult) => replyAction(result) === "nudge" }
               : {}),

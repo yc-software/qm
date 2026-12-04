@@ -105,6 +105,8 @@ import {
   ACK_EMOJI_PROMPT,
   APPROVAL_SUMMARY_PROMPT,
   buildDetectionPrompt,
+  CRON_EDIT_SUMMARY_MODEL_ID,
+  CRON_EDIT_SUMMARY_PROMPT,
   parseDetectVerdict,
   renderDetectPrompt,
 } from "./utility-prompts.ts";
@@ -624,6 +626,12 @@ export function createAgent(opts?: AgentOptions): Agent {
           roundStartMessages = entry.agentSession.messages.length;
         };
         entry.ref.goalRecentWork = () => piGoalWork(entry.agentSession.messages.slice(-80));
+        entry.ref.repoGuidesShown = entry.ref.repoCheckpoints = undefined;
+        entry.ref.guideInContext = (id) =>
+          entry.agentSession.messages.some((m) => {
+            const guides = (m as { details?: { guides?: unknown } }).details?.guides;
+            return Array.isArray(guides) && guides.includes(id);
+          });
         const freshAssistantStopReason = (): string | undefined => {
           const fresh = entry.agentSession.messages.slice(roundStartMessages);
           const last = [...fresh].reverse().find((m) => (m as { role?: string }).role === "assistant") as
@@ -1109,7 +1117,7 @@ export function createAgent(opts?: AgentOptions): Agent {
 
         await settleGoal(false);
         const closingText = recoveryDead ? "" : (piLastAssistantTextOrThrow(entry.agentSession) ?? "");
-        const reply = entry.ref.silentRequested ? "" : (turn.closingReply?.(closingText) ?? closingText);
+        const reply = entry.ref.silentRequested ? "" : closingText;
         const closing = steps.closing(reply);
         const pendingApprovals = entry.ref.pendingApprovals ?? [];
         const finished = result(reply, {
@@ -1308,6 +1316,22 @@ export function createAgent(opts?: AgentOptions): Agent {
       )?.trim();
       if (!out || out === "NONE") return undefined;
       return out.replace(/^["']|["']$/g, "").slice(0, 300);
+    },
+
+    async summarizeCronEdit(change: string, signal?: AbortSignal): Promise<string | undefined> {
+      const route = (await utilityRoute(CRON_EDIT_SUMMARY_MODEL_ID)) ?? (await utilityRoute());
+      if (!route) return undefined;
+      const out = (
+        await oneShot("pi-cron-edit-summary", route.model, route.keys, CRON_EDIT_SUMMARY_PROMPT, change, {
+          modelGateway: route.gateway,
+          purpose: "cron_edit_summary",
+          ...(signal ? { signal } : {}),
+        })
+      )
+        ?.trim()
+        .split("\n")[0]
+        ?.trim();
+      return !out || out === "NONE" ? undefined : out;
     },
   };
   return agent;
