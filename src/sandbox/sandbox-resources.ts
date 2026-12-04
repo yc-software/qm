@@ -126,6 +126,9 @@ export class BotComputerRefusedError extends SandboxAccessError {
 const JOB_ONLY_REFUSAL =
   "this computer belongs to a background job that uses private credentials; only that job's own controls can reach it";
 
+const ACTS_AS_CREATOR_REFUSAL =
+  "this kind of computer acts as the person who created it, so only they can make or use it, in their own private conversation with QM";
+
 export async function preferredBackend(resources: SandboxResources, scopeId: ScopeId): Promise<SandboxBackendName> {
   return (await resources.resolve(scopeId))?.backend ?? (await resources.defaultBackend());
 }
@@ -240,6 +243,8 @@ export function createSandboxResources(opts: {
   const agentRecord = async (actorId: string, id: string): Promise<SandboxResource> => {
     const record = await get(id);
     if (record.jobOnly) throw new SandboxAccessError(JOB_ONLY_REFUSAL);
+    if (opts.backends[record.backend]?.profile.actsAsCreator && !samePerson(record.createdBy, actorId))
+      throw new SandboxAccessError(ACTS_AS_CREATOR_REFUSAL);
     await authorize(actorId, record.ownerScopeId);
     return record;
   };
@@ -438,6 +443,11 @@ export function createSandboxResources(opts: {
       await authorize(actorId, scopeId);
       if (!Object.hasOwn(opts.backends, backend) || !opts.backends[backend as SandboxBackendName])
         throw new Error(`sandbox backend unavailable: ${backend}`);
+      if (opts.backends[backend as SandboxBackendName]?.profile.actsAsCreator) {
+        const scope = parseScopeId(scopeId);
+        if (scope.kind !== "personal" || !samePerson(scope.ref, actorId) || jobOnly || swarmId)
+          throw new SandboxAccessError(ACTS_AS_CREATOR_REFUSAL);
+      }
       const { memoryGb, image } = machine ?? {};
       checkMemory(opts.backends[backend as SandboxBackendName]!, memoryGb);
       imageRef({ backend: backend as SandboxBackendName, image });

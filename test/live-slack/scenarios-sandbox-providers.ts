@@ -6,7 +6,7 @@ import type { Item } from "../../src/sessions/items.ts";
 import { headSlice, tailSlice } from "../../src/util/text.ts";
 import type { Scenario } from "./harness.ts";
 
-const providerCoverage: Record<SandboxBackendName, true> = {
+const providerCoverage: Record<Exclude<SandboxBackendName, "delegated">, true> = {
   sprites: true,
   aws: true,
   local: true,

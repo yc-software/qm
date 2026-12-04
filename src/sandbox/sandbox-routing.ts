@@ -47,7 +47,8 @@ export type SandboxBackendName =
   | "agent37"
   | "superserve"
   | "do-managed-agents"
-  | "render";
+  | "render"
+  | "delegated";
 
 export class NoDefaultSandboxError extends Error {
   constructor() {
