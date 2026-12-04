@@ -68,7 +68,7 @@ export function parseDeepLink(
   let view = requestedView;
   if (view === "connectors") view = "keychain";
   const itemFor = (): string | null => {
-    if (sessionRoute) return null;
+    if (sessionRoute || pathView === "files") return null;
     if (pathView === "projects" && projectKind && projectItem) return `${projectKind}:${projectItem}`;
     return projectItem ?? decodeSegment(segments[1] ?? "");
   };

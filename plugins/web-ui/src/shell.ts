@@ -1490,8 +1490,7 @@ export async function boot(): Promise<void> {
     }
     if (wanted === "contexts" || wanted === "files" || wanted === "apps") {
       const scope =
-        params.get("scope") ??
-        (wantedItem && !wantedFile ? resolveProjectScope(await ensureContexts(), wantedItem) : null);
+        params.get("scope") ?? (wantedItem ? resolveProjectScope(await ensureContexts(), wantedItem) : null);
       if (scope) contextsState.selected = scope;
     }
     if (wantedFile) openFileById(wantedFile);
