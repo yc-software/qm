@@ -1,3 +1,4 @@
+import { SandboxEndedError } from "@renderinc/sdk";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -533,13 +534,26 @@ test("Render destroys both the sandbox and its checkpoint", async (t) => {
   assert.equal(fake.sandboxes.get("sbx-1")?.status, "terminated");
 });
 
-test("Render does not replay a command when an exec call fails", async (t) => {
+test("Render does not replay a command when an exec call fails and skips status reads on SandboxEndedError", async (t) => {
   const { make, fake, store, scope } = setup(t);
   const sandbox = make();
   const handle = await sandbox.provision(scope);
   await fake.client.terminate((await store.get(scope))!.sandboxId);
   await assert.rejects(sandbox.run(handle, "side-effect"), /has stopped; the next turn restores it/);
   assert.equal(fake.createdFrom.length, 1);
+  const get = t.mock.method(fake.client, "get");
+  const ended = () => Promise.reject(new SandboxEndedError("ended", 409, "terminated"));
+  for (const [m, op] of [
+    ["runScript", () => sandbox.run(handle, "true")],
+    ["writeFileBytes", () => sandbox.writeFile(handle, "a", "x")],
+    ["readFileBytes", () => sandbox.readFile(handle, "a")],
+  ] as const) {
+    t.mock.method(fake.client, m, ended);
+    await store.merge(scope, { stopped: undefined });
+    await assert.rejects(op, /has stopped; the next turn restores it/);
+    assert.equal((await store.get(scope))?.stopped, true);
+  }
+  assert.equal(get.mock.callCount(), 0);
 });
 
 test("Render clears expired temporary credentials after a native restore", async (t) => {
