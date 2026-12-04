@@ -29,6 +29,7 @@ import {
   Settings,
   ShieldUser,
   Webhook,
+  X,
   type IconNode,
 } from "lucide";
 import {
@@ -95,9 +96,14 @@ import {
   refreshSessions,
   renderChatsPage,
   renderList,
+  renderMeetingsPage,
+  openMeetingSession,
+  setMeetingsPageOpener,
   resetSessionsState,
   sessionTitle,
   sessionsState,
+  storedFlag,
+  storeFlag,
   sessionSelectionBar,
   revealSessionSurface,
   startNewChat,
@@ -107,6 +113,7 @@ import {
 } from "./sessions";
 import { openCronById, renderCronsPage, resetActiveCron, routeCronsHistory } from "./crons";
 import { renderLoopsPage, resetActiveLoop } from "./loops";
+import { meetingsNavRow } from "./meeting-note";
 import { openWebhookById, renderWebhooksPage, resetActiveWebhook, routeWebhooksHistory } from "./webhooks";
 import {
   chatWithPersonaId,
@@ -148,7 +155,13 @@ import { watchAppPage } from "./app-page";
 import { applyTheme, renderSettings, loadOpenNewChat, watchSystemTheme } from "./settings";
 import { contextsState, ensureContexts, renderContexts, resetContextsState, resolveProjectScope } from "./contexts";
 import { appState, can, canView, isView, personasState, type AuthMode, type Me, type View } from "./shell-state";
-import { welcomeThreadRef } from "./welcome-session";
+import {
+  getStartedKey,
+  isWelcomeThread,
+  offersGetStarted,
+  WEB_MESSAGE_SENT_EVENT,
+  welcomeThreadRef,
+} from "./welcome-session";
 import { trapDialogFocus } from "./dialog-focus";
 import { activeSessionForDocumentTitle, updateDocumentTitle } from "./document-title";
 export { appState, can, type Me, type View } from "./shell-state";
@@ -572,6 +585,7 @@ onNotificationStateChange(() => {
 });
 
 export function mountShell(): void {
+  setMeetingsPageOpener(() => switchView("meetings"));
   applySavedSidebarWidth();
   const impersonatedBy = appState.me?.impersonatedBy ?? null;
   let banner: TemplateResult | typeof nothing;
@@ -637,6 +651,54 @@ export function mountShell(): void {
   renderSidebarTop();
   updateSidebarToggleLabels();
   syncSidebarAccessibility(false);
+}
+
+const actionRow = (glyph: IconNode | TemplateResult, label: string, run: (event: MouseEvent) => void, active = false) =>
+  html`<button
+    class="navrow ${active ? "active" : ""}"
+    type="button"
+    aria-label=${label}
+    ${tip(sidebarOpen ? "" : label)}
+    @click=${(event: MouseEvent) => {
+      closeSidebarOnNarrowView();
+      run(event);
+    }}
+  >
+    ${Array.isArray(glyph) ? icon(glyph, 17) : glyph}<span>${label}</span>
+  </button>`;
+
+function getStartedRow(): TemplateResult | typeof nothing {
+  const me = appState.me;
+  if (!me || !offersGetStarted(me, storedFlag)) return nothing;
+  const user = me.user;
+  const active =
+    appState.currentView === "chats" &&
+    isWelcomeThread(user, (focusedPaneConversation() ?? mainConversation()).state.threadRef);
+  const wave = html`<span class="get-started-emoji" aria-hidden="true">👋</span>`;
+  return html`<div class="get-started-row">
+    ${actionRow(
+      wave,
+      "Get started",
+      () => {
+        hideTooltip();
+        startNewChat(null, null, welcomeThreadRef(user));
+      },
+      active,
+    )}
+    <button
+      class="session-menu-btn get-started-close"
+      type="button"
+      aria-label="Close Get started"
+      ${tip("Close Get started")}
+      @click=${() => {
+        hideTooltip();
+        storeFlag(getStartedKey(user), true);
+        renderSidebarTop();
+      }}
+    >
+      ${icon(X, 14)}
+    </button>
+  </div>`;
 }
 
 function inboxNavRow(): TemplateResult {
@@ -710,19 +772,6 @@ export function renderSidebarTop(): void {
     >
       ${icon(glyph, 17)}<span>${label}</span>
     </a>`;
-  const actionRow = (glyph: IconNode, label: string, run: (event: MouseEvent) => void, active = false) =>
-    html`<button
-      class="navrow ${active ? "active" : ""}"
-      type="button"
-      aria-label=${label}
-      ${tip(sidebarOpen ? "" : label)}
-      @click=${(event: MouseEvent) => {
-        closeSidebarOnNarrowView();
-        run(event);
-      }}
-    >
-      ${icon(glyph, 17)}<span>${label}</span>
-    </button>`;
   const newChatLabel = splitState.active ? "New session" : "Create New Chat";
   const personas = personasState.enabled ? personasState.list : [];
   const projects = contextsState.list.filter((c) => Boolean(c.project));
@@ -735,7 +784,7 @@ export function renderSidebarTop(): void {
         @dragleave=${pinDrop.dragleave}
         @drop=${pinDrop.drop}
       >
-        ${can("inbox") ? inboxNavRow() : nothing}
+        ${getStartedRow()} ${can("inbox") ? inboxNavRow() : nothing}
         ${pinnedRows({
           activeId: appState.currentView === "app" ? pinnedAppTarget() : null,
           collapsed: !sidebarOpen,
@@ -745,6 +794,16 @@ export function renderSidebarTop(): void {
           openChatSearch();
         })}
         ${sidebarDestinations().map((d) => navRow(d.view, d.glyph, d.label))}
+        ${meetingsNavRow({
+          active: highlighted("meetings"),
+          collapsed: !sidebarOpen,
+          open: (sessionId) => {
+            closeSidebarOnNarrowView();
+            openMeetingSession(sessionId);
+          },
+          showPage: () => switchView("meetings"),
+          redraw: renderSidebarTop,
+        })}
         ${actionRow(ICON.browse, "Browse", () => {
           hideTooltip();
           openBrowse();
@@ -976,6 +1035,9 @@ function showView(v: View): void {
     case "personas":
       void renderPersonasPage();
       break;
+    case "meetings":
+      void renderMeetingsPage();
+      break;
     case "settings":
       renderSettings();
       break;
@@ -1049,6 +1111,9 @@ function refreshActiveView(v: View): void {
       break;
     case "personas":
       void renderPersonasPage();
+      break;
+    case "meetings":
+      void renderMeetingsPage();
       break;
     case "settings":
       renderSettings();
@@ -1447,6 +1512,7 @@ export async function boot(): Promise<void> {
     history.replaceState(null, "", deepLinkPath(UI_BASE, "chats", null));
     exitSplitIfActive();
     mainConversation().newChat(undefined, welcomeThreadRef(appState.me.user));
+    renderSidebarTop();
     return;
   }
 
@@ -1461,10 +1527,15 @@ export async function boot(): Promise<void> {
     return;
   }
 
+  const me = appState.me;
   if (connectedProvider && sessionsState.list.length) {
     const recent = [...sessionsState.list].sort((a, b) => activityOf(b) - activityOf(a))[0]!;
     exitSplitIfActive();
     await openSession(recent, undefined, undefined, "replace");
+  } else if (bareEntry && offersGetStarted(me, storedFlag)) {
+    if (restoreLast) openNewChat(null, null, welcomeThreadRef(me.user));
+    else mainConversation().newChat(undefined, welcomeThreadRef(me.user));
+    renderSidebarTop();
   } else if (!(restoreLast && mountRestoredCanvas()) && !mainConversation().state.threadRef) {
     mainConversation().newChat();
   }
@@ -1474,6 +1545,12 @@ window.addEventListener("qm:new-session", () => {
   if (!appState.me) return;
   hideTooltip();
   startNewChat();
+});
+
+window.addEventListener(WEB_MESSAGE_SENT_EVENT, () => {
+  if (!appState.me || appState.me.hasSentWebMessage) return;
+  appState.me.hasSentWebMessage = true;
+  renderSidebarTop();
 });
 
 window.addEventListener("qm:prepare-update", (event) => {

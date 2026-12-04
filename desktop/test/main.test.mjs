@@ -13,6 +13,20 @@ mock.module("../permissions.mjs", {
   },
 });
 
+let recording = false;
+mock.module("../meetings.mjs", {
+  namedExports: {
+    configureMeetings() {},
+    refreshMeetings: async () => {},
+    meetingMenu: () => [],
+    meetingState() {},
+    startMeeting() {},
+    stopRecording() {},
+    isRecording: () => recording,
+    quitRecording: async () => {},
+  },
+});
+
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 test(
@@ -260,6 +274,11 @@ test(
       let answers = [false];
       active.webContents.executeJavaScript = async (source) =>
         source.includes("qm:prepare-update") ? (answers.shift() ?? true) : true;
+      recording = true;
+      assert.equal(await prepareUpdate(), false, "a meeting recording defers restart");
+      assert.equal(active.enabled, undefined, "a deferred recording leaves input alone");
+      assert.deepEqual(answers, [false], "a recording defers before the page is asked");
+      recording = false;
       assert.equal(await prepareUpdate(), false);
       resumeUpdate();
       assert.equal(active.enabled, undefined, "a busy page defers the update without its window being touched");

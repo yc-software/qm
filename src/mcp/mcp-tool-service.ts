@@ -7,6 +7,7 @@ import { LRUCache } from "lru-cache";
 import { onTenantLoad, perTenant } from "../tenants/cache.ts";
 import {
   createMcpClient,
+  failedListings,
   mcpResultText,
   toolListings,
   type McpRemoteTool,
@@ -15,6 +16,7 @@ import {
   type McpCallResult,
   type McpClient,
   type McpListing,
+  type McpServerText,
 } from "./mcp-client.ts";
 import type { McpServer, McpServerStore } from "./mcp-server-store.ts";
 import { connectorApps, type ConnectorApp } from "./connector-apps.ts";
@@ -56,14 +58,14 @@ function mcpToolNeedsApproval(
 
 export function connectorTool(
   server: Pick<McpServer, "id" | "name" | "readOnly" | "approval">,
-  about: string | undefined,
+  text: McpServerText,
   tool: McpRemoteTool,
 ): McpToolDescriptor {
   return {
     name: `${server.id}_${tool.name}`.replace(/[^a-zA-Z0-9_-]/g, "_"),
     serverId: server.id,
     serverName: server.name,
-    ...(about ? { serverAbout: about } : {}),
+    ...serverTextFields(text),
     remoteName: tool.name,
     description: tool.description || `${tool.name} on ${server.name}`,
     inputSchema: modelInputSchema(tool.inputSchema),
@@ -96,6 +98,7 @@ export interface McpToolDescriptor {
   serverId: string;
   serverName: string;
   serverAbout?: string;
+  serverInstructions?: string;
   remoteName: string;
   description: string;
   inputSchema: Record<string, unknown>;
@@ -154,6 +157,10 @@ export function uniqueTools(tools: McpToolDescriptor[]): McpToolDescriptor[] {
     );
     return false;
   });
+}
+
+function serverTextFields({ about, instructions }: McpServerText): Partial<McpToolDescriptor> {
+  return { ...(about ? { serverAbout: about } : {}), ...(instructions ? { serverInstructions: instructions } : {}) };
 }
 
 function catalogDescriptor(server: McpServer): McpToolDescriptor {
@@ -285,7 +292,8 @@ export function createMcpToolService(opts: {
     snapshot: McpToolDescriptor[];
     perUserServers: Map<string, McpServer>;
     servers: Map<string, McpServer>;
-    catalogs: ToolListings;
+    catalogs: ToolListings<McpListing>;
+    unlisted: LRUCache<string, true>;
     loadedAt?: number;
     version?: string;
     pending?: Promise<void>;
@@ -294,7 +302,8 @@ export function createMcpToolService(opts: {
     snapshot: [],
     perUserServers: new Map(),
     servers: new Map(),
-    catalogs: toolListings(),
+    catalogs: toolListings<McpListing>(),
+    unlisted: failedListings(),
   }));
 
   function signInMessage(server: McpServer): string {
@@ -357,17 +366,63 @@ export function createMcpToolService(opts: {
     return `${server.id}\0${server.updatedAt}\0${perPerson ? (principalId ?? "") : ""}`;
   }
 
-  async function catalogTools(server: McpServer, principalId?: string): Promise<RemoteTool[]> {
-    const { catalogs } = tenantState();
-    const client = await callerClient(server, principalId);
-    const listing = await catalogs.fetch(catalogKey(server, principalId), {
-      allowStale: false,
+  async function catalogListing(
+    server: McpServer,
+    principalId: string | undefined,
+    options: { allowStale: boolean },
+  ): Promise<McpListing | undefined> {
+    return tenantState().catalogs.fetch(catalogKey(server, principalId), {
+      ...options,
       context: {
         label: `mcp ${server.id}: tools/list`,
-        list: async () => (await client.listTools({ headers: headersFor(server, principalId) })).tools,
+        list: async () =>
+          (await callerClient(server, principalId)).listTools({ headers: headersFor(server, principalId) }),
       },
     });
-    return listing ?? [];
+  }
+
+  async function catalogTools(server: McpServer, principalId?: string): Promise<RemoteTool[]> {
+    return (await catalogListing(server, principalId, { allowStale: false }))?.tools ?? [];
+  }
+
+  async function withCatalogInstructions(
+    tool: McpToolDescriptor,
+    server: McpServer,
+    principalId: string | undefined,
+  ): Promise<McpToolDescriptor> {
+    const key = catalogKey(server, principalId);
+    const listing =
+      tenantState().catalogs.peek(key, { allowStale: true }) ?? (await coldListing(server, principalId, key));
+    return listing?.instructions ? { ...tool, serverInstructions: listing.instructions } : tool;
+  }
+
+  async function coldListing(
+    server: McpServer,
+    principalId: string | undefined,
+    key: string,
+  ): Promise<McpListing | undefined> {
+    const { unlisted } = tenantState();
+    if (unlisted.has(key)) return undefined;
+    const failedBefore = unlisted.peek(key, { allowStale: true }) !== undefined;
+    const listing = listOrRemember(server, principalId, key);
+    if (!failedBefore) return listing;
+    void listing;
+    return undefined;
+  }
+
+  async function listOrRemember(
+    server: McpServer,
+    principalId: string | undefined,
+    key: string,
+  ): Promise<McpListing | undefined> {
+    const listing =
+      server.credentialScope === "per-user" && !(await connected(server, principalId))
+        ? undefined
+        : await catalogListing(server, principalId, { allowStale: true }).catch(() => undefined);
+    const { unlisted } = tenantState();
+    if (listing) unlisted.delete(key);
+    else unlisted.set(key, true);
+    return listing;
   }
 
   async function catalogEntry(server: McpServer, principalId: string | undefined, name: unknown): Promise<RemoteTool> {
@@ -436,8 +491,8 @@ export function createMcpToolService(opts: {
   }
 
   async function storeCallerTools(server: McpServer, client: McpClient): Promise<RemoteTool[]> {
-    const { tools, about } = await client.listTools();
-    await opts.servers.merge(server.id, about === undefined ? { tools } : { tools, about });
+    const { tools, about, instructions } = await client.listTools();
+    await opts.servers.merge(server.id, { tools, about, instructions });
     return tools;
   }
 
@@ -476,7 +531,7 @@ export function createMcpToolService(opts: {
     const next: McpToolDescriptor[] = [];
     try {
       let tools: NonNullable<McpServer["tools"]>;
-      let about = server.about;
+      let text: McpServerText = server;
       if (server.auth === "oauth-user") {
         next.push({
           name: `${server.id}_sign_in`.replace(/[^a-zA-Z0-9_-]/g, "_"),
@@ -494,9 +549,9 @@ export function createMcpToolService(opts: {
       } else {
         const listing = await listServer(server);
         tools = listing.tools;
-        about = listing.about ?? about;
+        text = listing;
       }
-      for (const tool of tools) next.push(connectorTool(server, about, tool));
+      for (const tool of tools) next.push(connectorTool(server, text, tool));
       record("list", server.id, `ok tools=${tools.length}`);
     } catch (e) {
       record("list", server.id, `error: ${errMessage(e)}`);
@@ -507,7 +562,6 @@ export function createMcpToolService(opts: {
   }
 
   async function load(state: ReturnType<typeof tenantState>): Promise<void> {
-    state.catalogs.clear();
     const version = await opts.servers.version();
     const all = await opts.servers.list();
     setPublicOAuthClients(mcpPublicOAuthClients(all));
@@ -559,7 +613,11 @@ export function createMcpToolService(opts: {
     turn?: AttestingTurn,
   ): Promise<McpToolDescriptor[]> {
     const { snapshot, perUserServers: gated, servers } = await upToDate();
-    const current = snapshot.filter((t) => servesTurn(servers.get(t.serverId)!, principalId, audienceScopeId, turn));
+    const current = await Promise.all(
+      snapshot
+        .filter((t) => servesTurn(servers.get(t.serverId)!, principalId, audienceScopeId, turn))
+        .map((t) => (t.catalog ? withCatalogInstructions(t, servers.get(t.serverId)!, principalId) : t)),
+    );
     if (!gated.size) return current;
     const withTools = new Set(current.filter((t) => gated.has(t.serverId) && !t.signIn).map((t) => t.serverId));
     const ready = new Set<string>();

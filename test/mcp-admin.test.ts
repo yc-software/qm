@@ -330,7 +330,7 @@ test("MCP admin accepts per-user OAuth servers, discovers endpoints only from pu
   assert.deepEqual(record.oauthScopes, ["a", "b"]);
 });
 
-test("MCP admin save stores the server's own description from the probe", async (t) => {
+test("MCP admin save takes the server's text from the probe, replacing an about saved before instructions had their own field", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "mcp-admin-about-"));
   const built = buildApp(testConfig({ dataDir: dir }));
   const store = createMcpServerStore(testMap<McpServer>());
@@ -348,12 +348,18 @@ test("MCP admin save stores the server's own description from the probe", async 
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(dir, { recursive: true, force: true });
   });
+  const url = `${remote.url}/mcp`;
+  await store.put({ id: "crm", name: "CRM", url, auth: "none", about: "Search and update CRM records." } as McpServer);
   const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/admin/mcp-servers/crm`, {
     method: "PUT",
     headers: ADMIN,
-    body: JSON.stringify({ url: `${remote.url}/mcp` }),
+    body: JSON.stringify({ url }),
   });
   assert.equal(res.status, 200);
   assert.deepEqual(((await res.json()) as { tools: string[] }).tools, ["query", "update"]);
-  assert.equal((await store.get("crm"))!.about, "Search and update CRM records.\nAlways query first.");
+  const { about, instructions } = (await store.get("crm"))!;
+  assert.deepEqual(
+    { about, instructions },
+    { about: undefined, instructions: "Search and update CRM records.\nAlways query first." },
+  );
 });

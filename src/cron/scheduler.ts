@@ -32,7 +32,7 @@ const BUSY_DEFER_MS = 30_000;
 const MAINTENANCE_INTERVAL_MS = 5000;
 const REPAIR_INTERVAL_MS = 60_000;
 
-type FireResult = { authzFailed: boolean };
+type FireResult = { authzFailed: boolean; inFlight?: boolean };
 
 export type ScriptTrialCron = Pick<Cron, "owner" | "ownerScopeId" | "botActor">;
 
@@ -97,7 +97,8 @@ export interface SchedulerDeps {
     loopId: string,
     fireKey: string,
     cronId: string,
-  ) => Promise<{ status?: TurnResult["status"]; note?: string }>;
+    onClaimed?: () => Promise<void>,
+  ) => Promise<{ status?: TurnResult["status"]; note?: string; inFlight?: boolean; duplicate?: boolean }>;
   runtimeError?: (scope: ScopeId, runtime: RuntimeChoice) => Promise<string | null>;
 }
 
@@ -278,25 +279,30 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       status: "running",
     };
     if (cron.loopId) {
-      await deps.crons.beginFire(cron.id, runningEntry);
-      let result: { status?: TurnResult["status"]; note?: string };
+      let result: { status?: TurnResult["status"]; note?: string; inFlight?: boolean; duplicate?: boolean };
       if (!deps.fireLoop) {
+        await deps.crons.beginFire(cron.id, runningEntry);
         result = { status: "failed", note: "loop service unavailable" };
       } else
         try {
-          result = await deps.fireLoop(cron.loopId, fireKey, cron.id);
+          result = await deps.fireLoop(cron.loopId, fireKey, cron.id, async () => {
+            await deps.crons.beginFire(cron.id, runningEntry);
+          });
         } catch (e) {
           result = { status: "failed", note: errMessage(e) };
         }
-      await deps.crons.recordFire(cron.id, {
-        fireKey,
-        threadRef,
-        firedAt: t,
-        endedAt: now(),
-        ...(scheduledAt !== undefined ? { scheduledAt } : {}),
-        status: result.status ?? "ok",
-        ...(result.note ? { note: truncate(result.note, CRON_FIRE_REPLY_MAX_CHARS) } : {}),
-      });
+      if (result.inFlight) return { authzFailed: false, inFlight: true };
+      if (!result.duplicate) {
+        await deps.crons.recordFire(cron.id, {
+          fireKey,
+          threadRef,
+          firedAt: t,
+          endedAt: now(),
+          ...(scheduledAt !== undefined ? { scheduledAt } : {}),
+          status: result.status ?? "ok",
+          ...(result.note ? { note: truncate(result.note, CRON_FIRE_REPLY_MAX_CHARS) } : {}),
+        });
+      }
       if (isOneShotSchedule(cron.schedule)) await deps.crons.retireOneShot(cron);
       return { authzFailed: false };
     }
@@ -373,6 +379,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         ...(outcome.sessionId ? { sessionId: outcome.sessionId } : {}),
       });
     }
+    if (outcome.inFlight) return { authzFailed: false, inFlight: true };
     if (outcome.ownerLeft) await (deps.deleteCron ? deps.deleteCron(cron.id) : deps.crons.delete(cron.id));
     else if (outcome.authzFailed) await deps.crons.setEnabled(cron.id, false);
     if (outcome.authzFailed) return { authzFailed: true };
@@ -452,8 +459,14 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         await withTenant(cron.tenantId, () =>
           withCronLifecycle(cron.id, true, async () => {
             if (stopped || observed !== epoch) return;
-            const { authzFailed } = await fire(cron, t, `cron:${cron.id}:${cron.scheduledAt}`, cron.scheduledAt);
-            if (!authzFailed) await deps.crons.markFired(cron, t, cron.scheduledAt);
+            const { authzFailed, inFlight } = await fire(
+              cron,
+              t,
+              `cron:${cron.id}:${cron.scheduledAt}`,
+              cron.scheduledAt,
+            );
+            if (inFlight) await deps.crons.defer(cron.id, now() + BUSY_DEFER_MS);
+            else if (!authzFailed) await deps.crons.markFired(cron, t, cron.scheduledAt);
           }),
         );
       } catch (e) {
@@ -529,9 +542,10 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         return;
       }
       try {
-        const { authzFailed } = await fire(cron, t, `cron:${cron.id}:${slot}`, slot);
-        if (authzFailed) {
+        const { authzFailed, inFlight } = await fire(cron, t, `cron:${cron.id}:${slot}`, slot);
+        if (authzFailed || inFlight) {
           await deps.crons.unclaimSlot(cron, slot, t, cron.lastFiredAt);
+          if (inFlight) await deps.jobQueue!.enqueueFire({ ...job, notBefore: now() + BUSY_DEFER_MS });
           return;
         }
       } catch (e) {

@@ -1381,6 +1381,21 @@ export function createChatSurface(
     return () => container.contains(host);
   }
 
+  function mountMeeting(s: CoreSession, draw: (host: HTMLElement, inPane: boolean) => void): void {
+    const container = ctx.claimContainer();
+    if (!container) return;
+    dropAbandonedNewChat(s.threadRef);
+    teardownActiveChat();
+    ctx.composer.resetComposer();
+    chatState.sessionId = s.id;
+    chatState.scopeId = s.scopeId;
+    syncLocation();
+    const host = document.createElement("div");
+    host.className = "meeting-host";
+    container.replaceChildren(host);
+    draw(host, Boolean(ctx.pane));
+  }
+
   function mountLoadError(retry: () => void): void {
     const container = ctx.container();
     if (!container) return;
@@ -1712,9 +1727,7 @@ export function createChatSurface(
     const editingApp = appEditSlug(chatState.threadRef, appState.me?.user);
     const welcome = welcomeLayout({
       me: appState.me,
-      sessions: sessionsState.list,
       threadRef: chatState.threadRef,
-      scopeId: chatState.scopeId,
       empty: !messages.length,
       draft: Boolean(ctx.composer.state.draft),
     });
@@ -3968,6 +3981,7 @@ export function createChatSurface(
     mountReadOnly,
     attachApprovalsWhenLoaded,
     mountLoadingPane,
+    mountMeeting,
     mountLoadError,
     scrollToBottom,
     revealEntry: (seq: number) => {

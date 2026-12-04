@@ -6,6 +6,7 @@ import { onCustomEmojiLoaded, projectIconTpl } from "./project-icon";
 import { tip, hideTooltip } from "./tooltip";
 import { deepLinkPath, UI_BASE } from "./deep-link";
 import { errMessage } from "../../chassis/src/errors";
+import { reportHandledError } from "./browser-errors";
 import { trapDialogFocus, focusDialogCancel } from "./dialog-focus";
 import type { AppView } from "./app-view";
 
@@ -57,8 +58,7 @@ export async function refreshPins(): Promise<void> {
   try {
     apply(await api<PinList>("/api/app-pins"));
   } catch (cause) {
-    pinsState.error = errMessage(cause, "Couldn't load your pinned apps.");
-    emit();
+    reportHandledError("app_pins_refresh", cause);
   }
 }
 

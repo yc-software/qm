@@ -83,6 +83,7 @@ export interface TriggerOutcome {
   authzFailed: boolean;
   ownerLeft?: boolean;
   ran: boolean;
+  inFlight?: true;
   status?: TurnResult["status"];
   errorCode?: string;
   note?: string;
@@ -396,6 +397,11 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       userNote = userFacingFailureClause(res);
     }
   });
+
+  if (!ran) {
+    const inFlight = !(await deps.idempotency.committed(spec.fireKey));
+    return { authzFailed: false, ran: false, ...(inFlight ? { inFlight: true as const } : {}) };
+  }
 
   const loggedNote = scriptVerdict && note ? `${scriptVerdict}; ${note}` : (scriptVerdict ?? note);
   const outcome: TriggerOutcome = {

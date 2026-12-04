@@ -56,7 +56,12 @@ import {
 import { recoveredRuntime } from "../agent/runtime-recovery.ts";
 import { withSpeakerMembership } from "../resolution/scope-membership.ts";
 import { openGoal } from "../agent/goal.ts";
-import { connectorToolsNote, deferredMcpTools } from "../agent/deferred-tools.ts";
+import {
+  connectorInstructionsNote,
+  connectorToolsNote,
+  deferredMcpTools,
+  visibleMcpTools,
+} from "../agent/deferred-tools.ts";
 import { openSwarmMailbox } from "../swarms/swarm-goal-inbox.ts";
 import type {
   AttachmentMeta,
@@ -201,6 +206,7 @@ import {
 } from "./orchestrator/turn-helpers.ts";
 import {
   clientSurfaceEvent,
+  conversationHeaderEvent,
   currentTimeBlock,
   defaultSandboxLoadLine,
   environmentNote,
@@ -235,6 +241,7 @@ import {
   conversationKeychain,
   conversationRoster,
   finishSystemPrompt,
+  forkTurnEvent,
   keychainOwners,
   replacesReply,
   rewriteTargets,
@@ -2114,6 +2121,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             : undefined;
         if (childWake || rewrites?.some(isShownReply))
           turnEvents.push(wakeTurnEvent(childWake, rewrites?.filter(isShownReply) ?? []));
+        const forkNote = forkTurnEvent(session, visibleHistory);
+        if (forkNote) turnEvents.push(forkNote);
         const screenDocuments = createDocumentScreen(fileScreenTurn);
         const documentRoom = {
           maxBytes: MAX_DOCUMENT_BYTES,
@@ -2193,7 +2202,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const mcpTools = await turnMcpTools;
         const freshBody = appEdit
           ? appEdit.body(basePrompt)
-          : [systemPrompt, connectorToolsNote(deferredMcpTools(mcpTools, strictReadOnly))]
+          : [
+              systemPrompt,
+              connectorToolsNote(deferredMcpTools(mcpTools, strictReadOnly)),
+              connectorInstructionsNote(visibleMcpTools(mcpTools, strictReadOnly)),
+            ]
               .filter((s) => s.trim())
               .join("\n\n");
         const compactionEpoch = (windowed: readonly Item[]): number =>
@@ -2233,6 +2246,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           promptSnapshot: PromptSnapshot,
           promptDelta: string,
           clientSurfaceText: string,
+          conversationHeaderText: string,
         ) =>
           [
             sender,
@@ -2242,7 +2256,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             manifest,
             principalDelivered,
             unscreenedNote,
-            input.conversationHeader?.trim(),
+            conversationHeaderText,
             ...turnEvents,
             promptSnapshot.frame === modeFrame ? "" : turnFrameNote(modeFrame),
             promptDelta,
@@ -2285,7 +2299,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         }
         if (cronScript?.escalation) turnInput = `${turnInput}\n\n${cronScript.escalation}`;
         const isPollFire = firedByPoll(input);
-        const replyOptional = isPollFire || childWake;
+        const replyOptional = isPollFire || childWake || input.replyOptional === true;
         const sessionUsedTools = visibleHistory.some(
           (e) => e.kind === "ToolCall" && !(e.tool === "skill" || (e.tool === "skills" && e.body.action === "read")),
         );
@@ -2432,7 +2446,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           const { promptSnapshot, promptDelta } = currentPromptState;
           const clientSurface = clientSurfaceEvent(input.clientSurface, segmentHistory, session.id);
           let promptBodyRecorded = appEdit || snapshotLastBody(promptSnapshot) === freshBody;
-          const turnEnvironmentContents = buildTurnEnvironmentContents(promptSnapshot, promptDelta, clientSurface.text);
+          const header = conversationHeaderEvent(input.conversationHeader, segmentHistory);
+          const turnEnvironmentContents = buildTurnEnvironmentContents(
+            promptSnapshot,
+            promptDelta,
+            clientSurface.text,
+            header.text,
+          );
           const appSource = await appSourceShown(baseTools.appFiles, segmentHistory);
           const { recall, snapshot, guidance, environment, silentResume } = segmentEnvironment({
             recalled,
@@ -2488,6 +2508,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 if (guidance) body.guidanceSnapshot = guidance.record;
                 if (clientSurface.record) body.clientSurface = clientSurface.record;
                 if (environment) body.environment = environment;
+                if (header.record !== undefined) body.conversationHeader = header.record;
                 if (appSource.record) body.appSource = appSource.record;
                 if (recall.text) body.memoryRecall = recall.record;
                 if (!continuation && recallOutcomes.length) body.memoryRecallOutcomes = recallOutcomes;

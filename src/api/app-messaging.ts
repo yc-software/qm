@@ -5,6 +5,7 @@ import { orgId as orgIdOf } from "../config.ts";
 import { parseScopeId, scopeId, slackAppOf, wornOn } from "../types.ts";
 import { personIds, personKey, personKeys, samePersonInDirectory, samePersonMatcher } from "../directory/person.ts";
 import type { Destination } from "../types.ts";
+import type { DirectoryMember } from "../directory/directory-store.ts";
 import type { SurfaceContextRequest, SurfaceContextResult } from "../reach/reach.ts";
 import { reportFailureAs } from "../util/errors.ts";
 import { declineUnreachableApproval } from "../core/approval-requester.ts";
@@ -129,6 +130,7 @@ export function createMessagingMethods(
   | "directoryChannels"
   | "directoryChannelsFor"
   | "directoryMember"
+  | "directoryMembersFor"
   | "loopAdministration"
   | "cronAdministration"
   | "samePerson"
@@ -157,6 +159,28 @@ export function createMessagingMethods(
     const [stored, viaEmail] = await Promise.all([deps.directory.list(), identityMembers()]);
     const seen = new Set(stored.map((member) => personKey(member.principalId)));
     return [...stored, ...viaEmail.filter((member) => !seen.has(personKey(member.principalId)))];
+  };
+
+  const directoryMembersFor = async (principalIds: readonly string[]): Promise<Map<string, DirectoryMember>> => {
+    const found = new Map<string, DirectoryMember>();
+    for (const [id, member] of await deps.directory.getMany(principalIds)) found.set(id, member);
+    const missing = principalIds.filter((id) => !found.has(id));
+    if (!missing.length) return found;
+    await deps.identity.refresh();
+    const aliasesOf = new Map(missing.map((id) => [id, personIds(id).filter((alias) => alias !== id)]));
+    const viaAlias = await deps.directory.getMany([...aliasesOf.values()].flat());
+    for (const [id, aliases] of aliasesOf) {
+      const member = aliases.map((alias) => viaAlias.get(alias)).find(Boolean);
+      if (member) found.set(id, member);
+    }
+    const unknown = missing.filter((id) => !found.has(id));
+    if (!unknown.length) return found;
+    const roster = new Map((await identityMembers()).map((member) => [personKey(member.principalId), member]));
+    for (const id of unknown) {
+      const member = roster.get(personKey(id));
+      if (member) found.set(id, member);
+    }
+    return found;
   };
 
   const validateRuntime = async (cron: Pick<Cron, "runtime" | "ownerScopeId" | "loopId" | "action" | "message">) => {
@@ -519,18 +543,8 @@ export function createMessagingMethods(
     directoryChannelsFor(principalId) {
       return deps.directory.listChannelsFor(principalId);
     },
-    async directoryMember(principalId) {
-      const direct = await deps.directory.get(principalId);
-      if (direct) return direct;
-      await deps.identity.refresh();
-      for (const alias of personIds(principalId).filter((id) => id !== principalId)) {
-        const member = await deps.directory.get(alias);
-        if (member) return member;
-      }
-      return (
-        (await identityMembers()).find((member) => personKey(member.principalId) === personKey(principalId)) ?? null
-      );
-    },
+    directoryMember: async (principalId) => (await directoryMembersFor([principalId])).get(principalId) ?? null,
+    directoryMembersFor,
     loopAdministration: (actor, loops, scopeManagers) => loopAdministration(deps, actor, loops, scopeManagers),
     cronAdministration: (tenant, actor, crons) => cronAdministration(deps, tenant, actor, crons),
     samePerson(a, b) {

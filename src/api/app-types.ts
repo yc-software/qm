@@ -462,7 +462,10 @@ export interface App {
     sessionId: string,
     principalId: string,
   ): Promise<{ resumed: true; goal: GoalView } | { resumed: false; reason: "no_open_goal" | "busy" } | null>;
-  spawnSession(principalId: string, opts: { scopeId: ScopeId; title?: string }): Promise<{ session: Session } | null>;
+  spawnSession(
+    principalId: string,
+    opts: { scopeId: ScopeId; title?: string; threadRef?: string },
+  ): Promise<{ session: Session } | null>;
   deleteSession(
     tenant: Tenant,
     sessionId: string,
@@ -673,6 +676,7 @@ export interface App {
   resolveRecipient(query: string): Promise<RecipientResolution>;
   resolveChannel(query: string): Promise<ChannelResolution>;
   directoryMember(principalId: string): Promise<DirectoryMember | null>;
+  directoryMembersFor(principalIds: readonly string[]): Promise<Map<string, DirectoryMember>>;
   samePerson(a: string, b: string): Promise<boolean>;
   personMatcher(actorId: string): Promise<(id: string) => Promise<boolean>>;
   cronAdminUrl(cron: Cron): string | undefined;

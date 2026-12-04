@@ -6,7 +6,7 @@ import { DEFAULT_CRON_TIMEZONE } from "../../cron/schedule.ts";
 import type { CandidateDestination, GatewayContext, GrantedHandle, ScopeId } from "../../types.ts";
 import type { SandboxResource, SandboxResources } from "../../sandbox/sandbox-resources.ts";
 import { IO_SATURATED_FULL60, type LoadSample } from "../../sandbox/load-probe.ts";
-import type { Item } from "../../sessions/items.ts";
+import { isUserItem, type Item } from "../../sessions/items.ts";
 import type { Cron, Monitor, Webhook } from "../../triggers/types.ts";
 import type { DirectoryMember } from "../../directory/directory-store.ts";
 import { samePerson } from "../../directory/person.ts";
@@ -209,6 +209,17 @@ export function clientSurfaceEvent(
   const { previous } = retainedSnapshot(history, clientSurfaceOf);
   if (previous?.client === client) return { text: "" };
   return { text: CLIENT_LINES[client], record: { client, sessionId } };
+}
+
+export function conversationHeaderEvent(
+  header: string | undefined,
+  history: readonly Item[],
+): { text: string; record?: string | null } {
+  const text = header?.trim() ?? "";
+  const previous = history.findLast((item) => isUserItem(item) && item.body.conversationHeader !== undefined)?.body
+    .conversationHeader;
+  if (text) return previous === text ? { text: "" } : { text, record: text };
+  return typeof previous === "string" ? { text: "", record: null } : { text: "" };
 }
 
 function clientSurfaceOf(item: Item): ClientSurfaceSnapshot | undefined {

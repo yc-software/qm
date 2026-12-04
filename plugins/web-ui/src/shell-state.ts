@@ -22,6 +22,7 @@ export interface Me {
   chatSurfaces?: { kind: string; label: string; mark?: string }[];
   impersonatedBy?: string | null;
   displayName?: string | null;
+  hasSentWebMessage?: boolean;
   teammate?: string;
   permissions?: string[];
 }
@@ -41,6 +42,7 @@ const VIEWS = [
   "memory",
   "skills",
   "personas",
+  "meetings",
   "settings",
 ] as const;
 export type View = (typeof VIEWS)[number];

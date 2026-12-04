@@ -103,20 +103,34 @@ export interface McpRemoteTool {
   annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
 }
 
-export interface McpListing {
-  tools: McpRemoteTool[];
+export interface McpServerText {
   about?: string;
+  instructions?: string;
 }
 
-interface ToolListing {
+export interface McpListing extends McpServerText {
+  tools: McpRemoteTool[];
+}
+
+function serverText(client: Client): McpServerText {
+  const about = client.getServerVersion()?.description?.trim();
+  const instructions = client.getInstructions()?.trim();
+  return { ...(about ? { about } : {}), ...(instructions ? { instructions } : {}) };
+}
+
+interface ToolListing<T> {
   label: string;
-  list(): Promise<McpRemoteTool[]>;
+  list(): Promise<T>;
 }
 
-export type ToolListings = LRUCache<string, McpRemoteTool[], ToolListing>;
+export type ToolListings<T extends object = McpRemoteTool[]> = LRUCache<string, T, ToolListing<T>>;
 
-export function toolListings(): ToolListings {
-  return new LRUCache<string, McpRemoteTool[], ToolListing>({
+export function failedListings(): LRUCache<string, true> {
+  return new LRUCache<string, true>({ max: LISTING_CACHE_MAX, ttl: LISTING_TTL_MS });
+}
+
+export function toolListings<T extends object = McpRemoteTool[]>(): ToolListings<T> {
+  return new LRUCache<string, T, ToolListing<T>>({
     max: LISTING_CACHE_MAX,
     ttl: LISTING_TTL_MS,
     allowStale: true,
@@ -337,11 +351,7 @@ export function createMcpClient(opts: {
             console.warn(
               `[mcp] ${endpoint.origin} lists more than ${MAX_TOOLS} tools; QM keeps the first ${MAX_TOOLS}`,
             );
-          const about = (client.getServerVersion()?.description || client.getInstructions() || "").trim();
-          return {
-            tools: tools.slice(0, MAX_TOOLS),
-            ...(about ? { about } : {}),
-          };
+          return { tools: tools.slice(0, MAX_TOOLS), ...serverText(client) };
         },
         opts?.headers,
         opts?.signal,
