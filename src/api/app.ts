@@ -26,7 +26,7 @@ export function createApp(deps: AppDeps): App {
     personaHandover: deps.personaHandover,
     ...createTurnMethods(deps, helpers, ambient),
     ...createSessionMethods(deps, helpers),
-    ...createMessagingMethods(deps, helpers, ambient, app),
+    ...createMessagingMethods(deps, helpers, ambient),
     ...createAppMethods(deps, helpers),
     ...createSkillMethods(deps, helpers),
   };

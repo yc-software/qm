@@ -127,7 +127,7 @@ export async function putAdminCronRuntime(ctx: ApiCtx): Promise<void> {
   )
     return sendJson(res, 400, { error: "bad_request", message: "runtime is required; use null to inherit" });
   try {
-    const updated = await app.updateCron(id, { runtime: body.runtime }, { actorId: scoped.actor.id });
+    const updated = await app.setCronRuntime(id, body.runtime);
     audit(ctx, {
       principalId: scoped.actor.id,
       action: "cron.runtime.update",
