@@ -106,7 +106,7 @@ test("pg delivery store: one target's same-millisecond rows are claimed in creat
 });
 
 test(
-  "pg delivery store: a delivery records the app it went out through and is found by the message it posted",
+  "pg delivery store: a delivery is found by the message it posted, with the app its destination named",
   { skip },
   async () => {
     await exerciseDeliveryPosted(createPostgresDeliveryStore(URL!));

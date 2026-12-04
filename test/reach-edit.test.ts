@@ -100,11 +100,11 @@ describe("POST /v1/reach with edit", () => {
   it("sends an edit or delete through the app that posted the message, whichever app this conversation names", async () => {
     const posted = async (ts: string, account?: string) => {
       const d = await built.deliveries.enqueue({
-        destination: { type: "slack", target: `C-eng:${TS}` },
+        destination: { type: "slack", target: `C-eng:${TS}`, ...(account ? { account: { id: account } } : {}) },
         text: "first",
         idempotencyKey: `posted:${ts}`,
       });
-      await built.app.ackDelivery(d.id, undefined, ts, account);
+      await built.app.ackDelivery(d.id, undefined, ts);
       return ts;
     };
     const [byApp, byShared] = [await posted("1723497700.000001", "persona:a"), await posted("1723497700.000002")];

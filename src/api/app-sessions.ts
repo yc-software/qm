@@ -1682,15 +1682,9 @@ export function createSessionMethods(
   };
 }
 
-function withoutStoredFacts<T extends Pick<Session, "spawnMeta" | "botWork" | "surfaceBinding" | "personaAccount">>(
+function withoutStoredFacts<T extends Pick<Session, "spawnMeta" | "botWork" | "surfaceBinding">>(
   session: T,
-): Omit<T, "spawnMeta" | "botWork" | "surfaceBinding" | "personaAccount"> {
-  const {
-    spawnMeta: _spawnMeta,
-    botWork: _botWork,
-    surfaceBinding: _surfaceBinding,
-    personaAccount: _,
-    ...shown
-  } = session;
+): Omit<T, "spawnMeta" | "botWork" | "surfaceBinding"> {
+  const { spawnMeta: _spawnMeta, botWork: _botWork, surfaceBinding: _surfaceBinding, ...shown } = session;
   return shown;
 }

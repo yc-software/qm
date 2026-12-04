@@ -28,14 +28,17 @@ test("cap hit in DM tailors copy for admin vs member, notifies admins once per d
     const deliveries = createDeliveryStore();
     const deps = { admin: fakeAdmin, deliveries, publicWebUrl: URL, userModelCredentials: userCreds };
 
-    const adminMsg = await handleModelBudgetCap(deps, tenant, { kind: "dm" }, admin1, false, ADA);
+    const adminMsg = await handleModelBudgetCap(deps, tenant, { kind: "dm" }, admin1, false, {
+      ...ADA,
+      app: "persona:p1",
+    });
     assert.match(adminMsg, /https:\/\/qm\.example\.com\/settings\/onboarding/);
     const afterAdmin = await deliveries.claimPending("principal", 60_000);
     assert.deepEqual(
-      afterAdmin.map((d) => [d.destination.target, d.destination.persona]),
+      afterAdmin.map((d) => [d.destination.target, d.destination.persona, d.destination.account]),
       [
-        ["owner1@example.com", ADA],
-        ["dev1@example.com", ADA],
+        ["owner1@example.com", ADA, { id: "persona:p1" }],
+        ["dev1@example.com", ADA, { id: "persona:p1" }],
       ],
     );
 

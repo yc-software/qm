@@ -33,6 +33,7 @@ function fixture(
   } = {},
 ) {
   const events: any[] = [];
+  const rooms: string[] = [];
   const dispatches: any[] = [];
   const refreshes: any[] = [];
   const inbox: any[] = [];
@@ -62,6 +63,9 @@ function fixture(
         (async (batch: any[]) => {
           events.push(...batch);
         }),
+      holdRoom: async (container: string, source: { assistant: string }, left?: string) => {
+        rooms.push([container, source.assistant, left ?? ""].join());
+      },
     } as any,
     ids,
     directory,
@@ -108,7 +112,7 @@ function fixture(
     });
     gate?.gate.persisted();
   }
-  return { mirror, events, dispatches, refreshes, inbox, fire };
+  return { mirror, events, rooms, dispatches, refreshes, inbox, fire };
 }
 
 test("an app records a room when it joins and when it sees a member leave", async () => {
@@ -116,8 +120,8 @@ test("an app records a room when it joins and when it sees a member leave", asyn
   for (const user of ["UBOT", "U1"])
     await f.fire({ type: "member_joined_channel", channel: "C1", user, event_ts: `9.${user}` });
   await f.fire({ type: "member_left_channel", channel: "C1", user: "U2", event_ts: "9.9" });
-  const seen = f.events.map((e) => [e.ts, e.left, e.source.assistant].join());
-  assert.deepEqual(seen, [",,UBOT", ",U2,UBOT"]);
+  assert.deepEqual(f.rooms, ["C1,UBOT,", "C1,UBOT,U2"]);
+  assert.deepEqual(f.events, [], "joining and leaving add no message to the room's history");
 });
 
 test("visible Slack system messages and their edits mirror without agent dispatch", async () => {

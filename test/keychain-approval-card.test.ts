@@ -308,8 +308,17 @@ test("the card goes where the request came from, never to someone else's DM", ()
   const cronToCarol = { ...ask, requesterDestination: { type: "principal", target: "carol" } };
   assert.equal(approvalCardDestination(cronToCarol)!.target, "alice");
   const ada = { id: "p1", name: "Ada" };
-  const asAda = { ...cronToCarol, requesterDestination: { ...cronToCarol.requesterDestination, persona: ada } };
-  assert.deepEqual(approvalCardDestination(asAda)!.persona, ada, "a persona's ask reaches the owner as that persona");
+  const app = { id: "persona:p1" };
+  const asAda = {
+    ...cronToCarol,
+    requesterDestination: { ...cronToCarol.requesterDestination, persona: ada, account: app },
+  };
+  const card = approvalCardDestination(asAda)!;
+  assert.deepEqual(
+    [card.persona, card.account],
+    [ada, app],
+    "a persona's ask reaches the owner as that persona, through its app",
+  );
   assert.equal(approvalCardDestination(ask)!.target, "alice");
 });
 

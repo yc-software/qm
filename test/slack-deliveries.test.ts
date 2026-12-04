@@ -27,7 +27,6 @@ async function deliver(
     readSurfaceMessages?: (container: string, opts: Record<string, unknown>) => Promise<unknown[]>;
     apps?: string[];
     refuse?: string;
-    invite?: string;
   } = {},
 ) {
   const delivery = {
@@ -104,24 +103,15 @@ async function deliver(
   };
   const refused = (error: string) =>
     Object.assign(new Error(error), { code: "slack_webapi_platform_error", data: { error } });
-  let invited = false;
   const refusable =
     <T>(id: string, call: (args: Record<string, unknown>) => Promise<T>) =>
     async (args: Record<string, unknown>) => {
       via.push(id);
-      if (id !== "default" && row.refuse && !invited) throw refused(row.refuse);
+      if (id !== "default" && row.refuse) throw refused(row.refuse);
       return call(args);
     };
   const as = (id: string) => ({
     ...client,
-    conversations: {
-      ...client.conversations,
-      invite: async (args: Record<string, unknown>) => {
-        via.push(`${id} invites ${args.users} to ${args.channel}`);
-        invited = !row.invite || row.invite === "already_in_channel";
-        if (row.invite) throw refused(row.invite);
-      },
-    },
     chat: {
       update: refusable(id, client.chat.update),
       delete: refusable(id, async () => ({ ok: true })),
@@ -131,12 +121,10 @@ async function deliver(
   const accounts = ["default", ...(row.apps ?? [])];
   const deliverer = createSlackDeliverer({
     clientForAccount: (id: string) => (accounts.includes(id) ? as(id) : undefined),
-    forAccount: (app: string) => ({
-      ids: { botUserId: "UADA" },
-      ...(app === "default"
+    forAccount: (app: string) =>
+      app === "default"
         ? {}
-        : { threads: { mark: (channel: string, ts: string) => void marks.push({ channel, ts, app }) } as never }),
-    }),
+        : { threads: { mark: (channel: string, ts: string) => void marks.push({ channel, ts, app }) } as never },
     core: core as never,
     webUiPublicUrl,
     flow: {
@@ -322,7 +310,7 @@ test("a persona post drops its origin when the thread's previous own message wor
   assert.deepEqual(reads[0], { container: "C1", sub: "100.200", self: true });
 });
 
-test("a persona's message goes out through its own Slack app, which the shared bot adds to a conversation it is not in", async () => {
+test("a message goes out through the app its destination names, wearing the persona's name only on the shared bot", async () => {
   const ada = { id: "a", name: "Ada" };
   const sent = async (destination: Record<string, unknown>, row: Parameters<typeof deliver>[4] = {}) => {
     const out = await deliver({ persona: ada, ...destination }, undefined, undefined, "Hi", {
@@ -331,61 +319,27 @@ test("a persona's message goes out through its own Slack app, which the shared b
     });
     return [out.via.join(">"), (out.posts[0] ?? out.updates[0])?.username, out.failures[0]?.[1]];
   };
-  const refuse = "not_in_channel";
-  const added = "persona:a>default invites UADA to C1>persona:a";
+  const app = { id: "persona:a" };
   const cases: [Record<string, unknown>, Parameters<typeof deliver>[4], unknown[]][] = [
-    [{ target: "C1" }, {}, ["persona:a", undefined, undefined]],
-    [{ type: "principal", target: "U1" }, {}, ["persona:a", undefined, undefined]],
-    [{ target: "C1" }, { refuse }, [added, undefined, undefined]],
-    [{ target: "C1:100.200" }, { refuse }, [added, undefined, undefined]],
-    [{ target: "C1" }, { refuse, invite: "already_in_channel" }, [added, undefined, undefined]],
-    [
-      { target: "C1" },
-      { refuse, invite: "channel_not_found" },
-      [
-        "persona:a>default invites UADA to C1",
-        undefined,
-        "not_in_channel: the persona's own Slack app is not in that conversation and the shared bot could not add it (channel_not_found). If the conversation still exists, someone in it can add the app with /invite, unless it is a group DM, which takes no new members.",
-      ],
-    ],
-    [{ type: "principal", target: "U1" }, { refuse }, ["persona:a", undefined, undefined]],
-    [{ target: "C1" }, { refuse: "token_revoked" }, ["persona:a", undefined, undefined]],
+    [{ target: "C1", account: app }, {}, ["persona:a", undefined, undefined]],
+    [{ target: "C1:100.200", account: app }, {}, ["persona:a", undefined, undefined]],
+    [{ type: "principal", target: "U1", account: app }, {}, ["persona:a", undefined, undefined]],
+    [{ target: "C1", edit: { messageTs: "9.9" }, account: app }, {}, ["persona:a", undefined, undefined]],
+    [{ target: "C1" }, {}, ["default", "Ada", undefined]],
+    [{ target: "C1", account: { id: "default" } }, {}, ["default", "Ada", undefined]],
+    [{ type: "principal", target: "U1" }, {}, ["default", "Ada", undefined]],
     [{ target: "C1", edit: { messageTs: "9.9" } }, {}, ["default", "Ada", undefined]],
-    [{ target: "C1", delete: { messageTs: "9.9" } }, {}, ["default", undefined, undefined]],
+    [{ target: "C1", account: app }, { refuse: "not_in_channel" }, ["persona:a", undefined, "not_in_channel"]],
     [
-      { target: "C1", edit: { messageTs: "9.9" }, account: { id: "persona:a" } },
-      {},
-      ["persona:a", undefined, undefined],
-    ],
-    [
-      { target: "C1", edit: { messageTs: "9.9" }, account: { id: "persona:a" } },
+      { target: "C1", edit: { messageTs: "9.9" }, account: app },
       { refuse: "cant_update_message" },
       ["persona:a", undefined, "cant_update_message"],
     ],
-    [
-      { target: "C1", persona: undefined, account: { id: "persona:a" } },
-      { refuse },
-      ["persona:a", undefined, undefined],
-    ],
-    [{ target: "C1" }, { apps: [] }, ["default", "Ada", undefined]],
-    [{ target: "C1", account: { id: "default" } }, {}, ["default", "Ada", undefined]],
-    [{ target: "C1", account: { id: "persona:a" } }, { refuse }, [added, undefined, undefined]],
-    [{ target: "D9", account: { id: "persona:a" } }, { refuse }, ["persona:a", undefined, undefined]],
-    [{ type: "principal", target: "U1", threadTs: "1.2" }, {}, ["default", "Ada", undefined]],
-    [{ target: "D9" }, {}, ["default", "Ada", undefined]],
   ];
   for (const [destination, row, expected] of cases)
     assert.deepEqual(await sent(destination, row), expected, JSON.stringify([destination, row]));
-  const acked = async (destination: Record<string, unknown>) =>
-    (await deliver({ persona: ada, ...destination }, undefined, undefined, "Hi", { apps: ["persona:a"] })).ackBodies[0]!
-      .account;
-  assert.deepEqual(
-    [await acked({ target: "C1" }), await acked({ type: "principal", target: "U1" }), await acked({ target: "D9" })],
-    ["persona:a", "persona:a", undefined],
-    "the acknowledgement names the app a message went out through",
-  );
   const tracked = async (target: string) =>
-    (await deliver({ persona: ada, target }, undefined, undefined, "Hi", { apps: ["persona:a"] })).marks;
+    (await deliver({ persona: ada, target, account: app }, undefined, undefined, "Hi", { apps: ["persona:a"] })).marks;
   assert.deepEqual(
     [await tracked("C1"), await tracked("C1:100.200")],
     [

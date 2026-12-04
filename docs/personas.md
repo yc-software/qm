@@ -177,35 +177,35 @@ uploads still show the app's own identity, since Slack doesn't let an app rename
 A persona with its own Slack app speaks through that app. Posts from the app keep the app's own
 name and icon, with no name override and no `Answered as` line.
 
-Which app posts is settled when a destination is made. A reply goes to the app the message came
-in on, and a destination saved from a conversation (the output of a cron, webhook or loop, a
-credential ask, a pin) keeps that app. A message that names no app and wears the persona, such
-as the output of a cron made on the web, goes to the persona's app when it has one. Inside an
-existing DM nothing moves: the DM's own bot posts there.
+Which app posts is settled when a destination is made, and the delivery keeps it. A reply
+goes back through the app the message came in on, and a destination saved from a conversation
+(the output of a cron, webhook or loop, a credential ask, a pin) keeps that app. A destination
+made while wearing a persona that has its own app, and naming no app yet, names the persona's
+app: the output of the persona's crons, webhooks and loops, the approval cards, credential asks
+and budget notices from its turns, and what a web conversation wearing it posts to Slack. A
+conversation wearing a persona posts, reacts and edits elsewhere in Slack through the app it
+speaks through, so a conversation with the shared bot stays with the shared bot.
 
-When the persona's app is not in a channel, the shared bot adds it there and the message goes
-out through the app. When the shared bot cannot add it, because it is not in the channel either
-or the conversation is a group DM, which takes no new members, the delivery fails and says why:
-the app is not in that conversation, and in a channel someone can add it with `/invite`. The
-agent reads that where it reads any failed delivery, in the `post` or `reach` result and in a
-cron's next fire. Any other failure of the app is reported like any failed delivery, and a
-destination that names an app which is not connected waits for it and expires like any other
-undelivered message.
+If the app a destination names is not in that conversation, Slack refuses the message and the
+delivery fails with Slack's reason, `not_in_channel` or, for a conversation the app cannot see,
+`channel_not_found`. The agent reads that where it reads any failed delivery, in the `post` or
+`reach` result and in a cron's next fire. Someone in a channel can add the app with `/invite`.
+A group DM takes no new members. A destination that names an app which is not connected waits
+for it and expires like any other undelivered message.
 
 An edit or a delete goes through the app that posted the message, whichever app the destination
-names, because Slack lets only that app change it. Each delivery records the app it went out
-through, and the edit finds the message there by its channel and timestamp. A message with no
-such record is edited through the app the destination names, or the shared bot when it names
-none.
+names, because Slack lets only that app change it. The edit finds the delivery that posted the
+message by its channel and timestamp and goes through the app that delivery named. A message
+with no such delivery is edited through the app the destination names, or the shared bot when
+it names none.
 
 The persona's app joins a channel without the welcome message or pinned header. When it shares
 a channel with another of the deployment's bots, each counts the other's posts as the
 deployment's own and leaves a thread reply the other wrote or is @mentioned in to that bot. A
 reply that @mentions an app which is not in the channel gets no answer until the app is added.
-In a thread both apps answer in, the persona's app answers as the persona and the other app
-answers as itself. A conversation adopts the persona only when it begins on the persona's app.
-It records that app, and another app does not wear a persona adopted that way. A persona chosen
-for the conversation any other way is worn on every app.
+A conversation's persona is worn by the app the conversation began on, which the session
+records when its first Slack message arrives. In a thread another of the deployment's apps
+answers in, that app answers as itself, or as its own persona.
 A channel's default app, the one that answers when nobody is addressed, is the first of the
 deployment's apps to join the channel or see a message in it. A message never moves it. When
 the default app leaves, the app that sees it leave becomes the default. When nobody is

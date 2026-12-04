@@ -1,6 +1,6 @@
 import { clip, inlineCode } from "./util.ts";
 import { escapeSlackText, slackSectionBlocks } from "./mrkdwn.ts";
-import { isSystemActor, type Destination, type Session, type TurnRequest } from "../types.ts";
+import { isSystemActor, wornOn, type Destination, type Session, type TurnRequest } from "../types.ts";
 import { personaWornBy } from "../personas/persona-service.ts";
 import { accountOf } from "../surfaces/contract.ts";
 import { principalDestination } from "../reach/reach.ts";
@@ -72,7 +72,7 @@ export async function slackApprovalCard(
   if (!card || !session) return card;
   const what = `an approval card for session ${session.id}`;
   const persona = await personaWornBy(deps, request.personaId, request.actor.externalId, session.scopeId, what);
-  return persona ? { ...card, persona } : card;
+  return persona ? wornOn(card, persona) : card;
 }
 
 export interface ApprovalCardDestination {

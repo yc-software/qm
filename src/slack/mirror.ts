@@ -96,10 +96,12 @@ export function createMirror(deps: {
     return isAllInternalRoom(directory, client, container, { authz: "ambient-work" });
   }
 
+  const sourceOf = () =>
+    ids.ownTeamId && ids.botUserId ? { account, workspace: ids.ownTeamId, assistant: ids.botUserId } : undefined;
+
   async function pushSurfaceEvents(events: IngestEvent[]): Promise<void> {
     if (!events.length) return;
-    const source =
-      ids.ownTeamId && ids.botUserId ? { account, workspace: ids.ownTeamId, assistant: ids.botUserId } : undefined;
+    const source = sourceOf();
     await core.ingestSurfaceEvents(source ? events.map((e) => ({ ...e, source })) : events, {
       name: ids.botHandle,
       mentionId: ids.botUserId,
@@ -167,8 +169,8 @@ export function createMirror(deps: {
   }
 
   async function present(client: any, container: string, left?: string): Promise<void> {
-    if (await canMirrorRoom(client, container))
-      await pushSurfaceEvents([{ container, ts: "", ...(left ? { left } : {}) }]);
+    const source = sourceOf();
+    if (source && (await canMirrorRoom(client, container))) await core.holdRoom?.(container, source, left);
   }
 
   return { mirrorMessageEvent, mirrorDeletionEvent, present };

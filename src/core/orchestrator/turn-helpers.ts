@@ -8,7 +8,7 @@ import type {
   TurnRequest,
   ActorAssertion,
 } from "../../types.ts";
-import { candidateDestination, wornPersona } from "../../types.ts";
+import { candidateDestination, wornOn, wornPersona } from "../../types.ts";
 import { accountOf } from "../../surfaces/contract.ts";
 import { isAgentReply, isHidden, isOverheard, isUserItem, type Item, proseText } from "../../sessions/items.ts";
 import type { DeliveryStore } from "../../delivery/delivery-store.ts";
@@ -347,8 +347,8 @@ export function resolveTurnDelivery(turn: {
   } else if (defaultCandidate) {
     defaultDestination = candidateDestination(defaultCandidate);
   }
-  const worn = persona ? wornPersona(persona.persona) : undefined;
-  if (defaultDestination && worn) defaultDestination = { ...defaultDestination, persona: worn };
+  const worn = persona ? wornPersona(persona.persona, persona.app) : undefined;
+  if (defaultDestination && worn) defaultDestination = wornOn(defaultDestination, worn);
   const cronBlock =
     delivery.candidates.length > 1 && deps.signingSecret && deps.apiBaseUrl
       ? `\n\n${deliveryMenu(delivery.candidates, delivery.defaultKey)}`

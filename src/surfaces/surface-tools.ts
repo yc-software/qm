@@ -313,8 +313,12 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       { mayOpenGroup: opts?.mayOpenGroup === true },
     );
     if (!r.ok) return { ok: false, message: r.message };
-    const persona = currentDestination.persona;
-    return { ok: true, destination: persona ? { ...r.destination, persona } : r.destination };
+    const { persona, account } = currentDestination;
+    if (!persona) return { ok: true, destination: r.destination };
+    return {
+      ok: true,
+      destination: { ...r.destination, persona, ...(account && !r.destination.account ? { account } : {}) },
+    };
   };
   const enqueue = async (
     destination: Destination,

@@ -186,6 +186,7 @@ export interface SlackInstallationStore {
     configToken?: string;
   }): Promise<void>;
   listPersonaApps(): Promise<SlackInstallation[]>;
+  hasPersonaApp(personaId: string): Promise<boolean>;
 
   receiver(target: string, signingSecret: string, staging?: EnvelopeStaging): Receiver;
   handleHttpEvent(target: string, req: IncomingMessage, res: ServerResponse): Promise<void>;
@@ -955,6 +956,10 @@ export function createSlackInstallationStore(
         .filter(([k, rec]) => k.startsWith(personaPrefix) && isActiveConnected(rec))
         .map(([, rec]) => rec as ActiveSlackInstallation);
       return Promise.all(active.map(decryptInstallation));
+    },
+
+    async hasPersonaApp(personaId) {
+      return isActiveConnected(await map.get(keyFor(personaId)));
     },
 
     receiver(target, signingSecret, staging) {

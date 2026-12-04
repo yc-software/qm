@@ -95,6 +95,7 @@ export function createMessagingMethods(
   | "enqueueDelivery"
   | "enqueueDeliveries"
   | "ingestSurfaceEvents"
+  | "holdSurfaceRoom"
   | "surfaceMirrored"
   | "chatSurfaces"
   | "searchSurface"
@@ -323,10 +324,13 @@ export function createMessagingMethods(
           reportFailureAs("revisions: surface revision record", undefined),
         );
       }
-      for (const container of new Set(events.filter((e) => !e.self && e.ts).map((e) => e.container))) {
+      for (const container of new Set(events.filter((e) => !e.self).map((e) => e.container))) {
         void judgeAmbientContainer(surface, container).catch(reportFailureAs("ambient: judge", undefined));
       }
       return out;
+    },
+    async holdSurfaceRoom(container, source, left) {
+      await deps.surfaceCache?.ingest([], { rooms: [{ container, source, ...(left ? { left } : {}) }] });
     },
     async searchSurface(queryText, opts) {
       if (!deps.surfaceCache) return [];
@@ -414,8 +418,8 @@ export function createMessagingMethods(
       );
       return merged != null;
     },
-    async ackDelivery(id, slackApiMs, messageTs, account) {
-      await deps.deliveries.ack(id, Date.now(), slackApiMs, messageTs, account);
+    async ackDelivery(id, slackApiMs, messageTs) {
+      await deps.deliveries.ack(id, Date.now(), slackApiMs, messageTs);
     },
     async failDelivery(id, reason) {
       const approvalId = (await deps.deliveries.get(id))?.destination.commandApprovalId;
@@ -620,7 +624,8 @@ export function createMessagingMethods(
       if (input.sessionId && extra.recipient)
         await surfaceFiredSession(deps.sessions, input.sessionId, extra.recipient.principalId);
       const sender = await deps.directory.get(input.senderId).catch(() => null);
-      const { persona, project } = input.currentDestination ?? {};
+      const { persona, project, account } = input.currentDestination ?? {};
+      if (persona && account && !baseDestination.account) baseDestination = { ...baseDestination, account };
       if (!input.react && !input.delete)
         baseDestination = { ...baseDestination, ...(persona ? { persona } : {}), ...(project ? { project } : {}) };
       const delivery = await reachEnqueue({

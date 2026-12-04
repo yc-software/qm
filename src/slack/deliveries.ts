@@ -34,7 +34,6 @@ import {
 } from "./lib.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
 import type { Delivery } from "../types.ts";
-import { ownAppFirst, ownAppRefusal } from "./own-app.ts";
 import { liveRunHoldsDelivery, runDeliveryId, type TurnFlow } from "../surfaces/turn-flow.ts";
 import { cleanAgentReplyForSlack, stripSlackDirectives } from "./messaging.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
@@ -54,6 +53,7 @@ const PERMANENT_POST_ERRORS = new Set([
 ]);
 
 const TERMINAL_POST_ERRORS = new Set([
+  "not_in_channel",
   "cannot_dm_bot",
   "cant_update_message",
   "edit_window_closed",
@@ -89,7 +89,6 @@ export function createSlackDeliverer(deps: {
         inFlightRuns?: Pick<TurnFlow["inFlightRuns"], "has">;
         threads?: ReturnType<typeof createThreadTracker>;
         card?: (channel: string, threadTs: string) => SlackStatusCard | undefined;
-        ids?: { botUserId: string };
       }
     | undefined;
   externalNamespace?: (accountId: string) => string | undefined;
@@ -107,9 +106,7 @@ export function createSlackDeliverer(deps: {
   const { inFlightRuns } = flow;
 
   const ackDelivery = (id: string, body?: unknown): Promise<void> =>
-    core.ackDelivery(id, body as Parameters<typeof core.ackDelivery>[1]);
-  const through = (d: Delivery, body: unknown): unknown =>
-    d.destination.account ? { ...(body as object | undefined), account: d.destination.account.id } : body;
+    core.ackDelivery(id, body as { recipientThreadRef?: string; slackApiMs?: number; messageTs?: string } | undefined);
 
   async function deliveryFooter(
     d: Delivery,
@@ -162,41 +159,13 @@ export function createSlackDeliverer(deps: {
       console.error(`[slack-plugin] delivery ${id} ${stage} failed${gaveUp ? " (giving up)" : ""}:`, errMessage(err));
     };
 
-  function deliveryClient(defaultClient: any, destination: Pick<Delivery["destination"], "account">): any {
+  function deliveryClient(defaultClient: any, destination: Delivery["destination"]): any {
     const account = destination.account;
     if (deps.clientForAccount) return deps.clientForAccount(account?.id ?? "default", account?.workspace);
     return account ? undefined : defaultClient;
   }
 
-  const errorsOf =
-    (id: string, onRefused?: (code: string) => void) =>
-    (stage: "post" | "ack", err: unknown, gaveUp: boolean): void => {
-      const code = stage === "post" ? slackErrorCode(err) : undefined;
-      if (!code || !onRefused || !ownAppRefusal(code)) return logDeliveryError(id)(stage, err, gaveUp);
-      console.error(`[slack-plugin] delivery ${id} refused to the persona's own app:`, errMessage(err));
-      onRefused(code);
-    };
-
-  const addToConversation =
-    (defaultClient: any) =>
-    async (target: string, app: { id: string }): Promise<string | undefined> => {
-      try {
-        const users = deps.forAccount?.(app.id)?.ids?.botUserId;
-        const { channel } = parseDeliveryTarget(target);
-        await deliveryClient(defaultClient, {}).conversations.invite({ channel, users });
-        return undefined;
-      } catch (err) {
-        const code = slackErrorCode(err);
-        if (!code) throw err;
-        return code === "already_in_channel" ? undefined : code;
-      }
-    };
-
-  async function deliverToConversation(
-    defaultClient: any,
-    d: Delivery,
-    onRefused?: (code: string) => void,
-  ): Promise<void> {
+  async function deliverToConversation(defaultClient: any, d: Delivery): Promise<void> {
     const destinationClient = deliveryClient(defaultClient, d.destination);
     if (!destinationClient) return;
     const client = destinationClient;
@@ -417,11 +386,11 @@ export function createSlackDeliverer(deps: {
         }
       },
       ack: async (body) => {
-        const acked = await ackDelivery(d.id, through(d, mergeSlackApiMs(body, slackApiMs)));
+        const acked = await ackDelivery(d.id, mergeSlackApiMs(body, slackApiMs));
         if (runId) await core.taskAcknowledgements?.finish(client, runId);
         return acked;
       },
-      onError: errorsOf(d.id, onRefused),
+      onError: logDeliveryError(d.id),
     });
   }
 
@@ -515,24 +484,13 @@ export function createSlackDeliverer(deps: {
           slackApiMs = Math.round(performance.now() - tPost);
         }
       },
-      ack: (body) => ackDelivery(d.id, through(d, mergeSlackApiMs(body, slackApiMs))),
+      ack: (body) => ackDelivery(d.id, mergeSlackApiMs(body, slackApiMs)),
       onError: logDeliveryError(d.id),
     });
   }
 
   return {
     deliver: (client, d) =>
-      ownAppFirst(
-        (id) => deps.clientForAccount?.(id),
-        (to, onRefused) =>
-          to.destination.type === "principal"
-            ? deliverToPrincipal(client, to)
-            : deliverToConversation(client, to, onRefused),
-        addToConversation(client),
-        async (id, reason) => {
-          deliveryTracker.clear(id);
-          await core.failDelivery(id, reason);
-        },
-      )(d),
+      d.destination.type === "principal" ? deliverToPrincipal(client, d) : deliverToConversation(client, d),
   };
 }

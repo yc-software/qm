@@ -40,7 +40,7 @@ export function approvalCardDestination(ask: KeychainAsk): Destination | null {
   return {
     ...principalDestination(ask.ownerId, ask.requesterId),
     keychainAskId: ask.id,
-    ...(d?.persona ? { persona: d.persona } : {}),
+    ...(d?.persona ? { persona: d.persona, ...(d.account ? { account: d.account } : {}) } : {}),
   };
 }
 

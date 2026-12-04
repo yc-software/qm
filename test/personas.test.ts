@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
-import { scopeActor, scopeId, type TurnRequest } from "../src/types.ts";
+import { scopeActor, scopeId, type Destination, type TurnRequest } from "../src/types.ts";
 import { credentialHandle } from "../src/credentials/keychain.ts";
 import type { PersonaResult } from "../src/personas/persona-service.ts";
 import { orgId } from "../src/config.ts";
@@ -612,6 +612,32 @@ test("what a persona conversation posts carries the persona, so Slack can name i
   const [card] = (await built.deliveries.pending("principal")).filter((d) => d.destination.commandApprovalId);
   const worn = { id: ada.id, name: "Ada", icon: ada.icon };
   assert.deepEqual(card?.destination.persona, worn, "its approval card is the persona's too");
+  assert.equal(card?.destination.account, undefined, "a persona with no app of its own names none");
+
+  built.slackInstallation.hasPersonaApp = async (id) => id === ada.id;
+  const app = { id: `persona:${ada.id}` };
+  const named = (d: { destination: Destination } | undefined) => [d?.destination.persona, d?.destination.account];
+  const withApp = await run();
+  assert.deepEqual(withApp.destination?.account, app, "a persona with its own Slack app names it");
+  const reachedApp = await built.app.reachNow({
+    tenant: ambientTenant(),
+    senderId: ALICE,
+    senderScope: withApp.scopeId,
+    recipient: "Bob",
+    text: "Hello from Ada's app",
+    currentDestination: withApp.destination!,
+  });
+  assert.deepEqual(reachedApp.ok && named(reachedApp.delivery), [worn, app]);
+  await runNowSettled(built.scheduler, cron.id);
+  const fires = (await built.deliveries.pending("slack")).filter((d) => d.provenance?.trigger === "cron");
+  assert.deepEqual(named(fires.at(-1)), [worn, app], "the cron's next fire goes out through the app");
+  await built.approvals.put("A2", {
+    sessionId: opened.sessionId,
+    command: "publish",
+    request: { ...request, conversation: channel, text: "publish", personaId: ada.id },
+  });
+  const cards = (await built.deliveries.pending("principal")).filter((d) => d.destination.commandApprovalId);
+  assert.deepEqual(named(cards.at(-1)), [worn, app], "and so does its approval card");
 });
 
 test("a persona pinned in a channel is worn by every conversation there until it's unpinned", async () => {
@@ -898,7 +924,7 @@ test("a channel's grant follows its members, and a persona's own Slack app answe
   );
 });
 
-test("in a thread two of the deployment's Slack apps share, a turn wears only what its own app brought", async () => {
+test("in a thread two of the deployment's Slack apps share, the conversation's persona is worn by the app it began on", async () => {
   const { built, personas, enable } = setup();
   await enable(ALICE);
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));
@@ -921,8 +947,8 @@ test("in a thread two of the deployment's Slack apps share, a turn wears only wh
   };
   assert.deepEqual(await worn("ch:C1:1.0", ["default", own, "default"]), [null, ada.id, null]);
   assert.deepEqual(await worn("ch:C1:2.0", [own, "default", own]), [ada.id, null, ada.id]);
-  await built.sessions.setPersona((await built.sessions.getByThread("ch:C1:2.0"))!.id, ada.id);
-  assert.deepEqual(await worn("ch:C1:2.0", ["default", own]), [ada.id, ada.id]);
+  await built.sessions.setPersona((await built.sessions.getByThread("ch:C1:1.0"))!.id, ada.id);
+  assert.deepEqual(await worn("ch:C1:1.0", ["default", own]), [ada.id, ada.id]);
 });
 
 test("wildcard persona turn_start rule offers only personas the sender can use in that scope", async () => {

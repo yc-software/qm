@@ -38,10 +38,21 @@ export interface WornPersona {
   id: string;
   name: string;
   icon?: ProjectIcon;
+  app?: string;
 }
 
-export function wornPersona(persona: WornPersona): WornPersona {
-  return { id: persona.id, name: persona.name, ...(persona.icon ? { icon: persona.icon } : {}) };
+export function wornPersona(persona: WornPersona, app?: string): WornPersona {
+  return {
+    id: persona.id,
+    name: persona.name,
+    ...(persona.icon ? { icon: persona.icon } : {}),
+    ...(app ? { app } : {}),
+  };
+}
+
+export function wornOn<D extends Destination>(destination: D, persona: WornPersona): D {
+  const { app, ...worn } = persona;
+  return { ...destination, persona: worn, ...(destination.account || !app ? {} : { account: { id: app } }) };
 }
 
 export function personaSlackAccount(personaId: string): string {
@@ -189,7 +200,6 @@ export interface Session {
   surfaceBinding?: TurnSurfaceOrigin;
   runtime?: TurnRuntime;
   personaId?: string;
-  personaAccount?: string;
   lastActivityAt?: number;
   hasEntries?: boolean;
   working?: boolean;

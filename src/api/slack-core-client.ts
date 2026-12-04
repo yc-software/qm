@@ -25,7 +25,13 @@ import type { PendingApproval, ScopeId, TurnRequest, TurnResult } from "../types
 import type { SurfaceContextRequest, SurfaceContextResult } from "../reach/reach.ts";
 import { scopeActor, scopeId } from "../types.ts";
 import type { MemoryService } from "../memory/memory-service.ts";
-import type { CachedMessage, ReadMessagesOpts, SurfaceCache, IngestEvent } from "../surface-cache/surface-cache.ts";
+import type {
+  CachedMessage,
+  ReadMessagesOpts,
+  SurfaceCache,
+  IngestEvent,
+  SurfaceSource,
+} from "../surface-cache/surface-cache.ts";
 import type { AckEmojiPickStore } from "../surface-cache/ack-emoji-pick-store.ts";
 import type { OrgBranding, ScopedConfigStore } from "../resolution/config-store.ts";
 import type { BlobTransferStore } from "../persistence/blob-transfer.ts";
@@ -97,6 +103,7 @@ export interface SlackCoreClient {
   noteSurfaceHistoryGap?(container: string, note: string): Promise<void>;
   readSurfaceMessages?(container: string, opts?: ReadMessagesOpts): Promise<CachedMessage[]>;
   ingestSurfaceEvents(events: IngestEvent[], self?: { name?: string; mentionId?: string }): Promise<void>;
+  holdRoom?(container: string, source: SurfaceSource, left?: string): Promise<void>;
   submitTurn(body: Omit<TurnRequest, "surface"> & { surface?: string }): Promise<TurnResult>;
   waitRun(runId: string, hooks?: RunHooks): Promise<TurnResult | null>;
   ackRunDelivery(runId: string): Promise<void>;
@@ -110,7 +117,7 @@ export interface SlackCoreClient {
   ): Promise<boolean>;
   ackDelivery(
     id: string,
-    body?: { recipientThreadRef?: string; slackApiMs?: number; messageTs?: string; account?: string },
+    body?: { recipientThreadRef?: string; slackApiMs?: number; messageTs?: string },
   ): Promise<void>;
   reportDeliveryUndeliverable?(id: string, reason: string): Promise<void>;
   failDelivery(id: string, reason: string): Promise<void>;
@@ -271,6 +278,10 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
       return deps.app.readSurfaceMessages(container, { ...opts, noFallback: true });
     },
 
+    async holdRoom(container, source, left) {
+      await deps.app.holdSurfaceRoom(container, source, left);
+    },
+
     async ingestSurfaceEvents(events, self) {
       if (!events.length) return;
       await deps.app.ingestSurfaceEvents(events, "slack", self);
@@ -372,7 +383,7 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
 
     async ackDelivery(id, body) {
       if (body?.recipientThreadRef) await deps.app.recordPrincipalDelivery(id, body.recipientThreadRef);
-      await deps.app.ackDelivery(id, body?.slackApiMs, body?.messageTs, body?.account);
+      await deps.app.ackDelivery(id, body?.slackApiMs, body?.messageTs);
     },
 
     async reportDeliveryUndeliverable(id, reason) {

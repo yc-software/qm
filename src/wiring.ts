@@ -1878,6 +1878,7 @@ export function buildApp(
     config: configStore,
     ...(keychain ? { keychain } : {}),
     ...(agent.oneShot ? { suggestModel: (system, prompt) => agent.oneShot!(system, prompt, "persona_suggest") } : {}),
+    hasApp: (personaId) => slackInstallation.hasPersonaApp(personaId),
   });
   const personaHandover = createPersonaHandover({
     store: personaStore,

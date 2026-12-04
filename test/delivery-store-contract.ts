@@ -432,27 +432,27 @@ export async function exerciseDeliveryFail(makeStore: (opts: { maxAgeMs: number 
 }
 
 export async function exerciseDeliveryPosted(store: DeliveryStore): Promise<void> {
-  const post = async (key: string, destination: Record<string, unknown>, ts: string, account?: string) => {
+  const post = async (key: string, destination: Record<string, unknown>, ts: string) => {
     const d = await store.enqueue({
       destination: { type: "slack", target: "C7", ...destination },
       text: key,
       idempotencyKey: `posted-${key}`,
     });
-    await store.ack(d.id, 1, undefined, ts, account);
+    await store.ack(d.id, 1, undefined, ts);
     return d.id;
   };
   const through = async (target: string, ts: string) => {
     const d = await withTenant(currentTenant(), (tenant) => store.posted(tenant, target, ts));
     return d ? [d.text, d.destination.account ?? null] : null;
   };
-  await post("own app, chosen when it was sent", {}, "7.1", "persona:a");
-  await post("named when it was made", { account: { id: "default", workspace: "T1" } }, "7.2", "default");
+  await post("own app", { account: { id: "persona:a" } }, "7.1");
+  await post("named when it was made", { account: { id: "default", workspace: "T1" } }, "7.2");
   await post("shared bot", { target: "C7:7.0" }, "7.3");
   await post("an edit of the first", { edit: { messageTs: "7.1" }, account: { id: "persona:b" } }, "7.1");
-  await post("same ts in another channel", { target: "C8" }, "7.3", "persona:a");
+  await post("same ts in another channel", { target: "C8", account: { id: "persona:a" } }, "7.3");
 
-  assert.deepEqual(await through("C7", "7.1"), ["own app, chosen when it was sent", { id: "persona:a" }]);
-  assert.deepEqual(await through("C7:9.9", "7.1"), ["own app, chosen when it was sent", { id: "persona:a" }]);
+  assert.deepEqual(await through("C7", "7.1"), ["own app", { id: "persona:a" }]);
+  assert.deepEqual(await through("C7:9.9", "7.1"), ["own app", { id: "persona:a" }]);
   assert.deepEqual(await through("C7", "7.2"), ["named when it was made", { id: "default", workspace: "T1" }]);
   assert.deepEqual(await through("C7", "7.3"), ["shared bot", null]);
   assert.deepEqual(await through("C8", "7.3"), ["same ts in another channel", { id: "persona:a" }]);

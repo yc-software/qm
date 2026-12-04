@@ -7,7 +7,7 @@ import {
   type CredentialFile,
   type GrantMode,
 } from "../../credentials/keychain.ts";
-import { parseScopeId } from "../../types.ts";
+import { parseScopeId, wornOn } from "../../types.ts";
 import { personaWornBy } from "../../personas/persona-service.ts";
 import { actionApproved } from "../action-approval.ts";
 import { samePerson } from "../../directory/person.ts";
@@ -387,7 +387,7 @@ const createAsk = keychainRoute(async (ctx, kc, capability) => {
         `a credential ask from cron ${cron.id}`,
       )
     : undefined;
-  const requesterDestination = home && persona ? { ...home, persona } : home;
+  const requesterDestination = home && persona ? wornOn(home, persona) : home;
   const requesterSeq = originRun && originRun.sessionId === capability.threadRef ? originRun?.turnUserSeq : null;
   const runRequest = originRun && originRun.sessionId === capability.threadRef ? originRun.request : undefined;
   const humanOrigin = runRequest?.origin.kind === "human" ? runRequest.origin : undefined;

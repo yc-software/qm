@@ -48,7 +48,6 @@ export function rowToSession(r: Record<string, unknown>): Session {
       : {}),
     ...(r.runtime != null ? { runtime: r.runtime as Session["runtime"] } : {}),
     ...(r.persona_id != null ? { personaId: r.persona_id as string } : {}),
-    ...(r.persona_account != null ? { personaAccount: r.persona_account as string } : {}),
   };
 }
 

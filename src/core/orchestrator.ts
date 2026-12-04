@@ -1206,11 +1206,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const session =
         persona && deps.personas
           ? await (adoptPersona
-              ? deps.personas.adopt(
-                  threadSession,
-                  persona.persona.id,
-                  persona.routedBy ? undefined : input.surfaceOrigin?.author.account,
-                )
+              ? deps.personas.adopt(threadSession, persona.persona.id)
               : deps.personas.startOnDefaultModel(threadSession, persona.persona.id))
           : threadSession;
       screenSession.id = session.id;

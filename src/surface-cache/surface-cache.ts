@@ -106,21 +106,21 @@ export function createPostgresSurfaceCache(
   }
 
   return {
-    async ingest(events) {
-      if (!events.length) return { upserted: 0 };
+    async ingest(events, { rooms = [] } = {}) {
+      if (!events.length && !rooms.length) return { upserted: 0 };
       const now = Date.now();
       let upserted = 0;
       await withPgTransaction(await pool(), async (client) => {
+        for (const room of rooms)
+          await client.query(
+            `INSERT INTO channel_state(org_id, container, updated_at, surface, account, source)
+             VALUES ($1,$2,$3,$4,$5,$6::jsonb)
+             ON CONFLICT (tenant_id, org_id, surface, account, container) DO UPDATE SET source = EXCLUDED.source
+             WHERE channel_state.source IS NULL OR channel_state.source->>'assistant' = $7`,
+            [orgId, room.container, now, ...keyOf(undefined), JSON.stringify(room.source), room.left ?? null],
+          );
         for (const event of events) {
           const e = normalizeEvent(event);
-          if (e.container && e.source && !e.ts)
-            await client.query(
-              `INSERT INTO channel_state(org_id, container, updated_at, surface, account, source)
-               VALUES ($1,$2,$3,$4,$5,$6::jsonb)
-               ON CONFLICT (tenant_id, org_id, surface, account, container) DO UPDATE SET source = EXCLUDED.source
-               WHERE channel_state.source IS NULL OR channel_state.source->>'assistant' = $7`,
-              [orgId, e.container, now, ...keyOf(e), JSON.stringify(e.source), e.left ?? null],
-            );
           if (!e.container || !e.ts) continue;
           const [surface, account] = keyOf(e);
           const res = await client.query(

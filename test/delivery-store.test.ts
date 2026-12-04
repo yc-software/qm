@@ -12,7 +12,7 @@ test("memory delivery store: idempotent enqueue, pending-by-type, ack, get", asy
   await exerciseDeliveryStore(createDeliveryStore());
 });
 
-test("memory delivery store: a delivery records the app it went out through and is found by the message it posted", async () => {
+test("memory delivery store: a delivery is found by the message it posted, with the app its destination named", async () => {
   await exerciseDeliveryPosted(createDeliveryStore());
 });
 

@@ -204,7 +204,7 @@ export function createPostgresDeliveryStore(connectionString: string, opts?: { m
       );
       return rows.map(rowToDelivery);
     },
-    async ack(id, at, slackApiMs, messageTs, account) {
+    async ack(id, at, slackApiMs, messageTs) {
       await query(
         `UPDATE deliveries
             SET delivered_at = $2,
@@ -212,11 +212,9 @@ export function createPostgresDeliveryStore(connectionString: string, opts?: { m
                 failed_reason = NULL,
                 deliver_latency_ms = GREATEST(0, $2 - created_at),
                 slack_api_ms = COALESCE($3, slack_api_ms),
-                message_ts = COALESCE($4, message_ts),
-                destination = CASE WHEN $5::text IS NULL OR destination ? 'account' THEN destination
-                                   ELSE destination || jsonb_build_object('account', jsonb_build_object('id', $5::text)) END
+                message_ts = COALESCE($4, message_ts)
           WHERE id = $1 AND delivered_at IS NULL`,
-        [id, at, slackApiMs ?? null, messageTs ?? null, account ?? null],
+        [id, at, slackApiMs ?? null, messageTs ?? null],
       );
     },
     async posted(tenant, target, messageTs) {
