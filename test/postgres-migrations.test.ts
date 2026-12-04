@@ -10,6 +10,9 @@ import {
   PG_MIGRATIONS_TABLE,
 } from "../src/persistence/pg-pool.ts";
 import { settle } from "./support/settle.ts";
+import { createPostgresMap } from "../src/persistence/durable-map.ts";
+import { withTenant } from "../src/tenants/context.ts";
+import { twoTenants } from "./support/two-tenants.ts";
 
 const databaseUrl = process.env.DATABASE_URL;
 const skip = !databaseUrl;
@@ -280,6 +283,22 @@ test(
       await pool.query(`DROP TABLE IF EXISTS ${table}`);
       await pool.query(`DELETE FROM ${PG_MIGRATIONS_TABLE} WHERE id LIKE $1`, [`${id}/%`]);
       await pool.end();
+    }
+  },
+);
+
+test(
+  "migrated schema creates tenant-isolated render_sandbox_namespace and e2b_deploy_bodies maps",
+  { skip },
+  async (t) => {
+    const db = await twoTenants();
+    t.after(() => db.close());
+    const [first, second] = db.tenants;
+    for (const table of ["render_sandbox_namespace", "e2b_deploy_bodies"]) {
+      const map = createPostgresMap<{ id: string }>(db.app, table);
+      await withTenant(first, () => map.putIfAbsent("singleton", { id: `${table}-a` }));
+      assert.deepEqual(await withTenant(first, () => map.get("singleton")), { id: `${table}-a` });
+      assert.equal(await withTenant(second, () => map.get("singleton")), null);
     }
   },
 );
