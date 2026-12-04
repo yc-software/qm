@@ -1156,9 +1156,11 @@ a.chat-row-open {
 .session-rename-input + .emoji-completion {
   position: fixed;
   position-anchor: --qm-rename-input;
-  position-area: bottom span-right;
-  position-try-fallbacks: flip-block;
-  inset: auto;
+  inset: anchor(bottom) auto auto anchor(left);
+  position-try-fallbacks:
+    flip-block,
+    flip-inline,
+    flip-block flip-inline;
   margin: 4px 0;
 }
 .session-rename-input:focus,
