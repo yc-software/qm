@@ -275,8 +275,16 @@ run "front_door" {
     error_message = "the bootstrap core task must declare both its API and public ports"
   }
   assert {
-    condition = length(aws_cloudwatch_metric_alarm.primary_target_5xx) == 1 && length(aws_ecs_service.service["core"].alarms[0].alarm_names) == 2
+    condition = length(aws_cloudwatch_metric_alarm.target_5xx) == 2 && length(aws_ecs_service.service["core"].alarms[0].alarm_names) == 2
     error_message = "core's front door is not guarded by rollback alarms"
+  }
+  assert {
+    condition = aws_lb_listener_rule.test["core-public"].priority == 49999 && flatten([for c in aws_lb_listener_rule.test["core-public"].condition : [for h in c.http_header : h.values]]) == ["1"]
+    error_message = "the candidate test route must precede the front door and match only the candidate header"
+  }
+  assert {
+    condition = [for h in aws_ecs_service.service["core"].deployment_configuration[0].lifecycle_hook : [h.target_type, h.lifecycle_stages[0], h.timeout_configuration[0].action]] == [["PAUSE", "POST_TEST_TRAFFIC_SHIFT", "ROLLBACK"]]
+    error_message = "core must pause for the candidate probe and roll back when nobody releases it"
   }
 }
 `,
