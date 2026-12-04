@@ -186,9 +186,8 @@ goes back through the app the message came in on, and a destination saved from a
 made while wearing a persona that has its own app, and naming no app yet, names the persona's
 app: the output of the persona's crons, webhooks and loops, the approval cards, credential asks
 and budget notices from its turns, and what a web conversation wearing it posts to Slack. A
-Slack conversation wearing a persona posts elsewhere in Slack through the app it speaks
-through, so a conversation with the shared bot stays with the shared bot. Reactions from
-`reach` go through the shared bot, as before.
+Slack conversation wearing a persona posts and reacts elsewhere in Slack through the app it
+speaks through, so a conversation with the shared bot stays with the shared bot.
 
 If the app a destination names is not in that conversation, Slack refuses the message and the
 delivery fails with Slack's reason, `not_in_channel` or, for a conversation the app cannot see,

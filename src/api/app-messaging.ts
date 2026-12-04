@@ -627,10 +627,8 @@ export function createMessagingMethods(
         await surfaceFiredSession(deps.sessions, input.sessionId, extra.recipient.principalId);
       const sender = await deps.directory.get(input.senderId).catch(() => null);
       const { persona, project } = input.currentDestination ?? {};
-      if (!input.react && !input.delete) {
-        if (persona) baseDestination = wornOn(baseDestination, persona, slackAppOf(input.currentDestination!));
-        if (project) baseDestination = { ...baseDestination, project };
-      }
+      if (persona) baseDestination = wornOn(baseDestination, persona, slackAppOf(input.currentDestination!));
+      if (project && !input.react && !input.delete) baseDestination = { ...baseDestination, project };
       const delivery = await reachEnqueue({
         deliveries: deps.deliveries,
         destination: await throughItsPoster(
