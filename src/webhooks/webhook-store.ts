@@ -30,6 +30,7 @@ export interface WebhookEvent {
   deliveryId: string;
   receivedAt: number;
   payload: string;
+  pending?: boolean;
 }
 
 export interface WebhookHistory {
@@ -38,8 +39,9 @@ export interface WebhookHistory {
 
 export interface WebhookStore {
   recordEvent(id: string, event: WebhookEvent): Promise<void>;
+  settleEvent(id: string, deliveryId: string): Promise<void>;
   listEvents(id: string): Promise<WebhookEvent[]>;
-  listRecentEvents(since: number, until: number): Promise<Array<{ webhookId: string; event: WebhookEvent }>>;
+  listPendingEvents(since: number, until: number): Promise<Array<{ webhookId: string; event: WebhookEvent }>>;
   claimHistoryTenants(): Promise<ClaimedRow[]>;
   create(input: CreateWebhookInput): Promise<Webhook>;
   get(id: string): Promise<Webhook | null>;
@@ -70,14 +72,28 @@ export function createWebhookStore(backing: DurableMap<Webhook>, history: Durabl
         };
       });
     },
+    async settleEvent(id, deliveryId) {
+      await updateHistory(id, (value) => {
+        if (!value.events.some((e) => e.deliveryId === deliveryId && e.pending)) return value;
+        return {
+          events: value.events.map((e) =>
+            e.deliveryId === deliveryId
+              ? { deliveryId: e.deliveryId, receivedAt: e.receivedAt, payload: e.payload }
+              : e,
+          ),
+        };
+      });
+    },
     async listEvents(id) {
       return structuredClone((await history.get(id))?.events ?? []);
     },
-    async listRecentEvents(since, until) {
+    async listPendingEvents(since, until) {
       const out: Array<{ webhookId: string; event: WebhookEvent }> = [];
       for (const [webhookId, { events }] of await history.entries()) {
         for (const event of events) {
-          if (event.receivedAt >= since && event.receivedAt <= until) out.push({ webhookId, event: { ...event } });
+          if (event.pending && event.receivedAt >= since && event.receivedAt <= until) {
+            out.push({ webhookId, event: { ...event } });
+          }
         }
       }
       return out;

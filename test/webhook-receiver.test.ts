@@ -426,7 +426,7 @@ test("a shutdown hand-off does not post a false error and redriveHandedOff deliv
   const idempotency = tracked(createIdempotencyStore(testMap()));
   const identity = tracked(createIdentityService(testMap(), { externalMembers: testMap() }));
   const calls: TurnRequest[] = [];
-  let nextResult: TurnResult = { status: "queued", sessionId: "s1", runId: "r1" };
+  let nextResult: TurnResult | Error = { status: "queued", sessionId: "s1", runId: "r1" };
   let clock = 1_000_000;
   const receiver = createWebhookReceiver({
     webhooks,
@@ -436,6 +436,7 @@ test("a shutdown hand-off does not post a false error and redriveHandedOff deliv
     now: () => clock,
     run: async (req) => {
       calls.push(req);
+      if (nextResult instanceof Error) throw nextResult;
       return nextResult;
     },
   });
@@ -471,4 +472,12 @@ test("a shutdown hand-off does not post a false error and redriveHandedOff deliv
   assert.equal(pending[0]?.text, "REAL-RCA");
   assert.equal((await webhooks.get(wh.id))?.lastError, undefined);
   assert.equal(await receiver.redriveHandedOff(clock + 60_000), 0);
+
+  nextResult = new Error("permanent boom");
+  assert.deepEqual(await receiver.deliver(wh.id, githubReq(JSON.stringify({ alarm: "db-oom" }), "d-perm-err")), {
+    status: 202,
+  });
+  await flush();
+  assert.equal((await webhooks.get(wh.id))?.lastError, "permanent boom");
+  assert.equal(await receiver.redriveHandedOff(clock + 120_000), 0);
 });

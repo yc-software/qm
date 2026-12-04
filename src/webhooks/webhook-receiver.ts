@@ -112,6 +112,10 @@ export function createWebhookReceiver(deps: WebhookReceiverDeps): WebhookReceive
     fireKey: string,
   ): Promise<void> {
     const destination: Destination | undefined = wh.destination;
+    const settle = () =>
+      deps.webhooks
+        .settleEvent(wh.id, deliveryId)
+        .catch(reportFailureAs("webhook: settle event", undefined, `webhook=${wh.id}`));
     return withWork(() =>
       withLock(fireKey, async () => {
         const outcome = await runTrigger(triggerDeps, {
@@ -128,6 +132,7 @@ export function createWebhookReceiver(deps: WebhookReceiverDeps): WebhookReceive
           ...(destination ? { destination } : {}),
           errorNotice: (s) => `⚠️ Webhook did not complete: ${s}`,
         });
+        await settle();
         if (outcome.authzFailed) {
           await deps.webhooks.setEnabled(wh.id, false);
           await deps.webhooks.recordFire(wh.id, { at: now(), error: outcome.note ?? "fail-closed" });
@@ -143,6 +148,7 @@ export function createWebhookReceiver(deps: WebhookReceiverDeps): WebhookReceive
       .then(() => undefined)
       .catch((e: unknown) => {
         if (e instanceof TransientTurnFailure || e instanceof WorkAdmissionClosed) return;
+        void settle();
         const msg = errMessage(e);
         void deps.webhooks
           .recordFire(wh.id, { at: now(), error: msg })
@@ -183,6 +189,7 @@ export function createWebhookReceiver(deps: WebhookReceiverDeps): WebhookReceive
         deliveryId,
         receivedAt,
         payload: event.securityScreenData,
+        pending: true,
       });
 
       void dispatch(wh, event, deliveryId, fireKey);
@@ -192,17 +199,23 @@ export function createWebhookReceiver(deps: WebhookReceiverDeps): WebhookReceive
     async redriveHandedOff(at = now()) {
       let redriven = 0;
       await claimThenBind(deps.webhooks.claimHistoryTenants, async () => {
-        const recent = await deps.webhooks.listRecentEvents(at - REDRIVE_MAX_AGE_MS, at - REDRIVE_GRACE_MS);
+        const pending = await deps.webhooks.listPendingEvents(at - REDRIVE_MAX_AGE_MS, at - REDRIVE_GRACE_MS);
         const cache = new Map<string, Webhook | null>();
-        for (const { webhookId, event } of recent) {
+        for (const { webhookId, event } of pending) {
           const fireKey = `webhook:${webhookId}:${event.deliveryId}`;
-          if (await deps.idempotency.committed(fireKey)) continue;
+          if (await deps.idempotency.committed(fireKey)) {
+            await deps.webhooks.settleEvent(webhookId, event.deliveryId);
+            continue;
+          }
           let wh = cache.get(webhookId);
           if (wh === undefined) {
             wh = await deps.webhooks.get(webhookId);
             cache.set(webhookId, wh);
           }
-          if (!wh || !wh.enabled) continue;
+          if (!wh || !wh.enabled) {
+            await deps.webhooks.settleEvent(webhookId, event.deliveryId);
+            continue;
+          }
           redriven += 1;
           void dispatch(
             wh,
