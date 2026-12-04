@@ -17,6 +17,7 @@ import { computerVerdict, supportsAgentComputerExport, supportsProcessSessions }
 import { pollProcess } from "../src/sandbox/process-poll.ts";
 import { createSdkRenderClient } from "../src/sandbox/render-client.ts";
 import { createRenderBase, type RenderBase, type StoredRenderBase } from "../src/sandbox/render-base.ts";
+import { renderSandboxPlan } from "../src/sandbox/render-limits.ts";
 import { createSandboxResources } from "../src/sandbox/sandbox-resources.ts";
 import { createSandboxRouter } from "../src/sandbox/sandbox-routing.ts";
 import { createFakeRender, serveFakeRenderApi } from "./support/fake-render.ts";
@@ -43,9 +44,8 @@ function setup(
   const namespaceStore = testMap<StoredRenderNamespace>();
   const advisoryLock = options.advisoryLock ?? testAdvisoryLock();
   const errors: Array<{ code: string; message: string }> = [];
-  let golden: { ref: string; snapshotId: string; tools?: string[] } = {
-    ref: BASE_REF,
-    snapshotId: fake.seedGolden(BASE_REF),
+  let golden: { ref: string; snapshotId: string; imageId: string; tools?: string[] } = {
+    ...fake.seedGolden(BASE_REF),
     tools: ["git", "curl", "gh", "aws (CLI v2)"],
   };
   const base: RenderBase = {
@@ -53,7 +53,7 @@ function setup(
     prepare: async () => {},
   };
   const useGolden = (ref: string) => {
-    golden = { ref, snapshotId: fake.seedGolden(ref) };
+    golden = fake.seedGolden(ref);
     return golden.snapshotId;
   };
   const make = (
@@ -1119,7 +1119,7 @@ test("Render names sandboxes alike on one database and leaves another database's
   await make().provision(scope);
   const other = createRenderSandbox({
     client,
-    base: { ready: async () => ({ ref: BASE_REF, snapshotId: fake.seedGolden(BASE_REF) }), prepare: async () => {} },
+    base: { ready: async () => fake.seedGolden(BASE_REF), prepare: async () => {} },
     store: testMap<StoredRenderSandbox>(),
     scratchStore: testMap<StoredRenderScratch>(),
     cleanupStore: testMap<StoredRenderCleanup>(),
@@ -1481,7 +1481,7 @@ test("a computer with a chosen image starts from that image's base", async (t) =
   const { fake, store, scope, make } = setup(t);
   const chosenRef = BASE_REF.replace("sandbox-base", "toolchain");
   const chosenBase: RenderBase = {
-    ready: async () => ({ ref: chosenRef, snapshotId: fake.seedGolden(chosenRef) }),
+    ready: async () => fake.seedGolden(chosenRef),
     prepare: async () => {},
   };
   const chosen = (image: string) =>
@@ -1489,4 +1489,44 @@ test("a computer with a chosen image starts from that image's base", async (t) =
   await assert.rejects(chosen("elsewhere").provision(scope), /Render sandbox image elsewhere has no prepared base/);
   await chosen(chosenRef).provision(scope);
   assert.equal((await store.get(scope))?.baseImage, chosenRef);
+});
+
+test("Render sizes computers by plan on create and resizes across plans on restart", async (t) => {
+  const { fake, store, scope, make } = setup(t);
+  const sandbox = make(0);
+  assert.equal(sandbox.profile.sizesMemory, true);
+  assert.equal(renderSandboxPlan(), "2c-4g");
+  assert.equal(renderSandboxPlan(1), "1c-2g");
+  assert.equal(renderSandboxPlan(6), "4c-8g");
+  assert.equal(renderSandboxPlan(16), "8c-16g");
+  assert.throws(() => renderSandboxPlan(0), /positive/);
+  assert.throws(() => renderSandboxPlan(32), /offer up to 16 GiB/);
+
+  const bigScope = scopeId("personal", "big");
+  await assert.rejects(sandbox.provision(bigScope, { memoryGb: 32 }), /offer up to 16 GiB/);
+  const big = await sandbox.provision(bigScope, { memoryGb: 8 });
+  const bigId = (await store.get(bigScope))!.sandboxId;
+  assert.equal(fake.planOf(bigId), "4c-8g");
+  assert.match(fake.createdFrom[0]!, /^sbb-/);
+  await fake.client.terminate(bigId);
+  await sandbox.provision(bigScope);
+  assert.equal(fake.planOf((await store.get(bigScope))!.sandboxId), "4c-8g");
+  await sandbox.teardown(big);
+
+  const handle = await sandbox.provision(scope);
+  await sandbox.writeFile(handle, "memo.txt", "kept");
+  await sandbox.restartComputer!(scope, 8);
+  assert.equal(fake.planOf((await store.get(scope))!.sandboxId), "4c-8g");
+  assert.equal(await sandbox.readFile(handle, "memo.txt"), "kept");
+  await fake.client.suspend((await store.get(scope))!.sandboxId);
+  await sandbox.restartComputer!(scope, 16);
+  const largeId = (await store.get(scope))!.sandboxId;
+  assert.equal(fake.planOf(largeId), "8c-16g");
+  assert.equal(await sandbox.readFile(handle, "memo.txt"), "kept");
+  await sandbox.restartComputer!(scope);
+  assert.equal(fake.planOf((await store.get(scope))!.sandboxId), "8c-16g");
+  const currentId = (await store.get(scope))!.sandboxId;
+  await assert.rejects(sandbox.restartComputer!(scope, 999), /offer up to 16 GiB/);
+  assert.equal((await store.get(scope))!.sandboxId, currentId);
+  assert.equal(fake.sandboxes.get(currentId)?.status, "running");
 });
