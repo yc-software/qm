@@ -1,0 +1,1 @@
+strict sets toolApprovals to all, so every tool call waits for approval. auto and dangerous set it to none. There is no posture that asks only when a tool leaves the machine. require_approval on a shell command is a different knob and does not cover that.
