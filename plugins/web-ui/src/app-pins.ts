@@ -113,7 +113,6 @@ async function replacePin(pin: AppPinRow): Promise<void> {
     await pinApp(replaceTarget.appId, replaceTarget.title);
     replaceTarget = null;
   } catch (cause) {
-    reportHandledError("app_pin_replace", cause);
     replaceError = errMessage(cause, "Couldn't replace that pin.");
   } finally {
     replaceBusy = false;
@@ -207,7 +206,6 @@ async function togglePin(id: string, title: string): Promise<void> {
     if (pin) await unpinApp(pin.id);
     else await pinApp(id, title);
   } catch (cause) {
-    reportHandledError("app_pin_toggle", cause);
     pinsState.error = errMessage(cause, pin ? "Couldn't unpin that app." : "Couldn't pin that app.");
     emit();
   }
