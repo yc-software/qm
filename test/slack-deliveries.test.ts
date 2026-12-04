@@ -314,7 +314,9 @@ test("a persona post drops its origin when the thread's previous own message wor
   assert.deepEqual(reads[0], { container: "C1", sub: "100.200", self: true });
 });
 
-test("a message goes out through the app its destination names, wearing the persona's name only on the shared bot, and an edit keeps the name it was posted under", async () => {
+test("a message goes out through the app its destination names, wearing the persona's name only on the shared bot, and an edit keeps the name it was posted under", async (t) => {
+  setDefaultBotIdentity({ username: "Atom" });
+  t.after(() => setDefaultBotIdentity(undefined));
   const ada = { id: "a", name: "Ada" };
   const sent = async (destination: Record<string, unknown>, row: Parameters<typeof deliver>[4] = {}) => {
     const out = await deliver({ persona: ada, ...destination }, undefined, undefined, "Hi", {
@@ -333,6 +335,8 @@ test("a message goes out through the app its destination names, wearing the pers
     [{ target: "C1", account: { id: "default" } }, {}, ["default", "Ada", undefined]],
     [{ type: "principal", target: "U1" }, {}, ["default", "Ada", undefined]],
     [{ target: "C1", edit: { messageTs: "9.9" } }, {}, ["default", undefined, undefined]],
+    [{ persona: undefined, type: "principal", target: "U1", account: app }, {}, ["persona:a", undefined, undefined]],
+    [{ persona: undefined, type: "principal", target: "U1" }, {}, ["default", "Atom", undefined]],
     [{ target: "C1", account: app }, { refuse: "not_in_channel" }, ["persona:a", undefined, "not_in_channel"]],
     [
       { target: "C1", edit: { messageTs: "9.9" }, account: app },
@@ -351,27 +355,6 @@ test("a message goes out through the app its destination names, wearing the pers
       [{ channel: "C1", ts: "100.200", app: "persona:a" }],
     ],
     "the app that posts keeps the thread, so a follow-up there reaches that app",
-  );
-});
-
-test("a persona's own app posts under its own name, even with a display name set for the shared bot", async (t) => {
-  setDefaultBotIdentity({ username: "Atom", icon_emoji: ":robot_face:" });
-  t.after(() => setDefaultBotIdentity(undefined));
-  const sent = async (destination: Record<string, unknown>) => {
-    const out = await deliver(destination, undefined, undefined, "Budget notice", { apps: ["persona:a"] });
-    return [out.via.join(">"), out.posts[0]?.username];
-  };
-  assert.deepEqual(
-    [
-      await sent({ type: "principal", target: "U1", account: { id: "persona:a" } }),
-      await sent({ type: "principal", target: "U1" }),
-      await sent({ target: "C1", account: { id: "persona:a" }, persona: { id: "b", name: "Bea" } }),
-    ],
-    [
-      ["persona:a", undefined],
-      ["default", "Atom"],
-      ["persona:a", undefined],
-    ],
   );
 });
 

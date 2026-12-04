@@ -620,41 +620,30 @@ test("what a persona conversation posts carries the persona, so Slack can name i
   const named = (d: { destination?: Destination } | undefined) => [d?.destination?.persona, d?.destination?.account];
   const withApp = await run();
   assert.deepEqual(named(withApp), [wornWithApp, app], "a persona with its own Slack app names it");
-  const reachedApp = await built.app.reachNow({
-    tenant: ambientTenant(),
-    senderId: ALICE,
-    senderScope: withApp.scopeId,
-    recipient: "Bob",
-    text: "Hello from Ada's app",
-    currentDestination: withApp.destination!,
-  });
-  assert.deepEqual(reachedApp.ok && named(reachedApp.delivery), [wornWithApp, app]);
-  const fromChat = await built.app.reachNow({
-    tenant: ambientTenant(),
-    senderId: ALICE,
-    senderScope: withApp.scopeId,
-    recipient: "Bob",
-    text: "Hello from another chat surface",
-    currentDestination: { type: "chat-x", target: "chat-x:room", persona: wornWithApp, account: { id: "chat-x-1" } },
-  });
-  assert.deepEqual(
-    fromChat.ok && named(fromChat.delivery),
-    [wornWithApp, app],
-    "from a conversation off Slack, the persona's own app",
-  );
   const sharedBot = { id: "default", workspace: "T1" };
-  const fromSharedBot = await built.app.reachNow({
-    tenant: ambientTenant(),
-    senderId: ALICE,
-    senderScope: withApp.scopeId,
-    recipient: "Bob",
-    text: "Hello from a thread on the shared bot",
-    currentDestination: { type: "slack", target: "C9:1.0", persona: wornWithApp, account: sharedBot },
-  });
+  const reachFrom = async (currentDestination: Destination) => {
+    const r = await built.app.reachNow({
+      tenant: ambientTenant(),
+      senderId: ALICE,
+      senderScope: withApp.scopeId,
+      recipient: "Bob",
+      text: "Hello as Ada",
+      currentDestination,
+    });
+    return r.ok && named(r.delivery);
+  };
   assert.deepEqual(
-    fromSharedBot.ok && named(fromSharedBot.delivery),
-    [wornWithApp, sharedBot],
-    "from a Slack conversation, the app that conversation speaks through",
+    [
+      await reachFrom(withApp.destination!),
+      await reachFrom({ type: "chat-x", target: "chat-x:room", persona: wornWithApp, account: { id: "chat-x-1" } }),
+      await reachFrom({ type: "slack", target: "C9:1.0", persona: wornWithApp, account: sharedBot }),
+    ],
+    [
+      [wornWithApp, app],
+      [wornWithApp, app],
+      [wornWithApp, sharedBot],
+    ],
+    "the persona's app off Slack, and on Slack the app the conversation speaks through",
   );
   await runNowSettled(built.scheduler, cron.id);
   const fires = (await built.deliveries.pending("slack")).filter((d) => d.provenance?.trigger === "cron");
