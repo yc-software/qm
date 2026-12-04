@@ -439,9 +439,9 @@ test("Slack mention names stay with their tenant; the env bot identity is proces
     "hi <@UB>",
   );
   setDefaultBotIdentity({ username: "Bot" });
-  assert.deepEqual(botIdentityArgs(), { username: "Bot" });
+  assert.deepEqual(botIdentityArgs(undefined, undefined), { username: "Bot" });
   assert.deepEqual(
-    withTenant(B, () => botIdentityArgs()),
+    withTenant(B, () => botIdentityArgs(undefined, undefined)),
     { username: "Bot" },
   );
   setDefaultBotIdentity(undefined);

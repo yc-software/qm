@@ -304,6 +304,7 @@ export async function startSlackPlugin(
   });
   const approvals = createApprovals({
     accountId: ACCOUNT_LABEL,
+    ...(cfg.personaId ? { personaId: cfg.personaId } : {}),
     core,
     flow,
     directory,
@@ -314,6 +315,7 @@ export async function startSlackPlugin(
   registerKeychainApprovalActions(app, { core, directory, webUiPublicUrl: cfg.webUiPublicUrl });
   registerDeployAccessActions(app, { core, directory });
   const ensureHeader = createSurfaceHeaderEnsurer({
+    appPersonaId: cfg.personaId,
     headerFacts: (scope) => core.surfaceHeaderFacts(scope as Parameters<typeof core.surfaceHeaderFacts>[0]),
     channelPinEnabled: (scope) =>
       core.channelHeaderPinEnabled(scope as Parameters<typeof core.channelHeaderPinEnabled>[0]),
@@ -354,7 +356,7 @@ export async function startSlackPlugin(
     });
   const statusClient = Object.assign(
     new WebClient(BOT_TOKEN, { ...CLIENT_OPTIONS, timeout: 5_000, rejectRateLimitedCalls: true }),
-    { app: ACCOUNT_LABEL },
+    { personaId: cfg.personaId },
   );
   const statusAccount = () => `${ids.ownTeamId}:${ids.botUserId}`;
   const statusCard = (channel: string, threadTs: string) =>

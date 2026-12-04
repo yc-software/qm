@@ -6,7 +6,7 @@ import type { WornPersona } from "../types.ts";
 import { emojiNameOf } from "./emoji-map.ts";
 import { blocksWithContext, escapeSlackText } from "./mrkdwn.ts";
 import { projectScopeId } from "../projects/project-store.ts";
-import { isPersonaSlackAccount, parseScopeId, personaSlackAccount, type ScopeId } from "../types.ts";
+import { parseScopeId, type ScopeId } from "../types.ts";
 import type { CachedMessage, ReadMessagesOpts } from "../surface-cache/types.ts";
 
 export interface SlackReplyArgs {
@@ -46,11 +46,11 @@ function slackEmojiName(icon: WornPersona["icon"]): string | undefined {
   return undefined;
 }
 
-const fromItsOwnApp = (persona: WornPersona | undefined, account: string | undefined): boolean =>
-  Boolean(persona && account === personaSlackAccount(persona.id));
-
-export function botIdentityArgs(persona?: WornPersona, account?: string): BotIdentityOverride {
-  if (isPersonaSlackAccount(account)) return {};
+export function botIdentityArgs(
+  persona: WornPersona | undefined,
+  appPersonaId: string | undefined,
+): BotIdentityOverride {
+  if (appPersonaId) return {};
   const id = defaultIdentity.identity;
   const username = persona?.name.trim() || id.username;
   if (persona?.icon?.kind === "image") return { ...(username ? { username } : {}), icon_url: persona.icon.url };
@@ -64,7 +64,7 @@ export function botIdentityArgs(persona?: WornPersona, account?: string): BotIde
 
 export function originContext(opts: {
   persona?: WornPersona;
-  account: string | undefined;
+  appPersonaId: string | undefined;
   project?: { id: string; name: string };
   webUiPublicUrl?: string;
   source?: { page: "crons" | "webhooks"; id: string; title?: string };
@@ -75,7 +75,7 @@ export function originContext(opts: {
     return base ? `<${base}/${path}|${label}>` : label;
   };
   const origin = [
-    ...(opts.persona && !fromItsOwnApp(opts.persona, opts.account)
+    ...(opts.persona && opts.persona.id !== opts.appPersonaId
       ? [linked(opts.persona.name.trim() || "Persona", `personas/${encodeURIComponent(opts.persona.id)}`)]
       : []),
     ...(opts.project
@@ -111,7 +111,7 @@ export async function personaContinues(
     return (await read(at.channel, { ...own, at: at.threadTs }))[0];
   };
   const last = await previous().catch(swallowAs("slack: previous persona lookup", undefined));
-  const name = botIdentityArgs(persona).username;
+  const name = botIdentityArgs(persona, undefined).username;
   return name !== undefined && last?.authorName === name;
 }
 
@@ -119,9 +119,7 @@ export function slackReplyArgs(
   channel: string,
   text: string,
   threadTs: string | undefined,
-  opts: { threadOnly?: boolean; unfurlLinks?: boolean } & (
-    { persona?: undefined; account?: undefined } | { persona?: WornPersona; account: string | undefined }
-  ) = {},
+  opts: { threadOnly?: boolean; unfurlLinks?: boolean; persona?: WornPersona; appPersonaId: string | undefined },
 ): SlackReplyArgs {
   return {
     channel,
@@ -129,7 +127,7 @@ export function slackReplyArgs(
     ...(threadTs ? { thread_ts: threadTs } : {}),
     ...(threadTs && opts.threadOnly ? { reply_broadcast: false as const } : {}),
     ...(opts.unfurlLinks !== undefined ? { unfurl_links: opts.unfurlLinks, unfurl_media: opts.unfurlLinks } : {}),
-    ...botIdentityArgs(opts.persona, opts.account),
+    ...botIdentityArgs(opts.persona, opts.appPersonaId),
   };
 }
 
@@ -148,21 +146,21 @@ export function slackPersonaReplyArgs(
   channel: string,
   text: string,
   replyThreadTs: string | undefined,
-  opts?: {
+  opts: {
     threadOnly?: boolean;
     unfurlLinks?: boolean;
     persona?: WornPersona;
-    account: string | undefined;
+    appPersonaId: string | undefined;
     webUiPublicUrl?: string;
     footer?: Array<Record<string, unknown>>;
     hideOrigin?: boolean;
   },
 ): PostMessageArgs {
   const origin =
-    opts?.persona && !opts.hideOrigin
-      ? originContext({ persona: opts.persona, account: opts.account, webUiPublicUrl: opts.webUiPublicUrl })
+    opts.persona && !opts.hideOrigin
+      ? originContext({ persona: opts.persona, appPersonaId: opts.appPersonaId, webUiPublicUrl: opts.webUiPublicUrl })
       : undefined;
-  const footer = [...(opts?.footer ?? []), ...(origin ? [origin] : [])];
+  const footer = [...(opts.footer ?? []), ...(origin ? [origin] : [])];
   return {
     ...slackReplyArgs(channel, text, replyThreadTs, opts),
     ...(footer.length ? { blocks: blocksWithContext(text, footer) } : {}),
@@ -246,6 +244,7 @@ export function findHeaderPin(
 const HEADER_PIN_OFF = "<surface-header-off>";
 
 export function createSurfaceHeaderEnsurer(opts: {
+  appPersonaId?: string;
   headerFacts(scope: string): Promise<{ agentLabel?: string; modelName: string }>;
   channelPinEnabled?(scope: string): Promise<boolean>;
   webUiPublicUrl: string | undefined;
@@ -296,7 +295,7 @@ export function createSurfaceHeaderEnsurer(opts: {
               await client.chat.update({ channel, ts: pinned.ts, text: desired });
           } else if (ensureOpts?.pinNew) {
             const posted = await client.chat.postMessage(
-              slackReplyArgs(channel, desired, undefined, { unfurlLinks: false }),
+              slackReplyArgs(channel, desired, undefined, { unfurlLinks: false, appPersonaId: opts.appPersonaId }),
             );
             if (posted.ts) await client.pins.add({ channel, timestamp: posted.ts });
           }
@@ -338,7 +337,10 @@ export async function onBotJoinedChannel(opts: {
     const info = (await client.conversations.info({ channel })).channel;
     if (!isExternallyShared(info)) {
       await client.chat.postMessage(
-        slackReplyArgs(channel, channelWelcomeMessage(surfaceUrl), undefined, { unfurlLinks: false }),
+        slackReplyArgs(channel, channelWelcomeMessage(surfaceUrl), undefined, {
+          unfurlLinks: false,
+          appPersonaId: undefined,
+        }),
       );
       ensureHeader?.(channel);
     }

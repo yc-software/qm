@@ -307,17 +307,17 @@ test("the card goes where the request came from, never to someone else's DM", ()
   );
   const cronToCarol = { ...ask, requesterDestination: { type: "principal", target: "carol" } };
   assert.equal(approvalCardDestination(cronToCarol)!.target, "alice");
-  const ada = { id: "p1", name: "Ada" };
   const app = { id: "persona:p1" };
+  const ada = { id: "p1", name: "Ada", app: app.id };
   const asAda = {
     ...cronToCarol,
-    requesterDestination: { ...cronToCarol.requesterDestination, persona: ada, account: app },
+    requesterDestination: { ...cronToCarol.requesterDestination, persona: ada, account: { id: "default" } },
   };
   const card = approvalCardDestination(asAda)!;
   assert.deepEqual(
     [card.persona, card.account],
     [ada, app],
-    "a persona's ask reaches the owner as that persona, through its app",
+    "a persona's ask reaches the owner as that persona, through its own app",
   );
   assert.equal(approvalCardDestination(ask)!.target, "alice");
 });
@@ -366,7 +366,7 @@ test("a sub-agent request shows in both sessions, and deciding anywhere syncs th
     },
   };
   const core = { keychainApprovals: f.approvals } as unknown as SlackCoreClient;
-  await deliverKeychainCard(core, client, { ...sync!, destination: sync!.destination }, "D1", "9.9");
+  await deliverKeychainCard(core, client, { ...sync!, destination: sync!.destination }, "D1", "9.9", undefined);
   assert.deepEqual(calls, [{ method: "update", ts: "5.5" }], "the original card is updated in place, not reposted");
 });
 

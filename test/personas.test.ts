@@ -616,9 +616,10 @@ test("what a persona conversation posts carries the persona, so Slack can name i
 
   built.slackInstallation.hasPersonaApp = async (id) => id === ada.id;
   const app = { id: `persona:${ada.id}` };
+  const wornWithApp = { ...worn, app: app.id };
   const named = (d: { destination: Destination } | undefined) => [d?.destination.persona, d?.destination.account];
   const withApp = await run();
-  assert.deepEqual(withApp.destination?.account, app, "a persona with its own Slack app names it");
+  assert.deepEqual(named(withApp), [wornWithApp, app], "a persona with its own Slack app names it");
   const reachedApp = await built.app.reachNow({
     tenant: ambientTenant(),
     senderId: ALICE,
@@ -627,30 +628,30 @@ test("what a persona conversation posts carries the persona, so Slack can name i
     text: "Hello from Ada's app",
     currentDestination: withApp.destination!,
   });
-  assert.deepEqual(reachedApp.ok && named(reachedApp.delivery), [worn, app]);
+  assert.deepEqual(reachedApp.ok && named(reachedApp.delivery), [wornWithApp, app]);
   const fromChat = await built.app.reachNow({
     tenant: ambientTenant(),
     senderId: ALICE,
     senderScope: withApp.scopeId,
     recipient: "Bob",
     text: "Hello from another chat surface",
-    currentDestination: { type: "chat-x", target: "chat-x:room", persona: worn, account: { id: "chat-x-1" } },
+    currentDestination: { type: "chat-x", target: "chat-x:room", persona: wornWithApp, account: { id: "chat-x-1" } },
   });
   assert.deepEqual(
     fromChat.ok && named(fromChat.delivery),
-    [worn, undefined],
-    "an account from another chat surface is not taken to Slack",
+    [wornWithApp, app],
+    "the persona's own app, whichever surface the conversation is on",
   );
   await runNowSettled(built.scheduler, cron.id);
   const fires = (await built.deliveries.pending("slack")).filter((d) => d.provenance?.trigger === "cron");
-  assert.deepEqual(named(fires.at(-1)), [worn, app], "the cron's next fire goes out through the app");
+  assert.deepEqual(named(fires.at(-1)), [wornWithApp, app], "the cron's next fire goes out through the app");
   await built.approvals.put("A2", {
     sessionId: opened.sessionId,
     command: "publish",
     request: { ...request, conversation: channel, text: "publish", personaId: ada.id },
   });
   const cards = (await built.deliveries.pending("principal")).filter((d) => d.destination.commandApprovalId);
-  assert.deepEqual(named(cards.at(-1)), [worn, app], "and so does its approval card");
+  assert.deepEqual(named(cards.at(-1)), [wornWithApp, app], "and so does its approval card");
 });
 
 test("a persona pinned in a channel is worn by every conversation there until it's unpinned", async () => {

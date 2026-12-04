@@ -5,7 +5,6 @@ import {
   type PostMessageArgs,
   type SurfaceMessageReader,
   batchPostMessageArgs,
-  botIdentityArgs,
   personaContinues,
   plainContext,
   postWithVerify,
@@ -34,7 +33,7 @@ export function createSlackTurnTransport(at: {
   threadTs: string | undefined;
   reactable(): ReadonlySet<string>;
   webUiPublicUrl?: string;
-  account: string | undefined;
+  appPersonaId: string | undefined;
   readSurfaceMessages?: SurfaceMessageReader;
   onEngaged?: (runId: string, channel: string, threadTs?: string) => void;
   onSettled?: () => void;
@@ -48,7 +47,7 @@ export function createSlackTurnTransport(at: {
       threadOnly: at.kind === "channel",
       unfurlLinks: false,
       persona: opts.persona,
-      account: at.account,
+      appPersonaId: at.appPersonaId,
     };
     const args: PostMessageArgs = opts.notice
       ? { ...slackReplyArgs(channel, msg, threadTs, baseOpts), blocks: noticeBlocks(msg) }
@@ -92,14 +91,7 @@ export function createSlackTurnTransport(at: {
     },
     async edit(ref, text) {
       if (!notices.has(ref)) await updateSlackMessage(client, channel, ref, text);
-      else
-        await client.chat.update({
-          channel,
-          ts: ref,
-          text,
-          blocks: noticeBlocks(text),
-          ...botIdentityArgs(undefined, at.account),
-        });
+      else await client.chat.update({ channel, ts: ref, text, blocks: noticeBlocks(text) });
     },
     remove: (ref) => client.chat.delete({ channel, ts: ref }).then(() => {}),
     react: (ref, name, on) => client.reactions[on ? "add" : "remove"]({ channel, timestamp: ref, name }).then(() => {}),

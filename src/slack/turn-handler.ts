@@ -255,7 +255,7 @@ export function createTurnHandler(deps: {
       threadTs: replyThreadTs,
       reactable: () => allowedTs,
       ...(deps.webUiPublicUrl ? { webUiPublicUrl: deps.webUiPublicUrl } : {}),
-      account: deps.accountId,
+      appPersonaId: deps.personaId,
       ...(core.readSurfaceMessages ? { readSurfaceMessages: core.readSurfaceMessages.bind(core) } : {}),
       ...(deps.onEngaged ? { onEngaged: deps.onEngaged } : {}),
       ...(deps.onSettled ? { onSettled: deps.onSettled } : {}),

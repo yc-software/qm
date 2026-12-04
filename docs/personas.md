@@ -176,16 +176,17 @@ uploads still show the app's own identity, since Slack doesn't let an app rename
 
 A persona with its own Slack app speaks through that app. Everything the app posts keeps the
 app's own name and icon, with no name override, and its persona's posts carry no `Answered as`
-line.
+line. Each Slack app's plugin says whose app it is, and a post takes its name and icon from the
+app that sends it. Slack's `chat.update` takes no name or icon, so an edit keeps the name the
+message was posted under.
 
 Which app posts is settled when a destination is made, and the delivery keeps it. A reply
 goes back through the app the message came in on, and a destination saved from a conversation
 (the output of a cron, webhook or loop, a credential ask, a pin) keeps that app. A destination
 made while wearing a persona that has its own app, and naming no app yet, names the persona's
 app: the output of the persona's crons, webhooks and loops, the approval cards, credential asks
-and budget notices from its turns, and what a web conversation wearing it posts to Slack. A
-conversation wearing a persona posts, reacts and edits elsewhere in Slack through the app it
-speaks through, so a conversation with the shared bot stays with the shared bot.
+and budget notices from its turns, and what `reach` and the Slack tool post while wearing it,
+from any conversation. Reactions from `reach` go through the shared bot, as before.
 
 If the app a destination names is not in that conversation, Slack refuses the message and the
 delivery fails with Slack's reason, `not_in_channel` or, for a conversation the app cannot see,

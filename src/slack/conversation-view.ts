@@ -149,7 +149,7 @@ export function createConversationSerializer(deps: {
       return {
         ts: m.ts,
         name: self
-          ? (slackCustomBotName(m, botIdentityArgs().username) ?? "")
+          ? (slackCustomBotName(m, botIdentityArgs(undefined, undefined).username) ?? "")
           : messageAuthorName(m, people, botNameById),
         ...(m.user || m.bot_id ? { authorId: String(m.user || m.bot_id) } : {}),
         ...(principalId ? { principalId } : {}),

@@ -370,7 +370,7 @@ test("the card a persona's own Slack app posts keeps that app's name, whatever s
   const f = fixture();
   f.wear({ id: "p1", name: "Cron Doctor" });
   const run = f.add("r1");
-  Object.assign(f.client, { app: "persona:p1" });
+  Object.assign(f.client, { personaId: "p1" });
   await f.start(run.id);
   assert.deepEqual([f.cards[0]?.method, f.cards[0]?.args.username], ["chat.postMessage", undefined]);
 });

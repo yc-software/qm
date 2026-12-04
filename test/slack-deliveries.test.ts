@@ -125,7 +125,10 @@ async function deliver(
     forAccount: (app: string) =>
       app === "default"
         ? {}
-        : { threads: { mark: (channel: string, ts: string) => void marks.push({ channel, ts, app }) } as never },
+        : {
+            threads: { mark: (channel: string, ts: string) => void marks.push({ channel, ts, app }) } as never,
+            ...(app.startsWith("persona:") ? { personaId: app.slice("persona:".length) } : {}),
+          },
     core: core as never,
     webUiPublicUrl,
     flow: {
@@ -311,7 +314,7 @@ test("a persona post drops its origin when the thread's previous own message wor
   assert.deepEqual(reads[0], { container: "C1", sub: "100.200", self: true });
 });
 
-test("a message goes out through the app its destination names, wearing the persona's name only on the shared bot", async () => {
+test("a message goes out through the app its destination names, wearing the persona's name only on the shared bot, and an edit keeps the name it was posted under", async () => {
   const ada = { id: "a", name: "Ada" };
   const sent = async (destination: Record<string, unknown>, row: Parameters<typeof deliver>[4] = {}) => {
     const out = await deliver({ persona: ada, ...destination }, undefined, undefined, "Hi", {
@@ -329,7 +332,7 @@ test("a message goes out through the app its destination names, wearing the pers
     [{ target: "C1" }, {}, ["default", "Ada", undefined]],
     [{ target: "C1", account: { id: "default" } }, {}, ["default", "Ada", undefined]],
     [{ type: "principal", target: "U1" }, {}, ["default", "Ada", undefined]],
-    [{ target: "C1", edit: { messageTs: "9.9" } }, {}, ["default", "Ada", undefined]],
+    [{ target: "C1", edit: { messageTs: "9.9" } }, {}, ["default", undefined, undefined]],
     [{ target: "C1", account: app }, { refuse: "not_in_channel" }, ["persona:a", undefined, "not_in_channel"]],
     [
       { target: "C1", edit: { messageTs: "9.9" }, account: app },

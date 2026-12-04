@@ -44,7 +44,7 @@ export function slackMessageToIngestEvent(
   const content = slackMessageContent(m);
   const ours = [ids, ...(opts.siblings ?? [])];
   const self = writtenByAny([ids], m);
-  const authorName = self ? slackCustomBotName(m, botIdentityArgs().username) : slackBotName(m);
+  const authorName = self ? slackCustomBotName(m, botIdentityArgs(undefined, undefined).username) : slackBotName(m);
   return {
     container: m.channel!,
     ts: m.ts!,
