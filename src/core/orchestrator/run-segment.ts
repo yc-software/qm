@@ -23,6 +23,8 @@ export function segmentEnvironment(segment: {
   };
   recallOutcomes: MemoryProviderOutcome[];
   rosterMembers: Parameters<typeof membershipEvent>[0];
+  screenedPeople: Parameters<typeof membershipEvent>[3];
+  rosterHistory: Item[];
   rawEntries: Item[];
   session: Session;
   deps: OrchestratorDeps;
@@ -47,6 +49,8 @@ export function segmentEnvironment(segment: {
     context,
     recallOutcomes,
     rosterMembers,
+    screenedPeople,
+    rosterHistory,
     rawEntries,
     session,
     deps,
@@ -77,7 +81,7 @@ export function segmentEnvironment(segment: {
   );
   const turnLocalMemory = shared ? environmentNote((recall.text ? "" : memoryHeading) + shared) : "";
   for (const row of recall.added) context.remember(row.scope, row.sources);
-  const snapshot = membershipEvent(rosterMembers, continuation?.history ?? rawEntries, session.id);
+  const snapshot = membershipEvent(rosterMembers, continuation?.history ?? rosterHistory, session.id, screenedPeople);
   const guidance = soulScopeId
     ? guidanceUpdateEvent(
         {

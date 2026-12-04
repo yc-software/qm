@@ -5,6 +5,7 @@ import { samePersonInDirectory } from "../directory/person.ts";
 import { cronRef, encodeRef } from "../acl/resource-ref.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { reportFailureAs } from "../util/errors.ts";
+import { canAdministerLoop } from "./loop-administration.ts";
 import {
   createCanManageScope,
   createCanReadScope,
@@ -16,11 +17,12 @@ import {
 import type { Cron } from "../triggers/types.ts";
 
 export async function managesPersonaCron(
-  app: Pick<App, "managesScope">,
-  cron: Pick<Cron, "ownerScopeId">,
+  app: Pick<App, "managesScope" | "membershipControlsScope" | "samePerson">,
+  cron: Pick<Cron, "owner" | "ownerScopeId" | "loopId" | "botActor">,
   actorId: string,
 ): Promise<boolean> {
-  return parseScopeId(cron.ownerScopeId).kind === "persona" && app.managesScope(actorId, cron.ownerScopeId);
+  if (parseScopeId(cron.ownerScopeId).kind !== "persona") return false;
+  return cron.loopId ? canAdministerLoop(app, cron, { actorId }) : app.managesScope(actorId, cron.ownerScopeId);
 }
 
 export async function ownsCron(

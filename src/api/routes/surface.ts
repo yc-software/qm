@@ -476,10 +476,10 @@ async function deleteAgentConversation(ctx: ApiCtx): Promise<void> {
   if (!capability) {
     return sendJson(res, 401, { error: "capability_required", message: "this endpoint is for the agent self-API" });
   }
-  if (!requirePersonAuthority(ctx)) return;
   if (!selfReadAudience(capability, capability.actorId).inOwnPrivate) {
     return sendJson(res, 404, { error: "not_found", message: "not a conversation in your own personal context" });
   }
+  if (!requirePersonAuthority(ctx)) return;
   const { signOff, held } = routeSignOff(ctx);
   const outcome = await app.deleteSession(tenantOf(ctx), ctx.params.id!, capability.actorId, signOff);
   if (held()) return;
@@ -583,9 +583,9 @@ async function searchSessions(ctx: ApiCtx): Promise<void> {
   const principalId = url.searchParams.get("principalId");
   if (!principalId) return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
   const query = url.searchParams.get("q") ?? "";
-  const rawLimit = Number(url.searchParams.get("limit") ?? "");
-  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : undefined;
-  return sendJson(res, 200, { hits: await app.searchSessions({ actorId: principalId }, query, limit) });
+  const limit = Math.max(0, Number(url.searchParams.get("limit"))) || undefined;
+  const titlesOnly = url.searchParams.get("titles") === "1";
+  return sendJson(res, 200, { hits: await app.searchSessions({ actorId: principalId }, query, { limit, titlesOnly }) });
 }
 
 async function listContexts(ctx: ApiCtx): Promise<void> {

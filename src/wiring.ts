@@ -364,7 +364,7 @@ import { createTurnStream } from "./runs/turn-stream.ts";
 import type { SessionStateBus } from "./runs/session-state-bus.ts";
 import { createPostgresSessionStateBus } from "./runs/postgres-session-state-bus.ts";
 import { watchReplyNotices } from "./notifications/reply-notifications.ts";
-import { createApnsPush, type ApnsDeviceRecord, type ApnsPush } from "./notifications/apns.ts";
+import { createApnsPush, type ApnsDeviceRecord, type ApnsPush, type WebActivityRecord } from "./notifications/apns.ts";
 import type { RunActivityStore } from "./runs/run-activity-store.ts";
 import { createPostgresRunActivityStore } from "./runs/postgres-run-activity-store.ts";
 import { createApp, type App } from "./api/app.ts";
@@ -1877,7 +1877,12 @@ export function buildApp(
       currentSharedScopesOf({ managedGroups: projects, directory, identity }, principalId, scopes),
     config: configStore,
     ...(keychain ? { keychain } : {}),
-    ...(agent.oneShot ? { suggestModel: (system, prompt) => agent.oneShot!(system, prompt, "persona_suggest") } : {}),
+    ...(agent.oneShot
+      ? {
+          suggestModel: (system, prompt) => agent.oneShot!(system, prompt, "persona_suggest"),
+          routeModel: (system, prompt) => agent.oneShot!(system, prompt, "persona_route"),
+        }
+      : {}),
   });
   const personaHandover = createPersonaHandover({
     store: personaStore,
@@ -2429,6 +2434,9 @@ export function buildApp(
           ambientJudge: (s: string, pr: string, signal?: AbortSignal) => agent.judge!(s, pr, signal, "ambient_judge"),
         }
       : {}),
+    ...(agent.summarizeCronEdit
+      ? { summarizeCronEdit: (change: string, signal?: AbortSignal) => agent.summarizeCronEdit!(change, signal) }
+      : {}),
     ambientJudgments,
     ackEmojiPicks,
     judgeModelId,
@@ -2519,7 +2527,11 @@ export function buildApp(
     })().catch(swallowAs("session-state: terminal emit", undefined));
   });
   const apns = config.apns
-    ? createApnsPush({ devices: artifactMap<ApnsDeviceRecord>("apns_devices", ["principalId"]), key: config.apns })
+    ? createApnsPush({
+        devices: artifactMap<ApnsDeviceRecord>("apns_devices", ["principalId"]),
+        activity: artifactMap<WebActivityRecord>("web_activity"),
+        key: config.apns,
+      })
     : undefined;
   watchReplyNotices({
     bus: sessionStateBus,

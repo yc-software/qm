@@ -89,9 +89,9 @@ export function processKeepaliveScript(processId: string): string {
   const api = "curl -sf --unix-socket /.sprite/api.sock -H 'Content-Type: application/json'";
   const loop = [
     `P="${processSessionDir(processId)}"`,
-    `while [ ! -f "$P/code" ] && kill -0 "$(cat "$P/pid" 2>/dev/null)" 2>/dev/null; do`,
+    `while [ ! -s "$P/code" ] && kill -0 "$(cat "$P/pid" 2>/dev/null)" 2>/dev/null; do`,
     `  ${api} -X PUT -d '{"expire":"${KEEPALIVE_EXPIRE}"}' http://sprite/v1/tasks/${task} >/dev/null 2>&1 || true`,
-    `  i=0; while [ $i -lt ${KEEPALIVE_RENEW_SEC} ] && [ ! -f "$P/code" ]; do sleep 1; i=$((i+1)); done`,
+    `  i=0; while [ $i -lt ${KEEPALIVE_RENEW_SEC} ] && [ ! -s "$P/code" ]; do sleep 1; i=$((i+1)); done`,
     `done`,
     `${api} -X DELETE http://sprite/v1/tasks/${task} >/dev/null 2>&1 || true`,
   ].join("\n");

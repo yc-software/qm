@@ -77,6 +77,9 @@ function fakeApp(state: FakeState): App {
     async getArtifactHome(type: ArtifactType, idOrName: string) {
       return state.artifacts[`${type}:${idOrName}`] ?? null;
     },
+    async roomAudience(claims: CapabilityClaims) {
+      return { internalRoom: claims.internalAudience === true, members: claims.members ?? [] };
+    },
     async belongsToScope(principalId: string, scope: ScopeId) {
       if (parseScopeId(scope).kind === "org") return true;
       if (scope === scopeId("personal", principalId)) return true;
@@ -116,7 +119,7 @@ function fakeApp(state: FakeState): App {
     async revokeGrant(t: Tenant, ownerScopeId: ScopeId, ref: string, granteeScopeId: ScopeId, revokedBy: string) {
       await state.acl.revoke(t, ownerScopeId, ref, granteeScopeId, revokedBy, authorOfGrant(state, ownerScopeId, ref));
     },
-    async moveArtifactHome(type: ArtifactType, id: string, toScope: ScopeId, movedBy: string) {
+    async moveArtifactHome(_tenant: Tenant, type: ArtifactType, id: string, toScope: ScopeId, movedBy: string) {
       if (type !== "skill" && type !== "deploy")
         throw new Error(`moving a ${type}'s home isn't supported — share it instead (add a grant)`);
       state.moves.push({ type, id, toScope, movedBy });
@@ -141,7 +144,8 @@ const cap = (actorId: string, scope?: ScopeId, personAuthority = true): Capabili
     scopeId: scope ?? scopeId("personal", actorId),
     audienceScopeId: scope ?? scopeId("personal", actorId),
     exp: 9_999_999_999,
-    ...(personAuthority ? { internalAudience: true, personAuthority: true } : {}),
+    internalAudience: true,
+    personAuthority,
   }) as CapabilityClaims;
 
 function baseState(over: Partial<FakeState> = {}): FakeState {

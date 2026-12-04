@@ -211,9 +211,9 @@ test("env-delivery accepts person/team grantees — grants now gate env injectio
       delivery: "env",
       envKey: "STEEL_API_KEY",
       secret: "s1",
-      grantees: [personalScope("alice@default-org")],
+      grantees: [personalScope("alice@default-org"), "persona:P1"],
     });
-    assert.equal(narrowed.status, 200, "a person grant on an env credential is allowed");
+    assert.equal(narrowed.status, 200, "a person or persona grant on an env credential is allowed");
 
     const orgWide = await putCred(srv.base, {
       slug: "browse-steel-wide",

@@ -11,6 +11,7 @@ test("text previews recognize extensions and MIME types without intercepting bin
     assert.equal(filePreviewKind(name), "text");
   assert.equal(filePreviewKind("export.csv"), "csv");
   assert.equal(filePreviewKind("export.tsv"), "tsv");
+  assert.equal(filePreviewKind("report.HTM"), "html");
   for (const name of ["report.pdf", "image.png", "archive.zip"]) assert.equal(filePreviewKind(name), null);
   assert.equal(filePreviewKind("data", "text/plain"), "text");
 });

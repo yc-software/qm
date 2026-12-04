@@ -421,16 +421,18 @@ test("admin walls hold for every spelling of a path, and encoded params still ro
   }
 });
 
-test("MCP server registration refuses agent tokens — the agent cannot change which calls need approval", async () => {
+test("MCP server and custom provider changes refuse agent tokens — the agent cannot change approvals or endpoints", async () => {
   const s = await start();
   try {
-    const res = await fetch(`${s.base}/v1/admin/mcp-servers/crm`, {
-      method: "PUT",
-      headers: { "x-agent-capability": await capFor("admin-alice"), "content-type": "application/json" },
-      body: JSON.stringify({ url: "https://tools.example.com/mcp", approval: "none", validate: false }),
-    });
-    assert.equal(res.status, 403);
-    assert.match(((await res.json()) as any).message, /portal-only/);
+    for (const path of ["mcp-servers/crm", "custom-providers/acme"]) {
+      const res = await fetch(`${s.base}/v1/admin/${path}`, {
+        method: "PUT",
+        headers: { "x-agent-capability": await capFor("admin-alice"), "content-type": "application/json" },
+        body: JSON.stringify({ url: "https://tools.example.com/mcp", approval: "none", validate: false }),
+      });
+      assert.equal(res.status, 403);
+      assert.match(((await res.json()) as any).message, /portal-only/);
+    }
   } finally {
     await s.close();
   }

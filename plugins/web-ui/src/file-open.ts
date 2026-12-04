@@ -1,13 +1,14 @@
 import { reportHandledError } from "./browser-errors.ts";
 import { mediaKind } from "./media-layout.ts";
 
-export function filePreviewKind(name: string, mimetype = ""): "markdown" | "csv" | "tsv" | "text" | null {
+export function filePreviewKind(name: string, mimetype = ""): "markdown" | "csv" | "tsv" | "html" | "text" | null {
   const mime = mimetype.split(";", 1)[0].trim().toLowerCase();
   if (/\.(md|markdown)$/i.test(name) || mime === "text/markdown") return "markdown";
   if (/\.tsv$/i.test(name) || mime === "text/tab-separated-values") return "tsv";
   if (/\.csv$/i.test(name) || mime === "text/csv") return "csv";
+  if (/\.html?$/i.test(name) || mime === "text/html") return "html";
   if (
-    /\.(txt|text|log|json|jsonl|yaml|yml|toml|ini|cfg|conf|xml|html?|css|scss|less|js|jsx|mjs|cjs|ts|tsx|py|rb|go|rs|java|c|h|cpp|hpp|cs|swift|kt|sh|bash|zsh|sql|graphql|gql|vue|svelte|r|lua|php|pl|ex|exs|erl|clj|diff|patch)$/i.test(
+    /\.(txt|text|log|json|jsonl|yaml|yml|toml|ini|cfg|conf|xml|css|scss|less|js|jsx|mjs|cjs|ts|tsx|py|rb|go|rs|java|c|h|cpp|hpp|cs|swift|kt|sh|bash|zsh|sql|graphql|gql|vue|svelte|r|lua|php|pl|ex|exs|erl|clj|diff|patch)$/i.test(
       name,
     ) ||
     /^(Dockerfile|Makefile|\.gitignore|\.env)$/i.test(name) ||

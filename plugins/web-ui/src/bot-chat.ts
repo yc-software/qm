@@ -1,3 +1,4 @@
+import type { Attachment } from "@earendil-works/pi-web-ui";
 import { rememberThreadPick } from "./composer";
 import { ensureContexts, personalScopeId } from "./contexts";
 import { allConversations } from "./conversations";
@@ -13,12 +14,17 @@ async function startPersonaChat(personaId: string): Promise<CoreSession> {
     method: "POST",
     body: JSON.stringify({ scopeId }),
   });
+  await wearPersona(session, personaId);
+  return { ...session, personaId };
+}
+
+export async function wearPersona(session: Pick<CoreSession, "id" | "threadRef">, personaId: string | null) {
   const { persona } = await api<{ persona: { sessionModelId?: string } | null }>(
     `/api/sessions/${encodeURIComponent(session.id)}/persona`,
     { method: "PUT", body: JSON.stringify({ personaId }) },
   );
   if (persona?.sessionModelId) rememberThreadPick(session.threadRef, persona.sessionModelId);
-  return { ...session, personaId };
+  return persona;
 }
 
 export async function openPersonaChat(personaId: string, draft = ""): Promise<CoreSession> {
@@ -31,11 +37,12 @@ export async function openPersonaChat(personaId: string, draft = ""): Promise<Co
 
 export const composeKey = (personaId: string): string => `bot-compose:${appState.me?.user ?? "anon"}:${personaId}`;
 
-export async function sendToNewChat(personaId: string, text: string): Promise<void> {
+export async function sendToNewChat(personaId: string, text: string, attachments: Attachment[] = []): Promise<void> {
   const session = await openPersonaChat(personaId, text);
   const conversation = allConversations().find((conv) => conv.state.threadRef === session.threadRef);
   const agent = conversation?.state.agent;
   if (!conversation || !agent) return;
+  if (attachments.length) conversation.composer.restageAttachments(attachments, "");
   await conversation.composer.refreshRuntimeSelection(conversation.state.scopeId, agent);
   if (conversation.state.threadRef === session.threadRef) void conversation.composer.submit();
 }

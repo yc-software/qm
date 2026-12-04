@@ -168,6 +168,9 @@ export function createCustomProviderStore(input: {
         const existing = await input.backing.get(spec.id);
         const trimmedKey = apiKey?.trim();
         const live = existing?.disabled ? undefined : existing;
+        if (!trimmedKey && live?.apiKeyEnc && (live.baseUrl !== spec.baseUrl || live.protocol !== spec.protocol)) {
+          throw new Error("re-enter the API key when changing a custom provider's base URL or protocol");
+        }
         const apiKeyEnc = trimmedKey
           ? await secrets.put(`custom-model-providers/${spec.id}`, trimmedKey)
           : live?.apiKeyEnc;

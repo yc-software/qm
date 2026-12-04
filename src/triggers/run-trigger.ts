@@ -203,6 +203,11 @@ function homeRoster(
   return ids?.length ? ids : undefined;
 }
 
+export function ownerPersona(ownerScopeId: ScopeId): Pick<TriggerSpec, "personaId"> {
+  const { kind, ref } = parseScopeId(ownerScopeId);
+  return kind === "persona" ? { personaId: ref } : {};
+}
+
 export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<TriggerOutcome> {
   await deps.identity.refresh();
   const runsAsScope = actsAsScope(spec.owner, spec.ownerScopeId);
