@@ -108,22 +108,27 @@ function stashFencedBlocks(text: string, keep: (s: string) => string): string {
   return out + text.slice(i);
 }
 
-const TYPED_AT = /(?<![\p{L}\p{N}<@/])@/gu;
-const NAME_CONTINUES = /^(?:[\p{L}\p{N}_/@-]|\.[\p{L}\p{N}])/u;
+const BEFORE_TYPED_AT = " \t\r\n([{\"'*_~>";
+const AFTER_TYPED_NAME = " \t\r\n,;:!?)]}\"'*_~";
 
-export function typedMentions<P extends { name: string }>(text: string, people: readonly P[]): P[] {
-  if (!people.length || !text.includes("@")) return [];
-  const prose = stashFencedBlocks(text.replace(/\r\n/g, "\n"), () => "")
-    .replace(/`[^`\n]+`/g, "")
+export function typedMentions(
+  text: string,
+  people: ReadonlyArray<{ name: string; id: string }>,
+): Array<{ name: string; id: string }> {
+  const prose = text
+    .split("`")
+    .filter((_, i) => i % 2 === 0)
+    .join(" ")
     .toLowerCase();
   const names = people.map((p) => p.name.toLowerCase());
-  const longest = Math.max(...names.map((n) => n.length));
-  const found = new Set<P>();
-  for (const at of prose.matchAll(TYPED_AT)) {
-    const rest = prose.slice(at.index + 1, at.index + longest + 3);
-    const named = names.flatMap((n, i) =>
-      rest.startsWith(n) && !NAME_CONTINUES.test(rest.slice(n.length)) ? [i] : [],
-    );
+  const ends = (i: number): boolean =>
+    i >= prose.length ||
+    AFTER_TYPED_NAME.includes(prose[i]!) ||
+    (prose[i] === "." && (i + 1 >= prose.length || " \t\r\n".includes(prose[i + 1]!)));
+  const found = new Set<{ name: string; id: string }>();
+  for (let at = prose.indexOf("@"); at >= 0; at = prose.indexOf("@", at + 1)) {
+    if (at > 0 && !BEFORE_TYPED_AT.includes(prose[at - 1]!)) continue;
+    const named = names.flatMap((n, i) => (prose.startsWith(n, at + 1) && ends(at + 1 + n.length) ? [i] : []));
     const length = Math.max(...named.map((i) => names[i]!.length));
     for (const i of named) if (names[i]!.length === length) found.add(people[i]!);
   }

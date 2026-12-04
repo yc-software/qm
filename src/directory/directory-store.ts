@@ -15,10 +15,6 @@ export interface DirectoryMember {
   isBot?: boolean;
 }
 
-export function slackMentionId(m: Pick<DirectoryMember, "principalId" | "slackId">): string | undefined {
-  return m.slackId ?? (/^[A-Z0-9]+$/i.test(m.principalId) ? m.principalId : undefined);
-}
-
 export interface DirectoryChannel {
   channelId: string;
   name: string;

@@ -60,7 +60,6 @@ import { editableIn, SLACK, turnCapabilities } from "./registry.ts";
 import { sleep } from "../util/async.ts";
 import { foldPrincipalId } from "../directory/person.ts";
 import { mentionedUserIds, typedMentions } from "../slack/mrkdwn.ts";
-import { slackMentionId } from "../directory/directory-store.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import type { Item } from "../sessions/items.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "../core/orchestrator/types.ts";
@@ -261,9 +260,9 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
         for (const m of (await deps.directory.getMany([...ids])).values()) {
           const key = foldPrincipalId(m.principalId);
           if (key) ids.add(key);
-          if (m.slackId) ids.add(m.slackId);
-          const id = slackMentionId(m);
-          if (id && m.displayName) people.push({ name: m.displayName, id });
+          if (!m.slackId) continue;
+          ids.add(m.slackId);
+          if (m.displayName) people.push({ name: m.displayName, id: m.slackId });
         }
         return { ids, people, known: true };
       } catch {
