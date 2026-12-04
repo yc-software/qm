@@ -369,11 +369,12 @@ function splitFollowUps(reply: string, meetingId: string) {
   if (start < 0) return { writeup: reply, followUps: [] };
   const end = reply.indexOf("```", start + FOLLOW_UPS_FENCE.length);
   try {
-    if (end < 0) throw new Error("The write-up's followups block is never closed.");
+    if (end < 0) throw new Error("The block is never closed.");
     const followUps = parseSuggestedActivities(reply.slice(start + FOLLOW_UPS_FENCE.length, end));
     return { writeup: `${reply.slice(0, start)}${reply.slice(end + 3)}`.trim(), followUps };
-  } catch (error) {
-    reportBackendError(error, "meeting_follow_ups_unreadable", { meetingId });
+  } catch (cause) {
+    const unreadable = new Error("A meeting write-up's followups block could not be read.", { cause });
+    reportBackendError(unreadable, "meeting_follow_ups_unreadable", { meetingId, block: reply.slice(start) });
     return { writeup: reply, followUps: [] };
   }
 }
