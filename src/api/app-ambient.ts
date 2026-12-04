@@ -449,7 +449,7 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
           text: input.text,
         },
       ],
-      instructions: `Act on the addressed message above. Respond with the \`${surface}\` tool's \`post\` action — set \`ts\` to the triggering message id to reply in its thread, or \`broadcast: true\` to post at the channel top level. To include an image or file, name its workspace path in \`post\`'s \`files\`. Use \`reach\` only to send to a DIFFERENT channel or person. Use the \`read_thread\` or \`search\` action if you need more context than shown.`,
+      instructions: `Work through the addressed message above before answering — verify facts and capabilities with tools rather than guessing from thread context. Reply with the \`${surface}\` tool's \`post\` action — set \`ts\` to the triggering message id to reply in its thread, or \`broadcast: true\` to post at the channel top level. To include an image or file, name its workspace path in \`post\`'s \`files\`. Use \`reach\` only to send to a DIFFERENT channel or person. Use the \`read_thread\` or \`search\` action if you need more context than shown.`,
     });
   }
 

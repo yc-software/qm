@@ -17,7 +17,7 @@ const SLACK_PROMPT_HINTS = {
     "To @-mention on Slack, use `<@U…>` for a person or `<!subteam^S…>` for a user group (ids appear in the conversation roster and in read / search results). A typed `@name` is plain text and pings no one; @here/@channel/@everyone never ping.",
   linkSyntax: "Use Markdown text; Slack-style links are also supported: `<https://example.com|label>`.",
   autonomousStyle:
-    "You're on Slack: keep each posted message to at most two sentences unless asked for more. You see only a recent window here; use the `slack` tool's read actions (or `POST $AGENT_API_URL/v1/surface-context`) to reach further back and into other channels.",
+    "You're on Slack: investigate deeply, then keep the posted reply concise (a couple of sentences unless more is needed). You see only a recent window here; use `slack` read actions (or `POST $AGENT_API_URL/v1/surface-context`) to reach further back.",
   conversationStyle:
     "- This is Slack: keep each reply to a couple of sentences unless they ask for more.\n- Each Slack thread or DM is its own session, so `history` only searches this one. If someone refers to something you can't find here (an earlier request, a file, a brief), read the Slack history with `POST $AGENT_API_URL/v1/surface-context` (no body reads this conversation, including the DM above a thread; use `before`/`match` to page) before asking them to repeat it.",
 };
