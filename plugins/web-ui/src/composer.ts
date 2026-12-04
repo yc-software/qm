@@ -933,14 +933,18 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   function sendWhileWorkingLabel(agent: Agent, steer: boolean): string {
     const action = steer ? "Steer the running task" : "Queue for after this turn";
     if (!canSteer(agent) || flipHeld) return action;
-    return `${action} (${modKey}↵ to ${steer ? "queue" : "steer"})`;
+    return `${action} ${flipHint(steer)}`;
+  }
+
+  function flipHint(steer: boolean): string {
+    return `(${modKey}↵ to ${steer ? "queue" : "steer"})`;
   }
 
   function workingPlaceholder(agent: Agent): string {
     if (!canSteer(agent)) return "Queue a message for after this turn…";
     const steer = willSteer(agent, flipHeld);
     const action = steer ? "Steer the running task…" : "Queue a message for after this turn…";
-    return flipHeld ? action : `${action} ${modKey}↵ to ${steer ? "queue" : "steer"}`;
+    return flipHeld ? action : `${action} ${flipHint(steer)}`;
   }
 
   let flipHeld = false;

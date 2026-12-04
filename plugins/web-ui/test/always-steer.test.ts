@@ -218,9 +218,9 @@ test("a mid-run send with the steer preference asks core to steer and queues onl
         render(composer!.composerForm(agent), formHost);
         return formHost.querySelector("textarea")!.placeholder;
       };
-      assert.equal(placeholder(), `Steer the running task… ${modKey}↵ to queue`);
+      assert.equal(placeholder(), `Steer the running task… (${modKey}↵ to queue)`);
       setAlwaysSteer(false);
-      assert.equal(placeholder(), `Queue a message for after this turn… ${modKey}↵ to steer`);
+      assert.equal(placeholder(), `Queue a message for after this turn… (${modKey}↵ to steer)`);
       formHost.remove();
       setAlwaysSteer(true);
     });
