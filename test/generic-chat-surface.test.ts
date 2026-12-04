@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { mkdtempSync } from "node:fs";
-import { createHmac } from "node:crypto";
+import { randomUUID, createHmac } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
@@ -37,6 +37,9 @@ import type { Run } from "../src/runs/run-store.ts";
 import { withTenant } from "../src/tenants/context.ts";
 import { ownerUrl, TEST_TENANT } from "./support/test-tenant.ts";
 import { mockHeldTurns } from "./support/mock-agent.ts";
+
+import { createServer as createApiServer } from "../src/api/server.ts";
+import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
 
 const SECRET = "generic-chat-test-secret-0123456789abcdef";
 const ISSUER = "https://idp.example";
@@ -86,7 +89,11 @@ async function fakeGenericChat(status = 200) {
       if (change && target && req.url === "/agent_app/messages/update")
         Object.assign(target, { body: body.body }, body.actions ? { actions: body.actions } : {});
       else if (change && target) messages.delete(id);
-      else if (status === 200 && req.url === "/agent_app/messages" && !(body.recipient_user_id && body.thread_id))
+      else if (
+        status === 200 &&
+        ["/agent_app/messages", "/agent_app/conversations/messages"].includes(req.url ?? "") &&
+        !(body.recipient_user_id && body.thread_id)
+      )
         messages.set(keyed.set(key, id).get(key)!, {
           chat_id: body.chat_id,
           thread_id: body.thread_id,
@@ -98,7 +105,16 @@ async function fakeGenericChat(status = 200) {
       let code = change && !target ? 404 : status;
       if (privateReply) code = 422;
       res.writeHead(code, { "content-type": "application/json" });
-      res.end(JSON.stringify(code === 200 ? { message_id: id } : { error: change ? "message not found" : "nope" }));
+      res.end(
+        JSON.stringify(
+          code === 200
+            ? {
+                message_id: id,
+                ...(req.url === "/agent_app/conversations/messages" ? { created_at: "2026-11-02T20:00:00Z" } : {}),
+              }
+            : { error: change ? "message not found" : "nope" },
+        ),
+      );
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -1372,6 +1388,72 @@ test("a person's reaction to the agent's message starts one turn, while the agen
     ]);
   } finally {
     mockHeldTurns.release("live");
+    await genericChat.close();
+  }
+});
+
+test("a browser reply is saved at the host and its event continues the original direct session once", async () => {
+  const { built, genericChat, deliver } = await genericChatApp();
+  const server = createApiServer(built.app, { ...built, ...browserSessionDeps });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/generic-chat/reply`;
+  const direct = (body: string, messageId: string) => {
+    const payload = event({ body, messageId, eventId: `reply-${messageId}`, protocol: 2 });
+    payload.chat.kind = "dm";
+    payload.chat.members = payload.chat.members.filter((member) => member.id !== "6");
+    return payload;
+  };
+  try {
+    await deliver(direct("!preamble First reply", "1001"));
+    await settle(async () => genericChat.shown().some((message) => message.body === "All clear"));
+    const threadRef = "partner-chat:7001:dm:88";
+    const session = await built.sessions.getByThread(threadRef);
+    assert.ok(session);
+    const body = {
+      sessionId: session.id,
+      text: "!preamble Continued reply",
+      clientMessageId: randomUUID(),
+      actor_emails: ["someone@example.com"],
+    };
+    const send = (user = "ada@example.com") =>
+      fetch(url, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: browserSessionDeps.portalUrl,
+          cookie: browserSessionCookie(user),
+        },
+        body: JSON.stringify(body),
+      });
+    assert.equal((await send("grace@example.com")).status, 404);
+    const response = await send();
+    assert.equal(response.status, 200, await response.clone().text());
+    const accepted = (await response.json()) as { sent: boolean; ts: string };
+    assert.equal(accepted.sent, true);
+    assert.deepEqual(await (await send()).json(), accepted);
+    const sent = genericChat.received.filter((request) => request.path === "/agent_app/conversations/messages");
+    assert.equal(sent.length, 2);
+    assert.ok(sent.every((request) => request.signed));
+    assert.ok(sent[0]);
+    assert.deepEqual(sent[0].body, {
+      chat_id: "88",
+      actor_emails: ["ada@example.com"],
+      body: body.text,
+      client_message_id: body.clientMessageId,
+    });
+    const saved = genericChat.shown().filter((message) => message.body === body.text);
+    assert.equal(saved.length, 1);
+    assert.ok(saved[0]);
+    const emitted = direct(body.text, saved[0].id);
+    assert.equal((await deliver(emitted)).status, 200);
+    assert.equal((await deliver(emitted)).status, 200);
+    await settle(async () => genericChat.shown().filter((message) => message.body === "All clear").length === 2);
+    assert.equal((await built.sessions.getByThread(threadRef))?.id, session.id);
+    const turns = await built.runs.list({ threadRef });
+    assert.equal(turns.filter((run) => run.request.text === body.text).length, 1);
+    assert.ok(genericChat.shown().every((message) => message.chat_id === "88" && !message.thread_id));
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
     await genericChat.close();
   }
 });

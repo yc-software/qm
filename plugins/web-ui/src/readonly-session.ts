@@ -1,7 +1,8 @@
 import { Agent, type AgentMessage } from "@earendil-works/pi-agent-core";
 import "./slack-reply";
 import type { SlackReply } from "./slack-reply";
-import { SlackOutbox } from "./slack-outbox";
+import { GenericChatReply } from "./generic-chat-reply";
+import { ReplyOutbox } from "./reply-outbox";
 import {
   fetchSessionApprovals,
   runApprovalTurn,
@@ -12,11 +13,11 @@ import {
 } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
 import { transcriptModel } from "./model-options";
-import { repliesAsViewer } from "./session-list";
+import { chatSurfaceOf, repliesAsViewer } from "./session-list";
 import { appState } from "./shell";
 
 export type ReadOnlySessionDeps = {
-  slackOutbox: SlackOutbox;
+  slackOutbox: ReplyOutbox;
   resolvingApprovals: Set<string>;
   onRedraw: () => void;
   onDelivery: (threadRef: string) => void;
@@ -27,7 +28,7 @@ export type ReadOnlySessionDeps = {
 export type ReadOnlySessionController = {
   active: () => boolean;
   session: () => CoreSession | null;
-  slackReply: () => SlackReply | null;
+  slackReply: () => SlackReply | GenericChatReply | null;
   approvals: () => PendingApproval[];
   pendingSlackMessages: () => AgentMessage[];
   confirmSlackMessages: (messages: AgentMessage[]) => void;
@@ -40,7 +41,7 @@ export type ReadOnlySessionController = {
 
 export function createReadOnlySession(deps: ReadOnlySessionDeps): ReadOnlySessionController {
   let currentSession: CoreSession | null = null;
-  let replyEl: SlackReply | null = null;
+  let replyEl: SlackReply | GenericChatReply | null = null;
   let pendingApprovals: PendingApproval[] = [];
   let followSend = false;
   let generation = 0;
@@ -56,8 +57,11 @@ export function createReadOnlySession(deps: ReadOnlySessionDeps): ReadOnlySessio
     generation++;
     currentSession = s;
     pendingApprovals = [];
-    const priorReply = sameSession ? container.querySelector<SlackReply>("qm-slack-reply") : null;
-    replyEl = repliesAsViewer(s) ? (priorReply ?? (document.createElement("qm-slack-reply") as SlackReply)) : null;
+    const tag = s.surface === "partner-chat" ? "qm-generic-chat-reply" : "qm-slack-reply";
+    const priorReply = sameSession ? container.querySelector<SlackReply | GenericChatReply>(tag) : null;
+    replyEl = repliesAsViewer(s)
+      ? (priorReply ?? (document.createElement(tag) as SlackReply | GenericChatReply))
+      : null;
     if (replyEl) {
       replyEl.sessionId = s.id;
       replyEl.user = appState.me?.user ?? "";
@@ -66,7 +70,8 @@ export function createReadOnlySession(deps: ReadOnlySessionDeps): ReadOnlySessio
         const { speaker, speakerId } = m as { speaker?: string; speakerId?: string };
         if (speaker && speakerId && speakerId !== replyEl.user) seen.set(speakerId, speaker);
       }
-      replyEl.participants = [...seen].map(([id, name]) => ({ id, name }));
+      if (replyEl instanceof GenericChatReply) replyEl.label = chatSurfaceOf(s)?.label ?? "chat";
+      else replyEl.participants = [...seen].map(([id, name]) => ({ id, name }));
       if (!priorReply) {
         deps.slackOutbox.listen(replyEl, {
           queued: () => {

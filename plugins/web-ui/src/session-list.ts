@@ -39,8 +39,16 @@ export function surfaceOf(s: Pick<CoreSession, "surface">): "web" | "chat" | "co
   return chatSurfaceOf(s) ? "chat" : "core";
 }
 
-export function repliesAsViewer(s: Pick<CoreSession, "surface">): boolean {
-  return s.surface === "slack";
+export function repliesAsViewer(
+  s: Pick<CoreSession, "surface"> & Partial<Pick<CoreSession, "type" | "threadRef" | "scopeId">>,
+): boolean {
+  return (
+    s.surface === "slack" ||
+    (s.surface === "partner-chat" &&
+      s.type === "dm" &&
+      s.scopeId === appState.me?.personalScope &&
+      s.threadRef?.split(":").length === 4)
+  );
 }
 
 const AUTOMATION_RUN_LABELS: Record<string, string> = {
