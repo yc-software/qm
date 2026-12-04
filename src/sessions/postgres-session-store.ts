@@ -461,8 +461,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       const rows = await db.forTenant(tenant).q(
         `SELECT EXISTS(SELECT 1 FROM items i JOIN sessions s ON s.id = i.session_id AND s.surface = 'web'
                         WHERE i.tenant_id = $1 AND i.author = ANY($2) AND ${authoredUserTurn("i")}
-                          AND i.hidden IS DISTINCT FROM true
-                          AND (i.body->>'speakerId' = i.author OR i.kind = 'SteeringMessage')) AS present`,
+                          AND i.hidden IS DISTINCT FROM true AND i.body->>'speakerId' = i.author) AS present`,
         [tenant.id, principalIds],
       );
       return Boolean(rows[0]?.present);
