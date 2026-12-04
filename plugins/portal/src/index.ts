@@ -1130,6 +1130,8 @@ function withoutInternalHeaders(req: IncomingMessage): IncomingMessage {
 
 async function desktopContinueLine(session: SessionClaims): Promise<string> {
   const canonical = session.name?.trim() ? null : await canonicalPrincipal(session.sub, session.t);
+  if (canonical instanceof IdentityRejected)
+    console.warn(`[portal] desktop sign-in name lookup was rejected: ${canonical.message}`);
   const known = canonical instanceof IdentityRejected ? undefined : canonical?.name;
   const label = session.name?.trim() || known;
   return label ? `Continue as ${label}.` : "Continue to the QM app.";
