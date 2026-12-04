@@ -25,7 +25,7 @@ function fixture(results: { submit: TurnResult; wait: TurnResult | null }) {
     classifyActor: async () => ({ externalId: "U1", displayName: "Alice" }),
     classifyUserCached: async () => ({ actor: { externalId: "U1", displayName: "Alice" } }),
   } as never;
-  const approvals = createApprovals({ accountId: "default", core, flow, directory, threads: createThreadTracker() });
+  const approvals = createApprovals({ core, flow, directory, threads: createThreadTracker() });
   const handlers: Array<{ pattern: RegExp; handler: ActionHandler }> = [];
   approvals.registerActions({ action: (pattern, handler) => void handlers.push({ pattern, handler }) });
   approvals.rememberSlackApprovals([{ requestId: "req-1", command: "rm -rf /tmp/x", reason: "destructive" }], {
@@ -126,7 +126,6 @@ test("a recovered approval for a web-started turn settles on its card and posts 
   } as unknown as SlackCoreClient;
   const directory = { classifyActor: async () => ({ externalId: "U1", displayName: "Alice" }) } as never;
   const approvals = createApprovals({
-    accountId: "default",
     core,
     flow: createTurnFlow(core, "slack"),
     directory,

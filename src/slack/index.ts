@@ -303,7 +303,6 @@ export async function startSlackPlugin(
     ...(cfg.recentMessages ? { recentMessages: cfg.recentMessages } : {}),
   });
   const approvals = createApprovals({
-    accountId: ACCOUNT_LABEL,
     ...(cfg.personaId ? { personaId: cfg.personaId } : {}),
     core,
     flow,

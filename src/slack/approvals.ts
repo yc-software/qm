@@ -75,7 +75,6 @@ export interface Approvals {
 }
 
 export function createApprovals(deps: {
-  accountId: string;
   personaId?: string;
   externalAccess?: boolean;
   core: SlackCoreClient;
