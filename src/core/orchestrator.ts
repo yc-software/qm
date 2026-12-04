@@ -236,6 +236,7 @@ import {
   conversationKeychain,
   conversationRoster,
   finishSystemPrompt,
+  forkTurnEvent,
   keychainOwners,
   replacesReply,
   rewriteTargets,
@@ -2116,6 +2117,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             : undefined;
         if (childWake || rewrites?.some(isShownReply))
           turnEvents.push(wakeTurnEvent(childWake, rewrites?.filter(isShownReply) ?? []));
+        const forkNote = forkTurnEvent(session, visibleHistory);
+        if (forkNote) turnEvents.push(forkNote);
         const screenDocuments = createDocumentScreen(fileScreenTurn);
         const documentRoom = {
           maxBytes: MAX_DOCUMENT_BYTES,
