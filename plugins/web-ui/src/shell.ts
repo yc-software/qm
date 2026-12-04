@@ -65,7 +65,6 @@ import { closeQuickFire, openQuickFire, quickFireOpen, quickFireShown, trackQuic
 import {
   deepLinkPath,
   fileLinkTarget,
-  legacyFileLinkPath,
   hashTarget,
   isPlainLeftClick,
   parseDeepLink,
@@ -1352,13 +1351,12 @@ export async function boot(): Promise<void> {
   if (new URLSearchParams(location.search).get("themeOnly") === "1") return;
   captureConnectionReturn(location.href);
   captureSlackReturn(location.href);
-  const legacyFileLink = legacyFileLinkPath(UI_BASE, location.pathname, location.search);
-  if (legacyFileLink) history.replaceState(null, "", `${legacyFileLink}${location.hash}`);
   const params = new URLSearchParams(location.search);
   const {
     view: wanted,
     session: wantedSession,
     item: wantedItem,
+    file: wantedFile,
   } = parseDeepLink(UI_BASE, location.pathname, location.search);
   if (wanted === "app-share") {
     await import("./app-share-embed")
@@ -1493,11 +1491,10 @@ export async function boot(): Promise<void> {
     if (wanted === "contexts" || wanted === "files" || wanted === "apps") {
       const scope =
         params.get("scope") ??
-        (wantedItem && wanted !== "files" ? resolveProjectScope(await ensureContexts(), wantedItem) : null);
+        (wantedItem && !wantedFile ? resolveProjectScope(await ensureContexts(), wantedItem) : null);
       if (scope) contextsState.selected = scope;
     }
-    const linkedFile = fileLinkTarget(location.href, location.origin, UI_BASE);
-    if (linkedFile) openFileById(linkedFile);
+    if (wantedFile) openFileById(wantedFile);
     openViewAt(wanted as View, wantedItem, "push");
     return;
   }
