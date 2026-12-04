@@ -159,7 +159,7 @@ export class CredentialState extends SettingState {
         .filter(Boolean),
       enabled: d.enabled,
       deployments: env ? true : d.deployments,
-      grantees: env ? [this.scope] : this.grantees(),
+      grantees: this.grantees(),
       ...(this.editing && this.version != null ? { expectedUpdatedAt: this.version } : {}),
     };
   }
@@ -171,9 +171,8 @@ export class CredentialState extends SettingState {
       if (!/^[A-Z][A-Z0-9_]*$/.test(body.envKey)) return "Env var must be UPPER_SNAKE_CASE.";
       if (body.envKey.startsWith("AGENT_")) return "AGENT_* env vars are reserved for the platform.";
     } else if (!body.host) return "Host is required.";
-    if (body.delivery !== "env" && !this.draft.org && !body.grantees.length)
-      return "Add at least one person or choose org-wide access.";
-    if (body.delivery !== "env" && this.resolutionError) return this.resolutionError;
+    if (!this.draft.org && !body.grantees.length) return "Add at least one person or choose org-wide access.";
+    if (this.resolutionError) return this.resolutionError;
     const unsupported = body.grantees.find((g: string) => g.startsWith("group:") || /^personal:[^,]*:/.test(g));
     if (unsupported)
       return (
@@ -192,20 +191,18 @@ export class CredentialState extends SettingState {
     const brokerHost = d.host.trim() ? d.host.trim() + " and its subdomains" : "Not set";
     const brokerPaths = b.allowedPathPrefixes.length ? b.allowedPathPrefixes.join(", ") : "Any path on this host";
     const storedSecret = this.original?.hasSecret ? "Stored secret retained" : "Required before first save";
+    const apps = d.deployments ? " · published apps, acting as their publisher" : " · switched off for published apps";
     return {
       state: d.enabled ? "Enabled" : disabled,
       host: env ? envHost : brokerHost,
       auth: env
-        ? "Injected into all-internal conversations; rooms with externals get nothing"
+        ? "Injected into the all-internal conversations it's shared with; rooms with externals get nothing"
         : (d.header.trim() || "Authorization") + " header · prefix “" + (d.scheme || "Bearer") + "”",
       methods: env
         ? "None"
         : (b.allowedMethods.length ? b.allowedMethods.map((m: string) => m.toUpperCase()) : ["GET"]).join(", "),
       paths: env ? "Never served by the credential broker" : brokerPaths,
-      principals: env
-        ? "Every all-internal conversation; grants don't gate env delivery"
-        : (b.grantees.map(label).join(", ") || "No principal selected") +
-          (d.deployments ? " · published apps, acting as their publisher" : " · switched off for published apps"),
+      principals: (b.grantees.map(label).join(", ") || "No principal selected") + (env ? "" : apps),
       secret: d.secret ? "Will replace the stored secret" : storedSecret,
     };
   }
@@ -438,7 +435,7 @@ function credentialUsage(c: Data): { short: string; full: string } {
 function credentialFlags(c: Data) {
   const org = c.source === "deployment" || (c.grantees || []).some((g: string) => g.startsWith("org:"));
   return html`${c.enabled === false ? badge("Disabled", "warn") : null}${c.hasSecret ? null : badge("Secret missing", "err")}${
-    c.delivery !== "env" && !org ? badge(granteeCount(c.grantees || []), "muted") : null
+    !org ? badge(granteeCount(c.grantees || []), "muted") : null
   }${c.delivery !== "env" && c.deployments === false ? badge("Not for apps", "muted") : null}`;
 }
 function credentialRow(c: Data) {
@@ -481,7 +478,7 @@ const credentialGroups: [string, string, (c: Data) => boolean][] = [
   ],
   [
     "Sandbox environment",
-    "Injected as an env var in all-internal conversations.",
+    "Injected as an env var in the all-internal conversations they're shared with.",
     (c) => c.source !== "deployment" && c.delivery === "env",
   ],
   ["From the deployment", "Configured outside this page. Read-only here.", (c) => c.source === "deployment"],
@@ -607,7 +604,7 @@ export function credentialsCard() {
             <span class="form-help"
               >${
                 env
-                  ? "Injected into every all-internal conversation. Rooms with external guests get nothing."
+                  ? "Injected into the all-internal conversations it's shared with. Rooms with external guests get nothing."
                   : `${brandName()} adds the secret to outgoing requests. It never enters a sandbox.`
               }</span
             >
@@ -654,70 +651,64 @@ export function credentialsCard() {
                   )
             }
           </div>
+          <div class="form-field">
+            <span class="form-label">Who can use it</span>
+            <div class="cd-segmented" role="radiogroup" aria-label="Who can use it">
+              <label
+                ><input
+                  type="radio"
+                  name="sc-share"
+                  value="org"
+                  id="sc-share-org"
+                  .checked=${!!s.draft.org}
+                  @change=${() => s.change("org", true)}
+                /><span>Everyone</span></label
+              ><label
+                ><input
+                  type="radio"
+                  name="sc-share"
+                  value="people"
+                  .checked=${!s.draft.org}
+                  @change=${() => s.change("org", false)}
+                /><span>Specific people or channels</span></label
+              >
+            </div>
+          </div>
           ${
-            env
-              ? html`<p class="form-help">
-                  Every all-internal conversation gets the variable. It isn't limited by grants.
-                </p>`
-              : html`<div class="form-field">
-                    <span class="form-label">Who can use it</span>
-                    <div class="cd-segmented" role="radiogroup" aria-label="Who can use it">
-                      <label
-                        ><input
-                          type="radio"
-                          name="sc-share"
-                          value="org"
-                          id="sc-share-org"
-                          .checked=${!!s.draft.org}
-                          @change=${() => s.change("org", true)}
-                        /><span>Everyone</span></label
-                      ><label
-                        ><input
-                          type="radio"
-                          name="sc-share"
-                          value="people"
-                          .checked=${!s.draft.org}
-                          @change=${() => s.change("org", false)}
-                        /><span>Specific people or channels</span></label
-                      >
-                    </div>
-                  </div>
-                  ${
-                    s.draft.org
-                      ? null
-                      : html`<div class="sc-picker" id="sc-picker">
-                          <input
-                            type="text"
-                            id="sc-picker-search"
-                            .value=${s.query}
-                            @input=${(e: Event) => {
-                              s.query = (e.target as HTMLInputElement).value;
-                              s.picker = true;
-                              s.render();
-                            }}
-                            @focus=${() => {
-                              s.picker = true;
-                              s.render();
-                            }}
-                            @blur=${() =>
-                              setTimeout(() => {
-                                s.picker = false;
-                                s.render();
-                              }, 150)}
-                            placeholder="Search people or channels"
-                            autocomplete="off"
-                            spellcheck="false"
-                          />
-                          <div class="sc-picker-list" id="sc-picker-list" ?hidden=${!s.picker}>${pickerRows()}</div>
-                        </div>`
-                  }
-                  ${
-                    !s.draft.org && s.grantees().length
-                      ? html`<div class="identity-chips" id="sc-people-chips">
-                          ${s.grantees().map((id) => html`<span class="identity-chip">${label(id)}${grantTag(id)}</span>`)}
-                        </div>`
-                      : null
-                  }`
+            s.draft.org
+              ? null
+              : html`<div class="sc-picker" id="sc-picker">
+                  <input
+                    type="text"
+                    id="sc-picker-search"
+                    .value=${s.query}
+                    @input=${(e: Event) => {
+                      s.query = (e.target as HTMLInputElement).value;
+                      s.picker = true;
+                      s.render();
+                    }}
+                    @focus=${() => {
+                      s.picker = true;
+                      s.render();
+                    }}
+                    @blur=${() =>
+                      setTimeout(() => {
+                        s.picker = false;
+                        s.render();
+                      }, 150)}
+                    placeholder="Search people or channels"
+                    autocomplete="off"
+                    spellcheck="false"
+                  />
+                  <div class="sc-picker-list" id="sc-picker-list" ?hidden=${!s.picker}>${pickerRows()}</div>
+                </div>`
+          }
+          ${
+            !s.draft.org && s.grantees().length
+              ? html`<div class="identity-chips" id="sc-people-chips">
+                  ${s.grantees().map((id) => html`<span class="identity-chip">${label(id)}${grantTag(id)}</span>`)}
+                </div>`
+              : null
           }
         </section>
         <section class="cd-section" aria-live="polite">

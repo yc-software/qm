@@ -86,6 +86,21 @@ test("credential edits carry the loaded revision and preserve injection settings
   });
 });
 
+test("env credentials save the people and channels they are shared with", () => {
+  const state = new CredentialState();
+  state.begin({
+    slug: "steel",
+    name: "Steel",
+    delivery: "env",
+    envKey: "STEEL_API_KEY",
+    grantees: ["personal:U1", "channel:C1"],
+    updatedAt: 1,
+  });
+  assert.deepEqual(state.collect().grantees, ["personal:U1", "channel:C1"]);
+  state.draft.people = "";
+  assert.equal(state.validate(state.collect()), "Add at least one person or choose org-wide access.");
+});
+
 test("enabled models add and remove through explicit actions", () => {
   const state = new SettingsState("webui-models");
   state.draft = { ids: [] };
