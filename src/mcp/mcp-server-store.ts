@@ -33,6 +33,7 @@ export interface McpServer {
     annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
   }>;
   about?: string;
+  instructions?: string;
   approval?: McpApprovalPolicy;
   catalog?: boolean;
   attestActor?: boolean;

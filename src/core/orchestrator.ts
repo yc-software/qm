@@ -56,7 +56,12 @@ import {
 import { recoveredRuntime } from "../agent/runtime-recovery.ts";
 import { withSpeakerMembership } from "../resolution/scope-membership.ts";
 import { openGoal } from "../agent/goal.ts";
-import { connectorToolsNote, deferredMcpTools } from "../agent/deferred-tools.ts";
+import {
+  connectorInstructionsNote,
+  connectorToolsNote,
+  deferredMcpTools,
+  visibleMcpTools,
+} from "../agent/deferred-tools.ts";
 import { openSwarmMailbox } from "../swarms/swarm-goal-inbox.ts";
 import type {
   AttachmentMeta,
@@ -2194,7 +2199,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const mcpTools = await turnMcpTools;
         const freshBody = appEdit
           ? appEdit.body(basePrompt)
-          : [systemPrompt, connectorToolsNote(deferredMcpTools(mcpTools, strictReadOnly))]
+          : [
+              systemPrompt,
+              connectorToolsNote(deferredMcpTools(mcpTools, strictReadOnly)),
+              connectorInstructionsNote(visibleMcpTools(mcpTools, strictReadOnly)),
+            ]
               .filter((s) => s.trim())
               .join("\n\n");
         const compactionEpoch = (windowed: readonly Item[]): number =>

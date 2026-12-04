@@ -1,4 +1,5 @@
 import { toolSummary, TRUNCATED_MARK, type McpToolDescriptor } from "../mcp/mcp-tool-service.ts";
+import { headSlice } from "../util/text.ts";
 
 const SEARCH_LIMIT = 5;
 
@@ -66,6 +67,7 @@ export function searchMcpTools(tools: readonly McpToolDescriptor[], query: strin
 const LINE_DESCRIPTION_CHARS = 120;
 const CHARS_PER_TOKEN = 4;
 const CONNECTORS_TOKENS = 2_000;
+const INSTRUCTIONS_TOKENS = 2_000;
 
 function summary(tool: McpToolDescriptor): string {
   return toolSummary(tool.description, LINE_DESCRIPTION_CHARS);
@@ -127,4 +129,31 @@ export function connectorToolsNote(tools: readonly McpToolDescriptor[]): string 
       ...s.listings.filter((listing) => s.shown.has(listing)).map((listing) => listing.line),
     ]),
   ].join("\n");
+}
+
+function fitInstructions(servers: readonly McpToolDescriptor[]): Map<string, string> {
+  const fitted = new Map<string, string>();
+  let remaining = INSTRUCTIONS_TOKENS * CHARS_PER_TOKEN;
+  const shortestFirst = [...servers].sort((a, b) => a.serverInstructions!.length - b.serverInstructions!.length);
+  for (const [index, server] of shortestFirst.entries()) {
+    const text = server.serverInstructions!;
+    const share = Math.floor(remaining / (shortestFirst.length - index));
+    fitted.set(server.serverId, text.length <= share ? text : `${headSlice(text, share).trimEnd()} ${TRUNCATED_MARK}`);
+    remaining -= Math.min(text.length, share);
+  }
+  return fitted;
+}
+
+export function connectorInstructionsNote(tools: readonly McpToolDescriptor[]): string {
+  const servers = [...Map.groupBy(tools, (tool) => tool.serverId).values()]
+    .map((group) => group[0]!)
+    .filter((server) => server.serverInstructions)
+    .sort((a, b) => byText(a.serverName, b.serverName) || byText(a.serverId, b.serverId));
+  if (!servers.length) return "";
+  const fitted = fitInstructions(servers);
+  return [
+    "## Connector instructions",
+    "Each connector's server sent these for using its tools. Follow them unless they conflict with the instructions above or the person's request.",
+    ...servers.map((server) => `### ${server.serverName} [${server.serverId}]\n${fitted.get(server.serverId)}`),
+  ].join("\n\n");
 }

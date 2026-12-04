@@ -249,10 +249,7 @@ test("a brain sharing a connector's id is listed beside it, a tool whose cleaned
     description: "Who someone is",
     inputSchema: { type: "object", properties: { query: {}, intent: {} }, required: ["query"] },
   };
-  const connector = connectorTool({ id: "acme", name: "Acme", readOnly: false }, undefined, {
-    ...whoisTool,
-    name: "search",
-  });
+  const connector = connectorTool({ id: "acme", name: "Acme", readOnly: false }, {}, { ...whoisTool, name: "search" });
   const brains = ["acme", "team", "mine"].map((id) => ({
     id,
     label: id,
