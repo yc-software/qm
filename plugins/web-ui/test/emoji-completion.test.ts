@@ -104,13 +104,16 @@ test("emoji completion converts names and accepts suggestions without sending", 
     render(renameField({ ...rename, input: (value: string) => (draft = value) }), root);
     input = root.querySelector("input")!;
     type("post quantum :zap:");
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    assert.equal(draft, "post quantum ⚡");
+    key("Enter");
+    assert.deepEqual([draft, commits], ["post quantum ⚡", 1]);
+    type(":zap");
+    key("Escape");
+    assert.deepEqual([root.querySelector('[role="listbox"]'), commits], [null, 1]);
     type(":zap");
     key("Enter");
-    assert.deepEqual([draft, commits], ["⚡", 0]);
+    assert.deepEqual([draft, commits], ["⚡", 1]);
     key("Enter");
-    assert.equal(commits, 1);
+    assert.equal(commits, 2);
   } finally {
     await server.close();
     dom.window.close();
