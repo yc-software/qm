@@ -1,0 +1,123 @@
+import { Menu, Tray, nativeImage, powerMonitor, shell } from "electron";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { agendaDays, dayLabel, trayTitle } from "./meeting-agenda.mjs";
+
+const agendaEvery = 5 * 60_000;
+const icon = path.join(path.dirname(fileURLToPath(import.meta.url)), "assets", "trayTemplate.png");
+const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+let tray;
+let hooks;
+let agenda;
+let recording;
+let poll;
+let tick;
+
+async function refreshAgenda() {
+  try {
+    const response = await hooks.request("/api/meeting-agenda", "GET");
+    if (!response.ok) throw new Error(`/api/meeting-agenda answered HTTP ${response.status}: ${await response.text()}`);
+    agenda = await response.json();
+  } catch (error) {
+    console.error("QM could not load the meeting agenda", error);
+  }
+  draw();
+}
+
+function pastNote(meeting, now) {
+  const timeZone = zone();
+  const day = dayLabel(meeting.startedAt, now, timeZone);
+  const time = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone }).format(
+    meeting.startedAt,
+  );
+  return {
+    label: meeting.title,
+    sublabel: day === "Today" ? time : `${day}, ${time}`,
+    click: () => hooks.open(meeting.path),
+  };
+}
+
+function calendarNotice(calendar, any) {
+  if (calendar === "not_connected")
+    return [{ label: "Connect Google Calendar to See Meetings…", click: () => hooks.open("/meetings") }];
+  if (calendar === "unavailable") return [{ label: "Calendar Unavailable", enabled: false }];
+  if (calendar === "connected" && !any) return [{ label: "No Meetings Today or Tomorrow", enabled: false }];
+  return [];
+}
+
+function menu(now) {
+  const timeZone = zone();
+  const days = agendaDays(agenda?.events ?? [], now, timeZone);
+  const calendar = agenda?.calendar;
+  const recent = agenda?.recent ?? [];
+  return Menu.buildFromTemplate([
+    ...days.flatMap((day) => [
+      { label: day.label, enabled: false },
+      ...day.events.map((event) => ({
+        label: event.title,
+        sublabel: event.when,
+        toolTip: event.join ? `Join: ${event.join}` : undefined,
+        click: () => (event.join ? void shell.openExternal(event.join) : hooks.open("/meetings")),
+      })),
+    ]),
+    ...calendarNotice(calendar, days.length > 0),
+    { label: "See All Meetings", click: () => hooks.open("/meetings") },
+    {
+      label: "Past Notes",
+      enabled: recent.length > 0,
+      submenu: recent.map((meeting) => pastNote(meeting, now)),
+    },
+    { type: "separator" },
+    recording
+      ? { label: "Stop Recording", enabled: !recording.stopping, click: hooks.stop }
+      : { label: "Start Recording", click: hooks.start },
+    { label: "Open QM", click: () => hooks.open() },
+  ]);
+}
+
+function draw() {
+  if (!tray) return;
+  const now = Date.now();
+  tray.setTitle(trayTitle({ events: agenda?.events ?? [], recording, now, timeZone: zone() }), {
+    fontType: "monospacedDigit",
+  });
+  tray.setContextMenu(menu(now));
+}
+
+function schedule() {
+  clearInterval(tick);
+  tick = setInterval(draw, recording ? 1000 : 30_000);
+}
+
+export function showMeetingTray(options) {
+  hooks = options;
+  if (tray) return;
+  const image = nativeImage.createFromPath(icon);
+  image.setTemplateImage(true);
+  tray = new Tray(image);
+  tray.setToolTip("QM meetings");
+  poll = setInterval(() => void refreshAgenda(), agendaEvery);
+  powerMonitor.on("resume", refreshAgenda);
+  schedule();
+  void refreshAgenda();
+}
+
+export function hideMeetingTray() {
+  if (!tray) return;
+  clearInterval(poll);
+  clearInterval(tick);
+  powerMonitor.off("resume", refreshAgenda);
+  tray.destroy();
+  tray = agenda = recording = poll = tick = undefined;
+}
+
+export function trayRecording(next) {
+  const changed = Boolean(next) !== Boolean(recording);
+  const ended = recording && !next;
+  recording = next;
+  if (!tray) return;
+  if (changed) schedule();
+  if (ended) void refreshAgenda();
+  else draw();
+}

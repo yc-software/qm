@@ -52,6 +52,9 @@ test("meeting detection counts only listed meeting apps, including browser helpe
     },
   });
   mock.module("../pill.mjs", { namedExports: { pillLevel() {}, registerPill() {}, showPill() {} } });
+  mock.module("../meeting-tray.mjs", {
+    namedExports: { hideMeetingTray() {}, showMeetingTray() {}, trayRecording() {} },
+  });
   mock.module("../desk.mjs", { namedExports: { startWhisper() {}, watchMicrophone() {} } });
   mock.module("../recorder.mjs", { namedExports: { registerRecorder() {}, startCapture() {} } });
   const { meetingApp } = await import("../meetings.mjs");

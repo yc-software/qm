@@ -9,7 +9,13 @@ import { isTerminal, type Run } from "../../runs/run-store.ts";
 import { scopeId, type TurnRequest } from "../../types.ts";
 import { uuidSchema } from "../../util/ids.ts";
 import { readRawBody, sendJson } from "../http.ts";
-import { calendarLookup, type CalendarLookup, type CalendarMatch, type MeetingAttendee } from "../meeting-calendar.ts";
+import {
+  calendarAgenda,
+  calendarLookup,
+  type CalendarLookup,
+  type CalendarMatch,
+  type MeetingAttendee,
+} from "../meeting-calendar.ts";
 import { MEETING_CHECK_IN, meetingThread, shareableAttendees, sharedWith } from "../meeting-header.ts";
 import { type ApiCtx, type Route, tenantOf } from "./route.ts";
 import { isObj } from "./shared.ts";
@@ -22,6 +28,8 @@ const BRIEF_CHARS_LEAVING_HALF_THE_PROMPT_FOR_RECENT_SPEECH = WHISPER_224_TOKEN_
 const OVERHEARD_LINES_TO_FILL_WHISPER_PROMPT = 12;
 const BRIEF_WAIT_WITHIN_SHORTEST_SEGMENT_MS = 10_000;
 const LIVE_WITHIN_THREE_MAC_HEARTBEATS_MS = 90_000;
+const AGENDA_COVERS_TODAY_AND_TOMORROW_MS = 2 * 86_400_000;
+const PAST_NOTES_IN_MENU = 8;
 
 interface Opened {
   user: string;
@@ -436,6 +444,31 @@ async function saveNotes(ctx: ApiCtx): Promise<void> {
   return sendJson(ctx.res, 200, { notes });
 }
 
+async function agenda(ctx: ApiCtx): Promise<void> {
+  if (!(await meetingsEnabled(ctx))) return sendJson(ctx.res, 404, { error: "meetings_disabled" });
+  const user = ctx.actor!.p;
+  const now = Date.now();
+  const calendar = (async () => {
+    try {
+      const token = ctx.deps.keychain ? await tokenFor(ctx.deps.keychain, "www.googleapis.com", user) : null;
+      return await calendarAgenda(token, now, now + AGENDA_COVERS_TODAY_AND_TOMORROW_MS);
+    } catch (error) {
+      reportBackendError(error, "meeting_agenda_lookup_failed", { user });
+      return { calendar: "unavailable" as const, events: [] };
+    }
+  })();
+  const recent = await ctx.deps.sessions!.recentMeetings(tenantOf(ctx), user, PAST_NOTES_IN_MENU);
+  return sendJson(ctx.res, 200, {
+    ...(await calendar),
+    recent: recent.map((meeting) => ({
+      id: meeting.id,
+      title: meeting.title,
+      startedAt: meeting.startedAt,
+      path: `/s/${encodeURIComponent(meeting.sessionId)}`,
+    })),
+  });
+}
+
 const route = (method: string, path: string, handle: Route<ApiCtx>["handle"]): Route<ApiCtx> => ({
   method,
   path,
@@ -456,6 +489,7 @@ export const meetingRoutes: ReadonlyArray<Route<ApiCtx>> = [
   route("GET", "/v1/web/meetings", async (ctx) => sendJson(ctx.res, 200, { enabled: await meetingsEnabled(ctx) })),
   route("POST", "/v1/web/meetings", startMeeting),
   route("GET", "/v1/web/meeting-calendar", eventNow),
+  route("GET", "/v1/web/meeting-agenda", agenda),
   { ...route("POST", "/v1/web/meetings/:id/speech", meetingSpeech), streamBody: true },
   route("POST", "/v1/web/meetings/:id/stop", stopMeeting),
   route("POST", "/v1/web/meetings/:id/alive", meetingAlive),

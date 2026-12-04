@@ -22,6 +22,13 @@ export interface Meeting {
   sharedAt?: number;
 }
 
+export interface RecentMeeting {
+  id: string;
+  sessionId: string;
+  title: string;
+  startedAt: number;
+}
+
 export type NewMeeting = Pick<
   Meeting,
   "id" | "sessionId" | "owner" | "app" | "timezone" | "startedAt" | "lastSeenAt" | "calendar"
@@ -59,6 +66,7 @@ export function createSessionMeetings(
   | "openMeeting"
   | "addMeetingAttendees"
   | "getMeeting"
+  | "recentMeetings"
   | "meetingRan"
   | "meetingSeen"
   | "claimCheckIn"
@@ -106,6 +114,21 @@ export function createSessionMeetings(
     },
 
     getMeeting,
+
+    async recentMeetings(tenant, owner, limit) {
+      const rows = await db
+        .forTenant(tenant)
+        .q(
+          `SELECT m.id, m.session_id, m.started_at, s.title ${FROM_MEETINGS} AND m.owner = $2 ORDER BY m.started_at DESC LIMIT $3`,
+          [tenant.id, owner, limit],
+        );
+      return rows.map((r) => ({
+        id: r.id as string,
+        sessionId: r.session_id as string,
+        title: (r.title as string | null) ?? "Meeting",
+        startedAt: Number(r.started_at),
+      }));
+    },
 
     async meetingRan(tenant, id, step, runId) {
       const column = step === "start" ? "start_run_id" : "stop_run_id";
