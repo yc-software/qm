@@ -159,3 +159,9 @@ test("explicit browser start selects setup or installation and rejects arbitrary
     assert.equal(JSON.parse(String(f.calls.at(-1)?.body)).step, step);
   }
 });
+
+test("start forwards the page that started the install", async (t) => {
+  const f = await fixture(t);
+  assert.equal((await f.request("POST", { step: "install", returnTo: "/onboard" })).status, 200);
+  assert.equal(JSON.parse(String(f.calls.at(-1)?.body)).returnTo, "/onboard");
+});
