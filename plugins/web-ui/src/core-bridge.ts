@@ -856,6 +856,13 @@ export function servedReleaseChanged(): boolean {
   return Boolean(booted && servedRelease && servedRelease !== booted);
 }
 
+export class NetworkError extends TypeError {
+  constructor(cause: TypeError) {
+    super("Couldn't reach QM. Check your connection and try again.", { cause });
+    this.name = "NetworkError";
+  }
+}
+
 export async function webFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const startMs = Date.now();
   const request = input instanceof Request ? input : null;
@@ -866,7 +873,7 @@ export async function webFetch(input: RequestInfo | URL, init?: RequestInit): Pr
     response = await fetch(input, init);
   } catch (error) {
     reportRequestTiming(url, method, startMs, null);
-    throw error;
+    throw error instanceof TypeError ? new NetworkError(error) : error;
   }
   reportRequestTiming(url, method, startMs, response.status);
   servedRelease = response.headers.get("x-qm-release") ?? servedRelease;

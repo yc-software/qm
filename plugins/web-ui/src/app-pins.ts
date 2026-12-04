@@ -62,10 +62,6 @@ export async function refreshPins(): Promise<void> {
   }
 }
 
-function pinActionError(cause: unknown, fallback: string): string {
-  return cause instanceof ApiError ? errMessage(cause, fallback) : fallback;
-}
-
 export function isPinned(appId: string): boolean {
   return pinsState.pins.some((pin) => pin.appId === appId);
 }
@@ -118,7 +114,7 @@ async function replacePin(pin: AppPinRow): Promise<void> {
     replaceTarget = null;
   } catch (cause) {
     reportHandledError("app_pin_replace", cause);
-    replaceError = pinActionError(cause, "Couldn't replace that pin.");
+    replaceError = errMessage(cause, "Couldn't replace that pin.");
   } finally {
     replaceBusy = false;
     drawReplaceDialog();
@@ -212,7 +208,7 @@ async function togglePin(id: string, title: string): Promise<void> {
     else await pinApp(id, title);
   } catch (cause) {
     reportHandledError("app_pin_toggle", cause);
-    pinsState.error = pinActionError(cause, pin ? "Couldn't unpin that app." : "Couldn't pin that app.");
+    pinsState.error = errMessage(cause, pin ? "Couldn't unpin that app." : "Couldn't pin that app.");
     emit();
   }
 }

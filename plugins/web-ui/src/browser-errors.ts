@@ -197,6 +197,7 @@ export async function initializeBrowserErrors(me: Me): Promise<void> {
         return current !== generation ||
           (error instanceof Error &&
             (error.name === "AbortError" ||
+              error.name === "NetworkError" ||
               (error.name === "TypeError" &&
                 ["Failed to fetch", "NetworkError when attempting to fetch resource.", "Load failed"].includes(
                   error.message,
