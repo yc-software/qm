@@ -11,7 +11,7 @@ import type { IdempotencyStore } from "../idempotency/idempotency-store.ts";
 import { runTrigger, type TriggerDeps } from "../triggers/run-trigger.ts";
 import type { CurrentScopeMembers } from "../resolution/scope-membership.ts";
 import type { VisibilityDirectory } from "../directory/visibility.ts";
-import type { DirectoryMember } from "../directory/directory-store.ts";
+import { slackMentionId, type DirectoryMember } from "../directory/directory-store.ts";
 import type { LeaderLease } from "../persistence/leader-lease.ts";
 import { createSweeper } from "../util/sweeper.ts";
 import { claimThenBind, inTenant } from "../tenants/claim.ts";
@@ -151,7 +151,7 @@ function cronFireThreadRef(cronId: string, fireKey: string): string {
 const CRON_MENTION_ROSTER_MAX = 40;
 
 function mentionable(m: DirectoryMember): string {
-  const mentionId = m.slackId ?? (/^[A-Z0-9]+$/i.test(m.principalId) ? m.principalId : undefined);
+  const mentionId = slackMentionId(m);
   return `@${m.displayName}${mentionId ? ` (<@${mentionId}>)` : ""}`;
 }
 

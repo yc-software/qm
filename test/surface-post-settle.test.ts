@@ -120,11 +120,15 @@ test("a typed @name of someone here is refused with their id, and the id form go
   const { tools, enqueued } = toolsWithDeliveries({
     audience: [{ id: "eric@acme.com" }, { id: "U0" }],
     directory: async () =>
-      new Map([["eric@acme.com", { principalId: "eric@acme.com", displayName: "eric", slackId: "U5ERIC" }]]),
+      new Map([
+        ["eric@acme.com", { principalId: "eric@acme.com", displayName: "eric", slackId: "U5ERIC" }],
+        ["U7ADA", { principalId: "U7ADA", displayName: "ada" }],
+      ]),
   });
   const refused = await tools.post("@eric Agents chose models from memory", undefined);
   assert.equal(refused.ok, false);
   assert.match(refused.message ?? "", /nothing was sent; write <@U5ERIC> for eric/);
+  assert.match((await tools.post("thanks @ada", undefined)).message ?? "", /write <@U7ADA> for ada/);
   assert.equal(enqueued.length, 0);
   const sent = await tools.post("<@U5ERIC> Agents chose models from memory", undefined);
   assert.equal(sent.ok, true);
