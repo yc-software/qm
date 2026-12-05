@@ -49,6 +49,20 @@ export function ownPrivateConversation(
   return attestableAudience(actorId, scope) && attestableAudience(actorId, audienceScope);
 }
 
+export function roomMemberConversation(
+  scope: string,
+  audienceScope: string | undefined,
+  members: readonly { id: string }[] | undefined,
+): boolean {
+  const room = parseScopeId(scope).kind;
+  const { kind, ref } = parseScopeId(audienceScope ?? "");
+  return (
+    (room === "channel" || room === "group") &&
+    kind === "personal" &&
+    members?.some((member) => samePerson(member.id, ref)) === true
+  );
+}
+
 export type AttestAudience = "personal" | "any";
 
 export interface AttestingTurn {

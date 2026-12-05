@@ -41,7 +41,7 @@ import {
   type CapabilityClaims,
   type ScopeAuthorizationClaims,
 } from "../auth/capability-token.ts";
-import { deliveredToRoomMember, selfReadAudience } from "../auth/self-read-audience.ts";
+import { selfReadAudience } from "../auth/self-read-audience.ts";
 import { isSharedRoomSession, sessionVisibleTo } from "../sessions/session-rows.ts";
 import { filterSessionsByParticipants } from "../sessions/session-participants.ts";
 import type { SessionSearchRoom } from "../sessions/session-store.ts";
@@ -565,12 +565,6 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       if (!inOwnPrivate && !internalRoom) return denied;
       const liveMembers = roomScope ? await liveInternalMembers(roomScope) : [];
       if (liveMembers === null) return denied;
-      if (
-        liveMembers.length &&
-        deliveredToRoomMember(capability) &&
-        !deliveredToRoomMember({ ...capability, members: liveMembers })
-      )
-        return denied;
       const signedMembers = capability.members;
       const signedAndLive = new Map<string, Principal>();
       for (const member of [...(signedMembers ?? []), ...liveMembers]) signedAndLive.set(personKey(member.id), member);
