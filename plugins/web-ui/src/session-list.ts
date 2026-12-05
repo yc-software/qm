@@ -133,16 +133,6 @@ export function groupProjectSessions(
   return items;
 }
 
-export function recencyGroup(ms: number, now = Date.now()): string {
-  const d = new Date(now);
-  const dayStart = (back: number): number => new Date(d.getFullYear(), d.getMonth(), d.getDate() - back).getTime();
-  if (ms >= dayStart(0)) return "Today";
-  if (ms >= dayStart(1)) return "Yesterday";
-  if (ms >= dayStart(6)) return "Previous 7 days";
-  if (ms >= dayStart(29)) return "Previous 30 days";
-  return "Older";
-}
-
 export function withPendingSession(list: CoreSession[], pending: CoreSession): CoreSession[] {
   return [pending, ...list.filter((s) => s.threadRef !== pending.threadRef)];
 }

@@ -18,7 +18,6 @@ import {
   backgroundLabel,
   conversationBackground,
   markWorking,
-  recencyGroup,
   rowIndicators,
   recentProjectSeeds,
   sidebarProjectSeeds,
@@ -333,36 +332,6 @@ test("clearWorking clears only the matching row", () => {
     clearWorking(list, "web:u:x").map((s) => s.working),
     [false, true],
   );
-});
-
-test("recencyGroup buckets by calendar day, then widening spans", () => {
-  const now = new Date(2026, 6, 14, 15, 30).getTime();
-  const day = 86_400_000;
-  const midnight = new Date(2026, 6, 14, 0, 0).getTime();
-  assert.equal(recencyGroup(now, now), "Today");
-  assert.equal(recencyGroup(midnight, now), "Today", "first instant of today");
-  assert.equal(recencyGroup(midnight - 1, now), "Yesterday", "last instant of yesterday");
-  assert.equal(recencyGroup(midnight - day, now), "Yesterday");
-  assert.equal(recencyGroup(midnight - day - 1, now), "Previous 7 days");
-  assert.equal(recencyGroup(midnight - 6 * day, now), "Previous 7 days", "6 days back is still in the window");
-  assert.equal(recencyGroup(midnight - 6 * day - 1, now), "Previous 30 days");
-  assert.equal(recencyGroup(midnight - 29 * day, now), "Previous 30 days");
-  assert.equal(recencyGroup(midnight - 29 * day - 1, now), "Older");
-});
-
-test("recencyGroup anchors boundaries to calendar days, not fixed 24h offsets", () => {
-  const now = new Date(2026, 6, 14, 15, 30).getTime();
-  assert.equal(recencyGroup(new Date(2026, 6, 13, 23, 59, 59).getTime(), now), "Yesterday");
-  assert.equal(recencyGroup(new Date(2026, 6, 13, 0, 0).getTime(), now), "Yesterday");
-  assert.equal(recencyGroup(new Date(2026, 6, 8, 0, 0).getTime(), now), "Previous 7 days");
-  assert.equal(recencyGroup(new Date(2026, 6, 7, 23, 59, 59).getTime(), now), "Previous 30 days");
-  assert.equal(recencyGroup(new Date(2026, 5, 15, 0, 0).getTime(), now), "Previous 30 days");
-  assert.equal(recencyGroup(new Date(2026, 5, 14, 23, 59, 59).getTime(), now), "Older");
-});
-
-test("recencyGroup treats a future timestamp (optimistic bump) as Today", () => {
-  const now = new Date(2026, 6, 14, 15, 30).getTime();
-  assert.equal(recencyGroup(now + 60_000, now), "Today");
 });
 
 test("a first page replaces an optimistic working stamp with server truth", () => {

@@ -13,7 +13,7 @@ function atWordStart(text: string, at: number): boolean {
   return at === 0 || !isWordChar(text[at - 1]!);
 }
 
-export function queryTerms(query: string): string[] {
+function queryTerms(query: string): string[] {
   return query
     .toLowerCase()
     .split(" ")

@@ -1,6 +1,18 @@
 import "./search.css";
 import { html, nothing, render, type TemplateResult } from "lit";
-import { Box, Clock, Compass, CornerDownLeft, Folder, Rocket, Search, Sparkles, Webhook, type IconNode } from "lucide";
+import {
+  Box,
+  ChevronDown,
+  Clock,
+  Compass,
+  Folder,
+  MessageSquare,
+  Rocket,
+  Search,
+  Sparkles,
+  Webhook,
+  type IconNode,
+} from "lucide";
 import { api, fetchSessionRow, userSendMessage, type CoreSession } from "./core-bridge";
 import { activityOf, rowIndicators, sidebarSessions } from "./session-list";
 import { rowLead, sessionPeek, sessionsState, sessionTitle, startNewChat } from "./sessions";
@@ -55,7 +67,14 @@ const MIN_SERVER_QUERY = 2;
 const DEBOUNCE_MS = 150;
 const PREVIEW_SETTLE_MS = 110;
 const RESOURCES_PER_GROUP = 3;
-const HITS_PER_CHAT = 2;
+const HITS_PER_CHAT = 1;
+const ENTER_HINTS: Record<Row["kind"], string> = {
+  chat: "open",
+  hit: "open at message",
+  more: "show more",
+  resource: "open",
+  ask: "ask in a new chat",
+};
 const GROUP_GLYPHS: Record<string, IconNode> = {
   Skills: Box,
   Crons: Clock,
@@ -419,15 +438,18 @@ function rowButton(i: number, kind: string, body: TemplateResult): TemplateResul
   </button>`;
 }
 
+function chatLead(chat: ChatEntry): TemplateResult {
+  const lead = chat.session ? rowLead(chat.session, rowIndicators(chat.session, null)) : nothing;
+  return lead === nothing ? icon(MessageSquare, 14) : lead;
+}
+
 function rowTpl(row: Row, i: number): TemplateResult {
   if (row.kind === "chat") {
     const { chat } = row;
     return rowButton(
       i,
       chat.archived ? "chat archived" : "chat",
-      html`<span class="row-lead"
-          >${chat.session ? rowLead(chat.session, rowIndicators(chat.session, null)) : nothing}</span
-        >
+      html`<span class="row-lead">${chatLead(chat)}</span>
         <span class="chat-search-title" dir="auto">${marked(chat.title, chat.ranges)}</span>
         ${chat.archived ? html`<em class="chat-search-tag">Archived</em>` : nothing}
         ${chat.context ? html`<span class="row-context">${chat.context}</span>` : nothing}
@@ -441,12 +463,16 @@ function rowTpl(row: Row, i: number): TemplateResult {
       i,
       "hit",
       html`<span class="chat-search-who ${hit.entryType === "user" ? "user" : "agent"}"><bdi>${hitWho(hit)}</bdi></span>
-        <span class="chat-search-snippet" dir="auto">${marked(snippet, termRanges(snippet, searchState.query))}</span>
-        <span class="row-when">${whenLabel(hit.createdAt)}</span>`,
+        <span class="chat-search-snippet" dir="auto">${marked(snippet, termRanges(snippet, searchState.query))}</span>`,
     );
   }
   if (row.kind === "more")
-    return rowButton(i, "hit more", html`${row.count} more ${row.count === 1 ? "match" : "matches"} in this chat`);
+    return rowButton(
+      i,
+      "hit more",
+      html`<span class="chat-search-who"></span>${row.count} more ${row.count === 1 ? "match" : "matches"} in this chat
+        ${icon(ChevronDown, 12)}`,
+    );
   if (row.kind === "resource") {
     const { hit } = row;
     return rowButton(
@@ -462,17 +488,18 @@ function rowTpl(row: Row, i: number): TemplateResult {
     "chat-search-ask",
     html`<span class="row-lead">${icon(Sparkles, 14)}</span>
       <span class="chat-search-title">Ask ${brandName()} to find <b dir="auto">“${searchState.query.trim()}”</b></span>
-      <span class="chat-search-kbd">${modKey}${icon(CornerDownLeft, 11)}</span>`,
+      <span class="chat-search-kbd">${modKey}↵</span>`,
   );
 }
 
 function listTpl(): TemplateResult {
   const q = searchState.query.trim();
+  const chatsLabel = q ? "Chats" : "Recent";
   const parts: TemplateResult[] = [];
   let group = "";
   rows.forEach((row, i) => {
     if (row.kind === "ask") return;
-    const next = row.kind === "resource" ? row.hit.group : q ? "Chats" : "Recent";
+    const next = row.kind === "resource" ? row.hit.group : chatsLabel;
     if (next !== group) parts.push(html`<div class="chat-search-group">${next}</div>`);
     group = next;
     parts.push(rowTpl(row, i));
@@ -512,19 +539,16 @@ function previewTpl(): TemplateResult | typeof nothing {
     return html`<div class="peek-title">${row.hit.title}</div>
       <div class="peek-meta">${row.hit.group}</div>
       <div class="peek-lines"><div class="peek-text">${row.hit.description}</div></div>`;
-  const hit = row.kind === "hit" ? row.hit : null;
-  const snippet = hit ? hitSnippet(hit) : "";
-  return peekTpl(
-    subjectOf(row.chat),
-    draw,
-    hit
-      ? html`<div class="peek-match">
-            <div class="peek-who"><bdi>${hitWho(hit)}</bdi> · ${whenLabel(hit.createdAt)}</div>
-            <div class="peek-text" dir="auto">${marked(snippet, termRanges(snippet, searchState.query))}</div>
-          </div>
-          <div class="peek-label">Latest in this chat</div>`
-      : nothing,
-  );
+  if (row.kind !== "hit") return peekTpl(subjectOf(row.chat), draw, { query: searchState.query });
+  const snippet = hitSnippet(row.hit);
+  return peekTpl(subjectOf(row.chat), draw, {
+    seq: row.hit.seq,
+    query: searchState.query,
+    fallback: html`<div class="peek-line match">
+      <div class="peek-who"><bdi>${hitWho(row.hit)}</bdi> · ${whenLabel(row.hit.createdAt)}</div>
+      <div class="peek-text" dir="auto">${marked(snippet, termRanges(snippet, searchState.query))}</div>
+    </div>`,
+  });
 }
 
 function paletteTpl(): TemplateResult {
@@ -555,11 +579,10 @@ function paletteTpl(): TemplateResult {
           <div class="chat-search-results" role="listbox" aria-label="Results">${listTpl()}</div>
           <aside class="chat-search-preview" aria-live="polite">${previewTpl()}</aside>
         </div>
-        ${ask >= 0 ? html`<div class="chat-search-askbar">${rowTpl(rows[ask]!, ask)}</div>` : nothing}
         <div class="chat-search-foot">
           <span><span class="chat-search-kbd">↑↓</span> navigate</span>
-          <span><span class="chat-search-kbd">↵</span> open</span>
-          <span><span class="chat-search-kbd">${modKey}↵</span> ask ${brandName()} in a new chat</span>
+          <span><span class="chat-search-kbd">↵</span> ${ENTER_HINTS[rows[selIndex()]?.kind ?? "chat"]}</span>
+          ${ask >= 0 ? rowTpl(rows[ask]!, ask) : nothing}
         </div>
       </div>
     </div>

@@ -1,5 +1,4 @@
 import { html, nothing, type TemplateResult } from "lit";
-import { elapsedLabel } from "./bot-presence";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -19,6 +18,7 @@ export function whenLabel(ms: number, now = Date.now()): string {
   );
 }
 
+const LIVE_TICK_MS = 15_000;
 let liveTicker: number | undefined;
 
 export function syncLiveTimers(): void {
@@ -29,8 +29,8 @@ export function syncLiveTimers(): void {
     return;
   }
   const now = Date.now();
-  for (const stamp of stamps) stamp.textContent = elapsedLabel(Number(stamp.dataset.liveSince), now);
-  liveTicker ??= window.setInterval(syncLiveTimers, 1000);
+  for (const stamp of stamps) stamp.textContent = whenLabel(Number(stamp.dataset.liveSince), now);
+  liveTicker ??= window.setInterval(syncLiveTimers, LIVE_TICK_MS);
 }
 
 export function liveTimer(working: boolean, since: number): TemplateResult | typeof nothing {
@@ -58,7 +58,7 @@ export function marked(text: string, ranges: readonly (readonly [number, number]
 const reducedMotion = (): boolean => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
 export function glide(root: HTMLElement, selector: string, update: () => void): void {
-  if (reducedMotion() || !root.isConnected) return update();
+  if (reducedMotion() || !root.isConnected || !("animate" in root)) return update();
   const before = new Map<string, number>();
   for (const el of root.querySelectorAll<HTMLElement>(selector)) {
     const key = el.dataset.glide;

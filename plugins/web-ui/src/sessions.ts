@@ -5,6 +5,7 @@ import { meetingOf, meetingsPageParts, meetingsReady, mountMeetingNote } from ".
 import { ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
 import {
+  Activity,
   Archive,
   Ban,
   Binoculars,
@@ -27,9 +28,9 @@ import {
   Pin,
   PinOff,
   Plus,
-  RefreshCw,
   Smile,
   SquareTerminal,
+  UserRound,
   Users,
   X,
   type IconNode,
@@ -418,9 +419,9 @@ let drawnOrder = "";
 
 function liveFirst(open: readonly CoreSession[], live: ReadonlySet<string>): CoreSession[] {
   const marks = new Map(open.map((s) => [s, rowIndicators(s, live)]));
+  const awaiting = open.filter((s) => marks.get(s)!.awaiting && !marks.get(s)!.working);
   const working = open.filter((s) => marks.get(s)!.working);
-  const awaiting = open.filter((s) => !marks.get(s)!.working && marks.get(s)!.awaiting);
-  return [...working, ...awaiting];
+  return [...awaiting, ...working];
 }
 
 function listOrder(sections: readonly (readonly CoreSession[])[], items: readonly RecentItem[]): string {
@@ -434,14 +435,24 @@ function listOrder(sections: readonly (readonly CoreSession[])[], items: readonl
   return [...rows, ...stream].join("|");
 }
 
-function listSection(label: string, rows: readonly CoreSession[]): TemplateResult | typeof nothing {
+function listLabel(label: string, glyph: TemplateResult): TemplateResult {
+  return html`<div class="list-label" data-glide=${`label:${label}`}>
+    <span class="list-label-glyph">${glyph}</span><span>${label}</span>
+  </div>`;
+}
+
+function listSection(
+  label: string,
+  glyph: TemplateResult,
+  rows: readonly CoreSession[],
+): TemplateResult | typeof nothing {
   if (!rows.length) return nothing;
-  return html`<div class="list-label" data-glide=${`label:${label}`}>${label}</div>
-    ${repeat(
-      rows,
-      (session) => session.threadRef,
-      (session) => sessionRow(session),
-    )}`;
+  return html`${listLabel(label, glyph)}
+  ${repeat(
+    rows,
+    (session) => session.threadRef,
+    (session) => sessionRow(session),
+  )}`;
 }
 
 function drawList(list: {
@@ -457,12 +468,8 @@ function drawList(list: {
   if (!appState.listEl) return;
   render(
     html`
-      ${detachDropZone()} ${listSection("Now", now)} ${listSection("Pinned", pinned)}
-      ${
-        (now.length || pinned.length) && activeItems[0]?.kind === "session"
-          ? html`<div class="list-label" data-glide="label:Recent">Recent</div>`
-          : nothing
-      }
+      ${detachDropZone()} ${listSection("Now", icon(Activity, 12), now)} ${listSection("Pinned", icon(Pin, 12), pinned)}
+      ${(now.length || pinned.length) && activeItems[0]?.kind === "session" ? listLabel("Recent", icon(Clock3, 12)) : nothing}
       ${groupedRows(activeItems, shownThreads)}
       ${
         activeCursor
@@ -538,9 +545,9 @@ function groupAvatars(item: Extract<RecentItem, { kind: "project" }>): TemplateR
 function recentItem(item: RecentItem, shownThreads: ReadonlySet<string>): TemplateResult {
   if (item.kind === "session") return sessionRow(item.session);
   const collapsed = sessionsState.collapsedProjectScopes.has(item.scopeId);
-  let glyph: IconNode | null = Folder;
-  const glyphSize = 12;
-  if (item.groupKind === "personal") glyph = null;
+  let glyph: IconNode = Folder;
+  const glyphSize = 13;
+  if (item.groupKind === "personal") glyph = UserRound;
   else if (item.groupKind === "channel") glyph = Hash;
   else if (item.groupKind === "group") glyph = Users;
   const personaId = item.groupKind === "persona" ? item.scopeId.slice("persona:".length) : null;
@@ -577,13 +584,14 @@ function recentItem(item: RecentItem, shownThreads: ReadonlySet<string>): Templa
                 aria-controls=${childrenId}
                 @click=${() => toggleRecentProject(item.scopeId)}
               >
-                ${glyph ? html`<span class="recent-project-glyph">${customGlyph ?? icon(glyph, glyphSize)}</span>` : nothing}
+                <span class="recent-project-glyph">${customGlyph ?? icon(glyph, glyphSize)}</span>
                 <span class="recent-project-name" dir="auto">${name.replace(/^#/, "")}</span>
-                <span class="recent-project-chev">${icon(collapsed ? ChevronRight : ChevronDown, 12)}</span>
-                ${collapsed && item.sessions.length ? html`<span class="recent-project-count">${item.sessions.length}</span>` : nothing}
+                <span class="recent-project-tail">
+                  ${groupAvatars(item)}${collapsed && item.sessions.length ? item.sessions.length : nothing}
+                  ${icon(collapsed ? ChevronRight : ChevronDown, 13)}
+                </span>
               </button>
               <div class="session-menu recent-project-menu ${menuOpen ? "menu-open" : ""}">
-                ${groupAvatars(item)}
                 <button
                   class="session-menu-btn"
                   data-menu-id=${menuKey}
@@ -633,7 +641,7 @@ function projectChildren(
   return html`${repeat(
     rows,
     (session) => session.threadRef,
-    (session) => sessionRow(session, true),
+    (session) => sessionRow(session, true, item.groupKind !== "channel" && item.groupKind !== "group"),
   )}${
     capped
       ? html`<button
@@ -1214,7 +1222,7 @@ function groupedRows(list: RecentItem[], shownThreads: ReadonlySet<string>): Tem
   return html`${repeat(shown, itemKey, (item) => recentItem(item, shownThreads))}`;
 }
 
-export function rowLead(s: CoreSession, ind: RowIndicators): TemplateResult | typeof nothing {
+export function rowLead(s: CoreSession, ind: RowIndicators, source = true): TemplateResult | typeof nothing {
   if (ind.working) return workingMark();
   if (ind.awaiting)
     return html`<span
@@ -1226,6 +1234,7 @@ export function rowLead(s: CoreSession, ind: RowIndicators): TemplateResult | ty
     >`;
   if (showsUnread(s)) return html`<span class="unread-dot" role="img" aria-label="Unread"></span>`;
   if (s.fireAndForget) return fireAndForgetMark();
+  if (!source) return nothing;
   if (sessionsState.groupByActivity && s.personaId)
     return html`<span class="surface-glyph" ${tip(personaName(s.personaId))}>${personaGlyph(s.personaId, 13)}</span>`;
   if (surfaceOf(s) === "core") return html`<span class="surface-glyph">${icon(SquareTerminal, 13)}</span>`;
@@ -1248,7 +1257,7 @@ export function sessionPeek(s: CoreSession): PeekSubject {
   };
 }
 
-function sessionRow(s: CoreSession, projectChild = false): TemplateResult {
+function sessionRow(s: CoreSession, projectChild = false, source = true): TemplateResult {
   const saved = Boolean(s.id);
   if (saved && sessionsState.renamingId === s.id) return renameRow(s);
   const active = isActiveRow(s);
@@ -1346,7 +1355,7 @@ function sessionRow(s: CoreSession, projectChild = false): TemplateResult {
           renderList();
         }}
       >
-        <span class="row-lead">${rowLead(s, ind)}</span>
+        <span class="row-lead">${rowLead(s, ind, source)}</span>
         <span class="tl" dir="auto" aria-live="polite">${titleContent}</span>
         ${backgroundChip(s, ind)}${context ? html`<span class="row-context" ${tip(context)}>${context}</span>` : nothing}${liveTimer(ind.working, s.workingSince ?? activityOf(s))}
       </a>
