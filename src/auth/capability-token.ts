@@ -68,7 +68,15 @@ export type ActingClaims = Pick<CapabilityClaims, "actorId" | "botActor" | "pers
 
 export type ScopeAuthorizationClaims = Pick<
   CapabilityClaims,
-  "actorId" | "scopeId" | "scopeVersion" | "botActor" | "internalAudience" | "personAuthority" | "members" | "runId"
+  | "actorId"
+  | "scopeId"
+  | "scopeVersion"
+  | "botActor"
+  | "internalAudience"
+  | "personAuthority"
+  | "members"
+  | "keychainMembers"
+  | "runId"
 >;
 
 export function scopeAuthorizationClaims(c: ScopeAuthorizationClaims): ScopeAuthorizationClaims {
@@ -79,12 +87,15 @@ export function scopeAuthorizationClaims(c: ScopeAuthorizationClaims): ScopeAuth
     ...(c.botActor ? { botActor: true } : {}),
     ...(c.internalAudience ? { internalAudience: true } : {}),
     ...(c.personAuthority ? { personAuthority: true } : {}),
-    ...(c.members ? { members: c.members } : {}),
+    ...(c.members !== undefined ? { members: c.members } : {}),
+    ...(c.keychainMembers !== undefined ? { keychainMembers: c.keychainMembers } : {}),
     ...(c.runId ? { runId: c.runId } : {}),
   };
 }
 
-export async function hydrateCapabilityMembers<T extends Pick<CapabilityClaims, "scopeId" | "members" | "runId">>(
+export async function hydrateCapabilityMembers<
+  T extends Pick<CapabilityClaims, "scopeId" | "internalAudience" | "members" | "keychainMembers" | "runId">,
+>(
   claims: T,
   runs?: {
     get(
@@ -93,10 +104,17 @@ export async function hydrateCapabilityMembers<T extends Pick<CapabilityClaims, 
   },
 ): Promise<T> {
   const { kind } = parseScopeId(claims.scopeId);
-  if ((kind !== "channel" && kind !== "group") || claims.members?.length || !claims.runId || !runs) return claims;
+  if (
+    (kind !== "channel" && kind !== "group") ||
+    claims.internalAudience !== true ||
+    claims.members !== undefined ||
+    claims.keychainMembers !== undefined ||
+    !claims.runId ||
+    !runs
+  )
+    return claims;
   const conv = (await runs.get(claims.runId))?.request?.conversation;
-  if (!conv?.publishMembers?.length) return claims;
-  return { ...claims, members: [...conv.audience, ...conv.publishMembers] };
+  return { ...claims, members: conv?.publishMembers?.length ? [...conv.audience, ...conv.publishMembers] : [] };
 }
 
 type BlobTransferClaims = CapabilityClaims & { aud: typeof BLOB_TRANSFER_AUD; blob: BlobGrant };
