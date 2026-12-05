@@ -514,11 +514,7 @@ export interface App {
   isOpenScopeMember(principalId: string, scope: ScopeId): Promise<boolean>;
   membershipControlsScope(scope: ScopeId): Promise<boolean>;
   roomAudience(capability: CapabilityClaims): Promise<{ internalRoom: boolean; members: Principal[] }>;
-  filterRoomSessions(
-    sessions: readonly Session[],
-    capability: CapabilityClaims,
-    members: readonly Principal[],
-  ): Promise<Session[]>;
+  canReadRoomSession(session: Session, capability: CapabilityClaims, members: readonly Principal[]): Promise<boolean>;
   authorizesCapabilityScope(claims: ScopeAuthorizationClaims): Promise<boolean>;
   authorizesAudienceScope(capability: CapabilityClaims, roomScope: ScopeId): Promise<boolean>;
   fileForViewer(

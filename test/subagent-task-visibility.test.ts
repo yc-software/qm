@@ -9,6 +9,7 @@ import type { Run } from "../src/runs/run-store.ts";
 import type { TurnRequest } from "../src/types.ts";
 import { isAgentReply, USER_ITEM_KINDS } from "../src/sessions/items.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
+import { testCapability } from "./support/session-syscalls.ts";
 
 async function conversation(built: ReturnType<typeof buildApp>, threadRef: string, extra: Partial<TurnRequest> = {}) {
   await built.app.turn({
@@ -22,8 +23,10 @@ async function conversation(built: ReturnType<typeof buildApp>, threadRef: strin
   const run = (await built.runs.list({ threadRef, limit: 1 }).then(([run]) => run))!;
   const session = (await built.sessions.getByThread(threadRef))!;
   const request = { ...run.request, runId: run.id };
-  const bind = (extra: Partial<typeof request> = {}) =>
-    built.sessionSyscalls.forTurn({ session, scopeId: session.scopeId, request: { ...request, ...extra } });
+  const bind = (extra: Partial<typeof request> = {}) => {
+    const binding = { session, scopeId: session.scopeId, request: { ...request, ...extra } };
+    return built.sessionSyscalls.forTurn({ ...binding, capability: testCapability(binding) });
+  };
   return { run, session, bind, syscalls: bind() };
 }
 

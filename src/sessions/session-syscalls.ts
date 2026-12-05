@@ -6,12 +6,10 @@ import { ambientActorId } from "../resolution/ambient-wake.ts";
 import { hasAllPeople, ownPrivateConversation, personKey, samePerson } from "../directory/person.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
-import { UNLISTED_SESSION_SURFACES } from "../../plugins/chassis/src/session-surfaces.ts";
-import { projectIdFromGroupRef } from "../projects/project-store.ts";
 import { sleep } from "../util/async.ts";
 import { pgTextSafe, snippet } from "../util/text.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
-import { errMessage } from "../util/errors.ts";
+import { errMessage, swallowAs } from "../util/errors.ts";
 import { randomUUID } from "node:crypto";
 import { hashId } from "../util/crypto.ts";
 import { canonicalJson } from "../../cli/src/canonical-json.ts";
@@ -26,9 +24,9 @@ import type {
   StopScope,
   TurnOrigin,
 } from "../types.ts";
-import { isSystemActor, parseScopeId } from "../types.ts";
+import { isSystemActor } from "../types.ts";
 import { childIsolation } from "./child-isolation.ts";
-import { isSharedRoomSession, sessionVisibleTo } from "./session-rows.ts";
+import { sessionVisibleTo } from "./session-rows.ts";
 import { openRuntime, parentRuntime } from "./subagent-runtime.ts";
 import type { RuntimeChoice } from "../agent/agent.ts";
 import type { OrchestratorInput } from "../core/orchestrator/types.ts";
@@ -322,7 +320,7 @@ export interface SessionSyscallBinding {
   session: Session;
   scopeId: ScopeId;
   orgScopeId?: ScopeId;
-  capability?: CapabilityClaims;
+  capability: CapabilityClaims;
   request: Pick<
     OrchestratorInput,
     | "cancel"
@@ -401,15 +399,11 @@ export interface SessionSyscallDeps {
   reaches?: (target: Session, request: SessionSyscallBinding["request"], from: Session) => Promise<boolean>;
   validateRuntime?: (input: SessionOpenInput, scopeId: ScopeId) => Promise<void>;
   defaultModel?: (scopeId: ScopeId) => Promise<string>;
-  roomAudience?: (capability: CapabilityClaims) => Promise<{ internalRoom: boolean; members: Principal[] }>;
+  roomAudience: (capability: CapabilityClaims) => Promise<{ internalRoom: boolean; members: Principal[] }>;
   conversations?: {
     search?: CoreSearch["search"];
-    list(viewer: Pick<CapabilityClaims, "actorId" | "botActor"> | CapabilityClaims): Promise<Session[]>;
-    filterRoomSessions?(
-      sessions: readonly Session[],
-      capability: CapabilityClaims,
-      members: readonly Principal[],
-    ): Promise<Session[]>;
+    list(viewer: CapabilityClaims): Promise<Session[]>;
+    canReadRoomSession(session: Session, capability: CapabilityClaims, members: readonly Principal[]): Promise<boolean>;
     start(
       actorId: string,
       input: {
@@ -794,52 +788,19 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
       }
 
       async function liveAudience(): Promise<{ members: Principal[]; inOwnPrivate: boolean } | null> {
-        const destination =
-          binding.request.origin?.kind === "automation" ? binding.request.origin.destination : undefined;
-        const audienceScope = destination?.audienceScopeId ?? binding.scopeId;
-        if (deps.roomAudience) {
-          if (binding.request.surfaceOrigin?.audience === "external") return null;
-          if (!binding.capability) {
-            const audience = binding.request.conversation.audience.length
-              ? binding.request.conversation.audience
-              : [binding.request.actor];
-            if (audience.some((person) => person.type !== "internal")) return null;
-            const members = uniquePrincipals(audience);
-            if (
-              members.length === 1 &&
-              samePerson(members[0]!.id, binding.request.actor.id) &&
-              ownPrivateConversation(binding.request.actor.id, binding.scopeId, audienceScope)
-            )
-              return { members, inOwnPrivate: true };
-            return null;
-          }
-          const live = await deps.roomAudience(binding.capability);
-          if (!live.internalRoom) return null;
-          const combined = [...live.members, ...binding.request.conversation.audience];
-          if (combined.some((person) => person.type !== "internal")) return null;
-          const members = uniquePrincipals(combined);
-          if (!members.length) return null;
-          return {
-            members,
-            inOwnPrivate:
-              members.length === 1 &&
-              samePerson(members[0]!.id, binding.request.actor.id) &&
-              selfReadAudience(binding.capability, binding.capability.actorId).inOwnPrivate,
-          };
-        }
-        const audience = binding.request.conversation.audience.length
-          ? binding.request.conversation.audience
-          : [binding.request.actor];
-        const members = uniquePrincipals(audience);
+        if (binding.request.surfaceOrigin?.audience === "external") return null;
+        const live = await deps.roomAudience(binding.capability);
+        if (!live.internalRoom) return null;
+        const combined = [...live.members, ...binding.request.conversation.audience];
+        if (combined.some((person) => person.type !== "internal")) return null;
+        const members = uniquePrincipals(combined);
         if (!members.length) return null;
         return {
           members,
           inOwnPrivate:
-            binding.request.surfaceOrigin?.audience !== "external" &&
             members.length === 1 &&
-            members[0]!.type === "internal" &&
             samePerson(members[0]!.id, binding.request.actor.id) &&
-            ownPrivateConversation(binding.request.actor.id, binding.scopeId, audienceScope),
+            selfReadAudience(binding.capability, binding.capability.actorId).inOwnPrivate,
         };
       }
 
@@ -871,20 +832,8 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
       }
 
       async function canReadCrossTree(target: Session, members: readonly Principal[]): Promise<boolean> {
-        if (!isSidebarSession(target)) return false;
-        if (deps.conversations?.filterRoomSessions) {
-          if (!binding.capability) return false;
-          return (await deps.conversations.filterRoomSessions([target], binding.capability, members)).length === 1;
-        }
-        if (
-          target.ephemeral ||
-          (target.surface !== undefined && UNLISTED_SESSION_SURFACES.has(target.surface)) ||
-          !sessionVisibleTo(binding.request, target)
-        )
-          return false;
-        const { kind, ref } = parseScopeId(binding.scopeId);
-        if (kind === "group" && projectIdFromGroupRef(ref) !== null) return true;
-        return isSharedRoomSession(target);
+        if (!isSidebarSession(target) || !deps.conversations) return false;
+        return deps.conversations.canReadRoomSession(target, binding.capability, members);
       }
 
       async function canReadTarget(
@@ -1365,11 +1314,8 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
         async liveSubagents() {
           const children = await deps.sessions.childrenOf(binding.session.id);
           if (!children.length) return "";
-          try {
-            await resolveCaller();
-          } catch {
-            return "";
-          }
+          const caller = await resolveCaller().catch(swallowAs("session-syscalls: liveSubagents caller check", null));
+          if (!caller) return "";
           const audience = await liveAudience();
           if (!audience) return "";
           return liveSubagentsNote(
@@ -1383,49 +1329,34 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           if (refusal) throw new Error(refusal);
           const search = deps.conversations?.search;
           if (!search) throw new Error("session search isn't available on this deployment.");
+          if (caller.conversation.kind !== "dm" && !caller.conversation.publishMembers?.length)
+            throw new Error("search requires the complete principal set for a shared conversation");
+          const audience = await liveAudience();
           const destination = caller.origin?.kind === "automation" ? caller.origin.destination : undefined;
-          let principals: Principal[];
-          if (deps.roomAudience) {
-            const audience = await liveAudience();
-            if (!audience) throw new Error("search requires an all-internal conversation");
-            const combined = [
-              ...audience.members,
-              caller.actor,
-              ...caller.conversation.audience,
-              ...(caller.conversation.publishMembers ?? []),
-            ];
-            if (
-              caller.surfaceOrigin?.audience === "external" ||
-              combined.some((p) => p.type !== "internal") ||
-              (destination !== undefined &&
-                destination.audienceScopeId !== binding.scopeId &&
-                !ownPrivateConversation(caller.actor.id, binding.scopeId, destination.audienceScopeId))
-            )
-              throw new Error("search requires an all-internal conversation");
-            principals = uniquePrincipals(combined);
-            if (!principals.length) throw new Error("search requires an all-internal conversation");
-          } else {
-            const members = caller.conversation.publishMembers;
-            if (caller.conversation.kind !== "dm" && !members?.length)
-              throw new Error("search requires the complete principal set for a shared conversation");
-            const combined = [caller.actor, ...caller.conversation.audience, ...(members ?? [])];
-            if (
-              caller.surfaceOrigin?.audience === "external" ||
-              combined.some((p) => p.type !== "internal") ||
-              (destination !== undefined &&
-                destination.audienceScopeId !== binding.scopeId &&
-                !ownPrivateConversation(caller.actor.id, binding.scopeId, destination.audienceScopeId))
-            )
-              throw new Error("search requires an all-internal conversation");
-            principals = uniquePrincipals(combined);
-          }
+          const combined = [
+            ...(audience?.members ?? []),
+            caller.actor,
+            ...caller.conversation.audience,
+            ...(caller.conversation.publishMembers ?? []),
+          ];
+          const principals = uniquePrincipals(combined);
+          if (
+            !audience ||
+            caller.surfaceOrigin?.audience === "external" ||
+            combined.some((p) => p.type !== "internal") ||
+            !principals.length ||
+            (destination !== undefined &&
+              destination.audienceScopeId !== binding.scopeId &&
+              !ownPrivateConversation(caller.actor.id, binding.scopeId, destination.audienceScopeId))
+          )
+            throw new Error("search requires an all-internal conversation");
           if (!input.query.trim()) throw new Error("search requires a query");
           return search({
             query: input.query,
             principals,
             ...(input.limit !== undefined ? { limit: input.limit } : {}),
             botActor: caller.botActor,
-            ...(binding.capability ? { capability: binding.capability } : {}),
+            capability: binding.capability,
           });
         },
         async list() {
@@ -1436,11 +1367,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           if (refusal) return { ok: false, message: refusal };
           const audience = await liveAudience();
           if (!audience) return { ok: true, sessions: [] };
-          const viewer = binding.capability ?? {
-            actorId: binding.request.actor.id,
-            botActor: binding.request.botActor,
-          };
-          const candidates = (await conversations.list(viewer)).filter(
+          const candidates = (await conversations.list(binding.capability)).filter(
             (s) => s.scopeId === binding.scopeId && isSidebarSession(s) && !s.archived,
           );
           const visible = await filterByParticipants(candidates, audience.members);

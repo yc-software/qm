@@ -566,34 +566,39 @@ test("native session tools enforce live room audience, person-key matching, meta
   ]);
   const ch = "C-LIVE";
   const room = scopeId("channel", ch);
-  const syncRoom = (memberIds: string[], rosters: string[] = [ch], isExternal = false) =>
+  const syncRoom = (ids: string[], rosters: string[] = [ch], isExternal = false) =>
     built.app.upsertChannels(
       [{ channelId: ch, name: "live", isPrivate: true, isExternal }],
-      memberIds.map((principalId) => ({ channelId: ch, principalId })),
+      ids.map((principalId) => ({ channelId: ch, principalId })),
       Date.now(),
       rosters,
     );
-  const mk = async (thread: string, surface: string, title: string, body: string, parentId?: string) => {
-    const s = await built.sessions.getOrCreateByThread(thread, "channel", room, "live", surface);
+  const mk = async (t: string, surface: string, title: string, body: string, parentId?: string) => {
+    const s = await built.sessions.getOrCreateByThread(t, "channel", room, "live", surface);
     if (parentId) await built.sessions.setParentSession(s.id, parentId);
     await built.sessions.updateTitle(s.id, title);
     await built.sessions.append({ sessionId: s.id }, { kind: "AgentMessage", text: body });
     return s;
   };
-  await syncRoom(["alice@example.com", "U2"]);
-  const turn = (threadRef: string, text: string) =>
+  const turn = (
+    threadRef: string,
+    text: string,
+    extra?: { actor?: string; botActor?: true; channelRef?: string; kind?: "channel" | "group"; surface?: string },
+  ) =>
     built.app.turn({
-      surface: "slack",
-      actor: { externalId: "U1" },
+      surface: extra?.surface ?? "slack",
+      actor: { externalId: extra?.actor ?? "U1" },
+      ...(extra?.botActor ? { botActor: true } : {}),
       conversation: {
-        kind: "channel",
-        channelRef: ch,
+        kind: extra?.kind ?? "channel",
+        channelRef: extra?.channelRef ?? ch,
         threadRef,
         audience: [{ externalId: "U1" }, { externalId: "U2" }],
         publishMembers: [{ externalId: "alice@example.com" }, { externalId: "U2" }],
       },
       text,
     });
+  await syncRoom(["alice@example.com", "U2"]);
   const roomId = (await turn("slack:C-LIVE:1", "kickoff")).sessionId!;
   const syscalls = turnTools.get("slack:C-LIVE:1")!.sessionSyscalls!;
   const child = await mk("agent:main:subagent:linked", "slack", "Secret Child Plan", "SECRET_CHILD_BODY", roomId);
@@ -635,19 +640,17 @@ test("native session tools enforce live room audience, person-key matching, meta
     const kids = await syscalls.read({});
     assert.ok(kids.ok && kids.mode === "children" && kids.children.length === (ok ? 1 : 0), name);
     assert.equal((await syscalls.liveSubagents!()).includes("Secret Child Plan"), ok, name);
-    const peerRead = await syscalls.read({ target: peerId, peer: true });
-    assert.equal(peerRead.ok, ok, name);
-    assert.equal(JSON.stringify(peerRead).includes("Shared Peer Plan"), ok, name);
-    const peerWrite = await syscalls.write({ target: peerId, text: "ping", wake: false });
-    assert.equal(peerWrite.ok, ok, name);
-    assert.equal(JSON.stringify(peerWrite).includes("Shared Peer Plan"), ok, name);
+    for (const r of [
+      await syscalls.read({ target: peerId, peer: true }),
+      await syscalls.write({ target: peerId, text: "p", wake: false }),
+    ]) {
+      assert.equal(r.ok, ok, name);
+      assert.equal(JSON.stringify(r).includes("Shared Peer Plan"), ok, name);
+    }
     for (const hidden of [privWeb.id, otherChild.id]) {
-      for (const denied of [
-        await syscalls.read({ target: hidden }),
-        await syscalls.write({ target: hidden, text: "x" }),
-      ]) {
-        const txt = JSON.stringify(denied);
-        assert.equal(denied.ok || txt.includes("Private Web Note") || txt.includes("Other Tree Helper"), false, name);
+      for (const d of [await syscalls.read({ target: hidden }), await syscalls.write({ target: hidden, text: "x" })]) {
+        const txt = JSON.stringify(d);
+        assert.equal(d.ok || txt.includes("Private Web Note") || txt.includes("Other Tree Helper"), false, name);
       }
     }
     const listed = await syscalls.list!();
@@ -661,10 +664,10 @@ test("native session tools enforce live room audience, person-key matching, meta
     }
   }
   await syncRoom(["alice@example.com", "U2"]);
-  const mailSent = await turnTools
-    .get("slack:C-LIVE:2")!
-    .sessionSyscalls!.write({ target: roomId, text: "MAIL_BODY", wake: false });
-  assert.equal(mailSent.ok, true);
+  assert.equal(
+    (await turnTools.get("slack:C-LIVE:2")!.sessionSyscalls!.write({ target: roomId, text: "M", wake: false })).ok,
+    true,
+  );
   await syncRoom(["alice@example.com", "U2", "U3"]);
   assert.deepEqual(await syscalls.receive!(0), []);
   await syncRoom(["alice@example.com", "U2"]);
@@ -709,45 +712,15 @@ test("native session tools enforce live room audience, person-key matching, meta
   built.sessions.get = origGet;
   const proj = (await built.app.createProject("alice@example.com", "LiveProj"))!;
   await built.app.addProjectMember(proj.id, "alice@example.com", "U2");
-  const pConv = (threadRef: string) => ({
-    kind: "group" as const,
-    channelRef: projectGroupRef(proj.id),
-    threadRef,
-    audience: [{ externalId: "U1" }, { externalId: "U2" }],
-    publishMembers: [{ externalId: "alice@example.com" }, { externalId: "U2" }],
-  });
-  await built.app.turn({
-    surface: "web",
-    actor: { externalId: "U1" },
-    conversation: pConv("web:U1:proj-1"),
-    text: "p1",
-  });
-  const projPeerId = (
-    await built.app.turn({
-      surface: "web",
-      actor: { externalId: "U1" },
-      conversation: pConv("web:U1:proj-2"),
-      text: "p2",
-    })
-  ).sessionId!;
+  const pOpts = { kind: "group" as const, channelRef: projectGroupRef(proj.id), surface: "web" };
+  await turn("web:U1:proj-1", "p1", pOpts);
+  const projPeerId = (await turn("web:U1:proj-2", "p2", pOpts)).sessionId!;
   await Promise.all([built.sessions.addParticipant(projPeerId, "U1"), built.sessions.addParticipant(projPeerId, "U2")]);
   const projSyscalls = turnTools.get("web:U1:proj-1")!.sessionSyscalls!;
   assert.equal((await projSyscalls.read({ target: projPeerId, peer: true })).ok, true);
   await built.app.addProjectMember(proj.id, "alice@example.com", "U3");
   assert.equal((await projSyscalls.read({ target: projPeerId, peer: true })).ok, false);
-  const botRes = await built.app.turn({
-    surface: "slack",
-    actor: { externalId: "U2" },
-    botActor: true,
-    conversation: {
-      kind: "channel",
-      channelRef: ch,
-      threadRef: "slack:C-LIVE:bot",
-      audience: [{ externalId: "U1" }, { externalId: "U2" }],
-      publishMembers: [{ externalId: "alice@example.com" }, { externalId: "U2" }],
-    },
-    text: "bot work",
-  });
+  const botRes = await turn("slack:C-LIVE:bot", "bot", { actor: "U2", botActor: true });
   await built.sessions.addParticipant(botRes.sessionId!, "U1");
   const botList = await turnTools.get("slack:C-LIVE:bot")!.sessionSyscalls!.list!();
   assert.ok(botList.ok && botList.sessions.some((s) => s.sessionId === botRes.sessionId));

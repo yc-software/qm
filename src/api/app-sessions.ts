@@ -117,7 +117,7 @@ export function createSessionMethods(
   | "currentScopeMembers"
   | "membershipControlsScope"
   | "roomAudience"
-  | "filterRoomSessions"
+  | "canReadRoomSession"
   | "authorizesCapabilityScope"
   | "authorizesAudienceScope"
   | "updateSession"
@@ -151,7 +151,7 @@ export function createSessionMethods(
     isPrivateWebRoomSession,
     roomAudience,
     roomAudienceSets,
-    filterRoomSessions,
+    canReadRoomSession,
     grantsReachRoom,
     sessionAudienceFor,
     sessionsForViewer,
@@ -1221,7 +1221,7 @@ export function createSessionMethods(
     },
 
     roomAudience,
-    filterRoomSessions,
+    canReadRoomSession,
     membershipControlsScope(scope) {
       return membershipControlsScope(scope);
     },

@@ -473,20 +473,13 @@ export function createAppHelpers(deps: AppDeps, app: App) {
         return [];
       return [session];
     }
-    if (!audience.inOwnPrivate && audience.roomScope && audience.members?.length) {
-      const { kind, ref } = parseScopeId(audience.roomScope);
-      if (kind === "group" && projectIdFromGroupRef(ref) !== null) {
-        const projectMembers = await deps.projects?.members(ref);
-        if (
-          !projectMembers?.length ||
-          !hasAllPeople(
-            projectMembers,
-            audience.members.map((member) => member.id),
-          )
-        )
-          return [];
-      }
-    }
+    if (
+      !audience.inOwnPrivate &&
+      audience.roomScope &&
+      audience.members?.length &&
+      !(await allMembersInManagedProject(audience.roomScope, audience.members))
+    )
+      return [];
     const sessions = await deps.sessions.listByParticipant(viewer.actorId, {
       botActor: viewer.botActor,
       ...(audience.roomScope ? { scopeId: audience.roomScope } : {}),
@@ -509,48 +502,49 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return scopes.filter((scope) => allowed.get(scope.scopeId) !== false);
   }
 
-  async function filterRoomSessions(
-    sessions: readonly Session[],
+  async function allMembersInManagedProject(roomScope: ScopeId, members: readonly Principal[]): Promise<boolean> {
+    const { kind, ref } = parseScopeId(roomScope);
+    if (kind !== "group" || projectIdFromGroupRef(ref) === null) return true;
+    const projectMembers = await deps.projects?.members(ref);
+    return (
+      !!projectMembers?.length &&
+      hasAllPeople(
+        projectMembers,
+        members.map((member) => member.id),
+      )
+    );
+  }
+
+  async function canReadRoomSession(
+    session: Session,
     capability: CapabilityClaims,
     members: readonly Principal[],
-  ): Promise<Session[]> {
-    if (!sessions.length) return [];
+  ): Promise<boolean> {
     const { inOwnPrivate, roomScope } = selfReadAudience(capability, capability.actorId);
-    if (inOwnPrivate || !roomScope) return [];
-    if (!(await authorizesAudienceScope(capability, roomScope))) return [];
+    if (inOwnPrivate || !roomScope || session.scopeId !== roomScope) return false;
+    if (
+      session.ephemeral ||
+      (session.surface !== undefined && UNLISTED_SESSION_SURFACES.has(session.surface)) ||
+      !sessionVisibleTo(capability, session)
+    )
+      return false;
+    if (!(await authorizesAudienceScope(capability, roomScope))) return false;
     if (
       !members.length ||
       !members.every(
         (member) => member.type === "internal" && deps.identity.isInternal(deps.identity.classify(member.id)),
       )
     )
-      return [];
+      return false;
+    if (!(await allMembersInManagedProject(roomScope, members))) return false;
     const { kind, ref } = parseScopeId(roomScope);
     const project = kind === "group" && projectIdFromGroupRef(ref) !== null;
-    if (project) {
-      const projectMembers = await deps.projects?.members(ref);
-      if (
-        !projectMembers?.length ||
-        !hasAllPeople(
-          projectMembers,
-          members.map((member) => member.id),
-        )
-      )
-        return [];
-    }
     const room: SessionSearchRoom = {
       scopeId: roomScope,
       sessionId: capability.sessionId,
       otherSessions: project ? "all" : "surface",
     };
-    return sessions.filter(
-      (session) =>
-        session.scopeId === roomScope &&
-        !session.ephemeral &&
-        (session.surface === undefined || !UNLISTED_SESSION_SURFACES.has(session.surface)) &&
-        sessionVisibleTo(capability, session) &&
-        !isPrivateWebRoomSession(session, { room }),
-    );
+    return !isPrivateWebRoomSession(session, { room });
   }
 
   async function sessionForViewer(sessionId: string, principalId: string): Promise<Session | null> {
@@ -1324,7 +1318,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     isPrivateWebRoomSession,
     roomAudience,
     roomAudienceSets,
-    filterRoomSessions,
+    canReadRoomSession,
     grantsReachRoom,
     sessionAudienceFor,
     sessionsForViewer,

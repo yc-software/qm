@@ -160,6 +160,19 @@ export function createSessionParticipants(
     const rows = await q(participantSessionsSql(" AND s.id = $2"), [rosterIds(principalId), sessionId]);
     return rows[0] ? rowToParticipantSession(rows[0]) : null;
   };
+  const participantsOfMany: SessionStore["participantsOfMany"] = async (sessionIds) => {
+    const ids = [...new Set(sessionIds)];
+    const bySession = new Map<string, string[]>();
+    if (!ids.length) return bySession;
+    const rows = await q("SELECT session_id, principal_id FROM participants WHERE session_id = ANY($1::text[])", [ids]);
+    for (const r of rows) {
+      const id = r.session_id as string;
+      const list = bySession.get(id);
+      if (list) list.push(r.principal_id as string);
+      else bySession.set(id, [r.principal_id as string]);
+    }
+    return bySession;
+  };
 
   return {
     listByParticipant: participantSessions,
@@ -230,25 +243,9 @@ export function createSessionParticipants(
     },
 
     async participantsOf(sessionId): Promise<string[]> {
-      const rows = await q("SELECT principal_id FROM participants WHERE session_id = $1", [sessionId]);
-      return rows.map((r) => r.principal_id as string);
+      return (await participantsOfMany([sessionId])).get(sessionId) ?? [];
     },
-
-    async participantsOfMany(sessionIds): Promise<Map<string, string[]>> {
-      const ids = [...new Set(sessionIds)];
-      const bySession = new Map<string, string[]>();
-      if (!ids.length) return bySession;
-      const rows = await q("SELECT session_id, principal_id FROM participants WHERE session_id = ANY($1::text[])", [
-        ids,
-      ]);
-      for (const r of rows) {
-        const id = r.session_id as string;
-        const list = bySession.get(id);
-        if (list) list.push(r.principal_id as string);
-        else bySession.set(id, [r.principal_id as string]);
-      }
-      return bySession;
-    },
+    participantsOfMany,
 
     async claimReplyNotifications(sessionId, people): Promise<ReplyNotificationClaim[]> {
       const audience = people === "everyone" ? null : [...new Set(people.flatMap((id) => [id, foldPrincipalId(id)]))];

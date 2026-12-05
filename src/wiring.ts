@@ -2128,7 +2128,7 @@ export function buildApp(
     conversations: {
       search: (input) => app.searchConversations(input),
       list: (viewer) => app.listSessions(viewer),
-      filterRoomSessions: (rows, capability, members) => app.filterRoomSessions(rows, capability, members),
+      canReadRoomSession: (session, capability, members) => app.canReadRoomSession(session, capability, members),
       start: (actorId, input) => startSession(app, sessions, actorId, input),
     },
     async validateRuntime(input, scope) {
