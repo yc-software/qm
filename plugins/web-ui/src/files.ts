@@ -59,6 +59,7 @@ let uploads: FileUpload[] = [];
 let uploadsRunning = false;
 let freshFiles = new Set<string>();
 let moreWatch: IntersectionObserver | null = null;
+let moreFailed = false;
 
 function placeDropVeil(): void {
   filesHost?.style.setProperty("--files-drop-top", `${filesHost.scrollTop}px`);
@@ -143,8 +144,8 @@ function emptyTpl(filtered: boolean): TemplateResult {
     <span class="files-fan" aria-hidden="true"><i></i><i></i><i></i></span>
     <strong>Nothing here yet</strong>
     <span
-      >${isTouch() ? "Choose files to add them." : "Drop files or folders anywhere on this page, or choose some."}
-      Whatever ${brandName()} makes for you lands here too.</span
+      >${isTouch() ? "Tap to choose files." : "Drop files or folders here, or click to choose."} Whatever ${brandName()}
+      makes for you lands here too.</span
     >
   </button>`;
 }
@@ -153,7 +154,7 @@ function shelvesTpl(visible: FileRow[]): TemplateResult {
   return html`${shelveFiles(visible, Date.now()).map(
     ([label, files]) =>
       html`<section class="files-shelf" aria-label=${label}>
-        <h2>${label}</h2>
+        <h2>${label}<small>${files.length}</small></h2>
         <div class="files-grid">
           ${repeat(
             files,
@@ -200,7 +201,7 @@ function drawFiles(): void {
         ? null
         : new IntersectionObserver(
             (entries) => {
-              if (entries.some((entry) => entry.isIntersecting)) void loadMoreFiles();
+              if (!moreFailed && entries.some((entry) => entry.isIntersecting)) void loadMoreFiles();
             },
             { root: filesHost, rootMargin: "60% 0px" },
           );
@@ -251,7 +252,15 @@ function drawFiles(): void {
       ${
         filesNextCursor
           ? html`<div class="list-footer files-more">
-              <button class="btn" type="button" ?disabled=${filesLoadingMore} @click=${() => void loadMoreFiles()}>
+              <button
+                class="btn"
+                type="button"
+                ?disabled=${filesLoadingMore}
+                @click=${() => {
+                  moreFailed = false;
+                  void loadMoreFiles();
+                }}
+              >
                 ${filesLoadingMore ? "Loading…" : "Load more"}
               </button>
             </div>`
@@ -417,7 +426,7 @@ function addFiles(files: readonly globalThis.File[], trouble = ""): void {
     key: `${Date.now()}:${at}:${file.name}`,
     file,
     picture: browserRenderableImage(file.type) ? URL.createObjectURL(file) : null,
-    peek: null,
+    peek: "pending",
     state: "waiting",
   }));
   uploads = [...uploads, ...added];
@@ -425,7 +434,7 @@ function addFiles(files: readonly globalThis.File[], trouble = ""): void {
     void uploadPeek(upload.file).then(
       (peek) => {
         upload.peek = peek;
-        if (peek && uploads.includes(upload)) drawFiles();
+        if (uploads.includes(upload)) drawFiles();
       },
       () => {},
     );
@@ -508,7 +517,7 @@ async function loadMoreFiles(): Promise<void> {
   } catch (e) {
     if (requestSeq !== filesRequestSeq) return;
     filesNotice = errMessage(e, "Failed to load more files.");
-    filesNextCursor = null;
+    moreFailed = true;
   }
   if (requestSeq !== filesRequestSeq) return;
   filesLoadingMore = false;

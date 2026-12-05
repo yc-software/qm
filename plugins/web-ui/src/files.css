@@ -91,6 +91,13 @@ section.files-shelf:first-of-type {
   font-size: var(--font-16);
   font-weight: 650;
 }
+.files-shelf > h2 > small {
+  margin-left: 8px;
+  color: var(--muted-foreground);
+  font-size: var(--font-13);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
 .files-shelf > h2.ghost {
   width: 64px;
   border-radius: 5px;
@@ -305,6 +312,16 @@ a.file-tile:hover .file-sheet {
 .file-sheet-page > * {
   flex: none;
 }
+.file-sheet-page.brief {
+  font-size: 17px;
+}
+.file-sheet-page.brief .file-peek-code {
+  font-size: 15px;
+  white-space: pre-wrap;
+}
+.file-sheet-page.brief .file-peek-title {
+  font-size: 22px;
+}
 .file-peek-title {
   display: -webkit-box;
   overflow: hidden;
@@ -424,20 +441,13 @@ a.file-tile:hover .file-sheet {
 }
 
 .file-tile-name {
-  display: flex;
-  min-width: 0;
+  overflow: hidden;
   margin-top: 9px;
   font-size: var(--font-13);
   font-weight: 500;
   line-height: 1.4;
-  white-space: pre;
-}
-.file-tile-name > span:first-child {
-  overflow: hidden;
   text-overflow: ellipsis;
-}
-.file-tile-name > span + span {
-  flex: none;
+  white-space: nowrap;
 }
 .file-tile-meta {
   overflow: hidden;
@@ -481,17 +491,17 @@ a.file-tile:hover .file-sheet {
 }
 
 .file-tile.ghost .file-tile-view,
-.file-tile.ghost .file-tile-name > span,
+.file-tile.ghost .file-tile-name,
 .files-shelf > h2.ghost {
   animation: files-breathe 1.5s ease-in-out infinite;
 }
 .file-tile.ghost .file-tile-view::after {
   content: none;
 }
-.file-tile.ghost .file-tile-name > span {
+.file-tile.ghost .file-tile-name {
   width: 62%;
   height: 10px;
-  margin: 4px 0;
+  margin: 13px 0 4px;
   border-radius: 4px;
   background: var(--files-desk);
 }
@@ -552,7 +562,7 @@ a.file-tile:hover .file-sheet {
   margin-top: 10px;
 }
 .files-empty {
-  border: 1.5px dashed color-mix(in srgb, var(--foreground) 18%, var(--border));
+  border: 1.5px dashed color-mix(in srgb, var(--foreground) 30%, var(--border));
   border-radius: 20px;
   background: transparent;
   cursor: pointer;
@@ -561,8 +571,8 @@ a.file-tile:hover .file-sheet {
     background 0.16s ease;
 }
 .files-empty:hover {
-  border-color: color-mix(in srgb, var(--foreground) 36%, var(--border));
-  background: color-mix(in srgb, var(--foreground) 2.5%, transparent);
+  border-color: color-mix(in srgb, var(--foreground) 60%, var(--border));
+  background: color-mix(in srgb, var(--foreground) 3%, transparent);
 }
 .files-empty > span:last-child {
   max-width: 40ch;
@@ -605,7 +615,7 @@ a.file-tile:hover .file-sheet {
   transform: rotate(13deg);
 }
 .files-fan > i:nth-child(3) {
-  transform: translateY(-5px);
+  transform: none;
 }
 .files-empty:hover .files-fan > i:nth-child(1),
 .dragging .files-drop .files-fan > i:nth-child(1) {
@@ -617,7 +627,7 @@ a.file-tile:hover .file-sheet {
 }
 .files-empty:hover .files-fan > i:nth-child(3),
 .dragging .files-drop .files-fan > i:nth-child(3) {
-  transform: translateY(-13px);
+  transform: translateY(-9px);
 }
 
 .files-drop {
@@ -715,7 +725,7 @@ a.file-tile:hover .file-sheet {
   .file-tile-slot.fresh,
   .file-tile-slot.fresh .file-tile-view,
   .file-tile.ghost .file-tile-view,
-  .file-tile.ghost .file-tile-name > span,
+  .file-tile.ghost .file-tile-name,
   .files-shelf > h2.ghost {
     animation: none;
   }

@@ -124,7 +124,7 @@ export function fileIsRecent(createdAt: number, now: number): boolean {
   return createdAt >= startOfDay(now) - 6 * DAY;
 }
 
-export function fileShelf(createdAt: number, now: number): string {
+function fileShelf(createdAt: number, now: number): string {
   if (createdAt >= startOfDay(now)) return "Today";
   if (fileIsRecent(createdAt, now)) return "This week";
   const made = new Date(createdAt);

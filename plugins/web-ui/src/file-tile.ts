@@ -20,26 +20,36 @@ const PEEK_BYTES = 2048;
 const PEEK_LOOKS: ReadonlySet<FileLook> = new Set(["prose", "table", "code", "text"]);
 const WAVE_BARS = 28;
 
-const peeks = new Map<string, SheetPeek | null>();
+type Peek = SheetPeek | "pending" | "missing";
+
+const peeks = new Map<string, Peek>();
 const blankPictures = new Set<string>();
 let peekWatch: IntersectionObserver | null = null;
 let peekRoot: HTMLElement | null = null;
 let peekFiles = new Map<string, FileRow>();
 let onPeek: () => void = () => {};
+let peekDraw: ReturnType<typeof setTimeout> | null = null;
+
+function drawPeeks(): void {
+  peekDraw ??= setTimeout(() => {
+    peekDraw = null;
+    onPeek();
+  }, 30);
+}
 
 async function loadPeek(file: FileRow, look: FileLook): Promise<void> {
-  peeks.set(file.id, null);
+  peeks.set(file.id, "pending");
   try {
     const response = await webFetch(fileContentUrl(file.id, file.name), {
       headers: { range: `bytes=0-${PEEK_BYTES - 1}` },
     });
-    if (!response.ok) return;
+    if (!response.ok) throw new Error(String(response.status));
     const bytes = new Uint8Array(await response.arrayBuffer()).subarray(0, PEEK_BYTES);
     peeks.set(file.id, sheetPeek(look, file.name, new TextDecoder().decode(bytes)));
-    onPeek();
   } catch {
-    peeks.set(file.id, null);
+    peeks.set(file.id, "missing");
   }
+  drawPeeks();
 }
 
 export function watchFilePeeks(root: HTMLElement, files: readonly FileRow[], redraw: () => void): void {
@@ -92,8 +102,8 @@ function cover(name: string, look: FileLook): TemplateResult {
   return html`<span class="file-peek-cover">${title}</span>`;
 }
 
-function sheetBody(name: string, look: FileLook, peek: SheetPeek | null | undefined): TemplateResult | typeof nothing {
-  if (peek?.cells.length) {
+function sheetBody(peek: SheetPeek, look: FileLook): TemplateResult {
+  if (peek.cells.length) {
     const columns = Math.max(...peek.cells.map((row) => row.length));
     return html`<span class="file-peek-table" style=${`--columns:${columns - 1}`}
       >${peek.cells.flatMap((row, line) =>
@@ -101,17 +111,19 @@ function sheetBody(name: string, look: FileLook, peek: SheetPeek | null | undefi
       )}</span
     >`;
   }
-  if (peek && look === "prose")
+  if (look === "prose")
     return html`<strong class="file-peek-title">${unbroken(peek.title)}</strong>${peek.lines.map(
         (line) => html`<span class="file-peek-line">${line}</span>`,
       )}`;
-  if (peek) return html`<span class="file-peek-code">${peek.lines.join("\n")}</span>`;
-  return PEEK_LOOKS.has(look) ? nothing : cover(name, look);
+  return html`<span class="file-peek-code">${peek.lines.join("\n")}</span>`;
 }
 
-function sheet(name: string, look: FileLook, sizeBytes: number, peek?: SheetPeek | null): TemplateResult {
-  return html`<span class="file-sheet ${PEEK_LOOKS.has(look) ? "" : "bound"}"
-      ><span class="file-sheet-page">${sheetBody(name, look, peek)}</span></span
+function sheet(name: string, look: FileLook, sizeBytes: number, peek: Peek = "pending"): TemplateResult {
+  const bound = peek === "missing" || !PEEK_LOOKS.has(look);
+  const page = typeof peek === "string" ? nothing : sheetBody(peek, look);
+  const brief = typeof peek !== "string" && !peek.cells.length && peek.lines.join("").length + peek.title.length < 90;
+  return html`<span class="file-sheet ${bound ? "bound" : ""}"
+      ><span class="file-sheet-page ${brief ? "brief" : ""}">${bound ? cover(name, look) : page}</span></span
     ><span class="file-tile-lip"><b>${fileBadge(name)}</b><span>${formatBytes(sizeBytes)}</span></span>`;
 }
 
@@ -143,11 +155,11 @@ function tileView(file: FileRow, look: FileLook): TemplateResult {
       draggable="false"
       @error=${() => {
         blankPictures.add(file.id);
-        onPeek();
+        drawPeeks();
       }}
     />`;
   if (file.openable && look === "video") return tileVideo(src);
-  return sheet(file.name, look, file.sizeBytes, peeks.get(file.id));
+  return sheet(file.name, look, file.sizeBytes, file.openable ? peeks.get(file.id) : "missing");
 }
 
 export function fileWhen(createdAt: number, now = Date.now()): string {
@@ -165,15 +177,6 @@ export function fileSourceLabel(source: FileSource): string {
   return source === "shared" ? "Shared with you" : "Added by you";
 }
 
-export function fileName(name: string): TemplateResult {
-  const dot = name.lastIndexOf(".");
-  const split = dot > 0 && name.length - dot <= 6 ? dot : name.length;
-  return html`<span class="file-tile-name" dir="auto"
-    ><span>${name.slice(0, split)}</span
-    >${split < name.length ? html`<span>${name.slice(split)}</span>` : nothing}</span
-  >`;
-}
-
 interface TileOptions {
   place: string | null;
   fresh: boolean;
@@ -184,10 +187,9 @@ export function fileTile(file: FileRow, options: TileOptions): TemplateResult {
   const look = fileLook(file.name, file.mimetype);
   const src = fileContentUrl(file.id, file.name);
   const facts = [fileWhen(file.createdAt), options.place].filter(Boolean);
-  const caption = html`<span class="file-tile-view">${tileView(file, look)}</span>${fileName(file.name)}<span
-      class="file-tile-meta"
-      >${file.openable ? facts.join(" · ") : "Unavailable"}</span
-    >`;
+  const caption = html`<span class="file-tile-view">${tileView(file, look)}</span
+    ><span class="file-tile-name" dir="auto">${file.name}</span
+    ><span class="file-tile-meta">${file.openable ? facts.join(" · ") : "Unavailable"}</span>`;
   const source = `${fileSourceLabel(file.source)}${options.place ? ` in ${options.place}` : ""}`;
   const label = `${file.name}, ${source}, ${formatBytes(file.sizeBytes)}`;
   if (!file.openable)
@@ -216,7 +218,7 @@ export interface FileUpload {
   key: string;
   file: globalThis.File;
   picture: string | null;
-  peek: SheetPeek | null;
+  peek: SheetPeek | "pending";
   state: "waiting" | "sending" | "failed";
 }
 
@@ -226,9 +228,9 @@ const UPLOAD_SAYS: Record<FileUpload["state"], string> = {
   failed: "Couldn't add",
 };
 
-export async function uploadPeek(file: globalThis.File): Promise<SheetPeek | null> {
+export async function uploadPeek(file: globalThis.File): Promise<SheetPeek | "pending"> {
   const look = fileLook(file.name, file.type);
-  return PEEK_LOOKS.has(look) ? sheetPeek(look, file.name, await file.slice(0, PEEK_BYTES).text()) : null;
+  return PEEK_LOOKS.has(look) ? sheetPeek(look, file.name, await file.slice(0, PEEK_BYTES).text()) : "pending";
 }
 
 export function uploadTile(upload: FileUpload): TemplateResult {
@@ -241,7 +243,8 @@ export function uploadTile(upload: FileUpload): TemplateResult {
             ? html`<img class="file-tile-picture" src=${upload.picture} alt="" draggable="false" />`
             : sheet(upload.file.name, look, upload.file.size, upload.peek)
         }<span class="file-tile-progress" aria-hidden="true"></span></span
-      >${fileName(upload.file.name)}<span class="file-tile-meta">${UPLOAD_SAYS[upload.state]}</span>
+      ><span class="file-tile-name" dir="auto">${upload.file.name}</span
+      ><span class="file-tile-meta">${UPLOAD_SAYS[upload.state]}</span>
     </article>
   </div>`;
 }
@@ -253,7 +256,7 @@ export function ghostTiles(count: number): TemplateResult {
       () =>
         html`<div class="file-tile-slot">
           <span class="file-tile ghost"
-            ><span class="file-tile-view"></span><span class="file-tile-name"><span>&nbsp;</span></span
+            ><span class="file-tile-view"></span><span class="file-tile-name">&nbsp;</span
             ><span class="file-tile-meta">&nbsp;</span></span
           >
         </div>`,

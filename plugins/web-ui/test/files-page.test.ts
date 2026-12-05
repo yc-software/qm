@@ -39,7 +39,7 @@ test("the Files page shows every file as a tile, narrows by chip, and takes a dr
   try {
     await settle(() => tiles().length === 2);
     assert.deepEqual(tiles(), ["notes.md, Made by QM, 2 KB", "photo.png, Added by you, 2 KB"]);
-    assert.equal(document.querySelector(".files-shelf h2")?.textContent, "Today");
+    assert.equal(document.querySelector(".files-shelf h2")?.textContent, "Today1");
     chip("Images").click();
     assert.deepEqual(tiles(), ["photo.png, Added by you, 2 KB"]);
     chip("Images").click();
