@@ -113,6 +113,7 @@ export interface SpineState {
   surfaceOutboundCount: number;
   crossConversationPosts: number;
   turnUserEntrySeq: number | undefined;
+  lastPost?: { text: string; ts?: string };
 }
 
 export interface SurfaceToolsContext {
@@ -438,6 +439,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
         ...(footer ? { debugFooter: footer } : {}),
       };
       const sent = await enqueue(projectedDestination, postText, seq, f.attachments);
+      if (sent.ok) spine.lastPost = { text: postText, ...(sent.ts ? { ts: sent.ts } : {}) };
       const withAttachments =
         sent.ok && f.attachments?.length ? { ...sent, attachments: postedFileMetas(f.attachments) } : sent;
       if (!unknownMentions?.length) return withAttachments;
@@ -494,7 +496,10 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       if (!d.ok) return { ok: false, message: d.message };
       if (!editable(d.destination))
         return { ok: false, message: "I can only edit a Slack message in a channel, group DM, or this conversation." };
-      return enqueue(withEdit(d.destination, input.ref), input.text, seq);
+      const edited = await enqueue(withEdit(d.destination, input.ref), input.text, seq);
+      if (edited.ok && !input.channel && !input.participants)
+        spine.lastPost = { text: input.text, ts: edited.ts ?? input.ref };
+      return edited;
     },
     delete: async (input: SurfaceDeleteInput) => {
       const seq = postKeys.take();

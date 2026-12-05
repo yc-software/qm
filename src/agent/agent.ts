@@ -141,7 +141,8 @@ export interface AgentTurnInput {
   onReasoningDelta?(step: string, index: number, chunk: string): void;
   onTextBlockStart?(phase?: "commentary" | "final_answer"): void | Promise<void>;
   onToolCallStart?(name: string): void;
-  checkReply?(draft: string): Promise<ReplyVerdict | undefined>;
+  checkReply?(draft: string, meta?: { toolCalls?: number }): Promise<ReplyVerdict | undefined>;
+  lastSurfacePost?(): { text: string; ts?: string } | undefined;
   onInterimReply?(text: string): boolean | Promise<boolean>;
   screenToolResult?(input: ToolResultScreenInput): Promise<ToolResultScreen>;
   governGoal?: import("./goal.ts").GoalGovernor;
@@ -155,10 +156,17 @@ export interface ReplyVerdict {
 
 export const REPLY_CHECK_LIMITS: Record<ReplyVerdict["action"], number> = { retry: 2, prod: 1 };
 
-export const replyCheckPrompt = (verdict: ReplyVerdict): string =>
-  verdict.action === "prod"
+export const replyCheckPrompt = (verdict: ReplyVerdict, posted?: { ts?: string; surfaceTool?: string }): string => {
+  if (posted) {
+    const tool = posted.surfaceTool ?? "slack";
+    const ref = posted.ts ? ` (ts=${posted.ts})` : "";
+    const editRef = posted.ts ? ` (ts="${posted.ts}")` : "";
+    return `[system] The reply check says you stopped early; the user has already seen your posted message${ref}. ${verdict.message} Investigate what you missed; if your answer changes, edit your message in place with \`${tool}\` \`edit\`${editRef}.`;
+  }
+  return verdict.action === "prod"
     ? `[system] The reply check says you stopped early; the user has already seen your reply above. ${verdict.message}`
     : `[system] The reply check retracted your reply above; the user sees it marked as retracted. ${verdict.message} Write the full reply again now.`;
+};
 
 export interface AgentTurnResult {
   runtimeHandoff?: TurnHandoff;

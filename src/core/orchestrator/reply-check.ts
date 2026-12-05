@@ -105,8 +105,9 @@ export async function deliverAddressedReply<R extends AgentTurnResult>(
     historyWindow,
     runAgentTurn,
   } = turn;
-  if (replyCheck && !replyCheck.enforce && result.reply.trim() && !result.silent && !result.stopped)
-    void replyCheck.check(result.reply).catch(swallowAs("orchestrator: observed reply check", undefined));
+  const observedReply = (input.surfaceTools ? spine.lastPost?.text : undefined)?.trim() || result.reply.trim();
+  if (replyCheck && !replyCheck.enforce && observedReply && !result.silent && !result.stopped)
+    void replyCheck.check(observedReply).catch(swallowAs("orchestrator: observed reply check", undefined));
   const followedUpByPerson = !input.addressed && spokenByPerson(input.origin) && !sessionTurn;
   if (
     (input.addressed || followedUpByPerson) &&

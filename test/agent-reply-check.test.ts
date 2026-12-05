@@ -410,3 +410,37 @@ test("a prod nobody can see is ignored and the reply stands", async () => {
     }
   }
 });
+
+test("a surface-tools turn checks its posted message, reports investigative tool count, and prods with edit guidance", async () => {
+  const agent = createAgent({ routes: createModelRoutes({ apiKey: "sk-test" }) });
+  const sink: Sink = { entries: [] };
+  const seen: Array<{ draft: string; toolCalls?: number }> = [];
+  const model = fakeModel(["", ""]);
+  try {
+    const result = await agent.runTurn(
+      turnInput("reply-prod-surface", sink, {
+        surfaceTools: true,
+        surfaceName: "slack",
+        lastSurfacePost: () => ({ text: "I can't do that from here.", ts: "1796414000.000100" }),
+        onInterimReply: () => false,
+        checkReply: async (draft, meta) => {
+          seen.push({ draft, toolCalls: meta?.toolCalls });
+          return seen.length === 1 ? unfinishedVerdict : undefined;
+        },
+      }),
+    );
+    assert.deepEqual(seen, [
+      { draft: "I can't do that from here.", toolCalls: 0 },
+      { draft: "I can't do that from here.", toolCalls: 0 },
+    ]);
+    assert.deepEqual(result.prodded, ["unfinished"]);
+    assert.equal(model.requests.length, 2);
+    const second = model.requests[1]!;
+    assert.equal(
+      userText(second.at(-1)!),
+      replyCheckPrompt(unfinishedVerdict, { ts: "1796414000.000100", surfaceTool: "slack" }),
+    );
+  } finally {
+    model.restore();
+  }
+});
