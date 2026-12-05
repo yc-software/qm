@@ -1,17 +1,13 @@
 use super::*;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use windows::core::{PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, LPARAM, RECT};
+use windows::core::{Owned, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{E_ACCESSDENIED, E_UNEXPECTED, FILETIME, HANDLE, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
 };
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
-use windows::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
@@ -162,42 +158,53 @@ fn started(process: HANDLE) -> Option<f64> {
     Some(((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)) as f64)
 }
 
-fn integrity(process: HANDLE) -> Option<u32> {
+fn integrity(process: HANDLE) -> windows::core::Result<u32> {
     unsafe {
         let mut token = HANDLE::default();
-        OpenProcessToken(process, TOKEN_QUERY, &mut token).ok()?;
+        OpenProcessToken(process, TOKEN_QUERY, &mut token)?;
+        let token = Owned::new(token);
         let mut size = 0u32;
-        let _ = GetTokenInformation(token, TokenIntegrityLevel, None, 0, &mut size);
+        let _ = GetTokenInformation(*token, TokenIntegrityLevel, None, 0, &mut size);
         let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
-        let read = GetTokenInformation(token, TokenIntegrityLevel, Some(buffer.as_mut_ptr() as *mut _), size, &mut size);
-        let _ = CloseHandle(token);
-        read.ok()?;
+        GetTokenInformation(*token, TokenIntegrityLevel, Some(buffer.as_mut_ptr() as *mut _), size, &mut size)?;
         let sid = (*(buffer.as_ptr() as *const TOKEN_MANDATORY_LABEL)).Label.Sid;
-        let count = u32::from(*GetSidSubAuthorityCount(sid));
-        count.checked_sub(1).map(|last| *GetSidSubAuthority(sid, last))
+        let last = u32::from(*GetSidSubAuthorityCount(sid)).checked_sub(1).ok_or(windows::core::Error::from(E_UNEXPECTED))?;
+        Ok(*GetSidSubAuthority(sid, last))
     }
 }
 
+fn opened(pid: i32) -> windows::core::Result<Owned<HANDLE>> {
+    unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid as u32).map(|p| Owned::new(p)) }
+}
+
 fn process<T>(pid: i32, read: impl FnOnce(HANDLE) -> T) -> Option<T> {
-    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid as u32) }.ok()?;
-    let out = read(process);
-    let _ = unsafe { CloseHandle(process) };
-    Some(out)
+    opened(pid).ok().map(|p| read(*p))
+}
+
+fn file(path: &Path) -> Option<String> {
+    path.file_name().map(|n| n.to_string_lossy().to_lowercase())
+}
+
+pub(crate) fn executable(pid: i32) -> Option<String> {
+    process(pid, image).flatten().as_deref().and_then(file)
 }
 
 fn elevated(app: &App) -> Result<(), Failure> {
-    let theirs = process(app.pid, integrity).flatten();
-    let ours = integrity(unsafe { GetCurrentProcess() });
-    match (theirs, ours) {
-        (Some(theirs), Some(ours)) if theirs > ours => Err(fail(
+    let unchecked = |e: windows::core::Error| {
+        fail(ErrorCode::ActionFailed, format!("desk could not check whether {} runs as administrator: {}", app.name, e.message()))
+    };
+    let ours = integrity(unsafe { GetCurrentProcess() }).map_err(unchecked)?;
+    match opened(app.pid).and_then(|p| integrity(*p)) {
+        Ok(theirs) if theirs <= ours => Ok(()),
+        Err(e) if e.code() != E_ACCESSDENIED => Err(unchecked(e)),
+        _ => Err(fail(
             ErrorCode::PermissionMissing,
             format!(
                 "{0} is running as administrator and desk is not, so Windows does not let desk read or control it. \
-Do this step yourself, or close {0} and reopen it without administrator rights, then try again.",
+Ask the person to do this step themselves, or to reopen {0} without administrator rights (or run QM as administrator), then try again.",
                 app.name
             ),
         )),
-        _ => Ok(()),
     }
 }
 
@@ -227,40 +234,13 @@ fn description(path: &Path) -> Option<String> {
     }
 }
 
-pub(super) fn contain() -> Result<HANDLE, String> {
-    let failed = |what: &str, e: windows::core::Error| format!("could not {what}: {}", e.message());
-    unsafe {
-        let job = CreateJobObjectW(None, PCWSTR::null()).map_err(|e| failed("create a job object", e))?;
-        limit(job, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE).map_err(|e| failed("limit the job object", e))?;
-        AssignProcessToJobObject(job, GetCurrentProcess()).map_err(|e| failed("join the job object", e))?;
-        Ok(job)
-    }
-}
-
-pub(super) fn release(job: HANDLE) -> windows::core::Result<()> {
-    limit(job, JOB_OBJECT_LIMIT(0))
-}
-
-fn limit(job: HANDLE, flags: JOB_OBJECT_LIMIT) -> windows::core::Result<()> {
-    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    limits.BasicLimitInformation.LimitFlags = flags;
-    unsafe {
-        SetInformationJobObject(
-            job,
-            JobObjectExtendedLimitInformation,
-            &limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION as *const _,
-            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-        )
-    }
-}
-
 fn described(path: &Path) -> Option<String> {
     DESCRIPTIONS.with(|cache| cache.borrow_mut().entry(path.to_path_buf()).or_insert_with(|| description(path)).clone())
 }
 
 fn app(pid: i32, active: bool) -> App {
     let (path, launched) = process(pid, |p| (image(p), started(p))).unwrap_or((None, None));
-    let bundle = path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_lowercase());
+    let bundle = path.as_deref().and_then(file);
     let stem = path.as_ref().and_then(|p| p.file_stem()).map(|n| n.to_string_lossy().to_string());
     let name = path.as_deref().and_then(described).or(stem).unwrap_or_else(|| format!("PID {pid}"));
     App { name, bundle, pid, active, launched, path }
@@ -383,7 +363,8 @@ pub(super) fn resolve(query: &str, ready: impl Fn(&App) -> Result<(), Failure>) 
 }
 
 pub(super) fn electron(app: &App) -> bool {
-    app.path.as_ref().and_then(|p| p.parent()).is_some_and(|dir| dir.join("resources").join("app.asar").exists())
+    let resources = app.path.as_ref().and_then(|p| p.parent()).map(|dir| dir.join("resources"));
+    resources.is_some_and(|dir| dir.join("app.asar").exists() || dir.join("app").is_dir())
 }
 
 pub(super) fn window(app: &App, selected: Option<u32>) -> Result<HWND, Failure> {

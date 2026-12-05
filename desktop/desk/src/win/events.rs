@@ -18,11 +18,16 @@ pub(super) struct Notices {
 
 static ACTIVITY: OnceLock<Arc<Registry>> = OnceLock::new();
 static HUMAN: AtomicI64 = AtomicI64::new(0);
+static POINTER: AtomicI64 = AtomicI64::new(0);
 static NOTICES: Mutex<Vec<(i32, Arc<Notices>)>> = Mutex::new(Vec::new());
 static HOOKS: Mutex<Vec<(isize, Arc<Notices>)>> = Mutex::new(Vec::new());
 
 pub(super) fn human_since(since: i64) -> bool {
     HUMAN.load(Ordering::Relaxed) >= since
+}
+
+pub(super) fn pointer_since(since: i64) -> bool {
+    POINTER.load(Ordering::Relaxed) >= since
 }
 
 fn record(pid: i32) {
@@ -37,8 +42,11 @@ unsafe extern "system" fn mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         let info = unsafe { &*(l.0 as *const MSLLHOOKSTRUCT) };
         let pressed =
             matches!(w.0 as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN | WM_MOUSEWHEEL | WM_MOUSEHWHEEL);
-        if pressed && info.flags & LLMHF_INJECTED == 0 {
-            record(apps::owner_pid(apps::root(unsafe { WindowFromPoint(info.pt) })));
+        if info.flags & LLMHF_INJECTED == 0 {
+            POINTER.store(activity::now_ms(), Ordering::Relaxed);
+            if pressed {
+                record(apps::owner_pid(apps::root(unsafe { WindowFromPoint(info.pt) })));
+            }
         }
     }
     unsafe { CallNextHookEx(None, code, w, l) }

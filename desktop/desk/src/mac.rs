@@ -116,7 +116,6 @@ const FETCH: &[&str] = &[
     "AXSize",
     "AXChildren",
 ];
-const PRESS_MS: u64 = 50;
 const HOVER_MS: u64 = 30;
 static EVENT_NUMBER: AtomicI64 = AtomicI64::new(1);
 const NOTICES: &[&str] = &[
@@ -523,7 +522,7 @@ fn click_at(pid: i32, press: Press, p: CGPoint, button: Button, count: u8, mods:
 }
 
 fn click_at_inner(pid: i32, mut press: Press, p: CGPoint, button: Button, count: u8, mods: &[Modifier], hold: u32) -> Result<(), Failure> {
-    let hold = if hold == 0 { PRESS_MS } else { hold.min(10_000) as u64 };
+    let hold = if hold == 0 { crate::geometry::PRESS_MS } else { hold.min(10_000) as u64 };
     let (down, up, b) = match button {
         Button::Left => (CGEventType::LeftMouseDown, CGEventType::LeftMouseUp, CGMouseButton::Left),
         Button::Right => (CGEventType::RightMouseDown, CGEventType::RightMouseUp, CGMouseButton::Right),
@@ -552,30 +551,10 @@ fn send_key_events(pid: i32, steps: Vec<crate::keys::Event>, text: Option<&str>,
     if prepared.iter().any(|(step, _)| !step.release) {
         crate::focus::activate_current()?;
     }
-    let mut failure = None;
-    let mut releasing = false;
-    let mut pressed = crate::keys::Pressed::default();
-    for (step, e) in prepared {
-        if step.release && !releasing {
-            cancellation::wait(Duration::from_millis(hold.min(10_000) as u64));
-            releasing = true;
-        }
-        if step.release && failure.is_none() {
-            failure = active().err();
-        }
-        if !step.release {
-            if failure.is_none() {
-                failure = active().err();
-            }
-            if failure.is_some() {
-                continue;
-            }
-        }
-        if pressed.record(step) {
-            post(e, pid);
-        }
-    }
-    failure.map_or(Ok(()), Err)
+    crate::keys::send(prepared, hold, active, |e| {
+        post(e, pid);
+        Ok(())
+    })
 }
 
 fn key_event(step: crate::keys::Event, text: Option<&str>) -> Result<(crate::keys::Event, CGEvent), Failure> {
@@ -718,7 +697,7 @@ fn paste(pid: i32, ax: &El, s: &str, format: PasteFormat) -> Result<(), Failure>
     }
     let cmd_v = || key(pid, v, CGEventFlags::CGEventFlagCommand, None, 0);
     let board = clipboard::Board(objc2_app_kit::NSPasteboard::generalPasteboard());
-    crate::pasteboard::paste(&board, s, format, cmd_v, || field(ax), &active)
+    crate::pasteboard::paste(&board, s, format, || Ok(()), cmd_v, || field(ax), &active)
 }
 
 fn active() -> Result<(), Failure> {
@@ -1126,38 +1105,6 @@ fn busy(e: &El) -> bool {
     })
 }
 
-fn select(
-    focus: impl FnOnce() -> Result<(), Failure>,
-    e: &El,
-    observed: Option<&text::ObservedText>,
-    text: &str,
-    prefix: &str,
-    suffix: &str,
-    selection: Selection,
-) -> Result<(), Failure> {
-    if secure_element(e) {
-        return Err(fail(ErrorCode::ActionFailed, "The element is a password field; its text is never read, so selectText is unavailable"));
-    }
-    if !settable(e, "AXSelectedTextRange") {
-        return Err(fail(ErrorCode::ActionFailed, "The element does not support setting its text selection"));
-    }
-    let value = attr(e, "AXValue")
-        .and_then(|v| text_of(&v))
-        .ok_or_else(|| fail(ErrorCode::ActionFailed, "The element's text value could not be read"))?;
-    let range = text::observed_selection_range(&value, observed, text, prefix, suffix, selection)
-        .map_err(|message| fail(ErrorCode::ActionFailed, message))?;
-    focus()?;
-    if attr(e, "AXValue").and_then(|v| text_of(&v)).as_ref() != Some(&value) {
-        return Err(fail(ErrorCode::ActionFailed, "The element's text changed while focusing it; observe it again before selecting"));
-    }
-    active()?;
-    let v = unsafe { CFType::wrap_under_create_rule(AXValueCreate(4, range.as_ptr() as *const c_void)) };
-    match set_attr(e, "AXSelectedTextRange", &v) {
-        0 => Ok(()),
-        n => Err(fail(ErrorCode::ActionFailed, format!("setting the selection failed (AXError {n})"))),
-    }
-}
-
 fn pump() {
     CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, Duration::from_millis(50), false);
 }
@@ -1222,6 +1169,18 @@ impl drive::Element for El {
 
     fn secure(&self) -> bool {
         secure_element(self)
+    }
+
+    fn settable(&self) -> bool {
+        settable(self, "AXValue")
+    }
+
+    fn selectable(&self) -> bool {
+        settable(self, "AXSelectedTextRange")
+    }
+
+    fn contents(&self) -> Option<String> {
+        attr(self, "AXValue").and_then(|v| text_of(&v))
     }
 
     fn held(&self) -> Option<text::Held> {
@@ -1313,7 +1272,7 @@ impl Desk {
             if input::menu_open(ax, &snapshot.popups)? {
                 return Err(fail(ErrorCode::ActionFailed, crate::menu::MENU_OPEN));
             }
-            let point = self.point(pid, w, Target::Index(index))?;
+            let point = self.point(pid, w, Target::Index(index), Some(element))?;
             let point = pt(point.x, point.y);
             let (owner, press) = self.pointer(ax, point, true)?;
             click_at(owner, press, point, Button::Left, 1, &[], 0)
@@ -1440,7 +1399,7 @@ impl Platform for Desk {
     }
 
     fn scroller(&self, e: &El) -> Option<El> {
-        input::scroll_area(e)
+        drive::scroll_area(e, |_, role| role == "AXScrollArea")
     }
 
     fn scroll_pages(&self, w: &(El, El), area: &El, direction: Direction, pages: f64) -> Result<bool, Failure> {
@@ -1470,6 +1429,32 @@ impl Platform for Desk {
             post(e, to);
         }
         Ok(())
+    }
+
+    fn click(&self, w: &(El, El), p: Point, button: Button, count: u8, modifiers: &[Modifier], hold: u32) -> Result<(), Failure> {
+        let p = pt(p.x, p.y);
+        let (to, press) = self.pointer(&w.0, p, true)?;
+        click_at(to, press, p, button, count, modifiers, hold)
+    }
+
+    fn focus(&self, pid: i32, w: &(El, El), e: &El, index: u32) -> Result<(), Failure> {
+        self.focus_field(pid, w, e, index)
+    }
+
+    fn select(&self, _w: &(El, El), e: &El, _value: &str, range: [isize; 2]) -> Result<(), Failure> {
+        let v = unsafe { CFType::wrap_under_create_rule(AXValueCreate(4, range.as_ptr() as *const c_void)) };
+        match set_attr(e, "AXSelectedTextRange", &v) {
+            0 => Ok(()),
+            n => Err(fail(ErrorCode::ActionFailed, format!("setting the selection failed (AXError {n})"))),
+        }
+    }
+
+    fn write(&self, pid: i32, w: &(El, El), e: &El, index: u32, value: &str) -> Result<text::Held, Failure> {
+        input::write(pid, e, index, value, || self.focus_field(pid, w, e, index))
+    }
+
+    fn submit(&self, pid: i32, _w: &(El, El), _guard: Option<&crate::focus::Focus>, e: &El, index: u32) -> Result<(), Failure> {
+        input::submit(pid, e, index)
     }
 
     fn begin(&self, app: &App, window: u32, actions: &[Action]) -> Result<Option<crate::focus::Focus>, Failure> {
@@ -1506,28 +1491,10 @@ impl Platform for Desk {
         let pid = app.pid;
         let ax = &w.0;
         match a {
-            Action::Click { target, button, count, modifiers, hold_ms } => {
-                let p = self.point(pid, w, *target)?;
-                let p = pt(p.x, p.y);
-                let (to, press) = self.pointer(ax, p, true)?;
-                click_at(to, press, p, *button, *count, modifiers, *hold_ms)
-            }
             Action::TypeText { text } => type_text(input::keyboard_target(ax)?.0, text),
             Action::Paste { text, format } => {
                 let (to, target) = input::keyboard_target(ax)?;
                 paste(to, &target, text, *format)
-            }
-            Action::SelectText { index, text, prefix, suffix, selection } => {
-                let element = self.element(pid, *index)?;
-                select(
-                    || self.focus_field(pid, w, &element, *index),
-                    &element,
-                    self.core.cache.get(&pid).and_then(|snapshot| snapshot.text.get(index)),
-                    text,
-                    prefix,
-                    suffix,
-                    *selection,
-                )
             }
             Action::PressKey { key: k, hold_ms } => {
                 let mut chord = crate::keys::parse(k).ok_or_else(|| fail(ErrorCode::UnknownKey, format!("unknown key {k}")))?;
@@ -1544,30 +1511,16 @@ impl Platform for Desk {
                 )
             }
             Action::Drag { from, to } => {
-                let (a, b) = (self.point(pid, w, Target::Point(*from))?, self.point(pid, w, Target::Point(*to))?);
-                let (a, b) = (pt(a.x, a.y), pt(b.x, b.y));
+                let (a, b) = (self.point(pid, w, Target::Point(*from), None)?, self.point(pid, w, Target::Point(*to), None)?);
                 let none = CGEventFlags::empty();
-                let (pid, press) = self.pointer(ax, a, true)?;
-                mouse(pid, &press, CGEventType::LeftMouseDown, a, CGMouseButton::Left, 1, none)?;
-                let mut last = a;
-                let dragged = (|| {
-                    cancellation::wait(Duration::from_millis(PRESS_MS));
-                    for s in 1..=12 {
-                        active()?;
-                        let t = s as f64 / 12.0;
-                        let point = pt(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
-                        mouse(pid, &press, CGEventType::LeftMouseDragged, point, CGMouseButton::Left, 1, none)?;
-                        last = point;
-                        cancellation::wait(Duration::from_millis(12));
-                    }
-                    Ok(())
-                })();
-                let released = mouse(pid, &press, CGEventType::LeftMouseUp, last, CGMouseButton::Left, 1, none);
+                let (pid, press) = self.pointer(ax, pt(a.x, a.y), true)?;
+                mouse(pid, &press, CGEventType::LeftMouseDown, pt(a.x, a.y), CGMouseButton::Left, 1, none)?;
+                let (last, dragged) = crate::geometry::drag(a, b, |p| {
+                    active()?;
+                    mouse(pid, &press, CGEventType::LeftMouseDragged, pt(p.x, p.y), CGMouseButton::Left, 1, none)
+                });
+                let released = mouse(pid, &press, CGEventType::LeftMouseUp, pt(last.x, last.y), CGMouseButton::Left, 1, none);
                 dragged.and(released)
-            }
-            Action::SetValue { index, value, submit } => {
-                let element = self.element(pid, *index)?;
-                input::set_value(pid, &element, *index, value, *submit, || self.focus_field(pid, w, &element, *index))
             }
             Action::Raise => {
                 input::register_action_target(ax, &w.1)?;
@@ -1577,7 +1530,12 @@ impl Platform for Desk {
                 }
                 perform(ax, &w.1, "AXRaise")
             }
-            Action::Perform { .. } | Action::Scroll { .. } | Action::Wait { .. } => Ok(()),
+            Action::Click { .. }
+            | Action::SelectText { .. }
+            | Action::SetValue { .. }
+            | Action::Perform { .. }
+            | Action::Scroll { .. }
+            | Action::Wait { .. } => Ok(()),
         }
     }
 

@@ -1,3 +1,5 @@
+use crate::protocol::Failure;
+
 pub const SHIFT: u64 = 1 << 17;
 pub const CONTROL: u64 = 1 << 18;
 pub const OPTION: u64 = 1 << 19;
@@ -50,6 +52,35 @@ impl Pressed {
         }
         true
     }
+}
+
+pub fn send<T>(
+    steps: impl IntoIterator<Item = (Event, T)>,
+    hold: u32,
+    active: impl Fn() -> Result<(), Failure>,
+    mut post: impl FnMut(T) -> Result<(), Failure>,
+) -> Result<(), Failure> {
+    let mut failure = None;
+    let mut releasing = false;
+    let mut pressed = Pressed::default();
+    for (step, event) in steps {
+        if step.release && !releasing {
+            crate::cancellation::wait(std::time::Duration::from_millis(hold.min(10_000) as u64));
+            releasing = true;
+        }
+        if failure.is_none() {
+            failure = active().err();
+        }
+        if !step.release && failure.is_some() {
+            continue;
+        }
+        if pressed.record(step) {
+            if let Err(error) = post(event) {
+                failure.get_or_insert(error);
+            }
+        }
+    }
+    failure.map_or(Ok(()), Err)
 }
 
 fn modifier(code: u16) -> Option<u64> {

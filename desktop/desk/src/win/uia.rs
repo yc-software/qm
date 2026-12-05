@@ -4,7 +4,7 @@ use std::rc::Rc;
 use windows::core::{Interface, BSTR};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER, SAFEARRAY};
 use windows::Win32::System::Ole::{SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound};
-use windows::Win32::System::Variant::{VariantClear, VARIANT, VT_ARRAY, VT_BOOL, VT_BSTR, VT_I4, VT_R8};
+use windows::Win32::System::Variant::{VariantClear, VARIANT, VT_ARRAY, VT_BOOL, VT_BSTR, VT_I4, VT_R8, VT_UNKNOWN};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::WindowsAndMessaging::{GetDesktopWindow, GetWindowLongPtrW, GWL_STYLE};
 
@@ -39,6 +39,7 @@ const PROPERTIES: &[UIA_PROPERTY_ID] = &[
     UIA_SelectionItemIsSelectedPropertyId,
     UIA_ExpandCollapseExpandCollapseStatePropertyId,
     UIA_ValueIsReadOnlyPropertyId,
+    UIA_ValueValuePropertyId,
     UIA_RangeValueValuePropertyId,
     UIA_RangeValueIsReadOnlyPropertyId,
     UIA_LegacyIAccessibleDefaultActionPropertyId,
@@ -85,6 +86,13 @@ const SELECTABLE: &[UIA_CONTROLTYPE_ID] = &[
 const PICKED: &[UIA_CONTROLTYPE_ID] = &[UIA_RadioButtonControlTypeId, UIA_TabItemControlTypeId];
 const OFFSCREEN: Rect = Rect { x: -1e9, y: -1e9, w: 0.0, h: 0.0 };
 const ES_MULTILINE: isize = 4;
+const STYLES: &[UIA_TEXTATTRIBUTE_ID] = &[
+    UIA_FontWeightAttributeId,
+    UIA_IsItalicAttributeId,
+    UIA_UnderlineStyleAttributeId,
+    UIA_StrikethroughStyleAttributeId,
+    UIA_BulletStyleAttributeId,
+];
 
 #[derive(Clone)]
 pub(super) struct Uia {
@@ -153,6 +161,10 @@ impl Var {
             v if v == VT_R8.0 => Some(unsafe { self.0.Anonymous.Anonymous.Anonymous.dblVal }),
             _ => self.int().map(f64::from),
         }
+    }
+
+    fn unknown(&self) -> Option<windows::core::IUnknown> {
+        (self.vt() == VT_UNKNOWN.0).then(|| unsafe { (*self.0.Anonymous.Anonymous.Anonymous.punkVal).clone() }).flatten()
     }
 
     fn array<T: Default + Copy>(&self, element: u16) -> Vec<T> {
@@ -262,10 +274,6 @@ impl El {
         self.property(UIA_HasKeyboardFocusPropertyId).and_then(|v| v.flag()).unwrap_or(false)
     }
 
-    pub(super) fn value(&self) -> Option<String> {
-        (!self.secure()).then(|| self.text()).flatten()
-    }
-
     fn text(&self) -> Option<String> {
         if let Some(value) = self.pattern::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
             return unsafe { value.CurrentValue() }.ok().map(|v| v.to_string());
@@ -277,7 +285,7 @@ impl El {
     pub(super) fn selection(&self) -> Option<(usize, usize)> {
         let pattern = self.pattern::<IUIAutomationTextPattern>(UIA_TextPatternId)?;
         let selected = unsafe { pattern.GetSelection().ok()?.GetElement(0).ok()? };
-        let start = offset(&pattern, &selected, TextPatternRangeEndpoint_Start)?;
+        let start = prefix(&pattern, &selected, TextPatternRangeEndpoint_Start)?.encode_utf16().count();
         let length = unsafe { selected.GetText(-1) }.ok()?.to_string().encode_utf16().count();
         Some((start, length))
     }
@@ -306,19 +314,8 @@ impl El {
         Ok(text::Held::Number(n))
     }
 
-    pub(super) fn scroller(&self) -> Option<El> {
-        let mut current = Some(self.clone());
-        for _ in 0..MAX_DEPTH {
-            let c = current?;
-            if c.pattern::<IUIAutomationScrollPattern>(UIA_ScrollPatternId).is_some() {
-                return Some(c);
-            }
-            if c.role() == "AXWindow" {
-                return None;
-            }
-            current = c.parent();
-        }
-        None
+    pub(super) fn scrolls(&self) -> bool {
+        self.pattern::<IUIAutomationScrollPattern>(UIA_ScrollPatternId).is_some()
     }
 
     pub(super) fn scroll_pages(&self, direction: Direction, pages: f64) -> Result<bool, Failure> {
@@ -327,7 +324,6 @@ impl El {
             return Ok(false);
         }
         let vertical = matches!(direction, Direction::Up | Direction::Down);
-        let sign = if matches!(direction, Direction::Up | Direction::Left) { -1.0 } else { 1.0 };
         let read = unsafe {
             if vertical {
                 (p.CurrentVerticallyScrollable(), p.CurrentVerticalViewSize(), p.CurrentVerticalScrollPercent())
@@ -336,12 +332,8 @@ impl El {
             }
         };
         let (Ok(scrollable), Ok(view), Ok(now)) = read else { return Ok(false) };
-        let shown = view / 100.0;
-        let usable = scrollable.as_bool() && shown > 0.0 && shown < 1.0 && now >= 0.0;
-        if !usable {
-            return Ok(false);
-        }
-        let target = (now + sign * pages.min(20.0) * 85.0 * shown / (1.0 - shown)).clamp(0.0, 100.0);
+        let target = crate::geometry::page_target(now, direction, pages, view / 100.0, 100.0);
+        let Some(target) = target.filter(|_| scrollable.as_bool() && now >= 0.0) else { return Ok(false) };
         let (horizontal, vertical) = if vertical { (UIA_ScrollPatternNoScroll, target) } else { (target, UIA_ScrollPatternNoScroll) };
         unsafe { p.SetScrollPercent(horizontal, vertical) }
             .map(|_| true)
@@ -358,7 +350,8 @@ impl El {
         let scalars = [before.chars().count() as isize, wanted.chars().count() as isize];
         for candidate in [range, scalars] {
             let Some(span) = span(&pattern, candidate) else { continue };
-            if unsafe { span.GetText(-1) }.is_ok_and(|text| text == wanted) {
+            let placed = prefix(&pattern, &span, TextPatternRangeEndpoint_Start).is_some_and(|head| head == before);
+            if placed && unsafe { span.GetText(-1) }.is_ok_and(|text| text == wanted) {
                 return unsafe { span.Select() }
                     .map_err(|e| fail(ErrorCode::ActionFailed, format!("setting the selection failed ({})", e.message())));
             }
@@ -367,10 +360,6 @@ impl El {
             ErrorCode::ActionFailed,
             "The app's text positions do not line up with its text, so desk cannot select it exactly; select it with clicks or keys instead",
         ))
-    }
-
-    pub(super) fn settable(&self) -> bool {
-        self.fresh().is_some_and(|ui| settable(&ui))
     }
 
     pub(super) fn perform(&self, action: &str) -> Result<(), Failure> {
@@ -464,6 +453,18 @@ impl drive::Element for El {
 
     fn secure(&self) -> bool {
         self.property(UIA_IsPasswordPropertyId).and_then(|v| v.flag()).unwrap_or(false)
+    }
+
+    fn settable(&self) -> bool {
+        self.fresh().is_some_and(|ui| settable(&ui))
+    }
+
+    fn selectable(&self) -> bool {
+        self.pattern::<IUIAutomationTextPattern>(UIA_TextPatternId).is_some()
+    }
+
+    fn contents(&self) -> Option<String> {
+        (!self.secure()).then(|| self.text()).flatten()
     }
 
     fn held(&self) -> Option<text::Held> {
@@ -694,10 +695,17 @@ fn span(pattern: &IUIAutomationTextPattern, range: [isize; 2]) -> Option<IUIAuto
     }
 }
 
-fn offset(pattern: &IUIAutomationTextPattern, at: &IUIAutomationTextRange, endpoint: TextPatternRangeEndpoint) -> Option<usize> {
+fn prefix(pattern: &IUIAutomationTextPattern, at: &IUIAutomationTextRange, endpoint: TextPatternRangeEndpoint) -> Option<String> {
     unsafe {
         let head = pattern.DocumentRange().ok()?;
         head.MoveEndpointByRange(TextPatternRangeEndpoint_End, at, endpoint).ok()?;
+        head.GetText(-1).ok().map(|text| text.to_string())
+    }
+}
+
+fn characters(range: &IUIAutomationTextRange) -> Option<usize> {
+    unsafe {
+        let head = range.Clone().ok()?;
         usize::try_from(-head.MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, -i32::MAX).ok()?).ok()
     }
 }
@@ -709,10 +717,17 @@ fn visible(pattern: &IUIAutomationTextPattern) -> Option<[isize; 2]> {
         if count < 1 {
             return None;
         }
-        let start = offset(pattern, &ranges.GetElement(0).ok()?, TextPatternRangeEndpoint_Start)?;
-        let end = offset(pattern, &ranges.GetElement(count - 1).ok()?, TextPatternRangeEndpoint_End)?;
-        Some([isize::try_from(start).ok()?, isize::try_from(end.checked_sub(start)?).ok()?])
+        let shown = ranges.GetElement(0).ok()?;
+        let start = prefix(pattern, &shown, TextPatternRangeEndpoint_Start)?.encode_utf16().count();
+        shown.MoveEndpointByRange(TextPatternRangeEndpoint_End, &ranges.GetElement(count - 1).ok()?, TextPatternRangeEndpoint_End).ok()?;
+        let length = shown.GetText(-1).ok()?.to_string().encode_utf16().count();
+        Some([isize::try_from(start).ok()?, isize::try_from(length).ok()?])
     }
+}
+
+fn mixed(range: &IUIAutomationTextRange) -> bool {
+    let Ok(sentinel) = (unsafe { UiaGetReservedMixedAttributeValue() }) else { return true };
+    STYLES.iter().any(|id| unsafe { range.GetAttributeValue(*id) }.ok().map(Var).and_then(|v| v.unknown()).as_ref() == Some(&sentinel))
 }
 
 fn style(range: &IUIAutomationTextRange) -> text::TextStyle {
@@ -730,6 +745,10 @@ fn style(range: &IUIAutomationTextRange) -> text::TextStyle {
 
 fn runs(pattern: &IUIAutomationTextPattern, range: [isize; 2], expected: &str) -> Option<Vec<(String, text::TextStyle)>> {
     let whole = span(pattern, range)?;
+    if !mixed(&whole) {
+        let text = unsafe { whole.GetText(-1) }.ok()?.to_string();
+        return (text == expected).then(|| vec![(text, style(&whole))]);
+    }
     let total = expected.encode_utf16().count();
     let mut written = 0;
     let mut out = vec![];
@@ -765,25 +784,41 @@ pub(super) fn complete(e: &El, mut n: Node) -> Node {
     let role = n.props.role.clone();
     let field = matches!(role.as_str(), "AXTextArea" | "AXTextField");
     let patterned = flag(&ui, UIA_IsTextPatternAvailablePropertyId) == Some(true);
-    let wants = !n.props.secure
-        && role != "AXWebArea"
-        && role != "AXStaticText"
-        && (flag(&ui, UIA_IsValuePatternAvailablePropertyId) == Some(true) || (patterned && field));
-    if wants {
-        if let Some(value) = e.value() {
-            if role == "AXLink" {
-                n.props.url = Some(value.trim().to_string()).filter(|v| !v.is_empty());
-            } else {
-                n.props.value = Some(value.trim().to_string()).filter(|v| !v.is_empty());
-                n.has_value = true;
-                n.raw = Some(value);
-            }
+    let valued = flag(&ui, UIA_IsValuePatternAvailablePropertyId) == Some(true);
+    let wants = !n.props.secure && role != "AXWebArea" && role != "AXStaticText" && (valued || (patterned && field));
+    let rich = !n.props.secure && patterned && (field || (role == "AXStaticText" && n.children.is_empty()));
+    let pattern = e.pattern::<IUIAutomationTextPattern>(UIA_TextPatternId).filter(|_| rich || (wants && !valued));
+    let shown = pattern.as_ref().filter(|_| rich && field).and_then(visible);
+    let mut more = false;
+    let read = if !wants {
+        None
+    } else if valued {
+        cached(&ui, UIA_ValueValuePropertyId).and_then(|v| v.string())
+    } else {
+        pattern.as_ref().and_then(|pattern| {
+            let limit = shown.map_or(0, |[start, length]| (start + length) as usize) + tree::MAX_TEXT;
+            let count = i32::try_from(limit + 1).ok()?;
+            let text = unsafe { pattern.DocumentRange().and_then(|r| r.GetText(count)) }.ok()?.to_string();
+            more = text.encode_utf16().count() > limit;
+            Some(text)
+        })
+    };
+    if let Some(value) = read {
+        if role == "AXLink" {
+            n.props.url = Some(value.trim().to_string()).filter(|v| !v.is_empty());
+        } else {
+            n.props.value = Some(value.trim().to_string()).filter(|v| !v.is_empty());
+            n.has_value = true;
+            n.raw = Some(value);
         }
     }
-    let rich = !n.props.secure && patterned && (field || (role == "AXStaticText" && n.children.is_empty()));
-    if let Some(pattern) = e.pattern::<IUIAutomationTextPattern>(UIA_TextPatternId).filter(|_| rich) {
+    if let Some(pattern) = pattern.filter(|_| rich) {
         if field {
-            n.props.visible_text = n.raw.as_deref().and_then(|raw| text::visible_text(raw, visible(&pattern)?, tree::MAX_TEXT));
+            n.props.visible_text =
+                n.raw.as_deref().and_then(|raw| text::visible_text(raw, shown?, tree::MAX_TEXT)).map(|v| text::VisibleText { more, ..v });
+        }
+        if more {
+            n.raw = None;
         }
         n.rendered = n.raw.as_deref().and_then(|raw| {
             text::render_visible(raw, n.props.visible_text.as_ref(), tree::MAX_TEXT, |range, expected| runs(&pattern, range, expected))
@@ -822,7 +857,7 @@ impl walk::Source for Source {
             return None;
         }
         if length > tree::MAX_TEXT {
-            return Some(walk::Marker::Omitted(offset(&pattern, &document, TextPatternRangeEndpoint_End).unwrap_or(length)));
+            return Some(walk::Marker::Omitted(characters(&document).unwrap_or(length)));
         }
         let rendered = text::render_visible(&raw, None, tree::MAX_TEXT, |range, expected| runs(&pattern, range, expected));
         Some(walk::Marker::Text { range: e.clone(), raw, rendered })

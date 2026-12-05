@@ -2,14 +2,11 @@ use crate::cancellation;
 use crate::protocol::{InputApp, MicrophoneLine};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsString;
 use std::io::Write;
-use std::os::windows::ffi::OsStringExt;
-use std::path::PathBuf;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::Duration;
 use windows::core::{implement, Interface, Owned, Ref, Result as WinResult, BOOL, GUID, PCWSTR, PWSTR};
-use windows::Win32::Foundation::PROPERTYKEY;
+use windows::Win32::Foundation::{ERROR_NO_MORE_FILES, PROPERTYKEY};
 use windows::Win32::Media::Audio::{
     eCapture, AudioSessionDisconnectReason, AudioSessionState, AudioSessionStateActive, EDataFlow, ERole, IAudioSessionControl,
     IAudioSessionControl2, IAudioSessionEvents, IAudioSessionEvents_Impl, IAudioSessionManager2, IAudioSessionNotification,
@@ -17,7 +14,9 @@ use windows::Win32::Media::Audio::{
     DEVICE_STATE, DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED};
-use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
 
 #[implement(IMMNotificationClient, IAudioSessionNotification, IAudioSessionEvents)]
 struct Wake(Sender<()>);
@@ -106,20 +105,37 @@ fn take(text: PWSTR) -> String {
     owned
 }
 
-fn executable(pid: u32) -> Option<String> {
-    let process = unsafe { Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?) };
-    let mut path = vec![0u16; 32_768];
-    let mut size = path.len() as u32;
-    unsafe { QueryFullProcessImageNameW(*process, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut size) }.ok()?;
-    let path = PathBuf::from(OsString::from_wide(&path[..size as usize]));
-    Some(path.file_name()?.to_string_lossy().to_lowercase())
+fn parents() -> WinResult<HashMap<u32, u32>> {
+    let snapshot = unsafe { Owned::new(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)?) };
+    let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    let mut parents = HashMap::new();
+    let mut next = unsafe { Process32FirstW(*snapshot, &mut entry) };
+    loop {
+        match next {
+            Ok(()) => parents.insert(entry.th32ProcessID, entry.th32ParentProcessID),
+            Err(e) if e.code() == ERROR_NO_MORE_FILES.to_hresult() => return Ok(parents),
+            Err(e) => return Err(e),
+        };
+        next = unsafe { Process32NextW(*snapshot, &mut entry) };
+    }
+}
+
+fn lineage(pid: u32, parents: &HashMap<u32, u32>) -> Vec<u32> {
+    let mut chain = vec![pid];
+    while let Some(&parent) = chain.last().and_then(|p| parents.get(p)) {
+        if parent == 0 || chain.contains(&parent) || !parents.contains_key(&parent) {
+            break;
+        }
+        chain.push(parent);
+    }
+    chain
 }
 
 fn session(
     control: WinResult<IAudioSessionControl>,
     known: &mut HashMap<String, IAudioSessionControl2>,
     events: &IAudioSessionEvents,
-) -> WinResult<(String, Option<InputApp>)> {
+) -> WinResult<(String, Option<u32>)> {
     let session: IAudioSessionControl2 = control?.cast()?;
     let key = take(unsafe { session.GetSessionInstanceIdentifier() }?);
     if !known.contains_key(&key) {
@@ -129,8 +145,7 @@ fn session(
     if unsafe { session.GetState() }? != AudioSessionStateActive {
         return Ok((key, None));
     }
-    let pid = unsafe { session.GetProcessId() }?;
-    Ok((key, Some(InputApp { bundle_id: executable(pid), pid: pid as i32 })))
+    Ok((key, Some(unsafe { session.GetProcessId() }?)))
 }
 
 impl Watcher {
@@ -144,12 +159,12 @@ impl Watcher {
     fn scan(&mut self) -> WinResult<Vec<InputApp>> {
         let collection = unsafe { self.devices.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) }?;
         let mut present = HashSet::new();
-        let mut apps = Vec::new();
+        let mut pids = Vec::new();
         for i in 0..unsafe { collection.GetCount() }? {
             let device = unsafe { collection.Item(i) }?;
             let id = take(unsafe { device.GetId() }?);
             match self.capturing(&id, &device) {
-                Ok(found) => apps.extend(found),
+                Ok(found) => pids.extend(found),
                 Err(e) => {
                     eprintln!("desk microphone skipped capture device {id} this time: {e}");
                     self.drop_endpoint(&id);
@@ -160,13 +175,19 @@ impl Watcher {
         let gone: Vec<String> = self.endpoints.keys().filter(|id| !present.contains(*id)).cloned().collect();
         gone.iter().for_each(|id| self.drop_endpoint(id));
         let own = std::process::id();
-        apps.retain(|app| app.pid != 0 && app.pid as u32 != own);
+        let parents = if pids.is_empty() { HashMap::new() } else { parents()? };
+        let mut apps: Vec<InputApp> = pids
+            .into_iter()
+            .flat_map(|pid| lineage(pid, &parents))
+            .filter(|pid| *pid != 0 && *pid != own)
+            .map(|pid| InputApp { bundle_id: crate::win::executable(pid as i32), pid: pid as i32 })
+            .collect();
         apps.sort();
         apps.dedup();
         Ok(apps)
     }
 
-    fn capturing(&mut self, id: &str, device: &IMMDevice) -> WinResult<Vec<InputApp>> {
+    fn capturing(&mut self, id: &str, device: &IMMDevice) -> WinResult<Vec<u32>> {
         let endpoint = match self.endpoints.entry(id.to_string()) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {

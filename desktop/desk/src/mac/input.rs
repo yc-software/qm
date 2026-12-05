@@ -273,21 +273,6 @@ fn menu_shown(hidden: Option<bool>, expanded: Option<bool>, size: Option<(f64, f
     hidden != Some(true) && expanded != Some(false) && size.is_none_or(|(w, h)| w > 0.0 && h > 0.0)
 }
 
-pub(super) fn scroll_area(e: &El) -> Option<El> {
-    let mut cur = Some(e.clone());
-    for _ in 0..MAX_DEPTH {
-        let c = cur?;
-        if has_role(&c, &["AXScrollArea"]) {
-            return Some(c);
-        }
-        if has_role(&c, &["AXWindow", "AXApplication"]) {
-            return None;
-        }
-        cur = attr(&c, "AXParent");
-    }
-    None
-}
-
 fn number(e: &El, name: &str) -> Option<f64> {
     attr(e, name)?.downcast::<CFNumber>()?.to_f64()
 }
@@ -296,11 +281,11 @@ pub(super) fn scroll_pages(host: &El, area: &El, direction: Direction, pages: f6
     if pages.is_nan() || pages <= 0.0 {
         return Ok(false);
     }
-    let (action, bar, sign) = match direction {
-        Direction::Up => ("AXScrollUpByPage", "AXVerticalScrollBar", -1.0),
-        Direction::Down => ("AXScrollDownByPage", "AXVerticalScrollBar", 1.0),
-        Direction::Left => ("AXScrollLeftByPage", "AXHorizontalScrollBar", -1.0),
-        Direction::Right => ("AXScrollRightByPage", "AXHorizontalScrollBar", 1.0),
+    let (action, bar) = match direction {
+        Direction::Up => ("AXScrollUpByPage", "AXVerticalScrollBar"),
+        Direction::Down => ("AXScrollDownByPage", "AXVerticalScrollBar"),
+        Direction::Left => ("AXScrollLeftByPage", "AXHorizontalScrollBar"),
+        Direction::Right => ("AXScrollRightByPage", "AXHorizontalScrollBar"),
     };
     let whole = pages.fract() == 0.0 && pages <= 20.0;
     if whole && actions(area).iter().any(|a| a == action) {
@@ -315,10 +300,7 @@ pub(super) fn scroll_pages(host: &El, area: &El, direction: Direction, pages: f6
     let Some(knob) = knob.and_then(|k| frame(&k)) else { return Ok(false) };
     let vertical = matches!(direction, Direction::Up | Direction::Down);
     let shown = if vertical { knob.h / track.h } else { knob.w / track.w };
-    if !(shown > 0.0 && shown < 1.0) {
-        return Ok(false);
-    }
-    let target = (value + sign * pages.min(20.0) * 0.85 * shown / (1.0 - shown)).clamp(0.0, 1.0);
+    let Some(target) = crate::geometry::page_target(value, direction, pages, shown, 1.0) else { return Ok(false) };
     if (target - value).abs() < 1e-6 {
         return Ok(true);
     }
@@ -398,26 +380,7 @@ pub(super) fn focus_field(host: &El, element: &El, click: impl FnOnce() -> Resul
     Ok(())
 }
 
-pub(super) fn set_value(
-    pid: i32,
-    e: &El,
-    index: u32,
-    value: &str,
-    submit: Option<bool>,
-    focus: impl FnOnce() -> Result<(), Failure>,
-) -> Result<(), Failure> {
-    if secure_element(e) {
-        return Err(fail(
-            ErrorCode::ActionFailed,
-            format!("element {index} is a password field; setValue never reads password fields, so it cannot verify them. Click it and use typeText"),
-        ));
-    }
-    if !settable(e, "AXValue") {
-        return Err(fail(
-            ErrorCode::ActionFailed,
-            format!("element {index}'s value cannot be set; click it and use typeText or paste, or use its controls"),
-        ));
-    }
+pub(super) fn write(pid: i32, e: &El, index: u32, value: &str, focus: impl FnOnce() -> Result<(), Failure>) -> Result<text::Held, Failure> {
     let before = attr(e, "AXValue");
     let bad = |kind: &str| fail(ErrorCode::ActionFailed, format!("element {index} holds a {kind}, and {value:?} is not one"));
     let new = match &before {
@@ -444,38 +407,29 @@ pub(super) fn set_value(
         }
         _ => cfs(value).as_CFType(),
     };
-    let host = app_element(pid);
-    let texty = has_role(e, drive::TEXT_ROLES);
-    let require_focus = || {
-        if has_focus(&host, e) {
-            Ok(())
-        } else {
-            Err(fail(ErrorCode::ActionFailed, format!("element {index} does not have keyboard focus; observe it before continuing")))
-        }
-    };
-    if texty {
+    if has_role(e, drive::TEXT_ROLES) {
         focus()?;
     } else {
-        register_target(&host, e)?;
+        register_target(&app_element(pid), e)?;
     }
     active()?;
     match set_attr(e, "AXValue", &new) {
         0 => {}
         n => return Err(fail(ErrorCode::ActionFailed, format!("setting element {index}'s value failed (AXError {n})"))),
     }
-    let want = held(&new).ok_or_else(|| fail(ErrorCode::ActionFailed, format!("element {index}'s new value could not be prepared")))?;
-    let old = before.as_ref().and_then(held);
-    crate::outcome::confirm(index, value, &want, old.as_ref(), texty, || attr(e, "AXValue").as_ref().and_then(held))?;
-    if submit == Some(true) {
-        if actions(e).iter().any(|a| a == "AXConfirm") {
-            perform(&host, e, "AXConfirm")?;
-        } else {
-            let target = prepare_keyboard(&host, e)?;
-            require_focus()?;
-            key(target, chord("return")?.0, CGEventFlags::empty(), None, 0)?;
-        }
+    held(&new).ok_or_else(|| fail(ErrorCode::ActionFailed, format!("element {index}'s new value could not be prepared")))
+}
+
+pub(super) fn submit(pid: i32, e: &El, index: u32) -> Result<(), Failure> {
+    let host = app_element(pid);
+    if actions(e).iter().any(|a| a == "AXConfirm") {
+        return perform(&host, e, "AXConfirm");
     }
-    Ok(())
+    let target = prepare_keyboard(&host, e)?;
+    if !has_focus(&host, e) {
+        return Err(fail(ErrorCode::ActionFailed, format!("element {index} does not have keyboard focus; observe it before continuing")));
+    }
+    key(target, chord("return")?.0, CGEventFlags::empty(), None, 0)
 }
 
 #[cfg(test)]
