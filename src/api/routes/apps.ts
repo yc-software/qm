@@ -1500,10 +1500,12 @@ export async function getApp(ctx: ApiCtx): Promise<void> {
   const viewer = capability ?? { actorId: principalId };
   const permission = stored ? await app.appGitPermissionFor(stored.id, viewer) : null;
   if (!stored || !permission) return sendJson(res, 404, { error: "not_found" });
-  const manage = await app.canManageApp(stored.id, viewer, capability?.scopeId);
+  const [manage, [view]] = await Promise.all([
+    app.canManageApp(stored.id, viewer, capability?.scopeId),
+    withViewerContext(ctx, [appView(stored)], principalId),
+  ]);
   const draft = permission === "write" || manage ? (await app.appLiveEdit(stored.id))?.draft : null;
   const webUrl = app.appUrl(stored);
-  const [view] = await withViewerContext(ctx, [appView(stored)], principalId);
   const publishedApp = {
     ...view!,
     permission,
