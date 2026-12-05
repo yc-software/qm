@@ -1837,7 +1837,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           session,
           scopeId: scopeId as ScopeId,
           orgScopeId: resolution.orgScopeId,
-          request: { ...input, readOnly: strictReadOnly, memoryNotebookOnly: notebookOnly, cancel: turnAbort.signal },
+          request: {
+            ...input,
+            ...(persona ? { personaId: persona.persona.id } : {}),
+            readOnly: strictReadOnly,
+            memoryNotebookOnly: notebookOnly,
+            cancel: turnAbort.signal,
+          },
           switchedRuntime: () => switchedRuntime,
         });
         const liveNote = async () =>

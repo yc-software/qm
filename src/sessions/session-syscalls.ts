@@ -219,6 +219,7 @@ export function sessionContextOf(input: OrchestratorInput): SpawnMeta {
     ...(input.model ? { model: input.model } : {}),
     ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
     ...(input.fastMode !== undefined ? { fastMode: input.fastMode } : {}),
+    ...(input.personaId ? { personaId: input.personaId } : {}),
   };
 }
 
@@ -340,6 +341,7 @@ export interface SessionSyscallBinding {
     | "model"
     | "thinkingLevel"
     | "fastMode"
+    | "personaId"
   > & { origin?: OrchestratorInput["origin"] };
   switchedRuntime?: () => RuntimeChoice | undefined;
 }
@@ -479,6 +481,7 @@ function childRunRequest(child: Session, meta: SpawnMeta, text: string, displayT
     ...(meta.thinkingLevel ? { thinkingLevel: meta.thinkingLevel } : {}),
     ...(meta.fastMode !== undefined ? { fastMode: meta.fastMode } : {}),
     ...(meta.timezone ? { timezone: meta.timezone } : {}),
+    ...(meta.personaId ? { personaId: meta.personaId } : {}),
   };
 }
 
