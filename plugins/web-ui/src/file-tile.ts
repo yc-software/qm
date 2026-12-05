@@ -155,9 +155,7 @@ function tileView(file: FileRow, look: FileLook): TemplateResult {
       draggable="false"
       @load=${(event: Event) => {
         const picture = event.currentTarget as HTMLImageElement;
-        const shape = picture.naturalWidth / picture.naturalHeight;
-        if (shape > 2.4) picture.classList.add("whole");
-        if (shape < 1.2) picture.classList.add("tall");
+        picture.classList.toggle("tall", picture.naturalWidth < picture.naturalHeight * 1.2);
       }}
       @error=${() => {
         blankPictures.add(file.id);
