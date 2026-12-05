@@ -1304,7 +1304,7 @@ function sessionRow(s: CoreSession, projectChild = false, source = true): Templa
         draggable=${saved ? "true" : "false"}
         @dragstart=${(e: DragEvent) => onSessionDragStart(e, s)}
         @dragend=${() => endSessionDrag()}
-        @pointerenter=${(e: PointerEvent) =>
+        @pointermove=${(e: PointerEvent) =>
           peekOnHover(e, () => (saved && !isActiveRow(s) && !sessionsState.openMenuId ? sessionPeek(s) : null))}
         @pointerleave=${leavePeek}
         @mousedown=${(e: MouseEvent) => {

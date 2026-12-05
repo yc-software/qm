@@ -447,13 +447,14 @@ export interface TranscriptPage {
 export async function fetchTranscript(
   id: string,
   window?: { tailTurns?: number; sinceSeq?: number; beforeSeq?: number },
+  signal?: AbortSignal,
 ): Promise<TranscriptPage> {
   const qs = new URLSearchParams();
   if (window?.tailTurns !== undefined) qs.set("tailTurns", String(window.tailTurns));
   if (window?.sinceSeq !== undefined) qs.set("sinceSeq", String(window.sinceSeq));
   if (window?.beforeSeq !== undefined) qs.set("beforeSeq", String(window.beforeSeq));
   const suffix = qs.size ? `?${qs.toString()}` : "";
-  return withItems(await api<TranscriptPage>(`/api/sessions/${encodeURIComponent(id)}${suffix}`));
+  return withItems(await api<TranscriptPage>(`/api/sessions/${encodeURIComponent(id)}${suffix}`, { signal }));
 }
 
 function withItems<T extends { items: Item[] }>(page: T): T {

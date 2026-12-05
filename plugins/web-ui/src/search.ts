@@ -26,7 +26,7 @@ import { isMac, modKey } from "./composer-input";
 import { swallow, swallowAs } from "../../chassis/src/errors.ts";
 import { marked, plainText, whenLabel } from "./chat-row";
 import { matchText, termRanges, type Range } from "./search-match";
-import { peekTpl, type PeekSubject } from "./chat-peek";
+import { peekTpl, stopPeekLoad, type PeekSubject } from "./chat-peek";
 import { brandName } from "./ui";
 
 interface ChatSearchHit {
@@ -64,7 +64,6 @@ type Row =
 
 const MIN_SERVER_QUERY = 2;
 const DEBOUNCE_MS = 150;
-const PREVIEW_SETTLE_MS = 110;
 const RESOURCES_PER_GROUP = 3;
 const HITS_PER_CHAT = 1;
 const GROUP_GLYPHS: Record<string, IconNode> = {
@@ -142,6 +141,7 @@ function closeChatSearch(): void {
   previewTimer = null;
   inflight?.abort();
   inflight = null;
+  stopPeekLoad();
   draw();
 }
 
@@ -270,11 +270,13 @@ function settlePreview(): void {
   if (previewTimer) clearTimeout(previewTimer);
   previewTimer = setTimeout(() => {
     previewTimer = null;
-    const key = rows[selIndex()]?.key ?? "";
+    const pane = host?.querySelector(".chat-search-preview");
+    const shown = pane && getComputedStyle(pane).display !== "none";
+    const key = shown ? (rows[selIndex()]?.key ?? "") : "";
     if (!searchState.open || key === searchState.previewKey) return;
     searchState.previewKey = key;
     draw();
-  }, PREVIEW_SETTLE_MS);
+  }, DEBOUNCE_MS);
 }
 
 function onQueryInput(e: InputEvent): void {
@@ -542,9 +544,9 @@ function previewTpl(): TemplateResult | typeof nothing {
     return html`<div class="peek-title">${row.hit.title}</div>
       <div class="peek-meta">${row.hit.group}</div>
       <div class="peek-lines"><div class="peek-text">${row.hit.description}</div></div>`;
-  if (row.kind !== "hit") return peekTpl(subjectOf(row.chat), draw, { query: searchState.query });
+  if (row.kind !== "hit") return peekTpl(subjectOf(row.chat), draw, true, { query: searchState.query });
   const snippet = hitSnippet(row.hit);
-  return peekTpl(subjectOf(row.chat), draw, {
+  return peekTpl(subjectOf(row.chat), draw, true, {
     seq: row.hit.seq,
     query: searchState.query,
     fallback: html`<div class="peek-line match">

@@ -204,17 +204,6 @@
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
-.chat-search-palette mark,
-.chat-peek-card mark {
-  padding: 0 1px;
-  border-radius: 3px;
-  background: color-mix(in srgb, #f5b400 34%, transparent);
-  color: inherit;
-}
-.dark .chat-search-palette mark {
-  background: color-mix(in srgb, #ffd24a 24%, transparent);
-  color: #ffe9a6;
-}
 .dark .chat-search-overlay {
   background: color-mix(in srgb, var(--scrim) 62%, transparent);
 }
@@ -265,124 +254,6 @@
 }
 .chat-search-cancel {
   display: none;
-}
-
-.peek-title {
-  display: -webkit-box;
-  overflow: hidden;
-  color: var(--foreground);
-  font-size: var(--font-15);
-  font-weight: 600;
-  line-height: 1.3;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-.peek-meta {
-  margin-top: 4px;
-  color: var(--muted-foreground);
-  font-size: 11.5px;
-  line-height: 1.4;
-}
-.peek-lines {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  margin-top: 14px;
-  padding-top: 14px;
-  border-top: 1px solid var(--border);
-}
-.peek-who {
-  margin-bottom: 2px;
-  color: var(--foreground);
-  font-size: 11px;
-  font-weight: 600;
-}
-.peek-text {
-  display: -webkit-box;
-  overflow: hidden;
-  color: var(--foreground);
-  font-size: var(--font-13);
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 6;
-}
-.peek-line.mine .peek-text {
-  -webkit-line-clamp: 3;
-}
-.peek-line.match {
-  margin-left: -12px;
-  padding-left: 10px;
-  border-left: 2px solid #f5b400;
-}
-.peek-line.match .peek-text {
-  -webkit-line-clamp: 12;
-}
-.peek-title + .peek-meta + .peek-line.match {
-  margin-top: 14px;
-}
-.peek-label {
-  margin: 16px 0 -6px;
-  color: var(--muted-foreground);
-  font-size: 11.5px;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-}
-.peek-empty {
-  color: var(--muted-foreground);
-  font-size: var(--font-12-5);
-}
-.peek-skeleton {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.peek-skeleton i {
-  height: 10px;
-  border-radius: 5px;
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--foreground) 7%, transparent) 25%,
-    color-mix(in srgb, var(--foreground) 13%, transparent) 50%,
-    color-mix(in srgb, var(--foreground) 7%, transparent) 75%
-  );
-  background-size: 200% 100%;
-  animation: peek-shimmer 1.1s linear infinite;
-}
-.peek-skeleton i:nth-child(2) {
-  width: 82%;
-}
-.peek-skeleton i:nth-child(3) {
-  width: 56%;
-}
-@keyframes peek-shimmer {
-  to {
-    background-position: -200% 0;
-  }
-}
-.chat-peek-card {
-  position: fixed;
-  z-index: 210;
-  box-sizing: border-box;
-  width: 320px;
-  padding: 14px 16px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--background);
-  box-shadow:
-    0 2px 6px rgb(0 0 0 / 0.08),
-    0 14px 36px rgb(0 0 0 / 0.16);
-  pointer-events: none;
-  animation: peek-in 0.14s cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-.chat-peek-card[hidden] {
-  display: none;
-}
-@keyframes peek-in {
-  from {
-    opacity: 0;
-    transform: translateX(-4px);
-  }
 }
 
 .browse-palette {
@@ -448,9 +319,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .chat-search-overlay,
-  .chat-search-palette,
-  .chat-peek-card,
-  .peek-skeleton i {
+  .chat-search-palette {
     animation: none;
   }
 }

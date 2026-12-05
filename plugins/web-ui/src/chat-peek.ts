@@ -1,11 +1,11 @@
+import "./chat-peek.css";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { swallow } from "../../chassis/src/errors";
-import { fetchTranscript, TAIL_TURNS } from "./core-bridge";
-import { isNarration, isUserMessage, type Item } from "./items";
-import { marked, plainText } from "./chat-row";
-import { termRanges } from "./search-match";
+import { fetchTranscript, itemsToMessages, messageText, TAIL_TURNS, type TranscriptPage } from "./core-bridge";
+import { markedNear, plainText } from "./chat-row";
 import { appState } from "./shell-state";
 import { slackWireToPlain, stripSlackDirectives } from "./slack-text";
+import { collectReactions, fromSomeoneElse } from "./slack-view";
 import { cachedTranscript, storeTranscript } from "./transcript-cache";
 
 export interface PeekSubject {
@@ -23,7 +23,7 @@ export interface PeekFocus {
 }
 
 interface PeekLine {
-  seq: number;
+  seqs: readonly number[];
   who: string;
   mine: boolean;
   text: string;
@@ -31,83 +31,89 @@ interface PeekLine {
 
 const PEEK_TEXT_CHARS = 700;
 const PEEK_TAIL_LINES = 3;
-const loading = new Set<string>();
-const failed = new Set<string>();
+const pageLines = new WeakMap<TranscriptPage, PeekLine[]>();
+let load: { id: string; abort: AbortController; failed: boolean } | null = null;
 
-function speechLines(items: readonly Item[], subject: PeekSubject): PeekLine[] {
-  const lines: PeekLine[] = [];
-  for (const item of items) {
-    const raw = item.hidden ? "" : (item.text?.trim() ?? "");
-    if (!raw) continue;
+function speechLines(page: TranscriptPage, subject: PeekSubject): PeekLine[] {
+  const known = pageLines.get(page);
+  if (known) return known;
+  const messages = itemsToMessages(page.items);
+  const reactions = collectReactions(messages, messageText).reactionRows;
+  const lines = messages.flatMap((message): PeekLine[] => {
+    const row = message as { role: string; entrySeq?: number; entrySeqs?: number[]; speaker?: string };
+    const raw = messageText(message).trim();
+    if (!raw || "subagentMail" in message || reactions.has(message)) return [];
     const text = plainText(subject.slack ? slackWireToPlain(stripSlackDirectives(raw)) : raw);
-    if (isUserMessage(item)) {
-      const other = item.author && item.author !== appState.me?.user ? item.author : null;
-      lines.push({ seq: item.seq, who: other ?? "You", mine: true, text });
-    } else if (item.kind === "AgentMessage" && !isNarration(item)) {
-      lines.push({ seq: item.seq, who: subject.agent, mine: false, text });
-    }
-  }
+    if (row.role === "assistant") return [{ seqs: row.entrySeqs ?? [], who: subject.agent, mine: false, text }];
+    if (row.role !== "user") return [];
+    const who = fromSomeoneElse(message, appState.me?.user) ? (row.speaker ?? "") : "You";
+    return [{ seqs: row.entrySeq === undefined ? [] : [row.entrySeq], who, mine: true, text }];
+  });
+  pageLines.set(page, lines);
   return lines;
 }
 
-function peekLines(subject: PeekSubject, redraw: () => void): PeekLine[] | "loading" | "failed" {
+export function stopPeekLoad(): void {
+  load?.abort.abort();
+  load = null;
+}
+
+function peekLines(subject: PeekSubject, redraw: () => void, rested: boolean): PeekLine[] | "loading" | "failed" {
+  if (load && load.id !== subject.id) stopPeekLoad();
   const page = cachedTranscript(subject.id);
-  if (page) return speechLines(page.items, subject);
-  if (failed.has(subject.id)) return "failed";
-  if (!loading.has(subject.id)) {
-    loading.add(subject.id);
-    fetchTranscript(subject.id, { tailTurns: TAIL_TURNS })
-      .then(
-        (fresh) => storeTranscript(subject.id, fresh),
-        (error: unknown) => {
-          failed.add(subject.id);
-          swallow("web-ui: chat peek", error);
-        },
-      )
-      .finally(() => {
-        loading.delete(subject.id);
-        redraw();
-      });
-  }
+  if (page) return speechLines(page, subject);
+  if (load?.failed) return "failed";
+  if (load || !rested) return "loading";
+  const started = { id: subject.id, abort: new AbortController(), failed: false };
+  load = started;
+  fetchTranscript(subject.id, { tailTurns: TAIL_TURNS }, started.abort.signal)
+    .then(
+      (fresh) => {
+        if (!cachedTranscript(subject.id)) storeTranscript(subject.id, fresh);
+      },
+      (error: unknown) => {
+        if (started.abort.signal.aborted) return;
+        started.failed = true;
+        swallow("web-ui: chat peek", error);
+      },
+    )
+    .finally(() => {
+      if (load !== started) return;
+      if (!started.failed) load = null;
+      redraw();
+    });
   return "loading";
 }
 
-function lineText(text: string, query: string): TemplateResult {
-  const first = termRanges(text, query)[0]?.[0] ?? 0;
-  const from = first > PEEK_TEXT_CHARS / 2 ? first - PEEK_TEXT_CHARS / 4 : 0;
-  const shown = `${from ? "…" : ""}${text.slice(from, from + PEEK_TEXT_CHARS)}`;
-  return marked(shown, termRanges(shown, query));
-}
-
-function lineTpl(line: PeekLine, focus: PeekFocus | undefined): TemplateResult {
-  const match = focus?.seq === line.seq;
+function lineTpl(line: PeekLine, query: string, match: boolean): TemplateResult {
   return html`<div class="peek-line ${line.mine ? "mine" : ""} ${match ? "match" : ""}">
-    <div class="peek-who"><bdi>${line.who}</bdi></div>
-    <div class="peek-text" dir="auto">${lineText(line.text, focus?.query ?? "")}</div>
+    ${line.who ? html`<div class="peek-who"><bdi>${line.who}</bdi></div>` : nothing}
+    <div class="peek-text" dir="auto">${markedNear(line.text, query, PEEK_TEXT_CHARS / 4, PEEK_TEXT_CHARS)}</div>
   </div>`;
 }
 
-export function peekTpl(subject: PeekSubject, redraw: () => void, focus?: PeekFocus): TemplateResult {
-  const all = peekLines(subject, redraw);
-  const at = Array.isArray(all) ? all.findIndex((line) => line.seq === focus?.seq) : -1;
+export function peekTpl(
+  subject: PeekSubject,
+  redraw: () => void,
+  rested: boolean,
+  focus: PeekFocus = { query: "" },
+): TemplateResult {
+  const all = peekLines(subject, redraw, rested);
+  const { seq } = focus;
+  const at = Array.isArray(all) && seq !== undefined ? all.findIndex((line) => line.seqs.includes(seq)) : -1;
   let body: TemplateResult;
-  if (all === "loading")
+  if (focus.fallback && at < 0) body = focus.fallback;
+  else if (all === "loading")
     body = html`<div class="peek-skeleton" aria-label="Loading preview"><i></i><i></i><i></i></div>`;
   else if (all === "failed") body = html`<div class="peek-empty">Preview unavailable.</div>`;
   else if (!all.length) body = html`<div class="peek-empty">No messages yet.</div>`;
   else {
     const lines = at >= 0 ? all.slice(Math.max(0, at - 2), at + 2) : all.slice(-PEEK_TAIL_LINES);
-    body = html`${lines.map((line) => lineTpl(line, focus))}`;
+    body = html`${lines.map((line) => lineTpl(line, focus.query, line === all[at]))}`;
   }
   return html`
     <div class="peek-title" dir="auto">${subject.title}</div>
     <div class="peek-meta">${subject.meta.filter(Boolean).join(" · ")}</div>
-    ${
-      focus?.fallback && at < 0
-        ? html`${focus.fallback}
-            <div class="peek-label">Latest in this chat</div>`
-        : nothing
-    }
     <div class="peek-lines">${body}</div>
   `;
 }
@@ -117,53 +123,61 @@ const HOVER_SCAN_MS = 70;
 
 let card: HTMLDivElement | null = null;
 let timer: number | undefined;
+let hovered: EventTarget | null = null;
 let showing: { anchor: HTMLElement; subject: PeekSubject } | null = null;
 
-function drawCard(): void {
-  if (!card) {
-    card = document.createElement("div");
-    card.className = "chat-peek-card";
-    card.setAttribute("role", "tooltip");
-    document.body.appendChild(card);
-    for (const type of ["pointerdown", "keydown", "wheel", "dragstart"] as const)
-      document.addEventListener(type, hidePeek, { capture: true, passive: true });
-  }
-  if (!showing?.anchor.isConnected) {
-    showing = null;
-    card.hidden = true;
-    return;
-  }
-  render(peekTpl(showing.subject, drawCard), card);
-  card.hidden = false;
-  const row = showing.anchor.getBoundingClientRect();
-  const edge = showing.anchor.closest(".sidebar")?.getBoundingClientRect().right ?? row.right;
-  const top = Math.min(row.top - 6, window.innerHeight - card.offsetHeight - 10);
-  card.style.left = `${edge + 8}px`;
-  card.style.top = `${Math.max(10, top)}px`;
+function mountCard(): HTMLDivElement {
+  const el = document.createElement("div");
+  el.className = "chat-peek-card";
+  el.setAttribute("role", "tooltip");
+  el.setAttribute("popover", "manual");
+  document.body.appendChild(el);
+  for (const type of ["pointerdown", "keydown", "wheel", "dragstart"] as const)
+    document.addEventListener(type, hidePeek, { capture: true, passive: true });
+  return el;
+}
+
+function showCard(next: typeof showing, rested: boolean): void {
+  if (!next && !showing) return;
+  showing?.anchor.removeAttribute("data-chat-peek-anchor");
+  showing = next?.anchor.isConnected ? next : null;
+  card ??= mountCard();
+  if (showing) {
+    showing.anchor.setAttribute("data-chat-peek-anchor", "");
+    render(
+      peekTpl(showing.subject, () => showCard(showing, false), rested),
+      card,
+    );
+  } else stopPeekLoad();
+  card.classList.toggle("visible", Boolean(showing));
+  card.togglePopover?.(Boolean(showing));
 }
 
 export function peekOnHover(event: PointerEvent, subject: () => PeekSubject | null): void {
-  if (event.pointerType !== "mouse" || event.buttons) return;
+  if (event.pointerType !== "mouse" || event.buttons || event.currentTarget === hovered) return;
+  hovered = event.currentTarget;
   const anchor = event.currentTarget as HTMLElement;
+  const show = (rested: boolean): void => {
+    const next = anchor.isConnected ? subject() : null;
+    showCard(next && { anchor, subject: next }, rested);
+  };
+  const rest = (): void => show(true);
   window.clearTimeout(timer);
-  timer = window.setTimeout(
-    () => {
-      const next = anchor.isConnected ? subject() : null;
-      showing = next ? { anchor, subject: next } : null;
-      drawCard();
-    },
-    showing ? HOVER_SCAN_MS : HOVER_INTENT_MS,
-  );
+  timer = showing
+    ? window.setTimeout(() => {
+        show(false);
+        timer = window.setTimeout(rest, HOVER_INTENT_MS);
+      }, HOVER_SCAN_MS)
+    : window.setTimeout(rest, HOVER_INTENT_MS);
 }
 
 export function leavePeek(): void {
+  hovered = null;
   window.clearTimeout(timer);
   timer = window.setTimeout(hidePeek, HOVER_SCAN_MS * 2);
 }
 
 function hidePeek(): void {
   window.clearTimeout(timer);
-  if (!showing) return;
-  showing = null;
-  drawCard();
+  showCard(null, false);
 }
