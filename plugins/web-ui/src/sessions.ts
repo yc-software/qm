@@ -149,7 +149,7 @@ import { emptySelection, pruneSelection, selectionClick, type SessionSelection }
 import { beginBotDrag, botDropHandlers, endBotDrag, SESSION_DRAG_TYPE } from "./bot-drop";
 import { glide, liveTimer, syncLiveTimers, whenLabel } from "./chat-row";
 import { SESSION_COLORS, sessionMenuTpl } from "./session-menu";
-import { leavePeek, peekOnHover, takePeekedPage, type PeekSubject } from "./chat-peek";
+import { hidePeekOfGoneRow, leavePeek, peekOnHover, takePeekedPage, type PeekSubject } from "./chat-peek";
 import "./sidebar-list.css";
 
 export const sessionsState = {
@@ -414,6 +414,7 @@ export function renderList(): void {
   if (order === drawnOrder || !drawnOrder) draw();
   else glide(listEl, draw);
   drawnOrder = order;
+  hidePeekOfGoneRow();
   syncLiveTimers();
   const beforePrune = selection.ids.size;
   selection = pruneSelection(selection, new Set(visibleRowOrder()));

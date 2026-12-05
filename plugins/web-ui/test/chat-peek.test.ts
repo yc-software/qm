@@ -121,3 +121,10 @@ test("a peek opens when the pointer moves over a row, not when a row arrives und
   await wait(600);
   assert.equal(document.querySelector(".chat-peek-card.visible .peek-title")!.textContent, "idle");
 });
+
+test("a peek hides when its row leaves the list", () => {
+  assert.ok(document.querySelector(".chat-peek-card.visible"));
+  sessionsState.list = sessionsState.list.filter((s: { id: string }) => s.id !== "idle");
+  renderList();
+  assert.equal(document.querySelector(".chat-peek-card.visible"), null);
+});

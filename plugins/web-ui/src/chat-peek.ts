@@ -190,6 +190,10 @@ export function leavePeek(): void {
   timer = window.setTimeout(hidePeek, HOVER_SCAN_MS * 2);
 }
 
+export function hidePeekOfGoneRow(): void {
+  if (showing && !showing.anchor.isConnected) hidePeek();
+}
+
 function hidePeek(event?: Event): void {
   window.clearTimeout(timer);
   showCard(null, false, event?.type === "pointerdown");

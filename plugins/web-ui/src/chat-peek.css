@@ -4,20 +4,25 @@
 .chat-peek-card {
   position: fixed;
   position-anchor: --qm-chat-peek-anchor;
-  position-try-fallbacks: --qm-chat-peek-above;
+  position-try-fallbacks: --qm-chat-peek-above, --qm-chat-peek-pinned;
   position-visibility: anchors-visible;
   inset: auto;
   top: calc(anchor(top) - 6px);
+  right: 10px;
   left: calc(anchor(--qm-sidebar right) + 8px);
   z-index: 210;
   display: none;
   box-sizing: border-box;
-  width: 320px;
+  width: auto;
+  max-width: 320px;
+  max-height: calc(100vh - 20px);
+  overflow: hidden;
   margin: 0;
   padding: 14px 16px;
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--background);
+  color: var(--foreground);
   box-shadow: var(--chat-surface-shadow);
   pointer-events: none;
   animation: peek-in 0.14s cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -28,6 +33,10 @@
 @position-try --qm-chat-peek-above {
   top: auto;
   bottom: calc(anchor(bottom) - 6px);
+}
+@position-try --qm-chat-peek-pinned {
+  top: auto;
+  bottom: 10px;
 }
 @keyframes peek-in {
   from {
