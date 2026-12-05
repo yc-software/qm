@@ -129,6 +129,8 @@ interface MemoryReader {
 
 export interface BoundBrain {
   id: string;
+  scope: ScopeId;
+  sourceId?: string;
   label: string;
   endpoint: string;
   timeoutMs: number;
@@ -139,13 +141,20 @@ export interface MemoryService {
   attestActor?: boolean;
   brain?: Pick<BoundBrain, "endpoint" | "timeoutMs">;
   lookupTools?(scopeId: ScopeId, reader: MemoryReader, listing: { allowStale: boolean }): Promise<McpRemoteTool[]>;
-  brains?(scopeId: ScopeId, reader: MemoryReader): Promise<BoundBrain[]>;
+  brains?(scopeIds: readonly ScopeId[], reader: MemoryReader): Promise<BoundBrain[]>;
   lookup?(
     scopeId: ScopeId,
     tool: string,
     args: Record<string, unknown>,
     by: MemoryAuthority | undefined,
-    context?: { audienceScopeId?: ScopeId; startedAt?: number; signal?: AbortSignal; allowStale?: boolean },
+    context?: {
+      audienceScopeId?: ScopeId;
+      startedAt?: number;
+      signal?: AbortSignal;
+      allowStale?: boolean;
+      sourceId?: string;
+      endpoint?: string;
+    },
   ): Promise<CallToolResult>;
   withDisclosure?(access: MemoryDisclosure): MemoryService;
   recall(scopeId: ScopeId, context?: MemoryRecallContext): Promise<MemoryCandidate[]>;

@@ -68,19 +68,7 @@ const cardKey = ({ endpoint, ref }: Card) => JSON.stringify([endpoint, ref]);
 
 const sourceOf = ({ scope, provider }: Shown) => JSON.stringify([scope, provider ?? null]);
 
-export function memoryRecallDelta(
-  recalled: readonly RecalledFact[],
-  history: readonly Item[],
-  held: ReadonlyMap<string, ReadonlyMap<string, MemoryFact>>,
-  labels: ReadonlyMap<string, string> = new Map(),
-  outcomes: readonly MemoryProviderOutcome[] = [],
-  brainCards: readonly BrainCard[] = [],
-  heldMessages?: ReadonlyMap<string, ReadonlyMap<string, string>>,
-): { text: string; record: RecallRecord; added: readonly RecalledFact[] } {
-  const { previous, anchorSeq } = retainedSnapshot(history, recordOf);
-  const current = recalled.map(shownOf);
-  const record: RecallRecord = { shown: current, ...(anchorSeq !== undefined ? { anchorSeq } : {}) };
-  const seen = new Set(previous?.cards?.map(cardKey));
+export function fitCards(brainCards: readonly BrainCard[], seen = new Set<string>()): BrainCard[] {
   const fitted: BrainCard[] = [];
   const dropped: string[] = [];
   for (const card of brainCards) {
@@ -93,6 +81,22 @@ export function memoryRecallDelta(
     console.warn(
       `[memory] ${dropped.length} brain cards past the ${BRAIN_CARD_MAX_CHARS}-character block wait for a later turn, from ${[...new Set(dropped)].join(", ")}`,
     );
+  return fitted;
+}
+
+export function memoryRecallDelta(
+  recalled: readonly RecalledFact[],
+  history: readonly Item[],
+  held: ReadonlyMap<string, ReadonlyMap<string, MemoryFact>>,
+  labels: ReadonlyMap<string, string> = new Map(),
+  outcomes: readonly MemoryProviderOutcome[] = [],
+  brainCards: readonly BrainCard[] = [],
+  heldMessages?: ReadonlyMap<string, ReadonlyMap<string, string>>,
+): { text: string; record: RecallRecord; added: readonly RecalledFact[] } {
+  const { previous, anchorSeq } = retainedSnapshot(history, recordOf);
+  const current = recalled.map(shownOf);
+  const record: RecallRecord = { shown: current, ...(anchorSeq !== undefined ? { anchorSeq } : {}) };
+  const fitted = fitCards(brainCards, new Set(previous?.cards?.map(cardKey)));
   const cards = fitted.map(cardOf);
   const newCards = renderCards(fitted);
   const outcomeOf = (shown: Pick<Shown, "scope" | "provider">) =>

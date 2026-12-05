@@ -653,7 +653,7 @@ export function createToolResultScreen(turn: ToolResultScreenTurn) {
           reason: "screen_verdict",
           tool: toolLabel,
           ...(source ? { source } : {}),
-          ...(verdict.reason ? { verdict: verdict.reason } : {}),
+          ...(verdict.reason && !turnLocal ? { verdict: verdict.reason } : {}),
         }),
       });
       if (
@@ -690,7 +690,7 @@ export function createToolResultScreen(turn: ToolResultScreenTurn) {
       return {
         outcome: "quarantine",
         approvalRequested: true,
-        ...(verdict.reason ? { reason: verdict.reason } : {}),
+        ...(verdict.reason && !turnLocal ? { reason: verdict.reason } : {}),
       };
     }
     audit({

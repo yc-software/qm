@@ -6,6 +6,7 @@ import { isObj } from "../../util/objects.ts";
 import type { McpToolDescriptor } from "../../mcp/mcp-tool-service.ts";
 import { text, type ToolKit } from "./kit.ts";
 import { withToolApprovalGate } from "./wrappers.ts";
+import { replayText } from "../replay.ts";
 
 export function mcpTools(kit: ToolKit, nativeNames: Set<string>) {
   const { ref, opts, recordCall, recordResult, recordExternalResult } = kit;
@@ -22,19 +23,25 @@ export function mcpTools(kit: ToolKit, nativeNames: Set<string>) {
         try {
           const args = (params ?? {}) as Record<string, unknown>;
           const out = d.brain
-            ? await tc.lookupBrain(d.brain, d.remoteName, args, ref.abortSignal)
+            ? await tc.lookupBrain(d.brain, d.remoteName, args, ref.abortSignal, d.shared)
             : await tc.callMcpTool(d.name, args, ref.approvedToolCalls?.get(callId), () => (stale = true));
           return recordExternalResult(
             callId,
             { tool: d.name, mcpServer: d.serverId },
-            text(out || "[empty result]"),
+            {
+              ...text(out || "[empty result]"),
+              ...(d.shared ? { [replayText]: "[room brain lookup result not retained]" } : {}),
+            },
             `mcp server ${d.serverId}`,
           );
         } catch (error) {
           return recordResult(
             callId,
             { tool: d.name, mcpServer: d.serverId, failed: true },
-            text(`[error] ${errMessage(error)}`),
+            {
+              ...text(`[error] ${errMessage(error)}`),
+              ...(d.shared ? { [replayText]: "[error] room brain lookup failed; its answer was not retained" } : {}),
+            },
             true,
           );
         }
