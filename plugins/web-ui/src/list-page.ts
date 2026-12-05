@@ -19,6 +19,7 @@ export function listRowsTpl(rows: TemplateResult[], className = ""): TemplateRes
 
 interface ListGroup {
   label: string;
+  heading?: TemplateResult;
   body: TemplateResult;
 }
 
@@ -27,7 +28,7 @@ export function listGroupsTpl(groups: ListGroup[]): TemplateResult {
     ${groups.map(
       (group) =>
         html`<section class="list-group" aria-label=${group.label}>
-          <h2>${group.label}</h2>
+          <h2>${group.heading ?? group.label}</h2>
           ${group.body}
         </section>`,
     )}
@@ -44,7 +45,7 @@ export interface ListPageOpts {
   search?: { value: string; placeholder: string; onInput: (value: string) => void };
   filters?: TemplateResult;
   rows: TemplateResult[];
-  groups?: Array<{ label: string; rows: TemplateResult[] }>;
+  groups?: Array<{ label: string; heading?: TemplateResult; rows: TemplateResult[] }>;
   empty: string | TemplateResult;
 }
 
@@ -52,7 +53,7 @@ function listBodyTpl(o: ListPageOpts): TemplateResult {
   const groups = (o.groups ?? []).filter((group) => group.rows.length);
   if (groups.length)
     return html`${o.rows.length ? listRowsTpl(o.rows) : nothing}${listGroupsTpl(
-      groups.map((group) => ({ label: group.label, body: listRowsTpl(group.rows) })),
+      groups.map((group) => ({ label: group.label, heading: group.heading, body: listRowsTpl(group.rows) })),
     )}`;
   return o.rows.length ? listRowsTpl(o.rows) : html`<div class="empty compact">${o.empty}</div>`;
 }

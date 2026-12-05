@@ -15,6 +15,7 @@ import { resourceResults, matchResources, type ResourceHit, type ResourceSearchR
 import { icon } from "./icons";
 import { isMac, modKey } from "./composer-input";
 import { swallow, swallowAs } from "../../chassis/src/errors.ts";
+import { markTerms } from "./text-search";
 
 interface ChatSearchHit {
   sessionId: string;
@@ -300,10 +301,7 @@ function highlight(text: string): TemplateResult {
     .toLowerCase()
     .split(/[^\p{L}\p{N}]+/u)
     .filter(Boolean);
-  if (!terms.length) return html`${text}`;
-  const re = new RegExp(`(${terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "giu");
-  const parts = text.split(re);
-  return html`${parts.map((part, i) => (i % 2 ? html`<mark>${part}</mark>` : html`${part}`))}`;
+  return markTerms(text, terms);
 }
 
 function hitSnippet(hit: ChatSearchHit): string {

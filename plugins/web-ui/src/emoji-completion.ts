@@ -50,6 +50,7 @@ class EmojiCompletion extends AsyncDirective {
   private mentions?: MentionSource;
   private active = 0;
   private browsed = false;
+  private convert: (() => void) | null = null;
   private id = `emoji-${crypto.randomUUID()}`;
   private rowsFor: string | null = null;
   private acceptWhenReady = false;
@@ -98,6 +99,7 @@ class EmojiCompletion extends AsyncDirective {
   };
 
   private onInput = (event: Event) => {
+    this.convert = null;
     this.highlight.paint();
     globalThis.requestAnimationFrame?.(this.highlight.paint);
     const typing = !(event as InputEvent).isComposing && this.input.selectionStart === this.input.selectionEnd;
@@ -113,10 +115,11 @@ class EmojiCompletion extends AsyncDirective {
       if (row && (event as InputEvent).inputType === "insertText") {
         const value = this.input.value;
         const caret = this.input.selectionStart;
-        setTimeout(() => {
+        this.convert = () => {
           if (this.isConnected && this.input.value === value && this.input.selectionStart === caret)
             this.insert(emojiRow(row));
-        });
+        };
+        setTimeout(this.convert);
       }
       return;
     }
@@ -176,6 +179,7 @@ class EmojiCompletion extends AsyncDirective {
       this.popup.id = this.id;
       this.popup.setAttribute("role", "listbox");
       this.popup.setAttribute("aria-label", this.token?.mention ? "People" : "Emoji");
+      this.popup.addEventListener("mousedown", (event) => event.preventDefault());
       this.input.insertAdjacentElement("afterend", this.popup);
       this.input.setAttribute("aria-controls", this.id);
       this.input.setAttribute("aria-autocomplete", "list");
@@ -204,7 +208,9 @@ class EmojiCompletion extends AsyncDirective {
   }
 
   private onKeydown = (event: KeyboardEvent) => {
-    if (event.isComposing || event.keyCode === 229 || !this.popup || !this.current()) return;
+    if (event.isComposing || event.keyCode === 229) return;
+    this.convert?.();
+    if (!this.popup || !this.current()) return;
     if (event.ctrlKey || event.metaKey) {
       this.close();
       return;
