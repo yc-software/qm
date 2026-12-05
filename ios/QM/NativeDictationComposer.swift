@@ -89,7 +89,7 @@ struct NativeDictationMicButton: View {
   let model: NativeDictationModel
   @Binding var pressed: Bool
   let begin: () -> Void
-  @State private var pressedAt: Date?
+  @State private var press: UUID?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private static let holdDelay = 0.3
@@ -106,14 +106,13 @@ struct NativeDictationMicButton: View {
       .gesture(
         DragGesture(minimumDistance: 0)
           .onChanged { value in
-            guard let pressedAt else { return press() }
-            guard model.hold != nil || Date.now.timeIntervalSince(pressedAt) >= Self.holdDelay
-            else { return }
+            guard press != nil else { return begin(press: UUID()) }
+            guard model.hold != nil else { return }
             model.hold = Self.cancels(value.translation) ? .cancel : .send
           }
           .onEnded { value in
-            let held = pressedAt.map { Date.now.timeIntervalSince($0) >= Self.holdDelay } ?? false
-            pressedAt = nil
+            let held = model.hold != nil
+            press = nil
             pressed = false
             model.hold = nil
             guard held else { return }
@@ -131,14 +130,13 @@ struct NativeDictationMicButton: View {
       .accessibilityAction { begin() }
   }
 
-  private func press() {
-    let now = Date.now
-    pressedAt = now
+  private func begin(press current: UUID) {
+    press = current
     pressed = true
     begin()
     Task {
       try? await Task.sleep(for: .seconds(Self.holdDelay))
-      if pressedAt == now, model.hold == nil, model.busy { model.hold = .send }
+      if press == current, model.busy { model.hold = .send }
     }
   }
 

@@ -256,24 +256,28 @@ struct PickedMedia: Transferable {
 
   static func pastedImages(_ pasteboard: UIPasteboard, date: Date = Date()) -> [AttachmentSource] {
     guard pasteboard.hasImages else { return [] }
-    return pasteboard.items.compactMap(pastedImage).enumerated().map { ordinal, image in
+    let kept: [UTType] = [.png, .jpeg, .gif, .webP]
+    let images = (0..<pasteboard.numberOfItems).compactMap { index -> (Data?, UTType)? in
+      let item = IndexSet(integer: index)
+      let types = (pasteboard.types(forItemSet: item)?.first ?? []).compactMap(UTType.init)
+        .filter { $0.conforms(to: .image) }
+      guard let type = types.first(where: kept.contains) ?? types.first else { return nil }
+      return (pasteboard.data(forPasteboardType: type.identifier, inItemSet: item)?.first, type)
+    }
+    return images.enumerated().map { ordinal, image in
       .media(name: mediaName(video: false, ordinal: ordinal, date: date)) {
-        let url = PickedMedia.scratch(image.type.preferredFilenameExtension ?? "jpeg")
-        try image.data.write(to: url, options: .completeFileProtection)
+        let (data, type) = image
+        let original = kept.contains(type)
+        guard
+          let bytes = original
+            ? data : data.flatMap(UIImage.init(data:))?.jpegData(compressionQuality: 0.9)
+        else { throw QMError.message("The pasted image could not be read. Copy it again.") }
+        let url = PickedMedia.scratch(
+          (original ? type : .jpeg).preferredFilenameExtension ?? "jpeg")
+        try bytes.write(to: url, options: .completeFileProtection)
         return url
       }
     }
-  }
-
-  private static func pastedImage(_ item: [String: Any]) -> (data: Data, type: UTType)? {
-    for type in [UTType.png, .jpeg, .gif, .webP] {
-      if let data = item[type.identifier] as? Data { return (data, type) }
-    }
-    for (identifier, value) in item where UTType(identifier)?.conforms(to: .image) == true {
-      let image = value as? UIImage ?? (value as? Data).flatMap(UIImage.init(data:))
-      if let jpeg = image?.jpegData(compressionQuality: 0.9) { return (jpeg, .jpeg) }
-    }
-    return nil
   }
 
   nonisolated static func mediaName(video: Bool, ordinal: Int, date: Date) -> String {
