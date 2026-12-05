@@ -249,8 +249,7 @@ export function createPersonaService(deps: {
   }
 
   async function adopt<S extends Pick<Session, "id" | "runtime">>(session: S, personaId: string): Promise<S> {
-    await deps.sessions.setPersona(session.id, personaId);
-    return startOnDefaultModel(session, personaId);
+    return (await deps.sessions.setPersona(session.id, personaId)) ? startOnDefaultModel(session, personaId) : session;
   }
 
   return {

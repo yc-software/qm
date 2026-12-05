@@ -440,7 +440,7 @@ export interface SessionStore {
   setParentSession(sessionId: string, parentSessionId: string | null): Promise<void>;
   setSpawnMeta(sessionId: string, meta: SpawnMeta): Promise<void>;
   setRuntime(sessionId: string, runtime: NonNullable<Session["runtime"]>): Promise<void>;
-  setPersona(sessionId: string, personaId: string | null): Promise<void>;
+  setPersona(sessionId: string, personaId: string | null): Promise<boolean>;
   standingBotRoot(tenant: Tenant, scopeId: ScopeId, personaId: string): Promise<Session | null>;
   claimBotRoot(tenant: Tenant, sessionId: string, personaId: string): Promise<void>;
   personasOfThreads(threadRefs: readonly string[]): Promise<Map<string, Set<string>>>;

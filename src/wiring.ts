@@ -2551,6 +2551,7 @@ export function buildApp(
     bus: sessionStateBus,
     sessions,
     notifiable: () => enabledPeople(featureFlags, "web_notifications"),
+    readers: (sessionId, principalIds) => app.botReaders(sessionId, principalIds),
     ...(apns ? { send: apns.send } : {}),
   });
   let lastSignalPrune = 0;

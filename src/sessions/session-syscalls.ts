@@ -803,6 +803,10 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
               ? `an unprompted channel run can start helpers only in its own channel (${binding.scopeId} here), with an internal audience that external Slack policy allows, and this run doesn't meet that; nothing was started or sent.`
               : `${binding.request.actor.id} can't currently be confirmed as a member of ${binding.scopeId}, so helpers can't run here; nothing was started or sent.`,
           );
+        if (!(await botAllows(current)))
+          throw new Error(
+            "someone in this conversation no longer has access to this Bot; nothing was started or sent.",
+          );
         const request: OrchestratorInput = {
           ...binding.request,
           origin: binding.request.origin ?? { kind: "automation" },
@@ -820,16 +824,18 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             if (!messages.length && !timeoutMs) return [];
             const caller = await currentCaller();
             const visible: SessionMessage[] = [];
-            const rooms = new Map<string | undefined, Promise<boolean>>();
-            for (const message of messages) {
-              const sender = await deps.sessions.getForParticipant(message.senderId, caller.actor.id);
-              if (!sender || sender.scopeId !== binding.scopeId) continue;
-              if (deps.authorize && !(await deps.authorize(sender, caller))) continue;
-              const open = rooms.get(sender.botRootId) ?? botAllows(sender);
-              rooms.set(sender.botRootId, open);
-              if (!(await open)) continue;
-              visible.push(message);
-              if (visible.length >= 4) break;
+            let next = 0;
+            while (next < messages.length && visible.length < 4) {
+              const batch: Array<{ message: SessionMessage; sender: Session }> = [];
+              for (; next < messages.length && visible.length + batch.length < 4; next++) {
+                const message = messages[next]!;
+                const sender = await deps.sessions.getForParticipant(message.senderId, caller.actor.id);
+                if (!sender || sender.scopeId !== binding.scopeId) continue;
+                if (deps.authorize && !(await deps.authorize(sender, caller))) continue;
+                batch.push({ message, sender });
+              }
+              const open = new Set((await botReadable(batch.map(({ sender }) => sender))).map((sender) => sender.id));
+              visible.push(...batch.filter(({ sender }) => open.has(sender.id)).map(({ message }) => message));
             }
             if (visible.length || Date.now() >= deadline || signal?.aborted) return visible;
             await sleep(Math.min(250, deadline - Date.now()));
@@ -1218,7 +1224,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
         },
         async liveSubagents() {
           return liveSubagentsNote(
-            await openChildren(deps, binding, await deps.sessions.childrenOf(binding.session.id)),
+            await openChildren(deps, binding, await botReadable(await deps.sessions.childrenOf(binding.session.id))),
             visibleTitle,
           );
         },

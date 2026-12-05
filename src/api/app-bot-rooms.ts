@@ -16,9 +16,16 @@ export function createBotRoomMethods(
   deps: AppDeps,
   app: App,
   helpers: AppHelpers,
-): Pick<App, "botReadable" | "sessionUnavailable" | "standingBotSession" | "botDrive"> {
+): Pick<
+  App,
+  "botReadable" | "botReaders" | "botRoomOpenTo" | "sessionUnavailable" | "standingBotSession" | "botDrive"
+> {
   return {
     botReadable: helpers.botAccess.readable,
+    botReaders: async (sessionId, principalIds) =>
+      helpers.botAccess.readers(principalIds, await deps.sessions.get(sessionId)),
+    botRoomOpenTo: async (principalId, threadRef) =>
+      helpers.botAccess.opens(principalId, await deps.sessions.getByThread(threadRef)),
 
     async sessionUnavailable(sessionId, principalId) {
       const unavailable = { reason: "unavailable" as const, message: CONVERSATION_UNAVAILABLE };
@@ -27,12 +34,12 @@ export function createBotRoomMethods(
         return unavailable;
       const [access] = await helpers.botAccess.verdicts(principalId, [session]);
       if (!access || access.allowed) return unavailable;
-      const owner = (await deps.personas!.access(access.personaId))
+      const owners = (await deps.personas!.access(access.personaId))
         .filter((held) => held.role === "owner")
-        .map((held) => parseScopeId(held.scopeId))
-        .find((held) => held.kind === "personal");
-      if (!owner) return unavailable;
-      const name = (await deps.directory.get(owner.ref))?.displayName;
+        .map((held) => parseScopeId(held.scopeId));
+      if (!owners.length) return unavailable;
+      const person = owners.find((held) => held.kind === "personal");
+      const name = person && (await deps.directory.get(person.ref))?.displayName;
       return { reason: "bot_access", message: `Request access from ${name ?? "this Bot's owner"}` };
     },
 
@@ -41,7 +48,7 @@ export function createBotRoomMethods(
       const persona = await personas?.get(personaId);
       const hold = persona ? await personas?.hold(principalId, personaId) : null;
       if (!personas || !persona || !hold) return null;
-      const scopeId = requested ?? hold.homeScopeId;
+      const scopeId = requested ?? scopeOf("personal", principalId);
       if (scopeId !== scopeOf("personal", principalId) && !hold.projectScopeIds.includes(scopeId)) return null;
       const standing = async () => {
         const root = await deps.sessions.standingBotRoot(tenant, scopeId, personaId);

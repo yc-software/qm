@@ -47,6 +47,7 @@ export function watchReplyNotices(deps: {
   bus: SessionStateBus;
   sessions: Pick<SessionStore, "claimReplyNotifications">;
   notifiable: () => Promise<readonly string[] | "everyone">;
+  readers: (sessionId: string, principalIds: readonly string[]) => Promise<readonly string[]>;
   send?: (notices: readonly AddressedReplyNotice[]) => Promise<void>;
 }): () => void {
   const notify = async (event: SessionStateEvent): Promise<void> => {
@@ -56,11 +57,17 @@ export function watchReplyNotices(deps: {
     const sessionId = event.sessionId;
     const claims = await deps.sessions.claimReplyNotifications(sessionId, people);
     if (!claims.length) return;
-    const notices = claims.map((claim) => ({
-      principalId: claim.principalId,
-      threadRef: event.threadRef,
-      notice: { sessionId, title: claim.title?.trim() || UNTITLED, body: claim.text.trim() },
-    }));
+    const readers = await deps.readers(
+      sessionId,
+      claims.map((claim) => claim.principalId),
+    );
+    const notices = claims
+      .filter((claim) => readers.includes(claim.principalId))
+      .map((claim) => ({
+        principalId: claim.principalId,
+        threadRef: event.threadRef,
+        notice: { sessionId, title: claim.title?.trim() || UNTITLED, body: claim.text.trim() },
+      }));
     for (const { principalId, notice } of notices)
       deps.bus.emit({
         threadRef: event.threadRef,

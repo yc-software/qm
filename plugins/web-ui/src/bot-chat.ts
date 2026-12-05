@@ -39,7 +39,8 @@ export async function openBotChat(personaId: string, draft = "", scopeId?: strin
   return session;
 }
 
-export const composeKey = (personaId: string): string => `bot-compose:${appState.me?.user ?? "anon"}:${personaId}`;
+export const composeKey = (personaId: string, scopeId: string): string =>
+  `bot-compose:${appState.me?.user ?? "anon"}:${personaId}:${scopeId}`;
 
 export async function sendToBotChat(
   personaId: string,

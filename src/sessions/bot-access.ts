@@ -44,6 +44,13 @@ export function createBotAccess(deps: BotAccessDeps) {
         return bot ? { allowed: false, personaId: bot } : { allowed: true };
       });
     },
+    async opens(principalId: string, row: BotRoomMember | null): Promise<boolean> {
+      return !row?.botRootId || !(await closedRooms([principalId], [row]))[0]!.has(row.botRootId);
+    },
+    async readers(principalIds: readonly string[], row: BotRoomMember | null): Promise<string[]> {
+      const closed = row?.botRootId ? await closedRooms(principalIds, [row]) : [];
+      return principalIds.filter((_, i) => !closed[i]?.has(row!.botRootId!));
+    },
     async readable<S extends BotRoomMember>(principalIds: readonly string[], rows: readonly S[]): Promise<S[]> {
       const closed = await closedRooms(principalIds, rows);
       return rows.filter((row) => !row.botRootId || closed.every((rooms) => !rooms.has(row.botRootId!)));

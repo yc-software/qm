@@ -57,11 +57,11 @@ test("a Bot has one standing chat per Team, however many people open it at once"
   assert.deepEqual([...new Set(opened.map((session) => session?.id))], [root.id]);
   assert.deepEqual([root.scopeId, root.personaId, root.botRootId, root.title], [team, botId, root.id, "Release Bot"]);
   assert.equal(await standing(CAROL), null, "someone outside the Team gets no chat");
-  const personal = (await standing(ALICE, scopeId("personal", ALICE)))!;
-  assert.notEqual(personal.id, root.id, "a personal chat with the same Bot is a separate room");
+  const personal = (await app.standingBotSession(ambientTenant(), ALICE, { personaId: botId }))!;
+  assert.equal(personal.scopeId, scopeId("personal", ALICE), "with no Team named, the chat is the personal one");
   assert.equal((await built.app.personas!.assign(ALICE, root, null)).status, "invalid");
-  await built.sessions.setPersona(root.id, null);
-  assert.equal((await built.sessions.get(root.id))!.personaId, botId, "no path re-points a Bot's own chat");
+  assert.equal(await built.sessions.setPersona(root.id, null), false, "the store refuses to re-point a Bot's own chat");
+  assert.equal((await built.sessions.get(root.id))!.personaId, botId);
   await built.sessions.addParticipant(personal.id, BOB);
   const guest = (await app.botDrive(ambientTenant(), BOB, personal.id))!;
   assert.deepEqual(await guest.commit({ opId: "guest", path: "a.md", content: Buffer.from("x") }), {
@@ -73,7 +73,7 @@ test("a Bot has one standing chat per Team, however many people open it at once"
   await built.sessions.setParentSession(worker.id, root.id);
   assert.equal((await built.sessions.get(worker.id))!.botRootId, root.id, "a Worker joins its Bot's room");
   await built.sessions.setParentSession(worker.id, null);
-  assert.equal((await built.sessions.get(worker.id))!.botRootId, undefined);
+  assert.equal((await built.sessions.get(worker.id))!.botRootId, root.id, "and stays in it when detached");
 });
 
 test("losing access to a Bot or leaving its Team closes every way to read its chats", async () => {
@@ -88,7 +88,16 @@ test("losing access to a Bot or leaving its Team closes every way to read its ch
       text: "zanzibar launch checklist",
     });
   assert.notEqual((await say(BOB)).status, "refused");
+  const run = (await built.runs.lastFinishedForThreads([root.threadRef])).get(root.threadRef)!;
   const copy = (await app.forkSession(root.id, BOB, {}))!.session;
+  const [quoted] = await built.sessions.visibleItems(root.id, BOB);
+  const aside = (await app.forkSession(root.id, BOB, {
+    sideChat: { entrySeq: quoted!.seq, quote: "zanzibar", occurrence: 0 },
+  }))!.session;
+  const loose = await built.sessions.getOrCreateByThread("subagent:w-loose", "group", team);
+  await built.sessions.addParticipant(loose.id, BOB);
+  await built.sessions.setParentSession(loose.id, root.id);
+  assert.ok(await app.detachSession(loose.id, BOB));
   const worker = await built.sessions.getOrCreateByThread("subagent:w2", "group", team);
   await built.sessions.addParticipant(worker.id, BOB);
   await built.sessions.setParentSession(worker.id, root.id);
@@ -117,6 +126,10 @@ test("losing access to a Bot or leaving its Team closes every way to read its ch
     transcript: !!(await app.getSessionForViewer(root.id, { actorId: who })),
     worker: !!(await app.getSessionForViewer(worker.id, { actorId: who })),
     copy: !!(await app.getSessionForViewer(copy.id, { actorId: who })),
+    aside: !!(await app.getSessionForViewer(aside.id, { actorId: who })),
+    detached: !!(await app.getSessionForViewer(loose.id, { actorId: who })),
+    run: !!(await app.getRun(run.id, who)),
+    notified: (await app.botReaders(root.id, [who])).length === 1,
     listed: (await app.listSessions({ actorId: who })).some((session) => session.id === root.id),
     paged: (await app.listSessionPage(who, { limit: 50, status: "active" })).sessions.some((s) => s.id === root.id),
     searched: (await app.searchSessions({ actorId: who }, "zanzibar")).some((hit) => hit.sessionId === root.id),
@@ -134,6 +147,16 @@ test("losing access to a Bot or leaving its Team closes every way to read its ch
   assert.deepEqual(await reads(BOB), all(false), "revoked Bot access");
   assert.deepEqual(await agentReads(BOB), [false, false], "an agent working for them is refused too");
   assert.equal((await agent(BOB).write({ target: root.id, text: "still there?" })).ok, false);
+  const inRoom = built.sessionSyscalls.forTurn({
+    session: root,
+    scopeId: team,
+    request: {
+      surface: "web",
+      conversation: { kind: "group", channelRef, threadRef: root.threadRef, audience: [] },
+      actor: { id: BOB, type: "internal" },
+    },
+  });
+  await assert.rejects(() => inRoom.read({}), /no longer has access to this Bot/);
   assert.equal((await say(BOB)).status, "refused", "and they can no longer send to the chat");
   const unavailable = async (id: string, who: string) => (await app.sessionUnavailable(id, who)).message;
   assert.equal(await unavailable(root.id, BOB), "Request access from ALICE");

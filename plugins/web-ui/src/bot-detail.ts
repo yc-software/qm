@@ -127,7 +127,6 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
   resetContextModel();
   resetPersonaSlack();
   const editable = deps.canEdit;
-  const key = composeKey(persona.id);
   const manage = (field?: ManageField): void => deps.onManage(persona.id, field);
   const description = (): TemplateResult | typeof nothing => {
     if (!editable)
@@ -238,10 +237,13 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
     </div>`;
   const composer = (): TemplateResult =>
     html`<div class="bot-compose">
-      ${embeddedComposer(key, {
+      ${embeddedComposer(composeKey(persona.id, roomScope()), {
         placeholder: `Message ${persona.name}`,
-        prepareSubmit: () => async (text) => {
-          await sendToBotChat(persona.id, text, [], roomScope());
+        prepareSubmit: () => {
+          const scope = roomScope();
+          return async (text) => {
+            await sendToBotChat(persona.id, text, [], scope);
+          };
         },
       })}
     </div>`;

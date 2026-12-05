@@ -150,7 +150,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     candidates: T[],
   ): Promise<T[]> {
     const own = candidates.filter(({ record }) => samePerson(record.request?.actor.externalId, viewer));
-    if (!own.length) return [];
+    if (!own.length || !(await botAccess.readable([viewer], [session])).length) return [];
     if ((await managedProjectMembership(session.scopeId, viewer)) === false) return [];
     const parsed = parseScopeId(session.scopeId);
     if (parsed.kind !== "group" || !isProjectGroupRef(parsed.ref)) return own;
@@ -268,6 +268,12 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   }
 
   async function viewerMayUseRun(run: Run, viewer: string): Promise<boolean> {
+    return (
+      (await scopeAllowsRun(run, viewer)) && botAccess.opens(viewer, await deps.sessions.getByThread(run.sessionId))
+    );
+  }
+
+  async function scopeAllowsRun(run: Run, viewer: string): Promise<boolean> {
     const conversation = run.request.conversation;
     if (conversation.kind === "dm") return samePerson(run.request.actor.id, viewer);
     if (!conversation.channelRef) return false;
