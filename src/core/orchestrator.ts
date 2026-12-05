@@ -1192,7 +1192,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         {
           ...(input.surfaceOrigin ? { surfaceBinding: input.surfaceOrigin } : {}),
           ...((isResumedRootSession ? !storedSessionContext : ownsSessionContext(conversation.threadRef, input))
-            ? { context: sessionContextOf({ ...input, botActor: botRequest }) }
+            ? { context: sessionContextOf({ ...input, surface: conversationSurface, botActor: botRequest }) }
             : {}),
           ...sessionMode,
         },
