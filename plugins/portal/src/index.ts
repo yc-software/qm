@@ -1232,7 +1232,6 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
     });
     return void res.end();
   }
-  let confirmStatus: "ok" | "expired" | "invalid" = "ok";
   if (req.method === "POST") {
     let confirm: string;
     try {
@@ -1241,19 +1240,32 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
       if (error instanceof PayloadTooLargeError) return json(res, 413, { error: "payload_too_large" });
       throw error;
     }
-    confirmStatus = openDesktopConfirm(confirm, existing, SESSION_SECRET, ORIGIN, challenge, state);
+    const confirmStatus = openDesktopConfirm(confirm, existing, SESSION_SECRET, ORIGIN, challenge, state);
+    if (confirmStatus === "expired")
+      return sendHtml(
+        res,
+        410,
+        cardPage({
+          title: "Sign-in expired",
+          heading: "Sign-in request expired",
+          icon: LOCK_ICON,
+          warn: true,
+          msg: "This sign-in request has expired. Start sign-in again from the QM app.",
+          actions: "",
+          help: "",
+        }),
+      );
     if (confirmStatus === "invalid") return json(res, 403, { error: "forbidden" });
   }
   const session = renewSessionCookie(req, res) ?? existing;
   if (
-    confirmStatus === "expired" ||
-    (req.method === "GET" &&
-      !freshSignInFor(
-        readCookie(req.headers.cookie, "portal_fresh_sign_in"),
-        session,
-        tmpKey,
-        `${url.pathname}${url.search}`,
-      ))
+    req.method === "GET" &&
+    !freshSignInFor(
+      readCookie(req.headers.cookie, "portal_fresh_sign_in"),
+      session,
+      tmpKey,
+      `${url.pathname}${url.search}`,
+    )
   ) {
     const confirm = mintDesktopConfirm(session, SESSION_SECRET, ORIGIN, challenge, state, TMP_TTL_S);
     return sendHtml(

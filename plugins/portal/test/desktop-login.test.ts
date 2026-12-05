@@ -187,8 +187,10 @@ test("non-navigation, framed, cross-origin, and missing or mismatched confirm to
     cookie,
     mintDesktopConfirm(browser, secret, origin, challenge, state, 600, Date.now() - 601_000),
   );
-  assert.equal(expired.status, 200);
-  assert.match(expired.text, /name="confirm" value="[^"]+"/);
+  assert.equal(expired.status, 410);
+  assert.equal(expired.headers["cross-origin-opener-policy"], "same-origin");
+  assert.match(expired.text, /Start sign-in again from the QM app/);
+  assert.doesNotMatch(expired.text, /method="post"/);
   assert.doesNotMatch(expired.text, /qm-desktop:\/\//);
   for (const h of [{ "service-worker": "script" }, { "sec-fetch-dest": "serviceworker" }] as Record<string, string>[])
     assert.equal((await rawRequest("/api/ui-canvas/s1/script.js?rev=1", "GET", { cookie, ...h })).status, 403);
