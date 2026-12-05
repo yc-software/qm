@@ -96,24 +96,27 @@ export function peopleSearch(
     searched = false;
   };
   const run = async (query: string): Promise<void> => {
-    clear();
-    const mine = seq;
+    clearTimeout(timer);
+    const mine = ++seq;
     const term = query.trim();
-    if (term) {
-      searching = true;
-      const finding = find(term);
+    if (!term) {
+      clear();
       changed();
-      try {
-        const found = await finding;
-        if (mine !== seq) return;
-        matches = found;
-        searched = true;
-      } catch (error) {
-        if (mine !== seq) return;
-        failed(error);
-      }
-      searching = false;
+      return;
     }
+    searching = true;
+    const finding = find(term);
+    changed();
+    try {
+      const found = await finding;
+      if (mine !== seq) return;
+      matches = found;
+      searched = true;
+    } catch (error) {
+      if (mine !== seq) return;
+      failed(error);
+    }
+    searching = false;
     changed();
   };
   return {
@@ -127,8 +130,14 @@ export function peopleSearch(
       return searched;
     },
     type(query) {
-      clear();
-      timer = setTimeout(() => void run(query), 200);
+      clearTimeout(timer);
+      seq++;
+      if (!query.trim()) {
+        clear();
+        changed();
+        return;
+      }
+      timer = setTimeout(() => void run(query), 120);
     },
     run,
     clear,

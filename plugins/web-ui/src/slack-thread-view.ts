@@ -60,9 +60,10 @@ export function slackWireBubble(text: string): TemplateResult {
     </div>`;
 }
 
-function viewerHandle(): string {
+function isViewer(handle: string): boolean {
   const me = appState.me?.user ?? "";
-  return (me.split("@")[0] || me).trim().toLowerCase();
+  const name = handle.toLowerCase();
+  return name === (me.split("@")[0] || me).trim().toLowerCase() || name === appState.me?.displayName?.toLowerCase();
 }
 
 marked.use({
@@ -83,7 +84,7 @@ marked.use({
       },
       renderer(token) {
         const handle = String(token.handle);
-        return `<span class="slack-mention${handle.toLowerCase() === viewerHandle() ? " self" : ""}">@${escapeHtml(handle)}</span>`;
+        return `<span class="slack-mention${isViewer(handle) ? " self" : ""}">@${escapeHtml(handle)}</span>`;
       },
     },
   ],

@@ -30,6 +30,8 @@
   --radius-lg: 16px;
   --chat-pad: 16px;
   --composer-inset: 13px;
+  --mention: #1264a3;
+  --mention-bg: rgb(29 155 209 / 0.1);
   --chat-surface-shadow: 0 2px 5px rgb(0 0 0 / 0.08), 0 8px 24px rgb(0 0 0 / 0.1);
   /* Height reserved at the bottom of every chat message for its own hover footer; it doubles
      as the rhythm between message blocks. */
@@ -89,6 +91,8 @@
 }
 
 .dark {
+  --mention: oklch(0.8 0.07 250);
+  --mention-bg: color-mix(in srgb, oklch(0.8 0.07 250) 16%, transparent);
   --ultrafast-accent: #ceadff;
   --markdown-link: #4c8edb;
   --cta: oklch(0.42 0.085 250);
@@ -1666,38 +1670,100 @@ a.chat-row-open {
   color: var(--muted-foreground);
   font-size: var(--font-13);
 }
-.members-dialog .members-add {
+.project-dialog.members-dialog {
+  margin-top: max(var(--dialog-pad-top), 12vh);
+  overflow: visible;
+}
+.members-field .members-chip {
+  height: 28px;
+  padding: 0 4px 0 2px;
+  border-radius: 6px;
+  background: var(--secondary);
+  border-color: transparent;
+  color: var(--foreground);
+}
+.members-field .members-chip > .inbox-avatar {
+  border-radius: 4px;
+}
+.members-picker {
+  position: relative;
   margin-top: 16px;
 }
-.members-list {
-  margin-top: 12px;
+.members-field {
+  height: auto;
+  min-height: 42px;
+  flex-wrap: wrap;
+  padding: 5px 8px 5px 12px;
+  row-gap: 4px;
+  cursor: text;
 }
-.members-add-row {
+.members-field input {
+  flex: 1 0 120px;
+  height: 30px;
+  font-size: var(--font-14);
+}
+.members-suggest {
+  position: absolute;
+  z-index: 3;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--background);
+  box-shadow: var(--chat-surface-shadow);
+}
+.members-option {
   width: 100%;
+  min-height: 38px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--font-14);
   text-align: left;
   cursor: pointer;
 }
-.members-add-row:hover {
+.members-option.active {
   background: var(--secondary);
 }
-.members-add-glyph {
-  width: 36px;
-  height: 36px;
-  flex: 0 0 36px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 8px;
-  background: var(--cta);
-  color: var(--cta-foreground);
+.members-option > .inbox-avatar {
+  width: 26px;
+  height: 26px;
+  flex: 0 0 26px;
+  border-radius: 7px;
+  font-size: 11px;
 }
-.members-add-row .project-member-name {
-  font-weight: 600;
+.members-option .completion-label {
+  font-weight: 700;
 }
-.members-picked {
+.members-option .chat-search-kbd {
+  flex: 0 0 auto;
+  margin-left: auto;
+  font-family: inherit;
+}
+.members-suggest-empty {
+  padding: 10px;
+  color: var(--muted-foreground);
+  font-size: var(--font-13);
+}
+.members-add-foot {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+}
+.members-add-foot .members-sub {
+  flex: 1;
+  margin: 0;
+}
+.members-list {
   margin-top: 12px;
 }
 .members-chip {
@@ -4331,6 +4397,31 @@ qm-draft .draft-card-body {
 }
 .composer-input::placeholder {
   color: var(--muted-foreground);
+}
+.composer-input.mentioning {
+  position: relative;
+  z-index: 1;
+  color: transparent;
+  caret-color: var(--foreground);
+}
+.composer-mention-layer {
+  position: absolute;
+  z-index: 0;
+  margin: 0;
+  overflow: hidden;
+  box-sizing: border-box;
+  border-style: solid;
+  border-color: transparent;
+  color: var(--foreground);
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  pointer-events: none;
+}
+.composer-mention {
+  border-radius: 3px;
+  color: var(--mention);
+  background: var(--mention-bg);
+  box-shadow: 0 0 0 1px var(--mention-bg);
 }
 .composer-approval-panel {
   display: grid;
@@ -10427,10 +10518,10 @@ h3.ambient-field-label {
   background: color-mix(in srgb, var(--secondary) 76%, var(--background));
 }
 .slack-mention {
-  padding: 0 3px;
+  padding: 0 2px;
   border-radius: 4px;
-  color: var(--cta);
-  background: color-mix(in srgb, var(--cta) 10%, transparent);
+  color: var(--mention);
+  background: var(--mention-bg);
 }
 .inbox-text-link {
   color: var(--cta);
@@ -10448,11 +10539,6 @@ h3.ambient-field-label {
   color: var(--foreground);
   background: color-mix(in srgb, oklch(0.85 0.16 90) 45%, transparent);
   font-weight: 500;
-}
-:root.dark .slack-mention,
-.dark .slack-mention {
-  color: oklch(0.8 0.07 250);
-  background: color-mix(in srgb, oklch(0.8 0.07 250) 16%, transparent);
 }
 :root.dark .slack-mention.self,
 .dark .slack-mention.self {

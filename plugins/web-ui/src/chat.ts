@@ -199,7 +199,8 @@ import { freshThreadRef } from "./shell-state";
 import { contextScope, contextsState, scopeCrumb } from "./contexts";
 import { openProjectPage, sessionTopbarTpl } from "./session-scope";
 import { setPaneHeaderExtra } from "./pane-header-extras";
-import { chatScope, membersButtonTpl } from "./members";
+import { chatRoom, chatScope, membersButtonTpl } from "./members";
+import { markMentions } from "./mention-wire";
 import {
   addPendingSession,
   onSessionDragStart,
@@ -279,6 +280,7 @@ interface SettledRowKey {
   speakerLabel: string | undefined;
   edited: boolean;
   deleted: boolean;
+  mentionable: string;
   tpl: TemplateResult | typeof nothing;
 }
 const settledRowCache = new WeakMap<object, SettledRowKey>();
@@ -2059,6 +2061,7 @@ export function createChatSurface(
         : speaker && `${speaker}\n${speakerMember(message)?.avatarUrl ?? ""}\n${continuedSpeakerRows.has(message)}`;
     const edited = Boolean((message as { edited?: boolean }).edited);
     const deleted = Boolean((message as { deleted?: boolean }).deleted);
+    const mentionable = message.role === "assistant" ? "" : memberNames().join("\n");
     const day = new Date().toDateString();
     const hit = settledRowCache.get(message as object);
     if (
@@ -2077,7 +2080,8 @@ export function createChatSurface(
       hit.forking === forking &&
       hit.speakerLabel === speakerLabel &&
       hit.edited === edited &&
-      hit.deleted === deleted
+      hit.deleted === deleted &&
+      hit.mentionable === mentionable
     ) {
       return hit.tpl;
     }
@@ -2098,6 +2102,7 @@ export function createChatSurface(
       speakerLabel,
       edited,
       deleted,
+      mentionable,
       tpl,
     });
     return tpl;
@@ -2166,7 +2171,7 @@ export function createChatSurface(
             ?hidden=${!messageText(message).trim() && !edited && !deleted}
           >
             <div class="pin-content">
-              ${isReadOnlySlackView() ? slackWireBubble(displayText) : markdown(displayText)}
+              ${isReadOnlySlackView() ? slackWireBubble(displayText) : markdown(markMentions(displayText, memberNames()))}
               ${edited || deleted ? html`<span class="revision-badge">(${deleted ? "deleted" : "edited"})</span>` : nothing}
             </div>
             <button class="pin-toggle" type="button" hidden aria-expanded="false">
@@ -2313,6 +2318,11 @@ export function createChatSurface(
       `;
     }
     return nothing;
+  }
+
+  function memberNames(): string[] {
+    const room = chatRoom(chatState.scopeId, chatState.sessionId);
+    return room && room.members.length > 1 ? room.members.map((member) => member.displayName) : [];
   }
 
   function copyableText(message: AgentMessage): string {

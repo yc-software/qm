@@ -38,3 +38,22 @@ export function toSlackWire(text: string, wires: Map<string, string>): string {
   }
   return wire + text.slice(from);
 }
+
+const CODE = /(```[\s\S]*?(?:```|$)|`[^`\n]*`)/;
+
+export function markMentions(text: string, names: readonly string[]): string {
+  if (!names.length || !text.includes("@")) return text;
+  return text
+    .split(CODE)
+    .map((part, index) => {
+      if (index % 2) return part;
+      let out = "";
+      let from = 0;
+      for (const { at, label } of mentions(part, names)) {
+        out += `${part.slice(from, at)}<@${label}>`;
+        from = at + 1 + label.length;
+      }
+      return out + part.slice(from);
+    })
+    .join("");
+}

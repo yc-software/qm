@@ -130,6 +130,8 @@ test("a colleague picked with @ is added to the chat when the message is sent", 
       assert.match(document.querySelector(".members-button")?.getAttribute("aria-label") ?? "", /^1 member\./);
       await pick();
       assert.equal(input().value, "@Josh Smith ");
+      assert.ok(input().classList.contains("mentioning"));
+      assert.equal(document.querySelector(".composer-mention-layer .composer-mention")?.textContent, "@Josh Smith");
       await submit();
       assert.equal(
         asks(),

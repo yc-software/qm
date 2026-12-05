@@ -9,7 +9,13 @@ import { restoreDialogFocus } from "./dialog-focus";
 import { icon } from "./icons";
 import { groupAvatarStackTpl } from "./group-avatars";
 import { startPrivateChat } from "./new-chat";
-import { memberRowTpl, peopleResults, peopleSearch, searchInternalPeople, type DirectoryMatch } from "./people-results";
+import {
+  memberRowTpl,
+  peopleSearch,
+  searchInternalPeople,
+  suggestedPeople,
+  type DirectoryMatch,
+} from "./people-results";
 import { appState } from "./shell-state";
 import { tip } from "./tooltip";
 import { avatarTpl } from "./ui";
@@ -189,9 +195,12 @@ function openMembersDialog(scopeId: string | null, chat: Chat): void {
   dialog.setAttribute("aria-labelledby", "members-heading");
   document.body.append(dialog);
   const me = appState.me?.user;
-  let adding = false;
+  const listId = `members-suggest-${crypto.randomUUID()}`;
   let query = "";
   let picked: DirectoryMatch[] = [];
+  let suggested: DirectoryMatch[] | null = null;
+  let listOpen = false;
+  let active = 0;
   let busy = false;
   let error = "";
   const people = peopleSearch(
@@ -206,6 +215,7 @@ function openMembersDialog(scopeId: string | null, chat: Chat): void {
       error = errMessage(e, "Couldn't search for people.");
     },
   );
+  const field = () => dialog.querySelector<HTMLInputElement>("#members-search");
   const close = () => {
     people.clear();
     stopWatching();
@@ -220,14 +230,40 @@ function openMembersDialog(scopeId: string | null, chat: Chat): void {
   dialog.addEventListener("click", (event) => {
     if (event.target === dialog) close();
   });
+  const openList = () => {
+    listOpen = true;
+    active = 0;
+    suggested ??= [];
+    if (!suggested.length)
+      void suggestedPeople()
+        .then((found) => {
+          suggested = found;
+          draw();
+        })
+        .catch((e: unknown) => reportHandledError("web:people_suggest", e));
+    draw();
+  };
+  const candidates = (room: ChatRoom): DirectoryMatch[] => {
+    const present = new Set([...room.members, ...picked].map((m) => m.principalId));
+    const pool = query.trim() ? people.matches : (suggested ?? []);
+    return pool.filter((m) => m.principalId !== me && !present.has(m.principalId)).slice(0, 6);
+  };
+  const pick = (person: DirectoryMatch) => {
+    picked = [...picked, person];
+    query = "";
+    people.clear();
+    active = 0;
+    draw();
+    field()?.focus();
+  };
   const change = async (work: () => Promise<ChatRoom | null>, failed: string) => {
     busy = true;
     error = "";
+    listOpen = false;
     draw();
     try {
       const room = await work();
       picked = [];
-      adding = false;
       query = "";
       people.clear();
       if (!room) return;
@@ -238,16 +274,81 @@ function openMembersDialog(scopeId: string | null, chat: Chat): void {
     busy = false;
     draw();
   };
+  const add = (sessionId: string) =>
+    void change(() => addChatMembers(sessionId, picked), `Couldn't add ${peopleNames(picked)}.`);
+  const onKeydown = (event: KeyboardEvent, room: ChatRoom, sessionId: string) => {
+    if (event.isComposing) return;
+    const options = listOpen ? candidates(room) : [];
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (!listOpen) return openList();
+      if (!options.length) return;
+      active = (active + (event.key === "ArrowDown" ? 1 : options.length - 1)) % options.length;
+      draw();
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      if (options[active]) pick(options[active]);
+      else if (picked.length && !busy) add(sessionId);
+    } else if (event.key === "Escape" && listOpen && query) {
+      event.preventDefault();
+      event.stopPropagation();
+      listOpen = false;
+      draw();
+    } else if (event.key === "Backspace" && !query && picked.length) {
+      picked = picked.slice(0, -1);
+      draw();
+    }
+  };
+  const suggestions = (room: ChatRoom) => {
+    if (!listOpen) return nothing;
+    const options = candidates(room);
+    const empty = query.trim() && people.searched && !people.searching && !options.length;
+    if (!options.length && !empty) return nothing;
+    if (active >= options.length) active = 0;
+    return html`<div class="members-suggest" id=${listId} role="listbox" aria-label="People">
+      ${
+        empty
+          ? html`<div class="members-suggest-empty">No one else matches “${query.trim()}”.</div>`
+          : options.map(
+              (person, index) =>
+                html`<button
+                  type="button"
+                  role="option"
+                  tabindex="-1"
+                  id=${`${listId}-${index}`}
+                  class="members-option ${index === active ? "active" : ""}"
+                  aria-selected=${index === active}
+                  @mousedown=${(event: MouseEvent) => event.preventDefault()}
+                  @mousemove=${() => {
+                    if (active === index) return;
+                    active = index;
+                    draw();
+                  }}
+                  @click=${() => pick(person)}
+                >
+                  ${avatarTpl({ key: person.principalId, name: person.displayName, avatarUrl: person.avatarUrl })}
+                  <span class="completion-names"
+                    ><span class="completion-label" dir="auto">${person.displayName}</span>${
+                      person.principalId.includes("@")
+                        ? html`<span class="completion-detail">${person.principalId.split("@")[0]}</span>`
+                        : nothing
+                    }</span
+                  >
+                  ${index === active ? html`<kbd class="chat-search-kbd" aria-hidden="true">Enter</kbd>` : nothing}
+                </button>`,
+            )
+      }
+    </div>`;
+  };
   const draw = () => {
     const room = chatRoom(scopeId, chat.sessionId);
     if (!room) return close();
     const sessionId = chat.sessionId;
-    const present = new Set([...room.members, ...picked].map((m) => m.principalId));
-    const fresh = people.matches.filter((m) => !present.has(m.principalId));
     const shared =
       room.members.length > 1 ? "Everyone here can read and reply in this chat." : "Only you can see this chat.";
     const removable = (m: ChatMember) =>
       !m.owner && (room.canRemove || m.principalId === me) && room.note === undefined;
+    const showing = listOpen && candidates(room).length > 0;
     render(
       html`
         <div class="project-dialog-head">
@@ -260,86 +361,59 @@ function openMembersDialog(scopeId: string | null, chat: Chat): void {
           </button>
         </div>
         ${
-          adding
-            ? html`<form
-                class="members-add"
-                @submit=${(event: SubmitEvent) => {
-                  event.preventDefault();
-                  void people.run(query);
-                }}
-              >
-                <div class="project-member-search-row">
-                  ${icon(Search, 16)}<input
-                    id="members-search"
-                    type="search"
-                    aria-label="Add people"
-                    placeholder="Search by name or handle"
-                    autocomplete="off"
-                    .value=${live(query)}
-                    ?disabled=${busy}
-                    @input=${(event: Event) => {
-                      query = (event.currentTarget as HTMLInputElement).value;
-                      people.type(query);
-                    }}
-                  />
+          room.canAdd && sessionId
+            ? html`<div class="members-picker">
+                  <label class="project-member-search-row members-field">
+                    ${icon(Search, 16)}
+                    ${picked.map((person) =>
+                      pickedChip(person, busy, () => {
+                        picked = picked.filter((p) => p.principalId !== person.principalId);
+                        draw();
+                        field()?.focus();
+                      }),
+                    )}
+                    <input
+                      id="members-search"
+                      type="text"
+                      role="combobox"
+                      aria-label="Add people"
+                      aria-expanded=${showing}
+                      aria-controls=${listId}
+                      aria-activedescendant=${showing ? `${listId}-${active}` : ""}
+                      placeholder=${picked.length ? "" : "Add people by name"}
+                      autocomplete="off"
+                      .value=${live(query)}
+                      ?disabled=${busy}
+                      @click=${() => !listOpen && openList()}
+                      @blur=${() => {
+                        listOpen = false;
+                        draw();
+                      }}
+                      @keydown=${(event: KeyboardEvent) => onKeydown(event, room, sessionId)}
+                      @input=${(event: Event) => {
+                        query = (event.currentTarget as HTMLInputElement).value;
+                        if (!listOpen) openList();
+                        active = 0;
+                        people.type(query);
+                      }}
+                    />
+                  </label>
+                  ${suggestions(room)}
                 </div>
-                ${peopleResults(fresh, busy, (person) => {
-                  picked = [...picked, person];
-                  query = "";
-                  people.clear();
-                  draw();
-                  dialog.querySelector<HTMLInputElement>("#members-search")?.focus();
-                })}
-                ${people.searching ? html`<div class="project-member-status">Searching…</div>` : nothing}
-                ${
-                  people.searched && !people.searching && !fresh.length
-                    ? html`<div class="project-member-status">No additional people found.</div>`
-                    : nothing
-                }
-              </form>`
-            : nothing
-        }
-        ${
-          picked.length && sessionId
-            ? html`<div class="members-picked">
-                  ${picked.map((person) =>
-                    pickedChip(person, busy, () => {
-                      picked = picked.filter((p) => p.principalId !== person.principalId);
-                      draw();
-                    }),
-                  )}
-                </div>
-                <p class="members-sub">${readsWholeChat(peopleNames(picked))}</p>
-                <div class="project-dialog-actions">
+                <div class="members-add-foot">
+                  <p class="members-sub">${readsWholeChat("People you add")}</p>
                   <button
                     class="btn primary"
                     type="button"
-                    ?disabled=${busy}
-                    @click=${() =>
-                      void change(() => addChatMembers(sessionId, picked), `Couldn't add ${peopleNames(picked)}.`)}
+                    ?disabled=${busy || !picked.length}
+                    @click=${() => add(sessionId)}
                   >
-                    ${busy ? "Adding…" : "Add to chat"}
+                    ${busy ? "Adding…" : "Add"}
                   </button>
                 </div>`
             : nothing
         }
         <div class="project-member-list members-list">
-          ${
-            room.canAdd && !adding
-              ? html`<button
-                  class="project-member-row members-add-row"
-                  type="button"
-                  @click=${() => {
-                    adding = true;
-                    draw();
-                    dialog.querySelector<HTMLInputElement>("#members-search")?.focus();
-                  }}
-                >
-                  <span class="members-add-glyph">${icon(UserPlus, 18)}</span>
-                  <span class="project-member-name">Add people</span>
-                </button>`
-              : nothing
-          }
           ${room.members.map((m) => {
             const leaving = m.principalId === me;
             const label = leaving ? "Leave this chat" : `Remove ${m.displayName}`;
@@ -371,5 +445,6 @@ function openMembersDialog(scopeId: string | null, chat: Chat): void {
   const stopWatching = onChatMembersChange(() => draw());
   draw();
   dialog.showModal();
+  field()?.focus();
   if (chat.sessionId) void loadChatMembers(chat.sessionId);
 }
