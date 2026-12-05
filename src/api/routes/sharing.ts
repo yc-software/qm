@@ -1,11 +1,12 @@
 import { externalAppSharingAllowed } from "../../feature-flags.ts";
 import { DeployAccessError, type DeployAccessErrorCode } from "../../deploy/deploy-service.ts";
-import { errMessage } from "../../util/errors.ts";
+import { errMessage, swallowAs } from "../../util/errors.ts";
 import { sendJson } from "../http.ts";
 import { isObj, requirePersonAuthority } from "./shared.ts";
 import { parseScopeId, scopeId } from "../../types.ts";
 import { viewerScopeLabels } from "./directory.ts";
 import type { CapabilityClaims } from "../../auth/capability-token.ts";
+import type { DirectoryMember } from "../../directory/directory-store.ts";
 import { isArtifactType, type ArtifactType } from "../artifact-share.ts";
 import { actionApproved, routeSignOff } from "../action-approval.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
@@ -53,7 +54,9 @@ async function sharePeople(
   scopes: string[],
 ): Promise<Record<string, { name: string; avatarUrl?: string }>> {
   const people = scopes.filter((scope) => parseScopeId(scope).kind === "personal");
-  const members = await ctx.app.directoryMembersFor(people.map((scope) => parseScopeId(scope).ref));
+  const members = await ctx.app
+    .directoryMembersFor(people.map((scope) => parseScopeId(scope).ref))
+    .catch(swallowAs("share view: grantee names", new Map<string, DirectoryMember>()));
   return Object.fromEntries(
     people.flatMap((scope) => {
       const member = members.get(parseScopeId(scope).ref);

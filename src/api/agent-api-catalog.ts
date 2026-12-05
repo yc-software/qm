@@ -524,7 +524,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "GET",
         path: "/v1/shares/:type/:id",
         summary:
-          "inspect who can reach a resource you may share (:type deploy|cron|skill|file; an app's :id is its name or id) — returns {owner, offers, grantees[{scope, permission, status?}]}, plus {public, externalSharing} for apps",
+          "inspect who can reach a resource you may share (:type deploy|cron|skill|file; an app's :id is its name or id) — returns {owner, offers, grantees[{scope, permission, status?}], people{<scope>: {name, avatarUrl?}}}, plus {public, externalSharing, url} for apps",
       },
       {
         method: "POST",

@@ -797,6 +797,26 @@ test("share view names channel grantees the viewer can see, and leaves other cha
   assert.deepEqual([labels["channel:CSEEN1"], labels["channel:CHIDDEN"]], ["#qm-infra", undefined]);
 });
 
+test("share view carries each person's directory name and photo, and the app's link", async () => {
+  const ada = {
+    principalId: "U2",
+    displayName: "Ada Lovelace",
+    type: "internal",
+    avatarUrl: "https://img.example/a.png",
+  };
+  const { app } = apiHarness({
+    resolve: async () => ({ kind: "none" }),
+    getMany: async (ids: string[]) => new Map(ids.includes("U2") ? [["U2", ada]] : []),
+  } as Dir);
+  await app.deploy({ ownerScopeId: personalScope("U1"), createdBy: "U1", entrypoint: "x", files: [], name: "faces" });
+  const call = (handle: (ctx: ApiCtx) => Promise<void>, body: unknown) =>
+    callManage(handle, app, null, "faces", body, externalSharingOn, "U1");
+  await call(shareApp, { scope: personalScope("U2"), access: "view" });
+  const { people, url } = (await call(getAppShares, {})).body;
+  assert.deepEqual(people, { [personalScope("U2")]: { name: "Ada Lovelace", avatarUrl: "https://img.example/a.png" } });
+  assert.equal(url, "https://web.example/d/faces/");
+});
+
 test("app email grants normalize, dedupe, revoke, and reject external manage without changing the grant", async () => {
   const { app, deploy } = apiHarness();
   await app.deploy({
