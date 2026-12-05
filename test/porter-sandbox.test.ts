@@ -175,10 +175,10 @@ const liveMemory = () => fake.bodies().find((b) => b.phase === "running" && b.ta
 test("bodies are created at the computer's memory size, else the cluster default", async () => {
   await sandbox.provision(scope);
   assert.equal(liveMemory(), undefined);
-  await sandbox.restartComputer!(scope, 6);
+  await sandbox.restartComputer!(scope, { memoryGb: 6 });
   assert.equal(liveMemory(), "6Gi");
   fake.terminateAll();
-  await sandbox.provision(scope, { memoryGb: 12 });
+  await sandbox.provision(scope, { size: { memoryGb: 12 } });
   assert.equal(liveMemory(), "12Gi");
 });
 

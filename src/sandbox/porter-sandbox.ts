@@ -30,6 +30,7 @@ import { runAbortable } from "./exec-kill.ts";
 import { visibleNotInstalled, visibleTools } from "./sandbox.ts";
 import type {
   AgentComputerProfile,
+  ComputerSize,
   ComputerStatus,
   ExecOptions,
   ExecResult,
@@ -164,7 +165,7 @@ export function createPorterSandbox(opts: PorterSandboxOptions): Sandbox {
   async function ensureScopeBody(
     scope: string,
     egressMode: "proxy" | "open",
-    { onStatus, memoryGb }: ProvisionOptions = {},
+    { onStatus, size }: ProvisionOptions = {},
   ): Promise<{ name: string; coldStart: boolean }> {
     const slug = porterScopeSlug(prefix, scope);
     return provisionQueue(scope, () =>
@@ -194,7 +195,7 @@ export function createPorterSandbox(opts: PorterSandboxOptions): Sandbox {
           egressMode,
           { mountPath: homeDir, id: volume.id },
           "scope",
-          memoryGb,
+          size?.memoryGb,
           chosen,
         );
         scopeByBody.set(ref.name, scope);
@@ -241,7 +242,7 @@ export function createPorterSandbox(opts: PorterSandboxOptions): Sandbox {
     writablePersistence: "resident_disk",
     processSessions: true,
     egressEnforcement: opts.egressProxyUrl ? "domain" : "none",
-    sizesMemory: true,
+    sizing: { restartKeeps: "home" },
     spec: {
       os: "Debian 12 container on Porter Sandboxes — $HOME persists on a volume; paths outside $HOME reset when the sandbox rotates",
       runtimes: ["Node 24", "Python 3"],
@@ -380,7 +381,7 @@ export function createPorterSandbox(opts: PorterSandboxOptions): Sandbox {
       return { machine, guestResponsive };
     },
 
-    async restartComputer(scopeId: string, memoryGb?: number): Promise<void> {
+    async restartComputer(scopeId: string, size?: ComputerSize): Promise<void> {
       const slug = porterScopeSlug(prefix, scopeId);
       return provisionQueue(scopeId, () =>
         advisoryLock.withLock(`porter-provision:${scopeId}`, async () => {
@@ -396,7 +397,7 @@ export function createPorterSandbox(opts: PorterSandboxOptions): Sandbox {
             egressMode,
             { mountPath: homeDir, id: volume.id },
             "scope",
-            memoryGb,
+            size?.memoryGb,
             chosen,
           );
           scopeByBody.set(ref.name, scopeId);

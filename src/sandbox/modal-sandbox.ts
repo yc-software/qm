@@ -45,6 +45,7 @@ import { claimThenBind } from "../tenants/claim.ts";
 import { TenantKeyedMap, tenantModalNamePrefix } from "./tenant-sandbox-shape.ts";
 import type {
   AgentComputerProfile,
+  ComputerSize,
   ComputerStatus,
   ExecOptions,
   ExecResult,
@@ -134,7 +135,7 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
 
   const sessionByName = new TenantKeyedMap<ModalSession>();
   const scopeByName = new TenantKeyedMap<string>();
-  const sizeByScope = new TenantKeyedMap<number>();
+  const sizeByScope = new TenantKeyedMap<ComputerSize>();
   const scratchKeyByName = new TenantKeyedMap<string>();
   const activeScratch = new TenantKeyedMap<number>();
   const cachedFor = (name: string, sandboxId: string | undefined): ModalSession | undefined => {
@@ -226,7 +227,7 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
       session = await client.create({
         name,
         tags: tags("scope"),
-        memoryGb: sizeByScope.get(scope),
+        size: sizeByScope.get(scope),
         image: await opts.imageFor?.(scope),
       });
     } catch (err) {
@@ -482,7 +483,7 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
   const profile: AgentComputerProfile = {
     backend: "modal",
     writablePersistence: "provider_managed",
-    sizesMemory: true,
+    sizing: { cpus: true, restartKeeps: "home" },
     processSessions: true,
     egressEnforcement: opts.egressProxyUrl ? "domain" : "none",
     spec: {
@@ -755,7 +756,7 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
       } else {
         name = sandboxScopeName(await namePrefix(), scope);
         scopeByName.set(name, scope);
-        if (provOpts?.memoryGb) sizeByScope.set(scope, provOpts.memoryGb);
+        if (provOpts?.size) sizeByScope.set(scope, provOpts.size);
         else sizeByScope.delete(scope);
         ({ coldStart } = await ensureSession(scope, name, provOpts?.onStatus));
       }
@@ -833,7 +834,7 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
         }
       : {}),
 
-    async restartComputer(scopeId: string, memoryGb?: number): Promise<void> {
+    async restartComputer(scopeId: string, size?: ComputerSize): Promise<void> {
       await provisionQueue(scopeId, async () => {
         const stored = await store.get(scopeId);
         if (!stored) return;
@@ -856,9 +857,9 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
         sessionByName.delete(name);
         await store.merge(scopeId, { hydrationPending: false, recoveryError: undefined });
       });
-      if (memoryGb === undefined) return;
+      if (size === undefined) return;
       const previous = sizeByScope.get(scopeId);
-      sizeByScope.set(scopeId, memoryGb);
+      sizeByScope.set(scopeId, size);
       try {
         await ensureSession(scopeId, sandboxScopeName(await namePrefix(), scopeId));
       } catch (error) {

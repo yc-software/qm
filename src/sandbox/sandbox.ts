@@ -70,8 +70,23 @@ export interface AgentComputerProfile {
   parksOnTeardown?: boolean;
   egressEnforcement?: EgressEnforcement;
   spec?: AgentComputerSpec;
-  sizesMemory?: boolean;
+  sizing?: ComputerSizing;
 }
+
+export interface ComputerSize {
+  memoryGb?: number;
+  cpus?: number;
+}
+
+export interface ComputerSizing {
+  cpus?: true;
+  restartKeeps?: "disk" | "home";
+}
+
+export type SizedBackend = ComputerSizing & { name: string };
+
+export const sizeOf = ({ memoryGb, cpus }: ComputerSize): ComputerSize | undefined =>
+  memoryGb || cpus ? { ...(memoryGb ? { memoryGb } : {}), ...(cpus ? { cpus } : {}) } : undefined;
 
 export type ImageFor = (scopeId: string) => Promise<string | undefined>;
 
@@ -104,7 +119,7 @@ export interface ProvisionOptions {
   egressToken?: string;
   scratch?: { key: string };
   onStatus?: (text: string) => void;
-  memoryGb?: number;
+  size?: ComputerSize;
 }
 
 export interface ExecResult {
@@ -232,7 +247,7 @@ export interface Sandbox {
   listProcesses?(handle: SandboxHandle): Promise<ProcessSession[]>;
   persistHomeSnapshot?(scopeId: string): Promise<void>;
   computerStatus?(scopeId: string, sandboxId?: string): Promise<ComputerStatus>;
-  restartComputer?(scopeId: string, memoryGb?: number, sandboxId?: string): Promise<void>;
+  restartComputer?(scopeId: string, size?: ComputerSize, sandboxId?: string): Promise<void>;
   teardown(handle: SandboxHandle, opts?: TeardownOptions): Promise<void>;
   destroyScope?(scopeId: string): Promise<void>;
   reapDeepIdle?(idleMs: number, devIdleMs?: number): Promise<{ reaped: number }>;

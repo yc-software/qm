@@ -21,7 +21,7 @@ import {
   type CredentialPathSpec,
 } from "../credentials/resident-paths.ts";
 import { runAbortable } from "./exec-kill.ts";
-import { visibleNotInstalled, visibleTools } from "./sandbox.ts";
+import { visibleNotInstalled, visibleTools, type ComputerSize } from "./sandbox.ts";
 import { sandboxScopeName } from "./exec-sandbox-base.ts";
 import {
   E2bCommandLostError,
@@ -99,7 +99,9 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
   const snapshotIntervalMs = opts.snapshotIntervalMs ?? 0;
   const nativeSnapshotIntervalMs = opts.nativeSnapshotIntervalMs ?? DEFAULT_NATIVE_SNAPSHOT_INTERVAL_MS;
   const observed: { cpus?: number; memoryMb?: number; diskGb?: number } = {};
-  const noteInfo = (info: E2bSandboxInfo | undefined): void => {
+  const sizeByScope = new Map<string, ComputerSize>();
+  const noteInfo = (scope: string, info: E2bSandboxInfo | undefined): void => {
+    if (sizeByScope.has(scope)) return;
     if (info?.cpuCount) observed.cpus = info.cpuCount;
     if (info?.memoryMb) observed.memoryMb = info.memoryMb;
   };
@@ -113,6 +115,15 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
   const sessionByName = new Map<string, E2bSession>();
   const pauseFailed = new Set<string>();
   const scopeByName = new Map<string, string>();
+  const shapeFor = (scope: string): { cpus: number; memoryMb: number } | undefined => {
+    const size = sizeByScope.get(scope);
+    if (!size) return undefined;
+    const cpus = size.cpus ?? observed.cpus;
+    const memoryMb = size.memoryGb ? size.memoryGb * 1024 : observed.memoryMb;
+    if (!cpus || !memoryMb)
+      throw new Error("e2b sizes a computer as a whole: give both memory_gib and cpus for this one");
+    return { cpus, memoryMb };
+  };
   const scratchKeyByName = new Map<string, string>();
   const activeScratch = new Map<string, number>();
 
@@ -167,7 +178,7 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
         try {
           const session = await client.connect(stored.sandboxId);
           const info = await client.info?.(session.sandboxId);
-          noteInfo(info);
+          noteInfo(scope, info);
           return await adopt(session, info ? { nativePause: info.onTimeout === "pause" } : {});
         } catch (err) {
           if (!(err instanceof E2bSandboxGoneError)) throw err;
@@ -179,7 +190,7 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
         try {
           const session = await client.connect(summary.sandboxId);
           const info = await client.info?.(session.sandboxId);
-          noteInfo(info);
+          noteInfo(scope, info);
           await store.put(scope, { ...stored, sandboxId: session.sandboxId, createdAtMs: Date.now() });
           return await adopt(session, { nativePause: info?.onTimeout === "pause" });
         } catch (err) {
@@ -209,7 +220,13 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
       }
       onStatus?.("Creating the sandbox…");
       const template = await opts.imageFor?.(scope);
-      const session = await client.create({ metadata: { name }, autoPause: true, ...(template ? { template } : {}) });
+      const size = shapeFor(scope);
+      const session = await client.create({
+        metadata: { name },
+        autoPause: true,
+        ...(template ? { template } : {}),
+        ...(size ? { size } : {}),
+      });
       sessionByName.set(name, session);
       await store.put(scope, {
         sandboxId: session.sandboxId,
@@ -229,7 +246,7 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
         });
       }
       await store.merge(scope, { nativePause: client.nativePause });
-      noteInfo(await client.info?.(session.sandboxId).catch(() => undefined));
+      noteInfo(scope, await client.info?.(session.sandboxId).catch(() => undefined));
       return { session, coldStart: !hydrated };
     });
   }
@@ -281,6 +298,7 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
 
   const profile: AgentComputerProfile = {
     backend: "e2b",
+    sizing: { cpus: true },
     writablePersistence: client.nativePause ? "provider_managed" : "snapshot_to_workspace",
     processSessions: true,
     parksOnTeardown: true,
@@ -403,6 +421,8 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
       } else {
         name = sandboxScopeName(prefix, scope);
         scopeByName.set(name, scope);
+        if (provOpts?.size) sizeByScope.set(scope, provOpts.size);
+        else sizeByScope.delete(scope);
         ({ coldStart } = await ensureSession(scope, name, provOpts?.onStatus));
       }
 

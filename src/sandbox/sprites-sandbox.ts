@@ -32,6 +32,7 @@ import {
 import type { LayerInstallFile } from "../deployment/load-layer.ts";
 import type {
   AgentComputerProfile,
+  ComputerSize,
   ComputerStatus,
   ExecResult,
   Sandbox,
@@ -473,7 +474,7 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
 
   const profile: AgentComputerProfile = {
     backend: "sprites",
-    sizesMemory: true,
+    sizing: { restartKeeps: "disk" },
     writablePersistence: "resident_disk",
     processSessions: true,
     egressEnforcement: opts.egressProxyUrl ? "domain" : "none",
@@ -549,7 +550,7 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
     async provision(scope, provOpts) {
       if (!provOpts?.scratch) {
         const name = nameFor(scope);
-        if (provOpts?.memoryGb) sizeByName.set(name, provOpts.memoryGb);
+        if (provOpts?.size?.memoryGb) sizeByName.set(name, provOpts.size.memoryGb);
         else sizeByName.delete(name);
       }
       return base.provision(scope, provOpts);
@@ -626,8 +627,9 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
       };
     },
 
-    async restartComputer(scopeId: string, memoryGb?: number): Promise<void> {
+    async restartComputer(scopeId: string, size?: ComputerSize): Promise<void> {
       const name = nameFor(scopeId);
+      const memoryGb = size?.memoryGb;
       return base.provisionQueue(`restart:${name}`, () =>
         withLifecycle(name, async () => {
           await requireInitialized(name);

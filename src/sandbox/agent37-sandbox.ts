@@ -26,6 +26,7 @@ import { visibleNotInstalled, visibleTools } from "./sandbox.ts";
 import { sandboxScopeName } from "./exec-sandbox-base.ts";
 import type {
   AgentComputerProfile,
+  ComputerSize,
   ExecOptions,
   ExecResult,
   ProvisionOptions,
@@ -204,8 +205,12 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
     }
   }
 
-  async function createInstance(name: string, memoryGb?: number, chosen?: string): Promise<InstanceInfo> {
-    const sized = memoryGb ? { ...resources, memory: memoryGb } : resources;
+  async function createInstance(name: string, size?: ComputerSize, chosen?: string): Promise<InstanceInfo> {
+    const sized = {
+      ...resources,
+      ...(size?.cpus ? { cpu: size.cpus } : {}),
+      ...(size?.memoryGb ? { memory: size.memoryGb } : {}),
+    };
     const res = await fetchWithRetry(
       (signal) =>
         send(
@@ -420,7 +425,7 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
     key: string,
     name: string,
     onStatus?: (text: string) => void,
-    memoryGb?: number,
+    size?: ComputerSize,
   ): Promise<{ coldStart: boolean }> {
     return provisionQueue(key, () =>
       advisoryLock.withLock(`agent37-provision:${key}`, async () => {
@@ -432,7 +437,7 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
           return { coldStart: false };
         }
         onStatus?.("Creating the sandbox…");
-        const info = await createInstance(name, memoryGb, await opts.imageFor?.(key));
+        const info = await createInstance(name, size, await opts.imageFor?.(key));
         idByName.set(name, info.id);
         return { coldStart: true };
       }),
@@ -456,7 +461,7 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
 
   const profile: AgentComputerProfile = {
     backend: "agent37",
-    sizesMemory: true,
+    sizing: { cpus: true },
     writablePersistence: "resident_disk",
     processSessions: true,
     egressEnforcement: "none",
@@ -520,7 +525,7 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
       } else {
         name = sandboxScopeName(prefix, scope);
         scopeByName.set(name, scope);
-        ({ coldStart } = await ensureInstance(scope, name, provOpts?.onStatus, provOpts?.memoryGb));
+        ({ coldStart } = await ensureInstance(scope, name, provOpts?.onStatus, provOpts?.size));
       }
 
       const forceEgress = !!opts.egressProxyUrl && !!provOpts?.egressToken;

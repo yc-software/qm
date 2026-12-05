@@ -26,6 +26,7 @@ import {
 import type { LayerInstallFile } from "../deployment/load-layer.ts";
 import type {
   AgentComputerProfile,
+  ComputerSize,
   ComputerStatus,
   ExecResult,
   Sandbox,
@@ -112,7 +113,7 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
   const defaultTimeoutSec = opts.defaultTimeoutSec ?? 600;
   const snapshotIntervalMs = opts.snapshotIntervalMs ?? 0;
   const store = opts.store;
-  const sizeByName = new Map<string, number>();
+  const sizeByName = new Map<string, ComputerSize>();
   const advisoryLock = opts.advisoryLock;
   const lifecycleKey = (scope: string): string => `smolmachines-provision:${prefix}:${scope}`;
   const egressProxyHost = opts.egressProxyUrl ? new URL(opts.egressProxyUrl).hostname : undefined;
@@ -182,8 +183,8 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
     ephemeral: boolean,
     scope?: string,
   ): Promise<{ info: MachineInfo; created: boolean }> {
-    const memoryGb = ephemeral ? undefined : sizeByName.get(name);
-    const sized = { ...resources, ...(memoryGb ? { memoryMb: memoryGb * 1024 } : {}) };
+    const { memoryGb, cpus } = (!ephemeral && sizeByName.get(name)) || {};
+    const sized = { ...resources, ...(cpus ? { cpus } : {}), ...(memoryGb ? { memoryMb: memoryGb * 1024 } : {}) };
     const res = await api("POST", "/v1/machines", {
       name,
       source: { type: "image", reference: (scope && (await opts.imageFor?.(scope))) || image },
@@ -474,7 +475,7 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
   const idleNote = opts.autoStopSec ? `; stops after ${opts.autoStopSec}s idle and restarts on the next command` : "";
   const profile: AgentComputerProfile = {
     backend: "smolmachines",
-    sizesMemory: true,
+    sizing: { cpus: true },
     writablePersistence: "resident_disk",
     processSessions: true,
     egressEnforcement: egressProxyHost ? "domain" : "none",
@@ -543,7 +544,7 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
     provision(scope, provOpts) {
       if (!provOpts?.scratch) {
         const name = sandboxScopeName(prefix, scope);
-        if (provOpts?.memoryGb) sizeByName.set(name, provOpts.memoryGb);
+        if (provOpts?.size) sizeByName.set(name, provOpts.size);
         else sizeByName.delete(name);
       }
       return base.provision(scope, provOpts);

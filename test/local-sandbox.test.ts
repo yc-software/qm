@@ -332,12 +332,12 @@ test("core attachment trusts the core's actual networks, not docker's connect er
 test("a computer's memory size is the container's memory limit", async () => {
   const fake = installFakeDocker(daemonPort);
   const sb = makeSandbox(fake);
-  const sized = await sb.provision(scopeId("personal", "U41"), { memoryGb: 3 });
+  const sized = await sb.provision(scopeId("personal", "U41"), { size: { memoryGb: 3, cpus: 2 } });
   const args = fake.containers.get(sized.id)!.args;
   assert.equal(args[args.indexOf("--memory") + 1], "3g");
+  assert.equal(args[args.indexOf("--cpus") + 1], "2");
   const unsized = await sb.provision(scopeId("personal", "U42"));
   assert.equal(fake.containers.get(unsized.id)!.args.includes("--memory"), false);
-  assert.equal(sb.profile.sizesMemory, true);
 });
 
 test("a computer's chosen image is the image its container runs", async () => {

@@ -20,7 +20,7 @@ import {
   type LegacyRoute,
   type SandboxResourceUpgradeMarker,
 } from "../src/sandbox/sandbox-resource-upgrade.ts";
-import type { Sandbox } from "../src/sandbox/sandbox.ts";
+import type { ComputerSize, ComputerSizing, Sandbox } from "../src/sandbox/sandbox.ts";
 import { createPostgresProcessRegistry } from "../src/processes/process-registry.ts";
 import { testAdvisoryLock, testCountedAdvisoryLock, testDatabaseUrl, testMap } from "./support/test-database.ts";
 import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
@@ -274,20 +274,20 @@ test("a person's use of a computer outlasts a failed first boot and a retry it r
   assert.equal((await resources.create("alice", "channel:team", "local", "computer", "c2")).personUsed, true);
 });
 
-const sizedBackend = (sizes: Array<number | undefined>) => (backend: Sandbox) => {
-  backend.profile.sizesMemory = true;
+const sizedBackend = (sizes: Array<ComputerSize | undefined>) => (backend: Sandbox) => {
+  backend.profile.sizing = { cpus: true, restartKeeps: "disk" };
   const provision = backend.provision.bind(backend);
   backend.provision = async (id, opts) => {
-    sizes.push(opts?.memoryGb);
+    sizes.push(opts?.size);
     return provision(id, opts);
   };
-  backend.restartComputer = async (_scopeId, memoryGb) => {
-    sizes.push(memoryGb);
+  backend.restartComputer = async (_scopeId, size) => {
+    sizes.push(size);
   };
 };
 
 test("a computer's memory size is stored and reaches every later provision and restart", async () => {
-  const sizes: Array<number | undefined> = [];
+  const sizes: Array<ComputerSize | undefined> = [];
   const { resources, router } = fixture(sizedBackend(sizes));
   const computer = await resources.create("alice", "personal:alice", "local", "big", undefined, undefined, {
     memoryGb: 6,
@@ -295,18 +295,25 @@ test("a computer's memory size is stored and reaches every later provision and r
   await resources.setDefault("alice", "personal:alice", computer.id);
   await router.provision("personal:alice");
   await router.restartComputer!("personal:alice");
-  await resources.restart("alice", computer.id, 8);
+  await resources.restart("alice", computer.id, { cpus: 4 });
   await router.provision("personal:alice");
   await resources.restart("alice", computer.id);
-  assert.deepEqual(sizes, [6, 6, 6, 8, 8, 8]);
+  const six = { memoryGb: 6 };
+  const bigger = { memoryGb: 6, cpus: 4 };
+  assert.deepEqual(sizes, [six, six, six, bigger, bigger, bigger]);
 });
 
 test("a resize the backend refuses keeps the computer's old size", async () => {
   const sizes: Array<number | undefined> = [];
   const { resources, router } = fixture((backend) => {
-    sizedBackend(sizes)(backend);
-    backend.restartComputer = async (_scopeId, memoryGb) => {
-      sizes.push(memoryGb);
+    sizedBackend([])(backend);
+    const provision = backend.provision.bind(backend);
+    backend.provision = async (id, opts) => {
+      sizes.push(opts?.size?.memoryGb);
+      return provision(id, opts);
+    };
+    backend.restartComputer = async (_scopeId, size) => {
+      sizes.push(size?.memoryGb);
       throw new Error("memory must not exceed 1Ti");
     };
   });
@@ -314,7 +321,7 @@ test("a resize the backend refuses keeps the computer's old size", async () => {
     memoryGb: 6,
   });
   await resources.setDefault("alice", "personal:alice", computer.id);
-  await assert.rejects(resources.restart("alice", computer.id, 2000), /must not exceed 1Ti/);
+  await assert.rejects(resources.restart("alice", computer.id, { memoryGb: 2000 }), /must not exceed 1Ti/);
   await router.provision("personal:alice");
   assert.deepEqual(sizes, [6, 2000, 6]);
 });
@@ -348,18 +355,39 @@ test("a named image is stored on the computer, resolved for its provider, and re
   await assert.rejects(create("local", "nope"), /^Error: unknown image nope; configured images: toolchain, gpu$/);
 });
 
-test("a memory size is refused on a backend that takes none", async () => {
-  const { resources, records } = fixture();
+test("a size is refused where the backend cannot honor it, naming the providers that can", async () => {
+  const { options, backend, records } = fixture();
+  const sized = (name: string, sizing: ComputerSizing) => ({
+    ...backend,
+    profile: { ...backend.profile, backend: name, sizing },
+  });
+  const resources = createSandboxResources({
+    ...options,
+    backends: {
+      local: backend,
+      sprites: sized("sprites", { restartKeeps: "disk" }),
+      e2b: sized("e2b", { cpus: true }),
+    },
+  });
   await assert.rejects(
     resources.create("alice", "personal:alice", "local", "big", undefined, undefined, { memoryGb: 4 }),
-    /local computers take no memory size/,
+    /^Error: local computers come in one size; providers that take memory_gib: sprites, e2b$/,
+  );
+  await assert.rejects(
+    resources.create("alice", "personal:alice", "sprites", "big", undefined, undefined, { cpus: 4 }),
+    /^Error: sprites computers take memory_gib but not cpus; providers that take cpus: e2b$/,
+  );
+  const fixed = await resources.create("alice", "personal:alice", "e2b", "fixed", undefined, undefined, { cpus: 4 });
+  await assert.rejects(
+    resources.restart("alice", fixed.id, { memoryGb: 8 }),
+    /size only when it is created: .*; providers that resize on restart: sprites$/,
   );
   assert.equal(
     (await records.all()).some((record) => record.name === "big"),
     false,
   );
   const computer = await resources.create("alice", "personal:alice", "local");
-  await assert.rejects(resources.restart("alice", computer.id, 4), /local computers take no memory size/);
+  await assert.rejects(resources.restart("alice", computer.id, { memoryGb: 4 }), /local computers come in one size/);
   assert.equal((await records.get(computer.id))?.memoryGb, undefined);
 });
 
@@ -1234,7 +1262,7 @@ test("every resource-bound command reports the computer's load without disturbin
 
 test("a computer without an io pressure gauge reports it unavailable rather than a number", async () => {
   const { router } = fixture((backend) =>
-    shellRun(backend, () => "out\n\n__QM_LOAD__ - 0.42 2048 8192 10485760 104857600 - -\n"),
+    shellRun(backend, () => "out\n\n__QM_LOAD__ - 0.42 2048 8192 10485760 104857600 - - 2\n"),
   );
   const r = await router.run(await router.provision("personal:alice"), "true");
   assert.equal(r.stdout, "out\n");
@@ -1244,8 +1272,9 @@ test("a computer without an io pressure gauge reports it unavailable rather than
       load1: r.load?.load1,
       mem: [r.load?.memUsedMb, r.load?.memTotalMb],
       disk: [r.load?.diskUsedGb, r.load?.diskTotalGb],
+      oomKills: r.load?.oomKills,
     },
-    { load1: 0.42, mem: [2048, 8192], disk: [10, 100] },
+    { load1: 0.42, mem: [2048, 8192], disk: [10, 100], oomKills: 2 },
   );
 });
 
@@ -1268,7 +1297,7 @@ test("output a background job prints after the load line, and an unterminated he
 });
 
 test("load samples are written at most once per ten seconds per computer", async (t) => {
-  const { router, options } = fixture((backend) => shellRun(backend, () => "\n__QM_LOAD__ 1 1 1 2 1 2 - -\n"));
+  const { router, options } = fixture((backend) => shellRun(backend, () => "\n__QM_LOAD__ 1 1 1 2 1 2 - - -\n"));
   const handle = await router.provision("personal:alice");
   const puts: number[] = [];
   const put = options.loads.put.bind(options.loads);
@@ -1288,7 +1317,7 @@ test("load samples are written at most once per ten seconds per computer", async
 test("sustained io pressure is reported once per episode, then re-arms after it clears", async () => {
   let io = "88";
   const events: string[] = [];
-  const f = fixture((backend) => shellRun(backend, () => `\n__QM_LOAD__ ${io} 25 1 2 1 2 - -\n`));
+  const f = fixture((backend) => shellRun(backend, () => `\n__QM_LOAD__ ${io} 25 1 2 1 2 - - -\n`));
   const router = createSandboxRouter({
     backends: { local: f.backend },
     defaultBackend: "local",
@@ -1308,7 +1337,7 @@ test("sustained io pressure is reported once per episode, then re-arms after it 
 
 test("the Sandboxes line counts the asking turn plus the runs holding the default and stays quiet when nothing is notable", async () => {
   const { router, resources, options } = fixture((backend) =>
-    shellRun(backend, () => "\n__QM_LOAD__ 62.4 7.5 3072 8192 52428800 104857600 - -\n"),
+    shellRun(backend, () => "\n__QM_LOAD__ 62.4 7.5 3072 8192 52428800 104857600 - - -\n"),
   );
   const handle = await router.provision("personal:alice");
   const id = handle.resourceId!;
@@ -1351,7 +1380,7 @@ test("a single session still sees the line when the disk is nearly full, without
 });
 
 test("the recorded load sample takes mem and disk totals from the created size, falling back to the kernel's", async () => {
-  const hostLine = "\n__QM_LOAD__ - 0.00 1540 463713 1048584 536870912 - -\n";
+  const hostLine = "\n__QM_LOAD__ - 0.00 1540 463713 1048584 536870912 - - -\n";
   const kernel = fixture((backend) => shellRun(backend, () => hostLine));
   const bare = await kernel.router.provision("personal:alice");
   await kernel.router.run(bare, "true");

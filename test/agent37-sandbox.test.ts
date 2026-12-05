@@ -246,10 +246,9 @@ test("create requests the template, the default shape and auto sleep", async () 
 
 test("configured resources and the computer's memory size are requested at create", async () => {
   const s = make({ template: "my-computer", cpus: 4, diskGb: 20 });
-  const h = await s.provision(scope, { memoryGb: 8 });
+  const h = await s.provision(scope, { size: { memoryGb: 8, cpus: 6 } });
   assert.equal(fake.instance(h.id)?.template, "my-computer");
-  assert.deepEqual(fake.instance(h.id)?.resources, { cpu: 4, memory: 8, disk: 20 });
-  assert.equal(s.profile.sizesMemory, true);
+  assert.deepEqual(fake.instance(h.id)?.resources, { cpu: 6, memory: 8, disk: 20 });
   assert.equal(s.profile.spec?.cpus, 4);
   assert.equal(s.profile.spec?.memoryMb, 4096);
   assert.equal(s.profile.spec?.diskGb, 20);

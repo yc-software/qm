@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isIP } from "node:net";
 import { resolveModalImage } from "./modal-image.ts";
 import { errText, swallow } from "../util/errors.ts";
+import type { ComputerSize } from "./sandbox.ts";
 
 export interface ModalCommandResult {
   stdout: string;
@@ -39,7 +40,7 @@ export class ModalNameConflictError extends Error {
 interface ModalCreateOpts {
   name?: string;
   tags?: Record<string, string>;
-  memoryGb?: number;
+  size?: ComputerSize;
   image?: string;
 }
 
@@ -248,9 +249,9 @@ export function createSdkModalClient(opts: SdkModalClientOptions): ModalClient {
           ...(createOpts.tags ? { tags: createOpts.tags } : {}),
           timeoutMs: sandboxTimeoutMs,
           idleTimeoutMs,
-          cpu: opts.cpus ?? DEFAULT_CPUS,
-          memoryMiB: createOpts.memoryGb ? createOpts.memoryGb * 1024 : DEFAULT_MEMORY_MB,
-          ...(createOpts.memoryGb ? { memoryLimitMiB: createOpts.memoryGb * 1024 } : {}),
+          cpu: createOpts.size?.cpus ?? opts.cpus ?? DEFAULT_CPUS,
+          memoryMiB: createOpts.size?.memoryGb ? createOpts.size.memoryGb * 1024 : DEFAULT_MEMORY_MB,
+          ...(createOpts.size?.memoryGb ? { memoryLimitMiB: createOpts.size.memoryGb * 1024 } : {}),
           ...(opts.regions?.length ? { regions: opts.regions } : {}),
           ...network,
         });

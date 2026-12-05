@@ -1220,20 +1220,19 @@ test("a computer's memory size reaches every Modal create, and a resize restart 
     client: {
       ...fake.client,
       create: async (options: Parameters<ModalClient["create"]>[0]) => {
-        sizes.push(options.memoryGb);
-        if (options.memoryGb === 999) throw new Error("memory exceeds the largest worker");
+        sizes.push(options.size?.memoryGb);
+        if (options.size?.memoryGb === 999) throw new Error("memory exceeds the largest worker");
         return fake.client.create(options);
       },
     },
   });
-  const h = await s.provision(scope, { memoryGb: 4 });
+  const h = await s.provision(scope, { size: { memoryGb: 4 } });
   fake.terminate(h.id);
   assert.equal((await s.run(h, "true")).code, 0);
-  await s.restartComputer!(scope, 8);
-  await assert.rejects(s.restartComputer!(scope, 999), /largest worker/);
+  await s.restartComputer!(scope, { memoryGb: 8 });
+  await assert.rejects(s.restartComputer!(scope, { memoryGb: 999 }), /largest worker/);
   assert.equal((await s.run(h, "true")).code, 0);
   assert.deepEqual(sizes, [4, 4, 8, 999, 8]);
-  assert.equal(s.profile.sizesMemory, true);
 });
 
 test("a computer's chosen image reaches every Modal create for it, including a resize restart", async () => {
@@ -1249,7 +1248,7 @@ test("a computer's chosen image reaches every Modal create for it, including a r
     },
   });
   await s.provision(scope);
-  await s.restartComputer!(scope, 8);
+  await s.restartComputer!(scope, { memoryGb: 8 });
   await s.provision(scopeId("personal", "other"));
   assert.deepEqual(images, ["toolchain", "toolchain", undefined]);
 });

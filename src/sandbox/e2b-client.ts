@@ -73,6 +73,7 @@ interface E2bCreateOpts {
   autoResume?: boolean;
   fromSnapshot?: string;
   template?: string;
+  size?: { cpus: number; memoryMb: number };
 }
 
 export interface E2bClient {
@@ -198,6 +199,24 @@ export function createSdkE2bClient(opts: SdkE2bClientOptions): E2bClient {
 
   type SdkSandbox = Awaited<ReturnType<E2bSdk["Sandbox"]["create"]>>;
 
+  const sizedTemplate = async (
+    lib: E2bSdk,
+    base: string,
+    { cpus, memoryMb }: { cpus: number; memoryMb: number },
+  ): Promise<string> => {
+    const name = `${base.replaceAll("/", "-").replaceAll(":", "-")}-${cpus}cpu-${memoryMb}mb`;
+    try {
+      await lib.Template.build(lib.Template().fromTemplate(base), name, {
+        ...common,
+        cpuCount: cpus,
+        memoryMB: memoryMb,
+      });
+    } catch (e) {
+      throw new Error(`e2b could not size ${base} to ${cpus} vCPU and ${memoryMb} MiB: ${errText(e)}`, { cause: e });
+    }
+    return name;
+  };
+
   const wrap = (lib: E2bSdk, sbx: SdkSandbox, ttlMs: number): E2bSession => {
     let expiresAtMs = Date.now() + ttlMs;
     const gone = (err: unknown): unknown =>
@@ -316,7 +335,10 @@ export function createSdkE2bClient(opts: SdkE2bClientOptions): E2bClient {
     async create(createOpts): Promise<E2bSession> {
       const lib = await loadSdk();
       const timeoutMs = Math.min(maxLifetimeMs, createOpts.timeoutMs ?? sandboxTtlMs);
-      const sbx = await lib.Sandbox.create(createOpts.fromSnapshot ?? createOpts.template ?? templateId, {
+      const base = createOpts.template ?? templateId;
+      const template =
+        createOpts.fromSnapshot ?? (createOpts.size ? await sizedTemplate(lib, base, createOpts.size) : base);
+      const sbx = await lib.Sandbox.create(template, {
         ...common,
         timeoutMs,
         metadata: createOpts.metadata,

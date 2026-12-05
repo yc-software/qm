@@ -251,9 +251,8 @@ test("timeouts beyond the API's sync exec ceiling run detached and poll to compl
 
 test("configured resources and the computer's memory size are requested at create", async () => {
   const s = make({ cpus: 4, diskGb: 200 });
-  const h = await s.provision(scope, { memoryGb: 16 });
-  assert.deepEqual(fake.machine(h.id)?.resources, { cpus: 4, memoryMb: 16384, diskGb: 200 });
-  assert.equal(s.profile.sizesMemory, true);
+  const h = await s.provision(scope, { size: { memoryGb: 16, cpus: 8 } });
+  assert.deepEqual(fake.machine(h.id)?.resources, { cpus: 8, memoryMb: 16384, diskGb: 200 });
   assert.equal(s.profile.spec?.diskGb, 200);
   assert.equal(s.profile.spec?.memoryMb, 8192);
   assert.equal(s.profile.spec?.cpus, 4);

@@ -39,6 +39,7 @@ import {
 import { CONFIG_DEFAULTS, type Config } from "../config.ts";
 import type { ConversationTurn, StopScope } from "../types.ts";
 import type { Item } from "../sessions/items.ts";
+import type { SizedBackend } from "../sandbox/sandbox.ts";
 import type { LlmCallUsage } from "../sessions/session-store.ts";
 import { NonRetryableTurnError, ProviderTurnError } from "../core/turn-error.ts";
 import { TITLE_GENERATION_PROMPT, TITLE_MODEL_ID, sanitizeTitle, titleUserPrompt } from "./session-title-prompt.ts";
@@ -147,7 +148,7 @@ export interface AgentOptions {
   captureRequests?: boolean;
   controlTools?: boolean;
   sandboxResources?: boolean;
-  memorySizedBackends?: string[];
+  sizedBackends?: SizedBackend[];
   sandboxImages?: string[];
   turnWallClockMs?: number;
   execTimeoutMs?: number;
@@ -386,7 +387,7 @@ export function createAgent(opts?: AgentOptions): Agent {
       ...(opts?.backgroundJobTtlMs !== undefined ? { backgroundJobTtlMs: opts.backgroundJobTtlMs } : {}),
       ...(opts?.backgroundJobTtlMaxMs !== undefined ? { backgroundJobTtlMaxMs: opts.backgroundJobTtlMaxMs } : {}),
       sandboxResources: opts?.sandboxResources,
-      ...(opts?.memorySizedBackends?.length ? { memorySizedBackends: opts.memorySizedBackends } : {}),
+      ...(opts?.sizedBackends?.length ? { sizedBackends: opts.sizedBackends } : {}),
       ...(opts?.sandboxImages?.length ? { sandboxImages: opts.sandboxImages } : {}),
     });
   }

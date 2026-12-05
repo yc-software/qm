@@ -57,6 +57,14 @@ limits cap them, and the running shape is reported back through `Sandbox.getInfo
 the profile advertises whatever the sandbox actually received rather than a guessed
 value. Leaving them unset uses E2B's default of 2 vCPU and 512 MiB.
 
+A computer created with `memory_gib` or `cpus` runs on a sized copy of its template:
+core builds `<template>-<cpus>cpu-<memory>mb` from it with E2B's Template SDK
+(`fromTemplate` with `cpuCount` and `memoryMB`; about ten seconds when cached), so
+nothing has to be built ahead of time. A dimension left out keeps the shape of the
+deployment's other E2B computers. E2B fixes the shape when the sandbox is created, so a
+computer cannot be resized on restart, and the team's plan caps the shape: E2B refuses
+a build above the cap (8 vCPU and 8 GiB on Pro) and the agent sees that refusal.
+
 ## Layer tools baked into a child template
 
 Core installs the deployment layer's tool files into every new sandbox on first
