@@ -66,8 +66,10 @@ export function agendaDays(events, now, timeZone) {
   return days;
 }
 
+const activity = (session) => session.lastActivityAt ?? session.createdAt;
+
 export const pastMeetings = ({ pinned = [], sessions = [] }, limit) =>
   [...pinned, ...sessions]
     .filter((session) => session.meetingId && !session.archived)
-    .sort((a, b) => b.createdAt - a.createdAt)
+    .sort((a, b) => activity(b) - activity(a))
     .slice(0, limit);

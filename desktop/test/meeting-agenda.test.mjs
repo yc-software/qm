@@ -35,13 +35,13 @@ test("the menu lists today's and tomorrow's meetings by day with compact times",
   );
 });
 
-test("past notes are the newest meeting sessions from the session list, pinned ones included", () => {
+test("past notes are the most recently active meeting sessions from the session list, pinned ones included", () => {
   const page = {
     pinned: [{ id: "p", meetingId: "mp", createdAt: 3 }],
     sessions: [
       { id: "chat", createdAt: 9 },
       { id: "old", meetingId: "mo", createdAt: 1 },
-      { id: "new", meetingId: "mn", createdAt: 5 },
+      { id: "new", meetingId: "mn", createdAt: 2, lastActivityAt: 5 },
       { id: "gone", meetingId: "mg", createdAt: 7, archived: true },
     ],
   };
