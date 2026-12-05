@@ -12,7 +12,8 @@ import { testDatabaseUrl } from "./support/test-database.ts";
 import { createInsecureTestServer, createServer } from "../src/api/server.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { CAPABILITY_TTL_MS, CONTROL_PLANE_AUD, mintCapabilityToken } from "../src/auth/capability-token.ts";
-import { scopeId, type ScopeId } from "../src/types.ts";
+import { scopeId, type ScopeId, type Session } from "../src/types.ts";
+import { testCapability } from "./support/session-syscalls.ts";
 import type { DriveCommit } from "../src/drive/drive-store.ts";
 import { ambientTenant } from "../src/tenants/context.ts";
 import { createAgentTools } from "../src/agent/agent-tools.ts";
@@ -129,16 +130,20 @@ test("losing access to a Bot or leaving its Team closes every way to read its ch
   const side = await built.sessions.getOrCreateByThread("web:side", "group", team);
   await built.sessions.addParticipant(side.id, BOB);
   const channelRef = team.slice("group:".length);
-  const agent = (who: string) =>
-    built.sessionSyscalls.forTurn({
-      session: side,
+  const scopeVersion = await built.projects.version(channelRef);
+  const turnIn = (session: Session, who: string) => {
+    const binding = {
+      session,
       scopeId: team,
       request: {
         surface: "web",
-        conversation: { kind: "group", channelRef, threadRef: side.threadRef, audience: [] },
-        actor: { id: who, type: "internal" },
+        conversation: { kind: "group" as const, channelRef, threadRef: session.threadRef, audience: [] },
+        actor: { id: who, type: "internal" as const },
       },
-    });
+    };
+    return built.sessionSyscalls.forTurn({ ...binding, capability: { ...testCapability(binding), scopeVersion } });
+  };
+  const agent = (who: string) => turnIn(side, who);
 
   const agentReads = async (who: string) => {
     const listed = await agent(who).list!();
@@ -163,7 +168,6 @@ test("losing access to a Bot or leaving its Team closes every way to read its ch
     forked: !!(await app.forkSession(root.id, who, {})),
     drive: !!(await app.botDrive(ambientTenant(), who, worker.id)),
   });
-  const scopeVersion = await built.projects.version(team.slice("group:".length));
   const roomAgent = {
     actorId: ALICE,
     scopeId: team,
@@ -207,15 +211,7 @@ test("losing access to a Bot or leaving its Team closes every way to read its ch
     "an agent in their Team chat, their Home cards and their pending approval close too",
   );
   assert.equal((await agent(BOB).write({ target: root.id, text: "still there?" })).ok, false);
-  const inRoom = built.sessionSyscalls.forTurn({
-    session: root,
-    scopeId: team,
-    request: {
-      surface: "web",
-      conversation: { kind: "group", channelRef, threadRef: root.threadRef, audience: [] },
-      actor: { id: BOB, type: "internal" },
-    },
-  });
+  const inRoom = turnIn(root, BOB);
   await assert.rejects(() => inRoom.read({}), /no longer has access to this Bot/);
   assert.equal((await say(BOB)).status, "refused", "and they can no longer send to the chat");
   const unavailable = async (id: string, who: string) => (await app.sessionUnavailable(id, who)).message;

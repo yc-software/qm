@@ -276,9 +276,24 @@ test("ProjectStore derives membership from the linked channel roster", async () 
   assert.equal((await projects.slackChannel(groupRef))?.channelName, "eng-renamed");
   assert.equal(await projects.version(groupRef), versionAfter);
 
+  const sameRename = await projects.setSlackChannel(project.id, "owner", { channelId: "C1", channelName: "eng-v2" });
+  assert.ok(sameRename.status === "ok" && sameRename.changed);
+  assert.deepEqual(await projects.members(groupRef), ["owner", "chan-pal"]);
+  assert.equal(await projects.version(groupRef), versionAfter);
+
+  at = 900;
+  await projects.setSlackChannel(project.id, "owner", { channelId: "C2", channelName: "ops" });
+  assert.deepEqual(await projects.members(groupRef), ["owner"]);
+  assert.ok(Number(await projects.version(groupRef)) > Number(versionAfter));
+  await projects.syncChannelMembers(project.id, ["owner", "ops-pal"], undefined, undefined, "C2");
+  await projects.syncChannelMembers(project.id, [], undefined, undefined, "C1");
+  assert.deepEqual(await projects.members(groupRef), ["owner", "ops-pal"]);
+
+  const versionBeforeUnlink = await projects.version(groupRef);
   await projects.setSlackChannel(project.id, "owner", null);
   assert.deepEqual(await projects.members(groupRef), ["owner"]);
-  assert.equal(await projects.membership(groupRef, "chan-pal"), false);
+  assert.equal(await projects.membership(groupRef, "ops-pal"), false);
+  assert.ok(Number(await projects.version(groupRef)) > Number(versionBeforeUnlink));
 });
 
 test("managed groups override Slack membership and historical sessions grant no access", async () => {
@@ -1336,4 +1351,20 @@ test("Slack-linked project turns use the inherited channel roster", async () => 
   assert.deepEqual(inactiveOwnerCron.participants, new Set(["owner"]));
   await runNowSettled(built.scheduler, inactiveCron.id);
   assert.equal((await built.crons.get(inactiveCron.id))?.enabled, false);
+
+  await built.app.upsertChannels(
+    [...channels, { ...channels[0]!, channelId: "C-OPS", name: "ops" }],
+    [
+      { channelId: "C-ENG", principalId: "owner" },
+      { channelId: "C-ENG", principalId: "chan-old" },
+      { channelId: "C-OPS", principalId: "owner" },
+      { channelId: "C-OPS", principalId: "chan-new" },
+    ],
+  );
+  const sess = (await built.sessions.getByThread("web:owner:linked"))!;
+  assert.ok((await built.sessions.participantsOf(sess.id)).includes("chan-old"));
+  assert.equal((await built.app.setProjectSlackChannel(project.id, "owner", "#ops")).status, "ok");
+  const afterRelink = new Set(await built.sessions.participantsOf(sess.id));
+  assert.equal(afterRelink.has("chan-old"), false);
+  assert.equal(afterRelink.has("chan-new"), true);
 });

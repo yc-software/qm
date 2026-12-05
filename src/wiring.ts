@@ -2127,9 +2127,11 @@ export function buildApp(
     authorize: (target, request) => canActInScope(request, target.scopeId),
     botAccess: (principalIds, targets) => app.botReadable(principalIds, targets),
     reaches: (target, request, from) => ambientWakeReaches(sessions, request, target, from),
+    roomAudience: (capability) => app.roomAudience(capability),
     conversations: {
       search: (input) => app.searchConversations(input),
       list: (viewer) => app.listSessions(viewer),
+      canReadRoomSession: (session, capability, members) => app.canReadRoomSession(session, capability, members),
       start: (actorId, input) => startSession(app, sessions, actorId, input),
     },
     async validateRuntime(input, scope) {

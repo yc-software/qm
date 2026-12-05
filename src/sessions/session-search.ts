@@ -4,7 +4,7 @@ import type { ScopeId, Session } from "../types.ts";
 import type { EntrySearchHit, SessionSearchRoom, SessionStore } from "./session-store.ts";
 import { tsPrefixQuery } from "./entry-search.ts";
 import { msOf, SEARCHABLE_ITEM, searchTypeExpr, TENANT, USER_KINDS } from "./items.ts";
-import { participantSessionsSql } from "./session-participants.ts";
+import { participantSessionsSql, preferredParticipant } from "./session-participants.ts";
 import { BOT_VISIBLE, OWN_CHAT, rowToParticipantSession, SHARED_ROOM_SESSION_SQL } from "./session-rows.ts";
 import { rosterIds } from "../directory/person.ts";
 
@@ -66,7 +66,7 @@ export function createSessionSearch(q: PgPool["q"]): Pick<SessionStore, "searchS
          SELECT s.id, ${SESSION_COLUMNS}
            FROM participants p
            JOIN sessions s ON s.id = p.session_id AND ${OWN_CHAT("s")}${BOT_VISIBLE(botActor)}
-          WHERE p.principal_id = ANY($1::text[])${filter.sql}
+          WHERE p.principal_id = ANY($1::text[]) AND ${preferredParticipant("p", "$1")}${filter.sql}
           ${window ? `ORDER BY COALESCE(s.last_activity, s.created_at) DESC, s.id LIMIT ${window}` : ""})
        SELECT ${HIT_COLUMNS}, c.*, ${window ? "(SELECT count(*) FROM chats)" : "0"} AS chats
          FROM chats c
