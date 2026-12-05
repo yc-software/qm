@@ -1,3 +1,4 @@
+import "./session-menu.css";
 import { html, nothing, type TemplateResult } from "lit";
 import { ref } from "lit/directives/ref.js";
 import {

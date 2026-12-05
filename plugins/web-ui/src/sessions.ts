@@ -1084,7 +1084,7 @@ function openBackgroundInspector(e: Event, s: CoreSession): void {
   void openSession(s);
 }
 
-function isActiveRow(s: CoreSession): boolean {
+export function isActiveRow(s: CoreSession): boolean {
   if (splitState.active) return Boolean(s.id) && sessionInCanvas(s.id);
   if (sessionsState.openingKey) return Boolean(s.id) && s.id === sessionsState.openingKey;
   const main = mainConversation().state;

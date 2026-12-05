@@ -15,7 +15,7 @@ import {
 } from "lucide";
 import { api, fetchSessionRow, userSendMessage, type CoreSession } from "./core-bridge";
 import { activityOf, rowIndicators, sidebarSessions } from "./session-list";
-import { rowLead, sessionPeek, sessionsState, sessionTitle, startNewChat } from "./sessions";
+import { isActiveRow, rowLead, sessionPeek, sessionsState, sessionTitle, startNewChat } from "./sessions";
 import { slackWireToPlain, stripSlackDirectives } from "./slack-text";
 import { openSessionAtMessage } from "./open-message";
 import { destinations } from "./browse";
@@ -28,7 +28,6 @@ import { marked, plainText, whenLabel } from "./chat-row";
 import { matchText, termRanges, type Range } from "./search-match";
 import { peekTpl, type PeekSubject } from "./chat-peek";
 import { brandName } from "./ui";
-import { mainConversation } from "./conversations";
 
 interface ChatSearchHit {
   sessionId: string;
@@ -191,9 +190,8 @@ function entryFor(session: CoreSession, ranges: Range[]): ChatEntry {
 function localChats(q: string): ChatEntry[] {
   const listed = sidebarSessions(sessionsState.list).filter((s) => s.id);
   if (!q) {
-    const openId = mainConversation().state.sessionId;
     return listed
-      .filter((s) => !s.archived && s.id !== openId)
+      .filter((s) => !s.archived && !isActiveRow(s))
       .sort((a, b) => activityOf(b) - activityOf(a))
       .map((s) => entryFor(s, []));
   }

@@ -19,9 +19,15 @@
   top: 0;
   margin-bottom: -18px;
   background: linear-gradient(var(--list-bg), transparent);
-  animation: list-scrolled linear both;
-  animation-timeline: scroll(nearest);
-  animation-range: 0 28px;
+  opacity: 0;
+}
+@supports (animation-timeline: scroll()) {
+  .sidebar .list::before {
+    opacity: 1;
+    animation: list-scrolled linear both;
+    animation-timeline: scroll(nearest);
+    animation-range: 0 28px;
+  }
 }
 .sidebar .list::after {
   bottom: 0;
@@ -66,7 +72,7 @@
   border-radius: var(--radius-sm);
 }
 .session-row:hover,
-.session-row:focus-within,
+.session-row:has(:focus-visible),
 .session-row.menu-open {
   --row-bg: var(--row-hover);
   --row-solid: var(--row-hover);
@@ -171,12 +177,11 @@ a.chat-row-open {
 .row-lead .surface-glyph {
   display: inline-flex;
   color: var(--muted-foreground);
-  opacity: 0.7;
 }
 .surface-glyph .slack-mark {
   display: block;
   flex-shrink: 0;
-  opacity: 0.7;
+  opacity: 0.75;
 }
 .unread-dot {
   display: block;
@@ -235,10 +240,10 @@ a.chat-row-open {
   transition: opacity 0.14s ease;
 }
 .session-row:hover > .session-menu,
-.session-row:focus-within > .session-menu,
+.session-row:has(:focus-visible) > .session-menu,
 .session-row.menu-open > .session-menu,
 .recent-project-head:hover > .session-menu,
-.recent-project-head:focus-within > .session-menu,
+.recent-project-head:has(:focus-visible) > .session-menu,
 .session-menu.menu-open {
   opacity: 1;
   pointer-events: auto;
@@ -269,113 +274,16 @@ a.chat-row-open {
   color: var(--session-action-foreground);
 }
 
-.chat-menu {
-  width: calc(var(--sidebar-w) - 22px);
-  max-width: 300px;
-  box-shadow: var(--chat-surface-shadow);
-  transform-origin: top right;
-  animation: chat-menu-in 0.14s cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-.chat-menu.drop-up {
-  transform-origin: bottom right;
-}
-@keyframes chat-menu-in {
-  from {
-    opacity: 0;
-    transform: scale(0.96);
-  }
-}
-.chat-menu-tiles {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 4px;
-  margin-bottom: 4px;
-  padding-bottom: 6px;
-  border-bottom: 1px solid var(--border);
-}
-.chat-menu-tile {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  padding: 8px 2px 6px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--foreground);
-  font: inherit;
-  font-size: 10.5px;
-  line-height: 1.2;
-  cursor: pointer;
-}
-.chat-menu-tile:hover,
-.chat-menu-tile:focus-visible {
-  background: var(--secondary);
-}
-.chat-menu-tile svg {
-  color: var(--muted-foreground);
-}
-.chat-menu-tile[aria-pressed="true"] svg {
-  color: var(--foreground);
-}
-.session-menu-colors {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: 4px;
-  padding: 9px 8px 5px;
-  border-top: 1px solid var(--border);
-}
-.color-swatch {
-  box-sizing: border-box;
-  flex: 0 0 auto;
-  width: 17px;
-  height: 17px;
-  padding: 0;
-  border: 1px solid color-mix(in srgb, var(--foreground) 16%, transparent);
-  border-radius: 50%;
-  background: var(--swatch);
-  cursor: pointer;
-  transition: transform 0.12s ease;
-}
-.color-swatch:hover {
-  transform: scale(1.15);
-}
-.color-swatch.selected {
-  outline: 2px solid var(--foreground);
-  outline-offset: 1px;
-}
-.color-swatch.custom {
-  position: relative;
-  display: inline-flex;
-  overflow: hidden;
-  background: conic-gradient(#f43f5e, #f59e0b, #10b981, #3b82f6, #8b5cf6, #ec4899, #f43f5e);
-}
-.color-swatch.custom input[type="color"] {
-  position: absolute;
-  inset: 0;
-  opacity: 0;
-  cursor: pointer;
-}
-.color-swatch.clear {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: transparent;
-  color: var(--muted-foreground);
-}
-.color-swatch.clear:hover {
-  color: var(--foreground);
-}
-
 .recent-project {
   min-width: 0;
 }
 .recent-project.session-drop-over {
   border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--foreground) 6%, transparent);
-  transition: background-color 0.12s ease;
+  background: color-mix(in srgb, var(--primary) 9%, transparent);
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--primary) 40%, transparent);
+  transition:
+    background-color 0.12s ease,
+    box-shadow 0.12s ease;
 }
 .recent-project-head {
   --row-solid: var(--list-bg);
@@ -388,12 +296,12 @@ a.chat-row-open {
   transition: background-color 0.14s ease;
 }
 .recent-project-head:hover,
-.recent-project-head:focus-within {
+.recent-project-head:has(:focus-visible) {
   --row-solid: var(--row-hover);
   background: var(--row-hover);
 }
 .recent-project:not(:has(.session-row)) + .recent-project > .recent-project-head {
-  margin-top: 0;
+  margin-top: 6px;
 }
 .recent-project-head.renaming {
   padding: 0;
@@ -445,7 +353,7 @@ a.chat-row-open {
   display: none;
 }
 .recent-project-head:hover .recent-project-tail,
-.recent-project-head:focus-within .recent-project-tail {
+.recent-project-head:has(:focus-visible) .recent-project-tail {
   opacity: 0;
 }
 .recent-project-head > .session-menu {
@@ -667,13 +575,13 @@ a.chat-row-open {
     transform 0.12s ease;
 }
 .chat-row:hover .chat-row-actions,
-.chat-row:focus-within .chat-row-actions,
+.chat-row:has(:focus-visible) .chat-row-actions,
 .chat-row:hover .chat-row-arrow,
-.chat-row:focus-within .chat-row-arrow {
+.chat-row:has(:focus-visible) .chat-row-arrow {
   opacity: 1;
 }
 .chat-row:hover .chat-row-arrow,
-.chat-row:focus-within .chat-row-arrow {
+.chat-row:has(:focus-visible) .chat-row-arrow {
   transform: none;
 }
 
@@ -686,11 +594,6 @@ a.chat-row-open {
   .chat-filters {
     align-items: stretch;
     flex-direction: column;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .chat-menu {
-    animation: none;
   }
 }
 @media (max-width: 860px) {
@@ -717,21 +620,6 @@ a.chat-row-open {
   :where(html:not(.desktop-embed)) .sidebar .session-share-btn,
   :where(html:not(.desktop-embed)) .sidebar .session-archive-btn {
     display: none;
-  }
-  :where(html:not(.desktop-embed)) .chat-menu {
-    box-shadow: none;
-    animation: sheet-in 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
-  }
-  :where(html:not(.desktop-embed)) .chat-menu-tile {
-    padding-block: 12px 10px;
-    font-size: 12px;
-  }
-  :where(html:not(.desktop-embed)) .session-menu-colors {
-    padding: 10px 12px 4px;
-  }
-  :where(html:not(.desktop-embed)) .color-swatch {
-    width: 32px;
-    height: 32px;
   }
 }
 @media (max-width: 860px) and (hover: none) {
