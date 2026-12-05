@@ -18,7 +18,6 @@ import { groupAvatarStackTpl } from "./group-avatars";
 import { icon } from "./icons";
 import { contextTileTpl, contextTintStyle, monogram, tileTintStyle, tileTpl } from "./project-tile";
 import { activityOf, rowIndicators } from "./session-list";
-import { appState } from "./shell";
 import { groupDmTitle, startNewChat, workingMark } from "./sessions";
 import { tip } from "./tooltip";
 import { relTime } from "./ui";
@@ -203,10 +202,6 @@ function rowSub(c: CoreContext): string {
   return c.sessionCount ? `${who} · ${chatCount(c)}` : who;
 }
 
-function others(c: CoreContext): NonNullable<CoreContext["groupMembers"]> {
-  return (c.project?.members ?? []).filter((member) => member.principalId !== appState.me?.user);
-}
-
 function startChat(event: Event, c: CoreContext): void {
   event.stopPropagation();
   startNewChat(c.kind === "personal" ? null : c.scopeId, c.name);
@@ -232,7 +227,7 @@ function roomRow(c: CoreContext): TemplateResult {
       <div class="project-row-sub">${rowSub(c)}</div>
     </div>
     ${latestTpl(c, sessions[0])}
-    <div class="project-row-people">${groupAvatarStackTpl(others(c))}</div>
+    <div class="project-row-people">${groupAvatarStackTpl(c.project?.members ?? [])}</div>
     <button class="btn project-row-chat" type="button" @click=${(event: Event) => startChat(event, c)}>
       ${icon(Plus, 14)}<span>New chat</span>
     </button>

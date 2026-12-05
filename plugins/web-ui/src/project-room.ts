@@ -1,3 +1,4 @@
+import "./project-room.css";
 import { html, nothing, type TemplateResult } from "lit";
 import {
   ArrowUp,
@@ -14,10 +15,12 @@ import {
   Play,
   Repeat,
   Rocket,
+  ScrollText,
   Trash2,
   Webhook,
   type IconNode,
 } from "lucide";
+import { standingOrders } from "./ambient-policy";
 import { api, type CoreContext, type CoreSession } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
 import { openAppById } from "./apps-page";
@@ -131,6 +134,8 @@ function dropFiles(event: DragEvent, c: CoreContext): void {
 function setDropping(event: DragEvent, dropping: boolean): void {
   if (!event.dataTransfer?.types.includes("Files")) return;
   event.preventDefault();
+  const form = event.currentTarget as HTMLElement;
+  if (!dropping && event.relatedTarget instanceof Node && form.contains(event.relatedTarget)) return;
   if (roomState.dropping === dropping) return;
   roomState.dropping = dropping;
   drawContexts();
@@ -279,6 +284,20 @@ function heroLive(sessions: CoreSession[]): TemplateResult | typeof nothing {
   </button>`;
 }
 
+function heroCharter(scopeId: string): TemplateResult | typeof nothing {
+  const orders = standingOrders(scopeId);
+  if (!orders) return nothing;
+  return html`<button
+    class="bot-note project-charter"
+    type="button"
+    aria-label="Edit standing orders"
+    ${tip("Standing orders. Click to edit")}
+    @click=${() => document.querySelector<HTMLTextAreaElement>("#ambient-orders")?.focus()}
+  >
+    ${icon(ScrollText, 13)}<span class="bot-note-text" dir="auto">${orders}</span>
+  </button>`;
+}
+
 function heroTpl(c: CoreContext, title: string, sessions: CoreSession[]): TemplateResult {
   const tile = contextTileTpl(c, 60);
   return html`<header class="project-hero">
@@ -299,7 +318,7 @@ function heroTpl(c: CoreContext, title: string, sessions: CoreSession[]): Templa
     <div class="project-hero-text">
       ${heroName(c, title)}
       <p class="project-hero-meta">${heroMeta(c, sessions)}</p>
-      ${heroLive(sessions)}
+      ${heroLive(sessions)} ${heroCharter(c.scopeId)}
     </div>
   </header>`;
 }
@@ -395,8 +414,9 @@ function cronRow(c: CronView, manageable: boolean): TemplateResult {
     Clock,
     () => openItem("crons", openCronById, c.id),
     c.title ?? actionSnippet(c.message ?? c.action ?? ""),
-    html`${state}<span>${describeSchedule(c.schedule)}</span
-      ><span class="list-row-date" ${tip(cronRunSummaryTitle(c))}>${cronRunSummary(c)}</span>`,
+    html`${state}<span class="list-row-date" ${tip(cronRunSummaryTitle(c))}
+        >${describeSchedule(c.schedule)} · ${cronRunSummary(c)}</span
+      >`,
     manageable && !c.archived
       ? html`${rowAction(c.enabled ? "Pause" : "Resume", c.enabled ? Pause : Play, busy, () =>
           manageCron(c.id, c.enabled ? "disable" : "enable"),
@@ -413,8 +433,9 @@ function webhookRow(w: WebhookView): TemplateResult {
     Webhook,
     () => openItem("webhooks", openWebhookById, w.id),
     w.title ?? actionSnippet(w.action),
-    html`${w.enabled ? nothing : html`<span class="badge">paused</span>`}<span>${w.verification.scheme}</span
-      ><span class="list-row-date">${lastRun}</span>`,
+    html`${w.enabled ? nothing : html`<span class="badge">paused</span>`}<span class="list-row-date"
+        >${w.verification.scheme} · ${lastRun}</span
+      >`,
   );
 }
 
@@ -434,9 +455,9 @@ function appRow(d: ScopeApp): TemplateResult {
     Rocket,
     () => openItem("apps", openAppById, d.id),
     d.name,
-    html`${d.status === "running" ? nothing : html`<span class="badge">${d.status}</span>`}<span
-        >${d.permission === "write" ? "can manage" : "can view"}</span
-      ><span class="list-row-date">v${d.currentVersion}</span>`,
+    html`${d.status === "running" ? nothing : html`<span class="badge">${d.status}</span>`}<span class="list-row-date"
+        >${d.permission === "write" ? "can manage" : "can view"} · v${d.currentVersion}</span
+      >`,
   );
 }
 
@@ -515,6 +536,14 @@ function shelfTpl(c: CoreContext, sessions: CoreSession[]): TemplateResult {
         : nothing
     }
     ${sessions.length ? shelfSection({ key: "chats", label: "Chats", rows: sessions.map(chatRow) }) : nothing}
+    ${
+      loaded && !sessions.length && !empty
+        ? html`<section class="list-group project-shelf" aria-label="Chats">
+            <div class="project-shelf-head"><h2>Chats</h2></div>
+            <div class="project-shelf-none">No chats here yet. Start one above.</div>
+          </section>`
+        : nothing
+    }
     ${contextsState.resourcesNotice ? html`<div class="status">${contextsState.resourcesNotice}</div>` : nothing}
     ${!loaded && contextsState.resourcesLoading ? html`<div class="project-shelf-loading">Looking around the room…</div>` : nothing}
     ${sections.map(shelfSection)}

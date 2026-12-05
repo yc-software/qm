@@ -73,6 +73,7 @@ export const contextsState = {
 
 let contextsFetchSeq = 0;
 let paneHost: HTMLElement | null = null;
+let morphPending = false;
 
 async function fetchContexts(): Promise<CoreContext[]> {
   const fetchSeq = ++contextsFetchSeq;
@@ -237,7 +238,7 @@ export function isProjectOwner(context: CoreContext): boolean {
 }
 
 export function drawContexts(): void {
-  if (appState.currentView !== "contexts" || !appState.mainEl) return;
+  if (morphPending || appState.currentView !== "contexts" || !appState.mainEl) return;
   if (!paneHost || paneHost.parentElement !== appState.mainEl) {
     paneHost = document.createElement("div");
     paneHost.className = "pane contexts-pane";
@@ -250,13 +251,21 @@ export function drawContexts(): void {
 }
 
 function morph(update: () => void): void {
-  if (!document.startViewTransition || window.matchMedia("(prefers-reduced-motion: reduce)").matches) update();
-  else document.startViewTransition(update);
+  if (!document.startViewTransition || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return update();
+  morphPending = true;
+  const root = document.documentElement;
+  root.classList.add("project-morph");
+  const transition = document.startViewTransition(() => {
+    morphPending = false;
+    update();
+  });
+  void transition.finished.finally(() => root.classList.remove("project-morph"));
 }
 
-export function selectContext(scopeId: string | null): void {
+export function selectContext(scopeId: string | null, animate = true): void {
   const from = contextsState.selected;
-  if (scopeId && !from) {
+  const showing = Boolean(paneHost?.isConnected);
+  if (scopeId && !from && showing) {
     setIndexMorph(scopeId);
     drawContexts();
   } else if (from) setIndexMorph(from);
@@ -268,18 +277,21 @@ export function selectContext(scopeId: string | null): void {
   resetContextModel();
   resetChannelHeader();
   syncUrlFromState();
-  morph(() => {
+  const show = (): void => {
     drawContexts();
     if (paneHost) paneHost.scrollTop = 0;
-  });
+  };
+  if (animate && showing) morph(show);
+  else show();
   if (!scopeId) return;
   void loadScopeSessions(scopeId).then(drawContexts).catch(swallowAs("web-ui: load context chats", undefined));
   loadRoom(scopeId);
 }
 
 export function openProjectDetail(scopeId: string): void {
+  const entering = appState.currentView !== "contexts";
   switchView("contexts");
-  selectContext(scopeId);
+  selectContext(scopeId, !entering);
 }
 
 export async function reloadScopeResources(): Promise<void> {

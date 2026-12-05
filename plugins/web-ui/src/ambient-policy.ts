@@ -38,6 +38,10 @@ const ambientPolicyState = {
 let loadSeq = 0;
 let redraw: () => void = () => {};
 
+export function standingOrders(scopeId: string): string {
+  return ambientPolicyState.scope === scopeId && !ambientPolicyState.loading ? ambientPolicyState.orders.trim() : "";
+}
+
 export function resetAmbientPolicy(): void {
   loadSeq += 1;
   ambientPolicyState.scope = null;
