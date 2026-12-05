@@ -205,12 +205,13 @@ async function resolveDirectory(ctx: ApiCtx): Promise<void> {
   return sendJson(res, 200, { matches });
 }
 
-const SUGGESTED_PEOPLE = 8;
-
 async function suggestedPeople(ctx: ApiCtx): Promise<void> {
   const viewer = personalCapability(ctx)?.actorId;
   if (!viewer) return sendJson(ctx.res, 400, { error: "bad_request", message: "a person is required" });
-  const people = await ctx.app.suggestedPeople(viewer, SUGGESTED_PEOPLE);
+  const limit = Number(ctx.url.searchParams.get("limit"));
+  if (!Number.isSafeInteger(limit) || limit < 1)
+    return sendJson(ctx.res, 400, { error: "bad_request", message: "limit must be a positive integer" });
+  const people = await ctx.app.suggestedPeople(viewer, limit);
   return sendJson(ctx.res, 200, {
     matches: people.map((member) => ({ ...member, scopeId: personalScope(member.principalId) })),
   });

@@ -96,6 +96,7 @@
   --mention: oklch(0.8 0.07 250);
   --mention-bg: color-mix(in srgb, oklch(0.8 0.07 250) 16%, transparent);
   --mention-bg-hover: color-mix(in srgb, oklch(0.8 0.07 250) 28%, transparent);
+  --mention-active: #1d6fb8;
   --ultrafast-accent: #ceadff;
   --markdown-link: #4c8edb;
   --cta: oklch(0.42 0.085 250);
@@ -1707,53 +1708,11 @@ a.chat-row-open {
   height: 30px;
   font-size: var(--font-14);
 }
-.members-suggest {
-  position: absolute;
-  z-index: 3;
+.slash-popover.members-suggest {
   top: calc(100% + 4px);
-  left: 0;
-  right: 0;
-  padding: 4px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--background);
-  box-shadow: var(--chat-surface-shadow);
-}
-.members-option {
+  bottom: auto;
   width: 100%;
-  min-height: 38px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 6px 10px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--foreground);
-  font: inherit;
-  font-size: var(--font-14);
-  text-align: left;
-  cursor: pointer;
-}
-.members-option > .inbox-avatar {
-  width: 26px;
-  height: 26px;
-  flex: 0 0 26px;
-  border-radius: 7px;
-  font-size: 11px;
-}
-.members-option .completion-label {
-  font-weight: 700;
-}
-.members-option .chat-search-kbd {
-  flex: 0 0 auto;
-  margin-left: auto;
-  font-family: inherit;
-}
-.members-suggest-empty {
-  padding: 10px;
-  color: var(--muted-foreground);
-  font-size: var(--font-13);
+  box-sizing: border-box;
 }
 .members-add-foot {
   display: flex;
@@ -4628,19 +4587,17 @@ qm-draft .draft-card-body {
 .completion-end .chat-search-kbd {
   font-family: inherit;
 }
-.mention-completion .slash-option:hover:not(.active),
-.members-option:hover:not(.active) {
+.mention-completion .slash-option:hover:not(.active) {
   background: transparent;
 }
-.mention-completion .slash-option.active,
-.members-option.active {
+.mention-completion .slash-option.active {
   background: var(--mention-active);
   color: #fff;
 }
-:is(.mention-completion .slash-option, .members-option).active :is(.completion-detail, .completion-end) {
+.mention-completion .slash-option.active :is(.completion-detail, .completion-end) {
   color: rgb(255 255 255 / 0.8);
 }
-:is(.mention-completion .slash-option, .members-option).active .chat-search-kbd {
+.mention-completion .slash-option.active .chat-search-kbd {
   border-color: rgb(255 255 255 / 0.35);
   background: rgb(255 255 255 / 0.15);
   color: #fff;
@@ -10609,12 +10566,12 @@ h3.ambient-field-label {
   height: 48px;
   flex: 0 0 48px;
   border-radius: 8px;
-  font-size: 16px;
+  font-size: var(--font-16);
 }
 .mention-card-head strong {
   min-width: 0;
   overflow: hidden;
-  font-size: 20px;
+  font-size: var(--font-20);
   font-weight: 800;
   text-overflow: ellipsis;
   white-space: nowrap;

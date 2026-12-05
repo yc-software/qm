@@ -40,17 +40,34 @@ export function toSlackWire(text: string, wires: Map<string, string>): string {
 }
 
 export function mentionWire(principalId: string, label: string): string {
-  return `<@${principalId}|${label.replace(/[<>|\n]/g, "")}>`;
+  return `<@${principalId}|${[...label].filter((char) => !"<>|\n".includes(char)).join("")}>`;
 }
 
-const WIRE_MENTION = /<@([^<>|\s]+)(?:\|([^<>\n]*))?>/g;
+export function wireMentions(text: string): Array<{ at: number; end: number; principalId: string; label: string }> {
+  const found: Array<{ at: number; end: number; principalId: string; label: string }> = [];
+  for (let at = text.indexOf("<@"); at >= 0; at = text.indexOf("<@", at + 1)) {
+    const close = text.indexOf(">", at);
+    if (close < 0) break;
+    const inner = text.slice(at + 2, close);
+    const bar = inner.indexOf("|");
+    const principalId = bar < 0 ? inner : inner.slice(0, bar);
+    const label = bar < 0 ? "" : inner.slice(bar + 1).trim();
+    if (!principalId || [...inner].some((char) => char === "<" || char === "\n") || principalId.includes(" ")) continue;
+    found.push({ at, end: close + 1, principalId, label });
+    at = close;
+  }
+  return found;
+}
 
 export function plainMentions(
   text: string,
   name: (principalId: string, label: string) => string = (principalId, label) => label || principalId.split("@")[0]!,
 ): string {
-  return text.replace(
-    WIRE_MENTION,
-    (_, principalId: string, label?: string) => `@${name(principalId, label?.trim() ?? "")}`,
-  );
+  let out = "";
+  let from = 0;
+  for (const { at, end, principalId, label } of wireMentions(text)) {
+    out += `${text.slice(from, at)}@${name(principalId, label)}`;
+    from = end;
+  }
+  return out + text.slice(from);
 }

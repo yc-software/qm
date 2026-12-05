@@ -30,6 +30,39 @@ export function peopleResults(
   </div>`;
 }
 
+export function optionRowTpl(row: {
+  id: string;
+  active: boolean;
+  lead: unknown;
+  label: string;
+  detail?: string;
+  end?: unknown;
+  hover: () => void;
+  pick: () => void;
+}): TemplateResult {
+  return html`<button
+    type="button"
+    role="option"
+    tabindex="-1"
+    id=${row.id}
+    class="slash-option ${row.active ? "active" : ""}"
+    aria-selected=${row.active}
+    @mousedown=${(event: MouseEvent) => event.preventDefault()}
+    @mousemove=${row.hover}
+    @click=${row.pick}
+  >
+    <span class="slash-icon">${row.lead}</span>
+    <span class="completion-names"
+      ><span class="completion-label" dir="auto">${row.label}</span>${
+        row.detail ? html`<span class="completion-detail" dir="auto">${row.detail}</span>` : nothing
+      }</span
+    >
+    ${row.end === undefined ? nothing : html`<span class="completion-end">${row.end}</span>`}
+  </button>`;
+}
+
+export const enterKeyTpl = html`<kbd class="chat-search-kbd" aria-hidden="true">Enter</kbd>`;
+
 export function memberRowTpl(row: {
   principalId: string;
   displayName: string;
@@ -65,8 +98,13 @@ export async function searchInternalPeople(query: string): Promise<DirectoryMatc
   return (response.matches ?? []).filter((match) => match.type === "internal");
 }
 
-export async function suggestedPeople(): Promise<DirectoryMatch[]> {
-  return (await api<{ matches?: DirectoryMatch[] }>("/api/directory/suggested")).matches ?? [];
+export const LISTED_PEOPLE = 8;
+
+export async function suggestedPeople(skipped: number): Promise<DirectoryMatch[]> {
+  return (
+    (await api<{ matches?: DirectoryMatch[] }>(`/api/directory/suggested?limit=${LISTED_PEOPLE + skipped}`)).matches ??
+    []
+  );
 }
 
 export interface PeopleSearch {

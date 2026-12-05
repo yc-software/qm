@@ -121,7 +121,7 @@ export function createMentionAdds(chat: () => MentionChat, refocus: () => void):
     };
     for (const member of here.members) offer(member);
     try {
-      likely ??= suggestedPeople();
+      likely ??= suggestedPeople(here.members.length);
       const [suggested, found] = await Promise.all([likely, q ? searchInternalPeople(q) : []]);
       if (asked !== chat().threadRef) return [];
       for (const person of [...suggested, ...found]) offer(person);

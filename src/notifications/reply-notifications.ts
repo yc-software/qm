@@ -1,6 +1,7 @@
 import { MAX_NOTIFY_PAYLOAD_BYTES } from "../persistence/postgres-notify-bus.ts";
 import type { SessionStateBus, SessionStateEvent } from "../runs/session-state-bus.ts";
-import { plainMentions, type SessionStore } from "../sessions/session-store.ts";
+import { plainMentions } from "../sessions/mention-text.ts";
+import type { SessionStore } from "../sessions/session-store.ts";
 import type { FeatureFlagStore } from "../feature-flags.ts";
 import { scopeId } from "../types.ts";
 import { reportFailure } from "../util/errors.ts";

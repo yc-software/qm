@@ -285,7 +285,7 @@ export function createSessionParticipants(
 
     participantsOfMany,
 
-    async companionsOf(principalId, now): Promise<string[]> {
+    async companionsOf(principalId, now, limit): Promise<string[]> {
       const rows = await q(
         `SELECT o.principal_id
            FROM participants p
@@ -293,8 +293,9 @@ export function createSessionParticipants(
            JOIN participants o ON o.session_id = p.session_id AND NOT ${samePerson("o.principal_id", "$1")}
           WHERE ${samePerson("p.principal_id", "$1")}
           GROUP BY o.principal_id
-          ORDER BY SUM(power(0.5::float8, ($2::float8 - ${USER_ACTIVITY}) / $3::float8)) DESC, o.principal_id`,
-        [rosterIds(principalId), now, COMPANION_HALF_LIFE_MS],
+          ORDER BY SUM(power(0.5::float8, ($2::float8 - ${USER_ACTIVITY}) / $3::float8)) DESC, o.principal_id
+          LIMIT $4`,
+        [rosterIds(principalId), now, COMPANION_HALF_LIFE_MS, limit],
       );
       return rows.map((r) => r.principal_id as string);
     },

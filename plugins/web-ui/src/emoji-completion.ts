@@ -1,7 +1,9 @@
 import { html, nothing, render } from "lit";
 import { AsyncDirective } from "lit/async-directive.js";
 import { directive, type ElementPart } from "lit/directive.js";
-import { mentions as findMentions, mentionToken } from "./mention-wire";
+import { MentionHighlight } from "./mention-highlight";
+import { enterKeyTpl, LISTED_PEOPLE, optionRowTpl } from "./people-results";
+import { mentionToken } from "./mention-wire";
 import { emojiMatches, rowForName, type EmojiRow } from "./emoji-picker";
 
 export interface MentionRow {
@@ -40,11 +42,9 @@ class EmojiCompletion extends AsyncDirective {
   private active = 0;
   private browsed = false;
   private id = `emoji-${crypto.randomUUID()}`;
-  private picked = new Map<string, { key: string; status: string }>();
   private rowsFor: string | null = null;
   private acceptWhenReady = false;
-  private layer: HTMLDivElement | null = null;
-  private resized: ResizeObserver | null = null;
+  private highlight!: MentionHighlight;
 
   render(_value: string, _mentions?: MentionSource) {
     return nothing;
@@ -54,10 +54,11 @@ class EmojiCompletion extends AsyncDirective {
     this.mentions = mentions;
     if (!this.input) {
       this.input = part.element as HTMLTextAreaElement;
+      this.highlight = new MentionHighlight(this.input);
       this.listen();
     }
     if (this.token && value !== this.input.value) this.close();
-    queueMicrotask(this.paint);
+    queueMicrotask(this.highlight.paint);
     return nothing;
   }
 
@@ -66,84 +67,8 @@ class EmojiCompletion extends AsyncDirective {
     this.input.addEventListener("keydown", this.onKeydown, true);
     this.input.addEventListener("click", this.close);
     this.input.addEventListener("blur", this.close);
-    this.input.addEventListener("scroll", this.scrolled);
-    if (typeof ResizeObserver !== "undefined") {
-      this.resized ??= new ResizeObserver(() => this.paint());
-      this.resized.observe(this.input);
-    }
+    this.highlight.connect();
   }
-
-  private paint = () => {
-    if (!this.input?.isConnected) return;
-    const text = this.input.value;
-    const found = this.picked.size ? findMentions(text, this.picked.keys()) : [];
-    if (!found.length) {
-      this.input.classList.remove("mentioning");
-      if (this.layer) this.layer.hidden = true;
-      return;
-    }
-    if (!this.layer) {
-      this.layer = document.createElement("div");
-      this.layer.className = "composer-mention-layer";
-      this.layer.setAttribute("aria-hidden", "true");
-    }
-    if (this.layer.previousElementSibling !== this.input) this.input.insertAdjacentElement("afterend", this.layer);
-    const style = getComputedStyle(this.input);
-    const layer = this.layer.style;
-    for (const name of [
-      "font-family",
-      "font-size",
-      "font-weight",
-      "font-style",
-      "font-stretch",
-      "line-height",
-      "letter-spacing",
-      "word-spacing",
-      "text-transform",
-      "text-indent",
-      "tab-size",
-      "direction",
-      "text-align",
-      "padding-top",
-      "padding-bottom",
-      "padding-left",
-      "border-top-width",
-      "border-bottom-width",
-      "border-left-width",
-      "border-right-width",
-    ])
-      layer.setProperty(name, style.getPropertyValue(name));
-    const sides = parseFloat(style.borderLeftWidth) + parseFloat(style.borderRightWidth);
-    const scrollbar = this.input.offsetWidth - this.input.clientWidth - sides;
-    layer.paddingRight = `${parseFloat(style.paddingRight) + scrollbar}px`;
-    layer.top = `${this.input.offsetTop}px`;
-    layer.left = `${this.input.offsetLeft}px`;
-    layer.width = `${this.input.offsetWidth}px`;
-    layer.height = `${this.input.offsetHeight}px`;
-    let from = 0;
-    const parts: unknown[] = [];
-    for (const { at, label } of found) {
-      parts.push(
-        text.slice(from, at),
-        html`<span
-          class="composer-mention"
-          data-id=${this.picked.get(label)!.key}
-          data-status=${this.picked.get(label)!.status}
-          >@${label}</span
-        >`,
-      );
-      from = at + 1 + label.length;
-    }
-    parts.push(`${text.slice(from)}\u200b`);
-    render(html`${parts}`, this.layer);
-    this.layer.hidden = false;
-    this.layer.scrollTop = this.input.scrollTop;
-    this.input.classList.add("mentioning");
-  };
-
-  private scrolled = () => {
-    if (this.layer) this.layer.scrollTop = this.input.scrollTop;
-  };
 
   private closePopup() {
     if (!this.popup) return;
@@ -164,8 +89,8 @@ class EmojiCompletion extends AsyncDirective {
   };
 
   private onInput = (event: Event) => {
-    this.paint();
-    globalThis.requestAnimationFrame?.(this.paint);
+    this.highlight.paint();
+    globalThis.requestAnimationFrame?.(this.highlight.paint);
     const typing = !(event as InputEvent).isComposing && this.input.selectionStart === this.input.selectionEnd;
     const mention = typing && this.mentions && mentionToken(this.input.value, this.input.selectionStart);
     if (mention && (!this.popup || this.token?.mention)) return void this.lookup({ ...mention, mention: true });
@@ -196,7 +121,7 @@ class EmojiCompletion extends AsyncDirective {
     this.token = token;
     const rows = await this.mentions!(token.query);
     if (this.token !== token || !this.current()) return;
-    this.matches = rows.slice(0, 8).map((row) => ({ ...row, insert: `@${row.label} ` }));
+    this.matches = rows.slice(0, LISTED_PEOPLE).map((row) => ({ ...row, insert: `@${row.label} ` }));
     this.rowsFor = token.query;
     this.active = 0;
     this.browsed = true;
@@ -209,8 +134,7 @@ class EmojiCompletion extends AsyncDirective {
   private insert(row: Row) {
     if (!this.current()) return;
     const token = this.token!;
-    if (token.mention && row.key)
-      this.picked.set(row.label, { key: row.key, status: row.status ? "Not in this chat" : "In this chat" });
+    if (token.mention && row.key) this.highlight.pick(row.label, row.key, !row.status);
     this.close();
     this.input.setSelectionRange(token.start, token.end);
     if (this.input.ownerDocument.execCommand?.("insertText", false, row.insert)) return;
@@ -248,38 +172,22 @@ class EmojiCompletion extends AsyncDirective {
     }
     this.input.setAttribute("aria-activedescendant", `${this.id}-${this.active}`);
     render(
-      html`${this.matches.map(
-        (row, index) =>
-          html`<button
-            type="button"
-            role="option"
-            tabindex="-1"
-            id=${`${this.id}-${index}`}
-            class="slash-option ${index === this.active ? "active" : ""}"
-            aria-selected=${index === this.active}
-            @mousedown=${(event: MouseEvent) => event.preventDefault()}
-            @mousemove=${() => {
-              if (this.active === index) return;
-              this.active = index;
-              this.browsed = true;
-              this.draw();
-            }}
-            @click=${() => this.insert(row)}
-          >
-            <span class="slash-icon">${row.lead}</span>
-            <span class="completion-names"
-              ><span class="completion-label" dir="auto">${row.label}</span>${
-                row.detail ? html`<span class="completion-detail" dir="auto">${row.detail}</span>` : nothing
-              }</span
-            >
-            ${
-              this.token?.mention
-                ? html`<span class="completion-end"
-                    >${index === this.active ? html`<kbd class="chat-search-kbd" aria-hidden="true">Enter</kbd>` : row.status}</span
-                  >`
-                : nothing
-            }
-          </button>`,
+      html`${this.matches.map((row, index) =>
+        optionRowTpl({
+          id: `${this.id}-${index}`,
+          active: index === this.active,
+          lead: row.lead,
+          label: row.label,
+          ...(row.detail ? { detail: row.detail } : {}),
+          ...(this.token?.mention ? { end: index === this.active ? enterKeyTpl : row.status } : {}),
+          hover: () => {
+            if (this.active === index) return;
+            this.active = index;
+            this.browsed = true;
+            this.draw();
+          },
+          pick: () => this.insert(row),
+        }),
       )}`,
       this.popup,
     );
@@ -319,10 +227,7 @@ class EmojiCompletion extends AsyncDirective {
     this.input.removeEventListener("keydown", this.onKeydown, true);
     this.input.removeEventListener("click", this.close);
     this.input.removeEventListener("blur", this.close);
-    this.input.removeEventListener("scroll", this.scrolled);
-    this.resized?.disconnect();
-    this.layer?.remove();
-    this.input.classList.remove("mentioning");
+    this.highlight.disconnect();
   }
 
   protected override reconnected() {

@@ -5,6 +5,7 @@ import type { ScopeId, Session, SessionType, SpawnMeta } from "../types.ts";
 import type { GoalRecord } from "../agent/goal.ts";
 import type { Meeting, NewMeeting } from "./session-meetings.ts";
 import { isUserItem, ROOM_SOURCES_FIELD, type Item, type NewItem } from "./items.ts";
+import { plainMentions } from "./mention-text.ts";
 
 export const LLM_CAPTURE_RETENTION_MS = 30 * 24 * 60 * 60_000;
 export const EPHEMERAL_SESSION_TTL_MS = 24 * 60 * 60_000;
@@ -259,10 +260,6 @@ export interface SessionSummary {
   createdAt: number;
   firstMessage: string;
   lastMessage: string;
-}
-
-export function plainMentions(text: string): string {
-  return text.replace(/<@[^<>|\s]+\|([^<>\n]+)>/g, "@$1");
 }
 
 export function userMessagePreview(text: string, maxLen = 160): string {
@@ -570,7 +567,7 @@ export interface SessionStore {
   participantsOf(sessionId: string): Promise<string[]>;
   participantsOfMany(sessionIds: readonly string[]): Promise<Map<string, string[]>>;
 
-  companionsOf(principalId: string, now: number): Promise<string[]>;
+  companionsOf(principalId: string, now: number, limit: number): Promise<string[]>;
 
   shareChat(tenant: Tenant, sessionIds: readonly string[], memberIds: readonly string[]): Promise<void>;
 

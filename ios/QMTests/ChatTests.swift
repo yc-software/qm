@@ -148,8 +148,8 @@ final class ChatTests: XCTestCase {
       SlackText.plain("<@U1|ada> see <https://docs.example/plan|the plan> &lt;3 <not a token"),
       "@ada see the plan <3 <not a token")
     XCTAssertEqual(
-      SlackText.mentionLinks("hi <@carol@example.com|Carol [CD]> and <@U1> `x`"),
-      #"hi [@Carol \[CD\]](qm-mention:carol%40example%2Ecom) and <@U1> `x`"#)
+      SlackText.mentionLinks("hi <@carol@example.com|Carol [CD]> and <@U1> `x` <@ x>"),
+      #"hi [@Carol \[CD\]](qm-mention:carol%40example%2Ecom) and [@U1](qm-mention:U1) `x` <@ x>"#)
     XCTAssertEqual(
       SlackText.markdown("&gt; *Our plan:* ship it, 2*3*4 and `*code*` stay\n# _it_ ~st~ a_b_c"),
       "> **Our plan:** ship it, 2\\*3\\*4 and `*code*` stay\n\\# _it_ ~~st~~ a\\_b\\_c")

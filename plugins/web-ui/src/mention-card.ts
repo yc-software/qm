@@ -101,7 +101,7 @@ function show(person: MentionPerson, shown: Element): void {
   card ??= document.body.appendChild(document.createElement("div"));
   card.className = "mention-card";
   card.setAttribute("role", "tooltip");
-  const status = mention.getAttribute("data-status") ?? (mention.closest(".user-bubble") ? "In this chat" : "");
+  const inChat = mention.getAttribute("data-in-chat") ?? (mention.closest(".user-bubble") ? "true" : null);
   const handle = person.principalId.includes("@") ? person.principalId.split("@")[0] : "";
   render(
     html`<div class="mention-card-head">
@@ -110,11 +110,11 @@ function show(person: MentionPerson, shown: Element): void {
       </div>
       ${handle ? html`<div class="mention-card-handle">${handle}</div>` : nothing}
       ${
-        status
-          ? html`<div class="mention-card-line">
-              ${icon(status === "In this chat" ? Users : UserPlus, 16)}${status}
+        inChat === null
+          ? nothing
+          : html`<div class="mention-card-line">
+              ${inChat === "true" ? html`${icon(Users, 16)}In this chat` : html`${icon(UserPlus, 16)}Not in this chat`}
             </div>`
-          : nothing
       }`,
     card,
   );

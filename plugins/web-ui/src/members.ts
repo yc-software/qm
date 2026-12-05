@@ -11,7 +11,9 @@ import { groupAvatarStackTpl } from "./group-avatars";
 import { rememberMentionPeople } from "./mention-card";
 import { startPrivateChat } from "./new-chat";
 import {
+  enterKeyTpl,
   memberRowTpl,
+  optionRowTpl,
   peopleSearch,
   searchInternalPeople,
   suggestedPeople,
@@ -239,7 +241,7 @@ function openMembersDialog(scopeId: string | null, chat: Chat): void {
     active = 0;
     suggested ??= [];
     if (!suggested.length)
-      void suggestedPeople()
+      void suggestedPeople(chatRoom(scopeId, chat.sessionId)?.members.length ?? 0)
         .then((found) => {
           suggested = found;
           draw();
@@ -250,7 +252,7 @@ function openMembersDialog(scopeId: string | null, chat: Chat): void {
   const candidates = (room: ChatRoom): DirectoryMatch[] => {
     const present = new Set([...room.members, ...picked].map((m) => m.principalId));
     const pool = query.trim() ? people.matches : (suggested ?? []);
-    return pool.filter((m) => m.principalId !== me && !present.has(m.principalId)).slice(0, 6);
+    return pool.filter((m) => m.principalId !== me && !present.has(m.principalId));
   };
   const pick = (person: DirectoryMatch) => {
     picked = [...picked, person];
@@ -309,37 +311,30 @@ function openMembersDialog(scopeId: string | null, chat: Chat): void {
     const empty = query.trim() && people.searched && !people.searching && !options.length;
     if (!options.length && !empty) return nothing;
     if (active >= options.length) active = 0;
-    return html`<div class="members-suggest" id=${listId} role="listbox" aria-label="People">
+    return html`<div
+      class="slash-popover mention-completion members-suggest"
+      id=${listId}
+      role="listbox"
+      aria-label="People"
+    >
       ${
         empty
-          ? html`<div class="members-suggest-empty">No one else matches “${query.trim()}”.</div>`
-          : options.map(
-              (person, index) =>
-                html`<button
-                  type="button"
-                  role="option"
-                  tabindex="-1"
-                  id=${`${listId}-${index}`}
-                  class="members-option ${index === active ? "active" : ""}"
-                  aria-selected=${index === active}
-                  @mousedown=${(event: MouseEvent) => event.preventDefault()}
-                  @mousemove=${() => {
-                    if (active === index) return;
-                    active = index;
-                    draw();
-                  }}
-                  @click=${() => pick(person)}
-                >
-                  ${avatarTpl({ key: person.principalId, name: person.displayName, avatarUrl: person.avatarUrl })}
-                  <span class="completion-names"
-                    ><span class="completion-label" dir="auto">${person.displayName}</span>${
-                      person.principalId.includes("@")
-                        ? html`<span class="completion-detail">${person.principalId.split("@")[0]}</span>`
-                        : nothing
-                    }</span
-                  >
-                  ${index === active ? html`<kbd class="chat-search-kbd" aria-hidden="true">Enter</kbd>` : nothing}
-                </button>`,
+          ? html`<div class="slash-empty">No one else matches “${query.trim()}”.</div>`
+          : options.map((person, index) =>
+              optionRowTpl({
+                id: `${listId}-${index}`,
+                active: index === active,
+                lead: avatarTpl({ key: person.principalId, name: person.displayName, avatarUrl: person.avatarUrl }),
+                label: person.displayName,
+                ...(person.principalId.includes("@") ? { detail: person.principalId.split("@")[0]! } : {}),
+                end: index === active ? enterKeyTpl : nothing,
+                hover: () => {
+                  if (active === index) return;
+                  active = index;
+                  draw();
+                },
+                pick: () => pick(person),
+              }),
             )
       }
     </div>`;
