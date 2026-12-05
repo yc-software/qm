@@ -1096,11 +1096,7 @@ export function createSessionMethods(
           if (changed && droppedChannel) {
             const manualKeys = h.manualMemberKeys(project);
             const removed = (previous?.channelMemberIds ?? []).filter((m) => !manualKeys.has(personKey(m)));
-            const at = Date.now();
-            const scopeLabel = projectScopeId(project.id);
-            for (const m of removed)
-              h.recordAudit({ at, principalId, action: "project.member.remove", resource: m, scopeLabel });
-            await reconcileProjectMembers(project, { removed });
+            await reconcileProjectMembers(project, { removed }, principalId);
           }
         },
       );

@@ -1,4 +1,4 @@
-import { recordAuditInBinding, type AuditEvent } from "../audit/audit-log.ts";
+import { recordAuditInBinding, recordAuditManyInBinding, type AuditEvent } from "../audit/audit-log.ts";
 import { recordErrorInBinding, type ErrorEvent } from "../admin/error-log.ts";
 import { type Tenant, ambientTenant } from "../tenants/context.ts";
 import { executesOnApprove, visibleCall } from "../core/orchestrator/approvals.ts";
@@ -1132,13 +1132,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
         const prevKeys = new Set(prev.map(personKey));
         const added = derived.filter((m) => !prevKeys.has(personKey(m)) && !manualKeys.has(personKey(m)));
         const removed = prev.filter((m) => !nextKeys.has(personKey(m)) && !manualKeys.has(personKey(m)));
-        const at = Date.now();
-        const scopeLabel = projectScopeId(p.id);
-        for (const m of added)
-          recordAudit({ at, principalId: actorId, action: "project.member.add", resource: m, scopeLabel });
-        for (const m of removed)
-          recordAudit({ at, principalId: actorId, action: "project.member.remove", resource: m, scopeLabel });
-        await reconcileProjectMembers(p, { added, removed });
+        await reconcileProjectMembers(p, { added, removed }, actorId);
       },
       link.channelId,
     );
@@ -1157,11 +1151,32 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   async function reconcileProjectMembers(
     project: Project,
     changes: { added?: readonly string[]; removed?: readonly string[] },
+    auditActorId?: string,
   ): Promise<void> {
     const added = changes.added ?? [];
     const removed = changes.removed ?? [];
     if (!added.length && !removed.length) return;
-    const sessionIds = (await deps.sessions.listByScope(projectScopeId(project.id))).map((session) => session.id);
+    const scopeLabel = projectScopeId(project.id);
+    if (auditActorId) {
+      const at = Date.now();
+      recordAuditManyInBinding(deps.auditLog, [
+        ...added.map((resource) => ({
+          at,
+          principalId: auditActorId,
+          action: "project.member.add",
+          resource,
+          scopeLabel,
+        })),
+        ...removed.map((resource) => ({
+          at,
+          principalId: auditActorId,
+          action: "project.member.remove",
+          resource,
+          scopeLabel,
+        })),
+      ]);
+    }
+    const sessionIds = (await deps.sessions.listByScope(scopeLabel)).map((session) => session.id);
     if (!sessionIds.length) return;
     if (added.length) await deps.sessions.addParticipants(sessionIds, added);
     if (removed.length) await deps.sessions.removeParticipants(sessionIds, removed);

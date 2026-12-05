@@ -796,6 +796,10 @@ test("native session tools enforce live room audience, person-key matching, meta
     ["C-PROJ"],
   );
   assert.equal((await built.app.setProjectSlackChannel(proj.id, "U1", "C-PROJ")).status, "ok");
+  const verBeforeAlias = (await built.projects.get(proj.id))!.updatedAt;
+  assert.equal((await built.projects.members(projectGroupRef(proj.id)))!.length, 3);
+  await built.projects.syncChannelMembers(proj.id, ["alice@example.com", "U3"], "proj");
+  assert.equal((await built.projects.get(proj.id))!.updatedAt, verBeforeAlias);
   assert.equal((await projSyscalls.read({ target: projPeerId, peer: true })).ok, false);
   assert.equal((await built.app.setProjectSlackChannel(proj.id, "U1", null)).status, "ok");
   assert.ok(await built.sessions.getForParticipant(projPeerId, "alice@example.com"));
