@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { stripMentionIds } from "../src/slack/mrkdwn.ts";
 import {
   buildContextWindow,
   recentWindow,
@@ -232,12 +233,17 @@ test("mergeConsecutiveTurns leaves a strictly-alternating sequence untouched", (
   assert.deepEqual(merged, turns);
 });
 
-test("resolveMentions rewrites <@U…> to @Name from the map; unknown ids stay raw", () => {
+test("resolveMentions rewrites <@U…> to @Name, with optional (<@U…>) ids; unknown ids stay raw", () => {
   const names = new Map([
     ["U1", "Alice"],
     ["U2", "Bob"],
   ]);
   assert.equal(resolveMentions("hey <@U1> and <@U2|bob>", names), "hey @Alice and @Bob");
+  assert.equal(
+    resolveMentions("hey <@U1> and <@U2|bob>", names, { includeIds: true, omitId: "U2" }),
+    "hey @Alice (<@U1>) and @Bob",
+  );
+  assert.equal(stripMentionIds("hey @Alice (<@U1>) and <@U9> ()"), "hey @Alice and <@U9> ()");
   assert.equal(resolveMentions("ping <@U9>", names), "ping <@U9>");
   assert.equal(resolveMentions("no mentions here", names), "no mentions here");
 });

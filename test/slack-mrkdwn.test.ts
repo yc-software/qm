@@ -8,7 +8,8 @@ import {
   neutralizeMassMentions,
   neutralizeMentions,
   wireMentionKeys,
-  setMentionIndex,
+  setMentionNames,
+  typedMentions,
   inlineCode,
 } from "../src/slack/lib.ts";
 import { resolveMentions } from "../src/slack/mrkdwn.ts";
@@ -168,45 +169,20 @@ test("neutralizeMassMentions only touches the encoded broadcast forms", () => {
   );
 });
 
-test("armUserMentions: plain @name arms to <@id> via toSlackMrkdwn", () => {
-  setMentionIndex(
-    new Map([
-      ["ankit", "U111"],
-      ["alex", "U222"],
-      ["alex morgan", "U222"],
-      ["ren", "U888"],
-      ["renée", "U999"],
-    ]),
-  );
-  try {
-    assert.equal(toSlackMrkdwn("thanks @ankit!"), "thanks <@U111>!");
-    assert.equal(toSlackMrkdwn("@Alex Morgan said so"), "<@U222> said so");
-    assert.equal(toSlackMrkdwn("cc @alex can you look"), "cc <@U222> can you look");
-    assert.equal(toSlackMrkdwn("ping @unknown-person"), "ping @unknown-person");
-    assert.equal(toSlackMrkdwn("email me a@ankit.com"), "email me a@ankit.com");
-    assert.equal(toSlackMrkdwn("`@ankit` and ```\n@ankit\n```"), "`@ankit` and ```\n@ankit\n```");
-    assert.equal(toSlackMrkdwn("already <@U111> encoded"), "already <@U111> encoded");
-    assert.equal(toSlackMrkdwn("see https://medium.com/@ankit/post"), "see <https://medium.com/@ankit/post>");
-    assert.equal(toSlackMrkdwn("install @ankit/shared please"), "install @ankit/shared please");
-    assert.equal(toSlackMrkdwn("[ping @ankit](https://x.com)"), "<https://x.com|ping @ankit>");
-    assert.equal(toSlackMrkdwn("**@ankit** owns it"), "*<@U111>* owns it");
-    assert.equal(toSlackMrkdwn("_@ankit_ too"), "_<@U111>_ too");
-    assert.equal(toSlackMrkdwn("ping @Renée about it"), "ping <@U999> about it");
-    assert.equal(toSlackMrkdwn("hi @Ankit Gupta Sharma Rao"), "hi @Ankit Gupta Sharma Rao");
-    assert.equal(toSlackMrkdwn("hi @Ankit Torres"), "hi @Ankit Torres");
-  } finally {
-    setMentionIndex(new Map());
-  }
-});
-
-test("armUserMentions: reserved broadcast names never arm", () => {
-  setMentionIndex(new Map([["here", "U911"]]));
-  try {
-    assert.equal(toSlackMrkdwn("hey @here look"), "hey @here look");
-    assert.equal(toSlackMrkdwn("<!here> look"), "@​here look");
-  } finally {
-    setMentionIndex(new Map());
-  }
+test("typedMentions finds the typed names of the people given and nothing else", () => {
+  const people = [
+    { name: "eric", id: "U1" },
+    { name: "Chris", id: "U2" },
+    { name: "Chris Hall", id: "U3" },
+  ];
+  const ids = (text: string) => typedMentions(text, people).map((p) => p.id);
+  assert.deepEqual(ids("@eric Agents chose models"), ["U1"]);
+  assert.deepEqual(ids("cc @Eric, and @chris hall."), ["U1", "U3"]);
+  assert.deepEqual(ids("thanks @Chris!"), ["U2"]);
+  assert.deepEqual(ids("<@U1> mailed a@eric.com, see https://x.com/@eric, @erica and @eric.b"), []);
+  assert.deepEqual(ids("`@eric` and ```\n@eric\n``` and @eric/shared\n~~~\n@eric\n~~~"), []);
+  assert.deepEqual(ids("the 5` mark,\r\ncc @eric"), ["U1"]);
+  assert.deepEqual(ids("_@eric_ and @eric’s… not @eric_qa2 or @chris_hall"), ["U1"]);
 });
 
 test("tilde fences are stashed like backtick fences, contents unconverted", () => {
@@ -268,11 +244,11 @@ test("wire mentions can be disarmed wholesale or only for the identities another
 });
 
 test("a label-less wire mention is disarmed to the person's name when the directory knows it", () => {
-  setMentionIndex(new Map([["ada", "U1"]]));
+  setMentionNames(new Map([["U1", "ada"]]));
   try {
     assert.equal(neutralizeMentions("hi <@U1> and <@U2>"), "hi @ada and @U2");
   } finally {
-    setMentionIndex(new Map());
+    setMentionNames(new Map());
   }
 });
 

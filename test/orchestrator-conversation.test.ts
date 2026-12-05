@@ -839,7 +839,7 @@ test("a Slack message records who wrote it and the names it mentions, addressed 
   assert.deepEqual(
     items.slice(0, 2).map((e) => [e.body.display ?? e.text, e.body.speakerId]),
     [
-      ["@agent ask @Starter Name", internalActor.externalId],
+      ["@agent ask @Starter Name (<@U2>)", internalActor.externalId],
       ["it's up", internalActor.externalId],
     ],
   );

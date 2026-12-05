@@ -23,7 +23,7 @@ import { loopbackFetch, startMcpTestServer } from "./support/mcp-test-server.ts"
 import type { ScopeActivity, SessionStore, SpendRow } from "../src/sessions/session-store.ts";
 import { selectableModelCatalog } from "../src/model/model-catalog.ts";
 import { scopeActivity } from "../src/api/routes/admin/scope-activity.ts";
-import { setMentionIndex, toSlackMrkdwn } from "../src/slack/mrkdwn.ts";
+import { neutralizeMentions, setMentionNames } from "../src/slack/mrkdwn.ts";
 import { botIdentityArgs, setDefaultBotIdentity } from "../src/slack/delivery.ts";
 
 function test(name: string, fn: (t: TestContext) => void | Promise<void>): void {
@@ -81,7 +81,7 @@ test("a tenant cache read with no tenant bound throws", () => {
   const slot = perTenant(() => ({}));
   assert.throws(() => slot(), /No tenant is bound/);
   assert.throws(() => setCustomProviders([]), /No tenant is bound/);
-  assert.throws(() => toSlackMrkdwn("hi @alice"), /No tenant is bound/);
+  assert.throws(() => neutralizeMentions("hi <@U1>"), /No tenant is bound/);
 });
 
 test("an emit reaches only listeners registered under the same tenant", () => {
@@ -428,15 +428,15 @@ test("admin scope activity counts are kept per tenant", async () => {
 });
 
 test("Slack mention names stay with their tenant; the env bot identity is process-wide", () => {
-  withTenant(A, () => setMentionIndex(new Map([["alice", "UA"]])));
-  withTenant(B, () => setMentionIndex(new Map([["alice", "UB"]])));
+  withTenant(A, () => setMentionNames(new Map([["U1", "alice"]])));
+  withTenant(B, () => setMentionNames(new Map([["U1", "bob"]])));
   assert.equal(
-    withTenant(A, () => toSlackMrkdwn("hi @alice")),
-    "hi <@UA>",
+    withTenant(A, () => neutralizeMentions("hi <@U1>")),
+    "hi @alice",
   );
   assert.equal(
-    withTenant(B, () => toSlackMrkdwn("hi @alice")),
-    "hi <@UB>",
+    withTenant(B, () => neutralizeMentions("hi <@U1>")),
+    "hi @bob",
   );
   setDefaultBotIdentity({ username: "Bot" });
   assert.deepEqual(botIdentityArgs(undefined, undefined), { username: "Bot" });

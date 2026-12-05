@@ -63,7 +63,7 @@ test("a busy thread resolves every author and mentioned person, not only the fir
   raw.push({ ts: "99.0", user: "UALICE", text: "<@UBOT> summarize" });
   assert.deepEqual(
     (await copiedIn(raw, "10.0", "99.0")).map((item) => [item.text, item.body?.name, item.body?.speakerId]),
-    crowd.map((i) => [`@Mentioned ${i} hello`, `Author ${i}`, `a${i}@example.com`]),
+    crowd.map((i) => [`@Mentioned ${i} (<@UM${i}>) hello`, `Author ${i}`, `a${i}@example.com`]),
   );
 });
 

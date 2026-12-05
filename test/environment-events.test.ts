@@ -31,7 +31,7 @@ test("membership changes are reported once, after the turn that first saw the ro
   const history: Item[] = JSON.parse(JSON.stringify([first]));
   assert.equal(membershipEvent([member("U2"), member("U1")], history, "s", []).text, "");
   const second = entry(2, [member("U1"), member("u3@example.com", "Cy", "U3")], history);
-  assert.equal(second.body.environment, "Joined: Cy (u3@example.com, U3). Left: u2.");
+  assert.equal(second.body.environment, "Joined: Cy (u3@example.com, <@U3>). Left: u2.");
   assert.equal(
     membershipEvent([member("U1"), member("u3@example.com", "Cy", "U3")], [...history, second], "s", []).text,
     "",
