@@ -189,10 +189,10 @@ export function shownPlace(surface: string | undefined, ctx: GatewayContext | un
   };
 }
 
-const CLIENT_LINES: Record<ClientSurface, string> = {
-  desktop: "Sent from the QM desktop app",
-  browser: "Sent from a web browser",
-  ios: "Sent from the QM iOS app",
+const CLIENT_LINES: Record<ClientSurface, (botName: string) => string> = {
+  desktop: (botName) => `Sent from the ${botName} desktop app`,
+  browser: () => "Sent from a web browser",
+  ios: (botName) => `Sent from the ${botName} iOS app`,
 };
 
 interface ClientSurfaceSnapshot {
@@ -202,16 +202,16 @@ interface ClientSurfaceSnapshot {
   desktopName?: string;
 }
 
-function clientLine(snapshot: ClientSurfaceSnapshot): string {
+function clientLine(snapshot: ClientSurfaceSnapshot, botName: string): string {
   const machine = snapshot.client === "desktop" && snapshot.desktopName ? ` on ${snapshot.desktopName}` : "";
-  return `${CLIENT_LINES[snapshot.client]}${machine}.`;
+  return `${CLIENT_LINES[snapshot.client](botName)}${machine}.`;
 }
 
 export function clientSurfaceEvent(
   client: ClientSurface | undefined,
   history: readonly Item[],
   sessionId: string,
-  turn: { desktopClientId?: string; desktopName?: string; resumed?: boolean } = {},
+  turn: { botName: string; desktopClientId?: string; desktopName?: string; resumed?: boolean },
 ): { text: string; record?: ClientSurfaceSnapshot } {
   if (!client) return { text: "" };
   const desktop = client === "desktop";
@@ -221,10 +221,10 @@ export function clientSurfaceEvent(
     ...(desktop && turn.desktopClientId ? { desktopClientId: turn.desktopClientId } : {}),
     ...(desktop && turn.desktopName ? { desktopName: turn.desktopName } : {}),
   };
-  const text = clientLine(record);
+  const text = clientLine(record, turn.botName);
   if (turn.resumed) {
     const { previous } = retainedSnapshot(history, clientSurfaceOf);
-    if (previous && clientLine(previous) === text) return { text: "" };
+    if (previous && clientLine(previous, turn.botName) === text) return { text: "" };
   }
   return { text, record };
 }

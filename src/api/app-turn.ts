@@ -419,7 +419,7 @@ export function createTurnMethods(
         project?.audience ??
         req.conversation.publishMembers?.map((a) => deps.identity.classify(a.externalId, a.isExternalGuest));
 
-      const desktopName = desktopNameOf(req.desktopName);
+      const desktopName = req.desktopClientId ? desktopNameOf(req.desktopName) : undefined;
       const conversation: Conversation = {
         kind: req.conversation.kind,
         threadRef: req.conversation.threadRef,

@@ -50,7 +50,7 @@ let machineName: Promise<string | undefined> | undefined;
 export function desktopTurnName(desk = desktop()): Promise<string | undefined> {
   if (!desk?.name) return Promise.resolve(undefined);
   machineName ??= desk.name().then(
-    (name) => name.trim() || undefined,
+    (name) => name || undefined,
     (error: unknown) => {
       reportHandledError("desktop-computer", error);
       machineName = undefined;

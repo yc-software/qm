@@ -251,7 +251,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     ...(fireAndForget ? { fireAndForget: true } : {}),
     ...(proactiveOpener ? { proactiveOpener: true } : {}),
     ...(desktopClientId && !proactiveOpener ? { desktopClientId } : {}),
-    ...(desktopClientId && !proactiveOpener && typeof p.desktopName === "string" ? { desktopName: p.desktopName } : {}),
+    ...(typeof p.desktopName === "string" ? { desktopName: p.desktopName } : {}),
     ...(idempotencyKey ? { idempotencyKey } : {}),
     ...(p.midTurn ? { midTurn: p.midTurn } : {}),
   } as TurnRequest);
