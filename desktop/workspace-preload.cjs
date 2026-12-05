@@ -34,6 +34,7 @@ window.addEventListener("DOMContentLoaded", () => {
       ${scope} .layout:not(.bannered).sidebar-closed .brand {
         height: 96px; min-height: 96px; padding: 48px 0 8px; justify-content: center;
       }
+      ${scope} .layout:not(.bannered).sidebar-closed .history-nav { display: flex; }
       ${scope} .brand button { -webkit-app-region: no-drag; }
       ${scope} .single-pane .dv-tabs-and-actions-container,
       ${scope} .chat-topbar { -webkit-app-region: drag; }
