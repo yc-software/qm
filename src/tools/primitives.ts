@@ -1067,7 +1067,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
           const { handle } = await machine(sandboxId);
           await withAbort(() => deps.sandbox.writeFile(handle, path, parked.text), signal);
           return {
-            content: `[copied the full output (${parked.text.length} chars) to ${path} on the computer; read the parts you need with execute, e.g. sed -n or grep]`,
+            content: `[copied the full output (${parked.text.length} chars) to ${posixJoin(handle.rootDir, path)} on the computer; read the parts you need with execute, e.g. sed -n or grep]`,
             sourceScopeId: writableScopeId,
           };
         }
