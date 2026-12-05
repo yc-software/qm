@@ -12,7 +12,7 @@ import { resourceResults, matchResources, type ResourceHit, type ResourceSearchR
 import { icon } from "./icons";
 import { isMac, modKey } from "./composer-input";
 import { swallow, swallowAs } from "../../chassis/src/errors.ts";
-import { marked, plainText, whenLabel } from "./chat-row";
+import { marked, markedNear, plainText, whenLabel } from "./chat-row";
 import { matchText, termRanges, type Range } from "./search-match";
 import { peekTpl, stopPeekLoad, type PeekSubject } from "./chat-peek";
 import { brandName } from "./ui";
@@ -455,7 +455,7 @@ function rowTpl(row: Row, i: number): TemplateResult {
       i,
       "hit",
       html`<span class="chat-search-who ${hit.entryType === "user" ? "user" : "agent"}"><bdi>${hitWho(hit)}</bdi></span>
-        <span class="chat-search-snippet" dir="auto">${marked(snippet, termRanges(snippet, searchState.query))}</span>`,
+        <span class="chat-search-snippet" dir="auto">${markedNear(snippet, searchState.query, HIT_LEAD_CHARS)}</span>`,
     );
   }
   if (row.kind === "more")

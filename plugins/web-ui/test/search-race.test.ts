@@ -169,7 +169,7 @@ test("clearing the query cancels pending and in-flight searches", async () => {
 });
 
 test("Enter while searching does not start an unintended agent conversation", async () => {
-  type("document");
+  type("zzq");
   press("Enter");
   await settle();
   assert.equal(asked(), false);
@@ -258,6 +258,15 @@ test("a late title reply cannot replace finished message results", async () => {
   titleRequests[0]!.resolve({ hits: [{ ...hit("first"), entryType: "title", snippet: "first title" }] });
   await settle();
   assert.deepEqual(chatRows(), ["second text"]);
+});
+
+test("a hit row starts its snippet near the match", async () => {
+  type("zzq");
+  await fire();
+  requests[0]!.resolve({ hits: [{ ...hit("first"), snippet: `${"filler ".repeat(30)}zzq found` }] });
+  await settle();
+  assert.equal(document.querySelector(".chat-search-snippet mark")!.textContent, "zzq");
+  assert.ok(chatRows()[0]!.startsWith("…") && chatRows()[0]!.indexOf("zzq") < 30);
 });
 
 test("resources are capped per kind", async () => {
