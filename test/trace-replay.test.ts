@@ -9,14 +9,15 @@ test("a replayed turn gets recorded output for a repeated call and a simulated o
   const faux = registerFauxProvider();
   t.after(() => faux.unregister());
   const tools = [{ name: "lookup", description: "Look up a company", input_schema: { type: "object" } }];
-  const world = createWorld({
+  const worldOptions = {
     tools,
     recorded: [{ tool: "lookup", args: { name: "Acme" }, output: '{"name":"Acme","batch":"X1"}', isError: false }],
     simulator: faux.getModel(),
     apiKey: "unused",
     agentSystemPrompt: "You help with companies.",
     date: "today",
-  });
+  };
+  const world = createWorld(worldOptions);
   faux.setResponses([
     fauxAssistantMessage([fauxToolCall("lookup", { name: "Acme" }), fauxToolCall("lookup", { name: "Beta" })]),
     fauxAssistantMessage(fauxText('{"name":"Beta","batch":"X2"}')),
@@ -42,4 +43,13 @@ test("a replayed turn gets recorded output for a repeated call and a simulated o
   );
   assert.equal(run.stoppedBecause, "replied");
   assert.equal(run.reply, "Acme is in X1 and Beta in X2.");
+
+  const calls = faux.state.callCount;
+  const reused = createWorld({ ...worldOptions, simulatedBefore: world.simulatedCalls() });
+  assert.deepEqual(await reused.answer("lookup", { name: "Beta" }), {
+    output: '{"name":"Beta","batch":"X2"}',
+    isError: false,
+    source: "simulated",
+  });
+  assert.equal(faux.state.callCount, calls);
 });

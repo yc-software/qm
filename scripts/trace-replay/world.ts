@@ -70,11 +70,11 @@ function renderExample(call: RecordedCall, index: number): string {
 }
 
 export function createWorld(opts: WorldOptions) {
-  const exact = new Map<string, WorldAnswer>();
-  for (const call of opts.recorded)
-    exact.set(callKey(call.tool, call.args), { output: call.output, isError: call.isError, source: "recorded" });
-  for (const call of opts.simulatedBefore ?? [])
-    exact.set(callKey(call.tool, call.args), { output: call.output, isError: call.isError, source: "simulated" });
+  const exact = new Map<string, Promise<WorldAnswer>>();
+  const remember = (call: RecordedCall, source: AnswerSource) =>
+    exact.set(callKey(call.tool, call.args), Promise.resolve({ output: call.output, isError: call.isError, source }));
+  for (const call of opts.recorded) remember(call, "recorded");
+  for (const call of opts.simulatedBefore ?? []) remember(call, "simulated");
   const seen: RecordedCall[] = [...(opts.simulatedBefore ?? [])];
   const toolByName = new Map(opts.tools.map((tool) => [tool.name, tool]));
 
@@ -115,11 +115,12 @@ export function createWorld(opts: WorldOptions) {
       const tool = toolByName.get(toolName);
       if (!tool) return { output: `Unknown tool: ${toolName}`, isError: true, source: "unknown-tool" };
       const key = callKey(toolName, args);
-      const hit = exact.get(key);
-      if (hit) return hit;
-      const answer = await simulate(tool, args);
+      const known = exact.get(key);
+      if (known) return known;
+      const pending = simulate(tool, args);
+      exact.set(key, pending);
+      const answer = await pending;
       seen.push({ tool: toolName, args, output: answer.output, isError: answer.isError });
-      exact.set(key, answer);
       return answer;
     },
   };
