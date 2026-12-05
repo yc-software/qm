@@ -338,6 +338,9 @@
     min-height: 44px;
   }
   :where(html:not(.desktop-embed)) .chat-search-overlay {
+    inset: 0 0 auto;
+    height: var(--vvh, 100dvh);
+    transform: translateY(var(--vv-top, 0px));
     align-items: stretch;
     padding: 0;
     background: var(--background);
