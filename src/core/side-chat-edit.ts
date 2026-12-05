@@ -2,7 +2,7 @@ import { hasAllPeople } from "../directory/person.ts";
 import { hasRunningRun, type RunStore } from "../runs/run-store.ts";
 import type { SessionStateBus } from "../runs/session-state-bus.ts";
 import { isShownReply, isUserItem, type Item } from "../sessions/items.ts";
-import { currentVersion } from "../sessions/message-revisions.ts";
+import { currentVersions } from "../sessions/message-revisions.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 
 export type SideChatSourceEdit = (oldText: string, newText: string) => Promise<{ ok: boolean; message: string }>;
@@ -88,7 +88,8 @@ export async function editSideChatSource(
   const reply = entry && (await anchoredReply(deps.sessions, entry));
   if (!reply)
     return fail("This side chat was opened on a message that isn't your reply; only your replies can be edited.");
-  const version = await currentVersion(deps.sessions, reply);
+  const currentVersion = async () => (await currentVersions(deps.sessions, parent.id, [reply])).get(reply.seq)!;
+  const version = await currentVersion();
   const text = version.text;
   const start = oldText ? text.indexOf(oldText) : -1;
   if (start < 0) return fail(`old_text does not appear in the message; copy it exactly. The message reads:\n${text}`);
@@ -109,7 +110,7 @@ export async function editSideChatSource(
     version.seq,
   );
   if (!recorded) {
-    const latest = await currentVersion(deps.sessions, reply);
+    const latest = await currentVersion();
     return fail(`The message changed before this edit landed; nothing was changed. It now reads:\n${latest.text}`);
   }
   await deps.sessions.updateSideChat(

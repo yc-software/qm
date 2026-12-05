@@ -1,12 +1,12 @@
 import { countTokens } from "../util/tokens.ts";
-import { isAgentReply, isOverheard, isUserItem } from "../sessions/items.ts";
+import { isAgentReply, isOverheard, isUserItem, type Item } from "../sessions/items.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Session } from "../types.ts";
 import { visibleTitleEntryText } from "./orchestrator/turn-helpers.ts";
 import { hasAllPeople } from "../directory/person.ts";
 import { promptText } from "../util/text.ts";
 import { anchoredReply } from "./side-chat-edit.ts";
-import { currentVersion } from "../sessions/message-revisions.ts";
+import { currentVersions } from "../sessions/message-revisions.ts";
 
 const collapsed = (text: string): string => text.replace(/\s+/g, " ").trim();
 
@@ -58,14 +58,20 @@ export async function sideChatContext(
   if (!hasAllPeople(participantsBySession.get(parent.id) ?? [], audience)) return "";
   if (countTokens(render(true)) > maxTokens)
     throw new Error("Side-chat context notice exceeds the model context budget");
+  const entries = await store.getItems(parent.id, { seqs: sessions.map((session) => session.sideChat!.entrySeq) });
+  const replies = new Map<number, Item>();
+  for (const entry of entries) {
+    const reply = await anchoredReply(store, entry);
+    if (reply) replies.set(entry.seq, reply);
+  }
+  const current = await currentVersions(store, parent.id, [...replies.values()]);
   for (const session of sessions) {
     if (!hasAllPeople(participantsBySession.get(session.id) ?? [], audience)) continue;
     const { entrySeq, quote } = session.sideChat!;
-    const entry = await store.getItem(parent.id, entrySeq);
-    if (!entry) continue;
-    const reply = await anchoredReply(store, entry);
-    const current = reply ? (await currentVersion(store, reply)).text : "";
-    const passage = !reply || current === reply.text || collapsed(current).includes(collapsed(quote)) ? quote : current;
+    if (!entries.some((entry) => entry.seq === entrySeq)) continue;
+    const reply = replies.get(entrySeq);
+    const text = reply && current.get(reply.seq)!.text;
+    const passage = !reply || text === reply.text || collapsed(text!).includes(collapsed(quote)) ? quote : text!;
     const discussion: Discussion = { sessionId: session.id, passage, messages: [] };
     let beforeSeq: number | undefined;
     while (true) {

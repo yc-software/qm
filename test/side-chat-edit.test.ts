@@ -4,7 +4,7 @@ import { createPostgresSessionStore } from "../src/sessions/postgres-session-sto
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { editSideChatSource, shiftedAnchor } from "../src/core/side-chat-edit.ts";
 import { sideChatContext } from "../src/core/side-chat-context.ts";
-import { appendCopies, currentVersion } from "../src/sessions/message-revisions.ts";
+import { appendCopies, currentVersions } from "../src/sessions/message-revisions.ts";
 import { createTranscriptSource } from "../src/sessions/transcript-source.ts";
 import { reconstructMessagesFromHistory } from "../src/agent/replay.ts";
 import { personalScope } from "../src/types.ts";
@@ -60,7 +60,10 @@ test("a side chat edits its anchored reply in place, and every reader sees the c
   assert.equal((await edit("Ship on Friday", "Ship on Monday")).ok, true);
   assert.equal((await edit("Tell the team Friday.", "Tell the team Monday.")).ok, true);
 
-  assert.equal((await currentVersion(store, reply)).text, "Ship on Monday. Tell the team Monday.");
+  assert.equal(
+    (await currentVersions(store, parent.id, [reply])).get(reply.seq)!.text,
+    "Ship on Monday. Tell the team Monday.",
+  );
   assert.equal((await store.getItem(parent.id, reply.seq))!.text, "Ship on Friday. Tell the team Friday.");
   const [first, second] = await store.getItems(parent.id, { targetSeqs: [reply.seq] });
   assert.equal(first!.body.replaces, reply.seq);

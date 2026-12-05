@@ -64,15 +64,13 @@ function messageVersions(original: Item, edits: readonly Item[]): MessageVersion
   return versions;
 }
 
-export async function currentVersion(
+export async function currentVersions(
   sessions: Pick<SessionStore, "getItems">,
-  original: Item,
-): Promise<MessageVersion> {
-  const edits = await sessions.getItems(original.sessionId, {
-    sinceSeq: original.seq + 1,
-    targetSeqs: [original.seq],
-  });
-  return messageVersions(original, edits).at(-1)!;
+  sessionId: string,
+  originals: readonly Item[],
+): Promise<Map<number, MessageVersion>> {
+  const edits = await sessions.getItems(sessionId, { targetSeqs: originals.map((original) => original.seq) });
+  return new Map(originals.map((original) => [original.seq, messageVersions(original, edits).at(-1)!]));
 }
 
 export async function appendCopies(
