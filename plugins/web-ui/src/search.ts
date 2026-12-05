@@ -1,18 +1,6 @@
 import "./search.css";
 import { html, nothing, render, type TemplateResult } from "lit";
-import {
-  Box,
-  ChevronDown,
-  Clock,
-  Compass,
-  Folder,
-  MessageSquare,
-  Rocket,
-  Search,
-  Sparkles,
-  Webhook,
-  type IconNode,
-} from "lucide";
+import { ChevronDown, MessageSquare, Search, Sparkles } from "lucide";
 import { api, fetchSessionRow, userSendMessage, type CoreSession } from "./core-bridge";
 import { activityOf, rowIndicators, sidebarSessions } from "./session-list";
 import { isActiveRow, rowLead, sessionPeek, sessionsState, sessionTitle, startNewChat } from "./sessions";
@@ -66,13 +54,7 @@ const MIN_SERVER_QUERY = 2;
 const DEBOUNCE_MS = 150;
 const RESOURCES_PER_GROUP = 3;
 const HITS_PER_CHAT = 1;
-const GROUP_GLYPHS: Record<string, IconNode> = {
-  Skills: Box,
-  Crons: Clock,
-  Apps: Rocket,
-  Webhooks: Webhook,
-  Projects: Folder,
-};
+const HIT_LEAD_CHARS = 24;
 
 const searchState = {
   open: false,
@@ -160,7 +142,13 @@ function draw(): void {
 }
 
 function allResourceHits(): ResourceHit[] {
-  const shortcuts = destinations().map((d) => ({ title: d.label, description: d.blurb, group: "Go to", href: d.href }));
+  const shortcuts = destinations().map((d) => ({
+    title: d.label,
+    description: d.blurb,
+    group: "Go to",
+    glyph: d.glyph,
+    href: d.href,
+  }));
   return [...matchResources(shortcuts, searchState.query), ...searchState.resources];
 }
 
@@ -483,7 +471,7 @@ function rowTpl(row: Row, i: number): TemplateResult {
     return rowButton(
       i,
       "resource",
-      html`<span class="row-lead">${icon(GROUP_GLYPHS[hit.group] ?? Compass, 14)}</span>
+      html`<span class="row-lead">${icon(hit.glyph, 14)}</span>
         <span class="chat-search-title">${marked(hit.title, termRanges(hit.title, searchState.query))}</span>
         <span class="chat-search-desc">${hit.description}</span>`,
     );
