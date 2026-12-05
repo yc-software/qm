@@ -202,7 +202,16 @@ export function createSdkE2bClient(opts: SdkE2bClientOptions): E2bClient {
 
   type SdkSandbox = Awaited<ReturnType<E2bSdk["Sandbox"]["create"]>>;
 
-  const baseShape = async (lib: E2bSdk, base: string): Promise<{ cpus: number; memoryMb: number }> => {
+  const baseShapes = new Map<string, Promise<{ cpus: number; memoryMb: number }>>();
+  const baseShape = (lib: E2bSdk, base: string): Promise<{ cpus: number; memoryMb: number }> => {
+    const known = baseShapes.get(base);
+    if (known) return known;
+    const reading = readBaseShape(lib, base);
+    baseShapes.set(base, reading);
+    void reading.catch(() => baseShapes.delete(base));
+    return reading;
+  };
+  const readBaseShape = async (lib: E2bSdk, base: string): Promise<{ cpus: number; memoryMb: number }> => {
     const { data, error } = await new lib.ApiClient(new lib.ConnectionConfig(common)).api.GET("/templates");
     if (error) throw new Error(`e2b could not read the shape of ${base}: ${errText(error)}`);
     const template = data?.find((t) => t.templateID === base || t.aliases?.includes(base));

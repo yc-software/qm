@@ -455,8 +455,8 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
         const scope = base.scopeFor(name);
         try {
           if (!exists) await attempt(`create ${name}`, () => client.createSprite(name, { waitForCapacity: true }));
-          const sized = await applyResources(name);
-          if (sized && !exists) await rebootSprite(name);
+          await applyResources(name);
+          if (sizeByName.has(name)) await rebootSprite(name);
           const hydrated = homeSnapshots && scope ? await homeSnapshots.hydrateHome(scope, name) : false;
           await initializationStore.delete(name);
           ensured.add(name);
