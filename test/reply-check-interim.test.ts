@@ -16,7 +16,7 @@ import type { Agent } from "../src/agent/agent.ts";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import type { DeliveryStore } from "../src/delivery/delivery-store.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
-import type { Conversation, Principal } from "../src/types.ts";
+import { scopeId, type Conversation, type Principal } from "../src/types.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { orchestratorTestDeps } from "./support/orchestrator-deps.ts";
 import { createPostgresAuditLog } from "../src/admin/postgres-audit-log.ts";
@@ -58,6 +58,7 @@ function buildOrchestrator(
   sessions: ReturnType<typeof createPostgresSessionStore>,
   deliveries: DeliveryStore,
   replyCheck?: OrchestratorDeps["replyCheck"],
+  memory = createPostgresMemoryService(testDatabaseUrl()),
 ) {
   const config = testConfigStore(ORG);
   const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
@@ -80,7 +81,7 @@ function buildOrchestrator(
     sandbox: fakeSandbox(),
     auditLog,
     agent,
-    memory: createPostgresMemoryService(testDatabaseUrl()),
+    memory,
     deliveries,
     memoryStrategy: {},
     deploy,
@@ -209,4 +210,31 @@ test("the reply check is armed for people's turns but never for automations such
       runId: `run-${threadRef}`,
     } as OrchestratorInput);
   assert.deepEqual(armed, ["from a person"]);
+});
+
+test("a cron fire's draft is checked against memory it had not been shown, each fact once, so a cancellation wins", async () => {
+  const memory = createPostgresMemoryService(testDatabaseUrl());
+  const verdicts: unknown[] = [];
+  const runTurn: Agent["runTurn"] = async (turn) => {
+    const facts = ["The spring offsite is cancelled and replaced by a bowling night"];
+    await memory.capture(scopeId("org", ORG), facts, Date.now(), { actorId: "admin", context: "conversation" });
+    for (let i = 0; i < 2; i++) verdicts.push(await turn.checkReply?.("Agenda: pick the spring offsite week"));
+    return { reply: "Agenda drafted." };
+  };
+  const sessions = createPostgresSessionStore(testDatabaseUrl());
+  await buildOrchestrator(
+    { ...createMockAgent(), runTurn },
+    sessions,
+    createDeliveryStore(),
+    undefined,
+    memory,
+  ).handleTurn({
+    surface: "cron",
+    actor,
+    conversation: { kind: "dm", threadRef: "cron-draft", audience: [actor] } as Conversation,
+    origin: { kind: "automation" },
+    text: "Draft the weekly agenda.",
+  } as OrchestratorInput);
+  assert.match((verdicts[0] as { message: string }).message, /replaced by a bowling night/);
+  assert.equal(verdicts[1], undefined);
 });
