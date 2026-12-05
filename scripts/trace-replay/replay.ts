@@ -1,0 +1,118 @@
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseArgs } from "node:util";
+import type { ThinkingLevel, UserMessage } from "@earendil-works/pi-ai";
+import { gatewayFromEnv, gatewayModel } from "./models.ts";
+import { originalReply, readTrace, recordedCalls, splitTurn, turnDate } from "./trace.ts";
+import { createWorld } from "./world.ts";
+import { replayTurn, type RunResult } from "./run.ts";
+import { renderOriginal, renderRun, renderStep, renderSummary } from "./report.ts";
+import { judgeRun } from "./judge.ts";
+
+const USAGE = `Replay one recorded QM turn with other models or another system prompt. Nothing real runs:
+every tool call is answered by a simulated world (see README.md next to this file).
+
+  node scripts/trace-replay/replay.ts --trace trace.json --model claude-haiku-4-5 [options]
+
+Options:
+  --trace <file>          trace file from fetch-trace.ts (required)
+  --model <ids>           model(s) to test, comma separated, e.g. claude-haiku-4-5,claude-sonnet-5-5 (required)
+  --simulator <id>        model that plays the tools (default claude-sonnet-5-5)
+  --judge <id>            model that lists each run's mistakes (default claude-sonnet-5-5; "none" to skip)
+  --system-append <file>  add this file's text to the end of the system prompt
+  --system <file>         replace the whole system prompt with this file's text
+  --world <file>          notes for the simulator about the fake world, e.g. "the user's inbox has 3 unread emails"
+  --thinking <level>      minimal | low | medium | high (default: off)
+  --max-steps <n>         stop a run after this many model calls (default 40)
+  --out <dir>             where results go (default replay-out)
+
+Writes <out>/original.md, <out>/<model>.md, <out>/<model>.json and <out>/summary.md.`;
+
+const { values } = parseArgs({
+  options: {
+    trace: { type: "string" },
+    model: { type: "string" },
+    simulator: { type: "string", default: "claude-sonnet-5-5" },
+    judge: { type: "string", default: "claude-sonnet-5-5" },
+    "system-append": { type: "string" },
+    system: { type: "string" },
+    world: { type: "string" },
+    thinking: { type: "string" },
+    "max-steps": { type: "string", default: "40" },
+    out: { type: "string", default: "replay-out" },
+    help: { type: "boolean" },
+  },
+});
+if (values.help || !values.trace || !values.model) {
+  console.log(USAGE);
+  process.exit(values.help ? 0 : 1);
+}
+
+const gateway = gatewayFromEnv();
+const trace = readTrace(values.trace);
+const { startMessages, originalTurn } = splitTurn(trace);
+const baseSystem = values.system ? readFileSync(values.system, "utf8") : trace.system;
+const system = values["system-append"]
+  ? `${baseSystem}\n\n${readFileSync(values["system-append"], "utf8")}`
+  : baseSystem;
+const world = createWorld({
+  tools: trace.tools,
+  recorded: recordedCalls(trace.items),
+  simulator: gatewayModel(values.simulator, gateway),
+  apiKey: gateway.token,
+  agentSystemPrompt: system,
+  date: turnDate(trace),
+  ...(values.world ? { notes: readFileSync(values.world, "utf8") } : {}),
+});
+
+mkdirSync(values.out, { recursive: true });
+const fileName = (model: string) => model.split("/").join("_");
+const originalMarkdown = renderOriginal(originalTurn, trace.model);
+writeFileSync(join(values.out, "original.md"), originalMarkdown);
+
+const request = startMessages.at(-1) as UserMessage | undefined;
+const requestText =
+  typeof request?.content === "string"
+    ? request.content
+    : (request?.content ?? []).flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
+console.log(`Replaying turn ${trace.turnSeq} (original model ${trace.model}).`);
+console.log(`Request: ${requestText.slice(0, 200)}`);
+console.log(`Original reply: ${originalReply(originalTurn).slice(0, 200)}\n`);
+
+const runs: RunResult[] = [];
+for (const id of values.model.split(",").map((part) => part.trim())) {
+  console.log(`=== ${id} ===`);
+  const run = await replayTurn({
+    model: gatewayModel(id, gateway),
+    apiKey: gateway.token,
+    system,
+    tools: trace.tools,
+    startMessages,
+    world,
+    maxSteps: Number(values["max-steps"]),
+    ...(values.thinking ? { thinking: values.thinking as ThinkingLevel } : {}),
+    onStep: (step, index) => console.log(`${renderStep(step, index)}\n`),
+  });
+  runs.push(run);
+  writeFileSync(join(values.out, `${fileName(id)}.json`), JSON.stringify(run, null, 2));
+  writeFileSync(join(values.out, `${fileName(id)}.md`), renderRun(run, `Replay with ${id}`));
+}
+
+const verdicts = new Map<string, string>();
+if (values.judge !== "none") {
+  const judge = gatewayModel(values.judge, gateway);
+  for (const run of runs)
+    verdicts.set(
+      run.model,
+      await judgeRun(
+        judge,
+        gateway.token,
+        requestText,
+        renderOriginal(originalTurn, trace.model, Infinity),
+        renderRun(run, `Replay with ${run.model}`, Infinity),
+      ),
+    );
+}
+const summary = renderSummary(runs, verdicts);
+writeFileSync(join(values.out, "summary.md"), summary);
+console.log(`\n${summary}\n\nResults are in ${values.out}/`);
