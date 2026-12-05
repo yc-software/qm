@@ -2,9 +2,11 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { shq } from "../util/shell.ts";
+import type { Tier } from "./tier.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 export const REVIEWER_PROMPT = read("./reviewer.md");
+export const TIER_REVIEWER_PROMPT = read("./tier-reviewer.md");
 const GENERIC_GUARDRAILS = read("../../skills-seed/auto-pilot/generic-guardrails.md");
 
 export interface Finding {
@@ -31,6 +33,7 @@ export interface ReviewRecord {
   verdict: "accept" | "request-changes";
   findings: Finding[];
   waivers?: Waiver[];
+  tier?: Tier;
   answer: string;
   model: string;
   by: string;
@@ -103,6 +106,9 @@ export function cleared(record: ReviewRecord | null): boolean {
   return record.findings.length > 0 && record.findings.every((f) => waived.has(findingText(f)));
 }
 
+export const mergeable = (record: ReviewRecord | null) =>
+  record?.verdict === "accept" && record.tier?.decision === "low-risk";
+
 function repoName(remote: string, dir: string): string {
   const url = remote.trim();
   const bare = url.endsWith(".git") ? url.slice(0, -4) : url;
@@ -139,6 +145,7 @@ async function ok(run: Run, command: string): Promise<string> {
 
 export interface Checkout {
   sha: string;
+  raw: string;
   repo: string;
   base: string;
   source: Omit<ReviewSource, "facts">;
@@ -158,6 +165,8 @@ export async function readCheckout(run: Run, dir: string, base: string): Promise
   const read = await ok(
     run,
     [
+      section("raw"),
+      `${git} diff --raw -z --find-renames --no-ext-diff --no-textconv ${baseSha}...${sha} || exit`,
       section(`git diff ${base}...HEAD`),
       `${git} diff --find-renames ${baseSha}...${sha} || exit`,
       each(
@@ -168,7 +177,7 @@ export async function readCheckout(run: Run, dir: string, base: string): Promise
       each(`${git} ls-tree -r --name-only ${baseSha} -- .auto-pilot`, baseSha, "repo guardrails: "),
     ].join("\n"),
   );
-  const [change, ...rest] = read
+  const [raw, change, ...rest] = read
     .split(`\n${marker} `)
     .slice(1)
     .map((part) => {
@@ -177,6 +186,7 @@ export async function readCheckout(run: Run, dir: string, base: string): Promise
     });
   return {
     sha,
+    raw: raw!.body,
     repo: repoName(origin.stdout, top),
     base,
     source: {

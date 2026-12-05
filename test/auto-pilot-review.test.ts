@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cleared, findingText, type ReviewRecord } from "../src/auto-pilot/review.ts";
+import { cleared, findingText, mergeable, TIER_REVIEWER_PROMPT, type ReviewRecord } from "../src/auto-pilot/review.ts";
 import { createAutoPilot } from "../src/auto-pilot/service.ts";
 
 function checkout(carried = true) {
@@ -40,7 +40,11 @@ function pilot(dir: string, answer: string, facts: string[] = []) {
       put: async (id, value) => void records.set(id, value),
       update: async (id, fn) => (records.has(id) ? (records.set(id, fn(records.get(id)!)), records.get(id)!) : null),
     },
-    ask: async (_system, prompt) => (prompts.push(prompt), { answer, model: "reviewer-model" }),
+    ask: async (system, prompt) => {
+      prompts.push(prompt);
+      const tiering = system === TIER_REVIEWER_PROMPT;
+      return { answer: tiering ? '{"label": "low-risk", "reason": "copy"}' : answer, model: "reviewer-model" };
+    },
     actorId: "U1",
     run: async () => async (command) => {
       try {
@@ -73,6 +77,32 @@ test("core reviews HEAD against the base branch's guardrails and this repo's fac
   assert.ok(prompt.includes("-export const a = 1") && prompt.includes('<document name="checkout: src/a.ts">'));
   assert.equal(records.get(head)?.verdict, "accept");
   assert.equal(cleared(records.get(head)!), true);
+  assert.equal(records.get(head)?.tier?.label, "needs-human");
+  assert.equal(prompts.length, 1);
+  assert.equal(mergeable(records.get(head)!), false);
+});
+
+test("a clean docs-only change goes to the tier reviewer and may merge only on its low-risk answer", async () => {
+  const { dir } = checkout();
+  execFileSync(
+    "sh",
+    [
+      "-c",
+      "git checkout -q main && git checkout -qb copy && echo hi >README.md && git add -A && git -c user.name=A -c user.email=a@x commit -qm copy",
+    ],
+    { cwd: dir },
+  );
+  const head = execFileSync("git", ["-C", dir, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  const { autoPilot, records, prompts } = pilot(dir, `{"verdict": "accept", "findings": []}`);
+  await autoPilot.review({ dir, base: "main" });
+  assert.deepEqual(records.get(head)?.tier, {
+    label: "review",
+    reasons: ["README.md: docs, styles or a view, for the tier reviewer to judge"],
+    decision: "low-risk",
+    reason: "copy",
+  });
+  assert.ok(prompts[1]!.includes("+hi"));
+  assert.equal(mergeable(records.get(head)!), true);
 });
 
 test("a repo with no guardrails of its own is still reviewed, and memory that cannot be read is not taken for none", async () => {

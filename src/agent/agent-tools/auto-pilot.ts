@@ -1,6 +1,6 @@
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { findingText, type ReviewRecord } from "../../auto-pilot/review.ts";
+import { findingText, mergeable, type ReviewRecord } from "../../auto-pilot/review.ts";
 import type { ReviewOutcome } from "../../auto-pilot/service.ts";
 import { errMessage } from "../../util/errors.ts";
 import { sandboxSelector, text, type ToolKit } from "./kit.ts";
@@ -27,7 +27,14 @@ function described(record: ReviewRecord, repoGuardrails?: number): string {
     record.verdict === "accept" || (record.findings.length && !open)
       ? "QM recorded it: exactly this content may now be pushed or published."
       : `QM did not clear it: ${open} finding(s) are open. Fix each and review again. Only the person can keep one: ask them, and with their reason call waive with the finding text exactly as shown; they approve it on a card.`;
-  return [head, ...lines, next].join("\n");
+  const tier = record.tier && [
+    `Tier: ${record.tier.label}${record.tier.decision ? `, tier reviewer: ${record.tier.decision}` : ""}${record.tier.reason ? ` (${record.tier.reason})` : ""}.`,
+    ...record.tier.reasons.map((reason) => `- ${reason}`),
+    mergeable(record)
+      ? `It may merge without a human: merge only with gh pr merge --match-head-commit ${record.id}.`
+      : "It may not merge without a human.",
+  ];
+  return [head, ...lines, next, ...(tier ?? [])].join("\n");
 }
 
 export function autoPilotTools(kit: ToolKit) {

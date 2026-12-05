@@ -52,8 +52,8 @@ function fixture(
     async listDir() {
       return [];
     },
-    async run(handle: SandboxHandle) {
-      installs.push(handle.id);
+    async run(handle: SandboxHandle, command: string) {
+      if (command.includes("AUTO_PILOT_GATE")) installs.push(handle.id);
       return {
         stdout: "",
         stderr: over.gateFails ? "read-only home" : "",
