@@ -11,7 +11,7 @@ export const decisionsResource: AdminResource = {
   kind: "custom",
   target: "org",
   label:
-    "Decision providers and rules. Send { provider }, { removeProvider: id }, { rule } or { removeRule: id }. A provider names a wire protocol (chat-completions, decisions or systemone); leave baseUrl unset to use the model gateway, or set baseUrl plus an org service credential. A rule asks a classifier a question at a hook and applies the chosen option's action. Rule mode is off, observe or enforce.",
+    "Decision providers and rules. Send { provider }, { removeProvider: id }, { rule } or { removeRule: id }. A provider names a wire protocol (chat-completions, decisions or systemone); leave baseUrl unset to use the model gateway, or set baseUrl plus an org service credential. A rule asks a classifier a question at a hook and applies the chosen option's action. Rule mode is off, observe or enforce. A rule with scopes (a list of personal, channel or group scope ids) runs only on turns in those scopes; without scopes it runs org-wide.",
   readKey: "decisions",
   get: async (deps, scope, tenant) => ({
     ...decisionCatalog(),

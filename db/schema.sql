@@ -2338,6 +2338,7 @@ CREATE TABLE public.decision_rules (
     updated_by text NOT NULL,
     updated_at bigint NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    scopes text[],
     CONSTRAINT decision_rules_mode_check CHECK ((mode = ANY (ARRAY['off'::text, 'observe'::text, 'enforce'::text])))
 );
 
@@ -5561,3 +5562,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0019-m
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0020-meeting-check-in-slot', 'fd2dec2d1d16e7d28ec2da6b173ce31b5a4b0e2aacf8e1c1faea7f600b758d71');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0021-meeting-opt-in-sharing', 'bfd673c6c10247405fcfe1dce8a8ba532810cd5553cda97de299ccbc8d28c332');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0022-deliveries-message-ts-index', '1445b3321353095c53e1e3d7cc339791036ca2efced977adea5f932525e65b40');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0023-decision-rule-scopes', '5e32e0cc6126316a150d74154e848f015b3f17882a24a8b51fd93a415f48ee29');

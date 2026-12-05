@@ -93,6 +93,10 @@ test("parseDecisionRule validates hooks, options, actions, onError, provider and
     ),
     /made-up is not in this deployment's model catalog/,
   );
+  const scopes = ["channel:C1", personalScope("a"), "channel:C1"];
+  assert.deepEqual(parse({ ...route(), scopes }), { rule: { ...route(), scopes: ["channel:C1", personalScope("a")] } });
+  for (const bad of [[], ["org:o1"], ["team:t1"], ["persona:p1"], ["C1"], [7], "channel:C1"])
+    assert.match(err(parse({ ...route(), scopes: bad })), /scope/);
 });
 
 test("checkRuleSet allows one active enforcing rule per action on a most_confident hook", () => {
@@ -113,6 +117,10 @@ test("checkRuleSet allows one active enforcing rule per action on a most_confide
   );
   assert.equal(checkRuleSet([route(), { ...second, mode: "observe" }]), undefined);
   assert.equal(checkRuleSet([route(), { ...second, mode: "off" }]), undefined);
+  const mine = { ...second, scopes: [personalScope("a")] };
+  assert.equal(checkRuleSet([{ ...route(), scopes: [personalScope("b")] }, mine]), undefined);
+  assert.match(String(checkRuleSet([route(), mine])), /already uses use_runtime/);
+  assert.match(String(checkRuleSet([{ ...route(), scopes: [personalScope("a")] }, mine])), /already uses/);
 });
 
 test("runHook: highest-probability option decides; observe rules never act; errors fall back to onError", async () => {
@@ -465,7 +473,7 @@ test("decision hooks load active rules for the hook, decide, and audit every ver
   const store = {
     rules: async (_tenant: unknown, hook: string) => (
       asked.push(hook),
-      [route(), { ...route(), id: "shadow", mode: "observe" as const }]
+      [route(), { ...route(), id: "shadow", mode: "observe" as const }, { ...route(), scopes: [personalScope("b")] }]
     ),
   } as never;
   const decide = createDecisionHooks(store, fixed({ keep: 0.2, deep: 0.8 }), audit);
@@ -699,6 +707,7 @@ test("the reply check is armed only when a turn_end rule is active, enforces onl
   assert.equal(await observed!.check("| a |"), undefined);
   assert.equal(guidanceReads, 4);
   assert.equal(await factory([], {})(context()), undefined);
+  assert.equal(await factory([{ ...guidanceCheck(), scopes: ["channel:C1"] }], {})(context()), undefined);
   assert.equal(
     await createReplyCheck(undefined, createDecisionHooks(undefined, backend({}), audit))(context()),
     undefined,
