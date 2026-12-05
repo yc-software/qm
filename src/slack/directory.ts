@@ -116,7 +116,6 @@ export async function isAllInternalRoom(
 
 export interface Directory {
   readonly ownTeamId?: string;
-  readonly botUserId?: string;
   getUserSnapshot(client: any): Promise<{ byId: Map<string, CachedUser>; fetchedAt: number } | undefined>;
   forceDirectorySync(client: any, invalidateChannelId?: string, invalidatePrincipalId?: string): Promise<void>;
   classifyUserCached(client: any, userId: string | undefined): Promise<CachedUser & { ok: boolean }>;
@@ -840,9 +839,6 @@ export function createDirectory(deps: {
   return {
     get ownTeamId() {
       return ids.ownTeamId;
-    },
-    get botUserId() {
-      return ids.botUserId;
     },
     getUserSnapshot,
     forceDirectorySync,

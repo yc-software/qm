@@ -3,7 +3,8 @@ import { selfReadAudience } from "../auth/self-read-audience.ts";
 import type { ChannelMembershipFacts, DirectoryChannel, DirectoryMember } from "../directory/directory-store.ts";
 import { directorySlackId, personKey, personKeys } from "../directory/person.ts";
 import type { Tenant } from "../tenants/context.ts";
-import { isSystemActor, scopeId, type Destination, type Principal, type ScopeId } from "../types.ts";
+import { PROJECT_GROUP_PREFIX } from "../projects/project-store.ts";
+import { isSystemActor, parseScopeId, scopeId, type Destination, type Principal, type ScopeId } from "../types.ts";
 import { swallow } from "../util/errors.ts";
 
 export interface SurfaceSearchRoom {
@@ -32,15 +33,29 @@ export type ChannelForRoomVerdict = "ok" | "not_visible" | "room_not_visible" | 
 export interface RoomAudienceApp {
   roomAudience(
     capability: CapabilityClaims,
-  ): Promise<{ internalRoom: boolean; members: Principal[]; publicRoom?: boolean }>;
+  ): Promise<{ internalRoom: boolean; members: Principal[]; publicRoom?: boolean; linkedChannelId?: string }>;
   directoryMembersFor(ids: string[]): Promise<Map<string, DirectoryMember>>;
   channelMemberships(channelIds: readonly string[], principalId: string): Promise<Map<string, ChannelMembershipFacts>>;
   channelRosters(tenant: Tenant, channelIds: readonly string[]): Promise<Map<string, string[]>>;
 }
 
-function slackChannelOf(destination: Destination | undefined): string | undefined {
-  if (destination?.type !== "slack" || !destination.target) return undefined;
-  return destination.target.split(":")[0] || undefined;
+function slackChannelOf(
+  destination: Destination | undefined,
+  roomScope: ScopeId | undefined,
+  linkedChannelId: string | undefined,
+): string | undefined {
+  if (destination?.type === "slack" && destination.target) return destination.target.split(":")[0] || undefined;
+  if (destination?.type === "group" && destination.target) {
+    const id = destination.target.split(":")[0];
+    if (id && !id.startsWith(PROJECT_GROUP_PREFIX)) return id;
+  }
+  if (linkedChannelId) return linkedChannelId;
+  if (roomScope) {
+    const { kind, ref } = parseScopeId(roomScope);
+    if (kind === "channel" && ref) return ref;
+    if (kind === "group" && ref && !ref.startsWith(PROJECT_GROUP_PREFIX)) return ref;
+  }
+  return undefined;
 }
 
 export async function resolveRoomAudience(
@@ -56,7 +71,7 @@ export async function resolveRoomAudience(
     directoryByPrincipal: new Map(),
   };
   const { inOwnPrivate, roomScope } = selfReadAudience(capability, capability.actorId);
-  const { internalRoom, members, publicRoom: resolvedPublic } = await app.roomAudience(capability);
+  const { internalRoom, members, publicRoom: resolvedPublic, linkedChannelId } = await app.roomAudience(capability);
   if (!internalRoom) return denied;
   const publicRoom = !inOwnPrivate && resolvedPublic !== false;
   const needsMembers = !inOwnPrivate && !publicRoom;
@@ -80,7 +95,7 @@ export async function resolveRoomAudience(
   if (inOwnPrivate) {
     searchRoom = { kind: "dm" };
   } else {
-    const callerChannelId = slackChannelOf(capability.destination);
+    const callerChannelId = slackChannelOf(capability.destination, roomScope, linkedChannelId);
     const caller = callerChannelId ? { callerChannelId } : {};
     if (publicRoom) {
       searchRoom = { kind: "public", ...caller };

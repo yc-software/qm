@@ -571,6 +571,60 @@ describe("surface-context pulls", async () => {
     const query = await fulfillNext(() => ({ messages: [{ ts: "1.0", text: "ok" }] }));
     assert.equal(query.channelId, "C-SECRET");
     assert.equal(query.searchRoom?.kind, "private");
+    assert.equal(query.searchRoom?.callerChannelId, "C-SECRET");
     assert.equal((await allowed).status, 200);
+
+    const webPriv = post(
+      "/v1/surface-context",
+      { channel: "warroom" },
+      {
+        "x-agent-capability": await cap({
+          ...liveRunBinding("U-member"),
+          actorId: "U-member",
+          scopeId: privScope,
+          audienceScopeId: privScope,
+          scopeVersion: await built.projects.version(privRef),
+          members: [{ id: "U-member", type: "internal" }],
+          destination: { type: "web", target: "web:t1", audienceScopeId: privScope },
+        }),
+      },
+    );
+    const webQuery = await fulfillNext(() => ({ messages: [] }));
+    assert.equal(webQuery.searchRoom?.callerChannelId, "C-SECRET");
+    assert.equal((await webPriv).status, 200);
+
+    const emptyGroupClaims = (await verifyCapabilityToken(
+      await cap({
+        ...liveRunBinding("U-member"),
+        actorId: "U-member",
+        scopeId: scopeId("group", "G-EMPTY"),
+        audienceScopeId: scopeId("group", "G-EMPTY"),
+        members: [{ id: "U-member", type: "internal" }],
+        destination: { type: "group", target: "G-EMPTY:1.0", audienceScopeId: scopeId("group", "G-EMPTY") },
+      }),
+      SECRET,
+    ))!;
+    assert.equal((await built.app.roomAudience(emptyGroupClaims)).publicRoom, true);
+
+    await built.app.ingestSurfaceEvents([
+      { container: "C-SECRET", ts: "2.0", text: "warroom-only-mirror-token", kind: "channel" },
+    ]);
+    const pubToken = await cap({
+      ...liveRunBinding("U-member"),
+      actorId: "U-member",
+      scopeId: pubScope,
+      audienceScopeId: pubScope,
+      scopeVersion: await built.projects.version(pubRef),
+      members: [{ id: "U-member", type: "internal" }],
+      destination: { type: "slack", target: "C-ENG:1.0", audienceScopeId: pubScope },
+    });
+    const pubClaims = (await verifyCapabilityToken(pubToken, SECRET))!;
+    assert.equal((await built.app.roomAudience(pubClaims)).publicRoom, true);
+    const pubHits = await built.app.search({
+      query: "warroom-only-mirror-token",
+      principals: [{ id: "U-member", type: "internal" }],
+      capability: pubClaims,
+    });
+    assert.equal(pubHits.hits.length, 0);
   });
 });

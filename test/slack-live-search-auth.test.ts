@@ -329,6 +329,16 @@ test("live search enforces room visibility floor across public, private, group D
       ),
       ["pub-cur", "pub-other"],
     );
+    authIdentity = { user_id: "U1", team_id: "T_OTHER" };
+    assert.deepEqual(
+      await run(false, {
+        count: 20,
+        searchAll: "x",
+        conversationTarget: "CPUB",
+        searchRoom: { kind: "public", callerChannelId: "CPUB" },
+      }),
+      { result: { messages: [], liveSearch: "unconnected" } },
+    );
 
     assert.match(
       (await run(true, { channelId: "CPRIV", searchRoom: { kind: "public", callerChannelId: "CPUB" } })).error,

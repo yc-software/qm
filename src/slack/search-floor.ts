@@ -71,6 +71,8 @@ export function createSearchFloor(deps: { directory: Directory }) {
     externalAllowed: boolean,
   ): Promise<LiveSearchFloor> {
     const teamId = ownTeamId();
+    const auth = (await userClient.auth.test()) as { user_id?: string; team_id?: string };
+    if (teamId && auth.team_id !== teamId) return { kind: "unconnected" };
     if (
       callerInfo.is_im === true &&
       !callerInfo.is_mpim &&
@@ -88,10 +90,7 @@ export function createSearchFloor(deps: { directory: Directory }) {
           speakerMatches = false;
         }
       }
-      const auth = (await userClient.auth.test()) as { user_id?: string; team_id?: string };
-      const tokenTeamOk = !teamId || auth.team_id === teamId;
       const tokenUserOk = typeof auth.user_id === "string" && auth.user_id === callerInfo.user;
-      if (!tokenTeamOk) return { kind: "unconnected" };
       if (hasViewerToken && (!tokenUserOk || !speakerMatches)) return { kind: "unconnected" };
       if (speakerMatches && tokenUserOk) return { kind: "dm" };
       return { kind: "public" };

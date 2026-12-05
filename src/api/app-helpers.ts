@@ -454,15 +454,16 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     }
   }
 
-  async function isPublicLinkedProject(roomScope: ScopeId): Promise<boolean> {
+  async function linkedProjectChannel(roomScope: ScopeId): Promise<{ channelId: string; isPublic: boolean } | null> {
     const { kind, ref } = parseScopeId(roomScope);
-    if (kind !== "group" || !ref || !deps.projects?.recognizes(ref) || !deps.projects.slackChannel) return false;
+    if (kind !== "group" || !ref || !deps.projects?.recognizes(ref) || !deps.projects.slackChannel) return null;
     try {
       const link = await deps.projects.slackChannel(ref);
-      if (!link) return false;
-      return (await deps.directory.channelPrivacy(link.channelId)) !== true;
+      if (!link) return null;
+      const isPublic = (await deps.directory.channelPrivacy(link.channelId)) !== true;
+      return { channelId: link.channelId, isPublic };
     } catch (error) {
-      return reportFailureAs("resolve linked project channel privacy", true)(error);
+      return { channelId: "", isPublic: reportFailureAs("resolve linked project channel privacy", true)(error) };
     }
   }
 
@@ -480,19 +481,22 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       const includeActor = !signedAndLive.has(personKey(actor.id));
       if (includeActor && !isSystemActor(actor.id)) signedAndLive.set(personKey(actor.id), actor);
       const audience = [...signedAndLive.values()];
+      const linked = !inOwnPrivate && roomScope ? await linkedProjectChannel(roomScope) : null;
       const publicRoom =
         !inOwnPrivate &&
         (roomScope === undefined ||
+          !liveMembers.length ||
           !(await membershipControlsScope(roomScope)) ||
-          (await isPublicLinkedProject(roomScope)));
+          linked?.isPublic === true);
       const entitle = entitledScopes(isOwnScopeBotWork(capability));
       const orgScope = scopeId("org", orgIdOf());
       return {
         internalRoom: true,
         publicRoom,
+        ...(linked?.channelId ? { linkedChannelId: linked.channelId } : {}),
         members: includeActor && isSystemActor(actor.id) ? [...audience, actor] : audience,
         audienceSets: async () =>
-          roomScope && liveMembers.length && capability.members?.length && (await membershipControlsScope(roomScope))
+          roomScope && !publicRoom && capability.members?.length
             ? audience.map((member) => new Set(entitle(member, roomScope, orgScope)))
             : [],
       };

@@ -57,7 +57,7 @@ async function resolveSurfaceTarget(
         res,
         "reading another channel requires an all-internal conversation — omit channel to read this conversation",
       );
-    const searchRoom = audience.inOwnPrivate ? undefined : audience.searchRoom;
+    const searchRoom = audience.searchRoom;
     const rejectChannel = async (verdict: Exclude<ChannelForRoomVerdict, "ok">, label: string) => {
       if (verdict === "external") return rejectExternalChannel(res);
       if (verdict === "room_not_visible") {
