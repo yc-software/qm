@@ -392,7 +392,9 @@ async function openSearchHit(hit: Record<string, unknown>) {
   input.value = "linked";
   input.dispatchEvent(new InputEvent("input", { bubbles: true }));
   await until(
-    () => Boolean(document.querySelector(".chat-search-who.user, .chat-search-who.agent")),
+    () =>
+      Boolean(document.querySelector(".chat-search-row.chat")) &&
+      !document.querySelector(".chat-search-results")!.textContent!.includes("Searching"),
     "the hit is listed",
   );
   input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));

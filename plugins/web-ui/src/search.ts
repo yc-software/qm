@@ -68,13 +68,6 @@ const DEBOUNCE_MS = 150;
 const PREVIEW_SETTLE_MS = 110;
 const RESOURCES_PER_GROUP = 3;
 const HITS_PER_CHAT = 1;
-const ENTER_HINTS: Record<Row["kind"], string> = {
-  chat: "open",
-  hit: "open at message",
-  more: "show more",
-  resource: "open",
-  ask: "ask in a new chat",
-};
 const GROUP_GLYPHS: Record<string, IconNode> = {
   Skills: Box,
   Crons: Clock,
@@ -377,6 +370,18 @@ function onPaletteKeydown(e: KeyboardEvent): void {
   }
 }
 
+function matchedSeq(row: Row): number | null {
+  if (row.kind === "hit") return row.hit.seq;
+  if (row.kind !== "chat" || row.chat.ranges.length) return null;
+  return row.chat.hits[0]?.seq ?? null;
+}
+
+function enterHint(row: Row | undefined): string {
+  if (row?.kind === "more") return "show more";
+  if (row?.kind === "ask") return "ask in a new chat";
+  return row && matchedSeq(row) !== null ? "open at message" : "open";
+}
+
 function activate(row: Row): void {
   if (row.kind === "ask") return askQm();
   if (row.kind === "more") {
@@ -392,7 +397,7 @@ function activate(row: Row): void {
   const id = row.chat.id;
   void openSessionAtMessage(
     id,
-    row.kind === "hit" ? row.hit.seq : null,
+    matchedSeq(row),
     () => fetchSessionRow({ id }).catch(swallowAs("web-ui: open search hit", null)),
     "push",
   );
@@ -581,7 +586,7 @@ function paletteTpl(): TemplateResult {
         </div>
         <div class="chat-search-foot">
           <span><span class="chat-search-kbd">↑↓</span> navigate</span>
-          <span><span class="chat-search-kbd">↵</span> ${ENTER_HINTS[rows[selIndex()]?.kind ?? "chat"]}</span>
+          <span><span class="chat-search-kbd">↵</span> ${enterHint(rows[selIndex()])}</span>
           ${ask >= 0 ? rowTpl(rows[ask]!, ask) : nothing}
         </div>
       </div>

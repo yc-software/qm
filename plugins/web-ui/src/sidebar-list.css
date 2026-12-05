@@ -1,15 +1,5 @@
-@property --list-fade {
-  syntax: "<length>";
-  inherits: false;
-  initial-value: 0px;
-}
 .sidebar .list {
   padding-right: 4px;
-  padding-bottom: 18px;
-  mask-image: linear-gradient(to bottom, transparent, #000 var(--list-fade), #000 calc(100% - 18px), transparent);
-  animation: list-scrolled linear both;
-  animation-timeline: scroll(self);
-  animation-range: 0 28px;
   --list-heading: color-mix(in srgb, var(--foreground) 50%, var(--muted-foreground));
   --list-bg: color-mix(in srgb, var(--secondary) 42%, var(--background));
   --row-hover: color-mix(in srgb, var(--foreground) 5.5%, var(--list-bg));
@@ -17,10 +7,29 @@
   --row-quiet: color-mix(in srgb, var(--foreground) 84%, var(--muted-foreground));
   --unread: #2f81f7;
 }
-
+.sidebar .list::before,
+.sidebar .list::after {
+  content: "";
+  position: sticky;
+  z-index: 2;
+  flex: 0 0 18px;
+  pointer-events: none;
+}
+.sidebar .list::before {
+  top: 0;
+  margin-bottom: -18px;
+  background: linear-gradient(var(--list-bg), transparent);
+  animation: list-scrolled linear both;
+  animation-timeline: scroll(nearest);
+  animation-range: 0 28px;
+}
+.sidebar .list::after {
+  bottom: 0;
+  background: linear-gradient(transparent, var(--list-bg));
+}
 @keyframes list-scrolled {
-  to {
-    --list-fade: 20px;
+  from {
+    opacity: 0;
   }
 }
 
@@ -193,7 +202,7 @@ a.chat-row-open {
   opacity: 1;
 }
 .session .row-context {
-  flex: 0 1 auto;
+  flex: 0 3 auto;
   min-width: 3ch;
   max-width: 38%;
   overflow: hidden;

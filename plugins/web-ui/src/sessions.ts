@@ -5,7 +5,6 @@ import { meetingOf, meetingsPageParts, meetingsReady, mountMeetingNote } from ".
 import { ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
 import {
-  Activity,
   Archive,
   Ban,
   Binoculars,
@@ -33,6 +32,7 @@ import {
   UserRound,
   Users,
   X,
+  Zap,
   type IconNode,
 } from "lucide";
 import {
@@ -468,7 +468,7 @@ function drawList(list: {
   if (!appState.listEl) return;
   render(
     html`
-      ${detachDropZone()} ${listSection("Now", icon(Activity, 12), now)} ${listSection("Pinned", icon(Pin, 12), pinned)}
+      ${detachDropZone()} ${listSection("Now", icon(Zap, 12), now)} ${listSection("Pinned", icon(Pin, 12), pinned)}
       ${(now.length || pinned.length) && activeItems[0]?.kind === "session" ? listLabel("Recent", icon(Clock3, 12)) : nothing}
       ${groupedRows(activeItems, shownThreads)}
       ${
