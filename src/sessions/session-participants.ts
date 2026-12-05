@@ -25,6 +25,13 @@ const samePerson = (column: string, param: string): string => `${column} = ANY($
 const SEES_ITEMS = "COALESCE(s.messages, 0) > 0";
 export const LISTED_SIDE_CHAT = "(s.side_chat IS NULL OR s.side_chat->>'expanded' = 'true')";
 const HAS_CONTENT = `(NULLIF(btrim(COALESCE(p.title, s.title)), '') IS NOT NULL OR ${SEES_ITEMS})`;
+export const preferredParticipant = (alias: string, param: string): string =>
+  `NOT EXISTS (
+     SELECT 1 FROM participants p2
+      WHERE p2.session_id = ${alias}.session_id
+        AND ${samePerson("p2.principal_id", param)}
+        AND array_position(${param}::text[], p2.principal_id) < array_position(${param}::text[], ${alias}.principal_id)
+   )`;
 export const participantSessionsSql = (extraWhere: string, columns = PARTICIPANT_SESSION_COLUMNS): string =>
   `SELECT ${columns}, p.title AS p_title, p.archived AS p_archived, p.pinned AS p_pinned, p.color AS p_color,
           p.read_at AS p_read_at,
@@ -34,7 +41,8 @@ export const participantSessionsSql = (extraWhere: string, columns = PARTICIPANT
           ${SEES_ITEMS} AS has_entries
      FROM sessions s
      JOIN participants p ON p.session_id = s.id
-    WHERE ${samePerson("p.principal_id", "$1")}${extraWhere}`;
+    WHERE ${samePerson("p.principal_id", "$1")}
+      AND ${preferredParticipant("p", "$1")}${extraWhere}`;
 
 export function createSessionParticipants(
   q: PgPool["q"],
@@ -50,6 +58,7 @@ export function createSessionParticipants(
   | "listParticipants"
   | "distinctParticipants"
   | "participantsOf"
+  | "participantsOfMany"
   | "claimReplyNotifications"
 > {
   const participantSessions: SessionStore["listByParticipant"] = async (principalId, opts) => {
@@ -80,6 +89,7 @@ export function createSessionParticipants(
             FROM sessions s WHERE s.id = p.session_id AND NOT s.ephemeral AND ${NOT_AUTOMATION_SURFACE("s")} OFFSET 0
         ) s
         WHERE ${samePerson("p.principal_id", "$1")}
+          AND ${preferredParticipant("p", "$1")}
         GROUP BY s.scope_id`,
       [rosterIds(principalId)],
     );
@@ -92,7 +102,13 @@ export function createSessionParticipants(
   };
   const participantPage = async (principalId: string, query: ParticipantPageQuery): Promise<ParticipantPage> => {
     const params: unknown[] = [rosterIds(principalId)];
-    const where: string[] = [samePerson("p.principal_id", "$1"), OWN_CHAT("s"), LISTED_SIDE_CHAT, HAS_CONTENT];
+    const where: string[] = [
+      samePerson("p.principal_id", "$1"),
+      preferredParticipant("p", "$1"),
+      OWN_CHAT("s"),
+      LISTED_SIDE_CHAT,
+      HAS_CONTENT,
+    ];
     const param = (value: unknown): string => {
       params.push(value);
       return `$${params.length}`;
@@ -216,6 +232,22 @@ export function createSessionParticipants(
     async participantsOf(sessionId): Promise<string[]> {
       const rows = await q("SELECT principal_id FROM participants WHERE session_id = $1", [sessionId]);
       return rows.map((r) => r.principal_id as string);
+    },
+
+    async participantsOfMany(sessionIds): Promise<Map<string, string[]>> {
+      const ids = [...new Set(sessionIds)];
+      const bySession = new Map<string, string[]>();
+      if (!ids.length) return bySession;
+      const rows = await q("SELECT session_id, principal_id FROM participants WHERE session_id = ANY($1::text[])", [
+        ids,
+      ]);
+      for (const r of rows) {
+        const id = r.session_id as string;
+        const list = bySession.get(id);
+        if (list) list.push(r.principal_id as string);
+        else bySession.set(id, [r.principal_id as string]);
+      }
+      return bySession;
     },
 
     async claimReplyNotifications(sessionId, people): Promise<ReplyNotificationClaim[]> {

@@ -3,7 +3,11 @@ import { isSessionTurn, sessionTurnOrigin } from "../core/turn-origin.ts";
 import type { SessionMailbox, SessionMessage } from "./session-mailbox.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import { ambientActorId } from "../resolution/ambient-wake.ts";
-import { ownPrivateConversation } from "../directory/person.ts";
+import { hasAllPeople, ownPrivateConversation, personKey, samePerson } from "../directory/person.ts";
+import type { CapabilityClaims } from "../auth/capability-token.ts";
+import { selfReadAudience } from "../auth/self-read-audience.ts";
+import { UNLISTED_SESSION_SURFACES } from "../../plugins/chassis/src/session-surfaces.ts";
+import { projectIdFromGroupRef } from "../projects/project-store.ts";
 import { sleep } from "../util/async.ts";
 import { pgTextSafe, snippet } from "../util/text.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
@@ -15,15 +19,16 @@ import type { CoreSearch } from "../search/core-search.ts";
 import type {
   ChildIsolation,
   ChildIsolationMode,
+  Principal,
   ScopeId,
   Session,
   SpawnMeta,
   StopScope,
   TurnOrigin,
 } from "../types.ts";
-import { isSystemActor } from "../types.ts";
+import { isSystemActor, parseScopeId } from "../types.ts";
 import { childIsolation } from "./child-isolation.ts";
-import { sessionVisibleTo } from "./session-rows.ts";
+import { isSharedRoomSession, sessionVisibleTo } from "./session-rows.ts";
 import { openRuntime, parentRuntime } from "./subagent-runtime.ts";
 import type { RuntimeChoice } from "../agent/agent.ts";
 import type { OrchestratorInput } from "../core/orchestrator/types.ts";
@@ -317,6 +322,7 @@ export interface SessionSyscallBinding {
   session: Session;
   scopeId: ScopeId;
   orgScopeId?: ScopeId;
+  capability?: CapabilityClaims;
   request: Pick<
     OrchestratorInput,
     | "cancel"
@@ -378,6 +384,7 @@ export interface SessionSyscallDeps {
     | "updateTitle"
     | "visibleItems"
     | "participantsOf"
+    | "participantsOfMany"
     | "getForParticipant"
     | "descendantsOf"
   > &
@@ -394,9 +401,15 @@ export interface SessionSyscallDeps {
   reaches?: (target: Session, request: SessionSyscallBinding["request"], from: Session) => Promise<boolean>;
   validateRuntime?: (input: SessionOpenInput, scopeId: ScopeId) => Promise<void>;
   defaultModel?: (scopeId: ScopeId) => Promise<string>;
+  roomAudience?: (capability: CapabilityClaims) => Promise<{ internalRoom: boolean; members: Principal[] }>;
   conversations?: {
     search?: CoreSearch["search"];
-    list(viewer: { actorId: string; botActor?: boolean }): Promise<Session[]>;
+    list(viewer: Pick<CapabilityClaims, "actorId" | "botActor"> | CapabilityClaims): Promise<Session[]>;
+    filterRoomSessions?(
+      sessions: readonly Session[],
+      capability: CapabilityClaims,
+      members: readonly Principal[],
+    ): Promise<Session[]>;
     start(
       actorId: string,
       input: {
@@ -725,27 +738,29 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
     forTurn(binding) {
       const callerTitle = binding.session.title?.trim() || "Untitled";
 
-      async function resolveTarget(ref: string, writing = false): Promise<Session | string> {
-        const missing = `no session matches "${ref}" — use a sessionId from open, read, or list.`;
+      const missingTarget = (ref: string) => `no session matches "${ref}" — use a sessionId from open, read, or list.`;
+
+      async function resolveTarget(ref: string, writing = false, current?: Session): Promise<Session | string> {
+        const missing = missingTarget(ref);
         const trimmed = ref.trim();
         if (!trimmed) return missing;
         const visible = (session: Session | null) =>
           session && sessionVisibleTo(binding.request, session) ? session : null;
-        const current = await deps.sessions.get(binding.session.id);
+        const self = current ?? (await deps.sessions.get(binding.session.id));
         const found = (session: Session | null) => {
           if (!session || session.scopeId !== binding.scopeId) return missing;
           if (visible(session)) return session;
-          if (session.id !== current?.parentSessionId) return missing;
+          if (session.id !== self?.parentSessionId) return missing;
           return writing ? session : HIDDEN_PARENT;
         };
         if (trimmed.toLowerCase() === "parent")
-          return found(current?.parentSessionId ? await deps.sessions.get(current.parentSessionId) : null);
+          return found(self?.parentSessionId ? await deps.sessions.get(self.parentSessionId) : null);
         const byId = await deps.sessions.get(trimmed);
         if (byId) return found(byId);
         const byThread = await deps.sessions.getByThread(trimmed);
         if (byThread) return found(byThread);
         const children = await deps.sessions.childrenOf(binding.session.id);
-        const siblings = current?.parentSessionId ? await deps.sessions.childrenOf(current.parentSessionId) : [];
+        const siblings = self?.parentSessionId ? await deps.sessions.childrenOf(self.parentSessionId) : [];
         const named = [...children, ...siblings].filter(
           (c) => c.scopeId === binding.scopeId && c.title?.trim().toLowerCase() === trimmed.toLowerCase() && visible(c),
         );
@@ -768,16 +783,132 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
         return null;
       }
 
-      async function visibleHistory(target: Session): Promise<Item[]> {
+      function uniquePrincipals(principals: readonly Principal[]): Principal[] {
+        const seen = new Map<string, Principal>();
+        for (const person of principals) {
+          const key = personKey(person.id);
+          if (!key) return [];
+          if (!seen.has(key)) seen.set(key, person);
+        }
+        return [...seen.values()];
+      }
+
+      async function liveAudience(): Promise<{ members: Principal[]; inOwnPrivate: boolean } | null> {
+        const destination =
+          binding.request.origin?.kind === "automation" ? binding.request.origin.destination : undefined;
+        const audienceScope = destination?.audienceScopeId ?? binding.scopeId;
+        if (deps.roomAudience) {
+          if (binding.request.surfaceOrigin?.audience === "external") return null;
+          if (!binding.capability) {
+            const audience = binding.request.conversation.audience.length
+              ? binding.request.conversation.audience
+              : [binding.request.actor];
+            if (audience.some((person) => person.type !== "internal")) return null;
+            const members = uniquePrincipals(audience);
+            if (
+              members.length === 1 &&
+              samePerson(members[0]!.id, binding.request.actor.id) &&
+              ownPrivateConversation(binding.request.actor.id, binding.scopeId, audienceScope)
+            )
+              return { members, inOwnPrivate: true };
+            return null;
+          }
+          const live = await deps.roomAudience(binding.capability);
+          if (!live.internalRoom) return null;
+          const combined = [...live.members, ...binding.request.conversation.audience];
+          if (combined.some((person) => person.type !== "internal")) return null;
+          const members = uniquePrincipals(combined);
+          if (!members.length) return null;
+          return {
+            members,
+            inOwnPrivate:
+              members.length === 1 &&
+              samePerson(members[0]!.id, binding.request.actor.id) &&
+              selfReadAudience(binding.capability, binding.capability.actorId).inOwnPrivate,
+          };
+        }
         const audience = binding.request.conversation.audience.length
           ? binding.request.conversation.audience
           : [binding.request.actor];
-        const members = await deps.sessions.participantsOf(target.id);
-        if (!audience.every((p) => members.includes(p.id))) return [];
-        return deps.sessions.visibleItems(target.id, binding.request.actor.id);
+        const members = uniquePrincipals(audience);
+        if (!members.length) return null;
+        return {
+          members,
+          inOwnPrivate:
+            binding.request.surfaceOrigin?.audience !== "external" &&
+            members.length === 1 &&
+            members[0]!.type === "internal" &&
+            samePerson(members[0]!.id, binding.request.actor.id) &&
+            ownPrivateConversation(binding.request.actor.id, binding.scopeId, audienceScope),
+        };
       }
 
-      async function currentCaller(): Promise<OrchestratorInput> {
+      async function allParticipantsPresent(sessionId: string, members: readonly Principal[]): Promise<boolean> {
+        return hasAllPeople(
+          await deps.sessions.participantsOf(sessionId),
+          members.map((person) => person.id),
+        );
+      }
+
+      async function filterByParticipants<T extends { id: string }>(
+        sessions: readonly T[],
+        members: readonly Principal[],
+      ): Promise<T[]> {
+        if (!sessions.length || !members.length) return [];
+        const memberIds = members.map((person) => person.id);
+        const bySession = await deps.sessions.participantsOfMany(sessions.map((session) => session.id));
+        return sessions.filter((session) => hasAllPeople(bySession.get(session.id) ?? [], memberIds));
+      }
+
+      async function sameTree(current: Session, target: Session): Promise<boolean> {
+        if (target.id === current.id || target.parentSessionId === current.id || current.parentSessionId === target.id)
+          return true;
+        const [callerRoot, targetRoot] = await Promise.all([
+          sessionTreeRoot(deps.sessions, current),
+          sessionTreeRoot(deps.sessions, target),
+        ]);
+        return callerRoot.id === targetRoot.id;
+      }
+
+      async function canReadCrossTree(target: Session, members: readonly Principal[]): Promise<boolean> {
+        if (!isSidebarSession(target)) return false;
+        if (deps.conversations?.filterRoomSessions) {
+          if (!binding.capability) return false;
+          return (await deps.conversations.filterRoomSessions([target], binding.capability, members)).length === 1;
+        }
+        if (
+          target.ephemeral ||
+          (target.surface !== undefined && UNLISTED_SESSION_SURFACES.has(target.surface)) ||
+          !sessionVisibleTo(binding.request, target)
+        )
+          return false;
+        const { kind, ref } = parseScopeId(binding.scopeId);
+        if (kind === "group" && projectIdFromGroupRef(ref) !== null) return true;
+        return isSharedRoomSession(target);
+      }
+
+      async function canReadTarget(
+        current: Session,
+        target: Session,
+        audience: { members: Principal[]; inOwnPrivate: boolean },
+      ): Promise<boolean> {
+        if (!(await allParticipantsPresent(target.id, audience.members))) return false;
+        if (audience.inOwnPrivate) return true;
+        if (await sameTree(current, target)) return true;
+        return canReadCrossTree(target, audience.members);
+      }
+
+      async function unsolicitedAmbientOwnTree(current: Session, target: Session): Promise<boolean> {
+        return (
+          binding.request.actor.id === ambientActorId() &&
+          !binding.request.conversation.audience.length &&
+          !binding.request.conversation.publishMembers?.length &&
+          (await sameTree(current, target)) &&
+          (!deps.reaches || (await deps.reaches(target, binding.request, binding.session)))
+        );
+      }
+
+      async function resolveCaller(): Promise<{ request: OrchestratorInput; current: Session }> {
         binding.request.cancel?.throwIfAborted();
         if (await runStopped(deps.runs, deps.signals, binding.request.runId))
           throw new Error("this delegated task was stopped");
@@ -800,8 +931,10 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           origin: binding.request.origin ?? { kind: "automation" },
           text: "",
         };
-        return deps.prepareRequest ? deps.prepareRequest(request) : request;
+        return { request: deps.prepareRequest ? await deps.prepareRequest(request) : request, current };
       }
+
+      const currentCaller = async (): Promise<OrchestratorInput> => (await resolveCaller()).request;
 
       return {
         async receive(timeoutMs = 0, signal) {
@@ -810,12 +943,25 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             binding.request.cancel?.throwIfAborted();
             const messages = await deps.mailbox.pending(binding.session.id);
             if (!messages.length && !timeoutMs) return [];
-            const caller = await currentCaller();
+            const { request: caller, current } = await resolveCaller();
+            const audience = await liveAudience();
+            const bySender = audience
+              ? await deps.sessions.participantsOfMany(messages.map((message) => message.senderId))
+              : undefined;
+            const memberIds = audience?.members.map((person) => person.id) ?? [];
             const visible: SessionMessage[] = [];
             for (const message of messages) {
               const sender = await deps.sessions.getForParticipant(message.senderId, caller.actor.id);
               if (!sender || sender.scopeId !== binding.scopeId) continue;
               if (deps.authorize && !(await deps.authorize(sender, caller))) continue;
+              if (!(await sameTree(current, sender))) {
+                if (
+                  !audience ||
+                  !hasAllPeople(bySender?.get(sender.id) ?? [], memberIds) ||
+                  (!audience.inOwnPrivate && !(await canReadCrossTree(sender, audience.members)))
+                )
+                  continue;
+              }
               visible.push(message);
               if (visible.length >= 4) break;
             }
@@ -934,17 +1080,28 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             .withLock("session-tree-admission", async (): Promise<SessionWriteResult> => {
               if (binding.request.swarm || binding.session.threadRef.startsWith("swarm:"))
                 throw new Error("swarm workers coordinate through the swarm API");
-              const caller = await currentCaller();
-              const target = await resolveTarget(input.target, !input.interrupt);
+              const { request: caller, current } = await resolveCaller();
+              const target = await resolveTarget(input.target, !input.interrupt, current);
               if (typeof target === "string") return { ok: false, message: target };
-              const refusal = input.peer ? peerRefusal(target) : null;
-              if (refusal) return { ok: false, message: refusal };
-              if (target.threadRef.startsWith("swarm:"))
-                throw new Error("send messages to swarm workers through the swarm API");
               if (target.id === binding.session.id)
                 return { ok: false, message: "a session cannot message itself — just continue your turn." };
               if (!(await deps.sessions.getForParticipant(target.id, binding.request.actor.id)))
                 return { ok: false, message: "you are not a participant in that session." };
+              if (deps.reaches && !(await deps.reaches(target, binding.request, binding.session)))
+                return { ok: false, message: AMBIENT_REACH_REFUSAL };
+              if (!(await sameTree(current, target))) {
+                const audience = await liveAudience();
+                if (
+                  !audience ||
+                  !(await allParticipantsPresent(target.id, audience.members)) ||
+                  (!audience.inOwnPrivate && !(await canReadCrossTree(target, audience.members)))
+                )
+                  return { ok: false, message: missingTarget(input.target) };
+              }
+              if (target.threadRef.startsWith("swarm:"))
+                throw new Error("send messages to swarm workers through the swarm API");
+              const refusal = input.peer ? peerRefusal(target) : null;
+              if (refusal) return { ok: false, message: refusal };
               if (target.spawnMeta?.retired && target.parentSessionId === binding.session.id)
                 return {
                   ok: false,
@@ -953,8 +1110,6 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                 };
               if (deps.authorize && !(await deps.authorize(target, caller)))
                 return { ok: false, message: "you no longer have access to the target session" };
-              if (deps.reaches && !(await deps.reaches(target, caller, binding.session)))
-                return { ok: false, message: AMBIENT_REACH_REFUSAL };
               const meta = storedContext(target);
               if (!meta) return { ok: false, message: "the target has no verified runtime context yet" };
               const privateChild = isSubagentThreadRef(target.threadRef);
@@ -1144,14 +1299,20 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
         },
 
         async read(input) {
-          await currentCaller();
+          const { current } = await resolveCaller();
           if (!input.target?.trim()) {
+            const candidates = await visibleChildren(deps, binding, await deps.sessions.childrenOf(binding.session.id));
+            if (!candidates.length) return { ok: true, mode: "children", children: [] };
+            const audience = await liveAudience();
+            if (!audience) return { ok: true, mode: "children", children: [] };
             const summaries: SessionChildSummary[] = [];
             for (const { session: child, activity } of await subagentActivity(
               deps,
-              await visibleChildren(deps, binding, await deps.sessions.childrenOf(binding.session.id)),
+              await filterByParticipants(candidates, audience.members),
             )) {
-              const said = lastAssistantText((await visibleHistory(child)).slice(-LAST_SAID_SCAN));
+              const said = lastAssistantText(
+                (await deps.sessions.visibleItems(child.id, binding.request.actor.id)).slice(-LAST_SAID_SCAN),
+              );
               summaries.push({
                 sessionId: child.id,
                 title: visibleTitle(child),
@@ -1162,17 +1323,26 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             }
             return { ok: true, mode: "children", children: summaries };
           }
-          const target = await resolveTarget(input.target);
+          if (input.peer) {
+            const swarmRefusal = sidebarRefusal();
+            if (swarmRefusal) return { ok: false, message: swarmRefusal };
+          }
+          const target = await resolveTarget(input.target, false, current);
           if (typeof target === "string") return { ok: false, message: target };
-          const refusal = input.peer ? peerRefusal(target) : null;
-          if (refusal) return { ok: false, message: refusal };
           const limit = Math.min(Math.max(1, input.limit ?? READ_DEFAULT_LIMIT), 200);
           const maxChars = Math.min(Math.max(200, input.maxChars ?? READ_DEFAULT_MAX_CHARS), READ_MAX_CHARS_CEILING);
           if (!(await deps.sessions.getForParticipant(target.id, binding.request.actor.id)))
-            return { ok: false, message: "you are not a participant in that session." };
+            return { ok: false, message: missingTarget(input.target) };
           if (deps.reaches && !(await deps.reaches(target, binding.request, binding.session)))
             return { ok: false, message: AMBIENT_REACH_REFUSAL };
-          const items = await visibleHistory(target);
+          if (!(await unsolicitedAmbientOwnTree(current, target))) {
+            const audience = await liveAudience();
+            if (!audience || !(await canReadTarget(current, target, audience)))
+              return { ok: false, message: missingTarget(input.target) };
+          }
+          const refusal = input.peer ? peerRefusal(target) : null;
+          if (refusal) return { ok: false, message: refusal };
+          const items = await deps.sessions.visibleItems(target.id, binding.request.actor.id);
           const lines: string[] = [];
           for (const item of items.slice(-limit)) {
             const text = itemText(item);
@@ -1193,8 +1363,17 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           };
         },
         async liveSubagents() {
+          const children = await deps.sessions.childrenOf(binding.session.id);
+          if (!children.length) return "";
+          try {
+            await resolveCaller();
+          } catch {
+            return "";
+          }
+          const audience = await liveAudience();
+          if (!audience) return "";
           return liveSubagentsNote(
-            await openChildren(deps, binding, await deps.sessions.childrenOf(binding.session.id)),
+            await openChildren(deps, binding, await filterByParticipants(children, audience.members)),
             visibleTitle,
           );
         },
@@ -1204,25 +1383,49 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           if (refusal) throw new Error(refusal);
           const search = deps.conversations?.search;
           if (!search) throw new Error("session search isn't available on this deployment.");
-          const members = caller.conversation.publishMembers;
-          if (caller.conversation.kind !== "dm" && !members?.length)
-            throw new Error("search requires the complete principal set for a shared conversation");
-          const principals = [caller.actor, ...caller.conversation.audience, ...(members ?? [])];
           const destination = caller.origin?.kind === "automation" ? caller.origin.destination : undefined;
-          if (
-            caller.surfaceOrigin?.audience === "external" ||
-            principals.some((p) => p.type !== "internal") ||
-            (destination !== undefined &&
-              destination.audienceScopeId !== binding.scopeId &&
-              !ownPrivateConversation(caller.actor.id, binding.scopeId, destination.audienceScopeId))
-          )
-            throw new Error("search requires an all-internal conversation");
+          let principals: Principal[];
+          if (deps.roomAudience) {
+            const audience = await liveAudience();
+            if (!audience) throw new Error("search requires an all-internal conversation");
+            const combined = [
+              ...audience.members,
+              caller.actor,
+              ...caller.conversation.audience,
+              ...(caller.conversation.publishMembers ?? []),
+            ];
+            if (
+              caller.surfaceOrigin?.audience === "external" ||
+              combined.some((p) => p.type !== "internal") ||
+              (destination !== undefined &&
+                destination.audienceScopeId !== binding.scopeId &&
+                !ownPrivateConversation(caller.actor.id, binding.scopeId, destination.audienceScopeId))
+            )
+              throw new Error("search requires an all-internal conversation");
+            principals = uniquePrincipals(combined);
+            if (!principals.length) throw new Error("search requires an all-internal conversation");
+          } else {
+            const members = caller.conversation.publishMembers;
+            if (caller.conversation.kind !== "dm" && !members?.length)
+              throw new Error("search requires the complete principal set for a shared conversation");
+            const combined = [caller.actor, ...caller.conversation.audience, ...(members ?? [])];
+            if (
+              caller.surfaceOrigin?.audience === "external" ||
+              combined.some((p) => p.type !== "internal") ||
+              (destination !== undefined &&
+                destination.audienceScopeId !== binding.scopeId &&
+                !ownPrivateConversation(caller.actor.id, binding.scopeId, destination.audienceScopeId))
+            )
+              throw new Error("search requires an all-internal conversation");
+            principals = uniquePrincipals(combined);
+          }
           if (!input.query.trim()) throw new Error("search requires a query");
           return search({
             query: input.query,
             principals,
             ...(input.limit !== undefined ? { limit: input.limit } : {}),
             botActor: caller.botActor,
+            ...(binding.capability ? { capability: binding.capability } : {}),
           });
         },
         async list() {
@@ -1231,20 +1434,16 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           if (!conversations) return { ok: false, message: "sessions aren't available on this deployment." };
           const refusal = sidebarRefusal();
           if (refusal) return { ok: false, message: refusal };
-          const audience = binding.request.conversation.audience.length
-            ? binding.request.conversation.audience
-            : [binding.request.actor];
-          const viewer = { actorId: binding.request.actor.id, botActor: binding.request.botActor };
+          const audience = await liveAudience();
+          if (!audience) return { ok: true, sessions: [] };
+          const viewer = binding.capability ?? {
+            actorId: binding.request.actor.id,
+            botActor: binding.request.botActor,
+          };
           const candidates = (await conversations.list(viewer)).filter(
             (s) => s.scopeId === binding.scopeId && isSidebarSession(s) && !s.archived,
           );
-          const visible: Session[] = [];
-          for (const session of candidates) {
-            const seen = await Promise.all(
-              audience.map((person) => deps.sessions.getForParticipant(session.id, person.id)),
-            );
-            if (seen.every(Boolean)) visible.push(session);
-          }
+          const visible = await filterByParticipants(candidates, audience.members);
           const recent = visible
             .sort((a, b) => (b.lastActivityAt ?? b.createdAt) - (a.lastActivityAt ?? a.createdAt))
             .slice(0, SESSION_LIST_LIMIT);

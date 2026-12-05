@@ -55,7 +55,7 @@ import {
   scopeMembershipSnapshot,
   type ScopeMembershipDeps,
 } from "../resolution/scope-membership.ts";
-import { personKey, samePerson } from "../directory/person.ts";
+import { hasAllPeople, personKey, samePerson } from "../directory/person.ts";
 import type { DirectoryMember } from "../directory/directory-store.ts";
 import { actorAssertionActive } from "../identity/identity-service.ts";
 import type { PublishedApp } from "../deploy/deploy-store.ts";
@@ -359,6 +359,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     inOwnPrivate: boolean;
     roomScope?: ScopeId;
     internalRoom: boolean;
+    members?: Principal[];
     onlySessionId?: string;
     room?: SessionSearchRoom;
   } | null> {
@@ -367,7 +368,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     if (inOwnPrivate) return { inOwnPrivate: true, internalRoom: false };
     if (!roomScope) return null;
     if (!(await authorizesAudienceScope(viewer, roomScope))) return null;
-    const { internalRoom } = await roomAudience(viewer);
+    const { internalRoom, members } = await roomAudience(viewer);
     if (!internalRoom && !viewer.sessionId) return null;
     const { kind, ref } = parseScopeId(roomScope);
     const shared = kind === "group" && projectIdFromGroupRef(ref) !== null ? "all" : "surface";
@@ -376,6 +377,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       inOwnPrivate: false,
       roomScope,
       internalRoom,
+      ...(internalRoom ? { members } : {}),
       ...(!internalRoom ? { onlySessionId: viewer.sessionId } : {}),
       room: { scopeId: roomScope, sessionId: viewer.sessionId, otherSessions },
     };
@@ -471,6 +473,20 @@ export function createAppHelpers(deps: AppDeps, app: App) {
         return [];
       return [session];
     }
+    if (!audience.inOwnPrivate && audience.roomScope && audience.members?.length) {
+      const { kind, ref } = parseScopeId(audience.roomScope);
+      if (kind === "group" && projectIdFromGroupRef(ref) !== null) {
+        const projectMembers = await deps.projects?.members(ref);
+        if (
+          !projectMembers?.length ||
+          !hasAllPeople(
+            projectMembers,
+            audience.members.map((member) => member.id),
+          )
+        )
+          return [];
+      }
+    }
     const sessions = await deps.sessions.listByParticipant(viewer.actorId, {
       botActor: viewer.botActor,
       ...(audience.roomScope ? { scopeId: audience.roomScope } : {}),
@@ -491,6 +507,50 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       principalId,
     );
     return scopes.filter((scope) => allowed.get(scope.scopeId) !== false);
+  }
+
+  async function filterRoomSessions(
+    sessions: readonly Session[],
+    capability: CapabilityClaims,
+    members: readonly Principal[],
+  ): Promise<Session[]> {
+    if (!sessions.length) return [];
+    const { inOwnPrivate, roomScope } = selfReadAudience(capability, capability.actorId);
+    if (inOwnPrivate || !roomScope) return [];
+    if (!(await authorizesAudienceScope(capability, roomScope))) return [];
+    if (
+      !members.length ||
+      !members.every(
+        (member) => member.type === "internal" && deps.identity.isInternal(deps.identity.classify(member.id)),
+      )
+    )
+      return [];
+    const { kind, ref } = parseScopeId(roomScope);
+    const project = kind === "group" && projectIdFromGroupRef(ref) !== null;
+    if (project) {
+      const projectMembers = await deps.projects?.members(ref);
+      if (
+        !projectMembers?.length ||
+        !hasAllPeople(
+          projectMembers,
+          members.map((member) => member.id),
+        )
+      )
+        return [];
+    }
+    const room: SessionSearchRoom = {
+      scopeId: roomScope,
+      sessionId: capability.sessionId,
+      otherSessions: project ? "all" : "surface",
+    };
+    return sessions.filter(
+      (session) =>
+        session.scopeId === roomScope &&
+        !session.ephemeral &&
+        (session.surface === undefined || !UNLISTED_SESSION_SURFACES.has(session.surface)) &&
+        sessionVisibleTo(capability, session) &&
+        !isPrivateWebRoomSession(session, { room }),
+    );
   }
 
   async function sessionForViewer(sessionId: string, principalId: string): Promise<Session | null> {
@@ -1264,6 +1324,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     isPrivateWebRoomSession,
     roomAudience,
     roomAudienceSets,
+    filterRoomSessions,
     grantsReachRoom,
     sessionAudienceFor,
     sessionsForViewer,

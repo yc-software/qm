@@ -1,3 +1,4 @@
+import { rosterIds } from "../directory/person.ts";
 import { type PgPool, type PoolClient, withPgTransaction } from "../persistence/pg-pool.ts";
 import { jsonbStringify, pgTextSafe } from "../util/text.ts";
 import type { GoalRecord } from "../agent/goal.ts";
@@ -108,12 +109,11 @@ export function createSessionItems(deps: {
 
   const readItems = async (sessionId: string, opts?: GetItemsOptions, principalId?: string): Promise<Item[]> => {
     const params: unknown[] = [sessionId, opts?.sinceSeq ?? 0];
-    let sql = `SELECT ${ITEM_FIELDS} FROM ${ITEM_FROM}`;
+    let sql = `SELECT ${ITEM_FIELDS} FROM ${ITEM_FROM} WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq >= $2`;
     if (principalId !== undefined) {
-      params.push(principalId);
-      sql += ` JOIN participants p ON p.session_id = i.session_id AND p.principal_id = $${params.length}`;
+      params.push(rosterIds(principalId));
+      sql += ` AND EXISTS (SELECT 1 FROM participants p WHERE p.session_id = i.session_id AND p.principal_id = ANY($${params.length}::text[]))`;
     }
-    sql += ` WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq >= $2`;
     if (opts?.seqs) {
       if (!opts.seqs.length) return [];
       params.push(opts.seqs);
@@ -235,9 +235,9 @@ export function createSessionItems(deps: {
             )
           : await q(
               `SELECT count(*)::int AS n FROM items i
-                 JOIN participants p ON p.session_id = i.session_id AND p.principal_id = $3
-                WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq < $2 AND ${transcriptItemPredicate("i")}`,
-              [sessionId, beforeSeq, principalId],
+                WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq < $2 AND ${transcriptItemPredicate("i")}
+                  AND EXISTS (SELECT 1 FROM participants p WHERE p.session_id = i.session_id AND p.principal_id = ANY($3::text[]))`,
+              [sessionId, beforeSeq, rosterIds(principalId)],
             );
       return Number(rows[0]?.n ?? 0);
     },
@@ -407,15 +407,15 @@ export function createSessionItems(deps: {
     async latestVisiblePromptAt(sessionId, principalId) {
       const rows = await q(
         `SELECT ${msOf("i.created_at")} AS at FROM items i
-         JOIN participants p ON p.session_id = i.session_id AND p.principal_id = $2
          WHERE i.tenant_id = ${TENANT} AND i.session_id = $1
+           AND EXISTS (SELECT 1 FROM participants p WHERE p.session_id = i.session_id AND p.principal_id = ANY($2::text[]))
            AND i.kind IN ('UserMessage', 'SteeringMessage') AND i.hidden IS DISTINCT FROM true
            AND NOT (i.body @> '{"overheard":true}')
            AND (i.body->>'speakerId' IS NOT NULL OR i.body @> '{"slackReplyReceipt":true}'
              OR (i.kind = 'SteeringMessage' AND i.author IS NOT NULL))
            AND ${transcriptItemPredicate("i")}
          ORDER BY i.seq DESC LIMIT 1`,
-        [sessionId, principalId],
+        [sessionId, rosterIds(principalId)],
       );
       return rows[0] ? Number(rows[0].at) : undefined;
     },

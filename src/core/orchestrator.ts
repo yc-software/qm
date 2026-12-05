@@ -1796,6 +1796,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         });
         const runtimeClaims: CapabilityClaims = controlClaims ?? {
           ...scopeAttestation,
+          sessionId: session.id,
+          ...(defaultDestination ? { destination: defaultDestination } : {}),
           exp: Date.now() + CAPABILITY_TTL_MS,
           ...(personAuthorityTurn ? { personAuthority: true } : {}),
         };
@@ -1837,6 +1839,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           session,
           scopeId: scopeId as ScopeId,
           orgScopeId: resolution.orgScopeId,
+          capability: runtimeClaims,
           request: {
             ...input,
             ...(persona ? { personaId: persona.persona.id } : {}),

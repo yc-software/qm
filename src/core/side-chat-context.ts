@@ -3,6 +3,7 @@ import { isAgentReply, isOverheard, isUserItem } from "../sessions/items.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Session } from "../types.ts";
 import { visibleTitleEntryText } from "./orchestrator/turn-helpers.ts";
+import { hasAllPeople } from "../directory/person.ts";
 import { promptText } from "../util/text.ts";
 
 export const SIDE_CHAT_GUIDANCE = [
@@ -49,13 +50,12 @@ export async function sideChatContext(
     .filter((session) => !session.sideChat?.expanded && session.scopeId === parent.scopeId)
     .sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id));
   if (!sessions.length) return "";
-  const parentMembers = await store.participantsOf(parent.id);
-  if (!audience.every((id) => parentMembers.includes(id))) return "";
+  const participantsBySession = await store.participantsOfMany([parent.id, ...sessions.map((s) => s.id)]);
+  if (!hasAllPeople(participantsBySession.get(parent.id) ?? [], audience)) return "";
   if (countTokens(render(true)) > maxTokens)
     throw new Error("Side-chat context notice exceeds the model context budget");
   for (const session of sessions) {
-    const members = await store.participantsOf(session.id);
-    if (!audience.every((id) => members.includes(id))) continue;
+    if (!hasAllPeople(participantsBySession.get(session.id) ?? [], audience)) continue;
     const passage = await store.getItems(parent.id, {
       sinceSeq: session.sideChat!.entrySeq,
       beforeSeq: session.sideChat!.entrySeq + 1,
