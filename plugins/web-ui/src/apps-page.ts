@@ -4,7 +4,7 @@ import { keyed } from "lit/directives/keyed.js";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
 import { AppWindow, Archive, Check, Copy, ExternalLink, Plus, RotateCcw, Trash2, X } from "lucide";
-import { isPinned, onPinsChange, pinButton, pinnedAppsEnabled, pinsState, refreshPins, startAppDrag } from "./app-pins";
+import { isPinned, onPinsChange, pinButton, pinsState, refreshPins, startAppDrag } from "./app-pins";
 import { api, withBase } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
 import { copyText, relTime } from "./ui";
@@ -220,7 +220,7 @@ function appCard(d: AppView, shown: boolean): TemplateResult {
 }
 
 function pinnable(d: AppView): boolean {
-  return pinnedAppsEnabled() && d.status !== "archived";
+  return d.status !== "archived";
 }
 
 function cardPin(d: AppView): TemplateResult | typeof nothing {

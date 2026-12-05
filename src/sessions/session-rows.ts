@@ -4,8 +4,12 @@ import { isWebThread } from "./session-store.ts";
 import { sharedScopeOf } from "./shared-chat.ts";
 import { UNLISTED_SESSION_SURFACES } from "../../plugins/chassis/src/session-surfaces.ts";
 
+const MEETING_ID =
+  "(SELECT m.id FROM meetings m WHERE m.tenant_id = s.tenant_id AND m.session_id = s.id) AS meeting_id";
 export const LIST_COLUMNS = `s.id, s.type, s.scope_id, s.thread_ref, s.surface, s.created_at, s.title, s.channel_name,
-  s.forked_from_session_id, s.forked_from_title, s.fork_boundary_seq, s.parent_session_id, s.origin, s.side_chat, s.persona_id, s.fire_and_forget`;
+  s.forked_from_session_id, s.forked_from_title, s.fork_boundary_seq, s.parent_session_id, s.origin, s.side_chat, s.persona_id, s.fire_and_forget,
+  ${MEETING_ID}`;
+export const PARTICIPANT_SESSION_COLUMNS = `s.*, ${MEETING_ID}`;
 const UNLISTED_SURFACES = `(${[...UNLISTED_SESSION_SURFACES].map((s) => `'${s}'`).join(", ")})`;
 export const NOT_AUTOMATION_SURFACE = (s: string): string =>
   `(${s}.surface IS NULL OR ${s}.surface NOT IN ${UNLISTED_SURFACES})`;
@@ -13,6 +17,19 @@ export const OWN_CHAT = (s: string): string =>
   `${s}.parent_session_id IS NULL AND NOT ${s}.ephemeral AND ${NOT_AUTOMATION_SURFACE(s)}`;
 export const USER_ACTIVITY = "COALESCE(s.last_user_activity, s.created_at)";
 export const BOT_VISIBLE = (botActor: boolean | undefined): string => (botActor === true ? " AND s.bot_work" : "");
+const PRIVATE_ROOM_SURFACES = ["web", "swarm"] as const;
+const PRIVATE_ROOM_SURFACE_SET: ReadonlySet<string> = new Set(PRIVATE_ROOM_SURFACES);
+export const SUBAGENT_THREAD_PREFIX = "agent:main:subagent:";
+export const NOT_SUBAGENT_THREAD_SQL = (s: string): string => `${s}.thread_ref NOT LIKE '${SUBAGENT_THREAD_PREFIX}%'`;
+export const SHARED_ROOM_SESSION_SQL = (s: string): string =>
+  `(${s}.thread_ref NOT LIKE 'web:%' AND ${NOT_SUBAGENT_THREAD_SQL(s)} AND (${s}.surface IS NULL OR ${s}.surface NOT IN (${PRIVATE_ROOM_SURFACES.map((v) => `'${v}'`).join(", ")})))`;
+export function isSharedRoomSession(session: Pick<Session, "threadRef" | "surface">): boolean {
+  return (
+    !session.threadRef.startsWith("web:") &&
+    !session.threadRef.startsWith(SUBAGENT_THREAD_PREFIX) &&
+    (session.surface === undefined || !PRIVATE_ROOM_SURFACE_SET.has(session.surface))
+  );
+}
 
 export function sessionVisibleTo(viewer: { botActor?: boolean }, session: Pick<Session, "botWork">): boolean {
   return viewer.botActor !== true || session.botWork === true;
@@ -49,6 +66,7 @@ export function rowToSession(r: Record<string, unknown>): Session {
       : {}),
     ...(r.runtime != null ? { runtime: r.runtime as Session["runtime"] } : {}),
     ...(r.persona_id != null ? { personaId: r.persona_id as string } : {}),
+    ...(r.meeting_id != null ? { meetingId: r.meeting_id as string } : {}),
   };
   const sharedScopeId = sharedScopeOf(session);
   return sharedScopeId ? { ...session, sharedScopeId } : session;

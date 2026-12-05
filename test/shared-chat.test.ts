@@ -109,7 +109,13 @@ test("adding a colleague turns a private chat into a group chat in place, after 
   assert.equal((await built.app.removeSessionParticipant(tenant, session.id, "owner", "member")).status, "ok");
   assert.equal(await built.app.getSessionForViewer(session.id, { actorId: "member" }), null);
   const control = createControlService(built.app, built.scheduler);
-  const removed = { actorId: "member", scopeId: personalScope("member"), exp: Date.now() + 60_000 };
+  const removed = {
+    actorId: "member",
+    scopeId: personalScope("member"),
+    audienceScopeId: personalScope("member"),
+    internalAudience: true,
+    exp: Date.now() + 60_000,
+  };
   assert.equal((await control.patchCron(cron.id, { title: "renamed" }, removed)).ok, false);
   assert.equal((await control.setCronEnabled(cron.id, false, removed)).ok, true);
   assert.equal((await control.setCronEnabled(cron.id, true, removed)).ok, false);

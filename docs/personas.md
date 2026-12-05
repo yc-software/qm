@@ -169,10 +169,51 @@ edits those messages under the persona's name and icon, ahead of any deployment-
 `SLACK_BOT_DISPLAY_NAME`/`SLACK_BOT_ICON_EMOJI` override (needs `chat:write.customize`, which
 the app manifest requests) (a Unicode emoji maps to its Slack
 shortcode; a custom emoji is used by name; an image icon is sent as its URL; no icon keeps the default), and ends them with a
-`Persona: <name>` context line linking to the persona's page, next to the cron settings
+`Answered as <name>` context line linking to the persona's page, next to the cron settings
 link when there is one. The in-progress task card wears the persona too: it sits inside the
 persona's latest message, or is posted under its name and icon when it stands alone. File
 uploads still show the app's own identity, since Slack doesn't let an app rename those.
+
+A persona with its own Slack app speaks through that app. Everything the app posts keeps the
+app's own name and icon, with no name override, and its persona's posts carry no `Answered as`
+line. Each Slack app's plugin says whose app it is, and a post takes its name and icon from the
+app that sends it. Slack's `chat.update` takes no name or icon, so an edit keeps the name the
+message was posted under.
+
+Which app posts is settled when a destination is made, and the delivery keeps it. A reply
+goes back through the app the message came in on, and a destination saved from a conversation
+(the output of a cron, webhook or loop, a credential ask, a pin) keeps that app. A destination
+made while wearing a persona that has its own app, and naming no app yet, names the persona's
+app: the output of the persona's crons, webhooks and loops, the approval cards, credential asks
+and budget notices from its turns, and what a web conversation wearing it posts to Slack. A
+Slack conversation wearing a persona posts and reacts elsewhere in Slack through the app it
+speaks through, so a conversation with the shared bot stays with the shared bot.
+
+If the app a destination names is not in that conversation, Slack refuses the message and the
+delivery fails with Slack's reason, `not_in_channel` or, for a conversation the app cannot see,
+`channel_not_found`. The agent reads that where it reads any failed delivery, in the `post` or
+`reach` result and in a cron's next fire. Someone in a channel can add the app with `/invite`.
+A group DM takes no new members. A destination that names an app which is not connected waits
+for it and expires like any other undelivered message.
+
+An edit or a delete goes through the app that posted the message, whichever app the destination
+names, because Slack lets only that app change it. The edit finds the delivery that posted the
+message by its channel and timestamp and goes through the app that delivery named. A message
+with no such delivery is edited through the app the destination names, or the shared bot when
+it names none.
+
+The persona's app joins a channel without the welcome message or pinned header. When it shares
+a channel with another of the deployment's bots, each counts the other's posts as the
+deployment's own and leaves a thread reply the other wrote or is @mentioned in to that bot. A
+reply that @mentions an app which is not in the channel gets no answer until the app is added.
+A conversation that begins on a persona's own app takes on that persona, and wears it only on
+that app. The session records the app a conversation began on when its first Slack message
+arrives. In a thread another of the deployment's apps answers in, that app answers as itself,
+or as its own persona. A persona chosen for a conversation any other way is worn on every app.
+A channel's default app, the one that answers when nobody is addressed, is the first of the
+deployment's apps to join the channel or see a message in it. A message never moves it. When
+the default app leaves, the app that sees it leave becomes the default. When nobody is
+addressed, the deployment answers to the default app's name.
 
 Unlike a project, a persona is not a place conversations live. A conversation with a
 persona stays in the scope it started in (your DM, a channel, a group), so only the

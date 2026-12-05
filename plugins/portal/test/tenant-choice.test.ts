@@ -25,6 +25,8 @@ let shared = true;
 let email: string | null = "founder@company.test";
 let principalTenants: unknown[] = [];
 let canonicalStatus = 200;
+let canonicalAs: string | undefined;
+let linkTenants: Record<string, string> = {};
 let admitted = true;
 let orgs: unknown = undefined;
 let selfServe = false;
@@ -34,16 +36,17 @@ const principalLookups: string[] = [];
 const claimed = new Set<string>();
 const admissions: Array<string | undefined> = [];
 const surface: Array<string | undefined> = [];
-const coreCalls: Array<{ path: string; tenant: string | undefined }> = [];
+const coreCalls: Array<{ path: string; tenant: string | undefined; principal?: string }> = [];
 
-function identityTenant(header: unknown): string | undefined {
-  return typeof header === "string" ? verifyPortalIdentity(header, identitySecret, Date.now())?.t : undefined;
+function identityOf(header: unknown) {
+  return typeof header === "string" ? verifyPortalIdentity(header, identitySecret, Date.now()) : null;
 }
 
 const upstream = createServer((req, res) => {
   void (async () => {
     const path = new URL(req.url!, origin).pathname;
-    coreCalls.push({ path, tenant: identityTenant(req.headers["x-portal-identity"]) });
+    const identity = identityOf(req.headers["x-portal-identity"]);
+    coreCalls.push({ path, tenant: identity?.t, principal: identity?.p });
     res.setHeader("content-type", "application/json");
     if (path === "/keys") return void res.end(JSON.stringify({ keys: [jwk] }));
     if (path === "/token") {
@@ -75,6 +78,12 @@ const upstream = createServer((req, res) => {
       const org = claims.externalOrg as { id: string };
       return void res.end(JSON.stringify({ tenant: orgTenants[org.id] ?? null, created: true }));
     }
+    if (path.startsWith("/v1/principals/") && canonicalAs)
+      return void res.end(JSON.stringify({ canonicalId: canonicalAs }));
+    if (path === "/v1/auth/broker/link-tenant") {
+      const link = new URL(req.url!, origin).searchParams;
+      return void res.end(JSON.stringify({ tenant: linkTenants[`${link.get("kind")} ${link.get("id")}`] ?? null }));
+    }
     if (path.startsWith("/v1/principals/") && canonicalStatus !== 200) {
       res.statusCode = canonicalStatus;
       return void res.end(JSON.stringify({ error: "unauthorized" }));
@@ -99,11 +108,11 @@ const upstream = createServer((req, res) => {
       );
     }
     if (path === "/v1/auth/broker/email-allowed") {
-      admissions.push(identityTenant(req.headers["x-portal-identity"]));
+      admissions.push(identityOf(req.headers["x-portal-identity"])?.t);
       return void res.end(JSON.stringify({ allowed: admitted }));
     }
     if (path === "/v1/admin/whoami") return void res.end(JSON.stringify({ isAdmin: true, role: "org_admin" }));
-    surface.push(identityTenant(req.headers["x-portal-identity"]));
+    surface.push(identityOf(req.headers["x-portal-identity"])?.t);
     res.end(JSON.stringify({ path }));
   })().catch(() => {
     res.statusCode = 500;
@@ -248,6 +257,21 @@ test("an email in two tenants picks one on the chooser and signs in under it", a
   assert.deepEqual(admissions, [beta]);
 });
 
+const navBody = (path: string, headers: Record<string, string>, method = "GET", body?: string) =>
+  new Promise<string>((resolve, reject) =>
+    request(
+      `${base}${path}`,
+      { method, headers: { "sec-fetch-dest": "document", "sec-fetch-mode": "navigate", ...headers } },
+      (res) => {
+        let out = "";
+        res.on("data", (c: Buffer) => (out += c));
+        res.on("end", () => resolve(out));
+      },
+    )
+      .on("error", reject)
+      .end(body),
+  );
+
 test("only a sign-in the identity provider just performed opens the app without the confirmation card", async () => {
   tenants = [{ id: alpha }];
   const desktop = `/auth/desktop?challenge=${"c".repeat(43)}&state=${"s".repeat(43)}`;
@@ -255,7 +279,7 @@ test("only a sign-in the identity provider just performed opens the app without 
     assert.equal(signedIn.status, 302);
     assert.equal(signedIn.headers.get("location"), desktop);
     const cookie = ["portal_session", "portal_fresh_sign_in"].map((name) => cookieFrom(signedIn, name)).filter(Boolean);
-    return (await fetch(`${base}${desktop}`, { headers: { cookie: cookie.join("; ") } })).text();
+    return navBody(desktop, { cookie: cookie.join("; ") });
   };
   assert.match(
     await follow(await callback(desktop, 0)),
@@ -296,13 +320,15 @@ test("a signed-in person's admin, connect, drop, desktop and branding calls all 
   const verifier = "v".repeat(43);
   const challenge = createHash("sha256").update(verifier).digest("base64url");
   const state = "s".repeat(43);
-  const page = await fetch(`${base}/auth/desktop?challenge=${challenge}&state=${state}`, {
-    method: "POST",
-    headers: { cookie, origin },
-  });
-  const code = new URL(/href="([^"]+)"/.exec(await page.text())![1]!.replaceAll("&amp;", "&")).searchParams.get(
-    "code",
-  )!;
+  const desk = `/auth/desktop?challenge=${challenge}&state=${state}`;
+  const confirm = /name="confirm" value="([^"]+)"/.exec(await navBody(desk, { cookie }))![1]!;
+  const html = await navBody(
+    desk,
+    { cookie, origin, "sec-fetch-site": "same-origin" },
+    "POST",
+    `confirm=${encodeURIComponent(confirm)}`,
+  );
+  const code = new URL(/href="([^"]+)"/.exec(html)![1]!.replaceAll("&amp;", "&")).searchParams.get("code")!;
   const redeemed = await fetch(`${base}/auth/desktop/redeem`, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -720,4 +746,41 @@ test("admin login binds the sole matching tenant and refuses multi-tenant ambigu
   assert.equal(ok.status, 303);
   assert.equal(sessionOf(ok)?.t, alpha);
   assert.ok(coreCalls.some((c) => c.path === "/v1/admin/whoami" && c.tenant === alpha));
+});
+
+test("drop and connect links open in the workspace that minted them, as the signed-in account, only when it belongs there", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const signedIn = "link-owner@company.test";
+  const cookie = `portal_session=${seal({ k: "session", sub: signedIn, org: "acme", t: beta, auth: now, iat: now, exp: now + 600 }, sessionKey)}`;
+  const legs = () =>
+    coreCalls.filter((c) => c.path.startsWith("/v1/keychain/drops/") || c.path.startsWith("/v1/connectors/oauth/"));
+  linkTenants = { "secret_drop minted-in-alpha": alpha, "consent_link minted-in-alpha": alpha };
+  canonicalAs = "mapped-in-beta@company.test";
+  principalTenants = [{ id: alpha }, { id: beta }];
+  coreCalls.length = 0;
+  const form = await fetch(`${base}/drop/minted-in-alpha/form?t=tok`, { headers: { cookie } });
+  const submit = await fetch(`${base}/drop/minted-in-alpha?t=tok`, {
+    method: "POST",
+    headers: { cookie, origin, "content-type": "application/json" },
+    body: JSON.stringify({ secret: "s" }),
+  });
+  const connect = await fetch(`${base}/connect/redeem/minted-in-alpha?p=google`, { headers: { cookie } });
+  assert.deepEqual([form.status, submit.status, connect.status], [200, 200, 200]);
+  assert.deepEqual(
+    legs().map(({ tenant, principal }) => `${tenant} ${principal}`),
+    Array(3).fill(`${alpha} ${signedIn}`),
+  );
+  assert.equal(principalLookups.at(-1), signedIn);
+
+  principalTenants = [{ id: beta }];
+  coreCalls.length = 0;
+  for (const path of ["/drop/minted-in-alpha/form?t=tok", "/connect/redeem/minted-in-alpha?p=google"]) {
+    const elsewhere = await fetch(`${base}${path}`, { headers: { cookie } });
+    assert.equal(elsewhere.status, 403);
+    assert.match(await elsewhere.text(), /belongs to a different workspace/);
+  }
+  assert.deepEqual(legs(), []);
+  canonicalAs = undefined;
+  linkTenants = {};
+  principalTenants = [];
 });

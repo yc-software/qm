@@ -212,3 +212,21 @@ export function fetchWithRetry(
     },
   );
 }
+
+export async function forEachConcurrent<T>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T) => Promise<void>,
+): Promise<void> {
+  if (!items.length) return;
+  const queue = [...items];
+  await Promise.all(
+    Array.from({ length: Math.min(Math.max(1, concurrency), queue.length) }, async () => {
+      for (;;) {
+        const item = queue.pop();
+        if (item === undefined) return;
+        await fn(item);
+      }
+    }),
+  );
+}

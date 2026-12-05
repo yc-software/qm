@@ -283,7 +283,7 @@ export function createManagesArtifactHome(
 }
 
 export function rosterAdmits(roster: readonly string[], principalId: string, scope: ScopeId): boolean {
-  return actsAsScope(principalId, scope) || roster.includes(principalId);
+  return actsAsScope(principalId, scope) || roster.some((member) => samePerson(member, principalId));
 }
 
 export async function rosterAudience(
@@ -291,9 +291,9 @@ export async function rosterAudience(
   memberIds: readonly string[],
   actor: Principal,
 ): Promise<Principal[]> {
-  const known = await deps.directory.getMany(memberIds.filter((memberId) => memberId !== actor.id));
+  const known = await deps.directory.getMany(memberIds.filter((memberId) => !samePerson(memberId, actor.id)));
   return memberIds.map((memberId) => {
-    if (memberId === actor.id) return actor;
+    if (samePerson(memberId, actor.id)) return actor;
     const principal = deps.identity.classify(memberId);
     const displayName = known.get(memberId)?.displayName;
     return displayName ? { ...principal, displayName } : principal;
@@ -388,7 +388,8 @@ export async function scopeMembershipSnapshot(
       ? {
           managedGroups: {
             ...managedGroups,
-            membership: async (ref: string, id: string) => rosters?.get(ref)?.members.includes(id),
+            membership: async (ref: string, id: string) =>
+              rosters?.get(ref)?.members.some((member) => samePerson(member, id)),
           },
         }
       : {}),

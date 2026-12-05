@@ -61,6 +61,7 @@ test("a mid-run send with the steer preference asks core to steer and queues onl
     const { seedRuntimeConfig, invalidateRuntimeConfigs } = await vite.ssrLoadModule("/src/runtime-config-store.ts");
     const { setAlwaysSteer } = await vite.ssrLoadModule("/src/core-bridge.ts");
     const { render } = await vite.ssrLoadModule("lit");
+    const { modKey } = await vite.ssrLoadModule("/src/composer-input.ts");
     appState.me = { user: "tester", personalScope: "personal:tester", org: "test" };
     const model = {
       id: "alpha",
@@ -206,6 +207,20 @@ test("a mid-run send with the steer preference asks core to steer and queues onl
       assert.equal(label(), "Steer the running task");
       window.dispatchEvent(new KeyboardEvent("keyup", { key: "Meta" }));
       assert.match(label()!, /^Queue for after this turn \(/);
+      formHost.remove();
+      setAlwaysSteer(true);
+    });
+
+    await t.test("the mid-run placeholder names the preferred action and the shortcut for the other", () => {
+      const formHost = document.createElement("div");
+      document.body.append(formHost);
+      const placeholder = (): string => {
+        render(composer!.composerForm(agent), formHost);
+        return formHost.querySelector("textarea")!.placeholder;
+      };
+      assert.equal(placeholder(), `Steer the running task… (${modKey}↵ to queue)`);
+      setAlwaysSteer(false);
+      assert.equal(placeholder(), `Queue a message for after this turn… (${modKey}↵ to steer)`);
       formHost.remove();
       setAlwaysSteer(true);
     });

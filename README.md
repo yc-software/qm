@@ -264,6 +264,7 @@ upstream source history to merge.
 - [`.env.example`](./.env.example) — every knob, documented in place
 - [`docs/swarms.md`](./docs/swarms.md) — durable agent pools, scoped messages, and blank Modal workers
 - [`docs/model-gateway.md`](./docs/model-gateway.md) — discover and route models through a gateway
+- [`docs/ollama.md`](./docs/ollama.md) — run turns on local models with Ollama
 - [`plugins/`](./plugins) — the surfaces core hosts (web UI, portal, auth broker)
 
 ## License

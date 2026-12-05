@@ -3,40 +3,15 @@ import { orgId as configOrgId } from "./config.ts";
 import { parseScopeId, scopeId, type ScopeId } from "./types.ts";
 
 export const FEATURES = {
-  app_annotations: {
-    label: "App annotations",
-    personalOnly: true,
-    hint: "Enables app text comments and annotation tools for the selected people. Applies on the next app page load; app management permission is still required.",
-  },
   personas: {
     label: "Bots",
     hint: "Lets the selected people create, share and chat with bots: reusable agents with their own instructions, skills and credentials.",
   },
-  fire_and_forget: {
-    label: "Fire and forget (experimental)",
-    personalOnly: true,
-    hint: "Lets the selected people send a request from the web app and walk away: Cmd+Enter in a new chat, Cmd-click New session, or Fire and forget in the new-chat menu. The session runs without asking them and stays out of their sidebar; it comes back only if it messages them or needs an approval, and a finished one stays under Archived. Turning it on or off applies on their next page load.",
-  },
   inbox_loops: { label: "Inbox Loops" },
-  pinned_apps: {
-    label: "Pinned apps",
+  meeting_recorder: {
+    label: "Meeting recorder",
     personalOnly: true,
-    hint: "Lets the selected people pin up to two apps to the top of their web sidebar and open them inside QM. With Inbox Loops also on, their Calendar app is pinned once by default. Applies on their next page load.",
-  },
-  next_prompt_suggestions: {
-    label: "Next-message suggestions (experimental)",
-    personalOnly: true,
-    hint: "After each reply in the web app, predicts the selected people's likely next message and shows it in their empty composer; Tab fills it in. Each suggestion is one extra model call on their conversation. Turning it on applies on their next page load.",
-  },
-  wake_reply_rewrite: {
-    label: "Rewrite the last reply on subagent wakes (experimental)",
-    personalOnly: true,
-    hint: "In web conversations, when a subagent or another conversation starts a turn on behalf of one of the selected people, the agent's reply replaces every message it wrote for that person since anyone last typed, including its progress updates, instead of adding another message. A typed turn's answer likewise tucks that turn's progress updates into its work row. In a shared chat, such as a project chat, a reply written for someone else is never replaced, and everyone there sees the result. Reports from crons and webhooks and replies to watch fires are never replaced. The replaced reply stays in the transcript; the iOS app and shared links still show every version. Applies from the next such turn.",
-  },
-  web_dm_spine: {
-    label: "Web DM post and edit (experimental)",
-    personalOnly: true,
-    hint: "Runs the selected people's web DMs the way Slack threads run: the agent speaks only by posting, delegates substantial work to subagents, and edits its latest message when a subagent or another conversation brings news instead of adding a message below it. Edited versions stay in the transcript. Applies from their next turn.",
+    hint: "Lets the selected people's QM desktop app record their meetings into a private conversation, where QM briefs them, checks claims and writes the meeting up. Their Mac transcribes the microphone and computer audio itself and sends only text, unless they choose OpenAI transcription in the app, which sends the audio to OpenAI, needs the instance's OpenAI key, and keeps none of it. The desktop app ignores meetings while this is off.",
   },
   external_app_sharing: { label: "External app sharing (public links, outside emails)" },
   loop_triage: { label: "Loop triage (prioritize and consolidate)" },

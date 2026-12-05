@@ -267,10 +267,12 @@ export function createPostgresDirectoryStore(connectionString: string): Director
       return (await channelMemberships([channelId], principalId)).get(channelId)?.member === true;
     },
 
-    async rosterCoversAudience(channelId) {
+    async rosterCoversAudience(id, kind = "channel") {
       const rows = await q(
-        "SELECT roster_known, is_external FROM directory_channels WHERE org_id = $1 AND channel_id = $2",
-        [orgId, channelId],
+        kind === "group"
+          ? "SELECT roster_known FROM directory_groups WHERE org_id = $1 AND group_id = $2"
+          : "SELECT roster_known, is_external FROM directory_channels WHERE org_id = $1 AND channel_id = $2",
+        [orgId, id],
       );
       return rows.length ? rosterCoversAudience(rows[0]!) : undefined;
     },
@@ -282,6 +284,26 @@ export function createPostgresDirectoryStore(connectionString: string): Director
       );
       if (known[0]?.roster_known !== true) return known[0]?.observed_at == null ? undefined : [];
       return rosterPrincipalIds("channel", channelId);
+    },
+
+    async channelRosters(tenant, channelIds) {
+      const rosters = new Map<string, string[]>();
+      if (!channelIds.length) return rosters;
+      const rows = await pg.forTenant(tenant).q(
+        `SELECT c.channel_id, m.principal_id
+         FROM unnest($3::text[]) AS ids(channel_id)
+         JOIN directory_channels c ON c.tenant_id = $1 AND c.org_id = $2 AND c.channel_id = ids.channel_id
+         LEFT JOIN directory_channel_members m ON m.tenant_id = $1 AND m.org_id = $2 AND m.channel_id = c.channel_id
+         WHERE c.roster_known = TRUE AND c.is_external = FALSE`,
+        [tenant.id, orgId, [...new Set(channelIds)]],
+      );
+      for (const row of rows) {
+        const channelId = row.channel_id as string;
+        const list = rosters.get(channelId) ?? [];
+        if (row.principal_id != null) list.push(row.principal_id as string);
+        rosters.set(channelId, list);
+      }
+      return rosters;
     },
 
     rosterPrincipalIds,

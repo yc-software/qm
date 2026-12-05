@@ -1,14 +1,21 @@
 import { createHmac } from "node:crypto";
 import { mintSignedPayload, verifySignedPayload } from "../auth/signed-token.ts";
+import { parseScopeId, type ScopeId } from "../types.ts";
 
 export function viewerIdentityKey(secret: string, appId: string): string {
   return createHmac("sha256", secret).update(`viewer:${appId}`).digest("base64url");
 }
 
+export const RENDER_DEPLOY_PRINCIPAL_PREFIX = "render-deploy:";
+
 export interface DeployGitAccess {
   deploymentId: string;
   permission: "read" | "write";
   principalId?: string;
+  scopeId?: ScopeId;
+  scopeVersion?: string;
+  botActor?: true;
+  attestedRoomActor?: true;
   version: 1;
   exp: number;
 }
@@ -30,7 +37,23 @@ export async function verifyDeployGitAccess(
     (access.permission !== "read" && access.permission !== "write")
   )
     return null;
-  if (access.principalId !== undefined && typeof access.principalId !== "string") return null;
-  if (typeof access.exp !== "number" || now >= access.exp) return null;
+  if (access.principalId !== undefined && (typeof access.principalId !== "string" || !access.principalId)) return null;
+  if (access.scopeId !== undefined) {
+    if (typeof access.scopeId !== "string" || !access.principalId) return null;
+    const { kind, ref } = parseScopeId(access.scopeId);
+    if ((kind !== "channel" && kind !== "group") || !ref) return null;
+  }
+  if (
+    access.scopeVersion !== undefined &&
+    (typeof access.scopeVersion !== "string" || !access.scopeVersion || access.scopeId === undefined)
+  )
+    return null;
+  if (access.botActor !== undefined && (access.botActor !== true || !access.principalId)) return null;
+  if (
+    access.attestedRoomActor !== undefined &&
+    (access.attestedRoomActor !== true || access.botActor !== true || access.scopeId === undefined)
+  )
+    return null;
+  if (typeof access.exp !== "number" || !Number.isFinite(access.exp) || now >= access.exp) return null;
   return access;
 }

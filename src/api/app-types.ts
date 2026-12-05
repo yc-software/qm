@@ -31,7 +31,7 @@ import { type FileArtifact, type FileArtifactStore, type ListOwnedOptions } from
 import type { ByteRange } from "../files/durable-byte-store.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
 import type { UserStore } from "../identity/user-store.ts";
-import type { SessionStore, TranscriptItem } from "../sessions/session-store.ts";
+import type { SessionSearchRoom, SessionStore, TranscriptItem } from "../sessions/session-store.ts";
 import type { Item } from "../sessions/items.ts";
 import { type Sandbox } from "../sandbox/sandbox.ts";
 import type { ProcessRegistry } from "../processes/process-registry.ts";
@@ -84,6 +84,7 @@ import type {
   ReadMessagesOpts,
   SearchOpts,
   SurfaceCache,
+  SurfaceSource,
 } from "../surface-cache/surface-cache.ts";
 import { type TriggerBot, type ChannelPolicy, type ChannelPolicyStore } from "../surface-cache/channel-policy-store.ts";
 import { type AmbientDecision } from "../surface-cache/ambient-judge.ts";
@@ -145,6 +146,7 @@ export interface AppView {
 export interface ViewerApp extends AppView {
   permission: Permission;
   webUrl?: string;
+  gitUrl?: string;
 }
 
 export function appView(d: PublishedApp): AppView {
@@ -178,6 +180,7 @@ export function appView(d: PublishedApp): AppView {
   };
 }
 interface ReachNowInput {
+  tenant: Tenant;
   senderId: string;
   senderScope: ScopeId;
   sessionId?: string;
@@ -252,9 +255,24 @@ type ProjectViewMutation =
         | "channel_in_use";
     };
 
-interface AppGitUrl {
+export interface AppGitUrl {
   url: string;
   permission: "read" | "write";
+}
+
+export type AppGitCaller = Pick<CapabilityClaims, "actorId" | "botActor" | "ephemeral"> | CapabilityClaims;
+
+export interface AppGitUrlOptions {
+  secret: string;
+  baseUrl: string;
+  ttlMs?: number;
+}
+
+interface AppGitAccessScope {
+  scopeId?: ScopeId;
+  scopeVersion?: string;
+  botActor?: true;
+  attestedRoomActor?: true;
 }
 
 interface SessionBackgroundView {
@@ -428,7 +446,7 @@ export interface App {
   searchSessions(
     viewer: Pick<CapabilityClaims, "actorId" | "botActor">,
     query: string,
-    limit?: number,
+    opts?: { limit?: number; titlesOnly?: boolean; room?: SessionSearchRoom; shared?: boolean },
   ): Promise<SessionSearchHit[]>;
   search: CoreSearch["search"];
   sessionBackground(sessionId: string, viewer: string): Promise<SessionBackgroundView | null>;
@@ -462,7 +480,7 @@ export interface App {
     tenant: Tenant,
     sessionId: string,
     principalId: string,
-  ): Promise<{ enabled: boolean; suggestion: string | null } | null>;
+  ): Promise<{ suggestion: string | null } | null>;
   detachSession(sessionId: string, principalId: string): Promise<{ detached: true } | null>;
   cancelSessionGoal(
     sessionId: string,
@@ -472,7 +490,10 @@ export interface App {
     sessionId: string,
     principalId: string,
   ): Promise<{ resumed: true; goal: GoalView } | { resumed: false; reason: "no_open_goal" | "busy" } | null>;
-  spawnSession(principalId: string, opts: { scopeId: ScopeId; title?: string }): Promise<{ session: Session } | null>;
+  spawnSession(
+    principalId: string,
+    opts: { scopeId: ScopeId; title?: string; threadRef?: string },
+  ): Promise<{ session: Session } | null>;
   deleteSession(
     tenant: Tenant,
     sessionId: string,
@@ -536,6 +557,10 @@ export interface App {
   isCurrentSharedScopeMember(principalId: string, scope: ScopeId): Promise<boolean>;
   isOpenScopeMember(principalId: string, scope: ScopeId): Promise<boolean>;
   membershipControlsScope(scope: ScopeId): Promise<boolean>;
+  roomAudience(
+    capability: CapabilityClaims,
+  ): Promise<{ internalRoom: boolean; members: Principal[]; publicRoom?: boolean; linkedChannelId?: string }>;
+  canReadRoomSession(session: Session, capability: CapabilityClaims, members: readonly Principal[]): Promise<boolean>;
   authorizesCapabilityScope(claims: ScopeAuthorizationClaims): Promise<boolean>;
   authorizesAudienceScope(capability: CapabilityClaims, roomScope: ScopeId): Promise<boolean>;
   fileForViewer(
@@ -559,7 +584,10 @@ export interface App {
     ownScopeBotWork: boolean,
     capability?: CapabilityClaims | null,
     preloadIds?: readonly string[],
-  ): (id: string, range?: (sizeBytes: number) => ByteRange | undefined) => Promise<OpenedFile | null>;
+    roomAudience?: () => Promise<{ internalRoom: boolean; audienceSets: Set<ScopeId>[] }>,
+  ): ((id: string, range?: (sizeBytes: number) => ByteRange | undefined) => Promise<OpenedFile | null>) & {
+    canView(id: string): Promise<boolean>;
+  };
   grant(tenant: Tenant, g: Grant, opts?: { notify?: boolean }): Promise<void>;
   revokeGrant(
     tenant: Tenant,
@@ -642,6 +670,7 @@ export interface App {
   onContextRequestCreated(listener: (request: SurfaceContextRequest) => void): () => void;
   surfaceMirrored(kind: string): boolean;
   chatSurfaces(): { kind: string; label: string; mark?: string }[];
+  holdSurfaceRoom(container: string, source: SurfaceSource, left?: string): Promise<void>;
   ingestSurfaceEvents(
     events: IngestEvent[],
     surface?: string,
@@ -695,17 +724,22 @@ export interface App {
   resolveRecipient(query: string): Promise<RecipientResolution>;
   resolveChannel(query: string): Promise<ChannelResolution>;
   directoryMember(principalId: string): Promise<DirectoryMember | null>;
-  directoryMembersById(principalIds: readonly string[]): Promise<Map<string, DirectoryMember>>;
+  directoryMembersFor(principalIds: readonly string[]): Promise<Map<string, DirectoryMember>>;
   samePerson(a: string, b: string): Promise<boolean>;
   personMatcher(actorId: string): Promise<(id: string) => Promise<boolean>>;
   cronAdminUrl(cron: Cron): string | undefined;
   channelName(channelId: string): Promise<string | undefined>;
   ambientJudge?(systemPrompt: string, prompt: string): Promise<string | undefined>;
+  summarizeCronEdit?(change: string, signal?: AbortSignal): Promise<string | undefined>;
   directoryMembers(): Promise<DirectoryMember[]>;
   directoryChannels(): Promise<DirectoryChannel[]>;
   directoryChannelsFor(principalId: string): Promise<DirectoryChannel[]>;
   channelMember(channelId: string, principalId: string): Promise<boolean>;
-  channelVisibleTo(actorId: string, channelId: string, isPrivate?: boolean): Promise<boolean>;
+  channelMemberships(
+    channelIds: readonly string[],
+    principalId: string,
+  ): Promise<Map<string, import("../directory/directory-store.ts").ChannelMembershipFacts>>;
+  channelRosters(tenant: Tenant, channelIds: readonly string[]): Promise<Map<string, string[]>>;
   recordPrincipalDelivery(deliveryId: string, recipientThreadRef: string): Promise<void>;
   reachNow(input: ReachNowInput): Promise<ReachNowResult>;
   resolveReachTarget(target: ReachTarget, authorityId: string, opts?: ReachOpts): Promise<ReachResolution>;
@@ -713,16 +747,16 @@ export interface App {
   redeploy(id: string, input: RedeployInput): Promise<PublishedApp>;
   listApps(): Promise<PublishedApp[]>;
   getApp(idOrName: string): Promise<PublishedApp | null>;
-  listAppsForViewer(tenant: Tenant, viewer: Pick<CapabilityClaims, "actorId" | "botActor">): Promise<ViewerApp[]>;
+  listAppsForViewer(tenant: Tenant, viewer: AppGitCaller, git?: AppGitUrlOptions): Promise<ViewerApp[]>;
   effectiveAppPermission(d: PublishedApp, principalId: string): Promise<Permission | null>;
   appGitPermissionFor(
     idOrName: string,
-    viewer: Pick<CapabilityClaims, "actorId" | "botActor">,
+    viewer: Pick<CapabilityClaims, "actorId" | "botActor" | "ephemeral">,
   ): Promise<"read" | "write" | null>;
   appGitPermissionsFor(
     tenant: Tenant,
     publishedApps: readonly PublishedApp[],
-    viewer: Pick<CapabilityClaims, "actorId" | "botActor">,
+    viewer: Pick<CapabilityClaims, "actorId" | "botActor" | "ephemeral">,
   ): Promise<Array<"read" | "write" | null>>;
   listSkills(): Promise<Skill[]>;
   getSkill(id: string): Promise<Skill | null>;
@@ -823,13 +857,15 @@ export interface App {
     id: string,
     actor: string | undefined,
     runReceivePack: () => Promise<{ result: T; ok: boolean }>,
-  ): Promise<T>;
-  appGitUrlFor(
-    idOrName: string,
-    caller: Pick<CapabilityClaims, "actorId" | "botActor">,
-    opts: { secret: string; baseUrl: string; ttlMs?: number },
-  ): Promise<AppGitUrl | null>;
-  authorizesAppGitAccess(id: string, principalId: string, permission: "read" | "write"): Promise<boolean>;
+    scope?: Pick<AppGitAccessScope, "scopeId" | "scopeVersion">,
+  ): Promise<T | null>;
+  appGitUrlFor(idOrName: string, caller: AppGitCaller, opts: AppGitUrlOptions): Promise<AppGitUrl | null>;
+  authorizesAppGitAccess(
+    id: string,
+    principalId: string,
+    permission: "read" | "write",
+    scope?: AppGitAccessScope,
+  ): Promise<boolean>;
   reapIdleApps(ttlMs: number, now?: number): Promise<number>;
   listEnvironments(): Promise<{ environment: Environment; attachments: EnvironmentAttachment[] }[]>;
   createEnvironment(input: { scopeId: ScopeId; name: string; actorId: string }): Promise<Environment>;
@@ -916,6 +952,7 @@ export interface AppDeps {
   surfaces: SurfaceRegistry;
   channelPolicy: ChannelPolicyStore;
   ambientJudge?: (systemPrompt: string, prompt: string, signal?: AbortSignal) => Promise<string | undefined>;
+  summarizeCronEdit?: (change: string, signal?: AbortSignal) => Promise<string | undefined>;
   ambientJudgments?: AmbientJudgmentStore;
   errors: ErrorLog;
   ackEmojiPicks?: AckEmojiPickStore;

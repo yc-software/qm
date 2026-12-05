@@ -69,7 +69,7 @@ export function createParticipantMethods(
 
     async suggestedPeople(principalId, limit) {
       const companions = await deps.sessions.companionsOf(principalId, Date.now());
-      const known = await h.directoryMembersById(companions);
+      const known = await h.directoryMembersFor(companions);
       const people = new Map<string, DirectoryMember>();
       const offer = (member: DirectoryMember | undefined): void => {
         if (invitable(member) && !member.isBot && !samePerson(member.principalId, principalId))
@@ -88,7 +88,7 @@ export function createParticipantMethods(
       if (!shareable(session, principalId) || !(await h.mayWriteSession(principalId, session)))
         return { status: "forbidden" };
       const ids = [...new Set(memberIds)];
-      const known = await h.directoryMembersById(ids);
+      const known = await h.directoryMembersFor(ids);
       const invited = ids.flatMap((id) => {
         const member = known.get(id);
         return invitable(member) ? [member] : [];

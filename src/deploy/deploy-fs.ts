@@ -24,7 +24,7 @@ export function normalizeRelPath(path: string): string {
     parts.some((part) => part === "." || part === ".." || part.includes("\0")) ||
     parts.some(isGitMetadataComponent)
   ) {
-    throw new Error(`invalid deploy path: ${path}`);
+    throw new Error(`invalid app path: ${path}`);
   }
   return parts.join("/");
 }

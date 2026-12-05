@@ -8,6 +8,7 @@ import { webMeConfig } from "../src/api/routes/web-me.ts";
 import { ADMIN_RESOURCES } from "../src/api/routes/admin-resources.ts";
 import { orgId, orgScope } from "../src/config.ts";
 import { scopeId, type ScopeId, personalScope } from "../src/types.ts";
+import type { NewItem } from "../src/sessions/items.ts";
 import { buildApp, stopAtEnd } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { browserImpersonationCookie, browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
@@ -70,6 +71,7 @@ test("/me describes the signed-in person, the company and the web app's settings
     modelAuthConnected: false,
     impersonatedBy: null,
     displayName: "Bob",
+    hasSentWebMessage: false,
     suggestedActivities: activities,
     permissions: [],
   });
@@ -163,4 +165,26 @@ test("/me names another person in the directory as the teammate, skipping the as
   ]);
   assert.equal((await me(cookie)).teammate, "Cy Lin");
   await built.directory.replace([]);
+});
+
+test("/me says whether the person ever typed in a web chat, not on other chat hosts or in prompts QM wrote", async () => {
+  const user = "dana@example.com";
+  const sent = async () => (await me(browserSessionCookie(user))).hasSentWebMessage;
+  const say = async (threadRef: string, surface: string, item: Partial<NewItem> = {}) => {
+    const session = await built.sessions.getOrCreateByThread(threadRef, "dm", personalScope(user), undefined, surface);
+    await built.sessions.append({ sessionId: session.id }, {
+      kind: "UserMessage",
+      text: "hi",
+      author: user,
+      body: { speakerId: user },
+      ...item,
+    } as NewItem);
+  };
+  await say("chathost:dana", "generic-chat");
+  await say("slack:dana", "slack");
+  await say(`web:${user}:connected`, "web", { body: {} });
+  await say(`web:${user}:resumed`, "web", { hidden: true });
+  assert.equal(await sent(), false);
+  await say(`web:${user}:typed`, "web");
+  assert.equal(await sent(), true);
 });

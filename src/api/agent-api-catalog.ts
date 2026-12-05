@@ -592,7 +592,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "GET",
         path: "/v1/app-pins",
         summary:
-          "the asking person's pinned sidebar apps (web, pinned_apps flag) — {limit, pins:[{id, title, state: ok|archived|no_access|seed_pending}]}",
+          "the asking person's pinned sidebar apps (web) — {limit, pins:[{id, title, state: ok|archived|no_access|seed_pending}]}",
       },
       {
         method: "PUT|DELETE",
@@ -1034,7 +1034,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/admin/keychain/grants",
         summary:
-          "grant any person's keychain credential to a scope so admin work can use it — {credentialId, purpose, scope? (default: this conversation)}; audited",
+          "grant any person's keychain credential to a scope so admin work can use it — {credentialId, purpose, scope? (default: this conversation)}; audited. Raises an approval card",
       },
     ],
   },

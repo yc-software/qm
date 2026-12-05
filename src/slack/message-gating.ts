@@ -52,6 +52,16 @@ export function mentionsBot(text: string, botUserId: string): boolean {
   return botUserId ? text.includes(`<@${botUserId}>`) : false;
 }
 
+type Bot = { botUserId: string; ownBotId: string };
+
+export function writtenByAny(bots: readonly Bot[], m: { user?: string; bot_id?: string }): boolean {
+  return bots.some((b) => isOwnSlackMessage(m, b.botUserId, b.ownBotId));
+}
+
+export function mentionsAny(bots: readonly Bot[], text: string): boolean {
+  return bots.some((b) => mentionsBot(text, b.botUserId));
+}
+
 export function threadHasBotStake(
   messages: readonly { user?: string; bot_id?: string; text?: string; mentionsSelf?: boolean }[],
   botUserId: string,

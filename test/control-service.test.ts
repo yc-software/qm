@@ -52,6 +52,11 @@ function claims(
   };
 }
 
+async function joinC9(built: Core, principalId: string): Promise<void> {
+  await built.app.upsertDirectory([{ principalId, displayName: principalId, type: "internal" }]);
+  await built.app.upsertChannels([{ channelId: "C9", name: "eng" }], [{ channelId: "C9", principalId }]);
+}
+
 function setup(): { built: Core; control: ControlService } {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "control-svc-")), signingSecret: SECRET }));
   const control = createControlService(built.app, built.scheduler);
@@ -204,6 +209,16 @@ for (const state of ["active", "paused", "archived", "completed"] as const) {
   });
 }
 
+test("a cron saved from a conversation keeps the Slack app that conversation came in on", async () => {
+  const { control } = setup();
+  const account = { id: "persona:a", workspace: "T1" };
+  const made = await control.createCron(
+    { schedule: { everyMs: 60_000 }, text: "ping" },
+    claims("U1", undefined, { destinations: [{ ...D1, audienceScopeId: scopeId("personal", "U1"), account }, ROOM] }),
+  );
+  assert.deepEqual(made.ok && made.cron.destination?.account, account);
+});
+
 test("a calendar cron without an explicit timezone inherits the turn's timezone (not the global default)", async () => {
   const { built, control } = setup();
   const r = await control.createCron(
@@ -319,6 +334,7 @@ test("a recurring teammate cron stops delivering once the recipient is no longer
 
 test("a teammate-addressed cron runs in the OWNER's scope; the recipient is delivery-only (run scope ⊆ owner-accessible)", async () => {
   const { built, control } = setup();
+  await joinC9(built, "U1");
   await built.app.upsertDirectory([
     { principalId: "U1", displayName: "Alice", type: "internal" },
     { principalId: "U2", displayName: "Bob", type: "internal" },
@@ -406,7 +422,8 @@ test("cron create with `channel` resolves a public channel; a private channel ne
 });
 
 test('scope:"personal" runs at the invoking user\'s personal scope and DMs them, even from a channel', async () => {
-  const { control } = setup();
+  const { built, control } = setup();
+  await joinC9(built, "U1");
   const chanScope = scopeId("channel", "C9");
   const r = await control.createCron(
     { title: "my private reminder", schedule: { everyMs: 3_600_000 }, action: "remind me", scope: "personal" },
@@ -439,7 +456,8 @@ test('scope:"personal" can\'t be combined with an addressed target or a destinat
 });
 
 test('scope:"personal" ignores an empty participants array (tool callers often send []), but a non-empty one conflicts', async () => {
-  const { control } = setup();
+  const { built, control } = setup();
+  await joinC9(built, "U1");
   const ok = await control.createCron(
     { schedule: { everyMs: 3_600_000 }, action: "x", scope: "personal", participants: [] },
     claims("U1", scopeId("channel", "C9")),
@@ -1072,6 +1090,7 @@ test("a persona's owner gives it a cron from any conversation; it runs as the pe
   const created = await built.app.personas!.create("U1", { name: "Ada" });
   const personaId = (created as { value: { id: string } }).value.id;
   const cron = { schedule: { everyMs: 60_000 }, action: "digest" };
+  await joinC9(built, "U1");
 
   const made = await control.createCron({ ...cron, persona: "ada" }, claims("U1"));
   assert.ok(made.ok, JSON.stringify(made));
@@ -1240,4 +1259,61 @@ test("a persona's writers give it a webhook and a file; its readers get them and
   const tick = { owner: "U1", createdBy: "U1", ownerScopeId: home, schedule: { everyMs: 60_000 }, action: "fire" };
   const loopCron = await built.app.createCron({ ...tick, loopId: "L1" });
   assert.equal((await control.setCronEnabled(loopCron.id, false, person("U2"))).ok, false);
+});
+
+test("leaving a private channel ends native cron access from that channel", async () => {
+  const chanScope = scopeId("channel", "C9");
+  const inChannel = claims("U1", chanScope, {
+    destination: { type: ROOM.type, target: ROOM.target, audienceScopeId: chanScope },
+  });
+  const { built, control } = setup();
+  await built.app.upsertDirectory([{ principalId: "U1", displayName: "Una", type: "internal" }]);
+  const channel = [{ channelId: "C9", name: "eng", isPrivate: true }];
+  await built.app.upsertChannels(channel, [{ channelId: "C9", principalId: "U1" }]);
+  const made = await control.createCron({ schedule: { everyMs: 60_000 }, action: "digest" }, inChannel);
+  assert.ok(made.ok, JSON.stringify(made));
+  const before = await control.listCrons(inChannel, testTenant);
+  assert.ok("crons" in before && before.crons.some((c) => c.id === made.cron.id));
+  await built.app.upsertChannels(channel, []);
+  assert.deepEqual(await control.listCrons(inChannel, testTenant), { crons: [], visible: [] });
+});
+
+test("deactivated actor loses own-fire cron notes and own-DM shares, and updateWebhook fetches once", async () => {
+  const { built, control } = setup();
+  const u1 = claims("U1", scopeId("personal", "U1"), { personAuthority: true });
+  const cron = await control.createCron({ schedule: { everyMs: 60_000 }, action: "poll" }, u1);
+  assert.ok(cron.ok);
+  const file = await built.files.put({
+    id: "deact-own-dm-file",
+    ownerScopeId: personalScope("U1"),
+    createdBy: "U1",
+    name: "a.txt",
+    path: "a.txt",
+    mimetype: "text/plain",
+    direction: "in",
+    data: Buffer.from("hi"),
+  });
+  const hook = await control.createWebhook(
+    { title: "Deploy", action: "triage", verification: { scheme: "github", secret: "shh-secret" } },
+    u1,
+    "https://portal.example",
+    async () => true,
+  );
+  assert.ok(hook.ok);
+  const origGet = built.app.getWebhook.bind(built.app);
+  let gets = 0;
+  built.app.getWebhook = async (id) => (gets++, origGet(id));
+  assert.ok((await control.updateWebhook(hook.webhook.id, { title: "Deploy v2" }, u1)).ok);
+  assert.equal(gets, 1);
+  await built.identity.deactivate("U1");
+  for (const r of [
+    await control.noteCron(
+      cron.cron.id,
+      "late",
+      claims("U1", personalScope("U1"), { threadRef: `cron:${cron.cron.id}:fire:x` }),
+    ),
+    await control.shareArtifact({ type: "file", id: file.artifact.id, scope: personalScope("U2") }, u1),
+    await control.shareAccess("file", file.artifact.id, u1, tenant),
+  ])
+    assert.deepEqual([r.ok, r.ok ? "" : r.code], [false, "not_found"]);
 });

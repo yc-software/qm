@@ -1,5 +1,6 @@
 import { createChatSurface } from "./chat";
 import { createComposerSurface, type ComposerOptions } from "./composer";
+import { imeComposing } from "./composer-input";
 import { densityTierFor, type DensityTier } from "./density";
 import { reportHandledError } from "./browser-errors";
 import { api, fetchSessionRow, subscribeDeliveries } from "./core-bridge";
@@ -76,6 +77,26 @@ export function openThreadPane(
   };
   void mount();
   return conv;
+}
+
+export function approveFromPage(event: KeyboardEvent): void {
+  if (event.defaultPrevented || event.repeat || event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
+  if (event.shiftKey || event.altKey || imeComposing(event)) return;
+  const target = event.target as Element | null;
+  if (
+    target?.closest?.(
+      "input, textarea, select, [contenteditable]:not([contenteditable='false']), dialog, [role='dialog']",
+    )
+  )
+    return;
+  const pane = target?.closest?.(".custom-chat");
+  const approvals = [...live]
+    .filter((conv) => !pane || conv.state.host === pane)
+    .map((conv) => conv.composer.keyboardApproval())
+    .filter((approve) => approve !== null);
+  if (approvals.length !== 1) return;
+  event.preventDefault();
+  approvals[0]!();
 }
 
 export function escapePane(event: KeyboardEvent, conv: Conversation | null, dismiss: () => void): void {

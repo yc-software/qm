@@ -128,6 +128,7 @@ export const API_ALIASES: ReadonlyMap<string, string> = new Map([
   ["GET /me", "/v1/web/me"],
   ["PUT /api/push/device", "/v1/web/push/device"],
   ["DELETE /api/push/device", "/v1/web/push/device"],
+  ["POST /api/push/active", "/v1/web/push/active"],
   ["POST /api/runs/:id/withdraw", "/v1/runs/:id/withdraw"],
   ["GET /api/composio/callback", "/v1/composio/callback"],
   ["GET /api/dictation", "/v1/web/dictation"],
@@ -135,6 +136,16 @@ export const API_ALIASES: ReadonlyMap<string, string> = new Map([
   ["GET /api/voice", "/v1/web/voice"],
   ["PUT /api/voice", "/v1/web/voice"],
   ["POST /api/voice/sessions", "/v1/web/voice/sessions"],
+  ["GET /api/meetings", "/v1/web/meetings"],
+  ["POST /api/meetings", "/v1/web/meetings"],
+  ["GET /api/meeting-calendar", "/v1/web/meeting-calendar"],
+  ["GET /api/meeting-agenda", "/v1/web/meeting-agenda"],
+  ["POST /api/meetings/:id/speech", "/v1/web/meetings/:id/speech"],
+  ["POST /api/meetings/:id/stop", "/v1/web/meetings/:id/stop"],
+  ["POST /api/meetings/:id/alive", "/v1/web/meetings/:id/alive"],
+  ["GET /api/meetings/:id", "/v1/web/meetings/:id"],
+  ["PUT /api/meetings/:id/notes", "/v1/web/meetings/:id/notes"],
+  ["POST /api/meetings/:id/share", "/v1/web/meetings/:id/share"],
   ["GET /api/ui-canvas/:sessionId", "/v1/ui/canvases/:sessionId"],
   ["GET /api/ui-canvas/:sessionId/script.js", "/v1/ui/canvases/:sessionId/script.js"],
   ["POST /api/ui-canvas/observe/:callId", "/v1/ui/observe/:callId/result"],
@@ -256,7 +267,7 @@ export function browserSessionTenant(req: IncomingMessage, deps: BrowserLaneDeps
   return sessionCookieTenant(req, deps.portalSession!.secret, deps.portalSession!.maxAgeSeconds);
 }
 
-const RELAY_IDENTITY_HEADERS = ["x-admin-actor", "x-as-principal", "x-consent-clicker", "x-drop-owner"];
+const RELAY_IDENTITY_HEADERS = ["x-admin-actor", "x-as-principal"];
 
 interface BrowserRefusal {
   status: 401 | 403 | 503;

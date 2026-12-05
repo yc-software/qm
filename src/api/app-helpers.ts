@@ -1,4 +1,4 @@
-import { recordAuditInBinding, type AuditEvent } from "../audit/audit-log.ts";
+import { recordAuditInBinding, recordAuditManyInBinding, type AuditEvent } from "../audit/audit-log.ts";
 import { recordErrorInBinding, type ErrorEvent } from "../admin/error-log.ts";
 import { type Tenant, ambientTenant } from "../tenants/context.ts";
 import { AWAITS_OTHERS_APPROVAL } from "../core/orchestrator/admit.ts";
@@ -37,12 +37,15 @@ import type {
 import { deployRef, encodeRef, parseRef, skillRef } from "../acl/resource-ref.ts";
 import type { Skill } from "../skills/skill-store.ts";
 import {
+  hydrateCapabilityMembers,
   scopeAuthorizationClaims,
   type CapabilityClaims,
   type ScopeAuthorizationClaims,
 } from "../auth/capability-token.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
-import { sessionVisibleTo } from "../sessions/session-rows.ts";
+import { isSharedRoomSession, sessionVisibleTo } from "../sessions/session-rows.ts";
+import { filterSessionsByParticipants } from "../sessions/session-participants.ts";
+import type { SessionSearchRoom } from "../sessions/session-store.ts";
 import { UNLISTED_SESSION_SURFACES } from "../../plugins/chassis/src/session-surfaces.ts";
 import {
   createCanReadScope,
@@ -55,14 +58,14 @@ import {
   scopeMembershipSnapshot,
   type ScopeMembershipDeps,
 } from "../resolution/scope-membership.ts";
-import { samePerson } from "../directory/person.ts";
+import { hasAllPeople, personKey, samePerson } from "../directory/person.ts";
 import type { DirectoryMember } from "../directory/directory-store.ts";
 import { actorAssertionActive } from "../identity/identity-service.ts";
 import type { PublishedApp } from "../deploy/deploy-store.ts";
 import { errMessage, reportFailureAs, swallow, swallowAs } from "../util/errors.ts";
 import { adminSessionUrl } from "../util/admin-links.ts";
 import { isSessionTurn, sessionTurnOrigin, withMessageId } from "../core/turn-origin.ts";
-import { entitledScopes, loadsScopeContext } from "../resolution/context-filter.ts";
+import { entitledScopes, isOwnScopeBotWork, loadsScopeContext } from "../resolution/context-filter.ts";
 import {
   openGroupViaSurface,
   resolveReachTarget,
@@ -333,6 +336,10 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return visible;
   }
 
+  function manualMemberKeys(project: Pick<Project, "ownerId" | "memberIds">): Set<string> {
+    return new Set([project.ownerId, ...project.memberIds].map(personKey));
+  }
+
   async function memberViews(ids: readonly string[]) {
     const [users, directory] = await Promise.all([
       deps.users?.resolve([...ids]).catch(swallowAs("members: user lookup", undefined)),
@@ -360,10 +367,10 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     const viewOf = await memberViews(ids);
     return projects.map((project) => {
       const memberIds = rosters?.get(projectGroupRef(project.id))?.members ?? project.memberIds;
-      const manual = new Set([project.ownerId, ...project.memberIds]);
+      const manual = manualMemberKeys(project);
       const members = memberIds.map((principalId) => ({
         ...viewOf(principalId),
-        ...(manual.has(principalId) ? {} : { viaChannel: true }),
+        ...(manual.has(personKey(principalId)) ? {} : { viaChannel: true }),
       }));
       return { ...project, memberIds, scopeId: projectScopeId(project.id), members };
     });
@@ -430,85 +437,180 @@ export function createAppHelpers(deps: AppDeps, app: App) {
 
   async function sessionAudienceFor(
     viewer: SessionViewer,
-  ): Promise<{ inOwnPrivate: boolean; roomScope?: ScopeId; internalRoom: boolean; onlySessionId?: string } | null> {
+    resolvedRoomAudience?: () => Promise<Awaited<ReturnType<typeof roomAudience>>>,
+  ): Promise<{
+    inOwnPrivate: boolean;
+    roomScope?: ScopeId;
+    internalRoom: boolean;
+    members?: Principal[];
+    onlySessionId?: string;
+    room?: SessionSearchRoom;
+  } | null> {
     if (!("scopeId" in viewer)) return { inOwnPrivate: true, internalRoom: false };
-    const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(viewer, viewer.actorId);
+    const { inOwnPrivate, roomScope } = selfReadAudience(viewer, viewer.actorId);
     if (inOwnPrivate) return { inOwnPrivate: true, internalRoom: false };
     if (!roomScope) return null;
-    if (!internalRoom && !viewer.sessionId) return null;
     if (!(await authorizesAudienceScope(viewer, roomScope))) return null;
+    const hydrated = await hydrateCapabilityMembers(viewer, deps.runs);
+    const snapshotMissing = Boolean(hydrated.runId && !hydrated.members?.length);
+    const { internalRoom, members } = snapshotMissing
+      ? { internalRoom: false, members: [] as Principal[] }
+      : await (resolvedRoomAudience ? resolvedRoomAudience() : roomAudience(hydrated));
+    if (internalRoom && (!members.length || !(await allMembersInManagedGroup(roomScope, members)))) return null;
+    if (!internalRoom && !viewer.sessionId) return null;
     return {
       inOwnPrivate: false,
       roomScope,
       internalRoom,
+      ...(internalRoom ? { members } : {}),
       ...(!internalRoom ? { onlySessionId: viewer.sessionId } : {}),
+      room: sessionSearchRoom(roomScope, viewer.sessionId, internalRoom),
     };
   }
 
-  function isPrivateWebRoomSession(
-    session: Pick<Session, "id" | "scopeId" | "threadRef" | "surface">,
-    viewer: SessionViewer,
-    audience: { inOwnPrivate: boolean },
-  ): boolean {
-    if (audience.inOwnPrivate || !("scopeId" in viewer)) return false;
-    if (
-      (!session.threadRef.startsWith("web:") && session.surface !== "web" && session.surface !== "swarm") ||
-      session.id === viewer.sessionId
-    )
-      return false;
-    const { kind, ref } = parseScopeId(session.scopeId);
-    return !(kind === "group" && projectIdFromGroupRef(ref) !== null);
+  function sessionSearchRoom(
+    roomScope: ScopeId,
+    sessionId: string | undefined,
+    internalRoom: boolean,
+  ): SessionSearchRoom {
+    const { kind, ref } = parseScopeId(roomScope);
+    const shared = kind === "group" && projectIdFromGroupRef(ref) !== null ? "all" : "surface";
+    return { scopeId: roomScope, sessionId, otherSessions: internalRoom ? shared : "none" };
   }
 
-  async function roomAudience(
-    capability: CapabilityClaims,
-    roomScope: ScopeId,
-    internalRoom: boolean,
-    ownScopeBotWork: boolean,
-  ): Promise<{ internalRoom: boolean; audienceSets: Set<ScopeId>[] }> {
-    if (!internalRoom) return { internalRoom: false, audienceSets: [] };
+  function isPrivateWebRoomSession(
+    session: Pick<Session, "id" | "threadRef" | "surface" | "parentSessionId">,
+    audience: { room?: SessionSearchRoom },
+  ): boolean {
+    const room = audience.room;
+    if (!room || session.id === room.sessionId) return false;
+    if (session.parentSessionId !== undefined || isSubagentThreadRef(session.threadRef)) return true;
+    if (room.otherSessions === "all") return false;
+    return room.otherSessions === "none" || !isSharedRoomSession(session);
+  }
+
+  async function liveInternalMembers(roomScope: ScopeId): Promise<Principal[] | null> {
     const { kind, ref } = parseScopeId(roomScope);
+    const liveMembers = await currentCompleteMembers(roomScope);
+    if (liveMembers?.length) return liveMembers;
+    if (
+      (kind === "channel" || kind === "group") &&
+      ((kind === "group" && deps.managedGroups.recognizes(ref)) ||
+        (await deps.directory.rosterCoversAudience?.(ref, kind)) !== undefined)
+    )
+      return null;
+    return [];
+  }
+
+  function hasAttestedInternalActor(
+    claims: Pick<ScopeAuthorizationClaims, "actorId" | "botActor" | "members">,
+  ): boolean {
+    return (
+      claims.botActor === true &&
+      claims.members?.some((member) => member.id === claims.actorId && member.type === "internal") === true
+    );
+  }
+
+  async function authorizesInternalRoom(rawClaims: ScopeAuthorizationClaims): Promise<boolean> {
+    const claims = await hydrateCapabilityMembers(rawClaims, deps.runs);
+    const { kind, ref } = parseScopeId(claims.scopeId);
+    if (
+      (kind !== "channel" && kind !== "group") ||
+      !ref ||
+      claims.internalAudience !== true ||
+      claims.members?.some((member) => member.type !== "internal")
+    )
+      return false;
     try {
-      const [controlled, liveMembers] = await Promise.all([
-        membershipControlsScope(roomScope),
-        currentCompleteMembers(roomScope),
-      ]);
-      if (!liveMembers?.length) {
-        if (kind === "channel") {
-          const [knownRoster, covers] = await Promise.all([
-            deps.directory.channelMemberIds?.(ref),
-            deps.directory.rosterCoversAudience?.(ref),
-          ]);
-          return { internalRoom: knownRoster === undefined && covers !== false, audienceSets: [] };
+      if (!(await authorizesCapabilityScope(claims))) return false;
+      if (!(await currentCompleteMembers(claims.scopeId))?.length) return false;
+      if (kind === "group" && deps.projects?.recognizes(ref)) {
+        const linked = await deps.projects.slackChannel?.(ref);
+        if (linked) {
+          const channelMembers = await currentCompleteMembers(scopeId("channel", linked.channelId));
+          if (!channelMembers?.length) return false;
+          const project = await deps.projects.get(projectIdFromGroupRef(ref)!);
+          if (
+            !project ||
+            (!actsAsScope(claims.actorId, claims.scopeId) &&
+              !project.memberIds.some((id) => samePerson(id, claims.actorId)) &&
+              !channelMembers.some((member) => samePerson(member.id, claims.actorId)))
+          )
+            return false;
         }
-        if (kind === "group") {
-          const knownIncomplete =
-            deps.managedGroups.recognizes(ref) ||
-            ((await deps.directory.rosterPrincipalIds?.("group", ref))?.length ?? 0) > 0;
-          return { internalRoom: !knownIncomplete, audienceSets: [] };
-        }
-        return { internalRoom: true, audienceSets: [] };
       }
-      if (!controlled || !capability.members?.length) return { internalRoom: true, audienceSets: [] };
-      const audience: Principal[] = [...liveMembers];
-      for (const member of capability.members) {
-        if (!audience.some((existing) => samePerson(existing.id, member.id))) audience.push(member);
-      }
+      return true;
+    } catch (error) {
+      return reportFailureAs("resolve room audience", false)(error);
+    }
+  }
+
+  async function linkedProjectChannel(roomScope: ScopeId): Promise<{ channelId: string; isPublic: boolean } | null> {
+    const { kind, ref } = parseScopeId(roomScope);
+    if (kind !== "group" || !ref || !deps.projects?.recognizes(ref) || !deps.projects.slackChannel) return null;
+    try {
+      const link = await deps.projects.slackChannel(ref);
+      if (!link) return null;
+      const isPublic = (await deps.directory.channelPrivacy(link.channelId)) !== true;
+      return { channelId: link.channelId, isPublic };
+    } catch (error) {
+      return { channelId: "", isPublic: reportFailureAs("resolve linked project channel privacy", true)(error) };
+    }
+  }
+
+  async function roomAudience(rawCapability: CapabilityClaims) {
+    const denied = { internalRoom: false, publicRoom: true, members: [], audienceSets: async () => [] };
+    try {
+      const capability = await hydrateCapabilityMembers(rawCapability, deps.runs);
+      const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(capability, capability.actorId);
+      if (!inOwnPrivate && !internalRoom) return denied;
+      const liveMembers = roomScope ? await liveInternalMembers(roomScope) : [];
+      if (liveMembers === null) return denied;
+      const signedMembers = capability.members;
+      const signedAndLive = new Map<string, Principal>();
+      for (const member of [...(signedMembers ?? []), ...liveMembers]) signedAndLive.set(personKey(member.id), member);
+      const actor = { id: capability.actorId, type: "internal" } as const;
+      const includeActor = !signedAndLive.has(personKey(actor.id));
+      if (includeActor && !isSystemActor(actor.id)) signedAndLive.set(personKey(actor.id), actor);
+      const audience = [...signedAndLive.values()];
+      const members = includeActor && isSystemActor(actor.id) ? [...audience, actor] : audience;
       if (
-        !isSystemActor(capability.actorId) &&
-        !audience.some((existing) => samePerson(existing.id, capability.actorId))
-      ) {
-        audience.push({ id: capability.actorId, type: "internal" });
-      }
-      const entitle = entitledScopes(ownScopeBotWork);
+        !members.length ||
+        !members.every(
+          (member) =>
+            Boolean(personKey(member.id)) &&
+            member.type === "internal" &&
+            deps.identity.isInternal(deps.identity.classify(member.id)),
+        )
+      )
+        return denied;
+      const linked = !inOwnPrivate && roomScope ? await linkedProjectChannel(roomScope) : null;
+      const publicRoom =
+        !inOwnPrivate &&
+        (roomScope === undefined ||
+          !liveMembers.length ||
+          !(await membershipControlsScope(roomScope)) ||
+          linked?.isPublic === true);
+      const entitle = entitledScopes(isOwnScopeBotWork(capability));
       const orgScope = scopeId("org", orgIdOf());
       return {
         internalRoom: true,
-        audienceSets: audience.map((member) => new Set(entitle(member, roomScope, orgScope))),
+        publicRoom,
+        ...(linked?.channelId ? { linkedChannelId: linked.channelId } : {}),
+        members,
+        audienceSets: async () =>
+          roomScope && !publicRoom && signedMembers?.length
+            ? audience.map((member) => new Set(entitle(member, roomScope, orgScope)))
+            : [],
       };
-    } catch {
-      return { internalRoom: false, audienceSets: [] };
+    } catch (error) {
+      return reportFailureAs("resolve room audience", denied)(error);
     }
+  }
+
+  async function roomAudienceSets(capability: CapabilityClaims) {
+    const { internalRoom, audienceSets } = await roomAudience(capability);
+    return { internalRoom, audienceSets: await audienceSets() };
   }
 
   function grantsReachRoom(
@@ -530,11 +632,30 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     );
   }
 
+  async function filterRoomAudienceSessions(
+    sessions: readonly Session[],
+    audience: {
+      inOwnPrivate: boolean;
+      onlySessionId?: string;
+      members?: Principal[];
+      room?: SessionSearchRoom;
+    },
+  ): Promise<Session[]> {
+    if (audience.inOwnPrivate || !sessions.length) return [...sessions];
+    if (audience.onlySessionId) return sessions.filter((session) => session.id === audience.onlySessionId);
+    return filterSessionsByParticipants(
+      deps.sessions,
+      sessions,
+      audience.members?.map((member) => member.id) ?? [],
+      audience.room?.sessionId,
+    );
+  }
+
   async function sessionsForViewer(viewer: SessionViewer): Promise<Session[]> {
     const audience = await sessionAudienceFor(viewer);
     if (!audience) return [];
     if (audience.onlySessionId) {
-      const session = await sessionForViewer(audience.onlySessionId, viewer.actorId);
+      const session = await sessionForViewer(audience.onlySessionId, viewer.actorId, true);
       if (
         !session ||
         session.ephemeral ||
@@ -548,14 +669,16 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     const sessions = await deps.sessions.listByParticipant(viewer.actorId, {
       botActor: viewer.botActor,
       ...(audience.roomScope ? { scopeId: audience.roomScope } : {}),
+      ...(audience.inOwnPrivate ? {} : { shared: true }),
     });
     const allowed = await managedGroupMemberships(
       sessions.map((session) => session.scopeId),
       viewer.actorId,
     );
-    return sessions.filter(
-      (session) => !isPrivateWebRoomSession(session, viewer, audience) && allowed.get(session.scopeId) !== false,
+    const scoped = sessions.filter(
+      (session) => !isPrivateWebRoomSession(session, audience) && allowed.get(session.scopeId) !== false,
     );
+    return filterRoomAudienceSessions(scoped, audience);
   }
 
   async function scopesForViewer(principalId: string): Promise<ParticipantScope[]> {
@@ -567,12 +690,50 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return scopes.filter((scope) => allowed.get(scope.scopeId) !== false);
   }
 
+  async function allMembersInManagedGroup(roomScope: ScopeId, members: readonly Principal[]): Promise<boolean> {
+    const { kind, ref } = parseScopeId(roomScope);
+    if (kind !== "group" || !deps.managedGroups.recognizes(ref)) return true;
+    const groupMembers = await deps.managedGroups.members(ref);
+    const people = members.filter((member) => !actsAsScope(member.id, roomScope)).map((member) => member.id);
+    return !!groupMembers?.length && people.length > 0 && hasAllPeople(groupMembers, people);
+  }
+
+  async function canReadRoomSession(
+    session: Session,
+    capability: CapabilityClaims,
+    members: readonly Principal[],
+  ): Promise<boolean> {
+    const { inOwnPrivate, roomScope } = selfReadAudience(capability, capability.actorId);
+    if (inOwnPrivate || !roomScope || session.scopeId !== roomScope) return false;
+    if (
+      session.ephemeral ||
+      (session.surface !== undefined && UNLISTED_SESSION_SURFACES.has(session.surface)) ||
+      !sessionVisibleTo(capability, session)
+    )
+      return false;
+    if (!(await authorizesAudienceScope(capability, roomScope))) return false;
+    if (
+      !members.length ||
+      !members.every(
+        (member) => member.type === "internal" && deps.identity.isInternal(deps.identity.classify(member.id)),
+      )
+    )
+      return false;
+    if (!(await allMembersInManagedGroup(roomScope, members))) return false;
+    return !isPrivateWebRoomSession(session, { room: sessionSearchRoom(roomScope, capability.sessionId, true) });
+  }
+
   async function sessionForViewer(
     sessionId: string,
     principalId: string,
+    shared = false,
     memberships = new Map<string, Promise<boolean | undefined>>(),
   ): Promise<Session | null> {
-    const session = await deps.sessions.getForParticipant(sessionId, principalId);
+    const session = await deps.sessions.getForParticipant(
+      sessionId,
+      principalId,
+      shared ? { shared: true } : undefined,
+    );
     if (!session) return null;
     const member = await once(memberships, session.scopeId, () => managedGroupMembership(session.scopeId, principalId));
     return member === false ? null : session;
@@ -672,7 +833,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       shared: page.files.filter((f) => !isOwned(f.ownerScopeId)).map(toFileItem),
       ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
     });
-    const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(capability, principalId);
+    const { inOwnPrivate, roomScope } = selfReadAudience(capability, principalId);
     if (inOwnPrivate) {
       const myScopes = await currentResourceScopesForViewer(principalId, ownScopeBotWork);
       const handles = await deps.acl.handlesFor(tenant, myScopes);
@@ -689,9 +850,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       return { owned: [], shared: [] };
     }
     const orgScope = scopeId("org", orgIdOf());
-    const resolved = await roomAudience(capability!, roomScope, internalRoom, ownScopeBotWork);
-    const effectiveInternal = resolved.internalRoom;
-    const audienceSets = resolved.audienceSets;
+    const { internalRoom: effectiveInternal, audienceSets } = await roomAudienceSets(capability!);
     const granteeScopeIds = effectiveInternal
       ? [...new Set([roomScope, orgScope, ...audienceSets.flatMap((scopes) => [...scopes])])]
       : [roomScope];
@@ -862,7 +1021,8 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   const membershipControlsScope = createMembershipControlsScope(scopeMembershipDeps);
   const currentCompleteMembers = createCurrentScopeMembers(scopeMembershipDeps, true);
 
-  async function authorizesCapabilityScope(claims: ScopeAuthorizationClaims, rules = live): Promise<boolean> {
+  async function authorizesCapabilityScope(rawClaims: ScopeAuthorizationClaims, rules = live): Promise<boolean> {
+    const claims = await hydrateCapabilityMembers(rawClaims, deps.runs);
     await deps.identity.refresh?.();
     if (!deps.identity.isInternal(deps.identity.classify(claims.actorId))) return false;
     const { kind, ref } = parseScopeId(claims.scopeId);
@@ -873,9 +1033,8 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       : undefined;
     const attestedBot =
       privateChannel &&
-      claims.botActor === true &&
+      hasAttestedInternalActor(claims) &&
       claims.internalAudience === true &&
-      claims.members?.some((member) => member.id === claims.actorId && member.type === "internal") === true &&
       capabilityMembership !== true &&
       (await deps.users?.resolve([claims.actorId]))?.get(claims.actorId)?.kind === "app";
     if (
@@ -1074,39 +1233,27 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   async function syncProjectChannelRoster(project: Project, actorId: string): Promise<void> {
     const link = project.slackChannel;
     if (!link || !deps.projects) return;
+    const channels = await deps.directory.listChannels().catch(() => undefined);
+    const channel = channels?.find((c) => c.channelId === link.channelId);
     const roster = await deps.directory.channelMemberIds(link.channelId).catch(() => undefined);
-    if (roster === undefined) return;
-    const derived = roster.filter((m) => deps.identity.isInternal(deps.identity.classify(m)));
-    const channel = (await deps.directory.listChannels().catch(() => [])).find((c) => c.channelId === link.channelId);
-    const prev = project.channelMemberIds ?? [];
-    const manual = new Set([project.ownerId, ...project.memberIds]);
-    const prevSet = new Set(prev);
-    const nextSet = new Set(derived);
-    await deps.projects.syncChannelMembers(project.id, derived, channel?.name, async ({ project: p, changed }) => {
-      if (!changed) return;
-      for (const m of derived) {
-        if (prevSet.has(m) || manual.has(m)) continue;
-        recordAudit({
-          at: Date.now(),
-          principalId: actorId,
-          action: "project.member.add",
-          resource: m,
-          scopeLabel: projectScopeId(p.id),
-        });
-        await reconcileProjectMember(p, m, true);
-      }
-      for (const m of prev) {
-        if (nextSet.has(m) || manual.has(m)) continue;
-        recordAudit({
-          at: Date.now(),
-          principalId: actorId,
-          action: "project.member.remove",
-          resource: m,
-          scopeLabel: projectScopeId(p.id),
-        });
-        await reconcileProjectMember(p, m, false);
-      }
-    });
+    if (roster === undefined && (channels === undefined || channel !== undefined)) return;
+    const derived = (roster ?? []).filter((m) => deps.identity.isInternal(deps.identity.classify(m)));
+    const nextKeys = new Set(derived.map(personKey));
+    await deps.projects.syncChannelMembers(
+      project.id,
+      derived,
+      channel?.name,
+      async ({ project: p, changed }, previous) => {
+        if (!changed) return;
+        const prev = previous?.channelMemberIds ?? [];
+        const manualKeys = manualMemberKeys(p);
+        const prevKeys = new Set(prev.map(personKey));
+        const added = derived.filter((m) => !prevKeys.has(personKey(m)) && !manualKeys.has(personKey(m)));
+        const removed = prev.filter((m) => !nextKeys.has(personKey(m)) && !manualKeys.has(personKey(m)));
+        await reconcileProjectMembers(p, { added, removed }, actorId);
+      },
+      link.channelId,
+    );
   }
 
   async function syncLinkedProjectRosters(channelIds?: ReadonlySet<string>): Promise<void> {
@@ -1119,12 +1266,38 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     }
   }
 
-  async function reconcileProjectMember(project: Project, memberId: string, add: boolean): Promise<void> {
-    const sessions = await deps.sessions.listByScope(projectScopeId(project.id));
-    for (const session of sessions) {
-      if (add) await deps.sessions.addParticipant(session.id, memberId);
-      else await deps.sessions.removeParticipant(session.id, memberId);
+  async function reconcileProjectMembers(
+    project: Project,
+    changes: { added?: readonly string[]; removed?: readonly string[] },
+    auditActorId?: string,
+  ): Promise<void> {
+    const added = changes.added ?? [];
+    const removed = changes.removed ?? [];
+    if (!added.length && !removed.length) return;
+    const scopeLabel = projectScopeId(project.id);
+    if (auditActorId) {
+      const at = Date.now();
+      recordAuditManyInBinding(deps.auditLog, [
+        ...added.map((resource) => ({
+          at,
+          principalId: auditActorId,
+          action: "project.member.add",
+          resource,
+          scopeLabel,
+        })),
+        ...removed.map((resource) => ({
+          at,
+          principalId: auditActorId,
+          action: "project.member.remove",
+          resource,
+          scopeLabel,
+        })),
+      ]);
     }
+    const sessionIds = (await deps.sessions.listByScope(scopeLabel)).map((session) => session.id);
+    if (!sessionIds.length) return;
+    if (added.length) await deps.sessions.addParticipants(sessionIds, added);
+    if (removed.length) await deps.sessions.removeParticipants(sessionIds, removed);
   }
 
   async function ownedSignalRun(
@@ -1331,7 +1504,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     adminBase,
     adminLink,
     directoryMember: (principalId: string) => app.directoryMember(principalId),
-    directoryMembersById: (principalIds: readonly string[]) => app.directoryMembersById(principalIds),
+    directoryMembersFor: (principalIds: readonly string[]) => app.directoryMembersFor(principalIds),
     directoryMembers: () => app.directoryMembers(),
     withAdminLink,
     resolveReachTargetFor,
@@ -1346,14 +1519,20 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     viewerMayUseRun,
     runsVisibleTo,
     memberViews,
+    manualMemberKeys,
     projectView,
     projectsForViewer,
     managedGroupMembership,
     managedGroupMemberships,
     authorizesAudienceScope,
+    authorizesInternalRoom,
+    hasAttestedInternalActor,
     isPrivateWebRoomSession,
     roomAudience,
+    roomAudienceSets,
+    canReadRoomSession,
     grantsReachRoom,
+    filterRoomAudienceSessions,
     sessionAudienceFor,
     sessionsForViewer,
     sessionForViewer,
@@ -1380,7 +1559,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     belongsToScopes,
     appPermissions,
     refreshSurfaceDirectory,
-    reconcileProjectMember,
+    reconcileProjectMembers,
     syncProjectChannelRoster,
     syncLinkedProjectRosters,
     ownedSignalRun,

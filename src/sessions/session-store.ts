@@ -3,6 +3,7 @@ import type { TenantLookup } from "../tenants/lookup.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { ScopeId, Session, SessionType, SpawnMeta } from "../types.ts";
 import type { GoalRecord } from "../agent/goal.ts";
+import type { Meeting, NewMeeting } from "./session-meetings.ts";
 import { isUserItem, ROOM_SOURCES_FIELD, type Item, type NewItem } from "./items.ts";
 
 export const LLM_CAPTURE_RETENTION_MS = 30 * 24 * 60 * 60_000;
@@ -231,6 +232,12 @@ export interface ParticipantScope {
   lastActivityAt: number | null;
 }
 
+export interface SessionSearchRoom {
+  scopeId: ScopeId;
+  sessionId?: string;
+  otherSessions: "none" | "surface" | "all";
+}
+
 export interface EntrySearchHit extends Pick<Session, "scopeId" | "title" | "channelName" | "surface" | "archived"> {
   sessionId: string;
   seq: number;
@@ -277,6 +284,7 @@ export type TranscriptItem = Item & { truncated?: true };
 const MESSAGE_MODEL_CONTEXT: ReadonlySet<string> = new Set([
   "environment",
   "environmentSnapshot",
+  "conversationHeader",
   "appSource",
   "rosterSnapshot",
   "memoryRecall",
@@ -404,6 +412,14 @@ interface SessionFacts {
 
 export interface SessionStore {
   tenantLookup: TenantLookup;
+  openMeeting(tenant: Tenant, meeting: NewMeeting): Promise<Meeting>;
+  addMeetingAttendees(tenant: Tenant, sessionId: string, principalIds: readonly string[]): Promise<void>;
+  getMeeting(tenant: Tenant, id: string): Promise<Meeting | null>;
+  meetingRan(tenant: Tenant, id: string, step: "start" | "stop", runId: string): Promise<void>;
+  meetingSeen(tenant: Tenant, id: string, at: number): Promise<boolean>;
+  claimCheckIn(tenant: Tenant, id: string, slot: number): Promise<boolean>;
+  endMeeting(tenant: Tenant, id: string, endedAt: number): Promise<number>;
+  saveMeetingNotes(tenant: Tenant, id: string, person: string, notes: string): Promise<void>;
   getOrCreateByThread(
     threadRef: string,
     type: SessionType,
@@ -462,17 +478,19 @@ export interface SessionStore {
   purgeLlmCaptures?(cutoff: number, opts?: { deadline?: number; stop?: () => boolean }): Promise<number>;
 
   addParticipant(sessionId: string, principalId: string, title?: string): Promise<void>;
+  addParticipants(sessionIds: readonly string[], principalIds: readonly string[]): Promise<void>;
   removeParticipant(sessionId: string, principalId: string): Promise<void>;
+  removeParticipants(sessionIds: readonly string[], principalIds: readonly string[]): Promise<void>;
   listByParticipant(
     principalId: string,
-    opts?: { limit?: number; botActor?: boolean; scopeId?: ScopeId },
+    opts?: { limit?: number; botActor?: boolean; scopeId?: ScopeId; shared?: boolean },
   ): Promise<Session[]>;
   participantScopes(principalId: string): Promise<ParticipantScope[]>;
   listParticipantPage(principalId: string, query: ParticipantPageQuery): Promise<ParticipantPage>;
   descendantsOf(rootIds: readonly string[]): Promise<SessionDescendant[]>;
   inheritedOrigin(session: Pick<Session, "id" | "parentSessionId">): Promise<SessionOrigin>;
   listDescendantsForParticipant(rootId: string, principalId: string, limit: number): Promise<Session[]>;
-  getForParticipant(sessionId: string, principalId: string): Promise<Session | null>;
+  getForParticipant(sessionId: string, principalId: string, opts?: { shared?: boolean }): Promise<Session | null>;
   sameScopeAncestors(threadRefs: readonly string[]): Promise<Session[]>;
 
   dependentsOf(tenant: Tenant, sessionId: string): Promise<Array<Pick<Session, "id" | "threadRef">>>;
@@ -493,6 +511,7 @@ export interface SessionStore {
 
   latestVisiblePromptAt(sessionId: string, principalId: string): Promise<number | undefined>;
   visibleItems(sessionId: string, principalId: string, opts?: GetItemsOptions): Promise<Item[]>;
+  visibleItemsMany(sessionIds: readonly string[], principalId: string, limit: number): Promise<Map<string, Item[]>>;
 
   recentPrompts(
     tenant: Tenant,
@@ -500,9 +519,23 @@ export interface SessionStore {
     limit: number,
   ): Promise<{ text: string; repliedTo: string | null }[]>;
 
-  searchEntries(principalId: string, query: string, limit?: number, botActor?: boolean): Promise<EntrySearchHit[]>;
+  searchEntries(
+    principalId: string,
+    query: string,
+    limit?: number,
+    botActor?: boolean,
+    room?: SessionSearchRoom,
+    shared?: boolean,
+  ): Promise<EntrySearchHit[]>;
 
-  searchSessionTitles(principalId: string, query: string, limit?: number, botActor?: boolean): Promise<Session[]>;
+  searchSessionTitles(
+    principalId: string,
+    query: string,
+    limit?: number,
+    botActor?: boolean,
+    room?: SessionSearchRoom,
+    shared?: boolean,
+  ): Promise<Session[]>;
 
   countSessions(): Promise<number>;
 
@@ -511,6 +544,8 @@ export interface SessionStore {
   scopeHasSessions(scope: ScopeId): Promise<boolean>;
 
   personHasAuthoredTurns(tenant: Tenant, principalIds: readonly string[]): Promise<boolean>;
+
+  personHasSentWebMessage(tenant: Tenant, principalIds: readonly string[]): Promise<boolean>;
 
   sessionsByThreadRefs(threadRefs: readonly string[]): Promise<SessionRef[]>;
 
@@ -533,7 +568,6 @@ export interface SessionStore {
   distinctParticipants(): Promise<string[]>;
 
   participantsOf(sessionId: string): Promise<string[]>;
-
   participantsOfMany(sessionIds: readonly string[]): Promise<Map<string, string[]>>;
 
   companionsOf(principalId: string, now: number): Promise<string[]>;

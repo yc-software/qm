@@ -25,6 +25,7 @@ import { userFacingFailureText } from "../../chassis/src/failure-copy.ts";
 import { groupDmText } from "./group-dm-label.ts";
 import { base64ToBytes } from "./paste-text.ts";
 import { SIGNIN_REQUIRED_EVENT, signinRedirect } from "./signin-return.ts";
+import { WEB_MESSAGE_SENT_EVENT } from "./welcome-session.ts";
 import { messageEntrySeqs } from "./message-link.ts";
 import type { GoalStripState } from "./goal-strip.ts";
 import type { ComposerSubmission } from "./composer.ts";
@@ -181,6 +182,7 @@ export interface CoreSession {
   workingRun?: string;
   purpose?: string;
   personaId?: string;
+  meetingId?: string;
   fireAndForget?: boolean;
 }
 
@@ -496,8 +498,8 @@ export async function regenerateTitle(id: string): Promise<{ title: string | nul
   return api<{ title: string | null }>(`/api/sessions/${encodeURIComponent(id)}/title`, { method: "POST" });
 }
 
-export async function suggestNextPrompt(id: string): Promise<{ enabled: boolean; suggestion: string | null }> {
-  return api<{ enabled: boolean; suggestion: string | null }>(`/api/sessions/${encodeURIComponent(id)}/next-prompt`, {
+export async function suggestNextPrompt(id: string): Promise<{ suggestion: string | null }> {
+  return api<{ suggestion: string | null }>(`/api/sessions/${encodeURIComponent(id)}/next-prompt`, {
     method: "POST",
   });
 }
@@ -856,6 +858,13 @@ export function servedReleaseChanged(): boolean {
   return Boolean(booted && servedRelease && servedRelease !== booted);
 }
 
+class NetworkError extends TypeError {
+  constructor(cause: TypeError) {
+    super("Couldn't reach QM. Check your connection and try again.", { cause });
+    this.name = "NetworkError";
+  }
+}
+
 export async function webFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const startMs = Date.now();
   const request = input instanceof Request ? input : null;
@@ -866,7 +875,7 @@ export async function webFetch(input: RequestInfo | URL, init?: RequestInit): Pr
     response = await fetch(input, init);
   } catch (error) {
     reportRequestTiming(url, method, startMs, null);
-    throw error;
+    throw error instanceof TypeError ? new NetworkError(error) : error;
   }
   reportRequestTiming(url, method, startMs, response.status);
   servedRelease = response.headers.get("x-qm-release") ?? servedRelease;
@@ -1167,16 +1176,16 @@ export async function queueTurn(
   attachments: CoreAttachment[] = [],
   midTurn: "steer" | "queue" = "queue",
 ): Promise<QueuedRun & { steered?: boolean; steerTs?: string }> {
-  const submit = await api<{ status?: string; runId?: string; reason?: string; steered?: boolean; steerTs?: string }>(
-    "/api/turn",
-    {
-      method: "POST",
-      body: JSON.stringify({
-        ...turnRequestBody(threadRef, text, agent.state.model?.id, getTurnOptions, { idempotencyKey, attachments }),
-        midTurn,
-      }),
-    },
-  );
+  const submit = await postTurn<{
+    status?: string;
+    runId?: string;
+    reason?: string;
+    steered?: boolean;
+    steerTs?: string;
+  }>({
+    ...turnRequestBody(threadRef, text, agent.state.model?.id, getTurnOptions, { idempotencyKey, attachments }),
+    midTurn,
+  });
   if (submit.status === "pending_approval") throw new Error(submit.reason ?? PENDING_APPROVAL_REASON);
   if (!submit.runId && !submit.steered) throw new Error("Could not queue the message.");
   return {
@@ -1335,6 +1344,12 @@ function approvalFailureMessage(e: unknown): string {
   return errMessage(e);
 }
 
+async function postTurn<T>(body: Record<string, unknown>): Promise<T> {
+  const submit = await api<T>("/api/turn", { method: "POST", body: JSON.stringify(body) });
+  window.dispatchEvent(new Event(WEB_MESSAGE_SENT_EVENT));
+  return submit;
+}
+
 function turnRequestBody(
   threadRef: string,
   text: string,
@@ -1369,7 +1384,7 @@ export async function fireTurn(threadRef: string, text: string, selection: Compo
     idempotencyKey: mintSendKey(),
     attachments,
   });
-  await api("/api/turn", { method: "POST", body: JSON.stringify({ ...turn, fireAndForget: true }) });
+  await postTurn({ ...turn, fireAndForget: true });
 }
 
 interface SendKeyed {
@@ -1427,12 +1442,9 @@ async function drive(
     }
     if (issues.length) onSendIssues?.(issues, retryable);
 
-    const submit = await api<{ status?: string; runId?: string; reply?: string; reason?: string }>("/api/turn", {
-      method: "POST",
-      body: JSON.stringify({
-        ...turnRequestBody(threadRef, text, model?.id, getTurnOptions, { idempotencyKey, attachments }),
-        midTurn: "queue",
-      }),
+    const submit = await postTurn<{ status?: string; runId?: string; reply?: string; reason?: string }>({
+      ...turnRequestBody(threadRef, text, model?.id, getTurnOptions, { idempotencyKey, attachments }),
+      midTurn: "queue",
     });
 
     if (submit.runId) {
@@ -2575,4 +2587,13 @@ function latestUserMessage(agent: Agent): WebUserMessage | undefined {
     if (message?.role === "user" || message?.role === "user-with-attachments") return message as WebUserMessage;
   }
   return undefined;
+}
+
+export async function startGoogleConnect(): Promise<void> {
+  const result = await api<{ authorizeUrl?: string }>("/api/connectors/google/start", {
+    method: "POST",
+    body: JSON.stringify({ returnTo: location.pathname }),
+  });
+  if (!result.authorizeUrl) throw new Error("Google didn't return a sign-in page.");
+  location.href = result.authorizeUrl;
 }

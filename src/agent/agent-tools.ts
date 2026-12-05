@@ -14,6 +14,7 @@ import { computerTools, validateSandboxTool } from "./agent-tools/computer.ts";
 import { turnTools } from "./agent-tools/turn.ts";
 import { cardTool } from "./agent-tools/card.ts";
 import { workspaceTools } from "./agent-tools/workspace.ts";
+import { codeTools } from "./agent-tools/code.ts";
 import { appFileTools } from "./agent-tools/app-files.ts";
 import { recallTools } from "./agent-tools/recall.ts";
 import { sessionTools } from "./agent-tools/sessions.ts";
@@ -23,8 +24,15 @@ import { surfaceTool } from "./agent-tools/surface.ts";
 import { goalTools } from "./agent-tools/goal.ts";
 import { pageClientTools } from "./agent-tools/client.ts";
 import { mcpTools } from "./agent-tools/mcp.ts";
-import { withRetrySafety, withRuntimeBarrier, withToolApprovalGate, withToolSpan } from "./agent-tools/wrappers.ts";
+import {
+  withRetrySafety,
+  withRuntimeBarrier,
+  withToolApprovalGate,
+  withToolSpan,
+  withTurnClock,
+} from "./agent-tools/wrappers.ts";
 import type { SurfaceToolPrompt } from "../surfaces/registry.ts";
+import type { TurnClock } from "./turn-wall-clock.ts";
 
 export interface ToolContextRef {
   documents?: DocumentInput[];
@@ -82,6 +90,11 @@ export interface ToolContextRef {
   toolApprovalGate?: (tool: string, callKey?: string) => boolean;
   approvedToolCalls?: Map<string, string>;
   stoppedCalls?: Set<string>;
+  repoGuidesShown?: Set<string>;
+  repoCheckpoints?: Set<string>;
+  codingSkillShown?: boolean;
+  guideInContext?: (id: string) => boolean;
+  turnClock?: TurnClock;
 }
 
 export interface AgentToolsOptions {
@@ -201,6 +214,7 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
       ...(controlTools ? { share: sharingTool("deploy") } : {}),
     }),
     ...(ref.current?.appFiles ? [resourceTool("app_files", appFileTools(kit))] : []),
+    ...(!delegateWork ? [resourceTool("code", codeTools(kit))] : []),
     memory,
     history,
     ...(!delegateWork ? [background] : []),
@@ -221,9 +235,7 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
         ]
       : []),
     ...(controlTools || surfaceTools ? [guidance] : []),
-    ...(surfaceTools
-      ? [opts?.surfacePrompt?.transcript ? { ...surface, executionMode: "sequential" as const } : surface]
-      : [attach]),
+    ...(surfaceTools ? [surface] : [attach]),
     ...(opts?.surfaceName === "web" ? [cardTool(kit)] : []),
     finishSilently,
     withdrawApproval,
@@ -244,9 +256,9 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
   );
   const clientNames = new Set(clientTools.map((tool) => tool.name));
   return active.map((tool) => {
-    const wrapped = withRuntimeBarrier(
-      withToolSpan(withToolApprovalGate(validateSandboxTool(tool, kit), kit), ref),
-      kit,
+    const wrapped = withTurnClock(
+      withRuntimeBarrier(withToolSpan(withToolApprovalGate(validateSandboxTool(tool, kit), kit), ref), kit),
+      ref,
     );
     return clientNames.has(tool.name) ? wrapped : withRetrySafety(wrapped, retryMarks);
   });

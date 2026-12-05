@@ -1,10 +1,13 @@
 import "./fire-and-forget.css";
 import { html, render, type TemplateResult } from "lit";
-import { Check, ChevronsUp } from "lucide";
+import { ChevronsUp } from "lucide";
 import { icon } from "./icons";
 import { tip } from "./tooltip";
+import { appState } from "./shell-state";
 
 export const FIRE_AND_FORGET = "Fire and forget";
+
+export const canFire = (): boolean => !appState.me?.impersonatedBy;
 
 export function fireAndForgetHint(): TemplateResult {
   return html`<p class="ephemeral-subtitle fire-hint">
@@ -21,7 +24,7 @@ export function sentAt(x: number, y: number, side: "above" | "beside"): HTMLElem
   const chip = document.createElement("div");
   chip.className = `fire-sent ${side}`;
   chip.setAttribute("role", "status");
-  render(html`${icon(Check, 13)}<span>Sent</span>`, chip);
+  render(html`${icon(ChevronsUp, 13)}<span>Sent as fire and forget</span>`, chip);
   chip.style.left = `${x}px`;
   chip.style.top = `${y}px`;
   document.body.appendChild(chip);
@@ -32,7 +35,7 @@ export function sentAt(x: number, y: number, side: "above" | "beside"): HTMLElem
 export function sentFrom(anchor: HTMLElement | null): HTMLElement | null {
   if (!anchor?.isConnected) return null;
   const rect = anchor.getBoundingClientRect();
-  return sentAt(rect.left + rect.width / 2, rect.top - 8, "above");
+  return sentAt(rect.right, rect.top - 8, "above");
 }
 
 export function nextPaint(): Promise<void> {

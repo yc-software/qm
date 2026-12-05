@@ -388,14 +388,11 @@ test("argument values cannot inject Slack links or mentions", () => {
   assert.doesNotMatch(text, /<!channel>|<https:/);
 });
 
-test("the decision card names who decided and what, with the arguments in a context line", () => {
-  const at = Date.UTC(2026, 9, 25, 23, 3, 23);
-  const denied = approvalDecisionMessage(catalogCall, { decision: "deny", by: "U2", at, state: "done" });
-  const line: string = (denied.blocks[0] as any).text.text;
-  assert.equal(
-    line,
-    `Denied by <@U2> · tools · \`calendar_create_event\` · <!date^${at / 1000}^{date_short_pretty} at {time}|2026-10-25T23:03:23.000Z>`,
-  );
+test("the decision card says what was decided and quotes what it was, with the arguments in a context line", () => {
+  const receipt = (msg: { blocks: unknown[] }) =>
+    (msg.blocks[0] as any).elements.map((e: any) => `${e.type}: ${e.elements[0].text}`);
+  const denied = approvalDecisionMessage(catalogCall, { decision: "deny", state: "done" });
+  assert.deepEqual(receipt(denied), ["rich_text_section: Denied", "rich_text_quote: tools · calendar_create_event"]);
   const context = denied.blocks[1] as any;
   assert.equal(context.type, "context");
   assert.equal(
@@ -407,18 +404,19 @@ test("the decision card names who decided and what, with the arguments in a cont
     false,
   );
 
-  const pending = approvalDecisionMessage(catalogCall, { decision: "once", by: "U2", at, state: "pending" });
-  assert.match(
-    (pending.blocks[0] as any).text.text,
-    /^:hourglass_flowing_sand: Allowed once by <@U2> · tools · `calendar_create_event` — running…$/,
-  );
-  const denying = approvalDecisionMessage(catalogCall, { decision: "deny", by: "U2", at, state: "pending" });
-  assert.match((denying.blocks[0] as any).text.text, /^:hourglass_flowing_sand: Denying · tools/);
+  const pending = approvalDecisionMessage(catalogCall, { decision: "once", state: "pending" });
+  assert.equal(receipt(pending)[0], "rich_text_section: ⏳ Allowed once — running…");
+  const denying = approvalDecisionMessage(catalogCall, { decision: "deny", state: "pending" });
+  assert.equal(receipt(denying)[0], "rich_text_section: ⏳ Denying…");
 
-  const shell = approvalDecisionMessage(
-    { command: "rm -rf build", summary: "Deletes build." },
-    { decision: "always", by: "U2", at, state: "done" },
-  );
-  assert.match((shell.blocks[0] as any).text.text, /^:white_check_mark: Allowed always by <@U2> · `rm -rf build` · /);
-  assert.equal(shell.blocks.length, 1, "a short command needs no detail line");
+  const shell = approvalDecisionMessage({ command: "rm *.log <!here>\n" }, { decision: "always", state: "done" }, [
+    "Ok.",
+  ]);
+  assert.deepEqual(receipt(shell), ["rich_text_section: ✅ Allowed always", "rich_text_quote: rm *.log <!here>"]);
+  assert.equal(shell.text, "✅ Allowed always\n> rm *.log &lt;!here&gt;\nOk.");
+  const long = approvalDecisionMessage({ command: "x".repeat(400) }, { decision: "once", state: "done" });
+  assert.deepEqual([long.blocks.length, receipt(long)[1]], [1, `rich_text_quote: ${"x".repeat(400)}`]);
+
+  const screened = approvalDecisionMessage({ command: "x", kind: "input" }, { decision: "once", state: "done" });
+  assert.deepEqual(receipt(screened), ["rich_text_section: ✅ Allowed once · flagged message"]);
 });

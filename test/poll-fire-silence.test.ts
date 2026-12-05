@@ -122,3 +122,23 @@ test("interactive mention: the first-block ack still posts immediately (unchange
     await built.runtime.stop();
   }
 });
+
+test("a meeting check-in may end silently because it asks for an optional reply, not because it counts as a poll fire", async () => {
+  const built = freshApp();
+  built.runtime.start();
+  try {
+    const checkIn = (threadRef: string, replyOptional: boolean): TurnRequest => ({
+      surface: "meeting",
+      actor: { externalId: "U1" },
+      conversation: { kind: "dm", threadRef },
+      text: "!preamble-then-quiet Nothing worth flagging.",
+      origin: { kind: "automation" },
+      ...(replyOptional ? { replyOptional: true } : {}),
+      async: false,
+    });
+    assert.equal((await built.app.turn(checkIn("web:U1:meeting-a", true))).status, "silent");
+    assert.equal((await built.app.turn(checkIn("web:U1:meeting-b", false))).status, "ok");
+  } finally {
+    await built.runtime.stop();
+  }
+});

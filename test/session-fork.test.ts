@@ -121,6 +121,18 @@ test("the fork inherits a marked title and the original keeps its own history", 
   assert.equal(forkTitle, "Chat: Plan the database migration (fork)");
 });
 
+test("only the fork's first turn tells the agent where it was forked from", async () => {
+  const { app, sessions } = freshApp();
+  const sid = (await app.turn(dm("Plan the release", "web:U1:note"))).sessionId!;
+  const fork = (await app.forkSession(sid, "U1"))!;
+  await app.turn(dm("Just the changelog part", fork.session.threadRef));
+  await app.turn(dm("Now the blog post", fork.session.threadRef));
+  const noted = (await sessions.getItems(fork.session.id))
+    .filter((item) => isUserItem(item) && item.seq > fork.session.forkBoundarySeq!)
+    .map((item) => String(item.body.environment).includes(`fork of session ${sid}`));
+  assert.deepEqual(noted, [true, false]);
+});
+
 test("a stranger cannot fork someone else's conversation", async () => {
   const { app } = freshApp();
   const r = await app.turn(dm("Private planning", "web:U1:f4"));

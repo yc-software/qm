@@ -4,7 +4,9 @@ import { validProjectIcon } from "../projects/project-store.ts";
 import type { FeatureFlagStore } from "../feature-flags.ts";
 import type { TeamStore } from "../teams/teams.ts";
 import type { Keychain } from "../credentials/keychain.ts";
-import { actsAsScope, isSharedScope, parseScopeId, scopeId, type ScopeId, type Session } from "../types.ts";
+import { actsAsScope, isSharedScope, parseScopeId, personaSlackAccount, scopeId, wornPersona } from "../types.ts";
+import type { ScopeId, Session, WornPersona } from "../types.ts";
+import { recordErrorInBinding, type ErrorLog } from "../admin/error-log.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { PERSONA_ROLES, activeHolder, atLeast, type PersonaRole } from "./persona-schema.ts";
 import {
@@ -42,6 +44,7 @@ export type PersonaResult<T> =
 export interface PersonaForTurn {
   persona: Persona;
   scope: ScopeId;
+  app?: string;
   pinned?: boolean;
   routedBy?: string;
 }
@@ -136,6 +139,7 @@ export function createPersonaService(deps: {
   config?: Pick<ScopedConfigStore, "getRuntimeSelectionDurable" | "getBrandingDurable">;
   suggestModel?: SuggestModel;
   routeModel?: SuggestModel;
+  hasApp?: (personaId: string) => Promise<boolean>;
 }): PersonaService {
   const { store } = deps;
   const enabledFor = (principalId: string) => deps.flags.enabled("personas", scopeId("personal", principalId));
@@ -401,9 +405,28 @@ export function createPersonaService(deps: {
       if (!persona) return "This conversation's persona was deleted, so this turn runs without one.";
       if (!own && !(await role(actorId, personaId, contextScope)))
         return `This conversation uses the persona "${persona.name}", but the person who sent this message has no access to it, so this turn runs without it.`;
-      return { persona, scope: personaScope(personaId), ...(pinned ? { pinned: true } : {}) };
+      const app = (await deps.hasApp?.(personaId)) ? personaSlackAccount(personaId) : undefined;
+      return { persona, scope: personaScope(personaId), ...(app ? { app } : {}), ...(pinned ? { pinned: true } : {}) };
     },
   };
+}
+
+export async function personaWornBy(
+  deps: { personas?: Pick<PersonaService, "forTurn">; errors?: Pick<ErrorLog, "record"> },
+  personaId: string | undefined,
+  actorId: string,
+  contextScope: ScopeId,
+  what: string,
+): Promise<WornPersona | undefined> {
+  const held = personaId ? await deps.personas?.forTurn(personaId, actorId, contextScope) : null;
+  if (typeof held === "string")
+    recordErrorInBinding(deps.errors, {
+      category: "persona",
+      code: "persona_unavailable",
+      message: `${what} goes out without its persona ${personaId}: ${held}`,
+      scopeLabel: contextScope,
+    });
+  return held && typeof held === "object" ? wornPersona(held.persona, held.app) : undefined;
 }
 
 export function personaPrompt({ persona, scope, pinned }: PersonaForTurn, sharesNotebook: boolean): string {
@@ -423,6 +446,17 @@ export function personaPrompt({ persona, scope, pinned }: PersonaForTurn, shares
   if (persona.description.trim()) lines.push(`Purpose: ${persona.description.trim()}`);
   if (persona.instructions.trim()) lines.push("", persona.instructions.trim());
   return lines.join("\n");
+}
+
+export function threadPersona(
+  stored: Pick<Session, "personaId" | "surfaceBinding"> | null | undefined,
+  arrivedOn: Session["surfaceBinding"],
+): { kept: string | undefined; adopts: boolean } {
+  const began = stored?.surfaceBinding?.author.account;
+  const persona = stored?.personaId ?? undefined;
+  const elsewhere = Boolean(began && arrivedOn && began !== arrivedOn.author.account);
+  const kept = elsewhere && persona && began === personaSlackAccount(persona) ? undefined : persona;
+  return { kept, adopts: !kept && !elsewhere };
 }
 
 export async function routedPersonaTurn(

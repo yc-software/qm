@@ -42,6 +42,7 @@ async function driveOutcome(): Promise<StreamOutcome> {
 }
 
 const realFetch = globalThis.fetch;
+(globalThis as { window?: unknown }).window = new EventTarget();
 afterEach(() => {
   globalThis.fetch = realFetch;
 });

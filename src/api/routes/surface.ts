@@ -477,10 +477,10 @@ async function deleteAgentConversation(ctx: ApiCtx): Promise<void> {
   if (!capability) {
     return sendJson(res, 401, { error: "capability_required", message: "this endpoint is for the agent self-API" });
   }
-  if (!requirePersonAuthority(ctx)) return;
   if (!selfReadAudience(capability, capability.actorId).inOwnPrivate) {
     return sendJson(res, 404, { error: "not_found", message: "not a conversation in your own personal context" });
   }
+  if (!requirePersonAuthority(ctx)) return;
   const { signOff, held } = routeSignOff(ctx);
   const outcome = await app.deleteSession(tenantOf(ctx), ctx.params.id!, capability.actorId, signOff);
   if (held()) return;
@@ -584,9 +584,9 @@ async function searchSessions(ctx: ApiCtx): Promise<void> {
   const principalId = url.searchParams.get("principalId");
   if (!principalId) return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
   const query = url.searchParams.get("q") ?? "";
-  const rawLimit = Number(url.searchParams.get("limit") ?? "");
-  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : undefined;
-  return sendJson(res, 200, { hits: await app.searchSessions({ actorId: principalId }, query, limit) });
+  const limit = Math.max(0, Number(url.searchParams.get("limit"))) || undefined;
+  const titlesOnly = url.searchParams.get("titles") === "1";
+  return sendJson(res, 200, { hits: await app.searchSessions({ actorId: principalId }, query, { limit, titlesOnly }) });
 }
 
 async function listContexts(ctx: ApiCtx): Promise<void> {
@@ -676,7 +676,7 @@ async function selfMemory(ctx: ApiCtx): Promise<void> {
     method === "GET" ? url.searchParams.get("principalId") : (body as { principalId?: unknown }).principalId;
   if (typeof principalId !== "string" || !principalId)
     return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
-  const memory = memoryForRequest(ctx, method === "GET" ? "read" : "write", principalId);
+  const memory = await memoryForRequest(ctx, method === "GET" ? "read" : "write", principalId);
   if (!memory) return sendJson(res, 404, { error: "not_found" });
   const scope = makeScopeId("personal", principalId);
   const by: MemoryAuthority = { actorId: principalId, context: "self" };
@@ -739,14 +739,14 @@ export function parseFacts(body: unknown): string[] | string {
 
 type AgentMemoryHandler = (
   ctx: ApiCtx,
-  memory: NonNullable<ReturnType<typeof memoryForRequest>>,
+  memory: NonNullable<Awaited<ReturnType<typeof memoryForRequest>>>,
   capability: CapabilityClaims,
 ) => Promise<void>;
 
 const agentMemory =
   (operation: "read" | "write", handle: AgentMemoryHandler) =>
   async (ctx: ApiCtx): Promise<void> => {
-    const memory = memoryForRequest(ctx, operation);
+    const memory = await memoryForRequest(ctx, operation);
     const { res, body, capability } = ctx;
     if (!capability) return sendJson(res, 401, { error: "unauthorized", message: "agent capability token required" });
     if (!memory) return sendJson(res, 404, { error: "not_found" });
@@ -784,7 +784,7 @@ const searchMemory = agentMemory("read", async (ctx, memory, capability) => {
     return sendJson(res, 403, { error: "forbidden", message: "memory recall is not enabled for this conversation" });
   }
   const query = b.query;
-  const { value: results, problems } = await withProviders("search", (report) =>
+  const { value: hits, problems } = await withProviders("search", (report) =>
     searchAcrossScopes(memory, scopes, query, typeof b.limit === "number" ? b.limit : 20, {
       actorId: capability.actorId,
       ...(capability.audienceScopeId ? { audienceScopeId: capability.audienceScopeId } : {}),
@@ -792,6 +792,7 @@ const searchMemory = agentMemory("read", async (ctx, memory, capability) => {
       report,
     }),
   );
+  const results = hits?.map(({ scopeId, fact }) => ({ scopeId, fact }));
   audit(ctx, {
     principalId: capability.actorId,
     action: "memory.agent.search",

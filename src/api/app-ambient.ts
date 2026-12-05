@@ -117,7 +117,7 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
       });
       return { act: false };
     }
-    const self = ambientSelf.get(`${orgIdOf()}:${surface}`);
+    const self = ambientSelf.get(`${orgIdOf()}:${surface}:${state?.source?.account ?? ""}`);
     const unmentioned = delta.filter((m) => !m.mentionsSelf);
     const forJudge = unmentioned.filter((m) => hasContent(m.text, m.files ?? []));
     if (unmentioned.length < delta.length)
@@ -263,6 +263,13 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
   }
 
   async function spawnAmbientWorker(batch: AmbientBatch, decision: AmbientDecision): Promise<string | undefined> {
+    if (
+      batch.kind === "group" &&
+      (await deps.directory
+        .rosterCoversAudience?.(batch.container, "group")
+        .catch(reportFailureAs("ambient: group roster check", false))) === false
+    )
+      return undefined;
     let solicited = await solicitedAsker(batch, decision);
     let audience: ActorAssertion[] = [];
     if (solicited) {

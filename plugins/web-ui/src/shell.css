@@ -204,7 +204,7 @@ body.resizing-sidebar .sidebar {
 .layout.sidebar-closed #sidebar-footer .user-menu {
   display: none;
 }
-.layout.sidebar-closed #sidebar-top .navrow span:not(.project-icon),
+.layout.sidebar-closed #sidebar-top .navrow span:not(.project-icon, .get-started-emoji),
 .layout.sidebar-closed #sidebar-top .section-label {
   display: none;
 }
@@ -1467,8 +1467,10 @@ a.chat-row-open {
      not by whatever the window happens to be. */
   container: chat / inline-size;
 }
-.custom-chat-shell {
+:is(.custom-chat-shell, .meeting-note) {
   --chat-font-size: 15px;
+}
+.custom-chat-shell {
   flex: 1;
   min-height: 0;
   min-width: 0;
@@ -2113,8 +2115,30 @@ a.chat-row-open {
      collapsed 'Worked for Ns' header). Revealing the footer still changes no layout. */
   padding-bottom: var(--meta-lane);
 }
-.message-row[tabindex="-1"]:focus:not(.linked-message) {
+.message-row[tabindex="-1"]:focus {
   outline: none;
+}
+.message-row.linked-message::after {
+  content: "";
+  position: absolute;
+  inset: -2px -8px;
+  padding-block: inherit;
+  clip-path: inset(0 round var(--radius-md)) content-box;
+  pointer-events: none;
+  animation: linked-message-flash 3s ease-in;
+}
+@keyframes linked-message-flash {
+  from {
+    background: color-mix(in srgb, var(--primary) 10%, transparent);
+  }
+}
+.inbox-chat-log .message-row.linked-message::after {
+  inset-inline: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .message-row.linked-message::after {
+    animation-timing-function: step-end;
+  }
 }
 .user-row {
   flex-direction: column;
@@ -8731,7 +8755,7 @@ h3.ambient-field-label {
   font-size: 12px;
 }
 
-.split-canvas:not(.single-pane) .split-pane-chat .custom-chat-shell {
+.split-canvas:not(.single-pane) .split-pane-chat :is(.custom-chat-shell, .meeting-note) {
   --chat-font-size: 12px;
 }
 
@@ -13342,12 +13366,6 @@ body.app-edit-embed .main {
   line-height: 1.5;
 }
 
-.message-row.linked-message {
-  outline: 2px solid var(--accent);
-  outline-offset: 6px;
-  border-radius: 8px;
-}
-
 .split-pane-parent {
   min-width: 0;
   max-width: 30%;
@@ -14868,4 +14886,32 @@ button:disabled .qm-switch {
   .ac-receipt {
     animation-timing-function: steps(1, end);
   }
+}
+
+.get-started-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.get-started-row .navrow {
+  padding-right: 36px;
+  background: var(--secondary);
+}
+.get-started-row .navrow:hover,
+.get-started-row .navrow.active {
+  background: color-mix(in srgb, var(--secondary), var(--foreground) 7%);
+}
+.get-started-emoji {
+  flex: 0 0 17px;
+  font-size: 15px;
+  line-height: 17px;
+  text-align: center;
+}
+.get-started-row .get-started-close {
+  position: absolute;
+  right: 4px;
+  opacity: 1;
+}
+.layout.sidebar-closed #sidebar-top .get-started-close {
+  display: none;
 }

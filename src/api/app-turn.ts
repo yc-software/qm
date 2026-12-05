@@ -1,4 +1,4 @@
-import { isSystemActor } from "../types.ts";
+import { isSystemActor, personaSlackAccount } from "../types.ts";
 import { AUTOMATION_SESSION_SURFACES } from "../../plugins/chassis/src/session-surfaces.ts";
 import { externalSlackRequestAllowed } from "../resolution/external-slack.ts";
 import { createPersonNames } from "../identity/person-names.ts";
@@ -473,13 +473,14 @@ export function createTurnMethods(
         ...(req.ephemeral ? { ephemeral: true } : {}),
         ...(req.fireAndForget ? { fireAndForget: true } : {}),
         ...(req.skipMemory ? { skipMemory: true } : {}),
+        ...(req.replyOptional ? { replyOptional: true } : {}),
         ...(req.memoryNotebookOnly ? { memoryNotebookOnly: true } : {}),
         ...(req.cronScript && origin.kind === "automation" ? { cronScript: req.cronScript } : {}),
         ...(req.cronScriptTrial && origin.kind === "automation" ? { cronScriptTrial: true } : {}),
         ...(req.infrequentCron && origin.kind === "automation" ? { infrequentCron: true } : {}),
         ...(req.personaId &&
         ((origin.kind === "automation" && ["cron", "webhook", "loop"].includes(req.surface)) ||
-          (req.surface === "slack" && req.surfaceOrigin?.author.account === `persona:${req.personaId}`))
+          (req.surface === "slack" && req.surfaceOrigin?.author.account === personaSlackAccount(req.personaId)))
           ? { personaId: req.personaId }
           : {}),
         ...(req.botActor ? { botActor: true } : {}),

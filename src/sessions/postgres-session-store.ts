@@ -16,6 +16,7 @@ import type {
 import { claimRows } from "../tenants/claim.ts";
 import { ancestry } from "./session-schema.ts";
 import { createSessionSpend } from "./session-spend.ts";
+import { createSessionMeetings } from "./session-meetings.ts";
 import { createLlmCaptures } from "./llm-captures.ts";
 import { createSessionSearch } from "./session-search.ts";
 import { createSessionItems, lockSession } from "./session-items.ts";
@@ -504,6 +505,16 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       return Boolean(rows[0]?.present);
     },
 
+    async personHasSentWebMessage(tenant, principalIds): Promise<boolean> {
+      const rows = await db.forTenant(tenant).q(
+        `SELECT EXISTS(SELECT 1 FROM items i JOIN sessions s ON s.id = i.session_id AND s.surface = 'web'
+                        WHERE i.tenant_id = $1 AND i.author = ANY($2) AND ${authoredUserTurn("i")}
+                          AND i.hidden IS DISTINCT FROM true AND i.body->>'speakerId' = i.author) AS present`,
+        [tenant.id, principalIds],
+      );
+      return Boolean(rows[0]?.present);
+    },
+
     async sessionsByThreadRefs(threadRefs): Promise<SessionRef[]> {
       if (threadRefs.length === 0) return [];
       const rows = await q("SELECT id, thread_ref, scope_id, type, title FROM sessions WHERE thread_ref = ANY($1)", [
@@ -532,5 +543,6 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
     ...createSessionParticipants(q),
     ...createSessionAdminReads(q),
     ...createSessionSpend({ db, now }),
+    ...createSessionMeetings(db),
   };
 }

@@ -169,7 +169,7 @@ test("the bot joining a channel backfills it once, and a failed pull never block
   let synced = 0;
   registerSlackEvents({ event: (n: string, h: any) => void events.set(n, h), message: () => {} } as any, {
     handler: {} as any,
-    mirror: {} as any,
+    mirror: { present: async () => {} } as any,
     directory: {
       forceDirectorySync: async () => {
         synced++;

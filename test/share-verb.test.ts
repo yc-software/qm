@@ -77,6 +77,12 @@ function fakeApp(state: FakeState): App {
     async getArtifactHome(type: ArtifactType, idOrName: string) {
       return state.artifacts[`${type}:${idOrName}`] ?? null;
     },
+    async channelName() {
+      return undefined;
+    },
+    async roomAudience(claims: CapabilityClaims) {
+      return { internalRoom: claims.internalAudience === true, members: claims.members ?? [] };
+    },
     async belongsToScope(principalId: string, scope: ScopeId) {
       if (parseScopeId(scope).kind === "org") return true;
       if (scope === scopeId("personal", principalId)) return true;
@@ -141,7 +147,8 @@ const cap = (actorId: string, scope?: ScopeId, personAuthority = true): Capabili
     scopeId: scope ?? scopeId("personal", actorId),
     audienceScopeId: scope ?? scopeId("personal", actorId),
     exp: 9_999_999_999,
-    ...(personAuthority ? { internalAudience: true, personAuthority: true } : {}),
+    internalAudience: true,
+    personAuthority,
   }) as CapabilityClaims;
 
 function baseState(over: Partial<FakeState> = {}): FakeState {

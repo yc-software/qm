@@ -822,7 +822,7 @@ resource "aws_lb_listener" "public" {
   port              = var.certificate_arn == "" ? 80 : 443
   protocol          = var.certificate_arn == "" ? "HTTP" : "HTTPS"
   certificate_arn   = var.certificate_arn == "" ? null : var.certificate_arn
-  ssl_policy        = var.certificate_arn == "" ? null : "ELBSecurityPolicy-TLS13-1-2-2021-06"
+  ssl_policy        = var.certificate_arn == "" ? null : "ELBSecurityPolicy-TLS13-1-2-PQ-2025-09"
   default_action {
     type = "fixed-response"
     fixed_response {
@@ -877,7 +877,7 @@ resource "aws_lb_listener" "egress_proxy" {
   port              = 443
   protocol          = "TLS"
   certificate_arn   = var.certificate_arn
-  ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
+  ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-PQ-2025-09"
   default_action {
     type             = "forward"
     target_group_arn = aws_lb_target_group.egress_proxy[each.key].arn
