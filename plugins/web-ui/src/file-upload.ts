@@ -7,7 +7,7 @@ export interface FileUpload {
   file: globalThis.File;
   scope: string | null;
   picture: string | null;
-  state: "waiting" | "sending" | "failed";
+  state: "waiting" | "sending";
 }
 
 async function fileSha256(file: File): Promise<string> {

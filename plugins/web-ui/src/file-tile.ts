@@ -231,7 +231,6 @@ export function fileTile(file: FileRow, options: TileOptions): TemplateResult {
 const UPLOAD_SAYS: Record<FileUpload["state"], string> = {
   waiting: "Waiting…",
   sending: "Adding…",
-  failed: "Couldn't add",
 };
 
 export function uploadTile(upload: FileUpload): TemplateResult {

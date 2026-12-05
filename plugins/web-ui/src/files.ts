@@ -1,9 +1,8 @@
 import "./files.css";
 import { html, nothing, render, type TemplateResult } from "lit";
-import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
-import { CircleAlert, Plus, Search, X } from "lucide";
-import { errMessage } from "../../chassis/src/errors";
+import { CircleAlert, X } from "lucide";
+import { errMessage, swallow } from "../../chassis/src/errors";
 import { reportHandledError } from "./browser-errors";
 import { contextsState, ensureContexts, personalScopeId, scopeTitle } from "./contexts";
 import { api, ApiError, fileContentUrl } from "./core-bridge";
@@ -36,6 +35,7 @@ import {
 import { droppedFiles, uploadFile, type FileUpload } from "./file-upload";
 import { carriesFiles } from "./folder-drop";
 import { icon } from "./icons";
+import { listGroupsTpl, listPageHeadTpl } from "./list-page";
 import { browserRenderableImage } from "./media-layout";
 import { scopedSession, scopedViewTopbar } from "./session-scope";
 import { appState, syncUrlFromState } from "./shell";
@@ -101,7 +101,7 @@ function setFilters(next: Partial<FileFilters>): void {
 function facetChip<T extends string>(value: T, label: string, current: T | null, pick: (value: T | null) => void) {
   const on = current === value;
   return html`<button
-    class="files-facet"
+    class="cron-filter-chip ${on ? "active" : ""}"
     type="button"
     aria-pressed=${on ? "true" : "false"}
     @click=${() => pick(on ? null : value)}
@@ -135,8 +135,8 @@ function facetsTpl(): TemplateResult | typeof nothing {
 
 function emptyTpl(filtered: boolean): TemplateResult {
   if (filtered)
-    return html`<div class="files-none">
-      <strong>Nothing matches</strong>
+    return html`<div class="empty compact">
+      No files match these filters.
       <button class="btn" type="button" @click=${() => setFilters({ query: "", facet: null, source: null })}>
         Show all files
       </button>
@@ -151,21 +151,14 @@ function emptyTpl(filtered: boolean): TemplateResult {
   </button>`;
 }
 
-function shelvesTpl(visible: FileRow[]): TemplateResult {
-  return html`${shelveFiles(visible, Date.now()).map(
-    ([label, files]) =>
-      html`<section class="files-shelf" aria-label=${label}>
-        <h2>${label} <small>${files.length}</small></h2>
-        <div class="files-grid">
-          ${repeat(
-            files,
-            (f) => f.id,
-            (f) =>
-              fileTile(f, { place: filePlace(f), fresh: freshFiles.has(f.id), onOpen: openFile, redraw: drawFiles }),
-          )}
-        </div>
-      </section>`,
-  )}`;
+function tilesTpl(files: readonly FileRow[]): TemplateResult {
+  return html`<div class="files-grid">
+    ${repeat(
+      files,
+      (f) => f.id,
+      (f) => fileTile(f, { place: filePlace(f), fresh: freshFiles.has(f.id), onOpen: openFile, redraw: drawFiles }),
+    )}
+  </div>`;
 }
 
 function uploadScope(): string | null {
@@ -175,22 +168,26 @@ function uploadScope(): string | null {
 function sheetTpl(visible: FileRow[], filtered: boolean): TemplateResult {
   const adding = uploads.filter((upload) => upload.scope === uploadScope());
   if (filesLoading && !fileRows.length && !adding.length)
-    return html`<section class="files-shelf" aria-label="Loading files">
-      <h2 class="ghost">&nbsp;</h2>
-      ${ghostTiles(8)}
-    </section>`;
-  if (!adding.length) return visible.length ? shelvesTpl(visible) : emptyTpl(filtered);
-  return html`<section class="files-shelf" aria-label="Adding">
-      <h2>Adding</h2>
-      <div class="files-grid">
-        ${repeat(
-          adding,
-          (upload) => upload.key,
-          (upload) => uploadTile(upload),
-        )}
-      </div>
-    </section>
-    ${shelvesTpl(visible)}`;
+    return html`<div class="list-groups" aria-label="Loading files" aria-busy="true">${ghostTiles(8)}</div>`;
+  if (!adding.length && !visible.length) return emptyTpl(filtered);
+  const uploading = adding.length
+    ? [
+        {
+          label: "Adding",
+          body: html`<div class="files-grid">
+            ${repeat(
+              adding,
+              (upload) => upload.key,
+              (upload) => uploadTile(upload),
+            )}
+          </div>`,
+        },
+      ]
+    : [];
+  return listGroupsTpl([
+    ...uploading,
+    ...shelveFiles(visible, Date.now()).map(([label, files]) => ({ label, body: tilesTpl(files) })),
+  ]);
 }
 
 function drawFiles(): void {
@@ -220,22 +217,15 @@ function drawFiles(): void {
   render(
     html`
       ${scopedViewTopbar("files", drawFiles)}
-      <div class="list-page-head">
-        <div><h1 class="pane-title">Files</h1></div>
-        <div class="list-page-actions">
-          <button class="btn primary list-page-action" type="button" @click=${pickFiles}>
-            ${icon(Plus, 15)}<span>Add files</span>
-          </button>
-        </div>
-        <label class="list-search"
-          >${icon(Search, 16)}<input
-            type="search"
-            aria-label="Search files"
-            placeholder="Search files…"
-            .value=${live(filesFilters.query)}
-            @input=${(e: Event) => setFilters({ query: (e.currentTarget as HTMLInputElement).value })}
-        /></label>
-      </div>
+      ${listPageHeadTpl({
+        title: "Files",
+        action: { label: "Add files", onClick: pickFiles },
+        search: {
+          value: filesFilters.query,
+          placeholder: "Search files…",
+          onInput: (query) => setFilters({ query }),
+        },
+      })}
       ${facetsTpl()}
       ${
         filesNotice
@@ -390,13 +380,13 @@ async function runUploads(): Promise<void> {
       uploads = uploads.filter((u) => u !== next);
       if (next.picture) URL.revokeObjectURL(next.picture);
     } catch (e) {
-      next.state = "failed";
+      swallow("web:file_upload", e);
+      uploads = uploads.filter((u) => u !== next);
+      if (next.picture) URL.revokeObjectURL(next.picture);
       troubles.push(`Couldn't add "${next.file.name}": ${errMessage(e, "Upload failed.")}`);
     }
   }
-  const failed = uploads.length;
-  for (const upload of uploads) if (upload.picture) URL.revokeObjectURL(upload.picture);
-  uploads = [];
+  const failed = troubles.length;
   uploadsRunning = false;
   if (failed)
     filesNotice = [added ? `Added ${added} of ${added + failed}.` : "", ...troubles].filter(Boolean).join(" ");

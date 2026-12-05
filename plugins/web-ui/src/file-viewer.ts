@@ -2,9 +2,10 @@ import "./media.css";
 import "./file-viewer.css";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { Check, Copy } from "lucide";
-import { errMessage } from "../../chassis/src/errors";
+import { errMessage, swallow } from "../../chassis/src/errors";
 import { webFetch } from "./core-bridge";
 import { fileKind, type FileKind, type PreviewFile } from "./file-open";
+import { parseTable } from "./file-peek";
 import { icon } from "./icons";
 import { installMarkdownSanitizer } from "./markdown-sanitize";
 import { audioPlayer } from "./media";
@@ -55,12 +56,7 @@ function stillBody(file: PreviewFile, kind: ViewerKind): TemplateResult | null {
 }
 
 async function tableBody(text: string, kind: "csv" | "tsv"): Promise<Pick<Reading, "notice" | "body">> {
-  const { default: Papa } = await import("papaparse");
-  const result = Papa.parse<string[]>(text, {
-    delimiter: kind === "tsv" ? "\t" : ",",
-    preview: 1001,
-    skipEmptyLines: true,
-  });
+  const result = await parseTable(text, kind, 1001);
   const notices: string[] = [];
   if (result.meta.truncated || result.data.length > 1000 || result.data.some((row) => row.length > 100))
     notices.push("Preview limited to 1,000 rows and 100 columns. Download for the full file.");
@@ -197,7 +193,8 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
     try {
       await navigator.clipboard.writeText(reading.text);
       reading.copied = true;
-    } catch {
+    } catch (err) {
+      swallow("web:file_viewer_copy", err);
       reading.error = "Couldn't copy. Select the text to copy it manually.";
     }
     if (!live.aborted) draw();

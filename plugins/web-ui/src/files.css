@@ -22,32 +22,6 @@
   max-width: 960px;
   margin: 12px auto 0;
 }
-.files-facet {
-  height: 28px;
-  padding: 0 11px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--muted-foreground);
-  font: inherit;
-  font-size: var(--font-12-5);
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    background 0.14s ease,
-    border-color 0.14s ease,
-    color 0.14s ease;
-}
-.files-facet:hover {
-  border-color: color-mix(in srgb, var(--foreground) 32%, var(--border));
-  color: var(--foreground);
-}
-.files-facet[aria-pressed="true"] {
-  border-color: var(--foreground);
-  background: var(--foreground);
-  color: var(--background);
-}
 .files-facets-rule {
   width: 1px;
   height: 16px;
@@ -79,30 +53,6 @@
   color: inherit;
 }
 
-.files-shelf {
-  max-width: 960px;
-  margin: 38px auto 0;
-}
-section.files-shelf:first-of-type {
-  margin-top: 24px;
-}
-.files-shelf > h2 {
-  margin: 0 0 12px;
-  font-size: var(--font-16);
-  font-weight: 650;
-}
-.files-shelf > h2 > small {
-  margin-left: 8px;
-  color: var(--muted-foreground);
-  font-size: var(--font-13);
-  font-weight: 400;
-  font-variant-numeric: tabular-nums;
-}
-.files-shelf > h2.ghost {
-  width: 64px;
-  border-radius: 5px;
-  background: var(--files-desk);
-}
 .files-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
@@ -512,8 +462,7 @@ a.file-tile:hover .file-sheet {
 }
 
 .file-tile.ghost .file-tile-view,
-.file-tile.ghost .file-tile-name,
-.files-shelf > h2.ghost {
+.file-tile.ghost .file-tile-name {
   animation: files-breathe 1.5s ease-in-out infinite;
 }
 .file-tile.ghost .file-tile-view::after {
@@ -550,15 +499,7 @@ a.file-tile:hover .file-sheet {
 .file-tile.sending .file-tile-progress::after {
   animation: files-send 1.1s ease-in-out infinite;
 }
-.file-tile.failed .file-tile-progress::after {
-  background: var(--destructive);
-  transform: none;
-}
-.file-tile.failed .file-tile-meta {
-  color: var(--destructive);
-}
 
-.files-none,
 .files-empty {
   display: grid;
   justify-items: center;
@@ -572,15 +513,11 @@ a.file-tile:hover .file-sheet {
   font-size: var(--font-14);
   text-align: center;
 }
-.files-none strong,
 .files-empty strong,
 .files-drop-frame strong {
   color: var(--foreground);
   font-size: var(--font-20);
   font-weight: 600;
-}
-.files-none .btn {
-  margin-top: 10px;
 }
 .files-empty {
   border: 1.5px dashed color-mix(in srgb, var(--foreground) 30%, var(--border));
@@ -734,10 +671,6 @@ a.file-tile:hover .file-sheet {
     flex: none;
     width: 20px;
   }
-  .files-facet {
-    height: 34px;
-    padding: 0 13px;
-  }
   .files-page {
     --peek: 0.5;
   }
@@ -746,8 +679,7 @@ a.file-tile:hover .file-sheet {
   .file-tile-slot.fresh,
   .file-tile-slot.fresh .file-tile-view,
   .file-tile.ghost .file-tile-view,
-  .file-tile.ghost .file-tile-name,
-  .files-shelf > h2.ghost {
+  .file-tile.ghost .file-tile-name {
     animation: none;
   }
   .file-sheet,

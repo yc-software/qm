@@ -1,5 +1,5 @@
 import { reportHandledError } from "./browser-errors.ts";
-import { mediaKind } from "./media-layout.ts";
+import { baseMime, fileExtension, mediaKind } from "./media-layout.ts";
 import { isTouch } from "./viewport.ts";
 
 export type TextKind = "markdown" | "csv" | "tsv" | "html" | "text";
@@ -12,18 +12,13 @@ const CODE_EXTENSIONS = new Set(
 );
 const CODE_NAMES = new Set(["dockerfile", "makefile", ".gitignore", ".env"]);
 
-export function fileExtension(name: string): string {
-  const dot = name.lastIndexOf(".");
-  return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
-}
-
 export function isCode(name: string): boolean {
   return CODE_EXTENSIONS.has(fileExtension(name)) || CODE_NAMES.has(name.toLowerCase());
 }
 export type FileKind = TextKind | "image" | "video" | "audio" | "picture" | "pdf";
 
 export function filePreviewKind(name: string, mimetype = ""): TextKind | null {
-  const mime = mimetype.split(";", 1)[0].trim().toLowerCase();
+  const mime = baseMime(mimetype);
   if (/\.(md|markdown)$/i.test(name) || mime === "text/markdown") return "markdown";
   if (/\.tsv$/i.test(name) || mime === "text/tab-separated-values") return "tsv";
   if (/\.csv$/i.test(name) || mime === "text/csv") return "csv";
@@ -39,7 +34,7 @@ export function filePreviewKind(name: string, mimetype = ""): TextKind | null {
 }
 
 export function fileKind(name: string, mimetype = ""): FileKind | null {
-  const mime = mimetype.split(";", 1)[0]!.trim().toLowerCase();
+  const mime = baseMime(mimetype);
   const extension = fileExtension(name);
   if (mime === "image/svg+xml" || extension === "svg") return "picture";
   if (mime === "application/pdf" || extension === "pdf") return "pdf";

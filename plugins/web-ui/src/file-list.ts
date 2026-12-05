@@ -1,5 +1,7 @@
 import { startOfDay, subDays } from "date-fns";
-import { fileExtension, fileKind, isCode, type FileKind } from "./file-open.ts";
+import { fileKind, isCode, type FileKind } from "./file-open.ts";
+import { fileExtension } from "./media-layout.ts";
+import { recencyGroup } from "./session-list.ts";
 
 export interface FileItem {
   id: string;
@@ -81,34 +83,11 @@ const LOOK_BY_EXTENSION = new Map<string, FileLook>([
   ...["zip", "tar", "gz", "tgz", "rar", "7z"].map((extension): [string, FileLook] => [extension, "archive"]),
 ]);
 
-const LOOK_BY_MIME = new Map<string, FileLook>([
-  ["application/vnd.ms-excel", "sheet"],
-  ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "sheet"],
-  ["application/vnd.oasis.opendocument.spreadsheet", "sheet"],
-  ["application/vnd.ms-powerpoint", "slides"],
-  ["application/vnd.openxmlformats-officedocument.presentationml.presentation", "slides"],
-  ["application/vnd.oasis.opendocument.presentation", "slides"],
-  ["application/msword", "doc"],
-  ["application/vnd.openxmlformats-officedocument.wordprocessingml.document", "doc"],
-  ["application/vnd.oasis.opendocument.text", "doc"],
-  ["application/rtf", "doc"],
-  ["application/zip", "archive"],
-  ["application/x-zip-compressed", "archive"],
-  ["application/x-tar", "archive"],
-  ["application/gzip", "archive"],
-  ["application/x-gzip", "archive"],
-  ["application/x-7z-compressed", "archive"],
-  ["application/vnd.rar", "archive"],
-  ["application/x-rar-compressed", "archive"],
-]);
-
 export function fileLook(name: string, mimetype: string): FileLook {
-  const extension = fileExtension(name);
-  const mime = mimetype.split(";", 1)[0]!.trim().toLowerCase();
-  const kind = fileKind(name, mime);
+  const kind = fileKind(name, mimetype);
   if (kind === "text") return isCode(name) ? "code" : "text";
   if (kind) return KIND_LOOK[kind];
-  return LOOK_BY_EXTENSION.get(extension) ?? LOOK_BY_MIME.get(mime) ?? "other";
+  return LOOK_BY_EXTENSION.get(fileExtension(name)) ?? "other";
 }
 
 export function fileFacet(look: FileLook): FileFacet {
@@ -146,8 +125,8 @@ export function fileIsRecent(createdAt: number, now: number): boolean {
 const monthFormat = new Intl.DateTimeFormat(undefined, { month: "long" });
 
 function fileShelf(createdAt: number, now: number): string {
-  if (createdAt >= startOfDay(now).getTime()) return "Today";
-  if (fileIsRecent(createdAt, now)) return "This week";
+  const recent = recencyGroup(createdAt, now);
+  if (recent !== "Older") return recent;
   const made = new Date(createdAt);
   const month = monthFormat.format(made);
   return made.getFullYear() === new Date(now).getFullYear() ? month : `${month} ${made.getFullYear()}`;

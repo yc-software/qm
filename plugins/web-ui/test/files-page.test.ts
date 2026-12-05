@@ -33,14 +33,14 @@ test("the Files page shows every file as a tile, narrows by chip, and takes drop
   });
   const tiles = () => [...document.querySelectorAll(".file-tile")].map((tile) => tile.getAttribute("aria-label"));
   const chip = (label: string) =>
-    [...document.querySelectorAll<HTMLButtonElement>(".files-facet")].find(
+    [...document.querySelectorAll<HTMLButtonElement>(".files-facets button")].find(
       (button) => button.textContent!.trim() === label,
     )!;
   const booted = h.boot();
   try {
     await settle(() => tiles().length === 2);
     assert.deepEqual(tiles(), ["notes.md, Made by QM, 2 KB", "photo.png, Added, 2 KB"]);
-    assert.equal(document.querySelector(".files-shelf h2")?.textContent, "Today 1");
+    assert.equal(document.querySelector(".list-group h2")?.textContent, "Today");
     chip("Images").click();
     assert.deepEqual(tiles(), ["photo.png, Added, 2 KB"]);
     chip("Images").click();

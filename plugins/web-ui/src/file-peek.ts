@@ -69,13 +69,13 @@ function codeLines(text: string): string[] {
   return lines;
 }
 
-async function tableCells(text: string, kind: "csv" | "tsv"): Promise<string[][]> {
+export async function parseTable(text: string, kind: "csv" | "tsv", rows: number) {
   const { default: Papa } = await import("papaparse");
-  const parsed = Papa.parse<string[]>(text, {
-    delimiter: kind === "tsv" ? "\t" : ",",
-    preview: PEEK_ROWS,
-    skipEmptyLines: true,
-  });
+  return Papa.parse<string[]>(text, { delimiter: kind === "tsv" ? "\t" : ",", preview: rows, skipEmptyLines: true });
+}
+
+async function tableCells(text: string, kind: "csv" | "tsv"): Promise<string[][]> {
+  const parsed = await parseTable(text, kind, PEEK_ROWS);
   return parsed.data.map((row) => row.slice(0, PEEK_COLUMNS).map((cell) => cell.trim()));
 }
 

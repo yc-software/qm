@@ -61,8 +61,8 @@ test("files are shelved by when they arrived, newest shelf first", () => {
     shelves.map(([label, files]) => [label, files.length]),
     [
       ["Today", 1],
-      ["This week", 1],
-      ["November", 1],
+      ["Previous 7 days", 1],
+      ["Previous 30 days", 1],
       ["March 2025", 1],
     ],
   );

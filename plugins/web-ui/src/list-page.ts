@@ -57,7 +57,12 @@ function listBodyTpl(o: ListPageOpts): TemplateResult {
   return o.rows.length ? listRowsTpl(o.rows) : html`<div class="empty compact">${o.empty}</div>`;
 }
 
-export function listPageTpl(o: ListPageOpts): TemplateResult {
+export type ListPageHeadOpts = Pick<
+  ListPageOpts,
+  "title" | "subtitle" | "scope" | "onScope" | "action" | "controls" | "search"
+>;
+
+export function listPageHeadTpl(o: ListPageHeadOpts): TemplateResult {
   return html`
     <div class="list-page-head">
       <div>
@@ -89,6 +94,9 @@ export function listPageTpl(o: ListPageOpts): TemplateResult {
           : nothing
       }
     </div>
-    ${o.filters ?? nothing} ${listBodyTpl(o)}
   `;
+}
+
+export function listPageTpl(o: ListPageOpts): TemplateResult {
+  return html`${listPageHeadTpl(o)} ${o.filters ?? nothing} ${listBodyTpl(o)}`;
 }
