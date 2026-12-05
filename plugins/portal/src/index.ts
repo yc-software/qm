@@ -611,6 +611,57 @@ async function handleSecretDrop(
   return void res.end(bodyText);
 }
 
+const CONFIRM_FORM_BYTES = 900_000;
+
+const navigatedHere = (req: IncomingMessage): boolean =>
+  req.headers["sec-fetch-dest"] === "document" && req.headers["sec-fetch-mode"] === "navigate";
+
+async function handleConfirm(
+  req: IncomingMessage,
+  res: ServerResponse,
+  o: { method: "GET" | "POST"; id: string; session: SessionClaims },
+): Promise<void> {
+  const isPost = o.method === "POST";
+  const sealed = { "cross-origin-opener-policy": "same-origin", "cache-control": "no-store" };
+  try {
+    const body = isPost ? JSON.stringify({ form: await readBody(req, CONFIRM_FORM_BYTES) }) : "";
+    const path = withSourceAuthNonce(`/v1/bot-confirmations/${encodeURIComponent(o.id)}`, CORE_SIGNING_SECRET);
+    const r = await fetch(`${CORE}${path}`, {
+      method: o.method,
+      redirect: "manual",
+      headers: {
+        ...signedHeaders(CORE_SIGNING_SECRET, o.method, path, body),
+        ...portalIdentityHeaders(o.session.sub, o.session.t),
+        ...(isPost ? { "content-type": "application/json" } : {}),
+      },
+      ...(isPost ? { body } : {}),
+    });
+    const location = r.headers.get("location");
+    if (r.status === 303 && location?.startsWith("/confirm/")) {
+      res.writeHead(303, { ...sealed, location });
+      return void res.end();
+    }
+    res.writeHead(r.status, {
+      ...sealed,
+      "content-type": "text/html; charset=utf-8",
+      "content-security-policy": r.headers.get("content-security-policy") ?? PAGE_CSP,
+    });
+    return void res.end(await r.text());
+  } catch (error) {
+    if (error instanceof PayloadTooLargeError)
+      return sendHtml(
+        res,
+        413,
+        connectPage({
+          title: "Reply too long",
+          body: `Go back and shorten it. A reply can be up to ${CONFIRM_FORM_BYTES / 1000} KB.`,
+        }),
+      );
+    console.warn(`[portal] confirmation ${isPost ? "commit" : "sheet"} failed: ${errMessage(error)}`);
+    return sendHtml(res, 502, connectPage({ title: "Service unavailable", body: "Open the link again in a moment." }));
+  }
+}
+
 async function handleSelfConnect(res: ServerResponse, o: { provider: string; session: SessionClaims }): Promise<void> {
   const errorPage = (detail: string) => connectErrorHtml(detail);
   const redirectUri = `${PUBLIC_URL}/v1/connectors/oauth/${encodeURIComponent(o.provider)}/callback`;
@@ -1033,6 +1084,15 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   if (method === "GET" && selfConnect) {
     if (!session) return consentBounce();
     return handleSelfConnect(res, { provider: decodeURIComponent(selfConnect[1] ?? ""), session });
+  }
+
+  const confirmId = pathname.startsWith("/confirm/") ? pathname.slice("/confirm/".length) : "";
+  const confirmable = (confirmId.startsWith("bc_") || confirmId.startsWith("bx_")) && !confirmId.includes("/");
+  if (confirmable && (method === "GET" || method === "POST")) {
+    if (!navigatedHere(req) || (method === "POST" && !sameOriginRequest(req)))
+      return sendHtml(res, 403, connectPage({ title: "Open this page directly", body: "Follow the link itself." }));
+    if (!session) return consentBounce();
+    return handleConfirm(req, res, { method, id: confirmId, session });
   }
 
   const dropForm = /^\/drop\/([^/]+)\/form$/.exec(pathname);

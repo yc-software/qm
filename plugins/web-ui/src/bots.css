@@ -708,6 +708,60 @@ button.bot-head-description:focus-visible svg {
   font-size: var(--font-13);
   line-height: 1.45;
 }
+.bot-drive-head .bot-worker-actions {
+  flex: none;
+}
+.resource-tabs :is(button, a) .bot-chat-dot {
+  padding: 0;
+  border-radius: 50%;
+  background: var(--awaiting-dot, var(--warning));
+}
+.bot-connected-dialog .resource-form {
+  margin-top: 16px;
+}
+.bot-connected-earlier {
+  align-self: flex-start;
+}
+.bot-connected-row {
+  gap: 10px;
+}
+.bot-exchange {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding-inline-start: 12px;
+  border-inline-start: 2px solid var(--border);
+}
+.bot-exchange-question,
+.bot-exchange-reply {
+  flex: 1 1 100%;
+  margin: 0;
+  font-size: var(--font-13);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.bot-exchange-question {
+  color: var(--foreground);
+}
+.bot-exchange-reply {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--muted);
+}
+.bot-exchange .list-row-meta {
+  flex: 1 1 200px;
+}
+.bot-connected-warning {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--warning) 45%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+  font-size: var(--font-13);
+  line-height: 1.45;
+}
 .bot-drive-open {
   display: flex;
   flex: 1;

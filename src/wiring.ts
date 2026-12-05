@@ -156,6 +156,7 @@ import { createScheduler, type Scheduler } from "./cron/scheduler.ts";
 import { createPgBossCronQueue } from "./cron/job-queue.ts";
 import { createWebhookStore, type WebhookHistory } from "./webhooks/webhook-store.ts";
 import { createConnectionWake, type ConnectionWake } from "./connectors/connection-wake.ts";
+import { runTrigger } from "./triggers/run-trigger.ts";
 import { createWebhookReceiver, type WebhookReceiver } from "./webhooks/webhook-receiver.ts";
 import {
   createDeployStore,
@@ -219,6 +220,7 @@ import {
 import type { FileArtifactStore } from "./files/file-artifact-store.ts";
 import { createPostgresFileArtifactStore } from "./files/postgres-file-artifact-store.ts";
 import { createPostgresDriveStore } from "./drive/drive-store.ts";
+import { createPostgresBotConnectionStore } from "./bot-connections/connection-store.ts";
 import { createAwsSandbox, type StoredMicrovm } from "./sandbox/aws-sandbox.ts";
 import { createLocalSandbox } from "./sandbox/local-sandbox.ts";
 import { createSpritesSandbox, type StoredSprite } from "./sandbox/sprites-sandbox.ts";
@@ -805,6 +807,7 @@ export function buildApp(
       : createLocalDurableByteStore(join(config.dataDir, "docstore"));
   const files: FileArtifactStore = createPostgresFileArtifactStore(databaseUrl, fileBytes);
   const drive = createPostgresDriveStore(databaseUrl, fileBytes);
+  const botConnectionStore = createPostgresBotConnectionStore(databaseUrl);
   const fileUploads =
     config.snapshotStore === "s3" && config.s3Bucket
       ? createDirectFileUploads({
@@ -2378,6 +2381,21 @@ export function buildApp(
   };
   const appDeps: AppDeps = {
     drive,
+    botConnections: {
+      store: botConnectionStore,
+      ...(agent.oneShot ? { compose: (system, prompt) => agent.oneShot!(system, prompt, "bot_connection_reply") } : {}),
+      wake: ({ room, actor, input, screen, displayText, fireKey }) =>
+        runTrigger(triggerDeps, {
+          owner: actor,
+          ownerScopeId: room.root.scopeId,
+          threadRef: room.root.threadRef,
+          surface: "bot-connection",
+          input,
+          securityScreenData: screen,
+          displayText,
+          fireKey,
+        }),
+    },
     inviteMailer,
     errors,
     settleTreeWakes: (root, botRunsOnly) => settleTreeWakes(subagentMail, root, botRunsOnly),
@@ -2872,6 +2890,16 @@ export function buildApp(
     leaderLease,
   });
   const connectionWake = createConnectionWake(triggerDeps);
+  const botExchangeSweeper = createSweeper(
+    () =>
+      claimThenBind(botConnectionStore.claimUnsettled, (exchangeId, tenant) =>
+        app
+          .advanceBotExchange(tenant, exchangeId)
+          .catch(reportFailureAs("bot connection: advance", undefined, exchangeId)),
+      ),
+    30_000,
+    { label: "bot-exchanges", immediate: true },
+  );
   const webhookReceiver = createWebhookReceiver({
     webhooks,
     deliveries,
@@ -3076,6 +3104,7 @@ export function buildApp(
       if (config.skillSyncPollMs > 0) skillSyncEngine.start(config.skillSyncPollMs);
       blobSweeper.start();
       composioReturnSweeper.start();
+      botExchangeSweeper.start();
       approvalExpirySweeper.start();
       fileUploads?.start();
       idleSweeper?.start();
@@ -3119,6 +3148,7 @@ export function buildApp(
       deepIdleSweeper?.stop(),
       blobSweeper.stop(),
       composioReturnSweeper.stop(),
+      botExchangeSweeper.stop(),
       approvalExpirySweeper.stop(),
       fileUploads?.stop(),
       wakeSweep.stop(),

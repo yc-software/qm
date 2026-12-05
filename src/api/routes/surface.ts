@@ -53,6 +53,7 @@ import {
 } from "../../surfaces/ui-state.ts";
 import { redactWebhook } from "./webhooks.ts";
 import { selfSpend } from "./admin/spend.ts";
+import { withBotDecisions } from "./bot-connections.ts";
 import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
 import { actionApproved, routeSignOff } from "../action-approval.ts";
 import { signOffForget } from "../../tools/sign-off.ts";
@@ -516,9 +517,10 @@ async function listSessions(ctx: ApiCtx): Promise<void> {
     ...(url.searchParams.get("scope") ? { scopeId: url.searchParams.get("scope")! } : {}),
     ...(url.searchParams.get("q")?.trim() ? { titleQuery: url.searchParams.get("q")!.trim() } : {}),
   });
+  const listed = await withBotDecisions(ctx, principalId, [...page.sessions, ...(page.pinned ?? [])]);
   return sendJson(res, 200, {
-    sessions: page.sessions,
-    ...(page.pinned ? { pinned: page.pinned } : {}),
+    sessions: listed.slice(0, page.sessions.length),
+    ...(page.pinned ? { pinned: listed.slice(page.sessions.length) } : {}),
     ...(page.hasArchived !== undefined ? { hasArchived: page.hasArchived } : {}),
     nextCursor: page.next ? `${page.next.activity}.${page.next.id}` : null,
   });
@@ -569,7 +571,7 @@ async function getSessionRow(ctx: ApiCtx): Promise<void> {
   const session = await app.sessionRow(principalId, id ? { id } : { threadRef });
   if (!session)
     return sendJson(res, 404, { error: "not_found", ...(id ? await app.sessionUnavailable(id, principalId) : {}) });
-  return sendJson(res, 200, { session });
+  return sendJson(res, 200, { session: (await withBotDecisions(ctx, principalId, [session]))[0] });
 }
 
 async function searchResources(ctx: ApiCtx): Promise<void> {

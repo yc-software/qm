@@ -61,6 +61,8 @@ function toRevision(r: Row): DriveRevision {
 
 const MAX_DRIVE_PATH_CHARS = 512;
 
+export const driveLockKey = (rootId: string): string => `drive:${rootId}`;
+
 export function isDrivePath(path: string): boolean {
   return (
     path.length > 0 &&
@@ -120,7 +122,7 @@ export function createPostgresDriveStore(connectionString: string, bytes: Durabl
       const put = "content" in change ? await bytes.put(change.content) : undefined;
       return pg.forTenant(tenant).transaction(async (client) => {
         const room = [tenant.id, rootId];
-        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`drive:${rootId}`]);
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [driveLockKey(rootId)]);
         const done = await client.query<Row>(`${REVISIONS} AND op_id = $3`, [...room, change.opId]);
         if (done.rows[0]) return { ok: true, revision: toRevision(done.rows[0]) };
         const latest = await client.query<Row>(`${REVISIONS} AND path = $3 ORDER BY seq DESC LIMIT 1`, [

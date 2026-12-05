@@ -179,6 +179,11 @@ CREATE FUNCTION public.claim_base_model_configs_tenants() RETURNS TABLE(tenant_i
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'base_model_configs'::text FROM base_model_configs WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
+CREATE FUNCTION public.claim_bot_exchanges() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT asked.tenant_id, asked.id FROM bot_exchanges asked JOIN bot_connections via ON via.tenant_id = asked.tenant_id AND via.id = asked.connection_id WHERE ((asked.state = 'waiting' AND via.state = 'active') OR (asked.state = 'released' AND asked.delivered_at IS NULL AND asked.failed_reason IS NULL)) AND asked.tenant_id IN (SELECT qm_serving_tenants()) ORDER BY asked.created_at $$;
+
 CREATE FUNCTION public.claim_branding_configs() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -2094,6 +2099,53 @@ CREATE TABLE public.blobs (
     CONSTRAINT blobs_storage_key_check CHECK ((storage_key <> ''::text))
 );
 
+CREATE TABLE public.bot_connect_codes (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    code_hash text NOT NULL,
+    target_root_id text NOT NULL,
+    created_by text NOT NULL,
+    expires_at bigint NOT NULL
+);
+
+CREATE TABLE public.bot_connections (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    id text NOT NULL,
+    source_root_id text NOT NULL,
+    target_root_id text NOT NULL,
+    state text NOT NULL,
+    reply_rule text NOT NULL,
+    pins jsonb DEFAULT '[]'::jsonb NOT NULL,
+    audience_hash text NOT NULL,
+    version integer DEFAULT 1 NOT NULL,
+    requested_by text NOT NULL,
+    approved_by text,
+    created_at bigint NOT NULL,
+    updated_at bigint NOT NULL,
+    CONSTRAINT bot_connections_reply_rule_check CHECK ((reply_rule = ANY (ARRAY['ask'::text, 'auto'::text, 'direct'::text]))),
+    CONSTRAINT bot_connections_state_check CHECK ((state = ANY (ARRAY['proposed'::text, 'requested'::text, 'active'::text, 'paused'::text, 'ended'::text]))),
+    CONSTRAINT bot_connections_two_rooms CHECK ((source_root_id <> target_root_id))
+);
+
+CREATE TABLE public.bot_exchanges (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    id text NOT NULL,
+    connection_id text NOT NULL,
+    asker text NOT NULL,
+    question text NOT NULL,
+    state text NOT NULL,
+    hold_reason text,
+    draft text,
+    sources jsonb DEFAULT '[]'::jsonb NOT NULL,
+    reply text,
+    released_by text,
+    created_at bigint NOT NULL,
+    closed_at bigint,
+    delivered_at bigint,
+    failed_reason text,
+    CONSTRAINT bot_exchanges_hold_reason_check CHECK ((hold_reason = ANY (ARRAY['owner_review'::text, 'not_covered'::text, 'file_changed'::text, 'file_unread'::text]))),
+    CONSTRAINT bot_exchanges_state_check CHECK ((state = ANY (ARRAY['proposed'::text, 'waiting'::text, 'held'::text, 'released'::text, 'declined'::text, 'cancelled'::text])))
+);
+
 CREATE TABLE public.branding_configs (
     id text NOT NULL,
     json jsonb NOT NULL,
@@ -3562,6 +3614,18 @@ ALTER TABLE ONLY public.base_model_configs
 ALTER TABLE ONLY public.blobs
     ADD CONSTRAINT blobs_pkey PRIMARY KEY (tenant_id, sha256);
 
+ALTER TABLE ONLY public.bot_connect_codes
+    ADD CONSTRAINT bot_connect_codes_pkey PRIMARY KEY (tenant_id, code_hash);
+
+ALTER TABLE ONLY public.bot_connections
+    ADD CONSTRAINT bot_connections_pair_key UNIQUE (tenant_id, source_root_id, target_root_id);
+
+ALTER TABLE ONLY public.bot_connections
+    ADD CONSTRAINT bot_connections_pkey PRIMARY KEY (tenant_id, id);
+
+ALTER TABLE ONLY public.bot_exchanges
+    ADD CONSTRAINT bot_exchanges_pkey PRIMARY KEY (tenant_id, id);
+
 ALTER TABLE ONLY public.branding_configs
     ADD CONSTRAINT branding_configs_pkey PRIMARY KEY (tenant_id, id);
 
@@ -4080,6 +4144,16 @@ CREATE INDEX auth_broker_sessions_email ON public.auth_broker_sessions USING btr
 
 CREATE INDEX auth_broker_sessions_expiry ON public.auth_broker_sessions USING btree (expires_at);
 
+CREATE INDEX bot_connect_codes_by_target ON public.bot_connect_codes USING btree (tenant_id, target_root_id);
+
+CREATE INDEX bot_connections_by_target ON public.bot_connections USING btree (tenant_id, target_root_id);
+
+CREATE INDEX bot_exchanges_by_connection ON public.bot_exchanges USING btree (tenant_id, connection_id, created_at DESC);
+
+CREATE INDEX bot_exchanges_open ON public.bot_exchanges USING btree (tenant_id, connection_id) WHERE (state = ANY (ARRAY['proposed'::text, 'waiting'::text, 'held'::text]));
+
+CREATE INDEX bot_exchanges_unsettled ON public.bot_exchanges USING btree (created_at) WHERE ((state = 'waiting'::text) OR ((state = 'released'::text) AND (delivered_at IS NULL) AND (failed_reason IS NULL)));
+
 CREATE INDEX budget_spend_by_principal_at ON public.budget_spend USING btree (principal_id, at);
 
 CREATE INDEX channel_messages_bots_by_container ON public.channel_messages USING btree (org_id, container, surface, account, COALESCE(bot_id, author_id), ts) WHERE (bot AND (NOT self));
@@ -4467,6 +4541,27 @@ ALTER TABLE ONLY public.base_model_configs
 
 ALTER TABLE ONLY public.blobs
     ADD CONSTRAINT blobs_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.bot_connect_codes
+    ADD CONSTRAINT bot_connect_codes_target_root_id_fkey FOREIGN KEY (tenant_id, target_root_id) REFERENCES public.sessions(tenant_id, id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.bot_connect_codes
+    ADD CONSTRAINT bot_connect_codes_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.bot_connections
+    ADD CONSTRAINT bot_connections_source_root_id_fkey FOREIGN KEY (tenant_id, source_root_id) REFERENCES public.sessions(tenant_id, id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.bot_connections
+    ADD CONSTRAINT bot_connections_target_root_id_fkey FOREIGN KEY (tenant_id, target_root_id) REFERENCES public.sessions(tenant_id, id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.bot_connections
+    ADD CONSTRAINT bot_connections_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.bot_exchanges
+    ADD CONSTRAINT bot_exchanges_connection_id_fkey FOREIGN KEY (tenant_id, connection_id) REFERENCES public.bot_connections(tenant_id, id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.bot_exchanges
+    ADD CONSTRAINT bot_exchanges_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.branding_configs
     ADD CONSTRAINT branding_configs_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -4983,6 +5078,12 @@ ALTER TABLE public.base_model_configs ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.blobs ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.bot_connect_codes ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.bot_connections ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.bot_exchanges ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.branding_configs ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.browse_max_steps_configs ENABLE ROW LEVEL SECURITY;
@@ -5282,6 +5383,12 @@ CREATE POLICY tenant_isolation ON public.aws_sandbox_bodies USING ((tenant_id = 
 CREATE POLICY tenant_isolation ON public.base_model_configs USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.blobs USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
+CREATE POLICY tenant_isolation ON public.bot_connect_codes USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
+CREATE POLICY tenant_isolation ON public.bot_connections USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
+CREATE POLICY tenant_isolation ON public.bot_exchanges USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.branding_configs USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
@@ -5607,3 +5714,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0022-d
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0023-bot-rooms-and-drive', 'c5f3d823b38d55d8ce54fa40b669966139192765de0204ad3b00ab4a2edbfe49');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0024-sessions-standing-bot-root-index', '6b48d54a1f3076edb5e64f6333db78a5b09b3b03a87fdcc9ad3e1f6bdd831318');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0025-sessions-bot-root-members-index', '4dc8482f5479bea097c9b7182acbe24f27f036c32fef48261d7e932bf1122301');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0026-bot-connections', '05f0aad7ab2b5973337ff2322f34a6a380bd7de5ee43392456f08c0d0804cd8c');

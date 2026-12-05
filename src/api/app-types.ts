@@ -1,6 +1,9 @@
 import type { PersonaHandover } from "../personas/persona-handover.ts";
 import type { DriveStore } from "../drive/drive-store.ts";
 import type { BotDrive } from "./app-bot-rooms.ts";
+import type { BotAsk, BotAskTarget, BotConnectionDeps, BotConnectionView } from "./app-bot-connections.ts";
+import type { ConfirmBinding, ConfirmOutcome, ConfirmSheet } from "../bot-connections/confirmations.ts";
+import type { ExchangeCursor } from "../bot-connections/connection-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { PersonaService } from "../personas/persona-service.ts";
 import type { TeamStore } from "../teams/teams.ts";
@@ -499,6 +502,44 @@ export interface App {
     bot: { scopeId?: ScopeId; personaId: string; existing?: true },
   ): Promise<Session | null>;
   botDrive(tenant: Tenant, principalId: string, sessionId: string): Promise<BotDrive | null>;
+  botConnections(
+    tenant: Tenant,
+    principalId: string,
+    sessionId: string,
+    earlier?: { connectionId: string; before: ExchangeCursor },
+  ): Promise<{
+    owner: boolean;
+    askable: Array<{ roomId: string; bot: string; team: string | null }>;
+    connections: BotConnectionView[];
+  } | null>;
+  askConnectedBot(
+    tenant: Tenant,
+    principalId: string,
+    sessionId: string,
+    to: BotAskTarget,
+    question: string,
+  ): Promise<BotAsk>;
+  mintBotConnectCode(
+    tenant: Tenant,
+    principalId: string,
+    sessionId: string,
+  ): Promise<{ code: string; expiresAt: number } | null>;
+  endBotConnection(tenant: Tenant, principalId: string, connectionId: string): Promise<boolean>;
+  withdrawBotAsk(tenant: Tenant, principalId: string, exchangeId: string): Promise<boolean>;
+  botConfirmSheet(tenant: Tenant, principalId: string, id: string): Promise<ConfirmSheet | null>;
+  commitBotConfirmation(
+    tenant: Tenant,
+    principalId: string,
+    id: string,
+    form: URLSearchParams,
+    binding: ConfirmBinding,
+  ): Promise<ConfirmOutcome>;
+  advanceBotExchange(tenant: Tenant, exchangeId: string): Promise<void>;
+  botRoomsNeedingOwner(
+    tenant: Tenant,
+    principalId: string,
+    roots: ReadonlyArray<Pick<Session, "id" | "botRootId">>,
+  ): Promise<Set<string>>;
   deleteSession(
     tenant: Tenant,
     sessionId: string,
@@ -865,6 +906,7 @@ interface AppGitPrincipals {
 
 export interface AppDeps {
   drive?: DriveStore;
+  botConnections?: BotConnectionDeps;
   isOrgAdmin?: (principalId: string) => Promise<boolean>;
   personas?: PersonaService;
   personaHandover?: PersonaHandover;
