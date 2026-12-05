@@ -742,45 +742,30 @@ test("admin reach rides turns with person authority and an all-internal audience
 });
 
 test("a connector call carries the id of the latest message the turn answers, the one the agent is shown", async () => {
-  const shown: (string | undefined)[] = [];
-  const idOf = (text: string | undefined) => /QM message id: ([0-9a-f]{16})\./.exec(text ?? "")?.[1];
-  const call = (input: Parameters<Agent["runTurn"]>[0]) =>
-    input.tools.callMcpTool("records", { operation: "invoke", tool: "find-record", arguments: {} });
+  const [shown, sent]: [(string | undefined)[], (string | undefined)[]] = [[], []];
+  const idOf = (text?: string) => /QM message id: ([0-9a-f]{16})\./.exec(text ?? "")?.[1];
   const mock = createMockAgent();
-  const agent: Agent = {
-    ...mock,
-    runTurn: async (input) => {
-      shown.push(idOf(input.environment));
-      await call(input);
-      if (shown.length === 1) {
-        shown.push(idOf((await input.prepareSteer?.("and the second one"))?.text));
-        await call(input);
-        const other = {
-          surface: "test",
-          actor: { externalId: "U2" },
-          conversation: { kind: "dm" as const, threadRef: "dm:U1:t1" },
-          origin: { kind: "human" as const },
-          text: "from someone else",
-        };
-        await input.prepareSteer?.("from someone else", other);
-        await call(input);
-        shown.push(shown.at(-1));
-      }
-      return mock.runTurn(input);
-    },
+  const runTurn: Agent["runTurn"] = async (input) => {
+    const call = () => input.tools.callMcpTool("records", { operation: "invoke", tool: "find-record", arguments: {} });
+    shown.push(idOf(input.environment));
+    await call();
+    if (shown.length === 1) {
+      shown.push(idOf((await input.prepareSteer?.("and the second one"))?.text));
+      await call();
+      await input.prepareSteer?.("other", dm("other", { actor: { externalId: "U2" }, origin: { kind: "human" } }));
+      await call();
+    }
+    return mock.runTurn(input);
   };
   const config = testConfig({ dataDir: mkdtempSync(join(tmpdir(), "ap-")) });
   config.spritesSandbox.namePrefix ??= `test-${hashId([config.dataDir]).slice(0, 10)}`;
-  const built = buildApp(config, { agent });
-  const sent: (string | undefined)[] = [];
-  built.mcpToolService.call = async (_name, _args, _principal, _approval, _audience, turn) => {
-    sent.push(turn?.messageId);
-    return "found";
-  };
+  const built = buildApp(config, { agent: { ...mock, runTurn } });
+  built.mcpToolService.call = async (_n, _a, _p, _ap, _au, turn) => (sent.push(turn?.messageId), "found");
   for (const request of [dm("first"), dm("second"), dm("scheduled", { origin: { kind: "automation" } })])
     assert.equal((await built.app.turn(request)).status, "ok");
-  assert.equal(new Set(shown.slice(0, 2).concat(shown[3])).size, 3);
-  assert.ok(shown.slice(0, 4).every((id) => /^[0-9a-f]{16}$/.test(id ?? "")));
-  assert.equal(shown[4], undefined);
-  assert.deepEqual(sent, shown);
+  assert.deepEqual(
+    [new Set(shown.slice(0, 3)).size, shown.map((id) => /^[0-9a-f]{16}$/.test(id ?? ""))],
+    [3, [true, true, true, false]],
+  );
+  assert.deepEqual(sent, [shown[0], shown[1], shown[1], shown[2], undefined]);
 });
