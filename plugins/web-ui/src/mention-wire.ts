@@ -45,7 +45,7 @@ export function mentionWire(principalId: string, label: string): string {
   return `<@${principalId}|${[...label].filter((char) => !"<>|\n".includes(char)).join("")}>`;
 }
 
-export function wireMentions(text: string): Array<{ at: number; end: number; principalId: string; label: string }> {
+function wireMentions(text: string): Array<{ at: number; end: number; principalId: string; label: string }> {
   return wireTokens(text).flatMap(({ at, end, inner }) => {
     if (!inner.startsWith("@")) return [];
     const [principalId, label] = splitOnce(inner.slice(1), "|");
