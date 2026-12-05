@@ -212,37 +212,44 @@ export function createSdkE2bClient(opts: SdkE2bClientOptions): E2bClient {
   type SdkSandbox = Awaited<ReturnType<E2bSdk["Sandbox"]["create"]>>;
 
   let defaultResizable: boolean | undefined;
-  const resizable = new Map<string, Promise<boolean>>();
-  const templateResizable = (lib: E2bSdk, template: string): Promise<boolean> => {
-    const known = resizable.get(template);
+  interface TemplateShape extends E2bSize {
+    resizable: boolean;
+  }
+  const shapes = new Map<string, Promise<TemplateShape>>();
+  const templateShape = (lib: E2bSdk, template: string): Promise<TemplateShape> => {
+    const known = shapes.get(template);
     if (known) return known;
     const reading = lib.Template.getInfo(template.split(":")[0]!, common)
       .then(
-        (info) => !!(info.defaultBuild?.maxCpuCount || info.defaultBuild?.maxMemoryMB),
-        (e: unknown) => {
-          if (e instanceof lib.TemplateNotFoundError) return false;
-          resizable.delete(template);
+        ({ defaultBuild: build }): TemplateShape => ({
+          resizable: !!(build?.maxCpuCount || build?.maxMemoryMB),
+          ...(build?.cpuCount ? { cpus: build.cpuCount } : {}),
+          ...(build?.memoryMB ? { memoryMb: build.memoryMB } : {}),
+        }),
+        (e: unknown): TemplateShape => {
+          if (e instanceof lib.TemplateNotFoundError) return { resizable: false };
+          shapes.delete(template);
           throw e;
         },
       )
-      .then((live) => {
-        if (template === templateId) defaultResizable = live;
-        return live;
+      .then((shape) => {
+        if (template === templateId) defaultResizable = shape.resizable;
+        return shape;
       });
-    resizable.set(template, reading);
+    shapes.set(template, reading);
     return reading;
   };
 
   const sizedBuilds = new Map<string, Promise<string>>();
-  const sizedTemplate = (lib: E2bSdk, base: string, size: E2bSize): Promise<string> => {
-    const name = `${base.replaceAll("/", "-").replaceAll(":", "-")}-${size.cpus ?? "base"}cpu-${size.memoryMb ?? "base"}mb`;
+  const sizedTemplate = (lib: E2bSdk, base: string, shape: E2bSize): Promise<string> => {
+    const name = `${base.replaceAll("/", "-").replaceAll(":", "-")}-${shape.cpus ?? "base"}cpu-${shape.memoryMb ?? "base"}mb`;
     const built = sizedBuilds.get(name);
     if (built) return built;
-    const building = lib.Template.build(lib.Template().fromTemplate(base), name, { ...common, ...sdkSize(size) }).then(
+    const building = lib.Template.build(lib.Template().fromTemplate(base), name, { ...common, ...sdkSize(shape) }).then(
       () => name,
       (e: unknown) => {
         sizedBuilds.delete(name);
-        throw new Error(`e2b could not build ${base} at ${JSON.stringify(size)}: ${errText(e)}`, { cause: e });
+        throw new Error(`e2b could not build ${base} at ${JSON.stringify(shape)}: ${errText(e)}`, { cause: e });
       },
     );
     sizedBuilds.set(name, building);
@@ -352,7 +359,7 @@ export function createSdkE2bClient(opts: SdkE2bClientOptions): E2bClient {
       return defaultResizable;
     },
     async learnSizing(): Promise<void> {
-      await templateResizable(await loadSdk(), templateId);
+      await templateShape(await loadSdk(), templateId);
     },
     async info(sandboxId) {
       const lib = await loadSdk();
@@ -374,10 +381,13 @@ export function createSdkE2bClient(opts: SdkE2bClientOptions): E2bClient {
       const lib = await loadSdk();
       const timeoutMs = Math.min(maxLifetimeMs, createOpts.timeoutMs ?? sandboxTtlMs);
       const base = createOpts.template ?? templateId;
-      const sizedLive = !!createOpts.size && (await templateResizable(lib, createOpts.fromSnapshot ?? base));
+      const shape = createOpts.size && (await templateShape(lib, createOpts.fromSnapshot ?? base));
+      const sizedLive = !!shape?.resizable;
       const template =
         createOpts.fromSnapshot ??
-        (createOpts.size && !sizedLive ? await sizedTemplate(lib, base, createOpts.size) : base);
+        (shape && !sizedLive
+          ? await sizedTemplate(lib, base, { cpus: shape.cpus, memoryMb: shape.memoryMb, ...createOpts.size })
+          : base);
       const sbx = await lib.Sandbox.create(template, {
         ...common,
         timeoutMs,
