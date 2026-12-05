@@ -7,6 +7,7 @@ import { PORTAL_IDENTITY_HEADER, verifyPortalIdentity } from "../../chassis/src/
 
 const identitySecret = "confirm-seal-portal-identity-secret-32+";
 const sessionSecret = "confirm-seal-session-secret-at-least-32c";
+const signingSecret = "confirm-seal-core-signing-secret-32-chars";
 const seen: Array<{ method: string; path: string; person: string | undefined; body: string }> = [];
 const core = createServer(async (req, res) => {
   const chunks: Buffer[] = [];
@@ -31,7 +32,7 @@ await new Promise<void>((resolve) => core.listen(0, "127.0.0.1", resolve));
 Object.assign(process.env, {
   PUBLIC_WEB_URL: "http://portal.test",
   PORTAL_SESSION_SECRET: sessionSecret,
-  CORE_SIGNING_SECRET: "confirm-seal-core-signing-secret-32-chars",
+  CORE_SIGNING_SECRET: signingSecret,
   PORTAL_IDENTITY_SECRET: identitySecret,
   CORE_API_URL: `http://127.0.0.1:${(core.address() as AddressInfo).port}`,
 });
