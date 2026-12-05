@@ -1,7 +1,7 @@
 import { completeSimple } from "@earendil-works/pi-ai/compat";
 import { contentText, type Api, type Model } from "@earendil-works/pi-ai";
 
-const JUDGE_PROMPT = `You compare two runs of an AI agent on the same request. The ORIGINAL run is a real past run. The REPLAY run is a different model or setup, where every tool result came from a simulator: "recorded" results are real past outputs, "simulated" results were invented with the right shape. Do not count invented data as a mistake by itself.
+const JUDGE_PROMPT = `You compare two runs of an AI agent on the same request. The ORIGINAL run is a real past run. The REPLAY run is a different model or setup, where every tool result came from a simulator: "recorded" results are real past outputs, "simulated" results were invented with the right shape. Do not count invented data as a mistake by itself. Both runs also saw the earlier conversation, which you do not see, so a fact may come from there; flag it only when it contradicts what you can see.
 
 List the concrete mistakes the REPLAY run made, one bullet each, most serious first. Look for:
 - a wrong or malformed tool call (bad arguments, wrong tool, ignored an error)

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { Message } from "@earendil-works/pi-ai";
 import type { Item } from "../../src/sessions/items.ts";
+import { forModelContext } from "../../src/agent/context-compaction.ts";
 import {
   OMITTED_IMAGE_TEXT,
   reconstructMessagesFromHistory,
@@ -47,7 +48,7 @@ export function splitTurn(trace: Trace): TurnSplit {
   if (!opening) throw new Error(`trace has no item with seq ${trace.turnSeq} (the turn's opening message)`);
   const before = trace.items.filter((item) => item.seq <= trace.turnSeq);
   const originalTurn = trace.items.filter((item) => item.seq > trace.turnSeq && item.turnId === opening.turnId);
-  return { startMessages: reconstructMessagesFromHistory(before).map(withoutImages), originalTurn };
+  return { startMessages: reconstructMessagesFromHistory(forModelContext(before)).map(withoutImages), originalTurn };
 }
 
 function withoutImages(message: PiReplayMessage): Message {

@@ -117,4 +117,6 @@ The summary's token counts cover only the tested model's calls, not the simulato
 
 - Images in the conversation are replaced with the text `[image omitted from replay]`.
 - The replay calls the model directly with the recorded system prompt and tools. It does not run QM's own
-  turn machinery (compaction, steering, approvals, goal checks).
+  turn machinery (steering, approvals, goal checks). The history starts from the latest compaction summary,
+  as the live turn did, but a long replay is never compacted mid-turn.
+- The judge sees the request, the original turn and the replay, not the earlier conversation.
