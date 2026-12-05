@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { agendaDays, trayTitle } from "../meeting-agenda.mjs";
+import { agendaDays, pastMeetings, trayTitle } from "../meeting-agenda.mjs";
 
 const timeZone = "America/Los_Angeles";
 const at = (day, hour, minute = 0) =>
@@ -32,5 +32,21 @@ test("the menu lists today's and tomorrow's meetings by day with compact times",
       ["Today", ["a", "b", "c"]],
       ["Tomorrow", ["d"]],
     ],
+  );
+});
+
+test("past notes are the newest meeting sessions from the session list, pinned ones included", () => {
+  const page = {
+    pinned: [{ id: "p", meetingId: "mp", createdAt: 3 }],
+    sessions: [
+      { id: "chat", createdAt: 9 },
+      { id: "old", meetingId: "mo", createdAt: 1 },
+      { id: "new", meetingId: "mn", createdAt: 5 },
+      { id: "gone", meetingId: "mg", createdAt: 7, archived: true },
+    ],
+  };
+  assert.deepEqual(
+    pastMeetings(page, 2).map((s) => s.id),
+    ["new", "p"],
   );
 });

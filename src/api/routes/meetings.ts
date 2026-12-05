@@ -29,7 +29,6 @@ const OVERHEARD_LINES_TO_FILL_WHISPER_PROMPT = 12;
 const BRIEF_WAIT_WITHIN_SHORTEST_SEGMENT_MS = 10_000;
 const LIVE_WITHIN_THREE_MAC_HEARTBEATS_MS = 90_000;
 const AGENDA_COVERS_TODAY_AND_TOMORROW_MS = 2 * 86_400_000;
-const PAST_NOTES_IN_MENU = 8;
 
 interface Opened {
   user: string;
@@ -450,24 +449,16 @@ async function agenda(ctx: ApiCtx): Promise<void> {
   if (!(await meetingsEnabled(ctx))) return sendJson(ctx.res, 404, { error: "meetings_disabled" });
   const user = ctx.actor!.p;
   const now = Date.now();
-  const calendar = (async () => {
-    try {
-      return await calendarAgenda(await googleToken(ctx, user), now, now + AGENDA_COVERS_TODAY_AND_TOMORROW_MS);
-    } catch (error) {
-      reportBackendError(error, "meeting_agenda_lookup_failed", { user });
-      return { calendar: "unavailable" as const, events: [] };
-    }
-  })();
-  const recent = await ctx.deps.sessions!.recentMeetings(tenantOf(ctx), user, PAST_NOTES_IN_MENU);
-  return sendJson(ctx.res, 200, {
-    ...(await calendar),
-    recent: recent.map((meeting) => ({
-      id: meeting.id,
-      title: meeting.title,
-      startedAt: meeting.startedAt,
-      path: `/s/${encodeURIComponent(meeting.sessionId)}`,
-    })),
-  });
+  try {
+    return sendJson(
+      ctx.res,
+      200,
+      await calendarAgenda(await googleToken(ctx, user), now, now + AGENDA_COVERS_TODAY_AND_TOMORROW_MS),
+    );
+  } catch (error) {
+    reportBackendError(error, "meeting_agenda_lookup_failed", { user });
+    return sendJson(ctx.res, 200, { calendar: "unavailable", events: [] });
+  }
 }
 
 const route = (method: string, path: string, handle: Route<ApiCtx>["handle"]): Route<ApiCtx> => ({

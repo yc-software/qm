@@ -1,45 +1,70 @@
 import { Menu, Tray, nativeImage, powerMonitor, shell } from "electron";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { agendaDays, clock, dayLabel, trayTitle } from "./meeting-agenda.mjs";
+import { agendaDays, clock, dayLabel, pastMeetings, trayTitle } from "./meeting-agenda.mjs";
 
 const agendaEvery = 5 * 60_000;
+const sessionsPage = 50;
+const pastNotesShown = 8;
 const icon = path.join(path.dirname(fileURLToPath(import.meta.url)), "assets", "trayTemplate.png");
 const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 let tray;
 let hooks;
 let agenda;
+let recent = [];
 let recording;
 let poll;
 let tick;
 
+async function load(pathname) {
+  const response = await hooks.request(pathname, "GET");
+  if (!response.ok) throw new Error(`${pathname} answered HTTP ${response.status}: ${await response.text()}`);
+  return response.json();
+}
+
 async function refreshAgenda() {
-  try {
-    const response = await hooks.request("/api/meeting-agenda", "GET");
-    if (!response.ok) throw new Error(`/api/meeting-agenda answered HTTP ${response.status}: ${await response.text()}`);
-    agenda = await response.json();
-  } catch (error) {
-    console.error("QM could not load the meeting agenda", error);
-    agenda = { ...agenda, calendar: "unavailable", events: [] };
+  const [calendar, sessions] = await Promise.allSettled([
+    load("/api/meeting-agenda"),
+    load(`/api/sessions?limit=${sessionsPage}`),
+  ]);
+  if (calendar.status === "fulfilled") agenda = calendar.value;
+  else {
+    console.error("QM could not load the meeting agenda", calendar.reason);
+    agenda = { calendar: "unavailable", events: [] };
   }
+  if (sessions.status === "fulfilled") recent = pastMeetings(sessions.value, pastNotesShown);
+  else console.error("QM could not load past meeting notes", sessions.reason);
   draw();
 }
 
-function pastNote(meeting, now) {
+async function connectCalendar() {
+  try {
+    const response = await hooks.request("/api/connectors/google/start", "POST", undefined, "application/json", {
+      returnTo: "/meetings",
+    });
+    const { authorizeUrl } = response.ok ? await response.json() : {};
+    if (!authorizeUrl) throw new Error(`Google sign-in did not start: HTTP ${response.status}`);
+    await shell.openExternal(authorizeUrl);
+  } catch (error) {
+    console.error("QM could not start connecting Google Calendar", error);
+  }
+}
+
+function pastNote(session, now) {
   const timeZone = zone();
-  const day = dayLabel(meeting.startedAt, now, timeZone);
-  const time = clock(meeting.startedAt, timeZone);
+  const day = dayLabel(session.createdAt, now, timeZone);
+  const time = clock(session.createdAt, timeZone);
   return {
-    label: meeting.title,
+    label: session.title?.trim() || "Meeting",
     sublabel: day === "Today" ? time : `${day}, ${time}`,
-    click: () => hooks.open(meeting.path),
+    click: () => hooks.open(`/s/${encodeURIComponent(session.id)}`),
   };
 }
 
 function calendarNotice(calendar, any) {
   if (calendar === "not_connected")
-    return [{ label: "Connect Google Calendar to See Meetings…", click: () => hooks.open("/meetings") }];
+    return [{ label: "Connect Google Calendar to See Meetings…", click: () => void connectCalendar() }];
   if (calendar === "unavailable") return [{ label: "Calendar Unavailable", enabled: false }];
   if (calendar === "connected" && !any) return [{ label: "No Meetings Today or Tomorrow", enabled: false }];
   return [];
@@ -49,7 +74,6 @@ function menu(now) {
   const timeZone = zone();
   const days = agendaDays(agenda?.events ?? [], now, timeZone);
   const calendar = agenda?.calendar;
-  const recent = agenda?.recent ?? [];
   return Menu.buildFromTemplate([
     ...days.flatMap((day) => [
       { label: day.label, enabled: false },
@@ -113,6 +137,7 @@ export function hideMeetingTray() {
   powerMonitor.off("resume", refreshAgenda);
   tray.destroy();
   tray = agenda = recording = poll = tick = undefined;
+  recent = [];
 }
 
 export function trayRecording(next) {
