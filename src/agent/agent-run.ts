@@ -569,6 +569,9 @@ export function createAgent(opts?: AgentOptions): Agent {
         let steerWake = new AbortController();
         entry.ref.steered = steerWake.signal;
         const pendingSteers: Array<SteerIntake & { prompt: string; documents?: AgentTurnInput["documents"] }> = [];
+        const answersBeforeSteers: string[] = [];
+        const withAnswersBeforeSteers = (reply: string): string =>
+          [...answersBeforeSteers, reply].filter((text) => text.trim()).join("\n\n");
         const unrecordedPrompts = new Set<string>();
         const retractedMessages = new Set<unknown>();
         const checked = { retry: [] as string[], prod: [] as string[] };
@@ -595,11 +598,12 @@ export function createAgent(opts?: AgentOptions): Agent {
           else if (role === "toolResult") steps.toolResult(message as ToolResultMessage);
           else if (role === "user" && !triggerSeen) triggerSeen = true;
           else if (role === "user") {
-            steps.flush();
+            const answered = steps.flush();
             const text = textFromContent((message as { content?: unknown }).content);
             if (unrecordedPrompts.delete(text)) return;
             const steerAt = pendingSteers.findIndex((steer) => steer.prompt === text);
             const steer = steerAt >= 0 ? pendingSteers.splice(steerAt, 1)[0]! : undefined;
+            if (steer && answered.trim()) answersBeforeSteers.push(answered);
             if (steer?.documents?.length) {
               entry.ref.documents = [...(entry.ref.documents ?? []), ...steer.documents];
             }
@@ -1027,11 +1031,11 @@ export function createAgent(opts?: AgentOptions): Agent {
           const partial = lastFreshAssistant
             ? textFromContent((lastFreshAssistant as { content?: unknown }).content)
             : "";
-          const reply = partial.trim() ? partial : "";
+          const reply = withAnswersBeforeSteers(partial);
           await settleGoal(userAborted);
           await recordStoppedTurn(
             turn,
-            partial,
+            reply,
             userAborted ? abortReason : "because the run was cancelled",
             steps.closing(reply),
           );
@@ -1040,14 +1044,14 @@ export function createAgent(opts?: AgentOptions): Agent {
 
         await settleGoal(false);
         const closingText = recoveryDead ? "" : (piLastAssistantTextOrThrow(entry.agentSession) ?? "");
-        const reply = entry.ref.silentRequested ? "" : closingText;
+        const reply = withAnswersBeforeSteers(entry.ref.silentRequested ? "" : closingText);
         const closing = steps.closing(reply);
         await turn.emit({ kind: "AgentMessage", text: reply, step: closing?.step ?? null, body: { ...closing?.body } });
         const pendingApprovals = entry.ref.pendingApprovals ?? [];
         return result(reply, {
           ...(pendingApprovals.length ? { pendingApprovals } : {}),
           ...(pendingApprovals.length && entry.ref.pausedOnApproval ? { pausedOnApproval: true } : {}),
-          ...(entry.ref.silentRequested ? { silent: true } : {}),
+          ...(entry.ref.silentRequested && !reply ? { silent: true } : {}),
         });
       } finally {
         removeIsolatedDirs(entry);
