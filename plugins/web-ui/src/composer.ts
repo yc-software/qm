@@ -1,6 +1,6 @@
 import { sideChatExcerpt } from "./side-chat-excerpt";
 import { emojiCompletion } from "./emoji-completion";
-import { composerInput, imeComposing, onModifierHeld, resizeComposerInput } from "./composer-input";
+import { composerInput, imeComposing, modKey, onModifierHeld, resizeComposerInput } from "./composer-input";
 import { slackComposerForm, type SlackSkin } from "./composer-slack";
 import { reportHandledError } from "./browser-errors.ts";
 import { appEditSlug } from "../../chassis/src/app-edit";
@@ -680,7 +680,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       (appEditSlug(ctx.chat.state.threadRef, appState.me?.user) ? "Describe a change…" : "Ask anything");
     if (inputBlocked) placeholder = runtimePending ? "Loading runtime…" : "Sending your decision…";
     else if (docked.length) placeholder = "Or say what to change";
-    else if (agent.state.isStreaming) placeholder = "Queue a message for after this turn…";
+    else if (agent.state.isStreaming) placeholder = workingPlaceholder(agent);
     suggestedNext = inputBlocked || docked.length ? null : nextPromptFor(agent);
     if (suggestedNext) placeholder = suggestedNext;
     botRoute.consider(composerState.draft, canRouteToBot());
@@ -928,13 +928,23 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     return alwaysSteer() !== flip && canSteer(agent);
   }
 
-  const modKey = ["Mac", "iPhone", "iPad", "iPod"].some((p) => navigator.platform.startsWith(p)) ? "⌘" : "Ctrl+";
   const approveKey = `${modKey}↵`;
 
   function sendWhileWorkingLabel(agent: Agent, steer: boolean): string {
     const action = steer ? "Steer the running task" : "Queue for after this turn";
     if (!canSteer(agent) || flipHeld) return action;
-    return `${action} (${modKey}↵ to ${steer ? "queue" : "steer"})`;
+    return `${action} ${flipHint(steer)}`;
+  }
+
+  function flipHint(steer: boolean): string {
+    return `(${modKey}↵ to ${steer ? "queue" : "steer"})`;
+  }
+
+  function workingPlaceholder(agent: Agent): string {
+    if (!canSteer(agent)) return "Queue a message for after this turn…";
+    const steer = willSteer(agent, flipHeld);
+    const action = steer ? "Steer the running task…" : "Queue a message for after this turn…";
+    return flipHeld ? action : `${action} ${flipHint(steer)}`;
   }
 
   let flipHeld = false;
@@ -2304,8 +2314,22 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     autosizedTa = null;
   }
 
+  function keyboardApproval(): (() => void) | null {
+    const docked = dockedApprovals();
+    if (
+      !ctx.visible() ||
+      !docked.length ||
+      composerState.draft.trim() ||
+      composerState.attachments.length ||
+      !readyToSend()
+    )
+      return null;
+    return () => approveDocked(docked);
+  }
+
   return {
     state: composerState,
+    keyboardApproval,
     submit: async (instruction = "") => {
       if (submitting || !getRuntimeConfig(scopeKey())) return;
       const agent = ctx.chat.state.agent;

@@ -29,6 +29,9 @@ export function composerInput(options: {
   ></textarea>`;
 }
 
+export const isMac = ["Mac", "iPhone", "iPad", "iPod"].some((p) => navigator.platform.startsWith(p));
+export const modKey = isMac ? "⌘" : "Ctrl+";
+
 export function imeComposing(event: KeyboardEvent): boolean {
   return event.isComposing || event.keyCode === 229;
 }

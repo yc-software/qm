@@ -199,12 +199,12 @@ struct NativeConversationSections<Actions: View>: View {
       }
     } label: {
       HStack(spacing: 8) {
-        Image(systemName: expanded ? section.icon : "chevron.right")
+        Image(systemName: section.icon)
           .frame(width: 18)
         Text(section.title).lineLimit(1)
         Spacer(minLength: 0)
         if !section.members.isEmpty { NativeGroupAvatars(members: section.members) }
-        if expanded { Image(systemName: "chevron.down").font(.caption2) }
+        NativeDisclosureChevron(expanded: expanded)
       }
       .font(.subheadline)
       .foregroundStyle(.secondary)

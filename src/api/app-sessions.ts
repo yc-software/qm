@@ -29,7 +29,7 @@ import { supportsProcessSessions } from "../sandbox/sandbox.ts";
 import { ProcessSessionGoneError } from "../sandbox/exec-process-session.ts";
 import { cronIsActive, cronTiedTo } from "../cron/cron-store.ts";
 import { cronRef, deployRef, encodeRef, fileRef, parseRef, skillRef } from "../acl/resource-ref.ts";
-import { samePerson } from "../directory/person.ts";
+import { personKey, samePerson } from "../directory/person.ts";
 import { AdminError } from "../admin/admin-service.ts";
 import { swallowAs } from "../util/errors.ts";
 import { waitForNoRunningRun, type Run } from "../runs/run-store.ts";
@@ -117,6 +117,7 @@ export function createSessionMethods(
   | "currentScopeMembers"
   | "membershipControlsScope"
   | "roomAudience"
+  | "canReadRoomSession"
   | "authorizesCapabilityScope"
   | "authorizesAudienceScope"
   | "updateSession"
@@ -150,7 +151,9 @@ export function createSessionMethods(
     isPrivateWebRoomSession,
     roomAudience,
     roomAudienceSets,
+    canReadRoomSession,
     grantsReachRoom,
+    filterRoomAudienceSessions,
     sessionAudienceFor,
     sessionsForViewer,
     sessionForViewer,
@@ -162,7 +165,7 @@ export function createSessionMethods(
     contextsFor,
     projectsForViewer,
     projectView,
-    reconcileProjectMember,
+    reconcileProjectMembers,
     syncProjectChannelRoster,
     approvalRecordIsCurrent,
     principalCanAccessCurrentScope,
@@ -178,6 +181,12 @@ export function createSessionMethods(
   } = h;
   const transcripts = createTranscriptSource(deps.sessions);
   const fireOrigins: ReadonlySet<SessionOrigin> = new Set(["cron", "webhook", "monitor", "loop"]);
+  const allowedInRoomAudience = async (
+    session: Session,
+    audience: NonNullable<Awaited<ReturnType<typeof sessionAudienceFor>>>,
+  ): Promise<boolean> =>
+    Boolean(session.origin && fireOrigins.has(session.origin)) ||
+    (await filterRoomAudienceSessions([session], audience)).length > 0;
   const fileArtifactForViewer = async (
     tenant: Tenant,
     id: string,
@@ -286,7 +295,7 @@ export function createSessionMethods(
   const storedItemsAt = (sessionId: string, seqs: number[]) => deps.sessions.getItems(sessionId, { seqs });
 
   const viewerStoredItemsAt = async (sessionId: string, principalId: string, seqs: number[]) => {
-    if (!(await deps.sessions.participantsOf(sessionId)).includes(principalId)) return [];
+    if (!(await deps.sessions.participantsOf(sessionId)).some((id) => samePerson(id, principalId))) return [];
     return storedItemsAt(sessionId, seqs);
   };
 
@@ -343,8 +352,9 @@ export function createSessionMethods(
     capped: number,
     botActor: boolean | undefined,
     room?: SessionSearchRoom,
+    shared = false,
   ): Promise<SessionSearchHit[]> => {
-    const matches = await deps.sessions.searchSessionTitles(principalId, query, capped, botActor, room);
+    const matches = await deps.sessions.searchSessionTitles(principalId, query, capped, botActor, room, shared);
     if (!matches.length) return [];
     const allowed = await managedProjectMemberships(
       matches.map((s) => s.scopeId),
@@ -548,11 +558,12 @@ export function createSessionMethods(
       if (audience.onlySessionId && sessionId !== audience.onlySessionId) return null;
       let fireScope: "accessible" | ScopeId | undefined;
       if ("scopeId" in viewer) fireScope = audience.inOwnPrivate ? "accessible" : audience.roomScope!;
-      const participantSession = await sessionForViewer(sessionId, principalId);
+      const participantSession = await sessionForViewer(sessionId, principalId, !audience.inOwnPrivate);
       const found =
         participantSession ?? (fireScope ? await accessibleFireSession(sessionId, principalId, fireScope) : null);
       if (!found || !sessionVisibleTo(viewer, found) || isPrivateWebRoomSession(found, audience)) return null;
       if (!audience.inOwnPrivate && found.scopeId !== audience.roomScope) return null;
+      if (!(await allowedInRoomAudience(found, audience))) return null;
       const readTranscript = (opts: { limit?: number; beforeSeq?: number; sinceSeq?: number }) =>
         participantSession
           ? transcripts.forViewer(sessionId, principalId, opts)
@@ -706,7 +717,7 @@ export function createSessionMethods(
       return this.fileOpenerForViewer(tenant, principalId, ownScopeBotWork, capability)(id, pickRange);
     },
 
-    fileOpenerForViewer(tenant, principalId, ownScopeBotWork, capability, preloadIds) {
+    fileOpenerForViewer(tenant, principalId, ownScopeBotWork, capability, preloadIds, preloadedRoomAudience) {
       const { inOwnPrivate, roomScope } = selfReadAudience(capability, principalId);
       const orgScope = scopeId("org", orgIdOf());
       const batchSet = new Set(preloadIds);
@@ -715,7 +726,8 @@ export function createSessionMethods(
       let resolvedRoomAudience: Promise<{ internalRoom: boolean; audienceSets: Set<ScopeId>[] }> | undefined;
       let myScopes: Promise<ScopeId[]> | undefined;
       let preloaded: Promise<{ artifacts: Map<string, FileArtifact>; grants: Map<string, Grant[]> }> | undefined;
-      const getRoomAudience = () => (resolvedRoomAudience ??= roomAudienceSets(capability!));
+      const getRoomAudience = () =>
+        (resolvedRoomAudience ??= preloadedRoomAudience ? preloadedRoomAudience() : roomAudienceSets(capability!));
       const grantKey = (ownerScopeId: ScopeId, ref: string) => `${ownerScopeId}\n${ref}`;
       const loadBatch = () =>
         (preloaded ??= (async () => {
@@ -865,14 +877,14 @@ export function createSessionMethods(
     async searchSessions(
       viewer,
       query,
-      { limit = SEARCH_HIT_LIMIT, titlesOnly = false, room }: Parameters<App["searchSessions"]>[2] = {},
+      { limit = SEARCH_HIT_LIMIT, titlesOnly = false, room, shared = false }: Parameters<App["searchSessions"]>[2] = {},
     ) {
       const principalId = viewer.actorId;
       const capped = Math.max(1, Math.min(Math.floor(limit), 100));
-      if (titlesOnly) return titleSearchHits(principalId, query, capped, viewer.botActor, room);
+      if (titlesOnly) return titleSearchHits(principalId, query, capped, viewer.botActor, room, shared);
       const [hits, titleHits] = await Promise.all([
-        deps.sessions.searchEntries(principalId, query, capped, viewer.botActor, room),
-        titleSearchHits(principalId, query, capped, viewer.botActor, room),
+        deps.sessions.searchEntries(principalId, query, capped, viewer.botActor, room, shared),
+        titleSearchHits(principalId, query, capped, viewer.botActor, room, shared),
       ]);
       const allowed = await managedProjectMemberships(
         hits.map((hit) => hit.scopeId),
@@ -1011,7 +1023,12 @@ export function createSessionMethods(
             resource: memberId,
             scopeLabel: projectScopeId(project.id),
           });
-        await reconcileProjectMember(project, memberId, true);
+        const member = changed
+          ? memberId
+          : [project.ownerId, ...project.memberIds, ...(project.channelMemberIds ?? [])].find((m) =>
+              samePerson(m, memberId),
+            );
+        if (member) await reconcileProjectMembers(project, { added: [member] });
       });
       if (result.status === "ok") {
         return { ...result, project: await projectView(result.project) };
@@ -1033,7 +1050,8 @@ export function createSessionMethods(
             resource: memberId,
             scopeLabel: projectScopeId(project.id),
           });
-        await reconcileProjectMember(project, memberId, false);
+        if (!project.channelMemberIds?.some((m) => samePerson(m, memberId)))
+          await reconcileProjectMembers(project, { removed: [memberId] });
       });
       if (result.status === "ok") {
         return { ...result, project: await projectView(result.project) };
@@ -1067,31 +1085,28 @@ export function createSessionMethods(
         if (await deps.sessions.scopeHasSessions(channelScope)) return { status: "channel_in_use" };
         link = { channelId: match.channelId, channelName: match.name };
       }
-      const prevDerived = existing.channelMemberIds ?? [];
-      const manual = new Set([existing.ownerId, ...existing.memberIds]);
-      const result = await deps.projects.setSlackChannel(id, principalId, link, async ({ project, changed }) => {
-        if (changed)
-          h.recordAudit({
-            at: Date.now(),
-            principalId,
-            action: link ? "project.slack_channel.link" : "project.slack_channel.unlink",
-            resource: link?.channelId ?? existing.slackChannel?.channelId ?? "",
-            scopeLabel: projectScopeId(project.id),
-          });
-        if (!link) {
-          for (const m of prevDerived) {
-            if (manual.has(m)) continue;
+      const result = await deps.projects.setSlackChannel(
+        id,
+        principalId,
+        link,
+        async ({ project, changed }, previous) => {
+          if (changed)
             h.recordAudit({
               at: Date.now(),
               principalId,
-              action: "project.member.remove",
-              resource: m,
+              action: link ? "project.slack_channel.link" : "project.slack_channel.unlink",
+              resource: link?.channelId ?? previous?.slackChannel?.channelId ?? existing.slackChannel?.channelId ?? "",
               scopeLabel: projectScopeId(project.id),
             });
-            await reconcileProjectMember(project, m, false);
+          const droppedChannel =
+            !link || (previous?.slackChannel !== undefined && previous.slackChannel.channelId !== link.channelId);
+          if (changed && droppedChannel) {
+            const manualKeys = h.manualMemberKeys(project);
+            const removed = (previous?.channelMemberIds ?? []).filter((m) => !manualKeys.has(personKey(m)));
+            await reconcileProjectMembers(project, { removed }, principalId);
           }
-        }
-      });
+        },
+      );
       if (result.status !== "ok") return result;
       if (link) await syncProjectChannelRoster(result.project, principalId);
       const fresh = (await deps.projects.get(id)) ?? result.project;
@@ -1219,6 +1234,7 @@ export function createSessionMethods(
     },
 
     roomAudience,
+    canReadRoomSession,
     membershipControlsScope(scope) {
       return membershipControlsScope(scope);
     },
@@ -1236,12 +1252,19 @@ export function createSessionMethods(
       const audience = await sessionAudienceFor(viewer);
       if (!audience) return null;
       if (audience.onlySessionId && sessionId !== audience.onlySessionId) return null;
-      const session = await sessionForViewer(sessionId, principalId);
+      const shared = !audience.inOwnPrivate;
+      const session = await sessionForViewer(sessionId, principalId, shared);
       if (!session || !sessionVisibleTo(viewer, session) || isPrivateWebRoomSession(session, audience)) return null;
-      if (!audience.inOwnPrivate && session.scopeId !== audience.roomScope) return null;
+      if (shared && session.scopeId !== audience.roomScope) return null;
+      if (!(await allowedInRoomAudience(session, audience))) return null;
       await deps.sessions.updateParticipantView(sessionId, principalId, patch);
-      const updated = await sessionForViewer(sessionId, principalId);
-      return updated && { ...withoutStoredFacts(updated), canContinue: await canContinueOnWeb(principalId, updated) };
+      const updated = await sessionForViewer(sessionId, principalId, shared);
+      return (
+        updated && {
+          ...withoutStoredFacts(updated),
+          canContinue: await canContinueOnWeb(principalId, updated),
+        }
+      );
     },
 
     async detachSession(sessionId, principalId) {
@@ -1361,7 +1384,7 @@ export function createSessionMethods(
       return projects.withRosterLock(projectId, async (project) => {
         if (project.orgId !== orgIdOf()) return null;
         const members = await projects.members(parsed.ref);
-        if (!members?.includes(principalId)) return null;
+        if (!members?.some((id) => samePerson(id, principalId))) return null;
         return fork(members);
       });
     },
@@ -1390,7 +1413,7 @@ export function createSessionMethods(
         return { session: { ...stored, canContinue: await canContinueOnWeb(principalId, stored) } };
       };
       if (parsed.kind === "personal") {
-        return parsed.ref === principalId ? create() : null;
+        return samePerson(parsed.ref, principalId) ? create() : null;
       }
       const projectId = parsed.kind === "group" ? projectIdFromGroupRef(parsed.ref) : null;
       if (projectId) {
@@ -1399,7 +1422,7 @@ export function createSessionMethods(
         return projects.withRosterLock(projectId, async (project) => {
           if (project.orgId !== orgIdOf()) return null;
           const members = await projects.members(parsed.ref);
-          if (!members?.includes(principalId)) return null;
+          if (!members?.some((id) => samePerson(id, principalId))) return null;
           return create(members, project.name);
         });
       }
@@ -1586,24 +1609,48 @@ export function createSessionMethods(
       if (type === "skill") {
         const s = await deps.skills.get(idOrName);
         return s
-          ? { id: s.id, ownerScopeId: s.scopeId, createdBy: s.createdBy, grantRef: encodeRef(skillRef(s.id)) }
+          ? {
+              id: s.id,
+              ownerScopeId: s.scopeId,
+              createdBy: s.createdBy,
+              grantRef: encodeRef(skillRef(s.id)),
+              name: s.manifest.name,
+            }
           : null;
       }
       if (type === "cron") {
         const c = await deps.crons.get(idOrName);
         return c
-          ? { id: c.id, ownerScopeId: c.ownerScopeId, createdBy: c.createdBy, grantRef: encodeRef(cronRef(c.id)) }
+          ? {
+              id: c.id,
+              ownerScopeId: c.ownerScopeId,
+              createdBy: c.createdBy,
+              grantRef: encodeRef(cronRef(c.id)),
+              ...(c.title ? { name: c.title } : {}),
+            }
           : null;
       }
       if (type === "file") {
         const f = await deps.files.get(idOrName);
         return f
-          ? { id: f.id, ownerScopeId: f.ownerScopeId, createdBy: f.createdBy, grantRef: encodeRef(fileRef(f.id)) }
+          ? {
+              id: f.id,
+              ownerScopeId: f.ownerScopeId,
+              createdBy: f.createdBy,
+              grantRef: encodeRef(fileRef(f.id)),
+              name: f.name,
+            }
           : null;
       }
       const d = await deps.deploy.getApp(idOrName);
       return d
-        ? { id: d.id, ownerScopeId: d.ownerScopeId, createdBy: d.createdBy, grantRef: encodeRef(deployRef(d.id)) }
+        ? {
+            id: d.id,
+            ownerScopeId: d.ownerScopeId,
+            createdBy: d.createdBy,
+            grantRef: encodeRef(deployRef(d.id)),
+            ...((d.name ?? d.displayName) ? { name: d.name ?? d.displayName } : {}),
+          }
         : null;
     },
 

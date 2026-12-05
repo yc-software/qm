@@ -180,6 +180,7 @@ test("other links are not treated as session links", () => {
 
 test("in-app file links resolve to the file id", () => {
   const origin = "https://qm.example.com";
+  assert.equal(fileLinkTarget(`${origin}/files/doc1`, origin, ""), "doc1");
   assert.equal(fileLinkTarget(`${origin}/files?file=doc1`, origin, ""), "doc1");
   assert.equal(fileLinkTarget("/ui/files?file=doc1", origin, "/ui"), "doc1");
   assert.equal(fileLinkTarget(`${origin}/files`, origin, ""), null);

@@ -343,6 +343,7 @@ describe("/v1/keychain/drops — mint, form, redeem", async () => {
     const csp = form.headers.get("content-security-policy") ?? "";
     assert.ok(csp.includes(`'sha256-${createHash("sha256").update(script).digest("base64")}'`), csp);
     assert.ok(csp.includes("frame-ancestors 'none'"), "the form can't be framed");
+    assert.equal(form.headers.get("cross-origin-opener-policy"), "same-origin");
     assert.match(html, /stripe/);
     assert.match(html, /charge the test card/);
     assert.match(html, /['"]\/drop\/['"]/);

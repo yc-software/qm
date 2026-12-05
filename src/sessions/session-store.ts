@@ -473,17 +473,19 @@ export interface SessionStore {
   purgeLlmCaptures?(cutoff: number, opts?: { deadline?: number; stop?: () => boolean }): Promise<number>;
 
   addParticipant(sessionId: string, principalId: string, title?: string): Promise<void>;
+  addParticipants(sessionIds: readonly string[], principalIds: readonly string[]): Promise<void>;
   removeParticipant(sessionId: string, principalId: string): Promise<void>;
+  removeParticipants(sessionIds: readonly string[], principalIds: readonly string[]): Promise<void>;
   listByParticipant(
     principalId: string,
-    opts?: { limit?: number; botActor?: boolean; scopeId?: ScopeId },
+    opts?: { limit?: number; botActor?: boolean; scopeId?: ScopeId; shared?: boolean },
   ): Promise<Session[]>;
   participantScopes(principalId: string): Promise<ParticipantScope[]>;
   listParticipantPage(principalId: string, query: ParticipantPageQuery): Promise<ParticipantPage>;
   descendantsOf(rootIds: readonly string[]): Promise<SessionDescendant[]>;
   inheritedOrigin(session: Pick<Session, "id" | "parentSessionId">): Promise<SessionOrigin>;
   listDescendantsForParticipant(rootId: string, principalId: string, limit: number): Promise<Session[]>;
-  getForParticipant(sessionId: string, principalId: string): Promise<Session | null>;
+  getForParticipant(sessionId: string, principalId: string, opts?: { shared?: boolean }): Promise<Session | null>;
   sameScopeAncestors(threadRefs: readonly string[]): Promise<Session[]>;
 
   dependentsOf(tenant: Tenant, sessionId: string): Promise<Array<Pick<Session, "id" | "threadRef">>>;
@@ -504,6 +506,7 @@ export interface SessionStore {
 
   latestVisiblePromptAt(sessionId: string, principalId: string): Promise<number | undefined>;
   visibleItems(sessionId: string, principalId: string, opts?: GetItemsOptions): Promise<Item[]>;
+  visibleItemsMany(sessionIds: readonly string[], principalId: string, limit: number): Promise<Map<string, Item[]>>;
 
   recentPrompts(
     tenant: Tenant,
@@ -517,6 +520,7 @@ export interface SessionStore {
     limit?: number,
     botActor?: boolean,
     room?: SessionSearchRoom,
+    shared?: boolean,
   ): Promise<EntrySearchHit[]>;
 
   searchSessionTitles(
@@ -525,6 +529,7 @@ export interface SessionStore {
     limit?: number,
     botActor?: boolean,
     room?: SessionSearchRoom,
+    shared?: boolean,
   ): Promise<Session[]>;
 
   countSessions(): Promise<number>;
@@ -558,6 +563,7 @@ export interface SessionStore {
   distinctParticipants(): Promise<string[]>;
 
   participantsOf(sessionId: string): Promise<string[]>;
+  participantsOfMany(sessionIds: readonly string[]): Promise<Map<string, string[]>>;
 
   claimReplyNotifications(sessionId: string, people: readonly string[] | "everyone"): Promise<ReplyNotificationClaim[]>;
 }

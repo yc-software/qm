@@ -104,6 +104,7 @@ function sendDropPage(res: ServerResponse, status: number, html: string): void {
   res.writeHead(status, {
     "content-type": "text/html; charset=utf-8",
     "content-security-policy": DROP_PAGE_CSP,
+    "cross-origin-opener-policy": "same-origin",
     "x-content-type-options": "nosniff",
   });
   res.end(html);
@@ -233,7 +234,7 @@ function dropFormHtml(
 <div class="request"><p>The agent asked for this so it can:</p><strong>${purpose_}</strong>${requested_ ? `<span class="requested">Requested ${requested_}</span>` : ""}</div>
 ${
   brain
-    ? `<div class="request"><p>Where conversation text goes:</p><strong>${escapeHtml(brain.label)} at ${escapeHtml(brain.endpoint)}</strong><span class="requested">Once the secret is saved, QM sends this brain recall queries and saved facts for ${escapeHtml(brain.scopes.length ? brain.scopes.join(", ") : "no one yet: nothing is bound to it")}.</span></div>`
+    ? `<div class="request"><p>Where conversation text goes:</p><strong>${escapeHtml(brain.label)} at ${escapeHtml(brain.endpoint)}</strong><span class="requested">QM sends recall queries to this brain and saves facts only where capture is enabled. Bound scopes: ${escapeHtml(brain.scopes.length ? brain.scopes.join(", ") : "none yet")}.</span></div>`
     : ""
 }
 <form id=f data-drop="${escapeHtml(dropId)}">
@@ -302,7 +303,8 @@ async function brainDestination(
       .filter((binding) => binding.brain === target.id)
       .map(({ scope }) => {
         if (scope === "personal") return "every member's personal memory";
-        const { ref } = parseScopeId(scope);
+        const { kind, ref } = parseScopeId(scope);
+        if (kind !== "personal") return scope;
         return ref === owner ? "your personal memory" : `${ref}'s personal memory`;
       }),
   };
@@ -329,11 +331,9 @@ async function saveBrainSecret(
     const refusal = brain && brainRefusal(record, brain, owner, standing);
     if (refusal) throw new MemoryRegistryError(403, lostBrainAccess(refusal));
     return setBrainSecret(record, target, secret, {
+      ...registry,
       actor: drop.ownerId,
       now: Date.now(),
-      overlayIds: registry.overlayIds,
-      key: registry.key,
-      ...(registry.secrets ? { secrets: registry.secrets } : {}),
       ...(clientSecretRef ? { clientSecretRef } : {}),
     });
   };

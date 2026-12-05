@@ -20,6 +20,7 @@ import { icon } from "./icons";
 import { appState, can, signOut } from "./shell";
 import { isPlainLeftClick, UI_BASE } from "./deep-link";
 import { brandName } from "./ui";
+import { modKey } from "./composer-input";
 import { personasState } from "./shell-state";
 import { notificationsSettingsRow, onNotificationStateChange } from "./notifications";
 import { ADMIN_SECTIONS, OWNER_VIEWS, VIEW_TITLE, adminMounter, settingsRoute } from "./admin/sections";
@@ -356,7 +357,7 @@ function pinPromptRow(): TemplateResult {
 function sendWhileWorkingRow(): TemplateResult {
   return choiceRow(
     "Sending while QM is working",
-    "Steer folds your message into the running task instead of waiting for it to finish.",
+    `Steer folds your message into the running task instead of waiting for it to finish. Press ${modKey}↵ to do the other one for a single message.`,
     [
       { value: false, label: "Queue" },
       { value: true, label: "Steer" },

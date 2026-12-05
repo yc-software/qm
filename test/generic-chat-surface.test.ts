@@ -316,6 +316,50 @@ test("a protocol 2 group chat with a guest answers its team in a separate extern
   }
 });
 
+test("a guest joining a previously internal group invalidates directory_groups and roomAudience until guests leave", async () => {
+  const { built, genericChat, deliver } = await genericChatApp();
+  try {
+    const scope = scopeId("group", CONTAINER);
+    const ada = "ada@example.com";
+    const members = [ada, "grace@example.com"].map((id) => ({ id, type: "internal" as const }));
+    await built.directory.replace(members.map((m) => ({ principalId: m.id, displayName: m.id, type: "internal" })));
+    const cap = { actorId: ada, scopeId: scope, audienceScopeId: scope, internalAudience: true, members, exp: 9e15 };
+    const guest = { id: "77", email: "eve@elsewhere.test", name: "Eve Guest" };
+    const check = async (want: boolean) =>
+      assert.deepEqual(
+        [
+          await built.directory.groupMember(CONTAINER, ada),
+          await built.directory.groupMembership(CONTAINER, ada),
+          (await built.app.roomAudience(cap)).internalRoom,
+          await built.app.authorizesCapabilityScope({ actorId: ada, scopeId: scope }),
+          (await withTenant(TEST_TENANT, (tenant) => built.directory.memberRecallRooms?.(tenant, ada)))?.has(scope) ??
+            false,
+        ],
+        Array(5).fill(want),
+      );
+    const t = Math.floor(Date.now() / 1000) - 10;
+    await deliver(event({ eventId: "ev-i0", messageId: "1400" }), t);
+    await check(true);
+    for (const protocol of [undefined, 2] as const) {
+      const n = protocol ? 3 : 1;
+      const joined = event({ ...(protocol ? { protocol } : {}), eventId: `ev-g${n}`, messageId: `140${n}` });
+      joined.chat.members.push(guest);
+      assert.equal((await deliver(joined, t + n)).body.ignored, protocol ? undefined : "unvouched_participants");
+      await check(false);
+      assert.equal((await deliver(event({ eventId: `ev-o${n}`, messageId: "1410" }), t)).body.ignored, "stale_roster");
+      await check(false);
+      await deliver(event({ eventId: `ev-r${n}`, messageId: `142${n}` }), t + n + 1);
+      await check(true);
+    }
+    const conflict = event({ eventId: "ev-conf", messageId: "1430" });
+    conflict.message.user = { id: "5", email: "eve@elsewhere.test", name: "Eve" };
+    assert.equal((await deliver(conflict, t + 5)).body.ignored, "unvouched_participants");
+    await check(false);
+  } finally {
+    await genericChat.close();
+  }
+});
+
 const FOLLOWED =
   "a thread the agent already posted in is followed without a mention, and an aside between people gets no reply";
 onBothProtocols(FOLLOWED, async (version) => {
@@ -420,6 +464,16 @@ test("generic-chat conversation reads are answered from the mirror", async () =>
         ["Ada Lovelace", "second"],
       ],
     );
+    const live = await built.app.createContextRequest("partner-chat", {
+      conversationTarget: CONTAINER,
+      count: 10,
+      searchAll: "first",
+    });
+    await settle(async () => (await built.app.getContextRequest(live.id))?.status === "done");
+    assert.deepEqual((await built.app.getContextRequest(live.id))?.result, {
+      messages: [],
+      liveSearch: "unconfigured",
+    });
   } finally {
     await genericChat.close();
   }

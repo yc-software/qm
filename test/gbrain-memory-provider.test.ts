@@ -221,8 +221,8 @@ test("QM's gbrain requests satisfy the vendored contract's tools and actor rules
 
 test("gbrain's answers and refusals become the outcomes the contract classes them as", async (t) => {
   const facts = [
-    { id: "41", text: "Prefers aisle seats", date: "2026-10-30", kind: "preference" },
-    { id: "42", text: "Takes notes by hand", date: "2026-10-31", kind: "commitment" },
+    { id: "41", text: "Prefers aisle seats", date: "2026-10-30", kind: "preference", arm: "own", own_page: true },
+    { id: "42", text: "Takes notes by hand", date: "2026-10-31", kind: "commitment", arm: "ranked", own_page: false },
   ];
   let answer: CallToolResult = { content: [] };
   const { memory } = await gbrain(t, () => answer);

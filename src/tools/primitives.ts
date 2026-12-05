@@ -271,7 +271,7 @@ export interface ToolContext extends SurfaceToolDeps {
     q: string,
     limit?: number,
     scope?: ScopeId,
-  ): Promise<{ hits: string[]; problems: MemoryProviderProblem[] } | null>;
+  ): Promise<{ hits: string[]; replayHits?: string[]; problems: MemoryProviderProblem[] } | null>;
   memoryRead(scope?: ScopeId): Promise<string | null>;
   memoryAdd(facts: string[]): Promise<MemoryWrite | null>;
   memoryEdit(edits: MemoryEdit[]): Promise<true | null>;
@@ -1238,8 +1238,8 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
               report,
             }));
       if (!search) return null;
-      const { value: hits, problems } = await withProviders("search", search);
-      return hits === null ? null : { hits: hits ?? [], problems };
+      const { value, problems } = await withProviders("search", search);
+      return value === null ? null : { ...(value ?? { hits: [] }), problems };
     },
 
     async memoryRead(scope?: ScopeId): Promise<string | null> {

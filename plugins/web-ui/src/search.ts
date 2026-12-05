@@ -11,6 +11,7 @@ import { destinations } from "./browse";
 import { UI_BASE } from "./deep-link";
 import { resourceResults, matchResources, type ResourceHit, type ResourceSearchResponse } from "./search-resources";
 import { icon } from "./icons";
+import { isMac, modKey } from "./composer-input";
 import { swallow, swallowAs } from "../../chassis/src/errors.ts";
 
 interface ChatSearchHit {
@@ -30,7 +31,6 @@ interface ChatSearchHit {
 const MIN_QUERY_LEN = 2;
 const DEBOUNCE_MS = 150;
 const RESOURCES_PER_GROUP = 3;
-const isMac = /Mac|iP(hone|ad|od)/.test(navigator.platform);
 
 const searchState = {
   open: false,
@@ -445,7 +445,7 @@ function paletteTpl(): TemplateResult {
         <div class="chat-search-foot">
           <span><span class="chat-search-kbd">↑↓</span> navigate</span>
           <span><span class="chat-search-kbd">↵</span> open</span>
-          <span><span class="chat-search-kbd">${isMac ? "⌘↵" : "Ctrl+↵"}</span> ask QM in a new chat</span>
+          <span><span class="chat-search-kbd">${modKey}↵</span> ask QM in a new chat</span>
         </div>
       </div>
     </div>

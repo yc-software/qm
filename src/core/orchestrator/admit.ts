@@ -1,6 +1,7 @@
 import type { AuditEvent } from "../../audit/audit-log.ts";
 import { orgId } from "../../config.ts";
 import { createSpendLimits, spendLimitRefusal } from "../../ratelimit/spend-limits.ts";
+import { personKey } from "../../directory/person.ts";
 import { createCanWriteScope, rosterAdmits } from "../../resolution/scope-membership.ts";
 import { withAmbientWakes } from "../../resolution/ambient-wake.ts";
 import { isSubagentThreadRef } from "../../sessions/session-syscalls.ts";
@@ -25,13 +26,7 @@ export async function admitSubagentSession(
     : null;
   if (isSubagentThreadRef(conversation.threadRef)) {
     const canWrite = createCanWriteScope({
-      managedGroups: deps.managedGroups
-        ? {
-            recognizes: (ref) => deps.managedGroups!.recognizes(ref),
-            members: (ref) => deps.managedGroups!.members(ref),
-            membership: async (ref, id) => (await deps.managedGroups!.members(ref))?.includes(id),
-          }
-        : undefined,
+      managedGroups: deps.managedGroups,
       directory: deps.directory,
       identity: deps.identity,
     });
@@ -64,17 +59,19 @@ export function createManagedRoster(
       : undefined;
   const managedRosterIsCurrent = async (): Promise<boolean> => {
     if (!managedGroupRef) return true;
-    const expected = new Set(input.sessionParticipantIds ?? []);
+    const expected = new Set((input.sessionParticipantIds ?? []).map(personKey));
     const [current, version] = await Promise.all([
       deps.managedGroups!.members(managedGroupRef).catch(swallowAs("managed group roster: members", undefined)),
       deps.managedGroups!.version(managedGroupRef).catch(swallowAs("managed group roster: version", undefined)),
     ]);
+    const currentKeys = current && new Set(current.map(personKey));
     return (
       !!current &&
+      !!currentKeys &&
       version === input.scopeVersion &&
       rosterAdmits(current, actor.id, toScopeId("group", managedGroupRef)) &&
-      current.length === expected.size &&
-      current.every((id) => expected.has(id))
+      currentKeys.size === expected.size &&
+      [...currentKeys].every((key) => expected.has(key))
     );
   };
   const withManagedRosterVersion = async <T>(fn: () => Promise<T>): Promise<T> => {
