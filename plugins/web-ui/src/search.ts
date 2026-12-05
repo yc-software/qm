@@ -497,11 +497,15 @@ function listTpl(): TemplateResult {
     parts.push(rowTpl(row, i));
   });
   const settled = !searchState.loading && !searchState.resourcesLoading;
-  const none = rows.every((row) => row.kind === "ask");
+  let empty: TemplateResult | string = "";
+  if (settled && !searchState.failed && rows.every((row) => row.kind === "ask")) {
+    if (q.length >= MIN_SERVER_QUERY) empty = html`No results match “${q}”.`;
+    else if (!q && !sidebarSessions(sessionsState.list).some((s) => s.id)) empty = "No chats yet.";
+  }
   return html`
     ${parts} ${searchState.loading ? html`<div class="chat-search-empty">Searching messages…</div>` : nothing}
     ${searchState.failed ? html`<div class="chat-search-empty chat-search-failed">Search failed. Try again.</div>` : nothing}
-    ${settled && none && !searchState.failed ? html`<div class="chat-search-empty">${q ? html`No results match “${q}”.` : "No chats yet."}</div>` : nothing}
+    ${empty ? html`<div class="chat-search-empty">${empty}</div>` : nothing}
     ${searchState.resourceFailures.length ? html`<div class="chat-search-empty chat-search-failed">Could not search: ${searchState.resourceFailures.join(", ")}. Try searching again.</div>` : nothing}
     ${searchState.resourcesLimited || resourceHits().length < allResourceHits().length ? html`<div class="chat-search-empty">Refine your search to see more resource matches.</div>` : nothing}
   `;
@@ -569,7 +573,7 @@ function paletteTpl(): TemplateResult {
         </div>
         <div class="chat-search-body">
           <div class="chat-search-results" role="listbox" aria-label="Results">${listTpl()}</div>
-          <aside class="chat-search-preview" aria-live="polite">${previewTpl()}</aside>
+          <aside class="chat-search-preview">${previewTpl()}</aside>
         </div>
         <div class="chat-search-foot">
           <span><span class="chat-search-kbd">↑↓</span> navigate</span>
