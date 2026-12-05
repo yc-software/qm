@@ -792,7 +792,11 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
         if (binding.request.surfaceOrigin?.audience === "external") return null;
         const live = await deps.roomAudience(binding.capability);
         if (!live.internalRoom) return null;
-        const combined = [...live.members, ...binding.request.conversation.audience];
+        const combined = [
+          ...live.members,
+          ...binding.request.conversation.audience,
+          ...(binding.request.conversation.publishMembers ?? []),
+        ];
         if (combined.some((person) => person.type !== "internal")) return null;
         const members = uniquePrincipals(combined);
         if (!members.length) return null;
@@ -850,13 +854,18 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
         return deps.conversations.canReadRoomSession(target, binding.capability, audience.members);
       }
 
-      async function canReadTarget(
+      async function canAccessTarget(
         current: Session,
         target: Session,
         audience: { members: Principal[]; inOwnPrivate: boolean },
+        writing = false,
       ): Promise<boolean> {
-        if (audience.inOwnPrivate || (await sameTree(current, target)))
-          return allParticipantsPresent(target.id, audience.members);
+        if (audience.inOwnPrivate) return allParticipantsPresent(target.id, audience.members);
+        if (await sameTree(current, target)) {
+          const checkedId =
+            writing && !target.parentSessionId && !isSubagentThreadRef(target.threadRef) ? current.id : target.id;
+          return allParticipantsPresent(checkedId, audience.members);
+        }
         return canAccessCrossTree(target, audience, () => allParticipantsPresent(target.id, audience.members));
       }
 
@@ -876,6 +885,26 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           (await sameTree(current, target)) &&
           (!deps.reaches || (await deps.reaches(target, binding.request, binding.session)))
         );
+      }
+
+      async function sameExternalOwnChild(target: Session): Promise<boolean> {
+        const callerOrigin = binding.request.surfaceOrigin;
+        const childOrigin = target.spawnMeta?.surfaceOrigin;
+        if (
+          target.parentSessionId !== binding.session.id ||
+          callerOrigin?.audience !== "external" ||
+          childOrigin?.audience !== "external" ||
+          callerOrigin.workspace !== childOrigin.workspace ||
+          callerOrigin.author.surface !== childOrigin.author.surface ||
+          callerOrigin.author.account !== childOrigin.author.account
+        )
+          return false;
+        const members = uniquePrincipals([
+          binding.request.actor,
+          ...binding.request.conversation.audience,
+          ...(binding.request.conversation.publishMembers ?? []),
+        ]);
+        return members.length > 0 && allParticipantsPresent(target.id, members);
       }
 
       async function filterVisibleChildren(current: Session, children: readonly Session[]): Promise<Session[]> {
@@ -1076,7 +1105,10 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
               }
               for (const id of new Set([
                 binding.request.actor.id,
-                ...(binding.request.sessionParticipantIds ?? binding.request.conversation.audience.map((p) => p.id)),
+                ...(binding.request.sessionParticipantIds ?? [
+                  ...binding.request.conversation.audience.map((p) => p.id),
+                  ...(binding.request.conversation.publishMembers ?? []).map((p) => p.id),
+                ]),
               ]))
                 await deps.sessions.addParticipant(child.id, id);
               await deps.sessions.updateTitle(child.id, title);
@@ -1111,13 +1143,9 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                 return { ok: false, message: "you are not a participant in that session." };
               if (deps.reaches && !(await deps.reaches(target, binding.request, binding.session)))
                 return { ok: false, message: AMBIENT_REACH_REFUSAL };
-              if (!(await sameTree(current, target))) {
+              if (!(await unsolicitedAmbientOwnTree(current, target)) && !(await sameExternalOwnChild(target))) {
                 const audience = await liveAudience();
-                if (
-                  !(await canAccessCrossTree(target, audience, () =>
-                    allParticipantsPresent(target.id, audience!.members),
-                  ))
-                )
+                if (!audience || !(await canAccessTarget(current, target, audience, true)))
                   return { ok: false, message: missingTarget(input.target) };
               }
               if (target.threadRef.startsWith("swarm:"))
@@ -1358,7 +1386,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             return { ok: false, message: AMBIENT_REACH_REFUSAL };
           if (!(await unsolicitedAmbientOwnTree(current, target))) {
             const audience = await liveAudience();
-            if (!audience || !(await canReadTarget(current, target, audience)))
+            if (!audience || !(await canAccessTarget(current, target, audience)))
               return { ok: false, message: missingTarget(input.target) };
           }
           const refusal = input.peer ? peerRefusal(target) : null;

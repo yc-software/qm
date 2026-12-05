@@ -207,9 +207,13 @@ export function createProjectStore(
           return project;
         }
         outcome.status = "ok";
-        const memberIds = add
-          ? [...new Set([...project.memberIds, memberId])]
-          : project.memberIds.filter((member) => member !== memberId);
+        let memberIds = project.memberIds;
+        if (add) {
+          if (!project.memberIds.some((member) => samePerson(member, memberId)))
+            memberIds = [...project.memberIds, memberId];
+        } else {
+          memberIds = project.memberIds.filter((member) => !samePerson(member, memberId));
+        }
         if (
           memberIds.length === project.memberIds.length &&
           memberIds.every((member, i) => member === project.memberIds[i])
@@ -260,7 +264,7 @@ export function createProjectStore(
             project.orgId === configOrgId() &&
             isActiveMember(project.ownerId) &&
             isActiveMember(principalId) &&
-            effectiveMemberIds(project).includes(principalId),
+            effectiveMemberIds(project).some((member) => samePerson(member, principalId)),
         )
         .sort((a, b) => b.updatedAt - a.updatedAt)
         .map(visible);
@@ -274,7 +278,7 @@ export function createProjectStore(
         const outcome: { status: ProjectMutation["status"] } = { status: "not_found" };
         let changed = false;
         const updated = await backing.update(id, (project) => {
-          if (project.ownerId !== ownerId || !isActiveMember(ownerId)) {
+          if (!samePerson(project.ownerId, ownerId) || !isActiveMember(ownerId)) {
             outcome.status = "forbidden";
             return project;
           }
@@ -335,7 +339,9 @@ export function createProjectStore(
             if (!current) return project;
             changed = true;
             const { slackChannel: _dropped, channelMemberIds: _members, ...rest } = project;
-            const removedDerived = (_members ?? []).some((m) => !project.memberIds.includes(m));
+            const removedDerived = (_members ?? []).some(
+              (m) => !project.memberIds.some((member) => samePerson(member, m)),
+            );
             return removedDerived ? { ...rest, updatedAt: Math.max(now(), project.updatedAt + 1) } : rest;
           }
           if (current && current.channelId === link.channelId && current.channelName === link.channelName)
@@ -349,7 +355,9 @@ export function createProjectStore(
           };
           if (current && current.channelId !== link.channelId) {
             const { channelMemberIds: _members, ...rest } = project;
-            const removedDerived = (_members ?? []).some((m) => !project.memberIds.includes(m));
+            const removedDerived = (_members ?? []).some(
+              (m) => !project.memberIds.some((member) => samePerson(member, m)),
+            );
             return {
               ...rest,
               ...(removedDerived ? { updatedAt: Math.max(now(), project.updatedAt + 1) } : {}),
@@ -415,7 +423,7 @@ export function createProjectStore(
       return project
         ? isActiveMember(project.ownerId) &&
             isActiveMember(principalId) &&
-            effectiveMemberIds(project).includes(principalId)
+            effectiveMemberIds(project).some((member) => samePerson(member, principalId))
         : undefined;
     },
     async membersMany(groupRefs) {

@@ -29,7 +29,7 @@ import { supportsProcessSessions } from "../sandbox/sandbox.ts";
 import { ProcessSessionGoneError } from "../sandbox/exec-process-session.ts";
 import { cronIsActive, cronTiedTo } from "../cron/cron-store.ts";
 import { cronRef, deployRef, encodeRef, fileRef, parseRef, skillRef } from "../acl/resource-ref.ts";
-import { samePerson } from "../directory/person.ts";
+import { personKey, samePerson } from "../directory/person.ts";
 import { AdminError } from "../admin/admin-service.ts";
 import { swallowAs } from "../util/errors.ts";
 import { waitForNoRunningRun, type Run } from "../runs/run-store.ts";
@@ -153,6 +153,7 @@ export function createSessionMethods(
     roomAudienceSets,
     canReadRoomSession,
     grantsReachRoom,
+    filterRoomAudienceSessions,
     sessionAudienceFor,
     sessionsForViewer,
     sessionForViewer,
@@ -555,6 +556,7 @@ export function createSessionMethods(
         participantSession ?? (fireScope ? await accessibleFireSession(sessionId, principalId, fireScope) : null);
       if (!found || !sessionVisibleTo(viewer, found) || isPrivateWebRoomSession(found, audience)) return null;
       if (!audience.inOwnPrivate && found.scopeId !== audience.roomScope) return null;
+      if (!(await filterRoomAudienceSessions([found], audience)).length) return null;
       const readTranscript = (opts: { limit?: number; beforeSeq?: number; sinceSeq?: number }) =>
         participantSession
           ? transcripts.forViewer(sessionId, principalId, opts)
@@ -1035,7 +1037,8 @@ export function createSessionMethods(
             resource: memberId,
             scopeLabel: projectScopeId(project.id),
           });
-        await reconcileProjectMember(project, memberId, false);
+        if (!project.channelMemberIds?.some((m) => samePerson(m, memberId)))
+          await reconcileProjectMember(project, memberId, false);
       });
       if (result.status === "ok") {
         return { ...result, project: await projectView(result.project) };
@@ -1085,9 +1088,9 @@ export function createSessionMethods(
           const droppedChannel =
             !link || (previous?.slackChannel !== undefined && previous.slackChannel.channelId !== link.channelId);
           if (changed && droppedChannel) {
-            const manual = new Set([project.ownerId, ...project.memberIds]);
+            const manualKeys = new Set([project.ownerId, ...project.memberIds].map(personKey));
             for (const m of previous?.channelMemberIds ?? []) {
-              if (manual.has(m)) continue;
+              if (manualKeys.has(personKey(m))) continue;
               h.recordAudit({
                 at: Date.now(),
                 principalId,
@@ -1248,9 +1251,15 @@ export function createSessionMethods(
       const session = await sessionForViewer(sessionId, principalId);
       if (!session || !sessionVisibleTo(viewer, session) || isPrivateWebRoomSession(session, audience)) return null;
       if (!audience.inOwnPrivate && session.scopeId !== audience.roomScope) return null;
+      if (!(await filterRoomAudienceSessions([session], audience)).length) return null;
       await deps.sessions.updateParticipantView(sessionId, principalId, patch);
       const updated = await sessionForViewer(sessionId, principalId);
-      return updated && { ...withoutStoredFacts(updated), canContinue: await canContinueOnWeb(principalId, updated) };
+      return (
+        updated && {
+          ...withoutStoredFacts(updated),
+          canContinue: await canContinueOnWeb(principalId, updated),
+        }
+      );
     },
 
     async detachSession(sessionId, principalId) {

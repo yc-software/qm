@@ -280,7 +280,7 @@ export function createManagesArtifactHome(
 }
 
 export function rosterAdmits(roster: readonly string[], principalId: string, scope: ScopeId): boolean {
-  return actsAsScope(principalId, scope) || roster.includes(principalId);
+  return actsAsScope(principalId, scope) || roster.some((member) => samePerson(member, principalId));
 }
 
 type ScopeMembershipSources = Omit<ScopeMembershipDeps, "directory" | "managedGroups" | "personas" | "teams"> & {
@@ -371,7 +371,8 @@ export async function scopeMembershipSnapshot(
       ? {
           managedGroups: {
             ...managedGroups,
-            membership: async (ref: string, id: string) => projectMembers?.get(ref)?.includes(id),
+            membership: async (ref: string, id: string) =>
+              projectMembers?.get(ref)?.some((member) => samePerson(member, id)),
           },
         }
       : {}),
