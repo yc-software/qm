@@ -61,6 +61,12 @@ export const AUDIT_EXCEPTIONS: AuditException[] = [
     reason:
       "tar's header, PAX, path-reservation and zstd findings all need an attacker-supplied archive to be parsed or extracted, and its only production user here is the e2b SDK, which calls tar only to create archives; the patched releases (up to 8.0.2) are younger than min-release-age allows until this date",
   })),
+  {
+    advisory: "GHSA-9239-v992-p74f",
+    until: "2026-12-05",
+    reason:
+      "tar's maxDecompressionRatio bypass needs an attacker-supplied archive to be extracted, and its only production user here is the e2b SDK, which calls tar only to create archives; the patched release (8.0.0) is younger than min-release-age allows until this date",
+  },
   ...["GHSA-xm6h-2993-3ch9", "GHSA-9hmx-4f52-v64x"].map((advisory) => ({
     advisory,
     until: "2026-12-05",
