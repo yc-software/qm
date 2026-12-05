@@ -28,9 +28,9 @@ struct NativeVoiceTranscript {
   }
   private var eventIDs: Set<String> = []
   private var activity: [String: UUID] = [:]
-  private var groups: [String: UUID] = [:]
-  private var finishedRuns: Set<String> = []
-  private var worked: [String: Double] = [:]
+  private var settled: Set<String> = []
+  private var liveRuns: Set<String> = []
+  private var worked: [UUID: Double] = [:]
   var messages: [(user: Bool, text: String)] {
     items.compactMap { item -> (user: Bool, text: String)? in
       switch item.content {
@@ -39,23 +39,36 @@ struct NativeVoiceTranscript {
       }
     }
   }
-  mutating func finishRun(_ runID: String, worked seconds: Double?) {
-    finishedRuns.insert(runID)
-    worked[runID] = seconds
+  mutating func beginRun(_ runID: String) {
+    liveRuns.insert(runID)
   }
-  func section(_ id: UUID, _ works: [NativeWorkItem], run: String, connected: Bool)
-    -> NativeChatTranscriptSection
-  {
-    let live = connected && !finishedRuns.contains(run)
-    let latest = groups[run] == id
+  mutating func finishRun(_ runID: String, worked seconds: Double?) {
+    liveRuns.remove(runID)
+    let group = items.last {
+      if case .activity(_, let run) = $0.content { run == runID } else { false }
+    }
+    if let group { worked[group.id] = seconds }
+  }
+  mutating func endRuns() {
+    liveRuns = []
+  }
+  func section(_ id: UUID, _ works: [NativeWorkItem], run: String) -> NativeChatTranscriptSection {
+    let live = liveRuns.contains(run)
     return NativeChatTranscriptSection(
       id: id.uuidString,
       items: works.map {
         NativeChatTimelineItem(
           id: $0.id, content: .work($0), runID: run, sequence: $0.entry.seq, active: live)
       },
-      runID: run, status: live && latest ? .working : nil,
-      workDuration: latest ? worked[run] : nil)
+      runID: run, status: live && items.last?.id == id ? .working : nil,
+      workDuration: worked[id])
+  }
+  var pending: NativeChatTranscriptSection? {
+    if let last = items.last, case .activity(_, let run) = last.content, liveRuns.contains(run) {
+      return nil
+    }
+    return liveRuns.isEmpty
+      ? nil : NativeChatTranscriptSection(id: "pending", items: [], runID: nil, status: .working)
   }
   mutating func appendStatus(_ text: String) {
     appendItem(.status(text))
@@ -66,6 +79,7 @@ struct NativeVoiceTranscript {
   mutating func appendActivity(_ entries: [Item], runID: String) {
     for work in NativeWorkItem.items(entries) where !work.isThinking {
       let key = "\(runID):\(work.id)"
+      guard work.result == nil || settled.insert(key).inserted else { continue }
       if let id = activity[key] {
         guard let index = items.firstIndex(where: { $0.id == id }),
           case .activity(var works, _) = items[index].content,
@@ -73,15 +87,14 @@ struct NativeVoiceTranscript {
         else { continue }
         works[position] = work
         items[index].content = .activity(works, run: runID)
-      } else if let last = items.last, last.id == groups[runID],
-        case .activity(let works, _) = last.content
+      } else if let last = items.last, case .activity(let works, let run) = last.content,
+        run == runID
       {
         activity[key] = last.id
         items[items.count - 1].content = .activity(works + [work], run: runID)
       } else {
         let item = NativeVoiceTimelineItem(content: .activity([work], run: runID))
         activity[key] = item.id
-        groups[runID] = item.id
         appendItem(item)
       }
     }
@@ -486,6 +499,7 @@ final class NativeVoiceModel: NSObject {
     connected = false
     stopping = false
     holdCall(false)
+    transcript.endRuns()
     remember()
     NativeVoiceCall.shared.end()
   }
@@ -695,6 +709,7 @@ final class NativeVoiceModel: NSObject {
       bridge.observe(run: runID)
     }
     guard followed.insert(runID).inserted else { return }
+    transcript.beginRun(runID)
     var latest: Run?
     var reported = -Double.infinity
     do {
@@ -864,10 +879,8 @@ struct VoiceView: View {
                       text: fragment.text), client: model.client, showSpeaker: false, user: "")
                 case .activity(let works, let run):
                   NativeTimelineActivityGroup(
-                    section: model.transcript.section(
-                      item.id, works, run: run, connected: model.connected),
-                    client: model.client, user: "", disclosure: workDisclosure,
-                    onInspect: { followsLatest = false })
+                    section: model.transcript.section(item.id, works, run: run),
+                    client: model.client, user: "", disclosure: workDisclosure)
                 case .status(let text):
                   Text(text).font(.caption).foregroundStyle(.secondary)
                 case .result(let text):
@@ -877,6 +890,10 @@ struct VoiceView: View {
                 }
               }
               .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+            if let pending = model.transcript.pending {
+              NativeTimelineActivityGroup(
+                section: pending, client: model.client, user: "", disclosure: workDisclosure)
             }
           }
           .padding(24).frame(maxWidth: QMTheme.conversationWidth, alignment: .leading)

@@ -111,26 +111,33 @@ final class NativeVoiceTests: XCTestCase {
         [{"createdAt":1,"seq":2,"kind":"ToolCall","callId":"c1","tool":"search","body":{}},{"createdAt":2,"seq":3,"kind":"ToolCall","callId":"c2","tool":"execute","body":{}}]
         """#.utf8))
     _ = transcript.append(speech("Checking.", 0))
+    transcript.beginRun("run")
+    XCTAssertEqual(transcript.pending?.status, .working)
     transcript.appendActivity([tools[0]], runID: "run")
+    XCTAssertNil(transcript.pending)
     _ = transcript.append(speech(" Found it.", 200))
+    XCTAssertEqual(transcript.pending?.status, .working)
     transcript.appendActivity(tools, runID: "run")
-    transcript.appendResult("One result")
-    XCTAssertEqual(transcript.items.count, 5)
+    XCTAssertEqual(transcript.items.count, 4)
     guard case .speech(let first) = transcript.items[0].content,
       case .activity(let earlier, let run) = transcript.items[1].content,
       case .speech(let second) = transcript.items[2].content,
-      case .activity(let later, _) = transcript.items[3].content,
-      case .result(let result) = transcript.items[4].content
+      case .activity(let later, _) = transcript.items[3].content
     else { return XCTFail("Events must retain arrival order") }
     XCTAssertEqual(first.text, "Checking.")
     XCTAssertEqual(earlier.map(\.entry.tool), ["search"])
     XCTAssertEqual(second.text, " Found it.")
     XCTAssertEqual(later.map(\.entry.tool), ["execute"])
-    XCTAssertEqual(result, "One result")
     let sections = [(1, earlier), (3, later)].map {
-      transcript.section(transcript.items[$0.0].id, $0.1, run: run, connected: true)
+      transcript.section(transcript.items[$0.0].id, $0.1, run: run)
     }
     XCTAssertEqual(sections.map(\.status), [nil, .working])
+    transcript.finishRun(run, worked: nil)
+    transcript.appendResult("One result")
+    XCTAssertNil(transcript.pending)
+    guard case .result("One result") = transcript.items[4].content else {
+      return XCTFail("The result must follow the run's activity")
+    }
   }
 
   func testVoiceCondensesARunOfToolsIntoOneGroupWithItsWorkDuration() throws {
@@ -141,6 +148,7 @@ final class NativeVoiceTests: XCTestCase {
         #"""
         [{"createdAt":1,"seq":2,"kind":"ToolCall","callId":"c1","tool":"search","body":{}},{"createdAt":2,"seq":3,"kind":"ToolResult","callId":"c1","tool":"search","body":{}},{"createdAt":3,"seq":4,"kind":"ToolCall","callId":"c2","tool":"execute","body":{}},{"createdAt":4,"seq":5,"kind":"ToolResult","callId":"c2","tool":"execute","body":{}}]
         """#.utf8))
+    transcript.beginRun("run")
     for count in [1, 2, 2, 3, 4] {
       transcript.appendActivity(Array(entries.prefix(count)), runID: "run")
     }
@@ -150,17 +158,21 @@ final class NativeVoiceTests: XCTestCase {
     }
     XCTAssertEqual(works.map(\.entry.tool), ["search", "execute"])
     XCTAssertEqual(works.map(\.result?.kind), ["ToolResult", "ToolResult"])
-    func summary(connected: Bool) -> NativeActivitySummary {
-      NativeActivitySummary(
-        section: transcript.section(transcript.items[0].id, works, run: run, connected: connected))
+    func summary(_ transcript: NativeVoiceTranscript) -> NativeActivitySummary {
+      NativeActivitySummary(section: transcript.section(transcript.items[0].id, works, run: run))
     }
-    XCTAssertTrue(summary(connected: true).animating)
-    XCTAssertFalse(summary(connected: false).animating)
+    XCTAssertTrue(summary(transcript).animating)
+    var disconnected = transcript
+    disconnected.endRuns()
+    XCTAssertFalse(summary(disconnected).animating)
     let finished = try JSONDecoder().decode(
-      Run.self, from: Data(#"{"status":"done","startedAt":1000,"finishedAt":13000}"#.utf8))
-    transcript.finishRun(run, worked: finished.workDuration)
-    XCTAssertEqual(summary(connected: true).title, "Searched, ran commands")
-    XCTAssertEqual(summary(connected: true).duration, "Worked for 12s")
+      StreamEvent.self,
+      from: Data(
+        #"{"type":"CUSTOM","name":"run","value":{"status":"done","startedAt":1000,"finishedAt":13000}}"#
+          .utf8))
+    transcript.finishRun(run, worked: finished.run?.workDuration)
+    XCTAssertEqual(summary(transcript).title, "Searched, ran commands")
+    XCTAssertEqual(summary(transcript).duration, "Worked for 12s")
   }
 
   @MainActor
@@ -283,13 +295,14 @@ final class NativeVoiceTests: XCTestCase {
       try await Task.sleep(for: .milliseconds(5))
     }
     XCTAssertEqual(model.taskStatus, "Verified result")
-    XCTAssertTrue(
-      model.transcript.items.contains {
-        if case .activity(let works, _) = $0.content {
-          return works.contains { $0.entry.tool == "search" }
-        }
-        return false
-      })
+    let items = model.transcript.items
+    guard items.count == 2, case .activity(let works, let run) = items[0].content,
+      case .result("Verified result") = items[1].content
+    else { return XCTFail("The run's tools must come before its result") }
+    XCTAssertEqual(works.map(\.entry.tool), ["search"])
+    let section = model.transcript.section(items[0].id, works, run: run)
+    XCTAssertEqual(NativeActivitySummary(section: section).duration, "Worked for 12s")
+    XCTAssertNil(model.transcript.pending)
   }
 
   @MainActor
@@ -424,7 +437,7 @@ final class VoiceTaskProtocol: URLProtocol, @unchecked Sendable {
       ? #"{"message":"Unavailable"}"#
       : request.url?.path == "/api/turn"
         ? #"{"runId":"run","status":"queued"}"#
-        : #"{"status":"running","replyComplete":true,"activity":[{"seq":1,"createdAt":1,"kind":"ToolCall","callId":"search-1","tool":"search","body":{}}],"result":{"status":"ok","reply":"Verified result"}}"#
+        : #"{"status":"running","replyComplete":true,"startedAt":1000,"finishedAt":13000,"activity":[{"seq":1,"createdAt":1,"kind":"ToolCall","callId":"search-1","tool":"search","body":{}}],"result":{"status":"ok","reply":"Verified result"}}"#
     if request.url?.host?.hasPrefix("metadata-") == true, request.url?.path != "/api/turn" {
       let count = Self.counts.withLock { values in
         values[request.url!.absoluteString, default: 0] += 1
