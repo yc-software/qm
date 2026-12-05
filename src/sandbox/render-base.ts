@@ -17,7 +17,6 @@ const TOOL_PROBE = `for c in ${RENDER_BASE_TOOLS.map(([, command]) => shq(comman
 
 export interface StoredRenderBase {
   ref: string;
-  chosenImage?: string;
   snapshot?: RenderSnapshot;
   tools?: string[];
   readyAtMs?: number;
@@ -42,8 +41,6 @@ export interface RenderBaseOptions {
   client: RenderClient;
   store: DurableMap<StoredRenderBase>;
   image: string;
-  chosenImage?: string;
-  keepImages?: readonly string[];
   hold?: <T>(work: () => Promise<T>) => Promise<T | null>;
   pollMs?: number;
   waitMs?: number;
@@ -64,7 +61,6 @@ const goldenOf = (record: StoredRenderBase): RenderGolden => ({
 export function createRenderBase(opts: RenderBaseOptions): RenderBase {
   const { client, store } = opts;
   const image = parseRenderSandboxImage(opts.image);
-  const kept = new Set([image.digest, ...(opts.keepImages ?? []).map((ref) => parseRenderSandboxImage(ref).digest)]);
   const hold = opts.hold ?? (<T>(work: () => Promise<T>) => work());
   const pollMs = opts.pollMs ?? READY_POLL_MS;
   const waitMs = opts.waitMs ?? READY_WAIT_MS;
@@ -129,12 +125,7 @@ export function createRenderBase(opts: RenderBaseOptions): RenderBase {
   }
 
   async function step(): Promise<Progress> {
-    const record =
-      (await store.get(image.digest)) ??
-      (await store.putIfAbsent(image.digest, {
-        ref: image.ref,
-        ...(opts.chosenImage ? { chosenImage: opts.chosenImage } : {}),
-      }));
+    const record = (await store.get(image.digest)) ?? (await store.putIfAbsent(image.digest, { ref: image.ref }));
     if (isReady(record)) return "ready";
     try {
       if (record.error) await store.merge(image.digest, { error: undefined });
@@ -162,8 +153,7 @@ export function createRenderBase(opts: RenderBaseOptions): RenderBase {
     if (readyAtMs === undefined) return;
     for (const [digest, record] of entries) {
       if (
-        kept.has(digest) ||
-        record.chosenImage !== opts.chosenImage ||
+        digest === image.digest ||
         record.retiredAtMs ||
         record.readyAtMs === undefined ||
         record.readyAtMs >= readyAtMs
@@ -206,7 +196,7 @@ export function createRenderBase(opts: RenderBaseOptions): RenderBase {
         if (own && isReady(own)) return goldenOf(own);
         const other = (await store.entries())
           .map(([, record]) => record)
-          .filter((record) => isReady(record) && record.chosenImage === opts.chosenImage)
+          .filter(isReady)
           .sort((a, b) => b.readyAtMs! - a.readyAtMs!)[0];
         if (other) return goldenOf(other);
         if (own?.error) throw new Error(`Render sandbox image ${image.ref} is not ready: ${own.error}`);
