@@ -54,7 +54,7 @@ test("the share dialog names people from the directory and adds a search result 
   appState.me = { user: "tester@acme.com", personalScope: owner, org: "acme", displayName: "Tess Ter" };
   await openShare({ type: "deploy", id: "tracker", title: "Tracker", owner });
   const dialog = document.querySelector("dialog.share-dialog")!;
-  assert.deepEqual(names(dialog), ["Tess Ter (you)", "Bo Person"]);
+  assert.deepEqual(names(dialog), ["You", "Bo Person"]);
 
   const input = dialog.querySelector<HTMLInputElement>("#app-people-query")!;
   input.value = "cy";
@@ -62,11 +62,13 @@ test("the share dialog names people from the directory and adds a search result 
   input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
   await settle();
   assert.deepEqual(posts, [{ scope: "personal:cy@acme.com", access: "view" }]);
-  assert.deepEqual(names(dialog), ["Tess Ter (you)", "Cy Young", "Bo Person"]);
+  assert.deepEqual(names(dialog), ["You", "Cy Young", "Bo Person"]);
   assert.equal(input.value, "");
 
   posts = [];
-  dialog.querySelector<HTMLButtonElement>('.share-general [data-level="public"]')!.click();
+  [...dialog.querySelectorAll<HTMLButtonElement>(".share-general .menu-option")]
+    .find((option) => option.textContent!.includes("Public"))!
+    .click();
   await settle();
   assert.deepEqual(posts, [{ public: true }]);
 });

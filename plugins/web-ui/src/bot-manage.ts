@@ -20,13 +20,13 @@ import {
   canEditPersona,
   canSharePersona,
   cronTitle,
+  ROLE_HINTS,
   ROLE_LABELS,
   ROLE_ORDER,
   type Flash,
   type ManageField,
   type PersonaDetail,
   type PersonaGrant,
-  type PersonaRole,
   type PersonaView,
 } from "./bot-types";
 
@@ -89,12 +89,6 @@ function grantLabel(grant: PersonaGrant): string {
   if (isSharedScopeId(grant.scopeId)) return scopeTitle(grant.scopeId, grant.label ?? null);
   return grant.label ?? granteeLabel(grant.scopeId);
 }
-
-const ROLE_HINTS: Record<PersonaRole, string> = {
-  owner: "Manage access and credentials",
-  write: "Change instructions and skills",
-  read: "Chat with it",
-};
 
 function accessRowTpl(persona: PersonaDetail, grant: PersonaGrant, lastOwner: boolean): TemplateResult {
   const label = grantLabel(grant);

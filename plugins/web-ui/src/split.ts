@@ -1137,7 +1137,8 @@ function sessionActionItems(sessionId: string, panelId: string): SessionAction[]
       glyph: Link,
       cls: "split-tab-share",
       run: () => {
-        void openSessionShare(sessionId);
+        const row = sessionsState.list.find((session) => session.id === sessionId);
+        void openSessionShare(sessionId, row ? sessionTitle(row) : "This conversation");
       },
     },
     {

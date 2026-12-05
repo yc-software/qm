@@ -46,6 +46,11 @@ export type ManageField = "description" | "instructions";
 
 export const ROLE_LABELS: Record<PersonaRole, string> = { owner: "Owner", write: "Can edit", read: "Can chat" };
 export const ROLE_ORDER: PersonaRole[] = ["owner", "write", "read"];
+export const ROLE_HINTS: Record<PersonaRole, string> = {
+  owner: "Manage access and credentials",
+  write: "Change instructions and skills",
+  read: "Chat with it",
+};
 export const canEditPersona = (role: PersonaRole): boolean => role === "owner" || role === "write";
 export const canSharePersona = (role: PersonaRole): boolean => role === "owner";
 export const cronTitle = (cron: BotCron): string =>
