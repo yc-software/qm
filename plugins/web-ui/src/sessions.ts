@@ -149,7 +149,7 @@ import { emptySelection, pruneSelection, selectionClick, type SessionSelection }
 import { beginBotDrag, botDropHandlers, endBotDrag, SESSION_DRAG_TYPE } from "./bot-drop";
 import { glide, liveTimer, syncLiveTimers, whenLabel } from "./chat-row";
 import { SESSION_COLORS, sessionMenuTpl } from "./session-menu";
-import { leavePeek, peekOnHover, type PeekSubject } from "./chat-peek";
+import { leavePeek, peekOnHover, takePeekedPage, type PeekSubject } from "./chat-peek";
 import "./sidebar-list.css";
 
 export const sessionsState = {
@@ -2322,6 +2322,7 @@ export async function openSessionInto(
   refreshSessionsOnOpen();
   void loadSessionNeighbors(s);
 
+  transcriptPrefetch ??= takePeekedPage(s.id);
   const cached = transcriptPrefetch ? undefined : cachedTranscript(s.id);
   if (cached) {
     if (!isLiveConversation(conv)) return false;

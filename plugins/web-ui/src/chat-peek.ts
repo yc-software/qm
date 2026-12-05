@@ -29,10 +29,17 @@ interface PeekLine {
   text: string;
 }
 
+interface PeekLoad {
+  id: string;
+  abort: AbortController;
+  status: "loading" | "loaded" | "failed";
+  settled: Promise<void>;
+}
+
 const PEEK_TEXT_CHARS = 700;
 const PEEK_TAIL_LINES = 3;
 const pageLines = new WeakMap<TranscriptPage, PeekLine[]>();
-let load: { id: string; abort: AbortController; failed: boolean } | null = null;
+let load: PeekLoad | null = null;
 
 function speechLines(page: TranscriptPage, subject: PeekSubject): PeekLine[] {
   const known = pageLines.get(page);
@@ -58,30 +65,36 @@ export function stopPeekLoad(): void {
   load = null;
 }
 
+export function takePeekedPage(id: string): Promise<TranscriptPage | null> | undefined {
+  if (load?.id !== id) return undefined;
+  const { settled } = load;
+  load = null;
+  return settled.then(() => cachedTranscript(id) ?? null);
+}
+
 function peekLines(subject: PeekSubject, redraw: () => void, rested: boolean): PeekLine[] | "loading" | "failed" {
   if (load && load.id !== subject.id) stopPeekLoad();
   const page = cachedTranscript(subject.id);
   if (page) return speechLines(page, subject);
-  if (load?.failed) return "failed";
-  if (load || !rested) return "loading";
-  const started = { id: subject.id, abort: new AbortController(), failed: false };
+  if (load?.status === "failed") return "failed";
+  if (load?.status === "loading" || !rested) return "loading";
+  const abort = new AbortController();
+  const settled = fetchTranscript(subject.id, { tailTurns: TAIL_TURNS }, abort.signal).then(
+    (fresh) => {
+      started.status = "loaded";
+      if (!cachedTranscript(subject.id)) storeTranscript(subject.id, fresh);
+    },
+    (error: unknown) => {
+      if (abort.signal.aborted) return;
+      started.status = "failed";
+      swallow("web-ui: chat peek", error);
+    },
+  );
+  const started: PeekLoad = { id: subject.id, abort, status: "loading", settled };
   load = started;
-  fetchTranscript(subject.id, { tailTurns: TAIL_TURNS }, started.abort.signal)
-    .then(
-      (fresh) => {
-        if (!cachedTranscript(subject.id)) storeTranscript(subject.id, fresh);
-      },
-      (error: unknown) => {
-        if (started.abort.signal.aborted) return;
-        started.failed = true;
-        swallow("web-ui: chat peek", error);
-      },
-    )
-    .finally(() => {
-      if (load !== started) return;
-      if (!started.failed) load = null;
-      redraw();
-    });
+  void settled.then(() => {
+    if (load === started) redraw();
+  });
   return "loading";
 }
 
@@ -137,7 +150,7 @@ function mountCard(): HTMLDivElement {
   return el;
 }
 
-function showCard(next: typeof showing, rested: boolean): void {
+function showCard(next: typeof showing, rested: boolean, keepLoad = false): void {
   if (!next && !showing) return;
   showing?.anchor.removeAttribute("data-chat-peek-anchor");
   showing = next?.anchor.isConnected ? next : null;
@@ -148,7 +161,7 @@ function showCard(next: typeof showing, rested: boolean): void {
       peekTpl(showing.subject, () => showCard(showing, false), rested),
       card,
     );
-  } else stopPeekLoad();
+  } else if (!keepLoad) stopPeekLoad();
   card.classList.toggle("visible", Boolean(showing));
   card.togglePopover?.(Boolean(showing));
 }
@@ -177,7 +190,7 @@ export function leavePeek(): void {
   timer = window.setTimeout(hidePeek, HOVER_SCAN_MS * 2);
 }
 
-function hidePeek(): void {
+function hidePeek(event?: Event): void {
   window.clearTimeout(timer);
-  showCard(null, false);
+  showCard(null, false, event?.type === "pointerdown");
 }

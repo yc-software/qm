@@ -15,7 +15,7 @@ import { swallow, swallowAs } from "../../chassis/src/errors.ts";
 import { markedNear, plainText, whenLabel } from "./chat-row";
 import { matchText } from "./search-match";
 import { markRanges, markTerms, searchTerms, termRanges, type Range } from "./text-search";
-import { peekTpl, stopPeekLoad, type PeekSubject } from "./chat-peek";
+import { peekTpl, stopPeekLoad, takePeekedPage, type PeekSubject } from "./chat-peek";
 import { brandName } from "./ui";
 
 interface ChatSearchHit {
@@ -381,14 +381,19 @@ function activate(row: Row): void {
     draw();
     return host?.querySelector<HTMLInputElement>(".chat-search-input")?.focus();
   }
-  closeChatSearch();
-  if (row.kind === "resource") return location.assign(row.hit.href);
+  if (row.kind === "resource") {
+    closeChatSearch();
+    return location.assign(row.hit.href);
+  }
   const id = row.chat.id;
+  const previewed = takePeekedPage(id);
+  closeChatSearch();
   void openSessionAtMessage(
     id,
     matchedSeq(row),
     () => fetchSessionRow({ id }).catch(swallowAs("web-ui: open search hit", null)),
     "push",
+    previewed,
   );
 }
 

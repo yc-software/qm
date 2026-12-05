@@ -7,6 +7,13 @@ let requests: Pending[] = [];
 let titleRequests: Pending[] = [];
 let resourceRequests: Pending[] = [];
 let opened: string[] = [];
+let reads: string[] = [];
+let release = () => {};
+let held = Promise.resolve();
+const hold = () => {
+  held = new Promise((resolve) => (release = resolve));
+};
+const shown = () => [reads, location.pathname, Boolean(document.querySelector(".readonly-chat"))];
 const sessions = ["old", "document", "first", "second", "chat", "chat1"].map((id) => ({
   id,
   threadRef: `web:tester:${id}`,
@@ -42,7 +49,13 @@ const env = await browserEnv({
     if (path.startsWith("/api/runtime-config")) return Promise.resolve(Response.json(runtimeConfig));
     if (path.endsWith("/approvals")) return Promise.resolve(Response.json({ approvals: [] }));
     if (path.startsWith("/api/sessions?")) return Promise.resolve(Response.json({ sessions }));
-    if (id) return Promise.resolve(Response.json({ session: sessions.find((s) => s.id === id), items: [] }));
+    if (id) {
+      reads.push(id);
+      return held.then(() => {
+        init?.signal?.throwIfAborted();
+        return Response.json({ session: sessions.find((s) => s.id === id), items: [] });
+      });
+    }
     return Promise.resolve(Response.json({}));
   },
 });
@@ -67,6 +80,7 @@ beforeEach(async () => {
   titleRequests = [];
   resourceRequests = [];
   opened = [];
+  reads = [];
   document.body.innerHTML = '<div id="app"></div><main></main>';
   env.vite.moduleGraph.invalidateAll();
   const { appState } = await env.vite.ssrLoadModule("/src/shell.ts");
@@ -350,4 +364,30 @@ test("initial resources select the first result instead of retaining the default
   await settle();
   press("Enter");
   assert.deepEqual(opened, ["/skills/resource"]);
+});
+
+test("Enter on a chat whose preview is still loading opens it from that one read", async () => {
+  hold();
+  await fire();
+  press("Enter");
+  release();
+  await fire();
+  assert.deepEqual(shown(), [["old"], "/s/old", true]);
+});
+
+test("clicking a row whose peek is still loading opens it from that one read", async () => {
+  close();
+  const { appState } = await env.vite.ssrLoadModule("/src/shell.ts");
+  const { renderList } = await env.vite.ssrLoadModule("/src/sessions.ts");
+  appState.listEl = document.querySelector("#app");
+  renderList();
+  const row = document.querySelector<HTMLElement>('[data-session-id="first"] .session')!;
+  hold();
+  row.dispatchEvent(new PointerEvent("pointermove", { pointerType: "mouse", bubbles: true }));
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  row.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  row.click();
+  release();
+  await fire();
+  assert.deepEqual(shown(), [["first"], "/s/first", true]);
 });
