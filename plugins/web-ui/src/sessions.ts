@@ -1102,7 +1102,7 @@ function chatPageRow(s: CoreSession): TemplateResult {
         }}
       >
         <span class="list-row-title"
-          ><span class="row-lead">${rowLead(s, ind)}</span
+          ><span class="row-lead">${rowLead(s, ind, false)}</span
           ><span dir="auto">${groupDmTitle(s)}</span>${backgroundChip(s, ind)}</span
         >
         <span class="list-row-meta">
