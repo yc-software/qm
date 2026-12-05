@@ -1,5 +1,3 @@
-import type { Tenant } from "../tenants/context.ts";
-
 export interface SurfaceKey {
   surface?: string;
   account?: string;
@@ -121,20 +119,6 @@ export interface SearchOpts extends SurfaceKey {
   limit?: number;
 }
 
-export interface RecallRoomMessagesInput {
-  containers: readonly string[];
-  query: string;
-  prior: readonly { container: string; ts: string }[];
-  limit: number;
-}
-
-export interface RecalledRoomMessage {
-  container: string;
-  ts: string;
-  text: string;
-  matched: boolean;
-}
-
 export type LiveFallback = (container: string, opts: ReadMessagesOpts) => Promise<CachedMessage[] | null>;
 
 export interface SurfaceCache {
@@ -144,7 +128,6 @@ export interface SurfaceCache {
   readMessages(container: string, opts?: ReadMessagesOpts): Promise<CachedMessage[]>;
   revisedSince(container: string, since: number, opts?: RevisedSinceOpts): Promise<CachedMessage[]>;
   search(query: string, opts?: SearchOpts): Promise<CachedMessage[]>;
-  recallRoomMessages(tenant: Tenant, input: RecallRoomMessagesInput): Promise<RecalledRoomMessage[]>;
   activeThreads(opts?: SurfaceKey & { container?: string; limit?: number }): Promise<ActiveThread[]>;
   members(container: string, key?: SurfaceKey): Promise<string[]>;
   isMember(container: string, principalId: string, key?: SurfaceKey): Promise<boolean>;

@@ -675,7 +675,7 @@ async function selfMemory(ctx: ApiCtx): Promise<void> {
     method === "GET" ? url.searchParams.get("principalId") : (body as { principalId?: unknown }).principalId;
   if (typeof principalId !== "string" || !principalId)
     return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
-  const memory = await memoryForRequest(ctx, method === "GET" ? "read" : "write", principalId);
+  const memory = await memoryForRequest(ctx, principalId);
   if (!memory) return sendJson(res, 404, { error: "not_found" });
   const scope = makeScopeId("personal", principalId);
   const by: MemoryAuthority = { actorId: principalId, context: "self" };
@@ -743,9 +743,9 @@ type AgentMemoryHandler = (
 ) => Promise<void>;
 
 const agentMemory =
-  (operation: "read" | "write", handle: AgentMemoryHandler) =>
+  (handle: AgentMemoryHandler) =>
   async (ctx: ApiCtx): Promise<void> => {
-    const memory = await memoryForRequest(ctx, operation);
+    const memory = await memoryForRequest(ctx);
     const { res, body, capability } = ctx;
     if (!capability) return sendJson(res, 401, { error: "unauthorized", message: "agent capability token required" });
     if (!memory) return sendJson(res, 404, { error: "not_found" });
@@ -767,7 +767,7 @@ function sendProviderProblem(res: ApiCtx["res"], problems: MemoryProviderProblem
   });
 }
 
-const searchMemory = agentMemory("read", async (ctx, memory, capability) => {
+const searchMemory = agentMemory(async (ctx, memory, capability) => {
   const { res, body } = ctx;
   const b = body as { query?: unknown; limit?: unknown; scope?: unknown };
   if (typeof b.query !== "string" || !b.query.trim()) {
@@ -802,7 +802,7 @@ const searchMemory = agentMemory("read", async (ctx, memory, capability) => {
   return sendJson(res, 200, { results });
 });
 
-const readOwnNotebook = agentMemory("read", async (ctx, memory, capability) => {
+const readOwnNotebook = agentMemory(async (ctx, memory, capability) => {
   const { res } = ctx;
   const requested = ctx.url.searchParams.get("scope");
   const read = capability.memory?.read ?? [];
@@ -823,7 +823,7 @@ const readOwnNotebook = agentMemory("read", async (ctx, memory, capability) => {
 });
 
 const writeMemory = (handle: (...args: [...Parameters<AgentMemoryHandler>, write: string]) => Promise<void>) =>
-  agentMemory("write", async (ctx, memory, capability) => {
+  agentMemory(async (ctx, memory, capability) => {
     const requestedScope = (ctx.body as { scope?: unknown } | undefined)?.scope;
     const personaScope: ScopeId | undefined =
       typeof requestedScope === "string" && parseScopeId(requestedScope as ScopeId).kind === "persona"
@@ -855,14 +855,9 @@ const writeMemory = (handle: (...args: [...Parameters<AgentMemoryHandler>, write
     return handle(ctx, memory, capability, write);
   });
 
-const writeRoomSources = (ctx: ApiCtx, { sessionId, runId }: CapabilityClaims) =>
-  sessionId && runId ? ctx.deps.sessions.turnRoomSources(tenantOf(ctx), sessionId, runId) : [];
-
-const captureFacts = writeMemory(async (ctx, memory, capability, write) => {
-  const { res, deps, tenant, body } = ctx;
+const captureFacts = writeMemory(async ({ res, deps, tenant, body }, memory, capability, write) => {
   const facts = parseFacts(body);
   if (typeof facts === "string") return sendJson(res, 400, { error: "bad_request", message: facts });
-  const sources = await writeRoomSources(ctx, capability);
   const { added, outcomes, problems } = await writeFacts(
     memory,
     write,
@@ -873,7 +868,6 @@ const captureFacts = writeMemory(async (ctx, memory, capability, write) => {
       ...(capability.audienceScopeId ? { audienceScopeId: capability.audienceScopeId } : {}),
       conversationScopeId: capability.scopeId,
       ...(capability.sessionId ? { sessionId: capability.sessionId } : {}),
-      ...(sources.length ? { sources } : {}),
     },
     capability.runId,
   );
@@ -890,15 +884,11 @@ const captureFacts = writeMemory(async (ctx, memory, capability, write) => {
   return sendJson(res, 200, { ok: true, added, scopeId: write, ...(outcomes.length ? { outcomes } : {}) });
 });
 
-const editFacts = writeMemory(async (ctx, memory, capability, write) => {
-  const { res, deps, tenant, body } = ctx;
+const editFacts = writeMemory(async ({ res, deps, tenant, body }, memory, capability, write) => {
   const edits = parseEdits(body);
   if (typeof edits === "string") return sendJson(res, 400, { error: "bad_request", message: edits });
-  const sources = await writeRoomSources(ctx, capability);
   await memory.edit?.(write, edits, turnAuthority(capability.actorId, capability.memory), {
     conversationScopeId: capability.scopeId,
-    ...(capability.sessionId ? { sessionId: capability.sessionId } : {}),
-    ...(sources.length ? { sources } : {}),
   });
   audit(
     { deps, tenant },

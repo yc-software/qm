@@ -1,10 +1,5 @@
 import type { Tenant } from "../tenants/context.ts";
-import type { PrincipalType, ScopeId } from "../types.ts";
-
-export interface MemberRecallRoom {
-  label: string;
-  container?: string;
-}
+import type { PrincipalType } from "../types.ts";
 
 export interface DirectoryMember {
   principalId: string;
@@ -111,12 +106,6 @@ export interface DirectoryStore {
   conversationMembers(kind: "channel" | "group", id: string): Promise<DirectoryMember[] | undefined>;
   groupRosters(groupIds: readonly string[]): Promise<Map<string, DirectoryMember[]>>;
   listChannelsFor(principalId: string): Promise<DirectoryChannel[]>;
-  memberRecallRooms?(
-    tenant: Tenant,
-    actorId: string,
-    sessionId?: string,
-    isActiveMember?: (principalId: string) => boolean,
-  ): Promise<Map<ScopeId, MemberRecallRoom>>;
   setWorkspace(meta: DirectoryMeta): Promise<void>;
   meta(): Promise<DirectoryMeta>;
   tenantsForEmail?(email: string): Promise<SignInTenant[]>;

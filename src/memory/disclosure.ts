@@ -20,14 +20,13 @@ export interface MemoryDisclosure {
     membershipControlsScope(scope: ScopeId): Promise<boolean>;
     teams(principals: string[]): Promise<TurnTeam[]> | undefined;
   };
-  memberRooms?: () => Promise<ReadonlyMap<ScopeId, unknown>>;
   notebookOnly?: boolean;
   config?: Pick<ScopedConfigStore, "resolveSharingPostureDurable">;
   isCurrentSharedScopeMember?: IsCurrentSharedScopeMember;
   currentScopeMembers?: CurrentScopeMembers;
 }
 
-export function memoryDisclosurePolicy(input: MemoryDisclosure) {
+function memoryDisclosurePolicy(input: MemoryDisclosure) {
   const decisions = new Map<string, Promise<boolean>>();
   const once = (key: string, read: () => Promise<boolean>) => {
     let decision = decisions.get(key);
@@ -38,7 +37,6 @@ export function memoryDisclosurePolicy(input: MemoryDisclosure) {
     return decision;
   };
   let currentAudience: Promise<readonly Principal[]> | undefined;
-  let memberRooms: Promise<ReadonlyMap<ScopeId, unknown>> | undefined;
   const audience = () =>
     (currentAudience ??=
       input.targetScope === personalScope(input.actor.id)
@@ -68,7 +66,6 @@ export function memoryDisclosurePolicy(input: MemoryDisclosure) {
   }
   function sourceAllowed(source: ScopeId): Promise<boolean> {
     return once(`source:${source}`, async () => {
-      if (input.memberRooms && isSharedScope(source)) return (await (memberRooms ??= input.memberRooms())).has(source);
       if (!(await entitled(input.actor, source))) return false;
       if (
         source === input.targetScope ||

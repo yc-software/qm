@@ -2,7 +2,6 @@ import { rosterIds } from "../directory/person.ts";
 import { type PgPool, type PoolClient, withPgTransaction } from "../persistence/pg-pool.ts";
 import { jsonbStringify, pgTextSafe } from "../util/text.ts";
 import type { GoalRecord } from "../agent/goal.ts";
-import { isSharedScope } from "../types.ts";
 import type { GetItemsOptions, SessionStore, SessionWriter } from "./session-store.ts";
 import { DuplicateCallError, userMessagePreview } from "./session-store.ts";
 import {
@@ -12,8 +11,6 @@ import {
   isUserItem,
   msOf,
   type NewItem,
-  normalizeTurnId,
-  ROOM_SOURCES_FIELD,
   storedItem,
   TENANT,
   USER_KINDS,
@@ -95,7 +92,6 @@ export function createSessionItems(deps: {
   | "setGoal"
   | "appendDelivery"
   | "getItems"
-  | "turnRoomSources"
   | "userItemSeqs"
   | "getContextWindow"
   | "latestRosterItem"
@@ -349,26 +345,6 @@ export function createSessionItems(deps: {
     },
 
     getItems: (sessionId, opts) => readItems(sessionId, opts),
-    async turnRoomSources(tenant, sessionId, turnId) {
-      const id = normalizeTurnId(turnId);
-      if (!id) return [];
-      const rows = await db.forTenant(tenant).q(
-        `SELECT body->'${ROOM_SOURCES_FIELD}' AS sources FROM items
-         WHERE tenant_id = $1 AND session_id = $2 AND turn_id = $3::uuid
-           AND kind IN ('UserMessage', 'ToolResult') AND NOT (body @> '{"overheard":true}')
-           AND body ? '${ROOM_SOURCES_FIELD}' ORDER BY seq`,
-        [tenant.id, sessionId, id],
-      );
-      return [
-        ...new Set(
-          rows.flatMap(({ sources }) =>
-            Array.isArray(sources)
-              ? sources.filter((source): source is string => typeof source === "string" && isSharedScope(source))
-              : [],
-          ),
-        ),
-      ];
-    },
 
     async getContextWindow(sessionId) {
       const [meta, rows] = await Promise.all([
