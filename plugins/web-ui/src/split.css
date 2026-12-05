@@ -1,0 +1,734 @@
+.split-canvas {
+  --pane-desk: color-mix(in srgb, var(--foreground) 8%, var(--background));
+  --pane-veil: color-mix(in srgb, var(--foreground) 5%, transparent);
+  --pane-ink: color-mix(in srgb, var(--foreground) 78%, var(--background));
+  --pane-sheet: color-mix(in srgb, white 64%, transparent);
+  --pane-sheet-line: 1.5px solid color-mix(in srgb, var(--foreground) 52%, transparent);
+  --pane-radius: 12px;
+  --pane-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  container: pane-canvas / inline-size;
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  background: var(--background);
+}
+
+.dark .split-canvas {
+  --pane-desk: color-mix(in srgb, black 60%, var(--background));
+  --pane-veil: color-mix(in srgb, black 28%, transparent);
+  --pane-ink: color-mix(in srgb, var(--foreground) 48%, var(--background));
+  --pane-sheet: color-mix(in srgb, white 12%, transparent);
+}
+
+.split-canvas:not(.single-pane) {
+  background: var(--pane-desk);
+}
+
+.split-canvas::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 19;
+  background: color-mix(in srgb, var(--scrim) 10%, transparent);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+
+.split-canvas.pane-dragging::after {
+  opacity: 1;
+}
+
+.split-dock {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+}
+
+.split-canvas:not(.single-pane) .split-dock {
+  inset: var(--split-gap);
+}
+
+.split-dock > .dv-dockview {
+  width: 100%;
+  height: 100%;
+}
+
+.dockview-theme-qm {
+  --dv-active-sash-color: transparent;
+  --dv-active-sash-transition-delay: 0s;
+  --dv-tabs-and-actions-container-height: 40px;
+  --dv-separator-border: transparent;
+  --dv-floating-box-shadow: none;
+  --dv-tabs-and-actions-container-font-size: var(--font-12-5);
+  --dv-drag-over-background-color: var(--pane-sheet);
+  --dv-drag-over-border: var(--pane-sheet-line);
+  --dv-group-view-background-color: var(--pane-desk);
+  --dv-activegroup-visiblepanel-tab-background-color: transparent;
+  --dv-inactivegroup-visiblepanel-tab-background-color: transparent;
+  --dv-activegroup-hiddenpanel-tab-background-color: transparent;
+  --dv-inactivegroup-hiddenpanel-tab-background-color: transparent;
+  --dv-activegroup-visiblepanel-tab-color: var(--foreground);
+  --dv-inactivegroup-visiblepanel-tab-color: var(--foreground);
+  --dv-activegroup-hiddenpanel-tab-color: var(--foreground);
+  --dv-inactivegroup-hiddenpanel-tab-color: var(--foreground);
+  --dv-tab-divider-color: transparent;
+}
+
+.dockview-theme-qm .dv-groupview {
+  position: relative;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: var(--pane-radius);
+  background: var(--background);
+  overflow: hidden;
+  container: pane-group / inline-size;
+  transition: border-color 0.18s ease;
+}
+
+.split-canvas.single-pane .dv-groupview {
+  border: 0;
+  border-radius: 0;
+}
+
+.split-canvas:not(.single-pane) .dv-groupview::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  border-radius: inherit;
+  background: var(--pane-veil);
+  pointer-events: none;
+  transition:
+    background 0.18s ease,
+    box-shadow 0.18s ease;
+}
+
+.split-canvas:not(.single-pane, .pane-dragging) .dv-groupview.dv-active-group {
+  border-color: var(--pane-ink);
+}
+
+.split-canvas:not(.single-pane, .pane-dragging) .dv-groupview.dv-active-group::after {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pane-ink) 34%, transparent);
+}
+
+.dv-groupview.pane-entering {
+  animation: pane-enter 0.22s var(--pane-ease);
+}
+
+.dv-groupview.pane-revealed::after {
+  animation: pane-reveal 0.7s ease-out;
+}
+
+@keyframes pane-enter {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+}
+
+@keyframes pane-reveal {
+  from {
+    box-shadow: inset 0 0 0 3px var(--pane-ink);
+  }
+  to {
+    box-shadow: inset 0 0 0 0 transparent;
+  }
+}
+
+.dockview-theme-qm .dv-tabs-and-actions-container {
+  position: relative;
+  box-sizing: border-box;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px 0 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--background);
+  user-select: none;
+  font-family: var(--app-font);
+}
+
+.split-canvas.single-pane .dockview-theme-qm {
+  --dv-tabs-and-actions-container-height: 56px;
+}
+
+.split-canvas.single-pane .dv-tabs-and-actions-container {
+  padding: 0 16px;
+}
+
+.dockview-theme-qm .dv-pre-actions-container:empty,
+.dockview-theme-qm .dv-left-actions-container:empty {
+  display: none;
+}
+
+.dockview-theme-qm .dv-pre-actions-container:has(> .strip-zones) {
+  display: contents;
+}
+
+.dockview-theme-qm .dv-tabs-container {
+  align-items: center;
+  gap: 2px;
+}
+
+.dockview-theme-qm .dv-content-container {
+  background: var(--background);
+}
+
+.dockview-theme-qm .dv-render-overlay {
+  border-radius: 0 0 var(--pane-radius) var(--pane-radius);
+}
+
+.split-canvas.single-pane .dv-render-overlay {
+  border-radius: 0;
+}
+
+.dockview-theme-qm .dv-void-container {
+  cursor: default;
+}
+
+.dockview-theme-qm .dv-tab {
+  min-width: 0;
+  flex-shrink: 1;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  box-sizing: border-box;
+}
+
+.dockview-theme-qm .dv-tabs-and-actions-container:not(.dv-single-tab) {
+  --pane-tab-fill: color-mix(in srgb, var(--foreground) 10%, transparent);
+  --dv-activegroup-visiblepanel-tab-background-color: var(--pane-tab-fill);
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--pane-tab-fill);
+  padding-left: 6px;
+}
+
+.dockview-theme-qm .dv-tabs-and-actions-container:not(.dv-single-tab) .dv-tabs-container {
+  flex: 0 1 auto;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.dockview-theme-qm .dv-tabs-and-actions-container:not(.dv-single-tab) .dv-tab {
+  display: flex;
+  align-items: center;
+  flex: 0 1 180px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px 0 10px;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.dockview-theme-qm .dv-tabs-and-actions-container:not(.dv-single-tab) .dv-tab:not(.dv-active-tab) {
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.dockview-theme-qm
+  .dv-groupview
+  > .dv-tabs-and-actions-container:not(.dv-single-tab)
+  .dv-tabs-container
+  > .dv-tab:not(.dv-active-tab):hover {
+  background-color: var(--conversation-hover);
+}
+
+.dockview-theme-qm .dv-tabs-and-actions-container:not(.dv-single-tab) .dv-tab:not(.dv-active-tab) .split-pane-title {
+  color: var(--muted-foreground);
+}
+
+.split-pane-title {
+  color: var(--muted-foreground);
+}
+
+.split-pane-title {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  font-size: var(--font-12-5);
+  font-weight: 550;
+  color: var(--foreground);
+  transition: color 0.18s ease;
+}
+
+.split-canvas.single-pane .split-pane-title {
+  font-size: var(--font-14);
+  font-weight: 400;
+}
+
+.split-canvas:not(.single-pane) .dv-inactive-group .split-pane-title {
+  color: var(--muted-foreground);
+}
+
+.dv-tab .split-pane-title {
+  position: relative;
+  flex: 1 1 auto;
+}
+
+.split-pane-title-text {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-right: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.split-pane-crumb {
+  flex: 0 4 auto;
+  min-width: 2ch;
+  margin-right: 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 450;
+  color: var(--muted-foreground);
+}
+
+.split-pane-crumb-sep {
+  flex: 0 0 auto;
+  margin-right: 5px;
+  font-weight: 400;
+  color: color-mix(in srgb, var(--muted-foreground) 65%, transparent);
+}
+
+.split-tab-close {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  min-width: 20px;
+  margin: 0 -4px 0 auto;
+  border-radius: 6px;
+  opacity: 0.7;
+}
+
+.split-tab-close:hover {
+  opacity: 1;
+}
+
+.dv-single-tab .split-tab-close,
+.dv-tab:not(.dv-active-tab, :hover, :focus-within) .split-tab-close {
+  display: none;
+}
+
+.split-pane-actions {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 2px;
+}
+
+.split-pane-actions :is(.icon-btn, .session-tool) {
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  padding: 0;
+}
+
+.split-pane-actions .icon-btn:hover {
+  background: color-mix(in srgb, var(--foreground) 7%, transparent);
+  color: var(--foreground);
+}
+
+.split-canvas.single-pane .split-pane-actions,
+.split-canvas.single-pane .pane-actions-inline {
+  gap: 4px;
+}
+
+.split-canvas.single-pane .split-pane-actions :is(.icon-btn, .session-tool) {
+  width: auto;
+  min-width: 35px;
+  height: 30px;
+  padding: 0 10px;
+}
+
+.split-pane-actions .pane-restore {
+  gap: 6px;
+  width: auto;
+  margin: 0 4px;
+  padding: 0 9px;
+  background: color-mix(in srgb, var(--foreground) 7%, transparent);
+  color: var(--foreground);
+  font-size: var(--font-12-5);
+  font-weight: 550;
+  white-space: nowrap;
+}
+
+.pane-actions-inline {
+  display: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.pane-actions-folded {
+  display: inline-flex;
+}
+
+@container pane-group (min-width: 760px) {
+  .pane-actions-inline {
+    display: inline-flex;
+  }
+
+  .pane-actions-folded {
+    display: none;
+  }
+}
+
+.pane-split-right,
+.pane-split-down {
+  display: inline-flex;
+}
+
+.pane-split-down,
+.splits-down .pane-split-right {
+  display: none;
+}
+
+.splits-down .pane-split-down {
+  display: inline-flex;
+}
+
+.split-group-close {
+  margin-left: 4px;
+}
+
+.dockview-theme-qm .dv-tabs-and-actions-container:not(.dv-single-tab) .split-group-close {
+  display: none;
+}
+
+@container pane-group (max-width: 380px) {
+  .split-pane-crumb,
+  .split-pane-crumb + .split-pane-crumb-sep {
+    display: none;
+  }
+}
+
+@media (hover: hover) {
+  .split-canvas:not(.single-pane) .dv-inactive-group .dv-right-actions-container {
+    position: absolute;
+    top: 0;
+    right: 6px;
+    bottom: 0;
+    padding-left: 28px;
+    background: linear-gradient(to right, transparent, var(--background) 22px);
+    opacity: 0;
+    transition: opacity 0.16s ease;
+  }
+
+  .split-canvas:not(.single-pane)
+    .dv-inactive-group
+    .dv-tabs-and-actions-container:is(:hover, :focus-within)
+    .dv-right-actions-container,
+  .split-canvas:not(.single-pane) .dv-inactive-group .dv-right-actions-container:has(:popover-open) {
+    opacity: 1;
+  }
+}
+
+.pane-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  z-index: 60;
+  color: var(--foreground);
+  box-shadow: var(--chat-surface-shadow);
+}
+
+.pane-menu:not(:popover-open) {
+  display: none;
+}
+
+.pane-menu .session-tool-count {
+  margin-left: auto;
+}
+
+.pane-menu-sep {
+  height: 1px;
+  margin: 5px 4px;
+  background: var(--border);
+}
+
+.split-pane-content {
+  container: split-pane / size;
+  contain: layout style;
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.split-pane-chat {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.split-canvas:not(.single-pane) .split-pane-chat {
+  --chat-pad: 13px;
+  --composer-inset: 10px;
+  --meta-lane: 19px;
+  font-size: 12px;
+}
+
+.split-canvas:not(.single-pane) .split-pane-chat :is(.custom-chat-shell, .meeting-note) {
+  --chat-font-size: 12px;
+}
+
+.split-canvas:not(.single-pane) .split-pane-chat .chat-cta {
+  font-size: var(--font-21);
+}
+
+.split-canvas.resizing {
+  user-select: none;
+}
+
+.split-canvas.resizing .split-pane-chat {
+  pointer-events: none;
+}
+
+.dockview-theme-qm .dv-sash:not(.dv-disabled)::before {
+  content: "";
+  position: absolute;
+  inset: -3px;
+}
+
+.dockview-theme-qm .dv-sash::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  border-radius: 999px;
+  background: var(--pane-ink);
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(0.6);
+  transition:
+    opacity 0.14s ease,
+    transform 0.14s var(--pane-ease);
+}
+
+.dockview-theme-qm .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash::after {
+  width: 3px;
+  height: min(36px, 50%);
+}
+
+.dockview-theme-qm .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash::after {
+  width: min(36px, 50%);
+  height: 3px;
+}
+
+.dockview-theme-qm .dv-sash:not(.dv-disabled):hover::after,
+.dockview-theme-qm .dv-sash.dv-active::after {
+  opacity: 1;
+  transform: translate(-50%, -50%);
+}
+
+.dockview-theme-qm .dv-drop-target-container {
+  --dv-transition-duration: 180ms;
+}
+
+.split-landing,
+.dockview-theme-qm .dv-drop-target-anchor {
+  box-sizing: border-box;
+  border: var(--pane-sheet-line);
+  border-radius: var(--pane-radius);
+  background: var(--pane-sheet);
+  backdrop-filter: blur(3px);
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.06),
+    0 14px 40px rgb(0 0 0 / 0.18);
+}
+
+.split-zones {
+  --zone-edge: 30%;
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+}
+
+.split-zone {
+  position: absolute;
+  pointer-events: auto;
+}
+
+.zone-left,
+.zone-right {
+  top: 0;
+  bottom: 0;
+  width: var(--zone-edge);
+}
+
+.zone-left {
+  left: 0;
+}
+
+.zone-right {
+  right: 0;
+}
+
+.zone-top,
+.zone-bottom {
+  left: var(--zone-edge);
+  right: var(--zone-edge);
+  height: var(--zone-edge);
+}
+
+.zone-top {
+  top: 0;
+}
+
+.zone-bottom {
+  bottom: 0;
+}
+
+.zone-center {
+  inset: var(--zone-edge);
+}
+
+.split-zones > .split-zone:only-child {
+  inset: 0;
+  width: auto;
+  height: auto;
+}
+
+.split-landing {
+  position: absolute;
+  z-index: 20;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  place-items: center;
+  pointer-events: none;
+  animation: landing-arrive 0.16s var(--pane-ease);
+  transition:
+    left 0.18s var(--pane-ease),
+    top 0.18s var(--pane-ease),
+    width 0.18s var(--pane-ease),
+    height 0.18s var(--pane-ease);
+}
+
+.split-landing[hidden] {
+  display: none;
+}
+
+@keyframes landing-arrive {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
+.split-landing-label {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: baseline;
+  gap: 0 7px;
+  box-sizing: border-box;
+  max-width: calc(100% - 20px);
+  padding: 6px 13px;
+  border-radius: 15px;
+}
+
+.split-landing-label,
+.dockview-theme-qm .dv-drop-target-anchor::before,
+.dockview-theme-qm .dv-drop-target-anchor::after {
+  background: var(--foreground);
+  color: var(--background);
+  font-size: var(--font-12-5);
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.dockview-theme-qm .dv-drop-target-anchor {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  container-type: size;
+}
+
+.dockview-theme-qm .dv-drop-target-anchor::before {
+  content: var(--pane-moving, "");
+  max-width: min(32ch, 100% - 150px);
+  padding: 6px 3px 6px 13px;
+  border-radius: 15px 0 0 15px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+
+.dockview-theme-qm .dv-drop-target-anchor::after {
+  content: "moves here";
+  padding: 6px 13px 6px 4px;
+  border-radius: 0 15px 15px 0;
+  color: color-mix(in srgb, var(--background) 80%, var(--foreground));
+}
+
+.dockview-theme-qm .dv-drop-target-anchor.dv-drop-target-center::after {
+  content: "joins as a tab";
+}
+
+@container (max-height: 60px) {
+  .dockview-theme-qm .dv-drop-target-anchor::before,
+  .dockview-theme-qm .dv-drop-target-anchor::after {
+    display: none;
+  }
+}
+
+.split-landing[data-target="tab"] .split-landing-label {
+  padding: 2px 11px;
+}
+
+.split-landing-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(32ch, 100%);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+
+.split-landing-verb {
+  flex: 0 0 auto;
+  color: color-mix(in srgb, var(--background) 80%, var(--foreground));
+}
+
+.session-row.beside:not(.colored, :hover) .session {
+  background: transparent;
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--foreground) 24%, transparent);
+}
+
+.split-toast {
+  position: absolute;
+  bottom: 18px;
+  left: 50%;
+  z-index: 40;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: var(--foreground);
+  color: var(--background);
+  font-size: var(--font-12-5);
+  transform: translateX(-50%);
+  animation: toast-rise 0.18s var(--pane-ease, ease-out);
+}
+
+body > .split-toast {
+  position: fixed;
+}
+
+@keyframes toast-rise {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dv-groupview.pane-entering,
+  .dv-groupview.pane-revealed::after,
+  .split-landing,
+  .split-toast {
+    animation: none;
+    transition: none;
+  }
+}

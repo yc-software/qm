@@ -56,7 +56,7 @@ test("Sent opens from a split pane and retains drafts and queued sends after nav
     const inbox = await vite.ssrLoadModule("/src/inbox.ts");
     const sent = await vite.ssrLoadModule("/src/sent-mail.ts");
     const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
-    const { splitState } = await vite.ssrLoadModule("/src/split.ts");
+    const { splitState } = await vite.ssrLoadModule("/src/split-dock.ts");
     const message = {
       id: "message-1",
       threadId: "thread-1",

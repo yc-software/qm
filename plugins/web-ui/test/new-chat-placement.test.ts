@@ -3,7 +3,7 @@ import test from "node:test";
 import { JSDOM } from "jsdom";
 import { testViteServer } from "./vite-server.ts";
 import type { Conversation } from "../src/conv-types.ts";
-import { MAX_PANES, MAX_TILES } from "../src/split-layout.ts";
+import { MAX_PANES } from "../src/split-layout.ts";
 
 interface Canvas {
   panes: () => number;
@@ -20,6 +20,8 @@ interface Canvas {
   newSessionCommand: () => void;
   currentScope: () => string | null;
   drag: () => void;
+  dropOn: (zone: string) => Promise<void>;
+  beside: (id: string) => boolean;
   closeTile: (index: number) => Promise<void>;
   split: () => Promise<void>;
   switchAway: () => void;
@@ -76,6 +78,7 @@ async function withCanvas(
   try {
     const { appState } = await vite.ssrLoadModule("/src/shell.ts");
     const split = await vite.ssrLoadModule("/src/split.ts");
+    const drag = await vite.ssrLoadModule("/src/split-drag.ts");
     const sessions = await vite.ssrLoadModule("/src/sessions.ts");
     const conversations = await vite.ssrLoadModule("/src/conversations.ts");
     const { contextsState } = await vite.ssrLoadModule("/src/contexts.ts");
@@ -147,12 +150,7 @@ async function withCanvas(
       },
       splitTile: (index) => {
         const group = document.querySelectorAll(".dv-groupview").item(index)!;
-        group.querySelector<HTMLButtonElement>('[aria-label="Pane layout and tools"]')!.click();
-        const action = Array.from(group.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
-          (button) => button.textContent?.trim() === "New pane to the right",
-        );
-        assert.ok(action, "the pane layout menu offers an explicit split");
-        action.click();
+        group.querySelector<HTMLButtonElement>('[aria-label="Split pane"]')!.click();
       },
       tiles: () => document.querySelectorAll(".dv-groupview").length,
       newChat: () => sessions.startNewChat() !== null,
@@ -168,13 +166,17 @@ async function withCanvas(
       newSessionCommand: () => window.dispatchEvent(new dom.window.CustomEvent("qm:new-session")),
       currentScope: () => (split.focusedPaneConversation() ?? conversations.mainConversation()).state.scopeId,
       split: async () => {
-        split.beginSessionDrag({ id: "second", threadRef: "web:tester:second" });
-        const target = document.querySelector(".split-zone.zone-right");
-        assert.ok(target, "single views enter multiview through drag-and-drop");
+        document.querySelector<HTMLButtonElement>('.dv-groupview [aria-label="Split pane"]')!.click();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      },
+      drag: () => drag.beginSessionDrag({ id: "second", threadRef: "web:tester:second" }),
+      dropOn: async (zone) => {
+        const target = document.querySelector(`.split-zone${zone}`);
+        assert.ok(target, `a dragged chat is offered ${zone}`);
         target.dispatchEvent(new dom.window.Event("drop", { bubbles: true, cancelable: true }));
         await new Promise((resolve) => setTimeout(resolve, 0));
       },
-      drag: () => split.beginSessionDrag({ id: "second", threadRef: "web:tester:second" }),
+      beside: (id) => split.openSessionBeside({ id, threadRef: `web:tester:${id}` }),
       closeTile: async (index) => {
         document
           .querySelectorAll(".dv-groupview")
@@ -266,16 +268,29 @@ test("new chat replaces the focused conversation at capacity without dropping th
   });
 });
 
-test("explicit splitting reaches the tile cap and stops at capacity", async () => {
+test("explicit splitting reaches the pane cap and stops at capacity", async () => {
   await withCanvas(async (canvas) => {
     await canvas.split();
-    for (let i = 2; i < MAX_TILES; i++) canvas.splitTile(0);
-    assert.deepEqual([canvas.panes(), canvas.tiles()], [MAX_TILES, MAX_TILES]);
+    for (let i = 2; i < MAX_PANES; i++) canvas.splitTile(0);
+    assert.deepEqual([canvas.panes(), canvas.tiles()], [MAX_PANES, MAX_PANES]);
     canvas.splitTile(0);
-    assert.deepEqual([canvas.panes(), canvas.tiles()], [MAX_TILES, MAX_TILES]);
+    assert.deepEqual([canvas.panes(), canvas.tiles()], [MAX_PANES, MAX_PANES]);
     await canvas.closeTile(0);
     canvas.splitTile(0);
-    assert.deepEqual([canvas.panes(), canvas.tiles()], [MAX_TILES, MAX_TILES]);
+    assert.deepEqual([canvas.panes(), canvas.tiles()], [MAX_PANES, MAX_PANES]);
+  });
+});
+
+test("a chat opens into a blank pane, beside a pane in use, and never twice", async () => {
+  await withCanvas(async (canvas) => {
+    canvas.drag();
+    assert.equal(document.querySelectorAll(".split-zone:not(.zone-center)").length, 0, "a blank pane has no edges");
+    await canvas.dropOn(".zone-center");
+    assert.deepEqual([canvas.panes(), canvas.tiles()], [1, 1]);
+    assert.equal(canvas.beside("third"), true);
+    assert.deepEqual([canvas.panes(), canvas.tiles()], [2, 2], "a pane in use is split");
+    assert.equal(canvas.beside("second"), true);
+    assert.deepEqual([canvas.panes(), canvas.tiles()], [2, 2], "a chat already open is shown, not opened again");
   });
 });
 
@@ -296,7 +311,7 @@ test("a drafted first pane survives splitting and closing its neighbor", async (
     const thread = first.state.threadRef;
     canvas.drag();
     assert.equal(document.querySelectorAll(".split-zone.zone-right").length, 1);
-    await canvas.split();
+    await canvas.dropOn(".zone-right");
     assert.deepEqual([canvas.panes(), canvas.tiles()], [2, 2]);
     assert.equal(first.state.host, host);
     assert.equal(first.state.agent, agent);

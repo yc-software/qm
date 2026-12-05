@@ -48,7 +48,8 @@ import { splitSlackWire } from "./slack-text";
 import { openLoop } from "./loops";
 import { listBackLink } from "./list-page";
 import { registerPaneKind } from "./pane-kinds";
-import { exitSplitIfActive, notifyPanesChanged } from "./split";
+import { exitSplitIfActive } from "./split";
+import { notifyPanesChanged } from "./split-header";
 import { tip } from "./tooltip";
 import { brandName, fieldSelect, menuSelect, avatarTpl, relTime, sheenLabel, workingWave } from "./ui";
 import { slackMark } from "./slack-mark";
@@ -2342,9 +2343,4 @@ registerPaneKind({
   title: (id) => inboxViewName(id),
   badge: (id) => (can("inbox") ? inboxOpenCount(id) : 0),
   mount: ({ host, id, density, onDensityChange }) => mountInboxPane({ host, viewId: id, density, onDensityChange }),
-  maximize: (id) => {
-    exitSplitIfActive();
-    selectInboxView(id);
-    switchView("inbox");
-  },
 });

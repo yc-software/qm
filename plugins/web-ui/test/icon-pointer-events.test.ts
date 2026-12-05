@@ -17,7 +17,9 @@ const { html, render } = await import("lit");
 const { Archive, Link, X } = await import("lucide");
 const { icon } = await import("../src/icons.ts");
 const style = document.createElement("style");
-style.textContent = readFileSync(new URL("../src/shell.css", import.meta.url), "utf8");
+style.textContent = ["shell", "split"]
+  .map((name) => readFileSync(new URL(`../src/${name}.css`, import.meta.url), "utf8"))
+  .join("\n");
 document.head.append(style);
 
 for (const [label, glyph] of [
@@ -29,11 +31,9 @@ for (const [label, glyph] of [
     document.body.innerHTML = `<div class="dockview-theme-qm"><div class="dv-tabs-and-actions-container"><div class="dv-tabs-container"><div class="dv-tab dv-active-tab">`;
     const host = document.querySelector<HTMLElement>(".dv-tab")!;
     const view = () =>
-      html`<span class="split-tab-actions"
-        ><button class="icon-btn subtle split-tab-close" type="button" aria-label=${label}>
-          ${icon(glyph, 13)}
-        </button></span
-      >`;
+      html`<button class="icon-btn subtle split-tab-close" type="button" aria-label=${label}>
+        ${icon(glyph, 13)}
+      </button>`;
     render(view(), host);
     const button = host.querySelector("button")!;
     button.focus();

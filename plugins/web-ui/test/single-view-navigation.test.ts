@@ -33,6 +33,8 @@ after(env.close);
 let shell: Record<string, any>;
 let sessions: Record<string, any>;
 let split: Record<string, any>;
+let drag: Record<string, any>;
+let header: Record<string, any>;
 
 beforeEach(async () => {
   document.body.innerHTML = '<div id="app"></div><main></main>';
@@ -41,6 +43,8 @@ beforeEach(async () => {
   shell = await env.vite.ssrLoadModule("/src/shell.ts");
   sessions = await env.vite.ssrLoadModule("/src/sessions.ts");
   split = await env.vite.ssrLoadModule("/src/split.ts");
+  drag = await env.vite.ssrLoadModule("/src/split-drag.ts");
+  header = await env.vite.ssrLoadModule("/src/split-header.ts");
   shell.appState.me = { user: "tester", personalScope: "personal:tester", org: "test" };
   shell.appState.currentView = "chats";
   shell.appState.mainEl = document.querySelector("main");
@@ -54,7 +58,7 @@ async function canvas(...open: Session[]): Promise<void> {
   split.mountRestoredCanvas();
   await sessions.openSession(open[0]);
   for (const next of open.slice(1)) {
-    split.beginSessionDrag(next);
+    drag.beginSessionDrag(next);
     document.querySelector(".zone-right")!.dispatchEvent(new Event("drop", { bubbles: true, cancelable: true }));
     await settle();
   }
@@ -87,7 +91,7 @@ test("pane header updates scan session metadata linearly and retain parent-title
   assert.equal(document.querySelector(".split-pane-parent")?.textContent?.trim(), "Title session-0");
   reads = 0;
   sessions.sessionsState.list.find((row: Session) => row.id === "session-0").title = "Renamed parent";
-  split.notifyPanesChanged();
+  header.notifyPanesChanged();
   assert.ok(reads <= known.length * 2 * 8, `Header update visited ${reads} session IDs`);
   assert.equal(document.querySelector(".split-pane-parent")?.textContent?.trim(), "Renamed parent");
 });
@@ -121,52 +125,49 @@ test("background canvas updates preserve non-chat detail routes", async () => {
     shell.appState.currentView = view;
     history.replaceState(null, "", `/${view}/detail`);
     sessions.sessionsState.list[0].title = `Renamed for ${view}`;
-    split.notifyPanesChanged();
+    header.notifyPanesChanged();
     split.openBackgroundInCanvas(session(`background-${view}`));
     await settle();
     assert.equal(url(), `/${view}/detail`, `${view} detail URL must stay intact`);
   }
   shell.appState.currentView = "chats";
   sessions.sessionsState.list[0].title = "Back in chats";
-  split.notifyPanesChanged();
+  header.notifyPanesChanged();
   const single = split.singlePaneSessionId();
   assert.equal(url(), single ? `/s/${single}` : "/");
 });
 
-test("single and multiview headers render mutually exclusive tools and pane controls", async () => {
+test("one header serves a single chat and a split, adding pane controls once there is a split", async () => {
   known = [];
   await canvas(session("first"));
-  assert.equal(
-    document.querySelectorAll(".split-pane-actions .session-tool:not(.split-group-session-action)").length,
-    6,
-  );
+  const actions = () => [...document.querySelectorAll(".split-pane-actions .session-tool")].map((el) => el.ariaLabel);
+  const folded = () =>
+    [...document.querySelectorAll('.split-pane-actions [role="menuitem"]')].map((el) => el.textContent?.trim());
+  const sessionActions = ["Share conversation", "Archive session"];
+  const tools = ["Crons", "Apps", "Files", "Skills", "Memory", "Your keychain"];
+  assert.deepEqual(actions(), [...tools, ...sessionActions]);
+  assert.deepEqual(folded(), [...sessionActions, ...tools], "the folded menu offers the same actions");
   const hoverTitle = () => {
     const title = document.querySelector<HTMLElement>(".split-pane-title")!;
     title.dispatchEvent(new MouseEvent("mouseenter"));
     return title.hasAttribute("data-qm-tooltip-anchor");
   };
   assert.equal(hoverTitle(), false, "single-pane titles do not repeat the title as a tooltip");
+  assert.ok(labels().includes("Split pane"), "a single chat can be split from its header");
   assert.deepEqual(
-    labels().filter((label) => ["Pane layout and tools", "Expand pane", "Close pane"].includes(label!)),
+    labels().filter((label) => ["Expand pane", "Close pane"].includes(label!)),
     [],
   );
   await canvas(session("first"), session("second"));
   assert.equal(hoverTitle(), false, "split titles suppress their tooltip");
-  assert.equal(
-    document.querySelectorAll(".split-pane-actions .session-tool:not(.split-group-session-action)").length,
-    0,
-  );
-  for (const label of ["Pane layout and tools", "Expand pane", "Close pane"])
-    assert.ok(labels().includes(label), label);
-  document.querySelector<HTMLButtonElement>(".split-tools-btn")!.click();
-  assert.ok(document.querySelector('.split-pane-actions [role="menu"]'));
+  assert.equal(actions().length, 16, "each pane keeps its own actions");
+  for (const label of ["Split pane", "More", "Expand pane", "Close pane"]) assert.ok(labels().includes(label), label);
+  document.querySelector<HTMLButtonElement>('.split-pane-actions [aria-label="Split pane"]')!.click();
+  await settle();
+  assert.equal(document.querySelectorAll(".dv-groupview").length, 3, "the header splits its pane");
+  await closePane(2);
   await closePane(1);
-  assert.equal(document.querySelector('.split-pane-actions [role="menu"]'), null);
-  assert.equal(document.querySelector(".split-tools-btn"), null);
   assert.equal(hoverTitle(), false, "closing the split keeps the title without a tooltip");
-  assert.equal(
-    document.querySelectorAll(".split-pane-actions .session-tool:not(.split-group-session-action)").length,
-    6,
-  );
+  assert.deepEqual(actions(), [...tools, ...sessionActions]);
   assert.equal(document.querySelectorAll('.split-pane-actions [aria-label="Close pane"]').length, 0);
 });

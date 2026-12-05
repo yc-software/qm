@@ -73,6 +73,32 @@ export const SESSION = {
   canContinue: true,
 };
 
+export function sideBySide(...panes: object[]): object {
+  const leaf = (index: number) => ({
+    type: "leaf",
+    data: { views: [`pane-${index}`], activeView: `pane-${index}`, id: `tile-${index}` },
+    size: 500,
+  });
+  const panel = (params: object, index: number) => [
+    `pane-${index}`,
+    { id: `pane-${index}`, contentComponent: "pane", tabComponent: "pane", params },
+  ];
+  return {
+    v: 2,
+    active: true,
+    layout: {
+      grid: {
+        root: { type: "branch", data: panes.map((_, index) => leaf(index)) },
+        width: 1000,
+        height: 800,
+        orientation: "HORIZONTAL",
+      },
+      panels: Object.fromEntries(panes.map(panel)),
+      activeGroup: "tile-0",
+    },
+  };
+}
+
 export const settle = async (done: () => boolean): Promise<void> => {
   for (let i = 0; i < 200 && !done(); i++) await new Promise((resolve) => setTimeout(resolve, 5));
 };
@@ -108,15 +134,7 @@ export async function harness(opts: HarnessOptions): Promise<Harness> {
   if (opts.savedCanvas)
     dom.window.localStorage.setItem(
       "web-ui:split-canvas:v1",
-      JSON.stringify({
-        v: 1,
-        active: true,
-        root: {
-          kind: "split",
-          a: { kind: "leaf", threadRef: "web:tester:old-a" },
-          b: { kind: "leaf", threadRef: "web:tester:old-b" },
-        },
-      }),
+      JSON.stringify(sideBySide({ threadRef: "web:tester:old-a" }, { threadRef: "web:tester:old-b" })),
     );
   if (opts.slackReturn)
     dom.window.sessionStorage.setItem(

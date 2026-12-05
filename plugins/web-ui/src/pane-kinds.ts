@@ -12,7 +12,6 @@ export interface PaneKind {
     density: () => DensityTier;
     onDensityChange: (handler: () => void) => void;
   }): { dispose(): void };
-  maximize(id: string): void;
 }
 
 const paneKinds: PaneKind[] = [];

@@ -77,7 +77,8 @@ test("document title follows session switches, split-pane focus, and sign-out", 
     const { appState, signOut, syncDocumentTitle } = await vite.ssrLoadModule("/src/shell.ts");
     const { mainConversation } = await vite.ssrLoadModule("/src/conversations.ts");
     const { openSession, refreshSessions, sessionsState } = await vite.ssrLoadModule("/src/sessions.ts");
-    const { mountRestoredCanvas, beginSessionDrag } = await vite.ssrLoadModule("/src/split.ts");
+    const { mountRestoredCanvas } = await vite.ssrLoadModule("/src/split.ts");
+    const { beginSessionDrag } = await vite.ssrLoadModule("/src/split-drag.ts");
     const oldSession = {
       id: "old",
       threadRef: "web:old",

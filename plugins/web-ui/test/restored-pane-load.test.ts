@@ -1,7 +1,7 @@
 import { item } from "./item-fixture.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { harness, SESSION } from "./deep-link-boot-fixture.ts";
+import { harness, SESSION, sideBySide } from "./deep-link-boot-fixture.ts";
 import type { CoreSession, TranscriptPage } from "../src/core-bridge.ts";
 
 const session: CoreSession = { ...SESSION, threadRef: "dm:sample", type: "dm", createdAt: 1, canContinue: false };
@@ -13,15 +13,9 @@ async function waitFor(predicate: () => boolean): Promise<void> {
 function restore(): void {
   localStorage.setItem(
     "web-ui:split-canvas:v1",
-    JSON.stringify({
-      v: 1,
-      active: true,
-      root: {
-        kind: "split",
-        a: { kind: "leaf", sessionId: session.id, threadRef: session.threadRef },
-        b: { kind: "leaf", threadRef: "web:tester:other" },
-      },
-    }),
+    JSON.stringify(
+      sideBySide({ sessionId: session.id, threadRef: session.threadRef }, { threadRef: "web:tester:other" }),
+    ),
   );
 }
 

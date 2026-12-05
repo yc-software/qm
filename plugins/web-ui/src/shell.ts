@@ -73,20 +73,19 @@ import {
 } from "./deep-link";
 import {
   adoptRemoteSplit,
-  beginPaneKindDrag,
   drawCanvas,
-  endPaneDrag,
   exitSplitIfActive,
   focusedPaneConversation,
-  fetchRemoteSplit,
   focusedPaneSession,
   loadPersistedSplit,
   mountRestoredCanvas,
-  notifyPanesChanged,
   restoredCanvasNeedsSessionList,
-  splitState,
   singlePaneSessionId,
 } from "./split";
+import { splitState } from "./split-dock";
+import { beginPaneKindDrag, endPaneDrag } from "./split-drag";
+import { notifyPanesChanged } from "./split-header";
+import { fetchRemoteSplit } from "./split-store";
 import { activityOf } from "./session-list";
 import { replaceChildrenPreservingFocus } from "./pane-focus";
 import {

@@ -139,7 +139,7 @@ for (const action of ["Archive session", "Share conversation"]) {
       const tabs = Array.from(document.querySelectorAll(".dv-tab"));
       const closed = tabs.find((el) => el.querySelector(".split-pane-title-text")?.textContent?.trim() === "b")!;
       const group = closed.closest(".dv-groupview")!;
-      closed.querySelector<HTMLButtonElement>('[aria-label="Close pane"]')!.click();
+      closed.querySelector<HTMLButtonElement>('[aria-label="Close tab"]')!.click();
       assert.equal(group.querySelectorAll(".dv-tab").length, 1);
       assert.equal(group.querySelector(".split-pane-title-text")?.textContent?.trim(), "a");
       group.querySelector<HTMLButtonElement>(`.split-pane-actions [aria-label="${action}"]`)!.click();

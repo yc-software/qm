@@ -15,6 +15,7 @@ import {
   ChevronRight,
   Clock3,
   Cog,
+  Columns2,
   CornerLeftUp,
   EllipsisVertical,
   Folder,
@@ -124,16 +125,17 @@ import {
   startNewChatInCanvas,
   mountRestoredCanvas,
   openBackgroundInCanvas,
-  beginSessionDrag,
-  endPaneDrag,
-  canvasToast,
-  notifyPanesChanged,
+  openSessionBeside,
+  sessionBeside,
   drawCanvas,
   closeSessionSurfaces,
   sessionInCanvas,
   splitInterceptsOpen,
-  splitState,
 } from "./split";
+import { canvasToast, splitState } from "./split-dock";
+import { beginSessionDrag, endPaneDrag } from "./split-drag";
+import { notifyPanesChanged } from "./split-header";
+import { isCompactLayout } from "./viewport";
 import { liveTurnOf } from "./working-dot";
 import { fireAndForgetMark } from "./fire-and-forget";
 import { reportSessionSwitch } from "./browser-errors.ts";
@@ -1268,7 +1270,7 @@ function sessionRow(s: CoreSession, projectChild = false): TemplateResult {
   return html`
     <div
       data-session-id=${saved ? s.id : nothing}
-      class="session-row ${active ? "active" : ""} ${saved && selection.ids.has(s.id) ? "selected" : ""} ${menuOpen ? "menu-open" : ""} ${readOnly ? "read-only" : ""} ${refreshingTitle ? "title-refreshing" : ""} ${working ? "working" : ""} ${s.awaitingInput ? "awaiting-input" : ""} ${showsUnread(s) ? "unread" : ""} ${projectChild ? "project-child" : ""} ${color ? "colored" : ""}"
+      class="session-row ${active ? "active" : ""} ${saved && sessionBeside(s.id) ? "beside" : ""} ${saved && selection.ids.has(s.id) ? "selected" : ""} ${menuOpen ? "menu-open" : ""} ${readOnly ? "read-only" : ""} ${refreshingTitle ? "title-refreshing" : ""} ${working ? "working" : ""} ${s.awaitingInput ? "awaiting-input" : ""} ${showsUnread(s) ? "unread" : ""} ${projectChild ? "project-child" : ""} ${color ? "colored" : ""}"
       style=${color ? `--session-color:${color}` : nothing}
     >
       <a
@@ -1294,7 +1296,10 @@ function sessionRow(s: CoreSession, projectChild = false): TemplateResult {
             redrawSelection();
             return;
           }
-          if (saved && !isPlainLeftClick(e)) return;
+          const beside = saved && e.button === 0 && e.altKey;
+          if (beside) e.preventDefault();
+          if (beside && openSessionBeside(s)) return;
+          if (saved && !beside && !isPlainLeftClick(e)) return;
           e.preventDefault();
           const hadSelection = selection.ids.size > 0;
           selection = { ids: new Set(), anchor: saved ? s.id : null, shiftRange: new Set() };
@@ -1470,6 +1475,21 @@ function sessionMenuPopover(s: CoreSession): TemplateResult {
   const refreshingTitle = refreshingTitleIds.has(s.id);
   return html`
     <div class="session-menu-popover" role="menu" ${ref(placeSessionMenu)} @click=${(e: Event) => e.stopPropagation()}>
+      ${
+        isCompactLayout()
+          ? nothing
+          : html`<button
+              class="session-menu-option"
+              type="button"
+              role="menuitem"
+              @click=${() => {
+                sessionsState.openMenuId = null;
+                openSessionBeside(s);
+              }}
+            >
+              ${icon(Columns2, 15)}<span>Open beside</span>
+            </button>`
+      }
       <button class="session-menu-option" type="button" role="menuitem" @click=${() => void copySessionLink(s)}>
         ${icon(Link, 15)}<span>Copy link</span>
       </button>

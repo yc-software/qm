@@ -7,7 +7,8 @@ import type { CoreSession } from "./core-bridge";
 import { personaName } from "./personas";
 import { repliesAsViewer } from "./session-list";
 import { endSessionDrag, queueSessionWrite, renderList, sessionsState } from "./sessions";
-import { canvasToast, drawCanvas, splitState } from "./split";
+import { drawCanvas } from "./split";
+import { canvasToast, splitState } from "./split-dock";
 
 export const SESSION_DRAG_TYPE = "application/x-webui-session";
 const OVER_CLASS = "session-drop-over";
