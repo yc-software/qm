@@ -382,7 +382,12 @@ test("a trusted subject is previewed, then cut off in every workspace, even as i
   assert.equal(planned.applied, false);
   const names = planned.workspaces.map((w: any) => w.name);
   assert.ok(names.includes("Acme Robotics") && names.includes("Beta Labs"), JSON.stringify(names));
-  assert.equal(await isAdmin(acme, "1234"), true);
+  const scoped = (await (await offboard({ subject: "1234", apply: true, tenant: beta })).json()) as any;
+  assert.deepEqual(
+    scoped.workspaces.map((w: any) => w.tenant),
+    [beta],
+  );
+  assert.deepEqual([await isAdmin(acme, "1234"), await isAdmin(beta, "1234")], [true, false]);
 
   const applied = (await (await offboard({ subject: "1234", apply: true })).json()) as any;
   assert.ok(applied.workspaces.every((w: any) => w.changes.every((c: any) => c.result === "done")));
@@ -402,5 +407,6 @@ test("the trusted offboard needs the source signature and a well-formed body", a
   const offboard = (body: unknown, secret?: string) => offboardSubject(s.base, body, secret);
   assert.equal((await offboard({ subject: "1234" }, "wrong-secret".repeat(4))).status, 401);
   assert.equal((await offboard({ subject: "1", apply: "yes" })).status, 400);
+  assert.equal((await offboard({ subject: "1", tenant: "acme" })).status, 400);
   assert.deepEqual(((await (await offboard({ subject: "999" })).json()) as any).workspaces, []);
 });
