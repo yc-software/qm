@@ -66,6 +66,16 @@ CREATE FUNCTION public.claim_activity_seeds_configs_tenants() RETURNS TABLE(tena
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'activity_seeds_configs'::text FROM activity_seeds_configs WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
+CREATE FUNCTION public.claim_ambient_cursors() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT tenant_id, id FROM ambient_cursors WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) ORDER BY tenant_id, id $$;
+
+CREATE FUNCTION public.claim_ambient_cursors_tenants() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT DISTINCT tenant_id, 'ambient_cursors'::text FROM ambient_cursors WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
+
 CREATE FUNCTION public.claim_apns_devices() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -1946,6 +1956,12 @@ CREATE TABLE public.admin_grants (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
 
+CREATE TABLE public.ambient_cursors (
+    id text NOT NULL,
+    json jsonb NOT NULL,
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+);
+
 CREATE TABLE public.ambient_judgments (
     id bigint NOT NULL,
     org_id text NOT NULL,
@@ -3499,6 +3515,9 @@ ALTER TABLE ONLY public.activity_seeds_configs
 ALTER TABLE ONLY public.admin_grants
     ADD CONSTRAINT admin_grants_pkey PRIMARY KEY (tenant_id, principal_id, scope_id, role);
 
+ALTER TABLE ONLY public.ambient_cursors
+    ADD CONSTRAINT ambient_cursors_pkey PRIMARY KEY (tenant_id, id);
+
 ALTER TABLE ONLY public.ambient_judgments
     ADD CONSTRAINT ambient_judgments_pkey PRIMARY KEY (tenant_id, id);
 
@@ -4312,6 +4331,8 @@ CREATE INDEX team_rooms_scope ON public.team_rooms USING btree (scope_id);
 
 CREATE UNIQUE INDEX tenants_app_handle ON public.tenants USING btree (public.qm_tenant_handle(settings));
 
+CREATE UNIQUE INDEX tenants_partner_chat_account ON public.tenants USING btree (((settings ->> 'partnerChatAccount'::text)));
+
 CREATE INDEX webhooks_inbound_id ON public.webhooks USING btree (id);
 
 CREATE INDEX webhooks_ownerscopeid_fold ON public.webhooks USING hash (lower((json ->> 'ownerScopeId'::text)));
@@ -4395,6 +4416,9 @@ ALTER TABLE ONLY public.activity_seeds_configs
 
 ALTER TABLE ONLY public.admin_grants
     ADD CONSTRAINT admin_grants_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.ambient_cursors
+    ADD CONSTRAINT ambient_cursors_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.ambient_judgments
     ADD CONSTRAINT ambient_judgments_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -4918,6 +4942,8 @@ ALTER TABLE public.activity_seeds_configs ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.admin_grants ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.ambient_cursors ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.ambient_judgments ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.apns_devices ENABLE ROW LEVEL SECURITY;
@@ -5217,6 +5243,8 @@ CREATE POLICY tenant_isolation ON public.acl_grants_version USING ((tenant_id = 
 CREATE POLICY tenant_isolation ON public.activity_seeds_configs USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.admin_grants USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
+CREATE POLICY tenant_isolation ON public.ambient_cursors USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.ambient_judgments USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
@@ -5561,3 +5589,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0019-m
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0020-meeting-check-in-slot', 'fd2dec2d1d16e7d28ec2da6b173ce31b5a4b0e2aacf8e1c1faea7f600b758d71');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0021-meeting-opt-in-sharing', 'bfd673c6c10247405fcfe1dce8a8ba532810cd5553cda97de299ccbc8d28c332');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0022-deliveries-message-ts-index', '1445b3321353095c53e1e3d7cc339791036ca2efced977adea5f932525e65b40');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0023-restore-objects-the-last-release-reads', '80896535b85277d0961ccdf577843d17ad068a0f20b88ae2d87d966e21708b0c');

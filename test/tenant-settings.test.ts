@@ -152,6 +152,35 @@ describe("tenant settings and operator commands", () => {
     await withTenant(db.tenants[1], async () => assert.equal(await tenantAllowsEmail("ada@example.com"), undefined));
   });
 
+  it("loads a tenant whose stored settings keep a key only the previous release wrote", async () => {
+    const [created] = await db.owner.q(
+      `INSERT INTO tenants (settings) VALUES ('{"brandName":"Older","partnerChatAccount":"4242"}') RETURNING id::text AS id`,
+    );
+    await withTenant(created!.id as string, async () => {
+      await loadTenant();
+      assert.equal((await resolveBranding(undefined, ORG, { orgName: "Env Org" })).orgName, "Older");
+    });
+  });
+
+  it("keeps what the previous release still reads after the upgrade", async () => {
+    const [a] = db.tenants;
+    await withTenant(a, async () => {
+      await db.app.q(`INSERT INTO ambient_cursors(id, json) VALUES ('org:slack:C1', '{"lastJudgedAt":1}')`);
+      assert.deepEqual(
+        (await db.app.q("SELECT json FROM ambient_cursors")).map((r) => r.json),
+        [{ lastJudgedAt: 1 }],
+      );
+    });
+    await withTenant(db.tenants[1], async () =>
+      assert.deepEqual(await db.app.q("SELECT json FROM ambient_cursors"), []),
+    );
+    const created = await db.owner.q(
+      `INSERT INTO tenants (settings) VALUES ('{}'::jsonb)
+       ON CONFLICT ((settings->>'partnerChatAccount')) DO UPDATE SET settings = tenants.settings RETURNING id`,
+    );
+    assert.equal(created.length, 1);
+  });
+
   it("refuses invalid settings and removes a key set to null", async () => {
     const [a] = db.tenants;
     await assert.rejects(run("settings", "set", a, "env", "{}"), TenantCommandError);
