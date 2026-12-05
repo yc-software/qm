@@ -79,9 +79,7 @@ console.log(`Replaying turn ${trace.turnSeq} (original model ${trace.model}).`);
 console.log(`Request: ${requestText.slice(0, 200)}`);
 console.log(`Original reply: ${originalReply(originalTurn).slice(0, 200)}\n`);
 
-const runs: RunResult[] = [];
-for (const id of values.model.split(",").map((part) => part.trim())) {
-  console.log(`=== ${id} ===`);
+async function replayWith(id: string): Promise<RunResult> {
   const run = await replayTurn({
     model: gatewayModel(id, gateway),
     apiKey: gateway.token,
@@ -91,28 +89,25 @@ for (const id of values.model.split(",").map((part) => part.trim())) {
     world,
     maxSteps: Number(values["max-steps"]),
     ...(values.thinking ? { thinking: values.thinking as ThinkingLevel } : {}),
-    onStep: (step, index) => console.log(`${renderStep(step, index)}\n`),
+    onStep: (step, index) => console.log(`=== ${id} ===\n${renderStep(step, index)}\n`),
   });
-  runs.push(run);
   writeFileSync(join(values.out, `${fileName(id)}.json`), JSON.stringify(run, null, 2));
   writeFileSync(join(values.out, `${fileName(id)}.md`), renderRun(run, `Replay with ${id}`));
+  return run;
 }
 
+const runs = await Promise.all(values.model.split(",").map((part) => replayWith(part.trim())));
+
+const judge = values.judge === "none" ? undefined : gatewayModel(values.judge, gateway);
 const verdicts = new Map<string, string>();
-if (values.judge !== "none") {
-  const judge = gatewayModel(values.judge, gateway);
-  for (const run of runs)
-    verdicts.set(
-      run.model,
-      await judgeRun(
-        judge,
-        gateway.token,
-        requestText,
-        renderOriginal(originalTurn, trace.model, Infinity),
-        renderRun(run, `Replay with ${run.model}`, Infinity),
-      ),
-    );
-}
+await Promise.all(
+  runs.map(async (run) => {
+    if (!judge) return;
+    const original = renderOriginal(originalTurn, trace.model, Infinity);
+    const replay = renderRun(run, `Replay with ${run.model}`, Infinity);
+    verdicts.set(run.model, await judgeRun(judge, gateway.token, requestText, original, replay));
+  }),
+);
 const summary = renderSummary(runs, verdicts);
 writeFileSync(join(values.out, "summary.md"), summary);
 console.log(`\n${summary}\n\nResults are in ${values.out}/`);

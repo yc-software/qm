@@ -69,6 +69,9 @@ export function renderSummary(runs: readonly RunResult[], verdicts: ReadonlyMap<
     "| Model | Steps | Tool calls | Recorded | Simulated | Errors | Stopped |",
     "| --- | --- | --- | --- | --- | --- | --- |",
     ...rows,
-    ...[...verdicts].map(([model, verdict]) => `## Judge on ${model}\n\n${verdict}`),
+    ...runs.flatMap((run) => {
+      const verdict = verdicts.get(run.model);
+      return verdict ? [`## Judge on ${run.model}\n\n${verdict}`] : [];
+    }),
   ].join("\n");
 }

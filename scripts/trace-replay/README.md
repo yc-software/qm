@@ -29,7 +29,9 @@ node scripts/trace-replay/replay.ts --trace /tmp/trace.json --model claude-haiku
 ```
 
 It prints each step as it happens, then a summary table and a judge's list of mistakes per model.
-Use model ids exactly as `GET $MODEL_GATEWAY_URL/v1/models` lists them.
+Use model ids exactly as `GET $MODEL_GATEWAY_URL/v1/models` lists them. A gateway may route a short id
+such as `claude-haiku-4-5` to a newer model; use the full listed id to pin an exact model.
+Models run at the same time, against the same simulated world.
 Run `--help` for every option.
 
 ## What you get
