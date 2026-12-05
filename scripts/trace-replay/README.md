@@ -25,12 +25,14 @@ A trace holds a real conversation. Keep it in `/tmp`. Never commit it, attach it
 **2. Replay it.**
 
 ```sh
-node scripts/trace-replay/replay.ts --trace /tmp/trace.json --model claude-haiku-4-5,claude-sonnet-5-5 --out /tmp/replay
+node scripts/trace-replay/replay.ts --trace /tmp/trace.json --model gateway/bedrock/claude-haiku-4-5,claude-sonnet-5-5 --out /tmp/replay
 ```
 
 It prints each step as it happens, then a summary table and a judge's list of mistakes per model.
-Use model ids exactly as `GET $MODEL_GATEWAY_URL/v1/models` lists them. A gateway may route a short id
-such as `claude-haiku-4-5` to a newer model; use the full listed id to pin an exact model.
+Use model ids exactly as `GET $MODEL_GATEWAY_URL/v1/models` lists them, for example
+`gateway/bedrock/claude-haiku-4-5`. A short id such as `claude-haiku-4-5` may be routed to a newer model,
+so use the full listed id to pin an exact model. When one model is listed under several providers, any of
+them works; `gateway/router/...` ids fall back between providers.
 Models run at the same time, against the same simulated world.
 Run `--help` for every option.
 
@@ -40,8 +42,14 @@ Run `--help` for every option.
 | -------------- | ----------------------------------------------------------------- |
 | `original.md`  | the real turn: every tool call, its real result, the reply        |
 | `<model>.md`   | the replay: every step, tool call and simulated result, the reply |
-| `<model>.json` | the same replay as data                                           |
+| `<model>.json` | the same replay as data, with full tool outputs                   |
 | `summary.md`   | one row per model, and the judge's mistakes list per model        |
+
+In file names, `/` in a model id becomes `_` (`gateway/router/gpt-6-luna` becomes `gateway_router_gpt-6-luna.md`).
+
+A **step** is one model call. The last step is usually the reply, so a run that calls tools in 3 model calls and then replies has 4 steps.
+One step can make several tool calls.
+The markdown cuts long tool outputs to keep it readable; the JSON keeps them whole.
 
 Each tool result is labeled:
 
@@ -64,8 +72,13 @@ When the tested model calls a tool:
 The same call always gets the same answer within one replay, across all models, so models are compared on
 the same world.
 
+Expect most results to be **simulated**: a different model rarely repeats a call word for word. So a
+replay shows how a model behaves, not whether its facts are true. The judge knows this. It sees only the
+request, the original turn and the replay (with full outputs), and is told not to count invented data as a
+mistake. Treat its verdict as a lead to read, not a score.
+
 To shape the world, write notes in a file and pass `--world notes.txt`, for example
-`The user's inbox has 3 unread emails, one from a founder asking about Demo Day.`
+`The user's inbox has 3 unread emails, one from a customer asking about a refund.`
 
 ## Changing the harness
 
