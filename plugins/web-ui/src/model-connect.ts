@@ -395,53 +395,50 @@ class ModelConnect extends LitElement {
     this.querySelector<HTMLInputElement>(".mc-field input")?.focus();
   }
 
-  private field(o: {
-    label: unknown;
-    placeholder: string;
-    secret: boolean;
-    locked?: boolean;
-    complete: (text: string) => boolean;
-  }) {
-    const busy = this.working === "connect" || o.locked === true;
-    return html`<label class="mc-step" for="mc-input">${o.label}</label>
-      <div class="mc-field">
-        <input
-          id="mc-input"
-          type=${o.secret ? "password" : "text"}
-          aria-invalid=${this.error ? "true" : nothing}
-          placeholder=${o.placeholder}
-          autocomplete="off"
-          spellcheck="false"
-          .value=${this.draft}
-          ?disabled=${busy}
-          @input=${(e: Event) => {
-            this.draft = (e.target as HTMLInputElement).value;
-            this.error = "";
-          }}
-          @paste=${(e: ClipboardEvent) => {
-            const text = e.clipboardData?.getData("text").trim() ?? "";
-            if (!o.complete(text)) return;
-            e.preventDefault();
-            this.draft = text;
-            void this.submit();
-          }}
-          @keydown=${(e: KeyboardEvent) => {
-            if (e.key === "Enter") void this.submit();
-          }}
-        />
-        <button
-          class="btn primary"
-          type="button"
-          ?disabled=${busy || !this.draft.trim()}
-          @click=${() => void this.submit()}
-        >
-          ${busy ? "Connecting…" : "Connect"}
-        </button>
-      </div>`;
+  private field(o: { placeholder: string; secret: boolean; locked?: boolean; complete: (text: string) => boolean }) {
+    const busy = this.working === "connect";
+    return html`<div class="mc-field">
+      <input
+        id="mc-input"
+        type=${o.secret ? "password" : "text"}
+        aria-invalid=${this.error ? "true" : nothing}
+        placeholder=${o.placeholder}
+        autocomplete="off"
+        spellcheck="false"
+        .value=${this.draft}
+        ?disabled=${o.locked === true}
+        ?readonly=${busy}
+        @input=${(e: Event) => {
+          this.draft = (e.target as HTMLInputElement).value;
+          this.error = "";
+        }}
+        @paste=${(e: ClipboardEvent) => {
+          const text = e.clipboardData?.getData("text").trim() ?? "";
+          if (this.working || !o.complete(text)) return;
+          e.preventDefault();
+          this.draft = text;
+          void this.submit();
+        }}
+        @keydown=${(e: KeyboardEvent) => {
+          if (e.key === "Enter") void this.submit();
+        }}
+      />
+      <button
+        class="btn primary"
+        type="button"
+        ?disabled=${busy || o.locked === true || !this.draft.trim()}
+        @click=${() => void this.submit()}
+      >
+        ${busy ? "Connecting…" : "Connect"}
+      </button>
+    </div>`;
   }
 
   private claudeSteps(flow: Extract<Flow, { kind: "claude" }> | null): TemplateResult {
-    return html`<a
+    return html`<label class="mc-step" for="mc-input"
+        >Approve access in Claude, then paste the code it gives you.</label
+      >
+      <a
         class="btn ${flow?.opened || this.draft ? "" : "primary"}"
         href=${flow?.authorizeUrl ?? nothing}
         aria-disabled=${flow ? nothing : "true"}
@@ -451,7 +448,6 @@ class ModelConnect extends LitElement {
         >Open Claude ${icon(ArrowUpRight, 14)}</a
       >
       ${this.field({
-        label: "Approve access there, then paste the code Claude gives you.",
         placeholder: "Paste the code",
         secret: false,
         locked: !flow,
@@ -511,14 +507,16 @@ class ModelConnect extends LitElement {
         Try again
       </button>`;
     else if (flow.kind === "apikey")
-      body = this.field({
-        label: html`Paste an API key from
+      body = html`<label class="mc-step" for="mc-input"
+          >Paste an API key from
           <a href=${`https://${p.keyConsole}`} target="_blank" rel="noopener">${p.keyConsole}</a>. Usage is billed to
-          the key.`,
-        placeholder: `${p.keyPrefix}…`,
-        secret: true,
-        complete: (text) => text.startsWith(p.keyPrefix) && !text.includes(" "),
-      });
+          the key.</label
+        >
+        ${this.field({
+          placeholder: `${p.keyPrefix}…`,
+          secret: true,
+          complete: (text) => text.startsWith(p.keyPrefix) && !text.includes(" "),
+        })}`;
     else if (p.id === "anthropic") body = this.claudeSteps(flow.kind === "claude" ? flow : null);
     else body = this.chatgptSteps(flow.kind === "chatgpt" ? flow : null);
     return html`<div class="mc-panel">

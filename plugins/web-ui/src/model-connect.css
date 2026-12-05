@@ -143,7 +143,7 @@ qm-model-connect {
 .mc-detail {
   color: var(--muted-foreground);
   font-size: var(--font-12-5);
-  text-wrap: pretty;
+  text-wrap: balance;
 }
 .mc-source.fresh .mc-detail {
   animation: mc-rise 350ms ease-out 250ms both;
@@ -260,6 +260,9 @@ qm-model-connect {
   color: var(--foreground);
   font: inherit;
   font-size: var(--font-13);
+}
+.mc-field input[readonly] {
+  color: var(--muted-foreground);
 }
 .mc-field input[aria-invalid="true"] {
   border-color: var(--destructive);
