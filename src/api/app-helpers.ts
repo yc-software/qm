@@ -485,11 +485,11 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   }
 
   async function roomAudience(rawCapability: CapabilityClaims) {
-    const capability = await hydrateCapabilityMembers(rawCapability, deps.runs);
-    const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(capability, capability.actorId);
     const denied = { internalRoom: false, publicRoom: true, members: [], audienceSets: async () => [] };
-    if (!inOwnPrivate && !internalRoom) return denied;
     try {
+      const capability = await hydrateCapabilityMembers(rawCapability, deps.runs);
+      const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(capability, capability.actorId);
+      if (!inOwnPrivate && !internalRoom) return denied;
       const liveMembers = roomScope ? await liveInternalMembers(roomScope) : [];
       if (liveMembers === null) return denied;
       const signedMembers = capability.members;

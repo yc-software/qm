@@ -238,10 +238,30 @@ async function awaitOutcome(
   ctx: ApiCtx,
   requestId: string,
   waitMs: number,
+  access: { requiresInternalRoom: boolean; channelId?: string; channelName?: string },
   onDone: (result: SurfaceContextResult) => void | Promise<void>,
 ): Promise<void> {
   const { res, app } = ctx;
   const outcome = await awaitContextOutcome(app, requestId, { waitMs, pollMs: FULFILL_POLL_MS });
+  if (outcome.status === "done" || outcome.status === "failed") {
+    const cap = ctx.capability!;
+    if (!(await app.authorizesCapabilityScope(scopeAuthorizationClaims(cap)))) {
+      return sendJson(res, 403, {
+        error: "forbidden",
+        message: "the acting user is not currently authorized for this conversation",
+      });
+    }
+    if (
+      !(await verifySurfaceAccessOrReject(
+        ctx,
+        cap,
+        access.requiresInternalRoom,
+        access.channelId,
+        access.channelName ? `#${access.channelName}` : undefined,
+      ))
+    )
+      return;
+  }
   if (outcome.status === "done") return onDone(outcome.result);
   if (outcome.status === "failed") {
     return sendJson(res, 502, { error: "surface_error", message: outcome.error ?? "the surface couldn't answer that" });
@@ -278,17 +298,7 @@ function awaitFulfillment(
   requiresInternalRoom: boolean,
   channelId?: string,
 ): Promise<void> {
-  return awaitOutcome(ctx, requestId, FULFILL_WAIT_MS, async (result) => {
-    if (
-      !(await verifySurfaceAccessOrReject(
-        ctx,
-        ctx.capability!,
-        requiresInternalRoom,
-        channelId,
-        channelName ? `#${channelName}` : undefined,
-      ))
-    )
-      return;
+  return awaitOutcome(ctx, requestId, FULFILL_WAIT_MS, { requiresInternalRoom, channelId, channelName }, (result) => {
     sendJson(ctx.res, 200, { ...(channelName ? { channel: `#${channelName}` } : {}), ...result });
   });
 }
@@ -301,53 +311,49 @@ function awaitFileFulfillment(
   channelId?: string,
   channelName?: string,
 ): Promise<void> {
-  return awaitOutcome(ctx, requestId, SURFACE_FILE_WAIT_MS, async (result) => {
-    const { res, capability, secret } = ctx;
-    const cap = capability!;
-    if (
-      !(await verifySurfaceAccessOrReject(
-        ctx,
-        cap,
-        requiresInternalRoom,
-        channelId,
-        channelName ? `#${channelName}` : undefined,
-      ))
-    )
-      return;
-    const file = result.attachments?.[0];
-    if (!file) {
-      return sendJson(res, 502, {
-        error: "surface_error",
-        message:
-          [...(result.issues ?? []), ...(result.note ? [result.note] : [])].join("; ") ||
-          "the surface can't fetch files yet (it may be mid-deploy) — tell the person plainly rather than retrying",
+  return awaitOutcome(
+    ctx,
+    requestId,
+    SURFACE_FILE_WAIT_MS,
+    { requiresInternalRoom, channelId, channelName },
+    async (result) => {
+      const { res, capability, secret } = ctx;
+      const cap = capability!;
+      const file = result.attachments?.[0];
+      if (!file) {
+        return sendJson(res, 502, {
+          error: "surface_error",
+          message:
+            [...(result.issues ?? []), ...(result.note ? [result.note] : [])].join("; ") ||
+            "the surface can't fetch files yet (it may be mid-deploy) — tell the person plainly rather than retrying",
+        });
+      }
+      const token = await mintCapabilityToken(
+        {
+          ...scopeAuthorizationClaims(cap),
+          ...(requiresInternalRoom ? { audienceScopeId: cap.audienceScopeId ?? cap.scopeId } : {}),
+          ...(channelId ? { sourceChannelId: channelId } : {}),
+          aud: BLOB_TRANSFER_AUD,
+          blob: { dir: "read", id: file.blobId },
+          exp: Date.now() + FILE_DOWNLOAD_TTL_MS,
+        },
+        (ctx.deps.capabilitySecret ?? secret)!,
+        ctx.deps.capabilityTokenCompression,
+      );
+      const { blobId, name, sizeBytes, mimetype, author } = file;
+      const meta = { name, sizeBytes, mimetype, ...(author ? { author } : {}) };
+      return sendJson(res, 200, {
+        file: meta,
+        download: {
+          path: `/v1/blobs/${encodeURIComponent(blobId)}`,
+          header: CAPABILITY_HEADER,
+          token,
+          expiresInSeconds: Math.floor(FILE_DOWNLOAD_TTL_MS / 1000),
+        },
+        note: `run: curl -fsS -H "${CAPABILITY_HEADER}: <token>" "$AGENT_API_URL/v1/blobs/${encodeURIComponent(blobId)}" -o <path you choose — do NOT paste the posted filename into a shell unquoted>`,
       });
-    }
-    const token = await mintCapabilityToken(
-      {
-        ...scopeAuthorizationClaims(cap),
-        ...(requiresInternalRoom ? { audienceScopeId: cap.audienceScopeId ?? cap.scopeId } : {}),
-        ...(channelId ? { sourceChannelId: channelId } : {}),
-        aud: BLOB_TRANSFER_AUD,
-        blob: { dir: "read", id: file.blobId },
-        exp: Date.now() + FILE_DOWNLOAD_TTL_MS,
-      },
-      (ctx.deps.capabilitySecret ?? secret)!,
-      ctx.deps.capabilityTokenCompression,
-    );
-    const { blobId, name, sizeBytes, mimetype, author } = file;
-    const meta = { name, sizeBytes, mimetype, ...(author ? { author } : {}) };
-    return sendJson(res, 200, {
-      file: meta,
-      download: {
-        path: `/v1/blobs/${encodeURIComponent(blobId)}`,
-        header: CAPABILITY_HEADER,
-        token,
-        expiresInSeconds: Math.floor(FILE_DOWNLOAD_TTL_MS / 1000),
-      },
-      note: `run: curl -fsS -H "${CAPABILITY_HEADER}: <token>" "$AGENT_API_URL/v1/blobs/${encodeURIComponent(blobId)}" -o <path you choose — do NOT paste the posted filename into a shell unquoted>`,
-    });
-  });
+    },
+  );
 }
 
 async function listPendingContextRequests(ctx: ApiCtx): Promise<void> {

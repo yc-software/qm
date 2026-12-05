@@ -447,4 +447,31 @@ test("shared search hides personal sidebar titles, filters Slack rooms before li
       (h) => h.title === "Secret layoffs sync",
     ),
   );
+  assert.deepEqual(
+    (
+      await built.app.search({
+        query: "lantern",
+        principals,
+        capability: { ...c1Claims, internalAudience: false },
+      })
+    ).hits,
+    [],
+  );
+  const seenCase: string[][] = [];
+  await createCoreSearch([
+    {
+      name: "case",
+      async search(r) {
+        seenCase.push(r.principals.map((p) => p.id));
+        return [];
+      },
+    },
+  ]).search({
+    query: "lantern",
+    principals: [
+      { id: "U1a", type: "internal" },
+      { id: "U1A", type: "internal" },
+    ],
+  });
+  assert.deepEqual(seenCase, [["U1a", "U1A"]]);
 });

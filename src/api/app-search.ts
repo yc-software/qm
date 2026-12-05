@@ -159,7 +159,7 @@ function slackBackend(deps: AppDeps, app: App, roomAudience?: RoomAudienceResolv
       const ownScopeBotWork = request.ownScopeBotWork === true;
       const [channelLists, groupLists] = await Promise.all([
         Promise.all(
-          request.principals.map((p) =>
+          (publicRoom && request.principals.length ? [request.principals[0]!] : request.principals).map((p) =>
             app
               .directoryChannelsFor(p.id)
               .then((list) =>
@@ -224,8 +224,9 @@ export function createSearchMethods(
         ? () => (cachedAudience ??= helpers.roomAudience(input.capability!))
         : undefined;
       const resolved = roomAudience ? await roomAudience() : undefined;
+      if (resolved && !resolved.internalRoom) return { hits: [], failedBackends: [] };
       let principals = input.principals;
-      if (input.principals.length && resolved?.internalRoom) {
+      if (input.principals.length && resolved) {
         const seen = new Set(input.principals.map((p) => personKey(p.id)));
         const extra = resolved.members.filter((m) => !seen.has(personKey(m.id)));
         if (extra.length) principals = [...input.principals, ...extra];
