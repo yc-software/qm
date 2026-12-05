@@ -302,6 +302,12 @@ export async function openShare(
     }
     if (view.invitation?.emailProblem)
       error = `Access granted, but no invitation email was sent: ${view.invitation.emailProblem}`;
+    else if (
+      landed?.startsWith("personal:") &&
+      body.access !== "none" &&
+      !view.grantees.some((g) => g.scope === landed)
+    )
+      error = `${nameOf(landed)} could not be added.`;
     return () => adopt(view);
   };
   const mutate = (optimistic: () => void, request: () => Promise<() => void>, failure: string): void => {
@@ -563,14 +569,18 @@ export async function openShare(
           nameOf(a.scope).localeCompare(nameOf(b.scope), undefined, { sensitivity: "base" }),
       );
   const generalNote = (level: GeneralAccess): string => {
-    if (level === "public") return `${PUBLIC_ACCESS_NOTE}. No sign-in required`;
+    if (level === "public") return `${PUBLIC_ACCESS_NOTE}, no sign-in required`;
     if (level === "org") return orgAccessNote(appState.me?.companyName);
     return "Only people with access can open";
   };
   const generalTpl = (): TemplateResult => {
     const level = generalAccess();
     const levels: GeneralAccess[] = ["restricted", "org", ...(offers.public ? (["public"] as const) : [])];
-    const labels = { restricted: "Restricted", org: orgName(), public: "Public" };
+    const labels = {
+      restricted: "Restricted",
+      org: appState.me?.companyName?.trim() || "Organization",
+      public: "Public",
+    };
     const grant = level === "org" ? orgGrant() : undefined;
     return html`<div class="permission-section-label permission-general-label" id="share-general-label">
         General access
@@ -589,6 +599,7 @@ export async function openShare(
             type="button"
             role="radio"
             data-level=${value}
+            title=${labels[value]}
             aria-checked=${value === level ? "true" : "false"}
             aria-disabled=${locked ? "true" : nothing}
             ${tip(locked ? "An org admin must turn on external app sharing first." : "")}
@@ -731,7 +742,7 @@ export async function openShare(
             aria-controls=${searching ? "share-results" : nothing}
             aria-expanded=${searching ? "true" : "false"}
             aria-activedescendant=${current ? `share-option-${options().findIndex((option) => option.scope === current.scope)}` : nothing}
-            placeholder=${offers.email ? "Add people, channels or emails" : "Add people or channels"}
+            placeholder=${offers.email ? "Name, channel or email" : "Name or channel"}
             type="text"
             autocomplete="off"
             autocapitalize="off"
@@ -743,7 +754,7 @@ export async function openShare(
             @input=${typed}
             @keydown=${steer}
           />${
-            !loading && offers.manage
+            !loading && offers.manage && !current?.email
               ? roleMenu(role, "Access for people you add", (value) => {
                   role = value;
                   draw();

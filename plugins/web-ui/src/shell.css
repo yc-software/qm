@@ -11824,7 +11824,7 @@ body.app-edit-embed .main {
 }
 
 .share-dialog {
-  --share-top: max(var(--dialog-pad-top), min(14vh, 112px));
+  --share-top: max(var(--dialog-pad-top), min(10vh, 96px));
   width: min(480px, calc(100vw - 32px));
   max-height: calc(100vh - var(--share-top) - var(--dialog-pad-bottom));
   max-height: calc(100dvh - var(--share-top) - var(--dialog-pad-bottom));
@@ -11936,7 +11936,7 @@ body.app-edit-embed .main {
 .share-results {
   display: flex;
   flex-direction: column;
-  min-height: max(var(--share-pane-height, 0px), 272px);
+  min-height: max(var(--share-pane-height, 0px), 280px);
 }
 .share-results > .project-member-list {
   transition: opacity 0.15s ease;
@@ -12111,8 +12111,8 @@ body.app-edit-embed .main {
 }
 @keyframes share-row-glow {
   0%,
-  40% {
-    background: color-mix(in srgb, var(--cta-hover) 36%, transparent);
+  30% {
+    background: color-mix(in srgb, var(--cta-hover) 28%, transparent);
   }
 }
 .share-skeleton .project-member-avatar,
@@ -12156,7 +12156,7 @@ body.app-edit-embed .main {
   padding-right: 0;
 }
 .share-result:disabled > :not(.permission-owner) {
-  opacity: 0.5;
+  opacity: 0.6;
 }
 .share-enter {
   display: inline-flex;
@@ -12261,8 +12261,19 @@ body.app-edit-embed .main {
   font-size: 12px;
 }
 .share-dialog .project-dialog-actions {
+  position: sticky;
+  bottom: -24px;
   justify-content: space-between;
-  margin-top: 14px;
+  margin: 0 -24px -24px;
+  padding: 14px 24px 24px;
+  background: var(--background);
+}
+.share-dialog .project-dialog-actions::before {
+  content: "";
+  position: absolute;
+  inset: -16px 0 100%;
+  background: linear-gradient(transparent, var(--background));
+  pointer-events: none;
 }
 .share-copy {
   min-width: 104px;
@@ -12307,6 +12318,7 @@ body.app-edit-embed .main {
   padding: 4px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
+  box-shadow: 0 12px 32px -10px rgb(0 0 0 / 0.45);
   animation: none;
 }
 .share-dialog .permission-control .menu-popover::after {
@@ -12334,7 +12346,6 @@ body.app-edit-embed .main {
 @media (max-width: 520px) {
   .share-dialog {
     --share-top: var(--dialog-pad-top);
-    padding: 18px 16px 16px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
