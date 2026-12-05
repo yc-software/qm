@@ -235,6 +235,10 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
     const header = (nl < 0 ? r.stdout : r.stdout.subarray(0, nl)).toString("utf8").trim().split(/\s+/);
     if (r.rc !== 0 || nl < 0 || header.length < 3) {
       const detail = r.stderr.toString("utf8").trim() || r.stdout.toString("utf8").slice(0, 120);
+      if (r.rc === 137)
+        throw new Error(
+          `sprites exec ${name}: the command and its runner were killed (exit 137), most likely because the computer ran out of memory; restart it with more memory_gib (the disk is kept)${detail ? `: ${detail}` : ""}`,
+        );
       throw new Error(`sprites exec ${name}: bad envelope (rc=${r.rc}): ${detail}`);
     }
     const code = Number.parseInt(header[0]!, 10);
