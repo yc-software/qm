@@ -78,7 +78,7 @@ export function createSuggestedActivityService(deps: {
   };
 
   const latestResult = async (cron: Cron, principalId: string) => {
-    const { runs } = await deps.crons.listFires(cron.id, { limit: 10 });
+    const { runs } = await deps.crons.listFires(cron.id);
     for (const run of runs.toReversed()) {
       if (run.status !== "ok" || !run.sessionId) continue;
       const session = await deps.sessions.get(run.sessionId);
@@ -220,8 +220,8 @@ export function createSuggestedActivityService(deps: {
       const profile = await deps.store.get(cron.owner);
       if (profile?.cronId !== cron.id) return undefined;
       if (!deps.enabled) return "suggested activities are turned off";
-      const { runs } = await deps.crons.listFires(cron.id, { limit: 1 });
-      const last = runs.at(-1);
+      const { runs } = await deps.crons.listFires(cron.id);
+      const last = runs.findLast((run) => run.status === "ok");
       return last && profile.lastSeenAt <= last.firedAt ? "no new sessions opened since the last refresh" : undefined;
     },
   };
