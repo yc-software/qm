@@ -67,15 +67,21 @@ test("parseAmbientDecision reads the outermost object and stays linear-time on a
   assert.ok(elapsed < 1_000, `brace flood took ${Math.round(elapsed)}ms`);
 });
 
-test("other people's @-mentions read as @name; only the assistant's own mention stays a raw id", () => {
+test("other people's @-mentions read as @name (<@id>); only the assistant's own mention stays a raw id", () => {
   const ask = msg("2.0", "<@U00000003> can you remind me? cc <@U00000004|old label> <@U00000009> <@U00000002>", {
     mentions: { U00000003: "esther", U00000004: "dave", U00000002: "agent" },
   });
   const batch = base({ recent: [ask], messages: [ask] });
   const [wake] = recentWakeMessages(batch);
-  assert.equal(wake!.text, "@esther can you remind me? cc @dave <@U00000009> <@U00000002>");
+  assert.equal(
+    wake!.text,
+    "@esther (<@U00000003>) can you remind me? cc @dave (<@U00000004>) <@U00000009> <@U00000002>",
+  );
   const line = renderAmbientPrompt(batch)
     .split("\n")
     .find((l) => l.includes("<message "));
-  assert.match(line!, />@esther can you remind me\? cc @dave &lt;@U00000009&gt; &lt;@U00000002&gt;</);
+  assert.match(
+    line!,
+    />@esther \(&lt;@U00000003&gt;\) can you remind me\? cc @dave \(&lt;@U00000004&gt;\) &lt;@U00000009&gt; &lt;@U00000002&gt;</,
+  );
 });

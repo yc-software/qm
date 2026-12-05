@@ -13,7 +13,7 @@ import { samePerson } from "../../directory/person.ts";
 import type { PersistedSoulRevision } from "../../resolution/config-store.ts";
 
 const memberLabel = (m: { principalId: string; displayName: string; slackId?: string }): string =>
-  `${m.displayName} (${[m.principalId, m.slackId].filter(Boolean).join(", ")})`;
+  `${m.displayName} (${[m.principalId, m.slackId ? `<@${m.slackId}>` : undefined].filter(Boolean).join(", ")})`;
 
 export function renderSandboxProviders(
   names: readonly string[],

@@ -49,7 +49,7 @@ test("Slack messages copied into a session keep the person who wrote them, even 
   assert.deepEqual(
     items.map((item) => [item.text, item.body?.name, item.body?.speakerId, item.body?.sourceRole]),
     [
-      ["@qm why didn't you respond here", "Alice", "alice@example.com", undefined],
+      ["@qm (<@UBOT>) why didn't you respond here", "Alice", "alice@example.com", undefined],
       ["On it.", undefined, undefined, "agent"],
       ["Morning.", "Ada", undefined, "agent"],
       ["sent from the web", "Alice", "alice@example.com", "bot"],
@@ -63,7 +63,7 @@ test("a busy thread resolves every author and mentioned person, not only the fir
   raw.push({ ts: "99.0", user: "UALICE", text: "<@UBOT> summarize" });
   assert.deepEqual(
     (await copiedIn(raw, "10.0", "99.0")).map((item) => [item.text, item.body?.name, item.body?.speakerId]),
-    crowd.map((i) => [`@Mentioned ${i} hello`, `Author ${i}`, `a${i}@example.com`]),
+    crowd.map((i) => [`@Mentioned ${i} (<@UM${i}>) hello`, `Author ${i}`, `a${i}@example.com`]),
   );
 });
 

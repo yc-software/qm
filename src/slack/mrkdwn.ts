@@ -26,7 +26,7 @@ export function resolveMentions(text: string, nameById: ReadonlyMap<string, stri
   if (!nameById || !text.includes("<@")) return text;
   return text.replace(SLACK_MENTION, (m, id) => {
     const name = nameById.get(id);
-    return name ? `@${name}` : m;
+    return name ? `@${name} (<@${id}>)` : m;
   });
 }
 

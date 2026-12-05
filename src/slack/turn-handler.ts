@@ -203,10 +203,9 @@ export function createTurnHandler(deps: {
     if (deps.allowActor && !deps.allowActor(classified.actor)) return;
     const actor = botAuthoredActor(classified.actor, inc, ids.identityMode);
     const timezone = classified.timezone;
-    const text = resolveMentions(
-      decodeSlackEntities(inc.rawText).trim(),
-      ids.botUserId && ids.botHandle ? new Map([[ids.botUserId, ids.botHandle]]) : undefined,
-    );
+    const rawText = decodeSlackEntities(inc.rawText).trim();
+    const botNames = ids.botUserId && ids.botHandle ? new Map([[ids.botUserId, ids.botHandle]]) : undefined;
+    const text = resolveMentions(rawText, botNames);
     if (!hasContent(text, inc.files)) return;
 
     let audience: ActorAssertion[] = [actor];
@@ -411,7 +410,7 @@ export function createTurnHandler(deps: {
           const candidates = deliveryCandidatesFor(conversationKind, inc.channel, replyThreadTs, channelName);
           return candidates ? { deliveryCandidates: candidates } : {};
         })(),
-        text: resolveMentions(text, nameById),
+        text: resolveMentions(rawText, nameById ?? botNames),
         gatewayContext,
         ...(deps.personaId ? { personaId: deps.personaId } : {}),
         ...(actor.isBot ? { botActor: true } : {}),

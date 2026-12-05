@@ -232,12 +232,12 @@ test("mergeConsecutiveTurns leaves a strictly-alternating sequence untouched", (
   assert.deepEqual(merged, turns);
 });
 
-test("resolveMentions rewrites <@U…> to @Name from the map; unknown ids stay raw", () => {
+test("resolveMentions rewrites <@U…> to @Name (<@U…>) from the map; unknown ids stay raw", () => {
   const names = new Map([
     ["U1", "Alice"],
     ["U2", "Bob"],
   ]);
-  assert.equal(resolveMentions("hey <@U1> and <@U2|bob>", names), "hey @Alice and @Bob");
+  assert.equal(resolveMentions("hey <@U1> and <@U2|bob>", names), "hey @Alice (<@U1>) and @Bob (<@U2>)");
   assert.equal(resolveMentions("ping <@U9>", names), "ping <@U9>");
   assert.equal(resolveMentions("no mentions here", names), "no mentions here");
 });
