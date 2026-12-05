@@ -24,7 +24,10 @@ interface PeekFile {
 }
 
 const peeks = new Map<string, Peek>();
+const seenVideos = new Set<string>();
 const blankPictures = new Set<string>();
+const dayFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+const yearFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" });
 let peekWatch: IntersectionObserver | null = null;
 let peekRoot: HTMLElement | null = null;
 let peekFiles = new Map<string, PeekFile>();
@@ -70,12 +73,16 @@ export function watchFilePeeks(root: HTMLElement, files: readonly PeekFile[], re
           const file = peekFiles.get((entry.target as HTMLElement).dataset.file ?? "");
           const kind = file && filePreviewKind(file.name, file.mimetype);
           if (file && kind && !peeks.has(file.id)) void loadPeek(file, kind);
+          if (file && (entry.target as HTMLElement).dataset.video !== undefined) {
+            seenVideos.add(file.id);
+            drawPeeks();
+          }
         }
       },
       { root, rootMargin: "50% 0px" },
     );
   }
-  for (const tile of root.querySelectorAll<HTMLElement>(".file-tile[data-peek]")) {
+  for (const tile of root.querySelectorAll<HTMLElement>(".file-tile[data-peek], .file-tile[data-video]")) {
     if (!peeks.has(tile.dataset.file ?? "")) peekWatch!.observe(tile);
   }
 }
@@ -159,7 +166,7 @@ function tileView(file: FileRow, look: FileLook, redraw: () => void): TemplateRe
         redraw();
       }}
     />`;
-  if (file.openable && look === "video")
+  if (file.openable && look === "video" && seenVideos.has(file.id))
     return html`${videoThumb(src, "file-tile-play", undefined, showLength)}<span class="file-tile-length"></span>`;
   return sheet(file.name, look, file.sizeBytes, file.openable ? peeks.get(file.id) : "missing");
 }
@@ -167,11 +174,7 @@ function tileView(file: FileRow, look: FileLook, redraw: () => void): TemplateRe
 export function fileWhen(createdAt: number): string {
   if (fileIsRecent(createdAt, Date.now())) return relTime(createdAt);
   const made = new Date(createdAt);
-  return made.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-    ...(made.getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }),
-  });
+  return (made.getFullYear() === new Date().getFullYear() ? dayFormat : yearFormat).format(made);
 }
 
 export function fileSourceLabel(source: FileSource | null): string {
@@ -214,6 +217,7 @@ export function fileTile(file: FileRow, options: TileOptions): TemplateResult {
       rel="noreferrer"
       data-file=${file.id}
       ?data-peek=${filePreviewKind(file.name, file.mimetype) !== null}
+      ?data-video=${file.openable && look === "video" && !seenVideos.has(file.id)}
       aria-label=${label}
       title=${`${file.name}\n${source} · ${formatBytes(file.sizeBytes)}`}
       @click=${(event: MouseEvent) => options.onOpen(event, file)}

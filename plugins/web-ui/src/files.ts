@@ -512,7 +512,7 @@ async function loadMoreFiles(): Promise<void> {
 }
 
 async function loadAllFiles(): Promise<void> {
-  if (!fileListNeedsAllPages(filesFilters)) return;
+  if (!fileListNeedsAllPages(filesFilters) || !filesNextCursor) return;
   if (filesLoadingMore) {
     filesLoadAllQueued = true;
     return;

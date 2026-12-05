@@ -143,11 +143,13 @@ export function fileIsRecent(createdAt: number, now: number): boolean {
   return createdAt >= subDays(startOfDay(now), 6).getTime();
 }
 
+const monthFormat = new Intl.DateTimeFormat(undefined, { month: "long" });
+
 function fileShelf(createdAt: number, now: number): string {
   if (createdAt >= startOfDay(now).getTime()) return "Today";
   if (fileIsRecent(createdAt, now)) return "This week";
   const made = new Date(createdAt);
-  const month = made.toLocaleDateString(undefined, { month: "long" });
+  const month = monthFormat.format(made);
   return made.getFullYear() === new Date(now).getFullYear() ? month : `${month} ${made.getFullYear()}`;
 }
 

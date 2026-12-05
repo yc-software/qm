@@ -425,7 +425,13 @@ test("opening a title-only search hit opens the chat at its latest messages", as
 
 const markdownFile = (path: string): Response | undefined => {
   if (path === "/api/files/doc1")
-    return Response.json({ id: "doc1", name: "housing index.md", mimetype: "text/markdown", openable: true });
+    return Response.json({
+      id: "doc1",
+      name: "housing index.md",
+      mimetype: "text/markdown",
+      openable: true,
+      createdAt: Date.UTC(2025, 2, 3),
+    });
   if (path.startsWith("/api/files/doc1/content")) return new Response("# Housing index");
   if (path === "/api/files/zip1") return Response.json({ id: "zip1", name: "report.zip", mimetype: "application/zip" });
   return undefined;
