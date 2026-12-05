@@ -207,6 +207,24 @@ function viewerTpl(view: ViewerView): TemplateResult {
     </div>`;
 }
 
+function morphSheet(dialog: HTMLElement, tile: Element | null | undefined, opening: boolean): Animation | null {
+  const sheet = dialog.querySelector<HTMLElement>(".file-viewer-sheet");
+  if (!sheet?.animate || !tile || calm()) return null;
+  const from = tile.getBoundingClientRect();
+  const to = sheet.getBoundingClientRect();
+  if (!from.width || !to.width || from.bottom < 0 || from.top > innerHeight) return null;
+  const small = {
+    transform: `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(${from.width / to.width}, ${from.height / to.height})`,
+    opacity: 0.35,
+  };
+  const full = { transform: "none", opacity: 1 };
+  return sheet.animate(opening ? [small, full] : [full, small], {
+    duration: opening ? 340 : 220,
+    easing: EASE,
+    fill: opening ? "none" : "forwards",
+  });
+}
+
 export function openFileViewer(files: readonly ViewerFile[], start = 0, options: ViewerOptions = {}): void {
   if (!files.length) return;
   let index = Math.min(Math.max(start, 0), files.length - 1);
@@ -220,26 +238,7 @@ export function openFileViewer(files: readonly ViewerFile[], start = 0, options:
   dialog.tabIndex = -1;
   const content = document.createElement("div");
 
-  const morph = (opening: boolean): Animation | null => {
-    const sheet = dialog.querySelector<HTMLElement>(".file-viewer-sheet");
-    const tile = options.originOf?.(index);
-    if (!sheet?.animate || !tile || calm()) return null;
-    const from = tile.getBoundingClientRect();
-    const to = sheet.getBoundingClientRect();
-    if (!from.width || !to.width || from.bottom < 0 || from.top > innerHeight) return null;
-    const small = {
-      transform: `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(${from.width / to.width}, ${from.height / to.height})`,
-      opacity: 0.35,
-    };
-    return sheet.animate(
-      opening ? [small, { transform: "none", opacity: 1 }] : [{ transform: "none", opacity: 1 }, small],
-      {
-        duration: opening ? 340 : 220,
-        easing: EASE,
-        fill: opening ? "none" : "forwards",
-      },
-    );
-  };
+  const morph = (opening: boolean): Animation | null => morphSheet(dialog, options.originOf?.(index), opening);
 
   const close = (): void => {
     if (closing) return;
