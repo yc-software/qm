@@ -1,4 +1,6 @@
 import { html, nothing, type TemplateResult } from "lit";
+import { lexer, type Token, type Tokens } from "marked";
+import { termRanges } from "./search-match";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -38,8 +40,27 @@ export function liveTimer(working: boolean, since: number): TemplateResult | typ
   return html`<span class="row-when live" data-live-since=${since} aria-hidden="true"></span>`;
 }
 
+function flatten(tokens: readonly Token[], gap = ""): string {
+  return tokens
+    .map((token): string => {
+      if (token.type === "list") return flatten((token as Tokens.List).items, "\n");
+      if (token.type === "table") {
+        const { header, rows } = token as Tokens.Table;
+        return [header, ...rows].map((row) => row.map((cell) => flatten(cell.tokens)).join(" ")).join("\n");
+      }
+      const { tokens: inner, text } = token as { tokens?: Token[]; text?: string };
+      if (inner?.length) return flatten(inner, token.type === "blockquote" || token.type === "list_item" ? "\n" : "");
+      if (token.type === "br") return "\n";
+      if (token.type === "space" || token.type === "hr") return "";
+      if (token.type === "code") return text ?? "";
+      return (text ?? token.raw).replaceAll("\n", " ");
+    })
+    .filter(Boolean)
+    .join(gap);
+}
+
 export function plainText(text: string): string {
-  return text.replaceAll("```", " ").replaceAll("`", "").replaceAll("**", "");
+  return flatten(lexer(text), "\n");
 }
 
 export function marked(text: string, ranges: readonly (readonly [number, number])[]): TemplateResult {
@@ -53,6 +74,13 @@ export function marked(text: string, ranges: readonly (readonly [number, number]
   }
   if (at < text.length) parts.push(text.slice(at));
   return html`${parts}`;
+}
+
+export function markedNear(text: string, query: string, lead: number, chars = text.length): TemplateResult {
+  const first = termRanges(text, query)[0]?.[0] ?? 0;
+  const from = first > lead * 2 ? first - lead : 0;
+  const shown = `${from ? "…" : ""}${text.slice(from, from + chars)}`;
+  return marked(shown, termRanges(shown, query));
 }
 
 const reducedMotion = (): boolean => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
