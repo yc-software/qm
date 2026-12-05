@@ -121,7 +121,7 @@ export function createRegistryMemoryService(opts: {
       },
       read: async (scopeId) => (await serve()).service.read(scopeId),
       readNotebook: async (scopeId) => readMemoryNotebook((await serve()).service, scopeId),
-      brains: async (scopeId, reader) => (await (await serve()).service.brains?.(scopeId, reader)) ?? [],
+      brains: async (scopeIds, reader) => (await (await serve()).service.brains?.(scopeIds, reader)) ?? [],
       async lookup(scopeId, tool, args, by, context) {
         const { service } = await serve();
         if (!service.lookup) throw brainRefused("No brain is connected to this conversation.");

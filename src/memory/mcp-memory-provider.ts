@@ -49,7 +49,7 @@ export const SCOPE_READ_LOOKUPS: ReadonlyMap<string, "source_id" | "source_ids">
   ["volunteer_context", "source_ids"],
   ["whois", "source_id"],
 ]);
-const SOURCE_CHOICES = ["source_id", "source_ids", "all_sources", "prefer_source_id", "session_id"];
+const SOURCE_CHOICES = ["source_id", "source_ids", "all_sources", "prefer_source_id", "session_id", "entity_refs"];
 
 function scopeLookup(tool: McpRemoteTool): McpRemoteTool[] {
   if (!SCOPE_READ_LOOKUPS.has(tool.name)) return [];
@@ -69,18 +69,20 @@ function scopeLookupArgs(tool: string, args: Record<string, unknown>, sourceId: 
   const sourceArg = SCOPE_READ_LOOKUPS.get(tool);
   if (!sourceArg || !sourceId) throw new OutsideAudience("memory provider");
   const sent = Object.fromEntries(Object.entries(args).filter(([name]) => !SOURCE_CHOICES.includes(name)));
-  if (sent.entity_refs !== undefined) {
-    const entities: unknown[] = Array.isArray(sent.entity_refs) ? sent.entity_refs : [undefined];
-    sent.entity_refs = entities.map((entity) => {
-      if (!isObj(entity) || typeof entity.slug !== "string")
-        throw new McpCallError("entity_refs lists entities as objects with a slug", { code: "invalid_params" });
-      return { slug: entity.slug, source_id: sourceId };
-    });
-  }
   return { ...sent, [sourceArg]: sourceArg === "source_id" ? sourceId : [sourceId] };
 }
 
-function confirmScopeRead(result: CallToolResult): void {
+const namesAnotherSource = (value: unknown, sourceId: string): boolean =>
+  Array.isArray(value)
+    ? value.some((entry) => namesAnotherSource(entry, sourceId))
+    : isObj(value) &&
+      Object.entries(value).some(([key, entry]) =>
+        key === "source_id" || key.endsWith("_source_id")
+          ? typeof entry === "string" && entry !== sourceId
+          : namesAnotherSource(entry, sourceId),
+      );
+
+function confirmScopeRead(result: CallToolResult, sourceId?: string): void {
   const access = result._meta?.access;
   if (!isObj(access))
     throw new McpCallError("Scope read is missing its applied access record", { code: "invalid_scope_read" });
@@ -96,6 +98,10 @@ function confirmScopeRead(result: CallToolResult): void {
       "Scope read reported a member, group, audience, attested identity or relaxed access; check the client's --attest-read scope setting",
       { code: "invalid_scope_read" },
     );
+  if (sourceId && namesAnotherSource(result.structuredContent, sourceId))
+    throw new McpCallError("Scope read answered with a row from a source other than the one it was asked for", {
+      code: "invalid_scope_read",
+    });
 }
 const UNPUBLISHED_STATES = new Set(["conflict", "failed", "cancelled"]);
 
@@ -396,7 +402,7 @@ export function createMcpMemoryProvider(
               context?.signal,
             );
             refuseDenied(result, tool, { quote: !opts.scopeRead });
-            if (opts.scopeRead) confirmScopeRead(result);
+            if (opts.scopeRead) confirmScopeRead(result, context?.sourceId);
             return result;
           },
         }

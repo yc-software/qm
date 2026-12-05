@@ -49,16 +49,16 @@ export async function brainCards(input: {
           providerRef(brain.id, "volunteer_context"),
           { window: window.slice(0, RECALL_MESSAGE_CHARS), ...(prior ? { prior_context: prior } : {}) },
           by,
-          { ...context, allowStale: true, ...(brain.sourceId ? { sourceId: brain.sourceId } : {}) },
+          {
+            ...context,
+            allowStale: true,
+            ...(brain.sourceId ? { sourceId: brain.sourceId, endpoint: brain.endpoint } : {}),
+          },
         )
       ).structuredContent ?? {};
-    if (
-      !Array.isArray(pages) ||
-      !pages.every(isPage) ||
-      (brain.sourceId && pages.some((page) => page.source_id !== brain.sourceId))
-    )
+    if (!Array.isArray(pages) || !pages.every(isPage))
       throw new Error(
-        `volunteer_context from ${brain.id} answered without pages as a list of pages with slug and the source_id it was asked for`,
+        `volunteer_context from ${brain.id} answered without pages as a list of pages with slug and source_id`,
       );
     return pages.map((page) => {
       const ref = providerRef(brain.id, `${page.source_id}:${page.slug}`);

@@ -74,17 +74,17 @@ type ContextInput = Omit<Parameters<typeof sharingSourcesForTurn>[0], "posture">
 const BRAIN_ABOUT =
   "The person's brains here are read as them: check them before saying you don't know someone or something.";
 const ROOM_BRAIN_ABOUT =
-  "This room's brains hold what the room and the company share, read as the room and never as one person: check them before saying you don't know someone or something.";
+  "Read as this room, never as one person: check them before saying you don't know someone or something.";
 
 export function withBrainTools(
   connectors: McpToolDescriptor[] | undefined,
-  brains: readonly Pick<BoundBrain, "id" | "label" | "tools" | "scope" | "sourceId">[],
+  brains: readonly Pick<BoundBrain, "id" | "label" | "tools" | "scope" | "sourceId" | "endpoint">[],
 ): McpToolDescriptor[] | undefined {
   const listed = brains.filter((brain) => brain.tools.length > 0);
   if (!listed.length) return connectors;
   return uniqueTools([
     ...(connectors ?? []),
-    ...listed.flatMap(({ id, label, tools, scope, sourceId }, index) =>
+    ...listed.flatMap(({ id, label, tools, scope, sourceId, endpoint }, index) =>
       tools.map((tool) => ({
         ...connectorTool(
           { id: sourceId ? `brain.${id}.${sourceId}` : `brain.${id}`, name: recallLabel(label), readOnly: true },
@@ -92,7 +92,7 @@ export function withBrainTools(
           tool,
         ),
         brain: id,
-        ...(sourceId ? { shared: { scope, sourceId } } : {}),
+        ...(sourceId ? { shared: { scope, sourceId, endpoint } } : {}),
       })),
     ),
   ]);
@@ -189,14 +189,8 @@ export async function resolveTurnContext(input: ContextInput) {
       : undefined;
   };
   const listBrains = (scopes: readonly ScopeId[]) =>
-    withBoundSourceEvidence(async () =>
-      (
-        await Promise.all(
-          scopes.map(
-            async (scope) => (await memory.brains?.(scope, reader).catch(swallowAs("turn context: brains", []))) ?? [],
-          ),
-        )
-      ).flat(),
+    withBoundSourceEvidence(
+      async () => (await memory.brains?.(scopes, reader).catch(swallowAs("turn context: brains", []))) ?? [],
     );
   let listedBrains: Promise<BoundBrain[]> | undefined;
   const boundBrains = (scopes: readonly ScopeId[]) => (listedBrains ??= listBrains(scopes));
@@ -298,15 +292,18 @@ export async function resolveTurnContext(input: ContextInput) {
     ) => {
       const access = brainAuthority(personAuthority);
       if (!access || !text || memoryPolicy.card === "off") return [];
-      return brainCards({
-        memory,
-        brains: await boundBrains(access.scopes),
-        message: text,
-        delivered: deliveredCards(history),
-        directory: input.directory,
-        by: access.by,
-        context: { ...(input.audienceScopeId ? { audienceScopeId: input.audienceScopeId } : {}), startedAt },
-      });
+      const brains = await boundBrains(access.scopes);
+      return withBoundSourceEvidence(() =>
+        brainCards({
+          memory,
+          brains,
+          message: text,
+          delivered: deliveredCards(history),
+          directory: input.directory,
+          by: access.by,
+          context: { ...(input.audienceScopeId ? { audienceScopeId: input.audienceScopeId } : {}), startedAt },
+        }),
+      );
     },
     searchMemory: async (
       query: string,

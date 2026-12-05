@@ -237,27 +237,32 @@ export function createRoutedMemoryService(opts: {
       return routes.flatMap((route, index) => tagged(route, batches[index]!));
     },
 
-    async brains(scopeId, reader) {
-      const routes = brainRoutes(scopeId);
-      const shared = routes.some((route) => route.sourceId) && (await roomReads(scopeId, reader));
+    async brains(scopeIds, reader) {
+      const routes = await Promise.all(
+        scopeIds.map(async (scopeId) => {
+          const bound = brainRoutes(scopeId);
+          const shared = bound.some((route) => route.sourceId) && (await roomReads(scopeId, reader));
+          return bound
+            .filter((route) =>
+              route.sourceId ? shared : ownPrivateConversation(reader.actorId, scopeId, reader.audienceScopeId),
+            )
+            .map((route) => ({ ...route, scopeId }));
+        }),
+      );
       return Promise.all(
-        routes
-          .filter((route) =>
-            route.sourceId ? shared : ownPrivateConversation(reader.actorId, scopeId, reader.audienceScopeId),
-          )
-          .map(async ({ provider, label, sourceId }) => ({
-            id: provider,
-            scope: scopeId,
-            ...(sourceId ? { sourceId } : {}),
-            label: label ?? provider,
-            ...opts.providers[provider]!.brain!,
-            tools: await opts.providers[provider]!.lookupTools!(scopeId, reader, { allowStale: true }).catch(
-              (error: unknown) => {
-                opts.onError?.(error, provider, "lookup");
-                return [];
-              },
-            ),
-          })),
+        routes.flat().map(async ({ provider, label, sourceId, scopeId }) => ({
+          id: provider,
+          scope: scopeId,
+          ...(sourceId ? { sourceId } : {}),
+          label: label ?? provider,
+          ...opts.providers[provider]!.brain!,
+          tools: await opts.providers[provider]!.lookupTools!(scopeId, reader, { allowStale: true }).catch(
+            (error: unknown) => {
+              opts.onError?.(error, provider, "lookup");
+              return [];
+            },
+          ),
+        })),
       );
     },
 
@@ -266,7 +271,10 @@ export function createRoutedMemoryService(opts: {
       const route =
         ref &&
         brainRoutes(scopeId).find(
-          (candidate) => candidate.provider === ref.provider && candidate.sourceId === context?.sourceId,
+          (candidate) =>
+            candidate.provider === ref.provider &&
+            candidate.sourceId === context?.sourceId &&
+            (!context?.endpoint || opts.providers[candidate.provider]?.brain?.endpoint === context.endpoint),
         );
       const reader = {
         actorId: by?.actorId ?? "",

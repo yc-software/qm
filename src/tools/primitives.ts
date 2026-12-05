@@ -290,7 +290,7 @@ export interface ToolContext extends SurfaceToolDeps {
     tool: string,
     args: Record<string, unknown>,
     signal?: AbortSignal,
-    shared?: { scope: ScopeId; sourceId: string },
+    shared?: { scope: ScopeId; sourceId: string; endpoint: string },
   ): Promise<string>;
   mcpToolNeedsApproval(name: string, args: Record<string, unknown>): Promise<boolean>;
   awaitClientResult(
@@ -1348,7 +1348,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       tool: string,
       args: Record<string, unknown>,
       signal?: AbortSignal,
-      shared?: { scope: ScopeId; sourceId: string },
+      shared?: { scope: ScopeId; sourceId: string; endpoint: string },
     ): Promise<string> {
       const scopeId = shared?.scope ?? deps.memoryScopeId;
       if (!memory?.lookup || !scopeId || !deps.memoryAccess?.read.includes(scopeId))
@@ -1362,7 +1362,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
           {
             ...(deps.audienceScopeId ? { audienceScopeId: deps.audienceScopeId } : {}),
             ...(signal ? { signal } : {}),
-            ...(shared ? { sourceId: shared.sourceId } : {}),
+            ...(shared ? { sourceId: shared.sourceId, endpoint: shared.endpoint } : {}),
           },
         ),
       );

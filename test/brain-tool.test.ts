@@ -15,6 +15,7 @@ import { reconstructMessagesFromHistory } from "../src/agent/replay.ts";
 import { createInsecureTestServer } from "../src/api/server.ts";
 import { NonRetryableTurnError } from "../src/core/turn-error.ts";
 import { turnAuthority } from "../src/memory/memory-service.ts";
+import { factHash } from "../src/memory/facts.ts";
 import type { Config } from "../src/config.ts";
 import type { TurnRequest } from "../src/types.ts";
 import { sleep } from "../src/util/async.ts";
@@ -104,7 +105,11 @@ async function gbrain(t: { after(fn: () => Promise<void>): void }) {
       const answer =
         tool === "volunteer_context"
           ? gbrainAnswer({ pages: volunteered, count: volunteered.length, window_turns: 1 })
-          : gbrainAnswer({ tool, args, results: [PRIYA] });
+          : gbrainAnswer({
+              tool,
+              args,
+              results: [{ ...PRIYA, source_id: args.source_id ?? sources?.[0] ?? "default" }],
+            });
       return args.source_id || sources ? { ...answer, _meta: { ...answer._meta, access } } : answer;
     },
   });
@@ -172,7 +177,7 @@ async function brainApp(t: { after(fn: () => Promise<void>): void }, config = te
           continue;
         }
         const id = randomUUID();
-        if ("memory" in step)
+        if ("memory" in step || "call" in step)
           recorder.assistant({
             role: "assistant",
             content: [{ type: "toolCall", id, name: tool.name, arguments: params }],
@@ -538,7 +543,7 @@ test("an internal room reads its own and the company's sources as scope reads th
     call: { server, tool: "get_page", args: { slug: PRIYA.slug, ...args } },
   });
   const sent = () => lookups(beta).map(({ tool, args, actor }) => [tool, args.source_id ?? args.source_ids, actor]);
-  const servers = (run: { prompt: string }) => [...run.prompt.matchAll(/\[(brain\.[\w.-]+)\]/g)].map(([, id]) => id);
+  const servers = (run: { prompt: string }) => [...run.prompt.matchAll(/\[(brain\.[\w.-]+)\] \(/g)].map(([, id]) => id);
 
   const dm = (await turn([page("brain.beta.atlas")]))!;
   assert.deepEqual(servers(dm), ["brain.acme"]);
@@ -576,6 +581,7 @@ test("an internal room reads its own and the company's sources as scope reads th
     room("C1", "atlas-room"),
   ))!;
   assert.deepEqual(servers(atlas), ["brain.beta.atlas", "brain.beta.company"]);
+  assert.equal(atlas.prompt.split("the same tools as [brain.beta.atlas]").length, 2);
   const found = JSON.parse(atlas.texts[0]!.split("\n\n")[0]!) as { parameters: { properties: Row } };
   assert.deepEqual(Object.keys(found.parameters.properties), ["query", "types"]);
   assert.deepEqual(sent().slice(0, 2).toSorted(), [
@@ -594,7 +600,7 @@ test("an internal room reads its own and the company's sources as scope reads th
       .map(({ args }) => [args.all_sources, args.session_id, args.prefer_source_id, args.entity_refs]),
     [
       [undefined, undefined, undefined, undefined],
-      [undefined, undefined, undefined, [{ slug: PRIYA.slug, source_id: "company" }]],
+      [undefined, undefined, undefined, undefined],
       [undefined, undefined, undefined, undefined],
     ],
   );
@@ -628,28 +634,42 @@ test("an internal room reads its own and the company's sources as scope reads th
   await turn(
     [
       async ({ tools }) => {
-        const lookup = (scope: string, sourceId = "atlas") =>
+        const lookup = (
+          scope: string,
+          sourceId = "atlas",
+          endpoint = factHash("https://brain.beta.example/mcp").slice(0, 16),
+        ) =>
           tools
-            .lookupBrain("beta", "get_page", { slug: PRIYA.slug }, undefined, { scope: scope as never, sourceId })
+            .lookupBrain("beta", "get_page", { slug: PRIYA.slug }, undefined, {
+              scope: scope as never,
+              sourceId,
+              endpoint,
+            })
             .catch(String);
         refused.push(await lookup("channel:C2"));
         refused.push(await lookup("channel:C1", "company"));
+        refused.push(await lookup("channel:C1", "atlas", "moved"));
         await sync(["V1"]);
         refused.push(await lookup("channel:C1"));
         await sync();
         beta.access.member = "linked-member";
         refused.push(await lookup("channel:C1"));
         beta.access.member = null;
+        const foreign = gbrainAnswer({ results: [{ ...PRIYA, source_id: "foreign" }] });
+        beta.failures.set("get_page", { ...foreign, _meta: { access: beta.access } });
+        refused.push(await lookup("channel:C1"));
+        beta.failures.clear();
       },
     ],
     room("C1", "atlas-room"),
   );
   assert.match(refused[0]!, /No brain is connected/);
-  assert.match(refused[1]!, /isn't a tool of a brain connected/);
-  assert.match(refused[2]!, /A room's brain answers only a member/);
-  assert.match(refused[3]!, /invalid_scope_read/);
+  for (const moved of refused.slice(1, 3)) assert.match(moved, /isn't a tool of a brain connected/);
+  assert.match(refused[3]!, /A room's brain answers only a member/);
+  for (const unconfirmed of refused.slice(4)) assert.match(unconfirmed, /invalid_scope_read/);
+  assert.equal(refused.length, 6);
   assert.doesNotMatch(refused.join("\n"), /priya-raman/);
-  assert.deepEqual(sent().slice(before + 2), [["get_page", "atlas", "U1"]]);
+  assert.deepEqual(sent().slice(before + 2), Array(2).fill(["get_page", "atlas", "U1"]));
   assert.deepEqual(
     [...new Set(beta.calls.map(({ tool }) => tool))].filter((tool) => !SCOPE_READ_LOOKUPS.has(tool)),
     ["memory_recall"],
@@ -756,6 +776,7 @@ test("a brain sharing a connector's id is listed beside it, a tool whose cleaned
   const brains = ["acme", "team", "mine"].map((id) => ({
     id,
     scope: personalScope("U1"),
+    endpoint: id,
     label: id,
     tools: [whoisTool, { ...whoisTool, name: "who.is" }, { ...whoisTool, name: "who_is" }],
   }));
