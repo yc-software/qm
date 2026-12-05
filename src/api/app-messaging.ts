@@ -636,7 +636,10 @@ export function createMessagingMethods(
             message: "threadTs requires a Slack channel, group DM, or person DM",
           };
         }
-        baseDestination = withThread(baseDestination, input.threadTs);
+        const surface = deps.surfaces.get(baseDestination.type);
+        baseDestination = surface?.threadTarget
+          ? { ...baseDestination, target: await surface.threadTarget(baseDestination.target, input.threadTs) }
+          : withThread(baseDestination, input.threadTs);
       }
       if (input.sessionId && extra.recipient)
         await surfaceFiredSession(deps.sessions, input.sessionId, extra.recipient.principalId);
