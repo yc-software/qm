@@ -23,12 +23,14 @@ import {
   type LoadoutEntry,
 } from "./composer-loadout.ts";
 import { tip } from "./tooltip.ts";
-import { isPhone } from "./viewport.ts";
+import { isMac, isPhone, modHeld } from "./viewport.ts";
 import { burstEffortConfetti } from "./effort-confetti.ts";
 
 const EFFORT_PEAK_FLOOR = EFFORT_LEVELS.findIndex((option) => option.value === "xhigh");
 
 const GROUP_PREVIEW = 4;
+
+const fastModeKey = isMac ? "⌘⇧E" : "Ctrl+Shift+E";
 
 function effortText(level: EffortLevel | string): TemplateResult | string {
   const label = effortLabel(level as EffortLevel);
@@ -467,7 +469,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
           disabled ||
           !fastAvailable ||
           event.defaultPrevented ||
-          !event.metaKey ||
+          !modHeld(event) ||
           !event.shiftKey ||
           event.code !== "KeyE"
         )
@@ -624,7 +626,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
                           <span class="loadout-setting-label">Fast</span>
                           <span class="loadout-setting-value">
                             <span class="loadout-shortcut"
-                              >${fastAvailable ? "⌘⇧E" : "Not supported by this model"}</span
+                              >${fastAvailable ? fastModeKey : "Not supported by this model"}</span
                             >
                             <span class="loadout-toggle ${fastOn ? "on" : ""}" aria-hidden="true">
                               <span class="loadout-knob"></span>

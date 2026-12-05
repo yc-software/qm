@@ -20,7 +20,7 @@ import { icon } from "./icons";
 import { appState, can, signOut } from "./shell";
 import { isPlainLeftClick, UI_BASE } from "./deep-link";
 import { brandName } from "./ui";
-import { modKey } from "./composer-input";
+import { modKey } from "./viewport";
 import { personasState } from "./shell-state";
 import { notificationsSettingsRow, onNotificationStateChange } from "./notifications";
 import { ADMIN_SECTIONS, OWNER_VIEWS, VIEW_TITLE, adminMounter, settingsRoute } from "./admin/sections";
@@ -75,6 +75,7 @@ function storeCustomTheme(palette: Palette | null): void {
 }
 
 function publishTheme(): void {
+  window.dispatchEvent(new Event("qm:theme-changed"));
   if (!hasEmbedder()) return;
   const root = document.documentElement;
   const style = getComputedStyle(root);

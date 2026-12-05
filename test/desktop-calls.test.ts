@@ -103,7 +103,7 @@ test("stopping the turn tells the desktop app to stop the running call", async (
   assert.equal(await announced(true), id);
 });
 
-test("list collects every open desktop app's id and Mac name, and machine pins a call to one of them", async () => {
+test("list collects every open desktop app's id and computer name, and machine pins a call to one of them", async () => {
   const listing = call({ args: { list: true } });
   const id = await announced();
   assert.deepEqual(await (await post(`${id}/claim`, { desktopClientId: windowA, name: "Laptop" })).json(), {

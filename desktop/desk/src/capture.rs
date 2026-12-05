@@ -1,4 +1,5 @@
 use crate::cancellation;
+use crate::geometry::size;
 use crate::protocol::{Rect, Screenshot};
 use crate::tree::intersect as intersection;
 use base64::Engine;
@@ -34,7 +35,6 @@ extern "C" {
 }
 
 const TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_EDGE: f64 = 32_768.0;
 
 struct Piece {
     image: CGImage,
@@ -164,19 +164,6 @@ fn collect(rx: Receiver<Result<Part, String>>) -> Result<(Rect, Vec<Piece>), Str
     }
 }
 
-fn size(r: Rect) -> Result<(usize, usize), String> {
-    let (w, h) = (r.w.round(), r.h.round());
-    let usable = [r.x, r.y, r.w, r.h].iter().all(|v| v.is_finite())
-        && (1.0..=MAX_EDGE).contains(&w)
-        && (1.0..=MAX_EDGE).contains(&h)
-        && w * h <= 64_000_000.0;
-    if usable {
-        Ok((w as usize, h as usize))
-    } else {
-        Err(format!("The window frame {}x{} is not a size that can be captured.", r.w, r.h))
-    }
-}
-
 fn compose(area: Rect, pieces: &[Piece]) -> Result<CGImage, String> {
     let (w, h) = size(area)?;
     let failed = || "Could not compose the screenshot.".to_string();
@@ -246,15 +233,10 @@ fn associated(target: Rect, candidates: &[(u32, Rect)], related: &[u32]) -> (Vec
     for (id, frame) in candidates {
         if related.contains(id) && !ids.contains(id) {
             ids.push(*id);
-            area = union(area, *frame);
+            area = crate::geometry::union(area, *frame);
         }
     }
     (ids, area)
-}
-
-fn union(a: Rect, b: Rect) -> Rect {
-    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
-    Rect { x, y, w: (a.x + a.w).max(b.x + b.w) - x, h: (a.y + a.h).max(b.y + b.h) - y }
 }
 
 fn rect(r: objc2_core_foundation::CGRect) -> Rect {

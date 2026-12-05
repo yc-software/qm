@@ -1,3 +1,5 @@
+use crate::protocol::Failure;
+
 pub const SHIFT: u64 = 1 << 17;
 pub const CONTROL: u64 = 1 << 18;
 pub const OPTION: u64 = 1 << 19;
@@ -52,6 +54,35 @@ impl Pressed {
     }
 }
 
+pub fn send<T>(
+    steps: impl IntoIterator<Item = (Event, T)>,
+    hold: u32,
+    active: impl Fn() -> Result<(), Failure>,
+    mut post: impl FnMut(T) -> Result<(), Failure>,
+) -> Result<(), Failure> {
+    let mut failure = None;
+    let mut releasing = false;
+    let mut pressed = Pressed::default();
+    for (step, event) in steps {
+        if step.release && !releasing {
+            crate::cancellation::wait(std::time::Duration::from_millis(hold.min(10_000) as u64));
+            releasing = true;
+        }
+        if failure.is_none() {
+            failure = active().err();
+        }
+        if !step.release && failure.is_some() {
+            continue;
+        }
+        if pressed.record(step) {
+            if let Err(error) = post(event) {
+                failure.get_or_insert(error);
+            }
+        }
+    }
+    failure.map_or(Ok(()), Err)
+}
+
 fn modifier(code: u16) -> Option<u64> {
     match code {
         54 | 55 => Some(COMMAND),
@@ -65,8 +96,16 @@ fn modifier(code: u16) -> Option<u64> {
 
 fn modifier_code(name: &str) -> Option<u16> {
     match name {
-        "cmd" | "command" | "meta" | "super" | "super_l" | "meta_l" => Some(55),
-        "super_r" | "meta_r" | "rightcommand" => Some(54),
+        #[cfg(not(windows))]
+        "cmd" | "command" => Some(55),
+        #[cfg(not(windows))]
+        "rightcommand" => Some(54),
+        #[cfg(windows)]
+        "win" | "win_l" => Some(55),
+        #[cfg(windows)]
+        "win_r" => Some(54),
+        "meta" | "super" | "super_l" | "meta_l" => Some(55),
+        "super_r" | "meta_r" => Some(54),
         "shift" | "shift_l" => Some(56),
         "shift_r" | "rightshift" => Some(60),
         "opt" | "option" | "alt" | "alt_l" => Some(58),
@@ -342,10 +381,10 @@ mod tests {
     #[test]
     fn punctuation_and_modifier_aliases() {
         assert_eq!(parse("ctrl+alt+Delete").unwrap().flags, CONTROL | OPTION);
-        assert_eq!(parse("cmd++").unwrap(), Chord { code: 24, flags: COMMAND | SHIFT, character: Some('+'), modifiers: vec![55] });
+        assert_eq!(parse("super++").unwrap(), Chord { code: 24, flags: COMMAND | SHIFT, character: Some('+'), modifiers: vec![55] });
         assert_eq!(parse("+").unwrap().code, 24);
         assert_eq!(parse("?").unwrap().code, 44);
-        assert_eq!(parse("cmd+plus").unwrap().flags, COMMAND | SHIFT);
+        assert_eq!(parse("super+plus").unwrap().flags, COMMAND | SHIFT);
         assert_eq!(parse("question").unwrap().code, 44);
         let right = parse("Control_R+a").unwrap();
         assert_eq!(events_with_modifiers(right.code, right.flags, &right.modifiers)[0].code, 62);
@@ -356,17 +395,17 @@ mod tests {
     #[test]
     fn layout_mapping_replaces_implicit_shift_but_preserves_explicit_modifiers() {
         let stroke = crate::text::Stroke { code: 30, shift: false, option: false };
-        let mut chord = parse("cmd+plus").unwrap();
+        let mut chord = parse("super+plus").unwrap();
         chord.remap(stroke);
         let events = events_with_modifiers(chord.code, chord.flags, &chord.modifiers);
         assert_eq!(events.iter().map(|event| event.code).collect::<Vec<_>>(), [55, 30, 30, 55]);
         assert_eq!(events.iter().map(|event| event.flags).collect::<Vec<_>>(), [COMMAND, COMMAND, COMMAND, 0]);
-        let mut explicit = parse("cmd+Shift_R+plus").unwrap();
+        let mut explicit = parse("super+Shift_R+plus").unwrap();
         explicit.remap(stroke);
         let events = events_with_modifiers(explicit.code, explicit.flags, &explicit.modifiers);
         assert_eq!(events[0].code, 60);
         assert_eq!(events[2].flags, COMMAND | SHIFT);
-        let mut option = parse("cmd+numbersign").unwrap();
+        let mut option = parse("super+numbersign").unwrap();
         option.remap(crate::text::Stroke { code: 20, shift: false, option: true });
         assert_eq!(option.flags, COMMAND | OPTION);
     }
@@ -382,11 +421,11 @@ mod tests {
             chord.remap(layout[&chord.character.unwrap()]);
             events_with_modifiers(chord.code, chord.flags, &chord.modifiers)
         };
-        let plain = emitted("cmd+z");
-        assert_eq!(emitted("cmd+Z"), plain);
+        let plain = emitted("super+z");
+        assert_eq!(emitted("super+Z"), plain);
         assert_eq!(plain.iter().map(|event| event.code).collect::<Vec<_>>(), [55, 6, 6, 55]);
-        let shifted = emitted("cmd+Shift_R+z");
-        assert_eq!(emitted("cmd+Shift_R+Z"), shifted);
+        let shifted = emitted("super+Shift_R+z");
+        assert_eq!(emitted("super+Shift_R+Z"), shifted);
         assert_eq!(shifted.iter().map(|event| event.code).collect::<Vec<_>>(), [60, 55, 6, 6, 55, 60]);
         assert_eq!(shifted[2].flags, COMMAND | SHIFT);
     }

@@ -70,59 +70,11 @@ fn read(e: &El) -> Result<(MenuItem, Vec<El>), Failure> {
     Ok((item, submenu))
 }
 
-fn walk(elements: &[El]) -> Result<Vec<MenuItem>, Failure> {
-    let mut out = vec![];
-    for e in elements {
-        let (mut item, submenu) = read(e)?;
-        if !item.title.is_empty() {
-            item.items = walk(&submenu)?;
-            out.push(item);
-        }
-    }
-    Ok(out)
-}
-
 pub(super) fn reply(query: &str) -> Result<Reply, Failure> {
     let (_, menus) = menu_bar(query)?;
-    Ok(Reply::MenuBar { menus: walk(&menus)? })
-}
-
-fn pick(level: &[El], wanted: &str, found: &[String]) -> Result<(El, MenuItem, Vec<El>), Failure> {
-    let mut items = vec![];
-    for e in level {
-        let (item, submenu) = read(e)?;
-        if !item.title.is_empty() {
-            items.push((e.clone(), item, submenu));
-        }
-    }
-    let titles = items.iter().map(|(_, item, _)| format!("\"{}\"", item.title)).collect::<Vec<_>>().join(", ");
-    let picked = items.into_iter().find(|(_, item, _)| crate::menu::same(&item.title, wanted));
-    let place = if found.is_empty() { "The menu bar".to_string() } else { found.join(" → ") };
-    let (e, item, submenu) =
-        picked.ok_or_else(|| fail(ErrorCode::ActionFailed, format!("{place} has no item \"{wanted}\"; it has: {titles}")))?;
-    if !item.enabled {
-        let path = [found, std::slice::from_ref(&item.title)].concat().join(" → ");
-        return Err(fail(ErrorCode::ActionFailed, format!("{path} is disabled")));
-    }
-    Ok((e, item, submenu))
+    Ok(Reply::MenuBar { menus: crate::menu::walk(&menus, &mut read)? })
 }
 
 pub(super) fn press(query: &str, path: &[String]) -> Result<Reply, Failure> {
-    let Some((last, menus)) = path.split_last().filter(|(_, menus)| !menus.is_empty()) else {
-        return Err(fail(ErrorCode::BadRequest, "path names a menu and an item in it, e.g. [\"File\", \"Save\"]"));
-    };
-    let (ax, mut level) = menu_bar(query)?;
-    let mut found = vec![];
-    for wanted in menus {
-        let (_, item, submenu) = pick(&level, wanted, &found)?;
-        found.push(item.title);
-        level = submenu;
-    }
-    let (target, item, submenu) = pick(&level, last, &found)?;
-    found.push(item.title);
-    if !submenu.is_empty() {
-        return Err(fail(ErrorCode::ActionFailed, format!("{} opens a submenu; add the item to press", found.join(" → "))));
-    }
-    perform(&ax, &target, "AXPress")?;
-    Ok(Reply::MenuPressed { path: found })
+    crate::menu::press(path, || menu_bar(query), read, |_, submenu| Ok(submenu), |ax, target| perform(ax, target, "AXPress"))
 }

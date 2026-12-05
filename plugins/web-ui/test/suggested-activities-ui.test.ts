@@ -21,6 +21,7 @@ test("activity selection fills and persists an editable draft without sending or
     localStorage: dom.window.localStorage,
     navigator: dom.window.navigator,
     HTMLElement: dom.window.HTMLElement,
+    Event: dom.window.Event,
     HTMLTextAreaElement: dom.window.HTMLTextAreaElement,
     Element: dom.window.Element,
     Node: dom.window.Node,

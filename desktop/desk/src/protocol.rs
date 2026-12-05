@@ -268,6 +268,18 @@ pub struct AppInfo {
     pub active: bool,
 }
 
+#[derive(Serialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct InputApp {
+    pub bundle_id: Option<String>,
+    pub pid: i32,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename = "microphone")]
+pub struct MicrophoneLine<'a> {
+    pub apps: &'a [InputApp],
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WindowInfo {

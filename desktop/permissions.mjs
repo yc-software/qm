@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain, shell, screen, nativeImage } from "electro
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import path from "node:path";
+import { binary } from "./desk.mjs";
 import { stopComputer } from "./runtime.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -20,12 +21,10 @@ let finish;
 let icon;
 
 async function status(prompt = false) {
-  const binary =
-    process.env.QM_DESK_BIN ??
-    (app.isPackaged ? path.join(process.resourcesPath, "desk") : path.join(directory, "desk/target/release/desk"));
   const { stdout } = await execute(binary, ["permissions", ...(prompt ? ["--prompt"] : [])], {
     timeout: 10_000,
     maxBuffer: 64 * 1024,
+    windowsHide: true,
   });
   const result = JSON.parse(stdout);
   if (result.type !== "permissions") throw new Error(result.message ?? "Could not check computer permissions");

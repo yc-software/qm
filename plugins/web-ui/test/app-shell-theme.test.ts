@@ -64,6 +64,7 @@ test("embedded chat publishes active colors and tracks theme changes from other 
     localStorage: frame.localStorage,
     sessionStorage: frame.sessionStorage,
     navigator: frame.navigator,
+    Event: frame.Event,
     HTMLElement: frame.HTMLElement,
     Element: frame.Element,
     Node: frame.Node,
@@ -97,6 +98,10 @@ test("embedded chat publishes active colors and tracks theme changes from other 
   assert.equal(messages[0].origin, "https://demo.apps.example.com");
   assert.equal(messages[0].data.colors["--background"], "#abcdef");
   assert.equal(messages[0].data.dark, false);
+  const themes: boolean[] = [];
+  frame.addEventListener("qm:theme-changed", () =>
+    themes.push(frame.document.documentElement.classList.contains("dark")),
+  );
   frame.localStorage.setItem("theme", "dark");
   frame.dispatchEvent(new frame.StorageEvent("storage", { key: "theme" }));
   assert.equal(messages.at(-1)!.data.dark, true);
@@ -115,6 +120,7 @@ test("embedded chat publishes active colors and tracks theme changes from other 
   frame.localStorage.clear();
   frame.dispatchEvent(new frame.StorageEvent("storage", { key: null }));
   assert.equal(messages.at(-1)!.data.dark, false);
+  assert.deepEqual(themes, [true, true, false]);
 });
 
 test("theme-only startup stops before authenticated chat boot", async () => {

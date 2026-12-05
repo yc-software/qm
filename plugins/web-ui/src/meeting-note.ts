@@ -162,7 +162,7 @@ export function meetingsPageParts(nav: MeetingsNav): {
   if (enabled && !desk)
     notices.push(
       html`<div class="action-notice">
-        Meetings record in the QM desktop app on your Mac.
+        Meetings record in the QM desktop app.
         <a href=${QM_MAC_DOWNLOAD_URL} target="_blank" rel="noreferrer noopener">Get the Mac app</a>
       </div>`,
     );

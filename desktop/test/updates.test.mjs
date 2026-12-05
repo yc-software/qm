@@ -32,19 +32,27 @@ test("updates restart only after preparation succeeds, without prompting", async
     },
   });
   try {
-    const { startUpdates } = await import("../updates.mjs");
+    const { startUpdates, updateFeed } = await import("../updates.mjs");
+    const feed = "https://github.com/yc-software/qm/releases/download/desktop-updates";
+    assert.deepEqual(
+      ["darwin arm64", "darwin x64", "win32 x64", "win32 arm64", "win32 ia32", "linux x64"].map((target) =>
+        updateFeed(...target.split(" ")),
+      ),
+      [feed, undefined, `${feed}-win32-x64`, `${feed}-win32-arm64`, undefined, undefined],
+    );
     assert.equal(
       startUpdates(() => {}),
       undefined,
     );
     assert.equal(options, undefined);
-    if (process.platform !== "darwin" || process.arch !== "arm64") return;
+    if (!updateFeed()) return;
     app.isPackaged = true;
     const prepared = Promise.withResolvers();
     const check = startUpdates(() => prepared.promise);
     check();
     assert.equal(checks, 1);
     assert.equal(options.updateSource.type, 1);
+    assert.equal(options.updateSource.baseUrl, updateFeed());
     assert.equal(options.updateInterval, "5 minutes");
     options.onNotifyUser();
     options.onNotifyUser();

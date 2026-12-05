@@ -1,4 +1,4 @@
-use crate::cancellation;
+use crate::protocol::InputApp;
 use block2::RcBlock;
 use core_foundation::base::TCFType;
 use core_foundation::string::{CFString, CFStringRef};
@@ -7,25 +7,10 @@ use objc2_core_audio::{
     kAudioProcessPropertyBundleID, kAudioProcessPropertyIsRunningInput, kAudioProcessPropertyPID, AudioObjectAddPropertyListenerBlock,
     AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID, AudioObjectPropertyAddress,
 };
-use serde::Serialize;
 use std::collections::HashSet;
 use std::ffi::c_void;
-use std::io::Write;
 use std::ptr::{null, NonNull};
-use std::sync::mpsc::{channel, RecvTimeoutError};
-use std::time::Duration;
-
-#[derive(Serialize, PartialEq, Eq, PartialOrd, Ord)]
-struct InputApp {
-    bundle_id: Option<String>,
-    pid: i32,
-}
-
-#[derive(Serialize)]
-struct Line<'a> {
-    r#type: &'static str,
-    apps: &'a [InputApp],
-}
+use std::sync::mpsc::channel;
 
 const SYSTEM: AudioObjectID = kAudioObjectSystemObject as AudioObjectID;
 
@@ -107,29 +92,17 @@ pub fn watch() -> Result<(), String> {
         return Err(format!("CoreAudio refused a process list listener (OSStatus {status}); meeting detection needs macOS 14.2 or later"));
     }
     let mut watched = HashSet::new();
-    let mut last = None;
-    let mut out = std::io::stdout().lock();
-    while !cancellation::cancelled() {
-        let ids = processes()?;
-        watched.retain(|id| ids.contains(id));
-        for &id in &ids {
-            if !watched.contains(&id) && listen(id, kAudioProcessPropertyIsRunningInput) == 0 {
-                watched.insert(id);
+    crate::report(
+        || {
+            let ids = processes()?;
+            watched.retain(|id| ids.contains(id));
+            for &id in &ids {
+                if !watched.contains(&id) && listen(id, kAudioProcessPropertyIsRunningInput) == 0 {
+                    watched.insert(id);
+                }
             }
-        }
-        let apps = census(&ids);
-        if last.as_ref() != Some(&apps) {
-            let line = serde_json::to_string(&Line { r#type: "microphone", apps: &apps }).map_err(|e| e.to_string())?;
-            writeln!(out, "{line}").and_then(|_| out.flush()).map_err(|e| e.to_string())?;
-            last = Some(apps);
-        }
-        loop {
-            match rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(()) => break,
-                Err(RecvTimeoutError::Timeout) if !cancellation::cancelled() => {}
-                Err(_) => return Ok(()),
-            }
-        }
-    }
-    Ok(())
+            Ok(census(&ids))
+        },
+        rx,
+    )
 }

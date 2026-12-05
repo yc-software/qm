@@ -1,4 +1,5 @@
-use crate::protocol::{Failure, Outcome, OutcomeStatus};
+use crate::protocol::{Condition, ErrorCode, Failure, Outcome, OutcomeStatus};
+use crate::{text, tree};
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_TIMEOUT_MS: u32 = 2_000;
@@ -14,6 +15,47 @@ impl Check {
     pub fn new(met: bool, state: impl Into<String>) -> Check {
         Check { met, state: state.into() }
     }
+}
+
+pub fn condition<E>(
+    condition: &Condition,
+    live: impl Fn(u32) -> Result<Option<E>, Failure>,
+    secure: impl Fn(&E) -> bool,
+    value: impl Fn(&E) -> Option<text::Held>,
+    titles: impl FnOnce() -> Result<Vec<String>, Failure>,
+) -> Result<Check, Failure> {
+    let gone = |index: u32| Check::new(false, format!("element {index} is gone"));
+    Ok(match condition {
+        Condition::Gone { index } => match live(*index)? {
+            None => Check::new(true, format!("element {index} is gone")),
+            Some(_) => Check::new(false, format!("element {index} is still present")),
+        },
+        Condition::Value { index, equals } => match live(*index)? {
+            None => gone(*index),
+            Some(e) if secure(&e) => {
+                return Err(Failure::new(
+                    ErrorCode::ActionFailed,
+                    format!("element {index} is a password field; its value is never read, so it cannot be checked"),
+                ))
+            }
+            Some(e) => match value(&e) {
+                Some(value) => {
+                    Check::new(text::reads(&value, equals), format!("element {index} reads {:?}", tree::clip(&value.shown(), 80)))
+                }
+                None => Check::new(false, format!("element {index}'s value cannot be read")),
+            },
+        },
+        Condition::Window { title, open } => {
+            let needle = title.to_lowercase();
+            let found = titles()?.into_iter().find(|t| t.to_lowercase().contains(&needle));
+            match (found, *open) {
+                (Some(t), true) => Check::new(true, format!("window {:?} is open", tree::clip(&t, 80))),
+                (None, true) => Check::new(false, format!("no window titled {title:?} is open")),
+                (None, false) => Check::new(true, format!("no window titled {title:?} is open")),
+                (Some(t), false) => Check::new(false, format!("window {:?} is still open", tree::clip(&t, 80))),
+            }
+        }
+    })
 }
 
 pub fn before(check: Check) -> Option<Outcome> {
@@ -42,6 +84,40 @@ pub fn after(
         }
         sleep(POLL.min(limit - elapsed));
     }
+}
+
+pub fn confirm(
+    index: u32,
+    value: &str,
+    want: &text::Held,
+    old: Option<&text::Held>,
+    texty: bool,
+    mut read: impl FnMut() -> Option<text::Held>,
+) -> Result<(), Failure> {
+    let mut now = None;
+    after(
+        || {
+            now = read();
+            Ok(Check::new(now.as_ref().is_some_and(|now| text::holds(want, now)), ""))
+        },
+        crate::activity::SETTLE_MAX.as_millis() as u32,
+        crate::cancellation::wait,
+        crate::cancellation::cancelled,
+    )?;
+    let message = match now {
+        Some(now) if text::holds(want, &now) => return Ok(()),
+        Some(now) if texty && Some(&now) == old => {
+            format!(
+                "element {index} did not take the value (it still reads {:?}); click it and use typeText or paste",
+                tree::clip(&now.shown(), 80)
+            )
+        }
+        Some(now) => {
+            format!("element {index} reads {:?} after the write, not {value:?}; observe it before retrying", tree::clip(&now.shown(), 80))
+        }
+        None => format!("element {index}'s value could not be read back after the write, so it is unconfirmed; observe it before retrying"),
+    };
+    Err(Failure::new(ErrorCode::ActionFailed, message))
 }
 
 #[cfg(test)]

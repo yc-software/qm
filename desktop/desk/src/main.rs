@@ -1,48 +1,64 @@
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 mod activity;
 mod cancellation;
+#[cfg(any(target_os = "macos", windows))]
+mod drive;
 #[cfg(target_os = "macos")]
 mod focus;
 #[cfg(any(target_os = "macos", test))]
 mod focus_protocol;
+#[cfg(any(target_os = "macos", windows, test))]
+mod geometry;
 #[cfg(target_os = "macos")]
 mod intervention;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 mod keys;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 mod menu;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 mod outcome;
 mod protocol;
 mod text;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 mod tree;
+#[cfg(any(target_os = "macos", windows, test))]
+mod walk;
 
 #[cfg(target_os = "macos")]
 mod capture;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod pasteboard;
 mod whisper;
 
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]
+use mac as platform;
+#[cfg(target_os = "macos")]
 mod microphone;
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+#[path = "microphone_windows.rs"]
+mod microphone;
+#[cfg(not(any(target_os = "macos", windows)))]
 mod microphone {
     pub fn watch() -> Result<(), String> {
         Err("desk microphone needs macOS 14.2 or later".into())
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-mod mac {
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+use win as platform;
+
+#[cfg(not(any(target_os = "macos", windows)))]
+mod platform {
     use crate::protocol::{Command, ErrorCode, Failure, Point, Reply};
     #[derive(Default)]
     pub struct Desk(());
     impl Desk {
         pub fn handle(&mut self, _: Command, _: &mut dyn FnMut(u32, Point) -> Result<(), Failure>) -> Reply {
-            Reply::Error(Failure::new(ErrorCode::UnsupportedPlatform, "desk only drives macOS"))
+            Reply::Error(Failure::new(ErrorCode::UnsupportedPlatform, "desk only drives macOS and Windows"))
         }
     }
 }
@@ -60,6 +76,7 @@ const USAGE: &str = "usage:
   desk observe <app> [--png out.png]
   desk act <app> '<actions json>' [--png out.png]
   desk serve            JSON lines on stdin/stdout (see PROTOCOL.md)
+  desk run -- <program> [arguments]  Windows: run a program that ends when desk ends
   desk microphone       one JSON line whenever the apps using audio input change
   desk whisper <model> <vad model>  transcribe the speech in JSON lines of 16 kHz PCM on stdin to JSON lines of text";
 
@@ -72,13 +89,15 @@ fn main() {
 
 fn run(args: &[String]) -> Result<(), String> {
     cancellation::install()?;
-    let mut desk = mac::Desk::default();
+    let mut desk = platform::Desk::default();
     let arg = |i: usize| args.get(i).cloned().ok_or_else(|| USAGE.to_string());
     let png = args.iter().position(|a| a == "--png").and_then(|i| args.get(i + 1).cloned());
     let cmd = match args.first().map(String::as_str) {
         Some("serve") => return serve(&mut desk),
         Some("microphone") => return microphone::watch(),
         Some("whisper") => return whisper::serve(&arg(1)?, &arg(2)?),
+        #[cfg(windows)]
+        Some("run") => return platform::run(args.get(2..).filter(|_| args.get(1).is_some_and(|a| a == "--")).ok_or(USAGE)?),
         Some("permissions") => Command::Permissions { prompt: args.iter().any(|a| a == "--prompt") },
         Some("apps") => Command::Apps,
         Some("windows") => Command::Windows { app: arg(1)? },
@@ -177,17 +196,41 @@ fn print(reply: Reply, png: Option<&str>) -> Result<(), String> {
     }
 }
 
+#[cfg(any(target_os = "macos", windows))]
+fn report(mut scan: impl FnMut() -> Result<Vec<InputApp>, String>, wakes: std::sync::mpsc::Receiver<()>) -> Result<(), String> {
+    let mut last = None;
+    let mut out = std::io::stdout().lock();
+    while !cancellation::cancelled() {
+        let apps = scan()?;
+        if last.as_ref() != Some(&apps) {
+            let line = serde_json::to_string(&MicrophoneLine { apps: &apps }).map_err(|e| e.to_string())?;
+            writeln!(out, "{line}").and_then(|_| out.flush()).map_err(|e| e.to_string())?;
+            last = Some(apps);
+        }
+        loop {
+            match wakes.recv_timeout(std::time::Duration::from_millis(100)) {
+                Ok(()) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !cancellation::cancelled() => {}
+                Err(_) => return Ok(()),
+            }
+        }
+        wakes.try_iter().for_each(drop);
+    }
+    Ok(())
+}
+
 struct InputLines(std::sync::mpsc::Receiver<std::io::Result<String>>);
 
 impl InputLines {
     fn new() -> Self {
-        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             for line in std::io::stdin().lock().lines() {
                 if sender.send(line).is_err() {
-                    break;
+                    return;
                 }
             }
+            cancellation::cancel();
         });
         Self(receiver)
     }
@@ -197,24 +240,20 @@ impl Iterator for InputLines {
     type Item = std::io::Result<String>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        while !cancellation::cancelled() {
+        loop {
             match self.0.recv_timeout(std::time::Duration::from_millis(20)) {
                 Ok(line) => return Some(line),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !cancellation::cancelled() => {}
+                Err(_) => return None,
             }
         }
-        None
     }
 }
 
-fn serve(desk: &mut mac::Desk) -> Result<(), String> {
+fn serve(desk: &mut platform::Desk) -> Result<(), String> {
     let mut out = std::io::stdout().lock();
     let mut lines = InputLines::new();
     while let Some(line) = lines.next() {
-        if cancellation::cancelled() {
-            break;
-        }
         let line = line.map_err(|e| e.to_string())?;
         if line.trim().is_empty() {
             continue;

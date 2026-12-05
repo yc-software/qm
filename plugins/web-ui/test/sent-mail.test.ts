@@ -22,6 +22,7 @@ test("sent view pages Gmail messages and opens the matching Google account", asy
     "localStorage",
     "navigator",
     "HTMLElement",
+    "Event",
     "Node",
     "DOMParser",
   ])

@@ -15,6 +15,7 @@ test("long Slack conversations show the latest messages and reveal earlier ones 
       configurable: true,
       value: key === "window" ? dom.window : dom.window[key as keyof typeof dom.window],
     });
+  Object.defineProperty(globalThis, "Event", { configurable: true, value: dom.window.Event });
   const vite = await testViteServer();
   try {
     await vite.ssrLoadModule("/src/shell.ts");

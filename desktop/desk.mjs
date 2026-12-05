@@ -5,11 +5,12 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { flyTo } from "./cursor.mjs";
 
-const binary =
+const executable = process.platform === "win32" ? "desk.exe" : "desk";
+export const binary =
   process.env.QM_DESK_BIN ??
   (app.isPackaged
-    ? path.join(process.resourcesPath, "desk")
-    : path.join(path.dirname(fileURLToPath(import.meta.url)), "desk/target/release/desk"));
+    ? path.join(process.resourcesPath, executable)
+    : path.join(path.dirname(fileURLToPath(import.meta.url)), "desk/target/release", executable));
 const paced = process.env.QM_DESK_CURSOR !== "0";
 let child;
 let pending;
@@ -33,14 +34,14 @@ function stop(message = "Desktop computer access ended") {
         resolve();
       });
       proc.stdin.end();
-      proc.kill("SIGTERM");
+      if (process.platform !== "win32") proc.kill("SIGTERM");
     });
   }
 }
 
 function start() {
   if (child) return child;
-  const proc = spawn(binary, ["serve"], { stdio: ["pipe", "pipe", "inherit"] });
+  const proc = spawn(binary, ["serve"], { stdio: ["pipe", "pipe", "inherit"], windowsHide: true });
   child = proc;
   const fail = (error) => {
     if (child === proc) stop(`desk stopped: ${error.message}`);
@@ -113,7 +114,7 @@ function request(cmd, owner, deadline = Date.now() + 45_000) {
 }
 
 export function watchMicrophone(onApps, onFailure) {
-  const proc = spawn(binary, ["microphone"], { stdio: ["ignore", "pipe", "pipe"] });
+  const proc = spawn(binary, ["microphone"], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
   let stopped = false;
   let lastStderr = "";
   proc.stderr.on("data", (chunk) => (lastStderr = String(chunk)));
@@ -135,7 +136,7 @@ export function watchMicrophone(onApps, onFailure) {
 }
 
 export function startWhisper(models) {
-  const proc = spawn(binary, ["whisper", ...models], { stdio: ["pipe", "pipe", "pipe"] });
+  const proc = spawn(binary, ["whisper", ...models], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
   const waiting = [];
   let lastStderr = "";
   let failure;

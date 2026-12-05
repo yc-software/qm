@@ -548,7 +548,7 @@ test("the personal-account picker preserves composer choices and saves context d
     assert.equal(context.contextModelState.config.effective.fastMode, true);
     assert.equal(contextButton('[aria-label="Fast"][role="menuitemcheckbox"]').getAttribute("aria-checked"), "true");
     contextButton(".loadout-button").dispatchEvent(
-      new KeyboardEvent("keydown", { code: "KeyE", metaKey: true, shiftKey: true, bubbles: true, cancelable: true }),
+      new KeyboardEvent("keydown", { code: "KeyE", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }),
     );
     await tick();
     assert.equal(context.contextModelState.config.effective.fastMode, false);

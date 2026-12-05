@@ -1,67 +1,14 @@
 use super::*;
-use crate::tree::clip;
 use core_graphics::window::{create_description_from_array, kCGWindowBounds, kCGWindowOwnerPID};
 
-const MENU_ITEMS: &[&str] = &["AXMenuItem", "AXMenuBarItem"];
-const SELECTS: &[&str] = &["AXRow", "AXCell", "AXOutlineRow", "AXListItem"];
-const TEXT_ROLES: &[&str] = &["AXTextField", "AXTextArea", "AXComboBox"];
-
-fn element_at(root: &El, p: CGPoint) -> Option<El> {
+pub(super) fn element_at(root: &El, p: CGPoint) -> Option<El> {
     let mut v: CFTypeRef = std::ptr::null();
     let status = unsafe { AXUIElementCopyElementAtPosition(root.as_CFTypeRef(), p.x as f32, p.y as f32, &mut v) };
     ax_result(status, v)
 }
 
-pub(super) fn within(e: &El, ancestor: &El) -> bool {
-    let mut cur = Some(e.clone());
-    for _ in 0..MAX_DEPTH {
-        match cur {
-            Some(c) if c == *ancestor => return true,
-            Some(c) => cur = attr(&c, "AXParent"),
-            None => return false,
-        }
-    }
-    false
-}
-
 fn has_role(e: &El, roles: &[&str]) -> bool {
     str_attr(e, "AXRole").is_some_and(|r| roles.contains(&r.as_str()))
-}
-
-fn describe(e: &El) -> String {
-    let role = str_attr(e, "AXRole").unwrap_or_default();
-    let name = str_attr(e, "AXTitle")
-        .or_else(|| str_attr(e, "AXDescription"))
-        .or_else(|| (!secure_element(e)).then(|| str_attr(e, "AXValue")).flatten());
-    match name {
-        Some(n) => format!("{} \"{}\"", role.trim_start_matches("AX"), clip(&n, 40)),
-        None => role.trim_start_matches("AX").to_string(),
-    }
-}
-
-fn clickable_point<T>(
-    visible: Rect,
-    mut hit: impl FnMut(CGPoint) -> Option<T>,
-    mut is_target: impl FnMut(&T) -> bool,
-) -> Result<CGPoint, Option<T>> {
-    let mut obstruction = None;
-    for (fx, fy) in [(0.5, 0.5), (0.25, 0.5), (0.75, 0.5), (0.5, 0.25), (0.5, 0.75)] {
-        let p = pt(visible.x + visible.w * fx, visible.y + visible.h * fy);
-        if let Some(element) = hit(p) {
-            if is_target(&element) {
-                return Ok(p);
-            }
-            obstruction.get_or_insert(element);
-        }
-    }
-    Err(obstruction)
-}
-
-pub(super) fn clickable(ax: &El, e: &El, index: u32, visible: Rect) -> Result<CGPoint, Failure> {
-    clickable_point(visible, |p| element_at(ax, p), |hit| within(hit, e)).map_err(|hit| {
-        let detail = hit.map(|element| format!("; hit testing found {} instead", describe(&element))).unwrap_or_default();
-        fail(ErrorCode::ActionFailed, format!("Cannot verify a clickable point for element {index}{detail}; reveal it and observe again"))
-    })
 }
 
 pub(super) fn window_geometry(id: u32) -> Option<(i32, Rect)> {
@@ -119,7 +66,7 @@ pub(super) fn register_target(host: &El, element: &El) -> Result<i32, Failure> {
 }
 
 pub(super) fn register_action_target(host: &El, element: &El) -> Result<(), Failure> {
-    if window_id(element) == 0 && is_menu_item(element) && within(element, host) {
+    if window_id(element) == 0 && drive::is_menu_item(element) && drive::within(element, host) {
         if let Some(owner) = pid_of(host).filter(|owner| pid_of(element) == Some(*owner)) {
             crate::intervention::include_target(owner);
             return active();
@@ -247,25 +194,6 @@ pub(super) fn keyboard_target(ax: &El) -> Result<(i32, El), Failure> {
     Ok((owner, ax.clone()))
 }
 
-pub(super) fn check_menu_action(
-    action: &Action,
-    mut menu_press: impl FnMut(u32) -> Result<bool, Failure>,
-    menu_open: impl FnOnce() -> Result<bool, Failure>,
-) -> Result<(), Failure> {
-    let guarded = match action {
-        Action::Click { target: Target::Index(index), button: Button::Left, count: 1, modifiers, hold_ms: 0 } if modifiers.is_empty() => {
-            !menu_press(*index)?
-        }
-        Action::Perform { index, action } if matches!(action.as_str(), "AXPress" | "Press") => !menu_press(*index)?,
-        Action::Click { .. } | Action::Scroll { .. } | Action::Drag { .. } => true,
-        _ => false,
-    };
-    if guarded && menu_open()? {
-        return Err(fail(ErrorCode::ActionFailed, MENU_OPEN));
-    }
-    Ok(())
-}
-
 const MAX_MENU_CHECKS: usize = 128;
 
 fn popup_menu_open<T>(
@@ -345,79 +273,19 @@ fn menu_shown(hidden: Option<bool>, expanded: Option<bool>, size: Option<(f64, f
     hidden != Some(true) && expanded != Some(false) && size.is_none_or(|(w, h)| w > 0.0 && h > 0.0)
 }
 
-pub(super) const MENU_OPEN: &str =
-    "A menu is open, and pointer input inside or around it is unreliable. Click a menu item by its id, or press Escape to close the menu, then observe again.";
-
-pub(super) fn is_menu_item(e: &El) -> bool {
-    has_role(e, MENU_ITEMS)
-}
-
-fn in_web(e: &El) -> bool {
-    let mut cur = Some(e.clone());
-    for _ in 0..MAX_DEPTH {
-        let Some(c) = cur else { return false };
-        match str_attr(&c, "AXRole").as_deref() {
-            Some("AXWebArea") => return true,
-            Some("AXWindow") | Some("AXApplication") => return false,
-            _ => cur = attr(&c, "AXParent"),
-        }
-    }
-    false
-}
-
-pub(super) fn simulate(e: &El) -> bool {
-    if is_menu_item(e) {
-        return false;
-    }
-    if !actions(e).iter().any(|a| a == "AXPress") {
-        return true;
-    }
-    has_role(e, SELECTS) || in_web(e)
-}
-
-pub(super) fn scroll_area(e: &El) -> Option<El> {
-    let mut cur = Some(e.clone());
-    for _ in 0..MAX_DEPTH {
-        let c = cur?;
-        if has_role(&c, &["AXScrollArea"]) {
-            return Some(c);
-        }
-        if has_role(&c, &["AXWindow", "AXApplication"]) {
-            return None;
-        }
-        cur = attr(&c, "AXParent");
-    }
-    None
-}
-
-pub(super) fn area_at(ax: &El, p: CGPoint) -> Option<El> {
-    scroll_area(&element_at(ax, p)?)
-}
-
 fn number(e: &El, name: &str) -> Option<f64> {
     attr(e, name)?.downcast::<CFNumber>()?.to_f64()
-}
-
-pub(super) fn scroll_pixels(amount: Amount, direction: Direction, viewport: Option<Rect>, fallback: Rect) -> i32 {
-    let view = viewport.unwrap_or(fallback);
-    match amount {
-        Amount::Pixels(n) => n as i32,
-        Amount::Pages(n) => {
-            let extent = if matches!(direction, Direction::Up | Direction::Down) { view.h } else { view.w };
-            (n.clamp(0.0, 20.0) * 0.85 * extent) as i32
-        }
-    }
 }
 
 pub(super) fn scroll_pages(host: &El, area: &El, direction: Direction, pages: f64) -> Result<bool, Failure> {
     if pages.is_nan() || pages <= 0.0 {
         return Ok(false);
     }
-    let (action, bar, sign) = match direction {
-        Direction::Up => ("AXScrollUpByPage", "AXVerticalScrollBar", -1.0),
-        Direction::Down => ("AXScrollDownByPage", "AXVerticalScrollBar", 1.0),
-        Direction::Left => ("AXScrollLeftByPage", "AXHorizontalScrollBar", -1.0),
-        Direction::Right => ("AXScrollRightByPage", "AXHorizontalScrollBar", 1.0),
+    let (action, bar) = match direction {
+        Direction::Up => ("AXScrollUpByPage", "AXVerticalScrollBar"),
+        Direction::Down => ("AXScrollDownByPage", "AXVerticalScrollBar"),
+        Direction::Left => ("AXScrollLeftByPage", "AXHorizontalScrollBar"),
+        Direction::Right => ("AXScrollRightByPage", "AXHorizontalScrollBar"),
     };
     let whole = pages.fract() == 0.0 && pages <= 20.0;
     if whole && actions(area).iter().any(|a| a == action) {
@@ -432,10 +300,7 @@ pub(super) fn scroll_pages(host: &El, area: &El, direction: Direction, pages: f6
     let Some(knob) = knob.and_then(|k| frame(&k)) else { return Ok(false) };
     let vertical = matches!(direction, Direction::Up | Direction::Down);
     let shown = if vertical { knob.h / track.h } else { knob.w / track.w };
-    if !(shown > 0.0 && shown < 1.0) {
-        return Ok(false);
-    }
-    let target = (value + sign * pages.min(20.0) * 0.85 * shown / (1.0 - shown)).clamp(0.0, 1.0);
+    let Some(target) = crate::geometry::page_target(value, direction, pages, shown, 1.0) else { return Ok(false) };
     if (target - value).abs() < 1e-6 {
         return Ok(true);
     }
@@ -515,26 +380,7 @@ pub(super) fn focus_field(host: &El, element: &El, click: impl FnOnce() -> Resul
     Ok(())
 }
 
-pub(super) fn set_value(
-    pid: i32,
-    e: &El,
-    index: u32,
-    value: &str,
-    submit: Option<bool>,
-    focus: impl FnOnce() -> Result<(), Failure>,
-) -> Result<(), Failure> {
-    if secure_element(e) {
-        return Err(fail(
-            ErrorCode::ActionFailed,
-            format!("element {index} is a password field; setValue never reads password fields, so it cannot verify them. Click it and use typeText"),
-        ));
-    }
-    if !settable(e, "AXValue") {
-        return Err(fail(
-            ErrorCode::ActionFailed,
-            format!("element {index}'s value cannot be set; click it and use typeText or paste, or use its controls"),
-        ));
-    }
+pub(super) fn write(pid: i32, e: &El, index: u32, value: &str, focus: impl FnOnce() -> Result<(), Failure>) -> Result<text::Held, Failure> {
     let before = attr(e, "AXValue");
     let bad = |kind: &str| fail(ErrorCode::ActionFailed, format!("element {index} holds a {kind}, and {value:?} is not one"));
     let new = match &before {
@@ -561,71 +407,29 @@ pub(super) fn set_value(
         }
         _ => cfs(value).as_CFType(),
     };
-    let host = app_element(pid);
-    let texty = has_role(e, TEXT_ROLES);
-    let require_focus = || {
-        if has_focus(&host, e) {
-            Ok(())
-        } else {
-            Err(fail(ErrorCode::ActionFailed, format!("element {index} does not have keyboard focus; observe it before continuing")))
-        }
-    };
-    if texty {
+    if has_role(e, drive::TEXT_ROLES) {
         focus()?;
     } else {
-        register_target(&host, e)?;
+        register_target(&app_element(pid), e)?;
     }
     active()?;
     match set_attr(e, "AXValue", &new) {
         0 => {}
         n => return Err(fail(ErrorCode::ActionFailed, format!("setting element {index}'s value failed (AXError {n})"))),
     }
-    let want = held(&new).ok_or_else(|| fail(ErrorCode::ActionFailed, format!("element {index}'s new value could not be prepared")))?;
-    let old = before.as_ref().and_then(held);
-    let mut now = None;
-    crate::outcome::after(
-        || {
-            now = attr(e, "AXValue").as_ref().and_then(held);
-            Ok(crate::outcome::Check::new(now.as_ref().is_some_and(|now| text::holds(&want, now)), ""))
-        },
-        SETTLE_MAX.as_millis() as u32,
-        cancellation::wait,
-        cancellation::cancelled,
-    )?;
-    match now {
-        Some(now) if text::holds(&want, &now) => {}
-        Some(now) if texty && Some(&now) == old.as_ref() => {
-            return Err(fail(
-                ErrorCode::ActionFailed,
-                format!(
-                    "element {index} did not take the value (it still reads {:?}); click it and use typeText or paste",
-                    clip(&now.shown(), 80)
-                ),
-            ))
-        }
-        Some(now) => {
-            return Err(fail(
-                ErrorCode::ActionFailed,
-                format!("element {index} reads {:?} after the write, not {value:?}; observe it before retrying", clip(&now.shown(), 80)),
-            ))
-        }
-        None => {
-            return Err(fail(
-                ErrorCode::ActionFailed,
-                format!("element {index}'s value could not be read back after the write, so it is unconfirmed; observe it before retrying"),
-            ))
-        }
+    held(&new).ok_or_else(|| fail(ErrorCode::ActionFailed, format!("element {index}'s new value could not be prepared")))
+}
+
+pub(super) fn submit(pid: i32, e: &El, index: u32) -> Result<(), Failure> {
+    let host = app_element(pid);
+    if actions(e).iter().any(|a| a == "AXConfirm") {
+        return perform(&host, e, "AXConfirm");
     }
-    if submit == Some(true) {
-        if actions(e).iter().any(|a| a == "AXConfirm") {
-            perform(&host, e, "AXConfirm")?;
-        } else {
-            let target = prepare_keyboard(&host, e)?;
-            require_focus()?;
-            key(target, chord("return")?.0, CGEventFlags::empty(), None, 0)?;
-        }
+    let target = prepare_keyboard(&host, e)?;
+    if !has_focus(&host, e) {
+        return Err(fail(ErrorCode::ActionFailed, format!("element {index} does not have keyboard focus; observe it before continuing")));
     }
-    Ok(())
+    key(target, chord("return")?.0, CGEventFlags::empty(), None, 0)
 }
 
 #[cfg(test)]
@@ -694,31 +498,6 @@ mod tests {
         assert_eq!(resolve(Some(1)), Some(81));
         assert_eq!(resolve(Some(2)), Some(92));
         assert_eq!(resolve(None), None);
-    }
-
-    #[test]
-    fn menu_preflight_covers_press_aliases_and_pointer_variants() {
-        let click = Action::Click { target: Target::Index(3), button: Button::Left, count: 1, modifiers: vec![], hold_ms: 0 };
-        assert!(check_menu_action(&click, |_| Ok(true), || panic!("safe menu press")).is_ok());
-        assert!(check_menu_action(&click, |_| Ok(false), || Ok(true)).is_err());
-        for name in ["Press", "AXPress"] {
-            let action = Action::Perform { index: 3, action: name.into() };
-            assert!(check_menu_action(&action, |_| Ok(false), || Ok(true)).is_err());
-            assert!(check_menu_action(&action, |_| Ok(true), || panic!("safe menu press")).is_ok());
-        }
-        for action in [
-            Action::Click { button: Button::Right, target: Target::Index(3), count: 1, modifiers: vec![], hold_ms: 0 },
-            Action::Click { button: Button::Left, target: Target::Index(3), count: 2, modifiers: vec![], hold_ms: 0 },
-            Action::Scroll { target: Some(Target::Index(3)), direction: Direction::Down, amount: Amount::Pixels(10) },
-            Action::Drag { from: Point { x: 1.0, y: 1.0 }, to: Point { x: 2.0, y: 2.0 } },
-        ] {
-            assert!(check_menu_action(&action, |_| panic!("pointer route"), || Ok(true)).is_err());
-            assert!(check_menu_action(&action, |_| panic!("pointer route"), || Ok(false)).is_ok());
-        }
-        for action in [Action::Perform { index: 3, action: "AXCancel".into() }, Action::PressKey { key: "ESC".into(), hold_ms: 0 }] {
-            assert!(check_menu_action(&action, |_| panic!("nonpointer action"), || panic!("nonpointer action")).is_ok());
-        }
-        assert!(check_menu_action(&click, |_| Ok(false), || Err(menu_unavailable())).is_err());
     }
 
     #[test]
@@ -821,30 +600,5 @@ mod tests {
         formatter.setDateFormat(Some(&NSString::from_str("MMMM yyyy")));
         let value = formatter.stringFromDate(&target).to_string();
         assert!(date_value(&CFDate::new(original.timeIntervalSinceReferenceDate()), &value, 0xc0, &calendar).is_none());
-    }
-
-    #[test]
-    fn index_click_requires_a_positive_target_hit() {
-        let rect = Rect { x: 10.0, y: 20.0, w: 100.0, h: 80.0 };
-        for hits in [vec![None; 5], vec![Some("ancestor"); 5], vec![None, Some("cover"), Some("ancestor"), None, Some("cover")]] {
-            let mut hits = hits.into_iter();
-            assert!(clickable_point(rect, |_| hits.next().flatten(), |hit| *hit == "target" || *hit == "descendant").is_err());
-        }
-        let mut hits = [Some("cover"), None, Some("descendant")].into_iter();
-        let descendant = clickable_point(rect, |_| hits.next().flatten(), |hit| *hit == "target" || *hit == "descendant").unwrap();
-        assert_eq!((descendant.x, descendant.y), (85.0, 60.0));
-        let target = clickable_point(rect, |_| Some("target"), |hit| *hit == "target").unwrap();
-        assert_eq!((target.x, target.y), (60.0, 60.0));
-    }
-
-    #[test]
-    fn page_wheel_fallback_uses_the_scroll_pane_viewport() {
-        let pane = Rect { x: 0.0, y: 0.0, w: 200.0, h: 400.0 };
-        let row = Rect { x: 0.0, y: 0.0, w: 150.0, h: 20.0 };
-        let window = Rect { x: 0.0, y: 0.0, w: 800.0, h: 1000.0 };
-        assert_eq!(scroll_pixels(Amount::Pages(1.0), Direction::Down, Some(pane), row), 340);
-        assert_eq!(scroll_pixels(Amount::Pages(0.5), Direction::Right, Some(pane), window), 85);
-        assert_eq!(scroll_pixels(Amount::Pages(0.5), Direction::Up, None, window), 425);
-        assert_eq!(scroll_pixels(Amount::Pixels(17), Direction::Down, Some(pane), row), 17);
     }
 }

@@ -19,21 +19,44 @@ contextBridge.exposeInMainWorld("qmDesktop", {
 window.addEventListener("DOMContentLoaded", () => {
   const root = document.documentElement;
   const mac = process.platform === "darwin";
+  const bar = 'html:is([data-qm-desktop="darwin"], [data-qm-desktop="win32"])';
+  const windowsFolded = 'html[data-qm-desktop="win32"]:not(:has(.split-canvas:not(.single-pane)))';
+  const folded = (scope, gutter) => `
+      ${scope}:has(.layout:not(.bannered)) body { padding-top: 0; }
+      ${scope}:has(.layout:not(.bannered)) body::before { display: none; }
+      ${scope} .layout:not(.bannered) { height: 100dvh; --rail-w: 100px; }
+      ${scope} .layout:not(.bannered) .sidebar { padding-top: 0; }
+      ${scope} .layout:not(.bannered) .brand {
+        height: 56px; min-height: 56px; box-sizing: border-box; padding: 0 8px 0 ${gutter};
+        justify-content: flex-end; -webkit-app-region: drag; user-select: none;
+      }
+      ${scope} .layout:not(.bannered) .brand-lockup { display: none; }
+      ${scope} .layout:not(.bannered).sidebar-closed .brand {
+        height: 96px; min-height: 96px; padding: 48px 0 8px; justify-content: center;
+      }
+      ${scope} .layout:not(.bannered).sidebar-closed .history-nav { display: flex; }
+      ${scope} .brand button { -webkit-app-region: no-drag; }
+      ${scope} .single-pane .dv-tabs-and-actions-container,
+      ${scope} .chat-topbar { -webkit-app-region: drag; }
+      ${scope} .dv-tabs-and-actions-container :is(button, a, input, [role="tab"], .dv-tab, .dv-right-actions-container),
+      ${scope} .chat-topbar :is(button, a, input, [role="tab"]) {
+        -webkit-app-region: no-drag;
+      }`;
   root.dataset.qmDesktop = process.platform;
   const style = document.createElement("style");
   style.textContent = `
-    html[data-qm-desktop="darwin"] body { padding-top: 48px; }
-    html[data-qm-desktop="darwin"] body::before {
+    ${bar} body { padding-top: 48px; }
+    ${bar} body::before {
       content: ""; position: fixed; inset: 0 0 auto; height: 48px;
       background: var(--background, #f5f4f0); z-index: 100;
       -webkit-app-region: drag;
     }
-    html[data-qm-desktop="darwin"] .layout { height: calc(100dvh - 48px); }
-    html[data-qm-desktop="darwin"] .layout.bannered {
+    ${bar} .layout { height: calc(100dvh - 48px); }
+    ${bar} .layout.bannered {
       height: calc(100dvh - 86px - env(safe-area-inset-top));
     }
-    html[data-qm-desktop="darwin"] .top-banner { top: 48px; }
-    html[data-qm-desktop="darwin"] header.top { top: 48px; }
+    ${bar} .top-banner { top: 48px; }
+    ${bar} header.top { top: 48px; }
     html[data-qm-desktop="darwin"] #app-view #main .admin-inner { margin-inline: 0; }
     @media (min-width: 901px) {
       html[data-qm-desktop="darwin"]:has(.admin-app:not(.hidden)) body { padding-top: 0; }
@@ -50,30 +73,19 @@ window.addEventListener("DOMContentLoaded", () => {
       }
     }
     @media (max-width: 900px) {
-      html[data-qm-desktop="darwin"] .admin-sidebar { top: calc(48px + var(--header-total-h)); }
+      ${bar} .admin-sidebar { top: calc(48px + var(--header-total-h)); }
     }
     @media (max-width: 860px) {
-      html[data-qm-desktop="darwin"] .layout { top: 48px; }
+      ${bar} .layout { top: 48px; }
     }
-    @media (min-width: 861px) {
-      html[data-qm-desktop="darwin"]:has(.layout:not(.bannered)) body { padding-top: 0; }
-      html[data-qm-desktop="darwin"]:has(.layout:not(.bannered)) body::before { display: none; }
-      html[data-qm-desktop="darwin"] .layout:not(.bannered) { height: 100dvh; --rail-w: 100px; }
-      html[data-qm-desktop="darwin"] .layout:not(.bannered) .sidebar { padding-top: 0; }
-      html[data-qm-desktop="darwin"] .layout:not(.bannered) .brand {
-        height: 56px; min-height: 56px; box-sizing: border-box; padding: 0 8px 0 92px;
-        justify-content: flex-end; -webkit-app-region: drag; user-select: none;
-      }
-      html[data-qm-desktop="darwin"] .layout:not(.bannered) .brand-lockup { display: none; }
-      html[data-qm-desktop="darwin"] .layout:not(.bannered).sidebar-closed .brand {
-        height: 96px; min-height: 96px; padding: 48px 0 8px; justify-content: center;
-      }
-      html[data-qm-desktop="darwin"] .brand button { -webkit-app-region: no-drag; }
-      html[data-qm-desktop="darwin"] .single-pane .dv-tabs-and-actions-container,
-      html[data-qm-desktop="darwin"] .chat-topbar { -webkit-app-region: drag; }
-      html[data-qm-desktop="darwin"] .dv-tabs-and-actions-container :is(button, a, input, [role="tab"], .dv-tab, .dv-right-actions-container),
-      html[data-qm-desktop="darwin"] .chat-topbar :is(button, a, input, [role="tab"]) {
-        -webkit-app-region: no-drag;
+    .qm-desktop-menu {
+      position: fixed; top: 7px; left: calc(env(titlebar-area-x, 0px) + 7px); z-index: 101;
+      -webkit-app-region: no-drag;
+    }
+    @media (min-width: 861px) {${folded('html[data-qm-desktop="darwin"]', "92px")}${folded(windowsFolded, "calc(env(titlebar-area-x, 0px) + 48px)")}
+      ${windowsFolded}:has(.layout:not(.bannered)) .qm-desktop-menu { top: 11px; }
+      ${windowsFolded} .layout:not(.bannered) :is(.single-pane .dv-tabs-and-actions-container, .chat-topbar) {
+        padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 16px);
       }
     }
     html[data-qm-desktop="darwin"] .single-pane .dv-tabs-and-actions-container .dv-tab {
@@ -97,6 +109,84 @@ window.addEventListener("DOMContentLoaded", () => {
     html[data-qm-shortcuts] .session-row:has([data-qm-shortcut]) .session-menu { visibility: hidden; }
   `;
   document.head.append(style);
+  let repaint = () => {};
+  if (process.platform === "win32") {
+    const svg = (name, attributes) => {
+      const node = document.createElementNS("http://www.w3.org/2000/svg", name);
+      for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+      return node;
+    };
+    const icon = svg("svg", {
+      class: "icon",
+      width: 18,
+      height: 18,
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": 1.9,
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      "aria-hidden": "true",
+      focusable: "false",
+    });
+    for (const cy of [12, 5, 19]) icon.append(svg("circle", { cx: 12, cy, r: 1 }));
+    const menu = document.createElement("button");
+    menu.type = "button";
+    menu.className = "icon-btn qm-desktop-menu";
+    menu.title = "Menu";
+    menu.ariaLabel = "Menu";
+    menu.append(icon);
+    menu.addEventListener("click", () => {
+      const { left, bottom } = menu.getBoundingClientRect();
+      ipcRenderer
+        .invoke("qm:app-menu", left, bottom)
+        .catch((error) => console.error("QM could not open its menu", error));
+    });
+    document.body.append(menu);
+    const pen = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d", {
+      willReadFrequently: true,
+    });
+    const srgb = (color) => {
+      pen.clearRect(0, 0, 1, 1);
+      pen.fillStyle = color;
+      pen.fillRect(0, 0, 1, 1);
+      const [red, green, blue, alpha] = pen.getImageData(0, 0, 1, 1).data;
+      return alpha ? `rgb(${red}, ${green}, ${blue})` : "";
+    };
+    const backdrop = (node) => {
+      for (; node; node = node.parentElement) {
+        const color = srgb(getComputedStyle(node).backgroundColor);
+        if (color) return color;
+      }
+      return "";
+    };
+    let painted = "";
+    const paint = () => {
+      const strip = getComputedStyle(document.body, "::before");
+      const folded = strip.display === "none";
+      const bar = [
+        (folded && backdrop(document.elementFromPoint(innerWidth - 1, 0))) || srgb(strip.backgroundColor),
+        srgb(getComputedStyle(document.body).color),
+        folded ? 56 : 48,
+      ];
+      if (bar.join() === painted) return;
+      painted = bar.join();
+      ipcRenderer
+        .invoke("qm:title-bar", ...bar)
+        .catch((error) => console.error("QM could not color the title bar", error));
+    };
+    let frame = 0;
+    repaint = () => {
+      frame ||= requestAnimationFrame(() => {
+        frame = 0;
+        paint();
+      });
+    };
+    paint();
+    window.addEventListener("load", repaint);
+    window.addEventListener("qm:theme-changed", repaint);
+    window.addEventListener("resize", repaint);
+  }
   let links = [];
   let held = false;
   const clear = () => {
@@ -115,7 +205,7 @@ window.addEventListener("DOMContentLoaded", () => {
       })
       .slice(0, 9);
     links.forEach((link, index) => {
-      link.dataset.qmShortcut = `${mac ? "⌘" : "Ctrl "}${index + 1}`;
+      link.dataset.qmShortcut = `${mac ? "⌘" : "Ctrl+"}${index + 1}`;
     });
   };
   ipcRenderer.on("qm:cycle-tab", (_event, step) => {
@@ -161,6 +251,7 @@ window.addEventListener("DOMContentLoaded", () => {
   document.addEventListener("visibilitychange", clear);
   new MutationObserver(() => {
     if (held) refresh();
+    repaint();
   }).observe(document.body, {
     childList: true,
     subtree: true,

@@ -11,23 +11,39 @@ import { downloadModel } from "./transcription.mjs";
 
 const meetingApps = [
   ["us.zoom.", "Zoom"],
+  ["zoom.exe", "Zoom"],
   ["com.microsoft.teams", "Microsoft Teams"],
+  ["ms-teams", "Microsoft Teams"],
+  ["teams.exe", "Microsoft Teams"],
   ["com.apple.FaceTime", "FaceTime"],
   ["com.apple.avconferenced", "FaceTime"],
   ["com.cisco.webex", "Webex"],
   ["Cisco-Systems.Spark", "Webex"],
+  ["webex.exe", "Webex"],
+  ["ciscocollabhost.exe", "Webex"],
+  ["atmgr.exe", "Webex"],
   ["com.tinyspeck.slackmacgap", "Slack"],
+  ["slack.exe", "Slack"],
   ["com.hnc.Discord", "Discord"],
+  ["discord.exe", "Discord"],
   ["net.whatsapp.WhatsApp", "WhatsApp"],
   ["desktop.WhatsApp", "WhatsApp"],
+  ["whatsapp", "WhatsApp"],
   ["com.google.Chrome", "Google Chrome"],
+  ["chrome.exe", "Google Chrome"],
   ["com.microsoft.edgemac", "Microsoft Edge"],
+  ["msedge.exe", "Microsoft Edge"],
   ["com.brave.Browser", "Brave"],
+  ["brave.exe", "Brave"],
   ["company.thebrowser.Browser", "Arc"],
+  ["arc.exe", "Arc"],
   ["company.thebrowser.dia", "Dia"],
   ["com.operasoftware.Opera", "Opera"],
+  ["opera.exe", "Opera"],
   ["com.vivaldi.Vivaldi", "Vivaldi"],
+  ["vivaldi.exe", "Vivaldi"],
   ["org.mozilla.firefox", "Firefox"],
+  ["firefox.exe", "Firefox"],
 ];
 const trackNames = { me: "Microphone", others: "Computer audio" };
 const meetingOverAfterMicReleasedMs = 20_000;
@@ -351,10 +367,16 @@ function upload(current, speaker, at, bytes) {
 }
 
 function trackProblem(current, speaker, problem) {
-  current.tracks[speaker] = problem;
+  const blocked =
+    speaker === "me" &&
+    process.platform === "win32" &&
+    systemPreferences.getMediaAccessStatus("microphone") === "denied";
+  current.tracks[speaker] = blocked
+    ? `${problem} Turn on microphone access for desktop apps in Windows Settings > Privacy & security > Microphone.`
+    : problem;
   render();
   if (Object.keys(current.tracks).length === 2) fail(current, new Error(Object.values(current.tracks).join(" ")));
-  else notify(`${trackNames[speaker]} is not being recorded`, problem);
+  else notify(`${trackNames[speaker]} is not being recorded`, current.tracks[speaker]);
 }
 
 function startRecording(detected) {
@@ -556,7 +578,7 @@ export function meetingMenu() {
     { id: "meeting-settings", type: "separator", visible: enabled },
     {
       id: "meeting-local",
-      label: "Transcribe on This Mac",
+      label: process.platform === "darwin" ? "Transcribe on This Mac" : "Transcribe on This PC",
       type: "radio",
       checked: local,
       visible: enabled,

@@ -3,18 +3,23 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdir, readFile, writeFile, rm } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile, rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const mac = process.platform === "darwin";
+const windows = process.platform === "win32";
+const desk = { darwin: "desk", win32: "desk.exe" }[process.platform];
 const release = process.argv.includes("--release");
 const identity = process.env.QM_MAC_SIGN_IDENTITY;
-if (release && (process.platform !== "darwin" || process.arch !== "arm64" || !identity)) {
+if (release && windows && !["x64", "arm64"].includes(process.arch)) {
+  throw new Error("Windows releases require x64 or arm64 Windows.");
+}
+if (release && !windows && (process.platform !== "darwin" || process.arch !== "arm64" || !identity)) {
   throw new Error("Mac releases require Apple Silicon macOS, QM_MAC_SIGN_IDENTITY and a signed-in Xcode account.");
 }
-if (mac)
+if (desk)
   execFileSync("cargo", ["build", "--release", "--manifest-path", path.join(directory, "desk/Cargo.toml")], {
     stdio: "inherit",
   });
@@ -28,17 +33,49 @@ const apps = await packager({
     NSAudioCaptureUsageDescription:
       "QM captures your computer's audio to transcribe the other people in meetings you record.",
   },
+  win32metadata: { CompanyName: "QM", FileDescription: "QM", ProductName: "QM" },
   icon: path.join(directory, "assets/qm"),
   out: path.join(directory, "dist"),
   overwrite: true,
   asar: true,
   ignore: /^\/(dist|test|desk(\/|$)|README\.md|package\.mjs)/,
-  ...(mac ? { extraResource: [path.join(directory, "desk/target/release/desk")] } : {}),
+  ...(desk ? { extraResource: [path.join(directory, "desk/target/release", desk)] } : {}),
   ...(mac && identity ? { osxSign: { identity } } : {}),
 });
 for (const app of apps) console.log(app);
 
-if (release) {
+if (release && windows) {
+  const { createWindowsInstaller } = await import("electron-winstaller");
+  const output = path.join(directory, "dist", `win32-${process.arch}`);
+  const { version } = JSON.parse(await readFile(path.join(directory, "package.json"), "utf8"));
+  await rm(output, { recursive: true, force: true });
+  await createWindowsInstaller({
+    appDirectory: apps[0],
+    outputDirectory: output,
+    exe: "QM.exe",
+    name: "QM",
+    title: "QM",
+    authors: "QM",
+    description: "QM desktop",
+    version,
+    setupExe: `QM-Setup-${process.arch}.exe`,
+    setupIcon: path.join(directory, "assets/qm.ico"),
+    noMsi: true,
+  });
+  const files = (await readdir(output)).filter((name) => name !== "SHA256SUMS.txt").sort();
+  const sums = await Promise.all(
+    files.map(
+      async (name) =>
+        `${createHash("sha256")
+          .update(await readFile(path.join(output, name)))
+          .digest("hex")}  ${name}\n`,
+    ),
+  );
+  await writeFile(path.join(output, "SHA256SUMS.txt"), sums.join(""));
+  console.log(`Release files: ${output}`);
+}
+
+if (release && mac) {
   const execFile = promisify(execFileCallback);
   const output = path.join(directory, "dist");
   const archive = path.join(output, "QM.xcarchive");
