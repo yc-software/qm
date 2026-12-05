@@ -74,6 +74,7 @@ test("meeting detection counts only listed meeting apps, including browser helpe
     "Zoom",
   );
   assert.equal(meetingApp([{ bundle_id: "msedge.exe" }, { bundle_id: "ms-teams.exe" }]), "Microsoft Teams");
+  assert.equal(meetingApp([{ bundle_id: "ms-teams_modulehost.exe" }]), "Microsoft Teams");
   assert.equal(meetingApp([]), undefined);
 });
 

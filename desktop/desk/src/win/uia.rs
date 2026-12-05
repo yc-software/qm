@@ -786,7 +786,7 @@ pub(super) fn complete(e: &El, mut n: Node) -> Node {
     let valued = flag(&ui, UIA_IsValuePatternAvailablePropertyId) == Some(true);
     let wants = !n.props.secure && role != "AXWebArea" && role != "AXStaticText" && (valued || (patterned && field));
     let rich = !n.props.secure && patterned && (field || (role == "AXStaticText" && n.children.is_empty()));
-    let pattern = e.pattern::<IUIAutomationTextPattern>(UIA_TextPatternId).filter(|_| rich || (wants && !valued));
+    let pattern = (rich || (wants && !valued)).then(|| e.pattern::<IUIAutomationTextPattern>(UIA_TextPatternId)).flatten();
     let shown = pattern.as_ref().filter(|_| rich && field).and_then(visible);
     let mut more = false;
     let read = if !wants {

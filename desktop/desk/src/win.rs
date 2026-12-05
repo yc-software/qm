@@ -204,11 +204,15 @@ fn contain() -> Result<HANDLE, String> {
     }
 }
 
-fn relay(mut from: impl Read + Send + 'static, mut to: impl Write + Send + 'static) -> std::thread::JoinHandle<()> {
+fn relay(mut from: impl Read + Send + 'static, mut to: impl Write + Send + 'static) -> std::thread::JoinHandle<std::io::Result<()>> {
     std::thread::spawn(move || {
-        if std::io::copy(&mut from, &mut to).and_then(|_| to.flush()).is_err() {
-            let _ = std::io::copy(&mut from, &mut std::io::sink());
+        if let Err(e) = std::io::copy(&mut from, &mut to).and_then(|_| to.flush()) {
+            return match std::io::copy(&mut from, &mut std::io::sink()) {
+                Ok(_) => Err(e),
+                Err(drain) => Err(std::io::Error::other(format!("{e}, then {drain}"))),
+            };
         }
+        Ok(())
     })
 }
 
@@ -216,9 +220,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let (program, rest) = args.split_first().ok_or("usage: desk run -- <program> [arguments]")?;
     let environment = environment()?;
     for handle in [std::io::stdin().as_raw_handle(), std::io::stdout().as_raw_handle(), std::io::stderr().as_raw_handle()] {
-        if let Err(e) = unsafe { SetHandleInformation(HANDLE(handle), HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0)) } {
-            eprintln!("desk could not keep its own output from {program}'s processes: {}", e.message());
-        }
+        unsafe { SetHandleInformation(HANDLE(handle), HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0)) }
+            .map_err(|e| format!("desk could not keep its own output from {program}'s processes: {}", e.message()))?;
     }
     let job = contain()?;
     let mut child = std::process::Command::new(program)
@@ -234,7 +237,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
         [child.stdout.take().map(|out| relay(out, std::io::stdout())), child.stderr.take().map(|err| relay(err, std::io::stderr()))];
     let status = child.wait().map_err(|e| format!("could not wait for {program}: {e}"))?;
     for relay in relays.into_iter().flatten() {
-        let _ = relay.join();
+        match relay.join() {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => eprintln!("desk could not relay {program}'s output: {e}"),
+            Err(_) => eprintln!("desk could not relay {program}'s output: the relay thread panicked"),
+        }
     }
     if let Err(e) = limit(job, JOB_OBJECT_LIMIT(0)) {
         eprintln!("desk could not let processes {program} started outlive it: {}", e.message());

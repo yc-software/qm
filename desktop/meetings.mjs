@@ -13,7 +13,7 @@ const meetingApps = [
   ["us.zoom.", "Zoom"],
   ["zoom.exe", "Zoom"],
   ["com.microsoft.teams", "Microsoft Teams"],
-  ["ms-teams.exe", "Microsoft Teams"],
+  ["ms-teams", "Microsoft Teams"],
   ["teams.exe", "Microsoft Teams"],
   ["com.apple.FaceTime", "FaceTime"],
   ["com.apple.avconferenced", "FaceTime"],
