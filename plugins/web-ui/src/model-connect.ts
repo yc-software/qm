@@ -442,7 +442,7 @@ class ModelConnect extends LitElement {
 
   private claudeSteps(flow: Extract<Flow, { kind: "claude" }> | null): TemplateResult {
     return html`<a
-        class="btn ${flow?.opened ? "" : "primary"}"
+        class="btn ${flow?.opened || this.draft ? "" : "primary"}"
         href=${flow?.authorizeUrl ?? nothing}
         aria-disabled=${flow ? nothing : "true"}
         target="_blank"
