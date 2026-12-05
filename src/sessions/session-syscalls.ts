@@ -26,7 +26,8 @@ import type {
 } from "../types.ts";
 import { isSystemActor } from "../types.ts";
 import { childIsolation } from "./child-isolation.ts";
-import { sessionVisibleTo } from "./session-rows.ts";
+import { sessionVisibleTo, SUBAGENT_THREAD_PREFIX } from "./session-rows.ts";
+import { filterSessionsByParticipants } from "./session-participants.ts";
 import { openRuntime, parentRuntime } from "./subagent-runtime.ts";
 import type { RuntimeChoice } from "../agent/agent.ts";
 import type { OrchestratorInput } from "../core/orchestrator/types.ts";
@@ -55,8 +56,6 @@ import {
   type SubagentActivity,
   type SubagentActivityDeps,
 } from "./subagent-status.ts";
-
-const SUBAGENT_THREAD_PREFIX = "agent:main:subagent:";
 
 export function isSubagentThreadRef(threadRef: string): boolean {
   return threadRef.startsWith(SUBAGENT_THREAD_PREFIX);
@@ -378,7 +377,7 @@ export interface SessionSyscallDeps {
     | "setParentSession"
     | "setSpawnMeta"
     | "childrenOf"
-    | "addParticipant"
+    | "addParticipants"
     | "updateTitle"
     | "visibleItems"
     | "visibleItemsMany"
@@ -792,7 +791,11 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
         if (binding.request.surfaceOrigin?.audience === "external") return null;
         const live = await deps.roomAudience(binding.capability);
         if (!live.internalRoom) return null;
-        const combined = [...live.members, ...binding.request.conversation.audience];
+        const combined = [
+          ...live.members,
+          ...binding.request.conversation.audience,
+          ...(binding.request.conversation.publishMembers ?? []),
+        ];
         if (combined.some((person) => person.type !== "internal")) return null;
         const members = uniquePrincipals(combined);
         if (!members.length) return null;
@@ -816,10 +819,11 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
         sessions: readonly T[],
         members: readonly Principal[],
       ): Promise<T[]> {
-        if (!sessions.length || !members.length) return [];
-        const memberIds = members.map((person) => person.id);
-        const bySession = await deps.sessions.participantsOfMany(sessions.map((session) => session.id));
-        return sessions.filter((session) => hasAllPeople(bySession.get(session.id) ?? [], memberIds));
+        return filterSessionsByParticipants(
+          deps.sessions,
+          sessions,
+          members.map((person) => person.id),
+        );
       }
 
       async function sameTree(
@@ -1074,11 +1078,16 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                 await deps.sessions.setParentSession(child.id, binding.session.id);
                 await deps.sessions.setSpawnMeta(child.id, meta);
               }
-              for (const id of new Set([
-                binding.request.actor.id,
-                ...(binding.request.sessionParticipantIds ?? binding.request.conversation.audience.map((p) => p.id)),
-              ]))
-                await deps.sessions.addParticipant(child.id, id);
+              await deps.sessions.addParticipants(
+                [child.id],
+                [
+                  binding.request.actor.id,
+                  ...(binding.request.sessionParticipantIds ?? [
+                    ...binding.request.conversation.audience.map((p) => p.id),
+                    ...(binding.request.conversation.publishMembers ?? []).map((p) => p.id),
+                  ]),
+                ],
+              );
               await deps.sessions.updateTitle(child.id, title);
               const text = renderSubagentTask({ title, parentTitle: callerTitle, task });
               const request = {

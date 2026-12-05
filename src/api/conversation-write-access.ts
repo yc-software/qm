@@ -1,7 +1,7 @@
 import type { Principal, TurnRequest } from "../types.ts";
 import { isSystemActor, scopeId } from "../types.ts";
 import { orgId as orgIdOf } from "../config.ts";
-import { ownsWebThread } from "../directory/person.ts";
+import { ownsWebThread, samePerson } from "../directory/person.ts";
 import { rosterAdmits } from "../resolution/scope-membership.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
@@ -31,7 +31,7 @@ async function projectAccess(deps: AppDeps, ref: string, actor: Principal): Prom
   if (!rosterAdmits(memberIds, actor.id, scopeId("group", ref))) return NOT_A_MEMBER;
   const audience = await Promise.all(
     memberIds.map(async (memberId) => {
-      if (memberId === actor.id) return actor;
+      if (samePerson(memberId, actor.id)) return actor;
       const principal = deps.identity.classify(memberId);
       const member = await deps.directory.get(memberId).catch(() => null);
       return member?.displayName ? { ...principal, displayName: member.displayName } : principal;

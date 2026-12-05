@@ -1,4 +1,4 @@
-import { foldPrincipalId, rosterIds } from "../directory/person.ts";
+import { foldPrincipalId, hasAllPeople, rosterIds } from "../directory/person.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import { likeContains } from "../persistence/like.ts";
 import type { ScopeId, Session } from "../types.ts";
@@ -44,12 +44,29 @@ export const participantSessionsSql = (extraWhere: string, columns = PARTICIPANT
     WHERE ${samePerson("p.principal_id", "$1")}
       AND ${preferredParticipant("p", "$1")}${extraWhere}`;
 
+export async function filterSessionsByParticipants<T extends { id: string }>(
+  sessions: Pick<SessionStore, "participantsOfMany">,
+  candidates: readonly T[],
+  memberIds: readonly string[],
+  exemptSessionId?: string,
+): Promise<T[]> {
+  if (!candidates.length || !memberIds.length) return [];
+  const check = exemptSessionId ? candidates.filter((session) => session.id !== exemptSessionId) : candidates;
+  if (!check.length) return [...candidates];
+  const bySession = await sessions.participantsOfMany(check.map((session) => session.id));
+  return candidates.filter(
+    (session) => session.id === exemptSessionId || hasAllPeople(bySession.get(session.id) ?? [], memberIds),
+  );
+}
+
 export function createSessionParticipants(
   q: PgPool["q"],
 ): Pick<
   SessionStore,
   | "addParticipant"
+  | "addParticipants"
   | "removeParticipant"
+  | "removeParticipants"
   | "listByParticipant"
   | "participantScopes"
   | "listParticipantPage"
@@ -174,25 +191,41 @@ export function createSessionParticipants(
     return bySession;
   };
 
+  const insertParticipants = async (
+    sessionIds: readonly string[],
+    principalIds: readonly string[],
+    title?: string,
+  ): Promise<void> => {
+    const uniqueSessions = [...new Set(sessionIds)];
+    const uniquePrincipals = [...new Set(principalIds)];
+    if (!uniqueSessions.length || !uniquePrincipals.length) return;
+    await q(
+      `INSERT INTO participants(session_id, principal_id, title)
+       SELECT sid, pid, $3 FROM unnest($1::text[]) AS sid CROSS JOIN unnest($2::text[]) AS pid
+       ON CONFLICT (tenant_id, session_id, principal_id) DO UPDATE SET title = EXCLUDED.title WHERE EXCLUDED.title IS NOT NULL`,
+      [uniqueSessions, uniquePrincipals, title ?? null],
+    );
+  };
+
+  const deleteParticipants = async (sessionIds: readonly string[], principalIds: readonly string[]): Promise<void> => {
+    const uniqueSessions = [...new Set(sessionIds)];
+    const ids = [...new Set(principalIds.flatMap(rosterIds))];
+    if (!uniqueSessions.length || !ids.length) return;
+    await q(`DELETE FROM participants WHERE session_id = ANY($1::text[]) AND ${samePerson("principal_id", "$2")}`, [
+      uniqueSessions,
+      ids,
+    ]);
+  };
+
   return {
     listByParticipant: participantSessions,
     participantScopes,
     listParticipantPage: participantPage,
     getForParticipant: participantSession,
-    async addParticipant(sessionId, principalId, title): Promise<void> {
-      await q(
-        `INSERT INTO participants(session_id, principal_id, title) VALUES ($1, $2, $3)
-         ON CONFLICT (tenant_id, session_id, principal_id) DO UPDATE SET title = EXCLUDED.title WHERE EXCLUDED.title IS NOT NULL`,
-        [sessionId, principalId, title ?? null],
-      );
-    },
-
-    async removeParticipant(sessionId, principalId): Promise<void> {
-      await q(`DELETE FROM participants WHERE session_id = $1 AND ${samePerson("principal_id", "$2")}`, [
-        sessionId,
-        rosterIds(principalId),
-      ]);
-    },
+    addParticipant: (sessionId, principalId, title) => insertParticipants([sessionId], [principalId], title),
+    addParticipants: insertParticipants,
+    removeParticipant: (sessionId, principalId) => deleteParticipants([sessionId], [principalId]),
+    removeParticipants: deleteParticipants,
 
     async updateParticipantView(sessionId, principalId, patch): Promise<void> {
       if (patch.title !== undefined) {

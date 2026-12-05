@@ -728,18 +728,18 @@ test("Project routes use ordinary group sessions with the durable roster as auth
   assert.equal((await built.app.addProjectMember(project.id, "member", "outsider")).status, "forbidden");
   await built.identity.reactivate("owner");
 
-  const addParticipant = built.sessions.addParticipant.bind(built.sessions);
+  const addParticipants = built.sessions.addParticipants.bind(built.sessions);
   let failReconcile = true;
-  built.sessions.addParticipant = async (sessionId, principalId, title) => {
-    if (principalId === "outsider" && failReconcile) {
+  built.sessions.addParticipants = async (sessionIds, principalIds) => {
+    if (principalIds.includes("outsider") && failReconcile) {
       failReconcile = false;
       throw new Error("injected participant failure");
     }
-    return addParticipant(sessionId, principalId, title);
+    return addParticipants(sessionIds, principalIds);
   };
   await assert.rejects(built.app.addProjectMember(project.id, "owner", "outsider"), /injected participant failure/);
   assert.ok((await built.projects.get(project.id))?.memberIds.includes("outsider"));
-  built.sessions.addParticipant = addParticipant;
+  built.sessions.addParticipants = addParticipants;
   const healed = await built.app.addProjectMember(project.id, "owner", "outsider");
   assert.equal(healed.status, "ok");
   assert.equal(healed.status === "ok" && healed.changed, false);
@@ -1367,4 +1367,22 @@ test("Slack-linked project turns use the inherited channel roster", async () => 
   const afterRelink = new Set(await built.sessions.participantsOf(sess.id));
   assert.equal(afterRelink.has("chan-old"), false);
   assert.equal(afterRelink.has("chan-new"), true);
+  await built.app.upsertDirectory([
+    { principalId: "owner", displayName: "Owner", type: "internal" },
+    { principalId: "chan-pal", displayName: "Channel Pal", type: "internal" },
+    { principalId: "chan-pal-alias", displayName: "Channel Pal Alias", type: "internal" },
+  ]);
+  await built.principalLinks.link({
+    principalId: "chan-pal-alias",
+    canonicalId: "chan-pal",
+    evidence: "t",
+    linkedBy: "a",
+  });
+  await built.identity.refresh(true);
+  assert.equal((await built.app.addProjectMember(project.id, "owner", "chan-pal")).status, "ok");
+  const aliasAdd = await built.app.addProjectMember(project.id, "owner", "chan-pal-alias");
+  assert.ok(aliasAdd.status === "ok" && !aliasAdd.changed);
+  const afterAliasAdd = new Set(await built.sessions.participantsOf(sess.id));
+  assert.equal(afterAliasAdd.has("chan-pal"), true);
+  assert.equal(afterAliasAdd.has("chan-pal-alias"), false);
 });

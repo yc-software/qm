@@ -29,7 +29,7 @@ import { supportsProcessSessions } from "../sandbox/sandbox.ts";
 import { ProcessSessionGoneError } from "../sandbox/exec-process-session.ts";
 import { cronIsActive, cronTiedTo } from "../cron/cron-store.ts";
 import { cronRef, deployRef, encodeRef, fileRef, parseRef, skillRef } from "../acl/resource-ref.ts";
-import { samePerson } from "../directory/person.ts";
+import { personKey, samePerson } from "../directory/person.ts";
 import { AdminError } from "../admin/admin-service.ts";
 import { swallowAs } from "../util/errors.ts";
 import { waitForNoRunningRun, type Run } from "../runs/run-store.ts";
@@ -153,6 +153,7 @@ export function createSessionMethods(
     roomAudienceSets,
     canReadRoomSession,
     grantsReachRoom,
+    filterRoomAudienceSessions,
     sessionAudienceFor,
     sessionsForViewer,
     sessionForViewer,
@@ -164,7 +165,7 @@ export function createSessionMethods(
     contextsFor,
     projectsForViewer,
     projectView,
-    reconcileProjectMember,
+    reconcileProjectMembers,
     syncProjectChannelRoster,
     approvalRecordIsCurrent,
     principalCanAccessCurrentScope,
@@ -180,6 +181,12 @@ export function createSessionMethods(
   } = h;
   const transcripts = createTranscriptSource(deps.sessions);
   const fireOrigins: ReadonlySet<SessionOrigin> = new Set(["cron", "webhook", "monitor", "loop"]);
+  const allowedInRoomAudience = async (
+    session: Session,
+    audience: NonNullable<Awaited<ReturnType<typeof sessionAudienceFor>>>,
+  ): Promise<boolean> =>
+    Boolean(session.origin && fireOrigins.has(session.origin)) ||
+    (await filterRoomAudienceSessions([session], audience)).length > 0;
   const fileArtifactForViewer = async (
     tenant: Tenant,
     id: string,
@@ -555,6 +562,7 @@ export function createSessionMethods(
         participantSession ?? (fireScope ? await accessibleFireSession(sessionId, principalId, fireScope) : null);
       if (!found || !sessionVisibleTo(viewer, found) || isPrivateWebRoomSession(found, audience)) return null;
       if (!audience.inOwnPrivate && found.scopeId !== audience.roomScope) return null;
+      if (!(await allowedInRoomAudience(found, audience))) return null;
       const readTranscript = (opts: { limit?: number; beforeSeq?: number; sinceSeq?: number }) =>
         participantSession
           ? transcripts.forViewer(sessionId, principalId, opts)
@@ -1013,7 +1021,12 @@ export function createSessionMethods(
             resource: memberId,
             scopeLabel: projectScopeId(project.id),
           });
-        await reconcileProjectMember(project, memberId, true);
+        const member = changed
+          ? memberId
+          : [project.ownerId, ...project.memberIds, ...(project.channelMemberIds ?? [])].find((m) =>
+              samePerson(m, memberId),
+            );
+        if (member) await reconcileProjectMembers(project, { added: [member] });
       });
       if (result.status === "ok") {
         return { ...result, project: await projectView(result.project) };
@@ -1035,7 +1048,8 @@ export function createSessionMethods(
             resource: memberId,
             scopeLabel: projectScopeId(project.id),
           });
-        await reconcileProjectMember(project, memberId, false);
+        if (!project.channelMemberIds?.some((m) => samePerson(m, memberId)))
+          await reconcileProjectMembers(project, { removed: [memberId] });
       });
       if (result.status === "ok") {
         return { ...result, project: await projectView(result.project) };
@@ -1085,18 +1099,9 @@ export function createSessionMethods(
           const droppedChannel =
             !link || (previous?.slackChannel !== undefined && previous.slackChannel.channelId !== link.channelId);
           if (changed && droppedChannel) {
-            const manual = new Set([project.ownerId, ...project.memberIds]);
-            for (const m of previous?.channelMemberIds ?? []) {
-              if (manual.has(m)) continue;
-              h.recordAudit({
-                at: Date.now(),
-                principalId,
-                action: "project.member.remove",
-                resource: m,
-                scopeLabel: projectScopeId(project.id),
-              });
-              await reconcileProjectMember(project, m, false);
-            }
+            const manualKeys = h.manualMemberKeys(project);
+            const removed = (previous?.channelMemberIds ?? []).filter((m) => !manualKeys.has(personKey(m)));
+            await reconcileProjectMembers(project, { removed }, principalId);
           }
         },
       );
@@ -1248,9 +1253,15 @@ export function createSessionMethods(
       const session = await sessionForViewer(sessionId, principalId);
       if (!session || !sessionVisibleTo(viewer, session) || isPrivateWebRoomSession(session, audience)) return null;
       if (!audience.inOwnPrivate && session.scopeId !== audience.roomScope) return null;
+      if (!(await allowedInRoomAudience(session, audience))) return null;
       await deps.sessions.updateParticipantView(sessionId, principalId, patch);
       const updated = await sessionForViewer(sessionId, principalId);
-      return updated && { ...withoutStoredFacts(updated), canContinue: await canContinueOnWeb(principalId, updated) };
+      return (
+        updated && {
+          ...withoutStoredFacts(updated),
+          canContinue: await canContinueOnWeb(principalId, updated),
+        }
+      );
     },
 
     async detachSession(sessionId, principalId) {

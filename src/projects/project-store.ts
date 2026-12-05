@@ -3,7 +3,7 @@ import { orgId as configOrgId } from "../config.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { scopeId, type ScopeId } from "../types.ts";
-import { samePerson } from "../directory/person.ts";
+import { personKey, samePerson } from "../directory/person.ts";
 import { createKeyedQueue } from "../util/async.ts";
 
 export const PROJECT_GROUP_PREFIX = "web-project-";
@@ -149,7 +149,12 @@ function visible(project: Project): Project {
 }
 
 function effectiveMemberIds(project: Pick<Project, "memberIds" | "channelMemberIds">): string[] {
-  return [...new Set([...project.memberIds, ...(project.channelMemberIds ?? [])])];
+  const byKey = new Map<string, string>();
+  for (const id of [...project.memberIds, ...(project.channelMemberIds ?? [])]) {
+    const key = personKey(id);
+    if (!byKey.has(key)) byKey.set(key, id);
+  }
+  return [...byKey.values()];
 }
 
 export function activeMemberIds(
@@ -207,9 +212,13 @@ export function createProjectStore(
           return project;
         }
         outcome.status = "ok";
-        const memberIds = add
-          ? [...new Set([...project.memberIds, memberId])]
-          : project.memberIds.filter((member) => member !== memberId);
+        let memberIds = project.memberIds;
+        if (add) {
+          if (!project.memberIds.some((member) => samePerson(member, memberId)))
+            memberIds = [...project.memberIds, memberId];
+        } else {
+          memberIds = project.memberIds.filter((member) => !samePerson(member, memberId));
+        }
         if (
           memberIds.length === project.memberIds.length &&
           memberIds.every((member, i) => member === project.memberIds[i])
@@ -260,7 +269,7 @@ export function createProjectStore(
             project.orgId === configOrgId() &&
             isActiveMember(project.ownerId) &&
             isActiveMember(principalId) &&
-            effectiveMemberIds(project).includes(principalId),
+            effectiveMemberIds(project).some((member) => samePerson(member, principalId)),
         )
         .sort((a, b) => b.updatedAt - a.updatedAt)
         .map(visible);
@@ -274,7 +283,7 @@ export function createProjectStore(
         const outcome: { status: ProjectMutation["status"] } = { status: "not_found" };
         let changed = false;
         const updated = await backing.update(id, (project) => {
-          if (project.ownerId !== ownerId || !isActiveMember(ownerId)) {
+          if (!samePerson(project.ownerId, ownerId) || !isActiveMember(ownerId)) {
             outcome.status = "forbidden";
             return project;
           }
@@ -335,7 +344,9 @@ export function createProjectStore(
             if (!current) return project;
             changed = true;
             const { slackChannel: _dropped, channelMemberIds: _members, ...rest } = project;
-            const removedDerived = (_members ?? []).some((m) => !project.memberIds.includes(m));
+            const removedDerived = (_members ?? []).some(
+              (m) => !project.memberIds.some((member) => samePerson(member, m)),
+            );
             return removedDerived ? { ...rest, updatedAt: Math.max(now(), project.updatedAt + 1) } : rest;
           }
           if (current && current.channelId === link.channelId && current.channelName === link.channelName)
@@ -349,7 +360,9 @@ export function createProjectStore(
           };
           if (current && current.channelId !== link.channelId) {
             const { channelMemberIds: _members, ...rest } = project;
-            const removedDerived = (_members ?? []).some((m) => !project.memberIds.includes(m));
+            const removedDerived = (_members ?? []).some(
+              (m) => !project.memberIds.some((member) => samePerson(member, m)),
+            );
             return {
               ...rest,
               ...(removedDerived ? { updatedAt: Math.max(now(), project.updatedAt + 1) } : {}),
@@ -381,6 +394,9 @@ export function createProjectStore(
           previous = visible(project);
           const current = [...(project.channelMemberIds ?? [])].sort();
           const sameMembers = current.length === next.length && current.every((m, i) => m === next[i]);
+          const currentKeys = new Set(current.map(personKey));
+          const nextKeys = new Set(next.map(personKey));
+          const samePeople = currentKeys.size === nextKeys.size && [...currentKeys].every((k) => nextKeys.has(k));
           const nextName = channelName ?? project.slackChannel.channelName;
           const sameName = nextName === project.slackChannel.channelName;
           if (sameMembers && sameName) return project;
@@ -389,7 +405,7 @@ export function createProjectStore(
             ...project,
             channelMemberIds: next,
             slackChannel: { ...project.slackChannel, channelName: nextName },
-            ...(sameMembers ? {} : { updatedAt: Math.max(now(), project.updatedAt + 1) }),
+            ...(samePeople ? {} : { updatedAt: Math.max(now(), project.updatedAt + 1) }),
           };
         });
         if (!updated) return { status: "not_found" };
@@ -415,7 +431,7 @@ export function createProjectStore(
       return project
         ? isActiveMember(project.ownerId) &&
             isActiveMember(principalId) &&
-            effectiveMemberIds(project).includes(principalId)
+            effectiveMemberIds(project).some((member) => samePerson(member, principalId))
         : undefined;
     },
     async membersMany(groupRefs) {
