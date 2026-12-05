@@ -133,7 +133,6 @@
     },
     "undici": "$undici",
     "e2b": {
-      "undici8": "npm:undici@8.12.3",
       "tar": "8.0.2"
     },
     "ip-address": "10.7.4",
