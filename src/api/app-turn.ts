@@ -419,7 +419,9 @@ export function createTurnMethods(
         project?.audience ??
         req.conversation.publishMembers?.map((a) => deps.identity.classify(a.externalId, a.isExternalGuest));
 
-      const desktopName = req.desktopClientId ? desktopNameOf(req.desktopName) : undefined;
+      const { desktopName: sentDesktopName, ...withoutDesktopName } = req;
+      const desktopName = req.desktopClientId ? desktopNameOf(sentDesktopName) : undefined;
+      req = desktopName ? { ...withoutDesktopName, desktopName } : withoutDesktopName;
       const conversation: Conversation = {
         kind: req.conversation.kind,
         threadRef: req.conversation.threadRef,
@@ -489,7 +491,7 @@ export function createTurnMethods(
         ...(req.clientTools?.length ? { clientTools: req.clientTools } : {}),
         desktopClientId: desktopClientForTurn({ ...req, origin }),
         ...(req.clientSurface ? { clientSurface: req.clientSurface } : {}),
-        ...(desktopName ? { desktopName } : {}),
+        ...(req.desktopName ? { desktopName: req.desktopName } : {}),
         ...(req.envelopeWrapped ? { envelopeWrapped: true } : {}),
         ...(req.liveReplies ? { liveReplies: true } : {}),
         ...(typeof req.displayText === "string" && req.displayText ? { displayText: req.displayText } : {}),
