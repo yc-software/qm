@@ -314,7 +314,7 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
       ...(withVolume && scope ? ["-v", `${localVolumeName(scope)}:${homeDir}`] : []),
       ...(opts.coreContainer ? [] : ["-p", `127.0.0.1:0:${AGENT_PORT}`]),
       "--add-host=host.docker.internal:host-gateway",
-      ...(size?.cpus || opts.cpus ? ["--cpus", String(size?.cpus ?? opts.cpus)] : []),
+      ...(opts.cpus ? ["--cpus", String(opts.cpus)] : []),
       ...(size?.memoryGb ? ["--memory", `${size.memoryGb}g`] : []),
       chosen ?? image,
     ];
@@ -377,7 +377,7 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
 
   const profile: AgentComputerProfile = {
     backend: "local-docker",
-    sizing: { cpus: true },
+    sizing: {},
     writablePersistence: "resident_disk",
     processSessions: true,
     parksOnTeardown: true,

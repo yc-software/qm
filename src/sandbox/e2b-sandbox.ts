@@ -115,10 +115,10 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
   const sessionByName = new Map<string, E2bSession>();
   const pauseFailed = new Set<string>();
   const scopeByName = new Map<string, string>();
-  const shapeFor = (scope: string): { cpus: number; memoryMb: number } | undefined => {
+  const shapeFor = (scope: string): { cpus?: number; memoryMb?: number } | undefined => {
     const size = sizeByScope.get(scope);
-    if (!size?.cpus || !size.memoryGb) return undefined;
-    return { cpus: size.cpus, memoryMb: size.memoryGb * 1024 };
+    if (!size) return undefined;
+    return { ...(size.cpus ? { cpus: size.cpus } : {}), ...(size.memoryGb ? { memoryMb: size.memoryGb * 1024 } : {}) };
   };
   const scratchKeyByName = new Map<string, string>();
   const activeScratch = new Map<string, number>();

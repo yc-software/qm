@@ -73,7 +73,7 @@ interface E2bCreateOpts {
   autoResume?: boolean;
   fromSnapshot?: string;
   template?: string;
-  size?: { cpus: number; memoryMb: number };
+  size?: { cpus?: number; memoryMb?: number };
 }
 
 export interface E2bClient {
@@ -169,6 +169,9 @@ function commandResultFrom(value: unknown): E2bCommandResult | null {
 
 type E2bSdk = typeof import("e2b");
 
+const E2B_DEFAULT_CPUS = 2;
+const E2B_DEFAULT_MEMORY_MB = 512;
+
 const SANDBOX_TIMEOUT_MESSAGE = /sandbox timeout|end of life|not running anymore/i;
 
 function isSandboxGone(sdk: E2bSdk, err: unknown): boolean {
@@ -199,12 +202,25 @@ export function createSdkE2bClient(opts: SdkE2bClientOptions): E2bClient {
 
   type SdkSandbox = Awaited<ReturnType<E2bSdk["Sandbox"]["create"]>>;
 
+  const baseShape = async (lib: E2bSdk, base: string): Promise<{ cpus: number; memoryMb: number }> => {
+    const { data, error } = await new lib.ApiClient(new lib.ConnectionConfig(common)).api.GET("/templates");
+    if (error) throw new Error(`e2b could not read the shape of ${base}: ${errText(error)}`);
+    const template = data?.find((t) => t.templateID === base || t.aliases?.includes(base));
+    return template
+      ? { cpus: template.cpuCount, memoryMb: template.memoryMB }
+      : { cpus: E2B_DEFAULT_CPUS, memoryMb: E2B_DEFAULT_MEMORY_MB };
+  };
+
   const sizedBuilds = new Map<string, Promise<string>>();
-  const sizedTemplate = (
+  const sizedTemplate = async (
     lib: E2bSdk,
     base: string,
-    { cpus, memoryMb }: { cpus: number; memoryMb: number },
+    size: { cpus?: number; memoryMb?: number },
   ): Promise<string> => {
+    const shape =
+      size.cpus && size.memoryMb ? { cpus: size.cpus, memoryMb: size.memoryMb } : await baseShape(lib, base);
+    const cpus = size.cpus ?? shape.cpus;
+    const memoryMb = size.memoryMb ?? shape.memoryMb;
     const name = `${base.replaceAll("/", "-").replaceAll(":", "-")}-${cpus}cpu-${memoryMb}mb`;
     const built = sizedBuilds.get(name);
     if (built) return built;

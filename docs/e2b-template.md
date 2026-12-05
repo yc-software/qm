@@ -60,8 +60,9 @@ value. Leaving them unset uses E2B's default of 2 vCPU and 512 MiB.
 A computer created with `memory_gib` or `cpus` runs on a sized copy of its template:
 core builds `<template>-<cpus>cpu-<memory>mb` from it with E2B's Template SDK
 (`fromTemplate` with `cpuCount` and `memoryMB`; about ten seconds when cached), so
-nothing has to be built ahead of time. A dimension left out keeps the shape of the
-deployment's other E2B computers. E2B fixes the shape when the sandbox is created, so a
+nothing has to be built ahead of time. A dimension left out keeps the template's own
+shape, read from E2B's template list (E2B's 2 vCPU / 512 MiB default for a template
+outside the team). E2B fixes the shape when the sandbox is created, so a
 computer cannot be resized on restart, and the team's plan caps the shape: E2B refuses
 a build above the cap (8 vCPU and 8 GiB for the team this was tested on) and the agent sees that refusal.
 

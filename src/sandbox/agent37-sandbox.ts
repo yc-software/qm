@@ -206,11 +206,7 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
   }
 
   async function createInstance(name: string, size?: ComputerSize, chosen?: string): Promise<InstanceInfo> {
-    const sized = {
-      ...resources,
-      ...(size?.cpus ? { cpu: size.cpus } : {}),
-      ...(size?.memoryGb ? { memory: size.memoryGb } : {}),
-    };
+    const sized = size?.memoryGb ? { ...resources, memory: size.memoryGb } : resources;
     const res = await fetchWithRetry(
       (signal) =>
         send(
@@ -461,7 +457,7 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
 
   const profile: AgentComputerProfile = {
     backend: "agent37",
-    sizing: { cpus: true },
+    sizing: {},
     writablePersistence: "resident_disk",
     processSessions: true,
     egressEnforcement: "none",
