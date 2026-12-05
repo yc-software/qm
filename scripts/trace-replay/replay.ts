@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { ThinkingLevel, UserMessage } from "@earendil-works/pi-ai";
 import { gatewayFromEnv, gatewayModel } from "./models.ts";
-import { originalReply, readTrace, recordedCalls, splitTurn, turnDate } from "./trace.ts";
+import { originalReply, readTrace, recordedCalls, splitTurn, turnDate, type RecordedCall } from "./trace.ts";
 import { createWorld } from "./world.ts";
 import { replayTurn, type RunResult } from "./run.ts";
 import { renderOriginal, renderRun, renderStep, renderSummary } from "./report.ts";
@@ -23,11 +23,12 @@ Options:
   --system-append <file>  add this file's text to the end of the system prompt
   --system <file>         replace the whole system prompt with this file's text
   --world <file>          notes for the simulator about the fake world, e.g. "the user's inbox has 3 unread emails"
+  --reuse-world <file>    world.json from an earlier replay of the same trace: its simulated answers are reused
   --thinking <level>      minimal | low | medium | high (default: off)
   --max-steps <n>         stop a run after this many model calls (default: no limit, like a live turn)
   --out <dir>             where results go (default: replay-out in the system temp directory)
 
-Writes <out>/original.md, <out>/<model>.md, <out>/<model>.json and <out>/summary.md.`;
+Writes <out>/original.md, <out>/<model>.md, <out>/<model>.json, <out>/world.json and <out>/summary.md.`;
 
 const { values } = parseArgs({
   options: {
@@ -38,6 +39,7 @@ const { values } = parseArgs({
     "system-append": { type: "string" },
     system: { type: "string" },
     world: { type: "string" },
+    "reuse-world": { type: "string" },
     thinking: { type: "string" },
     "max-steps": { type: "string" },
     out: { type: "string", default: join(tmpdir(), "replay-out") },
@@ -64,6 +66,9 @@ const world = createWorld({
   agentSystemPrompt: system,
   date: turnDate(trace),
   ...(values.world ? { notes: readFileSync(values.world, "utf8") } : {}),
+  ...(values["reuse-world"]
+    ? { simulatedBefore: JSON.parse(readFileSync(values["reuse-world"], "utf8")) as RecordedCall[] }
+    : {}),
 });
 
 mkdirSync(values.out, { recursive: true });
@@ -109,6 +114,7 @@ await Promise.all(
     verdicts.set(run.model, await judgeRun(judge, gateway.token, requestText, original, replay));
   }),
 );
+writeFileSync(join(values.out, "world.json"), JSON.stringify(world.simulatedCalls(), null, 2));
 const summary = renderSummary(runs, verdicts);
 writeFileSync(join(values.out, "summary.md"), summary);
 console.log(`\n${summary}\n\nResults are in ${values.out}/`);

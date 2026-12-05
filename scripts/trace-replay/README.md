@@ -87,6 +87,20 @@ To shape the world, write notes in a file and pass `--world notes.txt`, for exam
 - `--system file` replaces the whole system prompt.
 - `--thinking low` turns on reasoning.
 
+To compare two system prompts on the same world, run the first replay, then pass its `world.json` to the
+second with `--reuse-world /tmp/replay-a/world.json`. Calls the first run already simulated get the same
+answers again.
+
+To replay many saved turns, loop in the shell:
+
+```sh
+for t in /tmp/traces/*.json; do
+  node scripts/trace-replay/replay.ts --trace "$t" --model gateway/bedrock/claude-haiku-4-5 --out "/tmp/replay/$(basename "$t" .json)"
+done
+```
+
+The summary's token counts cover only the tested model's calls, not the simulator or judge.
+
 ## Files
 
 | File             | Job                                                                     |

@@ -28,6 +28,7 @@ export interface RunResult {
   model: string;
   steps: Step[];
   reply: string;
+  tokens: { input: number; output: number };
   stoppedBecause: "replied" | "max-steps" | "model-error";
   error?: string;
 }
@@ -55,6 +56,7 @@ export async function replayTurn(opts: RunOptions): Promise<RunResult> {
     tools: opts.tools.map(asPiTool),
   };
   const steps: Step[] = [];
+  const tokens = { input: 0, output: 0 };
   const result = (stoppedBecause: RunResult["stoppedBecause"], error?: string): RunResult => ({
     model: opts.model.id,
     steps,
@@ -62,6 +64,7 @@ export async function replayTurn(opts: RunOptions): Promise<RunResult> {
       .map((step) => step.text.trim())
       .filter(Boolean)
       .join("\n\n"),
+    tokens,
     stoppedBecause,
     ...(error ? { error } : {}),
   });
@@ -70,6 +73,8 @@ export async function replayTurn(opts: RunOptions): Promise<RunResult> {
       apiKey: opts.apiKey,
       ...(opts.thinking ? { reasoning: opts.thinking } : {}),
     });
+    tokens.input += message.usage.input + message.usage.cacheRead + message.usage.cacheWrite;
+    tokens.output += message.usage.output;
     if (message.stopReason === "error" || message.stopReason === "aborted")
       return result("model-error", message.errorMessage ?? message.stopReason);
     context.messages.push(message);

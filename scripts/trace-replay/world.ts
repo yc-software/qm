@@ -19,6 +19,7 @@ export interface WorldOptions {
   agentSystemPrompt: string;
   date: string;
   notes?: string;
+  simulatedBefore?: readonly RecordedCall[];
 }
 
 export const SIMULATOR_PROMPT = `You play the outside world for an AI agent that is being tested. The agent called one tool. Reply with exactly what that tool would return.
@@ -69,13 +70,12 @@ function renderExample(call: RecordedCall, index: number): string {
 }
 
 export function createWorld(opts: WorldOptions) {
-  const exact = new Map<string, WorldAnswer>(
-    opts.recorded.map((call) => [
-      callKey(call.tool, call.args),
-      { output: call.output, isError: call.isError, source: "recorded" },
-    ]),
-  );
-  const seen: RecordedCall[] = [];
+  const exact = new Map<string, WorldAnswer>();
+  for (const call of opts.recorded)
+    exact.set(callKey(call.tool, call.args), { output: call.output, isError: call.isError, source: "recorded" });
+  for (const call of opts.simulatedBefore ?? [])
+    exact.set(callKey(call.tool, call.args), { output: call.output, isError: call.isError, source: "simulated" });
+  const seen: RecordedCall[] = [...(opts.simulatedBefore ?? [])];
   const toolByName = new Map(opts.tools.map((tool) => [tool.name, tool]));
 
   async function simulate(tool: TraceTool, args: Record<string, unknown>): Promise<WorldAnswer> {
@@ -110,6 +110,7 @@ export function createWorld(opts: WorldOptions) {
   }
 
   return {
+    simulatedCalls: (): readonly RecordedCall[] => seen,
     async answer(toolName: string, args: Record<string, unknown>): Promise<WorldAnswer> {
       const tool = toolByName.get(toolName);
       if (!tool) return { output: `Unknown tool: ${toolName}`, isError: true, source: "unknown-tool" };

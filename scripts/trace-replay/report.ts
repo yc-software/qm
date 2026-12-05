@@ -62,12 +62,12 @@ export function renderOriginal(turn: readonly Item[], model: string, outputChars
 export function renderSummary(runs: readonly RunResult[], verdicts: ReadonlyMap<string, string>): string {
   const rows = runs.map((run) => {
     const c = counts(run);
-    return `| ${run.model} | ${run.steps.length} | ${c.calls} | ${c.recorded} | ${c.simulated} | ${c.errors} | ${run.stoppedBecause} |`;
+    return `| ${run.model} | ${run.steps.length} | ${c.calls} | ${c.recorded} | ${c.simulated} | ${c.errors} | ${run.stoppedBecause} | ${run.tokens.input} | ${run.tokens.output} |`;
   });
   return [
     "# Replay summary",
-    "| Model | Steps | Tool calls | Recorded | Simulated | Errors | Stopped |",
-    "| --- | --- | --- | --- | --- | --- | --- |",
+    "| Model | Steps | Tool calls | Recorded | Simulated | Errors | Stopped | Input tokens | Output tokens |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ...rows,
     ...runs.flatMap((run) => {
       const verdict = verdicts.get(run.model);
