@@ -29,7 +29,7 @@ export function openFilePreview(name: string, href: string, mimetype?: string, o
           originOf: () => origin?.querySelector("img") ?? null,
         }),
       )
-    : import("./file-viewer.ts").then(({ openFileViewer }) => openFileViewer(name, href, kind!, mimetype));
+    : import("./file-viewer.ts").then(({ openFileViewer }) => openFileViewer([{ name, href, mimetype }]));
   void opened.catch((error: unknown) => {
     reportHandledError("web:file_preview", error);
     window.open(href, "_blank", "noopener,noreferrer");

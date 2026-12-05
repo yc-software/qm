@@ -425,7 +425,7 @@ test("opening a title-only search hit opens the chat at its latest messages", as
 
 const markdownFile = (path: string): Response | undefined => {
   if (path === "/api/files/doc1")
-    return Response.json({ id: "doc1", name: "housing index.md", mimetype: "text/markdown" });
+    return Response.json({ id: "doc1", name: "housing index.md", mimetype: "text/markdown", openable: true });
   if (path.startsWith("/api/files/doc1/content")) return new Response("# Housing index");
   if (path === "/api/files/pdf1") return Response.json({ id: "pdf1", name: "report.pdf", mimetype: "application/pdf" });
   return undefined;
@@ -448,7 +448,7 @@ for (const path of ["/files/doc1", "/files?file=doc1"])
     const booted = h.boot();
     try {
       assert.equal(await viewerShows(), "# Housing index");
-      assert.equal(document.querySelector(".file-viewer-head strong")?.textContent, "housing index.md");
+      assert.equal(document.querySelector(".file-viewer .mv-title strong")?.textContent, "housing index.md");
       assert.equal(location.pathname + location.search, "/files/doc1");
     } finally {
       h.releaseRemoteSplit();

@@ -472,6 +472,7 @@ export function audioPlayer(item: MediaItem): TemplateResult {
 
 interface ViewerOptions {
   originOf?: (index: number) => Element | null;
+  onShow?: (index: number | null) => void;
   startAt?: number;
   autoplay?: boolean;
 }
@@ -527,6 +528,7 @@ export function openMediaViewer(all: readonly MediaItem[], start = 0, options: V
       render(nothing, dialog);
       dialog.close();
       dialog.remove();
+      options.onShow?.(null);
       if (opener?.isConnected) opener.focus({ preventScroll: true });
     };
     const leaving = morph(false);
@@ -541,6 +543,7 @@ export function openMediaViewer(all: readonly MediaItem[], start = 0, options: V
     zoomed = false;
     playback = { startAt: 0, autoplay: false };
     draw();
+    options.onShow?.(all.indexOf(items[index]!));
     dialog.querySelector(".mv-thumb[aria-current='true']")?.scrollIntoView({ block: "nearest", inline: "center" });
   };
 
@@ -713,5 +716,6 @@ export function openMediaViewer(all: readonly MediaItem[], start = 0, options: V
   draw();
   dialog.showModal();
   dialog.focus({ preventScroll: true });
+  options.onShow?.(all.indexOf(items[index]!));
   morph(true);
 }
