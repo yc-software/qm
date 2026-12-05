@@ -11,6 +11,7 @@ import { createSkillMethods } from "./app-skills.ts";
 import { createSearchMethods } from "./app-search.ts";
 import { createCronShareMethods } from "./app-cron-share.ts";
 import { createBotRoomMethods } from "./app-bot-rooms.ts";
+import { createBotConnectionMethods } from "./app-bot-connections.ts";
 
 export type { App, AppDeps, ContextSummary, ProjectView, VisibleCron } from "./app-types.ts";
 export { appView, STALE_LEASE_GRACE_MS } from "./app-types.ts";
@@ -48,5 +49,6 @@ export function createApp(deps: AppDeps): App {
     createResourceSearchMethods(deps, app, helpers),
     createCronShareMethods(deps, app),
     createBotRoomMethods(deps, app, helpers),
+    createBotConnectionMethods(deps, app, helpers),
   );
 }

@@ -496,6 +496,17 @@ async function deleteAgentConversation(ctx: ApiCtx): Promise<void> {
 
 const DEFAULT_SESSION_PAGE = 50;
 
+async function withBotDecisions<S extends Pick<Session, "id" | "botRootId">>(
+  ctx: ApiCtx,
+  principalId: string,
+  sessions: readonly S[],
+): Promise<readonly S[]> {
+  const owed = await ctx.app.botRoomsNeedingOwner(tenantOf(ctx), principalId, sessions);
+  return owed.size
+    ? sessions.map((session) => (owed.has(session.id) ? { ...session, needsYou: true } : session))
+    : sessions;
+}
+
 async function listSessions(ctx: ApiCtx): Promise<void> {
   const { res, app, url } = ctx;
   const principalId = url.searchParams.get("principalId");
@@ -517,7 +528,7 @@ async function listSessions(ctx: ApiCtx): Promise<void> {
     ...(url.searchParams.get("q")?.trim() ? { titleQuery: url.searchParams.get("q")!.trim() } : {}),
   });
   return sendJson(res, 200, {
-    sessions: page.sessions,
+    sessions: await withBotDecisions(ctx, principalId, page.sessions),
     ...(page.pinned ? { pinned: page.pinned } : {}),
     ...(page.hasArchived !== undefined ? { hasArchived: page.hasArchived } : {}),
     nextCursor: page.next ? `${page.next.activity}.${page.next.id}` : null,
@@ -569,7 +580,7 @@ async function getSessionRow(ctx: ApiCtx): Promise<void> {
   const session = await app.sessionRow(principalId, id ? { id } : { threadRef });
   if (!session)
     return sendJson(res, 404, { error: "not_found", ...(id ? await app.sessionUnavailable(id, principalId) : {}) });
-  return sendJson(res, 200, { session });
+  return sendJson(res, 200, { session: (await withBotDecisions(ctx, principalId, [session]))[0] });
 }
 
 async function searchResources(ctx: ApiCtx): Promise<void> {

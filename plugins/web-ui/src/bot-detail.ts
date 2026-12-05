@@ -3,6 +3,19 @@ import { Pencil, Settings2 } from "lucide";
 import { botChat, composeKey, sendToBotChat, standingBotChat } from "./bot-chat";
 import { botDriveTpl, fetchDrive, openDriveFile, type DriveFile } from "./bot-drive";
 import { botWorkersTpl } from "./bot-workers";
+import {
+  askBot,
+  botConnectedTpl,
+  fetchConnected,
+  mentionedBot,
+  needsOwner,
+  openAskDialog,
+  openCodeDialog,
+  openEndDialog,
+  withdrawAsk,
+  type ConnectedBots,
+} from "./bot-connected";
+import { personasState } from "./shell-state";
 import { contextsState, ensureContexts, personalScopeId } from "./contexts";
 import { fetchSessionChildren, type CoreSession } from "./core-bridge";
 import {
@@ -80,12 +93,13 @@ function botRowTpl(row: BotRow): TemplateResult {
   </button>`;
 }
 
-type BotTab = "chat" | "workers" | "drive";
+type BotTab = "chat" | "workers" | "drive" | "connected";
 
 const BOT_TABS: ReadonlyArray<[BotTab, string]> = [
   ["chat", "Chat"],
   ["workers", "Workers"],
   ["drive", "Drive"],
+  ["connected", "Connected bots"],
 ];
 
 function botRooms(persona: PersonaDetail): Array<[string, string]> {
@@ -96,6 +110,16 @@ function botRooms(persona: PersonaDetail): Array<[string, string]> {
   const personal = personalScopeId();
   return [...teams, ...(personal ? [[personal, "Just me"] as [string, string]] : [])];
 }
+
+const asksOf = (connection: ConnectedBots["connections"][number]) => ({
+  name: connection.direction === "asks" && connection.state !== "proposed" ? connection.bot : "",
+  to: (): Parameters<typeof askBot>[1] => ({ connectionId: connection.id }),
+});
+
+const sharedOf = (bot: { id: string; name: string }) => ({
+  name: bot.name,
+  to: (scopeId: string): Parameters<typeof askBot>[1] => ({ personaId: bot.id, scopeId }),
+});
 
 const rowsKey = (rows: readonly BotRow[]): string =>
   rows.map((row) => `${row.id}|${row.title}|${row.state}|${row.label}`).join("\n");
@@ -148,6 +172,7 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
   let chat: CoreSession | null | undefined;
   let workers: CoreSession[] | null = null;
   let drive: { files: DriveFile[]; next?: string } | null = null;
+  let connected: ConnectedBots | null = null;
   let request = 0;
   const openDetails = new Set<string>();
   const rooms = (): Array<[string, string]> => botRooms(persona);
@@ -155,18 +180,19 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
   const load = async (): Promise<void> => {
     const mine = ++request;
     const shown = tab;
-    if (shown === "chat") return;
     try {
       const found = await standingBotChat(persona.id, roomScope());
       const kids = found && shown === "workers" ? await fetchSessionChildren(found.id) : null;
       const files = found && shown === "drive" ? await fetchDrive(found.id) : { files: [] };
+      const links = found ? await fetchConnected(found.id) : { owner: false, connections: [] };
       if (mine !== request) return;
       chat = found;
       workers = kids ?? [];
       drive = files;
+      connected = links;
     } catch (e) {
       if (mine !== request) return;
-      return failed(e, `Couldn't load ${persona.name}'s ${shown === "workers" ? "Workers" : "Drive"}.`);
+      return failed(e, `Couldn't load ${persona.name}'s ${BOT_TABS.find(([value]) => value === shown)![1]}.`);
     }
     draw();
   };
@@ -174,7 +200,14 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
     deps.reportError(errMessage(e, fallback));
     chat ??= null;
     drive ??= { files: [] };
+    connected ??= { owner: false, connections: [] };
     draw();
+  };
+  const ask = async (to: Parameters<typeof askBot>[1], question: string, botName: string): Promise<void> => {
+    const room = chat ?? (await botChat(persona.id, roomScope()));
+    if (!(await askBot(room.id, to, question))) return;
+    flash = `Asked ${botName}. The answer arrives in ${persona.name}'s chat.`;
+    show("connected");
   };
   const show = (next: BotTab, scope = roomScope()): void => {
     tab = next;
@@ -182,6 +215,7 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
     chat = undefined;
     workers = null;
     drive = null;
+    connected = null;
     draw();
     void load();
   };
@@ -197,7 +231,11 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
               aria-selected=${tab === value}
               @click=${() => show(value)}
             >
-              ${label}
+              ${label}${
+                value === "connected" && needsOwner(connected)
+                  ? html`<span class="bot-chat-dot" role="img" aria-label="Needs you"></span>`
+                  : nothing
+              }
             </button>`,
         )}
       </div>
@@ -205,6 +243,10 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
     </div>`;
   const panel = (status: BotStatus): TemplateResult => {
     if (tab !== "chat" && chat === undefined) return html`<p class="hint" role="status">Loading…</p>`;
+    if (tab === "connected" && !chat)
+      return html`<div class="bot-chat-empty">
+        ${persona.name} has no chat with this team yet. Send it a message in Chat first.
+      </div>`;
     if (tab === "workers")
       return botWorkersTpl(persona.name, chat ?? null, workers, openDetails, {
         instruct: (worker) => void openSession(worker),
@@ -232,6 +274,18 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
           );
         },
       });
+    if (tab === "connected")
+      return botConnectedTpl(persona.name, connected, {
+        connect: () => chat && openAskDialog(chat.id, persona.name, null, () => void load()),
+        ask: (connection) => chat && openAskDialog(chat.id, persona.name, connection, () => void load()),
+        code: () => chat && openCodeDialog(chat.id, persona.name),
+        end: (connection) => openEndDialog(connection, () => void load()),
+        withdraw: (exchange) =>
+          void withdrawAsk(exchange.id).then(
+            () => void load(),
+            (e: unknown) => failed(e, "Couldn't withdraw the question."),
+          ),
+      });
     const chats = chatRowsOf(status);
     return chats.length
       ? listRowsTpl(chats.map(botRowTpl))
@@ -248,7 +302,13 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
         prepareSubmit: () => {
           const scope = roomScope();
           return async (text) => {
-            await sendToBotChat(persona.id, text, [], scope);
+            const others = personasState.list.filter((bot) => bot.id !== persona.id);
+            const mention = mentionedBot(text, [
+              ...(connected?.connections ?? []).map(asksOf),
+              ...others.map(sharedOf),
+            ]);
+            if (!mention) return sendToBotChat(persona.id, text, [], scope);
+            await ask(mention.bot.to(scope), mention.question, mention.bot.name);
           };
         },
       })}
@@ -291,6 +351,7 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
   };
   deps.setRedraw(draw);
   draw();
+  void load();
   void ensureContexts().then(draw);
   watchBots(
     () => `${deps.presenceKeyOf([persona])}\n${rowsKey(chatRowsOf(deps.statusOf(persona)))}`,

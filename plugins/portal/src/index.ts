@@ -602,6 +602,48 @@ async function handleSecretDrop(
   return void res.end(bodyText);
 }
 
+const navigatedHere = (req: IncomingMessage): boolean =>
+  req.headers["sec-fetch-dest"] === "document" && req.headers["sec-fetch-mode"] === "navigate";
+
+async function handleConfirm(
+  req: IncomingMessage,
+  res: ServerResponse,
+  o: { method: "GET" | "POST"; id: string; session: SessionClaims },
+): Promise<void> {
+  const isPost = o.method === "POST";
+  const sealed = { "cross-origin-opener-policy": "same-origin", "cache-control": "no-store" };
+  try {
+    const body = isPost ? JSON.stringify({ form: await readBody(req, 64 * 1024) }) : "";
+    const path = withSourceAuthNonce(`/v1/bot-confirmations/${o.id}`, CORE_SIGNING_SECRET);
+    const r = await fetch(`${CORE}${path}`, {
+      method: o.method,
+      redirect: "manual",
+      headers: {
+        ...signedHeaders(CORE_SIGNING_SECRET, o.method, path, body),
+        ...portalIdentityHeaders(o.session.sub, o.session.t),
+        ...(isPost ? { "content-type": "application/json" } : {}),
+      },
+      ...(isPost ? { body } : {}),
+    });
+    const location = r.headers.get("location");
+    if (r.status === 303 && location?.startsWith("/confirm/")) {
+      res.writeHead(303, { ...sealed, location });
+      return void res.end();
+    }
+    res.writeHead(r.status, {
+      ...sealed,
+      "content-type": "text/html; charset=utf-8",
+      "content-security-policy": r.headers.get("content-security-policy") ?? PAGE_CSP,
+    });
+    return void res.end(await r.text());
+  } catch (error) {
+    if (error instanceof PayloadTooLargeError)
+      return sendHtml(res, 413, connectPage({ title: "Reply too long", body: "Go back and shorten the reply." }));
+    console.warn(`[portal] confirmation ${isPost ? "commit" : "sheet"} failed: ${errMessage(error)}`);
+    return sendHtml(res, 502, connectPage({ title: "Service unavailable", body: "Open the link again in a moment." }));
+  }
+}
+
 async function handleSelfConnect(res: ServerResponse, o: { provider: string; session: SessionClaims }): Promise<void> {
   const errorPage = (detail: string) => connectErrorHtml(detail);
   const redirectUri = `${PUBLIC_URL}/v1/connectors/oauth/${encodeURIComponent(o.provider)}/callback`;
@@ -782,6 +824,9 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (await appHandoff.redeem(req, res, url)) return;
     return proxyToAppHost(req, res, CORE, clientIpOf(req));
   }
+
+  if (req.headers["service-worker"] !== undefined)
+    return json(res, 403, { error: "forbidden", message: "this site registers no service workers" });
 
   const crossOrigin = prepareCors(req, res, pathname, API_ALLOWED_ORIGINS.origins);
   if (crossOrigin && method === "OPTIONS") return answerPreflight(res);
@@ -1020,6 +1065,14 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   if (method === "GET" && selfConnect) {
     if (!session) return consentBounce();
     return handleSelfConnect(res, { provider: decodeURIComponent(selfConnect[1] ?? ""), session });
+  }
+
+  const confirm = /^\/confirm\/(b[cx]_[0-9a-f-]+)$/.exec(pathname);
+  if (confirm && (method === "GET" || method === "POST")) {
+    if (!navigatedHere(req) || (method === "POST" && !sameOriginRequest(req)))
+      return sendHtml(res, 403, connectPage({ title: "Open this page directly", body: "Follow the link itself." }));
+    if (!session) return consentBounce();
+    return handleConfirm(req, res, { method, id: confirm[1]!, session });
   }
 
   const dropForm = /^\/drop\/([^/]+)\/form$/.exec(pathname);

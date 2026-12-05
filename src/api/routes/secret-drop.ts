@@ -53,7 +53,7 @@ interface BrainDestination {
   scopes: string[];
 }
 
-function dropPage(title: string, content: string): string {
+export function dropPage(title: string, content: string): string {
   return `<!doctype html>
 <html lang="en">
 <head>

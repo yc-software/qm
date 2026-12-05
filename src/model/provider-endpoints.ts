@@ -103,6 +103,7 @@ export type ModelRequestPurpose =
   | "memory_classification"
   | "persona_suggest"
   | "persona_route"
+  | "bot_connection_reply"
   | "embedding"
   | "decision"
   | "browser"
