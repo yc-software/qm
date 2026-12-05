@@ -1,7 +1,6 @@
 .sidebar .list {
   padding-right: 4px;
   --list-heading: color-mix(in srgb, var(--foreground) 50%, var(--muted-foreground));
-  --list-bg: color-mix(in srgb, var(--secondary) 42%, var(--background));
   --row-hover: color-mix(in srgb, var(--foreground) 5.5%, var(--list-bg));
   --row-active: color-mix(in srgb, var(--foreground) 10%, var(--list-bg));
   --row-quiet: color-mix(in srgb, var(--foreground) 84%, var(--muted-foreground));

@@ -151,7 +151,8 @@ body {
   flex-direction: column;
   overflow: hidden;
   padding: 10px 4px 10px 8px;
-  background: color-mix(in srgb, var(--secondary) 42%, var(--background));
+  --list-bg: color-mix(in srgb, var(--secondary) 42%, var(--background));
+  background: var(--list-bg);
   transition: width 0.18s ease;
 }
 /* Collapsed, the sidebar narrows to a rail that keeps its own toggle in flow — nothing
@@ -494,7 +495,6 @@ a.navrow {
 .sidebar .list {
   flex: 1;
   box-sizing: border-box;
-  padding-right: 8px;
   overflow-y: auto;
   scrollbar-gutter: stable;
   display: flex;

@@ -640,7 +640,7 @@ function projectChildren(
   )}${
     capped
       ? html`<button
-          class="archived-toggle recent-project-more"
+          class="archived-toggle"
           type="button"
           aria-expanded=${expanded ? "true" : "false"}
           @click=${() => toggleProjectExpanded(item.scopeId)}
