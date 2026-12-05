@@ -15,7 +15,7 @@ import {
   shouldBlockRepeatedPublishClick,
   type SkillDraft,
 } from "./skill-edit-review";
-import { audienceLabel, placeGlyph, placeHue, placeLabel } from "./skill-places";
+import { audienceLabel, placeGlyph, placeTint, placeLabel } from "./skill-places";
 import { isArchivedSkill } from "./skill-registry";
 import { SkillsMutationSequence } from "./skills-mutation";
 import { closeFormMenus, menuSelect, relTime } from "./ui";
@@ -68,7 +68,7 @@ const blankPage = (skill: SkillItem | null, draft: SkillDraft | null, editOnLoad
 const scopeKind = (scopeId: string): string => scopeId.split(":")[0] ?? "";
 
 function focusField(selector: string): void {
-  queueMicrotask(() => document.querySelector<HTMLElement>(`.skill-doc ${selector}`)?.focus());
+  queueMicrotask(() => document.querySelector<HTMLElement>(`.skill-doc ${selector}`)?.focus({ preventScroll: true }));
 }
 
 export function skillPageOpen(): boolean {
@@ -254,11 +254,8 @@ function headTpl(p: OpenPage, shown: SkillItem, deps: SkillPageDeps): TemplateRe
       ></textarea>`
     : html`<p class="skill-doc-lede" dir="auto">${shown.description}</p>`;
   return html`<header class="skill-doc-head">
-    <div class="skill-doc-heading">
-      <h1 class="skill-doc-title"><span class="skill-slash" aria-hidden="true">/</span>${name}</h1>
-      ${lede}
-    </div>
-    ${d ? nothing : actionsTpl(p, shown, deps)}
+    <h1 class="skill-doc-title"><span class="skill-slash" aria-hidden="true">/</span>${name}</h1>
+    ${lede}
   </header>`;
 }
 
@@ -276,11 +273,9 @@ function actionsTpl(p: OpenPage, shown: SkillItem, deps: SkillPageDeps): Templat
       }
     </div>`;
   return html`<div class="skill-doc-actions">
-    ${
-      editable && shown.id && shown.scopeId
-        ? shareButton({ type: "skill", id: shown.id, title: `/${shown.name}`, owner: shown.scopeId })
-        : nothing
-    }
+    <button class="btn primary" type="button" @click=${() => deps.use(shown)}>
+      ${icon(MessageSquarePlus, 15)}<span>Use in a chat</span>
+    </button>
     ${
       editable
         ? html`<button
@@ -296,9 +291,11 @@ function actionsTpl(p: OpenPage, shown: SkillItem, deps: SkillPageDeps): Templat
           </button>`
         : nothing
     }
-    <button class="btn primary" type="button" @click=${() => deps.use(shown)}>
-      ${icon(MessageSquarePlus, 15)}<span>Use in a chat</span>
-    </button>
+    ${
+      editable && shown.id && shown.scopeId
+        ? shareButton({ type: "skill", id: shown.id, title: `/${shown.name}`, owner: shown.scopeId })
+        : nothing
+    }
   </div>`;
 }
 
@@ -385,14 +382,14 @@ function factsTpl(p: OpenPage, shown: SkillItem, deps: SkillPageDeps): TemplateR
   return html`${factTpl("Available to", homeTpl(p, shown, deps))}
   ${factTpl(
     "Version",
-    html`${shown.version ?? 1}${updated}${author ? html`<span class="skill-fact-sub">Added by ${author}</span>` : nothing}`,
+    html`v${shown.version ?? 1}${updated}${author ? html`<span class="skill-fact-sub">Added by ${author}</span>` : nothing}`,
   )}
   ${
     shown.pack
       ? factTpl(
           "From",
-          html`<span class="skill-place">${icon(Package, 14)}${shown.pack.upstreamName}</span
-            ><span class="skill-fact-sub">Skill pack at ${shown.pack.commit.slice(0, 7)}</span>`,
+          html`<span class="skill-place">${icon(Package, 14)}A skill pack</span
+            ><span class="skill-fact-sub">${shown.pack.upstreamName} at ${shown.pack.commit.slice(0, 7)}</span>`,
         )
       : nothing
   }
@@ -416,7 +413,7 @@ function factsTpl(p: OpenPage, shown: SkillItem, deps: SkillPageDeps): TemplateR
                 html`<button
                   class="link-button skill-variant-link"
                   type="button"
-                  style=${placeHue(variant)}
+                  style=${placeTint(variant)}
                   @click=${() => deps.open(variant)}
                 >
                   <span class="skill-dot" aria-hidden="true"></span>${placeLabel(variant)}
@@ -453,7 +450,7 @@ function saveBarTpl(p: OpenPage, deps: SkillPageDeps): TemplateResult {
     status = `${audienceLabel({ scope: scopeKind(draft.scopeId), scopeId: draft.scopeId })} gets this version.`;
   if (p.saveError) status = p.saveError;
   return html`<div
-    class="skill-savebar ${p.saveError ? "failed" : ""}"
+    class="skill-savebar ${p.saveError ? "failed" : ""} ${ready && !p.saveError ? "ready" : ""}"
     role=${reviewed || p.saveError ? "alert" : "status"}
   >
     ${status ? html`<span class="skill-savebar-text">${status}</span>` : nothing}
@@ -516,7 +513,7 @@ export function skillPageTpl(deps: SkillPageDeps): TemplateResult | typeof nothi
   const shown = shownSkill(p);
   return html`<article
     class="skill-doc ${p.draft ? "editing" : ""}"
-    style=${placeHue(shown)}
+    style=${placeTint(shown)}
     @keydown=${(event: KeyboardEvent) => onDocKey(event, p, deps)}
   >
     ${listBackLink("Skills", deps.back)}
@@ -525,11 +522,12 @@ export function skillPageTpl(deps: SkillPageDeps): TemplateResult | typeof nothi
         ? html`<div class="cron-banner">Archived. It is kept here, but QM no longer uses it.</div>`
         : nothing
     }
-    ${headTpl(p, shown, deps)}
     <div class="skill-doc-grid">
-      <section class="skill-doc-main" aria-label="Instructions">${sheetTpl(p, deps)}</section>
+      ${headTpl(p, shown, deps)} ${p.draft ? nothing : actionsTpl(p, shown, deps)}
+      <section class="skill-doc-main" aria-label="Instructions">
+        ${sheetTpl(p, deps)} ${p.draft ? saveBarTpl(p, deps) : nothing}
+      </section>
       <aside class="skill-facts" aria-label="About this skill">${factsTpl(p, shown, deps)}</aside>
     </div>
-    ${p.draft ? saveBarTpl(p, deps) : nothing}
   </article>`;
 }

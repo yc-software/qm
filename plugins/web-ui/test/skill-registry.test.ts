@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { SkillItem } from "../src/composer.ts";
-import { searchSkills, shelfHue, shelveSkills, skillEmptyState, skillVariants } from "../src/skill-registry.ts";
+import { searchSkills, shelfTints, shelveSkills, skillEmptyState, skillVariants } from "../src/skill-registry.ts";
 
 function skill(overrides: Partial<SkillItem> = {}): SkillItem {
   return {
@@ -57,25 +57,31 @@ test("links same-name live skills as variants, leaving archived and case-distinc
   assert.equal(variants.has("upper"), false);
 });
 
-test("search matches every word across name, description, place, pack and variants", () => {
+test("search matches every word across name, description, pack and variants", () => {
   const skills = [
     skill({ id: "mine", scope: "personal", scopeId: "personal:jordan" }),
     skill({ id: "org" }),
     skill({ id: "packed", name: "browse", pack: { packId: "p", commit: "c", upstreamName: "tools" } }),
   ];
   const ids = (query: string): Array<string | undefined> =>
-    searchSkills(skills, query, label, skillVariants(skills)).map((row) => row.id);
-  assert.deepEqual(ids("/deploy yours"), ["mine"]);
+    searchSkills(skills, query, skillVariants(skills)).map((row) => row.id);
+  assert.deepEqual(ids("/deploy application"), ["mine", "org"]);
   assert.deepEqual(ids("pack tools"), ["packed"]);
   assert.deepEqual(ids("variant"), ["mine", "org"]);
-  assert.deepEqual(ids("ship acme"), ["org", "packed"]);
-  assert.deepEqual(ids("missing"), []);
+  assert.deepEqual(ids("acme"), []);
   assert.equal(ids("  ").length, 3);
 });
 
-test("a place keeps one hue, with fixed hues for yours and the organization", () => {
-  assert.equal(shelfHue("group", "group:ops"), shelfHue("group", "group:ops"));
-  assert.notEqual(shelfHue("personal", "personal:jordan"), shelfHue("org", "org:acme"));
+test("places get distinct tints, with fixed ones for yours and the organization", () => {
+  const tints = shelfTints([
+    { key: "personal:jordan", kind: "personal" },
+    { key: "group:ops", kind: "group" },
+    { key: "group:desk", kind: "group" },
+    { key: "channel:ic", kind: "channel" },
+    { key: "org:acme", kind: "org" },
+  ]);
+  assert.equal(new Set(tints.values()).size, 5);
+  assert.equal(tints.get("group:ops"), shelfTints([{ key: "group:ops", kind: "group" }]).get("group:ops"));
 });
 
 test("empty-state decisions distinguish loading, a filtered miss, and a truly empty catalog", () => {

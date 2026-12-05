@@ -25,10 +25,12 @@ import {
   syncSkillPage,
   type SkillPageDeps,
 } from "./skill-page";
-import { audienceLabel, placeGlyph, placeHue, placeLabel } from "./skill-places";
+import { audienceLabel, placeGlyph, placeTint, placeLabel, setPlaceTints } from "./skill-places";
 import {
   isArchivedSkill,
+  queryWords,
   searchSkills,
+  shelfTints,
   shelfKey,
   shelveSkills,
   skillEmptyState,
@@ -52,6 +54,7 @@ let pendingSkillId: string | null = null;
 let host: HTMLElement | null = null;
 let indexScroll = 0;
 let keysBound = false;
+let ruler: CanvasRenderingContext2D | null = null;
 const refreshes = new SkillsRefreshSequence();
 
 const pageDeps: SkillPageDeps = {
@@ -206,9 +209,20 @@ function rowActions(skill: SkillItem): TemplateResult | typeof nothing {
   }`;
 }
 
+function marked(text: string): TemplateResult | string {
+  const words = queryWords(query);
+  if (!words.length) return text;
+  const pattern = new RegExp(`(${words.map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "gi");
+  return html`${text.split(pattern).map((part, at) => (at % 2 ? html`<mark>${part}</mark>` : part))}`;
+}
+
 function rowTpl(skill: SkillItem): TemplateResult {
   const others = scopedSession.active ? [] : (variants.get(skill.id ?? "") ?? []);
-  return html`<div class="skill-row ${isArchivedSkill(skill) ? "archived" : ""}" style=${placeHue(skill)}>
+  const archived = isArchivedSkill(skill);
+  return html`<div
+    class="skill-row ${archived ? "archived" : ""}"
+    style=${archived ? "--skill-sat:0" : placeTint(skill)}
+  >
     <a
       class="skill-row-main"
       data-skill-id=${skill.id ?? ""}
@@ -221,36 +235,30 @@ function rowTpl(skill: SkillItem): TemplateResult {
       }}
     >
       <span class="skill-name" dir="auto"
-        ><span class="skill-slash" aria-hidden="true">/</span><span class="skill-name-text">${skill.name}</span></span
+        ><span class="skill-slash" aria-hidden="true">/</span
+        ><span class="skill-name-text">${marked(skill.name)}</span></span
       >
-      <span class="skill-row-description" dir="auto" ${tip(skill.description)}>${skill.description}</span>
+      <span class="skill-row-about">
+        <span class="skill-row-description" dir="auto" ${tip(skill.description)}>${marked(skill.description)}</span>
+        ${skill.pack ? html`<span class="badge skill-tag">${icon(Package, 11)}Pack</span>` : nothing}
+        ${
+          others.length
+            ? html`<span class="badge skill-tag">Also in ${others.map(placeLabel).join(", ")}</span>`
+            : nothing
+        }
+      </span>
     </a>
-    <span class="skill-row-side">
-      ${
-        skill.pack
-          ? html`<span class="badge skill-tag" ${tip(`From the ${skill.pack.upstreamName} skill pack`)}
-              >${icon(Package, 11)}${skill.pack.upstreamName}</span
-            >`
-          : nothing
-      }
-      ${
-        others.length
-          ? html`<span class="badge skill-tag" ${tip("QM uses the one closest to the conversation")}
-              >Also in ${others.map(placeLabel).join(", ")}</span
-            >`
-          : nothing
-      }
-      <span class="skill-row-actions">${rowActions(skill)}</span>
-    </span>
+    <span class="skill-row-actions">${rowActions(skill)}</span>
   </div>`;
 }
 
-function shelvesTpl(shelves: SkillShelf[], total: number): TemplateResult | typeof nothing {
+function shelvesTpl(shelves: SkillShelf[], matched: readonly SkillItem[]): TemplateResult | typeof nothing {
   if (shelves.length < 2) return nothing;
+  const count = (key: string): number => matched.filter((skill) => shelfKey(skill) === key).length;
   const chip = (key: string | null, label: string, count: number, hue = ""): TemplateResult =>
     html`<button
       type="button"
-      class="cron-filter-chip ${shelf === key ? "active" : ""}"
+      class="cron-filter-chip ${shelf === key ? "active" : ""} ${count ? "" : "empty"}"
       aria-pressed=${shelf === key}
       style=${hue}
       @click=${() => {
@@ -262,8 +270,8 @@ function shelvesTpl(shelves: SkillShelf[], total: number): TemplateResult | type
       ><span class="cron-filter-count">${count}</span>
     </button>`;
   return html`<div class="cron-list-controls skill-shelves" role="group" aria-label="Show skills from">
-    ${chip(null, "All", total)}
-    ${shelves.map((s) => chip(s.key, placeLabel(s.skills[0]!), s.skills.length, placeHue(s.skills[0]!)))}
+    ${chip(null, "All", matched.length)}
+    ${shelves.map((s) => chip(s.key, placeLabel(s.skills[0]!), count(s.key), placeTint(s.skills[0]!)))}
   </div>`;
 }
 
@@ -302,9 +310,19 @@ function emptyTpl(state: "loading" | "filtered" | "empty", scoped: boolean): Tem
   </div>`;
 }
 
+function nameColumn(skills: readonly SkillItem[]): number {
+  ruler ??= document.createElement("canvas").getContext("2d");
+  if (!ruler || !host) return 232;
+  const style = getComputedStyle(host);
+  const size = parseFloat(style.getPropertyValue("--font-13-5")) || 13.5;
+  ruler.font = `550 ${size}px ${style.fontFamily}`;
+  const widest = Math.max(0, ...skills.map((skill) => ruler!.measureText(`/${skill.name}`).width));
+  return Math.ceil(widest + size * 0.4);
+}
+
 function shelfHeading(group: SkillShelf): TemplateResult {
   const first = group.skills[0]!;
-  return html`<span class="skill-shelf-head" style=${placeHue(first)}>
+  return html`<span class="skill-shelf-head" style=${placeTint(first)}>
     ${icon(placeGlyph(first), 13)}<span dir="auto">${placeLabel(first)}</span
     ><span class="skill-shelf-count">${group.skills.length}</span>
   </span>`;
@@ -317,13 +335,11 @@ function indexTpl(loading: boolean): TemplateResult {
   const archived = visible.filter(isArchivedSkill);
   const shelves = shelveSkills(active, placeLabel);
   if (shelf && !shelves.some((candidate) => candidate.key === shelf)) shelf = null;
-  const found = shelveSkills(
-    searchSkills(active, query, placeLabel, scoped ? undefined : variants).filter(
-      (skill) => !shelf || shelfKey(skill) === shelf,
-    ),
-    placeLabel,
-  );
-  const foundArchived = showArchived ? searchSkills(archived, query, placeLabel) : [];
+  const matched = searchSkills(active, query, scoped ? undefined : variants);
+  const inShelf = (skill: SkillItem): boolean => !shelf || shelfKey(skill) === shelf;
+  const found = shelveSkills(matched.filter(inShelf), placeLabel);
+  const foundArchived = showArchived ? searchSkills(archived, query) : [];
+  const nameWidth = nameColumn(active.filter(inShelf));
   const flat = shelf !== null || shelves.length < 2;
   const groups: Array<{ label: string; heading?: TemplateResult; rows: TemplateResult[] }> = flat
     ? []
@@ -337,7 +353,7 @@ function indexTpl(loading: boolean): TemplateResult {
   let state = skillEmptyState(visible.length, shown, loading);
   if (state === "filtered" && !query.trim()) state = "empty";
   return html`${scopedViewTopbar("skills", () => draw())}
-    <div class="skills-index" @keydown=${onIndexKey}>
+    <div class="skills-index" style=${`--skill-name-col:${nameWidth}px`} @keydown=${onIndexKey}>
       ${listPageTpl({
         title: "Skills",
         action: { label: "New skill", onClick: () => teachSkill() },
@@ -349,7 +365,7 @@ function indexTpl(loading: boolean): TemplateResult {
             draw();
           },
         },
-        filters: html`${shelvesTpl(shelves, active.length)}
+        filters: html`${shelvesTpl(shelves, matched)}
         ${notice ? html`<div class="status" role="status">${notice}</div>` : nothing}`,
         rows: flat ? found.flatMap((group) => group.skills).map(rowTpl) : [],
         groups,
@@ -540,6 +556,7 @@ async function load(): Promise<boolean> {
     if (!current()) return false;
     skillRows = (r.skills ?? []).slice().sort((a, b) => a.name.localeCompare(b.name));
     variants = skillVariants(skillRows);
+    setPlaceTints(shelfTints(shelveSkills(skillRows, placeLabel)));
     const personal = appState.me?.personalScope ?? "";
     homes = [
       { scopeId: personal, name: "Only you" },

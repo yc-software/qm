@@ -2,9 +2,15 @@ import { Bot, Building2, UsersRound, type IconNode } from "lucide";
 import type { SkillItem } from "./composer";
 import { scopeGlyph, scopeTitle } from "./contexts";
 import { appState, personasState } from "./shell-state";
-import { shelfHue, shelfKey } from "./skill-registry";
+import { shelfKey, shelfTints } from "./skill-registry";
 
 type Placed = Pick<SkillItem, "scope" | "scopeId">;
+
+let tints: ReadonlyMap<string, string> = new Map();
+
+export function setPlaceTints(next: ReadonlyMap<string, string>): void {
+  tints = next;
+}
 
 const orgName = (): string => appState.me?.companyName?.trim() || "your organization";
 
@@ -39,6 +45,7 @@ export function placeGlyph(place: Placed): IconNode {
   return scopeGlyph(place.scopeId ?? null);
 }
 
-export function placeHue(place: Placed): string {
-  return `--skill-hue:${shelfHue(place.scope, shelfKey(place))}`;
+export function placeTint(place: Placed): string {
+  const key = shelfKey(place);
+  return tints.get(key) ?? shelfTints([{ key, kind: place.scope }]).get(key)!;
 }
