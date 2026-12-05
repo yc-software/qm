@@ -2,13 +2,29 @@ qm-model-connect {
   display: block;
   container-type: inline-size;
 }
+.signin:has(qm-model-connect) {
+  align-items: flex-start;
+  padding-top: max(24px, 16dvh);
+  overflow-y: auto;
+}
 .signin-panel:has(> qm-model-connect) {
   width: 420px;
+}
+.mc {
+  --mc-fill: color-mix(in srgb, var(--secondary) 97%, var(--foreground));
+  --mc-hover: color-mix(in srgb, var(--secondary) 55%, var(--background));
+}
+.dark .mc {
+  --mc-fill: color-mix(in srgb, var(--secondary) 92%, var(--foreground));
+  --mc-hover: var(--secondary);
 }
 .mc-gate {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+.mc-gate > .signin-body {
+  text-wrap: pretty;
 }
 .mc-head {
   padding: 14px 18px 12px;
@@ -38,7 +54,7 @@ qm-model-connect {
 .mc-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
   padding: 6px;
   border-top: 1px solid color-mix(in srgb, var(--foreground) 7%, var(--background));
 }
@@ -54,13 +70,10 @@ qm-model-connect {
     opacity 180ms ease;
 }
 .mc-source.active {
-  background: color-mix(in srgb, var(--secondary) 94%, var(--foreground));
-}
-.dark .mc-source.active {
-  background: color-mix(in srgb, var(--secondary) 84%, var(--foreground));
+  background: var(--mc-fill);
 }
 .mc-source.open {
-  background: color-mix(in srgb, var(--secondary) 55%, var(--background));
+  background: var(--mc-hover);
 }
 .mc-source.leaving {
   opacity: 0.5;
@@ -76,7 +89,7 @@ qm-model-connect {
   transition: background-color 120ms ease;
 }
 .mc-list:not(.busy) .mc-source:not(.active, .open) > .mc-row:hover {
-  background: var(--secondary);
+  background: var(--mc-hover);
 }
 .mc-pick {
   display: flex;
@@ -144,6 +157,7 @@ qm-model-connect {
   color: var(--muted-foreground);
   font-size: var(--font-12-5);
   line-height: 1.35;
+  text-wrap: pretty;
 }
 .mc-source.fresh .mc-detail {
   animation: mc-rise 350ms ease-out 250ms both;
@@ -154,7 +168,7 @@ qm-model-connect {
   place-items: center;
   width: 18px;
   height: 18px;
-  border: 1.5px solid color-mix(in srgb, var(--foreground) 26%, transparent);
+  border: 1.5px solid color-mix(in srgb, var(--foreground) 45%, transparent);
   border-radius: 50%;
   color: var(--background);
   transition:
@@ -165,8 +179,9 @@ qm-model-connect {
   border-color: var(--muted-foreground);
 }
 .mc-radio.on {
-  border-color: var(--foreground);
-  background: var(--foreground);
+  border-color: var(--cta);
+  background: var(--cta);
+  color: var(--cta-foreground);
 }
 .mc-radio > svg {
   stroke-width: 3;
@@ -174,7 +189,7 @@ qm-model-connect {
 }
 .mc-action {
   flex: none;
-  min-width: 70px;
+  min-width: 72px;
 }
 .mc-disconnect {
   position: relative;
@@ -210,6 +225,9 @@ qm-model-connect {
 }
 .mc-error {
   padding: 0 12px 10px 54px;
+}
+.mc-panel > .mc-error {
+  padding: 0;
 }
 .mc-load-error {
   display: flex;
@@ -258,6 +276,9 @@ qm-model-connect {
   font: inherit;
   font-size: var(--font-13);
 }
+.mc-field input[aria-invalid="true"] {
+  border-color: var(--destructive);
+}
 .mc-field input:focus-visible {
   outline: 2px solid var(--foreground);
   outline-offset: -1px;
@@ -267,6 +288,7 @@ qm-model-connect {
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
+  max-width: 100%;
   padding: 0;
   border: 0;
   border-radius: var(--radius-sm);
@@ -279,15 +301,18 @@ qm-model-connect {
   display: flex;
   align-items: center;
   gap: 4px;
+  max-width: 100%;
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: var(--font-17);
   font-variant-numeric: slashed-zero;
-  font-weight: 600;
+  font-weight: 500;
 }
 .mc-code-char {
   display: grid;
+  flex: 0 1 auto;
   place-items: center;
   width: 26px;
+  min-width: 0;
   height: 34px;
   border: 1px solid var(--border);
   border-radius: 7px;
@@ -297,9 +322,6 @@ qm-model-connect {
 }
 .mc-code:disabled {
   cursor: default;
-}
-.mc-code.pending .mc-code-hint {
-  visibility: hidden;
 }
 .mc-code-dash {
   width: 8px;
@@ -401,7 +423,7 @@ qm-model-connect {
       0 0;
   }
 }
-@container (max-width: 470px) {
+@container (max-width: 380px) {
   .mc-panel {
     padding-left: 12px;
   }
@@ -417,9 +439,12 @@ qm-model-connect {
     padding: 16px 2px 10px;
   }
   .settings-general .mc-list {
-    margin-inline: -10px;
+    margin-inline: -8px;
     padding: 0 0 10px;
     border-top: 0;
+  }
+  .settings-general .mc-row {
+    padding-inline: 10px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

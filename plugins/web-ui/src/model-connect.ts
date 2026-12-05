@@ -395,13 +395,20 @@ class ModelConnect extends LitElement {
     this.querySelector<HTMLInputElement>(".mc-field input")?.focus();
   }
 
-  private field(o: { label: unknown; placeholder: string; secret: boolean; complete: (text: string) => boolean }) {
-    const busy = this.working === "connect";
+  private field(o: {
+    label: unknown;
+    placeholder: string;
+    secret: boolean;
+    locked?: boolean;
+    complete: (text: string) => boolean;
+  }) {
+    const busy = this.working === "connect" || o.locked === true;
     return html`<label class="mc-step" for="mc-input">${o.label}</label>
       <div class="mc-field">
         <input
           id="mc-input"
           type=${o.secret ? "password" : "text"}
+          aria-invalid=${this.error ? "true" : nothing}
           placeholder=${o.placeholder}
           autocomplete="off"
           spellcheck="false"
@@ -447,16 +454,15 @@ class ModelConnect extends LitElement {
         label: "Approve access there, then paste the code Claude gives you.",
         placeholder: "Paste the code",
         secret: false,
+        locked: !flow,
         complete: (text) => text.includes("#") && !text.includes(" "),
       })}`;
   }
 
   private chatgptSteps(flow: Extract<Flow, { kind: "chatgpt" }> | null): TemplateResult {
     const code = flow?.device.userCode ?? "    -     ";
-    let helper: unknown = "Enter the code there to approve access.";
-    if (!flow) helper = sheenLabel("Getting your code", true);
-    else if (flow.opened) helper = sheenLabel("Waiting for your approval in ChatGPT", true);
-    return html`<button
+    return html`<p class="mc-step">${sheenLabel("Enter this one-time code in ChatGPT to approve access.", !flow)}</p>
+      <button
         class="mc-code ${this.copied ? "copied" : ""} ${flow ? "" : "pending"}"
         type="button"
         aria-label=${flow ? `Copy code ${code}` : "Getting your code"}
@@ -474,7 +480,7 @@ class ModelConnect extends LitElement {
             )}</span
           >`,
         )}
-        <span class="mc-code-hint">${this.copied ? html`${icon(Check, 12)} Copied` : "Copy"}</span>
+        ${this.copied ? html`<span class="mc-code-hint">${icon(Check, 12)} Copied</span>` : nothing}
       </button>
       <a
         class="btn ${flow?.opened ? "" : "primary"}"
@@ -489,10 +495,14 @@ class ModelConnect extends LitElement {
         }}
         >Copy code and open ChatGPT ${icon(ArrowUpRight, 14)}</a
       >
-      <p class="mc-step" role="status">${helper}</p>`;
+      ${
+        flow?.opened
+          ? html`<p class="mc-step" role="status">${sheenLabel("Waiting for your approval in ChatGPT", true)}</p>`
+          : nothing
+      }`;
   }
 
-  private panel(p: ProviderMeta): TemplateResult {
+  private panel(p: ProviderMeta, error: unknown): TemplateResult {
     const flow = this.flow;
     const viaKey = flow?.kind === "apikey";
     let body: TemplateResult;
@@ -512,7 +522,7 @@ class ModelConnect extends LitElement {
     else if (p.id === "anthropic") body = this.claudeSteps(flow.kind === "claude" ? flow : null);
     else body = this.chatgptSteps(flow.kind === "chatgpt" ? flow : null);
     return html`<div class="mc-panel">
-      ${body}
+      ${body} ${error}
       <button
         class="settings-theme-link mc-alt"
         type="button"
@@ -537,6 +547,8 @@ class ModelConnect extends LitElement {
     else if (kind === "apikey") detail = "Connected with your API key";
     else if (provider) detail = `${provider.plan}, or an API key`;
     const leaving = this.working === "disconnect" && this.target === id;
+    const error =
+      this.error && this.errorAt === id ? html`<p class="mc-error" role="alert">${this.error}</p>` : nothing;
     return html`<div
       class="mc-source ${active ? "active" : ""} ${open ? "open" : ""} ${this.fresh === id ? "fresh" : ""} ${leaving ? "leaving" : ""}"
       data-source=${id}
@@ -585,8 +597,7 @@ class ModelConnect extends LitElement {
             : html`<span class="btn mc-action" aria-hidden="true">${open ? "Cancel" : "Connect"}</span>`
         }
       </div>
-      ${this.error && this.errorAt === id ? html`<p class="mc-error" role="alert">${this.error}</p>` : nothing}
-      ${open && provider ? this.panel(provider) : nothing}
+      ${open && provider ? this.panel(provider, error) : error}
     </div>`;
   }
 
