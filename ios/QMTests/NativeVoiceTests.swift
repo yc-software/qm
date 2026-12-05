@@ -137,6 +137,10 @@ final class NativeVoiceTests: XCTestCase {
     XCTAssertEqual(first.text, "Checking.")
     XCTAssertEqual(second.text, " Found it.")
     XCTAssertEqual(result, "One result")
+    transcript.appendStatus("Added to QM's running task")
+    guard case .message(let line) = transcript.sections.last?.items.first?.content,
+      case .status("Added to QM's running task") = line.notice
+    else { return XCTFail("A status line must reach the transcript as a notice") }
   }
 
   func testVoiceCondensesARunOfToolsIntoOneGroupWithItsWorkDuration() throws {
@@ -311,12 +315,15 @@ final class NativeVoiceTests: XCTestCase {
       await model.submit("Read my tasks", delegation: "call", revision: model.revision)
     }
     defer { task.cancel() }
-    for _ in 0..<100 where model.transcript.sections.last?.status != .working {
+    func working() -> Bool {
+      model.transcript.sections.last.map { $0.status == .working && !$0.items.isEmpty } ?? false
+    }
+    for _ in 0..<100 where !working() {
       try await Task.sleep(for: .milliseconds(5))
     }
-    XCTAssertEqual(model.transcript.sections.last?.status, .working)
+    XCTAssertTrue(working())
     model.finish()
-    XCTAssertFalse(model.transcript.sections.contains { $0.status != nil })
+    XCTAssertEqual(model.transcript.sections.map(\.status), [nil])
   }
 
   @MainActor
