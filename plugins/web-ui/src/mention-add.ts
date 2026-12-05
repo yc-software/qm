@@ -116,7 +116,7 @@ export function createMentionAdds(chat: () => MentionChat, refocus: () => void):
         label: person.displayName,
         lead: avatarTpl({ key: person.principalId, name: person.displayName, avatarUrl: person.avatarUrl }),
         ...(person.principalId.includes("@") ? { detail: person.principalId.split("@")[0] } : {}),
-        ...(inChat.has(person.principalId) ? {} : { status: "Not in chat" }),
+        ...(inChat.has(person.principalId) ? {} : { status: "Not in this chat" }),
       });
     };
     for (const member of here.members) offer(member);

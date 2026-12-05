@@ -1505,7 +1505,6 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     adminLink,
     directoryMember: (principalId: string) => app.directoryMember(principalId),
     directoryMembersFor: (principalIds: readonly string[]) => app.directoryMembersFor(principalIds),
-    directoryMembers: () => app.directoryMembers(),
     withAdminLink,
     resolveReachTargetFor,
     approvalRecordIsCurrent,

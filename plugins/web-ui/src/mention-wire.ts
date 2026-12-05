@@ -1,3 +1,5 @@
+import { splitOnce, wireTokens } from "./slack-text.ts";
+
 export function mentionToken(value: string, caret: number): { start: number; end: number; query: string } | null {
   let start = caret;
   while (start > 0 && /[\p{L}\p{N}_.-]/u.test(value[start - 1]!)) start--;
@@ -44,19 +46,11 @@ export function mentionWire(principalId: string, label: string): string {
 }
 
 export function wireMentions(text: string): Array<{ at: number; end: number; principalId: string; label: string }> {
-  const found: Array<{ at: number; end: number; principalId: string; label: string }> = [];
-  for (let at = text.indexOf("<@"); at >= 0; at = text.indexOf("<@", at + 1)) {
-    const close = text.indexOf(">", at);
-    if (close < 0) break;
-    const inner = text.slice(at + 2, close);
-    const bar = inner.indexOf("|");
-    const principalId = bar < 0 ? inner : inner.slice(0, bar);
-    const label = bar < 0 ? "" : inner.slice(bar + 1).trim();
-    if (!principalId || [...inner].some((char) => char === "<" || char === "\n") || principalId.includes(" ")) continue;
-    found.push({ at, end: close + 1, principalId, label });
-    at = close;
-  }
-  return found;
+  return wireTokens(text).flatMap(({ at, end, inner }) => {
+    if (!inner.startsWith("@")) return [];
+    const [principalId, label] = splitOnce(inner.slice(1), "|");
+    return principalId && !principalId.includes(" ") ? [{ at, end, principalId, label: label?.trim() ?? "" }] : [];
+  });
 }
 
 export function plainMentions(
