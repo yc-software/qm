@@ -50,6 +50,7 @@ import { createRuntimeService } from "./agent/runtime-control.ts";
 import {
   createSessionSyscalls,
   type SessionSyscallsFactory,
+  isSubagentThreadRef,
   sessionTreeWorking,
   stoppableRoot,
 } from "./sessions/session-syscalls.ts";
@@ -330,6 +331,7 @@ import { createMemoryStrategy } from "./memory/strategy.ts";
 import { createOrchestrator, egressClaimAllowingControlPlane, type OrchestratorDeps } from "./core/orchestrator.ts";
 import {
   mintCapabilityToken,
+  hydrateCapabilityMembers,
   CAPABILITY_TTL_MS,
   CREDENTIAL_BROKER_AUD,
   APP_CREDENTIAL_TTL_MS,
@@ -1655,7 +1657,8 @@ export function buildApp(
           lock: advisoryLock,
           signals: runSignals,
           ...(processes ? { sweepProcesses: () => processReaper!.sweepNow() } : {}),
-          authorize: async (claims) => {
+          authorize: async (rawClaims) => {
+            const claims = await hydrateCapabilityMembers(rawClaims, runs);
             await identity.refresh();
             return (
               identity.isInternal(identity.classify(claims.actorId)) &&
@@ -2560,8 +2563,7 @@ export function buildApp(
   const returnSessionRun = (run: Run) =>
     advisoryLock.withLock("session-tree-admission", () => returnSubagentRun(subagentMail, run));
   runs.onTerminal((run) => {
-    if (run.sessionId.startsWith("agent:main:subagent:"))
-      void returnSessionRun(run).catch(swallowAs("sessions: return", undefined));
+    if (isSubagentThreadRef(run.sessionId)) void returnSessionRun(run).catch(swallowAs("sessions: return", undefined));
     void wakeForUnreadMail(subagentMail, run).catch(swallowAs("sessions: unread mail wake", undefined));
   });
   const sweepSessionReturns = async () => {
@@ -2608,7 +2610,8 @@ export function buildApp(
           unansweredReply: genericChatNotices.unanswered,
           guestReply: genericChatNotices.guest,
           turns: genericChatTurns,
-          registerGroup: (groupId, principalIds) => directory.upsertGroup(groupId, principalIds, GENERIC_CHAT),
+          registerGroup: (groupId, principalIds, observedAt) =>
+            directory.upsertGroup(groupId, principalIds, GENERIC_CHAT, observedAt),
           onAction: createGenericChatApprovals({
             client: genericChatClient,
             app,

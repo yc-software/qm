@@ -18,11 +18,14 @@ export const USER_ACTIVITY = "COALESCE(s.last_user_activity, s.created_at)";
 export const BOT_VISIBLE = (botActor: boolean | undefined): string => (botActor === true ? " AND s.bot_work" : "");
 const PRIVATE_ROOM_SURFACES = ["web", "swarm"] as const;
 const PRIVATE_ROOM_SURFACE_SET: ReadonlySet<string> = new Set(PRIVATE_ROOM_SURFACES);
+export const SUBAGENT_THREAD_PREFIX = "agent:main:subagent:";
+export const NOT_SUBAGENT_THREAD_SQL = (s: string): string => `${s}.thread_ref NOT LIKE '${SUBAGENT_THREAD_PREFIX}%'`;
 export const SHARED_ROOM_SESSION_SQL = (s: string): string =>
-  `(${s}.thread_ref NOT LIKE 'web:%' AND (${s}.surface IS NULL OR ${s}.surface NOT IN (${PRIVATE_ROOM_SURFACES.map((v) => `'${v}'`).join(", ")})))`;
+  `(${s}.thread_ref NOT LIKE 'web:%' AND ${NOT_SUBAGENT_THREAD_SQL(s)} AND (${s}.surface IS NULL OR ${s}.surface NOT IN (${PRIVATE_ROOM_SURFACES.map((v) => `'${v}'`).join(", ")})))`;
 export function isSharedRoomSession(session: Pick<Session, "threadRef" | "surface">): boolean {
   return (
     !session.threadRef.startsWith("web:") &&
+    !session.threadRef.startsWith(SUBAGENT_THREAD_PREFIX) &&
     (session.surface === undefined || !PRIVATE_ROOM_SURFACE_SET.has(session.surface))
   );
 }

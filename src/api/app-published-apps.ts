@@ -7,6 +7,7 @@ import { mintDeployGitAccess, RENDER_DEPLOY_PRINCIPAL_PREFIX, type DeployGitAcce
 import { ensureSeededApp } from "../deploy/seeded-apps.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
 import {
+  hydrateCapabilityMembers,
   scopeAuthorizationClaims,
   type CapabilityClaims,
   type ScopeAuthorizationClaims,
@@ -114,14 +115,15 @@ export function createAppMethods(
         : { ok: false };
     }
     if (!internalRoom || !roomScope || caller.scopeId !== roomScope) return { ok: false };
-    if (!(await authorizesInternalRoom(scopeAuthorizationClaims(caller)))) return { ok: false };
+    const claims = await hydrateCapabilityMembers(scopeAuthorizationClaims(caller), deps.runs);
+    if (!(await authorizesInternalRoom(claims))) return { ok: false };
     return {
       ok: true,
       binding: {
         scopeId: roomScope,
         ...(caller.scopeVersion ? { scopeVersion: caller.scopeVersion } : {}),
         ...botActor,
-        ...(hasAttestedInternalActor(caller) ? { attestedRoomActor: true } : {}),
+        ...(hasAttestedInternalActor(claims) ? { attestedRoomActor: true } : {}),
       },
     };
   }
