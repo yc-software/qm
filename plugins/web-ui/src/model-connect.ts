@@ -1,4 +1,5 @@
 import { LitElement, html, nothing, type TemplateResult } from "lit";
+import { keyed } from "lit/directives/keyed.js";
 import { ArrowUpRight, Building2, Check } from "lucide";
 import "./model-connect.css";
 import { api, ApiError } from "./core-bridge";
@@ -6,7 +7,7 @@ import { errMessage } from "../../chassis/src/errors";
 import { burstConfetti } from "./effort-confetti";
 import { icon, modelMark } from "./icons";
 import { appState } from "./shell-state";
-import { brandMark, sheenLabel } from "./ui";
+import { sheenLabel } from "./ui";
 
 type Provider = "anthropic" | "openai";
 type Source = "company" | Provider;
@@ -97,6 +98,7 @@ class ModelConnect extends LitElement {
     armed: { state: true },
     fresh: { state: true },
     copied: { state: true },
+    entering: { state: true },
   };
   gate = false;
   private status: Status | null = null;
@@ -111,6 +113,7 @@ class ModelConnect extends LitElement {
   private armed: Provider | null = null;
   private fresh: Provider | null = null;
   private copied = false;
+  private entering = false;
   private epoch = 0;
   private pollingEpoch = 0;
   private pollTimer: ReturnType<typeof setTimeout> | undefined;
@@ -239,6 +242,7 @@ class ModelConnect extends LitElement {
     const glyph = row?.querySelector<HTMLElement>(".mc-glyph");
     if (glyph && this.fresh === id) burstConfetti(glyph);
     if (!this.gate || !this.status || (this.status.individualModelAuth && !connected(this.status))) return;
+    this.entering = true;
     await Promise.allSettled((row?.getAnimations?.({ subtree: true }) ?? []).map((animation) => animation.finished));
     this.dispatchEvent(new CustomEvent("model-connect-ready"));
   }
@@ -391,7 +395,7 @@ class ModelConnect extends LitElement {
     this.querySelector<HTMLInputElement>(".mc-field input")?.focus();
   }
 
-  private field(o: { label: string; placeholder: string; secret: boolean; complete: (text: string) => boolean }) {
+  private field(o: { label: unknown; placeholder: string; secret: boolean; complete: (text: string) => boolean }) {
     const busy = this.working === "connect";
     return html`<label class="mc-step" for="mc-input">${o.label}</label>
       <div class="mc-field">
@@ -405,6 +409,7 @@ class ModelConnect extends LitElement {
           ?disabled=${busy}
           @input=${(e: Event) => {
             this.draft = (e.target as HTMLInputElement).value;
+            this.error = "";
           }}
           @paste=${(e: ClipboardEvent) => {
             const text = e.clipboardData?.getData("text").trim() ?? "";
@@ -428,10 +433,11 @@ class ModelConnect extends LitElement {
       </div>`;
   }
 
-  private claudeSteps(flow: Extract<Flow, { kind: "claude" }>): TemplateResult {
+  private claudeSteps(flow: Extract<Flow, { kind: "claude" }> | null): TemplateResult {
     return html`<a
-        class="btn ${flow.opened ? "" : "primary"}"
-        href=${flow.authorizeUrl}
+        class="btn ${flow?.opened ? "" : "primary"}"
+        href=${flow?.authorizeUrl ?? nothing}
+        aria-disabled=${flow ? nothing : "true"}
         target="_blank"
         rel="noopener"
         @click=${() => void this.markOpened()}
@@ -445,38 +451,45 @@ class ModelConnect extends LitElement {
       })}`;
   }
 
-  private chatgptSteps(flow: Extract<Flow, { kind: "chatgpt" }>): TemplateResult {
-    const code = flow.device.userCode;
+  private chatgptSteps(flow: Extract<Flow, { kind: "chatgpt" }> | null): TemplateResult {
+    const code = flow?.device.userCode ?? "    -     ";
+    let helper: unknown = "Enter the code there to approve access.";
+    if (!flow) helper = sheenLabel("Getting your code", true);
+    else if (flow.opened) helper = sheenLabel("Waiting for your approval in ChatGPT", true);
     return html`<button
-        class="mc-code ${this.copied ? "copied" : ""}"
+        class="mc-code ${this.copied ? "copied" : ""} ${flow ? "" : "pending"}"
         type="button"
-        aria-label=${`Copy code ${code}`}
+        aria-label=${flow ? `Copy code ${code}` : "Getting your code"}
+        ?disabled=${!flow}
         @click=${() => void this.copy(code)}
       >
-        <span class="mc-code-chars" aria-hidden="true"
-          >${[...code].map(
-            (char, index) =>
-              html`<span class=${char === "-" ? "mc-code-dash" : "mc-code-char"} style=${`--i:${index}`}
-                >${char}</span
-              >`,
-          )}</span
-        >
+        ${keyed(
+          code,
+          html`<span class="mc-code-chars" aria-hidden="true"
+            >${[...code].map(
+              (char, index) =>
+                html`<span class=${char === "-" ? "mc-code-dash" : "mc-code-char"} style=${`--i:${index}`}
+                  >${char}</span
+                >`,
+            )}</span
+          >`,
+        )}
         <span class="mc-code-hint">${this.copied ? html`${icon(Check, 12)} Copied` : "Copy"}</span>
       </button>
       <a
-        class="btn primary"
-        href=${flow.device.verificationUrl}
+        class="btn ${flow?.opened ? "" : "primary"}"
+        href=${flow?.device.verificationUrl ?? nothing}
+        aria-disabled=${flow ? nothing : "true"}
         target="_blank"
         rel="noopener"
         @click=${() => {
+          if (!flow) return;
           void this.copy(code);
           void this.markOpened();
         }}
         >Copy code and open ChatGPT ${icon(ArrowUpRight, 14)}</a
       >
-      <p class="mc-step" role="status">
-        ${flow.opened ? sheenLabel("Waiting for your approval in ChatGPT", true) : "Enter the code there to approve access."}
-      </p>`;
+      <p class="mc-step" role="status">${helper}</p>`;
   }
 
   private panel(p: ProviderMeta): TemplateResult {
@@ -487,24 +500,21 @@ class ModelConnect extends LitElement {
       body = html`<button class="btn" type="button" @click=${() => void this.connectWith(p.id, "subscription")}>
         Try again
       </button>`;
-    else if (flow.kind === "starting")
-      body = html`<p class="mc-step" role="status">${sheenLabel("Getting sign-in ready", true)}</p>`;
-    else if (flow.kind === "claude") body = this.claudeSteps(flow);
-    else if (flow.kind === "chatgpt") body = this.chatgptSteps(flow);
-    else
-      body = html`${this.field({
-          label: `Paste your ${p.app} API key. Usage is billed to the key.`,
-          placeholder: `${p.keyPrefix}…`,
-          secret: true,
-          complete: (text) => text.startsWith(p.keyPrefix) && !text.includes(" "),
-        })}
-        <p class="mc-step">
-          Create one at <a href=${`https://${p.keyConsole}`} target="_blank" rel="noopener">${p.keyConsole}</a>
-        </p>`;
+    else if (flow.kind === "apikey")
+      body = this.field({
+        label: html`Paste an API key from
+          <a href=${`https://${p.keyConsole}`} target="_blank" rel="noopener">${p.keyConsole}</a>. Usage is billed to
+          the key.`,
+        placeholder: `${p.keyPrefix}…`,
+        secret: true,
+        complete: (text) => text.startsWith(p.keyPrefix) && !text.includes(" "),
+      });
+    else if (p.id === "anthropic") body = this.claudeSteps(flow.kind === "claude" ? flow : null);
+    else body = this.chatgptSteps(flow.kind === "chatgpt" ? flow : null);
     return html`<div class="mc-panel">
       ${body}
       <button
-        class="mc-alt"
+        class="settings-theme-link mc-alt"
         type="button"
         ?disabled=${this.working !== null}
         @click=${() => void this.connectWith(p.id, viaKey ? "subscription" : "apikey")}
@@ -525,10 +535,10 @@ class ModelConnect extends LitElement {
     let detail = `Provided by ${orgName}`;
     if (kind === "oauth") detail = "Connected to your subscription";
     else if (kind === "apikey") detail = "Connected with your API key";
-    else if (provider) detail = `Use your ${provider.plan} subscription`;
+    else if (provider) detail = `${provider.plan}, or an API key`;
     const leaving = this.working === "disconnect" && this.target === id;
     return html`<div
-      class="mc-source ${active ? "active" : ""} ${this.fresh === id ? "fresh" : ""} ${leaving ? "leaving" : ""}"
+      class="mc-source ${active ? "active" : ""} ${open ? "open" : ""} ${this.fresh === id ? "fresh" : ""} ${leaving ? "leaving" : ""}"
       data-source=${id}
     >
       <div
@@ -538,7 +548,7 @@ class ModelConnect extends LitElement {
         }}
       >
         <span class="connector-logo mc-glyph" aria-hidden="true"
-          >${provider ? modelMark(id, 16) : html`${brandMark()}${icon(Building2, 16)}`}</span
+          >${provider ? modelMark(id, 16) : icon(Building2, 16)}</span
         >
         <button
           class="mc-pick"
@@ -572,7 +582,7 @@ class ModelConnect extends LitElement {
             ? html`<span class="mc-radio ${active ? "on" : ""}" aria-hidden="true"
                 >${active ? icon(Check, 12) : nothing}</span
               >`
-            : html`<span class="mc-action" aria-hidden="true">${open ? "Cancel" : "Connect"}</span>`
+            : html`<span class="btn mc-action" aria-hidden="true">${open ? "Cancel" : "Connect"}</span>`
         }
       </div>
       ${this.error && this.errorAt === id ? html`<p class="mc-error" role="alert">${this.error}</p>` : nothing}
@@ -581,16 +591,25 @@ class ModelConnect extends LitElement {
   }
 
   private head(): TemplateResult {
-    if (this.gate)
+    const status = this.status;
+    if (this.gate) {
+      let copy: unknown = "Chats here run on your own Claude or ChatGPT account. Choose one to get started.";
+      if (this.entering) copy = sheenLabel("All set. Opening your chats", true);
+      else if (status?.required === false)
+        copy = "The account your chats were using is no longer connected. Choose another way to run them.";
       return html`<h1 id="mc-title">Connect your AI account</h1>
-        <p class="signin-body">
-          Chats here run on your own Claude or ChatGPT account. Connect one and you're ready to go.
-        </p>`;
+        <p class="signin-body">${copy}</p>`;
+    }
+    let note: unknown =
+      "Choose what your chats run on, on the web and in Slack. Background tasks keep using company access.";
+    if (status?.individualModelAuth && !connected(status) && !this.working)
+      note = html`<span class="mc-warning">No account is connected, so chats can't run. Connect one below.</span>`;
+    else if (status?.account === "personal" && status.connections.length > 1)
+      note = "Both of your accounts are in use, each for its own models. Choose one to use only that account.";
     return html`<div class="mc-head">
       <div class="settings-row-title" id="mc-title">AI access</div>
       <div class="settings-row-note">
-        Choose what your chats run on, on the web and in Slack. Background tasks keep using company access.
-        ${this.status?.required ? "Your organization requires a personal account." : nothing}
+        ${note} ${status?.required ? "Your organization requires a personal account." : nothing}
       </div>
     </div>`;
   }

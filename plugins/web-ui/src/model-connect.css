@@ -13,6 +13,28 @@ qm-model-connect {
 .mc-head {
   padding: 14px 18px 12px;
 }
+.mc-head > .settings-row-title {
+  font-weight: 500;
+}
+.mc .btn {
+  gap: 6px;
+  padding: 7px 13px;
+  border-radius: var(--radius-sm);
+  font-size: var(--font-13);
+  text-decoration: none;
+}
+.mc .btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+.mc .btn:is(:disabled, [aria-disabled="true"]) {
+  border-color: var(--border);
+  background: var(--secondary);
+  color: var(--muted-foreground);
+  cursor: default;
+}
+.mc-warning {
+  color: var(--warning);
+}
 .mc-list {
   display: flex;
   flex-direction: column;
@@ -34,6 +56,12 @@ qm-model-connect {
 .mc-source.active {
   background: color-mix(in srgb, var(--secondary) 94%, var(--foreground));
 }
+.dark .mc-source.active {
+  background: color-mix(in srgb, var(--secondary) 84%, var(--foreground));
+}
+.mc-source.open {
+  background: color-mix(in srgb, var(--secondary) 55%, var(--background));
+}
 .mc-source.leaving {
   opacity: 0.5;
 }
@@ -47,7 +75,7 @@ qm-model-connect {
   border-radius: 10px;
   transition: background-color 120ms ease;
 }
-.mc-list:not(.busy) .mc-source:not(.active) > .mc-row:hover {
+.mc-list:not(.busy) .mc-source:not(.active, .open) > .mc-row:hover {
   background: var(--secondary);
 }
 .mc-pick {
@@ -89,22 +117,12 @@ qm-model-connect {
     transform 140ms ease,
     background-color 180ms ease;
 }
-.mc-source.active .mc-glyph,
+.mc-source:is(.active, .open) .mc-glyph,
 .mc-list:not(.busy) .mc-row:hover > .mc-glyph {
   background: var(--background);
 }
 .mc-row:has(.mc-pick:active:not(:disabled)) > .mc-glyph {
   transform: scale(0.92);
-}
-.mc-glyph > .brand-mark {
-  flex-basis: 18px;
-  width: 18px;
-  height: 18px;
-  border-radius: 4px;
-  font-size: 12px;
-}
-:root[data-brand-mark] .mc-glyph > .brand-mark ~ svg {
-  display: none;
 }
 .mc-source.fresh .mc-glyph::after {
   content: "";
@@ -117,8 +135,10 @@ qm-model-connect {
 }
 .mc-name {
   font-size: var(--font-14);
-  font-weight: 500;
   line-height: 1.35;
+}
+.mc-source.active .mc-name {
+  font-weight: 500;
 }
 .mc-detail {
   color: var(--muted-foreground);
@@ -154,12 +174,7 @@ qm-model-connect {
 }
 .mc-action {
   flex: none;
-  padding: 5px 11px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--background);
-  font-size: var(--font-13);
-  line-height: 1.35;
+  min-width: 70px;
 }
 .mc-disconnect {
   position: relative;
@@ -178,6 +193,7 @@ qm-model-connect {
   opacity: 1;
 }
 .mc-disconnect.armed {
+  background: color-mix(in srgb, var(--destructive) 10%, transparent);
   color: var(--destructive);
 }
 @media (hover: none) {
@@ -212,22 +228,8 @@ qm-model-connect {
   flex-direction: column;
   align-items: flex-start;
   gap: 10px;
-  padding: 2px 12px 14px 54px;
+  padding: 4px 12px 16px 54px;
   animation: mc-rise 240ms cubic-bezier(0.2, 0, 0, 1) both;
-}
-.mc-panel .btn {
-  gap: 6px;
-  padding: 7px 13px;
-  border-radius: var(--radius-sm);
-  font-size: var(--font-13);
-  text-decoration: none;
-}
-.mc-panel .btn:active:not(:disabled) {
-  transform: translateY(1px);
-}
-.mc-panel .btn:disabled {
-  opacity: 0.55;
-  cursor: default;
 }
 .mc-step {
   margin: 0;
@@ -237,6 +239,7 @@ qm-model-connect {
 }
 .mc-step a {
   color: inherit;
+  text-decoration: underline;
   text-underline-offset: 2px;
 }
 .mc-field {
@@ -278,6 +281,7 @@ qm-model-connect {
   gap: 4px;
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: var(--font-17);
+  font-variant-numeric: slashed-zero;
   font-weight: 600;
 }
 .mc-code-char {
@@ -291,12 +295,18 @@ qm-model-connect {
   animation: mc-rise 320ms cubic-bezier(0.2, 0.8, 0.2, 1) calc(var(--i) * 28ms) both;
   transition: border-color 160ms ease;
 }
+.mc-code:disabled {
+  cursor: default;
+}
+.mc-code.pending .mc-code-hint {
+  visibility: hidden;
+}
 .mc-code-dash {
   width: 8px;
   color: var(--muted-foreground);
   text-align: center;
 }
-.mc-code:hover .mc-code-char {
+.mc-code:hover:not(:disabled) .mc-code-char {
   border-color: var(--muted-foreground);
 }
 .mc-code.copied .mc-code-char {
@@ -314,19 +324,7 @@ qm-model-connect {
   color: var(--success);
 }
 .mc-alt {
-  padding: 0;
-  border: 0;
   border-radius: 4px;
-  background: none;
-  color: var(--muted-foreground);
-  font: inherit;
-  font-size: var(--font-12-5);
-  cursor: pointer;
-}
-.mc-alt:hover:not(:disabled) {
-  color: var(--foreground);
-  text-decoration: underline;
-  text-underline-offset: 2px;
 }
 .mc-skeleton {
   display: grid;
@@ -337,7 +335,8 @@ qm-model-connect {
   padding: 8px 12px;
 }
 .mc-skeleton::before,
-.mc-skeleton > span {
+.mc-skeleton > span,
+.mc-code.pending .mc-code-char {
   border-radius: 6px;
   background: linear-gradient(
       100deg,
@@ -435,6 +434,7 @@ qm-model-connect {
   .mc-panel,
   .mc-code-char,
   .mc-code.copied .mc-code-char,
+  .mc-code.pending .mc-code-char,
   .mc-skeleton::before,
   .mc-skeleton > span {
     animation: none;
