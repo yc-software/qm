@@ -329,15 +329,17 @@ test("core attachment trusts the core's actual networks, not docker's connect er
   await assert.rejects(refusing.provision(scope), /network connect .* failed: endpoint already exists/);
 });
 
-test("a computer's memory size is the container's memory limit", async () => {
+test("a computer's size is the container's limits and a resize updates the running container", async () => {
   const fake = installFakeDocker(daemonPort);
   const sb = makeSandbox(fake);
-  const sized = await sb.provision(scopeId("personal", "U41"), { memoryGb: 3 });
+  const sized = await sb.provision(scopeId("personal", "U41"), { size: { memoryGb: 3, cpus: 2 } });
   const args = fake.containers.get(sized.id)!.args;
   assert.equal(args[args.indexOf("--memory") + 1], "3g");
+  assert.equal(args[args.indexOf("--cpus") + 1], "2");
+  await sb.resizeComputer!(scopeId("personal", "U41"), { memoryGb: 6 });
+  assert.deepEqual(args.slice(-4), ["--memory", "6g", "--memory-swap", "12g"]);
   const unsized = await sb.provision(scopeId("personal", "U42"));
   assert.equal(fake.containers.get(unsized.id)!.args.includes("--memory"), false);
-  assert.equal(sb.profile.sizesMemory, true);
 });
 
 test("a computer's chosen image is the image its container runs", async () => {

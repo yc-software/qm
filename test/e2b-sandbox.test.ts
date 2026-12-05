@@ -44,7 +44,13 @@ const nativeClient = (): typeof fake.client => ({
   async info() {
     const current = fake.current(scopeName());
     if (!current) throw new E2bSandboxGoneError("unknown", "sandbox was not found");
-    return { state: current.state, expiresAtMs: Date.now() + 60_000, onTimeout: "pause" };
+    return {
+      state: current.state,
+      expiresAtMs: Date.now() + 60_000,
+      onTimeout: "pause",
+      cpuCount: current.size?.cpus,
+      memoryMb: current.size?.memoryMb,
+    };
   },
 });
 afterEach(() => fake.cleanup());
@@ -494,6 +500,25 @@ test("a lost native E2B sandbox is replaced from its persistent recovery snapsho
   assert.equal(await restarted.readFile(revived, "work.txt"), "captured before the pause\n");
   assert.equal((await store.get(scope))?.sandboxId, fake.current(scopeName())?.sandboxId);
   assert.equal((await store.get(scope))?.preservationState, "running");
+});
+
+test("a sized computer keeps its size through a resize and a recovery-snapshot restore", async () => {
+  const store = testMap<StoredE2bSandbox>();
+  const client = nativeClient();
+  const box = make({ client, store });
+  const handle = await box.provision(scope, { size: { memoryGb: 2, cpus: 2 } });
+  assert.deepEqual(fake.current(scopeName())?.size, { cpus: 2, memoryMb: 2048 });
+  await box.writeFile(handle, "work.txt", "kept\n");
+  const before = fake.current(scopeName())?.sandboxId;
+  await box.resizeComputer!(scope, { memoryGb: 4 });
+  assert.equal(fake.current(scopeName())?.sandboxId, before);
+  assert.deepEqual(fake.current(scopeName())?.size, { cpus: 2, memoryMb: 4096 });
+  assert.equal(await box.readFile(handle, "work.txt"), "kept\n");
+  await assert.rejects(box.resizeComputer!(scope, { memoryGb: 1 }), /memory can only grow/);
+  await box.teardown(handle);
+  fake.expirePaused();
+  await make({ client, store }).provision(scope, { size: { memoryGb: 4, cpus: 2 } });
+  assert.deepEqual(fake.current(scopeName())?.size, { cpus: 2, memoryMb: 4096 });
 });
 
 test("recovery snapshots follow the native interval and supersede the previous capture", async () => {

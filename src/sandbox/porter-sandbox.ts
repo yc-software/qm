@@ -30,6 +30,7 @@ import { runAbortable } from "./exec-kill.ts";
 import { visibleNotInstalled, visibleTools } from "./sandbox.ts";
 import type {
   AgentComputerProfile,
+  ComputerSize,
   ComputerStatus,
   ExecOptions,
   ExecResult,
@@ -126,7 +127,7 @@ export function createPorterSandbox(opts: PorterSandboxOptions): Sandbox {
     egressMode: "proxy" | "open",
     volume?: { mountPath: string; id: string },
     kind: "scope" | "scratch" = "scope",
-    memoryGb?: number,
+    size?: ComputerSize,
     chosen?: string,
   ): Promise<BodyEntry> {
     const name = bodyName(slug);
@@ -138,7 +139,14 @@ export function createPorterSandbox(opts: PorterSandboxOptions): Sandbox {
         tags: { [SCOPE_TAG]: slug, [EGRESS_TAG]: egressMode, [KIND_TAG]: kind },
         ...(volume ? { volume_mounts: { [volume.mountPath]: volume.id } } : {}),
         ...(egressMode === "proxy" && egressProxyHost ? { egress: { allowed_destinations: [egressProxyHost] } } : {}),
-        ...(memoryGb ? { resources: { memory: `${memoryGb}Gi` } } : {}),
+        ...(size?.cpus || size?.memoryGb
+          ? {
+              resources: {
+                ...(size.cpus ? { cpu: String(size.cpus) } : {}),
+                ...(size.memoryGb ? { memory: `${size.memoryGb}Gi` } : {}),
+              },
+            }
+          : {}),
         ttl_seconds: ttlSec,
       })
       .catch((e) => {
@@ -164,7 +172,7 @@ export function createPorterSandbox(opts: PorterSandboxOptions): Sandbox {
   async function ensureScopeBody(
     scope: string,
     egressMode: "proxy" | "open",
-    { onStatus, memoryGb }: ProvisionOptions = {},
+    { onStatus, size }: ProvisionOptions = {},
   ): Promise<{ name: string; coldStart: boolean }> {
     const slug = porterScopeSlug(prefix, scope);
     return provisionQueue(scope, () =>
@@ -189,14 +197,7 @@ export function createPorterSandbox(opts: PorterSandboxOptions): Sandbox {
         }
         onStatus?.("Starting your computer…");
         const chosen = await opts.imageFor?.(scope);
-        const ref = await createBody(
-          slug,
-          egressMode,
-          { mountPath: homeDir, id: volume.id },
-          "scope",
-          memoryGb,
-          chosen,
-        );
+        const ref = await createBody(slug, egressMode, { mountPath: homeDir, id: volume.id }, "scope", size, chosen);
         scopeByBody.set(ref.name, scope);
         return { name: ref.name, coldStart: volume.created };
       }),
@@ -241,7 +242,7 @@ export function createPorterSandbox(opts: PorterSandboxOptions): Sandbox {
     writablePersistence: "resident_disk",
     processSessions: true,
     egressEnforcement: opts.egressProxyUrl ? "domain" : "none",
-    sizesMemory: true,
+    sizing: { cpus: true, restartKeeps: "home" },
     spec: {
       os: "Debian 12 container on Porter Sandboxes — $HOME persists on a volume; paths outside $HOME reset when the sandbox rotates",
       runtimes: ["Node 24", "Python 3"],
@@ -380,7 +381,7 @@ export function createPorterSandbox(opts: PorterSandboxOptions): Sandbox {
       return { machine, guestResponsive };
     },
 
-    async restartComputer(scopeId: string, memoryGb?: number): Promise<void> {
+    async restartComputer(scopeId: string, size?: ComputerSize): Promise<void> {
       const slug = porterScopeSlug(prefix, scopeId);
       return provisionQueue(scopeId, () =>
         advisoryLock.withLock(`porter-provision:${scopeId}`, async () => {
@@ -391,14 +392,7 @@ export function createPorterSandbox(opts: PorterSandboxOptions): Sandbox {
           for (const b of live) await retirePorterBody(b, true);
           const volume = await ensurePorterVolume(client, `${slug}-home`);
           const chosen = await opts.imageFor?.(scopeId);
-          const ref = await createBody(
-            slug,
-            egressMode,
-            { mountPath: homeDir, id: volume.id },
-            "scope",
-            memoryGb,
-            chosen,
-          );
+          const ref = await createBody(slug, egressMode, { mountPath: homeDir, id: volume.id }, "scope", size, chosen);
           scopeByBody.set(ref.name, scopeId);
         }),
       );

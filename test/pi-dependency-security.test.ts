@@ -50,11 +50,6 @@ test("Pi and MCP security overrides are materialized by the root lockfile", () =
   assert.deepEqual(lockedVersions(packages, "hono"), ["4.13.18"]);
   assert.deepEqual(lockedVersions(packages, "protobufjs"), ["7.6.5"]);
   assert.deepEqual(lockedVersions(packages, "undici"), ["8.12.3"]);
-  assert.equal(
-    packages["node_modules/undici8"]?.version,
-    "8.12.3",
-    "e2b 2.51 pins an exact undici8 alias; drop the e2b > undici8 override once e2b >= 2.56 removes it",
-  );
   assert.deepEqual(lockedVersions(packages, "@hono/node-server"), ["2.1.6"]);
   assert.equal(dependencyVersion(minimatchManifest, "brace-expansion"), "5.0.12");
   for (const dependency of ["@fastify/ajv-compiler", "ajv", "fast-json-stringify"]) {

@@ -36,7 +36,7 @@ export interface PorterSandboxSpec {
     internal?: boolean;
     domains?: Array<{ domain?: string; visibility?: "public" | "private" }>;
   }>;
-  resources?: { memory?: string };
+  resources?: { cpu?: string; memory?: string };
   ttl_seconds?: number;
 }
 

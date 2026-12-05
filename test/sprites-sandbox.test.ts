@@ -568,11 +568,11 @@ test("spritesErrorDetail keeps plain errors as they are and enriches API errors"
 });
 
 test("a computer's memory size is its sprite resources policy and a restart resizes it in place", async () => {
-  assert.equal(sandbox.profile.sizesMemory, true);
   assert.equal(sandbox.profile.spec?.memoryMb, undefined);
-  const h = await sandbox.provision(scope, { memoryGb: 4 });
+  const h = await sandbox.provision(scope, { size: { memoryGb: 4 } });
   assert.deepEqual(fake.resources(h.id), { limitMB: 4096 });
-  await sandbox.restartComputer!(scope, 6);
+  assert.deepEqual(fake.restarts(), [h.id]);
+  await sandbox.restartComputer!(scope, { memoryGb: 6 });
   assert.deepEqual(fake.resources(h.id), { limitMB: 6144 });
   const unsized = await sandbox.provision(personalScope("unsized"));
   assert.equal(fake.resources(unsized.id) ?? undefined, undefined);

@@ -197,7 +197,7 @@ export function installFakeSmolmachines(): FakeSmolmachines {
         return new Response(new Uint8Array(readFileSync(hostPath)), { status: 200 });
       }
     }
-    const sub = /^\/v1\/machines\/([^/]+)(?:\/(exec|start|stop))?$/.exec(url.pathname);
+    const sub = /^\/v1\/machines\/([^/]+)(?:\/(exec|start|stop|resize))?$/.exec(url.pathname);
     if (sub) {
       const m = machines.get(decodeURIComponent(sub[1]!));
       if (!m) return new Response("machine not found", { status: 404 });
@@ -213,6 +213,14 @@ export function installFakeSmolmachines(): FakeSmolmachines {
       if (sub[2] === "start") {
         if (m.error) return new Response(`machine failed: ${m.error}`, { status: 409 });
         m.state = "Running";
+        return Response.json(info(m));
+      }
+      if (sub[2] === "resize") {
+        const size = JSON.parse(toBuf(init?.body).toString()) as Record<string, number>;
+        call.body = size;
+        if ((size.memoryMb ?? Infinity) < (m.resources?.memoryMb ?? 0))
+          return new Response("memory can only grow", { status: 400 });
+        m.resources = { ...m.resources, ...size };
         return Response.json(info(m));
       }
       if (sub[2] === "stop") {

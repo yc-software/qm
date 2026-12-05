@@ -93,7 +93,7 @@
     "croner": "^10.0.1",
     "cronstrue": "3.29.0",
     "dataloader": "^2.2.3",
-    "e2b": "^2.51.0",
+    "e2b": "^2.66.0",
     "emoji-datasource": "^16.0.0",
     "fastify": "^5.12.5",
     "jose": "^6.2.3",
@@ -134,7 +134,6 @@
     },
     "undici": "$undici",
     "e2b": {
-      "undici8": "npm:undici@8.12.3",
       "tar": "8.0.2"
     },
     "ip-address": "10.7.4",

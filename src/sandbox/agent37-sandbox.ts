@@ -22,10 +22,11 @@ import { DROPPED_PROXY_ENV, forceThroughProxyEnv } from "./sandbox-env.ts";
 import type { BlobTransferStore } from "../persistence/blob-transfer.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { runAbortable } from "./exec-kill.ts";
-import { visibleNotInstalled, visibleTools } from "./sandbox.ts";
+import { smallestFit, visibleNotInstalled, visibleTools } from "./sandbox.ts";
 import { sandboxScopeName } from "./exec-sandbox-base.ts";
 import type {
   AgentComputerProfile,
+  ComputerSize,
   ExecOptions,
   ExecResult,
   ProvisionOptions,
@@ -55,6 +56,12 @@ const DEFAULT_TEMPLATE = "agent37-codex";
 const DEFAULT_CPUS = 2;
 const DEFAULT_MEMORY_GB = 4;
 const DEFAULT_DISK_GB = 8;
+const SHAPES = [
+  { name: "2 vCPU/4 GB", cpus: 2, memoryGb: 4 },
+  { name: "4 vCPU/8 GB", cpus: 4, memoryGb: 8 },
+  { name: "4 vCPU/16 GB", cpus: 4, memoryGb: 16 },
+  { name: "4 vCPU/32 GB", cpus: 4, memoryGb: 32 },
+];
 const STARTABLE_STATES = new Set(["stopped", "sleeping"]);
 const GONE_STATES = new Set(["deleting", "deleted"]);
 const DEAD_STATES = new Set(["failed", ...GONE_STATES]);
@@ -96,7 +103,13 @@ interface InstanceInfo {
   id: string;
   name?: string | null;
   status: string;
+  resources?: { cpu: number; memory: number };
 }
+
+const shapeOf = (size: ComputerSize): { cpu: number; memory: number } => {
+  const fit = smallestFit("agent37", "shape", SHAPES, size);
+  return { cpu: fit.cpus, memory: fit.memoryGb };
+};
 
 interface InstanceExecResponse {
   exit_code: number;
@@ -204,8 +217,8 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
     }
   }
 
-  async function createInstance(name: string, memoryGb?: number, chosen?: string): Promise<InstanceInfo> {
-    const sized = memoryGb ? { ...resources, memory: memoryGb } : resources;
+  async function createInstance(name: string, size?: ComputerSize, chosen?: string): Promise<InstanceInfo> {
+    const sized = size ? { ...resources, ...shapeOf(size) } : resources;
     const res = await fetchWithRetry(
       (signal) =>
         send(
@@ -420,7 +433,7 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
     key: string,
     name: string,
     onStatus?: (text: string) => void,
-    memoryGb?: number,
+    size?: ComputerSize,
   ): Promise<{ coldStart: boolean }> {
     return provisionQueue(key, () =>
       advisoryLock.withLock(`agent37-provision:${key}`, async () => {
@@ -432,7 +445,7 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
           return { coldStart: false };
         }
         onStatus?.("Creating the sandbox…");
-        const info = await createInstance(name, memoryGb, await opts.imageFor?.(key));
+        const info = await createInstance(name, size, await opts.imageFor?.(key));
         idByName.set(name, info.id);
         return { coldStart: true };
       }),
@@ -456,7 +469,7 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
 
   const profile: AgentComputerProfile = {
     backend: "agent37",
-    sizesMemory: true,
+    sizing: { cpus: true, restartKeeps: "disk" },
     writablePersistence: "resident_disk",
     processSessions: true,
     egressEnforcement: "none",
@@ -520,7 +533,7 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
       } else {
         name = sandboxScopeName(prefix, scope);
         scopeByName.set(name, scope);
-        ({ coldStart } = await ensureInstance(scope, name, provOpts?.onStatus, provOpts?.memoryGb));
+        ({ coldStart } = await ensureInstance(scope, name, provOpts?.onStatus, provOpts?.size));
       }
 
       const forceEgress = !!opts.egressProxyUrl && !!provOpts?.egressToken;
@@ -577,6 +590,19 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
     },
 
     exportFiles: execBackup.exportFiles,
+
+    async resizeComputer(scopeId: string, size: ComputerSize): Promise<void> {
+      const name = sandboxScopeName(prefix, scopeId);
+      const shape = shapeOf(size);
+      await provisionQueue(scopeId, async () => {
+        const found = await findInstance(name);
+        if (!found) return;
+        if (found.resources?.cpu === shape.cpu && found.resources.memory === shape.memory) return;
+        await ensureRunning(found.id);
+        await apiJson("POST", `/v1/instances/${encodeURIComponent(found.id)}/resize`, shape, CREATE_TIMEOUT_MS);
+        await ensureRunning(found.id);
+      });
+    },
 
     async destroyScope(scopeId: string): Promise<void> {
       return provisionQueue(scopeId, async () => {

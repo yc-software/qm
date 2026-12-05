@@ -70,7 +70,41 @@ export interface AgentComputerProfile {
   parksOnTeardown?: boolean;
   egressEnforcement?: EgressEnforcement;
   spec?: AgentComputerSpec;
-  sizesMemory?: boolean;
+  sizing?: ComputerSizing;
+}
+
+export interface ComputerSize {
+  memoryGb?: number;
+  cpus?: number;
+}
+
+export interface ComputerSizing {
+  cpus?: true;
+  restartKeeps?: "disk" | "home" | "running";
+}
+
+export type SizedBackend = ComputerSizing & { name: string };
+
+export const sizeOf = ({ memoryGb, cpus }: ComputerSize): ComputerSize | undefined =>
+  memoryGb || cpus ? { ...(memoryGb ? { memoryGb } : {}), ...(cpus ? { cpus } : {}) } : undefined;
+
+export const sizeMb = ({ memoryGb, cpus }: ComputerSize): { cpus?: number; memoryMb?: number } => ({
+  ...(cpus ? { cpus } : {}),
+  ...(memoryGb ? { memoryMb: memoryGb * 1024 } : {}),
+});
+
+export function smallestFit<T extends { name: string; cpus: number; memoryGb: number }>(
+  provider: string,
+  kind: string,
+  presets: readonly T[],
+  size: ComputerSize,
+): T {
+  const fit = presets.find((p) => p.cpus >= (size.cpus ?? 0) && p.memoryGb >= (size.memoryGb ?? 0));
+  if (!fit)
+    throw new Error(
+      `${provider} has no ${kind} with ${size.cpus ?? "any"} vCPU and ${size.memoryGb ?? "any"} GiB; its ${kind}s are ${presets.map((p) => p.name).join(", ")}`,
+    );
+  return fit;
 }
 
 export type ImageFor = (scopeId: string) => Promise<string | undefined>;
@@ -104,7 +138,7 @@ export interface ProvisionOptions {
   egressToken?: string;
   scratch?: { key: string };
   onStatus?: (text: string) => void;
-  memoryGb?: number;
+  size?: ComputerSize;
 }
 
 export interface ExecResult {
@@ -232,7 +266,8 @@ export interface Sandbox {
   listProcesses?(handle: SandboxHandle): Promise<ProcessSession[]>;
   persistHomeSnapshot?(scopeId: string): Promise<void>;
   computerStatus?(scopeId: string, sandboxId?: string): Promise<ComputerStatus>;
-  restartComputer?(scopeId: string, memoryGb?: number, sandboxId?: string): Promise<void>;
+  restartComputer?(scopeId: string, size?: ComputerSize, sandboxId?: string): Promise<void>;
+  resizeComputer?(scopeId: string, size: ComputerSize): Promise<void>;
   teardown(handle: SandboxHandle, opts?: TeardownOptions): Promise<void>;
   destroyScope?(scopeId: string): Promise<void>;
   reapDeepIdle?(idleMs: number, devIdleMs?: number): Promise<{ reaped: number }>;

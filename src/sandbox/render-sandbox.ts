@@ -27,7 +27,9 @@ import {
   type ExecResult,
   type ImageFor,
   type Sandbox,
+  type ComputerSize,
   type SandboxHandle,
+  smallestFit,
 } from "./sandbox.ts";
 import type {
   RenderClient,
@@ -37,6 +39,16 @@ import type {
   RenderSnapshot,
 } from "./render-client.ts";
 import type { RenderBase } from "./render-base.ts";
+
+const PLANS = [
+  { name: "1c-2g", cpus: 1, memoryGb: 2 },
+  { name: "2c-4g", cpus: 2, memoryGb: 4 },
+  { name: "4c-8g", cpus: 4, memoryGb: 8 },
+  { name: "8c-16g", cpus: 8, memoryGb: 16 },
+];
+
+const planFor = (size: ComputerSize | undefined): { plan?: string } =>
+  size ? { plan: smallestFit("Render", "plan", PLANS, size).name } : {};
 import {
   RENDER_IDLE_STOP_MS,
   RENDER_BASE_TOOLS,
@@ -355,6 +367,8 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
     return sessions.some((process) => process.status.state === "running");
   }
 
+  const sizeByScope = new Map<string, ComputerSize>();
+
   async function ensureResident(name: string, onStatus?: (text: string) => void): Promise<{ coldStart: boolean }> {
     const scope = scopeFor(name);
     const pending = await cleanupStore.get(scope);
@@ -444,6 +458,7 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
     const created = await client.create({
       name: await nameSandbox(),
       snapshotId: source.snapshotId,
+      ...planFor(sizeByScope.get(scope)),
       ...egress,
       onCreated: (sandboxId) => holdForCleanup(scope, sandboxId),
     });
@@ -629,6 +644,7 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
     profile: {
       backend: "render",
       writablePersistence: "provider_managed",
+      sizing: { cpus: true, restartKeeps: "disk" },
       processSessions: true,
       egressEnforcement: egressAllowlist ? "domain" : "none",
       spec: {
@@ -660,6 +676,8 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
             throw new Error("Render disposable sandbox is in use by another core");
           else if (!temporary) scratch.delete(name);
         }
+        if (options?.size && !options.scratch) sizeByScope.set(scope, options.size);
+        else if (!options?.scratch) sizeByScope.delete(scope);
         let handle: SandboxHandle;
         try {
           handle = await base.provision(scope, options);
@@ -725,8 +743,10 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
         await store.merge(scope, { lastActivityMs: Date.now() });
       });
     },
-    async restartComputer(scope) {
+    async restartComputer(scope, size) {
       const name = nameFor(scope);
+      planFor(size);
+      if (size) sizeByScope.set(scope, size);
       await withLifecycle(name, async () => {
         let stored = await store.get(scope);
         if (!stored) return;
