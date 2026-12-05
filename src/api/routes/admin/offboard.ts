@@ -7,6 +7,7 @@ import { personKey, samePerson, samePersonMatcher } from "../../../directory/per
 import { parseScopeId, scopeId as makeScopeId, type ScopeId } from "../../../types.ts";
 import { errMessage } from "../../../util/errors.ts";
 import { sendJson } from "../../http.ts";
+import { actionApproved } from "../../action-approval.ts";
 import { audit, authorizeAdmin, isObj, orgScope, type AuthorizedAdmin } from "../shared.ts";
 import { tenantOf, type ApiCtx } from "../route.ts";
 import { resolveAdminUser } from "./users.ts";
@@ -204,16 +205,16 @@ export async function offboardUser(ctx: ApiCtx): Promise<void> {
   const governance = await targetGovernance(ctx, principalId, resolvedUser?.aliases ?? [], member);
   if (actor.role === "owner" && governance.isOrgAdmin)
     return sendJson(res, 403, { error: "forbidden", message: "only an org admin may offboard an org admin" });
-  if (ctx.capability && governance.grants.length > 0)
-    return sendJson(res, 403, {
-      error: "portal_only",
-      message:
-        "this person holds an admin role: revoke it with /v1/admin/grants first, or offboard them in the admin portal",
-    });
   if (governance.isOrgAdmin && governance.otherActiveOrgAdmins === 0)
     return sendJson(res, 400, { error: "bad_request", message: "cannot offboard the last org admin" });
   if (governance.isOwner && governance.otherActiveOrgAdmins === 0 && governance.otherActiveOwners === 0)
     return sendJson(res, 400, { error: "bad_request", message: "cannot offboard the last owner" });
+  if (
+    input.apply === true &&
+    governance.grants.length > 0 &&
+    !(await actionApproved(ctx, { summary: `Offboard ${principalId} and revoke their admin role` }))
+  )
+    return;
   const emails = [principalId, params.principalId!, ...(resolvedUser?.aliases ?? [])];
   return sendJson(
     res,

@@ -522,7 +522,7 @@ test("org-admin routes: admins only, secrets write-only, env providers read-only
   assert.doesNotMatch(rows, /never-shown-secret/);
 });
 
-test("an admin's agent can register and bind a brain but never carries its secret, moves its url, deletes an entry or reaches the brain before its secret is set", async (t) => {
+test("an admin's agent can register and bind a brain but never carries its secret, moves its url or deletes an entry without sign-off, or reaches the brain before its secret is set", async (t) => {
   const secret = "memory-registry-capability-secret".repeat(2);
   const built = buildApp(
     testConfig({ signingSecret: secret, capabilitySecret: secret, apiBaseUrl: "http://core.example.test" }),
@@ -565,8 +565,8 @@ test("an admin's agent can register and bind a brain but never carries its secre
   assert.match(await carried.text(), /never goes through the agent/);
   assert.equal((await put(brain)).status, 200);
   const moved = await put({ ...brain, url: "https://elsewhere.acme.example/mcp" });
-  assert.equal(moved.status, 400);
-  assert.match(await moved.text(), /url never changes through the agent/);
+  assert.equal(moved.status, 403);
+  assert.match(await moved.text(), /approval_unavailable/);
   assert.equal((await put({ label: "Acme memory" })).status, 200);
   assert.equal((await put(null)).status, 400);
   const stored = (await built.memoryRegistry.current()).record as MemoryRegistry;
@@ -611,13 +611,12 @@ test("an admin's agent can register and bind a brain but never carries its secre
     ["memory_recall"],
   );
   for (const path of ["bindings/alice", "brains/acme-personal"]) {
-    const refused = await agent("DELETE", path);
-    assert.equal(refused.status, 403);
-    assert.match(await refused.text(), /never goes through the agent/);
+    const held = await agent("DELETE", path);
+    assert.equal(held.status, 403);
+    assert.match(await held.text(), /approval_unavailable/);
   }
   const movedWithSecret = await put({ ...brain, url: "https://elsewhere.acme.example/mcp" });
-  assert.equal(movedWithSecret.status, 400);
-  assert.match(await movedWithSecret.text(), /url never changes through the agent/);
+  assert.equal(movedWithSecret.status, 403);
   assert.equal((await agent("PUT", "bindings/alice", binding)).status, 200);
   const kept = (await built.memoryRegistry.current()).record as MemoryRegistry;
   assert.equal(kept.brains[0]!.url, brain.url);
@@ -683,11 +682,7 @@ test("an agent reaches every registry route only where the registry may be shown
   for (const [method, path, body] of routes) {
     const refused = await call(channel, method, path, body);
     assert.equal(refused.status, 403, `${method} ${path}`);
-    assert.match(
-      refused.text,
-      method === "DELETE" && path.startsWith("/v1/admin/") ? /never goes through the agent/ : /ask the agent in a DM/,
-      `${method} ${path}`,
-    );
+    assert.match(refused.text, /ask the agent in a DM/, `${method} ${path}`);
     assert.doesNotMatch(refused.text, /personal:U1|brain\.acme\.example|qm-personal|alice/, `${method} ${path}`);
   }
   assert.equal(await record(), before);

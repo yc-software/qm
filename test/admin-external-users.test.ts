@@ -431,7 +431,7 @@ test("renderInviteEmail escapes HTML and names the sign-in URL and expiry", () =
   assert.match(mail.text, /02 Jan 2030/);
 });
 
-test("an agent token may invite a member but never grant, demote, or revoke an org_admin external", async () => {
+test("an agent token may invite a member, but granting, demoting or revoking an org_admin external waits on sign-off", async () => {
   const s = start({ signed: true });
   try {
     const cap = { "x-agent-capability": await capFor("admin-alice") };
@@ -445,7 +445,7 @@ test("an agent token may invite a member but never grant, demote, or revoke an o
 
     const promote = await invite(s.base, { email: "boss@partner.example", role: "org_admin", expiresAt }, cap);
     assert.equal(promote.status, 403);
-    assert.match(((await promote.json()) as any).message, /admin\/grants/);
+    assert.match(((await promote.json()) as any).message, /approval card/);
     assert.equal(s.built.identity.externalMember("boss@partner.example"), undefined);
 
     const now = Date.now();
@@ -467,7 +467,7 @@ test("an agent token may invite a member but never grant, demote, or revoke an o
     assert.equal(demote.status, 403);
     const del = await revoke(s.base, "boss@partner.example", cap);
     assert.equal(del.status, 403);
-    assert.match(((await del.json()) as any).message, /admin\/grants/);
+    assert.match(((await del.json()) as any).message, /approval card/);
     assert.equal(s.built.identity.externalMember("boss@partner.example")?.role, "org_admin");
     await s.built.admin.revokeGrant(tenant, alice, "boss@partner.example", ORG, "org_admin");
     assert.equal((await revoke(s.base, "boss@partner.example", cap)).status, 200, "the grant call clears the way");
@@ -504,7 +504,7 @@ test("an agent token may invite a member but never grant, demote, or revoke an o
     ]) {
       const r = await attempt;
       assert.equal(r.status, 403);
-      assert.match(((await r.json()) as any).message, /admin\/grants/);
+      assert.match(((await r.json()) as any).message, /approval card/);
     }
     assert.equal(s.built.identity.classify("promoted@partner.example").type, "internal");
     assert.equal(
@@ -694,7 +694,7 @@ test("teammate invitations validate expiry, require admin, and do not demote exi
   }
 });
 
-test("agent capabilities cannot create permanent teammate access", async () => {
+test("agent capabilities create permanent teammate access only with sign-off", async () => {
   const s = start({ signed: true });
   try {
     const r = await inviteTeammate(
@@ -768,7 +768,7 @@ test("invitation redemption requires source authentication before consuming a va
     });
     const gone = await revoke(s.base, email, { "x-agent-capability": await capFor("admin-alice") });
     assert.equal(gone.status, 403);
-    assert.match(((await gone.json()) as any).message, /Teammates/);
+    assert.match(((await gone.json()) as any).message, /approval card/);
     const baseClaims = {
       purpose: "invite",
       org: ORG,

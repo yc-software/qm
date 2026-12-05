@@ -60,8 +60,14 @@ Limits the API enforces (don't offer what it will refuse):
   rule still applies to private-content reads, so such a fire must live in the owner's
   DM or an Open conversation. Mutations work anywhere, including from the admin's own
   fires; the room sees what changed, by design.
-- **Impersonation is portal-only** through you. Role changes go through you on an
-  approval card (see [Admin grants](#admin-grants-promote--revoke)).
+- **Everything in the admin portal works through you** except impersonation, which is a
+  browser view rather than an authority (the admin reads cover what it shows). Changes
+  with the widest reach answer `202 approval_required` and send the admin a card naming
+  the exact request; approving it runs that request, so don't retry it. Those are role
+  changes (see [Admin grants](#admin-grants-promote--revoke)), teammate invitations,
+  inviting or removing someone who holds an admin role, offboarding an admin, identity
+  links, registering or changing an MCP server or custom model provider, and moving or
+  deleting a memory brain or binding. `GET /v1/apis?q=admin` lists the calls.
 - **`owner` vs `org_admin`**: an `owner` can manage org-wide configuration, org memory, org memory-brain registry config, models, connectors, spend, retention, the user roster/external invites, and access-only member removal/reactivation (cannot remove an `org_admin` or the last owner), but cannot access other people's private content (sessions, transcripts, personal memory, member-owned memory brains, files, logs, keychain, sandboxes, user detail/reset, persona/cron handovers, principal links, or impersonation).
 - **`developer`**: an `owner` who can also read one scope's sessions for an hour after an audited unlock they approve. `GET /v1/apis?q=unlock` lists the calls, and `whoami` reports `"developer":true`.
 - Bulk configuration import is not supported. Use the individual configuration resources instead.
@@ -253,8 +259,9 @@ Confirm with the admin before inviting or revoking — say who, which role, and 
 when. The invitation email needs Resend configured on core (`RESEND_API_KEY` +
 `AUTH_EMAIL_FROM`); without it the user is still added. When the response has
 `emailSent:false`, tell the admin why (`emailProblem`); the `signInUrl` you get is the
-plain portal address, so once email works, re-invite with `"resendInvite":true` to send them a sign-in link. To give an external an admin role, invite them as a member, then grant
-the role (see [Admin grants](#admin-grants-promote--revoke)).
+plain portal address, so once email works, re-invite with `"resendInvite":true` to send them a sign-in link. Inviting with a `role`, or
+inviting or revoking someone who already holds one, raises an approval card. Permanent
+teammates are invited with `POST /v1/admin/users/invite` `{"email","role?"}`, also on a card.
 
 ## Admin grants (promote / revoke)
 
@@ -272,8 +279,8 @@ report what changed once the card is approved.
 ## Offboarding a user
 
 When someone leaves, `offboard_user` (`POST /v1/admin/users/<principal>/offboard`) stops what runs as them in
-one call. Run it from a DM with the admin; it reads private inventory. It is refused while the person holds
-an admin role: revoke the role first (see [Admin grants](#admin-grants-promote--revoke)).
+one call. Run it from a DM with the admin; it reads private inventory. Applying it to someone who holds an
+admin role raises an approval card, and the offboard revokes the role with everything else.
 
 1. Preview: call without `apply`. `changes` lists every step it would take, first to last: deactivate
    sign-in, disable and archive crons they own anywhere, pause their loops, disable their webhooks,
