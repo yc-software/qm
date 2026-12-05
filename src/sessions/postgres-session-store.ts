@@ -239,7 +239,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
 
     async updateForkProvenance(sessionId, provenance): Promise<void> {
       await q(
-        "UPDATE sessions SET forked_from_session_id = $2, forked_from_title = $3, fork_boundary_seq = $4, side_chat = $5 WHERE id = $1",
+        "UPDATE sessions SET forked_from_session_id = $2, forked_from_title = $3, fork_boundary_seq = $4, side_chat = $5, bot_root_id = (SELECT p.bot_root_id FROM sessions p WHERE p.id = $2) WHERE id = $1",
         [
           sessionId,
           provenance.forkedFrom.sessionId,
@@ -269,7 +269,10 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
     },
 
     async setPersona(sessionId, personaId): Promise<void> {
-      await q("UPDATE sessions SET persona_id = $2 WHERE id = $1", [sessionId, personaId]);
+      await q("UPDATE sessions SET persona_id = $2 WHERE id = $1 AND bot_root_id IS DISTINCT FROM id", [
+        sessionId,
+        personaId,
+      ]);
     },
 
     async standingBotRoot(tenant, scope, personaId): Promise<Session | null> {

@@ -150,7 +150,7 @@ export function openDriveFile(chatId: string, file: DriveFile | null, done: () =
           ${file ? nothing : html`<label>Name<input placeholder="reports/brief.md" @input=${rename} /></label>`}
           ${
             text === null
-              ? html`<p class="hint" role="status">Loading…</p>`
+              ? html`<p class="hint" role="status">${error ? nothing : "Loading…"}</p>`
               : html`<textarea
                   class="bot-drive-text"
                   aria-label="File contents"
@@ -207,15 +207,14 @@ export function openDriveFile(chatId: string, file: DriveFile | null, done: () =
   dialog.showModal();
   if (!file) return;
   void showVersions();
-  void webFetch(contentUrl(chatId, file.path))
-    .then((response) => response.text())
-    .then(
-      (body) => {
-        text = body;
-        if (dialog.isConnected) draw();
-      },
-      (e: unknown) => failed(e, "Couldn't open this file."),
-    );
+  void webFetch(contentUrl(chatId, file.path, file.seq))
+    .then(async (response) => {
+      const body = await response.text();
+      if (!response.ok) throw new ApiError(`Couldn't open this file (HTTP ${response.status}).`, response.status, body);
+      text = body;
+      if (dialog.isConnected) draw();
+    })
+    .catch((e: unknown) => failed(e, "Couldn't open this file."));
 }
 
 export function botDriveTpl(

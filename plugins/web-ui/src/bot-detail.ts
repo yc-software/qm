@@ -1,6 +1,6 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { Pencil, Settings2 } from "lucide";
-import { botChat, composeKey, sendToBotChat } from "./bot-chat";
+import { botChat, composeKey, sendToBotChat, standingBotChat } from "./bot-chat";
 import { botDriveTpl, fetchDrive, openDriveFile, type DriveFile } from "./bot-drive";
 import { botWorkersTpl } from "./bot-workers";
 import { contextsState, ensureContexts, personalScopeId } from "./contexts";
@@ -21,7 +21,7 @@ import { icon } from "./icons";
 import { listBackLink, listRowsTpl, listSelect } from "./list-page";
 import { resetPersonaSlack } from "./persona-slack";
 import { activityOf } from "./session-list";
-import { openSession, sessionsState, sessionTitle } from "./sessions";
+import { openSession, sessionTitle } from "./sessions";
 import { botDropHandlers } from "./bot-drop";
 import { isTouch } from "./viewport";
 import { errMessage } from "../../chassis/src/errors";
@@ -146,29 +146,35 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
   };
   let tab: BotTab = "chat";
   let room = "";
+  let chat: CoreSession | null | undefined;
   let workers: CoreSession[] | null = null;
   let drive: { files: DriveFile[]; next?: string } | null = null;
+  let request = 0;
   const openDetails = new Set<string>();
   const rooms = (): Array<[string, string]> => botRooms(persona);
   const roomScope = (): string => (rooms().some(([scope]) => scope === room) ? room : persona.homeScopeId);
-  const botChatIn = (scope: string): CoreSession | null =>
-    sessionsState.list.find(
-      (session) => session.botRootId === session.id && session.personaId === persona.id && session.scopeId === scope,
-    ) ?? null;
   const load = async (): Promise<void> => {
-    const chat = botChatIn(roomScope());
-    if (tab === "chat" || (tab === "workers" && !chat)) return;
+    const mine = ++request;
+    const shown = tab;
+    if (shown === "chat") return;
     try {
-      if (tab === "workers") workers = await fetchSessionChildren(chat!.id);
-      else drive = chat ? await fetchDrive(chat.id) : { files: [] };
+      const found = await standingBotChat(persona.id, roomScope());
+      const kids = found && shown === "workers" ? await fetchSessionChildren(found.id) : null;
+      const files = found && shown === "drive" ? await fetchDrive(found.id) : { files: [] };
+      if (mine !== request) return;
+      chat = found;
+      workers = kids ?? [];
+      drive = files;
     } catch (e) {
-      deps.reportError(errMessage(e, `Couldn't load ${persona.name}'s ${tab === "workers" ? "Workers" : "Drive"}.`));
+      if (mine !== request) return;
+      deps.reportError(errMessage(e, `Couldn't load ${persona.name}'s ${shown === "workers" ? "Workers" : "Drive"}.`));
     }
     draw();
   };
   const show = (next: BotTab, scope = roomScope()): void => {
     tab = next;
     room = scope;
+    chat = undefined;
     workers = null;
     drive = null;
     draw();
@@ -193,9 +199,9 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
       ${rooms().length > 1 ? listSelect("Team/Project", roomScope(), rooms(), (scope) => show(tab, scope)) : nothing}
     </div>`;
   const panel = (status: BotStatus): TemplateResult => {
-    const chat = botChatIn(roomScope());
+    if (tab !== "chat" && chat === undefined) return html`<p class="hint" role="status">Loading…</p>`;
     if (tab === "workers")
-      return botWorkersTpl(persona.name, chat, workers, openDetails, {
+      return botWorkersTpl(persona.name, chat ?? null, workers, openDetails, {
         instruct: (worker) => void openSession(worker),
         toggleDetails: (workerId) => {
           if (!openDetails.delete(workerId)) openDetails.add(workerId);
@@ -209,14 +215,17 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
             openDriveFile((chat ?? (await botChat(persona.id, roomScope()))).id, file, () => void load()))().catch(
             (e: unknown) => deps.reportError(errMessage(e, `Couldn't open ${persona.name}'s Drive.`)),
           ),
-        more: () =>
+        more: () => {
+          const mine = request;
           void fetchDrive(chat!.id, drive?.next).then(
             (page) => {
+              if (mine !== request) return;
               drive = { files: [...(drive?.files ?? []), ...page.files], ...(page.next ? { next: page.next } : {}) };
               draw();
             },
             (e: unknown) => deps.reportError(errMessage(e, `Couldn't load more of ${persona.name}'s Drive.`)),
-          ),
+          );
+        },
       });
     const chats = chatRowsOf(status);
     return chats.length

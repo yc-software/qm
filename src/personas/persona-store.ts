@@ -72,7 +72,6 @@ export interface PersonaStore {
   claimTenants?(): Promise<ClaimedRow[]>;
   create(input: PersonaFields & { name: string }, owner: ScopeId, by: string): Promise<Persona>;
   get(id: string): Promise<Persona | null>;
-  getMany(ids: readonly string[]): Promise<Persona[]>;
   update(id: string, fields: PersonaFields, by: string, restoredFrom?: number): Promise<Persona | null>;
   versions(id: string, page: { before?: number; limit: number; full?: boolean }): Promise<PersonaVersionPage>;
   version(id: string, version: number): Promise<PersonaVersion | null>;
@@ -80,7 +79,7 @@ export interface PersonaStore {
   access(id: string): Promise<PersonaAccess[]>;
   replaceAccess(id: string, access: ReadonlyArray<PersonaAccessEntry>, by: string): Promise<void>;
   pinnedIn(scopes: readonly ScopeId[]): Promise<Map<ScopeId, string>>;
-  sharedGrantees(tenant: Tenant, id?: string): Promise<ScopeId[]>;
+  sharedGrantees(tenant: Tenant, ids?: readonly string[]): Promise<ScopeId[]>;
   roles(grantees: readonly ScopeId[], id?: string): Promise<Map<string, PersonaRole>>;
   holders(
     tenant: Tenant,
@@ -158,8 +157,6 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
   const pg = createPgPool(connectionString);
   const { q, pool } = pg;
   const nextId = opts.id ?? randomUUID;
-  const getMany = async (ids: readonly string[]): Promise<Persona[]> =>
-    (await q(`${PERSONA_SELECT} WHERE p.id = ANY($1)`, [[...ids]])).map(toPersona);
   return {
     claimTenants: () => claimRows({ q }, "claim_persona_tenants"),
     async create(input, owner, by) {
@@ -180,9 +177,9 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
       });
     },
     async get(id) {
-      return (await getMany([id]))[0] ?? null;
+      const rows = await q(`${PERSONA_SELECT} WHERE p.id = $1`, [id]);
+      return rows[0] ? toPersona(rows[0]) : null;
     },
-    getMany,
     async update(id, fields, by, restoredFrom) {
       return withPgTransaction(await pool(), async (db) => {
         const user = await ensureUserIn(db, foldPrincipalId(by));
@@ -280,12 +277,12 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
       );
       return new Map(rows.map((r) => [r.grantee_scope_id as ScopeId, r.persona_id as string]));
     },
-    async sharedGrantees(tenant, id) {
+    async sharedGrantees(tenant, ids) {
       const rows = await pg.forTenant(tenant).q(
         `SELECT DISTINCT grantee_scope_id FROM persona_access
-          WHERE tenant_id = $1 AND ($2::text IS NULL OR persona_id = $2)
+          WHERE tenant_id = $1 AND ($2::text[] IS NULL OR persona_id = ANY($2))
             AND (starts_with(grantee_scope_id, 'channel:') OR starts_with(grantee_scope_id, 'group:'))`,
-        [tenant.id, id ?? null],
+        [tenant.id, ids ? [...ids] : null],
       );
       return rows.map((r) => r.grantee_scope_id as ScopeId);
     },

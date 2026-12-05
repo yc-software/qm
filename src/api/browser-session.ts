@@ -32,6 +32,7 @@ export const API_ALIASES: ReadonlyMap<string, string> = new Map([
   ["GET /api/personas/:id", "/v1/personas/:id"],
   ["GET /api/personas/:id/versions", "/v1/personas/:id/versions"],
   ["GET /api/personas/:id/slack", "/v1/personas/:id/slack"],
+  ["GET /api/personas/:id/session", "/v1/personas/:id/session"],
   ["GET /api/skills", "/v1/skills"],
   ["GET /api/skills/:id", "/v1/skills/:id"],
   ["GET /api/memory", "/v1/memory"],

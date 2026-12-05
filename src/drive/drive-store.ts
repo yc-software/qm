@@ -19,7 +19,7 @@ export type DriveChange = { opId: string; path: string; baseEtag?: string | null
   { content: Uint8Array } | { delete: true } | { restoreSeq: number }
 );
 
-export type DriveRefusal = "invalid_path" | "conflict" | "not_found";
+export type DriveRefusal = "invalid_path" | "conflict" | "not_found" | "read_only";
 
 export type DriveCommit =
   { ok: true; revision: DriveRevision } | { ok: false; reason: DriveRefusal; head?: DriveRevision };

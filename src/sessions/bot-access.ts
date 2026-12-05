@@ -7,7 +7,7 @@ export type BotRoomMember = Pick<Session, "botRootId">;
 export type BotAccess = { allowed: true } | { allowed: false; personaId: string };
 
 export interface BotAccessDeps {
-  personas?: Pick<PersonaService, "held" | "getMany">;
+  personas?: Pick<PersonaService, "held">;
   sessions: Pick<SessionStore, "getMany">;
 }
 
@@ -23,17 +23,17 @@ export function createBotAccess(deps: BotAccessDeps) {
     const rooted = [...new Set(roots.flatMap((root) => (root.personaId ? [root.personaId] : [])))];
     if (!rooted.length) return principalIds.map(() => new Map());
     const held = await personas.held(principalIds, rooted);
-    const unheld = principalIds.map((principalId, i) =>
-      roots.flatMap((root): Array<[string, string]> => {
-        const bot = root.personaId;
-        if (!bot || held[i]!.has(bot)) return [];
-        if (actsAsScope(principalId, scopeId("persona", bot)) || actsAsScope(principalId, root.scopeId)) return [];
-        return [[root.id, bot]];
-      }),
+    return principalIds.map(
+      (principalId, i) =>
+        new Map(
+          roots.flatMap((root): Array<[string, string]> => {
+            const bot = root.personaId;
+            if (!bot || held[i]!.has(bot)) return [];
+            if (actsAsScope(principalId, scopeId("persona", bot)) || actsAsScope(principalId, root.scopeId)) return [];
+            return [[root.id, bot]];
+          }),
+        ),
     );
-    const bots = [...new Set(unheld.flat().map(([, bot]) => bot))];
-    const live = new Set(bots.length ? (await personas.getMany(bots)).map((bot) => bot.id) : []);
-    return unheld.map((rooms) => new Map(rooms.filter(([, bot]) => live.has(bot))));
   }
 
   return {

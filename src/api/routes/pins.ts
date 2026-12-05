@@ -15,9 +15,13 @@ export async function conversationRef(ctx: ApiCtx): Promise<string | null> {
     return null;
   }
   const topLevel = !isSubagentThreadRef(capability.threadRef);
-  if (topLevel && capability.botActor !== true) return capability.threadRef;
   const sessions = ctx.deps.sessions;
   const session = await sessions?.getByThread(capability.threadRef);
+  if (session?.botRootId && !(await ctx.app.botReadable([capability.actorId], [session])).length) {
+    sendJson(res, 403, { error: "forbidden", message: "this conversation is no longer accessible" });
+    return null;
+  }
+  if (topLevel && capability.botActor !== true) return capability.threadRef;
   if (topLevel) {
     if (!session || !isSidebarSession(session) || sessionVisibleTo(capability, session)) return capability.threadRef;
     sendJson(res, 403, { error: "forbidden", message: "this conversation is no longer accessible" });

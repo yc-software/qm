@@ -819,18 +819,18 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             const messages = await deps.mailbox.pending(binding.session.id);
             if (!messages.length && !timeoutMs) return [];
             const caller = await currentCaller();
-            const sent: Array<{ message: SessionMessage; sender: Session }> = [];
+            const visible: SessionMessage[] = [];
+            const rooms = new Map<string | undefined, Promise<boolean>>();
             for (const message of messages) {
               const sender = await deps.sessions.getForParticipant(message.senderId, caller.actor.id);
               if (!sender || sender.scopeId !== binding.scopeId) continue;
               if (deps.authorize && !(await deps.authorize(sender, caller))) continue;
-              sent.push({ message, sender });
+              const open = rooms.get(sender.botRootId) ?? botAllows(sender);
+              rooms.set(sender.botRootId, open);
+              if (!(await open)) continue;
+              visible.push(message);
+              if (visible.length >= 4) break;
             }
-            const open = new Set((await botReadable(sent.map(({ sender }) => sender))).map((sender) => sender.id));
-            const visible = sent
-              .filter(({ sender }) => open.has(sender.id))
-              .slice(0, 4)
-              .map(({ message }) => message);
             if (visible.length || Date.now() >= deadline || signal?.aborted) return visible;
             await sleep(Math.min(250, deadline - Date.now()));
           } while (Date.now() <= deadline);

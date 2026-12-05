@@ -16,6 +16,13 @@ export async function botChat(personaId: string, scopeId?: string): Promise<Core
   return session;
 }
 
+export async function standingBotChat(personaId: string, scopeId: string): Promise<CoreSession | null> {
+  const { session } = await api<{ session: CoreSession | null }>(
+    `/api/personas/${encodeURIComponent(personaId)}/session?scopeId=${encodeURIComponent(scopeId)}`,
+  );
+  return session;
+}
+
 export async function wearPersona(session: Pick<CoreSession, "id" | "threadRef">, personaId: string | null) {
   const { persona } = await api<{ persona: { sessionModelId?: string } | null }>(
     `/api/sessions/${encodeURIComponent(session.id)}/persona`,

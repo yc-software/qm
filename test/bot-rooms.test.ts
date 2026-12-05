@@ -5,8 +5,13 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildApp } from "./support/build-app.ts";
+import type { AddressInfo } from "node:net";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
+import { createServer } from "../src/api/server.ts";
+import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
+import { CAPABILITY_TTL_MS, CONTROL_PLANE_AUD, mintCapabilityToken } from "../src/auth/capability-token.ts";
 import { scopeId, type ScopeId } from "../src/types.ts";
 import type { DriveCommit } from "../src/drive/drive-store.ts";
 import { ambientTenant } from "../src/tenants/context.ts";
@@ -15,8 +20,8 @@ const ALICE = "U_ALICE";
 const BOB = "U_BOB";
 const CAROL = "U_CAROL";
 
-async function room() {
-  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "bot-rooms-")) }));
+async function room(config: Parameters<typeof testConfig>[0] = {}) {
+  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "bot-rooms-")), ...config }));
   const { app } = built;
   const personas = app.personas!;
   const people = [ALICE, BOB, CAROL];
@@ -40,15 +45,29 @@ async function room() {
 }
 
 test("a Bot has one standing chat per Team, however many people open it at once", async () => {
-  const { built, team, botId, standing } = await room();
+  const { built, app, team, botId, standing } = await room();
+  const existing = () =>
+    app.standingBotSession(ambientTenant(), ALICE, { scopeId: team, personaId: botId, existing: true });
+  assert.equal(await existing(), null, "looking for a chat does not open one");
   const opened = await Promise.all([standing(ALICE), standing(BOB), standing(ALICE), standing(BOB)]);
   const root = opened[0]!;
+  assert.equal((await existing())?.id, root.id);
+  const elsewhere = (await app.createProject(ALICE, "Elsewhere"))!.scopeId as ScopeId;
+  assert.equal(await standing(ALICE, elsewhere), null, "a Bot opens only in a Team it is shared with");
   assert.deepEqual([...new Set(opened.map((session) => session?.id))], [root.id]);
   assert.deepEqual([root.scopeId, root.personaId, root.botRootId, root.title], [team, botId, root.id, "Release Bot"]);
   assert.equal(await standing(CAROL), null, "someone outside the Team gets no chat");
   const personal = (await standing(ALICE, scopeId("personal", ALICE)))!;
   assert.notEqual(personal.id, root.id, "a personal chat with the same Bot is a separate room");
   assert.equal((await built.app.personas!.assign(ALICE, root, null)).status, "invalid");
+  await built.sessions.setPersona(root.id, null);
+  assert.equal((await built.sessions.get(root.id))!.personaId, botId, "no path re-points a Bot's own chat");
+  await built.sessions.addParticipant(personal.id, BOB);
+  const guest = (await app.botDrive(ambientTenant(), BOB, personal.id))!;
+  assert.deepEqual(await guest.commit({ opId: "guest", path: "a.md", content: Buffer.from("x") }), {
+    ok: false,
+    reason: "read_only",
+  });
 
   const worker = await built.sessions.getOrCreateByThread("subagent:w1", "group", team);
   await built.sessions.setParentSession(worker.id, root.id);
@@ -69,6 +88,7 @@ test("losing access to a Bot or leaving its Team closes every way to read its ch
       text: "zanzibar launch checklist",
     });
   assert.notEqual((await say(BOB)).status, "refused");
+  const copy = (await app.forkSession(root.id, BOB, {}))!.session;
   const worker = await built.sessions.getOrCreateByThread("subagent:w2", "group", team);
   await built.sessions.addParticipant(worker.id, BOB);
   await built.sessions.setParentSession(worker.id, root.id);
@@ -96,6 +116,7 @@ test("losing access to a Bot or leaving its Team closes every way to read its ch
   const reads = async (who: string) => ({
     transcript: !!(await app.getSessionForViewer(root.id, { actorId: who })),
     worker: !!(await app.getSessionForViewer(worker.id, { actorId: who })),
+    copy: !!(await app.getSessionForViewer(copy.id, { actorId: who })),
     listed: (await app.listSessions({ actorId: who })).some((session) => session.id === root.id),
     paged: (await app.listSessionPage(who, { limit: 50, status: "active" })).sessions.some((s) => s.id === root.id),
     searched: (await app.searchSessions({ actorId: who }, "zanzibar")).some((hit) => hit.sessionId === root.id),
@@ -125,6 +146,51 @@ test("losing access to a Bot or leaving its Team closes every way to read its ch
   await app.removeProjectMember(project.id, ALICE, BOB);
   assert.equal((await reads(BOB)).transcript, false, "left the Team");
   assert.equal(await unavailable(root.id, BOB), "Conversation unavailable");
+
+  assert.equal((await app.personas!.remove(ALICE, root.personaId!, () => {})).status, "ok");
+  assert.equal((await reads(ALICE)).transcript, false, "a deleted Bot's Team chat closes for everyone");
+  assert.equal(await unavailable(root.id, ALICE), "Conversation unavailable");
+});
+
+test("an agent's token cannot use the Drive routes, and loses pins when its person loses the Bot", async () => {
+  const secret = "bot-rooms-secret-value!".repeat(2);
+  const { built, share, standing } = await room({ signingSecret: secret });
+  const root = (await standing(BOB))!;
+  const server = createServer(built.app, {
+    ...testCore(built),
+    replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
+    signingSecret: secret,
+  });
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  const token = await mintCapabilityToken(
+    {
+      actorId: BOB,
+      scopeId: scopeId("personal", BOB),
+      aud: CONTROL_PLANE_AUD,
+      exp: Date.now() + CAPABILITY_TTL_MS,
+      internalAudience: true,
+      personAuthority: true,
+      threadRef: root.threadRef,
+    },
+    secret,
+  );
+  const status = async (method: string, path: string, body?: unknown) =>
+    (
+      await fetch(`http://localhost:${(server.address() as AddressInfo).port}${path}`, {
+        method,
+        headers: { "content-type": "application/json", "x-agent-capability": token },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      })
+    ).status;
+  try {
+    assert.equal(await status("GET", `/v1/sessions/${root.id}/drive`), 403);
+    assert.equal(await status("POST", `/v1/sessions/${root.id}/drive`, { opId: "a", path: "a.md", text: "x" }), 403);
+    assert.equal(await status("POST", "/v1/pins", { text: "note" }), 200);
+    await share([]);
+    assert.equal(await status("POST", "/v1/pins", { text: "note" }), 403);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });
 
 test("Drive keeps every saved version, and a Worker's brief reaches its Bot", async () => {

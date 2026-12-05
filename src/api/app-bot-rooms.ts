@@ -1,7 +1,6 @@
 import type { DriveChange, DriveCommit, DriveStore } from "../drive/drive-store.ts";
 import type { App, AppDeps } from "./app-types.ts";
 import type { AppHelpers } from "./app-helpers.ts";
-import { projectIdFromGroupRef } from "../projects/project-store.ts";
 import { parseScopeId, scopeId as scopeOf } from "../types.ts";
 
 export const CONVERSATION_UNAVAILABLE = "Conversation unavailable";
@@ -32,25 +31,24 @@ export function createBotRoomMethods(
         .filter((held) => held.role === "owner")
         .map((held) => parseScopeId(held.scopeId))
         .find((held) => held.kind === "personal");
-      const name = owner ? (await deps.directory.get(owner.ref))?.displayName : undefined;
+      if (!owner) return unavailable;
+      const name = (await deps.directory.get(owner.ref))?.displayName;
       return { reason: "bot_access", message: `Request access from ${name ?? "this Bot's owner"}` };
     },
 
-    async standingBotSession(tenant, principalId, { scopeId: requested, personaId }) {
+    async standingBotSession(tenant, principalId, { scopeId: requested, personaId, existing }) {
       const personas = deps.personas;
       const persona = await personas?.get(personaId);
       const hold = persona ? await personas?.hold(principalId, personaId) : null;
       if (!personas || !persona || !hold) return null;
       const scopeId = requested ?? hold.homeScopeId;
-      const { kind, ref } = parseScopeId(scopeId);
-      const ownChat = scopeId === scopeOf("personal", principalId);
-      if (!ownChat && !(kind === "group" && projectIdFromGroupRef(ref) !== null)) return null;
+      if (scopeId !== scopeOf("personal", principalId) && !hold.projectScopeIds.includes(scopeId)) return null;
       const standing = async () => {
         const root = await deps.sessions.standingBotRoot(tenant, scopeId, personaId);
         return { root, row: root && (await app.sessionRow(principalId, root)) };
       };
       const joined = (await standing()).row;
-      if (joined) return joined;
+      if (joined || existing) return joined;
       return deps.advisoryLock.withLock(`standing-bot:${scopeId}:${personaId}`, async () => {
         const { root, row } = await standing();
         if (row) return row;
@@ -76,7 +74,10 @@ export function createBotRoomMethods(
         list: (page) => drive.list(tenant, rootId, page),
         history: (path, page) => drive.history(tenant, rootId, path, page),
         open: (path, seq) => drive.open(tenant, rootId, path, seq),
-        commit: (change) => drive.commit(tenant, rootId, principalId, change),
+        commit: async (change) =>
+          (await helpers.mayWriteSession(principalId, session))
+            ? drive.commit(tenant, rootId, principalId, change)
+            : { ok: false, reason: "read_only" },
       };
     },
   };

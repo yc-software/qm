@@ -479,7 +479,7 @@ export interface App {
   standingBotSession(
     tenant: Tenant,
     principalId: string,
-    bot: { scopeId?: ScopeId; personaId: string },
+    bot: { scopeId?: ScopeId; personaId: string; existing?: true },
   ): Promise<Session | null>;
   botDrive(tenant: Tenant, principalId: string, sessionId: string): Promise<BotDrive | null>;
   deleteSession(

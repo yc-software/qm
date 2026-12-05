@@ -56,9 +56,11 @@ export interface PersonaService {
   roles(principalId: string): Promise<Map<string, PersonaRole>>;
   role(principalId: string, personaId: string, contextScope?: ScopeId): Promise<PersonaRole | null>;
   get(id: string): Promise<Persona | null>;
-  getMany(ids: readonly string[]): Promise<Persona[]>;
   access(id: string): Promise<PersonaAccess[]>;
-  hold(principalId: string, id: string): Promise<{ role: PersonaRole; homeScopeId: ScopeId } | null>;
+  hold(
+    principalId: string,
+    id: string,
+  ): Promise<{ role: PersonaRole; homeScopeId: ScopeId; projectScopeIds: ScopeId[] } | null>;
   held(principalIds: readonly string[], ids: readonly string[]): Promise<Array<Set<string>>>;
   list(principalId: string): Promise<PersonaResult<PersonaView[]>>;
   summaries(tenant: Tenant, principalId: string, contextScope?: ScopeId): Promise<PersonaSummary[]>;
@@ -110,6 +112,8 @@ export async function unsharedAppRefusal(
   return { status: "refused" as const, refusalKind: "persona_access" as const, reason };
 }
 
+export const STANDING_CHAT_KEEPS_ITS_BOT = "This is the Bot's own chat. Start a new chat to use a different Bot.";
+
 const PERSONAS_HINT =
   "A persona changes your name, icon and instructions. Anyone can give one conversation a persona; an owner can pin one in a channel or group so every conversation there wears it (personas in /v1/apis). Skills list and search include the skills of personas the sender can use, with or without wearing one.";
 
@@ -157,11 +161,11 @@ export function createPersonaService(deps: {
     principalIds: readonly string[],
     contextScope?: ScopeId,
     tenant = ambientTenant(),
-    id?: string,
+    ids?: readonly string[],
   ) {
     const [teams, shared] = await Promise.all([
       deps.teams?.forTurn(tenant, "", principalIds) ?? [],
-      store.sharedGrantees(tenant, id),
+      store.sharedGrantees(tenant, ids),
     ]);
     const scopes = await Promise.all(
       principalIds.map(async (principalId) => [
@@ -176,25 +180,26 @@ export function createPersonaService(deps: {
   }
 
   const granteeScopes = async (principalId: string, contextScope?: ScopeId, tenant?: Tenant, id?: string) =>
-    (await granteesOf([principalId], contextScope, tenant, id)).scopes[0]!;
+    (await granteesOf([principalId], contextScope, tenant, id ? [id] : undefined)).scopes[0]!;
 
   async function hold(principalId: string, personaId: string, contextScope?: ScopeId) {
     const grantees = await granteeScopes(principalId, contextScope, undefined, personaId);
     const held = (await store.roles(grantees, personaId)).get(personaId);
     if (!held) return null;
-    const teams = grantees.filter((grantee) => {
-      const { kind, ref } = parseScopeId(grantee);
-      return kind === "group" && projectIdFromGroupRef(ref) !== null;
-    });
-    return { role: held, homeScopeId: teams.sort()[0] ?? scopeId("personal", principalId) };
+    const projectScopeIds = grantees
+      .filter((grantee) => {
+        const { kind, ref } = parseScopeId(grantee);
+        return kind === "group" && projectIdFromGroupRef(ref) !== null;
+      })
+      .sort();
+    return { role: held, homeScopeId: projectScopeIds[0] ?? scopeId("personal", principalId), projectScopeIds };
   }
 
   const role = async (principalId: string, personaId: string, contextScope?: ScopeId) =>
     (await hold(principalId, personaId, contextScope))?.role ?? null;
 
   async function held(principalIds: readonly string[], personaIds: readonly string[]) {
-    const only = personaIds.length === 1 ? personaIds[0] : undefined;
-    const { tenant, scopes } = await granteesOf(principalIds, undefined, undefined, only);
+    const { tenant, scopes } = await granteesOf(principalIds, undefined, undefined, personaIds);
     const grants = await store.holders(tenant, scopes.flat(), personaIds);
     return scopes.map(
       (own) => new Set(grants.filter((grant) => own.includes(grant.scopeId)).map((grant) => grant.personaId)),
@@ -250,7 +255,6 @@ export function createPersonaService(deps: {
 
   return {
     get: (id) => store.get(id),
-    getMany: (ids) => store.getMany(ids),
     access: (id) => store.access(id),
     hold,
     held,
@@ -426,8 +430,7 @@ export function createPersonaService(deps: {
     },
     async assign(principalId, session, personaId) {
       if (!(await enabledFor(principalId))) return { status: "disabled" };
-      if (session.botRootId === session.id)
-        return { status: "invalid", message: "This is the Bot's own chat. Start a new chat to use a different Bot." };
+      if (session.botRootId === session.id) return { status: "invalid", message: STANDING_CHAT_KEEPS_ITS_BOT };
       if (personaId === null) {
         await deps.sessions.setPersona(session.id, null);
         return { status: "ok", value: null };

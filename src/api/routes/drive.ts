@@ -17,6 +17,7 @@ const REFUSAL_STATUS: Record<DriveRefusal, number> = {
   invalid_path: 400,
   conflict: 409,
   not_found: 404,
+  read_only: 403,
 };
 
 async function driveOf(ctx: ApiCtx, from: "query" | "body") {
@@ -115,11 +116,11 @@ async function commitDrive(ctx: ApiCtx): Promise<void> {
 
 export const driveRoutes: ReadonlyArray<Route<ApiCtx>> = [
   ...withActor("query.principalId", [
-    { method: "GET", path: "/v1/sessions/:id/drive", browser: true, auth: "either", handle: listDrive },
-    { method: "GET", path: "/v1/sessions/:id/drive/history", browser: true, auth: "either", handle: driveHistory },
-    { method: "GET", path: "/v1/sessions/:id/drive/content", browser: true, auth: "either", handle: driveContent },
+    { method: "GET", path: "/v1/sessions/:id/drive", browser: true, auth: "source", handle: listDrive },
+    { method: "GET", path: "/v1/sessions/:id/drive/history", browser: true, auth: "source", handle: driveHistory },
+    { method: "GET", path: "/v1/sessions/:id/drive/content", browser: true, auth: "source", handle: driveContent },
   ]),
   ...withActor("body.principalId", [
-    { method: "POST", path: "/v1/sessions/:id/drive", browser: true, auth: "either", handle: commitDrive },
+    { method: "POST", path: "/v1/sessions/:id/drive", browser: true, auth: "source", handle: commitDrive },
   ]),
 ];

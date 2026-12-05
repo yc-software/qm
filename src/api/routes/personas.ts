@@ -299,18 +299,31 @@ async function setSessionPersona(ctx: ApiCtx): Promise<void> {
   respond(ctx, await personas.assign(principalId, viewed.session, personaId), "persona");
 }
 
-async function openStandingSession(ctx: ApiCtx): Promise<void> {
+async function standingSession(ctx: ApiCtx, from: "query" | "body", scope: unknown) {
   const personas = service(ctx);
-  const principalId = personas && principalOf(ctx, "body");
-  if (!personas || !principalId || !requirePersonAuthority(ctx)) return;
-  if (!(await personas.enabledFor(principalId))) return respond(ctx, { status: "disabled" }, null);
-  const scope = isObj(ctx.body) ? ctx.body.scopeId : undefined;
-  const session = await ctx.app.standingBotSession(tenantOf(ctx), principalId, {
+  const principalId = personas && principalOf(ctx, from);
+  if (!personas || !principalId || !requirePersonAuthority(ctx)) return undefined;
+  if (!(await personas.enabledFor(principalId))) {
+    respond(ctx, { status: "disabled" }, null);
+    return undefined;
+  }
+  return ctx.app.standingBotSession(tenantOf(ctx), principalId, {
     ...(typeof scope === "string" && scope ? { scopeId: scope as ScopeId } : {}),
     personaId: ctx.params.id!,
+    ...(from === "query" ? { existing: true } : {}),
   });
+}
+
+async function openStandingSession(ctx: ApiCtx): Promise<void> {
+  const session = await standingSession(ctx, "body", isObj(ctx.body) ? ctx.body.scopeId : undefined);
+  if (session === undefined) return;
   if (!session) return sendJson(ctx.res, 404, { error: "not_found", message: CONVERSATION_UNAVAILABLE });
   sendJson(ctx.res, 200, { session });
+}
+
+async function findStandingSession(ctx: ApiCtx): Promise<void> {
+  const session = await standingSession(ctx, "query", ctx.url.searchParams.get("scopeId"));
+  if (session !== undefined) sendJson(ctx.res, 200, { session });
 }
 
 async function authorizePersonaSlack(
@@ -439,6 +452,7 @@ export const personaRoutes: ReadonlyArray<Route<ApiCtx>> = [
     { method: "GET", path: "/v1/personas/:id", browser: true, auth: "either", handle: getPersona },
     { method: "GET", path: "/v1/personas/:id/versions", browser: true, auth: "either", handle: listPersonaVersions },
     { method: "GET", path: "/v1/personas/:id/slack", browser: true, auth: "either", handle: getPersonaSlack },
+    { method: "GET", path: "/v1/personas/:id/session", browser: true, auth: "source", handle: findStandingSession },
   ]),
   ...withActor("body.principalId", [
     { method: "POST", path: "/v1/personas", browser: true, auth: "either", handle: createPersona },
