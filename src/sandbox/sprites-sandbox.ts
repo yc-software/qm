@@ -4,7 +4,6 @@ import { APIError, SpritesClient, type Checkpoint, type SpriteCheck, type Stream
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { retryAfterMs, retryOperation, withTimeout } from "../util/async.ts";
-import { OOM_KILLS } from "./load-probe.ts";
 import { swallow, errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
 import { createExecProcessSessions, processSessionDir, type ExecProcessIo } from "./exec-process-session.ts";
@@ -217,13 +216,6 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
     }
   }
 
-  async function outOfMemory(name: string): Promise<boolean> {
-    const r = await spawnExec(name, ["sh", "-c", OOM_KILLS], Buffer.alloc(0), GUEST_PROBE_TIMEOUT_SEC * 1000).catch(
-      () => undefined,
-    );
-    return Number(r?.stdout.toString("utf8").trim()) > 0;
-  }
-
   async function execRaw(name: string, script: string, timeoutSec: number): Promise<ExecResult> {
     const uid = randomUUID();
     const out = `/tmp/.exec-${uid}.out`;
@@ -243,10 +235,6 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
     const header = (nl < 0 ? r.stdout : r.stdout.subarray(0, nl)).toString("utf8").trim().split(/\s+/);
     if (r.rc !== 0 || nl < 0 || header.length < 3) {
       const detail = r.stderr.toString("utf8").trim() || r.stdout.toString("utf8").slice(0, 120);
-      if (r.rc === 137 && (await outOfMemory(name)))
-        throw new Error(
-          `[out of memory] this computer ran out of memory and the kernel killed the command; restart it with more memory_gib (the disk is kept)`,
-        );
       throw new Error(`sprites exec ${name}: bad envelope (rc=${r.rc}): ${detail}`);
     }
     const code = Number.parseInt(header[0]!, 10);
