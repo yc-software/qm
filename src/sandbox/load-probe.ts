@@ -15,7 +15,8 @@ export interface LoadSample {
 
 const MARKER = "__QM_LOAD__";
 
-const OOM_KILLS = "cat /sys/fs/cgroup/memory.events /proc/vmstat 2>/dev/null | awk '/^oom_kill /{print $2;exit}'";
+export const OOM_KILLS =
+  "cat /sys/fs/cgroup/memory.events /proc/vmstat 2>/dev/null | awk '/^oom_kill /{print $2;exit}'";
 
 const PROBE = [
   `io=$(awk '/^full/{split($3,a,"=");print a[2];exit}' /proc/pressure/io 2>/dev/null)`,
