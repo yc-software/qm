@@ -333,3 +333,111 @@ test("file search still reaches shared artifacts outside the first document page
     ["shared-search-0"],
   );
 });
+
+test("shared search hides personal sidebar titles, filters Slack rooms before limiting, and reads the roster once", async () => {
+  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "search-shared-room-")) }));
+  const c1 = scopeId("channel", "C1");
+  await built.directory.replace(principals.map((p) => ({ principalId: p.id, displayName: p.id, type: p.type })));
+  await built.directory.replaceChannels(
+    [
+      { channelId: "C1", name: "private", isPrivate: true },
+      { channelId: "C-ALICE", name: "alice-only", isPrivate: true },
+      { channelId: "C-PUB", name: "public", isPrivate: false },
+    ],
+    [
+      ...principals.map((p) => ({ channelId: "C1", principalId: p.id })),
+      ...principals.map((p) => ({ channelId: "C-PUB", principalId: p.id })),
+      { channelId: "C-ALICE", principalId: principals[0]!.id },
+    ],
+  );
+  await built.app.ingestSurfaceEvents([
+    ...Array.from({ length: 18 }, (_, i) => ({
+      container: "C-ALICE",
+      ts: `100.${i}`,
+      text: "lantern lantern private alert",
+      kind: "channel" as const,
+    })),
+    { container: "C1", ts: "200.1", text: "lantern shared note", kind: "channel" },
+    { container: "C-PUB", ts: "200.2", text: "lantern public note", kind: "channel" },
+  ]);
+  await built.files.put({
+    id: "a".repeat(32),
+    ownerScopeId: scopeId("org", "default-org"),
+    createdBy: principals[0]!.id,
+    name: "brief.txt",
+    path: artifactPath("a".repeat(32), "brief.txt"),
+    mimetype: "text/plain",
+    data: Buffer.from("lantern org brief"),
+    direction: "in",
+  });
+  const sMsg = await built.sessions.getOrCreateByThread("slack:C1:msg", "channel", c1, undefined, "slack");
+  const sTitle = await built.sessions.getOrCreateByThread("slack:C1:title", "channel", c1, undefined, "slack");
+  for (const s of [sMsg, sTitle]) for (const p of principals) await built.sessions.addParticipant(s.id, p.id);
+  await built.sessions.updateTitle(sMsg.id, "Team Sync");
+  await built.sessions.append({ sessionId: sMsg.id }, { kind: "UserMessage", text: "lantern briefing" });
+  await built.sessions.updateParticipantView(sMsg.id, principals[0]!.id, { title: "Secret layoffs sync" });
+  await built.sessions.updateTitle(sTitle.id, "Harbor plan");
+  await built.sessions.updateParticipantView(sTitle.id, principals[0]!.id, { title: "Secret Harbor layoffs" });
+
+  const c1Claims: CapabilityClaims = {
+    actorId: principals[1]!.id,
+    scopeId: c1,
+    audienceScopeId: c1,
+    internalAudience: true,
+    members: principals,
+    exp: Date.now() + CAPABILITY_TTL_MS,
+  };
+  const origMembers = built.directory.conversationMembers.bind(built.directory);
+  let rosterReads = 0;
+  built.directory.conversationMembers = async (kind, id) => (rosterReads++, origMembers(kind, id));
+  const found = await built.app.search({ query: "lantern", principals, capability: c1Claims, limit: 4 });
+  assert.equal(rosterReads, 1);
+  const secret = "search-http-test-secret".repeat(3);
+  const http = createServer(built.app, {
+    ...testCore(built),
+    signingSecret: secret,
+    replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
+  });
+  await new Promise<void>((resolve) => http.listen(0, resolve));
+  try {
+    rosterReads = 0;
+    const tok = await mintCapabilityToken(c1Claims, secret);
+    const res = await fetch(`http://127.0.0.1:${(http.address() as AddressInfo).port}/v1/search`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-agent-capability": tok },
+      body: JSON.stringify({ query: "lantern", limit: 4 }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(rosterReads, 1);
+  } finally {
+    await new Promise<void>((resolve) => http.close(() => resolve()));
+  }
+  assert.deepEqual(
+    found.hits
+      .filter((h) => h.backend === "slack")
+      .map((h) => h.id)
+      .sort(),
+    ["C-PUB:200.2", "C1:200.1"],
+  );
+  assert.equal(found.hits.find((h) => h.backend === "conversations")?.title, "Team Sync");
+  const listed = await built.app.listSessions({ ...c1Claims, actorId: principals[0]!.id });
+  assert.equal(listed.find((s) => s.id === sMsg.id)?.title, "Team Sync");
+  assert.equal(
+    (await built.app.getSessionForViewer(sMsg.id, { ...c1Claims, actorId: principals[0]!.id }))?.session.title,
+    "Team Sync",
+  );
+  assert.equal(
+    (await built.app.updateSession(sMsg.id, { ...c1Claims, actorId: principals[0]!.id }, { pinned: true }))?.title,
+    "Team Sync",
+  );
+  const titleHit = (await built.app.search({ query: "Harbor", principals, capability: c1Claims })).hits.find(
+    (h) => h.backend === "conversations",
+  );
+  assert.deepEqual([titleHit?.title, titleHit?.snippet], ["Harbor plan", "Harbor plan"]);
+  assert.deepEqual((await built.app.search({ query: "layoffs", principals, capability: c1Claims })).hits, []);
+  assert.ok(
+    (await built.app.search({ query: "layoffs", principals: [principals[0]!] })).hits.some(
+      (h) => h.title === "Secret layoffs sync",
+    ),
+  );
+});

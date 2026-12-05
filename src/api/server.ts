@@ -98,6 +98,7 @@ interface GateResult {
   body: unknown;
   capability: CapabilityClaims | null;
   actor: PortalIdentity | null;
+  roomAudience?: Awaited<ReturnType<App["roomAudience"]>>;
 }
 
 interface Wiring {
@@ -277,12 +278,16 @@ async function gate(
     sendJson(res, 403, { error: "ephemeral_read_only", message: "Ephemeral sessions cannot write durable state" });
     return null;
   }
-  if (capability && route.internalAudience && !(await wiring.app.roomAudience(capability)).internalRoom) {
-    sendJson(res, 403, {
-      error: "internal_audience_required",
-      message: "this operation requires an all-internal conversation",
-    });
-    return null;
+  let roomAudience: Awaited<ReturnType<App["roomAudience"]>> | undefined;
+  if (capability && route.internalAudience) {
+    roomAudience = await wiring.app.roomAudience(capability);
+    if (!roomAudience.internalRoom) {
+      sendJson(res, 403, {
+        error: "internal_audience_required",
+        message: "this operation requires an all-internal conversation",
+      });
+      return null;
+    }
   }
   if (
     capability &&
@@ -367,7 +372,7 @@ async function gate(
       }
     }
   }
-  return { body, capability, actor };
+  return { body, capability, actor, ...(roomAudience ? { roomAudience } : {}) };
 }
 
 function assertedActorValues(field: string, url: URL, body: unknown): unknown[] {
@@ -497,6 +502,7 @@ function buildFastify(wiring: Wiring, server: Server): { fastify: FastifyInstanc
           body: g.body,
           capability: g.capability,
           actor: g.actor,
+          ...(g.roomAudience ? { roomAudience: g.roomAudience } : {}),
         };
         await run(found.route, found.params, ctx);
         return;
@@ -568,6 +574,7 @@ function buildFastify(wiring: Wiring, server: Server): { fastify: FastifyInstanc
       body: g.body,
       capability: g.capability,
       actor: g.actor,
+      ...(g.roomAudience ? { roomAudience: g.roomAudience } : {}),
     };
     try {
       await run(route, request.params as Record<string, string>, ctx);

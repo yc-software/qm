@@ -21,7 +21,8 @@ const HIT_COLUMNS = `i.session_id, i.seq, ${searchTypeExpr("i")} AS type,
   i.text, ${msOf("i.created_at")} AS created_at`;
 const MATCHING_ITEM = `i.tenant_id = ${TENANT} AND i.search @@ to_tsquery('simple', $2) AND ${SEARCHABLE_ITEM("i")}`;
 const NEWEST_FIRST = "ORDER BY i.created_at DESC, i.session_id, i.seq DESC LIMIT $3";
-const SESSION_COLUMNS = "s.scope_id, COALESCE(p.title, s.title) AS title, s.channel_name, s.surface, p.archived";
+const sessionColumns = (sharedTitle: boolean): string =>
+  `s.scope_id, ${sharedTitle ? "s.title" : "COALESCE(p.title, s.title)"} AS title, s.channel_name, s.surface, p.archived`;
 
 type Row = Record<string, unknown>;
 
@@ -66,12 +67,13 @@ export function createSessionSearch(q: PgPool["q"]): Pick<SessionStore, "searchS
     limit: number,
     botActor: boolean | undefined,
     room: SessionSearchRoom | undefined,
+    sharedTitle: boolean,
     window?: number,
   ) => {
     const filter = roomFilter(room);
     return q(
       `WITH chats AS ${window ? "MATERIALIZED" : ""} (
-         SELECT s.id, ${SESSION_COLUMNS}
+         SELECT s.id, ${sessionColumns(sharedTitle)}
            FROM participants p
            JOIN sessions s ON s.id = p.session_id AND ${OWN_CHAT("s")}${BOT_VISIBLE(botActor)}
           WHERE p.principal_id = ANY($1::text[]) AND ${preferredParticipant("p", "$1")}${filter.sql}
@@ -87,29 +89,31 @@ export function createSessionSearch(q: PgPool["q"]): Pick<SessionStore, "searchS
   };
 
   return {
-    async searchSessionTitles(principalId, query, limit = 20, botActor, room): Promise<Session[]> {
+    async searchSessionTitles(principalId, query, limit = 20, botActor, room, shared = false): Promise<Session[]> {
       const needle = query.trim();
       if (needle.length < 2) return [];
       const filter = roomFilter(room);
+      const sharedTitle = shared || room !== undefined;
+      const titleExpr = sharedTitle ? "s.title" : "COALESCE(p.title, s.title)";
       const rows = await q(
-        participantSessionsSql(
-          ` AND ${OWN_CHAT("s")} AND COALESCE(p.title, s.title) ILIKE $2${BOT_VISIBLE(botActor)}${filter.sql}`,
-        ) + " ORDER BY COALESCE(s.last_activity, s.created_at) DESC, s.id LIMIT $3",
+        participantSessionsSql(` AND ${OWN_CHAT("s")} AND ${titleExpr} ILIKE $2${BOT_VISIBLE(botActor)}${filter.sql}`) +
+          " ORDER BY COALESCE(s.last_activity, s.created_at) DESC, s.id LIMIT $3",
         [rosterIds(principalId), likeContains(needle), Math.max(1, Math.min(Math.floor(limit), 100)), ...filter.args],
         { timeoutMs: SEARCH_TIMEOUT_MS },
       );
-      return rows.map(rowToParticipantSession);
+      return rows.map((row) => rowToParticipantSession(sharedTitle ? { ...row, p_title: null } : row));
     },
 
-    async searchEntries(principalId, query, limit = 40, botActor, room): Promise<EntrySearchHit[]> {
+    async searchEntries(principalId, query, limit = 40, botActor, room, shared = false): Promise<EntrySearchHit[]> {
       const ts = tsPrefixQuery(query);
       if (!ts) return [];
       const roster = rosterIds(principalId);
       const capped = Math.max(1, Math.min(limit, 200));
-      const recent = await entries(roster, ts, capped, botActor, room, RECENT_SESSIONS);
+      const sharedTitle = shared || room !== undefined;
+      const recent = await entries(roster, ts, capped, botActor, room, sharedTitle, RECENT_SESSIONS);
       const complete = recent.length > 0 && Number(recent[0]!.chats) < RECENT_SESSIONS;
       if (complete || recent.length >= capped) return toHits(recent);
-      return toHits(await entries(roster, ts, capped, botActor, room));
+      return toHits(await entries(roster, ts, capped, botActor, room, sharedTitle));
     },
   };
 }

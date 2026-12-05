@@ -1,5 +1,10 @@
 import type { SurfaceContextQuery, SurfaceContextResult } from "../../reach/reach.ts";
-import { checkChannelsForRoom, resolveRoomAudience, type ChannelForRoomVerdict } from "../../reach/room-audience.ts";
+import {
+  checkChannelsForRoom,
+  resolveRoomAudience,
+  verifySurfaceChannelAccess,
+  type ChannelForRoomVerdict,
+} from "../../reach/room-audience.ts";
 import { BLOB_TRANSFER_AUD, mintCapabilityToken, scopeAuthorizationClaims } from "../../auth/capability-token.ts";
 import type { DirectoryChannel } from "../../directory/directory-store.ts";
 import { CAPABILITY_HEADER } from "../contract.ts";
@@ -40,6 +45,7 @@ async function resolveSurfaceTarget(
 ): Promise<{
   source: string;
   target: Pick<SurfaceContextQuery, "channelId" | "channelName" | "conversationTarget" | "searchRoom">;
+  requiresInternalRoom: boolean;
 } | null> {
   const { res, app, capability } = ctx;
   const cap = capability!;
@@ -82,7 +88,11 @@ async function resolveSurfaceTarget(
         await checkChannelsForRoom(app, tenantOf(ctx), cap.actorId, audience, [channel], actorChannels)
       )[0]!.verdict;
       if (verdict !== "ok") return rejectChannel(verdict, b.channel);
-      return { source: "slack", target: { channelId: ref, ...(searchRoom ? { searchRoom } : {}) } };
+      return {
+        source: "slack",
+        target: { channelId: ref, ...(searchRoom ? { searchRoom } : {}) },
+        requiresInternalRoom: true,
+      };
     }
     const r = await app.resolveChannel(ref);
     if (r.kind === "none") {
@@ -114,6 +124,7 @@ async function resolveSurfaceTarget(
     return {
       source: "slack",
       target: { channelId: chosen.channelId, channelName: chosen.name, ...(searchRoom ? { searchRoom } : {}) },
+      requiresInternalRoom: true,
     };
   }
   const dest = cap.destination;
@@ -124,9 +135,10 @@ async function resolveSurfaceTarget(
     });
     return null;
   }
-  if (dest.audienceScopeId !== cap.scopeId && !(await app.roomAudience(cap)).internalRoom)
+  const crossRoom = dest.audienceScopeId !== cap.scopeId;
+  if (crossRoom && !(await app.roomAudience(cap)).internalRoom)
     return rejectExternalAudience(res, "reading another conversation requires an all-internal audience");
-  return { source: dest.type, target: { conversationTarget: dest.target } };
+  return { source: dest.type, target: { conversationTarget: dest.target }, requiresInternalRoom: crossRoom };
 }
 
 async function rateLimitRecipient(ctx: ApiCtx): Promise<Pick<SurfaceContextQuery, "rateLimitRecipient">> {
@@ -164,7 +176,7 @@ async function createSurfaceContextRequest(ctx: ApiCtx): Promise<void> {
     ...(b.live === true ? { live: true } : {}),
   };
   const request = await app.createContextRequest(resolved.source, query);
-  return awaitFulfillment(ctx, request.id, query.channelName);
+  return awaitFulfillment(ctx, request.id, query.channelName, resolved.requiresInternalRoom, query.channelId);
 }
 
 async function createSurfaceFileRequest(ctx: ApiCtx): Promise<void> {
@@ -192,7 +204,7 @@ async function createSurfaceFileRequest(ctx: ApiCtx): Promise<void> {
     file: { ts, ...(threadTs ? { threadTs } : {}), ...(name ? { name } : {}) },
   };
   const request = await app.createContextRequest(resolved.source, query);
-  return awaitFileFulfillment(ctx, request.id);
+  return awaitFileFulfillment(ctx, request.id, resolved.requiresInternalRoom, query.channelId, query.channelName);
 }
 
 async function notVisible(ctx: ApiCtx, actorId: string, label: string): Promise<void> {
@@ -220,16 +232,69 @@ async function awaitOutcome(
   return sendJson(res, 504, { error: "surface_timeout", message: "the surface didn't answer in time — try again" });
 }
 
-function awaitFulfillment(ctx: ApiCtx, requestId: string, channelName: string | undefined): Promise<void> {
-  return awaitOutcome(ctx, requestId, FULFILL_WAIT_MS, (result) => {
+async function recheckSurfaceAccess(
+  ctx: ApiCtx,
+  requiresInternalRoom: boolean,
+  channelId: string | undefined,
+  channelName: string | undefined,
+): Promise<boolean> {
+  const cap = ctx.capability!;
+  if (channelId) {
+    const verdict = await verifySurfaceChannelAccess(
+      ctx.app,
+      tenantOf(ctx),
+      cap,
+      channelId,
+      "surface-context: room audience directory lookup",
+    );
+    if (verdict === "ok") return true;
+    const label = channelName ? `#${channelName}` : channelId;
+    if (verdict === "internal_audience_required") {
+      rejectExternalAudience(ctx.res, "reading another conversation requires an all-internal audience");
+    } else if (verdict === "external") {
+      rejectExternalChannel(ctx.res);
+    } else if (verdict === "room_not_visible") {
+      sendJson(ctx.res, 403, {
+        error: "not_visible",
+        message: `I can't read private channel ${label} into this conversation unless everyone here is a member of it.`,
+      });
+    } else {
+      await notVisible(ctx, cap.actorId, label);
+    }
+    return false;
+  }
+  if (requiresInternalRoom && !(await ctx.app.roomAudience(cap)).internalRoom) {
+    rejectExternalAudience(ctx.res, "reading another conversation requires an all-internal audience");
+    return false;
+  }
+  return true;
+}
+
+function awaitFulfillment(
+  ctx: ApiCtx,
+  requestId: string,
+  channelName: string | undefined,
+  requiresInternalRoom: boolean,
+  channelId?: string,
+): Promise<void> {
+  return awaitOutcome(ctx, requestId, FULFILL_WAIT_MS, async (result) => {
+    if (!(await recheckSurfaceAccess(ctx, requiresInternalRoom, channelId, channelName))) return;
     sendJson(ctx.res, 200, { ...(channelName ? { channel: `#${channelName}` } : {}), ...result });
   });
 }
 
 const FILE_DOWNLOAD_TTL_MS = 5 * 60_000;
-function awaitFileFulfillment(ctx: ApiCtx, requestId: string): Promise<void> {
+function awaitFileFulfillment(
+  ctx: ApiCtx,
+  requestId: string,
+  requiresInternalRoom: boolean,
+  channelId?: string,
+  channelName?: string,
+): Promise<void> {
   return awaitOutcome(ctx, requestId, SURFACE_FILE_WAIT_MS, async (result) => {
     const { res, capability, secret } = ctx;
+    const cap = capability!;
+    if (!(await recheckSurfaceAccess(ctx, requiresInternalRoom, channelId, channelName))) return;
     const file = result.attachments?.[0];
     if (!file) {
       return sendJson(res, 502, {
@@ -239,10 +304,11 @@ function awaitFileFulfillment(ctx: ApiCtx, requestId: string): Promise<void> {
           "the surface can't fetch files yet (it may be mid-deploy) — tell the person plainly rather than retrying",
       });
     }
-    const cap = capability!;
     const token = await mintCapabilityToken(
       {
         ...scopeAuthorizationClaims(cap),
+        ...(requiresInternalRoom ? { audienceScopeId: cap.audienceScopeId ?? cap.scopeId } : {}),
+        ...(channelId ? { sourceChannelId: channelId } : {}),
         aud: BLOB_TRANSFER_AUD,
         blob: { dir: "read", id: file.blobId },
         exp: Date.now() + FILE_DOWNLOAD_TTL_MS,

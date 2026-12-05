@@ -17,7 +17,8 @@ async function search(ctx: ApiCtx): Promise<void> {
       error: "principal_set_unavailable",
       message: "search requires the complete principal set for a shared conversation",
     });
-  const { internalRoom, members: principals } = await ctx.app.roomAudience(capability);
+  const audience = ctx.roomAudience ?? (await ctx.app.roomAudience(capability));
+  const { internalRoom, members: principals } = audience;
   if (!internalRoom || !principals.length)
     return sendJson(ctx.res, 403, {
       error: "internal_audience_required",
@@ -27,6 +28,7 @@ async function search(ctx: ApiCtx): Promise<void> {
     query,
     principals,
     capability,
+    resolvedAudience: audience,
     limit: typeof body.limit === "number" ? body.limit : undefined,
     botActor: capability.botActor,
     ownScopeBotWork: isOwnScopeBotWork(capability),

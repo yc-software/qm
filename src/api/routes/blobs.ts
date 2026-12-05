@@ -1,5 +1,6 @@
 import { finished, PassThrough } from "node:stream";
 import { verifyBlobTransferCapability } from "../../auth/capability-token.ts";
+import { verifySurfaceChannelAccess } from "../../reach/room-audience.ts";
 import { ByteSourceTooLargeError } from "../../files/durable-byte-store.ts";
 import type { ScopeId } from "../../types.ts";
 import {
@@ -45,6 +46,44 @@ async function authorizeBlob(ctx: BaseCtx, dir: BlobDir, blobId: string | null):
         message: "the acting user is not currently authorized for this conversation",
       });
       return null;
+    }
+    if (dir === "read" && (claims.audienceScopeId !== undefined || claims.sourceChannelId !== undefined)) {
+      if (claims.sourceChannelId) {
+        const verdict = await verifySurfaceChannelAccess(
+          ctx.app,
+          ctx.tenant,
+          claims,
+          claims.sourceChannelId,
+          "blob-download: room audience directory lookup",
+        );
+        if (verdict !== "ok") {
+          req.resume();
+          const refusalByVerdict = {
+            internal_audience_required: {
+              error: "internal_audience_required",
+              message: "this download requires an all-internal conversation",
+            },
+            external: { error: "external_channel", message: "that channel is externally shared, so I won't read it" },
+            not_visible: {
+              error: "not_visible",
+              message: "that channel is no longer visible to everyone in this conversation",
+            },
+            room_not_visible: {
+              error: "not_visible",
+              message: "that channel is no longer visible to everyone in this conversation",
+            },
+          } as const;
+          sendJson(res, 403, refusalByVerdict[verdict]);
+          return null;
+        }
+      } else if (!(await ctx.app.roomAudience(claims)).internalRoom) {
+        req.resume();
+        sendJson(res, 403, {
+          error: "internal_audience_required",
+          message: "this download requires an all-internal conversation",
+        });
+        return null;
+      }
     }
     return { via: "capability" };
   }

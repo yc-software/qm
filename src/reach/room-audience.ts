@@ -186,3 +186,18 @@ export async function checkChannelsForRoom(
     return { channel, verdict: covered ? ("ok" as const) : ("room_not_visible" as const) };
   });
 }
+
+export async function verifySurfaceChannelAccess(
+  app: RoomAudienceApp & { directoryChannelsFor(principalId: string): Promise<DirectoryChannel[]> },
+  tenant: Tenant,
+  capability: CapabilityClaims,
+  channelId: string,
+  logContext: string,
+): Promise<"ok" | "internal_audience_required" | Exclude<ChannelForRoomVerdict, "ok">> {
+  const audience = await resolveRoomAudience(app, capability, logContext);
+  if (!audience.internalRoom) return "internal_audience_required";
+  const actorChannels = await app.directoryChannelsFor(capability.actorId);
+  const channel = actorChannels.find((c) => c.channelId === channelId);
+  if (!channel) return "not_visible";
+  return (await checkChannelsForRoom(app, tenant, capability.actorId, audience, [channel], actorChannels))[0]!.verdict;
+}

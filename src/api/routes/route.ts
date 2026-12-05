@@ -37,6 +37,7 @@ export interface ApiCtx extends BaseCtx {
   body: unknown;
   capability: CapabilityClaims | null;
   actor?: PortalIdentity | null;
+  roomAudience?: Awaited<ReturnType<App["roomAudience"]>>;
 }
 
 export interface KeyedTenant {
