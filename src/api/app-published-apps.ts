@@ -346,9 +346,10 @@ export function createAppMethods(
     async authorizesAppGitAccess(id, principalId, permission, scope) {
       const d = await deps.deploy.getApp(id);
       if (!d) return false;
-      if (principalId.startsWith(RENDER_DEPLOY_PRINCIPAL_PREFIX)) {
-        return !scope?.scopeId && (await deps.appGitPrincipals?.authorizes(d, principalId, permission)) === true;
+      if (!scope?.scopeId && (await deps.appGitPrincipals?.authorizes(d, principalId, permission)) === true) {
+        return true;
       }
+      if (principalId.startsWith(RENDER_DEPLOY_PRINCIPAL_PREFIX)) return false;
       await deps.identity.refresh?.(true);
       if (!scope?.scopeId) {
         if (!deps.identity.isInternal(deps.identity.classify(principalId))) return false;

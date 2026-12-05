@@ -66,11 +66,10 @@ function fixture(urls: { apiBaseUrl?: string; publicUrl?: string } = {}) {
   const peerIdentity = createIdentityService(deactivations, { externalMembers });
   const directory = createPostgresDirectoryStore(testDatabaseUrl());
   const users = createPostgresUserStore(backings.databaseUrl);
-  let tick = 1_000;
   const projects = createProjectStore(testMap<Project>(), {
     advisoryLock: single.advisoryLock,
     isActiveMember: (id) => identity.isInternal(identity.classify(id)),
-    now: () => ++tick,
+    now: () => 1_000,
   });
   const sessions = createPostgresSessionStore(backings.databaseUrl);
   const personas = { role: async () => "read", list: async () => [], roles: async () => new Map([["P1", "read"]]) };
@@ -533,9 +532,27 @@ test("room/project Git URLs enforce live roomAudience, project scopeVersion, pri
         get<{ url: string }>(`/v1/apps/${d1.id}/git-url`, await capFor("U3")),
       ])
     ).map((r) => r.body.url) as [string, string, string];
+    const sysProjUrl = (await f.app.appGitUrlFor(
+      orgApp.id,
+      {
+        actorId: `system:${projScope}`,
+        scopeId: projScope,
+        audienceScopeId: projScope,
+        internalAudience: true,
+        scopeVersion: v2,
+        exp: Date.now() + 60_000,
+      },
+      { secret: SECRET, baseUrl: f.base },
+    ))!;
+    await f.projects.syncChannelMembers(project.id, [], undefined, undefined, "C-STALE");
     assert.deepEqual(
-      [await refsStatus(u2ProjUrl), await refsStatus(u3ProjUrl), await refsStatus(u3GrantUrl)],
-      [200, 200, 200],
+      [
+        await refsStatus(u2ProjUrl),
+        await refsStatus(u3ProjUrl),
+        await refsStatus(u3GrantUrl),
+        await refsStatus(sysProjUrl.url),
+      ],
+      [200, 200, 200, 200],
     );
     await seed(["U1", "U2", "G1"]);
     assert.equal(await refsStatus(u2ProjUrl), 403);

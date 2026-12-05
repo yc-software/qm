@@ -32,7 +32,7 @@ type ProjectMutation =
   | { status: "ok"; project: Project; changed: boolean }
   | { status: "not_found" | "forbidden" | "invalid_member" | "invalid_name" | "invalid_icon" };
 
-type ProjectMutationEffect = (result: Extract<ProjectMutation, { status: "ok" }>) => Promise<void>;
+type ProjectMutationEffect = (result: Extract<ProjectMutation, { status: "ok" }>, previous?: Project) => Promise<void>;
 
 export interface ProjectStore {
   create(input: { name: string; ownerId: string }): Promise<Project>;
@@ -58,6 +58,7 @@ export interface ProjectStore {
     memberIds: readonly string[],
     channelName?: string,
     effect?: ProjectMutationEffect,
+    expectedChannelId?: string,
   ): Promise<ProjectMutation>;
   listLinked(): Promise<Project[]>;
   slackChannel(groupRef: string): Promise<ProjectSlackChannel | undefined>;
@@ -320,6 +321,7 @@ export function createProjectStore(
       return withLock(id, async () => {
         const outcome: { status: ProjectMutation["status"] } = { status: "not_found" };
         let changed = false;
+        let previous: Project | undefined;
         const updated = await backing.update(id, (project) => {
           const isMember = project.memberIds.some((member) => samePerson(member, actorId));
           if (!isMember || !isActiveMember(project.ownerId) || !isActiveMember(actorId)) {
@@ -327,41 +329,47 @@ export function createProjectStore(
             return project;
           }
           outcome.status = "ok";
+          previous = visible(project);
           const current = project.slackChannel;
           if (!link) {
             if (!current) return project;
             changed = true;
             const { slackChannel: _dropped, channelMemberIds: _members, ...rest } = project;
             const removedDerived = (_members ?? []).some((m) => !project.memberIds.includes(m));
-            return removedDerived ? { ...rest, updatedAt: now() } : rest;
+            return removedDerived ? { ...rest, updatedAt: Math.max(now(), project.updatedAt + 1) } : rest;
           }
           if (current && current.channelId === link.channelId && current.channelName === link.channelName)
             return project;
           changed = true;
-          const { channelMemberIds: _members, ...rest } = project;
-          const removedDerived = (_members ?? []).some((m) => !project.memberIds.includes(m));
-          return {
-            ...rest,
-            ...(removedDerived ? { updatedAt: now() } : {}),
-            slackChannel: {
-              channelId: link.channelId,
-              channelName: link.channelName,
-              linkedBy: actorId,
-              linkedAt: now(),
-            },
+          const nextSlack = {
+            channelId: link.channelId,
+            channelName: link.channelName,
+            linkedBy: actorId,
+            linkedAt: now(),
           };
+          if (current && current.channelId !== link.channelId) {
+            const { channelMemberIds: _members, ...rest } = project;
+            const removedDerived = (_members ?? []).some((m) => !project.memberIds.includes(m));
+            return {
+              ...rest,
+              ...(removedDerived ? { updatedAt: Math.max(now(), project.updatedAt + 1) } : {}),
+              slackChannel: nextSlack,
+            };
+          }
+          return { ...project, slackChannel: nextSlack };
         });
         if (!updated) return { status: "not_found" };
         if (outcome.status !== "ok") return { status: outcome.status };
         const result = { status: "ok" as const, project: visible(updated), changed };
-        await effect?.(result);
+        await effect?.(result, previous);
         return result;
       });
     },
-    async syncChannelMembers(id, memberIds, channelName, effect) {
+    async syncChannelMembers(id, memberIds, channelName, effect, expectedChannelId) {
       return withLock(id, async () => {
         const outcome: { status: ProjectMutation["status"] } = { status: "not_found" };
         let changed = false;
+        let previous: Project | undefined;
         const next = [...new Set(memberIds)].sort();
         const updated = await backing.update(id, (project) => {
           if (!project.slackChannel || !isActiveMember(project.ownerId)) {
@@ -369,6 +377,8 @@ export function createProjectStore(
             return project;
           }
           outcome.status = "ok";
+          if (expectedChannelId && project.slackChannel.channelId !== expectedChannelId) return project;
+          previous = visible(project);
           const current = [...(project.channelMemberIds ?? [])].sort();
           const sameMembers = current.length === next.length && current.every((m, i) => m === next[i]);
           const nextName = channelName ?? project.slackChannel.channelName;
@@ -385,7 +395,7 @@ export function createProjectStore(
         if (!updated) return { status: "not_found" };
         if (outcome.status !== "ok") return { status: outcome.status };
         const result = { status: "ok" as const, project: visible(updated), changed };
-        await effect?.(result);
+        await effect?.(result, previous);
         return result;
       });
     },

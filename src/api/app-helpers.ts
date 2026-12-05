@@ -432,7 +432,8 @@ export function createAppHelpers(deps: AppDeps, app: App) {
           const project = await deps.projects.get(projectIdFromGroupRef(ref)!);
           if (
             !project ||
-            (!project.memberIds.some((id) => samePerson(id, claims.actorId)) &&
+            (!actsAsScope(claims.actorId, claims.scopeId) &&
+              !project.memberIds.some((id) => samePerson(id, claims.actorId)) &&
               !channelMembers.some((member) => samePerson(member.id, claims.actorId)))
           )
             return false;
@@ -1034,35 +1035,41 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     const roster = await deps.directory.channelMemberIds(link.channelId).catch(() => undefined);
     if (roster === undefined && (channels === undefined || channel !== undefined)) return;
     const derived = (roster ?? []).filter((m) => deps.identity.isInternal(deps.identity.classify(m)));
-    const prev = project.channelMemberIds ?? [];
-    const manual = new Set([project.ownerId, ...project.memberIds]);
-    const prevSet = new Set(prev);
     const nextSet = new Set(derived);
-    await deps.projects.syncChannelMembers(project.id, derived, channel?.name, async ({ project: p, changed }) => {
-      if (!changed) return;
-      for (const m of derived) {
-        if (prevSet.has(m) || manual.has(m)) continue;
-        recordAudit({
-          at: Date.now(),
-          principalId: actorId,
-          action: "project.member.add",
-          resource: m,
-          scopeLabel: projectScopeId(p.id),
-        });
-        await reconcileProjectMember(p, m, true);
-      }
-      for (const m of prev) {
-        if (nextSet.has(m) || manual.has(m)) continue;
-        recordAudit({
-          at: Date.now(),
-          principalId: actorId,
-          action: "project.member.remove",
-          resource: m,
-          scopeLabel: projectScopeId(p.id),
-        });
-        await reconcileProjectMember(p, m, false);
-      }
-    });
+    await deps.projects.syncChannelMembers(
+      project.id,
+      derived,
+      channel?.name,
+      async ({ project: p, changed }, previous) => {
+        if (!changed) return;
+        const prev = previous?.channelMemberIds ?? [];
+        const manual = new Set([p.ownerId, ...p.memberIds]);
+        const prevSet = new Set(prev);
+        for (const m of derived) {
+          if (prevSet.has(m) || manual.has(m)) continue;
+          recordAudit({
+            at: Date.now(),
+            principalId: actorId,
+            action: "project.member.add",
+            resource: m,
+            scopeLabel: projectScopeId(p.id),
+          });
+          await reconcileProjectMember(p, m, true);
+        }
+        for (const m of prev) {
+          if (nextSet.has(m) || manual.has(m)) continue;
+          recordAudit({
+            at: Date.now(),
+            principalId: actorId,
+            action: "project.member.remove",
+            resource: m,
+            scopeLabel: projectScopeId(p.id),
+          });
+          await reconcileProjectMember(p, m, false);
+        }
+      },
+      link.channelId,
+    );
   }
 
   async function syncLinkedProjectRosters(channelIds?: ReadonlySet<string>): Promise<void> {
