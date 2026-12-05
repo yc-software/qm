@@ -4,7 +4,7 @@ import { cronNextFire, formatCronDateTime } from "./cron-format";
 import type { CronView } from "./crons";
 import { projectIconTpl, projectIconUrl } from "./project-icon";
 import { activityOf } from "./session-list";
-import { relTime, sheenLabel, workingWave } from "./ui";
+import { hashOf, relTime, sheenLabel, workingWave } from "./ui";
 
 export type BotCron = Pick<
   CronView,
@@ -138,12 +138,6 @@ export function botStatusTpl(text: BotStatusText, state: BotState, open: (() => 
   return open
     ? html`<button class="bot-status" type="button" data-state=${state} @click=${open}>${body}</button>`
     : html`<span class="bot-status" data-state=${state}>${body}</span>`;
-}
-
-function hashOf(key: string): number {
-  let hash = 2166136261;
-  for (let i = 0; i < key.length; i++) hash = Math.imul(hash ^ key.charCodeAt(i), 16777619);
-  return hash >>> 0;
 }
 
 const FALLBACK_HUES = [8, 28, 46, 96, 150, 174, 198, 220, 248, 272, 306, 338];

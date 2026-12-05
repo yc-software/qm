@@ -4,7 +4,7 @@ import { initializeAnalytics, capturePageview, stopAnalytics } from "./product-a
 import { captureSlackReturn } from "./slack-account";
 import { clearTranscriptCache } from "./transcript-cache";
 import { captureConnectionReturn } from "./connection-return";
-import { renderModelConnectGate } from "./model-connect";
+import "./model-connect";
 import { html, nothing, render, type TemplateResult } from "lit";
 import {
   Box,
@@ -1421,7 +1421,10 @@ export async function boot(): Promise<void> {
   clearPortalAttempt();
   if (appState.me.individualModelAuth && !appState.me.modelAuthConnected) {
     shellMounted = false;
-    renderModelConnectGate();
+    render(
+      gateShell(html`<qm-model-connect gate @model-connect-ready=${retryBoot}></qm-model-connect>`),
+      appEl as HTMLElement,
+    );
     return;
   }
   const sessions = refreshSessions({ showLoading: true });

@@ -116,7 +116,15 @@ import {
 import { groupDmLabel, groupDmText } from "./group-dm-label";
 import { groupAvatarStackTpl } from "./group-avatars";
 import { transcriptModel } from "./model-options";
-import { appState, closeSidebarOnNarrowView, renderSidebarTop, syncDocumentTitle, syncUrlFromState } from "./shell";
+import {
+  appState,
+  closeSidebarOnNarrowView,
+  renderSidebarTop,
+  switchView,
+  syncDocumentTitle,
+  syncUrlFromState,
+} from "./shell";
+import { newChatDraftKey, saveDraft } from "./drafts";
 import { beginNavigation, endNavigation } from "./url-history";
 import { allConversations, isLiveConversation, mainConversation } from "./conversations";
 import type { Conversation } from "./conv-types";
@@ -680,6 +688,12 @@ export function startTemporaryChat(): Conversation {
   } finally {
     if (endNavigation(navigation)) syncUrlFromState(null, "replace");
   }
+}
+
+export function startChatWithDraft(draft: string, scopeId: string | null = null, name: string | null = null): void {
+  saveDraft(newChatDraftKey(appState.me?.user), draft);
+  switchView("chats");
+  startNewChat(scopeId, name);
 }
 
 export function startNewChat(
