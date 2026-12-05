@@ -1753,7 +1753,7 @@ export async function pollRun(
       if (signal?.aborted) return abortStream(stream, partial);
       if (e instanceof ApiError && e.status === 404) {
         reportHandledError("web:run_poll_hidden", e);
-        return finish(stream, partial, st, st.acc);
+        return finish(stream, partial, st, "");
       }
       if (e instanceof ApiError && e.status >= 400 && e.status < 500) return fail(stream, partial, e.message);
       consecutiveFailures++;

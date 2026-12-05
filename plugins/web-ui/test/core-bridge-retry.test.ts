@@ -117,7 +117,7 @@ test("a 4xx is definitive — the poll fails immediately without retrying", asyn
   const hidden = createAssistantMessageEventStream();
   await pollRun(hidden, blankAssistant(), "run-r3", { ...freshAcc(clock), acc: "half a story" });
   const ended = await drain(hidden);
-  assert.deepEqual([ended.stopReason, ended.content, i], ["stop", [{ type: "text", text: "half a story" }], 2]);
+  assert.deepEqual([ended.stopReason, ended.content, i], ["stop", [{ type: "text", text: "" }], 2]);
 });
 
 test("persistent transient failures past the idle window fail with a timeout, not a crash", async () => {
