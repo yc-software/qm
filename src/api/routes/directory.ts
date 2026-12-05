@@ -7,7 +7,7 @@ import { sendJson } from "../http.ts";
 import { audit, isObj, orgScope, personalCapability, resolveSelfRead } from "./shared.ts";
 import { swallowAs } from "../../util/errors.ts";
 import { selfReadAudience } from "../../auth/self-read-audience.ts";
-import { withActor, type ApiCtx, type Route } from "./route.ts";
+import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
 import { trimTrailingSlashes } from "../../util/text.ts";
 
 const numOrUndef = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
@@ -211,7 +211,7 @@ async function suggestedPeople(ctx: ApiCtx): Promise<void> {
   const limit = Number(ctx.url.searchParams.get("limit"));
   if (!Number.isSafeInteger(limit) || limit < 1)
     return sendJson(ctx.res, 400, { error: "bad_request", message: "limit must be a positive integer" });
-  const people = await ctx.app.suggestedPeople(viewer, limit);
+  const people = await ctx.app.suggestedPeople(tenantOf(ctx), viewer, limit);
   return sendJson(ctx.res, 200, {
     matches: people.map((member) => ({ ...member, scopeId: personalScope(member.principalId) })),
   });

@@ -67,8 +67,8 @@ export function createParticipantMethods(
       return session && membersOf(session, principalId);
     },
 
-    async suggestedPeople(principalId, limit) {
-      const companions = await deps.sessions.companionsOf(principalId, Date.now(), limit);
+    async suggestedPeople(tenant, principalId, limit) {
+      const companions = await deps.sessions.companionsOf(tenant, principalId, Date.now(), limit);
       const known = await h.directoryMembersFor(companions);
       const people = new Map<string, DirectoryMember>();
       const offer = (member: DirectoryMember | undefined): void => {
@@ -76,7 +76,8 @@ export function createParticipantMethods(
           people.set(member.principalId, people.get(member.principalId) ?? member);
       };
       for (const id of companions) offer(known.get(id));
-      if (people.size < limit) for (const member of await deps.directory.people(limit + people.size + 1)) offer(member);
+      if (people.size < limit)
+        for (const member of await deps.directory.people(tenant, limit + people.size + 1)) offer(member);
       return [...people.values()].slice(0, limit);
     },
 

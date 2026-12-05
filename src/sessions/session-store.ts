@@ -567,7 +567,7 @@ export interface SessionStore {
   participantsOf(sessionId: string): Promise<string[]>;
   participantsOfMany(sessionIds: readonly string[]): Promise<Map<string, string[]>>;
 
-  companionsOf(principalId: string, now: number, limit: number): Promise<string[]>;
+  companionsOf(tenant: Tenant, principalId: string, now: number, limit: number): Promise<string[]>;
 
   shareChat(tenant: Tenant, sessionIds: readonly string[], memberIds: readonly string[]): Promise<void>;
 

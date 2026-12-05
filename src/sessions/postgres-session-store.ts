@@ -540,7 +540,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
     ...createSessionSearch(q),
     ...createLlmCaptures({ db, now }),
     ...createSessionItems({ db, now }),
-    ...createSessionParticipants(q),
+    ...createSessionParticipants(q, db.forTenant),
     ...createSessionAdminReads(q),
     ...createSessionSpend({ db, now }),
     ...createSessionMeetings(db),

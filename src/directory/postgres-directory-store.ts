@@ -395,8 +395,8 @@ export function createPostgresDirectoryStore(connectionString: string): Director
       return rows.map(memberRow);
     },
 
-    async people(limit) {
-      const rows = await q(
+    async people(tenant, limit) {
+      const rows = await pg.forTenant(tenant).q(
         `SELECT ${MEMBER_COLS} FROM directory_members
          WHERE org_id = $1 AND type = 'internal' AND is_bot IS NOT TRUE AND btrim(display_name) <> ''
          ORDER BY display_name_lc, principal_id LIMIT $2`,

@@ -508,7 +508,7 @@ export interface App {
   ): Promise<{ deleted: true } | { deleted: false; reason: "not_found" | "in_flight" }>;
   purgeExpiredEphemeralSessions(cutoffMs: number, opts?: { deadline?: number; stop?: () => boolean }): Promise<number>;
   sessionParticipants(sessionId: string, principalId: string): Promise<ChatMembers | null>;
-  suggestedPeople(principalId: string, limit: number): Promise<DirectoryMember[]>;
+  suggestedPeople(tenant: Tenant, principalId: string, limit: number): Promise<DirectoryMember[]>;
   addSessionParticipants(
     tenant: Tenant,
     sessionId: string,

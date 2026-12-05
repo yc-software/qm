@@ -249,7 +249,7 @@ test("members open files attached in the chat, before and after it was shared", 
 test("people suggested for a mention are those the person shares the most chats with, then the rest of the directory", async () => {
   const { built, say, session } = await chatWith("shared-chat-suggest-");
   const suggested = async (who: string, limit = 8) =>
-    (await built.app.suggestedPeople(who, limit)).map((person) => person.principalId);
+    (await built.app.suggestedPeople(tenant, who, limit)).map((person) => person.principalId);
   await built.app.upsertDirectory([
     ...["owner", "member", "outsider"].map((principalId) => ({
       principalId,

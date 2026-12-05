@@ -62,6 +62,7 @@ export async function filterSessionsByParticipants<T extends { id: string }>(
 
 export function createSessionParticipants(
   q: PgPool["q"],
+  forTenant: PgPool["forTenant"],
 ): Pick<
   SessionStore,
   | "addParticipant"
@@ -285,8 +286,8 @@ export function createSessionParticipants(
 
     participantsOfMany,
 
-    async companionsOf(principalId, now, limit): Promise<string[]> {
-      const rows = await q(
+    async companionsOf(tenant, principalId, now, limit): Promise<string[]> {
+      const rows = await forTenant(tenant).q(
         `SELECT o.principal_id
            FROM participants p
            JOIN sessions s ON s.id = p.session_id AND ${OWN_CHAT("s")}
