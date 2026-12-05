@@ -300,8 +300,8 @@ a.chat-row-open {
   --row-solid: var(--row-hover);
   background: var(--row-hover);
 }
-.recent-project:not(:has(.session-row)) + .recent-project > .recent-project-head {
-  margin-top: 6px;
+.recent-project:not(:has(.session-row)) + .recent-project:not(:has(.session-row)) > .recent-project-head {
+  margin-top: 2px;
 }
 .recent-project-head.renaming {
   padding: 0;
@@ -381,7 +381,7 @@ a.chat-row-open {
   transition: opacity 0.14s ease;
 }
 .recent-project-head:hover .recent-project-new-chat,
-.recent-project-new-chat:focus-visible {
+.recent-project-head:has(:focus-visible) .recent-project-new-chat {
   opacity: 1;
 }
 .recent-project-children,
