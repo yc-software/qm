@@ -8,12 +8,10 @@ export function draftRecallCheck(turn: {
   labels: ReadonlyMap<string, string>;
 }): (draft: string) => Promise<ReplyVerdict | undefined> {
   const seen = new Set(turn.shown.map((fact) => fact.text));
-  let checked = false;
   return async (draft) => {
-    if (checked) return undefined;
-    checked = true;
     const unseen = (await turn.recall(memoryRecallQuery(draft, [], false))).filter((fact) => !seen.has(fact.text));
     if (!unseen.length) return undefined;
+    for (const fact of unseen) seen.add(fact.text);
     return {
       action: "retry",
       reason: "checked against memory",

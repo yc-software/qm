@@ -212,7 +212,7 @@ test("the reply check is armed for people's turns but never for automations such
   assert.deepEqual(armed, ["from a person"]);
 });
 
-test("a cron fire's draft is checked once against memory it had not been shown, so a cancellation wins", async () => {
+test("a cron fire's draft is checked against memory it had not been shown, each fact once, so a cancellation wins", async () => {
   const memory = createPostgresMemoryService(testDatabaseUrl());
   const verdicts: unknown[] = [];
   const runTurn: Agent["runTurn"] = async (turn) => {
@@ -229,9 +229,9 @@ test("a cron fire's draft is checked once against memory it had not been shown, 
     undefined,
     memory,
   ).handleTurn({
-    surface: "web",
+    surface: "cron",
     actor,
-    conversation: { kind: "dm", threadRef: "web-cron-draft", audience: [actor] } as Conversation,
+    conversation: { kind: "dm", threadRef: "cron-draft", audience: [actor] } as Conversation,
     origin: { kind: "automation" },
     text: "Draft the weekly agenda.",
   } as OrchestratorInput);

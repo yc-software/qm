@@ -2436,7 +2436,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           },
         }).catch(swallowAs("orchestrator: reply check setup", undefined));
         const draftCheck =
-          automatedTurn && !input.cronScript && !appEdit
+          automatedTurn && input.surface === "cron" && !input.cronScript
             ? draftRecallCheck({
                 recall: (query) => context.recallMemory(query, loadedFacts, undefined, query, session.id, Date.now()),
                 shown: recalled,
