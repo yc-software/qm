@@ -155,7 +155,7 @@ enum AttachmentUpload {
     }
   }
 
-  static func read(_ url: URL, name suppliedName: String? = nil, type: UTType? = nil) throws
+  static func read(_ url: URL, name suppliedName: String? = nil) throws
     -> PreparedAttachment
   {
     try Task.checkCancellation()
@@ -200,7 +200,7 @@ enum AttachmentUpload {
     retained = true
     return PreparedAttachment(
       name: name,
-      mimetype: type?.preferredMIMEType ?? values.contentType?.preferredMIMEType
+      mimetype: values.contentType?.preferredMIMEType
         ?? UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
         ?? "application/octet-stream",
       url: staging, size: size,
@@ -229,7 +229,6 @@ struct PickedMedia: Transferable {
 
 @MainActor enum AttachmentSource {
   case file(URL)
-  case image(NSItemProvider)
   case media(name: String, load: @Sendable () async throws -> URL)
 
   static func photos(_ items: [PhotosPickerItem], date: Date = Date()) -> [AttachmentSource] {
@@ -255,6 +254,28 @@ struct PickedMedia: Transferable {
     }
   }
 
+  static func pastedImages(_ pasteboard: UIPasteboard, date: Date = Date()) -> [AttachmentSource] {
+    guard pasteboard.hasImages else { return [] }
+    return pasteboard.items.compactMap(pastedImage).enumerated().map { ordinal, image in
+      .media(name: mediaName(video: false, ordinal: ordinal, date: date)) {
+        let url = PickedMedia.scratch(image.type.preferredFilenameExtension ?? "jpeg")
+        try image.data.write(to: url, options: .completeFileProtection)
+        return url
+      }
+    }
+  }
+
+  private static func pastedImage(_ item: [String: Any]) -> (data: Data, type: UTType)? {
+    for type in [UTType.png, .jpeg, .gif, .webP] {
+      if let data = item[type.identifier] as? Data { return (data, type) }
+    }
+    for (identifier, value) in item where UTType(identifier)?.conforms(to: .image) == true {
+      let image = value as? UIImage ?? (value as? Data).flatMap(UIImage.init(data:))
+      if let jpeg = image?.jpegData(compressionQuality: 0.9) { return (jpeg, .jpeg) }
+    }
+    return nil
+  }
+
   nonisolated static func mediaName(video: Bool, ordinal: Int, date: Date) -> String {
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -266,7 +287,6 @@ struct PickedMedia: Transferable {
   var name: String {
     switch self {
     case .file(let url): return url.lastPathComponent
-    case .image(let provider): return provider.suggestedName ?? "Pasted image"
     case .media(let name, _): return name
     }
   }
@@ -281,30 +301,6 @@ struct PickedMedia: Transferable {
       let suffix = url.pathExtension
       return try await AttachmentUpload.prepare(
         url, name: suffix.isEmpty ? name : "\(name).\(suffix)")
-    case .image(let provider):
-      guard
-        let type = provider.registeredTypeIdentifiers.compactMap(UTType.init)
-          .first(where: { $0.conforms(to: .image) })
-      else { throw QMError.message("The clipboard does not contain a supported image.") }
-      var filename = FilePreviewResource.filename(provider.suggestedName ?? "Pasted image")
-      if URL(fileURLWithPath: filename).pathExtension.isEmpty,
-        let suffix = type.preferredFilenameExtension
-      {
-        filename += ".\(suffix)"
-      }
-      let name = filename
-      return try await withCheckedThrowingContinuation { continuation in
-        provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, error in
-          do {
-            guard let url else {
-              throw error ?? QMError.message("The image could not be read. Copy it and try again.")
-            }
-            continuation.resume(returning: try AttachmentUpload.read(url, name: name, type: type))
-          } catch {
-            continuation.resume(throwing: error)
-          }
-        }
-      }
     }
   }
 }
