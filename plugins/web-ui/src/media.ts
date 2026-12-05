@@ -1,13 +1,14 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { repeat } from "lit/directives/repeat.js";
-import { ChevronLeft, ChevronRight, Download, ExternalLink, Maximize2, Pause, Play, Volume2, VolumeX, X } from "lucide";
+import { Download, Maximize2, Pause, Play, Volume2, VolumeX } from "lucide";
 import "./media.css";
 import { icon } from "./icons";
 import { tip } from "./tooltip";
 import { reportHandledError } from "./browser-errors";
 import { formatBytes } from "./ui";
 import { formatDuration, justifyRows, layoutRatio, MEDIA_GAP, type MediaItem } from "./media-layout";
+import { leaveViewer, mountViewer, reducedMotion, VIEWER_EASE, viewerBar, viewerNav } from "./viewer-shell";
 
 export { dataUrl, mediaKind, type MediaItem } from "./media-layout";
 
@@ -16,7 +17,6 @@ const MAX_HEIGHT = 460;
 const FEED_WIDTH = 700;
 const SPEEDS = [1, 1.5, 2, 0.5];
 const ZOOM_WORTHWHILE = 1.25;
-const EASE = "cubic-bezier(0.32, 0.72, 0, 1)";
 
 const ratios = new Map<string, number>();
 const naturalWidths = new Map<string, number>();
@@ -29,8 +29,21 @@ function frameSrc(src: string, at = 0.001): string {
   return src.startsWith("data:") ? src : `${src}#t=${at}`;
 }
 
-export function videoThumb(src: string, badge = "file-video-play", onError?: (event: Event) => void): TemplateResult {
-  return html`<video src=${frameSrc(src)} preload="metadata" muted playsinline tabindex="-1" @error=${onError}></video
+export function videoThumb(
+  src: string,
+  badge = "file-video-play",
+  onError?: (event: Event) => void,
+  onMetadata?: (event: Event) => void,
+): TemplateResult {
+  return html`<video
+      src=${frameSrc(src)}
+      preload="metadata"
+      muted
+      playsinline
+      tabindex="-1"
+      @error=${onError}
+      @loadedmetadata=${onMetadata}
+    ></video
     ><span class=${badge}>${icon(Play, 14)}</span>`;
 }
 
@@ -52,10 +65,6 @@ function inView(element: Element): boolean {
   const dock = element.closest(".chat-scroll")?.parentElement?.querySelector(".chat-bottom-dock");
   const bottom = Math.min(scroller?.bottom ?? innerHeight, dock?.getBoundingClientRect().top ?? innerHeight);
   return rect.top >= (scroller?.top ?? 0) && rect.bottom <= bottom;
-}
-
-function reducedMotion(): boolean {
-  return matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
 class MediaPlayer extends Base {
@@ -510,7 +519,7 @@ export function openMediaViewer(all: readonly MediaItem[], start = 0, options: V
     const full = { transform: "none", clipPath: "inset(0px 0px round 10px)" };
     return frame.animate(opening ? [small, full] : [full, small], {
       duration: opening ? 340 : 240,
-      easing: EASE,
+      easing: VIEWER_EASE,
       fill: opening ? "none" : "forwards",
     });
   };
@@ -523,18 +532,13 @@ export function openMediaViewer(all: readonly MediaItem[], start = 0, options: V
     active?.pause();
     if (active && tile instanceof MediaPlayer) tile.seek(active.time);
     if (document.fullscreenElement) void document.exitFullscreen();
-    dialog.classList.add("closing");
-    const done = (): void => {
+    leaveViewer(dialog, morph(false), () => {
       render(nothing, dialog);
       dialog.close();
       dialog.remove();
-      options.onShow?.(null);
       if (opener?.isConnected) opener.focus({ preventScroll: true });
-    };
-    const leaving = morph(false);
-    if (leaving) return void leaving.finished.then(done, done);
-    dialog.classList.add("fading");
-    setTimeout(done, reducedMotion() ? 0 : 180);
+      options.onShow?.(null);
+    });
   };
 
   const show = (next: number): void => {
@@ -613,64 +617,19 @@ export function openMediaViewer(all: readonly MediaItem[], start = 0, options: V
       items.length > 1 ? `${index + 1} of ${items.length}` : "",
     ].filter(Boolean);
     render(
-      html`<header class="mv-bar">
-          <div class="mv-title">
-            <strong dir="auto">${item.name}</strong>${meta.length ? html`<small>${meta.join(" · ")}</small>` : nothing}
-          </div>
-          <div class="mv-actions">
-            ${
-              item.download
-                ? html`<a
-                      class="mv-btn"
-                      href=${item.download}
-                      download=${item.name}
-                      aria-label="Download ${item.name}"
-                      ${tip("Download")}
-                      >${icon(Download, 18)}</a
-                    ><a
-                      class="mv-btn"
-                      href=${item.download}
-                      target="_blank"
-                      rel="noreferrer"
-                      aria-label="Open ${item.name} in a new tab"
-                      ${tip("Open in new tab")}
-                      >${icon(ExternalLink, 18)}</a
-                    >`
-                : nothing
-            }
-            <button type="button" class="mv-btn" aria-label="Close" ${tip("Close")} @click=${close}>
-              ${icon(X, 18)}
-            </button>
-          </div>
-        </header>
+      html`${viewerBar({
+          name: item.name,
+          facts: meta,
+          href: item.download,
+          close,
+        })}
         <div
           class="mv-stage ${zoomed ? "zoomed" : ""}"
           @click=${(event: MouseEvent) => {
             if (event.target === event.currentTarget) close();
           }}
         >
-          ${keyed(`${index} ${item.src}`, frameTemplate(item))}
-          ${
-            items.length > 1
-              ? html`<button
-                    type="button"
-                    class="mv-nav mv-prev"
-                    aria-label="Previous"
-                    ?disabled=${index === 0}
-                    @click=${() => show(index - 1)}
-                  >
-                    ${icon(ChevronLeft, 22)}</button
-                  ><button
-                    type="button"
-                    class="mv-nav mv-next"
-                    aria-label="Next"
-                    ?disabled=${index === items.length - 1}
-                    @click=${() => show(index + 1)}
-                  >
-                    ${icon(ChevronRight, 22)}
-                  </button>`
-              : nothing
-          }
+          ${keyed(`${index} ${item.src}`, frameTemplate(item))} ${viewerNav(index, items.length, show)}
         </div>
         ${
           items.length > 1
@@ -698,24 +657,14 @@ export function openMediaViewer(all: readonly MediaItem[], start = 0, options: V
     );
   };
 
-  dialog.addEventListener("cancel", (event) => {
-    event.preventDefault();
-    close();
-  });
   dialog.addEventListener("qm-media-ratio", draw);
   dialog.addEventListener("keydown", (event) => {
-    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-      event.preventDefault();
-      show(index + (event.key === "ArrowLeft" ? -1 : 1));
-    } else if (event.key === " " && !(event.target as Element).closest("button, a, [role='slider']")) {
-      event.preventDefault();
-      player()?.toggle();
-    }
+    if (event.key !== " " || (event.target as Element).closest("button, a, [role='slider']")) return;
+    event.preventDefault();
+    player()?.toggle();
   });
-  document.body.append(dialog);
   draw();
-  dialog.showModal();
-  dialog.focus({ preventScroll: true });
+  mountViewer(dialog, close, (by) => show(index + by));
   options.onShow?.(all.indexOf(items[index]!));
   morph(true);
 }

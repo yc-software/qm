@@ -39,8 +39,8 @@ test("file preview escapes CSV cells, preserves truncation warnings, copies raw 
     assert.doesNotMatch(dialog.textContent!, /Open raw|Source/);
     dialog.querySelector<HTMLButtonElement>('[aria-label="Copy text"]')!.click();
     await until(() => copied === text);
-    dialog.querySelector<HTMLButtonElement>('[aria-label="Close preview"]')!.click();
-    assert.equal(document.querySelector("dialog"), null);
+    dialog.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click();
+    await until(() => !document.querySelector("dialog"));
     assert.equal(document.activeElement, opener);
   } finally {
     await close();

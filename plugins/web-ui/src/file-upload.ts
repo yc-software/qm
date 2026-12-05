@@ -1,6 +1,14 @@
-import { errMessage } from "../../chassis/src/errors";
+import { swallow } from "../../chassis/src/errors";
 import { webFetch, withBase } from "./core-bridge";
-import { FolderDropError, folderToZipFile, isFolderReadError, splitDropItems } from "./folder-drop";
+import { dropContents, folderDropMessage, folderToZipFile } from "./folder-drop";
+
+export interface FileUpload {
+  key: string;
+  file: globalThis.File;
+  scope: string | null;
+  picture: string | null;
+  state: "waiting" | "sending" | "failed";
+}
 
 async function fileSha256(file: File): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
@@ -29,23 +37,16 @@ export async function uploadFile(file: File, scope: string | null): Promise<void
   throw new Error(message);
 }
 
-export function carriesFiles(data: DataTransfer | null): boolean {
-  return Array.from(data?.types ?? []).includes("Files");
-}
-
-export async function droppedFiles(data: DataTransfer | null): Promise<{ files: File[]; trouble: string }> {
-  const { files, folders } = splitDropItems(Array.from(data?.items ?? []));
-  if (!files.length && !folders.length) files.push(...Array.from(data?.files ?? []));
-  let trouble = "";
+export async function droppedFiles(data: DataTransfer | null): Promise<{ files: File[]; troubles: string[] }> {
+  const { files, folders } = dropContents(data);
+  const troubles: string[] = [];
   for (const folder of folders) {
     try {
       files.push(await folderToZipFile(folder));
     } catch (err) {
-      if (err instanceof FolderDropError) trouble = err.message;
-      else if (isFolderReadError(err))
-        trouble = "That drop included a folder this browser can't read. Zip it and drop the archive instead.";
-      else trouble = errMessage(err, `Couldn't read "${folder.name}".`);
+      swallow("web:folder_drop", err);
+      troubles.push(folderDropMessage(err, `Couldn't read "${folder.name}".`));
     }
   }
-  return { files, trouble };
+  return { files, troubles };
 }

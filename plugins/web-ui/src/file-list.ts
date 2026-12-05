@@ -1,5 +1,5 @@
-import { filePreviewKind } from "./file-open.ts";
-import { mediaKind } from "./media-layout.ts";
+import { startOfDay, subDays } from "date-fns";
+import { fileExtension, fileKind, isCode, type FileKind } from "./file-open.ts";
 
 export interface FileItem {
   id: string;
@@ -16,7 +16,7 @@ export interface FileItem {
 export type FileSource = "made" | "added" | "shared";
 
 export interface FileRow extends FileItem {
-  source: FileSource;
+  source: FileSource | null;
 }
 
 export type FileLook =
@@ -61,26 +61,54 @@ const FACET_OF: Record<FileLook, FileFacet> = {
   other: "other",
 };
 
-const PLAIN_TEXT = /\.(?:txt|text|log)$/;
+const KIND_LOOK: Record<FileKind, FileLook> = {
+  image: "image",
+  picture: "image",
+  video: "video",
+  audio: "audio",
+  pdf: "pdf",
+  markdown: "prose",
+  html: "prose",
+  csv: "table",
+  tsv: "table",
+  text: "code",
+};
+
+const LOOK_BY_EXTENSION = new Map<string, FileLook>([
+  ...["xls", "xlsx", "ods", "numbers"].map((extension): [string, FileLook] => [extension, "sheet"]),
+  ...["ppt", "pptx", "key", "odp"].map((extension): [string, FileLook] => [extension, "slides"]),
+  ...["doc", "docx", "odt", "rtf", "pages"].map((extension): [string, FileLook] => [extension, "doc"]),
+  ...["zip", "tar", "gz", "tgz", "rar", "7z"].map((extension): [string, FileLook] => [extension, "archive"]),
+]);
+
+const LOOK_BY_MIME = new Map<string, FileLook>([
+  ["application/vnd.ms-excel", "sheet"],
+  ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "sheet"],
+  ["application/vnd.oasis.opendocument.spreadsheet", "sheet"],
+  ["application/vnd.ms-powerpoint", "slides"],
+  ["application/vnd.openxmlformats-officedocument.presentationml.presentation", "slides"],
+  ["application/vnd.oasis.opendocument.presentation", "slides"],
+  ["application/msword", "doc"],
+  ["application/vnd.openxmlformats-officedocument.wordprocessingml.document", "doc"],
+  ["application/vnd.oasis.opendocument.text", "doc"],
+  ["application/rtf", "doc"],
+  ["application/zip", "archive"],
+  ["application/x-zip-compressed", "archive"],
+  ["application/x-tar", "archive"],
+  ["application/gzip", "archive"],
+  ["application/x-gzip", "archive"],
+  ["application/x-7z-compressed", "archive"],
+  ["application/vnd.rar", "archive"],
+  ["application/x-rar-compressed", "archive"],
+]);
 
 export function fileLook(name: string, mimetype: string): FileLook {
-  const file = name.toLowerCase();
+  const extension = fileExtension(name);
   const mime = mimetype.split(";", 1)[0]!.trim().toLowerCase();
-  const media = mediaKind(file, mime);
-  if (media) return media;
-  if (mime === "image/svg+xml" || file.endsWith(".svg")) return "image";
-  if (mime.includes("pdf") || file.endsWith(".pdf")) return "pdf";
-  const preview = filePreviewKind(file, mime);
-  if (preview === "markdown" || preview === "html") return "prose";
-  if (preview === "csv" || preview === "tsv") return "table";
-  if (preview === "text")
-    return PLAIN_TEXT.test(file) || (mime === "text/plain" && !/\.\w+$/.test(file)) ? "text" : "code";
-  if (/(?:spreadsheet|excel)/.test(mime) || /\.(?:xls|xlsx|ods|numbers)$/.test(file)) return "sheet";
-  if (/(?:presentation|powerpoint)/.test(mime) || /\.(?:ppt|pptx|key|odp)$/.test(file)) return "slides";
-  if (/(?:msword|wordprocessing|opendocument\.text|rtf)/.test(mime) || /\.(?:doc|docx|odt|rtf|pages)$/.test(file))
-    return "doc";
-  if (/(?:zip|archive|compressed|tar|gzip)/.test(mime) || /\.(?:zip|tar|gz|tgz|rar|7z)$/.test(file)) return "archive";
-  return "other";
+  const kind = fileKind(name, mime);
+  if (kind === "text") return isCode(name) ? "code" : "text";
+  if (kind) return KIND_LOOK[kind];
+  return LOOK_BY_EXTENSION.get(extension) ?? LOOK_BY_MIME.get(mime) ?? "other";
 }
 
 export function fileFacet(look: FileLook): FileFacet {
@@ -88,9 +116,8 @@ export function fileFacet(look: FileLook): FileFacet {
 }
 
 export function fileBadge(name: string): string {
-  const dot = name.lastIndexOf(".");
-  const extension = dot > 0 ? name.slice(dot + 1) : "";
-  return /^[a-z0-9]{1,5}$/i.test(extension) ? extension.toUpperCase() : "FILE";
+  const extension = fileExtension(name);
+  return extension && !extension.includes(" ") ? extension.toUpperCase() : "FILE";
 }
 
 export interface FileFilters {
@@ -106,26 +133,18 @@ export function fileListNeedsAllPages(filters: FileFilters): boolean {
 export function fileMatches(file: FileRow, filters: FileFilters, scopeName: string): boolean {
   if (filters.source && file.source !== filters.source) return false;
   if (filters.facet && fileFacet(fileLook(file.name, file.mimetype)) !== filters.facet) return false;
-  const words = filters.query.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = filters.query.toLowerCase().split(" ").filter(Boolean);
   if (!words.length) return true;
   const haystack = `${file.name} ${file.mimetype} ${scopeName}`.toLowerCase();
   return words.every((word) => haystack.includes(word));
 }
 
-const DAY = 86_400_000;
-
-function startOfDay(at: number): number {
-  const day = new Date(at);
-  day.setHours(0, 0, 0, 0);
-  return day.getTime();
-}
-
 export function fileIsRecent(createdAt: number, now: number): boolean {
-  return createdAt >= startOfDay(now) - 6 * DAY;
+  return createdAt >= subDays(startOfDay(now), 6).getTime();
 }
 
 function fileShelf(createdAt: number, now: number): string {
-  if (createdAt >= startOfDay(now)) return "Today";
+  if (createdAt >= startOfDay(now).getTime()) return "Today";
   if (fileIsRecent(createdAt, now)) return "This week";
   const made = new Date(createdAt);
   const month = made.toLocaleDateString(undefined, { month: "long" });
@@ -141,82 +160,4 @@ export function shelveFiles<T extends { createdAt: number }>(files: readonly T[]
     else shelves.set(label, [file]);
   }
   return [...shelves];
-}
-
-export interface SheetPeek {
-  title: string;
-  lines: string[];
-  cells: string[][];
-}
-
-const PEEK_LINES = 14;
-const PEEK_ROWS = 8;
-const PEEK_COLUMNS = 3;
-
-function proseLines(text: string, html: boolean): string[] {
-  const plain = html
-    ? text
-        .replace(/<(script|style|head)\b[\s\S]*?(?:<\/\1>|$)/gi, " ")
-        .replace(/<\/(?:p|div|h\d|li|tr|section|article|header)>|<br\s*\/?>/gi, "\n")
-        .replace(/<[^>]*>?/g, " ")
-        .replace(/&nbsp;/g, " ")
-        .replace(/&amp;/g, "&")
-    : text
-        .replace(/^---\n[\s\S]*?\n---\n/, "")
-        .replace(/^[ \t]*(?:```.*|\|?[ \t:|-]+\|?)[ \t]*$/gm, "")
-        .replace(/[ \t]*\|[ \t]*/g, "  ")
-        .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
-        .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-        .replace(/^ {0,3}(?:#{1,6}|>|[-*+]|\d+\.)[ \t]+/gm, "")
-        .replace(/[*`~]+|(?<![a-z0-9])_+|_+(?![a-z0-9])/gi, "");
-  return plain
-    .split("\n")
-    .map((line) => line.replace(/\s+/g, " ").trim())
-    .filter(Boolean);
-}
-
-function rowCells(line: string, delimiter: string): string[] {
-  const cells: string[] = [];
-  let cell = "";
-  let quoted = false;
-  for (let at = 0; at < line.length; at++) {
-    const char = line[at]!;
-    if (quoted && char === '"' && line[at + 1] === '"') {
-      cell += char;
-      at++;
-    } else if (char === '"' && (quoted || !cell)) quoted = !quoted;
-    else if (char === delimiter && !quoted) {
-      cells.push(cell);
-      cell = "";
-    } else cell += char;
-  }
-  return [...cells, cell].map((value) => value.trim());
-}
-
-function tableCells(text: string, delimiter: string): string[][] {
-  return text
-    .split("\n")
-    .filter((line) => line.trim())
-    .slice(0, PEEK_ROWS)
-    .map((line) => rowCells(line, delimiter).slice(0, PEEK_COLUMNS));
-}
-
-export function sheetPeek(look: FileLook, name: string, text: string): SheetPeek {
-  const body = text.replace(/\r\n?/g, "\n").replace(/\uFFFD+$/, "");
-  if (look === "table") return { title: "", lines: [], cells: tableCells(body, /\.tsv$/i.test(name) ? "\t" : ",") };
-  if (look === "prose") {
-    const html = /\.html?$/i.test(name);
-    const lines = proseLines(body, html);
-    return { title: lines[0] ?? "", lines: lines.slice(1, PEEK_LINES), cells: [] };
-  }
-  return {
-    title: "",
-    lines: body
-      .replace(/^\n+/, "")
-      .replace(/\n{3,}/g, "\n\n")
-      .split("\n")
-      .slice(0, PEEK_LINES + 4)
-      .map((line) => line.replace(/\t/g, "  ").slice(0, 80)),
-    cells: [],
-  };
 }

@@ -5,7 +5,6 @@ import {
   fileListNeedsAllPages,
   fileLook,
   fileMatches,
-  sheetPeek,
   shelveFiles,
   type FileRow,
 } from "../src/file-list.ts";
@@ -67,25 +66,4 @@ test("files are shelved by when they arrived, newest shelf first", () => {
       ["March 2025", 1],
     ],
   );
-});
-
-test("a sheet peeks at what the file says, not its markup", () => {
-  const prose = sheetPeek(
-    "prose",
-    "notes.md",
-    "# Launch **plan**\n\n| a | b |\n|---|---|\n- ship [it](https://x.test)\n",
-  );
-  assert.deepEqual([prose.title, ...prose.lines], ["Launch plan", "a b", "ship it"]);
-  const page = sheetPeek("prose", "page.html", "<head><title>t</title></head><h1>Hello</h1><p>Body &amp; soul</p>");
-  assert.deepEqual([page.title, ...page.lines], ["Hello", "Body & soul"]);
-  const table = sheetPeek("table", "export.csv", 'name,note,n,extra\n"Acme, Inc","said ""hi""",3,x\n');
-  assert.deepEqual(table.cells, [
-    ["name", "note", "n"],
-    ["Acme, Inc", 'said "hi"', "3"],
-  ]);
-  assert.deepEqual(sheetPeek("code", "a.py", "\n\nimport os\n\n\n\nprint(1)\n").lines.slice(0, 3), [
-    "import os",
-    "",
-    "print(1)",
-  ]);
 });

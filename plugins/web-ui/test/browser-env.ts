@@ -26,6 +26,7 @@ export async function browserEnv(
   });
   dom.window.HTMLElement.prototype.getAnimations = () => [];
   dom.window.HTMLElement.prototype.scrollIntoView = () => {};
+  dom.window.HTMLElement.prototype.scrollTo = () => {};
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const realSetTimeout = globalThis.setTimeout;
   const realSetInterval = globalThis.setInterval;

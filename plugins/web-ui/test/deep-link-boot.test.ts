@@ -427,7 +427,7 @@ const markdownFile = (path: string): Response | undefined => {
   if (path === "/api/files/doc1")
     return Response.json({ id: "doc1", name: "housing index.md", mimetype: "text/markdown", openable: true });
   if (path.startsWith("/api/files/doc1/content")) return new Response("# Housing index");
-  if (path === "/api/files/pdf1") return Response.json({ id: "pdf1", name: "report.pdf", mimetype: "application/pdf" });
+  if (path === "/api/files/zip1") return Response.json({ id: "zip1", name: "report.zip", mimetype: "application/zip" });
   return undefined;
 };
 const stubShowModal = (): void => {
@@ -473,9 +473,9 @@ test("a file link clicked in a chat previews the file over that chat", async () 
     await h.boot();
     assert.equal(click("doc1"), true, "the link must not open the app in another window");
     assert.equal(await viewerShows(), "# Housing index");
-    assert.equal(click("pdf1"), true);
+    assert.equal(click("zip1"), true);
     await settle(() => windows.length > 0);
-    assert.deepEqual(windows, ["/api/files/pdf1/content/report.pdf"], "a file with no preview opens on its own");
+    assert.deepEqual(windows, ["/api/files/zip1/content/report.zip"], "a file with no preview opens on its own");
     assert.equal(opened.opener, null);
     assert.equal(h.visibleConversation().state.sessionId, SESSION.id);
   } finally {

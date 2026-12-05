@@ -121,9 +121,6 @@ dialog.file-viewer[open] {
 .file-viewer-table td + td {
   border-left: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
 }
-.file-viewer-table td.number {
-  text-align: right;
-}
 .file-viewer-table tr:first-child td {
   position: sticky;
   top: 0;
@@ -148,44 +145,18 @@ dialog.file-viewer[open] {
   max-width: 100%;
   max-height: 100%;
 }
-.file-viewer-card {
-  display: grid;
-  justify-items: center;
-  gap: 14px;
-  padding: 40px 32px 36px;
-  font-size: var(--font-14);
-  text-align: center;
-}
-.file-viewer-badge {
-  padding: 10px 16px;
-  border-radius: 12px;
-  background: rgb(255 255 255 / 0.1);
-  color: #fff;
-  font-size: 20px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-}
-.file-viewer-get {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  margin-top: 6px;
-  padding: 8px 16px;
-  border-radius: 999px;
-  background: #fff;
-  color: #111;
-  font-size: var(--font-14);
-  font-weight: 550;
-  text-decoration: none;
-}
-.file-viewer-get:hover {
-  background: rgb(255 255 255 / 0.88);
-}
 @media (max-width: 640px) {
   .file-viewer-sheet {
     border-radius: 10px;
   }
   .file-viewer-prose {
     padding: 28px 20px 56px;
+  }
+  .file-viewer .mv-nav {
+    top: auto;
+    bottom: 20px;
+    display: grid;
+    margin-top: 0;
+    background: rgb(40 40 44 / 0.86);
   }
 }

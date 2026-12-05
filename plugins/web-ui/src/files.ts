@@ -21,20 +21,21 @@ import {
   type FileRow,
   type FileSource,
 } from "./file-list";
-import { openFilePreview } from "./file-open.ts";
+import { openFilePreview, openFilePreviews, type PreviewFile } from "./file-open.ts";
 import {
+  fileProvenance,
   fileSourceLabel,
   fileTile,
   fileWhen,
   ghostTiles,
-  uploadPeek,
+  fileTileOf,
+  neighbourTile,
   uploadTile,
   watchFilePeeks,
-  type FileUpload,
 } from "./file-tile";
-import { carriesFiles, droppedFiles, uploadFile } from "./file-upload";
+import { droppedFiles, uploadFile, type FileUpload } from "./file-upload";
+import { carriesFiles } from "./folder-drop";
 import { icon } from "./icons";
-import { mediaKind, openMediaViewer } from "./media";
 import { browserRenderableImage } from "./media-layout";
 import { scopedSession, scopedViewTopbar } from "./session-scope";
 import { appState, syncUrlFromState } from "./shell";
@@ -154,30 +155,36 @@ function shelvesTpl(visible: FileRow[]): TemplateResult {
   return html`${shelveFiles(visible, Date.now()).map(
     ([label, files]) =>
       html`<section class="files-shelf" aria-label=${label}>
-        <h2>${label}<small>${files.length}</small></h2>
+        <h2>${label} <small>${files.length}</small></h2>
         <div class="files-grid">
           ${repeat(
             files,
             (f) => f.id,
-            (f) => fileTile(f, { place: filePlace(f), fresh: freshFiles.has(f.id), onOpen: openFile }),
+            (f) =>
+              fileTile(f, { place: filePlace(f), fresh: freshFiles.has(f.id), onOpen: openFile, redraw: drawFiles }),
           )}
         </div>
       </section>`,
   )}`;
 }
 
+function uploadScope(): string | null {
+  return filesScope ?? personalScopeId();
+}
+
 function sheetTpl(visible: FileRow[], filtered: boolean): TemplateResult {
-  if (filesLoading && !fileRows.length && !uploads.length)
+  const adding = uploads.filter((upload) => upload.scope === uploadScope());
+  if (filesLoading && !fileRows.length && !adding.length)
     return html`<section class="files-shelf" aria-label="Loading files">
       <h2 class="ghost">&nbsp;</h2>
       ${ghostTiles(8)}
     </section>`;
-  if (!uploads.length) return visible.length ? shelvesTpl(visible) : emptyTpl(filtered);
+  if (!adding.length) return visible.length ? shelvesTpl(visible) : emptyTpl(filtered);
   return html`<section class="files-shelf" aria-label="Adding">
       <h2>Adding</h2>
       <div class="files-grid">
         ${repeat(
-          uploads,
+          adding,
           (upload) => upload.key,
           (upload) => uploadTile(upload),
         )}
@@ -194,6 +201,7 @@ function drawFiles(): void {
     filesHost.addEventListener("dragenter", onFileDrag);
     filesHost.addEventListener("dragover", onFileDrag);
     filesHost.addEventListener("drop", onFileDrop);
+    filesHost.addEventListener("keydown", onFilesKey);
     appState.mainEl.replaceChildren(filesHost);
     moreWatch?.disconnect();
     moreWatch =
@@ -207,7 +215,7 @@ function drawFiles(): void {
           );
   }
   const visible = visibleFiles();
-  const filtered = Boolean(filesFilters.query.trim() || filesFilters.facet || filesFilters.source);
+  const filtered = fileListNeedsAllPages(filesFilters);
   filesHost.classList.toggle("scoped-view", Boolean(scopedSession.active));
   render(
     html`
@@ -283,67 +291,50 @@ function drawFiles(): void {
 }
 
 function tileOf(id: string): HTMLElement | null {
-  const tiles = filesHost?.querySelectorAll<HTMLElement>(".file-tile[data-file]") ?? [];
-  return [...tiles].find((tile) => tile.dataset.file === id) ?? null;
-}
-
-function isShown(f: FileItem): boolean {
-  const kind = mediaKind(f.name, f.mimetype);
-  return kind === "image" || kind === "video";
+  return filesHost ? fileTileOf(filesHost, id) : null;
 }
 
 function fileNote(f: FileRow): string {
-  const place = filePlace(f);
-  return `${fileSourceLabel(f.source)}${place ? ` in ${place}` : ""} · ${fileWhen(f.createdAt)}`;
+  return [fileProvenance(f, filePlace(f)), fileWhen(f.createdAt)].filter(Boolean).join(" · ");
 }
 
-function showFile(file: FileRow, among: readonly FileRow[]): void {
-  const shown = (index: number | null): void => {
-    shownFileId = index === null ? null : (peers[index]?.id ?? null);
-    syncUrlFromState();
+function previewOf(f: FileRow): PreviewFile {
+  return {
+    name: f.name,
+    href: fileContentUrl(f.id, f.name),
+    mimetype: f.mimetype,
+    size: f.sizeBytes,
+    detail: `${formatBytes(f.sizeBytes)} · ${fileNote(f)}`,
   };
-  const peers = among.filter((f) => f.openable && isShown(f) === isShown(file));
-  const start = Math.max(0, peers.indexOf(file));
-  if (isShown(file)) {
-    openMediaViewer(
-      peers.map((f) => {
-        const src = fileContentUrl(f.id, f.name);
-        return { kind: mediaKind(f.name, f.mimetype)!, name: f.name, src, download: src, size: f.sizeBytes };
-      }),
-      start,
-      { originOf: (index) => tileOf(peers[index]!.id)?.querySelector("img, video") ?? null, onShow: shown },
-    );
-    return;
-  }
-  void import("./file-viewer.ts").then(
-    ({ openFileViewer }) =>
-      openFileViewer(
-        peers.map((f) => ({
-          name: f.name,
-          href: fileContentUrl(f.id, f.name),
-          mimetype: f.mimetype,
-          detail: `${formatBytes(f.sizeBytes)} · ${fileNote(f)}`,
-        })),
-        start,
-        { originOf: (index) => tileOf(peers[index]!.id)?.querySelector(".file-tile-view") ?? null, onShow: shown },
-      ),
-    (error: unknown) => {
-      reportHandledError("web:file_preview", error);
-      window.open(fileContentUrl(file.id, file.name), "_blank", "noopener,noreferrer");
+}
+
+function returnToTile(id: string | null): void {
+  const tile = id ? tileOf(id) : null;
+  tile?.focus({ preventScroll: true });
+  tile?.scrollIntoView({ block: "nearest" });
+}
+
+function showFile(file: FileRow, among: readonly FileRow[]): boolean {
+  const rows = among.includes(file) ? among.filter((f) => f.openable) : [file];
+  return openFilePreviews(rows.map(previewOf), rows.indexOf(file), {
+    originOf: (index) => tileOf(rows[index]!.id)?.querySelector(".file-tile-view") ?? null,
+    onShow: (index) => {
+      const last = shownFileId;
+      shownFileId = index === null ? null : rows[index]!.id;
+      syncUrlFromState();
+      if (index === null) returnToTile(last);
     },
-  );
+  });
 }
 
 function openFile(event: MouseEvent, file: FileRow): void {
-  if (!isPlainLeftClick(event)) return;
-  event.preventDefault();
-  showFile(file, visibleFiles());
+  if (isPlainLeftClick(event) && showFile(file, visibleFiles())) event.preventDefault();
 }
 
 function onFilesKey(event: KeyboardEvent): void {
-  if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+  if (event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
+  if (!filesHost?.isConnected) return;
   const target = event.target as HTMLElement;
-  if (!filesHost?.isConnected || !(filesHost.contains(target) || target.contains(filesHost))) return;
   const search = filesHost.querySelector<HTMLInputElement>(".list-search input");
   if (target === search) {
     if (event.key === "Escape" && filesFilters.query) setFilters({ query: "" });
@@ -357,7 +348,7 @@ function onFilesKey(event: KeyboardEvent): void {
     return;
   }
   if (tile && event.key.startsWith("Arrow")) {
-    const next = neighbourTile(tile, event.key);
+    const next = neighbourTile(filesHost, tile, event.key);
     if (!next) return;
     event.preventDefault();
     next.focus();
@@ -366,26 +357,22 @@ function onFilesKey(event: KeyboardEvent): void {
   if (
     event.key.length === 1 &&
     event.key !== " " &&
-    !target.closest("input, textarea, select, button, [contenteditable]")
+    !event.repeat &&
+    !target.closest("input, textarea, select, button, [contenteditable], dialog")
   )
     search?.focus();
 }
 
-function neighbourTile(from: HTMLElement, key: string): HTMLElement | null {
-  const tiles = [...(filesHost?.querySelectorAll<HTMLElement>("a.file-tile") ?? [])];
-  const at = tiles.indexOf(from);
-  if (key === "ArrowLeft" || key === "ArrowRight") return tiles[at + (key === "ArrowLeft" ? -1 : 1)] ?? null;
-  const here = from.getBoundingClientRect();
-  const down = key === "ArrowDown";
-  const rows = (down ? tiles.slice(at + 1) : tiles.slice(0, at).reverse())
-    .map((tile) => ({ tile, rect: tile.getBoundingClientRect() }))
-    .filter(({ rect }) => (down ? rect.top > here.top + 4 : rect.top < here.top - 4));
-  const row = rows[0]?.rect.top;
-  if (row === undefined) return null;
-  return rows
-    .filter(({ rect }) => Math.abs(rect.top - row) < 4)
-    .reduce((best, next) => (Math.abs(next.rect.left - here.left) < Math.abs(best.rect.left - here.left) ? next : best))
-    .tile;
+async function refreshFirstPage(): Promise<void> {
+  const requestSeq = filesRequestSeq;
+  try {
+    const page = await fetchFilePage();
+    if (requestSeq !== filesRequestSeq) return;
+    mergeRows(page.rows);
+    if (!fileRows.length) filesNextCursor = page.nextCursor;
+  } catch (e) {
+    if (requestSeq === filesRequestSeq) filesNotice = errMessage(e, "Failed to load files.");
+  }
 }
 
 async function runUploads(): Promise<void> {
@@ -393,53 +380,47 @@ async function runUploads(): Promise<void> {
   uploadsRunning = true;
   const known = new Set(fileRows.map((f) => f.id));
   let added = 0;
-  let trouble = "";
+  const troubles: string[] = [];
   for (let next = uploads.find((u) => u.state === "waiting"); next; next = uploads.find((u) => u.state === "waiting")) {
     next.state = "sending";
     drawFiles();
     try {
-      await uploadFile(next.file, filesScope ?? personalScopeId());
+      await uploadFile(next.file, next.scope);
       added++;
       uploads = uploads.filter((u) => u !== next);
       if (next.picture) URL.revokeObjectURL(next.picture);
     } catch (e) {
       next.state = "failed";
-      trouble = errMessage(e, "Upload failed.");
+      troubles.push(`Couldn't add "${next.file.name}": ${errMessage(e, "Upload failed.")}`);
     }
   }
   const failed = uploads.length;
   for (const upload of uploads) if (upload.picture) URL.revokeObjectURL(upload.picture);
   uploads = [];
   uploadsRunning = false;
-  if (failed) filesNotice = `${added ? `Added ${added} of ${added + failed}. ` : ""}${trouble}`;
+  if (failed)
+    filesNotice = [added ? `Added ${added} of ${added + failed}.` : "", ...troubles].filter(Boolean).join(" ");
   filesSaid = added ? `Added ${added} ${added === 1 ? "file" : "files"}.` : "";
   if (!added) return drawFiles();
-  await loadFiles(appState.viewRenderSeq);
+  await refreshFirstPage();
   freshFiles = new Set(fileRows.filter((f) => !known.has(f.id)).map((f) => f.id));
   drawFiles();
-  filesHost?.scrollTo?.({ top: 0, behavior: "smooth" });
+  filesHost?.scrollTo({ top: 0, behavior: "smooth" });
 }
 
-function addFiles(files: readonly globalThis.File[], trouble = ""): void {
-  filesNotice = trouble;
-  const added = files.map((file, at): FileUpload => ({
-    key: `${Date.now()}:${at}:${file.name}`,
+function addFiles(files: readonly globalThis.File[], troubles: readonly string[] = []): void {
+  if (troubles.length) filesNotice = troubles.join(" ");
+  const scope = uploadScope();
+  const added = files.map((file): FileUpload => ({
+    key: crypto.randomUUID(),
     file,
+    scope,
     picture: browserRenderableImage(file.type) ? URL.createObjectURL(file) : null,
-    peek: "pending",
     state: "waiting",
   }));
   uploads = [...uploads, ...added];
-  for (const upload of added)
-    void uploadPeek(upload.file).then(
-      (peek) => {
-        upload.peek = peek;
-        if (uploads.includes(upload)) drawFiles();
-      },
-      () => {},
-    );
   drawFiles();
-  filesHost?.scrollTo?.({ top: 0, behavior: "smooth" });
+  filesHost?.scrollTo({ top: 0, behavior: "smooth" });
   void runUploads();
 }
 
@@ -462,12 +443,12 @@ function onFileDrop(e: DragEvent): void {
   e.preventDefault();
   e.stopPropagation();
   filesDrag.reset();
-  void droppedFiles(e.dataTransfer).then(({ files, trouble }) => addFiles(files, trouble));
+  void droppedFiles(e.dataTransfer).then(({ files, troubles }) => addFiles(files, troubles));
 }
 
 function onFilesPaste(e: ClipboardEvent): void {
   if (!filesHost?.isConnected) return;
-  if ((e.target as HTMLElement | null)?.closest("input, textarea, [contenteditable]")) return;
+  if ((e.target as HTMLElement | null)?.closest("input, textarea, [contenteditable], dialog")) return;
   const files = Array.from(e.clipboardData?.files ?? []);
   if (!files.length) return;
   e.preventDefault();
@@ -475,7 +456,9 @@ function onFilesPaste(e: ClipboardEvent): void {
 }
 
 if (typeof document !== "undefined") {
-  document.addEventListener("keydown", onFilesKey);
+  document.addEventListener("keydown", (event) => {
+    if (event.target === document.body) onFilesKey(event);
+  });
   document.addEventListener("paste", onFilesPaste);
 }
 
@@ -559,6 +542,7 @@ async function loadFiles(seq: number): Promise<void> {
   const requestSeq = ++filesRequestSeq;
   filesLoadAllQueued = false;
   filesLoadingMore = false;
+  moreFailed = false;
   filesLoading = true;
   await ensureContexts();
   drawFiles();
@@ -585,19 +569,17 @@ export function openFileById(id: string): void {
   linkedFileId = id;
 }
 
-async function previewFileById(id: string): Promise<string | undefined> {
-  const file = await api<FileItem>(`/api/files/${encodeURIComponent(id)}`);
-  const href = fileContentUrl(file.id, file.name);
-  return openFilePreview(file.name, href, file.mimetype) ? undefined : href;
+function openOnItsOwn(href: string): void {
+  const opened = window.open(href, "_blank");
+  if (opened) opened.opener = null;
+  else window.location.assign(href);
 }
 
 export function openFileLink(id: string, link: string): void {
-  void previewFileById(id).then(
-    (unpreviewed) => {
-      if (!unpreviewed) return;
-      const opened = window.open(unpreviewed, "_blank");
-      if (opened) opened.opener = null;
-      else window.location.assign(unpreviewed);
+  void api<FileItem>(`/api/files/${encodeURIComponent(id)}`).then(
+    (file) => {
+      const href = fileContentUrl(file.id, file.name);
+      if (!openFilePreview(file.name, href, file.mimetype)) openOnItsOwn(href);
     },
     (error: unknown) => {
       reportHandledError("web:file_link", error);
@@ -614,8 +596,12 @@ async function openLinkedFile(): Promise<void> {
   try {
     const file = await api<FileItem>(`/api/files/${encodeURIComponent(id)}`);
     if (!file.openable) throw new ApiError("not_found", 404);
-    const row = fileRows.find((f) => f.id === id) ?? { ...file, source: file.direction === "out" ? "made" : "added" };
-    showFile(row, [row]);
+    if (appState.currentView !== "files") return;
+    const row = fileRows.find((f) => f.id === id) ?? { ...file, source: null };
+    if (!showFile(row, [row])) {
+      shownFileId = null;
+      openOnItsOwn(fileContentUrl(file.id, file.name));
+    }
   } catch (e) {
     shownFileId = null;
     filesNotice =

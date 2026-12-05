@@ -167,6 +167,10 @@ section.files-shelf:first-of-type {
   pointer-events: none;
 }
 .file-tile-lip > b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   padding: 0 5px;
   line-height: 16px;
   border-radius: 5px;
@@ -336,7 +340,7 @@ a.file-tile:hover .file-sheet {
 .file-sheet-page.brief .file-peek-line {
   white-space: normal;
 }
-.file-peek-title {
+.file-sheet-page.brief .file-peek-title {
   font-size: 22px;
 }
 .file-peek-title {
