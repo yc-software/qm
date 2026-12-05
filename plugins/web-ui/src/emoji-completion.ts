@@ -12,9 +12,18 @@ export interface MentionRow {
   lead: unknown;
   detail?: string;
   status?: string;
+  picked?: () => void;
 }
 export type MentionSource = (query: string) => MentionRow[] | Promise<MentionRow[]>;
-type Row = { lead: unknown; label: string; insert: string; key?: string; detail?: string; status?: string };
+type Row = {
+  lead: unknown;
+  label: string;
+  insert: string;
+  key?: string;
+  detail?: string;
+  status?: string;
+  picked?: () => void;
+};
 
 function emojiToken(
   value: string,
@@ -135,6 +144,7 @@ class EmojiCompletion extends AsyncDirective {
     if (!this.current()) return;
     const token = this.token!;
     if (token.mention && row.key) this.highlight.pick(row.label, row.key, !row.status);
+    row.picked?.();
     this.close();
     this.input.setSelectionRange(token.start, token.end);
     if (this.input.ownerDocument.execCommand?.("insertText", false, row.insert)) return;

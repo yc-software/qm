@@ -109,7 +109,6 @@ export function createMentionAdds(chat: () => MentionChat, refocus: () => void):
     const offer = (person: ChatMember) => {
       const named = ` ${person.displayName} ${person.principalId}`.toLowerCase();
       if (person.principalId === me || rows.has(person.displayName) || !named.includes(` ${q}`)) return;
-      known.set(person.displayName, person);
       rememberMentionPeople([person]);
       rows.set(person.displayName, {
         key: person.principalId,
@@ -117,6 +116,7 @@ export function createMentionAdds(chat: () => MentionChat, refocus: () => void):
         lead: avatarTpl({ key: person.principalId, name: person.displayName, avatarUrl: person.avatarUrl }),
         ...(person.principalId.includes("@") ? { detail: person.principalId.split("@")[0] } : {}),
         ...(inChat.has(person.principalId) ? {} : { status: "Not in this chat" }),
+        picked: () => known.set(person.displayName, person),
       });
     };
     for (const member of here.members) offer(member);

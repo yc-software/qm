@@ -101,7 +101,7 @@ function show(person: MentionPerson, shown: Element): void {
   card ??= document.body.appendChild(document.createElement("div"));
   card.className = "mention-card";
   card.setAttribute("role", "tooltip");
-  const inChat = mention.getAttribute("data-in-chat") ?? (mention.closest(".user-bubble") ? "true" : null);
+  const inChat = mention.getAttribute("data-in-chat");
   const handle = person.principalId.includes("@") ? person.principalId.split("@")[0] : "";
   render(
     html`<div class="mention-card-head">
