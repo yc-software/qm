@@ -276,8 +276,8 @@ export function scopeTitle(scopeId: string | null, fallbackName?: string | null)
   return metaForScope(scopeId, fallbackName).title;
 }
 
-export function contextScope(session: Pick<CoreSession, "scopeId" | "sharedScopeId">): string | null {
-  return session.sharedScopeId ? null : session.scopeId;
+export function contextScope(session: Pick<CoreSession, "scopeId">): string | null {
+  return session.scopeId.startsWith("group:web:") ? null : session.scopeId;
 }
 
 export function scopeCrumb(scopeId: string | null, fallbackName?: string | null): string | null {

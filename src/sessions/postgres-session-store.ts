@@ -321,16 +321,32 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       return rows.map((r) => ({ id: r.id as string, threadRef: r.thread_ref as string }));
     },
 
-    async shareChat(tenant, sessionIds, memberIds) {
+    async shareChat(tenant, rosterFrom, sessionIds, memberIds, scopeId, spawnMeta) {
       await db.forTenant(tenant).q(
-        `WITH shared AS (
-           UPDATE sessions SET type = 'group', fire_and_forget = false
-            WHERE tenant_id = $1 AND id = ANY($2::text[]) RETURNING id
+        `WITH moved AS (
+           UPDATE sessions s
+              SET type = 'group', fire_and_forget = false, scope_id = $4, spawn_meta = COALESCE(m.meta, s.spawn_meta)
+             FROM unnest($3::text[], $5::text[]) AS m(id, meta)
+            WHERE s.tenant_id = $1 AND s.id = m.id
+           RETURNING s.id
+         ), roster AS (
+           SELECT principal_id FROM participants WHERE tenant_id = $1 AND session_id = $2
+           UNION SELECT unnest($6::text[])
          )
          INSERT INTO participants(tenant_id, session_id, principal_id)
-         SELECT $1, shared.id, member FROM shared CROSS JOIN unnest($3::text[]) AS member
+         SELECT $1, moved.id, roster.principal_id FROM moved CROSS JOIN roster
          ON CONFLICT (tenant_id, session_id, principal_id) DO NOTHING`,
-        [tenant.id, [...sessionIds], [...memberIds]],
+        [
+          tenant.id,
+          rosterFrom,
+          [...sessionIds],
+          scopeId,
+          sessionIds.map((id) => {
+            const meta = spawnMeta.get(id);
+            return meta ? JSON.stringify(meta) : null;
+          }),
+          [...memberIds],
+        ],
       );
     },
 
@@ -341,31 +357,6 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
           "DELETE FROM participants WHERE tenant_id = $1 AND session_id = ANY($2::text[]) AND principal_id = ANY($3::text[])",
           [tenant.id, [...sessionIds], rosterIds(memberId)],
         );
-    },
-
-    async rehomeSharedChat(tenant, rootId, sessionIds, scopeId, spawnMeta) {
-      await db.forTenant(tenant).q(
-        `WITH moved AS (
-           UPDATE sessions s SET type = 'group', scope_id = $4, spawn_meta = COALESCE(m.meta, s.spawn_meta)
-             FROM unnest($3::text[], $5::text[]) AS m(id, meta)
-            WHERE s.tenant_id = $1 AND s.id = m.id
-           RETURNING s.id
-         )
-         INSERT INTO participants(tenant_id, session_id, principal_id)
-         SELECT $1, moved.id, p.principal_id FROM moved
-           JOIN participants p ON p.tenant_id = $1 AND p.session_id = $2
-         ON CONFLICT (tenant_id, session_id, principal_id) DO NOTHING`,
-        [
-          tenant.id,
-          rootId,
-          [...sessionIds],
-          scopeId,
-          sessionIds.map((id) => {
-            const meta = spawnMeta.get(id);
-            return meta ? JSON.stringify(meta) : null;
-          }),
-        ],
-      );
     },
 
     async deleteSession(sessionId): Promise<void> {

@@ -167,7 +167,6 @@ export interface CoreSession {
   awaitingInput?: boolean;
   lastTurnFailed?: boolean;
   canContinue?: boolean;
-  sharedScopeId?: string;
   backgroundJobs?: number;
   watches?: number;
   crons?: number;
@@ -1720,8 +1719,7 @@ function applyRun(
     return "terminal";
   }
   if (!paused && !quiet && (run.status === "failed" || (res && res.status !== "ok"))) {
-    if (res?.refusalKind === "shared_chat_held" || res?.refusalKind === "project_version_changed")
-      (partial as AssistantWork).sendBlocked = "resend";
+    if (res?.refusalKind === "project_version_changed") (partial as AssistantWork).sendBlocked = "resend";
     fail(stream, partial, userFacingFailureText(res ?? { status: "failed" }));
     return "terminal";
   }

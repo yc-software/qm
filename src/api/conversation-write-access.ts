@@ -6,7 +6,7 @@ import { rosterAdmits, rosterAudience } from "../resolution/scope-membership.ts"
 import { conversationScope } from "../resolution/resolution-service.ts";
 import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
 import { isWebThread } from "../sessions/session-store.ts";
-import { isSharedChatScope, sharedChatScope, sharedChatState } from "../sessions/shared-chat.ts";
+import { isSharedChat, isSharedChatScope, sharedChatScope } from "../sessions/shared-chat.ts";
 import { isProjectGroupRef, projectIdFromGroupRef } from "../projects/project-store.ts";
 import type { AppDeps } from "./app-types.ts";
 import type { AppHelpers } from "./app-helpers.ts";
@@ -83,9 +83,7 @@ export async function conversationWriteAccess(
   if (isSharedChatScope(claimed) && isWebThread(threadRef) && claimed !== sharedChatScope(threadRef)) return elsewhere;
   const existing = await deps.sessions.getByThread(threadRef);
   if (existing) {
-    const state = sharedChatState(existing);
-    const entering =
-      state === "pending" ? claimed === sharedChatScope(threadRef) : state === "open" && req.conversation.kind === "dm";
+    const entering = isSharedChat(existing) && req.conversation.kind === "dm";
     if (existing.scopeId !== claimed && !entering) return elsewhere;
     if (!(await h.mayWriteSession(actor.id, existing)))
       return { ok: false, reason: "you can't continue that conversation from the web" };

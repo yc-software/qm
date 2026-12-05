@@ -5,15 +5,13 @@ import { personKey } from "../../directory/person.ts";
 import { createCanWriteScope, rosterAdmits, rosterAudience } from "../../resolution/scope-membership.ts";
 import { withAmbientWakes } from "../../resolution/ambient-wake.ts";
 import { isSubagentThreadRef } from "../../sessions/session-syscalls.ts";
-import { sharedChatState } from "../../sessions/shared-chat.ts";
+import { isSharedChat } from "../../sessions/shared-chat.ts";
 import { scopeId as toScopeId, type ScopeId, type Session, type TurnResult } from "../../types.ts";
 import { errMessage, swallowAs } from "../../util/errors.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 import type { Tenant } from "../../tenants/context.ts";
 
 export class ProjectRosterChanged extends Error {}
-
-export const AWAITS_OTHERS_APPROVAL = "This conversation is waiting for someone else to resolve a pending approval.";
 
 type SpendLimitStatus = Awaited<ReturnType<ReturnType<typeof createSpendLimits>["status"]>>;
 type Actor = OrchestratorInput["actor"];
@@ -93,27 +91,8 @@ export const rosterChanged = (sessionId?: string): TurnResult => ({
   reason: "membership changed while this was sending; send it again",
 });
 
-export async function admitSharedChat(
-  tenant: Tenant,
-  deps: OrchestratorDeps,
-  conversation: Conversation,
-  session: Session | null,
-  runId: string | undefined,
-): Promise<TurnResult | undefined> {
-  const state = session && sharedChatState(session);
-  if (!state) return undefined;
-  if (conversation.kind !== "group") return state === "open" ? rosterChanged(session.id) : undefined;
-  const hold = state === "open" ? state : await deps.sharedChats?.open(tenant, session.id, runId);
-  if (hold === "open") return undefined;
-  return {
-    status: "refused",
-    refusalKind: "shared_chat_held",
-    sessionId: session.id,
-    reason:
-      hold === "approval"
-        ? AWAITS_OTHERS_APPROVAL
-        : "QM hasn't finished earlier work in this chat yet. Send that again once it has.",
-  };
+export function admitSharedChat(conversation: Conversation, session: Session | null): TurnResult | undefined {
+  return session && isSharedChat(session) && conversation.kind !== "group" ? rosterChanged(session.id) : undefined;
 }
 
 export async function sharedChatInput(
@@ -122,7 +101,7 @@ export async function sharedChatInput(
   input: OrchestratorInput,
   session: Session | null | undefined,
 ): Promise<OrchestratorInput> {
-  if (input.conversation.kind !== "dm" || !session || sharedChatState(session) !== "open") return input;
+  if (input.conversation.kind !== "dm" || !session || !isSharedChat(session)) return input;
   const ref = session.threadRef;
   const roster = await deps.managedGroups?.roster(ref);
   if (!roster) return input;

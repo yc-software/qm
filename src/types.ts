@@ -221,7 +221,6 @@ export interface Session {
   awaitingInput?: boolean;
   lastTurnFailed?: boolean;
   canContinue?: boolean;
-  sharedScopeId?: ScopeId;
   backgroundJobs?: number;
   watches?: number;
   crons?: number;
@@ -601,8 +600,7 @@ export interface TurnResult {
     | "internal_only"
     | "linked_bot"
     | "persona_access"
-    | "project_version_changed"
-    | "shared_chat_held";
+    | "project_version_changed";
   errorCode?: string;
   adminUrl?: string;
   runId?: string;

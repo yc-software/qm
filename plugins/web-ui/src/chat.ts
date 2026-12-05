@@ -199,7 +199,7 @@ import { freshThreadRef } from "./shell-state";
 import { contextScope, contextsState, scopeCrumb } from "./contexts";
 import { openProjectPage, sessionTopbarTpl } from "./session-scope";
 import { setPaneHeaderExtra } from "./pane-header-extras";
-import { chatScope, membersButtonTpl } from "./members";
+import { membersButtonTpl } from "./members";
 import { mentionName } from "./mention-card";
 import { plainMentions } from "./mention-wire";
 import {
@@ -1331,7 +1331,7 @@ export function createChatSurface(
     const match = sessionsState.list.find((s) => s.id && s.threadRef === chatState.threadRef);
     if (!match) return;
     chatState.sessionId = match.id;
-    chatState.scopeId = chatScope(match);
+    chatState.scopeId = match.scopeId;
     if (match.channelName) chatState.contextName = match.channelName;
     chatState.rememberedSessionId = match.id;
     chatState.rememberedScopeId = chatState.scopeId;
@@ -1442,7 +1442,7 @@ export function createChatSurface(
     if (!sameSession) forkOriginController.reset();
     chatState.threadRef = s.threadRef;
     chatState.sessionId = s.id;
-    chatState.scopeId = chatScope(s);
+    chatState.scopeId = s.scopeId;
     chatState.forkSession = s;
     chatState.transcriptAnchorSeq = anchorSeq;
     chatState.earlierCount = earlierCount;
@@ -3952,7 +3952,6 @@ export function createChatSurface(
 
   return {
     state: chatState,
-    currentSession: () => listedSession() ?? chatState.forkSession,
     hasLiveRun: () => hasLiveRun(runSlot),
     signalLiveRun: (kind, text, queuedRunId) =>
       signalLiveRun(

@@ -141,12 +141,6 @@ function pickedChip(person: ChatMember, busy: boolean, decline: () => void): Tem
   </span>`;
 }
 
-export function chatScope(session: Pick<CoreSession, "scopeId" | "sharedScopeId">): string {
-  return session.sharedScopeId && session.scopeId !== appState.me?.personalScope
-    ? session.sharedScopeId
-    : session.scopeId;
-}
-
 export function chatRoom(scopeId: string | null, sessionId: string | null): ChatRoom | null {
   const me = appState.me;
   if (!me) return null;

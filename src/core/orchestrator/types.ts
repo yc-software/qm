@@ -25,7 +25,6 @@ import type { ResolutionService } from "../../resolution/resolution-service.ts";
 import type { ModelAccount, OrgBranding, ScopedConfigStore } from "../../resolution/config-store.ts";
 import type { UserModelCredentialStore } from "../../model/user-model-credential-store.ts";
 import type { IsCurrentSharedScopeMember, ManagedGroupDirectory } from "../../resolution/scope-membership.ts";
-import type { SharedChats } from "../../sessions/shared-chat.ts";
 import type { ProjectStore } from "../../projects/project-store.ts";
 import type { DirectoryStore } from "../../directory/directory-store.ts";
 import type { EnvironmentStore } from "../../environments/environment-store.ts";
@@ -191,7 +190,6 @@ export interface OrchestratorDeps {
     ManagedGroupDirectory,
     "recognizes" | "members" | "membership" | "roster" | "withVersion" | "slackChannel"
   >;
-  sharedChats?: Pick<SharedChats, "open">;
   environments?: EnvironmentStore;
   layerBrokerFor?: (tool: BrokeredLayerTool) => AwsRoleBroker | undefined;
   brokeredTools?: readonly BrokeredLayerTool[];

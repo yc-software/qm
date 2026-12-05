@@ -66,7 +66,7 @@ import {
 } from "./sessions";
 import { conversationBackground, rowIndicators, type RowIndicators } from "./session-list";
 import { onPaneHeaderExtrasChange, paneHeaderExtra, paneHeaderExtraKey } from "./pane-header-extras";
-import { chatScope, membersButtonTpl, onChatMembersChange } from "./members";
+import { membersButtonTpl, onChatMembersChange } from "./members";
 import {
   fetchTranscript,
   fetchUiState,
@@ -887,7 +887,7 @@ function paneKindBadge(panel: IDockviewPanel): number {
 
 function paneScopeId(panel: IDockviewPanel): string | null {
   const session = paneSession(panel);
-  return (session && chatScope(session)) || panelParams(panel).scopeId || null;
+  return session?.scopeId || panelParams(panel).scopeId || null;
 }
 
 function paneCrumb(panel: IDockviewPanel): string | null {

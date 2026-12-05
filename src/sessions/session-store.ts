@@ -569,17 +569,16 @@ export interface SessionStore {
 
   companionsOf(tenant: Tenant, principalId: string, now: number, limit: number): Promise<string[]>;
 
-  shareChat(tenant: Tenant, sessionIds: readonly string[], memberIds: readonly string[]): Promise<void>;
-
-  unshareChat(tenant: Tenant, sessionIds: readonly string[], memberId: string): Promise<void>;
-
-  rehomeSharedChat(
+  shareChat(
     tenant: Tenant,
-    rootId: string,
+    rosterFrom: string | null,
     sessionIds: readonly string[],
+    memberIds: readonly string[],
     scopeId: ScopeId,
     spawnMeta: ReadonlyMap<string, SpawnMeta>,
   ): Promise<void>;
+
+  unshareChat(tenant: Tenant, sessionIds: readonly string[], memberId: string): Promise<void>;
 
   claimReplyNotifications(sessionId: string, people: readonly string[] | "everyone"): Promise<ReplyNotificationClaim[]>;
 }

@@ -8,7 +8,7 @@ import { notifyAppShared } from "../deploy/share-notice.ts";
 import { appShareScope } from "../deploy/email-access.ts";
 import { DeployAccessError } from "../deploy/deploy-service.ts";
 import { isSubagentThreadRef, workingSessionThreadRefs } from "../sessions/session-syscalls.ts";
-import { inSharedChat, isSharedChatScope } from "../sessions/shared-chat.ts";
+import { isSharedChatScope } from "../sessions/shared-chat.ts";
 import { sessionVisibleTo } from "../sessions/session-rows.ts";
 import type { ParticipantPageQuery, SessionSearchRoom, ToolStep } from "../sessions/session-store.ts";
 import type { Grant, ScopeId, Session } from "../types.ts";
@@ -412,8 +412,8 @@ export function createSessionMethods(
     const sharedAccess = new Map<string, Promise<boolean>>(
       all
         .flatMap((s) => {
-          if (s.sharedScopeId)
-            return [isSubagentThreadRef(s.threadRef) ? `subagent ${s.sharedScopeId}` : s.sharedScopeId];
+          if (isSharedChatScope(s.scopeId))
+            return [isSubagentThreadRef(s.threadRef) ? `subagent ${s.scopeId}` : s.scopeId];
           const { kind, ref } = parseScopeId(s.scopeId);
           return kind === "group" && projectIdFromGroupRef(ref) ? [s.scopeId] : [];
         })
@@ -1351,7 +1351,7 @@ export function createSessionMethods(
         )
           throw new SideChatAnchorError();
         const threadRef = `web:${principalId}:${randomUUID()}`;
-        const own = inSharedChat(source);
+        const own = isSharedChatScope(source.scopeId);
         const forked = await deps.sessions.getOrCreateByThread(
           threadRef,
           own ? "dm" : source.type,

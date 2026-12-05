@@ -1,7 +1,7 @@
 import type { DirectoryMember } from "../directory/directory-store.ts";
 import { freshWebThread, ownsWebThread, samePerson } from "../directory/person.ts";
 import { isWebThread } from "../sessions/session-store.ts";
-import { sharedChatState } from "../sessions/shared-chat.ts";
+import { isSharedChat } from "../sessions/shared-chat.ts";
 import { personalScope, type Session } from "../types.ts";
 import type { AppHelpers } from "./app-helpers.ts";
 import type { App, AppDeps, ChatMembers } from "./app-types.ts";
@@ -22,7 +22,7 @@ export function createParticipantMethods(
     !session.sideChat &&
     !session.ephemeral &&
     !session.fireAndForget &&
-    (sharedChatState(session) !== null ||
+    (isSharedChat(session) ||
       (session.scopeId === personalScope(principalId) && freshWebThread(session.threadRef, principalId)));
 
   async function membersOf(session: Session, principalId: string): Promise<ChatMembers> {
@@ -55,11 +55,6 @@ export function createParticipantMethods(
     const session = await h.sessionForViewer(sessionId, principalId);
     return { status: "ok" as const, chat: session && (await membersOf(session, principalId)) };
   }
-
-  const chatSessions = async (session: Session): Promise<string[]> =>
-    sharedChatState(session) === "open"
-      ? (await deps.sessions.listByScope(session.scopeId)).map((inScope) => inScope.id)
-      : [session.id];
 
   return {
     async sessionParticipants(sessionId, principalId) {
@@ -100,9 +95,9 @@ export function createParticipantMethods(
           .map((member) => ({ principalId: member.principalId, displayName: member.displayName }));
         if (gains.some((gain) => !audience?.includes(gain.principalId)))
           return { status: "confirm_audience" as const, gains };
-        await deps.sessions.shareChat(
+        await deps.sharedChats.share(
           tenant,
-          await chatSessions((await deps.sessions.get(session.id)) ?? session),
+          session,
           gains.map((gain) => gain.principalId),
         );
         for (const gain of gains)
@@ -117,7 +112,6 @@ export function createParticipantMethods(
         return null;
       });
       if (outcome) return outcome;
-      await deps.sharedChats.open(tenant, session.id);
       await announce(session);
       return current(session.id, principalId);
     },
@@ -127,7 +121,7 @@ export function createParticipantMethods(
       if (!session) return { status: "not_found" };
       const leaving = samePerson(memberId, principalId);
       if (
-        !sharedChatState(session) ||
+        !isSharedChat(session) ||
         ownsWebThread(session.threadRef, memberId) ||
         !(leaving || ownsWebThread(session.threadRef, principalId)) ||
         !(await h.mayWriteSession(principalId, session))
@@ -136,7 +130,7 @@ export function createParticipantMethods(
       await deps.sharedChats.rosterLock(session.threadRef, async () => {
         await deps.sessions.unshareChat(
           tenant,
-          await chatSessions((await deps.sessions.get(session.id)) ?? session),
+          (await deps.sharedChats.chatTree(session)).map((inScope) => inScope.id),
           memberId,
         );
         h.recordAudit({
@@ -152,13 +146,10 @@ export function createParticipantMethods(
       return current(session.id, principalId);
     },
 
-    async entersSharedChat(tenant, threadRef, principalId) {
+    async entersSharedChat(threadRef) {
       if (!isWebThread(threadRef)) return false;
       const session = await deps.sessions.getByThread(threadRef);
-      const state = session && sharedChatState(session);
-      if (!state) return false;
-      if (state === "open" || !ownsWebThread(threadRef, principalId)) return true;
-      return (await deps.sharedChats.open(tenant, session.id)) === "open";
+      return !!session && isSharedChat(session);
     },
   };
 }

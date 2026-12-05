@@ -1876,11 +1876,8 @@ export function buildApp(
   });
   const sharedChats = createSharedChats({
     sessions,
-    runs,
     files,
     acl,
-    work: { of: (threadRef, surface) => sessionWork.of(threadRef, surface) },
-    awaitingApproval: (sessionIds) => blockingApprovalSessions(sessionIds),
     advisoryLock,
     member: (principalId) => {
       const principal = identity.classify(principalId);
@@ -1998,7 +1995,6 @@ export function buildApp(
   });
   const environments = createPostgresEnvironmentStore(databaseUrl);
   const monitors = createMonitorStore(artifactMap<Monitor>("monitors", ["ownerScopeId"]));
-  const sessionWork = createSessionWork({ runs, sessions, ...(processes ? { processes } : {}), monitors, deliveries });
   const loopStore = createLoopStore(artifactMap<Loop>("loops"));
   const loopItemsMap = artifactMap<LoopItem>("loop_items", ["loopId"]);
   const loopOwnerCache = new Map<string, string>();
@@ -2271,7 +2267,6 @@ export function buildApp(
     isCurrentSharedScopeMember,
     currentScopeMembers: createCurrentScopeMembers({ managedGroups, directory, identity }, true),
     managedGroups,
-    sharedChats,
     projects,
     personas,
     ...(config.surfaceDebugFooter ? { surfaceDebugFooter: true } : {}),
@@ -2503,7 +2498,7 @@ export function buildApp(
     taskAcknowledgements: artifactMap<TaskAckState>("slack_task_acknowledgements"),
     sessionStatus: artifactMap<SlackSessionStatusState>("slack_session_status"),
     statusActivity: {
-      work: sessionWork,
+      work: createSessionWork({ runs, sessions, ...(processes ? { processes } : {}), monitors, deliveries }),
       publicWebUrl: config.publicWebUrl,
     },
     inboxEvent: (event) => inboxRealtime.onConversationEvent(event),

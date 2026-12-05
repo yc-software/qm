@@ -1,7 +1,6 @@
 import { recordAuditInBinding, recordAuditManyInBinding, type AuditEvent } from "../audit/audit-log.ts";
 import { recordErrorInBinding, type ErrorEvent } from "../admin/error-log.ts";
 import { type Tenant, ambientTenant } from "../tenants/context.ts";
-import { AWAITS_OTHERS_APPROVAL } from "../core/orchestrator/admit.ts";
 import { executesOnApprove, visibleCall } from "../core/orchestrator/approvals.ts";
 import { replayableRequest } from "../core/orchestrator/turn-helpers.ts";
 import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
@@ -75,7 +74,7 @@ import {
   type ReachDirectory,
 } from "../reach/reach.ts";
 import { createSurfaceContextPuller } from "./surface-context-puller.ts";
-import { isSharedChatScope, sharedChatScope, sharedChatState } from "../sessions/shared-chat.ts";
+import { isSharedChatScope } from "../sessions/shared-chat.ts";
 import { authorPublishesSkill } from "./artifact-share.ts";
 import { projectGroupRef, projectIdFromGroupRef, projectScopeId, type Project } from "../projects/project-store.ts";
 
@@ -258,7 +257,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       return {
         status: "pending_approval",
         sessionId: session.id,
-        reason: AWAITS_OTHERS_APPROVAL,
+        reason: "This conversation is waiting for someone else to resolve a pending approval.",
       };
     }
     return {
@@ -991,19 +990,18 @@ export function createAppHelpers(deps: AppDeps, app: App) {
 
   async function mayWriteSession(
     principalId: string,
-    session: Pick<Session, "threadRef" | "scopeId" | "type">,
+    session: Pick<Session, "threadRef" | "scopeId">,
     sharedAccess = new Map<string, Promise<boolean>>(),
   ): Promise<boolean> {
     const actor = deps.identity.classify(principalId);
     if (!deps.identity.isInternal(actor)) return false;
-    if (session.scopeId === scopeId("personal", actor.id)) return true;
-    const scope = sharedChatState(session) === "pending" ? sharedChatScope(session.threadRef) : session.scopeId;
-    const { kind, ref } = parseScopeId(scope);
+    const { kind, ref } = parseScopeId(session.scopeId);
+    if (kind === "personal") return session.scopeId === scopeId("personal", actor.id);
     if (kind !== "channel" && kind !== "group") return false;
     const subagent = isSubagentThreadRef(session.threadRef);
-    const key = subagent ? `subagent ${scope}` : scope;
+    const key = subagent ? `subagent ${session.scopeId}` : session.scopeId;
     return once(sharedAccess, key, () =>
-      subagent ? principalCanWriteScope(actor.id, scope) : mayUseSharedScope(kind, ref, actor),
+      subagent ? principalCanWriteScope(actor.id, session.scopeId) : mayUseSharedScope(kind, ref, actor),
     );
   }
 

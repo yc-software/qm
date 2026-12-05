@@ -90,7 +90,7 @@ import {
 
 import { createModelPicker } from "./model-picker";
 import { createMentionAdds } from "./mention-add";
-import { addToChat, chatScope, peopleNames, type ChatMember } from "./members";
+import { addToChat, peopleNames, type ChatMember } from "./members";
 import { sendInStartedChat } from "./new-chat";
 import { nextPromptSuggestion } from "./next-prompt";
 import { createBotRoute } from "./bot-route";
@@ -984,9 +984,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   });
 
   function canSteer(agent: Agent): boolean {
-    if (!agent.state.isStreaming || ctx.chat.isStopping() || !ctx.chat.hasLiveRun()) return false;
-    const session = ctx.chat.currentSession();
-    return !session || chatScope(session) === session.scopeId;
+    return agent.state.isStreaming && !ctx.chat.isStopping() && ctx.chat.hasLiveRun();
   }
 
   function queuedStrip(agent: Agent): TemplateResult | typeof nothing {

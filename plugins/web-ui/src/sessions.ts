@@ -118,7 +118,6 @@ import {
 import { groupDmLabel, groupDmText } from "./group-dm-label";
 import { groupAvatarStackTpl } from "./group-avatars";
 import { transcriptModel } from "./model-options";
-import { chatScope } from "./members";
 import {
   appState,
   closeSidebarOnNarrowView,
@@ -2462,7 +2461,7 @@ function mountTranscript(
     conv.mountContinuable(
       s.threadRef,
       s.id,
-      chatScope(s),
+      s.scopeId,
       itemsToMessages(split.current, transcriptModel()),
       s.channelName ?? null,
       s,
