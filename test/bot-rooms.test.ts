@@ -289,16 +289,25 @@ test("Drive keeps every saved version, and a Worker's brief reaches its Bot", as
     [2],
   );
 
+  const approved = { list: true };
   const tool = (drive: typeof botDrive | null) =>
-    createAgentTools({ current: { drive: async () => drive } as unknown as ToolContext }).find(
-      (t) => t.name === "drive",
-    )!;
+    createAgentTools({
+      current: { drive: async () => drive } as unknown as ToolContext,
+      pendingApprovals: [],
+      toolApprovalGate: (identity) => identity.slice("drive:".length) in approved,
+    }).find((t) => t.name === "drive")!;
   const asked = async (drive: typeof botDrive | null, callId: string, params: Record<string, unknown>) =>
     (
       (await tool(drive).execute(callId, params, undefined, undefined, undefined as never)).content[0] as {
         text: string;
       }
     ).text;
+  assert.match(
+    await asked(botDrive, "t-0", { action: "write", path: "notes.md", content: "unapproved" }),
+    /needs human approval/,
+    "approving a Drive listing does not approve a save",
+  );
+  Object.assign(approved, { write: true, read: true });
   assert.match(
     await asked(botDrive, "t-1", { action: "write", path: "notes.md", content: "from the Bot" }),
     /^Saved notes\.md version 5 /,

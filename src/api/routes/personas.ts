@@ -486,6 +486,6 @@ export const personaRoutes: ReadonlyArray<Route<ApiCtx>> = [
     { method: "PUT", path: "/v1/personas/:id/slack", browser: true, auth: "either", handle: putPersonaSlack },
     { method: "DELETE", path: "/v1/personas/:id/slack", browser: true, auth: "either", handle: deletePersonaSlack },
     { method: "PUT", path: "/v1/sessions/:id/persona", browser: true, auth: "either", handle: setSessionPersona },
-    { method: "POST", path: "/v1/personas/:id/session", browser: true, auth: "either", handle: openStandingSession },
+    { method: "POST", path: "/v1/personas/:id/session", browser: true, auth: "source", handle: openStandingSession },
   ]),
 ];
