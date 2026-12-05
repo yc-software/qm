@@ -25,6 +25,7 @@ const toRule = (r: Record<string, unknown>): DecisionRule => ({
   model: { provider: r.provider_id as string, model: r.model as string },
   mode: r.mode as DecisionRule["mode"],
   onError: r.on_error as string,
+  ...(r.scopes ? { scopes: r.scopes as string[] } : {}),
 });
 
 const RULES = "SELECT * FROM decision_rules WHERE tenant_id = $1";
@@ -125,10 +126,10 @@ export function createPostgresDecisionStore(connectionString: string): DecisionS
         if (error) throw new Error(error);
         await db.query(
           `INSERT INTO decision_rules
-             (tenant_id, rule_id, hook, question, options, provider_id, model, mode, on_error, updated_by, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+             (tenant_id, rule_id, hook, question, options, provider_id, model, mode, on_error, updated_by, updated_at, scopes)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
            ON CONFLICT (tenant_id, rule_id) DO UPDATE SET hook = $3, question = $4, options = $5, provider_id = $6, model = $7,
-             mode = $8, on_error = $9, updated_by = $10, updated_at = $11`,
+             mode = $8, on_error = $9, updated_by = $10, updated_at = $11, scopes = $12`,
           [
             tenant.id,
             rule.id,
@@ -141,6 +142,7 @@ export function createPostgresDecisionStore(connectionString: string): DecisionS
             rule.onError,
             by.actorId,
             Date.now(),
+            rule.scopes ?? null,
           ],
         );
       }),

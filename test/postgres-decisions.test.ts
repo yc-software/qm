@@ -50,6 +50,10 @@ test("pg decisions: providers and rules are rows; hooks load active rules only",
   assert.deepEqual(await store.rules(tenant, "turn_start"), [rule("router"), rule("shadow", { mode: "observe" })]);
 
   await assert.rejects(store.saveRule(tenant, rule("second"), a), /allows one enforcing rule/);
+  await store.saveRule(tenant, rule("router", { scopes: ["channel:C1"] }), a);
+  await store.saveRule(tenant, rule("second", { scopes: ["channel:C2"] }), a);
+  assert.deepEqual((await store.rules(tenant, "turn_start"))[1], rule("second", { scopes: ["channel:C2"] }));
+  await store.removeRule(tenant, "second");
   await assert.rejects(store.removeProvider(tenant, "gw"), /still used by a rule/);
 
   await store.saveRule(tenant, rule("router", { question: "Changed?" }), a);

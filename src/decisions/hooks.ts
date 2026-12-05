@@ -6,6 +6,7 @@ import {
   classifierKey,
   expandPersonaRule,
   hasWildcardPersona,
+  ruleAppliesIn,
   runHook,
   settle,
   type DecisionBackend,
@@ -98,6 +99,13 @@ export interface DecisionTurn {
   cancel?: AbortSignal;
 }
 
+const turnRules = async (
+  store: Pick<DecisionStore, "rules"> | undefined,
+  hook: DecisionHook,
+  turn: DecisionTurn,
+): Promise<DecisionRule[]> =>
+  ((await store?.rules(turn.tenant, hook)) ?? []).filter((rule) => ruleAppliesIn(rule, turn.scopeLabel));
+
 export function createDecisionHooks(
   store: DecisionStore | undefined,
   backend: DecisionBackend,
@@ -144,7 +152,7 @@ export function createDecisionHooks(
     describe: string | (() => Promise<string>),
     turn: DecisionTurn,
   ): Promise<DecisionResult[]> => {
-    const rules = (await store?.rules(turn.tenant, hook)) ?? [];
+    const rules = await turnRules(store, hook, turn);
     if (!rules.length) return [];
     const state = typeof describe === "string" ? describe : await describe();
     const enforced = new Set(rules.filter((rule) => rule.mode === "enforce").map(classifierKey));
@@ -173,7 +181,7 @@ export function createReplyCheck(
   decide: ReturnType<typeof createDecisionHooks>,
 ): ReplyCheckFactory {
   return async (context) => {
-    const rules = (await store?.rules(context.turn.tenant, "turn_end")) ?? [];
+    const rules = await turnRules(store, "turn_end", context.turn);
     if (!rules.length) return undefined;
     const guidance = await context.guidance();
     return {

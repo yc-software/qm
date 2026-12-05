@@ -1,4 +1,5 @@
 import type { Tenant } from "../tenants/context.ts";
+import { canonicalScopeId, parseScopeId } from "../types.ts";
 const DECISION_HOOK_POINTS = {
   user_input: { actions: ["allow", "block"], decide: "most_restrictive" },
   tool_response: { actions: ["allow", "block"], decide: "most_restrictive" },
@@ -50,6 +51,7 @@ export interface DecisionRule {
   model: DecisionModelRef;
   mode: (typeof DECISION_MODES)[number];
   onError: string;
+  scopes?: string[];
 }
 
 export interface DecisionResult {
@@ -86,7 +88,28 @@ const MAX_OPTIONS = 8;
 const MAX_TEXT_CHARS = 500;
 const MAX_STATE_CHARS = 8_000;
 const MAX_RULE_TEXT_CHARS = 16_000;
+const RULE_SCOPE_KINDS: readonly string[] = ["personal", "channel", "group", "team"];
 const WILDCARD_PERSONA = "*";
+
+function parseRuleScopes(id: string, raw: unknown): { scopes?: string[] } | { error: string } {
+  if (raw === undefined || raw === null) return {};
+  if (!Array.isArray(raw) || !raw.length)
+    return { error: `${id}: scopes must list at least one scope id, or be left out for an org-wide rule` };
+  const scopes = new Set<string>();
+  for (const s of raw) {
+    const { kind, ref } = typeof s === "string" ? parseScopeId(s.trim()) : { kind: null, ref: "" };
+    if (!kind || !ref || !RULE_SCOPE_KINDS.includes(kind))
+      return { error: `${id}: scope ${String(s)} must be a personal, channel, group or team scope id` };
+    scopes.add(canonicalScopeId(`${kind}:${ref}`));
+  }
+  return { scopes: [...scopes].sort() };
+}
+
+export const ruleAppliesIn = (rule: DecisionRule, scope: string): boolean =>
+  !rule.scopes || rule.scopes.includes(canonicalScopeId(scope));
+
+const scopesOverlap = (a: DecisionRule, b: DecisionRule): boolean =>
+  !a.scopes || !b.scopes || a.scopes.some((s) => b.scopes!.includes(s));
 
 export function parseDecisionProvider(raw: unknown): { provider: DecisionProvider } | { error: string } {
   const r = (raw ?? {}) as Record<string, unknown>;
@@ -195,6 +218,8 @@ export function parseDecisionRule(
   if (typeof m.provider !== "string" || !providers.some((p) => p.id === m.provider))
     return { error: `${r.id}: model.provider must name a configured decision provider` };
   if (typeof m.model !== "string" || !m.model.trim()) return { error: `${r.id}: model.model is required` };
+  const scoped = parseRuleScopes(r.id, r.scopes);
+  if ("error" in scoped) return scoped;
   return {
     rule: {
       id: r.id,
@@ -204,6 +229,7 @@ export function parseDecisionRule(
       model: { provider: m.provider, model: m.model },
       mode: r.mode as DecisionRule["mode"],
       onError: r.onError,
+      ...scoped,
     },
   };
 }
@@ -216,7 +242,9 @@ export function checkRuleSet(all: readonly DecisionRule[]): string | undefined {
       ? Object.values(r.options).flatMap((o) => (rank(r.hook, o.action) > 0 ? [o.action] : []))
       : [];
   for (const [i, r] of rules.entries()) {
-    const clash = acts(r).find((a) => rules.some((o, j) => j < i && o.hook === r.hook && acts(o).includes(a)));
+    const clash = acts(r).find((a) =>
+      rules.some((o, j) => j < i && o.hook === r.hook && scopesOverlap(o, r) && acts(o).includes(a)),
+    );
     if (clash)
       return `${r.id}: ${r.hook} allows one enforcing rule per action, and another already uses ${clash}; set one to observe`;
   }
