@@ -92,23 +92,46 @@ const GENERIC_TURN_FAILURE = "That turn failed and couldn't be completed. The de
 export const MODEL_BUDGET_TEXT =
   "This workspace has used up its included model budget. Ask an admin to add an organization API key.";
 
+export function dailyBudgetReset(err: ProviderTurnError, now: Date): Date | undefined {
+  if (!err.raw.includes(" over 1d budget")) return undefined;
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
+}
+
+function resetWhen(resetsAt: Date, now: Date): string {
+  const hours = Math.round((resetsAt.getTime() - now.getTime()) / 3_600_000);
+  if (hours < 1) return "at midnight UTC, in under an hour";
+  return `at midnight UTC, in about ${hours} hour${hours === 1 ? "" : "s"}`;
+}
+
 export function modelBudgetMessage(opts: {
   isAdmin?: boolean;
   providersUrl?: string;
   settingsUrl?: string;
   personalModelAuth?: boolean;
+  hostChat?: boolean;
+  resetsAt?: Date;
+  now?: Date;
 }): string {
+  const when = opts.resetsAt && resetWhen(opts.resetsAt, opts.now ?? new Date());
+  if (opts.hostChat) {
+    return when
+      ? `I've reached today's usage limit for your team, so I can't reply right now. It resets ${when}.`
+      : "I've reached the usage limit for your team, so I can't reply right now.";
+  }
+  const lead = when
+    ? `This workspace has used up today's included model budget. It resets ${when}.`
+    : "This workspace has used up its included model budget.";
   if (opts.isAdmin) {
     return opts.providersUrl
-      ? `This workspace has used up its included model budget. Add your own Anthropic, OpenAI, or OpenRouter API key to keep running: ${opts.providersUrl}`
-      : "This workspace has used up its included model budget. Add your own Anthropic, OpenAI, or OpenRouter API key in Settings → Onboarding to keep running.";
+      ? `${lead} Add your own Anthropic, OpenAI, or OpenRouter API key to keep running: ${opts.providersUrl}`
+      : `${lead} Add your own Anthropic, OpenAI, or OpenRouter API key in Settings → Onboarding to keep running.`;
   }
   if (opts.personalModelAuth) {
     return opts.settingsUrl
-      ? `This workspace has used up its included model budget. Connect your own Claude or ChatGPT account (${opts.settingsUrl}), or ask an admin to add an organization API key.`
-      : "This workspace has used up its included model budget. Connect your own Claude or ChatGPT account in Settings, or ask an admin to add an organization API key.";
+      ? `${lead} Connect your own Claude or ChatGPT account (${opts.settingsUrl}), or ask an admin to add an organization API key.`
+      : `${lead} Connect your own Claude or ChatGPT account in Settings, or ask an admin to add an organization API key.`;
   }
-  return MODEL_BUDGET_TEXT;
+  return `${lead} Ask an admin to add an organization API key.`;
 }
 
 export function isNonRetryable(err: unknown): boolean {

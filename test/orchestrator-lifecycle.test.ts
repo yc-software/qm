@@ -1,7 +1,6 @@
 import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { modelBudgetMessage } from "../src/core/turn-error.ts";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -308,15 +307,14 @@ test("an exhausted model budget refuses the turn with a plain explanation instea
 
   const refused = await app.turn(dm("!over-budget", { idempotencyKey: "over-budget-1" }));
   assert.equal(refused.status, "refused");
-  const expectedReason = modelBudgetMessage({ personalModelAuth: true });
   assert.equal(refused.refusalKind, "model_budget");
-  assert.equal(refused.reason, expectedReason);
+  assert.match(refused.reason!, /today's included model budget\. It resets at midnight UTC.*Claude or ChatGPT/);
   assert.equal(await runs.activeForThread("dm:U1:t1"), null, "nothing is requeued to hit the same limit again");
 
   const found = await app.getSession(t1.sessionId!);
   const failures = found!.items.filter((e) => turnFailure(e));
   assert.equal(failures.length, 1, "the explanation survives a reload");
-  assert.equal(turnFailure(failures[0]!)!, expectedReason);
+  assert.equal(turnFailure(failures[0]!)!, refused.reason);
   const logged = (await errors.list(tenant)).find((e) => e.category === "turn" && e.code === "model_budget");
   assert.match(logged!.message, /ExceededBudget: Team=team-a over 1d budget/, "operators keep the gateway's detail");
 });

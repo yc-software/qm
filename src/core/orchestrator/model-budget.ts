@@ -6,7 +6,8 @@ import type { Tenant } from "../../tenants/context.ts";
 import { appAccount, viaApp, type Conversation, type Principal, type WornPersona } from "../../types.ts";
 import { adminProvidersUrl, personalSettingsUrl } from "../../util/admin-links.ts";
 import { swallow } from "../../util/errors.ts";
-import { modelBudgetMessage } from "../turn-error.ts";
+import { GENERIC_CHAT } from "../../surfaces/generic-chat/protocol.ts";
+import { dailyBudgetReset, modelBudgetMessage, type ProviderTurnError } from "../turn-error.ts";
 import type { OrchestratorDeps } from "./types.ts";
 
 export async function handleModelBudgetCap(
@@ -16,7 +17,11 @@ export async function handleModelBudgetCap(
   actor: Principal,
   external: boolean,
   persona: WornPersona | undefined,
+  err?: ProviderTurnError,
+  surface?: string,
 ): Promise<string> {
+  const now = new Date();
+  const resetsAt = err && dailyBudgetReset(err, now);
   const providersUrl = deps.publicWebUrl ? adminProvidersUrl(deps.publicWebUrl) : undefined;
   const settingsUrl = deps.publicWebUrl ? personalSettingsUrl(deps.publicWebUrl) : undefined;
   const internalMember = !external && actor.type === "internal";
@@ -33,8 +38,8 @@ export async function handleModelBudgetCap(
   const isAdmin = internalMember && inDm && adminStatusFromGrants(grants, actor.id).isAdmin;
 
   if (grants.length) {
-    const adminNotice = modelBudgetMessage({ isAdmin: true, providersUrl });
-    const dayBucket = Math.floor(Date.now() / 86_400_000);
+    const adminNotice = modelBudgetMessage({ isAdmin: true, providersUrl, resetsAt, now });
+    const dayBucket = Math.floor(now.getTime() / 86_400_000);
     const seen = new Set<string>();
     const targets: Array<{ id: string; key: string }> = [];
     for (const grant of grants) {
@@ -63,5 +68,8 @@ export async function handleModelBudgetCap(
     providersUrl: isAdmin ? providersUrl : undefined,
     settingsUrl: internalMember ? settingsUrl : undefined,
     personalModelAuth: internalMember && Boolean(deps.userModelCredentials),
+    hostChat: surface === GENERIC_CHAT,
+    resetsAt,
+    now,
   });
 }

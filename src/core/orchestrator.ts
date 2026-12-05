@@ -3024,7 +3024,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           });
           return { status: "refused", sessionId: session.id, reason: err.message };
         }
-        const budget = isModelBudget(err) && !input.cancel?.aborted;
+        const budget = isModelBudget(err) && !input.cancel?.aborted ? err : undefined;
         deps.errors.record(
           tenant,
           {
@@ -3037,7 +3037,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           err,
         );
         const failureText = budget
-          ? await handleModelBudgetCap(deps, tenant, conversation, actor, external, wornPersona)
+          ? await handleModelBudgetCap(
+              deps,
+              tenant,
+              conversation,
+              actor,
+              external,
+              wornPersona,
+              budget,
+              conversationSurface,
+            )
           : turnFailureMessage(err);
         if ((isNonRetryable(err) || input.finalAttempt) && !input.cancel?.aborted) {
           if (failureUserItem) {
