@@ -550,7 +550,10 @@ export function createSessionMethods(
       if (!audience) return null;
       if (audience.onlySessionId && sessionId !== audience.onlySessionId) return null;
       let fireScope: "accessible" | ScopeId | undefined;
-      if ("scopeId" in viewer) fireScope = audience.inOwnPrivate ? "accessible" : audience.roomScope!;
+      if ("scopeId" in viewer) {
+        if (audience.inOwnPrivate) fireScope = "accessible";
+        else if (sessionId === audience.room?.sessionId) fireScope = audience.roomScope;
+      }
       const participantSession = await sessionForViewer(sessionId, principalId);
       const found =
         participantSession ?? (fireScope ? await accessibleFireSession(sessionId, principalId, fireScope) : null);
@@ -1088,7 +1091,7 @@ export function createSessionMethods(
           const droppedChannel =
             !link || (previous?.slackChannel !== undefined && previous.slackChannel.channelId !== link.channelId);
           if (changed && droppedChannel) {
-            const manualKeys = new Set([project.ownerId, ...project.memberIds].map(personKey));
+            const manualKeys = h.manualMemberKeys(project);
             for (const m of previous?.channelMemberIds ?? []) {
               if (manualKeys.has(personKey(m))) continue;
               h.recordAudit({

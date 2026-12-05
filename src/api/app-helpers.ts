@@ -281,6 +281,10 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return isPublic && active && principalCanReadScope(viewer, scope);
   }
 
+  function manualMemberKeys(project: Pick<Project, "ownerId" | "memberIds">): Set<string> {
+    return new Set([project.ownerId, ...project.memberIds].map(personKey));
+  }
+
   async function projectViews(projects: Project[]): Promise<ProjectView[]> {
     const rosters = await deps.projects?.membersMany(projects.map((project) => projectGroupRef(project.id)));
     const ids = [
@@ -294,14 +298,14 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     ]);
     return projects.map((project) => {
       const memberIds = rosters?.get(projectGroupRef(project.id)) ?? project.memberIds;
-      const manual = new Set([project.ownerId, ...project.memberIds]);
+      const manual = manualMemberKeys(project);
       const members = memberIds.map((principalId) => {
         const member = directory.get(principalId);
         return {
           principalId,
           displayName: personLabel(principalId, { displayName: member?.displayName, user: users?.get(principalId) }),
           ...(member?.avatarUrl ? { avatarUrl: member.avatarUrl } : {}),
-          ...(manual.has(principalId) ? {} : { viaChannel: true }),
+          ...(manual.has(personKey(principalId)) ? {} : { viaChannel: true }),
         };
       });
       return { ...project, memberIds, scopeId: projectScopeId(project.id), members };
@@ -466,10 +470,8 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       if (liveMembers === null) return denied;
       let signedMembers = capability.members;
       if (roomScope && !signedMembers?.length && capability.runId) {
-        const run = await deps.runs.get(capability.runId);
-        const conv = run?.request.conversation;
-        if (!conv?.publishMembers?.length) return denied;
-        signedMembers = [...conv.audience, ...conv.publishMembers];
+        const conv = (await deps.runs.get(capability.runId))?.request.conversation;
+        if (conv?.publishMembers?.length) signedMembers = [...conv.audience, ...conv.publishMembers];
       }
       const signedAndLive = new Map<string, Principal>();
       for (const member of [...(signedMembers ?? []), ...liveMembers]) signedAndLive.set(personKey(member.id), member);
@@ -1128,7 +1130,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       async ({ project: p, changed }, previous) => {
         if (!changed) return;
         const prev = previous?.channelMemberIds ?? [];
-        const manualKeys = new Set([p.ownerId, ...p.memberIds].map(personKey));
+        const manualKeys = manualMemberKeys(p);
         const prevKeys = new Set(prev.map(personKey));
         for (const m of derived) {
           const key = personKey(m);
@@ -1391,6 +1393,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     awaitRun,
     mayUseSharedScope,
     viewerMayUseRun,
+    manualMemberKeys,
     projectView,
     projectsForViewer,
     managedProjectMembership,

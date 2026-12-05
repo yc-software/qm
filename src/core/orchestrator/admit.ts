@@ -25,13 +25,7 @@ export async function admitSubagentSession(
     : null;
   if (isSubagentThreadRef(conversation.threadRef)) {
     const canWrite = createCanWriteScope({
-      managedGroups: deps.managedGroups
-        ? {
-            recognizes: (ref) => deps.managedGroups!.recognizes(ref),
-            members: (ref) => deps.managedGroups!.members(ref),
-            membership: async (ref, id) => (await deps.managedGroups!.members(ref))?.includes(id),
-          }
-        : undefined,
+      managedGroups: deps.managedGroups,
       directory: deps.directory,
       identity: deps.identity,
     });

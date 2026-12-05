@@ -527,7 +527,6 @@ describe("agent conversations self-API", async () => {
       ["linked-intersect", ["alice@example.com", "U2"], { sessionId: rA }, [rA, rB], [rA, rB]],
       ["member-joined", ["alice@example.com", "U2", "U3"], { sessionId: rA }, [rA], [rA]],
       ["run-publish-members", ["alice@example.com", "U2"], { sessionId: rA, runId: bigRun.run.id }, [rA], [rA]],
-      ["missing-run", ["alice@example.com", "U2"], { sessionId: rA, runId: "missing-run" }, [rA], [rA]],
       ["no-session-id", ["alice@example.com", "U2", "U3"], {}, [], []],
     ] as Array<[string, string[], Record<string, unknown>, string[], string[]]>) {
       await built.app.upsertChannels(

@@ -49,6 +49,7 @@ export function createSessionParticipants(
 ): Pick<
   SessionStore,
   | "addParticipant"
+  | "addParticipants"
   | "removeParticipant"
   | "listByParticipant"
   | "participantScopes"
@@ -174,18 +175,28 @@ export function createSessionParticipants(
     return bySession;
   };
 
+  const insertParticipants = async (
+    sessionId: string,
+    principalIds: readonly string[],
+    title?: string,
+  ): Promise<void> => {
+    const unique = [...new Set(principalIds)];
+    if (!unique.length) return;
+    await q(
+      `INSERT INTO participants(session_id, principal_id, title)
+       SELECT $1, id, $3 FROM unnest($2::text[]) AS id
+       ON CONFLICT (tenant_id, session_id, principal_id) DO UPDATE SET title = EXCLUDED.title WHERE EXCLUDED.title IS NOT NULL`,
+      [sessionId, unique, title ?? null],
+    );
+  };
+
   return {
     listByParticipant: participantSessions,
     participantScopes,
     listParticipantPage: participantPage,
     getForParticipant: participantSession,
-    async addParticipant(sessionId, principalId, title): Promise<void> {
-      await q(
-        `INSERT INTO participants(session_id, principal_id, title) VALUES ($1, $2, $3)
-         ON CONFLICT (tenant_id, session_id, principal_id) DO UPDATE SET title = EXCLUDED.title WHERE EXCLUDED.title IS NOT NULL`,
-        [sessionId, principalId, title ?? null],
-      );
-    },
+    addParticipant: (sessionId, principalId, title) => insertParticipants(sessionId, [principalId], title),
+    addParticipants: (sessionId, principalIds) => insertParticipants(sessionId, principalIds),
 
     async removeParticipant(sessionId, principalId): Promise<void> {
       await q(`DELETE FROM participants WHERE session_id = $1 AND ${samePerson("principal_id", "$2")}`, [
