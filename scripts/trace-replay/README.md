@@ -43,6 +43,7 @@ Run `--help` for every option.
 | `original.md`  | the real turn: every tool call, its real result, the reply        |
 | `<model>.md`   | the replay: every step, tool call and simulated result, the reply |
 | `<model>.json` | the same replay as data, with full tool outputs                   |
+| `world.json`   | every simulated call and answer, for `--reuse-world`              |
 | `summary.md`   | one row per model, and the judge's mistakes list per model        |
 
 In file names, `/` in a model id becomes `_` (`gateway/router/gpt-6-luna` becomes `gateway_router_gpt-6-luna.md`).
