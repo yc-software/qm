@@ -48,6 +48,7 @@ import {
   type ScopeApp,
   type SessionPinView,
   type SessionSearchHit,
+  type SessionViewer,
 } from "./app-types.ts";
 import type { AppHelpers } from "./app-helpers.ts";
 
@@ -340,15 +341,14 @@ export function createSessionMethods(
   };
 
   const titleSearchHits = async (
-    principalId: string,
+    viewer: SessionViewer,
     query: string,
     capped: number,
-    botActor: boolean | undefined,
     room?: SessionSearchRoom,
   ): Promise<SessionSearchHit[]> => {
-    const matches = await deps.sessions.searchSessionTitles(principalId, query, capped, botActor, room);
+    const matches = await deps.sessions.searchSessionTitles(viewer.actorId, query, capped, viewer.botActor, room);
     if (!matches.length) return [];
-    return (await viewable(principalId, matches)).map((s) => ({
+    return (await viewable(viewer, matches)).map((s) => ({
       sessionId: s.id,
       title: s.title ?? null,
       scopeId: s.scopeId,
@@ -552,7 +552,7 @@ export function createSessionMethods(
       if (audience.onlySessionId && sessionId !== audience.onlySessionId) return null;
       let fireScope: "accessible" | ScopeId | undefined;
       if ("scopeId" in viewer) fireScope = audience.inOwnPrivate ? "accessible" : audience.roomScope!;
-      const participantSession = await sessionForViewer(sessionId, principalId);
+      const participantSession = await sessionForViewer(sessionId, viewer);
       const found =
         participantSession ?? (fireScope ? await accessibleFireSession(sessionId, principalId, fireScope) : null);
       if (!found || !sessionVisibleTo(viewer, found) || isPrivateWebRoomSession(found, audience)) return null;
@@ -862,12 +862,12 @@ export function createSessionMethods(
     ) {
       const principalId = viewer.actorId;
       const capped = Math.max(1, Math.min(Math.floor(limit), 100));
-      if (titlesOnly) return titleSearchHits(principalId, query, capped, viewer.botActor, room);
+      if (titlesOnly) return titleSearchHits(viewer, query, capped, room);
       const [hits, titleHits] = await Promise.all([
         deps.sessions.searchEntries(principalId, query, capped, viewer.botActor, room),
-        titleSearchHits(principalId, query, capped, viewer.botActor, room),
+        titleSearchHits(viewer, query, capped, room),
       ]);
-      const entryHits: SessionSearchHit[] = (await viewable(principalId, hits)).map((hit) => ({
+      const entryHits: SessionSearchHit[] = (await viewable(viewer, hits)).map((hit) => ({
         sessionId: hit.sessionId,
         title: hit.title ?? null,
         scopeId: hit.scopeId,
@@ -1308,6 +1308,7 @@ export function createSessionMethods(
           source.scopeId,
           source.channelName,
           "web",
+          source.botRootId ? { botRootId: source.botRootId } : undefined,
         );
         const copiedItems = await deps.sessions.appendMany(
           { sessionId: forked.id },

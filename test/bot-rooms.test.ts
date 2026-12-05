@@ -9,7 +9,7 @@ import type { AddressInfo } from "node:net";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
-import { createServer } from "../src/api/server.ts";
+import { createInsecureTestServer, createServer } from "../src/api/server.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { CAPABILITY_TTL_MS, CONTROL_PLANE_AUD, mintCapabilityToken } from "../src/auth/capability-token.ts";
 import { scopeId, type ScopeId } from "../src/types.ts";
@@ -17,6 +17,9 @@ import type { DriveCommit } from "../src/drive/drive-store.ts";
 import { ambientTenant } from "../src/tenants/context.ts";
 import { createAgentTools } from "../src/agent/agent-tools.ts";
 import type { ToolContext } from "../src/tools/primitives.ts";
+import { cardsShownInSession } from "../src/api/session-approval-cards.ts";
+import type { ApiCtx } from "../src/api/routes/route.ts";
+import type { PendingApprovalRecord } from "../src/types.ts";
 import { routedPersonaTurn } from "../src/personas/persona-service.ts";
 
 const ALICE = "U_ALICE";
@@ -76,6 +79,8 @@ test("a Bot has one standing chat per Team, however many people open it at once"
     ok: false,
     reason: "read_only",
   });
+  const blank = (await app.forkSession(personal.id, ALICE, {}))!.session;
+  assert.equal((await built.sessions.get(blank.id))!.botRootId, personal.id, "a fork of an empty chat joins the room");
   await app.turn({
     surface: "web",
     actor: { externalId: ALICE },
@@ -92,6 +97,8 @@ test("a Bot has one standing chat per Team, however many people open it at once"
   assert.equal((await built.sessions.get(worker.id))!.botRootId, root.id, "a Worker joins its Bot's room");
   await built.sessions.setParentSession(worker.id, null);
   assert.equal((await built.sessions.get(worker.id))!.botRootId, root.id, "and stays in it when detached");
+  await built.sessions.deleteSession(root.id);
+  assert.equal(await built.sessions.get(worker.id), null, "the database removes a room's sessions with its chat");
 });
 
 test("losing access to a Bot or leaving its Team closes every way to read its chats", async () => {
@@ -156,6 +163,30 @@ test("losing access to a Bot or leaving its Team closes every way to read its ch
     forked: !!(await app.forkSession(root.id, who, {})),
     drive: !!(await app.botDrive(ambientTenant(), who, worker.id)),
   });
+  const scopeVersion = await built.projects.version(team.slice("group:".length));
+  const roomAgent = {
+    actorId: ALICE,
+    scopeId: team,
+    scopeVersion,
+    audienceScopeId: team,
+    internalAudience: true,
+    personAuthority: true,
+    aud: CONTROL_PLANE_AUD,
+    exp: Date.now() + CAPABILITY_TTL_MS,
+  };
+  const home = await built.sessions.getOrCreateByThread(`web:${BOB}:direct`, "dm", scopeId("personal", BOB));
+  await built.approvals.put("ask-1", {
+    sessionId: root.id,
+    command: "deploy",
+    cardTo: BOB,
+    request: { actor: { externalId: BOB }, scopeVersion },
+  } as PendingApprovalRecord);
+  const besideBob = async () => [
+    !!(await app.getSessionForViewer(root.id, roomAgent)),
+    (await cardsShownInSession({ deps: testCore(built), app } as unknown as ApiCtx, home.id, BOB)).length,
+    !!(await app.getApproval("ask-1")),
+  ];
+  assert.deepEqual(await besideBob(), [true, 1, true]);
   const all = (value: boolean) => Object.fromEntries(Object.keys(open).map((key) => [key, value]));
   const open = await reads(BOB);
   assert.deepEqual(open, all(true));
@@ -164,6 +195,11 @@ test("losing access to a Bot or leaving its Team closes every way to read its ch
   await share([]);
   assert.deepEqual(await reads(BOB), all(false), "revoked Bot access");
   assert.deepEqual(await agentReads(BOB), [false, false], "an agent working for them is refused too");
+  assert.deepEqual(
+    await besideBob(),
+    [false, 0, false],
+    "an agent in their Team chat, their Home cards and their pending approval close too",
+  );
   assert.equal((await agent(BOB).write({ target: root.id, text: "still there?" })).ok, false);
   const inRoom = built.sessionSyscalls.forTurn({
     session: root,
@@ -229,6 +265,30 @@ test("an agent's token cannot use the Drive routes, and loses pins when its pers
     assert.equal(await status("POST", "/v1/pins", { text: "note" }), 200);
     await share([]);
     assert.equal(await status("POST", "/v1/pins", { text: "note" }), 403);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("a canvas in a Bot's chat closes when its person loses the Bot", async () => {
+  const { built, share, standing } = await room();
+  const own = scopeId("personal", BOB);
+  await built.featureFlags.setEnabled("ui_canvas", own, true, "admin");
+  const chat = (await standing(BOB, own))!;
+  const server = createInsecureTestServer(built.app, { ...testCore(built), uiState: built.uiState });
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  const dismiss = async () =>
+    (
+      await fetch(`http://localhost:${(server.address() as AddressInfo).port}/v1/ui/canvases/${chat.id}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ principalId: BOB, dismiss: true }),
+      })
+    ).status;
+  try {
+    assert.equal(await dismiss(), 200);
+    await share([]);
+    assert.equal(await dismiss(), 404);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
@@ -319,6 +379,14 @@ test("Drive keeps every saved version, and a Worker's brief reaches its Bot", as
     /^\[drive failed\] conflict on notes\.md\. Current: notes\.md version 5 /,
   );
   assert.match(await asked(null, "t-5", { action: "list" }), /access to its Bot has ended/);
+  assert.match(await asked(workerDrive, "t-6", { action: "write", path: "w.md", content: "worker" }), /^Saved w\.md/);
+  assert.match(
+    await asked(botDrive, "t-6", { action: "write", path: "b.md", content: "bot" }),
+    /^Saved b\.md/,
+    "two chats reusing a call id do not swallow each other's saves",
+  );
+  assert.equal(refusal(await write("op-9", "notes\n.md", "x")), "invalid_path");
+  assert.equal(refusal(await write("op-10", "n".repeat(513), "x")), "invalid_path");
 
   assert.equal(await app.botDrive(ambientTenant(), CAROL, root.id), null);
 });

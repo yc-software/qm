@@ -500,7 +500,9 @@ test("New cron and Ask QM open the bot's chat with the request started", async (
       .map((c) => [c.method, c.path, c.body]),
     [["POST", "/api/personas/p-ada/session", {}]],
   );
-  assert.equal(storedDraft("web:tester:new"), "half a thought\n\nLet's add a new cron to the Bot Ada");
+  assert.equal(storedDraft("web:tester:new"), "half a thought");
+  const turn = calls.find((c) => c.path === "/api/turn")?.body as { text?: string } | undefined;
+  assert.equal(turn?.text, "Let's add a new cron to the Bot Ada");
 });
 
 test("a Drive that fails to load says so instead of waiting", async () => {

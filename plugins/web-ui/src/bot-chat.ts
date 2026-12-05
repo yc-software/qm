@@ -50,20 +50,25 @@ export async function sendToBotChat(
   scopeId?: string,
 ): Promise<void> {
   const session = await botChat(personaId, scopeId);
-  const unsent = storedDraft(session.threadRef);
+  const stored = storedDraft(session.threadRef);
   saveDraft(session.threadRef, text);
   await openSession(session);
   const conversation = allConversations().find((conv) => conv.state.threadRef === session.threadRef);
   const agent = conversation?.state.agent;
-  if (conversation && agent) {
-    if (attachments.length) conversation.composer.restageAttachments(attachments, "");
-    await conversation.composer.refreshRuntimeSelection(conversation.state.scopeId, agent);
-    if (conversation.state.threadRef === session.threadRef) void conversation.composer.submit();
+  const composer = agent ? conversation?.composer : undefined;
+  const typed = composer?.state.draft && composer.state.draft !== text ? composer.state.draft : stored;
+  const unsent = { draft: typed === text ? "" : typed, attachments: composer?.state.attachments ?? [] };
+  if (conversation && composer && agent) {
+    composer.state.draft = text;
+    composer.state.attachments = attachments;
+    await composer.refreshRuntimeSelection(conversation.state.scopeId, agent);
+    if (conversation.state.threadRef === session.threadRef) void composer.submit();
   }
-  if (!unsent || unsent === text) return;
-  const kept = [unsent, storedDraft(session.threadRef)].filter(Boolean).join("\n\n");
+  if (!unsent.draft && !unsent.attachments.length) return;
+  const kept = [unsent.draft, storedDraft(session.threadRef)].filter(Boolean).join("\n\n");
   saveDraft(session.threadRef, kept);
-  if (conversation?.state.threadRef !== session.threadRef) return;
-  conversation.composer.state.draft = kept;
+  if (!composer || conversation?.state.threadRef !== session.threadRef) return;
+  composer.state.draft = kept;
+  composer.restageAttachments(unsent.attachments, "");
   conversation.drawActiveChat(agent);
 }

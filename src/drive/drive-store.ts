@@ -59,11 +59,14 @@ function toRevision(r: Row): DriveRevision {
   };
 }
 
+const MAX_DRIVE_PATH_CHARS = 512;
+
 function isDrivePath(path: string): boolean {
   return (
     path.length > 0 &&
+    path.length <= MAX_DRIVE_PATH_CHARS &&
     !path.includes("\\") &&
-    !path.includes("\0") &&
+    ![...path].some((char) => char < " " || char === "\x7f") &&
     path.split("/").every((part) => part !== "" && part !== "." && part !== "..")
   );
 }

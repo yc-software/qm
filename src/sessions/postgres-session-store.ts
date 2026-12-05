@@ -111,7 +111,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
         ...(surface ? { surface } : {}),
       };
       const rows = await q(
-        "INSERT INTO sessions(id, type, scope_id, thread_ref, created_at, channel_name, surface, last_activity, messages, turns, origin, origin_id, ephemeral, fire_and_forget) VALUES ($1,$2,$3,$4,$5,$6,$7,$5,0,0,$8,$9,$10,$11) ON CONFLICT (tenant_id, thread_ref) DO UPDATE SET surface = COALESCE(sessions.surface, EXCLUDED.surface) RETURNING *",
+        "INSERT INTO sessions(id, type, scope_id, thread_ref, created_at, channel_name, surface, last_activity, messages, turns, origin, origin_id, ephemeral, fire_and_forget, bot_root_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$5,0,0,$8,$9,$10,$11,$12) ON CONFLICT (tenant_id, thread_ref) DO UPDATE SET surface = COALESCE(sessions.surface, EXCLUDED.surface) RETURNING *",
         [
           session.id,
           session.type,
@@ -124,6 +124,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
           cronIdOf(threadRef),
           facts?.ephemeral === true,
           facts?.fireAndForget === true,
+          facts?.botRootId ?? null,
         ],
       );
       return heal(rows[0]!);
@@ -239,7 +240,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
 
     async updateForkProvenance(sessionId, provenance): Promise<void> {
       await q(
-        "UPDATE sessions SET forked_from_session_id = $2, forked_from_title = $3, fork_boundary_seq = $4, side_chat = $5, bot_root_id = (SELECT p.bot_root_id FROM sessions p WHERE p.id = $2) WHERE id = $1",
+        "UPDATE sessions SET forked_from_session_id = $2, forked_from_title = $3, fork_boundary_seq = $4, side_chat = $5 WHERE id = $1",
         [
           sessionId,
           provenance.forkedFrom.sessionId,

@@ -4835,7 +4835,7 @@ ALTER TABLE ONLY public.session_spend_dirty
     ADD CONSTRAINT session_spend_dirty_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.sessions
-    ADD CONSTRAINT sessions_bot_root_id_fkey FOREIGN KEY (tenant_id, bot_root_id) REFERENCES public.sessions(tenant_id, id) ON DELETE SET NULL (bot_root_id);
+    ADD CONSTRAINT sessions_bot_root_id_fkey FOREIGN KEY (tenant_id, bot_root_id) REFERENCES public.sessions(tenant_id, id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.sessions
     ADD CONSTRAINT sessions_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -5604,6 +5604,6 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0019-m
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0020-meeting-check-in-slot', 'fd2dec2d1d16e7d28ec2da6b173ce31b5a4b0e2aacf8e1c1faea7f600b758d71');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0021-meeting-opt-in-sharing', 'bfd673c6c10247405fcfe1dce8a8ba532810cd5553cda97de299ccbc8d28c332');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0022-deliveries-message-ts-index', '1445b3321353095c53e1e3d7cc339791036ca2efced977adea5f932525e65b40');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0023-bot-rooms-and-drive', '853b2959e8eb4fe2d6e320e8164368ebc1e7c7e0706202f2e5e49ea092268ca0');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0023-bot-rooms-and-drive', 'c5f3d823b38d55d8ce54fa40b669966139192765de0204ad3b00ab4a2edbfe49');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0024-sessions-standing-bot-root-index', '6b48d54a1f3076edb5e64f6333db78a5b09b3b03a87fdcc9ad3e1f6bdd831318');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0025-sessions-bot-root-members-index', '4dc8482f5479bea097c9b7182acbe24f27f036c32fef48261d7e932bf1122301');

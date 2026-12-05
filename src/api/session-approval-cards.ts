@@ -29,12 +29,22 @@ async function homeDmApprovals(ctx: ApiCtx, sessionId: string, viewer: string): 
   if (!sessions || !approvals) return [];
   const session = await sessions.get(sessionId);
   if (!session || !personIds(viewer).some((id) => session.threadRef === `web:${id}:direct`)) return [];
-  const homed = await approvals.selectEntries({ where: { field: "cardTo", anyOfFold: [viewer] } });
+  const homed = (await approvals.selectEntries({ where: { field: "cardTo", anyOfFold: [viewer] } })).filter(
+    ([, record]) => samePerson(record.cardTo, viewer) && record.sessionId !== sessionId,
+  );
+  const rooms = await sessions.getMany({
+    ids: [...new Set(homed.map(([, record]) => record.sessionId))],
+    threadRefs: [],
+  });
+  const open = new Set(await ctx.app.botReadable([viewer], rooms));
+  const closed = new Set(rooms.filter((room) => !open.has(room)).map((room) => room.id));
   return homed
-    .filter(([, record]) => samePerson(record.cardTo, viewer) && record.sessionId !== sessionId)
+    .filter(([, record]) => !closed.has(record.sessionId))
     .map(([id, record]) => approvalView(id, record as PendingApprovalRecord));
 }
 
 export async function cardsShownInSession(ctx: ApiCtx, sessionId: string, viewer: string): Promise<PendingApproval[]> {
+  const session = await ctx.deps.sessions?.get(sessionId);
+  if (session && !(await ctx.app.botReadable([viewer], [session])).length) return [];
   return [...(await credentialApprovals(ctx, sessionId, viewer)), ...(await homeDmApprovals(ctx, sessionId, viewer))];
 }

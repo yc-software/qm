@@ -130,6 +130,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
 
   async function approvalCurrentForSession(session: Session, record: PendingApprovalRecord): Promise<boolean> {
     if (!actorAssertionActive(deps.identity, record.request?.actor)) return false;
+    if (!(await botAccess.opens(record.request!.actor.externalId, session))) return false;
     const parsed = parseScopeId(session.scopeId);
     if (parsed.kind !== "group" || !isProjectGroupRef(parsed.ref)) return true;
     return authorizesCapabilityScope({
@@ -467,7 +468,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     const audience = await sessionAudienceFor(viewer);
     if (!audience) return [];
     if (audience.onlySessionId) {
-      const session = await sessionForViewer(audience.onlySessionId, viewer.actorId);
+      const session = await sessionForViewer(audience.onlySessionId, viewer);
       if (
         !session ||
         session.ephemeral ||
@@ -483,21 +484,21 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       ...(audience.roomScope ? { scopeId: audience.roomScope } : {}),
     });
     return viewable(
-      viewer.actorId,
+      viewer,
       sessions.filter((session) => !isPrivateWebRoomSession(session, audience)),
     );
   }
 
   async function viewable<S extends Pick<Session, "scopeId" | "botRootId">>(
-    principalId: string,
+    viewer: string | SessionViewer,
     rows: readonly S[],
   ): Promise<S[]> {
     const allowed = await managedProjectMemberships(
       rows.map((row) => row.scopeId),
-      principalId,
+      typeof viewer === "string" ? viewer : viewer.actorId,
     );
-    return botAccess.readable(
-      [principalId],
+    return botReadableBy(
+      viewer,
       rows.filter((row) => allowed.get(row.scopeId) !== false),
     );
   }
@@ -511,11 +512,24 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return scopes.filter((scope) => allowed.get(scope.scopeId) !== false);
   }
 
-  async function sessionForViewer(sessionId: string, principalId: string): Promise<Session | null> {
+  async function sessionForViewer(sessionId: string, viewer: string | SessionViewer): Promise<Session | null> {
+    const principalId = typeof viewer === "string" ? viewer : viewer.actorId;
     const session = await deps.sessions.getForParticipant(sessionId, principalId);
     if (!session) return null;
     if ((await managedProjectMembership(session.scopeId, principalId)) === false) return null;
-    return (await botAccess.readable([principalId], [session]))[0] ?? null;
+    return (await botReadableBy(viewer, [session]))[0] ?? null;
+  }
+
+  async function botReadableBy<S extends Pick<Session, "botRootId">>(
+    viewer: string | SessionViewer,
+    rows: readonly S[],
+  ): Promise<S[]> {
+    if (typeof viewer === "string") return botAccess.readable([viewer], rows);
+    const room =
+      "scopeId" in viewer && rows.some((row) => row.botRootId)
+        ? (await roomAudience(viewer)).members.map((member) => member.id)
+        : [];
+    return botAccess.readable([viewer.actorId, ...room], rows);
   }
 
   async function contextsFor(principalId: string): Promise<ContextSummary[]> {

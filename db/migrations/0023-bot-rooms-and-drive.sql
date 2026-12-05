@@ -6,7 +6,7 @@ ALTER TABLE public.sessions ADD CONSTRAINT sessions_bot_root_shape CHECK (((bot_
 ALTER TABLE public.sessions VALIDATE CONSTRAINT sessions_bot_root_shape;
 
 ALTER TABLE public.sessions DROP CONSTRAINT IF EXISTS sessions_bot_root_id_fkey;
-ALTER TABLE public.sessions ADD CONSTRAINT sessions_bot_root_id_fkey FOREIGN KEY (tenant_id, bot_root_id) REFERENCES public.sessions(tenant_id, id) ON DELETE SET NULL (bot_root_id) NOT VALID;
+ALTER TABLE public.sessions ADD CONSTRAINT sessions_bot_root_id_fkey FOREIGN KEY (tenant_id, bot_root_id) REFERENCES public.sessions(tenant_id, id) ON DELETE CASCADE NOT VALID;
 ALTER TABLE public.sessions VALIDATE CONSTRAINT sessions_bot_root_id_fkey;
 
 CREATE TABLE IF NOT EXISTS public.drive_revisions (

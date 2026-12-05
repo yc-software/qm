@@ -78,7 +78,7 @@ export function createBotRoomMethods(
         open: (path, seq) => drive.open(tenant, rootId, path, seq),
         commit: async (change) =>
           (await helpers.mayWriteSession(principalId, session))
-            ? drive.commit(tenant, rootId, principalId, change)
+            ? drive.commit(tenant, rootId, principalId, { ...change, opId: `${sessionId}:${change.opId}` })
             : { ok: false, reason: "read_only" },
       };
     },

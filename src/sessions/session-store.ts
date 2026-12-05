@@ -406,6 +406,7 @@ interface SessionFacts {
   context?: SpawnMeta;
   ephemeral?: true;
   fireAndForget?: true;
+  botRootId?: string;
 }
 
 export interface SessionStore {

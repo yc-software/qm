@@ -582,15 +582,17 @@ export function createSwarmService(deps: {
                 await step(async () => notePersonUse(await deps.sandboxes.notePersonUse(forum.id)));
             }
             await provision("Swarm worker", member.id);
-            const session = await step(() =>
-              sessions.getOrCreateByThread(
+            const session = await step(async () => {
+              const botRootId = (await sessions.get(rootId))?.botRootId;
+              return sessions.getOrCreateByThread(
                 member.threadRef,
                 swarm!.template.conversation.kind,
                 swarm!.scopeId,
                 undefined,
                 "swarm",
-              ),
-            );
+                botRootId ? { botRootId } : undefined,
+              );
+            });
             await Promise.all(
               swarm.participants.map((principalId) => step(() => sessions.addParticipant(session.id, principalId))),
             );
