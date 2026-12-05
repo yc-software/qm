@@ -43,6 +43,7 @@ interface FileItem {
 interface FileRow extends FileItem {
   kind: "Created" | "Uploaded" | "Shared";
 }
+type FileRowView = Pick<FileItem, "id" | "name" | "mimetype" | "sizeBytes" | "createdAt" | "openable">;
 
 const PAGE_SIZE = 60;
 let fileRows: FileRow[] = [];
@@ -72,7 +73,7 @@ function fileScope(f: FileItem): string | null {
   return f.createdInScope ?? (f.ownerScopeId?.startsWith("personal:") ? f.ownerScopeId : null) ?? personalScopeId();
 }
 
-function typeOf(f: FileItem): "image" | "document" | "other" {
+function typeOf(f: Pick<FileItem, "mimetype">): "image" | "document" | "other" {
   if (browserRenderableImage(f.mimetype)) return "image";
   if (f.mimetype.startsWith("text/") || /(?:pdf|document|sheet|presentation|json|xml|csv)/i.test(f.mimetype))
     return "document";
@@ -82,7 +83,7 @@ function typeOf(f: FileItem): "image" | "document" | "other" {
 type FileVisualKind =
   "image" | "pdf" | "spreadsheet" | "presentation" | "code" | "archive" | "audio" | "video" | "document" | "generic";
 
-function fileVisual(f: FileItem): { glyph: IconNode; kind: FileVisualKind } {
+function fileVisual(f: Pick<FileItem, "name" | "mimetype">): { glyph: IconNode; kind: FileVisualKind } {
   const name = f.name.toLowerCase();
   const mime = f.mimetype.toLowerCase();
   if (browserRenderableImage(mime)) return { glyph: FileImage, kind: "image" };
@@ -226,7 +227,7 @@ function drawFiles(loading = false): void {
   );
 }
 
-function fileMeta(f: FileRow) {
+function fileMeta(f: FileRowView) {
   return html`<span class="list-row-meta"
     ><span>${formatBytes(f.sizeBytes)}</span><span>${relTime(f.createdAt)}</span>${
       f.openable ? nothing : html`<span>Unavailable</span>`
@@ -234,7 +235,7 @@ function fileMeta(f: FileRow) {
   >`;
 }
 
-function fileLink(f: FileRow, className: string, content: TemplateResult) {
+function fileLink(f: FileRowView, className: string, content: TemplateResult) {
   const contentUrl = fileContentUrl(f.id, f.name);
   return f.openable
     ? html`<a
@@ -248,7 +249,7 @@ function fileLink(f: FileRow, className: string, content: TemplateResult) {
     : html`<article class="${className} unavailable">${content}</article>`;
 }
 
-function fileRow(f: FileRow) {
+export function fileRow(f: FileRowView) {
   const visual = fileVisual(f);
   return fileLink(
     f,

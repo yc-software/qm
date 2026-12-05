@@ -1,5 +1,7 @@
 import { html, nothing, type TemplateResult } from "lit";
+import { ChevronRight } from "lucide";
 import { api, isSharedScopeId } from "./core-bridge";
+import { icon } from "./icons";
 import { errMessage } from "../../chassis/src/errors";
 import { fieldSelect } from "./ui";
 import { reportHandledError } from "./browser-errors";
@@ -164,97 +166,104 @@ function botRow(b: BotView, i: number): TemplateResult {
   `;
 }
 
+function ordersGroup(): TemplateResult {
+  return html`<textarea
+      id="ambient-orders"
+      data-focus-key="ambient-orders"
+      class="ambient-orders"
+      rows="4"
+      aria-labelledby="ambient-policy-title"
+      aria-describedby="ambient-orders-hint"
+      placeholder="For example: Flag anything that could delay the launch."
+      .value=${ambientPolicyState.orders}
+      ?disabled=${ambientPolicyState.saving}
+      @input=${(e: InputEvent) => {
+        ambientPolicyState.orders = (e.currentTarget as HTMLTextAreaElement).value;
+        markDirty();
+      }}
+    ></textarea>
+    <p class="ambient-policy-hint" id="ambient-orders-hint">
+      Plain-language guidance for proactive work. Leave empty to respond only when addressed.
+    </p>`;
+}
+
+function ambientGroup(): TemplateResult {
+  return html`<div class="ambient-group">
+    <label class="ambient-field-label" for="ambient-enabled">Ambient behavior</label>
+    ${fieldSelect({
+      id: "ambient-enabled",
+      className: "ambient-enabled-select",
+      focusKey: "ambient-enabled",
+      describedBy: "ambient-enabled-hint",
+      disabled: ambientPolicyState.saving,
+      value: ambientValue(ambientPolicyState.ambientEnabled),
+      onChange: (v) => {
+        ambientPolicyState.ambientEnabled = v === "default" ? null : v === "on";
+        markDirty();
+      },
+      options: [
+        html`<option value="default">Default (on when standing orders are set)</option>`,
+        html`<option value="on">On</option>`,
+        html`<option value="off">Off</option>`,
+      ],
+    })}
+    <p class="ambient-policy-hint" id="ambient-enabled-hint">
+      When off, the agent never acts on overheard messages here; it only responds to direct @mentions. Default: on only
+      when standing orders (or a trigger bot) are set, otherwise mention-only.
+    </p>
+  </div>`;
+}
+
+function botsGroup(): TemplateResult {
+  return html`<div class="ambient-group">
+    <h3 class="ambient-field-label">Automated posters</h3>
+    <p class="ambient-policy-hint">
+      Bot posts are context when a person speaks. Check a bot to let its posts wake the agent on their own.
+    </p>
+    ${ambientPolicyState.bots.length ? html`<div class="ambient-bot-list">${ambientPolicyState.bots.map((b, i) => botRow(b, i))}</div>` : html`<div class="empty compact">No bots have posted here recently.</div>`}
+    <form
+      class="ambient-bot-add"
+      @submit=${(e: SubmitEvent) => {
+        e.preventDefault();
+        addBot();
+      }}
+    >
+      <input
+        data-focus-key="ambient-bot-id"
+        type="text"
+        maxlength="120"
+        aria-label="Slack bot ID"
+        required
+        placeholder="Slack bot ID, e.g. B0123456789"
+        .value=${ambientPolicyState.newBotId}
+        ?disabled=${ambientPolicyState.saving}
+        @input=${(e: InputEvent) => {
+          ambientPolicyState.newBotId = (e.currentTarget as HTMLInputElement).value;
+          redraw();
+        }}
+      />
+      <button class="btn" type="submit" ?disabled=${ambientPolicyState.saving}>Add bot by ID</button>
+    </form>
+  </div>`;
+}
+
 export function ambientPolicySection(scopeId: string): TemplateResult | typeof nothing {
   if (!isSharedScopeId(scopeId)) return nothing;
   if (ambientPolicyState.scope !== scopeId) return nothing;
   if (ambientPolicyState.loading)
     return html`<section class="context-panel ambient-policy" aria-labelledby="ambient-policy-title">
-      <h2 class="context-panel-title" id="ambient-policy-title">Agent behavior</h2>
+      <h2 class="context-panel-title" id="ambient-policy-title">Standing orders</h2>
       <div class="context-panel-loading">Loading…</div>
     </section>`;
   return html`
     <section class="context-panel ambient-policy" aria-labelledby="ambient-policy-title">
-      <div class="context-panel-heading">
-        <div>
-          <h2 class="context-panel-title" id="ambient-policy-title">Agent behavior</h2>
-          <p class="context-panel-copy">Choose what this project should notice and act on.</p>
-        </div>
-      </div>
-      <div class="ambient-group">
-        <label class="ambient-field-label" for="ambient-enabled">Ambient behavior</label>
-        ${fieldSelect({
-          id: "ambient-enabled",
-          className: "ambient-enabled-select",
-          focusKey: "ambient-enabled",
-          describedBy: "ambient-enabled-hint",
-          disabled: ambientPolicyState.saving,
-          value: ambientValue(ambientPolicyState.ambientEnabled),
-          onChange: (v) => {
-            ambientPolicyState.ambientEnabled = v === "default" ? null : v === "on";
-            markDirty();
-          },
-          options: [
-            html`<option value="default">Default (on when standing orders are set)</option>`,
-            html`<option value="on">On</option>`,
-            html`<option value="off">Off</option>`,
-          ],
-        })}
-        <p class="ambient-policy-hint" id="ambient-enabled-hint">
-          When off, the agent never acts on overheard messages here; it only responds to direct @mentions. Default: on
-          only when standing orders (or a trigger bot) are set below, otherwise mention-only.
-        </p>
-      </div>
-      <div class="ambient-group">
-        <label class="ambient-field-label" for="ambient-orders">Standing orders</label>
-        <textarea
-          id="ambient-orders"
-          data-focus-key="ambient-orders"
-          class="ambient-orders"
-          rows="4"
-          aria-describedby="ambient-orders-hint"
-          placeholder="For example: Flag anything that could delay the launch."
-          .value=${ambientPolicyState.orders}
-          ?disabled=${ambientPolicyState.saving}
-          @input=${(e: InputEvent) => {
-            ambientPolicyState.orders = (e.currentTarget as HTMLTextAreaElement).value;
-            markDirty();
-          }}
-        ></textarea>
-        <p class="ambient-policy-hint" id="ambient-orders-hint">
-          Plain-language guidance for proactive work. Leave empty to respond only when addressed.
-        </p>
-      </div>
-      <div class="ambient-group">
-        <h3 class="ambient-field-label">Automated posters</h3>
-        <p class="ambient-policy-hint">
-          Bot posts are context when a person speaks. Check a bot to let its posts wake the agent on their own.
-        </p>
-        ${ambientPolicyState.bots.length ? html`<div class="ambient-bot-list">${ambientPolicyState.bots.map((b, i) => botRow(b, i))}</div>` : html`<div class="empty compact">No bots have posted here recently.</div>`}
-        <form
-          class="ambient-bot-add"
-          @submit=${(e: SubmitEvent) => {
-            e.preventDefault();
-            addBot();
-          }}
-        >
-          <input
-            data-focus-key="ambient-bot-id"
-            type="text"
-            maxlength="120"
-            aria-label="Slack bot ID"
-            required
-            placeholder="Slack bot ID, e.g. B0123456789"
-            .value=${ambientPolicyState.newBotId}
-            ?disabled=${ambientPolicyState.saving}
-            @input=${(e: InputEvent) => {
-              ambientPolicyState.newBotId = (e.currentTarget as HTMLInputElement).value;
-              redraw();
-            }}
-          />
-          <button class="btn" type="submit" ?disabled=${ambientPolicyState.saving}>Add bot by ID</button>
-        </form>
-      </div>
-      <div class="ambient-policy-actions">
+      <h2 class="context-panel-title" id="ambient-policy-title">Standing orders</h2>
+      ${ordersGroup()}
+      <details class="ambient-advanced">
+        <summary>${icon(ChevronRight, 13)}<span>Advanced</span></summary>
+        ${ambientGroup()} ${botsGroup()}
+      </details>
+      <div class="ambient-policy-actions ${ambientPolicyState.dirty || ambientPolicyState.notice ? "active" : ""}">
         <button
           class="btn primary"
           type="button"

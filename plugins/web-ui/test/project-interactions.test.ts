@@ -11,11 +11,6 @@ test("project interactions preserve focus and successful local mutations", async
   Object.defineProperty(dom.window, "matchMedia", {
     value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
   });
-  Object.defineProperty(dom.window.HTMLDialogElement.prototype, "showModal", {
-    value(this: HTMLDialogElement) {
-      this.open = true;
-    },
-  });
   const globals = {
     window: dom.window,
     document: dom.window.document,
@@ -24,7 +19,6 @@ test("project interactions preserve focus and successful local mutations", async
     localStorage: dom.window.localStorage,
     navigator: dom.window.navigator,
     HTMLElement: dom.window.HTMLElement,
-    HTMLDialogElement: dom.window.HTMLDialogElement,
     customElements: dom.window.customElements,
     Node: dom.window.Node,
     Event: dom.window.Event,
@@ -95,14 +89,14 @@ test("project interactions preserve focus and successful local mutations", async
     opener.focus();
     opener.click();
     await Promise.resolve();
-    document.querySelector<HTMLButtonElement>(".project-dialog-actions .btn")!.click();
+    document.querySelector<HTMLButtonElement>(".project-create-actions .btn")!.click();
     await Promise.resolve();
     const focusRestored = document.activeElement?.classList.contains("project-create-button") === true;
 
     document.querySelector<HTMLButtonElement>(".project-create-button")!.click();
     await Promise.resolve();
     document
-      .querySelector<HTMLFormElement>(".project-dialog form")!
+      .querySelector<HTMLFormElement>("form.project-create-row")!
       .dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }));
     await Promise.resolve();
     const emptyNameFocusRestored = document.activeElement?.id === "project-name";
@@ -110,7 +104,7 @@ test("project interactions preserve focus and successful local mutations", async
     input.value = project.name;
     input.dispatchEvent(new InputEvent("input", { bubbles: true }));
     document
-      .querySelector<HTMLFormElement>(".project-dialog form")!
+      .querySelector<HTMLFormElement>("form.project-create-row")!
       .dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }));
     await created;
     await new Promise((resolve) => setTimeout(resolve, 0));
