@@ -359,7 +359,7 @@ test("a size is refused where the backend cannot honor it, naming the providers 
   const { options, backend, records } = fixture();
   const sized = (name: string, sizing: ComputerSizing) => ({
     ...backend,
-    profile: { ...backend.profile, backend: name, sizing },
+    profile: { ...backend.profile, backend: name, sizing, spec: { memoryMb: 8192 } },
   });
   const resources = createSandboxResources({
     ...options,
@@ -378,6 +378,7 @@ test("a size is refused where the backend cannot honor it, naming the providers 
     /^Error: sprites computers take memory_gib but not cpus; providers that take cpus: e2b$/,
   );
   const fixed = await resources.create("alice", "personal:alice", "e2b", "fixed", undefined, undefined, { cpus: 4 });
+  assert.deepEqual([fixed.cpus, fixed.memoryGb], [4, 8]);
   await assert.rejects(
     resources.restart("alice", fixed.id, { memoryGb: 8 }),
     /size only when it is created: .*; providers that resize on restart: sprites$/,

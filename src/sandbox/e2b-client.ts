@@ -199,22 +199,30 @@ export function createSdkE2bClient(opts: SdkE2bClientOptions): E2bClient {
 
   type SdkSandbox = Awaited<ReturnType<E2bSdk["Sandbox"]["create"]>>;
 
-  const sizedTemplate = async (
+  const sizedBuilds = new Map<string, Promise<string>>();
+  const sizedTemplate = (
     lib: E2bSdk,
     base: string,
     { cpus, memoryMb }: { cpus: number; memoryMb: number },
   ): Promise<string> => {
     const name = `${base.replaceAll("/", "-").replaceAll(":", "-")}-${cpus}cpu-${memoryMb}mb`;
-    try {
-      await lib.Template.build(lib.Template().fromTemplate(base), name, {
-        ...common,
-        cpuCount: cpus,
-        memoryMB: memoryMb,
-      });
-    } catch (e) {
-      throw new Error(`e2b could not size ${base} to ${cpus} vCPU and ${memoryMb} MiB: ${errText(e)}`, { cause: e });
-    }
-    return name;
+    const built = sizedBuilds.get(name);
+    if (built) return built;
+    const building = lib.Template.build(lib.Template().fromTemplate(base), name, {
+      ...common,
+      cpuCount: cpus,
+      memoryMB: memoryMb,
+    }).then(
+      () => name,
+      (e: unknown) => {
+        sizedBuilds.delete(name);
+        throw new Error(`e2b could not size ${base} to ${cpus} vCPU and ${memoryMb} MiB: ${errText(e)}`, {
+          cause: e,
+        });
+      },
+    );
+    sizedBuilds.set(name, building);
+    return building;
   };
 
   const wrap = (lib: E2bSdk, sbx: SdkSandbox, ttlMs: number): E2bSession => {

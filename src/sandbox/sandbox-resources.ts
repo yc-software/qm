@@ -320,6 +320,14 @@ export function createSandboxResources(opts: {
         `${name} sets a computer's size only when it is created: create a new ${name} computer at the size you need and move work over through git or Files; providers that resize on restart: ${sizers((s) => s.restartKeeps)}`,
       );
   };
+  const wholeSize = ({ profile }: Sandbox, size: ComputerSize | undefined): ComputerSize | undefined => {
+    if (!size || !profile.sizing?.cpus) return size;
+    const memoryMb = profile.spec?.memoryMb;
+    return sizeOf({
+      cpus: size.cpus ?? profile.spec?.cpus,
+      memoryGb: size.memoryGb ?? (memoryMb ? Math.ceil(memoryMb / 1024) : undefined),
+    });
+  };
   const imageRef = ({ backend, image }: Pick<SandboxResource, "backend" | "image">): string | undefined => {
     if (image === undefined) return undefined;
     if (!Object.hasOwn(images, image))
@@ -479,8 +487,8 @@ export function createSandboxResources(opts: {
       const sandbox = provider(backend);
       if (!sandbox) throw new Error(`sandbox backend unavailable: ${backend}`);
       const { image, ...requested } = machine ?? {};
-      const size = sizeOf(requested);
-      checkSize(sandbox, size, false);
+      checkSize(sandbox, sizeOf(requested), false);
+      const size = wholeSize(sandbox, sizeOf(requested));
       imageRef({ backend: backend as SandboxBackendName, image });
       if (jobOnly && !sandbox.destroyScope)
         throw new Error(
