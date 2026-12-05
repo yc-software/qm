@@ -1140,9 +1140,23 @@ function gitTokenFrom(ctx: BaseCtx): string | null {
   return ctx.url.searchParams.get("token") ?? ctx.url.searchParams.get("access_token");
 }
 
+function gitAuthError(message = "app git token required") {
+  const body = Buffer.from(JSON.stringify({ error: "unauthorized", message }));
+  return {
+    status: 401,
+    headers: {
+      "content-type": "application/json",
+      "www-authenticate": 'Basic realm="app git"',
+      "content-length": String(body.length),
+    },
+    body,
+  };
+}
+
 function rejectGitAuth(res: BaseCtx["res"], message = "app git token required"): void {
-  res.writeHead(401, { "content-type": "application/json", "www-authenticate": 'Basic realm="app git"' });
-  res.end(JSON.stringify({ error: "unauthorized", message }));
+  const r = gitAuthError(message);
+  res.writeHead(r.status, r.headers);
+  res.end(r.body);
 }
 
 async function readRequestBytes(req: BaseCtx["req"]): Promise<Buffer> {
@@ -1264,21 +1278,9 @@ async function serveAppGit(ctx: BaseCtx): Promise<void> {
         contentType: typeof ctx.req.headers["content-type"] === "string" ? ctx.req.headers["content-type"] : undefined,
         body,
       });
-    const expiredResponse = () => {
-      const body = Buffer.from(JSON.stringify({ error: "unauthorized", message: "app git token expired" }));
-      return {
-        status: 401,
-        headers: {
-          "www-authenticate": 'Basic realm="qm app git"',
-          "content-type": "application/json",
-          "content-length": String(body.length),
-        },
-        body,
-      };
-    };
     const recheckAccess = async (permission: "read" | "write") => {
       if (!access) return null;
-      if (Date.now() >= access.exp) return expiredResponse();
+      if (Date.now() >= access.exp) return gitAuthError("app git token expired");
       if (
         access.principalId &&
         !(await ctx.app.authorizesAppGitAccess(parts.id, access.principalId, permission, access))
@@ -1292,7 +1294,7 @@ async function serveAppGit(ctx: BaseCtx): Promise<void> {
           body,
         };
       }
-      return Date.now() >= access.exp ? expiredResponse() : null;
+      return Date.now() >= access.exp ? gitAuthError("app git token expired") : null;
     };
     const isPushPost = parts.tail === "git-receive-pack";
     let result: Awaited<ReturnType<typeof runBackend>> | null;
@@ -1311,7 +1313,7 @@ async function serveAppGit(ctx: BaseCtx): Promise<void> {
     } else {
       let denied: Awaited<ReturnType<typeof runBackend>> | null = null;
       if (ctx.method === "POST") denied = await recheckAccess(access?.permission ?? "read");
-      else if (access && Date.now() >= access.exp) denied = expiredResponse();
+      else if (access && Date.now() >= access.exp) denied = gitAuthError("app git token expired");
       result = denied ?? (await runBackend());
     }
     if (!result)

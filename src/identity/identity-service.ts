@@ -36,6 +36,7 @@ export interface IdentityService extends IdentityProvider {
   putExternalMember(m: ExternalMember): Promise<void>;
   removeExternalMember(principalId: string): Promise<void>;
   refresh(force?: boolean): Promise<void>;
+  refreshPrincipal(externalId: string): Promise<void>;
 }
 
 export function actorAssertionActive(
@@ -162,6 +163,22 @@ export function createIdentityService(
       });
     },
     refresh,
+    async refreshPrincipal(externalId: string): Promise<void> {
+      await opts.principalLinks?.refresh();
+      const keys = storeKeys(externalId);
+      const [deactivations, externals] = await Promise.all([
+        Promise.all(keys.map((k) => store.get(k))),
+        Promise.all(keys.map((k) => externalStore.get(k))),
+      ]);
+      const key = personKey(externalId);
+      const { deactivated, externals: extMap } = roster();
+      const record = deactivations.find((r) => r?.source === "manual") ?? deactivations.find((r) => r != null);
+      if (record) deactivated.set(key, record);
+      else deactivated.delete(key);
+      const external = externals.find((m) => m != null);
+      if (external) extMap.set(key, external);
+      else extMap.delete(key);
+    },
     resolve(actor: ActorAssertion): Principal {
       const p = classify(actor.externalId, actor.isExternalGuest);
       return {

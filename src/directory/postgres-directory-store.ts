@@ -277,13 +277,32 @@ export function createPostgresDirectoryStore(connectionString: string): Director
       return rows.length ? rosterCoversAudience(rows[0]!) : undefined;
     },
 
-    async channelMemberIds(channelId) {
-      const known = await q(
-        "SELECT roster_known, observed_at FROM directory_channels WHERE org_id = $1 AND channel_id = $2",
-        [orgId, channelId],
+    async channelMemberIdsMany(channelIds) {
+      const ids = [...new Set(channelIds)];
+      if (!ids.length) return new Map();
+      const rows = await q(
+        `SELECT c.channel_id, c.roster_known, c.observed_at,
+           COALESCE(
+             array_agg(m.principal_id ORDER BY m.principal_id) FILTER (WHERE m.principal_id IS NOT NULL),
+             ARRAY[]::text[]
+           ) AS member_ids
+         FROM directory_channels c
+         LEFT JOIN directory_channel_members m
+           ON m.org_id = c.org_id AND m.channel_id = c.channel_id
+         WHERE c.org_id = $1 AND c.channel_id = ANY($2::text[])
+         GROUP BY c.channel_id, c.roster_known, c.observed_at`,
+        [orgId, ids],
       );
-      if (known[0]?.roster_known !== true) return known[0]?.observed_at == null ? undefined : [];
-      return rosterPrincipalIds("channel", channelId);
+      const out = new Map<string, string[]>();
+      for (const row of rows) {
+        if (row.roster_known === true) out.set(row.channel_id as string, (row.member_ids as string[]) ?? []);
+        else if (row.observed_at != null) out.set(row.channel_id as string, []);
+      }
+      return out;
+    },
+
+    async channelMemberIds(channelId) {
+      return (await this.channelMemberIdsMany!([channelId])).get(channelId);
     },
 
     rosterPrincipalIds,

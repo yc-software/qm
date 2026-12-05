@@ -86,6 +86,7 @@ export interface DirectoryStore {
   channelMembership(channelId: string, principalId: string): Promise<boolean | undefined>;
   channelMemberships(channelIds: readonly string[], principalId: string): Promise<Map<string, ChannelMembershipFacts>>;
   channelMemberIds(channelId: string): Promise<string[] | undefined>;
+  channelMemberIdsMany?(channelIds: readonly string[]): Promise<Map<string, string[]>>;
   rosterPrincipalIds(kind: "channel" | "group", id: string): Promise<string[]>;
   channelPrivacy(channelId: string): Promise<boolean | undefined>;
   rosterCoversAudience(id: string, kind?: "channel" | "group"): Promise<boolean | undefined>;

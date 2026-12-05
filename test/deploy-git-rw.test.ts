@@ -70,6 +70,7 @@ function fixture(urls: { apiBaseUrl?: string; publicUrl?: string } = {}) {
   const projects = createProjectStore(testMap<Project>(), {
     advisoryLock: single.advisoryLock,
     isActiveMember: (id) => identity.isInternal(identity.classify(id)),
+    liveChannelMembers: (ids) => directory.channelMemberIdsMany?.(ids) ?? Promise.resolve(new Map()),
     now: () => ++tick,
   });
   const sessions = createPostgresSessionStore(backings.databaseUrl);
@@ -415,9 +416,9 @@ test("room/project Git URLs enforce live roomAudience, project scopeVersion, pri
       { principalId: "B1", displayName: "Bot", type: "internal", isBot: true },
       { principalId: "G1", displayName: "Guest", type: "guest" },
     ]);
-    const seed = (members: string[], opts: { isExternal?: boolean; rosterKnown?: boolean } = {}) =>
+    const seed = (members: string[], opts: { isPrivate?: boolean; isExternal?: boolean; rosterKnown?: boolean } = {}) =>
       f.directory.replaceChannels(
-        [{ channelId: "C1", name: "priv", isPrivate: true, isExternal: opts.isExternal ?? false }],
+        [{ channelId: "C1", name: "priv", isPrivate: opts.isPrivate ?? true, isExternal: opts.isExternal ?? false }],
         members.map((principalId) => ({ channelId: "C1", principalId })),
         undefined,
         opts.rosterKnown === false ? [] : ["C1"],
@@ -481,9 +482,18 @@ test("room/project Git URLs enforce live roomAudience, project scopeVersion, pri
     const botTok = await capFor("B1", room, { botActor: true, members: [{ id: "B1", type: "internal" }] });
     const botUrl = (await get<{ url: string }>(`/v1/apps/${orgApp.id}/git-url`, botTok)).body.url;
     assert.equal(await refsStatus(botUrl), 200);
+    await seed(["U1", "U2"], { isPrivate: false });
+    assert.equal(await refsStatus(botUrl), 200);
     await seed(["U1", "U2", "G1"]);
     assert.equal(await refsStatus(botUrl), 403);
     await seed(["U1", "U2"]);
+    await f.directory.upsertGroup("GSLACK", ["U1", "U2"], "slack");
+    const grpUrl = (
+      await get<{ url: string }>(`/v1/apps/${orgApp.id}/git-url`, await capFor("U1", scopeId("group", "GSLACK")))
+    ).body.url;
+    assert.equal(await refsStatus(grpUrl), 200);
+    await f.directory.upsertGroup("GSLACK", ["U1", "U2", "G1"], "slack");
+    assert.equal(await refsStatus(grpUrl), 403);
     const unattested = {
       actorId: "B1",
       scopeId: room,
@@ -515,23 +525,26 @@ test("room/project Git URLs enforce live roomAudience, project scopeVersion, pri
     await seed(["U1", "U2", "U3"]);
     await f.projects.setSlackChannel(project.id, "U1", { channelId: "C1", channelName: "priv" });
     await f.projects.syncChannelMembers(project.id, ["U1", "U2", "U3"]);
+    await f.app.shareApp(d1.id, projScope, "read", { createdBy: "U1" });
     const v2 = (await f.projects.version(projRef))!;
-    const [u2ProjUrl, u3ProjUrl] = (await Promise.all(
-      ["U2", "U3"].map(
-        async (u) =>
-          (
-            await get<{ url: string }>(
-              `/v1/apps/${orgApp.id}/git-url`,
-              await capFor(u, projScope, { scopeVersion: v2 }),
-            )
-          ).body.url,
-      ),
-    )) as [string, string];
-    assert.deepEqual([await refsStatus(u2ProjUrl), await refsStatus(u3ProjUrl)], [200, 200]);
+    const [u2ProjUrl, u3ProjUrl, u3GrantUrl] = (
+      await Promise.all([
+        get<{ url: string }>(`/v1/apps/${orgApp.id}/git-url`, await capFor("U2", projScope, { scopeVersion: v2 })),
+        get<{ url: string }>(`/v1/apps/${orgApp.id}/git-url`, await capFor("U3", projScope, { scopeVersion: v2 })),
+        get<{ url: string }>(`/v1/apps/${d1.id}/git-url`, await capFor("U3")),
+      ])
+    ).map((r) => r.body.url) as [string, string, string];
+    assert.deepEqual(
+      [await refsStatus(u2ProjUrl), await refsStatus(u3ProjUrl), await refsStatus(u3GrantUrl)],
+      [200, 200, 200],
+    );
     await seed(["U1", "U2", "G1"]);
     assert.equal(await refsStatus(u2ProjUrl), 403);
     await seed(["U1", "U2"]);
-    assert.deepEqual([await refsStatus(u2ProjUrl), await refsStatus(u3ProjUrl)], [200, 403]);
+    assert.deepEqual(
+      [await refsStatus(u2ProjUrl), await refsStatus(u3ProjUrl), await refsStatus(u3GrantUrl)],
+      [200, 403, 403],
+    );
     assert.equal(
       await f.app.runAppGitPush(d1.id, "U1", async () => ({ result: "ok", ok: true }), {
         scopeId: projScope,

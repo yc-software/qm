@@ -422,21 +422,16 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     )
       return false;
     try {
+      if (kind === "group" && deps.projects?.recognizes(ref)) {
+        const project = await deps.projects.get(projectIdFromGroupRef(ref)!);
+        if (project && !samePerson(project.ownerId, claims.actorId))
+          await deps.identity.refreshPrincipal?.(project.ownerId);
+      }
       if (!(await authorizesCapabilityScope(claims))) return false;
       if (!(await currentCompleteMembers(claims.scopeId))?.length) return false;
       if (kind === "group" && deps.projects?.recognizes(ref)) {
         const linked = await deps.projects.slackChannel?.(ref);
-        if (linked) {
-          const channelMembers = await currentCompleteMembers(scopeId("channel", linked.channelId));
-          if (!channelMembers?.length) return false;
-          const project = await deps.projects.get(projectIdFromGroupRef(ref)!);
-          if (
-            !project ||
-            (!project.memberIds.some((id) => samePerson(id, claims.actorId)) &&
-              !channelMembers.some((member) => samePerson(member.id, claims.actorId)))
-          )
-            return false;
-        }
+        if (linked && !(await currentCompleteMembers(scopeId("channel", linked.channelId)))?.length) return false;
       }
       return true;
     } catch (error) {

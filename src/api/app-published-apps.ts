@@ -102,9 +102,9 @@ export function createAppMethods(
     caller: AppGitCaller,
   ): Promise<{ ok: true; binding: AppGitTokenBinding } | { ok: false }> {
     const botActor: Pick<AppGitTokenBinding, "botActor"> = caller.botActor ? { botActor: true } : {};
-    await deps.identity?.refresh?.(true);
+    await deps.identity.refreshPrincipal?.(caller.actorId);
     if (!("scopeId" in caller)) {
-      if (deps.identity && !deps.identity.isInternal(deps.identity.classify(caller.actorId))) return { ok: false };
+      if (!deps.identity.isInternal(deps.identity.classify(caller.actorId))) return { ok: false };
       return { ok: true, binding: botActor };
     }
     const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(caller, caller.actorId);
@@ -322,11 +322,17 @@ export function createAppMethods(
       return deps.deploy.gitRepoPath(id);
     },
     async runAppGitPush(id, actor, runReceivePack, scope) {
-      const run = () => deps.deploy.pushGit(id, runReceivePack, actor);
-      if (!scope?.scopeId) return run();
-      const { kind, ref } = parseScopeId(scope.scopeId);
-      if (kind !== "group" || !deps.projects?.recognizes(ref)) return run();
-      return (await deps.projects.withVersion(ref, scope.scopeVersion, run)) ?? null;
+      const parsed = scope?.scopeId ? parseScopeId(scope.scopeId) : null;
+      const projectRef = parsed?.kind === "group" && deps.projects?.recognizes(parsed.ref) ? parsed.ref : null;
+      if (!projectRef) return deps.deploy.pushGit(id, runReceivePack, actor);
+      return deps.deploy.pushGit(
+        id,
+        async () => {
+          const fenced = await deps.projects!.withVersion(projectRef, scope!.scopeVersion, runReceivePack);
+          return fenced ?? { result: null as Awaited<ReturnType<typeof runReceivePack>>["result"], ok: false };
+        },
+        actor,
+      );
     },
     async appGitUrlFor(idOrName, caller, opts) {
       const resolved = await resolveAppGitBinding(caller);
@@ -343,9 +349,9 @@ export function createAppMethods(
       if (principalId.startsWith(RENDER_DEPLOY_PRINCIPAL_PREFIX)) {
         return !scope?.scopeId && (await deps.appGitPrincipals?.authorizes(d, principalId, permission)) === true;
       }
-      await deps.identity?.refresh?.(true);
+      await deps.identity.refreshPrincipal?.(principalId);
       if (!scope?.scopeId) {
-        if (deps.identity && !deps.identity.isInternal(deps.identity.classify(principalId))) return false;
+        if (!deps.identity.isInternal(deps.identity.classify(principalId))) return false;
       } else {
         const roomClaims: ScopeAuthorizationClaims = {
           actorId: principalId,

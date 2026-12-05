@@ -1868,6 +1868,7 @@ export function buildApp(
   const isActiveMember = (principalId: string) => identity.isInternal(identity.classify(principalId));
   const projects = createProjectStore(artifactMap<Project>("projects"), {
     isActiveMember,
+    liveChannelMembers: (ids) => directory.channelMemberIdsMany?.(ids) ?? Promise.resolve(new Map()),
     advisoryLock,
   });
   const personaStore = createPostgresPersonaStore(databaseUrl);
