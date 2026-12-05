@@ -119,7 +119,7 @@ export function computerTools(kit: ToolKit) {
           : "";
       const oomNote =
         localExec && r.load?.oomKills
-          ? `\n[out of memory] this computer ran out of memory and the kernel killed ${r.load.oomKills === 1 ? "a process" : `${r.load.oomKills} processes`} during this command${sizedBackends.length ? "; restart it with more memory_gib, or create a bigger computer" : ""}`
+          ? `\n[out of memory] this computer ran out of memory and the kernel killed ${r.load.oomKills === 1 ? "a process" : `${r.load.oomKills} processes`} during this command${sizedBackends.length ? "; give it more memory_gib (sandbox restart where the provider resizes on restart, otherwise create a bigger computer)" : ""}`
           : "";
       const skill = await kit.codingSkill();
       return recordResult(
