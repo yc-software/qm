@@ -5,6 +5,7 @@ import type { ScopeId, Session, SessionType, SpawnMeta } from "../types.ts";
 import type { GoalRecord } from "../agent/goal.ts";
 import type { Meeting, NewMeeting } from "./session-meetings.ts";
 import { isUserItem, ROOM_SOURCES_FIELD, type Item, type NewItem } from "./items.ts";
+import { plainMentions } from "./mention-text.ts";
 
 export const LLM_CAPTURE_RETENTION_MS = 30 * 24 * 60 * 60_000;
 export const EPHEMERAL_SESSION_TTL_MS = 24 * 60 * 60_000;
@@ -262,12 +263,13 @@ export interface SessionSummary {
 }
 
 export function userMessagePreview(text: string, maxLen = 160): string {
+  const plain = plainMentions(text);
   const kept =
-    text
+    plain
       .split("\n\n")
       .filter((p) => !/^\s*\[/.test(p))
       .join("\n\n")
-      .trim() || text.trim();
+      .trim() || plain.trim();
   const oneLine = kept.replace(/\s+/g, " ").trim();
   return oneLine.length > maxLen ? oneLine.slice(0, maxLen - 1) + "…" : oneLine;
 }
@@ -564,6 +566,19 @@ export interface SessionStore {
 
   participantsOf(sessionId: string): Promise<string[]>;
   participantsOfMany(sessionIds: readonly string[]): Promise<Map<string, string[]>>;
+
+  companionsOf(tenant: Tenant, principalId: string, now: number, limit: number): Promise<string[]>;
+
+  shareChat(
+    tenant: Tenant,
+    rosterFrom: string | null,
+    sessionIds: readonly string[],
+    memberIds: readonly string[],
+    scopeId: ScopeId,
+    spawnMeta: ReadonlyMap<string, SpawnMeta>,
+  ): Promise<void>;
+
+  unshareChat(tenant: Tenant, sessionIds: readonly string[], memberId: string): Promise<void>;
 
   claimReplyNotifications(sessionId: string, people: readonly string[] | "everyone"): Promise<ReplyNotificationClaim[]>;
 }

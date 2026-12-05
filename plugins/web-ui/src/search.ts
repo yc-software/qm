@@ -4,6 +4,8 @@ import { api, fetchSessionRow, userSendMessage } from "./core-bridge";
 import { startNewChat } from "./sessions";
 import { recencyGroup } from "./session-list";
 import { searchGroup } from "./search-group";
+import { mentionName } from "./mention-card";
+import { plainMentions } from "./mention-wire";
 import { slackWireToPlain, stripSlackDirectives } from "./slack-text";
 import { sessionsState, sessionTitle } from "./sessions";
 import { openSessionAtMessage } from "./open-message";
@@ -303,7 +305,9 @@ function highlight(text: string): TemplateResult {
 }
 
 function hitSnippet(hit: ChatSearchHit): string {
-  return hit.surface === "slack" ? slackWireToPlain(stripSlackDirectives(hit.snippet)) : hit.snippet;
+  return hit.surface === "slack"
+    ? slackWireToPlain(stripSlackDirectives(hit.snippet))
+    : plainMentions(hit.snippet, mentionName);
 }
 
 function hitTitle(hit: ChatSearchHit): string {

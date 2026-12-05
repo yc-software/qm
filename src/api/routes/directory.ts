@@ -7,7 +7,7 @@ import { sendJson } from "../http.ts";
 import { audit, isObj, orgScope, personalCapability, resolveSelfRead } from "./shared.ts";
 import { swallowAs } from "../../util/errors.ts";
 import { selfReadAudience } from "../../auth/self-read-audience.ts";
-import { withActor, type ApiCtx, type Route } from "./route.ts";
+import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
 import { trimTrailingSlashes } from "../../util/text.ts";
 
 const numOrUndef = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
@@ -205,6 +205,18 @@ async function resolveDirectory(ctx: ApiCtx): Promise<void> {
   return sendJson(res, 200, { matches });
 }
 
+async function suggestedPeople(ctx: ApiCtx): Promise<void> {
+  const viewer = personalCapability(ctx)?.actorId;
+  if (!viewer) return sendJson(ctx.res, 400, { error: "bad_request", message: "a person is required" });
+  const limit = Number(ctx.url.searchParams.get("limit"));
+  if (!Number.isSafeInteger(limit) || limit < 1)
+    return sendJson(ctx.res, 400, { error: "bad_request", message: "limit must be a positive integer" });
+  const people = await ctx.app.suggestedPeople(tenantOf(ctx), viewer, limit);
+  return sendJson(ctx.res, 200, {
+    matches: people.map((member) => ({ ...member, scopeId: personalScope(member.principalId) })),
+  });
+}
+
 async function audienceChannels(ctx: Pick<ApiCtx, "app" | "capability">, viewer: string) {
   const { inOwnPrivate, roomScope } = selfReadAudience(ctx.capability, viewer);
   return (await ctx.app.directoryChannelsFor(viewer)).filter(
@@ -289,6 +301,14 @@ export const directoryRoutes: ReadonlyArray<Route<ApiCtx>> = [
     actor: "person",
     auth: "either",
     handle: resolveDirectory,
+  },
+  {
+    method: "GET",
+    path: "/v1/directory/suggested",
+    browser: true,
+    actor: "person",
+    auth: "either",
+    handle: suggestedPeople,
   },
   { method: "GET", path: "/v1/scope-labels", browser: true, actor: "person", auth: "either", handle: scopeLabels },
   ...withActor("system", [

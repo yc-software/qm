@@ -586,7 +586,7 @@ export type AssistantWork = AssistantMessage & {
   deliveredFiles?: DeliveredFile[];
   retryableSend?: boolean;
   interruptedRunId?: string;
-  sendBlocked?: "pending_approval";
+  sendBlocked?: "pending_approval" | "resend";
   sendFailed?: "attachments";
   droppedAttachmentIds?: string[];
   continuing?: string;
@@ -1721,6 +1721,7 @@ function applyRun(
     return "terminal";
   }
   if (!paused && !quiet && (run.status === "failed" || (res && res.status !== "ok"))) {
+    if (res?.refusalKind === "project_version_changed") (partial as AssistantWork).sendBlocked = "resend";
     fail(stream, partial, userFacingFailureText(res ?? { status: "failed" }));
     return "terminal";
   }
@@ -1752,6 +1753,10 @@ export async function pollRun(
       consecutiveFailures = 0;
     } catch (e) {
       if (signal?.aborted) return abortStream(stream, partial);
+      if (e instanceof ApiError && e.status === 404) {
+        reportHandledError("web:run_poll_hidden", e);
+        return finish(stream, partial, st, "");
+      }
       if (e instanceof ApiError && e.status >= 400 && e.status < 500) return fail(stream, partial, e.message);
       consecutiveFailures++;
       if (now() - st.lastProgressAt > RUN_IDLE_MS) return failIdle();

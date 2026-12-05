@@ -4,8 +4,8 @@ import type { ScopeId } from "../types.ts";
 import { orgId as orgIdOf } from "../config.ts";
 import { parseScopeId, scopeId, slackAppOf, wornOn } from "../types.ts";
 import { personIds, personKey, personKeys, samePersonInDirectory, samePersonMatcher } from "../directory/person.ts";
-import type { Destination } from "../types.ts";
 import type { DirectoryMember } from "../directory/directory-store.ts";
+import type { Destination } from "../types.ts";
 import type { SurfaceContextRequest, SurfaceContextResult } from "../reach/reach.ts";
 import { reportFailureAs } from "../util/errors.ts";
 import { declineUnreachableApproval } from "../core/approval-requester.ts";
@@ -307,10 +307,11 @@ export function createMessagingMethods(
     },
     async listWebhookEvents(id, viewer) {
       const events = await deps.webhooks.listEvents(id);
+      const memberships = new Map<string, Promise<boolean | undefined>>();
       return Promise.all(
         events.map(async (event) => {
           const session = await deps.sessions.getByThread(`webhook:${id}:${event.deliveryId}`);
-          const visible = session && (await h.sessionForViewer(session.id, viewer));
+          const visible = session && (await h.sessionForViewer(session.id, viewer, false, memberships));
           return { ...event, ...(visible ? { sessionId: session.id } : {}) };
         }),
       );

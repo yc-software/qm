@@ -37,7 +37,6 @@ import { carriesFiles } from "./folder-drop";
 import { icon } from "./icons";
 import { listGroupsTpl, listPageHeadTpl } from "./list-page";
 import { browserRenderableImage } from "./media-layout";
-import { scopedSession, scopedViewTopbar } from "./session-scope";
 import { appState, syncUrlFromState } from "./shell";
 import { brandName, formatBytes } from "./ui";
 import { isTouch } from "./viewport";
@@ -213,10 +212,8 @@ function drawFiles(): void {
   }
   const visible = visibleFiles();
   const filtered = fileListNeedsAllPages(filesFilters);
-  filesHost.classList.toggle("scoped-view", Boolean(scopedSession.active));
   render(
     html`
-      ${scopedViewTopbar("files", drawFiles)}
       ${listPageHeadTpl({
         title: "Files",
         action: { label: "Add files", onClick: pickFiles },
@@ -613,14 +610,7 @@ async function openLinkedFile(): Promise<void> {
 export async function renderFiles(): Promise<void> {
   if (appState.currentView !== "files") return;
   void openLinkedFile();
-  if (scopedSession.active) {
-    if (filesScope !== scopedSession.active.scopeId) {
-      filesScope = scopedSession.active.scopeId;
-      fileRows = [];
-      filesNextCursor = null;
-    }
-    contextsState.selected = null;
-  } else if (contextsState.selected) {
+  if (contextsState.selected) {
     filesScope = contextsState.selected;
     fileRows = [];
     filesNextCursor = null;

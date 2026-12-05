@@ -103,7 +103,7 @@ test("a 4xx is definitive — the poll fails immediately without retrying", asyn
   let i = 0;
   globalThis.fetch = (async () => {
     i++;
-    return Response.json({ error: "not_found" }, { status: 404 });
+    return Response.json({ error: "forbidden" }, { status: i === 1 ? 403 : 404 });
   }) as typeof fetch;
 
   const stream = createAssistantMessageEventStream();
@@ -111,8 +111,13 @@ test("a 4xx is definitive — the poll fails immediately without retrying", asyn
   const final = await drain(stream);
 
   assert.equal(final.stopReason, "error");
-  assert.equal(final.errorMessage, "not_found");
+  assert.equal(final.errorMessage, "forbidden");
   assert.equal(i, 1, "no retries after a definitive 4xx");
+
+  const hidden = createAssistantMessageEventStream();
+  await pollRun(hidden, blankAssistant(), "run-r3", { ...freshAcc(clock), acc: "half a story" });
+  const ended = await drain(hidden);
+  assert.deepEqual([ended.stopReason, ended.content, i], ["stop", [{ type: "text", text: "" }], 2]);
 });
 
 test("persistent transient failures past the idle window fail with a timeout, not a crash", async () => {

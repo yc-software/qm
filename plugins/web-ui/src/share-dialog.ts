@@ -1,3 +1,4 @@
+import { reportHandledError } from "./browser-errors";
 import {
   generalAccessOf,
   isOrgScope,
@@ -16,7 +17,7 @@ import { ensureContexts, scopeChip } from "./contexts";
 import { friendlyPrincipal } from "./app-view";
 import { rememberScopeLabels, scopePerson } from "./scope-labels";
 import { errMessage } from "../../chassis/src/errors";
-import { peopleResults, type DirectoryMatch } from "./people-results";
+import { peopleResults, peopleSearch, type DirectoryMatch } from "./people-results";
 import { appState } from "./shell-state";
 import { COPY_STATUS } from "./cron-delivery";
 
@@ -62,23 +63,17 @@ export async function openShare(
   let publicAccess = false;
   let externalSharing = true;
   let offers = { org: true, manage: true, email: true, public: true };
-  let matches: DirectoryMatch[] = [];
   let query = "";
   let access = "view";
   let selected: (DirectoryMatch & { email?: string }) | null = null;
-  let searchSequence = 0;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let searching = false;
   const names = new Map<string, string>();
   const person = (scope: string): string => (scope.startsWith("personal:") ? scopePerson(scope) : scope);
   let busy = true;
   let loaded = false;
   let error = "";
-  let searched = false;
   const endpoint = `/api/shares/${type}/${encodeURIComponent(id)}`;
   const close = () => {
-    clearTimeout(timer);
-    searchSequence++;
+    people.clear();
     closeFormMenus();
     dialog.close();
     dialog.remove();
@@ -160,9 +155,7 @@ export async function openShare(
       }
       selected = null;
       query = "";
-      searched = false;
-      searchSequence++;
-      matches = [];
+      people.clear();
     } catch (e) {
       error = errMessage(e, "Could not update permissions.");
     } finally {
@@ -208,41 +201,26 @@ export async function openShare(
       if (dialog.isConnected) draw();
     }
   };
-  const search = async () => {
-    const sequence = ++searchSequence;
-    const term = query.trim();
-    if (!term) {
-      matches = [];
-      searched = false;
-      searching = false;
-      draw();
-      return;
-    }
-    searching = true;
-    error = "";
-    draw();
-    try {
+  const people = peopleSearch(
+    async (term) => {
+      error = "";
       const [response, contexts] = await Promise.all([
         api<{ matches?: DirectoryMatch[] }>(`/api/directory/resolve?q=${encodeURIComponent(term)}`),
         ensureContexts(),
       ]);
-      if (sequence !== searchSequence || !dialog.isConnected) return;
       const places = contexts
         .filter((c) => c.kind !== "personal" && c.name?.toLowerCase().includes(term.toLowerCase()))
         .map((c) => ({ principalId: c.scopeId, scopeId: c.scopeId, displayName: c.name!, type: "context" }));
-      matches = [...(response.matches ?? []), ...places]
+      return [...(response.matches ?? []), ...places]
         .filter((match) => match.scopeId !== owner && !grantees.some((grant) => grant.scope === match.scopeId))
         .slice(0, 8);
-      searched = true;
-    } catch (e) {
-      if (sequence === searchSequence) error = errMessage(e, "Could not find people.");
-    } finally {
-      if (sequence === searchSequence && dialog.isConnected) {
-        searching = false;
-        draw();
-      }
-    }
-  };
+    },
+    () => draw(),
+    (e) => {
+      reportHandledError("web:people_search", e);
+      error = errMessage(e, "Could not find people.");
+    },
+  );
   const orgName = (): string => orgDisplayName(appState.me?.companyName);
   const generalAccessNote = (): string => {
     const level = generalAccess();
@@ -256,7 +234,7 @@ export async function openShare(
     if (email.length > 254 || !/^[^@\s,;<>"]+@[^@\s,;<>"]+\.[^@\s,;<>"]+$/.test(email)) return null;
     if (person(owner).toLowerCase() === email || grantees.some((g) => person(g.scope).toLowerCase() === email))
       return null;
-    if (matches.some((m) => m.principalId.toLowerCase() === email)) return null;
+    if (people.matches.some((m) => m.principalId.toLowerCase() === email)) return null;
     return email;
   };
   const permissionMenu = (value: string, label: string, update: (value: string) => void, removable = false) =>
@@ -335,8 +313,7 @@ export async function openShare(
                     : html`<form
                         @submit=${(event: SubmitEvent) => {
                           event.preventDefault();
-                          clearTimeout(timer);
-                          void search();
+                          void people.run(query);
                         }}
                       >
                         <div class="project-member-search-row">
@@ -351,21 +328,17 @@ export async function openShare(
                             ?disabled=${busy}
                             @input=${(event: Event) => {
                               query = (event.currentTarget as HTMLInputElement).value;
-                              searchSequence++;
-                              matches = [];
-                              searched = false;
-                              clearTimeout(timer);
-                              timer = setTimeout(() => void search(), 200);
+                              people.type(query);
                             }}
                           />
                         </div>
-                        ${peopleResults(matches, busy, (person) => {
+                        ${peopleResults(people.matches, busy, (person) => {
                           selected = person;
                           closeFormMenus();
                           draw();
                         })}
                         ${
-                          !searching && searched && emailCandidate()
+                          !people.searching && people.searched && emailCandidate()
                             ? html`
                                 <button
                                   class="project-member-result"
@@ -395,8 +368,8 @@ export async function openShare(
                               `
                             : nothing
                         }
-                        ${searching ? html`<p class="permission-note" role="status">Searching…</p>` : nothing}
-                        ${!searching && searched && !matches.length && !emailCandidate() ? html`<p class="permission-note">No additional people found.</p>` : nothing}
+                        ${people.searching ? html`<p class="permission-note" role="status">Searching…</p>` : nothing}
+                        ${!people.searching && people.searched && !people.matches.length && !emailCandidate() ? html`<p class="permission-note">No additional people found.</p>` : nothing}
                       </form>`
                 }
               </div>`

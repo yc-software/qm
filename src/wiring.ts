@@ -355,6 +355,7 @@ import { createReaper, REAPER_LEASE_KEY, type Reaper } from "./runs/reaper.ts";
 import { createSweeper as createUntrackedSweeper } from "./util/sweeper.ts";
 import { createPostgresProcessRegistry, type ProcessRegistry } from "./processes/process-registry.ts";
 import { createSessionWork } from "./sessions/session-work.ts";
+import { createSharedChats, managedGroupsOf } from "./sessions/shared-chat.ts";
 import { createProcessReaper, createReaperKillHook, type ProcessReaper } from "./processes/process-reaper.ts";
 import { claimBarredBotJobs, createJobComputerSweep } from "./processes/job-computers.ts";
 import { createMonitorStore } from "./monitors/monitor-store.ts";
@@ -1873,6 +1874,21 @@ export function buildApp(
     isActiveMember,
     advisoryLock,
   });
+  const sharedChats = createSharedChats({
+    sessions,
+    files,
+    acl,
+    runs,
+    get approvals() {
+      return approvals;
+    },
+    advisoryLock,
+    member: (principalId) => {
+      const principal = identity.classify(principalId);
+      return identity.isInternal(principal) ? principal : null;
+    },
+  });
+  const managedGroups = managedGroupsOf(projects, sharedChats.directory);
   const personaStore = createPostgresPersonaStore(databaseUrl);
   const personas = createPersonaService({
     store: personaStore,
@@ -1882,7 +1898,7 @@ export function buildApp(
     sessions,
     isActive: isActiveMember,
     memberOf: (principalId, scopes) =>
-      currentSharedScopesOf({ managedGroups: projects, directory, identity }, principalId, scopes),
+      currentSharedScopesOf({ managedGroups, directory, identity }, principalId, scopes),
     config: configStore,
     ...(keychain ? { keychain } : {}),
     ...(agent.oneShot
@@ -1899,17 +1915,17 @@ export function buildApp(
     orgAdmins: async () => (await admin.listGrants(ambientTenant())).filter((grant) => grant.role === "org_admin"),
     auditLog,
   });
-  const canReadScope = createCanReadScope({ managedGroups: projects, directory, identity, teams, sessions, personas });
-  const canWriteScope = createCanWriteScope({ managedGroups: projects, directory, identity, teams, personas });
+  const canReadScope = createCanReadScope({ managedGroups, directory, identity, teams, sessions, personas });
+  const canWriteScope = createCanWriteScope({ managedGroups, directory, identity, teams, personas });
   const isOrgAdmin = async (principalId: string): Promise<boolean> =>
     (await admin.adminStatusOf(ambientTenant(), identity.classify(principalId))).role === "org_admin";
-  const canManageScope = createCanManageScope({ managedGroups: projects, directory, identity, sessions, personas });
+  const canManageScope = createCanManageScope({ managedGroups, directory, identity, sessions, personas });
   const managesArtifactHome = createManagesArtifactHome(
-    { managedGroups: projects, directory, identity, teams, personas },
+    { managedGroups, directory, identity, teams, personas },
     canManageScope,
   );
-  const currentScopeMembers = createCurrentScopeMembers({ managedGroups: projects, directory, identity });
-  const isCurrentSharedScopeMember = createIsCurrentSharedScopeMember({ managedGroups: projects, directory, identity });
+  const currentScopeMembers = createCurrentScopeMembers({ managedGroups, directory, identity });
+  const isCurrentSharedScopeMember = createIsCurrentSharedScopeMember({ managedGroups, directory, identity });
   membership.canReadScope = canReadScope;
   membership.canManageScope = canManageScope;
   membership.canUseSandboxScope = async (actorId, scopeId) =>
@@ -2084,8 +2100,8 @@ export function buildApp(
     const scope = resolution.scopeFor(request.conversation, request.actor);
     if (!(await canActInScope(request, scope))) throw new Error("session actor no longer has scope access");
     const ref = request.conversation.channelRef;
-    if (request.conversation.kind !== "group" || !ref || !projects.recognizes(ref)) return request;
-    const version = await projects.version(ref);
+    if (request.conversation.kind !== "group" || !ref || !managedGroups.recognizes(ref)) return request;
+    const version = await managedGroups.version(ref);
     const audience = await currentScopeMembers(scope);
     if (
       !version ||
@@ -2253,8 +2269,8 @@ export function buildApp(
     resolveSessionRuntime,
     directory,
     isCurrentSharedScopeMember,
-    currentScopeMembers: createCurrentScopeMembers({ managedGroups: projects, directory, identity }, true),
-    managedGroups: projects,
+    currentScopeMembers: createCurrentScopeMembers({ managedGroups, directory, identity }, true),
+    managedGroups,
     projects,
     personas,
     ...(config.surfaceDebugFooter ? { surfaceDebugFooter: true } : {}),
@@ -2423,6 +2439,8 @@ export function buildApp(
     directory,
     ...(emailAuthMembers?.length ? { emailAuthMembers } : {}),
     projects,
+    managedGroups,
+    sharedChats,
     personas,
     personaHandover,
     environments,

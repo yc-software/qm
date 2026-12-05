@@ -188,7 +188,7 @@ export interface OrchestratorDeps {
   currentScopeMembers?: import("../../resolution/scope-membership.ts").CurrentScopeMembers;
   managedGroups?: Pick<
     ManagedGroupDirectory,
-    "recognizes" | "members" | "membership" | "version" | "withVersion" | "slackChannel"
+    "recognizes" | "members" | "membership" | "roster" | "withVersion" | "slackChannel"
   >;
   environments?: EnvironmentStore;
   layerBrokerFor?: (tool: BrokeredLayerTool) => AwsRoleBroker | undefined;

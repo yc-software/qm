@@ -784,3 +784,11 @@ test("deleteSessionIfEmpty refuses after entries land, and a discarded session t
     "a late writer cannot append after the discard",
   );
 });
+
+test("previews show id mentions by name", async () => {
+  const { userMessagePreview } = await import("../src/sessions/session-store.ts");
+  assert.equal(
+    userMessagePreview("hi <@carol@example.com|Carol Demo>, see <@U1> and <https://x.example|x>"),
+    "hi @Carol Demo, see @U1 and <https://x.example|x>",
+  );
+});

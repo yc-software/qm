@@ -94,6 +94,7 @@ export function createTurnMethods(
     pendingApprovalForSession,
     pendingApprovalResultForThread,
     viewerMayUseRun,
+    runsVisibleTo,
     sessionForViewer,
     ownedSignalRun,
     resolveSteeredSignal,
@@ -294,9 +295,9 @@ export function createTurnMethods(
       }
       const access = await conversationWriteAccess(deps, h, req, actor, Boolean(replay));
       if (!access.ok) return { status: "refused", reason: access.reason };
-      const project = access.project;
+      const roster = access.roster;
       const conversationRef = req.conversation.channelRef;
-      let sessionParticipantIds = project ? [...project.memberIds] : undefined;
+      let sessionParticipantIds = roster ? [...roster.memberIds] : undefined;
 
       if (
         req.surface &&
@@ -309,9 +310,9 @@ export function createTurnMethods(
       }
 
       async function withCurrentProjectRoster<T>(fn: () => Promise<T>): Promise<T | null> {
-        if (!project || !deps.projects) return fn();
+        if (!roster) return fn();
         if (!conversationRef) return null;
-        return (await deps.projects.withVersion(conversationRef, project.version, fn)) ?? null;
+        return (await deps.managedGroups.withVersion(conversationRef, roster.version, fn)) ?? null;
       }
 
       async function routeApprovalIntoLiveRun(
@@ -405,7 +406,7 @@ export function createTurnMethods(
 
       const rawAudience = req.conversation.audience ?? [req.actor];
       const audience: Principal[] =
-        project?.audience ??
+        roster?.audience ??
         (await withStoredNames(
           rawAudience.map((a) => {
             const p = deps.identity.classify(a.externalId, a.isExternalGuest);
@@ -416,7 +417,7 @@ export function createTurnMethods(
       if (!audience.some((p) => p.id === actor.id)) audience.push(actor);
 
       const publishMembers =
-        project?.audience ??
+        roster?.audience ??
         req.conversation.publishMembers?.map((a) => deps.identity.classify(a.externalId, a.isExternalGuest));
 
       const { desktopName: sentDesktopName, ...withoutDesktopName } = req;
@@ -426,8 +427,8 @@ export function createTurnMethods(
         kind: req.conversation.kind,
         threadRef: req.conversation.threadRef,
         ...(req.conversation.channelRef ? { channelRef: req.conversation.channelRef } : {}),
-        ...(project?.name || req.conversation.channelName
-          ? { channelName: project?.name ?? req.conversation.channelName }
+        ...(roster?.name || req.conversation.channelName
+          ? { channelName: roster?.name ?? req.conversation.channelName }
           : {}),
         audience,
         ...(req.conversation.isPrivate !== undefined ? { isPrivate: req.conversation.isPrivate } : {}),
@@ -503,16 +504,16 @@ export function createTurnMethods(
           ? { declinePendingApprovals: true }
           : {}),
         ...(sessionParticipantIds ? { sessionParticipantIds } : {}),
-        ...(project ? { scopeVersion: project.version } : {}),
+        ...(roster ? { scopeVersion: roster.version } : {}),
       };
 
-      if (project && req.approval) {
+      if (roster && req.approval) {
         const [approval, approvalSession] = await Promise.all([
           deps.approvals?.get(req.approval.requestId),
           deps.sessions.getByThread(conversation.threadRef),
         ]);
         if (!approvalSession || (await approvalResumable(approvalSession, actor.id, approval)) !== "ok") {
-          return { status: "refused", reason: "approval isn't visible to you in this project" };
+          return { status: "refused", reason: "approval isn't visible to you in this conversation" };
         }
       }
       const sealedByApproval = async (): Promise<TurnResult | undefined> => {
@@ -562,7 +563,7 @@ export function createTurnMethods(
       }
       let dedupKey: string | undefined = redeliveryKey;
       if (req.idempotencyKey) {
-        dedupKey = project ? `${req.idempotencyKey}:project-${project.version}` : req.idempotencyKey;
+        dedupKey = roster ? `${req.idempotencyKey}:project-${roster.version}` : req.idempotencyKey;
         if (req.approval) dedupKey = `${dedupKey}:approval:${req.approval.requestId}:${req.approval.approved}`;
       }
 
@@ -860,13 +861,14 @@ export function createTurnMethods(
 
     async activeRunForThread(threadRef, viewer) {
       const inFlight = await deps.runs.inFlightForThread(threadRef);
-      const visible: typeof inFlight = [];
-      for (const run of inFlight) if (!viewer || (await viewerMayUseRun(run, viewer))) visible.push(run);
+      const visible = viewer ? await runsVisibleTo(inFlight, viewer) : inFlight;
       const live = visible[0];
       if (!live) return null;
       const queued = visible
         .slice(1)
-        .filter((run) => isPersonAuthored(run.request.origin.kind))
+        .filter(
+          (run) => isPersonAuthored(run.request.origin.kind) && (!viewer || samePerson(run.request.actor.id, viewer)),
+        )
         .map((run) => ({
           runId: run.id,
           text: run.request.displayText ?? run.request.text ?? "",
@@ -940,7 +942,10 @@ export function createTurnMethods(
       }
       if (signal.queuedRunId) {
         const queued = await deps.runs.get(signal.queuedRunId);
-        if (!queued || (viewer && !(await viewerMayUseRun(queued, viewer))))
+        if (
+          !queued ||
+          (viewer && (!samePerson(queued.request.actor.id, viewer) || !(await viewerMayUseRun(queued, viewer))))
+        )
           return { accepted: false, reason: "not_found" };
         if (
           signal.kind !== "steer" ||

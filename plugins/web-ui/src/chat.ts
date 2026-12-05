@@ -194,11 +194,14 @@ import { htmlPreviewCard } from "./html-preview";
 import { filePreviewKind } from "./file-open";
 import { audioPlayer, dataUrl, mediaFeed, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
 import { checkedReplyStep, createLiveStepLine, currentStep, preStepWork } from "./live-step";
-import { appState, renderSidebarTop, switchView, syncUrlFromState } from "./shell";
+import { appState, renderSidebarTop, syncUrlFromState } from "./shell";
 import { freshThreadRef } from "./shell-state";
-import { contextsState, scopeTitle } from "./contexts";
-import { openProjectPage, scopeToolCount, sessionTopbarTpl, setScopedSession } from "./session-scope";
+import { contextScope, contextsState, scopeCrumb } from "./contexts";
+import { openProjectPage, sessionTopbarTpl } from "./session-scope";
 import { setPaneHeaderExtra } from "./pane-header-extras";
+import { membersButtonTpl } from "./members";
+import { mentionName } from "./mention-card";
+import { plainMentions } from "./mention-wire";
 import {
   addPendingSession,
   onSessionDragStart,
@@ -1331,7 +1334,7 @@ export function createChatSurface(
     chatState.scopeId = match.scopeId;
     if (match.channelName) chatState.contextName = match.channelName;
     chatState.rememberedSessionId = match.id;
-    chatState.rememberedScopeId = match.scopeId;
+    chatState.rememberedScopeId = chatState.scopeId;
     chatState.rememberedContextName = chatState.contextName;
     syncLocation();
   }
@@ -1924,25 +1927,28 @@ export function createChatSurface(
     if (!roSession) postCurrentPaneState();
   }
 
-  function sessionTopbar(emptyChat = false): TemplateResult | typeof nothing {
-    if (chatState.ephemeral) return ephemeralTopbarTpl(emptyChat, () => newTemporaryChat());
-    const scope = chatState.scopeId;
-    const session = sessionsState.list.find((s) =>
+  function listedSession(): CoreSession | undefined {
+    return sessionsState.list.find((s) =>
       chatState.sessionId
         ? s.id === chatState.sessionId
         : Boolean(chatState.threadRef) && s.threadRef === chatState.threadRef,
     );
+  }
+
+  function sessionTopbar(emptyChat = false): TemplateResult | typeof nothing {
+    if (chatState.ephemeral) return ephemeralTopbarTpl(emptyChat, () => newTemporaryChat());
+    const scope = chatState.scopeId;
+    const session = listedSession();
     const currentSession = session ?? chatState.forkSession;
     const parentId = currentSession?.parentSessionId;
     const parent = parentId ? sessionsState.list.find((row) => row.id === parentId) : undefined;
     const title = currentSession?.title?.trim() ?? "";
-    const crumb = scope && !scope.startsWith("personal:") ? scopeTitle(scope, chatState.contextName) : null;
+    const crumb = scopeCrumb(currentSession ? contextScope(currentSession) : scope, chatState.contextName);
     const forkedFrom =
       chatState.forkSession && chatState.sessionId === chatState.forkSession.id
         ? chatState.forkSession.forkedFrom
         : undefined;
     return sessionTopbarTpl({
-      sessionId: chatState.sessionId ?? session?.id,
       crumb,
       title,
       parent: parentId
@@ -1957,18 +1963,7 @@ export function createChatSurface(
       persona: sessionPersonaChip(currentSession),
       fireAndForget: Boolean(currentSession?.fireAndForget),
       onCrumb: crumb && scope ? () => openProjectPage(scope) : null,
-      toolCount: scope ? (t) => scopeToolCount(t, scope, () => drawActiveChat()) : null,
-      onTool: (tool) => {
-        setScopedSession({
-          scopeId: scope ?? "",
-          sessionId: chatState.sessionId,
-          threadRef: chatState.threadRef,
-          title: title || "New chat",
-          crumb,
-        });
-        if (scope && (tool === "crons" || tool === "files" || tool === "apps")) contextsState.selected = scope;
-        switchView(tool);
-      },
+      members: membersButtonTpl(scope, { sessionId: chatState.sessionId ?? session?.id ?? null, title }),
     });
   }
 
@@ -2337,7 +2332,7 @@ export function createChatSurface(
 
   function copyableText(message: AgentMessage): string {
     const raw = message.role === "assistant" ? assistantDisplayText(messageText(message)) : messageText(message);
-    if (!isReadOnlySlackView()) return raw;
+    if (!isReadOnlySlackView()) return plainMentions(raw, mentionName);
     const role = (message as { role?: string }).role;
     return role === "user" || role === "user-with-attachments" ? slackWireToPlain(raw) : stripSlackDirectives(raw);
   }
@@ -2410,7 +2405,9 @@ export function createChatSurface(
     const pendingRef = `web:fork:${crypto.randomUUID()}`;
     pendingFork = { index };
     ctx.composer.state.error = "";
-    addPendingSession(pendingRef, chatState.scopeId, chatState.contextName, true);
+    const source = listedSession();
+    const scope = source ? contextScope(source) : chatState.scopeId;
+    addPendingSession(pendingRef, scope, scope ? chatState.contextName : null, true);
     if (chatState.scopeId) sessionsState.collapsedProjectScopes.delete(chatState.scopeId);
     renderList();
     drawActiveChat();

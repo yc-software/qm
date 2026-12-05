@@ -7,10 +7,11 @@ import { createCurrentScopeMembers } from "../resolution/scope-membership.ts";
 import { notifyAppShared } from "../deploy/share-notice.ts";
 import { appShareScope } from "../deploy/email-access.ts";
 import { DeployAccessError } from "../deploy/deploy-service.ts";
-import { workingSessionThreadRefs } from "../sessions/session-syscalls.ts";
+import { isSubagentThreadRef, workingSessionThreadRefs } from "../sessions/session-syscalls.ts";
+import { isSharedChatScope } from "../sessions/shared-chat.ts";
 import { sessionVisibleTo } from "../sessions/session-rows.ts";
 import type { ParticipantPageQuery, SessionSearchRoom, ToolStep } from "../sessions/session-store.ts";
-import type { Grant, PendingApprovalRecord, ScopeId, Session } from "../types.ts";
+import type { Grant, ScopeId, Session } from "../types.ts";
 import type { ByteRange } from "../files/durable-byte-store.ts";
 import { isUserItem, type Item, messageTs, proseText } from "../sessions/items.ts";
 import { orgId as orgIdOf } from "../config.ts";
@@ -158,7 +159,7 @@ export function createSessionMethods(
     sessionsForViewer,
     sessionForViewer,
     mayWriteSession,
-    managedProjectMemberships,
+    managedGroupMemberships,
     filesForViewer,
     canUseContext,
     currentResourceScopesForViewer,
@@ -167,7 +168,7 @@ export function createSessionMethods(
     projectView,
     reconcileProjectMembers,
     syncProjectChannelRoster,
-    approvalRecordIsCurrent,
+    currentApprovals,
     principalCanAccessCurrentScope,
     principalCanWriteScope,
     canContinueOnWeb,
@@ -356,7 +357,7 @@ export function createSessionMethods(
   ): Promise<SessionSearchHit[]> => {
     const matches = await deps.sessions.searchSessionTitles(principalId, query, capped, botActor, room, shared);
     if (!matches.length) return [];
-    const allowed = await managedProjectMemberships(
+    const allowed = await managedGroupMemberships(
       matches.map((s) => s.scopeId),
       principalId,
     );
@@ -385,29 +386,38 @@ export function createSessionMethods(
     const roots = all.map((session) => session.id);
     const descendants = roots.length ? await deps.sessions.descendantsOf(roots) : [];
     const descendantIds = new Set(descendants.map((d) => d.id));
-    const approvalRows: PendingApprovalRecord[] = [];
     const approvalIds = [...visibleById.keys(), ...descendantIds];
     const approvals = approvalIds.length
       ? await deps.approvals?.selectEntries({ where: { field: "sessionId", anyOfFold: approvalIds } })
       : [];
-    for (const [, record] of approvals ?? []) {
-      const session = visibleById.get(record.sessionId);
-      if (
-        session
-          ? await approvalRecordIsCurrent(record, session)
-          : descendantIds.has(record.sessionId) && (await approvalRecordIsCurrent(record))
+    const records = (approvals ?? []).map(([, record]) => record);
+    const below = [...new Set(records.map((record) => record.sessionId))].filter(
+      (id) => descendantIds.has(id) && !visibleById.has(id),
+    );
+    const sessionOf = new Map(
+      [...all, ...(below.length ? await deps.sessions.getMany({ ids: below, threadRefs: [] }) : [])].map(
+        (session) => [session.id, session] as const,
+      ),
+    );
+    const approvalRows = (
+      await currentApprovals(
+        records.flatMap((record) => {
+          const session = sessionOf.get(record.sessionId);
+          return session ? [{ record, session }] : [];
+        }),
       )
-        approvalRows.push(record);
-    }
+    ).map(({ record }) => record);
     const waiting = new Set(approvalRows.filter((r) => r.blocksInput !== false).map((r) => r.sessionId));
     const workingThreadRefs = await workingSessionThreadRefs(deps.sessions, deps.runs, waiting);
     const sharedAccess = new Map<string, Promise<boolean>>(
       all
-        .filter((s) => {
+        .flatMap((s) => {
+          if (isSharedChatScope(s.scopeId))
+            return [isSubagentThreadRef(s.threadRef) ? `subagent ${s.scopeId}` : s.scopeId];
           const { kind, ref } = parseScopeId(s.scopeId);
-          return kind === "group" && projectIdFromGroupRef(ref);
+          return kind === "group" && projectIdFromGroupRef(ref) ? [s.scopeId] : [];
         })
-        .map((s) => [s.scopeId, Promise.resolve(true)]),
+        .map((key) => [key, Promise.resolve(true)]),
     );
     const sessions = await Promise.all(
       all
@@ -812,7 +822,7 @@ export function createSessionMethods(
         firstPage ? deps.sessions.listParticipantPage(principalId, { ...filter, archived: true, limit: 1 }) : null,
       ]);
       const viewable = async (rows: Session[]) => {
-        const allowed = await managedProjectMemberships(
+        const allowed = await managedGroupMemberships(
           rows.map((row) => row.scopeId),
           principalId,
         );
@@ -833,7 +843,7 @@ export function createSessionMethods(
     async sideChats(principalId, sessionId) {
       if (!(await sessionForViewer(sessionId, principalId))) return null;
       const rows = await deps.sessions.sideChatsOf(sessionId, principalId);
-      const membership = await managedProjectMemberships(
+      const membership = await managedGroupMemberships(
         rows.map((row) => row.scopeId),
         principalId,
       );
@@ -886,7 +896,7 @@ export function createSessionMethods(
         deps.sessions.searchEntries(principalId, query, capped, viewer.botActor, room, shared),
         titleSearchHits(principalId, query, capped, viewer.botActor, room, shared),
       ]);
-      const allowed = await managedProjectMemberships(
+      const allowed = await managedGroupMemberships(
         hits.map((hit) => hit.scopeId),
         principalId,
       );
@@ -1211,7 +1221,7 @@ export function createSessionMethods(
 
     currentScopeMembers: createCurrentScopeMembers(
       {
-        managedGroups: deps.projects,
+        managedGroups: deps.managedGroups,
         directory: deps.directory,
         identity: deps.identity,
       },
@@ -1341,10 +1351,11 @@ export function createSessionMethods(
         )
           throw new SideChatAnchorError();
         const threadRef = `web:${principalId}:${randomUUID()}`;
+        const own = isSharedChatScope(source.scopeId);
         const forked = await deps.sessions.getOrCreateByThread(
           threadRef,
-          source.type,
-          source.scopeId,
+          own ? "dm" : source.type,
+          own ? scopeId("personal", principalId) : source.scopeId,
           source.channelName,
           "web",
         );
@@ -1390,7 +1401,7 @@ export function createSessionMethods(
     },
 
     async spawnSession(principalId, opts) {
-      const scope = opts.scopeId;
+      const scope = isSharedChatScope(opts.scopeId) ? scopeId("personal", principalId) : opts.scopeId;
       const parsed = parseScopeId(scope);
       const create = async (projectMembers?: readonly string[], channelName?: string) => {
         const threadRef = opts.threadRef ?? `web:${principalId}:${randomUUID()}`;

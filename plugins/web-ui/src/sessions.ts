@@ -112,6 +112,7 @@ import {
   personalScopeId,
   renameProject,
   setProjectIcon,
+  contextScope,
   scopeChip,
 } from "./contexts";
 import { groupDmLabel, groupDmText } from "./group-dm-label";
@@ -182,10 +183,6 @@ export function clearSessionSelection(): boolean {
   selectColorOpen = false;
   redrawSelection();
   return true;
-}
-
-export function hasSessionSelection(): boolean {
-  return selection.ids.size > 0;
 }
 
 let selectColorOpen = false;
@@ -1006,7 +1003,7 @@ export function drawChatsPage(): void {
   );
 }
 
-export const syncWorkingPulse = (el?: Element): void => {
+const syncWorkingPulse = (el?: Element): void => {
   if (!(el instanceof Element)) return;
   const running = (): Animation[] => el.getAnimations({ subtree: true });
   const pin = (): void => {
@@ -1089,7 +1086,7 @@ function chatPageRow(s: CoreSession): TemplateResult {
           >${statusMarks(ind)}<span dir="auto">${groupDmTitle(s)}</span>${backgroundChip(s, ind)}</span
         >
         <span class="list-row-meta">
-          ${unreadDot(s)} ${scopeChip(s.scopeId, s.channelName ?? null)}
+          ${unreadDot(s)} ${contextScope(s) ? scopeChip(s.scopeId, s.channelName ?? null) : nothing}
           ${chatSurfaceMark(s, 13, "surface surface-mark")}
           ${readOnly ? html`<span class="ro-lock" ${tip("Read-only")}>${icon(Lock, 12)}</span>` : nothing}
           <span class="list-row-date">${listWhen(activityOf(s))}</span>
@@ -1240,7 +1237,8 @@ function personaRowGlyph(s: CoreSession): TemplateResult | typeof nothing {
 }
 
 function rowContext(s: CoreSession): string | null {
-  let label = projectName(s.scopeId) ?? sharedContextLabel(s.scopeId, s.channelName ?? null);
+  const scope = contextScope(s);
+  let label = (scope && projectName(scope)) ?? sharedContextLabel(scope, s.channelName ?? null);
   if (surfaceOf(s) === "chat") label = s.type === "group" ? groupDmText(s.channelName) : channelLabel(s);
   return label && label !== sessionTitle(s) ? label : null;
 }

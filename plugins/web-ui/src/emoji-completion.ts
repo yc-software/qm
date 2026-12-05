@@ -1,6 +1,8 @@
 import { html, nothing, render } from "lit";
 import { AsyncDirective } from "lit/async-directive.js";
 import { directive, type ElementPart } from "lit/directive.js";
+import { MentionHighlight } from "./mention-highlight";
+import { enterKeyTpl, LISTED_PEOPLE, optionRowTpl } from "./people-results";
 import { mentionToken } from "./mention-wire";
 import { emojiMatches, rowForName, type EmojiRow } from "./emoji-picker";
 
@@ -8,9 +10,20 @@ export interface MentionRow {
   key: string;
   label: string;
   lead: unknown;
+  detail?: string;
+  status?: string;
+  picked?: () => void;
 }
 export type MentionSource = (query: string) => MentionRow[] | Promise<MentionRow[]>;
-type Row = { lead: unknown; label: string; insert: string };
+type Row = {
+  lead: unknown;
+  label: string;
+  insert: string;
+  key?: string;
+  detail?: string;
+  status?: string;
+  picked?: () => void;
+};
 
 function emojiToken(
   value: string,
@@ -39,6 +52,9 @@ class EmojiCompletion extends AsyncDirective {
   private browsed = false;
   private convert: (() => void) | null = null;
   private id = `emoji-${crypto.randomUUID()}`;
+  private rowsFor: string | null = null;
+  private acceptWhenReady = false;
+  private highlight!: MentionHighlight;
 
   render(_value: string, _mentions?: MentionSource) {
     return nothing;
@@ -48,9 +64,11 @@ class EmojiCompletion extends AsyncDirective {
     this.mentions = mentions;
     if (!this.input) {
       this.input = part.element as HTMLTextAreaElement;
+      this.highlight = new MentionHighlight(this.input);
       this.listen();
     }
     if (this.token && value !== this.input.value) this.close();
+    queueMicrotask(this.highlight.paint);
     return nothing;
   }
 
@@ -59,27 +77,37 @@ class EmojiCompletion extends AsyncDirective {
     this.input.addEventListener("keydown", this.onKeydown, true);
     this.input.addEventListener("click", this.close);
     this.input.addEventListener("blur", this.close);
+    this.highlight.connect();
+  }
+
+  private closePopup() {
+    if (!this.popup) return;
+    render(nothing, this.popup);
+    this.popup.remove();
+    this.popup = null;
   }
 
   private close = () => {
-    if (this.popup) {
-      render(nothing, this.popup);
-      this.popup.remove();
-      this.popup = null;
-    }
+    this.closePopup();
     this.token = null;
     this.matches = [];
+    this.rowsFor = null;
+    this.acceptWhenReady = false;
     this.input.removeAttribute("aria-controls");
     this.input.removeAttribute("aria-activedescendant");
     this.input.removeAttribute("aria-autocomplete");
   };
 
   private onInput = (event: Event) => {
-    this.close();
     this.convert = null;
-    if ((event as InputEvent).isComposing || this.input.selectionStart !== this.input.selectionEnd) return;
-    const mention = this.mentions && mentionToken(this.input.value, this.input.selectionStart);
-    if (mention) return this.lookup({ ...mention, mention: true });
+    this.highlight.paint();
+    globalThis.requestAnimationFrame?.(this.highlight.paint);
+    const typing = !(event as InputEvent).isComposing && this.input.selectionStart === this.input.selectionEnd;
+    const mention = typing && this.mentions && mentionToken(this.input.value, this.input.selectionStart);
+    if (mention && (!this.popup || this.token?.mention)) return void this.lookup({ ...mention, mention: true });
+    this.close();
+    if (!typing) return;
+    if (mention) return void this.lookup({ ...mention, mention: true });
     this.token = emojiToken(this.input.value, this.input.selectionStart);
     if (!this.token) return;
     if (this.token.complete) {
@@ -105,17 +133,21 @@ class EmojiCompletion extends AsyncDirective {
     this.token = token;
     const rows = await this.mentions!(token.query);
     if (this.token !== token || !this.current()) return;
-    this.matches = rows
-      .slice(0, 8)
-      .map((row) => ({ lead: row.lead, label: `@${row.label}`, insert: `@${row.label} ` }));
+    this.matches = rows.slice(0, LISTED_PEOPLE).map((row) => ({ ...row, insert: `@${row.label} ` }));
+    this.rowsFor = token.query;
     this.active = 0;
-    this.browsed = Boolean(token.query);
+    this.browsed = true;
+    if (this.acceptWhenReady && this.matches.length) return this.insert(this.matches[0]!);
+    this.acceptWhenReady = false;
     if (this.matches.length) this.draw();
+    else this.closePopup();
   }
 
   private insert(row: Row) {
     if (!this.current()) return;
     const token = this.token!;
+    if (token.mention && row.key) this.highlight.pick(row.label, row.key, !row.status);
+    row.picked?.();
     this.close();
     this.input.setSelectionRange(token.start, token.end);
     if (this.input.ownerDocument.execCommand?.("insertText", false, row.insert)) return;
@@ -154,19 +186,22 @@ class EmojiCompletion extends AsyncDirective {
     }
     this.input.setAttribute("aria-activedescendant", `${this.id}-${this.active}`);
     render(
-      html`${this.matches.map(
-        (row, index) =>
-          html`<button
-            type="button"
-            role="option"
-            tabindex="-1"
-            id=${`${this.id}-${index}`}
-            class="slash-option ${index === this.active ? "active" : ""}"
-            aria-selected=${index === this.active}
-            @click=${() => this.insert(row)}
-          >
-            <span class="slash-icon">${row.lead}</span><span>${row.label}</span>
-          </button>`,
+      html`${this.matches.map((row, index) =>
+        optionRowTpl({
+          id: `${this.id}-${index}`,
+          active: index === this.active,
+          lead: row.lead,
+          label: row.label,
+          ...(row.detail ? { detail: row.detail } : {}),
+          ...(this.token?.mention ? { end: index === this.active ? enterKeyTpl : row.status } : {}),
+          hover: () => {
+            if (this.active === index) return;
+            this.active = index;
+            this.browsed = true;
+            this.draw();
+          },
+          pick: () => this.insert(row),
+        }),
       )}`,
       this.popup,
     );
@@ -191,7 +226,8 @@ class EmojiCompletion extends AsyncDirective {
       }
       event.preventDefault();
       event.stopImmediatePropagation();
-      this.insert(this.matches[this.active]!);
+      if (this.token?.mention && this.rowsFor !== this.token.query) this.acceptWhenReady = true;
+      else this.insert(this.matches[this.active]!);
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -207,6 +243,7 @@ class EmojiCompletion extends AsyncDirective {
     this.input.removeEventListener("keydown", this.onKeydown, true);
     this.input.removeEventListener("click", this.close);
     this.input.removeEventListener("blur", this.close);
+    this.highlight.disconnect();
   }
 
   protected override reconnected() {
