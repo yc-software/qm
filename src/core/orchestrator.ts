@@ -2014,6 +2014,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           memoryScopeId: notebookScopeId,
           ...(memoryAccess ? { memoryAccess } : {}),
           ...(!external && deps.mcp ? { mcp: deps.mcp, actAsActor } : {}),
+          ...(input.origin.kind !== "automation" && input.origin.id ? { messageId: input.origin.id } : {}),
           ...(turnMcpTools ? { mcpTools: () => context.mcpTools(personAuthority, listConnectorTools()) } : {}),
           ...(audienceScopeId ? { audienceScopeId } : {}),
           ...(surface?.capabilities.nativeActor ? { actingSlackUserId: actor.id } : {}),

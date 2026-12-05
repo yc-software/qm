@@ -847,7 +847,7 @@ test("a connector set to attest in any audience acts as the signed-in person who
   const privateOnly = /answers only to them in their own private conversation/;
   const [asActor, notActor] = [{ actAsActor: true }, { actAsActor: false }];
   assert.equal(await service.needsApproval("records", invoke, "U1", "channel:C1", asActor), false);
-  await service.call("records", invoke, "U1", undefined, "channel:C1", asActor);
+  await service.call("records", invoke, "U1", undefined, "channel:C1", { ...asActor, messageId: "0123456789abcdef" });
   await service.call("records", invoke, "U2", undefined, personalScope("U1"), asActor);
   await assert.rejects(service.call("records", invoke, "G9", undefined, "channel:C1", notActor), privateOnly);
   await assert.rejects(service.call("records", invoke, "U1", undefined, "channel:C1"), privateOnly);
@@ -861,8 +861,11 @@ test("a connector set to attest in any audience acts as the signed-in person who
   );
   await assert.rejects(service.call("strict", invoke, "U1", undefined, "channel:C1", asActor), privateOnly);
   assert.deepEqual(
-    mcp.requests.filter((r) => r.rpc === "tools/call").map((r) => r.actor),
-    ["U1", "U2"],
+    mcp.requests.filter((r) => r.rpc === "tools/call").map((r) => [r.actor, r.messageId]),
+    [
+      ["U1", "0123456789abcdef"],
+      ["U2", undefined],
+    ],
   );
   service.close();
 });
