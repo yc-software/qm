@@ -241,7 +241,6 @@ export interface ToolContext extends SurfaceToolDeps {
       name?: string;
       sandboxId?: string | null;
       memoryGb?: number;
-      image?: string;
       persona?: boolean;
     },
   ): Promise<unknown>;
@@ -853,7 +852,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
               input.name,
               undefined,
               undefined,
-              { memoryGb: input.memoryGb, image: input.image },
+              input.memoryGb,
               undefined,
               !deps.botActor,
             );

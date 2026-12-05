@@ -45,7 +45,6 @@ import type {
   Sandbox,
   SandboxHandle,
   TeardownOptions,
-  ImageFor,
 } from "./sandbox.ts";
 
 const DEFAULT_HOME_DIR = "/root";
@@ -106,7 +105,6 @@ export function createConfigEpochResolver(
 }
 
 export interface SuperserveSandboxOptions extends BlobStagingOptions {
-  imageFor?: ImageFor;
   client: SuperserveClient;
   namePrefix?: string;
   defaultTimeoutSec?: number;
@@ -182,15 +180,13 @@ export function createSuperserveSandbox(opts: SuperserveSandboxOptions): Sandbox
   const configEpoch = async (): Promise<number> =>
     typeof opts.configEpoch === "function" ? opts.configEpoch() : opts.configEpoch;
   void configEpoch().catch(swallowAs("superserve-sandbox: claim config generation", undefined));
-  const templateFor = async (scope: string): Promise<string | undefined> =>
-    (await opts.imageFor?.(scope)) ?? opts.template;
-  const scopeMetadata = async (name: string, template = opts.template): Promise<Record<string, string>> => ({
+  const scopeMetadata = async (name: string): Promise<Record<string, string>> => ({
     [SUPERSERVE_METADATA.epoch]: String(await configEpoch()),
     [SUPERSERVE_METADATA.scope]: name,
     [SUPERSERVE_METADATA.prefix]: prefix,
     [SUPERSERVE_METADATA.kind]: "scope",
     [SUPERSERVE_METADATA.egress]: egressTag,
-    ...(template ? { [SUPERSERVE_METADATA.template]: template } : {}),
+    ...(opts.template ? { [SUPERSERVE_METADATA.template]: opts.template } : {}),
   });
 
   const scopeFilter = (name: string): Record<string, string> => ({ [SUPERSERVE_METADATA.scope]: name });
@@ -260,10 +256,9 @@ export function createSuperserveSandbox(opts: SuperserveSandboxOptions): Sandbox
     const info = await client.info(sandboxId, scopeFilter(name));
     const stampedEpoch = Number(info.metadata[SUPERSERVE_METADATA.epoch] ?? 0);
     if (stampedEpoch > (await configEpoch())) return { session: await client.connect(sandboxId), current: false };
-    const template = await templateFor(scope);
-    if (template && info.metadata[SUPERSERVE_METADATA.template] !== template) {
+    if (opts.template && info.metadata[SUPERSERVE_METADATA.template] !== opts.template) {
       await client.kill(sandboxId);
-      const message = `sandbox ${sandboxId} was built from template ${info.metadata[SUPERSERVE_METADATA.template] ?? "unknown"}, not ${template}; it was destroyed and the next provision creates a replacement`;
+      const message = `sandbox ${sandboxId} was built from template ${info.metadata[SUPERSERVE_METADATA.template] ?? "unknown"}, not ${opts.template}; it was destroyed and the next provision creates a replacement`;
       reportError("sandbox_template", "template_changed", message, scope);
       throw new SuperserveSandboxGoneError(sandboxId, message);
     }
@@ -278,7 +273,7 @@ export function createSuperserveSandbox(opts: SuperserveSandboxOptions): Sandbox
       await client.update(sandboxId, {
         timeoutSeconds: Math.max(info.timeoutSeconds ?? 0, idlePauseSec),
         autoDeleteSeconds: retentionSec,
-        metadata: { ...info.metadata, ...(await scopeMetadata(info.name, template)) },
+        metadata: { ...info.metadata, ...(await scopeMetadata(info.name)) },
         ...(stale ? { network: adoptedNetwork } : {}),
       });
     } catch (err) {
@@ -349,11 +344,10 @@ export function createSuperserveSandbox(opts: SuperserveSandboxOptions): Sandbox
     }
 
     onStatus?.("Creating the sandbox…");
-    const template = await templateFor(scope);
     const session = await client.create({
       name,
-      metadata: await scopeMetadata(name, template),
-      ...(template ? { template } : {}),
+      metadata: await scopeMetadata(name),
+      ...(opts.template ? { template: opts.template } : {}),
       timeoutSeconds: idlePauseSec,
       autoDeleteSeconds: retentionSec,
       ...(network ? { network } : {}),
