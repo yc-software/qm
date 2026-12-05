@@ -184,7 +184,7 @@ export const adminOperations = {
   }),
   model_providers: operation("Read model-provider metadata.", "GET", "/model-providers"),
   custom_providers: operation(
-    "Read custom model providers, whose models join the model picker. Adding or changing one is portal-only: a person does it under Settings → Models → Custom providers.",
+    "Read custom model providers (picker models); changes are portal-only.",
     "GET",
     "/custom-providers",
   ),

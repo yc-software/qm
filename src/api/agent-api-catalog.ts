@@ -31,7 +31,7 @@ const CUSTOM_PROVIDERS_ROUTE: AgentApiRoute = {
   method: "GET",
   path: "/v1/admin/custom-providers",
   summary:
-    "custom model providers: the OpenAI-, Anthropic- or Ollama-compatible endpoints whose models join the model picker. Registering or changing one is portal-only: a person adds it in the admin portal under Settings → Models → Custom providers. The decisions resource is unrelated",
+    "custom model providers: the OpenAI-, Anthropic- or Ollama-compatible endpoints whose models join the model picker. Registering or changing one is portal-only: a person adds it in the admin portal under Settings → Models → Custom providers",
 };
 
 const GRANT_ROUTES: AgentApiRoute[] = [

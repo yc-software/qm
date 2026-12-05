@@ -85,10 +85,10 @@ export async function putScopeConfig(ctx: ApiCtx): Promise<void> {
 
   const desc = ADMIN_RESOURCE_BY_ID.get(resource);
   if (!desc) return sendJson(res, 404, { error: "not_found", message: `unknown admin resource: ${resource}` });
-  const checked = desc.check ? await desc.check(ctx, targetScope) : { ok: true as const };
+  const checked = await desc.check(ctx, targetScope);
   if ("error" in checked)
     return sendJson(res, checked.status ?? 400, { error: checked.code ?? "bad_request", message: checked.error });
-  const summary = "summary" in checked && checked.summary ? checked.summary : `Change ${resource}`;
+  const summary = ("summary" in checked && checked.summary) || `Change ${resource}`;
   if (!(await actionApproved(ctx, { summary: `${summary} for ${targetScope}` }))) return;
   if (desc.refreshesModels) await deps.refreshModels();
   return withScopeMutationLock(async () => {

@@ -40,17 +40,13 @@ async function planDecisionChange(ctx: ApiCtx, scope: string): Promise<DecisionC
     if ("error" in parsed) return parsed;
     return { kind: "rule", rule: parsed.rule };
   }
-  return {
-    error:
-      "send provider, removeProvider, rule or removeRule; decision providers only back classifier rules and never add models to the model picker",
-  };
+  return { error: "send provider, removeProvider, rule or removeRule" };
 }
 
 function describeDecisionChange(change: DecisionChange): string {
   if (change.kind === "removeProvider") return `Remove decision classifier provider ${change.id}`;
   if (change.kind === "removeRule") return `Remove decision rule ${change.id}`;
-  if (change.kind === "provider")
-    return `Save decision classifier provider ${change.provider.id} (used only by decision rules; adds no models to the model picker)`;
+  if (change.kind === "provider") return `Save decision classifier provider ${change.provider.id}`;
   return `Save decision rule ${change.rule.id} at ${change.rule.hook} (${change.rule.mode})`;
 }
 

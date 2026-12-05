@@ -65,7 +65,7 @@ export interface AdminResource {
   readKey?: string;
   get?: (deps: ServerDeps, scope: string, tenant: Tenant) => unknown | Promise<unknown>;
   apply: (ctx: ApiCtx, actor: Actor, scope: string) => Promise<ApplyResult>;
-  check?: (ctx: ApiCtx, scope: string) => Promise<CheckResult>;
+  check: (ctx: ApiCtx, scope: string) => Promise<CheckResult>;
   target?: "org" | "any";
   secret?: boolean;
   clearable?: boolean;
@@ -107,6 +107,20 @@ function clearableInt(
   if (raw === undefined || raw === null || raw === "") return { value: null };
   const value = typeof raw === "number" || typeof raw === "string" ? Number(raw) : NaN;
   return Number.isInteger(value) && value >= min && value <= max ? { value } : { error };
+}
+
+type RuntimePurpose = Parameters<ScopedConfigStore["setPurposeRuntime"]>[0];
+
+const runtimeInherits = (body: unknown, purpose: RuntimePurpose | undefined) =>
+  (body as { inherit?: unknown } | null)?.inherit === true || (!!purpose && body === null);
+
+function runtimeBody(body: unknown, purpose: RuntimePurpose | undefined) {
+  const b = body as { modelId?: unknown; effortLevel?: unknown; fastMode?: unknown };
+  return {
+    modelId: b.modelId,
+    effortLevel: b.effortLevel ?? (purpose ? undefined : "auto"),
+    fastMode: b.fastMode ?? (purpose ? undefined : false),
+  };
 }
 
 const MAX_ORDERS_CHARS = 20_000;
@@ -218,16 +232,20 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     kind: "text",
     readKey: "soul",
     get: (deps, scope) => deps.config.getSoul(scope),
-    apply: async (ctx, actor, scope) => {
+    check: async (ctx) => {
       const body = ctx.body as { content?: unknown; expectedVersion?: unknown };
       if (typeof body.content !== "string") return { error: "soul requires { content: string }" };
       if (body.content.length > MAX_SOUL_CHARS) return { error: `SOUL must be at most ${MAX_SOUL_CHARS} characters` };
+      if (body.expectedVersion !== undefined && typeof body.expectedVersion !== "number")
+        return { error: "expectedVersion must be a number", code: "bad_version" };
+      return { ok: true };
+    },
+    apply: async (ctx, actor, scope) => {
+      const body = ctx.body as { content: string; expectedVersion?: number };
       if (body.expectedVersion === undefined) {
         await ctx.deps.config.setSoul(scope, body.content, actor.id);
         return { ok: true };
       }
-      if (typeof body.expectedVersion !== "number")
-        return { error: "expectedVersion must be a number", code: "bad_version" };
       const version = await ctx.deps.config.setSoulIfVersion(scope, body.expectedVersion, body.content, actor.id);
       if (version === null) {
         return {
@@ -253,16 +271,9 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       if (p === undefined || seen === undefined) return undefined;
       return policyView(p, seen);
     },
-    apply: async (ctx, actor, scope) => {
-      const deps = ctx.deps;
-      const ref = channelContainer(scope);
-      if (!ref) return { error: "ambient policy applies to channel and group scopes only" };
-      const b = (ctx.body ?? {}) as {
-        orders?: unknown;
-        bots?: unknown;
-        ambientEnabled?: unknown;
-        baseUpdatedAt?: unknown;
-      };
+    check: async (ctx, scope) => {
+      if (!channelContainer(scope)) return { error: "ambient policy applies to channel and group scopes only" };
+      const b = (ctx.body ?? {}) as { orders?: unknown; bots?: unknown; ambientEnabled?: unknown };
       if (typeof b.orders !== "string") return { error: "ambient-policy requires { orders: string }" };
       if (b.orders.length > MAX_ORDERS_CHARS)
         return {
@@ -272,6 +283,19 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       if ("error" in parsed) return { error: parsed.error };
       if (b.ambientEnabled !== undefined && b.ambientEnabled !== null && typeof b.ambientEnabled !== "boolean")
         return { error: "ambientEnabled must be a boolean or null (null = default rule)" };
+      return { ok: true };
+    },
+    apply: async (ctx, actor, scope) => {
+      const deps = ctx.deps;
+      const ref = channelContainer(scope)!;
+      const b = (ctx.body ?? {}) as {
+        orders: string;
+        bots?: unknown;
+        ambientEnabled?: unknown;
+        baseUpdatedAt?: unknown;
+      };
+      const parsed = parseTriggerBots(b.bots);
+      if ("error" in parsed) return { error: parsed.error };
       const current = await deps.channelPolicy.get(ref);
       if (typeof b.baseUpdatedAt === "number" && (current?.updatedAt ?? 0) !== b.baseUpdatedAt) {
         return {
@@ -315,14 +339,18 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         ...(rows.find((row) => row.featureName === featureName) ?? { featureName, enabledScopes: [] }),
       }));
     },
-    apply: async (ctx, actor, scope) => {
-      const body = (ctx.body ?? {}) as { featureName?: unknown; scopeId?: unknown; on?: unknown };
+    check: async (ctx) => {
+      const body = (ctx.body ?? {}) as { featureName?: unknown; scopeId?: unknown };
       if (typeof body.featureName !== "string" || !(FEATURE_NAMES as readonly string[]).includes(body.featureName)) {
         return { error: `feature-flags requires featureName: ${FEATURE_NAMES.join(" | ")}` };
       }
       if (typeof body.scopeId !== "string" || !body.scopeId.trim()) {
         return { error: "feature-flags requires scopeId" };
       }
+      return { ok: true };
+    },
+    apply: async (ctx, actor, scope) => {
+      const body = (ctx.body ?? {}) as { featureName: string; scopeId: string; on?: unknown };
       const before = await ctx.deps.featureFlags.enabled(body.featureName as FeatureName, body.scopeId as ScopeId);
       await ctx.deps.featureFlags.setEnabled(
         body.featureName as FeatureName,
@@ -347,10 +375,14 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     label:
       "Teams. Each team is a team:<id> scope shared by its members. Send { id, name?, isolatedInOpen?, addMembers?, addAdmins?, drop?, addRooms?, dropRooms? } or { id, remove: true }. Rooms are channel or group scopes where the team stays available; isolatedInOpen keeps it isolated when the org posture is Open.",
     get: (deps, _scope, tenant) => deps.teams?.list(tenant),
-    apply: async (ctx, actor, scope) => {
+    check: async (ctx) => {
       if (!ctx.deps.teams) return { error: "not available on this deployment", status: 404 };
       const change = parseTeamChange(ctx.body);
-      if ("error" in change) return change;
+      return "error" in change ? change : { ok: true };
+    },
+    apply: async (ctx, actor, scope) => {
+      const change = parseTeamChange(ctx.body);
+      if ("error" in change || !ctx.deps.teams) return { error: "invalid team change" };
       await ctx.deps.teams.apply(tenantOf(ctx), change, actor.id);
       audit(ctx, {
         principalId: actor.id,
@@ -457,17 +489,19 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       return embeddingModelCatalog();
     },
     get: (deps) => deps.config.getEmbeddingModelDurable(),
-    apply: async (ctx, _actor, scope) => {
-      const bad = orgOnly(scope, "the memory embedding model is org-wide");
-      if (bad) return bad;
-      const { modelId } = ctx.body as { modelId?: unknown };
-      if (modelId !== null && (typeof modelId !== "string" || !modelId.trim()))
-        return { error: "Provide an embedding modelId, or null to disable semantic recall" };
-      if (modelId !== null && !resolveEmbeddingModel(modelId))
-        return { error: "Unknown or unverified embedding model" };
-      await ctx.deps.config.setEmbeddingModel(modelId as string | null);
-      return { ok: true };
-    },
+    ...generic<string | null>(
+      (body, { scope }) => {
+        const bad = orgOnly(scope, "the memory embedding model is org-wide");
+        if (bad) return bad;
+        const { modelId } = body as { modelId?: unknown };
+        if (modelId !== null && (typeof modelId !== "string" || !modelId.trim()))
+          return { error: "Provide an embedding modelId, or null to disable semantic recall" };
+        if (modelId !== null && !resolveEmbeddingModel(modelId))
+          return { error: "Unknown or unverified embedding model" };
+        return { value: modelId };
+      },
+      (deps, _scope, modelId) => deps.config.setEmbeddingModel(modelId),
+    ),
   },
   {
     id: "base-model",
@@ -480,17 +514,22 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       return selectableBaseModels();
     },
     get: (deps, scope) => deps.config.getBaseModel(scope),
-    apply: async (ctx, _actor, scope) => {
+    check: async (ctx) => {
       const raw = (ctx.body as { modelId?: unknown }).modelId;
       if (raw !== undefined && raw !== null && typeof raw !== "string")
         return { error: "base-model requires { modelId: string } (empty string clears the override)" };
       const modelId = typeof raw === "string" ? raw.trim() : "";
       if (modelId && !resolveModel(modelId)) return { error: `unknown model id: ${modelId}` };
+      if (modelId && !modelSupported(modelId)) return { error: `model ${modelId} is not supported` };
+      return { ok: true };
+    },
+    apply: async (ctx, _actor, scope) => {
+      const raw = (ctx.body as { modelId?: string | null }).modelId;
+      const modelId = typeof raw === "string" ? raw.trim() : "";
       const managedKeys = await ctx.deps.modelCredentials.availability();
       const runtime = await ctx.deps.config.getRuntimeSelectionDurable(scope);
       if (!modelId) await ctx.deps.config.setRuntimeSelection(scope, null);
       else {
-        if (!modelSupported(modelId)) return { error: `model ${modelId} is not supported` };
         if (!modelServiceable(modelId, managedKeys))
           return {
             error: `model ${modelId} isn't serviceable on this deployment: its provider key is not configured`,
@@ -523,19 +562,13 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       purpose
         ? ((await deps.config.getPurposeRuntimeDurable(purpose)) ?? null)
         : deps.config.getRuntimeSelection(scope),
-    apply: async (ctx, _actor, scope) => {
+    check: async (ctx, scope) => {
       if (purpose) {
         const bad = orgOnly(scope, `${purpose} runtime defaults are org-wide`);
         if (bad) return bad;
       }
-      if ((ctx.body as { inherit?: unknown } | null)?.inherit === true || (purpose && ctx.body === null)) {
-        if (purpose) await ctx.deps.config.clearPurposeRuntime(purpose);
-        else await ctx.deps.config.setRuntimeSelection(scope, null);
-        return { ok: true };
-      }
-      const modelId = (ctx.body as { modelId?: unknown }).modelId;
-      const effortLevel = (ctx.body as { effortLevel?: unknown }).effortLevel ?? (purpose ? undefined : "auto");
-      const fastMode = (ctx.body as { fastMode?: unknown }).fastMode ?? (purpose ? undefined : false);
+      if (runtimeInherits(ctx.body, purpose)) return { ok: true };
+      const { modelId, effortLevel, fastMode } = runtimeBody(ctx.body, purpose);
       if (typeof modelId !== "string" || !modelSupported(modelId))
         return { error: `model ${String(modelId)} is not supported` };
       const thinkingLevels = thinkingLevelsFor(modelId);
@@ -545,6 +578,19 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         return { error: "runtime requires fastMode (boolean)" };
       if (purpose && fastMode === true && !fastModeModelIds().includes(modelId))
         return { error: `fast mode is not supported by ${modelId}` };
+      return { ok: true };
+    },
+    apply: async (ctx, _actor, scope) => {
+      if (runtimeInherits(ctx.body, purpose)) {
+        if (purpose) await ctx.deps.config.clearPurposeRuntime(purpose);
+        else await ctx.deps.config.setRuntimeSelection(scope, null);
+        return { ok: true };
+      }
+      const { modelId, effortLevel, fastMode } = runtimeBody(ctx.body, purpose) as {
+        modelId: string;
+        effortLevel?: string;
+        fastMode?: boolean;
+      };
       const managedKeys = await ctx.deps.modelCredentials.availability();
       if (!modelServiceable(modelId, managedKeys))
         return {
@@ -626,28 +672,30 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     clearable: true,
     readKey: "branding",
     get: (deps, scope) => deps.config.getBranding(scope),
-    apply: async (ctx, _actor, scope) => {
-      const bad = orgOnly(scope, "branding is org-wide");
-      if (bad) return bad;
-      const body = (ctx.body ?? {}) as {
-        accent?: unknown;
-        mark?: unknown;
-        markUrl?: unknown;
-        selfLabel?: unknown;
-        orgName?: unknown;
-      };
-      const accentInput = typeof body.accent === "string" ? body.accent.trim() : "";
-      const markUrlInput = typeof body.markUrl === "string" ? body.markUrl.trim() : "";
-      const value = sanitizeBranding(body);
-      if (accentInput && !value?.accent) {
-        return { error: "branding accent must be a hex color (e.g. #4f46e5)" };
-      }
-      if (markUrlInput && !value?.markUrl) {
-        return { error: "branding mark image must be an https URL" };
-      }
-      await ctx.deps.config.setBranding(scope, value ?? null);
-      return { ok: true };
-    },
+    ...generic(
+      (raw, { scope }) => {
+        const bad = orgOnly(scope, "branding is org-wide");
+        if (bad) return bad;
+        const body = (raw ?? {}) as {
+          accent?: unknown;
+          mark?: unknown;
+          markUrl?: unknown;
+          selfLabel?: unknown;
+          orgName?: unknown;
+        };
+        const accentInput = typeof body.accent === "string" ? body.accent.trim() : "";
+        const markUrlInput = typeof body.markUrl === "string" ? body.markUrl.trim() : "";
+        const value = sanitizeBranding(body);
+        if (accentInput && !value?.accent) {
+          return { error: "branding accent must be a hex color (e.g. #4f46e5)" };
+        }
+        if (markUrlInput && !value?.markUrl) {
+          return { error: "branding mark image must be an https URL" };
+        }
+        return { value: value ?? null };
+      },
+      (deps, scope, value) => deps.config.setBranding(scope, value),
+    ),
   },
   {
     id: "activity-seeds",
@@ -751,6 +799,14 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     kind: "custom",
     readKey: "connectors",
     get: (deps, scope) => deps.config.listConnectorClients(scope),
+    check: async (ctx) => {
+      const b = ctx.body as { provider?: unknown; clientId?: unknown; clientSecret?: unknown; delete?: unknown };
+      const provider = typeof b.provider === "string" ? b.provider : "";
+      if (!PROVIDERS[provider]) return { error: `unknown OAuth provider: ${provider}` };
+      if (b.delete !== true && (typeof b.clientId !== "string" || typeof b.clientSecret !== "string"))
+        return { error: "connectors requires { provider, clientId, clientSecret }" };
+      return { ok: true };
+    },
     apply: async (ctx, actor, scope) => {
       const { deps } = ctx;
       const b = ctx.body as {
@@ -791,11 +847,17 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     kind: "custom",
     target: "org",
     secret: true,
+    check: async (ctx, scope) => {
+      const bad = orgOnly(scope, "service credentials are org-scoped");
+      if (bad) return bad;
+      const slug = (ctx.body as { slug?: unknown }).slug;
+      if (typeof slug !== "string" || !isValidCredentialSlug(slug))
+        return { error: "slug must be lowercase kebab-case (a-z, 0-9, -)" };
+      return { ok: true };
+    },
     apply: async (ctx, actor, scope) => {
       const { deps } = ctx;
       const tenant = tenantOf(ctx);
-      const bad = orgOnly(scope, "service credentials are org-scoped");
-      if (bad) return bad;
       const b = ctx.body as {
         slug?: unknown;
         name?: unknown;
