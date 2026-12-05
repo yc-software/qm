@@ -1879,6 +1879,9 @@ export function buildApp(
     files,
     acl,
     runs,
+    get approvals() {
+      return approvals;
+    },
     advisoryLock,
     member: (principalId) => {
       const principal = identity.classify(principalId);

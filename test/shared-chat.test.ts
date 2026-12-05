@@ -206,7 +206,13 @@ test("a subagent's pending approval moves with the chat, and sessions started fr
     [(await current()).scopeId, (await built.sessions.get(child.id))!.scopeId],
     [sharedChatScope(threadRef), sharedChatScope(threadRef)],
   );
-  assert.equal(await built.approvals.get("HELD").then((held) => held?.sessionId), child.id);
+  assert.deepEqual(
+    [
+      (await built.app.listSessionApprovals(child.id, "owner")).map((approval) => approval.requestId),
+      (await built.app.listSessionApprovals(child.id, "member")).length,
+    ],
+    [["HELD"], 0],
+  );
   assert.equal((await say("member", shared, "hello?")).status, "ok");
   const fork = await built.app.forkSession(child.id, "owner");
   const spawned = await built.app.spawnSession("member", { scopeId: sharedChatScope(threadRef) });

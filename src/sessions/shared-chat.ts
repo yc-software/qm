@@ -3,9 +3,18 @@ import type { AclStore } from "../acl/acl-store.ts";
 import type { FileArtifactStore } from "../files/file-artifact-store.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { ManagedGroupDirectory } from "../resolution/scope-membership.ts";
+import type { DurableMap } from "../persistence/durable-map.ts";
 import type { RunStore } from "../runs/run-store.ts";
 import type { Tenant } from "../tenants/context.ts";
-import { parseScopeId, scopeId, type Principal, type ScopeId, type Session, type SpawnMeta } from "../types.ts";
+import {
+  parseScopeId,
+  scopeId,
+  type PendingApprovalRecord,
+  type Principal,
+  type ScopeId,
+  type Session,
+  type SpawnMeta,
+} from "../types.ts";
 import { hashId } from "../util/crypto.ts";
 import { attachmentIds } from "./session-share.ts";
 import { isWebThread, type SessionStore } from "./session-store.ts";
@@ -27,6 +36,27 @@ export function isSharedChat(session: Pick<Session, "type" | "scopeId" | "thread
 }
 
 export { isSharedChatScope };
+
+export function sharedChatRequest(
+  ref: string,
+  threadRef: string,
+  roster: Roster,
+  audience: Principal[],
+  conversation?: Partial<SpawnMeta["conversation"]>,
+) {
+  return {
+    conversation: {
+      ...conversation,
+      kind: "group" as const,
+      channelRef: ref,
+      threadRef,
+      audience,
+      publishMembers: audience,
+    },
+    sessionParticipantIds: roster.members,
+    scopeVersion: roster.version,
+  };
+}
 
 export function managedGroupsOf(...directories: ManagedGroups[]): ManagedGroups {
   const of = (ref: string) => directories.find((directory) => directory.recognizes(ref));
@@ -73,6 +103,7 @@ export interface SharedChatDeps {
   files: Pick<FileArtifactStore, "resolveByIds">;
   acl: Pick<AclStore, "grant">;
   runs: Pick<RunStore, "rehomeInFlight">;
+  approvals: Pick<DurableMap<PendingApprovalRecord>, "selectEntries" | "mutateMany">;
   advisoryLock: AdvisoryLock;
   member(principalId: string): Principal | null;
 }
@@ -165,20 +196,42 @@ export function createSharedChats(deps: SharedChatDeps) {
           new Map(
             tree.map((session) => [
               session.threadRef,
-              {
-                conversation: {
-                  ...(session.id === root.id ? {} : metas.get(session.id)?.conversation),
-                  kind: "group" as const,
-                  channelRef: ref,
-                  threadRef: session.threadRef,
-                  audience,
-                  publishMembers: audience,
-                },
-                sessionParticipantIds: next.members,
-                scopeVersion: next.version,
-              },
+              sharedChatRequest(
+                ref,
+                session.threadRef,
+                next,
+                audience,
+                session.id === root.id ? undefined : metas.get(session.id)?.conversation,
+              ),
             ]),
           ),
+        );
+        const members = next.members.map((externalId) => ({ externalId }));
+        const pending = await deps.approvals.selectEntries({
+          where: { field: "sessionId", anyOfFold: tree.map((session) => session.id) },
+        });
+        await deps.approvals.mutateMany(
+          pending.map(([id]) => ({
+            id,
+            apply: (record) => {
+              if (!record?.request) return record;
+              const { isPrivate: _isPrivate, isMpim: _isMpim, ...conversation } = record.request.conversation;
+              return {
+                ...record,
+                request: {
+                  ...record.request,
+                  conversation: {
+                    ...conversation,
+                    kind: "group",
+                    channelRef: ref,
+                    audience: members,
+                    publishMembers: members,
+                  },
+                  scopeVersion: next.version,
+                },
+              };
+            },
+          })),
         );
       });
     },

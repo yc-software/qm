@@ -5,7 +5,7 @@ import { personKey } from "../../directory/person.ts";
 import { createCanWriteScope, rosterAdmits, rosterAudience } from "../../resolution/scope-membership.ts";
 import { withAmbientWakes } from "../../resolution/ambient-wake.ts";
 import { isSubagentThreadRef } from "../../sessions/session-syscalls.ts";
-import { isSharedChat } from "../../sessions/shared-chat.ts";
+import { isSharedChat, sharedChatRequest } from "../../sessions/shared-chat.ts";
 import { scopeId as toScopeId, type ScopeId, type Session, type TurnResult } from "../../types.ts";
 import { errMessage, swallowAs } from "../../util/errors.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
@@ -105,13 +105,7 @@ export async function sharedChatInput(
   const ref = session.threadRef;
   const roster = await deps.managedGroups?.roster(ref);
   if (!roster) return input;
-  const { members, version: scopeVersion } = roster;
-  const audience = await rosterAudience(deps, members, input.actor);
-  const rehomed = {
-    conversation: { kind: "group" as const, channelRef: ref, threadRef: ref, audience, publishMembers: audience },
-    sessionParticipantIds: members,
-    scopeVersion,
-  };
+  const rehomed = sharedChatRequest(ref, ref, roster, await rosterAudience(deps, roster.members, input.actor));
   if (input.runId && input.runLeaseToken) await deps.runs?.rehome(tenant, input.runId, input.runLeaseToken, rehomed);
   return { ...input, ...rehomed };
 }
