@@ -57,9 +57,8 @@ interface PreviewOptions {
 function viewerOf(file: PreviewFile): "media" | "file" | null {
   const kind = fileKind(file.name, file.mimetype);
   if (kind === "image" || kind === "video") return "media";
-  if (!kind) return null;
-  if (kind === "pdf" && (file.href.startsWith("blob:") || isTouch() || navigator.pdfViewerEnabled === false))
-    return null;
+  if (!kind || (file.href.startsWith("blob:") && kind !== "picture" && kind !== "audio")) return null;
+  if (kind === "pdf" && (isTouch() || navigator.pdfViewerEnabled === false)) return null;
   return "file";
 }
 

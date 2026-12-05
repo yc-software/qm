@@ -6,6 +6,7 @@ import { errMessage, swallow } from "../../chassis/src/errors";
 import { webFetch } from "./core-bridge";
 import { fileKind, type FileKind, type PreviewFile } from "./file-open";
 import { parseTable } from "./file-peek";
+import { baseMime } from "./media-layout";
 import { icon } from "./icons";
 import { installMarkdownSanitizer } from "./markdown-sanitize";
 import { audioPlayer } from "./media";
@@ -237,12 +238,7 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
       if (!reading.body) {
         const { mountFileEditor } = await import("./file-editor");
         if (live.aborted) return;
-        const stop = await mountFileEditor(
-          content,
-          reading.text ?? "",
-          file.name,
-          (file.mimetype ?? "").split(";", 1)[0]!,
-        );
+        const stop = await mountFileEditor(content, reading.text ?? "", file.name, baseMime(file.mimetype));
         if (live.aborted) stop();
         else stopEditor = stop;
       }

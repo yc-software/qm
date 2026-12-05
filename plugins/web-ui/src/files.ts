@@ -168,7 +168,7 @@ function uploadScope(): string | null {
 function sheetTpl(visible: FileRow[], filtered: boolean): TemplateResult {
   const adding = uploads.filter((upload) => upload.scope === uploadScope());
   if (filesLoading && !fileRows.length && !adding.length)
-    return html`<div class="list-groups" aria-label="Loading files" aria-busy="true">${ghostTiles(8)}</div>`;
+    return html`<section class="list-groups" aria-label="Loading files" aria-busy="true">${ghostTiles(8)}</section>`;
   if (!adding.length && !visible.length) return emptyTpl(filtered);
   const uploading = adding.length
     ? [
@@ -362,7 +362,8 @@ async function refreshFirstPage(added: number): Promise<void> {
     if (!fileRows.length) filesNextCursor = page.nextCursor;
     mergeRows(page.rows);
   } catch (e) {
-    if (requestSeq === filesRequestSeq) filesNotice = errMessage(e, "Failed to load files.");
+    if (requestSeq === filesRequestSeq)
+      filesNotice = [filesNotice, errMessage(e, "Failed to load files.")].filter(Boolean).join(" ");
   }
 }
 
@@ -406,7 +407,7 @@ function addFiles(
   troubles: readonly string[] = [],
   scope: string | null = uploadScope(),
 ): void {
-  filesNotice = troubles.join(" ");
+  filesNotice = [uploadsRunning ? filesNotice : "", ...troubles].filter(Boolean).join(" ");
   const added = files.map((file): FileUpload => ({
     key: crypto.randomUUID(),
     file,

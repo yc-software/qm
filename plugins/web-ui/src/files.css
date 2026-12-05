@@ -19,6 +19,10 @@
   max-width: 960px;
   margin: 0 auto;
 }
+.files-facets > .cron-filter-chip {
+  flex: none;
+  white-space: nowrap;
+}
 .files-facets-rule {
   width: 1px;
   height: 16px;
