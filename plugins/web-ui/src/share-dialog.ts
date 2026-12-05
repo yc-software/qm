@@ -260,6 +260,7 @@ export async function openShareDialog(
   let searchSequence = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let loading = true;
+  let dropdown = false;
   let saving = 0;
   let work: Promise<void> = Promise.resolve();
   let error = "";
@@ -719,13 +720,6 @@ export async function openShareDialog(
               )
         }
       </div>`;
-  const matched = (text: string): TemplateResult | string => {
-    const needle = query.trim().toLowerCase();
-    const at = text.toLowerCase().indexOf(needle);
-    if (at < 0) return text;
-    const end = at + needle.length;
-    return html`${text.slice(0, at)}<mark>${text.slice(at, end)}</mark>${text.slice(end)}`;
-  };
   const resultsTpl = (): TemplateResult => {
     const found = options();
     const current = chosen();
@@ -770,7 +764,7 @@ export async function openShareDialog(
               option.glyph
                 ? glyphMark(option.glyph)
                 : avatarTpl({ key: option.scope, name: option.name, avatarUrl: option.avatarUrl }),
-              option.email ? `Invite ${option.email}` : matched(option.name),
+              option.email ? `Invite ${option.email}` : option.name,
               option.detail,
             )}${
               granted
@@ -785,21 +779,9 @@ export async function openShareDialog(
     if (places()) return offers.email ? "Add people, channels or emails" : "Add people or channels";
     return offers.email ? "Add people or emails" : "Add people";
   };
-  let searchedBefore = false;
-  const morph = (from: number): void => {
-    const body = dialog.querySelector<HTMLElement>(".share-body");
-    if (!body || from === body.offsetHeight || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    body.animate(
-      [from, body.offsetHeight].map((height) => ({ height: `${height}px`, overflow: "hidden" })),
-      { duration: 180, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" },
-    );
-  };
   const draw = (): void => {
-    const searching = query.trim() !== "";
+    const searching = query.trim() !== "" && dropdown;
     const current = searching ? chosen() : undefined;
-    const before = dialog.querySelector<HTMLElement>(".share-body")?.offsetHeight ?? 0;
-    if (searching && !searchedBefore) dialog.style.setProperty("--share-body-height", `${before}px`);
-    searchedBefore = searching;
     dialog.classList.toggle("is-saving", saving > 0 || copying);
     render(
       html`
@@ -832,6 +814,14 @@ export async function openShareDialog(
                     .value=${live(query)}
                     @input=${typed}
                     @keydown=${steer}
+                    @focus=${() => {
+                      dropdown = true;
+                      draw();
+                    }}
+                    @blur=${() => {
+                      dropdown = false;
+                      draw();
+                    }}
                   />${
                     !loading && offers.manage && !current?.email
                       ? roleMenu(role, "Access for people you add", (value) => {
@@ -841,10 +831,9 @@ export async function openShareDialog(
                         })
                       : nothing
                   }
+                  ${searching ? html`<div class="share-dropdown">${resultsTpl()}</div>` : nothing}
                 </div>
-                <div class="share-body ${searching ? "is-searching" : ""}">
-                  ${searching ? resultsTpl() : accessTpl()}
-                </div>`
+                <div class="share-body">${accessTpl()}</div>`
             : nothing
         }
         ${!loading && (offers.org || offers.public) ? generalTpl() : nothing}
@@ -879,7 +868,6 @@ export async function openShareDialog(
       `,
       dialog,
     );
-    if (before) morph(before);
   };
   draw();
   dialog.showModal();

@@ -11755,6 +11755,7 @@ body.app-edit-embed .main {
   max-height: calc(100dvh - var(--share-top) - var(--dialog-pad-bottom));
   margin-top: var(--share-top);
   padding: 0;
+  overflow: visible;
   border-radius: 14px;
 }
 .share-dialog[open] {
@@ -11819,6 +11820,7 @@ body.app-edit-embed .main {
   border-radius: 7px;
 }
 .share-search {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -11846,18 +11848,35 @@ body.app-edit-embed .main {
   color: var(--muted-foreground);
 }
 .share-body {
+  max-height: min(360px, 45vh);
   padding: 6px calc(var(--share-inset) - 10px) 8px;
+  overflow-y: auto;
 }
-.share-body.is-searching {
-  min-height: max(var(--share-body-height, 0px), 300px);
-  box-sizing: border-box;
+.share-dropdown {
+  position: absolute;
+  inset: calc(100% + 4px) calc(var(--share-inset) - 15px) auto;
+  z-index: 40;
+  max-height: min(340px, 55vh);
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid color-mix(in srgb, var(--foreground) 16%, transparent);
+  border-radius: 10px;
+  background: var(--popover, var(--background));
+  box-shadow: 0 18px 44px -10px rgb(0 0 0 / 0.6);
+  animation: share-dropdown-in 0.12s ease-out;
+}
+@keyframes share-dropdown-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
 }
 .share-section-label {
   padding: 6px 10px 2px;
   color: var(--muted-foreground);
   font-size: 12px;
 }
-.share-body > [aria-busy="true"] {
+.share-dropdown > [aria-busy="true"] {
   opacity: 0.55;
   transition: opacity 0.15s ease 0.12s;
 }
@@ -11966,11 +11985,6 @@ body.app-edit-embed .main {
 }
 .share-result > .permission-owner {
   padding-right: 2px;
-}
-.share-row mark {
-  border-radius: 3px;
-  background: color-mix(in srgb, var(--primary) 22%, transparent);
-  color: inherit;
 }
 .share-row.is-fresh {
   animation:
@@ -12139,15 +12153,12 @@ body.app-edit-embed .main {
   padding: 0;
 }
 .share-foot {
-  position: sticky;
-  bottom: 0;
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
   padding: 12px var(--share-inset);
   border-top: 1px solid var(--border);
-  background: var(--background);
 }
 .share-keys {
   display: flex;
@@ -12213,6 +12224,7 @@ body.app-edit-embed .main {
 }
 @media (prefers-reduced-motion: reduce) {
   .share-dialog[open],
+  .share-dropdown,
   .share-dialog.is-saving::before,
   .share-row.is-fresh,
   .share-skeleton .project-member-avatar,
