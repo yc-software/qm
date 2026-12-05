@@ -19,9 +19,6 @@
   border: 1px solid var(--border);
   border-radius: 16px;
   background: var(--background);
-  box-shadow:
-    0 1px 2px rgb(0 0 0 / 0.06),
-    0 24px 64px rgb(0 0 0 / 0.22);
   transform-origin: top center;
   animation: palette-in 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
@@ -352,7 +349,6 @@
     padding-top: var(--surface-safe-top);
     border: 0;
     border-radius: 0;
-    box-shadow: none;
   }
   :where(html:not(.desktop-embed)) .chat-search-inputrow {
     padding: 8px 12px 8px 16px;

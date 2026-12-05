@@ -4,7 +4,6 @@
   --row-hover: color-mix(in srgb, var(--foreground) 5.5%, var(--list-bg));
   --row-active: color-mix(in srgb, var(--foreground) 10%, var(--list-bg));
   --row-quiet: color-mix(in srgb, var(--foreground) 84%, var(--muted-foreground));
-  --unread: #2f81f7;
 }
 .sidebar .list::before,
 .sidebar .list::after {
@@ -189,7 +188,7 @@ a.chat-row-open {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--unread, #2f81f7);
+  background: #2f81f7;
 }
 .awaiting-mark {
   display: inline-flex;

@@ -44,7 +44,7 @@ test("a peek names speakers and shows text the way the chat does", () => {
     item(2, "UserMessage", "an echo of the agent's own Slack post", { overheard: true, sourceRole: "agent" }),
     item(3, "UserMessage", "a prompt nobody typed", { hidden: true }),
     item(4, "UserMessage", "ship it", { speakerId: "slack:U123ALICE", name: "Alice Example" }),
-    item(5, "AgentMessage", "Shipping `2**10` rows:\n\n- **now**\n- later"),
+    item(5, "AgentMessage", "Shipping `2**10` rows:\n\n- **now**\n- [ ] later"),
   ];
   storeTranscript("s1", { items });
   const host = document.createElement("div");

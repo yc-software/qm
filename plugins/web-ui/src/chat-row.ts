@@ -51,7 +51,7 @@ function flatten(tokens: readonly Token[], gap = ""): string {
       const { tokens: inner, text } = token as { tokens?: Token[]; text?: string };
       if (inner?.length) return flatten(inner, token.type === "blockquote" || token.type === "list_item" ? "\n" : "");
       if (token.type === "br") return "\n";
-      if (token.type === "space" || token.type === "hr") return "";
+      if (token.type === "space" || token.type === "hr" || token.type === "checkbox") return "";
       if (token.type === "code") return text ?? "";
       return (text ?? token.raw).replaceAll("\n", " ");
     })
