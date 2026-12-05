@@ -175,6 +175,9 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     var request = try request(
       "api/blobs", query: [.init(name: "sha", value: attachment.sha)], method: "POST")
     request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+    // On a weak cellular uplink, a few-hundred-KB photo sharing the connection with two others
+    // went idle past the 45 s request timeout; uploads get longer.
+    request.timeoutInterval = 120
     let (responseData, response) = try await session.upload(
       for: request, fromFile: attachment.url, delegate: redirects)
     try check(response, generation: current, data: responseData)
@@ -207,6 +210,14 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     guard response.expectedContentLength <= maximumBytes else {
       throw QMError.message("This image is too large for an inline preview.")
     }
+    let data = try await Self.collect(bytes, maximumBytes: maximumBytes)
+    try check(response, generation: current)
+    return data
+  }
+
+  nonisolated private static func collect(_ bytes: URLSession.AsyncBytes, maximumBytes: Int)
+    async throws -> Data
+  {
     var data = Data()
     for try await byte in bytes {
       guard data.count < maximumBytes else {
@@ -214,7 +225,6 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
       }
       data.append(byte)
     }
-    try check(response, generation: current)
     return data
   }
 

@@ -158,8 +158,8 @@ final class AttachmentPickerTests: XCTestCase {
   func testPhotoSelectionAttachesLoadedItemsAndReportsTheOneThatFailed() async throws {
     try await withChat { chat in
       await chat.uploadAttachments([
-        .media(name: "Photo 1", load: picked("first")),
-        .media(name: "Photo 2") { throw QMError.message("Could not load") },
+        .media(name: "Photo 1", photo: true, load: picked("first")),
+        .media(name: "Photo 2", photo: true) { throw QMError.message("Could not load") },
         .media(name: "Video 3", load: picked("third", suffix: "mp4")),
       ])
       XCTAssertEqual(chat.attachments.map(\.name), ["Photo 1.jpeg", "Video 3.mp4"])
@@ -174,7 +174,7 @@ final class AttachmentPickerTests: XCTestCase {
   func testPhotoSelectionStopsAtTheAttachmentLimitWithOneMessage() async throws {
     try await withChat { chat in
       await chat.uploadAttachments(
-        (1...12).map { .media(name: "Photo \($0)", load: picked("photo \($0)")) })
+        (1...12).map { .media(name: "Photo \($0)", photo: true, load: picked("photo \($0)")) })
       XCTAssertEqual(chat.attachments.map(\.name), (1...10).map { "Photo \($0).jpeg" })
       XCTAssertEqual(
         chat.error, "Up to 10 files can be attached. Remove an attachment before adding more.")
@@ -184,8 +184,8 @@ final class AttachmentPickerTests: XCTestCase {
   func testSameAssetSelectedTwiceIsAttachedAndUploadedOnce() async throws {
     try await withChat { chat in
       await chat.uploadAttachments([
-        .media(name: "Photo 1", load: picked("same photo")),
-        .media(name: "Photo 2", load: picked("same photo")),
+        .media(name: "Photo 1", photo: true, load: picked("same photo")),
+        .media(name: "Photo 2", photo: true, load: picked("same photo")),
       ])
       XCTAssertEqual(chat.attachments.map(\.name), ["Photo 1.jpeg"])
       XCTAssertNil(chat.error)
