@@ -419,8 +419,8 @@ let drawnOrder = "";
 
 function liveFirst(open: readonly CoreSession[], live: ReadonlySet<string>): CoreSession[] {
   const marks = new Map(open.map((s) => [s, rowIndicators(s, live)]));
-  const awaiting = open.filter((s) => marks.get(s)!.awaiting && !marks.get(s)!.working);
-  const working = open.filter((s) => marks.get(s)!.working);
+  const awaiting = open.filter((s) => marks.get(s)!.awaiting);
+  const working = open.filter((s) => marks.get(s)!.working && !marks.get(s)!.awaiting);
   return [...awaiting, ...working];
 }
 
@@ -1223,7 +1223,6 @@ function groupedRows(list: RecentItem[], shownThreads: ReadonlySet<string>): Tem
 }
 
 export function rowLead(s: CoreSession, ind: RowIndicators, source = true): TemplateResult | typeof nothing {
-  if (ind.working) return workingMark();
   if (ind.awaiting)
     return html`<span
       class="awaiting-mark"
@@ -1232,6 +1231,7 @@ export function rowLead(s: CoreSession, ind: RowIndicators, source = true): Temp
       ${tip("Waiting for your reply")}
       >${icon(MessageCircleQuestion, 14)}</span
     >`;
+  if (ind.working) return workingMark();
   if (showsUnread(s)) return html`<span class="unread-dot" role="img" aria-label="Unread"></span>`;
   if (s.fireAndForget) return fireAndForgetMark();
   if (!source) return nothing;
