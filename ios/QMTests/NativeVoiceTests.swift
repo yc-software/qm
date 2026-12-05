@@ -104,47 +104,63 @@ final class NativeVoiceTests: XCTestCase {
         "start_ms": start, "end_ms": start + 100,
       ]
     }
-    let tool = try JSONDecoder().decode(
-      Item.self,
+    let tools = try JSONDecoder().decode(
+      [Item].self,
       from: Data(
-        #"{"createdAt":1,"seq":2,"kind":"ToolCall","callId":"c1","tool":"search","body":{}}"#
-          .utf8))
+        #"""
+        [{"createdAt":1,"seq":2,"kind":"ToolCall","callId":"c1","tool":"search","body":{}},{"createdAt":2,"seq":3,"kind":"ToolCall","callId":"c2","tool":"execute","body":{}}]
+        """#.utf8))
     _ = transcript.append(speech("Checking.", 0))
-    transcript.appendActivity([tool], runID: "run")
+    transcript.appendActivity([tools[0]], runID: "run")
     _ = transcript.append(speech(" Found it.", 200))
-    transcript.appendActivity([tool], runID: "run")
+    transcript.appendActivity(tools, runID: "run")
     transcript.appendResult("One result")
-    XCTAssertEqual(transcript.items.count, 4)
+    XCTAssertEqual(transcript.items.count, 5)
     guard case .speech(let first) = transcript.items[0].content,
-      case .activity(let activity, _) = transcript.items[1].content,
+      case .activity(let earlier, let run) = transcript.items[1].content,
       case .speech(let second) = transcript.items[2].content,
-      case .result(let result) = transcript.items[3].content
+      case .activity(let later, _) = transcript.items[3].content,
+      case .result(let result) = transcript.items[4].content
     else { return XCTFail("Events must retain arrival order") }
     XCTAssertEqual(first.text, "Checking.")
-    XCTAssertEqual(activity.entry.tool, "search")
+    XCTAssertEqual(earlier.map(\.entry.tool), ["search"])
     XCTAssertEqual(second.text, " Found it.")
+    XCTAssertEqual(later.map(\.entry.tool), ["execute"])
     XCTAssertEqual(result, "One result")
+    let sections = [(1, earlier), (3, later)].map {
+      transcript.section(transcript.items[$0.0].id, $0.1, run: run, connected: true)
+    }
+    XCTAssertEqual(sections.map(\.status), [nil, .working])
   }
 
-  func testVoiceShowsEachToolOnceWithItsResult() throws {
+  func testVoiceCondensesARunOfToolsIntoOneGroupWithItsWorkDuration() throws {
     var transcript = NativeVoiceTranscript()
-    func item(_ json: String) throws -> Item {
-      try JSONDecoder().decode(Item.self, from: Data(json.utf8))
+    let entries = try JSONDecoder().decode(
+      [Item].self,
+      from: Data(
+        #"""
+        [{"createdAt":1,"seq":2,"kind":"ToolCall","callId":"c1","tool":"search","body":{}},{"createdAt":2,"seq":3,"kind":"ToolResult","callId":"c1","tool":"search","body":{}},{"createdAt":3,"seq":4,"kind":"ToolCall","callId":"c2","tool":"execute","body":{}},{"createdAt":4,"seq":5,"kind":"ToolResult","callId":"c2","tool":"execute","body":{}}]
+        """#.utf8))
+    for count in [1, 2, 2, 3, 4] {
+      transcript.appendActivity(Array(entries.prefix(count)), runID: "run")
     }
-    let call = try item(
-      #"{"createdAt":1,"seq":2,"kind":"ToolCall","callId":"c1","tool":"search","body":{}}"#)
-    let result = try item(
-      #"{"createdAt":2,"seq":3,"kind":"ToolResult","callId":"c1","tool":"search","body":{}}"#)
-    transcript.appendActivity([call], runID: "run")
-    transcript.appendActivity([call, result], runID: "run")
-    transcript.appendActivity([call, result], runID: "run")
     XCTAssertEqual(transcript.items.count, 1)
-    guard case .activity(let work, let run) = transcript.items[0].content else {
-      return XCTFail("The tool call must stay one row")
+    guard case .activity(let works, let run) = transcript.items[0].content else {
+      return XCTFail("A run of tools must stay one group")
     }
-    XCTAssertEqual(run, "run")
-    XCTAssertEqual(work.entry.kind, "ToolCall")
-    XCTAssertEqual(work.result?.kind, "ToolResult")
+    XCTAssertEqual(works.map(\.entry.tool), ["search", "execute"])
+    XCTAssertEqual(works.map(\.result?.kind), ["ToolResult", "ToolResult"])
+    func summary(connected: Bool) -> NativeActivitySummary {
+      NativeActivitySummary(
+        section: transcript.section(transcript.items[0].id, works, run: run, connected: connected))
+    }
+    XCTAssertTrue(summary(connected: true).animating)
+    XCTAssertFalse(summary(connected: false).animating)
+    let finished = try JSONDecoder().decode(
+      Run.self, from: Data(#"{"status":"done","startedAt":1000,"finishedAt":13000}"#.utf8))
+    transcript.finishRun(run, worked: finished.workDuration)
+    XCTAssertEqual(summary(connected: true).title, "Searched, ran commands")
+    XCTAssertEqual(summary(connected: true).duration, "Worked for 12s")
   }
 
   @MainActor
@@ -269,7 +285,9 @@ final class NativeVoiceTests: XCTestCase {
     XCTAssertEqual(model.taskStatus, "Verified result")
     XCTAssertTrue(
       model.transcript.items.contains {
-        if case .activity(let work, _) = $0.content { return work.entry.tool == "search" }
+        if case .activity(let works, _) = $0.content {
+          return works.contains { $0.entry.tool == "search" }
+        }
         return false
       })
   }

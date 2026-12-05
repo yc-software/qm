@@ -365,8 +365,14 @@ struct Run: Decodable {
   var attempt: Int? = nil
   var partialStartOffset: Int? = nil
   var reasoning: [RunReasoning]? = nil
+  var startedAt: Double? = nil
+  var finishedAt: Double? = nil
   var isFinished: Bool {
     status == "done" || status == "failed" || result != nil
+  }
+  var workDuration: Double? {
+    guard let startedAt, let finishedAt, finishedAt >= startedAt else { return nil }
+    return (finishedAt - startedAt) / 1000
   }
   var failure: String? {
     runFailure(
