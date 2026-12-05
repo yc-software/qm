@@ -708,6 +708,14 @@ a.navrow {
 .archived-toggle svg {
   flex-shrink: 0;
 }
+.archived-toggle .archived-count {
+  flex: 0 0 auto;
+  min-width: 16px;
+  margin-left: auto;
+  font-size: 10.5px;
+  text-align: center;
+  opacity: 0.75;
+}
 
 .sidebar-footer {
   display: flex;
