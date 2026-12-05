@@ -429,6 +429,7 @@ enum ChatNotice {
   case revision(action: String, speaker: String?, text: String)
   case subagent(SubagentMail)
   case stopped
+  case status(String)
 }
 
 struct ChatMessage: Identifiable {

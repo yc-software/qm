@@ -41,10 +41,13 @@ struct NativeVoiceTranscript {
   var sections: [NativeChatTranscriptSection] {
     let timeline = items.map { item -> NativeChatTimelineItem in
       let id = item.id.uuidString
-      func message(_ role: String, _ text: String) -> NativeChatTimelineItem {
+      func message(_ role: String, _ text: String, notice: ChatNotice? = nil)
+        -> NativeChatTimelineItem
+      {
         NativeChatTimelineItem(
-          id: id, content: .message(ChatMessage(id: id, role: role, text: text)), runID: nil,
-          sequence: nil)
+          id: id,
+          content: .message(ChatMessage(id: id, role: role, text: text, notice: notice)),
+          runID: nil, sequence: nil)
       }
       switch item.content {
       case .speech(let fragment):
@@ -53,11 +56,11 @@ struct NativeVoiceTranscript {
         return NativeChatTimelineItem(
           id: id, content: .work(work), runID: run, sequence: work.entry.seq,
           active: liveRuns.contains(run), workDuration: worked[item.id])
-      case .status(let text): return message("status", text)
+      case .status(let text): return message("notice", "", notice: .status(text))
       case .result(let text): return message("assistant", text)
       }
     }
-    let active = timeline.last?.runID.flatMap { liveRuns.contains($0) ? $0 : nil } ?? liveRuns.first
+    let active = timeline.last?.runID.flatMap { liveRuns.contains($0) ? $0 : nil } ?? liveRuns.min()
     return NativeChatTranscriptSection.grouped(
       timeline, activeRunID: active, status: active == nil ? nil : .working)
   }
@@ -871,12 +874,8 @@ struct VoiceView: View {
                 } else if let item = section.items.first,
                   case .message(let message) = item.content
                 {
-                  if message.role == "status" {
-                    Text(message.text).font(.caption).foregroundStyle(.secondary)
-                  } else {
-                    NativeChatMessageView(
-                      message: message, client: model.client, showSpeaker: false, user: "")
-                  }
+                  NativeChatMessageView(
+                    message: message, client: model.client, showSpeaker: false, user: "")
                 }
               }
               .transition(.opacity.combined(with: .move(edge: .bottom)))

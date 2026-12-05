@@ -292,11 +292,31 @@ final class NativeVoiceTests: XCTestCase {
     }
     XCTAssertEqual(model.taskStatus, "Verified result")
     let sections = model.transcript.sections
-    guard sections.map(\.isActivity) == [true, false],
-      case .work(let work) = sections[0].items.first?.content
-    else { return XCTFail("The run's tool must come before its result") }
-    XCTAssertEqual(work.entry.tool, "search")
+    guard sections.map(\.isActivity) == [true, false] else {
+      return XCTFail("The run's tools must come before its result")
+    }
+    XCTAssertEqual(sections[0].items.count, 2)
     XCTAssertEqual(NativeActivitySummary(section: sections[0]).duration, "Worked for 12s")
+  }
+
+  @MainActor
+  func testEndingVoiceMidRunLeavesNothingWorking() async throws {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [VoiceTaskProtocol.self]
+    let client = APIClient(
+      baseURL: URL(string: "https://voice-running.example")!, configuration: configuration)
+    let model = NativeVoiceModel(client: client, conversation: nil)
+    model.connected = true
+    let task = Task {
+      await model.submit("Read my tasks", delegation: "call", revision: model.revision)
+    }
+    defer { task.cancel() }
+    for _ in 0..<100 where model.transcript.sections.last?.status != .working {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    XCTAssertEqual(model.transcript.sections.last?.status, .working)
+    model.finish()
+    XCTAssertFalse(model.transcript.sections.contains { $0.status != nil })
   }
 
   @MainActor
@@ -431,7 +451,11 @@ final class VoiceTaskProtocol: URLProtocol, @unchecked Sendable {
       ? #"{"message":"Unavailable"}"#
       : request.url?.path == "/api/turn"
         ? #"{"runId":"run","status":"queued"}"#
-        : #"{"status":"running","replyComplete":true,"startedAt":1000,"finishedAt":13000,"activity":[{"seq":1,"createdAt":1,"kind":"ToolCall","callId":"search-1","tool":"search","body":{}}],"result":{"status":"ok","reply":"Verified result"}}"#
+        : #"{"status":"running","replyComplete":true,"startedAt":1000,"finishedAt":13000,"activity":[{"seq":1,"createdAt":1,"kind":"ToolCall","callId":"search-1","tool":"search","body":{}},{"seq":2,"createdAt":2,"kind":"ToolCall","callId":"read-1","tool":"read","body":{}}],"result":{"status":"ok","reply":"Verified result"}}"#
+    if request.url?.host?.hasPrefix("voice-running") == true, request.url?.path != "/api/turn" {
+      body =
+        #"{"status":"running","activity":[{"seq":1,"createdAt":1,"kind":"ToolCall","callId":"search-1","tool":"search","body":{}}],"result":null}"#
+    }
     if request.url?.host?.hasPrefix("metadata-") == true, request.url?.path != "/api/turn" {
       let count = Self.counts.withLock { values in
         values[request.url!.absoluteString, default: 0] += 1
