@@ -128,8 +128,11 @@ fn paste(pid: i32, s: &str, format: PasteFormat) -> Result<(), Failure> {
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let (program, rest) = args.split_first().ok_or("usage: desk run -- <program> [arguments]")?;
-    apps::contain()?;
+    let job = apps::contain()?;
     let status = std::process::Command::new(program).args(rest).status().map_err(|e| format!("could not start {program}: {e}"))?;
+    if let Err(e) = apps::release(job) {
+        eprintln!("desk could not let processes {program} started outlive it: {}", e.message());
+    }
     std::process::exit(status.code().unwrap_or(1))
 }
 

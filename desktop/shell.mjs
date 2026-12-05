@@ -7,6 +7,7 @@ import { binary } from "./desk.mjs";
 const RESULT_TEXT_LIMIT = 100_000;
 const PROFILE = readFileSync(path.join(import.meta.dirname, "shell.sb"), "utf8");
 const POWERSHELL_UTF8 = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; ";
+const APP_VARIABLES = ["QM_", "ELECTRON_", "CHROME_", "NODE_OPTIONS"];
 const running = new Set();
 
 function kill(child) {
@@ -50,8 +51,26 @@ function launch(command, cwd) {
   if (process.platform === "win32")
     return spawn(
       binary,
-      ["run", "--", "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", `${POWERSHELL_UTF8}${command}`],
-      { cwd: cwd ?? homedir, windowsHide: true, stdio },
+      [
+        "run",
+        "--",
+        "powershell.exe",
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `${POWERSHELL_UTF8}${command}`,
+      ],
+      {
+        cwd: cwd ?? homedir,
+        env: Object.fromEntries(
+          Object.entries(process.env).filter(
+            ([name]) => !APP_VARIABLES.some((app) => name.toUpperCase().startsWith(app)),
+          ),
+        ),
+        windowsHide: true,
+        stdio,
+      },
     );
   const env = Object.fromEntries(
     Object.entries({

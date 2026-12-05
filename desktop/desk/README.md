@@ -21,6 +21,8 @@ open -a Calculator
 
 `desk whisper <model> <vad model>` loads a whisper.cpp model (on the GPU through Metal on macOS) and answers each stdin line `{"pcm":"<base64 16 kHz mono f32le>","prompt":"…"}` with `{"text":"…"}`, or `{"error":"…"}` when that segment cannot be transcribed. The Silero voice activity model passes only the stretches with speech to Whisper, so silence and music come back as empty text instead of invented lines. Building it needs CMake. whisper.cpp refuses MSVC on Windows on Arm, so build there with `CMAKE_GENERATOR=Ninja`, `CC=clang-cl` and `CXX=clang-cl`, as `.github/workflows/desk-native.yml` does.
 
+`desk run -- <program> [arguments]` (Windows only) runs the program inside a job object that kills every process it started if desk is killed first, then exits with the program's status. Processes still running when the program ends normally are let go. The desktop app's `computer.run` uses it so a deadline or reset stops the whole tree.
+
 Run alone, macOS grants permissions to the terminal that launches desk, so switch your terminal on under System Settings > Privacy & Security > Accessibility and Screen Recording, then restart it.
 
 App listing shows regular Mac apps. Explicit names, bundle IDs, and full application paths can also target accessory apps with an accessible, visible window. Background-only processes are excluded; observation and control remain subject to macOS permissions and app support.

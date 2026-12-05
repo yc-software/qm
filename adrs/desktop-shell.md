@@ -20,7 +20,7 @@ No server, protocol or schema change beyond the `desktop` tool description.
 
 ## Windows
 
-On Windows, `computer.run` runs `powershell.exe -NoLogo -NoProfile -NonInteractive -Command` with the person's normal user rights, unsandboxed: Windows has no per-process read-only profile comparable to `sandbox-exec` that an unprivileged app can apply, and the owner chose a working shell over none. The command starts in the home folder unless `cwd` is given, inherits the app's environment, has the same output capture and deadlines, and a timeout or reset kills the whole tree with `taskkill /T /F`. The runtime documentation tells the model it can change files there, so it must ask before anything destructive.
+On Windows, `computer.run` runs `powershell.exe -NoLogo -NoProfile -NonInteractive -Command` with the person's normal user rights, unsandboxed: Windows has no per-process read-only profile comparable to `sandbox-exec` that an unprivileged app can apply, and a working shell is more useful than none. The command starts in the home folder unless `cwd` is given, gets the person's environment without the app's own variables, has the same output capture and deadlines, and runs under `desk run`, whose kill-on-close job object stops the whole tree on a timeout or reset. The runtime documentation tells the model it can change files there, so it must ask before anything destructive.
 
 ## Known gaps in stage A
 

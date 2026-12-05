@@ -10,7 +10,7 @@ use windows::Win32::Security::{
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 use windows::Win32::System::Registry::{RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
 use windows::Win32::System::Threading::{
@@ -227,20 +227,30 @@ fn description(path: &Path) -> Option<String> {
     }
 }
 
-pub(super) fn contain() -> Result<(), String> {
+pub(super) fn contain() -> Result<HANDLE, String> {
     let failed = |what: &str, e: windows::core::Error| format!("could not {what}: {}", e.message());
     unsafe {
         let job = CreateJobObjectW(None, PCWSTR::null()).map_err(|e| failed("create a job object", e))?;
-        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        limit(job, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE).map_err(|e| failed("limit the job object", e))?;
+        AssignProcessToJobObject(job, GetCurrentProcess()).map_err(|e| failed("join the job object", e))?;
+        Ok(job)
+    }
+}
+
+pub(super) fn release(job: HANDLE) -> windows::core::Result<()> {
+    limit(job, JOB_OBJECT_LIMIT(0))
+}
+
+fn limit(job: HANDLE, flags: JOB_OBJECT_LIMIT) -> windows::core::Result<()> {
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = flags;
+    unsafe {
         SetInformationJobObject(
             job,
             JobObjectExtendedLimitInformation,
             &limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION as *const _,
             std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
         )
-        .map_err(|e| failed("limit the job object", e))?;
-        AssignProcessToJobObject(job, GetCurrentProcess()).map_err(|e| failed("join the job object", e))
     }
 }
 

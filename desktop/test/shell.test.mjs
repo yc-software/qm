@@ -50,11 +50,19 @@ test("Windows runs PowerShell inside desk's kill-on-close job in the home folder
   Object.defineProperty(process, "platform", { value: "win32" });
   t.after(() => Object.defineProperty(process, "platform", { value: platform }));
   spawned.length = 0;
+  process.env.QM_SECRET = "leak";
   const result = await runShell("Get-Process", undefined, Date.now() + 200);
   const [{ file, args, options }] = spawned;
   assert.deepEqual(
-    [file, args.slice(0, 7), args[7].endsWith("Get-Process"), options.cwd, options.env],
-    ["desk", ["run", "--", "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command"], true, userInfo().homedir, undefined],
+    [file, args.slice(0, 7), args[7].endsWith("Get-Process"), options.cwd, options.env.QM_SECRET, options.env.PATH],
+    [
+      "desk",
+      ["run", "--", "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command"],
+      true,
+      userInfo().homedir,
+      undefined,
+      process.env.PATH,
+    ],
   );
   assert.deepEqual([result.timedOut, result.signal], [true, "SIGKILL"]);
 });
