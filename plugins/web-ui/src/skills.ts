@@ -25,7 +25,7 @@ import {
   syncSkillPage,
   type SkillPageDeps,
 } from "./skill-page";
-import { audienceLabel, placeGlyph, placeTint, placeLabel, setPlaceTints } from "./skill-places";
+import { audienceLabel, placeLabel, placeTint, setPlaceTints } from "./skill-places";
 import {
   isArchivedSkill,
   queryWords,
@@ -106,16 +106,21 @@ function rowName(skillId: string | null): HTMLElement | null {
   );
 }
 
-function morph(apply: () => void, skillId: string | null = null): void {
+function morph(apply: () => void, skillId: string | null = null, back = false): void {
   if (typeof document.startViewTransition !== "function" || matchMedia("(prefers-reduced-motion: reduce)").matches)
     return apply();
   const mark = (): void => rowName(skillId)?.style.setProperty("view-transition-name", "skill-title");
   mark();
+  document.documentElement.classList.add("skill-morph");
+  document.documentElement.classList.toggle("skill-morph-back", back);
   const transition = document.startViewTransition(() => {
     apply();
     mark();
   });
-  void transition.finished.finally(() => rowName(skillId)?.style.removeProperty("view-transition-name"));
+  void transition.finished.finally(() => {
+    document.documentElement.classList.remove("skill-morph");
+    rowName(skillId)?.style.removeProperty("view-transition-name");
+  });
 }
 
 function openSkill(skill: SkillItem, opts: { push?: boolean; edit?: boolean } = {}): void {
@@ -130,14 +135,18 @@ function openSkill(skill: SkillItem, opts: { push?: boolean; edit?: boolean } = 
 
 function showIndex(): void {
   const from = skillPageId();
-  morph(() => {
-    closeSkillPage();
-    syncSkillUrl(null);
-    draw();
-    host?.scrollTo({ top: indexScroll });
-    const row = rowName(from)?.closest<HTMLElement>(".skill-row-main");
-    (row ?? host?.querySelector<HTMLElement>(".list-search input"))?.focus({ preventScroll: true });
-  }, from);
+  morph(
+    () => {
+      closeSkillPage();
+      syncSkillUrl(null);
+      draw();
+      host?.scrollTo({ top: indexScroll });
+      const row = rowName(from)?.closest<HTMLElement>(".skill-row-main");
+      (row ?? host?.querySelector<HTMLElement>(".list-search input"))?.focus({ preventScroll: true });
+    },
+    from,
+    true,
+  );
 }
 
 function startChat(draft: string): void {
@@ -235,8 +244,9 @@ function rowTpl(skill: SkillItem): TemplateResult {
       }}
     >
       <span class="skill-name" dir="auto"
-        ><span class="skill-slash" aria-hidden="true">/</span
-        ><span class="skill-name-text">${marked(skill.name)}</span></span
+        ><span class="skill-name-text"
+          ><span class="skill-slash" aria-hidden="true">/</span>${marked(skill.name)}</span
+        ></span
       >
       <span class="skill-row-about">
         <span class="skill-row-description" dir="auto" ${tip(skill.description)}>${marked(skill.description)}</span>
@@ -323,7 +333,7 @@ function nameColumn(skills: readonly SkillItem[]): number {
 function shelfHeading(group: SkillShelf): TemplateResult {
   const first = group.skills[0]!;
   return html`<span class="skill-shelf-head" style=${placeTint(first)}>
-    ${icon(placeGlyph(first), 13)}<span dir="auto">${placeLabel(first)}</span
+    <span class="skill-dot" aria-hidden="true"></span><span dir="auto">${placeLabel(first)}</span
     ><span class="skill-shelf-count">${group.skills.length}</span>
   </span>`;
 }

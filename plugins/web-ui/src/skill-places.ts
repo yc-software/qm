@@ -16,7 +16,7 @@ const orgName = (): string => appState.me?.companyName?.trim() || "your organiza
 
 const scopeRef = (place: Placed): string => (place.scopeId ?? "").split(":").slice(1).join(":");
 
-export function isOwnPlace(place: Placed): boolean {
+function isOwnPlace(place: Placed): boolean {
   return place.scope === "personal" && place.scopeId === appState.me?.personalScope;
 }
 

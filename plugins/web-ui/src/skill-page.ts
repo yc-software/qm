@@ -221,23 +221,26 @@ function nextField(event: KeyboardEvent, selector: string): void {
 function headTpl(p: OpenPage, shown: SkillItem, deps: SkillPageDeps): TemplateResult {
   const d = p.draft;
   const name = p.skill
-    ? html`<span class="skill-doc-name" dir="auto">${shown.name}</span>`
-    : html`<input
-        class="skill-name-input"
-        type="text"
-        aria-label="Skill name"
-        placeholder="skill-name"
-        autocomplete="off"
-        spellcheck="false"
-        maxlength="128"
-        ?disabled=${p.saving}
-        .value=${live(d!.name)}
-        @keydown=${(event: KeyboardEvent) => nextField(event, ".skill-lede-input")}
-        @input=${(event: Event) => {
-          d!.name = (event.target as HTMLInputElement).value.replace(/\s+/g, "-").replace(/[^A-Za-z0-9._-]/g, "");
-          deps.redraw();
-        }}
-      />`;
+    ? html`<span class="skill-doc-name" dir="auto"
+        ><span class="skill-slash" aria-hidden="true">/</span>${shown.name}</span
+      >`
+    : html`<span class="skill-slash" aria-hidden="true">/</span
+        ><input
+          class="skill-name-input"
+          type="text"
+          aria-label="Skill name"
+          placeholder="skill-name"
+          autocomplete="off"
+          spellcheck="false"
+          maxlength="128"
+          ?disabled=${p.saving}
+          .value=${live(d!.name)}
+          @keydown=${(event: KeyboardEvent) => nextField(event, ".skill-lede-input")}
+          @input=${(event: Event) => {
+            d!.name = (event.target as HTMLInputElement).value.replace(/\s+/g, "-").replace(/[^A-Za-z0-9._-]/g, "");
+            deps.redraw();
+          }}
+        />`;
   const lede = d
     ? html`<textarea
         class="skill-lede-input"
@@ -254,7 +257,7 @@ function headTpl(p: OpenPage, shown: SkillItem, deps: SkillPageDeps): TemplateRe
       ></textarea>`
     : html`<p class="skill-doc-lede" dir="auto">${shown.description}</p>`;
   return html`<header class="skill-doc-head">
-    <h1 class="skill-doc-title"><span class="skill-slash" aria-hidden="true">/</span>${name}</h1>
+    <h1 class="skill-doc-title">${name}</h1>
     ${lede}
   </header>`;
 }
@@ -512,7 +515,7 @@ export function skillPageTpl(deps: SkillPageDeps): TemplateResult | typeof nothi
   if (!p) return nothing;
   const shown = shownSkill(p);
   return html`<article
-    class="skill-doc ${p.draft ? "editing" : ""}"
+    class="skill-doc ${p.draft ? "editing" : ""} ${p.skill ? "" : "creating"}"
     style=${placeTint(shown)}
     @keydown=${(event: KeyboardEvent) => onDocKey(event, p, deps)}
   >
