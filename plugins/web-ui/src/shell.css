@@ -12160,34 +12160,6 @@ body.app-edit-embed .main {
   padding: 12px var(--share-inset);
   border-top: 1px solid var(--border);
 }
-.share-keys {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  margin: 0 auto 0 0;
-  color: var(--muted-foreground);
-  font-size: 11px;
-}
-.share-keys kbd {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  min-height: 18px;
-  padding: 1px 4px;
-  box-sizing: border-box;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  font: inherit;
-}
-.share-keys span {
-  margin-right: 6px;
-}
-@media (hover: none) {
-  .share-keys {
-    display: none;
-  }
-}
 .share-copy {
   display: inline-flex;
   align-items: center;

@@ -9,21 +9,7 @@ import {
 import { html, render, nothing, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
-import {
-  ArrowDown,
-  ArrowUp,
-  Building2,
-  Check,
-  CornerDownLeft,
-  Globe,
-  Link,
-  Lock,
-  Mail,
-  Search,
-  Share2,
-  X,
-  type IconNode,
-} from "lucide";
+import { Building2, Check, CornerDownLeft, Globe, Link, Lock, Mail, Search, Share2, X, type IconNode } from "lucide";
 import { api, type CoreContext } from "./core-bridge";
 import { avatarTpl, closeFormMenus, menuSelect } from "./ui";
 import { icon } from "./icons";
@@ -847,14 +833,6 @@ export async function openShareDialog(
         }
         ${error ? html`<p class="composer-error share-error" role="alert">${error}</p>` : nothing}
         <footer class="share-foot">
-          ${
-            current
-              ? html`<p class="share-keys" aria-hidden="true">
-                  <kbd>${icon(ArrowUp, 11)}</kbd><kbd>${icon(ArrowDown, 11)}</kbd><span>to move</span
-                  ><kbd>${icon(CornerDownLeft, 11)}</kbd><span>to add</span><kbd>esc</kbd><span>to clear</span>
-                </p>`
-              : nothing
-          }
           <button
             class="btn share-copy ${copied ? "is-copied" : ""}"
             type="button"
