@@ -259,6 +259,7 @@ function gatewaySafeResponseHeaders(
   }
   delete out["clear-site-data"];
   if (sandbox) {
+    delete out["service-worker-allowed"];
     const existing = out["content-security-policy"];
     out["content-security-policy"] = existing
       ? [...(Array.isArray(existing) ? existing : [existing]), UNTRUSTED_CONTENT_SANDBOX_CSP]
