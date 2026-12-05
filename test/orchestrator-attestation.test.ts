@@ -741,14 +741,31 @@ test("admin reach rides turns with person authority and an all-internal audience
   }
 });
 
-test("a connector call carries the id of the message the turn answers, the one the agent is shown", async () => {
+test("a connector call carries the id of the latest message the turn answers, the one the agent is shown", async () => {
   const shown: (string | undefined)[] = [];
+  const idOf = (text: string | undefined) => /QM message id: ([0-9a-f]{16})\./.exec(text ?? "")?.[1];
+  const call = (input: Parameters<Agent["runTurn"]>[0]) =>
+    input.tools.callMcpTool("records", { operation: "invoke", tool: "find-record", arguments: {} });
   const mock = createMockAgent();
   const agent: Agent = {
     ...mock,
     runTurn: async (input) => {
-      shown.push(/QM message id: ([0-9a-f]{16})\./.exec(input.environment ?? "")?.[1]);
-      await input.tools.callMcpTool("records", { operation: "invoke", tool: "find-record", arguments: {} });
+      shown.push(idOf(input.environment));
+      await call(input);
+      if (shown.length === 1) {
+        shown.push(idOf((await input.prepareSteer?.("and the second one"))?.text));
+        await call(input);
+        const other = {
+          surface: "test",
+          actor: { externalId: "U2" },
+          conversation: { kind: "dm" as const, threadRef: "dm:U1:t1" },
+          origin: { kind: "human" as const },
+          text: "from someone else",
+        };
+        await input.prepareSteer?.("from someone else", other);
+        await call(input);
+        shown.push(shown.at(-1));
+      }
       return mock.runTurn(input);
     },
   };
@@ -762,8 +779,8 @@ test("a connector call carries the id of the message the turn answers, the one t
   };
   for (const request of [dm("first"), dm("second"), dm("scheduled", { origin: { kind: "automation" } })])
     assert.equal((await built.app.turn(request)).status, "ok");
-  assert.match(shown[0] ?? "", /^[0-9a-f]{16}$/);
-  assert.notEqual(shown[0], shown[1]);
-  assert.equal(shown[2], undefined);
+  assert.equal(new Set(shown.slice(0, 2).concat(shown[3])).size, 3);
+  assert.ok(shown.slice(0, 4).every((id) => /^[0-9a-f]{16}$/.test(id ?? "")));
+  assert.equal(shown[4], undefined);
   assert.deepEqual(sent, shown);
 });

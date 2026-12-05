@@ -142,6 +142,7 @@ export interface SteerTurn {
   ) => Promise<{ documents: DocumentInput[]; notices: string[]; unscreened: boolean }>;
   initialDocuments: readonly DocumentInput[];
   documentInputs: { documents: DocumentInput[] };
+  answering: { messageId: string | undefined };
 }
 
 export function createSteerPreparer(turn: SteerTurn): NonNullable<AgentTurnInput["prepareSteer"]> {
@@ -163,6 +164,7 @@ export function createSteerPreparer(turn: SteerTurn): NonNullable<AgentTurnInput
     ingestDocuments,
     initialDocuments,
     documentInputs,
+    answering,
   } = turn;
   return async (text, request) => {
     const steerer = request ? deps.identity.resolve(request.actor) : actor;
@@ -217,6 +219,13 @@ export function createSteerPreparer(turn: SteerTurn): NonNullable<AgentTurnInput
         };
       if (screen === "unscreened") said = `${unscreenedNotice("mid-turn message")}\n${said}`;
     }
+    if (
+      speaker.origin.kind !== "automation" &&
+      speaker.origin.id &&
+      !speaker.fromSession &&
+      samePerson(author, actor.id)
+    )
+      answering.messageId = speaker.origin.id;
     if (request && introducesUser(speaker.origin, request)) await recordUser(deps.users, author, request.botActor);
     const refreshedInbox =
       input.surface === "web" &&
