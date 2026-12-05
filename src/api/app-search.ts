@@ -1,4 +1,4 @@
-import { foldPrincipalId, rosterIds } from "../directory/person.ts";
+import { foldPrincipalId, personKey, rosterIds } from "../directory/person.ts";
 import { knownUserId } from "../directory/person-refs.ts";
 import { loadsScopeContext } from "../resolution/context-filter.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
@@ -226,8 +226,8 @@ export function createSearchMethods(
       const resolved = roomAudience ? await roomAudience() : undefined;
       let principals = input.principals;
       if (input.principals.length && resolved?.internalRoom) {
-        const seen = new Set(input.principals.map((p) => p.id.trim().toLowerCase()));
-        const extra = resolved.members.filter((m) => !seen.has(m.id.trim().toLowerCase()));
+        const seen = new Set(input.principals.map((p) => personKey(p.id)));
+        const extra = resolved.members.filter((m) => !seen.has(personKey(m.id)));
         if (extra.length) principals = [...input.principals, ...extra];
       }
       const conversations = conversationBackend(app, helpers, deps.publicWebUrl, roomAudience);

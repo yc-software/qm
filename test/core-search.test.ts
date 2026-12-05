@@ -359,6 +359,20 @@ test("shared search hides personal sidebar titles, filters Slack rooms before li
     })),
     { container: "C1", ts: "200.1", text: "lantern shared note", kind: "channel" },
     { container: "C-PUB", ts: "200.2", text: "lantern public note", kind: "channel" },
+    {
+      container: "D-SHARED",
+      ts: "200.3",
+      text: "lantern shared dm",
+      kind: "dm",
+      members: [" ALICE@EXAMPLE.COM ", "bob@example.com"],
+    },
+    {
+      container: "D-OTHER",
+      ts: "200.4",
+      text: "lantern secret dm",
+      kind: "dm",
+      members: ["alice@example.com", "carol@example.com"],
+    },
   ]);
   await built.files.put({
     id: "a".repeat(32),
@@ -390,27 +404,27 @@ test("shared search hides personal sidebar titles, filters Slack rooms before li
   const origMembers = built.directory.conversationMembers.bind(built.directory);
   let rosterReads = 0;
   built.directory.conversationMembers = async (kind, id) => (rosterReads++, origMembers(kind, id));
-  const found = await built.app.search({ query: "lantern", principals, capability: c1Claims, limit: 4 });
+  const found = await built.app.search({ query: "lantern", principals, capability: c1Claims, limit: 5 });
   assert.equal(rosterReads, 1);
   const staleSearch = await built.app.search({
     query: "lantern",
     principals: [principals[0]!],
     capability: c1Claims,
-    limit: 4,
+    limit: 5,
   });
   assert.deepEqual(
     staleSearch.hits
       .filter((h) => h.backend === "slack")
       .map((h) => h.id)
       .sort(),
-    ["C-PUB:200.2", "C1:200.1"],
+    ["C-PUB:200.2", "C1:200.1", "D-SHARED:200.3"],
   );
   assert.deepEqual(
     found.hits
       .filter((h) => h.backend === "slack")
       .map((h) => h.id)
       .sort(),
-    ["C-PUB:200.2", "C1:200.1"],
+    ["C-PUB:200.2", "C1:200.1", "D-SHARED:200.3"],
   );
   assert.equal(found.hits.find((h) => h.backend === "conversations")?.title, "Team Sync");
   const listed = await built.app.listSessions({ ...c1Claims, actorId: principals[0]!.id });

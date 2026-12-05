@@ -1,7 +1,6 @@
 import { finished, PassThrough } from "node:stream";
 import { verifyBlobTransferCapability } from "../../auth/capability-token.ts";
-import { verifySurfaceChannelAccess } from "../../reach/room-audience.ts";
-import { rejectSurfaceChannelVerdict } from "./context.ts";
+import { verifySurfaceAccessOrReject } from "./context.ts";
 import { ByteSourceTooLargeError } from "../../files/durable-byte-store.ts";
 import type { ScopeId } from "../../types.ts";
 import {
@@ -48,34 +47,21 @@ async function authorizeBlob(ctx: BaseCtx, dir: BlobDir, blobId: string | null):
       });
       return null;
     }
-    if (dir === "read" && (claims.audienceScopeId !== undefined || claims.sourceChannelId !== undefined)) {
-      if (claims.sourceChannelId) {
-        const verdict = await verifySurfaceChannelAccess(
-          ctx.app,
-          ctx.tenant,
-          claims,
-          claims.sourceChannelId,
-          "blob-download: room audience directory lookup",
-        );
-        if (verdict !== "ok") {
-          req.resume();
-          await rejectSurfaceChannelVerdict(
-            ctx,
-            claims.actorId,
-            verdict,
-            claims.sourceChannelId,
-            "this download requires an all-internal conversation",
-          );
-          return null;
-        }
-      } else if (!(await ctx.app.roomAudience(claims)).internalRoom) {
-        req.resume();
-        sendJson(res, 403, {
-          error: "internal_audience_required",
-          message: "this download requires an all-internal conversation",
-        });
-        return null;
-      }
+    if (
+      dir === "read" &&
+      (claims.audienceScopeId !== undefined || claims.sourceChannelId !== undefined) &&
+      !(await verifySurfaceAccessOrReject(
+        ctx,
+        claims,
+        claims.audienceScopeId !== undefined,
+        claims.sourceChannelId,
+        claims.sourceChannelId,
+        "this download requires an all-internal conversation",
+        "blob-download: room audience directory lookup",
+      ))
+    ) {
+      req.resume();
+      return null;
     }
     return { via: "capability" };
   }

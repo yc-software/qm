@@ -3,6 +3,7 @@ import { ftsAnyWordSql } from "../persistence/full-text.ts";
 import { createPgPool, withPgTransaction } from "../persistence/pg-pool.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { jsonbStringify, pgTextSafe } from "../util/text.ts";
+import { fold } from "../identity/user-tenancy.ts";
 import type {
   CachedMessage,
   ContainerState,
@@ -389,7 +390,7 @@ export function createPostgresSurfaceCache(
               `SELECT 1 FROM jsonb_array_elements($${args.length}::jsonb) AS req ` +
               `WHERE NOT EXISTS (` +
               `SELECT 1 FROM jsonb_array_elements_text(s.members) AS elem ` +
-              `WHERE (CASE WHEN position('@' IN elem) > 0 THEN lower(btrim(elem, E' \\t\\n\\r\\f\\v')) ELSE btrim(elem, E' \\t\\n\\r\\f\\v') END) IN (SELECT jsonb_array_elements_text(req))` +
+              `WHERE (${fold("elem")}) IN (SELECT jsonb_array_elements_text(req))` +
               `)))`,
           );
         }

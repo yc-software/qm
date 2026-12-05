@@ -313,8 +313,6 @@ async function applyWebhookEdit(
   patch: WebhookPatch,
   editor: ActingClaims,
 ): Promise<ControlOk<{ webhook: Webhook }> | ControlErr<"not_found" | "forbidden" | "bad_request">> {
-  const invalid = validateWebhookPatch(patch);
-  if (invalid) return invalid;
   if (!(await app.samePerson(webhook.owner, editor.actorId)) && !(await asOrgAdmin(app, editor)))
     return { ok: false, code: "forbidden", message: WEBHOOK_OWNER_ONLY };
   const updated = await app.updateWebhook(webhook.id, patch);
@@ -914,6 +912,8 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     },
 
     async updateWebhook(id, patch, capability) {
+      const invalid = validateWebhookPatch(patch);
+      if (invalid) return invalid;
       const auth = await authorizedWebhook(id, capability);
       if (!auth.ok) return auth;
       return applyWebhookEdit(app, auth.webhook, patch, capability);

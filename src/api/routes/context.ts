@@ -5,7 +5,12 @@ import {
   verifySurfaceChannelAccess,
   type ChannelForRoomVerdict,
 } from "../../reach/room-audience.ts";
-import { BLOB_TRANSFER_AUD, mintCapabilityToken, scopeAuthorizationClaims } from "../../auth/capability-token.ts";
+import {
+  BLOB_TRANSFER_AUD,
+  mintCapabilityToken,
+  scopeAuthorizationClaims,
+  type CapabilityClaims,
+} from "../../auth/capability-token.ts";
 import type { DirectoryChannel } from "../../directory/directory-store.ts";
 import { CAPABILITY_HEADER } from "../contract.ts";
 import { carriesPersonAuthority } from "../artifact-share.ts";
@@ -39,7 +44,7 @@ function rejectExternalAudience(res: ApiCtx["res"], message: string): null {
   return null;
 }
 
-export async function rejectSurfaceChannelVerdict(
+async function rejectSurfaceChannelVerdict(
   ctx: Pick<BaseCtx, "res" | "app">,
   actorId: string,
   verdict: "internal_audience_required" | Exclude<ChannelForRoomVerdict, "ok">,
@@ -244,27 +249,23 @@ async function awaitOutcome(
   return sendJson(res, 504, { error: "surface_timeout", message: "the surface didn't answer in time — try again" });
 }
 
-async function recheckSurfaceAccess(
-  ctx: ApiCtx,
+export async function verifySurfaceAccessOrReject(
+  ctx: Pick<BaseCtx, "res" | "app" | "tenant">,
+  cap: CapabilityClaims,
   requiresInternalRoom: boolean,
   channelId: string | undefined,
-  channelName: string | undefined,
+  label: string | undefined,
+  internalMessage = "reading another conversation requires an all-internal audience",
+  logContext = "surface-context: room audience directory lookup",
 ): Promise<boolean> {
-  const cap = ctx.capability!;
   if (channelId) {
-    const verdict = await verifySurfaceChannelAccess(
-      ctx.app,
-      tenantOf(ctx),
-      cap,
-      channelId,
-      "surface-context: room audience directory lookup",
-    );
+    const verdict = await verifySurfaceChannelAccess(ctx.app, tenantOf(ctx), cap, channelId, logContext);
     if (verdict === "ok") return true;
-    await rejectSurfaceChannelVerdict(ctx, cap.actorId, verdict, channelName ? `#${channelName}` : channelId);
+    await rejectSurfaceChannelVerdict(ctx, cap.actorId, verdict, label ?? channelId, internalMessage);
     return false;
   }
   if (requiresInternalRoom && !(await ctx.app.roomAudience(cap)).internalRoom) {
-    rejectExternalAudience(ctx.res, "reading another conversation requires an all-internal audience");
+    rejectExternalAudience(ctx.res, internalMessage);
     return false;
   }
   return true;
@@ -278,7 +279,16 @@ function awaitFulfillment(
   channelId?: string,
 ): Promise<void> {
   return awaitOutcome(ctx, requestId, FULFILL_WAIT_MS, async (result) => {
-    if (!(await recheckSurfaceAccess(ctx, requiresInternalRoom, channelId, channelName))) return;
+    if (
+      !(await verifySurfaceAccessOrReject(
+        ctx,
+        ctx.capability!,
+        requiresInternalRoom,
+        channelId,
+        channelName ? `#${channelName}` : undefined,
+      ))
+    )
+      return;
     sendJson(ctx.res, 200, { ...(channelName ? { channel: `#${channelName}` } : {}), ...result });
   });
 }
@@ -294,7 +304,16 @@ function awaitFileFulfillment(
   return awaitOutcome(ctx, requestId, SURFACE_FILE_WAIT_MS, async (result) => {
     const { res, capability, secret } = ctx;
     const cap = capability!;
-    if (!(await recheckSurfaceAccess(ctx, requiresInternalRoom, channelId, channelName))) return;
+    if (
+      !(await verifySurfaceAccessOrReject(
+        ctx,
+        cap,
+        requiresInternalRoom,
+        channelId,
+        channelName ? `#${channelName}` : undefined,
+      ))
+    )
+      return;
     const file = result.attachments?.[0];
     if (!file) {
       return sendJson(res, 502, {

@@ -21,8 +21,9 @@ const HIT_COLUMNS = `i.session_id, i.seq, ${searchTypeExpr("i")} AS type,
   i.text, ${msOf("i.created_at")} AS created_at`;
 const MATCHING_ITEM = `i.tenant_id = ${TENANT} AND i.search @@ to_tsquery('simple', $2) AND ${SEARCHABLE_ITEM("i")}`;
 const NEWEST_FIRST = "ORDER BY i.created_at DESC, i.session_id, i.seq DESC LIMIT $3";
+const sessionTitleExpr = (sharedTitle: boolean): string => (sharedTitle ? "s.title" : "COALESCE(p.title, s.title)");
 const sessionColumns = (sharedTitle: boolean): string =>
-  `s.scope_id, ${sharedTitle ? "s.title" : "COALESCE(p.title, s.title)"} AS title, s.channel_name, s.surface, p.archived`;
+  `s.scope_id, ${sessionTitleExpr(sharedTitle)} AS title, s.channel_name, s.surface, p.archived`;
 
 type Row = Record<string, unknown>;
 
@@ -94,7 +95,7 @@ export function createSessionSearch(q: PgPool["q"]): Pick<SessionStore, "searchS
       if (needle.length < 2) return [];
       const filter = roomFilter(room);
       const sharedTitle = shared || room !== undefined;
-      const titleExpr = sharedTitle ? "s.title" : "COALESCE(p.title, s.title)";
+      const titleExpr = sessionTitleExpr(sharedTitle);
       const rows = await q(
         participantSessionsSql(` AND ${OWN_CHAT("s")} AND ${titleExpr} ILIKE $2${BOT_VISIBLE(botActor)}${filter.sql}`) +
           " ORDER BY COALESCE(s.last_activity, s.created_at) DESC, s.id LIMIT $3",
