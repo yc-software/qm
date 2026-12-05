@@ -115,6 +115,13 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
   const scopeByName = new Map<string, string>();
   const scratchKeyByName = new Map<string, string>();
   const activeScratch = new Map<string, number>();
+  const activeScoped = new Map<string, number>();
+  const release = (name: string): number => {
+    const left = (activeScoped.get(name) ?? 1) - 1;
+    if (left > 0) activeScoped.set(name, left);
+    else activeScoped.delete(name);
+    return left;
+  };
 
   const reportError = (category: string, code: string, message: string, scopeLabel?: string): void => {
     opts.onError?.({ category, code, message, ...(scopeLabel ? { scopeLabel } : {}) });
@@ -352,6 +359,7 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
     }
     await store.delete(scope);
     sessionByName.delete(name);
+    activeScoped.delete(name);
     scopeByName.delete(name);
     await forgetSnapshot(stored?.recoverySnapshotId);
   }
@@ -403,7 +411,13 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
       } else {
         name = sandboxScopeName(prefix, scope);
         scopeByName.set(name, scope);
-        ({ coldStart } = await ensureSession(scope, name, provOpts?.onStatus));
+        activeScoped.set(name, (activeScoped.get(name) ?? 0) + 1);
+        try {
+          ({ coldStart } = await ensureSession(scope, name, provOpts?.onStatus));
+        } catch (err) {
+          release(name);
+          throw err;
+        }
       }
 
       const forceEgress = !!opts.egressProxyUrl && !!provOpts?.egressToken;
@@ -556,7 +570,12 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
   async function teardownScope(handle: SandboxHandle, scope: string, tdOpts?: TeardownOptions): Promise<void> {
     const session = sessionByName.get(handle.id);
     if (tdOpts?.destroy) return destroyStoredScope(scope);
+    const others = release(handle.id);
     if (!session) return;
+    if (others > 0 && !tdOpts?.keepWarm) {
+      if (!tdOpts?.homeUnchanged) await store.merge(scope, { homeDirty: true });
+      return;
+    }
 
     const stored = await store.get(scope);
     if (!tdOpts?.homeUnchanged) await store.merge(scope, { homeDirty: true });
@@ -574,6 +593,7 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
       } catch (e) {
         reportError("sandbox_preservation", "keep_warm_failed", errMessage(e), scope);
       }
+      if (others === 0) sessionByName.delete(handle.id);
       return;
     }
     if (stored?.nativePause && snapshotDue(stored, tdOpts, nativeSnapshotIntervalMs))

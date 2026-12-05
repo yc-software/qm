@@ -169,14 +169,29 @@ test("the durable store reconnects the same sandbox across backend instances", a
   assert.equal(fake.createdCount(scopeName()), 1);
 });
 
-test("exec on a paused sandbox auto-resumes", async () => {
-  const h = await sandbox.provision(scope);
-  await sandbox.writeFile(h, "keep.txt", "still here\n");
-  fake.pause(h.id);
-  const r = await sandbox.run(h, "cat keep.txt");
-  assert.equal(r.code, 0);
+test("a sandbox another core paused after this core kept it warm resumes for the next provision", async () => {
+  const store: DurableMap<StoredE2bSandbox> = testMap();
+  const warm = make({ store });
+  const parking = make({ store });
+  const kept = await warm.provision(scope);
+  await warm.writeFile(kept, "keep.txt", "still here\n");
+  await warm.teardown(kept, { keepWarm: true });
+  await parking.teardown(await parking.provision(scope));
+  assert.equal(fake.current(kept.id)?.state, "paused");
+  const next = await warm.provision(scope);
+  const r = await warm.run(next, "cat keep.txt");
   assert.equal(r.stdout, "still here\n");
-  assert.equal(fake.current(h.id)?.state, "running");
+  assert.equal(fake.createdCount(scopeName()), 1);
+});
+
+test("a teardown never pauses the sandbox under another live handle on the same core", async () => {
+  const ending = await sandbox.provision(scope);
+  const live = await sandbox.provision(scope);
+  await sandbox.teardown(ending);
+  assert.equal(fake.current(live.id)?.state, "running");
+  assert.equal((await sandbox.run(live, "echo still-running")).stdout.trim(), "still-running");
+  await sandbox.teardown(live);
+  assert.equal(fake.current(live.id)?.state, "paused");
 });
 
 test("scratch sandboxes are ephemeral and killed at release", async () => {
