@@ -298,7 +298,107 @@
   gap: 4px;
   padding-top: 3px;
 }
-.bot-row-side .bot-report {
+.bot-row-side .bot-report + .bot-status {
+  margin-top: 4px;
+}
+.bot-row > .bot-row-chat {
+  flex: none;
+  align-self: center;
+  padding: 5px 10px;
+  opacity: 0;
+  pointer-events: auto;
+  transition:
+    opacity 0.15s ease,
+    background 0.12s ease;
+}
+.bot-row:hover .bot-row-chat,
+.bot-row:focus-within .bot-row-chat {
+  opacity: 1;
+}
+@media (hover: none) {
+  .bot-row > .bot-row-chat {
+    opacity: 1;
+  }
+}
+@media (max-width: 760px) {
+  .bot-row {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    row-gap: 10px;
+  }
+  .bot-row-side {
+    grid-column: 2 / 4;
+    grid-row: 2;
+  }
+  .bot-row-chat {
+    grid-column: 3;
+    grid-row: 1;
+  }
+}
+
+.bot-status {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: 8px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: var(--font-13);
+  line-height: 1.45;
+  text-align: left;
+  color: var(--muted-foreground);
+}
+button.bot-status {
+  cursor: pointer;
+}
+button.bot-status:hover .bot-status-subject {
+  color: var(--foreground);
+}
+.bot-status-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 1.45em;
+  color: var(--bot-state-color);
+}
+.bot-status-mark .working-wave {
+  display: block;
+  color: inherit;
+}
+.bot-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--bot-state-color);
+}
+.bot-status-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.bot-status-lead,
+.bot-status-subject {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bot-status-lead {
+  color: var(--foreground);
+  font-weight: 550;
+}
+.bot-status[data-state="resting"] .bot-status-lead {
+  color: color-mix(in srgb, var(--foreground) 72%, var(--background));
+}
+.bot-status-time {
+  font-size: var(--font-12-5);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.bot-report {
   --mood-color: var(--success);
   align-self: stretch;
   min-width: 0;
@@ -318,6 +418,9 @@
 }
 .bot-report[data-mood="blocked"] {
   --mood-color: var(--destructive);
+}
+.bot-report:not([data-mood="healthy"]) {
+  background: color-mix(in srgb, var(--mood-color) 10%, var(--background));
 }
 .bot-report::before {
   content: "";
@@ -501,7 +604,6 @@ button.bot-head-description:focus-visible svg {
 }
 .bot-head .bot-report {
   margin-top: 12px;
-  max-width: 640px;
 }
 .bot-detail > .action-notice,
 .bot-detail > .persona-action-error {
