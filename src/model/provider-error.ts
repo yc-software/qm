@@ -73,5 +73,6 @@ export function providerTurnError(reported: ProviderFailure, usage?: ContextUsag
     : raw || "The agent stopped with an error";
   const retryable =
     RETRYABLE_CODES.has(code) && !(code === "unknown" && (status !== undefined || failed.rawStopReason));
-  return new ProviderTurnError(message, { code, retryable, status, raw });
+  const dailyCap = code === "model_budget" && message.includes(" over 1d budget");
+  return new ProviderTurnError(message, { code, retryable, status, raw, dailyCap });
 }

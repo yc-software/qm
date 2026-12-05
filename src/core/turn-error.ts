@@ -35,9 +35,10 @@ export class ProviderTurnError extends Error {
   readonly retryable: boolean;
   readonly status?: number;
   readonly raw: string;
+  readonly dailyCap: boolean;
   constructor(
     message: string,
-    info: { code: ProviderErrorCode; retryable: boolean; status?: number | undefined; raw: string },
+    info: { code: ProviderErrorCode; retryable: boolean; status?: number | undefined; raw: string; dailyCap?: boolean },
   ) {
     super(message);
     this.name = "ProviderTurnError";
@@ -45,6 +46,7 @@ export class ProviderTurnError extends Error {
     this.retryable = info.retryable;
     if (info.status !== undefined) this.status = info.status;
     this.raw = info.raw;
+    this.dailyCap = info.dailyCap ?? false;
   }
 }
 
@@ -89,11 +91,10 @@ export const steerWithheldItem = (sender: string): NewItem<"Error"> => ({
 
 const GENERIC_TURN_FAILURE = "That turn failed and couldn't be completed. The details are in the operator error log.";
 
-export const MODEL_BUDGET_TEXT =
-  "This workspace has used up its included model budget. Ask an admin to add an organization API key.";
+export const MODEL_BUDGET_TEXT = modelBudgetMessage({});
 
 export function dailyBudgetReset(err: ProviderTurnError, now: Date): Date | undefined {
-  if (!err.raw.includes(" over 1d budget")) return undefined;
+  if (!err.dailyCap) return undefined;
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
 }
 

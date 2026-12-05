@@ -6,7 +6,6 @@ import type { Tenant } from "../../tenants/context.ts";
 import { appAccount, viaApp, type Conversation, type Principal, type WornPersona } from "../../types.ts";
 import { adminProvidersUrl, personalSettingsUrl } from "../../util/admin-links.ts";
 import { swallow } from "../../util/errors.ts";
-import { GENERIC_CHAT } from "../../surfaces/generic-chat/protocol.ts";
 import { dailyBudgetReset, modelBudgetMessage, type ProviderTurnError } from "../turn-error.ts";
 import type { OrchestratorDeps } from "./types.ts";
 
@@ -18,7 +17,7 @@ export async function handleModelBudgetCap(
   external: boolean,
   persona: WornPersona | undefined,
   err?: ProviderTurnError,
-  surface?: string,
+  hostChat = false,
 ): Promise<string> {
   const now = new Date();
   const resetsAt = err && dailyBudgetReset(err, now);
@@ -68,7 +67,7 @@ export async function handleModelBudgetCap(
     providersUrl: isAdmin ? providersUrl : undefined,
     settingsUrl: internalMember ? settingsUrl : undefined,
     personalModelAuth: internalMember && Boolean(deps.userModelCredentials),
-    hostChat: surface === GENERIC_CHAT,
+    hostChat,
     resetsAt,
     now,
   });

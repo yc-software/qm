@@ -3045,7 +3045,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               external,
               wornPersona,
               budget,
-              conversationSurface,
+              (automationDestination === undefined ? effectiveSurface : (destinationSurface ?? effectiveSurface))
+                ?.capabilities.hostSignIn,
             )
           : turnFailureMessage(err);
         if ((isNonRetryable(err) || input.finalAttempt) && !input.cancel?.aborted) {
