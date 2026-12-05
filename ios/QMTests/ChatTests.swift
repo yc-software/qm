@@ -134,8 +134,8 @@ final class ChatTests: XCTestCase {
     XCTAssertEqual(
       chat.messages.map(\.text),
       [
-        "<@U1|ada> and <!here>: see <https://docs.example/plan|the plan> in <#C1|launch> &lt;today&gt; &amp; reply",
-        "Return Result<T, E> &amp; ping <@U1|ada>",
+        "[@ada](qm-mention:U1) and <!here>: see <https://docs.example/plan|the plan> in <#C1|launch> &lt;today&gt; &amp; reply",
+        "Return Result<T, E> &amp; ping [@ada](qm-mention:U1)",
       ])
     chat.conversation.surface = "slack"
     XCTAssertEqual(
