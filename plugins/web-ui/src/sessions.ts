@@ -99,7 +99,7 @@ import {
 } from "./personas";
 import { errMessage, swallow, swallowAs } from "../../chassis/src/errors";
 import { UNLISTED_SESSION_SURFACES } from "../../chassis/src/session-surfaces.ts";
-import { brandName, copyText, menuSelect, relTime, renameField, sheenLabel, workingWave } from "./ui";
+import { brandName, copyText, menuSelect, renameField, sheenLabel, workingWave } from "./ui";
 import { chatSurfaceMark } from "./surface-mark";
 import { icon } from "./icons";
 import { listPageTpl } from "./list-page";
@@ -138,7 +138,7 @@ import { fireAndForgetMark } from "./fire-and-forget";
 import { reportSessionSwitch } from "./browser-errors.ts";
 import { emptySelection, pruneSelection, selectionClick, type SessionSelection } from "./session-select";
 import { beginBotDrag, botDropHandlers, endBotDrag, SESSION_DRAG_TYPE } from "./bot-drop";
-import { glide, liveTimer, syncLiveTimers } from "./chat-row";
+import { glide, liveTimer, syncLiveTimers, whenLabel } from "./chat-row";
 import { SESSION_COLORS, sessionMenuTpl } from "./session-menu";
 import { leavePeek, peekOnHover, type PeekSubject } from "./chat-peek";
 import "./sidebar-list.css";
@@ -321,11 +321,6 @@ function loadRecentContexts(force = false): void {
   void request.finally(() => {
     if (recentContextsRequest === request) recentContextsRequest = null;
   });
-}
-
-function listWhen(ms: number): string {
-  if (Date.now() - ms < 6 * 86_400_000) return relTime(ms);
-  return new Date(ms).toLocaleDateString([], { month: "short", day: "numeric" });
 }
 
 export function sessionSlackUrl(s: Pick<CoreSession, "threadRef">): string | null {
@@ -1113,7 +1108,7 @@ function chatPageRow(s: CoreSession): TemplateResult {
         <span class="list-row-meta">
           ${scopeChip(s.scopeId, s.channelName ?? null)} ${chatSurfaceMark(s, 13, "surface surface-mark")}
           ${readOnly ? html`<span class="ro-lock" ${tip("Read-only")}>${icon(Lock, 12)}</span>` : nothing}
-          <span class="list-row-date">${listWhen(activityOf(s))}</span>
+          <span class="list-row-date">${whenLabel(activityOf(s))}</span>
           <span class="chat-row-arrow" aria-hidden="true">${icon(ChevronRight, 16)}</span>
         </span>
       </a>
@@ -1251,7 +1246,7 @@ export function sessionPeek(s: CoreSession): PeekSubject {
   return {
     id: s.id,
     title: sessionTitle(s),
-    meta: [rowContext(s), chatSurfaceOf(s)?.label ?? null, relTime(activityOf(s))],
+    meta: [rowContext(s), chatSurfaceOf(s)?.label ?? null, whenLabel(activityOf(s))],
     slack: s.surface === "slack",
     agent: s.personaId ? personaName(s.personaId) : brandName(),
   };
@@ -1288,7 +1283,7 @@ function sessionRow(s: CoreSession, projectChild = false, source = true): Templa
     showsUnread(s) ? "unread" : null,
     s.pinned ? "pinned" : null,
     selection.ids.has(s.id) ? "selected" : null,
-    relTime(activityOf(s)),
+    whenLabel(activityOf(s)),
   ]
     .filter(Boolean)
     .join(", ");
