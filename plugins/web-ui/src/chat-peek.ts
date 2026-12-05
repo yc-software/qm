@@ -53,8 +53,10 @@ function speechLines(page: TranscriptPage, subject: PeekSubject): PeekLine[] {
     const text = plainText(subject.slack ? slackWireToPlain(stripSlackDirectives(raw)) : raw);
     if (row.role === "assistant") return [{ seqs: row.entrySeqs ?? [], who: subject.agent, mine: false, text }];
     if (row.role !== "user") return [];
-    const who = fromSomeoneElse(message, appState.me?.user) ? (row.speaker ?? "") : "You";
-    return [{ seqs: row.entrySeq === undefined ? [] : [row.entrySeq], who, mine: who === "You", text }];
+    const mine = !fromSomeoneElse(message, appState.me?.user);
+    return [
+      { seqs: row.entrySeq === undefined ? [] : [row.entrySeq], who: mine ? "You" : (row.speaker ?? ""), mine, text },
+    ];
   });
   pageLines.set(page, lines);
   return lines;
@@ -66,10 +68,10 @@ export function stopPeekLoad(): void {
 }
 
 export function takePeekedPage(id: string): Promise<TranscriptPage | null> | undefined {
-  if (load?.id !== id || load.status !== "loading") return undefined;
-  const { settled } = load;
+  if (load?.id !== id) return undefined;
+  const { settled, status } = load;
   load = null;
-  return settled.then(() => cachedTranscript(id) ?? null);
+  return status === "loading" ? settled.then(() => cachedTranscript(id) ?? null) : undefined;
 }
 
 function peekLines(subject: PeekSubject, redraw: () => void, rested: boolean): PeekLine[] | "loading" | "failed" {
