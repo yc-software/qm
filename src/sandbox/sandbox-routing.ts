@@ -189,7 +189,7 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
       }
       if (!resource) throw new NoDefaultSandboxError();
       const sized = resource.memoryGb ? { ...provOpts, memoryGb: resource.memoryGb } : provOpts;
-      const handle = await resources.use(resource.id, () => provision(resource.backingScopeId, sized));
+      const handle = await resources.use(resource.id, () => provision(resource.backingScopeId, sized), "shared");
       return { ...handle, backend: resource.backend, scopeId: resource.ownerScopeId, resourceId: resource.id };
     },
 

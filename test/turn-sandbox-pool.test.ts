@@ -69,7 +69,7 @@ function fixture(
     notePersonUse: mock.fn(async (id: string) => resource(id)),
     resolve: async () => resource(`box-${++n}`, over.defaultOwners?.shift()),
     hold: async (id: string) => {
-      if (holdFailures.delete(id)) throw new Error(`hold failed: ${id}`);
+      if (holdFailures.has(id)) throw new Error(`hold failed: ${id}`);
     },
     release: async () => {
       if (over.holdKeepsWarm instanceof Error) throw over.holdKeepsWarm;
@@ -223,9 +223,11 @@ test("a computer whose setup fails mid-turn is still released, and the next call
   await assert.rejects(f.turn.provision(), /provider down/);
   f.holdFailures.add("box-2");
   await assert.rejects(f.turn.provision(), /hold failed: box-2/);
+  f.holdFailures.clear();
   const box = await f.turn.provision();
   f.holdFailures.add("job-box");
   await assert.rejects(f.turn.provisionResource("job-box"), /hold failed: job-box/);
+  f.holdFailures.clear();
   await f.turn.provisionResource("job-box");
   await f.turn.reclaimBox();
   assert.deepEqual(f.teardowns.map(([id]) => id).sort(), ["box-2", box.id, "job-box"].sort());

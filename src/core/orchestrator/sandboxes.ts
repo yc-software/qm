@@ -90,6 +90,7 @@ interface TurnPool {
   firstDefault: () => Promise<SandboxResource | undefined>;
   turnAccess: ProvisionOptions;
   scratchKey: () => string;
+  holdAhead: (resourceId: string | undefined) => Promise<void>;
   holdResource: (handle: SandboxHandle) => Promise<void>;
   notePersonUse: (handle: SandboxHandle) => Promise<void>;
   prepareTurnFiles: (handle: SandboxHandle) => Promise<void>;
@@ -214,6 +215,7 @@ async function openScoped(t: TurnPool, slot: Slot, eager: boolean): Promise<Sand
     turnDefault,
     firstDefault,
     turnAccess,
+    holdAhead,
     holdResource,
     notePersonUse,
     audit,
@@ -234,6 +236,7 @@ async function openScoped(t: TurnPool, slot: Slot, eager: boolean): Promise<Sand
   if (input.surfaceOrigin?.audience === "external" && resource && resource.ownerScopeId !== scopeId)
     throw new Error("External Slack requires its own sandbox.");
   const sandboxId = boundSandboxId ?? resource?.id;
+  await holdAhead(sandboxId);
   const handle = await deps.sandbox.provision(resolution.writableScopeId, {
     ...(sandboxId ? { sandboxId } : {}),
     ...turnAccess,
@@ -299,7 +302,7 @@ async function openResource(
   authorize?: (access: SandboxAccessPlan) => void,
 ): Promise<SandboxHandle> {
   const { deps, connectorEnv, egressTokenForTurn, egressTokenForPolicy } = t.ctx;
-  const { pool, writableScopeId, accessResource, holdResource, notePersonUse, prepareTurnFiles } = t;
+  const { pool, writableScopeId, accessResource, holdAhead, holdResource, notePersonUse, prepareTurnFiles } = t;
   const access = typeof input === "string" ? await accessResource(input) : input;
   const { resource, crossScope, egress, credentialScopeId } = access;
   const key = `sandbox:${resource.id}`;
@@ -318,6 +321,7 @@ async function openResource(
       const egressToken = crossScope ? await egressTokenForPolicy(egress) : egressTokenForTurn;
       const address = connectorEnv.AGENT_API_URL;
       const env = crossScope ? address && { AGENT_API_URL: address } : connectorEnv;
+      await holdAhead(resource.id);
       const handle = await deps.sandbox.provision(crossScope ? resource.ownerScopeId : writableScopeId, {
         sandboxId: resource.id,
         ...(env ? { env } : {}),
@@ -428,6 +432,12 @@ export function createTurnSandboxes(ctx: TurnSandboxContext) {
       }),
     });
   };
+  const holdAhead = async (resourceId: string | undefined): Promise<void> => {
+    if (resourceId && deps.runs && input.runId)
+      await deps.sandboxResources
+        ?.hold(resourceId, input.runId)
+        .catch(swallowAs("orchestrator: hold before provision", undefined));
+  };
   const holdResource = async (handle: SandboxHandle): Promise<void> => {
     if (!handle.resourceId) return;
     if (deps.runs && input.runId) await deps.sandboxResources?.hold(handle.resourceId, input.runId);
@@ -512,6 +522,7 @@ export function createTurnSandboxes(ctx: TurnSandboxContext) {
     firstDefault,
     turnAccess,
     scratchKey,
+    holdAhead,
     holdResource,
     notePersonUse,
     prepareTurnFiles,
