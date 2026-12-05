@@ -140,7 +140,8 @@
     "protobufjs": "7.6.5",
     "@earendil-works/pi-ai": "$@earendil-works/pi-ai",
     "glob": "14.0.6",
-    "minimatch": "11.0.9"
+    "minimatch": "11.0.9",
+    "cross-spawn": "7.1.1"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
