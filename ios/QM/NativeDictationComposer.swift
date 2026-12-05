@@ -28,7 +28,7 @@ struct NativeDictationComposer: View {
               .foregroundStyle(QMTheme.ink.opacity(0.7))
               .padding(.horizontal, 10)
               .padding(.vertical, 4)
-              .background(QMTheme.surface.opacity(0.92), in: Capsule())
+              .background(QMTheme.surface, in: Capsule())
               .transition(.opacity)
           }
         }
