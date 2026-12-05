@@ -2,6 +2,10 @@ qm-model-connect {
   display: block;
   container-type: inline-size;
 }
+.settings-card > qm-model-connect {
+  overflow: hidden;
+  border-radius: 13px;
+}
 .signin:has(qm-model-connect) {
   align-items: flex-start;
   padding-top: max(24px, 16dvh);
@@ -11,12 +15,9 @@ qm-model-connect {
   width: 420px;
 }
 .mc {
-  --mc-fill: color-mix(in srgb, var(--secondary) 97%, var(--foreground));
-  --mc-hover: color-mix(in srgb, var(--secondary) 55%, var(--background));
-}
-.dark .mc {
-  --mc-fill: color-mix(in srgb, var(--secondary) 92%, var(--foreground));
-  --mc-hover: var(--secondary);
+  --mc-pad: 18px;
+  --mc-indent: calc(var(--mc-pad) + 42px);
+  --mc-rule: color-mix(in srgb, var(--foreground) 7%, var(--background));
 }
 .mc-gate {
   display: flex;
@@ -27,7 +28,7 @@ qm-model-connect {
   text-wrap: pretty;
 }
 .mc-head {
-  padding: 14px 18px 12px;
+  padding: 14px var(--mc-pad);
 }
 .mc-head > .settings-row-title {
   font-weight: 500;
@@ -51,29 +52,19 @@ qm-model-connect {
 .mc-warning {
   color: var(--warning);
 }
-.mc-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 6px;
-  border-top: 1px solid color-mix(in srgb, var(--foreground) 7%, var(--background));
-}
 .mc-gate .mc-list {
+  overflow: hidden;
   margin-top: 4px;
   border: 1px solid color-mix(in srgb, var(--foreground) 9%, var(--background));
   border-radius: 14px;
 }
-.mc-source {
-  border-radius: 10px;
-  transition:
-    background-color 180ms ease,
-    opacity 180ms ease;
+.mc-source,
+.mc-skeleton {
+  border-top: 1px solid var(--mc-rule);
+  transition: opacity 180ms ease;
 }
-.mc-source.active {
-  background: var(--mc-fill);
-}
-.mc-source.open {
-  background: var(--mc-hover);
+.mc-gate :is(.mc-source, .mc-skeleton):first-child {
+  border-top: 0;
 }
 .mc-source.leaving {
   opacity: 0.5;
@@ -83,13 +74,12 @@ qm-model-connect {
   display: flex;
   align-items: center;
   gap: 12px;
-  min-height: 54px;
-  padding: 8px 12px;
-  border-radius: 10px;
+  min-height: 62px;
+  padding: 14px var(--mc-pad);
   transition: background-color 120ms ease;
 }
-.mc-list:not(.busy) .mc-source:not(.active, .open) > .mc-row:hover {
-  background: var(--mc-hover);
+.mc-list:not(.busy) .mc-source:not(.open) > .mc-row:hover {
+  background: color-mix(in srgb, var(--foreground) 3.5%, transparent);
 }
 .mc-pick {
   display: flex;
@@ -109,7 +99,6 @@ qm-model-connect {
   content: "";
   position: absolute;
   inset: 0;
-  border-radius: 10px;
 }
 .mc-pick:disabled {
   cursor: default;
@@ -128,10 +117,9 @@ qm-model-connect {
   position: relative;
   transition:
     transform 140ms ease,
-    background-color 180ms ease;
+    background-color 120ms ease;
 }
-.mc-source:is(.active, .open) .mc-glyph,
-.mc-list:not(.busy) .mc-row:hover > .mc-glyph {
+.mc-list:not(.busy) .mc-source:not(.open) > .mc-row:hover > .mc-glyph {
   background: var(--background);
 }
 .mc-row:has(.mc-pick:active:not(:disabled)) > .mc-glyph {
@@ -170,18 +158,17 @@ qm-model-connect {
   height: 18px;
   border: 1.5px solid color-mix(in srgb, var(--foreground) 45%, transparent);
   border-radius: 50%;
-  color: var(--background);
+  color: var(--cta-foreground);
   transition:
     background-color 160ms ease,
     border-color 160ms ease;
 }
 .mc-list:not(.busy) .mc-row:hover > .mc-radio:not(.on) {
-  border-color: var(--muted-foreground);
+  border-color: var(--foreground);
 }
 .mc-radio.on {
   border-color: var(--cta);
   background: var(--cta);
-  color: var(--cta-foreground);
 }
 .mc-radio > svg {
   stroke-width: 3;
@@ -195,8 +182,8 @@ qm-model-connect {
   position: relative;
   z-index: 1;
   flex: none;
-  padding: 4px 8px;
-  border-radius: 6px;
+  padding: 4px 6px;
+  border-radius: 4px;
   opacity: 0;
   transition:
     opacity 120ms ease,
@@ -207,8 +194,8 @@ qm-model-connect {
 .mc-disconnect.armed {
   opacity: 1;
 }
+.mc-disconnect:hover,
 .mc-disconnect.armed {
-  background: color-mix(in srgb, var(--destructive) 10%, transparent);
   color: var(--destructive);
 }
 @media (hover: none) {
@@ -224,7 +211,7 @@ qm-model-connect {
   line-height: 1.45;
 }
 .mc-error {
-  padding: 0 12px 10px 54px;
+  padding: 0 var(--mc-pad) 14px var(--mc-indent);
 }
 .mc-panel > .mc-error {
   padding: 0;
@@ -234,8 +221,8 @@ qm-model-connect {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 14px 18px;
-  border-top: 1px solid color-mix(in srgb, var(--foreground) 7%, var(--background));
+  padding: 14px var(--mc-pad);
+  border-top: 1px solid var(--mc-rule);
 }
 .mc-gate .mc-load-error {
   padding-inline: 0;
@@ -246,7 +233,7 @@ qm-model-connect {
   flex-direction: column;
   align-items: flex-start;
   gap: 10px;
-  padding: 4px 12px 16px 54px;
+  padding: 0 var(--mc-pad) 18px var(--mc-indent);
   animation: mc-rise 240ms cubic-bezier(0.2, 0, 0, 1) both;
 }
 .mc-step {
@@ -353,8 +340,8 @@ qm-model-connect {
   grid-template-columns: 30px minmax(0, 1fr);
   align-content: center;
   gap: 6px 12px;
-  min-height: 54px;
-  padding: 8px 12px;
+  min-height: 62px;
+  padding: 14px var(--mc-pad);
 }
 .mc-skeleton::before,
 .mc-skeleton > span,
@@ -424,31 +411,24 @@ qm-model-connect {
   }
 }
 @container (max-width: 380px) {
-  .mc-panel {
-    padding-left: 12px;
-  }
-  .mc-error {
-    padding-left: 12px;
+  .mc {
+    --mc-indent: var(--mc-pad);
   }
 }
 @media (max-width: 720px) {
   .settings-general qm-model-connect {
     border-bottom: 1px solid var(--border);
   }
-  .settings-general .mc-head {
-    padding: 16px 2px 10px;
+  .settings-general .mc {
+    --mc-pad: 2px;
+    --mc-rule: var(--border);
   }
-  .settings-general .mc-list {
-    margin-inline: -8px;
-    padding: 0 0 10px;
-    border-top: 0;
-  }
+  .settings-general .mc-head,
   .settings-general .mc-row {
-    padding-inline: 10px;
+    padding-block: 16px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .mc-source,
   .mc-glyph,
   .mc-radio {
     transition: none;

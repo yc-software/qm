@@ -577,7 +577,7 @@ class ModelConnect extends LitElement {
         ${
           provider && kind
             ? html`<button
-                class="kc-text-action danger mc-disconnect ${armed ? "armed" : ""}"
+                class="settings-theme-link mc-disconnect ${armed ? "armed" : ""}"
                 type="button"
                 ?disabled=${this.working !== null}
                 @blur=${() => {
