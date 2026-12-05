@@ -95,6 +95,7 @@ function showSetup() {
       sandbox: true,
     },
   });
+  if (process.platform !== "darwin") setupWindow.removeMenu();
   setupWindow.webContents.on("will-navigate", (event) => event.preventDefault());
   setupWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   setupWindow.on("closed", () => {
@@ -107,7 +108,10 @@ function showSetup() {
 }
 
 function handleComputerReply(reply) {
-  if ([reply, reply.failure, reply.observation_failure].some((failure) => failure?.code === "permission_missing")) {
+  if (
+    process.platform === "darwin" &&
+    [reply, reply.failure, reply.observation_failure].some((failure) => failure?.code === "permission_missing")
+  ) {
     void showComputerPermissions().catch((error) => dialog.showErrorBox("Computer access", error.message));
     return {
       ...reply,

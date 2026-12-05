@@ -19,6 +19,7 @@ test("dismiss toast undoes the correct item and failed dismissals do not offer u
       configurable: true,
       value: key === "window" ? dom.window : dom.window[key as keyof typeof dom.window],
     });
+  Object.defineProperty(globalThis, "Event", { configurable: true, value: dom.window.Event });
   Object.defineProperty(globalThis, "getComputedStyle", {
     configurable: true,
     value: dom.window.getComputedStyle.bind(dom.window),

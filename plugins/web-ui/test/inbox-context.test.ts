@@ -15,6 +15,7 @@ test("conversation details include the waiting message after prior context with 
       configurable: true,
       value: key === "window" ? dom.window : dom.window[key as keyof typeof dom.window],
     });
+  Object.defineProperty(globalThis, "Event", { configurable: true, value: dom.window.Event });
   const vite = await testViteServer();
   try {
     await vite.ssrLoadModule("/src/shell.ts");
@@ -113,6 +114,7 @@ test("a conversation the owner answered in the source shows as replied in Handle
       configurable: true,
       value: key === "window" ? dom.window : dom.window[key as keyof typeof dom.window],
     });
+  Object.defineProperty(globalThis, "Event", { configurable: true, value: dom.window.Event });
   const vite = await testViteServer();
   try {
     await vite.ssrLoadModule("/src/shell.ts");

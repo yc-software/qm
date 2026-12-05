@@ -218,7 +218,7 @@ async function heardText(ctx: ApiCtx, prompt: string): Promise<string | null | u
     if (key) return transcribeUpload(ctx, key, prompt, "meeting");
     sendJson(ctx.res, 403, {
       error: "transcription_unavailable",
-      message: "This server has no OpenAI key, so meetings can only be transcribed on the computer.",
+      message: "This server has no OpenAI key, so meetings can only be transcribed on this computer.",
     });
     return undefined;
   }
@@ -233,7 +233,7 @@ async function heardText(ctx: ApiCtx, prompt: string): Promise<string | null | u
     return undefined;
   }
   if (isObj(body) && typeof body.text === "string") return body.text.trim();
-  sendJson(ctx.res, 400, { error: "bad_request", message: "A segment transcribed on the computer needs its text." });
+  sendJson(ctx.res, 400, { error: "bad_request", message: "A segment transcribed in the desktop app needs its text." });
   return undefined;
 }
 

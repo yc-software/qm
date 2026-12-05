@@ -280,7 +280,7 @@ test("a segment OpenAI rejects is dropped, and a refused key ends the recording"
   assert.equal((await post(`/api/meetings/${"-".repeat(36)}/stop`, { endedAt: 1 })).status, 400);
 });
 
-test("text transcribed on the computer is stored without an OpenAI key, which audio still needs", async (t) => {
+test("text transcribed in the desktop app is stored without an OpenAI key, which audio still needs", async (t) => {
   const keyless = createServer(app, { ...deps, openaiApiKey: undefined } as unknown as ServerDeps);
   await new Promise<void>((resolve) => keyless.listen(0, "127.0.0.1", resolve));
   t.after(() => keyless.close());

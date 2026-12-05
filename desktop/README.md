@@ -106,7 +106,7 @@ Browser sign-in works the same way. The installed app registers the `qm-desktop`
 
 Computer use needs no permission grants: Windows has no per-app consent for UI Automation, synthetic input or screen capture, so the setup window never appears. Two things differ from macOS:
 
-- **Administrator apps.** Windows keeps apps without administrator rights from observing or driving apps that run as administrator (User Interface Privilege Isolation). A call that reaches one fails with a message saying so; the agent asks the person instead, unless QM itself was started as administrator.
+- **Administrator apps.** Windows keeps apps without administrator rights from observing or driving apps that run as administrator (User Interface Privilege Isolation). Observing or acting on an app running as administrator fails with a message naming that app, unless QM also runs as administrator.
 - **Foreground input.** Windows delivers synthetic clicks and keystrokes only to the foreground window, so real clicks and typing bring the target window in front of whatever the person is doing. Accessibility actions such as pressing a button by id do not.
 
 `computer.run` runs `powershell.exe -NoLogo -NoProfile -NonInteractive -Command` in the home folder (or `cwd`) with the person's normal, non-administrator rights. It is **not sandboxed**: unlike the macOS read-only profile, a command can change files and settings, start apps, use the clipboard and reach the network, and the runtime documentation tells the agent to ask before changing anything it was not asked to. Output capture and deadlines are the same; a timeout or reset kills the command's whole process tree with `taskkill /T /F`.

@@ -75,6 +75,7 @@ function storeCustomTheme(palette: Palette | null): void {
 }
 
 function publishTheme(): void {
+  window.dispatchEvent(new Event("qm:theme"));
   if (!hasEmbedder()) return;
   const root = document.documentElement;
   const style = getComputedStyle(root);

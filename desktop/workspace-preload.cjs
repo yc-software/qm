@@ -20,6 +20,27 @@ window.addEventListener("DOMContentLoaded", () => {
   const root = document.documentElement;
   const mac = process.platform === "darwin";
   const bar = 'html:is([data-qm-desktop="darwin"], [data-qm-desktop="win32"])';
+  const windowsFolded = 'html[data-qm-desktop="win32"]:not(:has(.split-canvas:not(.single-pane)))';
+  const folded = (scope, gutter) => `
+      ${scope}:has(.layout:not(.bannered)) body { padding-top: 0; }
+      ${scope}:has(.layout:not(.bannered)) body::before { display: none; }
+      ${scope} .layout:not(.bannered) { height: 100dvh; --rail-w: 100px; }
+      ${scope} .layout:not(.bannered) .sidebar { padding-top: 0; }
+      ${scope} .layout:not(.bannered) .brand {
+        height: 56px; min-height: 56px; box-sizing: border-box; padding: 0 8px 0 ${gutter};
+        justify-content: flex-end; -webkit-app-region: drag; user-select: none;
+      }
+      ${scope} .layout:not(.bannered) .brand-lockup { display: none; }
+      ${scope} .layout:not(.bannered).sidebar-closed .brand {
+        height: 96px; min-height: 96px; padding: 48px 0 8px; justify-content: center;
+      }
+      ${scope} .brand button { -webkit-app-region: no-drag; }
+      ${scope} .single-pane .dv-tabs-and-actions-container,
+      ${scope} .chat-topbar { -webkit-app-region: drag; }
+      ${scope} .dv-tabs-and-actions-container :is(button, a, input, [role="tab"], .dv-tab, .dv-right-actions-container),
+      ${scope} .chat-topbar :is(button, a, input, [role="tab"]) {
+        -webkit-app-region: no-drag;
+      }`;
   root.dataset.qmDesktop = process.platform;
   const style = document.createElement("style");
   style.textContent = `
@@ -62,25 +83,9 @@ window.addEventListener("DOMContentLoaded", () => {
       background: transparent; color: var(--foreground, #1b3043); -webkit-app-region: no-drag;
     }
     .qm-desktop-menu:hover { background: var(--accent, rgba(0, 0, 0, 0.06)); }
-    @media (min-width: 861px) {
-      html[data-qm-desktop="darwin"]:has(.layout:not(.bannered)) body { padding-top: 0; }
-      html[data-qm-desktop="darwin"]:has(.layout:not(.bannered)) body::before { display: none; }
-      html[data-qm-desktop="darwin"] .layout:not(.bannered) { height: 100dvh; --rail-w: 100px; }
-      html[data-qm-desktop="darwin"] .layout:not(.bannered) .sidebar { padding-top: 0; }
-      html[data-qm-desktop="darwin"] .layout:not(.bannered) .brand {
-        height: 56px; min-height: 56px; box-sizing: border-box; padding: 0 8px 0 92px;
-        justify-content: flex-end; -webkit-app-region: drag; user-select: none;
-      }
-      html[data-qm-desktop="darwin"] .layout:not(.bannered) .brand-lockup { display: none; }
-      html[data-qm-desktop="darwin"] .layout:not(.bannered).sidebar-closed .brand {
-        height: 96px; min-height: 96px; padding: 48px 0 8px; justify-content: center;
-      }
-      html[data-qm-desktop="darwin"] .brand button { -webkit-app-region: no-drag; }
-      html[data-qm-desktop="darwin"] .single-pane .dv-tabs-and-actions-container,
-      html[data-qm-desktop="darwin"] .chat-topbar { -webkit-app-region: drag; }
-      html[data-qm-desktop="darwin"] .dv-tabs-and-actions-container :is(button, a, input, [role="tab"], .dv-tab, .dv-right-actions-container),
-      html[data-qm-desktop="darwin"] .chat-topbar :is(button, a, input, [role="tab"]) {
-        -webkit-app-region: no-drag;
+    @media (min-width: 861px) {${folded('html[data-qm-desktop="darwin"]', "92px")}${folded(windowsFolded, "48px")}
+      ${windowsFolded} .layout:not(.bannered) :is(.single-pane .dv-tabs-and-actions-container, .chat-topbar) {
+        padding-right: 140px;
       }
     }
     html[data-qm-desktop="darwin"] .single-pane .dv-tabs-and-actions-container .dv-tab {
@@ -123,22 +128,35 @@ window.addEventListener("DOMContentLoaded", () => {
     menu.append(icon);
     menu.addEventListener("click", () => {
       const { left, bottom } = menu.getBoundingClientRect();
-      void ipcRenderer.invoke("qm:app-menu", left, bottom);
+      ipcRenderer
+        .invoke("qm:app-menu", left, bottom)
+        .catch((error) => console.error("QM could not open its menu", error));
     });
     document.body.append(menu);
+    const pen = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d", {
+      willReadFrequently: true,
+    });
+    const srgb = (color) => {
+      pen.clearRect(0, 0, 1, 1);
+      pen.fillStyle = color;
+      pen.fillRect(0, 0, 1, 1);
+      const [red, green, blue] = pen.getImageData(0, 0, 1, 1).data;
+      return `rgb(${red}, ${green}, ${blue})`;
+    };
     let painted = "";
     const paint = () => {
       const colors = [
-        getComputedStyle(document.body, "::before").backgroundColor,
-        getComputedStyle(document.body).color,
+        srgb(getComputedStyle(document.body, "::before").backgroundColor),
+        srgb(getComputedStyle(document.body).color),
       ];
       if (colors.join() === painted) return;
       painted = colors.join();
-      void ipcRenderer.invoke("qm:title-bar", ...colors);
+      ipcRenderer
+        .invoke("qm:title-bar", ...colors)
+        .catch((error) => console.error("QM could not color the title bar", error));
     };
     paint();
-    new MutationObserver(paint).observe(root, { attributes: true, attributeFilter: ["class", "style", "data-theme"] });
-    matchMedia("(prefers-color-scheme: dark)").addEventListener("change", paint);
+    window.addEventListener("qm:theme", paint);
   }
   let links = [];
   let held = false;
