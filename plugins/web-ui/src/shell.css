@@ -11908,14 +11908,11 @@ body.app-edit-embed .main {
   height: 44px;
   padding: 0 4px 0 12px;
   border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--secondary) 45%, var(--background));
   transition:
-    background 0.12s ease,
     border-color 0.12s ease,
     box-shadow 0.12s ease;
 }
 .share-search:focus-within {
-  background: var(--background);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--foreground) 9%, transparent);
 }
 .share-search > svg {
@@ -11953,12 +11950,16 @@ body.app-edit-embed .main {
   align-items: center;
   gap: 4px;
   margin: auto 0 0;
-  padding-top: 14px;
+  padding: 14px 0 6px;
   color: var(--muted-foreground);
   font-size: 11px;
 }
 .share-keys kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-width: 18px;
+  min-height: 18px;
   padding: 1px 4px;
   box-sizing: border-box;
   border: 1px solid color-mix(in srgb, var(--foreground) 16%, transparent);
@@ -12150,6 +12151,9 @@ body.app-edit-embed .main {
 }
 .share-result:disabled {
   cursor: default;
+}
+.share-result > .permission-owner {
+  padding-right: 0;
 }
 .share-result:disabled > :not(.permission-owner) {
   opacity: 0.5;
