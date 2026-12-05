@@ -80,7 +80,7 @@ export interface ComputerSize {
 
 export interface ComputerSizing {
   cpus?: true;
-  restartKeeps?: "disk" | "home";
+  restartKeeps?: "disk" | "home" | "running";
 }
 
 export type SizedBackend = ComputerSizing & { name: string };
@@ -248,6 +248,7 @@ export interface Sandbox {
   persistHomeSnapshot?(scopeId: string): Promise<void>;
   computerStatus?(scopeId: string, sandboxId?: string): Promise<ComputerStatus>;
   restartComputer?(scopeId: string, size?: ComputerSize, sandboxId?: string): Promise<void>;
+  resizeComputer?(scopeId: string, size: ComputerSize): Promise<void>;
   teardown(handle: SandboxHandle, opts?: TeardownOptions): Promise<void>;
   destroyScope?(scopeId: string): Promise<void>;
   reapDeepIdle?(idleMs: number, devIdleMs?: number): Promise<{ reaped: number }>;

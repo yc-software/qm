@@ -303,6 +303,20 @@ test("a computer's memory size is stored and reaches every later provision and r
   assert.deepEqual(sizes, [six, six, six, bigger, bigger, bigger]);
 });
 
+test("a sized restart on a live-resizing provider resizes without rebooting and records the new size", async () => {
+  const calls: string[] = [];
+  const { resources, records } = fixture((backend) => {
+    backend.profile.sizing = { cpus: true, restartKeeps: "running" };
+    backend.restartComputer = async () => void calls.push("reboot");
+    backend.resizeComputer = async (_scopeId, size) => void calls.push(`resize ${JSON.stringify(size)}`);
+  });
+  const computer = await resources.create("alice", "personal:alice", "local", "big");
+  await resources.restart("alice", computer.id, { memoryGb: 16 });
+  await resources.restart("alice", computer.id);
+  assert.deepEqual(calls, ['resize {"memoryGb":16}', "reboot"]);
+  assert.equal((await records.get(computer.id))?.memoryGb, 16);
+});
+
 test("a resize the backend refuses keeps the computer's old size", async () => {
   const sizes: Array<number | undefined> = [];
   const { resources, router } = fixture((backend) => {

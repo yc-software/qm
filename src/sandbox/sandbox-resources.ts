@@ -429,12 +429,14 @@ export function createSandboxResources(opts: {
       const backend = provider(record.backend);
       if (!backend) throw new Error(`sandbox restart unavailable: ${record.backend}`);
       checkSize(backend, size, true);
-      if (!backend.restartComputer) throw new Error(`sandbox restart unavailable: ${record.backend}`);
+      const resizeLive = size && backend.resizeComputer;
+      if (!resizeLive && !backend.restartComputer) throw new Error(`sandbox restart unavailable: ${record.backend}`);
       const resized = size ? sizeOf({ ...record, ...size }) : sizeOf(record);
       await use(
         id,
         async () => {
-          await backend.restartComputer!(record.backingScopeId, resized);
+          if (resizeLive) await resizeLive(record.backingScopeId, size);
+          else await backend.restartComputer!(record.backingScopeId, resized);
           if (size) await opts.records.update(id, (current) => ({ ...current, ...size }));
         },
         "exclusive",

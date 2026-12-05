@@ -258,6 +258,20 @@ test("configured resources and the computer's memory size are requested at creat
   assert.equal(s.profile.spec?.cpus, 4);
 });
 
+test("a resize grows the running machine in place and names the provider's refusals", async () => {
+  const s = make();
+  const h = await s.provision(scope, { size: { memoryGb: 8, cpus: 4 } });
+  await s.writeFile(h, "kept.txt", "still here");
+  await s.resizeComputer!(scope, { memoryGb: 16, cpus: 8 });
+  assert.deepEqual(fake.machine(h.id)?.resources, { cpus: 8, memoryMb: 16384 });
+  assert.equal(fake.machine(h.id)?.state, "Running");
+  assert.equal(await s.readFile(h, "kept.txt"), "still here");
+  await assert.rejects(s.resizeComputer!(scope, { memoryGb: 4 }), /http 400 .*memory only grows/);
+  fake.failNext(422, { match: ({ path }) => path.endsWith("/resize") });
+  await assert.rejects(s.resizeComputer!(scope, { cpus: 64 }), /http 422 .*per-machine limit/);
+  assert.deepEqual(fake.machine(h.id)?.resources, { cpus: 8, memoryMb: 16384 });
+});
+
 test("profile advertises resident disk, process sessions, and the documented default shape", () => {
   assert.equal(sandbox.profile.backend, "smolmachines");
   assert.equal(sandbox.profile.writablePersistence, "resident_disk");

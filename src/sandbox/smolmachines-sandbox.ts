@@ -61,7 +61,14 @@ interface MachineInfo {
   ready?: boolean;
   error?: string | null;
   network?: MachineNetwork;
+  resources?: { cpus?: number; memoryMb?: number };
 }
+
+const RESIZE_REFUSALS: Record<number, string> = {
+  400: "memory only grows on smolmachines; for less memory create a new computer",
+  409: "smolmachines resizes only a started, stopped or paused machine whose node has room; retry once it settles, or create a new computer at this size",
+  422: "that size is over the smolmachines plan's per-machine limit",
+};
 
 interface MachineExecResponse {
   stdout: string;
@@ -475,7 +482,7 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
   const idleNote = opts.autoStopSec ? `; stops after ${opts.autoStopSec}s idle and restarts on the next command` : "";
   const profile: AgentComputerProfile = {
     backend: "smolmachines",
-    sizing: { cpus: true },
+    sizing: { cpus: true, restartKeeps: "running" },
     writablePersistence: "resident_disk",
     processSessions: true,
     egressEnforcement: egressProxyHost ? "domain" : "none",
@@ -609,6 +616,33 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
         guestResponsive,
         ...(probeError ? { probeError } : {}),
       };
+    },
+
+    async resizeComputer(scopeId: string, size: ComputerSize): Promise<void> {
+      const name = sandboxScopeName(prefix, scopeId);
+      const wanted = {
+        ...(size.cpus ? { cpus: size.cpus } : {}),
+        ...(size.memoryGb ? { memoryMb: size.memoryGb * 1024 } : {}),
+      };
+      await base.provisionQueue(scopeId, () =>
+        advisoryLock.withLock(lifecycleKey(scopeId), async () => {
+          const machine = await findMachine(name);
+          if (!machine) return;
+          const res = await api("POST", `${machinePath(machine.id)}/resize`, wanted);
+          if (!res.ok) {
+            const refusal = RESIZE_REFUSALS[res.status];
+            throw new Error(`smolmachines resize ${name}: ${await httpFailure(res)}${refusal ? `; ${refusal}` : ""}`);
+          }
+          const applied = ((await res.json()) as MachineInfo).resources ?? {};
+          if (
+            applied.cpus !== (wanted.cpus ?? applied.cpus) ||
+            applied.memoryMb !== (wanted.memoryMb ?? applied.memoryMb)
+          )
+            throw new Error(
+              `smolmachines resize ${name}: asked for ${JSON.stringify(wanted)} but the machine reports ${JSON.stringify(applied)}`,
+            );
+        }),
+      );
     },
 
     async destroyScope(scopeId: string): Promise<void> {

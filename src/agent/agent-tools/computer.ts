@@ -228,6 +228,10 @@ export function computerTools(kit: ToolKit) {
     sizedBackends.filter(match).map((backend) => backend.name);
   const resizeRules = (
     [
+      [
+        sizedWhere((b) => b.restartKeeps === "running"),
+        "restart resizes it live without rebooting, keeping disk and running processes; memory only grows",
+      ],
       [sizedWhere((b) => b.restartKeeps === "disk"), "restart resizes in place and keeps the disk"],
       [sizedWhere((b) => b.restartKeeps === "home"), "restart resizes onto a fresh machine that keeps only $HOME"],
       [sizedWhere((b) => !b.restartKeeps), "size is fixed when created"],
