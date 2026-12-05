@@ -434,7 +434,7 @@ export interface App {
   searchSessions(
     viewer: Pick<CapabilityClaims, "actorId" | "botActor">,
     query: string,
-    opts?: { limit?: number; titlesOnly?: boolean; room?: SessionSearchRoom },
+    opts?: { limit?: number; titlesOnly?: boolean; room?: SessionSearchRoom; shared?: boolean },
   ): Promise<SessionSearchHit[]>;
   search: CoreSearch["search"];
   sessionBackground(sessionId: string, viewer: string): Promise<SessionBackgroundView | null>;
@@ -556,6 +556,7 @@ export interface App {
     ownScopeBotWork: boolean,
     capability?: CapabilityClaims | null,
     preloadIds?: readonly string[],
+    roomAudience?: () => Promise<{ internalRoom: boolean; audienceSets: Set<ScopeId>[] }>,
   ): ((id: string, range?: (sizeBytes: number) => ByteRange | undefined) => Promise<OpenedFile | null>) & {
     canView(id: string): Promise<boolean>;
   };

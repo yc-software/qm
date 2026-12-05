@@ -352,8 +352,9 @@ export function createSessionMethods(
     capped: number,
     botActor: boolean | undefined,
     room?: SessionSearchRoom,
+    shared = false,
   ): Promise<SessionSearchHit[]> => {
-    const matches = await deps.sessions.searchSessionTitles(principalId, query, capped, botActor, room);
+    const matches = await deps.sessions.searchSessionTitles(principalId, query, capped, botActor, room, shared);
     if (!matches.length) return [];
     const allowed = await managedProjectMemberships(
       matches.map((s) => s.scopeId),
@@ -557,7 +558,7 @@ export function createSessionMethods(
       if (audience.onlySessionId && sessionId !== audience.onlySessionId) return null;
       let fireScope: "accessible" | ScopeId | undefined;
       if ("scopeId" in viewer) fireScope = audience.inOwnPrivate ? "accessible" : audience.roomScope!;
-      const participantSession = await sessionForViewer(sessionId, principalId);
+      const participantSession = await sessionForViewer(sessionId, principalId, !audience.inOwnPrivate);
       const found =
         participantSession ?? (fireScope ? await accessibleFireSession(sessionId, principalId, fireScope) : null);
       if (!found || !sessionVisibleTo(viewer, found) || isPrivateWebRoomSession(found, audience)) return null;
@@ -716,7 +717,7 @@ export function createSessionMethods(
       return this.fileOpenerForViewer(tenant, principalId, ownScopeBotWork, capability)(id, pickRange);
     },
 
-    fileOpenerForViewer(tenant, principalId, ownScopeBotWork, capability, preloadIds) {
+    fileOpenerForViewer(tenant, principalId, ownScopeBotWork, capability, preloadIds, preloadedRoomAudience) {
       const { inOwnPrivate, roomScope } = selfReadAudience(capability, principalId);
       const orgScope = scopeId("org", orgIdOf());
       const batchSet = new Set(preloadIds);
@@ -725,7 +726,8 @@ export function createSessionMethods(
       let resolvedRoomAudience: Promise<{ internalRoom: boolean; audienceSets: Set<ScopeId>[] }> | undefined;
       let myScopes: Promise<ScopeId[]> | undefined;
       let preloaded: Promise<{ artifacts: Map<string, FileArtifact>; grants: Map<string, Grant[]> }> | undefined;
-      const getRoomAudience = () => (resolvedRoomAudience ??= roomAudienceSets(capability!));
+      const getRoomAudience = () =>
+        (resolvedRoomAudience ??= preloadedRoomAudience ? preloadedRoomAudience() : roomAudienceSets(capability!));
       const grantKey = (ownerScopeId: ScopeId, ref: string) => `${ownerScopeId}\n${ref}`;
       const loadBatch = () =>
         (preloaded ??= (async () => {
@@ -875,14 +877,14 @@ export function createSessionMethods(
     async searchSessions(
       viewer,
       query,
-      { limit = SEARCH_HIT_LIMIT, titlesOnly = false, room }: Parameters<App["searchSessions"]>[2] = {},
+      { limit = SEARCH_HIT_LIMIT, titlesOnly = false, room, shared = false }: Parameters<App["searchSessions"]>[2] = {},
     ) {
       const principalId = viewer.actorId;
       const capped = Math.max(1, Math.min(Math.floor(limit), 100));
-      if (titlesOnly) return titleSearchHits(principalId, query, capped, viewer.botActor, room);
+      if (titlesOnly) return titleSearchHits(principalId, query, capped, viewer.botActor, room, shared);
       const [hits, titleHits] = await Promise.all([
-        deps.sessions.searchEntries(principalId, query, capped, viewer.botActor, room),
-        titleSearchHits(principalId, query, capped, viewer.botActor, room),
+        deps.sessions.searchEntries(principalId, query, capped, viewer.botActor, room, shared),
+        titleSearchHits(principalId, query, capped, viewer.botActor, room, shared),
       ]);
       const allowed = await managedProjectMemberships(
         hits.map((hit) => hit.scopeId),
@@ -1250,12 +1252,13 @@ export function createSessionMethods(
       const audience = await sessionAudienceFor(viewer);
       if (!audience) return null;
       if (audience.onlySessionId && sessionId !== audience.onlySessionId) return null;
-      const session = await sessionForViewer(sessionId, principalId);
+      const shared = !audience.inOwnPrivate;
+      const session = await sessionForViewer(sessionId, principalId, shared);
       if (!session || !sessionVisibleTo(viewer, session) || isPrivateWebRoomSession(session, audience)) return null;
-      if (!audience.inOwnPrivate && session.scopeId !== audience.roomScope) return null;
+      if (shared && session.scopeId !== audience.roomScope) return null;
       if (!(await allowedInRoomAudience(session, audience))) return null;
       await deps.sessions.updateParticipantView(sessionId, principalId, patch);
-      const updated = await sessionForViewer(sessionId, principalId);
+      const updated = await sessionForViewer(sessionId, principalId, shared);
       return (
         updated && {
           ...withoutStoredFacts(updated),

@@ -361,7 +361,10 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return app.belongsToScope(capability.actorId, roomScope);
   }
 
-  async function sessionAudienceFor(viewer: SessionViewer): Promise<{
+  async function sessionAudienceFor(
+    viewer: SessionViewer,
+    resolvedRoomAudience?: () => Promise<Awaited<ReturnType<typeof roomAudience>>>,
+  ): Promise<{
     inOwnPrivate: boolean;
     roomScope?: ScopeId;
     internalRoom: boolean;
@@ -378,7 +381,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     const snapshotMissing = Boolean(hydrated.runId && !hydrated.members?.length);
     const { internalRoom, members } = snapshotMissing
       ? { internalRoom: false, members: [] as Principal[] }
-      : await roomAudience(hydrated);
+      : await (resolvedRoomAudience ? resolvedRoomAudience() : roomAudience(hydrated));
     if (internalRoom && (!members.length || !(await allMembersInManagedProject(roomScope, members)))) return null;
     if (!internalRoom && !viewer.sessionId) return null;
     return {
@@ -482,11 +485,11 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   }
 
   async function roomAudience(rawCapability: CapabilityClaims) {
-    const capability = await hydrateCapabilityMembers(rawCapability, deps.runs);
-    const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(capability, capability.actorId);
     const denied = { internalRoom: false, publicRoom: true, members: [], audienceSets: async () => [] };
-    if (!inOwnPrivate && !internalRoom) return denied;
     try {
+      const capability = await hydrateCapabilityMembers(rawCapability, deps.runs);
+      const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(capability, capability.actorId);
+      if (!inOwnPrivate && !internalRoom) return denied;
       const liveMembers = roomScope ? await liveInternalMembers(roomScope) : [];
       if (liveMembers === null) return denied;
       const signedMembers = capability.members;
@@ -578,7 +581,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     const audience = await sessionAudienceFor(viewer);
     if (!audience) return [];
     if (audience.onlySessionId) {
-      const session = await sessionForViewer(audience.onlySessionId, viewer.actorId);
+      const session = await sessionForViewer(audience.onlySessionId, viewer.actorId, true);
       if (
         !session ||
         session.ephemeral ||
@@ -592,6 +595,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     const sessions = await deps.sessions.listByParticipant(viewer.actorId, {
       botActor: viewer.botActor,
       ...(audience.roomScope ? { scopeId: audience.roomScope } : {}),
+      ...(audience.inOwnPrivate ? {} : { shared: true }),
     });
     const allowed = await managedProjectMemberships(
       sessions.map((session) => session.scopeId),
@@ -645,8 +649,12 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return !isPrivateWebRoomSession(session, { room: sessionSearchRoom(roomScope, capability.sessionId, true) });
   }
 
-  async function sessionForViewer(sessionId: string, principalId: string): Promise<Session | null> {
-    const session = await deps.sessions.getForParticipant(sessionId, principalId);
+  async function sessionForViewer(sessionId: string, principalId: string, shared = false): Promise<Session | null> {
+    const session = await deps.sessions.getForParticipant(
+      sessionId,
+      principalId,
+      shared ? { shared: true } : undefined,
+    );
     if (!session) return null;
     return (await managedProjectMembership(session.scopeId, principalId)) === false ? null : session;
   }

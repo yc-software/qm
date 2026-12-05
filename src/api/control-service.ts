@@ -244,7 +244,7 @@ async function inShareAudience(
   capability: CapabilityClaims,
 ): Promise<boolean> {
   const { inOwnPrivate, roomScope } = selfReadAudience(capability, capability.actorId);
-  if (inOwnPrivate) return true;
+  if (inOwnPrivate) return app.authorizesAudienceScope(capability, capability.scopeId);
   return (
     roomScope !== undefined &&
     (type !== "file" || home.ownerScopeId === roomScope) &&
@@ -297,27 +297,43 @@ export async function cronTaskRewrite(
 const WEBHOOK_OWNER_ONLY =
   "only the webhook's owner can edit it — its fires run as them. Create your own webhook to run a different task as yourself.";
 
-export async function editWebhook(
-  app: App,
-  id: string,
-  patch: WebhookPatch,
-  editor: ActingClaims,
-): Promise<ControlOk<{ webhook: Webhook }> | ControlErr<"not_found" | "forbidden" | "bad_request">> {
-  const principalId = editor.actorId;
+function validateWebhookPatch(patch: WebhookPatch): ControlErr<"bad_request"> | null {
   if (patch.action === undefined && patch.title === undefined)
     return { ok: false, code: "bad_request", message: "expected a new task and/or title" };
   if (patch.action !== undefined && !patch.action.trim())
     return { ok: false, code: "bad_request", message: "task cannot be empty" };
   if (patch.title !== undefined && !patch.title.trim())
     return { ok: false, code: "bad_request", message: "title cannot be empty" };
+  return null;
+}
+
+async function applyWebhookEdit(
+  app: App,
+  webhook: Webhook,
+  patch: WebhookPatch,
+  editor: ActingClaims,
+): Promise<ControlOk<{ webhook: Webhook }> | ControlErr<"not_found" | "forbidden" | "bad_request">> {
+  if (!(await app.samePerson(webhook.owner, editor.actorId)) && !(await asOrgAdmin(app, editor)))
+    return { ok: false, code: "forbidden", message: WEBHOOK_OWNER_ONLY };
+  const updated = await app.updateWebhook(webhook.id, patch);
+  return updated
+    ? { ok: true, webhook: updated }
+    : { ok: false, code: "not_found", message: `no webhook ${webhook.id}` };
+}
+
+export async function editWebhook(
+  app: App,
+  id: string,
+  patch: WebhookPatch,
+  editor: ActingClaims,
+): Promise<ControlOk<{ webhook: Webhook }> | ControlErr<"not_found" | "forbidden" | "bad_request">> {
+  const invalid = validateWebhookPatch(patch);
+  if (invalid) return invalid;
   const webhook = await app.getWebhook(id);
   if (!webhook) return { ok: false, code: "not_found", message: `no webhook ${id}` };
   if (!(await administersWebhook(app, webhook, editor)))
     return { ok: false, code: "forbidden", message: "not your webhook" };
-  if (!(await app.samePerson(webhook.owner, principalId)) && !(await asOrgAdmin(app, editor)))
-    return { ok: false, code: "forbidden", message: WEBHOOK_OWNER_ONLY };
-  const updated = await app.updateWebhook(id, patch);
-  return updated ? { ok: true, webhook: updated } : { ok: false, code: "not_found", message: `no webhook ${id}` };
+  return applyWebhookEdit(app, webhook, patch, editor);
 }
 
 export async function canAdministerWebhook(
@@ -458,8 +474,10 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     allowOwnFire = false,
   ): Promise<ControlOk<{ cron: Cron; ownFire: boolean }> | ControlErr<"not_found" | "forbidden">> {
     const ownFire = allowOwnFire && capability.threadRef?.startsWith(`cron:${id}:fire:`) === true;
-    if (!ownFire && !(await inInternalRoom(capability)))
-      return { ok: false, code: "not_found", message: `no cron ${id}` };
+    const allowed = ownFire
+      ? await app.authorizesCapabilityScope(scopeAuthorizationClaims(capability))
+      : await inInternalRoom(capability);
+    if (!allowed) return { ok: false, code: "not_found", message: `no cron ${id}` };
     const cron = await app.getCron(id);
     if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
     if (!(await administersCron(app, cron, capability)))
@@ -894,9 +912,11 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     },
 
     async updateWebhook(id, patch, capability) {
+      const invalid = validateWebhookPatch(patch);
+      if (invalid) return invalid;
       const auth = await authorizedWebhook(id, capability);
       if (!auth.ok) return auth;
-      return editWebhook(app, id, patch, capability);
+      return applyWebhookEdit(app, auth.webhook, patch, capability);
     },
 
     readSoul(capability) {

@@ -93,7 +93,7 @@ export function createSessionParticipants(
       ) + limitClause,
       params,
     );
-    return rows.map(rowToParticipantSession);
+    return rows.map((row) => rowToParticipantSession(opts?.shared ? { ...row, p_title: null } : row));
   };
   const participantScopes = async (principalId: string): Promise<ParticipantScope[]> => {
     const rows = await q(
@@ -173,9 +173,13 @@ export function createSessionParticipants(
       next: more && last ? { activity: Number(last.activity), id: last.id as string } : null,
     };
   };
-  const participantSession = async (sessionId: string, principalId: string): Promise<Session | null> => {
+  const participantSession = async (
+    sessionId: string,
+    principalId: string,
+    opts?: { shared?: boolean },
+  ): Promise<Session | null> => {
     const rows = await q(participantSessionsSql(" AND s.id = $2"), [rosterIds(principalId), sessionId]);
-    return rows[0] ? rowToParticipantSession(rows[0]) : null;
+    return rows[0] ? rowToParticipantSession(opts?.shared ? { ...rows[0], p_title: null } : rows[0]) : null;
   };
   const participantsOfMany: SessionStore["participantsOfMany"] = async (sessionIds) => {
     const ids = [...new Set(sessionIds)];
