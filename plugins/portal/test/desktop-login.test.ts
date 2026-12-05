@@ -156,8 +156,8 @@ test("confirmed sign-in launches the app with a CSP-authorized script and retain
 test("non-navigation, framed, cross-origin, and missing or mismatched confirm tokens are refused", async () => {
   const token = await confirmToken();
   const other = createHash("sha256").update(randomBytes(32).toString("base64url")).digest("base64url");
-  const badChallenge = mintDesktopConfirm(browser, secret, origin, other, state);
-  const badSub = mintDesktopConfirm({ ...browser, sub: "other@example.test" }, secret, origin, challenge, state);
+  const badChallenge = mintDesktopConfirm(browser, secret, origin, other, state, 600);
+  const badSub = mintDesktopConfirm({ ...browser, sub: "other@example.test" }, secret, origin, challenge, state, 600);
   const body = new URLSearchParams({ confirm: token }).toString();
   const blocked = [
     ["fetch GET", rawRequest(requestPath, "GET", { cookie, "sec-fetch-dest": "empty", "sec-fetch-mode": "cors" })],
@@ -182,7 +182,14 @@ test("non-navigation, framed, cross-origin, and missing or mismatched confirm to
     assert.equal(res.headers["cross-origin-opener-policy"], "same-origin", label);
     assert.equal(res.headers["set-cookie"], undefined, label);
   }
-  assert.equal(openDesktopConfirm(token, browser, secret, origin, challenge, state, Date.now() + 301_000), false);
+  assert.equal(openDesktopConfirm(token, browser, secret, origin, challenge, state, Date.now() + 601_000), "expired");
+  const expired = await confirmPost(
+    cookie,
+    mintDesktopConfirm(browser, secret, origin, challenge, state, 600, Date.now() - 601_000),
+  );
+  assert.equal(expired.status, 200);
+  assert.match(expired.text, /name="confirm" value="[^"]+"/);
+  assert.doesNotMatch(expired.text, /qm-desktop:\/\//);
   for (const h of [{ "service-worker": "script" }, { "sec-fetch-dest": "serviceworker" }] as Record<string, string>[])
     assert.equal((await rawRequest("/api/ui-canvas/s1/script.js?rev=1", "GET", { cookie, ...h })).status, 403);
 });

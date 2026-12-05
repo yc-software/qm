@@ -1232,6 +1232,7 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
     });
     return void res.end();
   }
+  let confirmStatus: "ok" | "expired" | "invalid" = "ok";
   if (req.method === "POST") {
     let confirm: string;
     try {
@@ -1240,20 +1241,21 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
       if (error instanceof PayloadTooLargeError) return json(res, 413, { error: "payload_too_large" });
       throw error;
     }
-    if (!openDesktopConfirm(confirm, existing, SESSION_SECRET, ORIGIN, challenge, state))
-      return json(res, 403, { error: "forbidden" });
+    confirmStatus = openDesktopConfirm(confirm, existing, SESSION_SECRET, ORIGIN, challenge, state);
+    if (confirmStatus === "invalid") return json(res, 403, { error: "forbidden" });
   }
   const session = renewSessionCookie(req, res) ?? existing;
   if (
-    req.method === "GET" &&
-    !freshSignInFor(
-      readCookie(req.headers.cookie, "portal_fresh_sign_in"),
-      session,
-      tmpKey,
-      `${url.pathname}${url.search}`,
-    )
+    confirmStatus === "expired" ||
+    (req.method === "GET" &&
+      !freshSignInFor(
+        readCookie(req.headers.cookie, "portal_fresh_sign_in"),
+        session,
+        tmpKey,
+        `${url.pathname}${url.search}`,
+      ))
   ) {
-    const confirm = mintDesktopConfirm(session, SESSION_SECRET, ORIGIN, challenge, state);
+    const confirm = mintDesktopConfirm(session, SESSION_SECRET, ORIGIN, challenge, state, TMP_TTL_S);
     return sendHtml(
       res,
       200,
