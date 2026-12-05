@@ -96,7 +96,8 @@ struct QMList<Content: View>: View {
 }
 
 /// Switches take the web's on-color instead of the app's `ink` tint, which in dark mode is
-/// near-white and leaves a white thumb on a white track.
+/// near-white and leaves a white thumb on a white track. Applied by `QMForm`, since sheets do
+/// not inherit a toggle style set at the app root.
 struct QMSwitchStyle: ToggleStyle {
   func makeBody(configuration: Configuration) -> some View {
     Toggle(configuration).toggleStyle(.switch).tint(QMTheme.switchOn)
@@ -111,6 +112,7 @@ struct QMForm<Content: View>: View {
         .listRowBackground(QMTheme.surface)
         .listRowSeparatorTint(QMTheme.border)
     }
+    .toggleStyle(QMSwitchStyle())
     .scrollContentBackground(.hidden)
     .background(QMTheme.paper)
     .foregroundStyle(QMTheme.ink)

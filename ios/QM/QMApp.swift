@@ -9,9 +9,7 @@ extension EnvironmentValues {
 struct QMApp: App {
   @UIApplicationDelegateAdaptor private var delegate: QMAppDelegate
   var body: some Scene {
-    WindowGroup {
-      RootView(model: delegate.model).tint(QMTheme.ink).toggleStyle(QMSwitchStyle())
-    }
+    WindowGroup { RootView(model: delegate.model).tint(QMTheme.ink) }
   }
 }
 
