@@ -33,3 +33,25 @@ test("the desktop app declares itself as the client surface of a turn", async ()
   (globalThis as { window?: unknown }).window = { qmDesktop: { platform: "linux" }, dispatchEvent: () => true };
   assert.equal(await declaredSurface(), "desktop");
 });
+
+test("a Mac's desktop app names the machine alongside its window id on every turn", async () => {
+  const bodies: Array<Record<string, unknown>> = [];
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    return Response.json({ status: "queued", runId: "run-1" }, { status: 202 });
+  }) as typeof fetch;
+  const computer = { call: async () => ({ content: "" }), name: async () => "Ada's Mac Studio\n" };
+  (globalThis as { window?: unknown }).window = {
+    qmDesktop: { platform: "darwin", computer },
+    dispatchEvent: () => true,
+  };
+  await queueTurn("web:u:t", "one", agent);
+  await queueTurn("web:u:t", "two", agent);
+  assert.deepEqual(
+    bodies.map((body) => [body.desktopName, typeof body.desktopClientId]),
+    [
+      ["Ada's Mac Studio", "string"],
+      ["Ada's Mac Studio", "string"],
+    ],
+  );
+});

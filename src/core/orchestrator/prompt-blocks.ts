@@ -198,17 +198,36 @@ const CLIENT_LINES: Record<ClientSurface, string> = {
 interface ClientSurfaceSnapshot {
   client: ClientSurface;
   sessionId: string;
+  desktopClientId?: string;
+  desktopName?: string;
+}
+
+function clientLine(snapshot: ClientSurfaceSnapshot): string {
+  return snapshot.client === "desktop" && snapshot.desktopName
+    ? `Sent from the QM desktop app on ${snapshot.desktopName}.`
+    : CLIENT_LINES[snapshot.client];
 }
 
 export function clientSurfaceEvent(
   client: ClientSurface | undefined,
   history: readonly Item[],
   sessionId: string,
+  turn: { desktopClientId?: string; desktopName?: string; resumed?: boolean } = {},
 ): { text: string; record?: ClientSurfaceSnapshot } {
   if (!client) return { text: "" };
-  const { previous } = retainedSnapshot(history, clientSurfaceOf);
-  if (previous?.client === client) return { text: "" };
-  return { text: CLIENT_LINES[client], record: { client, sessionId } };
+  const desktop = client === "desktop";
+  const record: ClientSurfaceSnapshot = {
+    client,
+    sessionId,
+    ...(desktop && turn.desktopClientId ? { desktopClientId: turn.desktopClientId } : {}),
+    ...(desktop && turn.desktopName ? { desktopName: turn.desktopName } : {}),
+  };
+  const text = clientLine(record);
+  if (turn.resumed) {
+    const { previous } = retainedSnapshot(history, clientSurfaceOf);
+    if (previous && clientLine(previous) === text) return { text: "" };
+  }
+  return { text, record };
 }
 
 export function conversationHeaderEvent(
@@ -229,7 +248,12 @@ function clientSurfaceOf(item: Item): ClientSurfaceSnapshot | undefined {
     : undefined;
 }
 
-export function renderGatewayContext(surface: string | undefined, ctx?: GatewayContext, dmWith?: string): string {
+export function renderGatewayContext(
+  surface: string | undefined,
+  ctx?: GatewayContext,
+  dmWith?: string,
+  webLabel?: string,
+): string {
   const gateway = (surface ?? "").trim();
   const { location } = shownPlace(surface, ctx, dmWith !== undefined);
   const details = trimmedEntries({ ...ctx?.hostIds, ...ctx?.details });
@@ -237,7 +261,8 @@ export function renderGatewayContext(surface: string | undefined, ctx?: GatewayC
   if (!gateway && !location && details.length === 0 && !instructions) return "";
 
   const lines = ["## Where you are"];
-  const place = gateway ? `${gateway.charAt(0).toUpperCase()}${gateway.slice(1)}` : "";
+  const named = gateway.toLowerCase() === "web" && webLabel ? webLabel : gateway;
+  const place = named ? `${named.charAt(0).toUpperCase()}${named.slice(1)}` : "";
   if (place && dmWith) lines.push(`${place} DM with ${dmWith}.`);
   else if (place && location) lines.push(`${place}, in ${location}.`);
   else if (place) lines.push(`${place} conversation.`);

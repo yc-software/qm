@@ -45,6 +45,21 @@ export function desktopTurnId(): string | undefined {
   return desktop() ? windowId : undefined;
 }
 
+let machineName: Promise<string | undefined> | undefined;
+
+export function desktopTurnName(desk = desktop()): Promise<string | undefined> {
+  if (!desk?.name) return Promise.resolve(undefined);
+  machineName ??= desk.name().then(
+    (name) => name.trim() || undefined,
+    (error: unknown) => {
+      reportHandledError("desktop-computer", error);
+      machineName = undefined;
+      return undefined;
+    },
+  );
+  return machineName;
+}
+
 export async function answerDesktopCall(callId: string, post: Post, desk = desktop()): Promise<void> {
   if (!desk || claiming.has(callId) || running.has(callId)) return;
   const path = `/api/desktop/calls/${encodeURIComponent(callId)}`;

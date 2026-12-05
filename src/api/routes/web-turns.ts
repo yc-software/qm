@@ -234,6 +234,10 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     return sendJson(ctx.res, 403, { error: "forbidden", message: "fire and forget is not available for this chat" });
   const desktopClientId =
     typeof p.desktopClientId === "string" && p.desktopClientId.length === 36 ? p.desktopClientId : undefined;
+  const desktopName =
+    desktopClientId && typeof p.desktopName === "string"
+      ? trimmed(p.desktopName.replace(/[\p{Cc}\s]+/gu, " "), 64)
+      : undefined;
   const surfaceBriefing = isObj(p.surfaceBriefing) && !Array.isArray(p.surfaceBriefing) ? p.surfaceBriefing : undefined;
   const timezone = trimmed(p.timezone, 64);
   return submitTurn(ctx, {
@@ -251,6 +255,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     ...(fireAndForget ? { fireAndForget: true } : {}),
     ...(proactiveOpener ? { proactiveOpener: true } : {}),
     ...(desktopClientId && !proactiveOpener ? { desktopClientId } : {}),
+    ...(desktopName && !proactiveOpener ? { desktopName } : {}),
     ...(idempotencyKey ? { idempotencyKey } : {}),
     ...(p.midTurn ? { midTurn: p.midTurn } : {}),
   } as TurnRequest);

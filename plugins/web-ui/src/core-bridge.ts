@@ -1,4 +1,4 @@
-import { desktopTurnId, webClientSurface } from "./desktop-computer.ts";
+import { desktopTurnId, desktopTurnName, webClientSurface } from "./desktop-computer.ts";
 import { appPageTurnFields } from "./app-page.ts";
 import { CLIENT_SURFACE_HEADER } from "../../chassis/src/client-surface.ts";
 import { reportHandledError, reportRequestTiming, stopBrowserErrors } from "./browser-errors.ts";
@@ -1182,7 +1182,7 @@ export async function queueTurn(
     steered?: boolean;
     steerTs?: string;
   }>({
-    ...turnRequestBody(threadRef, text, agent.state.model?.id, getTurnOptions, { idempotencyKey, attachments }),
+    ...(await turnRequestBody(threadRef, text, agent.state.model?.id, getTurnOptions, { idempotencyKey, attachments })),
     midTurn,
   });
   if (submit.status === "pending_approval") throw new Error(submit.reason ?? PENDING_APPROVAL_REASON);
@@ -1349,19 +1349,21 @@ async function postTurn<T>(body: Record<string, unknown>): Promise<T> {
   return submit;
 }
 
-function turnRequestBody(
+async function turnRequestBody(
   threadRef: string,
   text: string,
   model: string | undefined,
   getTurnOptions?: () => TurnOptions,
   send: { idempotencyKey?: string; attachments?: CoreAttachment[] } = {},
-): Record<string, unknown> {
+): Promise<Record<string, unknown>> {
   const { idempotencyKey, attachments = [] } = send;
   const turnOptions = getTurnOptions?.() ?? {};
   const thinkingLevel = turnOptions.effortLevel;
   const timezone = browserTimezone();
+  const desktopName = await desktopTurnName();
   return {
     desktopClientId: desktopTurnId(),
+    ...(desktopName ? { desktopName } : {}),
     text,
     threadRef,
     ...(thinkingLevel && model ? { model, thinkingLevel } : {}),
@@ -1379,7 +1381,7 @@ function turnRequestBody(
 
 export async function fireTurn(threadRef: string, text: string, selection: ComposerSubmission): Promise<void> {
   const { model, thinkingLevel, fastMode, attachments } = selection;
-  const turn = turnRequestBody(threadRef, text, model, () => ({ effortLevel: thinkingLevel, fastMode }), {
+  const turn = await turnRequestBody(threadRef, text, model, () => ({ effortLevel: thinkingLevel, fastMode }), {
     idempotencyKey: mintSendKey(),
     attachments,
   });
@@ -1442,7 +1444,7 @@ async function drive(
     if (issues.length) onSendIssues?.(issues, retryable);
 
     const submit = await postTurn<{ status?: string; runId?: string; reply?: string; reason?: string }>({
-      ...turnRequestBody(threadRef, text, model?.id, getTurnOptions, { idempotencyKey, attachments }),
+      ...(await turnRequestBody(threadRef, text, model?.id, getTurnOptions, { idempotencyKey, attachments })),
       midTurn: "queue",
     });
 
