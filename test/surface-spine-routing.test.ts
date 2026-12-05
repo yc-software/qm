@@ -563,25 +563,33 @@ test("post broadcast:true posts at the channel top level, not in the current thr
   }
 });
 
-test("post with an explicit ts to the current channel targets exactly <channel>:<ts>", async () => {
+test("post with an explicit ts targets the thread that message belongs to", async () => {
   const built = freshApp();
   built.runtime.start();
   try {
     const channel = "C-top";
     const root = "800.1";
-    const ts = "800.5";
-    await built.app.turn({
-      surface: "slack",
-      actor,
-      conversation: { kind: "channel", threadRef: `ch:${channel}:${root}`, channelRef: channel, audience: [actor] },
-      deliveryTarget: `${channel}:${root}`,
-      text: `!postthread ${ts} threaded reply`,
-      origin: { kind: "human" },
-      async: true,
-    });
-    const posted = await pollFor(built.deliveries, (d) => d.text === "threaded reply");
-    assert.ok(posted, "the threaded post landed");
-    assert.equal(posted.destination.target, `${channel}:${ts}`, "explicit ts replaces only the thread segment");
+    await built.surfaceCache.ingest([
+      { container: channel, ts: "800.5", sub: root, text: "a reply in the thread" },
+      { container: channel, ts: "800.7", sub: root, text: "a deleted reply", deleted: true },
+    ]);
+    for (const [ts, thread] of [
+      ["800.5", root],
+      ["800.7", root],
+      ["900.1", "900.1"],
+    ]) {
+      await built.app.turn({
+        surface: "slack",
+        actor,
+        conversation: { kind: "channel", threadRef: `ch:${channel}:${root}`, channelRef: channel, audience: [actor] },
+        deliveryTarget: `${channel}:${root}`,
+        text: `!postthread ${ts} under ${ts}`,
+        origin: { kind: "human" },
+        async: true,
+      });
+      const posted = await pollFor(built.deliveries, (d) => d.text === `under ${ts}`);
+      assert.equal(posted?.destination.target, `${channel}:${thread}`);
+    }
   } finally {
     await built.runtime.stop();
   }
