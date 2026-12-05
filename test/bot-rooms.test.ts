@@ -15,6 +15,8 @@ import { CAPABILITY_TTL_MS, CONTROL_PLANE_AUD, mintCapabilityToken } from "../sr
 import { scopeId, type ScopeId } from "../src/types.ts";
 import type { DriveCommit } from "../src/drive/drive-store.ts";
 import { ambientTenant } from "../src/tenants/context.ts";
+import { createAgentTools } from "../src/agent/agent-tools.ts";
+import type { ToolContext } from "../src/tools/primitives.ts";
 import { routedPersonaTurn } from "../src/personas/persona-service.ts";
 
 const ALICE = "U_ALICE";
@@ -286,6 +288,28 @@ test("Drive keeps every saved version, and a Worker's brief reaches its Bot", as
     (await botDrive.history("reports/brief.md", { before: 3, limit: 1 })).map((r) => r.seq),
     [2],
   );
+
+  const tool = (drive: typeof botDrive | null) =>
+    createAgentTools({ current: { drive: async () => drive } as unknown as ToolContext }).find(
+      (t) => t.name === "drive",
+    )!;
+  const asked = async (drive: typeof botDrive | null, callId: string, params: Record<string, unknown>) =>
+    (
+      (await tool(drive).execute(callId, params, undefined, undefined, undefined as never)).content[0] as {
+        text: string;
+      }
+    ).text;
+  assert.match(
+    await asked(botDrive, "t-1", { action: "write", path: "notes.md", content: "from the Bot" }),
+    /^Saved notes\.md version 5 /,
+  );
+  assert.match(await asked(botDrive, "t-2", { action: "read", path: "notes.md" }), /from the Bot$/);
+  assert.match(await asked(botDrive, "t-3", { action: "list" }), /notes\.md \(12 bytes, version 5\)/);
+  assert.match(
+    await asked(botDrive, "t-4", { action: "write", path: "notes.md", content: "late", etag: "stale" }),
+    /^\[drive failed\] conflict on notes\.md\. Current: notes\.md version 5 /,
+  );
+  assert.match(await asked(null, "t-5", { action: "list" }), /access to its Bot has ended/);
 
   assert.equal(await app.botDrive(ambientTenant(), CAROL, root.id), null);
 });
