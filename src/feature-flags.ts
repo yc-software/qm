@@ -15,6 +15,10 @@ export const FEATURES = {
   },
   external_app_sharing: { label: "External app sharing (public links, outside emails)" },
   loop_triage: { label: "Loop triage (prioritize and consolidate)" },
+  auto_pilot: {
+    label: "Auto-pilot",
+    hint: "Shows the selected people's agent the auto-pilot skill and holds their code on the agent's computers until it is reviewed: a git push or an app publish from one is refused until a review of that exact content is recorded. Applies on their next turn. Temporary, for rollout: by 2026-12-16 the flag is deleted and the hold applies to everyone.",
+  },
   team_scopes: { label: "Team scopes" },
   ui_canvas: {
     label: "UI canvas and UI state (agent code runs in the page)",
