@@ -23,6 +23,7 @@ import {
   ROLE_HINTS,
   ROLE_LABELS,
   ROLE_ORDER,
+  savePersonaAccess,
   type Flash,
   type ManageField,
   type PersonaDetail,
@@ -303,12 +304,7 @@ async function saveAccess(
   md().redraw();
   try {
     const { access } = await md().fetchPersona(persona.id);
-    await api(`/api/personas/${encodeURIComponent(persona.id)}/access`, {
-      method: "PUT",
-      body: JSON.stringify({
-        access: change(access).map(({ scopeId, role, pinned }) => ({ scopeId, role, ...(pinned ? { pinned } : {}) })),
-      }),
-    });
+    await savePersonaAccess(persona.id, change(access));
     md().setBusyId(null);
     return true;
   } catch (e) {

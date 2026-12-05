@@ -21,7 +21,7 @@ import type { DirectoryMatch } from "./people-results";
 import { appState } from "./shell-state";
 import { COPY_STATUS } from "./cron-delivery";
 import { deepLinkPath, UI_BASE } from "./deep-link";
-import { ROLE_HINTS, ROLE_LABELS } from "./bot-types";
+import { ROLE_HINTS, ROLE_LABELS, savePersonaAccess } from "./bot-types";
 
 export interface Grant {
   scope: string;
@@ -191,16 +191,7 @@ function botSource({ id, title, owner }: Shareable): ShareSource {
       let next = access.filter((entry) => entry.scopeId !== target);
       if (value !== "none")
         next = prev ? access.map((entry) => (entry === prev ? updated : entry)) : [...access, updated];
-      await api(`/api/personas/${encodeURIComponent(id)}/access`, {
-        method: "PUT",
-        body: JSON.stringify({
-          access: next.map(({ scopeId, role: entryRole, pinned }) => ({
-            scopeId,
-            role: entryRole,
-            ...(pinned ? { pinned } : {}),
-          })),
-        }),
-      });
+      await savePersonaAccess(id, next);
       access = next;
       return { ...view(), target: { scope: target } };
     },
@@ -686,10 +677,10 @@ export async function openShareDialog(
   const accessTpl = (): TemplateResult =>
     html`<div class="chat-search-group">Who has access</div>
       <div class="project-member-list">
-        ${rowTpl(owner, html`<span class="permission-owner">Owner</span>`)}
+        ${loading ? skeletonRows(3) : rowTpl(owner, html`<span class="permission-owner">Owner</span>`)}
         ${
           loading
-            ? skeletonRows(2)
+            ? nothing
             : repeat(
                 shownGrants(),
                 (grant) => grant.scope,

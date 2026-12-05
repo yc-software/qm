@@ -5644,7 +5644,7 @@ a.connector-widget:focus-visible {
 .cron-switch.on .cron-switch-track span {
   transform: translateX(14px);
 }
-.cron-more .menu-option.danger {
+.menu-option.danger {
   color: var(--destructive);
 }
 .cron-summary {
@@ -12158,7 +12158,6 @@ body.app-edit-embed .main {
 .share-dialog .menu-option.danger {
   position: relative;
   margin-top: 9px;
-  color: var(--destructive);
 }
 .share-dialog .menu-option.danger::before {
   content: "";
