@@ -3,23 +3,25 @@
   const TEXT_LIMIT = 100_000;
   const IMAGE_BUDGET = 800_000;
   const IMAGE_EDGE = 1568;
+  const windows = host.platform === "win32";
+  const browserNote = (modifier) =>
+    `${modifier}+L focuses the address bar rather than page content. Use a screenshot when a page exposes little useful accessibility text.`;
+  const slackNote = (key) =>
+    `${key} usually sends a message; Shift+${key} inserts a line break. Message and channel panes can update independently, so observe the pane you intend to edit.`;
+  const notionNote =
+    "Pages are edited as separate blocks. Click the intended block before typing; neighboring block text is not necessarily one editable value.";
+  const filesNote =
+    "Changing folders or switching view modes changes the item layout. Observe the new view before selecting file or folder targets.";
   const appNotes = new Map([
-    [
-      "com.google.Chrome",
-      "Cmd+L focuses the address bar rather than page content. Use a screenshot when a page exposes little useful accessibility text.",
-    ],
-    [
-      "com.tinyspeck.slackmacgap",
-      "Return usually sends a message; Shift+Return inserts a line break. Message and channel panes can update independently, so observe the pane you intend to edit.",
-    ],
-    [
-      "notion.id",
-      "Pages are edited as separate blocks. Click the intended block before typing; neighboring block text is not necessarily one editable value.",
-    ],
-    [
-      "com.apple.finder",
-      "Changing folders or switching view modes changes the item layout. Observe the new view before selecting file or folder targets.",
-    ],
+    ["com.google.Chrome", browserNote("Cmd")],
+    ["chrome.exe", browserNote("Ctrl")],
+    ["msedge.exe", browserNote("Ctrl")],
+    ["com.tinyspeck.slackmacgap", slackNote("Return")],
+    ["slack.exe", slackNote("Enter")],
+    ["notion.id", notionNote],
+    ["notion.exe", notionNote],
+    ["com.apple.finder", filesNote],
+    ["explorer.exe", filesNote],
   ]);
   const notedApps = new Set();
   const observedWindows = new Map();
@@ -155,6 +157,7 @@
   const MODIFIERS = {
     cmd: "command",
     command: "command",
+    win: "command",
     shift: "shift",
     opt: "option",
     option: "option",
@@ -422,19 +425,53 @@
     },
   });
 
-  window.__docs = `computer API (JavaScript, top-level await; bindings persist within this turn; reset with desktop {code: "", reset: true}):
-computer.docs() emits this API documentation again without resetting app objects or runtime state.
-computer.listApps() -> [{name, bundle_id, pid, active}]
-computer.getApp(nameOrBundleIdOrFullPath) -> App. Opens an installed app in the background if needed and emits its UI tree.
-All apps are available subject to macOS permissions.
-computer.run(command, {cwd, timeoutMs}) -> {exitCode, signal, timedOut, stdout, stderr} runs a command in the person's login shell
+  const platform = windows
+    ? {
+        machine: "PC",
+        modifier: "ctrl",
+        modifiers: " Modifiers are ctrl, shift, alt and cmd, which is the Windows key.",
+        apps: `computer.getApp(nameOrExeNameOrFullPath) -> App. Opens an installed app in the background if needed and emits its UI tree.
+bundle_id is the app's executable file name, such as "chrome.exe"; a name matches the app's name or its executable,
+  with or without .exe. All apps are available except ones running as administrator: Windows keeps them from apps
+  without administrator rights, so observe and control them only if QM itself runs as administrator, otherwise ask the person.`,
+        run: `computer.run(command, {cwd, timeoutMs}) -> {exitCode, signal, timedOut, stdout, stderr} runs a Windows PowerShell command
+  (powershell.exe -NoProfile -NonInteractive -Command; cwd defaults to the person's home folder) without opening a
+  window, and emits its output. Prefer it over driving a terminal to inspect the PC: Get-ChildItem, Get-Content,
+  Get-Process, Get-ItemProperty, Get-CimInstance, git status. It is not sandboxed: it runs with the person's own
+  non-administrator rights, so it can change or delete their files and settings, start apps, use the clipboard and
+  reach the network. Run what the task needs, prefer commands that only read, and ask the person before changing or
+  deleting anything they did not ask you to. It cannot answer prompts or elevate. It and every process it started are
+  killed after timeoutMs, or just before this call's deadline if that comes first, and it returns timedOut: true with
+  the output so far. Without timeoutMs it can use the rest of the call, leaving later commands no time, so set
+  timeoutMs when more work follows.`,
+        foreground: `  Real clicks (pixel targets, drag, and ids in web content, rows and cells) and keyboard input (pressKey, typeText, paste)
+  bring the target window in front of the person's work, because Windows delivers input only to the foreground window;
+  keyboard input goes to the focused control of that window, which may not be the element you targeted.`,
+      }
+    : {
+        machine: "Mac",
+        modifier: "cmd",
+        modifiers: "",
+        apps: `computer.getApp(nameOrBundleIdOrFullPath) -> App. Opens an installed app in the background if needed and emits its UI tree.
+All apps are available subject to macOS permissions.`,
+        run: `computer.run(command, {cwd, timeoutMs}) -> {exitCode, signal, timedOut, stdout, stderr} runs a command in the person's login shell
   (cwd defaults to their home folder) without opening a window, and emits its output. Prefer it over driving Terminal
   to inspect the Mac: ls, cat, pgrep, lsof, defaults read, mdfind, git status. It is sandboxed: it can read files and
   run programs, but cannot write outside the temporary folder, reach the network, send Apple Events, launch apps or use
   the clipboard, and setuid tools (ps, top) and log show refuse to run; those fail with "Operation not permitted" or
   similar, so ask the person instead of retrying. It is killed after timeoutMs, or just before this call's deadline
   if that comes first, and returns timedOut: true with the output so far. Without timeoutMs it can use the rest of the
-  call, leaving later commands no time, so set timeoutMs when more work follows.
+  call, leaving later commands no time, so set timeoutMs when more work follows.`,
+        foreground: `  Real clicks (pixel targets, drag, and ids in web content, rows and cells) and keyboard input (pressKey, typeText, paste)
+  can bring the target window in front of the person's work; keyboard input goes to the app's key window, which may
+  not be the window you targeted.`,
+      };
+
+  window.__docs = `computer API (JavaScript, top-level await; bindings persist within this turn; reset with desktop {code: "", reset: true}):
+computer.docs() emits this API documentation again without resetting app objects or runtime state.
+computer.listApps() -> [{name, bundle_id, pid, active}]
+${platform.apps}
+${platform.run}
 
 Observation (each emits into the result; pass {emit: false} to only return the data):
 app.getAXState({disableDiffing}) the visible part of the targeted window's accessibility tree (the focused window unless
@@ -462,7 +499,7 @@ app.pressMenuItem(["File", "Save"]) presses a menu item by its titles from the m
   matches "…") without opening the menu or raising the window. It fails if a title is missing (naming what is
   there), or if the item is disabled or opens a submenu. Observe afterwards to confirm the effect.
 
-Work in the background by default: the person is usually using their Mac while you act. setValue (navigate Chrome by
+Work in the background by default: the person is usually using their ${platform.machine} while you act. setValue (navigate Chrome by
 setting its address bar with submit: true) and performSecondaryAction(id, "AXPress") on buttons and checkboxes do not
 raise the window. Use real clicks, keyboard input or raise() only when those cannot do the job, and tell the person first.
 
@@ -476,14 +513,12 @@ Every action below takes expect in its options: one condition, checked before an
   returns {status, detail}: "verified" (it held after the action), "already" (it held before; nothing was sent) or
   "unmet" (still false after timeoutMs; detail says what was found). Example: app.click(12, {expect: {gone: 40}})
   reports that dialog 40 closed, was already closed, or stayed open. Without expect, actions return undefined.
-app.click(target, {mouseButton: left|right|middle, clickCount, key: "cmd+shift", durationMs, expect})
+app.click(target, {mouseButton: left|right|middle, clickCount, key: "${platform.modifier}+shift", durationMs, expect})
   target is an element id from the tree or [x, y] in pixels of the latest screenshot.
   Ids in web content, rows and cells get a real click; other ids use the accessibility press action.
   A real click on an id scrolls it into view first and fails if it stays offscreen or something covers it.
   While a menu is open, click its items by id or press Escape; other clicks and pointer actions fail.
-  Real clicks (pixel targets, drag, and ids in web content, rows and cells) and keyboard input (pressKey, typeText, paste)
-  can bring the target window in front of the person's work; keyboard input goes to the app's key window, which may
-  not be the window you targeted.
+${platform.foreground}
   If you use the target app yourself, actions on it wait for a quiet moment and then fail so it can be observed again.
 app.drag([x, y], [x, y], {expect}) screenshot pixels.
 app.scroll(target | null, up|down|left|right, pages = 1 | {pixels}, {expect})
@@ -492,7 +527,7 @@ app.setValue(id, value, {submit, expect}) writes the element's value directly, a
   It fails if the element is not settable or does not read the requested value afterwards. Only submit: true
   confirms the field or presses Return; omission and false never submit.
 app.performSecondaryAction(id, action, {expect}) runs an action the element lists, e.g. "ShowMenu", "Increment".
-app.pressKey("cmd+shift+t", {durationMs, expect}) key names: letters, digits, punctuation, return, tab, space, delete, escape, arrows, home, end, pageup, pagedown, f1-f20, KP_Enter/KP_0/KP_Add and other keypad names. Modifier names support left/right forms such as Control_R.
+app.pressKey("${platform.modifier}+shift+t", {durationMs, expect}) key names: letters, digits, punctuation, return, tab, space, delete, escape, arrows, home, end, pageup, pagedown, f1-f20, KP_Enter/KP_0/KP_Add and other keypad names. Modifier names support left/right forms such as Control_R.${platform.modifiers}
 app.typeText(text, {expect}) types with the keyboard. "\\n" presses Return and "\\t" presses Tab, so they can submit
   a form or send a chat message; use paste for multi-line text.
 app.paste(text, {format: text|markdown|html, expect}) pastes through the clipboard, then restores the user's clipboard once the

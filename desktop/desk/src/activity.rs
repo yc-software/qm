@@ -1,3 +1,4 @@
+use crate::protocol::{ErrorCode, Failure};
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -63,6 +64,36 @@ impl Registry {
         if let Ok(mut state) = self.state.lock() {
             if state.events.get(&pid).is_some_and(|last| *last <= observed_at) {
                 state.events.remove(&pid);
+            }
+        }
+    }
+
+    pub fn wait_for_user(&self, pid: i32, name: &str, observing: bool, check: impl Fn() -> Result<(), Failure>) -> Result<(), Failure> {
+        let start = Instant::now();
+        loop {
+            if crate::cancellation::cancelled() {
+                return Err(Failure::new(ErrorCode::ActionFailed, "Computer action cancelled"));
+            }
+            check()?;
+            match self.gate(pid, start, Instant::now()) {
+                Gate::Ready => return Ok(()),
+                Gate::Changed if observing => return Ok(()),
+                Gate::Busy(left) => {
+                    return Err(Failure::new(
+                        ErrorCode::ActionFailed,
+                        format!(
+                            "The user is still interacting with '{name}'; wait {} seconds and retry.",
+                            left.as_secs_f64().ceil() as u64
+                        ),
+                    ))
+                }
+                Gate::Wait(duration) => crate::cancellation::wait(duration),
+                Gate::Changed => {
+                    return Err(Failure::new(
+                        ErrorCode::ActionFailed,
+                        format!("The user changed '{name}'. Observe it again before sending more actions."),
+                    ))
+                }
             }
         }
     }

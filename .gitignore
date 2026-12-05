@@ -39,6 +39,7 @@ docs/master.html
 *.tiff
 !desktop/assets/becalmed-off-halfway-rock.webp
 !desktop/assets/qm.icns
+!desktop/assets/qm.ico
 !desktop/assets/qm.png
 !docs/images/qm-logo.png
 !plugins/web-ui/public/qm.png

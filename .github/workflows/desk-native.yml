@@ -26,3 +26,27 @@ jobs:
       - run: cargo +stable build --manifest-path desktop/desk/Cargo.toml --locked --release
       - run: swiftc desktop/desk/tests/manual/focus-witness.swift -o /tmp/desk-focus-witness
       - run: clang -fobjc-arc -framework ApplicationServices -framework CoreGraphics -framework Foundation desktop/desk/tests/manual/focus-trace.m -o /tmp/desk-focus-trace
+
+  desk-windows:
+    name: ${{ matrix.runner }} desk build and tests
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-latest, windows-11-arm]
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - if: runner.arch == 'ARM64'
+        run: |
+          Add-Content $env:GITHUB_ENV "CMAKE_GENERATOR=Ninja"
+          Add-Content $env:GITHUB_ENV "CMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY"
+          Add-Content $env:GITHUB_ENV "CC=clang-cl"
+          Add-Content $env:GITHUB_ENV "CXX=clang-cl"
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - run: cargo +stable fmt --manifest-path desktop/desk/Cargo.toml --check
+      - run: cargo +stable clippy --manifest-path desktop/desk/Cargo.toml --locked -- -D warnings
+      - run: cargo +stable test --manifest-path desktop/desk/Cargo.toml --locked
+      - run: cargo +stable build --manifest-path desktop/desk/Cargo.toml --locked --release

@@ -1,4 +1,4 @@
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 mod activity;
 mod cancellation;
 #[cfg(target_os = "macos")]
@@ -7,42 +7,54 @@ mod focus;
 mod focus_protocol;
 #[cfg(target_os = "macos")]
 mod intervention;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 mod keys;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 mod menu;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 mod outcome;
 mod protocol;
 mod text;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 mod tree;
+#[cfg(any(target_os = "macos", windows, test))]
+mod walk;
 
 #[cfg(target_os = "macos")]
 mod capture;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod pasteboard;
 mod whisper;
 
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]
+use mac as platform;
+#[cfg(target_os = "macos")]
 mod microphone;
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+#[path = "microphone_windows.rs"]
+mod microphone;
+#[cfg(not(any(target_os = "macos", windows)))]
 mod microphone {
     pub fn watch() -> Result<(), String> {
         Err("desk microphone needs macOS 14.2 or later".into())
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-mod mac {
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+use win as platform;
+
+#[cfg(not(any(target_os = "macos", windows)))]
+mod platform {
     use crate::protocol::{Command, ErrorCode, Failure, Point, Reply};
     #[derive(Default)]
     pub struct Desk(());
     impl Desk {
         pub fn handle(&mut self, _: Command, _: &mut dyn FnMut(u32, Point) -> Result<(), Failure>) -> Reply {
-            Reply::Error(Failure::new(ErrorCode::UnsupportedPlatform, "desk only drives macOS"))
+            Reply::Error(Failure::new(ErrorCode::UnsupportedPlatform, "desk only drives macOS and Windows"))
         }
     }
 }
@@ -72,7 +84,7 @@ fn main() {
 
 fn run(args: &[String]) -> Result<(), String> {
     cancellation::install()?;
-    let mut desk = mac::Desk::default();
+    let mut desk = platform::Desk::default();
     let arg = |i: usize| args.get(i).cloned().ok_or_else(|| USAGE.to_string());
     let png = args.iter().position(|a| a == "--png").and_then(|i| args.get(i + 1).cloned());
     let cmd = match args.first().map(String::as_str) {
@@ -208,7 +220,7 @@ impl Iterator for InputLines {
     }
 }
 
-fn serve(desk: &mut mac::Desk) -> Result<(), String> {
+fn serve(desk: &mut platform::Desk) -> Result<(), String> {
     let mut out = std::io::stdout().lock();
     let mut lines = InputLines::new();
     while let Some(line) = lines.next() {

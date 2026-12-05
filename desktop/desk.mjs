@@ -5,11 +5,12 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { flyTo } from "./cursor.mjs";
 
-const binary =
+const executable = process.platform === "win32" ? "desk.exe" : "desk";
+export const binary =
   process.env.QM_DESK_BIN ??
   (app.isPackaged
-    ? path.join(process.resourcesPath, "desk")
-    : path.join(path.dirname(fileURLToPath(import.meta.url)), "desk/target/release/desk"));
+    ? path.join(process.resourcesPath, executable)
+    : path.join(path.dirname(fileURLToPath(import.meta.url)), "desk/target/release", executable));
 const paced = process.env.QM_DESK_CURSOR !== "0";
 let child;
 let pending;
@@ -33,7 +34,7 @@ function stop(message = "Desktop computer access ended") {
         resolve();
       });
       proc.stdin.end();
-      proc.kill("SIGTERM");
+      if (process.platform !== "win32") proc.kill("SIGTERM");
     });
   }
 }

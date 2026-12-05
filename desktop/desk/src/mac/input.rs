@@ -39,29 +39,8 @@ fn describe(e: &El) -> String {
     }
 }
 
-fn clickable_point<T>(
-    visible: Rect,
-    mut hit: impl FnMut(CGPoint) -> Option<T>,
-    mut is_target: impl FnMut(&T) -> bool,
-) -> Result<CGPoint, Option<T>> {
-    let mut obstruction = None;
-    for (fx, fy) in [(0.5, 0.5), (0.25, 0.5), (0.75, 0.5), (0.5, 0.25), (0.5, 0.75)] {
-        let p = pt(visible.x + visible.w * fx, visible.y + visible.h * fy);
-        if let Some(element) = hit(p) {
-            if is_target(&element) {
-                return Ok(p);
-            }
-            obstruction.get_or_insert(element);
-        }
-    }
-    Err(obstruction)
-}
-
 pub(super) fn clickable(ax: &El, e: &El, index: u32, visible: Rect) -> Result<CGPoint, Failure> {
-    clickable_point(visible, |p| element_at(ax, p), |hit| within(hit, e)).map_err(|hit| {
-        let detail = hit.map(|element| format!("; hit testing found {} instead", describe(&element))).unwrap_or_default();
-        fail(ErrorCode::ActionFailed, format!("Cannot verify a clickable point for element {index}{detail}; reveal it and observe again"))
-    })
+    walk::clickable_point(visible, index, |p| element_at(ax, pt(p.x, p.y)), |hit| within(hit, e), describe).map(|p| pt(p.x, p.y))
 }
 
 pub(super) fn window_geometry(id: u32) -> Option<(i32, Rect)> {
@@ -247,25 +226,6 @@ pub(super) fn keyboard_target(ax: &El) -> Result<(i32, El), Failure> {
     Ok((owner, ax.clone()))
 }
 
-pub(super) fn check_menu_action(
-    action: &Action,
-    mut menu_press: impl FnMut(u32) -> Result<bool, Failure>,
-    menu_open: impl FnOnce() -> Result<bool, Failure>,
-) -> Result<(), Failure> {
-    let guarded = match action {
-        Action::Click { target: Target::Index(index), button: Button::Left, count: 1, modifiers, hold_ms: 0 } if modifiers.is_empty() => {
-            !menu_press(*index)?
-        }
-        Action::Perform { index, action } if matches!(action.as_str(), "AXPress" | "Press") => !menu_press(*index)?,
-        Action::Click { .. } | Action::Scroll { .. } | Action::Drag { .. } => true,
-        _ => false,
-    };
-    if guarded && menu_open()? {
-        return Err(fail(ErrorCode::ActionFailed, MENU_OPEN));
-    }
-    Ok(())
-}
-
 const MAX_MENU_CHECKS: usize = 128;
 
 fn popup_menu_open<T>(
@@ -345,9 +305,6 @@ fn menu_shown(hidden: Option<bool>, expanded: Option<bool>, size: Option<(f64, f
     hidden != Some(true) && expanded != Some(false) && size.is_none_or(|(w, h)| w > 0.0 && h > 0.0)
 }
 
-pub(super) const MENU_OPEN: &str =
-    "A menu is open, and pointer input inside or around it is unreliable. Click a menu item by its id, or press Escape to close the menu, then observe again.";
-
 pub(super) fn is_menu_item(e: &El) -> bool {
     has_role(e, MENU_ITEMS)
 }
@@ -396,17 +353,6 @@ pub(super) fn area_at(ax: &El, p: CGPoint) -> Option<El> {
 
 fn number(e: &El, name: &str) -> Option<f64> {
     attr(e, name)?.downcast::<CFNumber>()?.to_f64()
-}
-
-pub(super) fn scroll_pixels(amount: Amount, direction: Direction, viewport: Option<Rect>, fallback: Rect) -> i32 {
-    let view = viewport.unwrap_or(fallback);
-    match amount {
-        Amount::Pixels(n) => n as i32,
-        Amount::Pages(n) => {
-            let extent = if matches!(direction, Direction::Up | Direction::Down) { view.h } else { view.w };
-            (n.clamp(0.0, 20.0) * 0.85 * extent) as i32
-        }
-    }
 }
 
 pub(super) fn scroll_pages(host: &El, area: &El, direction: Direction, pages: f64) -> Result<bool, Failure> {
@@ -582,40 +528,7 @@ pub(super) fn set_value(
     }
     let want = held(&new).ok_or_else(|| fail(ErrorCode::ActionFailed, format!("element {index}'s new value could not be prepared")))?;
     let old = before.as_ref().and_then(held);
-    let mut now = None;
-    crate::outcome::after(
-        || {
-            now = attr(e, "AXValue").as_ref().and_then(held);
-            Ok(crate::outcome::Check::new(now.as_ref().is_some_and(|now| text::holds(&want, now)), ""))
-        },
-        SETTLE_MAX.as_millis() as u32,
-        cancellation::wait,
-        cancellation::cancelled,
-    )?;
-    match now {
-        Some(now) if text::holds(&want, &now) => {}
-        Some(now) if texty && Some(&now) == old.as_ref() => {
-            return Err(fail(
-                ErrorCode::ActionFailed,
-                format!(
-                    "element {index} did not take the value (it still reads {:?}); click it and use typeText or paste",
-                    clip(&now.shown(), 80)
-                ),
-            ))
-        }
-        Some(now) => {
-            return Err(fail(
-                ErrorCode::ActionFailed,
-                format!("element {index} reads {:?} after the write, not {value:?}; observe it before retrying", clip(&now.shown(), 80)),
-            ))
-        }
-        None => {
-            return Err(fail(
-                ErrorCode::ActionFailed,
-                format!("element {index}'s value could not be read back after the write, so it is unconfirmed; observe it before retrying"),
-            ))
-        }
-    }
+    crate::outcome::confirm(index, value, &want, old.as_ref(), texty, || attr(e, "AXValue").as_ref().and_then(held))?;
     if submit == Some(true) {
         if actions(e).iter().any(|a| a == "AXConfirm") {
             perform(&host, e, "AXConfirm")?;
@@ -694,31 +607,6 @@ mod tests {
         assert_eq!(resolve(Some(1)), Some(81));
         assert_eq!(resolve(Some(2)), Some(92));
         assert_eq!(resolve(None), None);
-    }
-
-    #[test]
-    fn menu_preflight_covers_press_aliases_and_pointer_variants() {
-        let click = Action::Click { target: Target::Index(3), button: Button::Left, count: 1, modifiers: vec![], hold_ms: 0 };
-        assert!(check_menu_action(&click, |_| Ok(true), || panic!("safe menu press")).is_ok());
-        assert!(check_menu_action(&click, |_| Ok(false), || Ok(true)).is_err());
-        for name in ["Press", "AXPress"] {
-            let action = Action::Perform { index: 3, action: name.into() };
-            assert!(check_menu_action(&action, |_| Ok(false), || Ok(true)).is_err());
-            assert!(check_menu_action(&action, |_| Ok(true), || panic!("safe menu press")).is_ok());
-        }
-        for action in [
-            Action::Click { button: Button::Right, target: Target::Index(3), count: 1, modifiers: vec![], hold_ms: 0 },
-            Action::Click { button: Button::Left, target: Target::Index(3), count: 2, modifiers: vec![], hold_ms: 0 },
-            Action::Scroll { target: Some(Target::Index(3)), direction: Direction::Down, amount: Amount::Pixels(10) },
-            Action::Drag { from: Point { x: 1.0, y: 1.0 }, to: Point { x: 2.0, y: 2.0 } },
-        ] {
-            assert!(check_menu_action(&action, |_| panic!("pointer route"), || Ok(true)).is_err());
-            assert!(check_menu_action(&action, |_| panic!("pointer route"), || Ok(false)).is_ok());
-        }
-        for action in [Action::Perform { index: 3, action: "AXCancel".into() }, Action::PressKey { key: "ESC".into(), hold_ms: 0 }] {
-            assert!(check_menu_action(&action, |_| panic!("nonpointer action"), || panic!("nonpointer action")).is_ok());
-        }
-        assert!(check_menu_action(&click, |_| Ok(false), || Err(menu_unavailable())).is_err());
     }
 
     #[test]
@@ -821,30 +709,5 @@ mod tests {
         formatter.setDateFormat(Some(&NSString::from_str("MMMM yyyy")));
         let value = formatter.stringFromDate(&target).to_string();
         assert!(date_value(&CFDate::new(original.timeIntervalSinceReferenceDate()), &value, 0xc0, &calendar).is_none());
-    }
-
-    #[test]
-    fn index_click_requires_a_positive_target_hit() {
-        let rect = Rect { x: 10.0, y: 20.0, w: 100.0, h: 80.0 };
-        for hits in [vec![None; 5], vec![Some("ancestor"); 5], vec![None, Some("cover"), Some("ancestor"), None, Some("cover")]] {
-            let mut hits = hits.into_iter();
-            assert!(clickable_point(rect, |_| hits.next().flatten(), |hit| *hit == "target" || *hit == "descendant").is_err());
-        }
-        let mut hits = [Some("cover"), None, Some("descendant")].into_iter();
-        let descendant = clickable_point(rect, |_| hits.next().flatten(), |hit| *hit == "target" || *hit == "descendant").unwrap();
-        assert_eq!((descendant.x, descendant.y), (85.0, 60.0));
-        let target = clickable_point(rect, |_| Some("target"), |hit| *hit == "target").unwrap();
-        assert_eq!((target.x, target.y), (60.0, 60.0));
-    }
-
-    #[test]
-    fn page_wheel_fallback_uses_the_scroll_pane_viewport() {
-        let pane = Rect { x: 0.0, y: 0.0, w: 200.0, h: 400.0 };
-        let row = Rect { x: 0.0, y: 0.0, w: 150.0, h: 20.0 };
-        let window = Rect { x: 0.0, y: 0.0, w: 800.0, h: 1000.0 };
-        assert_eq!(scroll_pixels(Amount::Pages(1.0), Direction::Down, Some(pane), row), 340);
-        assert_eq!(scroll_pixels(Amount::Pages(0.5), Direction::Right, Some(pane), window), 85);
-        assert_eq!(scroll_pixels(Amount::Pages(0.5), Direction::Up, None, window), 425);
-        assert_eq!(scroll_pixels(Amount::Pixels(17), Direction::Down, Some(pane), row), 17);
     }
 }

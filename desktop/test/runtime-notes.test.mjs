@@ -5,9 +5,10 @@ import vm from "node:vm";
 
 const source = await readFile(new URL("../runtime.js", import.meta.url), "utf8");
 
-function runtime(onRequest = () => {}) {
+function runtime(onRequest = () => {}, platform = "darwin") {
   const window = {
     deskHost: {
+      platform,
       async request(command) {
         onRequest(command);
         const { app } = command;
@@ -88,4 +89,12 @@ test("documentation can be recovered without resetting existing app objects", as
   await app.setValue(7, "after documentation", { submit: false });
   assert.equal(calls.at(-1).app, "test.app");
   assert.equal(calls.at(-1).actions[0].value, "after documentation");
+});
+
+test("a Windows host gets PC docs and notes keyed by executable name", async () => {
+  const window = runtime(undefined, "win32");
+  assert.match(window.__docs, /powershell\.exe/);
+  assert.doesNotMatch(window.__docs, /\bMac\b|sandbox-exec/);
+  await window.computer.getApp("chrome.exe");
+  assert.match(window.__drain().text, /App usage notes \(chrome\.exe\): Ctrl\+L/);
 });

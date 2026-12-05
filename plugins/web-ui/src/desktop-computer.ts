@@ -57,7 +57,10 @@ export async function answerDesktopCall(callId: string, post: Post, desk = deskt
   if (stop) {
     await post(`${path}/result`, {
       desktopClientId: windowId,
-      result: { content: "The turn was stopped before the call started, so nothing ran on the Mac.", isError: true },
+      result: {
+        content: "The turn was stopped before the call started, so nothing ran on the computer.",
+        isError: true,
+      },
     }).catch(unlessGone);
     return;
   }

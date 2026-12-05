@@ -30,6 +30,7 @@ import {
   stopRecording,
 } from "./meetings.mjs";
 import { tabStep } from "./shortcuts.mjs";
+import { handleSquirrelEvent, protocolClient } from "./squirrel.mjs";
 import { instanceUrl, externalUrl, browserLoginUrl, loginDestination, internalUrl } from "./url.mjs";
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
@@ -41,14 +42,19 @@ let setupWindow;
 let target;
 let pendingLogin;
 let loginStatus = "";
+const windowChrome = {
+  darwin: { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 20, y: 20 } },
+  win32: { titleBarStyle: "hidden", titleBarOverlay: { color: "#f5f4f0", symbolColor: "#1b3043", height: 48 } },
+}[process.platform];
 
 app.setName("QM");
 app.on("open-url", (event, url) => {
   event.preventDefault();
   void finishBrowserSignIn(url);
 });
-if (!app.requestSingleInstanceLock()) app.quit();
-else {
+const squirrelEvent = handleSquirrelEvent(app);
+if (!squirrelEvent && !app.requestSingleInstanceLock()) app.quit();
+else if (!squirrelEvent) {
   app.on("second-instance", (_event, argv) => {
     const callback = argv.find((arg) => arg.startsWith("qm-desktop:"));
     if (callback) void finishBrowserSignIn(callback);
@@ -80,7 +86,7 @@ function showSetup() {
     height: 760,
     minWidth: 700,
     minHeight: 650,
-    titleBarStyle: "hiddenInset",
+    ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset" } : {}),
     backgroundColor: "#f7f6f2",
     webPreferences: {
       preload: path.join(directory, "preload.cjs"),
@@ -102,12 +108,14 @@ function showSetup() {
 
 function handleComputerReply(reply) {
   if ([reply, reply.failure, reply.observation_failure].some((failure) => failure?.code === "permission_missing")) {
+    const retry = "Actions may already have completed; inspect the completion count and observe before retrying.";
+    if (process.platform === "win32")
+      return {
+        ...reply,
+        message: `QM cannot see or control apps running as administrator unless QM also runs as administrator. Ask the person to do this step or reopen that app without administrator rights. ${retry}`,
+      };
     void showComputerPermissions().catch((error) => dialog.showErrorBox("Computer access", error.message));
-    return {
-      ...reply,
-      message:
-        "Enable computer access in the desktop setup window. Actions may already have completed; inspect the completion count and observe before retrying.",
-    };
+    return { ...reply, message: `Enable computer access in the desktop setup window. ${retry}` };
   }
   return reply;
 }
@@ -205,7 +213,7 @@ async function showInstance(url) {
     minWidth: 800,
     minHeight: 600,
     backgroundColor: "#f5f4f0",
-    ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 20, y: 20 } } : {}),
+    ...windowChrome,
     webPreferences: {
       session: instanceSession(url),
       preload: path.join(directory, "workspace-preload.cjs"),
@@ -320,9 +328,7 @@ async function showInstance(url) {
             height: 800,
             minWidth: 600,
             minHeight: 400,
-            ...(process.platform === "darwin"
-              ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 20, y: 20 } }
-              : {}),
+            ...windowChrome,
             webPreferences: {
               session,
               preload: path.join(directory, "workspace-preload.cjs"),
@@ -370,7 +376,7 @@ async function showInstance(url) {
 
 async function start() {
   registerComputerPermissions();
-  app.setAsDefaultProtocolClient("qm-desktop");
+  app.setAsDefaultProtocolClient(...protocolClient());
   const configPath = path.join(app.getPath("userData"), "instance.json");
   try {
     target = instanceUrl(JSON.parse(await readFile(configPath, "utf8")).url);
@@ -476,8 +482,19 @@ async function start() {
   });
   ipcMain.handle("qm:computer-name", async (event) => {
     assertWorkspace(event);
+    if (process.platform !== "darwin") return hostname();
     const { stdout } = await promisify(execFile)("scutil", ["--get", "ComputerName"]);
     return stdout.trim() || hostname();
+  });
+  ipcMain.handle("qm:app-menu", (event, x, y) => {
+    assertWorkspace(event);
+    const point = Number.isFinite(x) && Number.isFinite(y) ? { x: Math.round(x), y: Math.round(y) } : {};
+    Menu.getApplicationMenu()?.popup({ window: BrowserWindow.fromWebContents(event.sender), ...point });
+  });
+  ipcMain.handle("qm:title-bar", (event, color, symbolColor) => {
+    assertWorkspace(event);
+    if (typeof color !== "string" || typeof symbolColor !== "string") throw new Error("Invalid title bar colors");
+    BrowserWindow.fromWebContents(event.sender)?.setTitleBarOverlay({ color, symbolColor });
   });
   ipcMain.handle("qm:current-instance", (event) => {
     assertSetup(event);
@@ -518,10 +535,9 @@ async function start() {
             },
           },
           { type: "separator" },
-          { role: "hide" },
-          { role: "hideOthers" },
-          { role: "unhide" },
-          { type: "separator" },
+          ...(process.platform === "darwin"
+            ? [{ role: "hide" }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" }]
+            : []),
           { role: "quit" },
         ],
       },

@@ -18,6 +18,10 @@ Computer use could only see and drive apps, so the simplest check on the person'
 
 No server, protocol or schema change beyond the `desktop` tool description.
 
+## Windows
+
+On Windows, `computer.run` runs `powershell.exe -NoLogo -NoProfile -NonInteractive -Command` with the person's normal user rights, unsandboxed: Windows has no per-process read-only profile comparable to `sandbox-exec` that an unprivileged app can apply, and the owner chose a working shell over none. The command starts in the home folder unless `cwd` is given, inherits the app's environment, has the same output capture and deadlines, and a timeout or reset kills the whole tree with `taskkill /T /F`. The runtime documentation tells the model it can change files there, so it must ask before anything destructive.
+
 ## Known gaps in stage A
 
 - **No long-running or interactive commands.** Everything must finish within one `desktop` call; there is no stdin, no TTY and no way to poll a running process.

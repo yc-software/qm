@@ -17,6 +17,7 @@
   "devDependencies": {
     "@electron/packager": "20.3.0",
     "electron": "44.4.3",
+    "electron-winstaller": "5.4.4",
     "jsdom": "^29.1.1"
   },
   "dependencies": {

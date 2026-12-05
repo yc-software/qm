@@ -19,21 +19,22 @@ contextBridge.exposeInMainWorld("qmDesktop", {
 window.addEventListener("DOMContentLoaded", () => {
   const root = document.documentElement;
   const mac = process.platform === "darwin";
+  const bar = 'html:is([data-qm-desktop="darwin"], [data-qm-desktop="win32"])';
   root.dataset.qmDesktop = process.platform;
   const style = document.createElement("style");
   style.textContent = `
-    html[data-qm-desktop="darwin"] body { padding-top: 48px; }
-    html[data-qm-desktop="darwin"] body::before {
+    ${bar} body { padding-top: 48px; }
+    ${bar} body::before {
       content: ""; position: fixed; inset: 0 0 auto; height: 48px;
       background: var(--background, #f5f4f0); z-index: 100;
       -webkit-app-region: drag;
     }
-    html[data-qm-desktop="darwin"] .layout { height: calc(100dvh - 48px); }
-    html[data-qm-desktop="darwin"] .layout.bannered {
+    ${bar} .layout { height: calc(100dvh - 48px); }
+    ${bar} .layout.bannered {
       height: calc(100dvh - 86px - env(safe-area-inset-top));
     }
-    html[data-qm-desktop="darwin"] .top-banner { top: 48px; }
-    html[data-qm-desktop="darwin"] header.top { top: 48px; }
+    ${bar} .top-banner { top: 48px; }
+    ${bar} header.top { top: 48px; }
     html[data-qm-desktop="darwin"] #app-view #main .admin-inner { margin-inline: 0; }
     @media (min-width: 901px) {
       html[data-qm-desktop="darwin"]:has(.admin-app:not(.hidden)) body { padding-top: 0; }
@@ -50,11 +51,17 @@ window.addEventListener("DOMContentLoaded", () => {
       }
     }
     @media (max-width: 900px) {
-      html[data-qm-desktop="darwin"] .admin-sidebar { top: calc(48px + var(--header-total-h)); }
+      ${bar} .admin-sidebar { top: calc(48px + var(--header-total-h)); }
     }
     @media (max-width: 860px) {
-      html[data-qm-desktop="darwin"] .layout { top: 48px; }
+      ${bar} .layout { top: 48px; }
     }
+    .qm-desktop-menu {
+      position: fixed; top: 8px; left: 8px; z-index: 101; width: 32px; height: 32px;
+      display: grid; place-items: center; padding: 0; border: 0; border-radius: 6px;
+      background: transparent; color: var(--foreground, #1b3043); -webkit-app-region: no-drag;
+    }
+    .qm-desktop-menu:hover { background: var(--accent, rgba(0, 0, 0, 0.06)); }
     @media (min-width: 861px) {
       html[data-qm-desktop="darwin"]:has(.layout:not(.bannered)) body { padding-top: 0; }
       html[data-qm-desktop="darwin"]:has(.layout:not(.bannered)) body::before { display: none; }
@@ -97,6 +104,42 @@ window.addEventListener("DOMContentLoaded", () => {
     html[data-qm-shortcuts] .session-row:has([data-qm-shortcut]) .session-menu { visibility: hidden; }
   `;
   document.head.append(style);
+  if (process.platform === "win32") {
+    const svg = (name, attributes) => {
+      const node = document.createElementNS("http://www.w3.org/2000/svg", name);
+      for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+      return node;
+    };
+    const icon = svg("svg", { width: 16, height: 16, viewBox: "0 0 16 16", "aria-hidden": "true" });
+    for (const y of [4, 8, 12])
+      icon.append(
+        svg("path", { d: `M2 ${y}h12`, stroke: "currentColor", "stroke-width": 1.5, "stroke-linecap": "round" }),
+      );
+    const menu = document.createElement("button");
+    menu.type = "button";
+    menu.className = "qm-desktop-menu";
+    menu.title = "Menu";
+    menu.ariaLabel = "Menu";
+    menu.append(icon);
+    menu.addEventListener("click", () => {
+      const { left, bottom } = menu.getBoundingClientRect();
+      void ipcRenderer.invoke("qm:app-menu", left, bottom);
+    });
+    document.body.append(menu);
+    let painted = "";
+    const paint = () => {
+      const colors = [
+        getComputedStyle(document.body, "::before").backgroundColor,
+        getComputedStyle(document.body).color,
+      ];
+      if (colors.join() === painted) return;
+      painted = colors.join();
+      void ipcRenderer.invoke("qm:title-bar", ...colors);
+    };
+    paint();
+    new MutationObserver(paint).observe(root, { attributes: true, attributeFilter: ["class", "style", "data-theme"] });
+    matchMedia("(prefers-color-scheme: dark)").addEventListener("change", paint);
+  }
   let links = [];
   let held = false;
   const clear = () => {

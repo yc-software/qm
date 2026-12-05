@@ -1,8 +1,17 @@
 import { app, autoUpdater } from "electron";
 import { updateElectronApp, UpdateSourceType } from "update-electron-app";
 
+const releases = "https://github.com/yc-software/qm/releases/download";
+
+export function updateFeed(platform = process.platform, arch = process.arch) {
+  if (platform === "darwin" && arch === "arm64") return `${releases}/desktop-updates`;
+  if (platform === "win32" && ["x64", "arm64"].includes(arch)) return `${releases}/desktop-updates-win32-${arch}`;
+  return undefined;
+}
+
 export function startUpdates(prepareRestart, resume = () => {}) {
-  if (!app.isPackaged || process.platform !== "darwin" || process.arch !== "arm64") return undefined;
+  const baseUrl = updateFeed();
+  if (!app.isPackaged || !baseUrl) return undefined;
   let restarting = false;
   let downloaded = false;
   autoUpdater.on("error", () => {
@@ -31,7 +40,7 @@ export function startUpdates(prepareRestart, resume = () => {}) {
   const updater = updateElectronApp({
     updateSource: {
       type: UpdateSourceType.StaticStorage,
-      baseUrl: "https://github.com/yc-software/qm/releases/download/desktop-updates",
+      baseUrl,
     },
     updateInterval: "5 minutes",
     onNotifyUser: () => {

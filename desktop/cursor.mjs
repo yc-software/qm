@@ -16,7 +16,7 @@ function reset() {
 function overlay(bounds) {
   const window = new BrowserWindow({
     ...bounds,
-    type: process.platform === "darwin" ? "panel" : undefined,
+    type: { darwin: "panel", win32: "toolbar" }[process.platform],
     frame: false,
     transparent: true,
     focusable: false,
@@ -40,7 +40,8 @@ function hide() {
   at = undefined;
 }
 
-export async function flyTo(point) {
+export async function flyTo(reported) {
+  const point = process.platform === "win32" ? screen.screenToDipPoint(reported) : reported;
   clearTimeout(idle);
   if (!watching) {
     watching = true;

@@ -1,6 +1,7 @@
 use crate::cancellation;
 use crate::outcome;
 
+mod clipboard;
 mod expect;
 mod input;
 mod markers;
@@ -9,6 +10,7 @@ mod windows;
 use crate::protocol::*;
 use crate::text::{self, Key as TextKey, Stroke};
 use crate::tree::{self, Item, Key, Locator, Props, ROOT};
+use crate::walk::{self, now_ms, web_ready, Walk, WalkAt, MAX_DEPTH, MAX_TREE_CHARS};
 use core_foundation::array::CFArray;
 use core_foundation::attributed_string::{CFAttributedString, CFAttributedStringGetAttributes, CFAttributedStringGetString};
 use core_foundation::base::{CFGetTypeID, CFHash, CFRange, CFType, CFTypeRef, TCFType};
@@ -90,13 +92,7 @@ extern "C" {
     ) -> i32;
 }
 
-const MAX_TREE_CHARS: usize = 60_000;
-const MAX_VISITS: usize = 6_000;
-const MAX_BUSY_VISITS: usize = 800;
-const MAX_DEPTH: usize = 200;
-const CLIPS: &[&str] = &["AXScrollArea", "AXWebArea"];
 const BORING: &[&str] = &["AXShowMenu", "AXScrollToVisible", "AXShowDefaultUI", "AXShowAlternateUI"];
-const SPARSE: &[&str] = &["AXWebArea", "AXGroup", "AXScrollArea", "AXLayoutArea", "AXUnknown"];
 const TRANSIENT: &[&str] = &["AXDialog", "AXSystemDialog", "AXFloatingWindow", "AXSystemFloatingWindow"];
 const POPUPS: &[&str] = &["AXSheet", "AXPopover", "AXDrawer", "AXMenu"];
 const INVALID_ELEMENT: i32 = -25202;
@@ -120,14 +116,9 @@ const FETCH: &[&str] = &[
     "AXSize",
     "AXChildren",
 ];
-const BUSY: &[&str] = &["AXBusyIndicator", "AXProgressIndicator"];
 const PRESS_MS: u64 = 50;
 const HOVER_MS: u64 = 30;
 static EVENT_NUMBER: AtomicI64 = AtomicI64::new(1);
-const SETTLE: Duration = Duration::from_millis(1000);
-const SETTLE_MIN: Duration = Duration::from_millis(200);
-const SETTLE_QUIET: Duration = Duration::from_millis(300);
-const SETTLE_MAX: Duration = Duration::from_millis(2000);
 const NOTICES: &[&str] = &[
     "AXCreated",
     "AXUIElementDestroyed",
@@ -146,12 +137,6 @@ const NOTICES: &[&str] = &[
     "AXWindowCreated",
     "AXLoadComplete",
 ];
-static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-
-fn now_ms() -> i64 {
-    EPOCH.get_or_init(Instant::now).elapsed().as_millis() as i64
-}
-
 #[derive(Default)]
 struct Notices {
     last: AtomicI64,
@@ -282,41 +267,7 @@ struct App {
     path: Option<std::path::PathBuf>,
 }
 
-struct Snapshot {
-    window: u32,
-    window_element: El,
-    frame: Rect,
-    elements: Vec<(u32, El)>,
-    popups: Vec<El>,
-    text: HashMap<u32, text::ObservedText>,
-    markers: HashMap<u32, (El, String)>,
-    ancestry: HashMap<u32, Vec<El>>,
-    lines: HashMap<Key, String>,
-    ids: tree::Ids<El>,
-    selected: Option<u32>,
-}
-
-impl Snapshot {
-    fn unseen(window: u32, window_element: El, frame: Rect, selected: Option<u32>) -> Snapshot {
-        Snapshot {
-            window,
-            window_element,
-            frame,
-            elements: vec![],
-            popups: vec![],
-            text: HashMap::new(),
-            markers: HashMap::new(),
-            ancestry: HashMap::new(),
-            lines: HashMap::new(),
-            ids: tree::Ids::default(),
-            selected,
-        }
-    }
-
-    fn matches_window(&self, element: &El, id: u32, frame: Option<Rect>) -> bool {
-        self.window == id && &self.window_element == element && frame == Some(self.frame)
-    }
-}
+type Snapshot = walk::Snapshot<El>;
 
 struct Enablement {
     prior: Vec<(&'static str, bool)>,
@@ -759,9 +710,6 @@ pub(crate) fn secure_element(e: &El) -> bool {
     tree::secure(&role, str_attr(e, "AXSubrole").as_deref())
 }
 
-const PASSWORD_PASTE: &str =
-    "The focused field is a password field. paste never reads password fields, so it cannot confirm the paste; click the field and use typeText instead";
-
 fn field(ax: &El) -> Option<Field> {
     let element = attr(ax, "AXFocusedUIElement")?;
     if secure_element(&element) {
@@ -780,7 +728,7 @@ fn paste(pid: i32, ax: &El, s: &str, format: PasteFormat) -> Result<(), Failure>
         None => chord("v")?.0,
     };
     if attr(ax, "AXFocusedUIElement").is_some_and(|focused| secure_element(&focused)) {
-        return Err(fail(ErrorCode::ActionFailed, PASSWORD_PASTE));
+        return Err(fail(ErrorCode::ActionFailed, crate::pasteboard::PASSWORD_PASTE));
     }
     let before = field(ax);
     let pasted = text::expected(s, format);
@@ -797,7 +745,8 @@ fn paste(pid: i32, ax: &El, s: &str, format: PasteFormat) -> Result<(), Failure>
         }
     };
     let cmd_v = || key(pid, v, CGEventFlags::CGEventFlagCommand, None, 0);
-    crate::pasteboard::paste(s, format, cmd_v, &mut check, &active)
+    let board = clipboard::Board(objc2_app_kit::NSPasteboard::generalPasteboard());
+    crate::pasteboard::paste(&board, s, format, cmd_v, &mut check, &active)
 }
 
 fn active() -> Result<(), Failure> {
@@ -914,14 +863,7 @@ fn on_current_space(win: u32) -> bool {
     })
 }
 
-struct Node {
-    props: Props,
-    has_value: bool,
-    raw: Option<String>,
-    rendered: Option<text::RenderedText>,
-    frame: Option<Rect>,
-    children: Vec<El>,
-}
+type Node = walk::Node<El>;
 
 thread_local! {
     static FETCH_NAMES: CFArray<CFString> = CFArray::from_CFTypes(&FETCH.iter().map(|n| cfs(n)).collect::<Vec<_>>());
@@ -1005,31 +947,6 @@ fn fetch(e: &El) -> Node {
     let children = get("AXChildren").cloned().map(list).unwrap_or_default();
     let raw = value.as_ref().or(get("AXTitle")).and_then(text_of);
     Node { props, has_value, raw, rendered: None, frame, children }
-}
-
-impl Node {
-    fn marker_candidate(&self, clip: Rect) -> bool {
-        !self.has_value
-            && !self.props.secure
-            && self.children.is_empty()
-            && matches!(self.props.role.as_str(), "AXStaticText" | "AXTextArea" | "AXTextField")
-            && self.frame.is_some_and(|frame| frame.w > 0.0 && frame.h > 0.0 && tree::intersect(frame, clip) == Some(frame))
-    }
-
-    fn limit_text(&mut self, budget: &mut usize) {
-        if let Some(rendered) = &self.rendered {
-            if let Some(remaining) = budget.checked_sub(rendered.retained_bytes()) {
-                *budget = remaining;
-            } else {
-                self.rendered = None;
-                self.props.rich_text = None;
-            }
-        }
-    }
-}
-
-fn rebind_text(text: HashMap<u32, text::ObservedText>, moved: &HashMap<u32, u32>) -> HashMap<u32, text::ObservedText> {
-    text.into_iter().map(|(id, text)| (*moved.get(&id).unwrap_or(&id), text)).collect()
 }
 
 fn attributed_supported(e: &El) -> bool {
@@ -1124,42 +1041,24 @@ fn attributed_runs(value: &CFAttributedString, expected: &str) -> Option<Vec<(St
 }
 
 fn attributed_text(e: &El, n: &Node) -> Option<text::RenderedText> {
-    let raw = n.raw.as_deref()?;
-    let prefix;
-    let visible = match n.props.visible_text.as_ref() {
-        Some(visible) => visible,
-        None => {
-            prefix = text::visible_text(raw, [0, isize::try_from(raw.encode_utf16().count()).ok()?], tree::MAX_TEXT)?;
-            &prefix
+    text::render_visible(n.raw.as_deref()?, n.props.visible_text.as_ref(), tree::MAX_TEXT, |range, expected| {
+        let parameter = unsafe { AXValueCreate(4, range.as_ptr() as *const c_void) };
+        if parameter.is_null() {
+            return None;
         }
-    };
-    if visible.text.is_empty() {
-        return None;
-    }
-    let range = [isize::try_from(visible.start).ok()?, isize::try_from(visible.shown_end - visible.start).ok()?];
-    let parameter = unsafe { AXValueCreate(4, range.as_ptr() as *const c_void) };
-    if parameter.is_null() {
-        return None;
-    }
-    let parameter = unsafe { CFType::wrap_under_create_rule(parameter) };
-    let mut value = std::ptr::null();
-    let result = unsafe {
-        AXUIElementCopyParameterizedAttributeValue(
-            e.as_CFTypeRef(),
-            cfs("AXAttributedStringForRange").as_concrete_TypeRef(),
-            parameter.as_CFTypeRef(),
-            &mut value,
-        )
-    };
-    let value = ax_result(result, value)?.downcast::<CFAttributedString>()?;
-    let runs = attributed_runs(&value, &visible.text)?;
-    let starts_line = visible.start == 0 || raw.encode_utf16().nth(visible.start - 1) == Some(10);
-    let mut markdown = text::attributed_text(&runs, starts_line)?;
-    markdown.offset(visible.start);
-    if visible.shown_end < visible.end {
-        markdown.syntax("\n… text truncated");
-    }
-    Some(markdown)
+        let parameter = unsafe { CFType::wrap_under_create_rule(parameter) };
+        let mut value = std::ptr::null();
+        let result = unsafe {
+            AXUIElementCopyParameterizedAttributeValue(
+                e.as_CFTypeRef(),
+                cfs("AXAttributedStringForRange").as_concrete_TypeRef(),
+                parameter.as_CFTypeRef(),
+                &mut value,
+            )
+        };
+        let value = ax_result(result, value)?.downcast::<CFAttributedString>()?;
+        attributed_runs(&value, expected)
+    })
 }
 
 fn complete(e: &El, mut n: Node, cache: Option<&mut Cache>) -> Node {
@@ -1214,245 +1113,32 @@ fn extras(ax: &El, main: &El) -> Vec<El> {
     out
 }
 
-#[derive(Clone, Copy)]
-struct WalkAt {
-    depth: usize,
-    anchor: u32,
-    clip: Rect,
-    at: Locator,
-}
+struct Source(Option<Cache>);
 
-struct Walk {
-    ids: tree::Ids<El>,
-    elements: Vec<(u32, El)>,
-    popups: Vec<El>,
-    text: HashMap<u32, text::ObservedText>,
-    markers: HashMap<u32, (El, String)>,
-    ancestry: HashMap<u32, Vec<El>>,
-    text_budget: usize,
-    notes: HashMap<u32, u32>,
-    truncated: bool,
-    visited: usize,
-    ancestors: Vec<El>,
-    window: Rect,
-    cache: Option<Cache>,
-}
+impl walk::Source for Source {
+    type El = El;
 
-impl Walk {
-    fn id(&mut self, e: &El, locator: Locator) -> u32 {
-        let id = self.ids.assign(e, unsafe { CFHash(e.as_CFTypeRef()) }, locator);
-        self.elements.push((id, e.clone()));
-        let mut path = self.ancestors.clone();
-        path.push(e.clone());
-        self.ancestry.insert(id, path);
-        id
+    fn fetch(&mut self, e: &El) -> Node {
+        fetch(e)
     }
 
-    fn full(&self) -> bool {
-        self.visited >= MAX_VISITS || cancellation::cancelled()
+    fn complete(&mut self, e: &El, n: Node) -> Node {
+        complete(e, n, self.0.as_mut())
     }
 
-    fn note(&mut self, anchor: u32, s: String) -> Item {
-        let seq = self.notes.entry(anchor).or_default();
-        let key = Key::Note(anchor, *seq);
-        *seq += 1;
-        Item::leaf(key, s)
+    fn hash(&self, e: &El) -> usize {
+        unsafe { CFHash(e.as_CFTypeRef()) }
     }
 
-    fn fold(&mut self, n: &mut Node) -> Option<Vec<Node>> {
-        if !n.props.folds_text() || n.children.is_empty() || n.children.len() > 20 || self.visited + n.children.len() > MAX_VISITS {
-            return None;
-        }
-        self.visited += n.children.len();
-        let kids: Vec<Node> = n.children.iter().map(|c| complete(c, fetch(c), self.cache.as_mut())).collect();
-        if kids.iter().all(|k| k.has_value && k.props.plain_text() && k.children.is_empty()) {
-            let parts: Vec<(String, Option<Rect>)> = kids.iter().filter_map(|k| Some((k.raw.clone()?, k.frame))).collect();
-            n.props.title = Some(tree::joined_text(&parts)).filter(|t| !t.is_empty());
-            n.children.clear();
-            None
-        } else {
-            Some(kids)
-        }
+    fn marker(&mut self, e: &El) -> Option<walk::Marker<El>> {
+        Some(match markers::read(e)? {
+            markers::Read::Text { range, raw, attributed } => {
+                let rendered = attributed_runs(&attributed, &raw).and_then(|runs| text::attributed_text(&runs, false));
+                walk::Marker::Text { range, raw, rendered }
+            }
+            markers::Read::Omitted(length) => walk::Marker::Omitted(length),
+        })
     }
-
-    fn visit(&mut self, e: &El, mut n: Node, context: WalkAt, force: bool, out: &mut Vec<Item>) {
-        let WalkAt { depth, anchor, clip, at } = context;
-        if depth > MAX_DEPTH {
-            self.truncated = true;
-            return;
-        }
-        let hash = unsafe { CFHash(e.as_CFTypeRef()) };
-        if self.ids.seen(e, hash) {
-            return;
-        }
-        if n.props.role == "AXPopUpButton" {
-            self.popups.push(e.clone());
-        }
-        let locator = at.child(&n.props);
-        let mut marker_source = None;
-        let mut marker_note = None;
-        if n.marker_candidate(clip) {
-            match markers::read(e) {
-                Some(markers::Read::Text { range, raw, attributed }) => {
-                    let retained = raw.capacity() * 3 + std::mem::size_of::<(El, String)>();
-                    if let Some(remaining) = self.text_budget.checked_sub(retained) {
-                        self.text_budget = remaining;
-                        n.rendered = attributed_runs(&attributed, &raw).and_then(|runs| text::attributed_text(&runs, false));
-                        n.props.rich_text = n.rendered.as_ref().map(|rendered| rendered.markdown.clone());
-                        n.props.value = Some(raw.clone());
-                        n.raw = Some(raw.clone());
-                        marker_note = Some(format!(
-                            "Text from element marker range: {} UTF-16 units; text selection unavailable",
-                            raw.encode_utf16().count()
-                        ));
-                        marker_source = Some((range, raw));
-                    } else {
-                        self.truncated = true;
-                        marker_note = Some("… marker text omitted; observation text budget reached".into());
-                    }
-                }
-                Some(markers::Read::Omitted(length)) => {
-                    self.truncated = true;
-                    marker_note = Some(format!(
-                        "… element marker range length is {length}; text not read because it exceeds the {}-unit limit",
-                        tree::MAX_TEXT
-                    ));
-                }
-                None => {}
-            }
-        }
-        let prefetched = self.fold(&mut n);
-        n.limit_text(&mut self.text_budget);
-        let (s, keep) = n.props.describe();
-        let keep = keep || force || marker_note.is_some();
-        let clip = narrow(clip, &n.props.role, n.frame);
-        let drawn = n.props.role == "AXWebArea" || n.children.is_empty();
-        let (anchor, mut kids) = if keep { (self.id(e, locator), vec![]) } else { (anchor, vec![]) };
-        self.ancestors.push(e.clone());
-        self.children(&n.children, prefetched, WalkAt { depth: depth + 1, anchor, clip, at: locator }, n.props.content_list(), &mut kids);
-        self.ancestors.pop();
-        if kids.is_empty()
-            && drawn
-            && !self.truncated
-            && SPARSE.contains(&n.props.role.as_str())
-            && n.frame.is_some_and(|f| tree::sparse(f, self.window, 0))
-        {
-            let note =
-                "… nothing readable inside; the app may draw this area itself (for example a canvas). Use the screenshot and point targets";
-            kids.push(self.note(anchor, note.into()));
-        }
-        if keep {
-            if let Some(note) = marker_note {
-                kids.push(self.note(anchor, note));
-            }
-            if let Some(source) = marker_source {
-                self.markers.insert(anchor, source);
-            } else if let (Some(value), Some(rendered)) = (n.raw, n.rendered) {
-                self.text.insert(anchor, text::ObservedText::new(&value, rendered));
-            }
-            out.push(Item { key: Key::Element(anchor), text: s, kids });
-        } else {
-            out.extend(kids);
-        }
-    }
-
-    fn text_run(&mut self, run: &mut Vec<(El, Node)>, context: WalkAt, out: &mut Vec<Item>) {
-        match run.len() {
-            0 => {}
-            1 => {
-                let (e, n) = run.pop().unwrap();
-                self.visit(&e, n, context, false, out);
-            }
-            _ => {
-                let texts: Vec<(String, Option<Rect>)> = run.iter().filter_map(|(_, n)| Some((n.raw.clone()?, n.frame))).collect();
-                let (first, n) = &run[0];
-                let id = self.id(first, context.at.child(&n.props));
-                out.push(Item::leaf(Key::Element(id), tree::merged_text(&texts)));
-            }
-        }
-        run.clear();
-    }
-
-    fn children(&mut self, kids: &[El], prefetched: Option<Vec<Node>>, context: WalkAt, list: bool, out: &mut Vec<Item>) {
-        let WalkAt { anchor, clip, .. } = context;
-        let mut prefetched = prefetched.unwrap_or_default().into_iter();
-        let mut hidden = 0;
-        let mut run: Vec<(El, Node)> = vec![];
-        for (i, c) in kids.iter().enumerate() {
-            let prefetched_node = prefetched.next();
-            if cancellation::cancelled() || (prefetched_node.is_none() && self.full()) {
-                self.truncated = true;
-                self.text_run(&mut run, context, out);
-                let note = format!("… {} more not shown; the observation size limit was reached", kids.len() - i);
-                out.push(self.note(anchor, note));
-                break;
-            }
-            let loaded = prefetched_node.is_some();
-            let n = prefetched_node.unwrap_or_else(|| {
-                self.visited += 1;
-                fetch(c)
-            });
-            if n.frame.is_some_and(|f| tree::visible(f, clip).is_none()) {
-                hidden += 1;
-                continue;
-            }
-            let mut n = if loaded { n } else { complete(c, n, self.cache.as_mut()) };
-            n.props.list_item = list;
-            if n.props.plain_text() && n.has_value && n.children.is_empty() {
-                run.push((c.clone(), n));
-                continue;
-            }
-            self.text_run(&mut run, context, out);
-            self.visit(c, n, context, false, out);
-        }
-        self.text_run(&mut run, context, out);
-        if hidden > 0 {
-            out.push(self.note(anchor, format!("… {hidden} more offscreen; scroll to reveal")));
-        }
-    }
-}
-
-fn relocate(roots: &[(El, Locator)], target: Locator) -> Option<El> {
-    let mut queue: std::collections::VecDeque<(El, Locator)> = roots.iter().cloned().collect();
-    let (mut found, mut seen) = (None, 0);
-    while let Some((e, at)) = queue.pop_front() {
-        seen += 1;
-        if seen > MAX_VISITS || cancellation::cancelled() {
-            return None;
-        }
-        let n = fetch(&e);
-        let here = at.child(&n.props);
-        if here == target {
-            if found.is_some() {
-                return None;
-            }
-            found = Some(e);
-        }
-        queue.extend(n.children.into_iter().map(|c| (c, here)));
-    }
-    found
-}
-
-fn web_ready<T>(root: T, required: bool, mut read: impl FnMut(&T) -> Option<(bool, Vec<T>)>) -> Option<bool> {
-    let mut stack = vec![(root, 0)];
-    let mut seen = 0;
-    let mut found = false;
-    while let Some((element, depth)) = stack.pop() {
-        seen += 1;
-        if seen > MAX_BUSY_VISITS || depth > MAX_DEPTH {
-            return None;
-        }
-        let (web, children) = read(&element)?;
-        if web {
-            found = true;
-            if children.is_empty() {
-                return Some(false);
-            }
-        } else {
-            stack.extend(children.into_iter().map(|child| (child, depth + 1)));
-        }
-    }
-    Some(found || !required)
 }
 
 fn electron_app(app: &App) -> bool {
@@ -1463,13 +1149,6 @@ fn electron_app(app: &App) -> bool {
         .and_then(|bundle| bundle.objectForInfoDictionaryKey(&NSString::from_str("NSPrincipalClass")))
         .and_then(|value| value.downcast::<NSString>().ok())
         .is_some_and(|class| class.to_string() == "AtomApplication")
-}
-
-fn narrow(clip: Rect, role: &str, f: Option<Rect>) -> Rect {
-    match f {
-        Some(f) if CLIPS.contains(&role) => tree::intersect(f, clip).unwrap_or(Rect { w: 0.0, h: 0.0, ..clip }),
-        _ => clip,
-    }
 }
 
 fn visible_rect(e: &El, f: Rect, window: Rect) -> Option<Rect> {
@@ -1483,31 +1162,25 @@ fn visible_rect(e: &El, f: Rect, window: Rect) -> Option<Rect> {
             root = Some((role, p));
             break;
         }
-        if CLIPS.contains(&role.as_str()) {
+        if walk::CLIPS.contains(&role.as_str()) {
             clips.push((role, frame(&p)));
         }
         parent = attr(&p, "AXParent");
     }
-    let everywhere = Rect { x: -1e9, y: -1e9, w: 2e9, h: 2e9 };
     let base = match root {
         Some((role, w)) if role == "AXWindow" => frame(&w).unwrap_or(window),
-        Some(_) => everywhere,
+        Some(_) => walk::EVERYWHERE,
         None => window,
     };
-    let clip = clips.iter().rev().fold(base, |c, (role, f)| narrow(c, role, *f));
+    let clip = clips.iter().rev().fold(base, |c, (role, f)| walk::narrow(c, role, *f));
     tree::visible(f, clip)
 }
 
-fn busy(e: &El, depth: usize, seen: &mut usize) -> bool {
-    *seen += 1;
-    if *seen > MAX_BUSY_VISITS || depth > MAX_DEPTH {
-        return false;
-    }
-    let mut values = READINESS_NAMES.with(|names| fetch_attributes(e, names)).into_iter();
-    if values.next().flatten().as_ref().and_then(text_of).is_some_and(|role| BUSY.contains(&role.as_str())) {
-        return true;
-    }
-    values.next().flatten().map(list).unwrap_or_default().iter().any(|c| busy(c, depth + 1, seen))
+fn busy(e: &El) -> bool {
+    walk::busy(e, 0, &mut 0, &mut |e| {
+        let mut values = READINESS_NAMES.with(|names| fetch_attributes(e, names)).into_iter();
+        (values.next().flatten().as_ref().and_then(text_of), values.next().flatten().map(list).unwrap_or_default())
+    })
 }
 
 fn select(
@@ -1542,33 +1215,16 @@ fn select(
     }
 }
 
+fn pump() {
+    CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, Duration::from_millis(50), false);
+}
+
 fn quiet(since: Instant, notices: &Notices, minimum: Duration, silence: Duration, maximum: Duration) {
-    let start = now_ms() - since.elapsed().as_millis() as i64;
-    loop {
-        CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, Duration::from_millis(50), false);
-        let elapsed = since.elapsed();
-        let last = notices.last.load(Ordering::Relaxed).max(start);
-        if active().is_err() || elapsed >= maximum {
-            return;
-        }
-        if elapsed >= minimum && now_ms() - last >= silence.as_millis() as i64 {
-            return;
-        }
-    }
+    walk::quiet(since, &notices.last, pump, || active().is_err(), minimum, silence, maximum);
 }
 
 fn settle(w: &El, since: Instant, notices: Option<&Notices>) {
-    if let Some(n) = notices {
-        quiet(since, n, SETTLE_MIN, SETTLE_QUIET, SETTLE_MAX);
-    } else {
-        cancellation::wait(SETTLE.saturating_sub(since.elapsed()));
-    }
-    for _ in 0..16 {
-        if cancellation::cancelled() || !busy(w, 0, &mut 0) {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(300));
-    }
+    walk::settle(since, notices.map(|n| &n.last), pump, || active().is_err(), || busy(w));
 }
 
 fn permissions(prompt: bool) -> Reply {
@@ -1714,30 +1370,19 @@ impl Desk {
         let win = window_id(&w);
         let f = frame(&w).unwrap_or(Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 });
         let mut prev = self.cache.remove(&app.pid).filter(|s| s.window == win);
-        let mut walk = Walk {
-            ids: prev.as_mut().map(|p| std::mem::take(&mut p.ids)).unwrap_or_default(),
-            elements: vec![],
-            popups: vec![],
-            text: HashMap::new(),
-            markers: HashMap::new(),
-            ancestry: HashMap::new(),
-            text_budget: 1024 * 1024,
-            notes: HashMap::new(),
-            truncated: false,
-            visited: 0,
-            ancestors: vec![],
-            window: f,
-            cache: self.observers.get_mut(&app.pid).map(Observer::take_cache),
-        };
+        let mut walk = Walk::new(
+            Source(self.observers.get_mut(&app.pid).map(Observer::take_cache)),
+            prev.as_mut().map(|p| std::mem::take(&mut p.ids)).unwrap_or_default(),
+            f,
+        );
         let mut items = vec![];
-        let everywhere = Rect { x: -1e9, y: -1e9, w: 2e9, h: 2e9 };
         let others = extras(&ax, &w);
         if !others.is_empty() {
             items.push(Item::leaf(Key::Section(0), "Open menus and other windows of this app:".into()));
             for o in &others {
-                let n = complete(o, fetch(o), walk.cache.as_mut());
+                let n = complete(o, fetch(o), walk.source.0.as_mut());
                 walk.ancestors = attr(o, "AXParent").into_iter().collect();
-                walk.visit(o, n, WalkAt { depth: 0, anchor: ROOT, clip: everywhere, at: Locator::ROOT }, true, &mut items);
+                walk.visit(o, n, WalkAt { depth: 0, anchor: ROOT, clip: walk::EVERYWHERE, at: Locator::ROOT }, true, &mut items);
             }
             let title = str_attr(&w, "AXTitle").unwrap_or_default();
             items.push(Item::leaf(Key::Section(1), format!("Window \"{}\":", tree::clip(&title, 80))));
@@ -1747,31 +1392,23 @@ impl Desk {
         walk.children(
             &kids,
             None,
-            WalkAt { depth: 0, anchor: ROOT, clip: if f.w > 0.0 && f.h > 0.0 { f } else { everywhere }, at: Locator::ROOT },
+            WalkAt { depth: 0, anchor: ROOT, clip: if f.w > 0.0 && f.h > 0.0 { f } else { walk::EVERYWHERE }, at: Locator::ROOT },
             false,
             &mut items,
         );
-        if let (Some(o), Some(c)) = (self.observers.get_mut(&app.pid), walk.cache.take()) {
+        if let (Some(o), Some(c)) = (self.observers.get_mut(&app.pid), walk.source.0.take()) {
             o.cache = c;
         }
-        let moved = walk.ids.rebind(dead);
-        items.iter_mut().for_each(|i| i.renumber(&moved));
-        walk.text = rebind_text(walk.text, &moved);
-        walk.ancestry = walk.ancestry.into_iter().map(|(id, path)| (*moved.get(&id).unwrap_or(&id), path)).collect();
-        walk.markers = walk.markers.into_iter().map(|(id, source)| (*moved.get(&id).unwrap_or(&id), source)).collect();
-        for (id, _) in walk.elements.iter_mut() {
-            *id = *moved.get(id).unwrap_or(id);
-        }
+        let moved = walk.finish(&mut items, dead);
         let (mut lines, cut) = tree::layout(&items, MAX_TREE_CHARS);
         if let Some(focus) = attr(&ax, "AXFocusedUIElement") {
-            let what = match walk.elements.iter().find(|(_, e)| *e == focus) {
-                Some((id, _)) if lines.iter().any(|(k, _)| *k == Key::Element(*id)) => format!("[{id}]"),
-                _ => format!("{} (not in the tree above)", complete(&focus, fetch(&focus), None).props.describe().0),
-            };
-            lines.push((Key::Info(0), format!("Focus: {what}")));
-            if let Some(sel) = (!secure_element(&focus)).then(|| str_attr(&focus, "AXSelectedText")).flatten() {
-                lines.push((Key::Info(1), format!("Selected text: \"{}\"", tree::clip(&sel, tree::MAX_TEXT))));
-            }
+            walk::focus_lines(
+                &mut lines,
+                &walk.elements,
+                &focus,
+                || complete(&focus, fetch(&focus), None).props.describe().0,
+                || (!secure_element(&focus)).then(|| str_attr(&focus, "AXSelectedText")).flatten(),
+            );
         }
         let (screenshot, screenshot_error) = if shot {
             let related = input::related_windows(app.pid, &w, f, &others);
@@ -1782,7 +1419,6 @@ impl Desk {
         } else {
             (None, None)
         };
-        let moved: HashSet<u32> = moved.into_values().collect();
         let rendered = tree::render(&lines, prev.as_ref().filter(|_| diff).map(|p| &p.lines), &moved);
         let obs = Observation {
             app: app.name.clone(),
@@ -1799,23 +1435,7 @@ impl Desk {
             screenshot,
             screenshot_error,
         };
-        let lines: HashMap<_, _> = lines.into_iter().collect();
-        self.cache.insert(
-            app.pid,
-            Snapshot {
-                window: win,
-                window_element: w.clone(),
-                frame: f,
-                elements: walk.elements,
-                popups: walk.popups,
-                text: walk.text.into_iter().filter(|(id, _)| lines.contains_key(&Key::Element(*id))).collect(),
-                markers: walk.markers.into_iter().filter(|(id, _)| lines.contains_key(&Key::Element(*id))).collect(),
-                ancestry: walk.ancestry.into_iter().filter(|(id, _)| lines.contains_key(&Key::Element(*id))).collect(),
-                lines,
-                ids: walk.ids.carry(),
-                selected,
-            },
-        );
+        self.cache.insert(app.pid, walk.snapshot(win, w.clone(), f, lines.into_iter().collect(), selected));
         self.activity.clear(app.pid, observed_at);
         Ok(obs)
     }
@@ -1853,36 +1473,7 @@ impl Desk {
     }
 
     fn wait_for_user(&self, app: &App, observing: bool) -> Result<(), Failure> {
-        let start = Instant::now();
-        loop {
-            if cancellation::cancelled() {
-                return Err(fail(ErrorCode::ActionFailed, "Computer action cancelled"));
-            }
-            if let Some(watcher) = &self.watcher {
-                watcher.check()?;
-            }
-            match self.activity.gate(app.pid, start, Instant::now()) {
-                crate::activity::Gate::Ready => return Ok(()),
-                crate::activity::Gate::Changed if observing => return Ok(()),
-                crate::activity::Gate::Busy(left) => {
-                    return Err(fail(
-                        ErrorCode::ActionFailed,
-                        format!(
-                            "The user is still interacting with '{}'; wait {} seconds and retry.",
-                            app.name,
-                            left.as_secs_f64().ceil() as u64
-                        ),
-                    ))
-                }
-                crate::activity::Gate::Wait(duration) => cancellation::wait(duration),
-                crate::activity::Gate::Changed => {
-                    return Err(fail(
-                        ErrorCode::ActionFailed,
-                        format!("The user changed '{}'. Observe it again before sending more actions.", app.name),
-                    ))
-                }
-            }
-        }
+        self.activity.wait_for_user(app.pid, &app.name, observing, || self.watcher.as_ref().map_or(Ok(()), |watcher| watcher.check()))
     }
 
     fn act(
@@ -2037,37 +1628,13 @@ impl Desk {
 
     fn element(&self, pid: i32, index: u32) -> Result<El, Failure> {
         let s = self.cache.get(&pid).ok_or_else(|| fail(ErrorCode::BadIndex, "observe first"))?;
-        let e = s
-            .elements
-            .iter()
-            .find(|(id, _)| *id == index)
-            .map(|(_, e)| e.clone())
-            .ok_or_else(|| fail(ErrorCode::BadIndex, format!("no element {index}; observe again")))?;
-        let gone = || fail(ErrorCode::BadIndex, format!("element {index} changed or is gone; observe again before acting"));
-        let target = s.ids.locator(index).ok_or_else(gone)?;
-        let mut roots: Vec<(El, Locator)> =
-            attr(&s.window_element, "AXChildren").map(list).unwrap_or_default().into_iter().map(|c| (c, Locator::ROOT)).collect();
-        let extra_roots = extras(&app_element(pid), &s.window_element);
-        roots.extend(extra_roots.iter().cloned().map(|o| (o, Locator::ROOT)));
-        if !dead(&e) {
-            let mut ancestry = s.ancestry.get(&index).ok_or_else(gone)?.as_slice();
-            if let Some(at) = ancestry.iter().take(2).position(|element| extra_roots.contains(element)) {
-                let parent = attr(&ancestry[at], "AXParent");
-                if parent.as_ref() != at.checked_sub(1).map(|parent| &ancestry[parent]) {
-                    return Err(gone());
-                }
-                ancestry = &ancestry[at..];
-            }
-            let current = tree::path_locator(&e, &roots, MAX_DEPTH, ancestry, |element| {
-                if cancellation::cancelled() {
-                    return None;
-                }
-                let node = fetch(element);
-                Some((node.props, node.children))
-            });
-            return if current == Some(target) { Ok(e) } else { Err(gone()) };
-        }
-        s.ids.relocate(index, |locator| relocate(&roots, locator)).ok_or_else(gone)
+        s.element(
+            index,
+            || (attr(&s.window_element, "AXChildren").map(list).unwrap_or_default(), extras(&app_element(pid), &s.window_element)),
+            dead,
+            |e| attr(e, "AXParent"),
+            fetch,
+        )
     }
 
     fn point(&self, pid: i32, t: Target) -> Result<CGPoint, Failure> {
@@ -2105,7 +1672,7 @@ impl Desk {
     }
 
     fn check_menu(&self, pid: i32, ax: &El, action: &Action) -> Result<(), Failure> {
-        input::check_menu_action(
+        crate::menu::check_action(
             action,
             |index| {
                 let element = self.element(pid, index)?;
@@ -2122,7 +1689,7 @@ impl Desk {
         input::focus_field(ax, element, || {
             let snapshot = self.cache.get(&pid).ok_or_else(|| fail(ErrorCode::BadIndex, "Observe before acting"))?;
             if input::menu_open(ax, &snapshot.popups)? {
-                return Err(fail(ErrorCode::ActionFailed, input::MENU_OPEN));
+                return Err(fail(ErrorCode::ActionFailed, crate::menu::MENU_OPEN));
             }
             let point = self.point(pid, Target::Index(index))?;
             let (owner, press) = self.pointer(ax, point, true)?;
@@ -2186,10 +1753,7 @@ impl Desk {
             }
             Action::SelectText { index, text, prefix, suffix, selection } => {
                 if self.cache.get(&pid).is_some_and(|snapshot| snapshot.markers.contains_key(index)) {
-                    return Err(fail(
-                        ErrorCode::ActionFailed,
-                        "This element exposes text markers without a numeric text value; selection by text is unavailable",
-                    ));
+                    return Err(fail(ErrorCode::ActionFailed, walk::MARKER_SELECTION));
                 }
                 let element = self.element(pid, *index)?;
                 select(
@@ -2241,7 +1805,7 @@ impl Desk {
                 }
                 .unwrap_or(Rect { x: 0.0, y: 0.0, w: 600.0, h: 600.0 });
                 let (to, press) = self.pointer(ax, p, false)?;
-                let mut left = input::scroll_pixels(*amount, *direction, viewport, view);
+                let mut left = walk::scroll_pixels(*amount, *direction, viewport, view);
                 while left > 0 {
                     active()?;
                     let n = left.min(120);
@@ -2454,21 +2018,6 @@ mod tests {
     }
 
     #[test]
-    fn web_readiness_waits_for_missing_electron_content_and_stops_at_limits() {
-        use super::web_ready;
-        use std::collections::HashMap;
-        let mut nodes = HashMap::from([(0, (false, vec![1])), (1, (false, vec![]))]);
-        assert_eq!(web_ready(0, false, |id| nodes.get(id).cloned()), Some(true));
-        assert_eq!(web_ready(0, true, |id| nodes.get(id).cloned()), Some(false));
-        nodes.insert(1, (true, vec![]));
-        assert_eq!(web_ready(0, true, |id| nodes.get(id).cloned()), Some(false));
-        nodes.insert(1, (true, vec![2]));
-        assert_eq!(web_ready(0, true, |id| nodes.get(id).cloned()), Some(true));
-        assert_eq!(web_ready(0, true, |_| None::<(bool, Vec<i32>)>), None);
-        assert_eq!(web_ready(0, true, |id| Some((false, vec![id + 1]))), None);
-    }
-
-    #[test]
     fn primary_window_preserves_authoritative_choice_and_uses_last_fallback() {
         use super::primary_window;
         assert_eq!(primary_window(Some((1, true)), || panic!("focused window is authoritative"), || vec![(2, false)]), Some((1, true)));
@@ -2497,128 +2046,10 @@ mod tests {
     fn observed_window_rejects_rebound_identity_with_same_element_and_frame() {
         let element = app_element(10001);
         let frame = Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 };
-        let snapshot = Snapshot {
-            window: 42,
-            window_element: element.clone(),
-            frame,
-            elements: vec![],
-            popups: vec![],
-            text: HashMap::new(),
-            markers: HashMap::new(),
-            ancestry: HashMap::new(),
-            lines: HashMap::new(),
-            ids: tree::Ids::default(),
-            selected: None,
-        };
+        let snapshot = Snapshot::unseen(42, element.clone(), frame, None);
         assert!(snapshot.matches_window(&element, 42, Some(frame)));
         assert!(!snapshot.matches_window(&element, 43, Some(frame)));
         assert!(!snapshot.matches_window(&element, 0, Some(frame)));
-    }
-
-    #[test]
-    fn prefetched_children_keep_content_clipping_and_visit_budget() {
-        let window = Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 };
-        let mut walk = Walk {
-            ids: tree::Ids::default(),
-            elements: vec![],
-            popups: vec![],
-            text: HashMap::new(),
-            markers: HashMap::new(),
-            ancestry: HashMap::new(),
-            text_budget: 1024 * 1024,
-            notes: HashMap::new(),
-            truncated: false,
-            visited: MAX_VISITS,
-            ancestors: vec![],
-            window,
-            cache: None,
-        };
-        let node = |title: &str, x| Node {
-            has_value: false,
-            props: Props { role: "AXButton".into(), title: Some(title.into()), ..Default::default() },
-            raw: None,
-            rendered: None,
-            frame: Some(Rect { x, y: 10.0, w: 20.0, h: 20.0 }),
-            children: vec![],
-        };
-        let elements = [app_element(10001), app_element(10002)];
-        let mut items = vec![];
-        walk.children(
-            &elements,
-            Some(vec![node("Apply", 10.0), node("Offscreen", 200.0)]),
-            WalkAt { depth: 0, anchor: ROOT, clip: window, at: Locator::ROOT },
-            false,
-            &mut items,
-        );
-        let (lines, cut) = tree::layout(&items, MAX_TREE_CHARS);
-        assert_eq!(walk.visited, MAX_VISITS);
-        assert!(!walk.truncated && !cut);
-        assert_eq!(walk.elements.len(), 1);
-        assert!(lines.iter().any(|(_, line)| line.contains("Apply")));
-        assert!(lines.iter().any(|(_, line)| line.contains("1 more offscreen")));
-        assert!(!lines.iter().any(|(_, line)| line.contains("Offscreen")));
-        let mut unprefetched = vec![];
-        walk.children(&elements[..1], None, WalkAt { depth: 0, anchor: ROOT, clip: window, at: Locator::ROOT }, false, &mut unprefetched);
-        assert!(walk.truncated);
-        assert_eq!(walk.visited, MAX_VISITS);
-    }
-
-    #[test]
-    fn marker_candidates_require_absent_native_value() {
-        let clip = Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 };
-        for value in [None, Some(""), Some("   "), Some("text")] {
-            let node = Node {
-                has_value: value.is_some(),
-                props: Props {
-                    role: "AXTextField".into(),
-                    value: value.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
-                    ..Default::default()
-                },
-                raw: value.map(str::to_string),
-                rendered: None,
-                frame: Some(clip),
-                children: vec![],
-            };
-            assert_eq!(node.marker_candidate(clip), value.is_none());
-        }
-    }
-
-    #[test]
-    fn observed_selection_follows_rebound_element_ids() {
-        let locator = Locator::ROOT.child(&Props { role: "AXTextArea".into(), identifier: Some("editor".into()), ..Default::default() });
-        let mut ids = tree::Ids::default();
-        let old = ids.assign(&"old", 1, locator);
-        let mut ids = ids.carry();
-        let new = ids.assign(&"new", 2, locator);
-        let rendered = text::attributed_text(&[("hello".into(), text::TextStyle { bold: true, ..Default::default() })], true).unwrap();
-        let mapping = rebind_text(HashMap::from([(new, text::ObservedText::new("hello", rendered))]), &ids.rebind(|e| *e == "old"));
-        assert!(!mapping.contains_key(&new));
-        assert_eq!(text::observed_selection_range("hello", mapping.get(&old), "**hello**", "", "", Selection::Text).unwrap(), [0, 5]);
-    }
-
-    #[test]
-    fn observed_selection_budget_falls_back_to_plain_text() {
-        let rendered = text::attributed_text(&[("hello".into(), text::TextStyle { bold: true, ..Default::default() })], true).unwrap();
-        let mut budget = rendered.retained_bytes();
-        let mut node = Node {
-            has_value: true,
-            props: Props {
-                role: "AXTextArea".into(),
-                value: Some("hello".into()),
-                rich_text: Some(rendered.markdown.clone()),
-                ..Default::default()
-            },
-            raw: Some("hello".into()),
-            rendered: Some(rendered),
-            frame: None,
-            children: vec![],
-        };
-        node.limit_text(&mut budget);
-        assert_eq!(budget, 0);
-        assert!(node.props.describe().0.contains("markdown:"));
-        node.limit_text(&mut budget);
-        assert!(node.rendered.is_none());
-        assert_eq!(node.props.describe().0, "TextArea = \"hello\"");
     }
 
     #[test]
@@ -2659,16 +2090,6 @@ mod tests {
 
     fn app(name: &str, bundle: &str, path: &str, pid: i32) -> App {
         App { name: name.into(), bundle: Some(bundle.into()), path: Some(path.into()), pid, active: false, launched: None }
-    }
-
-    #[test]
-    fn disjoint_scroll_clips_do_not_reveal_descendants() {
-        let window = Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 };
-        let outer = narrow(window, "AXScrollArea", Some(Rect { x: 0.0, y: 0.0, w: 30.0, h: 30.0 }));
-        let inner = narrow(outer, "AXWebArea", Some(Rect { x: 50.0, y: 50.0, w: 40.0, h: 40.0 }));
-        let child = Rect { x: 5.0, y: 5.0, w: 10.0, h: 10.0 };
-        assert!(tree::visible(child, inner).is_none());
-        assert!(tree::visible(child, narrow(inner, "AXScrollArea", Some(window))).is_none());
     }
 
     #[test]

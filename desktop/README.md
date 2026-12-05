@@ -97,3 +97,37 @@ and reports the failure without replaying the action.
 For local macOS builds, set `QM_MAC_SIGN_IDENTITY` to a consistent signing certificate
 to keep the application identity stable across updates. Ad-hoc builds can leave stale
 macOS permission entries: remove the old entry, add the current app, and enable it again.
+
+## Windows
+
+QM runs on Windows 10 and 11, x64 and arm64. Install Node.js and Rust (`rustup`, with the MSVC build tools), then `npm ci` and `npm start` as above; development uses `desk\target\release\desk.exe` (build it with `cargo build --release --manifest-path desk/Cargo.toml`, or set `QM_DESK_BIN`). The window keeps the macOS layout: a 48-pixel title strip you can drag, the Windows caption buttons at its right in the page's colors, and a menu button at its left that opens the QM, File, Edit, View and Window menus; their shortcuts use Control. Closing the last window quits QM, so computer use and meeting detection stop until you open it again.
+
+Browser sign-in works the same way. The installed app registers the `qm-desktop` scheme against its stable launcher, and the browser's callback reaches the running app through the single-instance handoff; `npm start` registers the development Electron with the app folder for the same flow.
+
+Computer use needs no permission grants: Windows has no per-app consent for UI Automation, synthetic input or screen capture, so the setup window never appears. Two things differ from macOS:
+
+- **Administrator apps.** Windows keeps apps without administrator rights from observing or driving apps that run as administrator (User Interface Privilege Isolation). A call that reaches one fails with a message saying so; the agent asks the person instead, unless QM itself was started as administrator.
+- **Foreground input.** Windows delivers synthetic clicks and keystrokes only to the foreground window, so real clicks and typing bring the target window in front of whatever the person is doing. Accessibility actions such as pressing a button by id do not.
+
+`computer.run` runs `powershell.exe -NoLogo -NoProfile -NonInteractive -Command` in the home folder (or `cwd`) with the person's normal, non-administrator rights. It is **not sandboxed**: unlike the macOS read-only profile, a command can change files and settings, start apps, use the clipboard and reach the network, and the runtime documentation tells the agent to ask before changing anything it was not asked to. Output capture and deadlines are the same; a timeout or reset kills the command's whole process tree with `taskkill /T /F`.
+
+Meetings work as on macOS, with the menu item **Transcribe on This PC**. `desk microphone` reports which processes hold an active audio capture session, by executable name: `zoom.exe`, `ms-teams.exe` or `teams.exe`, Webex (`webex.exe`, `ciscocollabhost.exe`, `atmgr.exe`), `slack.exe`, `discord.exe`, WhatsApp, and the Chrome, Edge, Brave, Arc, Opera, Vivaldi and Firefox browsers. Windows asks for no permission per app, but microphone access for desktop apps must be on in Settings > Privacy & security > Microphone; when it is off, the pill and notification say where to turn it on. Computer audio is captured through Windows loopback.
+
+### Windows release and updates
+
+`npm run package` on Windows builds `desk.exe` with Cargo, bundles it at `resources\desk.exe`, and writes the unpacked app to `desktop\dist\QM-win32-<arch>\`. `npm run package:release` also builds an unsigned Squirrel.Windows installer with `electron-winstaller` into `desktop\dist\win32-<arch>\`: `QM-Setup-<arch>.exe`, `QM-<VERSION>-full.nupkg`, `RELEASES` and `SHA256SUMS.txt`. Run it once on an x64 machine and once on an arm64 machine. The installer is not code-signed, so SmartScreen warns on first download until a certificate is added. Squirrel installs per user under `%LOCALAPPDATA%\QM`, creates Start menu and desktop shortcuts, and removes them and the URL scheme on uninstall.
+
+Packaged Windows builds check their architecture's feed on startup and every five minutes, then restart automatically with the same readiness handshake as macOS. Each architecture has its own feed release, because Squirrel's `RELEASES` file names packages without an architecture:
+
+- `https://github.com/yc-software/qm/releases/download/desktop-updates-win32-x64/RELEASES`
+- `https://github.com/yc-software/qm/releases/download/desktop-updates-win32-arm64/RELEASES`
+
+To publish version `<VERSION>` for each architecture `<arch>`:
+
+```sh
+gh release upload desktop-v<VERSION> desktop/dist/win32-<arch>/QM-Setup-<arch>.exe --repo yc-software/qm
+gh release upload desktop-updates-win32-<arch> desktop/dist/win32-<arch>/QM-<VERSION>-full.nupkg --repo yc-software/qm
+gh release upload desktop-updates-win32-<arch> desktop/dist/win32-<arch>/RELEASES --clobber --repo yc-software/qm
+```
+
+Upload the package before `RELEASES`, and only after the versioned installer is published and its checksum verified against `SHA256SUMS.txt`. Append the Windows lines of `SHA256SUMS.txt` to the version's checksum file. Keep earlier packages in the feed release so clients that are mid-download finish; the macOS `desktop-updates` feed is untouched. Create each feed release once with `gh release create desktop-updates-win32-<arch> --title "Desktop updates (Windows <arch>)" --notes "Squirrel.Windows feed" --prerelease --repo yc-software/qm`.

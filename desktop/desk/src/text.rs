@@ -80,6 +80,7 @@ pub enum Held {
     Text(String),
     Number(f64),
     Flag(bool),
+    #[cfg(any(target_os = "macos", test))]
     Date(f64),
 }
 
@@ -89,6 +90,7 @@ impl Held {
             Held::Text(s) => s.clone(),
             Held::Number(n) => n.to_string(),
             Held::Flag(b) => b.to_string(),
+            #[cfg(any(target_os = "macos", test))]
             Held::Date(_) => "a date".into(),
         }
     }
@@ -104,6 +106,7 @@ pub fn holds(want: &Held, got: &Held) -> bool {
         (Held::Number(a), Held::Number(b)) => same_number(*a, *b),
         (Held::Flag(a), Held::Flag(b)) => a == b,
         (Held::Flag(a), Held::Number(n)) | (Held::Number(n), Held::Flag(a)) => same_number(*n, if *a { 1.0 } else { 0.0 }),
+        #[cfg(any(target_os = "macos", test))]
         (Held::Date(a), Held::Date(b)) => (a - b).abs() < 1.0,
         _ => false,
     }
@@ -114,6 +117,7 @@ pub fn reads(got: &Held, equals: &str) -> bool {
         Held::Text(_) => holds(&Held::Text(equals.to_string()), got),
         Held::Number(_) => number(equals).is_some_and(|n| holds(&Held::Number(n), got)),
         Held::Flag(_) => flag(equals).is_some_and(|b| holds(&Held::Flag(b), got)),
+        #[cfg(any(target_os = "macos", test))]
         Held::Date(_) => false,
     }
 }
@@ -286,6 +290,33 @@ impl ObservedText {
     fn matches(&self, value: &str) -> bool {
         self.fingerprint == <[u8; 32]>::from(Sha256::digest(value.as_bytes()))
     }
+}
+
+pub fn render_visible(
+    raw: &str,
+    visible: Option<&VisibleText>,
+    limit: usize,
+    runs: impl FnOnce([isize; 2], &str) -> Option<Vec<(String, TextStyle)>>,
+) -> Option<RenderedText> {
+    let prefix;
+    let visible = match visible {
+        Some(visible) => visible,
+        None => {
+            prefix = visible_text(raw, [0, isize::try_from(raw.encode_utf16().count()).ok()?], limit)?;
+            &prefix
+        }
+    };
+    if visible.text.is_empty() {
+        return None;
+    }
+    let runs = runs([isize::try_from(visible.start).ok()?, isize::try_from(visible.shown_end - visible.start).ok()?], &visible.text)?;
+    let starts_line = visible.start == 0 || raw.encode_utf16().nth(visible.start - 1) == Some(10);
+    let mut markdown = attributed_text(&runs, starts_line)?;
+    markdown.offset(visible.start);
+    if visible.shown_end < visible.end {
+        markdown.syntax("\n… text truncated");
+    }
+    Some(markdown)
 }
 
 #[cfg(test)]

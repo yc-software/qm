@@ -1,4 +1,5 @@
 use crate::cancellation;
+use crate::protocol::{InputApp, MicrophoneLine};
 use block2::RcBlock;
 use core_foundation::base::TCFType;
 use core_foundation::string::{CFString, CFStringRef};
@@ -7,25 +8,12 @@ use objc2_core_audio::{
     kAudioProcessPropertyBundleID, kAudioProcessPropertyIsRunningInput, kAudioProcessPropertyPID, AudioObjectAddPropertyListenerBlock,
     AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID, AudioObjectPropertyAddress,
 };
-use serde::Serialize;
 use std::collections::HashSet;
 use std::ffi::c_void;
 use std::io::Write;
 use std::ptr::{null, NonNull};
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::time::Duration;
-
-#[derive(Serialize, PartialEq, Eq, PartialOrd, Ord)]
-struct InputApp {
-    bundle_id: Option<String>,
-    pid: i32,
-}
-
-#[derive(Serialize)]
-struct Line<'a> {
-    r#type: &'static str,
-    apps: &'a [InputApp],
-}
 
 const SYSTEM: AudioObjectID = kAudioObjectSystemObject as AudioObjectID;
 
@@ -119,7 +107,7 @@ pub fn watch() -> Result<(), String> {
         }
         let apps = census(&ids);
         if last.as_ref() != Some(&apps) {
-            let line = serde_json::to_string(&Line { r#type: "microphone", apps: &apps }).map_err(|e| e.to_string())?;
+            let line = serde_json::to_string(&MicrophoneLine { apps: &apps }).map_err(|e| e.to_string())?;
             writeln!(out, "{line}").and_then(|_| out.flush()).map_err(|e| e.to_string())?;
             last = Some(apps);
         }

@@ -40,7 +40,7 @@ export function showPill(state) {
     height,
     x: Math.round(workArea.x + (workArea.width - width) / 2),
     y: workArea.y + workArea.height - height - 8,
-    type: "panel",
+    type: { darwin: "panel", win32: "toolbar" }[process.platform],
     frame: false,
     transparent: true,
     hasShadow: false,

@@ -5,9 +5,17 @@ import path from "node:path";
 
 const RESULT_TEXT_LIMIT = 100_000;
 const PROFILE = readFileSync(path.join(import.meta.dirname, "shell.sb"), "utf8");
+const POWERSHELL_UTF8 = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; ";
 const running = new Set();
 
 function kill(child) {
+  if (process.platform === "win32") {
+    spawn("taskkill", ["/T", "/F", "/PID", String(child.pid)], { stdio: "ignore", windowsHide: true }).on(
+      "error",
+      (error) => console.error("computer.run could not stop its command", error),
+    );
+    return;
+  }
   try {
     process.kill(-child.pid, "SIGKILL");
   } catch (error) {
@@ -38,8 +46,15 @@ function capture(stream) {
   };
 }
 
-export function runShell(command, cwd, deadline) {
+function launch(command, cwd) {
   const { shell, homedir, username } = os.userInfo();
+  const stdio = ["ignore", "pipe", "pipe"];
+  if (process.platform === "win32")
+    return spawn(
+      "powershell.exe",
+      ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", `${POWERSHELL_UTF8}${command}`],
+      { cwd: cwd ?? homedir, windowsHide: true, stdio },
+    );
   const env = Object.fromEntries(
     Object.entries({
       HOME: homedir,
@@ -51,14 +66,19 @@ export function runShell(command, cwd, deadline) {
       PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
     }).filter(([, value]) => value),
   );
+  return spawn("sandbox-exec", ["-D", `TMP=${realpathSync(os.tmpdir())}`, "-p", PROFILE, shell, "-lc", command], {
+    cwd: cwd ?? homedir,
+    env,
+    detached: true,
+    stdio,
+  });
+}
+
+export function runShell(command, cwd, deadline) {
   if (cwd !== undefined && !statSync(cwd, { throwIfNoEntry: false })?.isDirectory())
     return Promise.reject(new Error(`No such directory: ${cwd}`));
   return new Promise((resolve, reject) => {
-    const child = spawn(
-      "sandbox-exec",
-      ["-D", `TMP=${realpathSync(os.tmpdir())}`, "-p", PROFILE, shell, "-lc", command],
-      { cwd: cwd ?? homedir, env, detached: true, stdio: ["ignore", "pipe", "pipe"] },
-    );
+    const child = launch(command, cwd);
     running.add(child);
     const stdout = capture(child.stdout);
     const stderr = capture(child.stderr);
