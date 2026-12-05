@@ -43,7 +43,7 @@ test("a peek names speakers and shows text the way the chat does", () => {
     }),
     item(2, "UserMessage", "an echo of the agent's own Slack post", { overheard: true, sourceRole: "agent" }),
     item(3, "UserMessage", "a prompt nobody typed", { hidden: true }),
-    item(4, "UserMessage", "ship it", { speakerId: "slack:U123ALICE", name: "Alice Example" }),
+    item(4, "UserMessage", "ship it\n• tests\n• docs", { speakerId: "slack:U123ALICE", name: "Alice Example" }),
     item(5, "AgentMessage", "Shipping `2**10` rows:\n\n- **now**\n- [ ] later"),
   ];
   storeTranscript("s1", { items });
@@ -53,13 +53,14 @@ test("a peek names speakers and shows text the way the chat does", () => {
     host,
   );
   assert.deepEqual(
-    [...host.querySelectorAll(".peek-line")].map((line) =>
-      [".peek-who", ".peek-text"].map((part) => line.querySelector(part)!.textContent),
-    ),
+    [...host.querySelectorAll(".peek-line")].map((line) => [
+      ...[".peek-who", ".peek-text"].map((part) => line.querySelector(part)!.textContent),
+      line.classList.contains("mine"),
+    ]),
     [
-      ["You", "make it blue"],
-      ["Alice Example", "ship it"],
-      ["QM", "Shipping 2**10 rows:\nnow\nlater"],
+      ["You", "make it blue", true],
+      ["Alice Example", "ship it\n• tests\n• docs", false],
+      ["QM", "Shipping 2**10 rows:\nnow\nlater", false],
     ],
   );
 });

@@ -54,7 +54,7 @@ function speechLines(page: TranscriptPage, subject: PeekSubject): PeekLine[] {
     if (row.role === "assistant") return [{ seqs: row.entrySeqs ?? [], who: subject.agent, mine: false, text }];
     if (row.role !== "user") return [];
     const who = fromSomeoneElse(message, appState.me?.user) ? (row.speaker ?? "") : "You";
-    return [{ seqs: row.entrySeq === undefined ? [] : [row.entrySeq], who, mine: true, text }];
+    return [{ seqs: row.entrySeq === undefined ? [] : [row.entrySeq], who, mine: who === "You", text }];
   });
   pageLines.set(page, lines);
   return lines;

@@ -53,7 +53,7 @@ function flatten(tokens: readonly Token[], gap = ""): string {
       if (token.type === "br") return "\n";
       if (token.type === "space" || token.type === "hr" || token.type === "checkbox") return "";
       if (token.type === "code") return text ?? "";
-      return (text ?? token.raw).replaceAll("\n", " ");
+      return text ?? token.raw;
     })
     .filter(Boolean)
     .join(gap);
