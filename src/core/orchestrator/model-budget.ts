@@ -10,10 +10,7 @@ import { modelBudgetMessage } from "../turn-error.ts";
 import type { OrchestratorDeps } from "./types.ts";
 
 export async function handleModelBudgetCap(
-  deps: Pick<
-    OrchestratorDeps,
-    "admin" | "deliveries" | "publicWebUrl" | "userModelCredentials" | "gatewayDailyBudgetReset"
-  >,
+  deps: Pick<OrchestratorDeps, "admin" | "deliveries" | "publicWebUrl" | "userModelCredentials">,
   tenant: Tenant,
   conversation: Pick<Conversation, "kind">,
   actor: Principal,
@@ -21,8 +18,6 @@ export async function handleModelBudgetCap(
   persona: WornPersona | undefined,
   hostChat = false,
 ): Promise<string> {
-  const resetsAt = await deps.gatewayDailyBudgetReset?.();
-  const now = new Date();
   const providersUrl = deps.publicWebUrl ? adminProvidersUrl(deps.publicWebUrl) : undefined;
   const settingsUrl = deps.publicWebUrl ? personalSettingsUrl(deps.publicWebUrl) : undefined;
   const internalMember = !external && actor.type === "internal";
@@ -39,8 +34,8 @@ export async function handleModelBudgetCap(
   const isAdmin = internalMember && inDm && adminStatusFromGrants(grants, actor.id).isAdmin;
 
   if (grants.length) {
-    const adminNotice = modelBudgetMessage({ isAdmin: true, providersUrl, resetsAt, now });
-    const dayBucket = Math.floor(now.getTime() / 86_400_000);
+    const adminNotice = modelBudgetMessage({ isAdmin: true, providersUrl });
+    const dayBucket = Math.floor(Date.now() / 86_400_000);
     const seen = new Set<string>();
     const targets: Array<{ id: string; key: string }> = [];
     for (const grant of grants) {
@@ -70,7 +65,5 @@ export async function handleModelBudgetCap(
     settingsUrl: internalMember ? settingsUrl : undefined,
     personalModelAuth: internalMember && Boolean(deps.userModelCredentials),
     hostChat,
-    resetsAt,
-    now,
   });
 }

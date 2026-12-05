@@ -44,7 +44,6 @@ import type { TaskAckState } from "./slack/task-ack.ts";
 import { createLoopIngress, type LoopIngressService, type LoopIngress, type IngressDelivery } from "./loops/ingress.ts";
 import { createGmailPushClient } from "./loops/gmail-push.ts";
 import { createGatewayCatalog } from "./model/gateway-catalog.ts";
-import { gatewayDailyBudgetReset } from "./model/gateway-budget.ts";
 import { createSuggestedActivityService, type SuggestedActivityProfile } from "./suggestions/activities.ts";
 import { createMemoryTidyService, withMemoryTidy, type MemoryTidyProfile } from "./memory/tidy.ts";
 import { createRuntimeService } from "./agent/runtime-control.ts";
@@ -2224,7 +2223,6 @@ export function buildApp(
     capabilityTokenCompression: config.capabilityTokenCompression,
     apiBaseUrl: config.apiBaseUrl,
     publicWebUrl: config.publicWebUrl,
-    ...(gatewayTransport ? { gatewayDailyBudgetReset: () => gatewayDailyBudgetReset(gatewayTransport) } : {}),
     webhookPublicUrl: config.publicUrl,
     memoryPolicy: { recall: config.memoryRecall, capture: config.memoryCapture, card: config.memoryCard },
     memoryStrategy,

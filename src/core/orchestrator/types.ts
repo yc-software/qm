@@ -141,7 +141,6 @@ export interface OrchestratorDeps {
   capabilityTokenCompression?: boolean;
   apiBaseUrl?: string;
   publicWebUrl?: string;
-  gatewayDailyBudgetReset?: () => Promise<Date | undefined>;
   webhookPublicUrl?: string;
   deploy: DeployService;
   acl: AclStore;
