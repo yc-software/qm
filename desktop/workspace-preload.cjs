@@ -78,14 +78,13 @@ window.addEventListener("DOMContentLoaded", () => {
       ${bar} .layout { top: 48px; }
     }
     .qm-desktop-menu {
-      position: fixed; top: 8px; left: 8px; z-index: 101; width: 32px; height: 32px;
-      display: grid; place-items: center; padding: 0; border: 0; border-radius: 6px;
-      background: transparent; color: var(--foreground, #1b3043); -webkit-app-region: no-drag;
+      position: fixed; top: 7px; left: calc(env(titlebar-area-x, 0px) + 7px); z-index: 101;
+      -webkit-app-region: no-drag;
     }
-    .qm-desktop-menu:hover { background: var(--accent, rgba(0, 0, 0, 0.06)); }
-    @media (min-width: 861px) {${folded('html[data-qm-desktop="darwin"]', "92px")}${folded(windowsFolded, "48px")}
+    @media (min-width: 861px) {${folded('html[data-qm-desktop="darwin"]', "92px")}${folded(windowsFolded, "calc(env(titlebar-area-x, 0px) + 48px)")}
+      ${windowsFolded}:has(.layout:not(.bannered)) .qm-desktop-menu { top: 11px; }
       ${windowsFolded} .layout:not(.bannered) :is(.single-pane .dv-tabs-and-actions-container, .chat-topbar) {
-        padding-right: 140px;
+        padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 16px);
       }
     }
     html[data-qm-desktop="darwin"] .single-pane .dv-tabs-and-actions-container .dv-tab {
@@ -109,20 +108,30 @@ window.addEventListener("DOMContentLoaded", () => {
     html[data-qm-shortcuts] .session-row:has([data-qm-shortcut]) .session-menu { visibility: hidden; }
   `;
   document.head.append(style);
+  let repaint = () => {};
   if (process.platform === "win32") {
     const svg = (name, attributes) => {
       const node = document.createElementNS("http://www.w3.org/2000/svg", name);
       for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
       return node;
     };
-    const icon = svg("svg", { width: 16, height: 16, viewBox: "0 0 16 16", "aria-hidden": "true" });
-    for (const y of [4, 8, 12])
-      icon.append(
-        svg("path", { d: `M2 ${y}h12`, stroke: "currentColor", "stroke-width": 1.5, "stroke-linecap": "round" }),
-      );
+    const icon = svg("svg", {
+      class: "icon",
+      width: 18,
+      height: 18,
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": 1.9,
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      "aria-hidden": "true",
+      focusable: "false",
+    });
+    for (const cy of [12, 5, 19]) icon.append(svg("circle", { cx: 12, cy, r: 1 }));
     const menu = document.createElement("button");
     menu.type = "button";
-    menu.className = "qm-desktop-menu";
+    menu.className = "icon-btn qm-desktop-menu";
     menu.title = "Menu";
     menu.ariaLabel = "Menu";
     menu.append(icon);
@@ -140,23 +149,42 @@ window.addEventListener("DOMContentLoaded", () => {
       pen.clearRect(0, 0, 1, 1);
       pen.fillStyle = color;
       pen.fillRect(0, 0, 1, 1);
-      const [red, green, blue] = pen.getImageData(0, 0, 1, 1).data;
-      return `rgb(${red}, ${green}, ${blue})`;
+      const [red, green, blue, alpha] = pen.getImageData(0, 0, 1, 1).data;
+      return alpha ? `rgb(${red}, ${green}, ${blue})` : "";
+    };
+    const backdrop = (node) => {
+      for (; node; node = node.parentElement) {
+        const color = srgb(getComputedStyle(node).backgroundColor);
+        if (color) return color;
+      }
+      return "";
     };
     let painted = "";
     const paint = () => {
-      const colors = [
-        srgb(getComputedStyle(document.body, "::before").backgroundColor),
+      const strip = getComputedStyle(document.body, "::before");
+      const folded = strip.display === "none";
+      const bar = [
+        (folded && backdrop(document.elementFromPoint(innerWidth - 1, 0))) || srgb(strip.backgroundColor),
         srgb(getComputedStyle(document.body).color),
+        folded ? 56 : 48,
       ];
-      if (colors.join() === painted) return;
-      painted = colors.join();
+      if (bar.join() === painted) return;
+      painted = bar.join();
       ipcRenderer
-        .invoke("qm:title-bar", ...colors)
+        .invoke("qm:title-bar", ...bar)
         .catch((error) => console.error("QM could not color the title bar", error));
     };
+    let frame = 0;
+    repaint = () => {
+      frame ||= requestAnimationFrame(() => {
+        frame = 0;
+        paint();
+      });
+    };
     paint();
-    window.addEventListener("qm:theme", paint);
+    window.addEventListener("load", repaint);
+    window.addEventListener("qm:theme-changed", repaint);
+    window.addEventListener("resize", repaint);
   }
   let links = [];
   let held = false;
@@ -176,7 +204,7 @@ window.addEventListener("DOMContentLoaded", () => {
       })
       .slice(0, 9);
     links.forEach((link, index) => {
-      link.dataset.qmShortcut = `${mac ? "⌘" : "Ctrl "}${index + 1}`;
+      link.dataset.qmShortcut = `${mac ? "⌘" : "Ctrl+"}${index + 1}`;
     });
   };
   ipcRenderer.on("qm:cycle-tab", (_event, step) => {
@@ -222,6 +250,7 @@ window.addEventListener("DOMContentLoaded", () => {
   document.addEventListener("visibilitychange", clear);
   new MutationObserver(() => {
     if (held) refresh();
+    repaint();
   }).observe(document.body, {
     childList: true,
     subtree: true,

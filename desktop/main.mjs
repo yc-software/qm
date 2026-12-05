@@ -493,10 +493,11 @@ async function start() {
     const point = Number.isFinite(x) && Number.isFinite(y) ? { x: Math.round(x), y: Math.round(y) } : {};
     Menu.getApplicationMenu()?.popup({ window: BrowserWindow.fromWebContents(event.sender), ...point });
   });
-  ipcMain.handle("qm:title-bar", (event, color, symbolColor) => {
+  ipcMain.handle("qm:title-bar", (event, color, symbolColor, height) => {
     assertWorkspace(event);
-    if (typeof color !== "string" || typeof symbolColor !== "string") throw new Error("Invalid title bar colors");
-    BrowserWindow.fromWebContents(event.sender)?.setTitleBarOverlay({ color, symbolColor });
+    if (typeof color !== "string" || typeof symbolColor !== "string" || !Number.isInteger(height) || height < 1)
+      throw new Error("Invalid title bar");
+    BrowserWindow.fromWebContents(event.sender)?.setTitleBarOverlay({ color, symbolColor, height });
   });
   ipcMain.handle("qm:current-instance", (event) => {
     assertSetup(event);

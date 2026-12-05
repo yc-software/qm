@@ -1,5 +1,12 @@
 const PHONE_MAX_WIDTH = 860;
 
+export const isMac = ["Mac", "iPhone", "iPad", "iPod"].some((p) => navigator.platform.startsWith(p));
+export const modKey = isMac ? "⌘" : "Ctrl+";
+
+export function modHeld(event: KeyboardEvent): boolean {
+  return isMac ? event.metaKey : event.ctrlKey;
+}
+
 let query: MediaQueryList | undefined;
 const phoneQuery = () => (query ??= window.matchMedia(`(max-width: ${PHONE_MAX_WIDTH}px)`));
 

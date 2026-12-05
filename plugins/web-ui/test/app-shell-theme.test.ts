@@ -99,7 +99,9 @@ test("embedded chat publishes active colors and tracks theme changes from other 
   assert.equal(messages[0].data.colors["--background"], "#abcdef");
   assert.equal(messages[0].data.dark, false);
   const themes: boolean[] = [];
-  frame.addEventListener("qm:theme", () => themes.push(frame.document.documentElement.classList.contains("dark")));
+  frame.addEventListener("qm:theme-changed", () =>
+    themes.push(frame.document.documentElement.classList.contains("dark")),
+  );
   frame.localStorage.setItem("theme", "dark");
   frame.dispatchEvent(new frame.StorageEvent("storage", { key: "theme" }));
   assert.equal(messages.at(-1)!.data.dark, true);

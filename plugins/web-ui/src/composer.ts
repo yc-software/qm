@@ -1,6 +1,6 @@
 import { sideChatExcerpt } from "./side-chat-excerpt";
 import { emojiCompletion } from "./emoji-completion";
-import { composerInput, imeComposing, modKey, onModifierHeld, resizeComposerInput } from "./composer-input";
+import { composerInput, imeComposing, onModifierHeld, resizeComposerInput } from "./composer-input";
 import { slackComposerForm, type SlackSkin } from "./composer-slack";
 import { reportHandledError } from "./browser-errors.ts";
 import { appEditSlug } from "../../chassis/src/app-edit";
@@ -73,7 +73,7 @@ import { dataUrl, mediaKind, openMediaViewer, videoThumb, type MediaItem } from 
 import { clearDraft, newChatDraftKey, saveDraft } from "./drafts";
 import { canFire, FIRE_AND_FORGET, nextPaint, sentFrom } from "./fire-and-forget";
 import { tip } from "./tooltip";
-import { isCompactLayout } from "./viewport";
+import { isCompactLayout, modHeld, modKey } from "./viewport";
 import {
   isUltrafastModel,
   presetModelId,
@@ -1259,7 +1259,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   function composerShortcut(e: KeyboardEvent, agent: Agent, disabled: boolean): void {
-    if (disabled || e.defaultPrevented || !e.metaKey) return;
+    if (disabled || e.defaultPrevented || !modHeld(e)) return;
     if (e.shiftKey && e.code === "KeyE") {
       e.preventDefault();
       toggleFastMode(agent);

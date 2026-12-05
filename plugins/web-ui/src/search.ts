@@ -11,7 +11,7 @@ import { destinations } from "./browse";
 import { UI_BASE } from "./deep-link";
 import { resourceResults, matchResources, type ResourceHit, type ResourceSearchResponse } from "./search-resources";
 import { icon } from "./icons";
-import { isMac, modKey } from "./composer-input";
+import { modHeld, modKey } from "./viewport";
 import { swallow, swallowAs } from "../../chassis/src/errors.ts";
 
 interface ChatSearchHit {
@@ -53,7 +53,7 @@ let fetchSeq = 0;
 
 export function registerChatSearchHotkey(): void {
   document.addEventListener("keydown", (e) => {
-    if (e.key.toLowerCase() === "k" && (isMac ? e.metaKey : e.ctrlKey) && !e.altKey && !e.shiftKey) {
+    if (e.key.toLowerCase() === "k" && modHeld(e) && !e.altKey && !e.shiftKey) {
       e.preventDefault();
       if (searchState.open) closeChatSearch();
       else openChatSearch();
@@ -392,7 +392,7 @@ function askRow(): TemplateResult {
         <span class="chat-search-snippet">Ask QM to find it: <b dir="auto">“${searchState.query.trim()}”</b></span>
         <span class="chat-search-meta">starts a new chat where QM finds the matching resource and links it</span>
       </span>
-      <span class="chat-search-kbd">${isMac ? "⌘" : "Ctrl"}${icon(CornerDownLeft, 11)}</span>
+      <span class="chat-search-kbd">${modKey}${icon(CornerDownLeft, 11)}</span>
     </button>
   `;
 }

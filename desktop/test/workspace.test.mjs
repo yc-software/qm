@@ -129,7 +129,7 @@ test("non-Mac desktop uses Control without intercepting bare number keys", async
     assert.deepEqual(app.opened, []);
     app.key("1", { ctrlKey: true });
     assert.deepEqual(app.opened, ["first"]);
-    assert.equal(first.firstChild.dataset.qmShortcut, "Ctrl 1");
+    assert.equal(first.firstChild.dataset.qmShortcut, "Ctrl+1");
   } finally {
     app.close();
   }
