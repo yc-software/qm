@@ -9,15 +9,15 @@ import {
 import { html, render, nothing, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
-import { Building2, CornerDownLeft, Globe, Link, Lock, Mail, Search, Share2, X, type IconNode } from "lucide";
+import { Building2, Check, CornerDownLeft, Globe, Link, Lock, Mail, Search, Share2, X, type IconNode } from "lucide";
 import { api, type CoreContext } from "./core-bridge";
-import { avatarTpl, closeFormMenus, copyText, menuSelect, waveLoader } from "./ui";
+import { avatarTpl, closeFormMenus, menuSelect } from "./ui";
 import { icon } from "./icons";
 import { tip } from "./tooltip";
 import { ensureContexts, scopeGlyph, scopeTitle } from "./contexts";
 import { friendlyPrincipal } from "./app-view";
 import { rememberScopeLabels, scopePerson } from "./scope-labels";
-import { errMessage } from "../../chassis/src/errors";
+import { errMessage, swallow } from "../../chassis/src/errors";
 import type { DirectoryMatch } from "./people-results";
 import { appState } from "./shell-state";
 import { COPY_STATUS } from "./cron-delivery";
@@ -109,6 +109,8 @@ export async function openShare(
   let offers: Offers = { org: true, manage: true, email: true, public: true };
   let link = new URL(deepLinkPath(UI_BASE, LINK_VIEW[type], null, null, id), location.origin).href;
   let linkShown = false;
+  let copied = false;
+  let copiedTimer: ReturnType<typeof setTimeout> | undefined;
   let contexts: CoreContext[] = [];
   let matches: Candidate[] = [];
   let query = "";
@@ -122,6 +124,7 @@ export async function openShare(
   let saving = 0;
   let work: Promise<void> = Promise.resolve();
   let error = "";
+  if (appState.me?.displayName) people.set(appState.me.personalScope, { name: appState.me.displayName });
 
   const principal = (scope: string): string => (scope.startsWith("personal:") ? scopePerson(scope) : scope);
   const orgName = (): string => orgDisplayName(appState.me?.companyName);
@@ -169,6 +172,7 @@ export async function openShare(
   };
   const close = (): void => {
     clearTimeout(timer);
+    clearTimeout(copiedTimer);
     searchSequence++;
     closeFormMenus();
     dialog.close();
@@ -413,7 +417,7 @@ export async function openShare(
       {
         scope: `personal:${email}`,
         name: email,
-        detail: "View only. They get a link by email and sign in with this address, without joining your organization.",
+        detail: "Sends a view-only link. They won't join your organization.",
         glyph: Mail,
         email,
       },
@@ -465,9 +469,20 @@ export async function openShare(
     draw();
     dialog.querySelector(".share-result.active")?.scrollIntoView({ block: "nearest" });
   };
-  const copy = async (event: Event): Promise<void> => {
-    const button = event.currentTarget as HTMLButtonElement;
-    linkShown = !(await copyText(link, button));
+  const copy = async (): Promise<void> => {
+    try {
+      await navigator.clipboard.writeText(link);
+      copied = true;
+      linkShown = false;
+      clearTimeout(copiedTimer);
+      copiedTimer = setTimeout(() => {
+        copied = false;
+        if (dialog.isConnected) draw();
+      }, 1600);
+    } catch (e) {
+      swallow("share dialog: copy link", e);
+      linkShown = true;
+    }
     draw();
     if (linkShown) dialog.querySelector<HTMLInputElement>(".share-link input")?.select();
   };
@@ -586,6 +601,12 @@ export async function openShare(
               )
         }
       </div>
+      ${
+        loading
+          ? html`<div class="permission-section-label permission-general-label">General access</div>
+              <div class="share-general-loading share-skeleton" aria-hidden="true"><i></i></div>`
+          : nothing
+      }
       ${!loading && offers.org ? generalTpl() : nothing}
     </div>`;
   const matched = (text: string): TemplateResult | string => {
@@ -598,51 +619,57 @@ export async function openShare(
   const resultsTpl = (): TemplateResult => {
     const found = options();
     const current = chosen();
-    if (!found.length)
-      return html`<div class="share-pane" id="share-results">
-        ${
-          stale
-            ? skeletonRows(2)
-            : html`<p class="share-empty" role="status">
-                No one matches
-                “${query.trim()}”.${offers.email && externalSharing ? " Type a full email address to invite someone new." : ""}
-              </p>`
-        }
-      </div>`;
-    return html`<div
-      class="share-pane project-member-list"
-      id="share-results"
-      role="listbox"
-      aria-label="People and channels"
-    >
-      ${found.map((option, index) => {
-        const granted = hasAccess(option.scope);
-        return html`<button
-          class="permission-row share-row share-result ${option.scope === current?.scope ? "active" : ""}"
-          type="button"
-          role="option"
-          tabindex="-1"
-          id=${`share-option-${index}`}
-          aria-selected=${option.scope === current?.scope ? "true" : "false"}
-          ?disabled=${granted}
-          @mousedown=${(event: Event) => event.preventDefault()}
-          @pointermove=${() => {
-            const at = choosable().findIndex((choice) => choice.scope === option.scope);
-            if (at < 0 || at === active) return;
-            active = at;
-            draw();
-          }}
-          @click=${() => add(option)}
-        >
-          ${identity(
-            option.glyph
-              ? glyphMark(option.glyph)
-              : avatarTpl({ key: option.scope, name: option.name, avatarUrl: option.avatarUrl }),
-            option.email ? `Invite ${option.email}` : matched(option.name),
-            option.detail,
-          )}${granted ? html`<span class="permission-owner">Has access</span>` : html`<span class="share-enter" aria-hidden="true">${icon(CornerDownLeft, 13)}</span>`}
-        </button>`;
-      })}
+    const vacant = stale
+      ? skeletonRows(2)
+      : html`<p class="share-empty" role="status">
+          No one matches
+          “${query.trim()}”.${offers.email && externalSharing ? " Type a full email address to invite someone new." : ""}
+        </p>`;
+    const keys = html`<p class="share-keys" aria-hidden="true">
+      <kbd>↑</kbd><kbd>↓</kbd><span>to move</span><kbd>↵</kbd><span>to add</span><kbd>esc</kbd><span>to clear</span>
+    </p>`;
+    return html`<div class="share-pane share-results">
+      ${
+        found.length
+          ? html`<div
+              class="project-member-list"
+              id="share-results"
+              role="listbox"
+              aria-label="People and channels"
+              aria-busy=${stale ? "true" : "false"}
+            >
+              ${found.map((option, index) => {
+                const granted = hasAccess(option.scope);
+                return html`<button
+                  class="permission-row share-row share-result ${option.scope === current?.scope ? "active" : ""}"
+                  type="button"
+                  role="option"
+                  tabindex="-1"
+                  id=${`share-option-${index}`}
+                  aria-selected=${option.scope === current?.scope ? "true" : "false"}
+                  ?disabled=${granted}
+                  @mousedown=${(event: Event) => event.preventDefault()}
+                  @pointermove=${() => {
+                    const at = choosable().findIndex((choice) => choice.scope === option.scope);
+                    if (at < 0 || at === active) return;
+                    active = at;
+                    draw();
+                  }}
+                  @click=${() => add(option)}
+                >
+                  ${identity(
+                    option.glyph
+                      ? glyphMark(option.glyph)
+                      : avatarTpl({ key: option.scope, name: option.name, avatarUrl: option.avatarUrl }),
+                    option.email ? `Invite ${option.email}` : matched(option.name),
+                    option.detail,
+                  )}${granted ? html`<span class="permission-owner">Has access</span>` : html`<span class="share-enter" aria-hidden="true">${icon(CornerDownLeft, 13)}</span>`}
+                </button>`;
+              })}
+            </div>`
+          : vacant
+      }
+      ${current ? keys : nothing}
     </div>`;
   };
   const draw = (): void => {
@@ -667,7 +694,7 @@ export async function openShare(
             aria-controls="share-results"
             aria-expanded=${searching ? "true" : "false"}
             aria-activedescendant=${current ? `share-option-${options().findIndex((option) => option.scope === current.scope)}` : nothing}
-            placeholder=${offers.email ? "Add people or channels by name or email" : "Add people or channels by name"}
+            placeholder=${offers.email ? "Add people, channels or emails" : "Add people or channels"}
             type="text"
             autocomplete="off"
             autocapitalize="off"
@@ -678,7 +705,7 @@ export async function openShare(
             .value=${live(query)}
             @input=${typed}
             @keydown=${steer}
-          />${stale ? waveLoader({ width: 13.6, height: 5.7, viewBox: "0 16 38.4 16", label: "Searching" }) : nothing}${
+          />${
             offers.manage
               ? roleMenu(role, "Access for people you add", (value) => {
                   role = value;
@@ -698,8 +725,8 @@ export async function openShare(
         }
         ${error ? html`<p class="composer-error" role="alert">${error}</p>` : nothing}
         <div class="project-dialog-actions actions">
-          <button class="btn share-copy" type="button" @click=${(event: Event) => void copy(event)}>
-            ${icon(Link, 14)}<span>Copy link</span>
+          <button class="btn share-copy ${copied ? "is-copied" : ""}" type="button" @click=${() => void copy()}>
+            ${icon(copied ? Check : Link, 14)}<span>${copied ? "Copied" : "Copy link"}</span>
           </button>
           <button class="btn primary" type="button" @click=${close}>Done</button>
         </div>

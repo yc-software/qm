@@ -11832,8 +11832,8 @@ body.app-edit-embed .main {
   padding: 22px 24px 24px;
   border-radius: var(--radius-lg);
   box-shadow:
-    0 28px 70px -18px rgb(0 0 0 / 0.5),
-    0 2px 8px rgb(0 0 0 / 0.14);
+    0 24px 60px -20px rgb(0 0 0 / 0.28),
+    0 2px 8px rgb(0 0 0 / 0.08);
 }
 .dark .share-dialog {
   box-shadow:
@@ -11921,8 +11921,11 @@ body.app-edit-embed .main {
 .share-search > svg {
   flex: none;
 }
+.share-search input {
+  text-overflow: ellipsis;
+}
 .share-search input::placeholder {
-  color: color-mix(in srgb, var(--muted-foreground) 72%, transparent);
+  color: var(--muted-foreground);
 }
 .share-search .permission-control {
   margin-left: 4px;
@@ -11932,8 +11935,44 @@ body.app-edit-embed .main {
 .share-pane {
   min-height: var(--share-pane-height, 0);
   margin-top: 20px;
-  align-content: start;
   animation: share-fade-in 0.12s ease-out;
+}
+.share-results {
+  display: flex;
+  flex-direction: column;
+}
+.share-results > .project-member-list {
+  transition: opacity 0.15s ease;
+}
+.share-results > [aria-busy="true"] {
+  opacity: 0.55;
+  transition-delay: 0.12s;
+}
+.share-keys {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: auto 0 0;
+  padding-top: 14px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+.share-keys kbd {
+  min-width: 18px;
+  padding: 1px 4px;
+  box-sizing: border-box;
+  border: 1px solid color-mix(in srgb, var(--foreground) 16%, transparent);
+  border-radius: 5px;
+  font: inherit;
+  text-align: center;
+}
+.share-keys span {
+  margin-right: 8px;
+}
+@media (hover: none) {
+  .share-keys {
+    display: none;
+  }
 }
 .permission-section-label {
   margin-bottom: 2px;
@@ -12023,6 +12062,9 @@ body.app-edit-embed .main {
   border-radius: 8px;
   font-size: 11px;
 }
+.share-row > .project-member-avatar {
+  background: color-mix(in srgb, var(--foreground) 8%, var(--background));
+}
 .share-row .permission-person-label {
   font-weight: 500;
   line-height: 1.35;
@@ -12076,8 +12118,16 @@ body.app-edit-embed .main {
 }
 .share-skeleton .project-member-avatar,
 .share-skeleton i {
-  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  background: color-mix(in srgb, var(--foreground) 11%, transparent);
   animation: share-pulse 1s ease-in-out infinite alternate;
+}
+.share-general-loading {
+  padding-bottom: 38px;
+}
+.share-skeleton.share-general-loading i {
+  width: 100%;
+  height: 38px;
+  border-radius: var(--radius-md);
 }
 .share-skeleton i {
   display: block;
@@ -12119,12 +12169,11 @@ body.app-edit-embed .main {
 }
 .share-empty {
   margin: 0;
-  padding: 30px 12px;
+  padding: 12px 0;
   color: var(--muted-foreground);
   font-size: var(--font-13);
   line-height: 1.5;
-  text-align: center;
-  text-wrap: balance;
+  text-wrap: pretty;
 }
 .share-general {
   position: relative;
@@ -12132,6 +12181,8 @@ body.app-edit-embed .main {
   display: flex;
   gap: 0;
   padding: 3px;
+  border-color: transparent;
+  background: color-mix(in srgb, var(--foreground) 7%, var(--background));
 }
 .share-general::before {
   content: "";
@@ -12154,11 +12205,6 @@ body.app-edit-embed .main {
   box-shadow:
     0 1px 2px rgb(0 0 0 / 0.3),
     inset 0 1px 0 rgb(255 255 255 / 0.07);
-}
-.share-general[data-level="public"]::before {
-  box-shadow:
-    0 1px 2px rgb(0 0 0 / 0.14),
-    0 0 0 1px color-mix(in srgb, var(--warning) 60%, transparent);
 }
 .share-general .settings-choice-option {
   min-width: 0;
@@ -12186,8 +12232,8 @@ body.app-edit-embed .main {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 30px;
-  margin-top: 6px;
+  min-height: 34px;
+  margin-top: 4px;
   color: var(--muted-foreground);
   font-size: 12px;
 }
@@ -12197,6 +12243,7 @@ body.app-edit-embed .main {
 .share-general-note > span {
   min-width: 0;
   flex: 1;
+  text-wrap: pretty;
 }
 .share-general-note > .permission-control {
   margin-right: -8px;
@@ -12213,10 +12260,28 @@ body.app-edit-embed .main {
 }
 .share-dialog .project-dialog-actions {
   justify-content: space-between;
-  margin-top: 18px;
+  margin-top: 14px;
 }
 .share-copy {
   min-width: 104px;
+  transition:
+    background 0.12s ease,
+    border-color 0.2s ease,
+    color 0.2s ease;
+}
+.share-copy.is-copied {
+  border-color: color-mix(in srgb, var(--success) 50%, var(--border));
+  color: var(--success);
+}
+.share-dialog .composer-error {
+  margin: 14px 0 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--destructive) 10%, transparent);
+  line-height: 1.45;
+}
+.share-link .composer-error {
+  margin-top: 8px;
 }
 
 .share-dialog .permission-control .menu-button {

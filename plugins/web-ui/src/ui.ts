@@ -286,20 +286,19 @@ export function attachmentGallery<T>(
 
 const copyFeedback = new WeakMap<HTMLButtonElement, ReturnType<typeof setTimeout>>();
 
-export async function copyText(text: string, btn?: HTMLButtonElement): Promise<boolean> {
+export async function copyText(text: string, btn?: HTMLButtonElement): Promise<void> {
   try {
     await navigator.clipboard.writeText(text);
   } catch {
-    return false;
+    return;
   }
-  if (!btn) return true;
+  if (!btn) return;
   clearTimeout(copyFeedback.get(btn));
   btn.classList.add("copied");
   copyFeedback.set(
     btn,
     setTimeout(() => btn.classList.remove("copied"), 1200),
   );
-  return true;
 }
 
 export function actionSnippet(action: string): string {
