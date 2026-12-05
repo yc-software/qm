@@ -13,17 +13,21 @@ use crate::protocol::*;
 use crate::text;
 use crate::tree::{self, Props};
 use crate::walk;
-pub(crate) use apps::executable;
+pub(crate) use apps::created;
 use events::{Events, Notices};
 use input::Foreground;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
+use std::io::{Read, Write};
 use std::os::windows::ffi::OsStringExt;
+use std::os::windows::io::AsRawHandle;
+use std::os::windows::process::CommandExt;
+use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uia::El;
 use windows::core::{Owned, PCWSTR};
-use windows::Win32::Foundation::{HANDLE, HWND, POINT, RPC_E_CHANGED_MODE};
+use windows::Win32::Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAGS, HANDLE_FLAG_INHERIT, HWND, POINT, RPC_E_CHANGED_MODE};
 use windows::Win32::Security::{TOKEN_DUPLICATE, TOKEN_IMPERSONATE, TOKEN_QUERY};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
@@ -31,7 +35,7 @@ use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken, CREATE_NO_WINDOW};
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::WindowsAndMessaging::WindowFromPoint;
 
@@ -200,19 +204,41 @@ fn contain() -> Result<HANDLE, String> {
     }
 }
 
+fn relay(mut from: impl Read + Send + 'static, mut to: impl Write + Send + 'static) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        if std::io::copy(&mut from, &mut to).and_then(|_| to.flush()).is_err() {
+            let _ = std::io::copy(&mut from, &mut std::io::sink());
+        }
+    })
+}
+
 pub fn run(args: &[String]) -> Result<(), String> {
     let (program, rest) = args.split_first().ok_or("usage: desk run -- <program> [arguments]")?;
     let environment = environment()?;
+    for handle in [std::io::stdin().as_raw_handle(), std::io::stdout().as_raw_handle(), std::io::stderr().as_raw_handle()] {
+        let _ = unsafe { SetHandleInformation(HANDLE(handle), HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0)) };
+    }
     let job = contain()?;
-    let status = std::process::Command::new(program)
+    let mut child = std::process::Command::new(program)
         .args(rest)
         .env_clear()
         .envs(environment)
-        .status()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .spawn()
         .map_err(|e| format!("could not start {program}: {e}"))?;
+    let relays =
+        [child.stdout.take().map(|out| relay(out, std::io::stdout())), child.stderr.take().map(|err| relay(err, std::io::stderr()))];
+    let status = child.wait().map_err(|e| format!("could not wait for {program}: {e}"))?;
+    for relay in relays.into_iter().flatten() {
+        let _ = relay.join();
+    }
     if let Err(e) = limit(job, JOB_OBJECT_LIMIT(0)) {
         eprintln!("desk could not let processes {program} started outlive it: {}", e.message());
     }
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
     std::process::exit(status.code().unwrap_or(1))
 }
 

@@ -196,6 +196,29 @@ fn print(reply: Reply, png: Option<&str>) -> Result<(), String> {
     }
 }
 
+#[cfg(any(target_os = "macos", windows))]
+fn report(mut scan: impl FnMut() -> Result<Vec<InputApp>, String>, wakes: std::sync::mpsc::Receiver<()>) -> Result<(), String> {
+    let mut last = None;
+    let mut out = std::io::stdout().lock();
+    while !cancellation::cancelled() {
+        let apps = scan()?;
+        if last.as_ref() != Some(&apps) {
+            let line = serde_json::to_string(&MicrophoneLine { apps: &apps }).map_err(|e| e.to_string())?;
+            writeln!(out, "{line}").and_then(|_| out.flush()).map_err(|e| e.to_string())?;
+            last = Some(apps);
+        }
+        loop {
+            match wakes.recv_timeout(std::time::Duration::from_millis(100)) {
+                Ok(()) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !cancellation::cancelled() => {}
+                Err(_) => return Ok(()),
+            }
+        }
+        wakes.try_iter().for_each(drop);
+    }
+    Ok(())
+}
+
 struct InputLines(std::sync::mpsc::Receiver<std::io::Result<String>>);
 
 impl InputLines {

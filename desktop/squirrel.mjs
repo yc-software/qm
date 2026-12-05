@@ -31,7 +31,11 @@ export function handleSquirrelEvent(app, argv = process.argv, execPath = process
     app.quit();
     return true;
   }
-  spawn(path.join(root, "Update.exe"), [shortcut, path.basename(execPath)], { detached: true, stdio: "ignore" })
+  spawn(path.join(root, "Update.exe"), [shortcut, path.basename(execPath)], {
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+  })
     .on("error", (error) => {
       console.error("QM could not update its shortcuts", error);
       app.quit();

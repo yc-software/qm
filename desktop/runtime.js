@@ -439,7 +439,8 @@ bundle_id is the app's executable file name, such as "chrome.exe"; a name matche
   reach the network. Run what the task needs, prefer commands that only read, and ask the person before changing or
   deleting anything they did not ask you to. It cannot answer prompts or elevate. After timeoutMs, or just before this call's deadline if
   that comes first, it and every process it started are stopped and it returns timedOut: true with the output so far;
-  a reset stops them too. Processes it started that are still running when it ends normally keep running. Without timeoutMs it can use the rest of the call, leaving later commands no time, so set
+  a reset stops them too. A process it starts that keeps the output open holds the call until that process exits or the
+  deadline stops it; processes that do not hold the output keep running after it ends normally. Without timeoutMs it can use the rest of the call, leaving later commands no time, so set
   timeoutMs when more work follows.`,
         foreground: `  Real clicks (pixel targets, drag, and ids in web content and rows) and keyboard input (pressKey, typeText, paste)
   bring the target window in front of the person's work, because Windows delivers input only to the foreground window;

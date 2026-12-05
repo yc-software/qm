@@ -141,7 +141,6 @@ fn center(f: Option<Rect>) -> Point {
 pub struct Aim<E> {
     element: Option<E>,
     pressed: bool,
-    at: Option<Point>,
 }
 
 fn pressed<E: Element>(a: &Action, known: Option<&E>) -> Result<bool, Failure> {
@@ -199,6 +198,15 @@ pub fn select(apps: Vec<App>, query: &str, matches: impl Fn(&App) -> bool, missi
     Ok(matches.pop())
 }
 
+fn plain(path: PathBuf) -> PathBuf {
+    let Some(text) = path.to_str() else { return path };
+    match (text.strip_prefix("\\\\?\\UNC\\"), text.strip_prefix("\\\\?\\")) {
+        (Some(share), _) => PathBuf::from(format!("\\\\{share}")),
+        (None, Some(local)) => PathBuf::from(local),
+        (None, None) => path,
+    }
+}
+
 pub struct Lookup<Find, Open, Ready, Active, Pause> {
     pub find: Find,
     pub open: Open,
@@ -218,10 +226,7 @@ where
     let path = if Path::new(query).is_absolute() {
         let path = std::fs::canonicalize(query)
             .map_err(|error| fail(ErrorCode::AppNotFound, format!("Cannot resolve app path {query}: {error}")))?;
-        Some(match path.to_str().and_then(|text| text.strip_prefix("\\\\?\\")) {
-            Some(text) => PathBuf::from(text),
-            None => path,
-        })
+        Some(plain(path))
     } else {
         None
     };
@@ -506,11 +511,11 @@ pub trait Platform {
                     self.check_menu(app.pid, &w, a, element.as_ref())?;
                     let pressed = pressed(a, element.as_ref())?;
                     self.front(&w, guard.as_ref(), a, pressed)?;
-                    let mut aim = Aim { element, pressed, at: None };
+                    let mut aim = Aim { element, pressed };
                     if let Some(p) = pace.as_mut() {
-                        aim.at = self.aim(app.pid, &w, a, &aim)?;
-                        if let Some(at) = aim.at {
+                        if let Some(at) = self.aim(app.pid, &w, a, &aim)? {
                             p(i as u32, at)?;
+                            aim.element = indexed(a).map(|index| self.element(app.pid, index)).transpose()?;
                         }
                     }
                     self.validate_window(&app)?;
@@ -680,7 +685,7 @@ pub trait Platform {
         }
         match a {
             Action::Click { target, button, count, modifiers, hold_ms } => {
-                let p = aim.at.map_or_else(|| self.point(pid, w, *target, known), Ok)?;
+                let p = self.point(pid, w, *target, known)?;
                 self.click(w, p, *button, *count, modifiers, *hold_ms)
             }
             Action::Perform { index, action } => {
@@ -767,7 +772,7 @@ pub trait Platform {
     ) -> Result<(), Failure> {
         let known = aim.element.as_ref();
         let window = self.bounds(w);
-        let point = |t| aim.at.map_or_else(|| self.point(pid, w, t, known), Ok);
+        let point = |t| self.point(pid, w, t, known);
         let mut viewport = None;
         if let Amount::Pages(n) = amount {
             let area = match target {

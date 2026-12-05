@@ -3,7 +3,15 @@ use std::time::Duration;
 
 pub const MAX_EDGE: f64 = 32_768.0;
 pub const MAX_PIXELS: f64 = 64_000_000.0;
-pub const PRESS_MS: u64 = 50;
+const PRESS_MS: u64 = 50;
+
+pub fn press_ms(hold: u32) -> u64 {
+    if hold == 0 {
+        PRESS_MS
+    } else {
+        hold.min(10_000) as u64
+    }
+}
 
 pub fn union(a: Rect, b: Rect) -> Rect {
     let (x, y) = (a.x.min(b.x), a.y.min(b.y));

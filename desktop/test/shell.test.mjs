@@ -4,12 +4,11 @@ import { userInfo } from "node:os";
 import { mock, test } from "node:test";
 
 const spawned = [];
-let desk = "sleep 30";
 mock.module("node:child_process", {
   namedExports: {
     spawn: (file, args, options) => {
       spawned.push({ file, args, options });
-      return childProcess.spawn("/bin/sh", file === "desk" ? ["-c", desk] : args.slice(5), options);
+      return childProcess.spawn("/bin/sh", file === "desk" ? ["-c", "sleep 30"] : args.slice(5), options);
     },
   },
 });
@@ -46,7 +45,7 @@ test("deadlines and stops kill the whole process group", async () => {
   await assert.rejects(runShell("true", "/nope", Date.now() + 1000), { message: "No such directory: /nope" });
 });
 
-test("Windows runs PowerShell inside desk's kill-on-close job in the home folder and stops it at the deadline even after desk exits", async (t) => {
+test("Windows runs PowerShell inside desk's kill-on-close job in the home folder and kills desk at the deadline", async (t) => {
   const platform = process.platform;
   Object.defineProperty(process, "platform", { value: "win32" });
   t.after(() => Object.defineProperty(process, "platform", { value: platform }));
@@ -64,8 +63,4 @@ test("Windows runs PowerShell inside desk's kill-on-close job in the home folder
     ],
   );
   assert.deepEqual([result.timedOut, result.signal], [true, "SIGKILL"]);
-  desk = "sleep 5 & echo started";
-  const started = Date.now();
-  const orphaned = await runShell("Start-Process", undefined, started + 200);
-  assert.deepEqual([orphaned.timedOut, orphaned.stdout, Date.now() - started < 1000], [true, "started\n", true]);
 });
