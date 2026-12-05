@@ -107,6 +107,7 @@ export interface McpToolDescriptor {
   signIn?: true;
   catalog?: true;
   brain?: string;
+  shared?: { scope: ScopeId; sourceId: string };
 }
 
 interface McpAppConnection extends ConnectorApp {

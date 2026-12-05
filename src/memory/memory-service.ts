@@ -129,6 +129,8 @@ interface MemoryReader {
 
 export interface BoundBrain {
   id: string;
+  scope: ScopeId;
+  sourceId?: string;
   label: string;
   endpoint: string;
   timeoutMs: number;
@@ -145,7 +147,13 @@ export interface MemoryService {
     tool: string,
     args: Record<string, unknown>,
     by: MemoryAuthority | undefined,
-    context?: { audienceScopeId?: ScopeId; startedAt?: number; signal?: AbortSignal; allowStale?: boolean },
+    context?: {
+      audienceScopeId?: ScopeId;
+      startedAt?: number;
+      signal?: AbortSignal;
+      allowStale?: boolean;
+      sourceId?: string;
+    },
   ): Promise<CallToolResult>;
   withDisclosure?(access: MemoryDisclosure): MemoryService;
   recall(scopeId: ScopeId, context?: MemoryRecallContext): Promise<MemoryCandidate[]>;

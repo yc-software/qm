@@ -160,6 +160,9 @@ async function mayReadBoundSource(access: MemoryDisclosure, scope: ScopeId): Pro
   return !!team && readers.every((id) => onTeam(team, id));
 }
 
+export const boundSourceReadable = (access: MemoryDisclosure, scope: ScopeId): Promise<boolean> =>
+  mayReadBoundSource(access, scope).catch(swallowAs("memory disclosure: shared source readership", false));
+
 export function disclosedMemory(memory: MemoryService, access: MemoryDisclosure): MemoryService {
   if (memory.withDisclosure) {
     const view = memory.withDisclosure(access);
@@ -169,9 +172,7 @@ export function disclosedMemory(memory: MemoryService, access: MemoryDisclosure)
   if (!listed) {
     const narrow = (scope: ScopeId) => memoryDisclosurePolicy(access).narrow(scope);
     const withheld = async (scope: ScopeId, sourceId?: string) => {
-      const allowed = sourceId
-        ? mayReadBoundSource(access, scope).catch(swallowAs("memory disclosure: shared source readership", false))
-        : narrow(scope);
+      const allowed = sourceId ? boundSourceReadable(access, scope) : narrow(scope);
       if (!(await allowed)) throw new MemoryRecallWithheld(scope);
     };
     return {

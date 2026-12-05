@@ -7,6 +7,7 @@ import {
   providerCode,
   toolListings,
   type McpClient,
+  type McpRemoteTool,
 } from "../mcp/mcp-client.ts";
 import { TimeoutError, withTimeout } from "../util/async.ts";
 import { reportFailureAs } from "../util/errors.ts";
@@ -36,6 +37,66 @@ export type McpMemoryOperation = Omit<McpMemoryOperationConfig, "auth"> & { clie
 const ACTING_USER = "acting_user";
 const WRITE_RECEIPT_TOOL = "get_write_request";
 const PENDING_STATES = new Set(["queued", "running", "recovering"]);
+
+export const SCOPE_READ_LOOKUPS: ReadonlyMap<string, "source_id" | "source_ids"> = new Map([
+  ["context_pack", "source_id"],
+  ["entity", "source_id"],
+  ["find_experts", "source_ids"],
+  ["get_backlinks", "source_id"],
+  ["get_page", "source_id"],
+  ["get_timeline", "source_id"],
+  ["query", "source_id"],
+  ["volunteer_context", "source_ids"],
+  ["whois", "source_id"],
+]);
+const SOURCE_CHOICES = ["source_id", "source_ids", "all_sources", "prefer_source_id", "session_id"];
+
+function scopeLookup(tool: McpRemoteTool): McpRemoteTool[] {
+  if (!SCOPE_READ_LOOKUPS.has(tool.name)) return [];
+  const properties = isObj(tool.inputSchema.properties) ? tool.inputSchema.properties : {};
+  return [
+    {
+      ...tool,
+      inputSchema: {
+        ...tool.inputSchema,
+        properties: Object.fromEntries(Object.entries(properties).filter(([name]) => !SOURCE_CHOICES.includes(name))),
+      },
+    },
+  ];
+}
+
+function scopeLookupArgs(tool: string, args: Record<string, unknown>, sourceId: string | undefined) {
+  const sourceArg = SCOPE_READ_LOOKUPS.get(tool);
+  if (!sourceArg || !sourceId) throw new OutsideAudience("memory provider");
+  const sent = Object.fromEntries(Object.entries(args).filter(([name]) => !SOURCE_CHOICES.includes(name)));
+  if (sent.entity_refs !== undefined) {
+    const entities: unknown[] = Array.isArray(sent.entity_refs) ? sent.entity_refs : [undefined];
+    sent.entity_refs = entities.map((entity) => {
+      if (!isObj(entity) || typeof entity.slug !== "string")
+        throw new McpCallError("entity_refs lists entities as objects with a slug", { code: "invalid_params" });
+      return { slug: entity.slug, source_id: sourceId };
+    });
+  }
+  return { ...sent, [sourceArg]: sourceArg === "source_id" ? sourceId : [sourceId] };
+}
+
+function confirmScopeRead(result: CallToolResult): void {
+  const access = result._meta?.access;
+  if (!isObj(access))
+    throw new McpCallError("Scope read is missing its applied access record", { code: "invalid_scope_read" });
+  if (
+    access.member !== null ||
+    access.audience !== null ||
+    access.actor !== undefined ||
+    !Array.isArray(access.groups) ||
+    access.groups.length !== 0 ||
+    access.relaxation !== "none"
+  )
+    throw new McpCallError(
+      "Scope read reported a member, group, audience, attested identity or relaxed access; check the client's --attest-read scope setting",
+      { code: "invalid_scope_read" },
+    );
+}
 const UNPUBLISHED_STATES = new Set(["conflict", "failed", "cancelled"]);
 
 export function lookupText(result: CallToolResult): string {
@@ -133,7 +194,7 @@ export function createMcpMemoryProvider(
     audienceScopeId: string | undefined,
     allowStale: boolean,
   ) => {
-    const { person, headers } = attest(actorId, scopeId, audienceScopeId);
+    const { person, headers } = attest(actorId, scopeId, audienceScopeId, opts.scopeRead);
     const listed = await listings
       .fetch(person!, {
         allowStale,
@@ -159,7 +220,10 @@ export function createMcpMemoryProvider(
         listings.set(person!, []);
         return [];
       });
-    return (listed ?? []).filter((tool) => tool.annotations?.readOnlyHint === true && !memoryTools.has(tool.name));
+    const offered = (listed ?? []).filter(
+      (tool) => tool.annotations?.readOnlyHint === true && !memoryTools.has(tool.name),
+    );
+    return opts.scopeRead ? offered.flatMap(scopeLookup) : offered;
   };
 
   const call = async (
@@ -172,7 +236,12 @@ export function createMcpMemoryProvider(
     deadline: number | undefined,
     signal?: AbortSignal,
   ) => {
-    const scoped = op.tool === "memory_recall" && typeof args.source_id === "string" && !!args.source_id;
+    const named = args[SCOPE_READ_LOOKUPS.get(op.tool) ?? "source_id"];
+    const scoped =
+      (op.tool === "memory_recall" || SCOPE_READ_LOOKUPS.has(op.tool)) &&
+      named !== undefined &&
+      [named].flat().every((source) => typeof source === "string" && !!source) &&
+      [named].flat().length > 0;
     const { person, headers } = attest(actorId, scopeId, audienceScopeId, scoped);
     if (person) for (const arg of actorArgs) args[arg] = person;
     const stop = new AbortController();
@@ -223,21 +292,7 @@ export function createMcpMemoryProvider(
     if (mcpEnvelope(facts.value).code === "actor_unlinked") return { result: { content: [] }, pages: [] };
     refuseDenied(facts.value, op.tool, { quote: false });
     if (opts.scopeRead) {
-      const access = facts.value._meta?.access;
-      if (!isObj(access))
-        throw new McpCallError("Scope recall is missing its applied access record", { code: "invalid_scope_read" });
-      if (
-        access.member !== null ||
-        access.audience !== null ||
-        access.actor !== undefined ||
-        !Array.isArray(access.groups) ||
-        access.groups.length !== 0 ||
-        access.relaxation !== "none"
-      )
-        throw new McpCallError(
-          "Scope recall reported a member, group, audience, attested identity or relaxed access; check the client's --attest-read scope setting",
-          { code: "invalid_scope_read" },
-        );
+      confirmScopeRead(facts.value);
       const rows = facts.value.structuredContent?.facts;
       if (!Array.isArray(rows))
         throw new McpCallError(`Scope recall returned facts of type ${typeof rows}, not a list`, {
@@ -324,7 +379,7 @@ export function createMcpMemoryProvider(
 
     read: async (scopeId) => mcpResultText((await read(scopeId, "")).result),
 
-    ...(opts.attestActor && !opts.scopeRead
+    ...(opts.attestActor
       ? {
           brain: { endpoint: factHash(opts.url).slice(0, 16), timeoutMs: opts.read.timeoutMs },
           lookupTools: (scopeId, { actorId, audienceScopeId }, { allowStale }) =>
@@ -332,7 +387,7 @@ export function createMcpMemoryProvider(
           lookup: async (scopeId, tool, args, by, context) => {
             const result = await call(
               { ...opts.read, tool },
-              { ...args },
+              opts.scopeRead ? scopeLookupArgs(tool, args, context?.sourceId) : { ...args },
               [opts.read.actorArg ?? ACTING_USER, ACTING_USER].filter((arg) => Object.hasOwn(args, arg)),
               by?.actorId,
               scopeId,
@@ -340,7 +395,8 @@ export function createMcpMemoryProvider(
               context?.startedAt === undefined ? undefined : context.startedAt + opts.read.timeoutMs,
               context?.signal,
             );
-            refuseDenied(result, tool, { quote: true });
+            refuseDenied(result, tool, { quote: !opts.scopeRead });
+            if (opts.scopeRead) confirmScopeRead(result);
             return result;
           },
         }
