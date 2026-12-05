@@ -28,14 +28,19 @@ covered() {
   [ -z "$ahead" ] || refuse "QM reviewed commit $1 only from $from, which $3 does not have yet, so earlier commits were never reviewed. Review again against the branch this change merges into."
 }
 
-reviewed() {
+ask_qm() {
+  answer=
   if [ -z "${AGENT_API_URL-}" ] || [ -z "${AUTO_PILOT_REVIEW_TOKEN-}" ]; then
     status="no QM address or review token on this computer"
-  elif answer=$(curl -sS -o /dev/null -D - -w '%{http_code}' -H "x-agent-capability: $AUTO_PILOT_REVIEW_TOKEN" "$AGENT_API_URL/v1/auto-pilot/reviews/$1"); then
+  elif answer=$(curl -sS -o /dev/null -D - -w '%{http_code}' -H "x-agent-capability: $AUTO_PILOT_REVIEW_TOKEN" "$AGENT_API_URL/v1/auto-pilot/reviews/$1${2-}"); then
     status=$(printf '%s\n' "$answer" | tail -n 1)
   else
     status="no answer"
   fi
+}
+
+reviewed() {
+  ask_qm "$1"
   case "$status" in
     200) covered "$1" "$(header "$answer" x-auto-pilot-from)" "$2" ;;
     404) refuse "commit $1 has no review recorded by QM. Read the auto-pilot skill and run its review before this leaves the sandbox." ;;
@@ -43,6 +48,70 @@ reviewed() {
     *) refuse "could not ask QM whether commit $1 was reviewed ($status), so the push is held." ;;
   esac
 }
+
+real() {
+  rest=$PATH
+  while [ -n "$rest" ]; do
+    dir=${rest%%:*}
+    case "$rest" in
+      *:*) rest=${rest#*:} ;;
+      *) rest= ;;
+    esac
+    [ -n "$dir" ] && [ -x "$dir/$1" ] && [ ! "$dir/$1" -ef "$0" ] && printf '%s\n' "$dir/$1" && return
+  done
+  refuse "$1 is not installed on this computer."
+}
+
+merges() {
+  shift
+  put= endpoint= prev=
+  for arg do
+    case "$prev" in
+      -X | --method) case "$arg" in PUT | put) put=1 ;; esac ;;
+    esac
+    case "$arg" in
+      -XPUT | -Xput | --method=PUT | --method=put) put=1 ;;
+      */pulls/*/merge) endpoint=1 ;;
+      *mergePullRequest* | *enablePullRequestAutoMerge*) return 0 ;;
+      --input | --input=*) [ "${1-}" != graphql ] || return 0 ;;
+    esac
+    prev=$arg
+  done
+  [ -n "$put" ] && [ -n "$endpoint" ]
+}
+
+guard_merge() {
+  case "${1-}" in
+    api)
+      ! merges "$@" || refuse "merge with gh pr merge and its head guard, never through gh api (a GraphQL query read from a file counts, since the gate cannot see it)."
+      return
+      ;;
+    pr) [ "${2-}" = merge ] || return 0 ;;
+    *) return 0 ;;
+  esac
+  sha= prev=
+  for arg do
+    case "$arg" in
+      --admin) refuse "--admin skips the host's own rules; auto-pilot never merges with it." ;;
+      --match-head-commit=*) sha=${arg#*=} ;;
+    esac
+    [ "$prev" = --match-head-commit ] && sha=$arg
+    prev=$arg
+  done
+  [ -n "$sha" ] || refuse "merge only the commit QM reviewed, with the host's head guard: --match-head-commit <reviewed commit>."
+  ask_qm "$sha" /merge
+  case "$status" in
+    200) ;;
+    404 | 409) refuse "commit $sha may not merge without a human: QM has no clean accept with a low-risk tier for it. Leave the pull request open for a human." ;;
+    *) refuse "could not ask QM whether commit $sha may merge ($status), so the merge is held." ;;
+  esac
+}
+
+if [ "$name" = gh ]; then
+  guard_merge "$@"
+  found=$(real gh) || exit 127
+  exec "$found" "$@"
+fi
 
 pushed=
 replay() {

@@ -2,9 +2,11 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { shq } from "../util/shell.ts";
+import type { Tier } from "./tier.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 export const REVIEWER_PROMPT = read("./reviewer.md");
+export const TIER_REVIEWER_PROMPT = read("./tier-reviewer.md");
 const GENERIC_GUARDRAILS = read("../../skills-seed/auto-pilot/generic-guardrails.md");
 
 export interface Finding {
@@ -32,6 +34,7 @@ export interface ReviewRecord {
   verdict: "accept" | "request-changes";
   findings: Finding[];
   waivers?: Waiver[];
+  tier?: Tier;
   answer: string;
   model: string;
   by: string;
@@ -108,6 +111,9 @@ export function cleared(record: ReviewRecord | null): boolean {
   return record.findings.length > 0 && record.findings.every((f) => waived.has(findingText(f)));
 }
 
+export const mergeable = (record: ReviewRecord | null) =>
+  record?.verdict === "accept" && record.tier?.decision === "low-risk";
+
 function repoName(remote: string, dir: string): string {
   const url = remote.trim();
   const bare = url.endsWith(".git") ? url.slice(0, -4) : url;
@@ -144,6 +150,7 @@ async function ok(run: Run, command: string): Promise<string> {
 
 export interface Checkout {
   sha: string;
+  raw: string;
   repo: string;
   base: string | null;
   from: string | null;
@@ -174,6 +181,8 @@ export async function readCheckout(run: Run, dir: string, base?: string): Promis
   const each = (list: string, rev: string, label: string) =>
     `${list} | while IFS= read -r p; do printf '\\n%s %s%s\\n' ${shq(marker)} ${shq(label)} "$p"; ${git} show "${rev}:$p" || exit; done || exit`;
   const sections = [
+    section("raw"),
+    `${git} diff --raw -z --find-renames --no-ext-diff --no-textconv ${start} ${sha} || exit`,
     section(base ? `git diff ${base}...HEAD` : "git diff of every tracked file at HEAD (no base, so the whole tree)"),
     `${git} diff --find-renames ${start} ${sha} || exit`,
     each(
@@ -198,7 +207,7 @@ export async function readCheckout(run: Run, dir: string, base?: string): Promis
   const read = output.slice(0, Math.max(end, 0));
   if (end < 0 || Number(output.slice(end + marker.length + 6).trim()) !== ascii(read))
     throw new Error("the computer cut the checkout's output short, so it was not reviewed");
-  const [change, ...rest] = read
+  const [raw, change, ...rest] = read
     .split(`\n${marker} `)
     .slice(1)
     .map((part) => {
@@ -209,6 +218,7 @@ export async function readCheckout(run: Run, dir: string, base?: string): Promis
     throw new Error(`HEAD changes nothing against ${base ?? "the empty tree"}, so there is nothing to review`);
   return {
     sha,
+    raw: raw!.body,
     repo: repoName(origin.stdout, top),
     base: base ?? null,
     from,
