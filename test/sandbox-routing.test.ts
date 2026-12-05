@@ -129,7 +129,7 @@ test("provision uses the scope's default resource: backend, backing scope, lock,
   assert.equal(h.resourceId, "r1");
   assert.equal(h.scopeId, personalScope("a"));
   assert.equal(sprites.provisioned[0]!.owner, "sandbox:r1", "owner remapped to the backing scope");
-  assert.deepEqual(resources.locks, [{ id: "r1", lock: undefined }]);
+  assert.deepEqual(resources.locks, [{ id: "r1", lock: "shared" }]);
   assert.deepEqual(aws.calls, []);
 });
 

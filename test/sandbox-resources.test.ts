@@ -958,24 +958,6 @@ test("parking teardown does not queue behind an in-flight command", { timeout: 1
   }
 });
 
-test("a parking teardown keeps the computer warm when another run holds it by the time it parks", async () => {
-  const { options, backend } = fixture();
-  const parking: Sandbox = { ...backend, profile: { ...backend.profile, parksOnTeardown: true } };
-  const resources = createSandboxResources({ ...options, backends: { e2b: parking }, defaultBackend: "e2b" });
-  const router = createSandboxRouter({ backends: { e2b: parking }, defaultBackend: "e2b", resources });
-  const record = await resources.create("alice", "personal:alice", "e2b");
-  const handle = await router.provision("personal:alice", { sandboxId: record.id });
-  const teardowns: unknown[] = [];
-  parking.teardown = async (_handle, opts) => {
-    teardowns.push(opts ?? {});
-  };
-  await resources.hold(record.id, "late-run");
-  await router.teardown(handle);
-  await resources.release(record.id, "late-run", async () => false);
-  await router.teardown(handle);
-  assert.deepEqual(teardowns, [{ keepWarm: true }, {}]);
-});
-
 test("concurrent routed commands hold no Postgres session connection while they run", { timeout: 10000 }, async () => {
   const sessions = testCountedAdvisoryLock();
   const { options, backend } = fixture();
@@ -1106,6 +1088,19 @@ test("two concurrent turns on one parking computer: only the last turn to finish
   await second.reclaimBox();
   assert.deepEqual(teardowns, [{ keepWarm: true }, {}]);
   assert.deepEqual((await resources.get(record.id)).holders, []);
+
+  const third = turn((await start("sc")).id, "sc");
+  await third.provision();
+  const gate = Promise.withResolvers<void>();
+  const provision = parking.provision.bind(parking);
+  parking.provision = (scope, opts) => gate.promise.then(() => provision(scope, opts));
+  const opening = turn((await start("sd")).id, "sd").provision();
+  await sleep(50);
+  const parked = third.reclaimBox();
+  await sleep(50);
+  gate.resolve();
+  await Promise.all([opening, parked]);
+  assert.deepEqual(teardowns.slice(2), [{ keepWarm: true }], "a turn still provisioning keeps the computer warm");
 });
 
 test("same-name skills from distinct sources keep their materialized assets separate", async () => {
