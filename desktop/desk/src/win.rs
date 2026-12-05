@@ -216,7 +216,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let (program, rest) = args.split_first().ok_or("usage: desk run -- <program> [arguments]")?;
     let environment = environment()?;
     for handle in [std::io::stdin().as_raw_handle(), std::io::stdout().as_raw_handle(), std::io::stderr().as_raw_handle()] {
-        let _ = unsafe { SetHandleInformation(HANDLE(handle), HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0)) };
+        if let Err(e) = unsafe { SetHandleInformation(HANDLE(handle), HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0)) } {
+            eprintln!("desk could not keep its own output from {program}'s processes: {}", e.message());
+        }
     }
     let job = contain()?;
     let mut child = std::process::Command::new(program)
