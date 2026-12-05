@@ -89,7 +89,20 @@ async function disconnect(ctx: ApiCtx): Promise<void> {
     resource: provider,
     scopeLabel: principal,
   });
-  return sendJson(ctx.res, 200, { ok: true });
+  const status = await modelAuthStatus(ctx.deps, principal);
+  const usable = status.connections.some((c) => status.account === "personal" || status.account === c.provider);
+  const remaining = status.connections
+    .map((c) => c.provider)
+    .find((p): p is "anthropic" | "openai" => p === "anthropic" || p === "openai");
+  if (status.account === "company" || usable || (status.required && !remaining)) return sendJson(ctx.res, 200, status);
+  await ctx.deps.config.setPersonalModelAuth(principal, status.required, remaining);
+  audit(ctx, {
+    principalId: principal,
+    action: "user-model-auth.account",
+    resource: status.required ? "personal" : "company",
+    scopeLabel: principal,
+  });
+  return getStatus(ctx);
 }
 
 async function putApiKey(ctx: ApiCtx): Promise<void> {
