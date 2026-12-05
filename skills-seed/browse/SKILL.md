@@ -20,8 +20,8 @@ your loopback; use the local headless `chromium` binary.)
 Which provider you use is decided by which API key is available in your env (or obtainable
 through the keychain). Org keys arrive automatically: an admin saves a provider's key as an
 org credential delivered as sandbox env (admin UI → Service credentials → delivery "Sandbox
-env"), and it rides into every all-internal conversation — nothing here is deploy config. A
-person's own keychain key overrides the org one. A provider can also be offered as a shared
+env"), and it rides into every all-internal conversation it's shared with — nothing here is
+deploy config. A person's own keychain key overrides the org one. A provider can also be offered as a shared
 credential you call through QM's broker without ever holding the key; the provider doc
 says so when it supports that (Kernel does, via `kernel`). Keys you may see today:
 
