@@ -1020,11 +1020,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       let frameMd = MODE_FALLBACK_MD;
       if (modeName === "mode-autonomous") frameMd = MODE_AUTONOMOUS_MD;
       else if (modeName === "mode-conversation") frameMd = appEdit?.frameMd ?? MODE_CONVERSATION_MD;
+      const appLabel = `${botName} app`;
       const frameVars: PromptVars = {
         botName,
         orgName,
         surfaceTool,
-        surfaceLabel: isWeb ? `the ${botName} web app` : (toolSurface?.label ?? "Slack"),
+        surfaceLabel: isWeb ? `the ${appLabel}` : (toolSurface?.label ?? "Slack"),
         conversationType: { dm: "private 1:1", group: "group conversation", channel: "channel conversation" }[
           conversation.kind
         ],
@@ -1166,6 +1167,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         conversationSurface,
         effectiveGatewayContext,
         conversation.kind === "dm" ? (cleanBrandingLabel(actor.displayName, 80) ?? personLabel(actor.id)) : undefined,
+        isWeb ? appLabel : undefined,
       );
       if (gatewayBlock) turnContextBlocks["Where you are"] = gatewayBlock;
       if (homeChannel) turnContextBlocks["Project home channel"] = renderProjectHomeChannel(homeChannel.channelName);
@@ -2328,6 +2330,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const turnStart = Date.now();
         let dispatchTrace: DispatchTrace | undefined;
         const emittedEntries: Item[] = [];
+        const earlierAttempts = isRetry
+          ? (recorded?.items ?? rawEntries).filter((item) => item.turnId === input.runId)
+          : [];
         const persistedRoomSources = new Set<ScopeId>();
         if (isRetry && input.runId) {
           for (const source of await deps.sessions.turnRoomSources(tenant, session.id, input.runId)) {
@@ -2457,7 +2462,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             currentPromptState = await resolvePromptState(segmentHistory, segmentFullHistory);
           }
           const { promptSnapshot, promptDelta } = currentPromptState;
-          const clientSurface = clientSurfaceEvent(input.clientSurface, segmentHistory, session.id);
+          const clientSurface = clientSurfaceEvent(input.clientSurface, segmentHistory, session.id, {
+            desktopClientId: input.desktopClientId,
+            desktopName: input.desktopName,
+            resumed: continueTurn || !!continuation,
+          });
           let promptBodyRecorded = appEdit || snapshotLastBody(promptSnapshot) === freshBody;
           const header = conversationHeaderEvent(input.conversationHeader, segmentHistory);
           const turnEnvironmentContents = buildTurnEnvironmentContents(
@@ -2501,7 +2510,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               if (typeof body.workStartedAt !== "number") body.workStartedAt = input.runStartedAt ?? coreReceivedAt;
               if (typeof body.workFinishedAt !== "number") body.workFinishedAt = Date.now();
               if (wornPersona && isAgentReply(entry)) body.personaId = wornPersona.id;
-              if (rewrites && replacesReply(entry)) Object.assign(body, supersedeMarker(rewrites, emittedEntries));
+              if (rewrites && replacesReply(entry))
+                Object.assign(body, supersedeMarker(rewrites, [...earlierAttempts, ...emittedEntries]));
               return { ...entry, body };
             };
             const baseStored = ((): NewItem => {

@@ -1,4 +1,4 @@
-import { desktopTurnId, webClientSurface } from "./desktop-computer.ts";
+import { desktopTurnId, desktopTurnName, webClientSurface } from "./desktop-computer.ts";
 import { appPageTurnFields } from "./app-page.ts";
 import { CLIENT_SURFACE_HEADER } from "../../chassis/src/client-surface.ts";
 import { reportHandledError, reportRequestTiming, stopBrowserErrors } from "./browser-errors.ts";
@@ -1361,8 +1361,10 @@ function turnRequestBody(
   const turnOptions = getTurnOptions?.() ?? {};
   const thinkingLevel = turnOptions.effortLevel;
   const timezone = browserTimezone();
+  const desktopName = desktopTurnName();
   return {
     desktopClientId: desktopTurnId(),
+    ...(desktopName ? { desktopName } : {}),
     text,
     threadRef,
     ...(thinkingLevel && model ? { model, thinkingLevel } : {}),

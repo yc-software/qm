@@ -10,6 +10,7 @@ import {
   createConversationFetcher,
   createSourceClients,
   slackPermalink,
+  SourceRateLimited,
 } from "../src/loops/verdict/fetch.ts";
 import { createDiscoverer, scanSince } from "../src/loops/verdict/discover.ts";
 import { conversationPayload } from "../src/loops/verdict/payload.ts";
@@ -88,8 +89,12 @@ function slackApi(world: SlackWorld) {
         const root = world.history.find((m) => m.ts === params.ts);
         return { ok: true, messages: root ? [root, ...world.history.filter((m) => m.thread_ts === params.ts)] : [] };
       }
-      if (method === "search.messages")
-        return { ok: true, messages: { matches: world.search ?? [], paging: { pages: 1 } } };
+      if (method === "search.messages") {
+        const after = /after:(\S+)/.exec(String(params.query))?.[1] ?? "";
+        const day = (m: Record<string, unknown>) => new Date(Number(m.ts) * 1000).toISOString().slice(0, 10);
+        const matches = (world.search ?? []).filter((m) => day(m) > after);
+        return { ok: true, messages: { matches, paging: { pages: 1 } } };
+      }
       throw new Error(`unexpected ${method}`);
     },
   });
@@ -571,6 +576,7 @@ test("discovery ingests new Slack DMs and mentions and Gmail threads, keyed like
       },
       { ts: "1762275400.000004", user: "U_JOSH", channel: { id: "C1" } },
       { ts: "1.000001", user: "U_JOSH", channel: { id: "D9" } },
+      { ts: "1000000600.000001", user: "U_JOSH", channel: { id: "D2" } },
     ],
   };
   const clients = clientsFor(world, gmailFetch);
@@ -583,6 +589,7 @@ test("discovery ingests new Slack DMs and mentions and Gmail threads, keyed like
       ["C1:1762275300.000001", "1762275300.000001"],
       ["C1:1762275400.000004", "1762275400.000004"],
       ["D1", undefined],
+      ["D2", undefined],
     ],
   );
   assert.equal(found.find((entry) => entry.dedupeKey === "D1")?.sourcePayload.title, "Slack conversation");
@@ -603,8 +610,8 @@ test("discovery ingests new Slack DMs and mentions and Gmail threads, keyed like
     fetch: async () => ({ kind: "skipped", reason: "not_connected" }),
     discover: async () => found,
   })(loop, { discover: true });
-  assert.equal(summary.discovered, 2);
-  assert.equal((await items.byLoop(loop.id)).length, 3);
+  assert.equal(summary.discovered, 3);
+  assert.equal((await items.byLoop(loop.id)).length, 4);
 });
 
 test("a scheduled pass reads only conversations with activity, stubs, and channel threads", async () => {
@@ -844,4 +851,46 @@ test("Gmail reads the item's own mailbox and treats a missing thread as gone", a
   });
   assert.deepEqual(requested, ["company"]);
   assert.ok(seen.every((header) => header === "Bearer company-token"));
+});
+
+test("quiet channel threads are re-read once per sweep window, and a rate limit defers the rest with one error", async () => {
+  const items = createLoopItemLedger(testMap());
+  const slack = (i: number) => ({ channelId: "C1", ts: `${i}.1`, threadTs: `${i}.1`, isDirectMessage: false });
+  await items.ingest(
+    Array.from({ length: 40 }, (_, i) => ({
+      loopId: loop.id,
+      dedupeKey: `C1:${i}.1`,
+      source: "slack",
+      sourcePayload: { title: "#eng", slack: slack(i) },
+    })),
+  );
+  const verdict = { state: "needs_reply" as const, reason: "open", waitingTs: null, lastSeenTs: "x", at: 1 };
+  for (const item of await items.byLoop(loop.id))
+    await items.recordVerdict(item.id, { verdict, sourcePayload: item.sourcePayload!, sourceAt: 1 });
+  const reads = new Map<string, number>();
+  let [clock, budget] = [1_800_000_000_000, Infinity];
+  const errors: Array<{ code: string; message: string }> = [];
+  const pass = createInboxPass({
+    items,
+    model: scriptedModel([]).model,
+    now: () => clock,
+    errors: { record: (_t, event: { code: string; message: string }) => void errors.push(event) },
+    fetch: async (_owner, item) => {
+      if (budget-- <= 0) throw new SourceRateLimited("Slack");
+      reads.set(item.sourceKey, (reads.get(item.sourceKey) ?? 0) + 1);
+      return { kind: "skipped", reason: "not_connected" };
+    },
+    discover: async () => [],
+  });
+  const quarterHour = 15 * 60 * 1000;
+  for (let fire = 0; fire < 8; fire++, clock += quarterHour)
+    assert.ok((await pass({ ...loop, lastScanAt: clock - quarterHour }, { discover: true })).checked < 20);
+  assert.deepEqual([reads.size, ...new Set(reads.values())], [40, 1]);
+  budget = 3;
+  const limited = await pass(loop, { discover: true });
+  assert.deepEqual([limited.checked, limited.scanned], [3, false]);
+  assert.deepEqual(
+    errors.map((event) => event.message),
+    ["Inbox pass for loop slack-loop: Slack rate limited; the next sync will retry (37 of 40 conversations deferred)"],
+  );
 });

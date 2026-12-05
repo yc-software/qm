@@ -39,7 +39,7 @@ test("web conversation surface label carries the configured name", async () => {
     text: "",
     origin: { kind: "direct" },
   });
-  assert.match(webPrompt, /over the straylight web app\./);
+  assert.match(webPrompt, /over the straylight app\./);
 });
 
 test("a Slack handle differing from the identity name appears as a mention adjunct in every mode", async () => {
