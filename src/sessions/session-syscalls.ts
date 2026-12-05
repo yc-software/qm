@@ -730,7 +730,8 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           session && sessionVisibleTo(binding.request, session) ? session : null;
         const current = await deps.sessions.get(binding.session.id);
         const found = (session: Session | null) => {
-          if (!session || visible(session)) return session ?? missing;
+          if (!session || session.scopeId !== binding.scopeId) return missing;
+          if (visible(session)) return session;
           if (session.id !== current?.parentSessionId) return missing;
           return writing ? session : HIDDEN_PARENT;
         };
@@ -743,7 +744,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
         const children = await deps.sessions.childrenOf(binding.session.id);
         const siblings = current?.parentSessionId ? await deps.sessions.childrenOf(current.parentSessionId) : [];
         const named = [...children, ...siblings].filter(
-          (c) => c.title?.trim().toLowerCase() === trimmed.toLowerCase() && visible(c),
+          (c) => c.scopeId === binding.scopeId && c.title?.trim().toLowerCase() === trimmed.toLowerCase() && visible(c),
         );
         return named.find((c) => !c.spawnMeta?.retired) ?? named[0] ?? missing;
       }
@@ -939,11 +940,6 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                 throw new Error("send messages to swarm workers through the swarm API");
               if (target.id === binding.session.id)
                 return { ok: false, message: "a session cannot message itself — just continue your turn." };
-              if (target.scopeId !== binding.scopeId)
-                return {
-                  ok: false,
-                  message: "that session lives in a different context and cannot be reached from here.",
-                };
               if (!(await deps.sessions.getForParticipant(target.id, binding.request.actor.id)))
                 return { ok: false, message: "you are not a participant in that session." };
               if (target.spawnMeta?.retired && target.parentSessionId === binding.session.id)
@@ -1167,8 +1163,6 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           if (typeof target === "string") return { ok: false, message: target };
           const refusal = input.peer ? peerRefusal(target) : null;
           if (refusal) return { ok: false, message: refusal };
-          if (target.scopeId !== binding.scopeId)
-            return { ok: false, message: "that session lives in a different context and cannot be read from here." };
           const limit = Math.min(Math.max(1, input.limit ?? READ_DEFAULT_LIMIT), 200);
           const maxChars = Math.min(Math.max(200, input.maxChars ?? READ_DEFAULT_MAX_CHARS), READ_MAX_CHARS_CEILING);
           if (!(await deps.sessions.getForParticipant(target.id, binding.request.actor.id)))
