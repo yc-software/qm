@@ -17,10 +17,16 @@ pub(super) struct Notices {
 }
 
 static ACTIVITY: OnceLock<Arc<Registry>> = OnceLock::new();
+static HUMAN: AtomicI64 = AtomicI64::new(0);
 static NOTICES: Mutex<Vec<(i32, Arc<Notices>)>> = Mutex::new(Vec::new());
 static HOOKS: Mutex<Vec<(isize, Arc<Notices>)>> = Mutex::new(Vec::new());
 
+pub(super) fn human_since(since: i64) -> bool {
+    HUMAN.load(Ordering::Relaxed) >= since
+}
+
 fn record(pid: i32) {
+    HUMAN.store(activity::now_ms(), Ordering::Relaxed);
     if let Some(activity) = ACTIVITY.get() {
         activity.record(pid, Instant::now());
     }
@@ -51,7 +57,7 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
 unsafe extern "system" fn noticed(hook: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
     if let Ok(hooks) = HOOKS.lock() {
         if let Some((_, notices)) = hooks.iter().find(|(h, _)| *h == hook.0 as isize) {
-            notices.last.store(walk::now_ms(), Ordering::Relaxed);
+            notices.last.store(activity::now_ms(), Ordering::Relaxed);
         }
     }
 }

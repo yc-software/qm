@@ -20,7 +20,7 @@ const partition = { webRequest: { onBeforeRequest() {} }, setPermissionRequestHa
 mock.module("electron", {
   namedExports: { BrowserWindow: Window, ipcMain: { handle() {} }, session: { fromPartition: () => partition } },
 });
-mock.module("../desk.mjs", { namedExports: { desk: { stop() {}, request: async () => ({}) } } });
+mock.module("../desk.mjs", { namedExports: { binary: "desk", desk: { stop() {}, request: async () => ({}) } } });
 const { callComputer, stopComputer } = await import("../runtime.mjs");
 const run = async (code, client, ms = 30_000) => (await callComputer({ code }, client, Date.now() + ms)).content;
 

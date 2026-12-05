@@ -2,11 +2,11 @@ use super::*;
 use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 use windows::core::{Interface, BSTR};
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, SAFEARRAY};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER, SAFEARRAY};
 use windows::Win32::System::Ole::{SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound};
 use windows::Win32::System::Variant::{VariantClear, VARIANT, VT_ARRAY, VT_BOOL, VT_BSTR, VT_I4, VT_R8};
 use windows::Win32::UI::Accessibility::*;
-use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, GWL_STYLE};
+use windows::Win32::UI::WindowsAndMessaging::{GetDesktopWindow, GetWindowLongPtrW, GWL_STYLE};
 
 const PROPERTIES: &[UIA_PROPERTY_ID] = &[
     UIA_RuntimeIdPropertyId,
@@ -32,6 +32,7 @@ const PROPERTIES: &[UIA_PROPERTY_ID] = &[
     UIA_IsValuePatternAvailablePropertyId,
     UIA_IsRangeValuePatternAvailablePropertyId,
     UIA_IsScrollItemPatternAvailablePropertyId,
+    UIA_IsScrollPatternAvailablePropertyId,
     UIA_IsTextPatternAvailablePropertyId,
     UIA_IsLegacyIAccessiblePatternAvailablePropertyId,
     UIA_ToggleToggleStatePropertyId,
@@ -83,7 +84,6 @@ const SELECTABLE: &[UIA_CONTROLTYPE_ID] = &[
 ];
 const PICKED: &[UIA_CONTROLTYPE_ID] = &[UIA_RadioButtonControlTypeId, UIA_TabItemControlTypeId];
 const OFFSCREEN: Rect = Rect { x: -1e9, y: -1e9, w: 0.0, h: 0.0 };
-const MAX_VALUE: i32 = 1_000_000;
 const ES_MULTILINE: isize = 4;
 
 #[derive(Clone)]
@@ -101,7 +101,6 @@ thread_local! {
 
 fn create() -> windows::core::Result<Uia> {
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let auto: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
         let request = auto.CreateCacheRequest()?;
         for property in PROPERTIES {
@@ -203,7 +202,7 @@ fn runtime_id(ui: &IUIAutomationElement) -> Vec<i32> {
 }
 
 #[derive(Clone)]
-pub(super) struct El {
+pub struct El {
     pub(super) ui: IUIAutomationElement,
     id: Rc<[i32]>,
     stamp: u64,
@@ -243,19 +242,8 @@ impl El {
         unsafe { self.ui.BuildUpdatedCache(&uia.request) }.ok()
     }
 
-    pub(super) fn dead(&self) -> bool {
-        unsafe { self.ui.CurrentProcessId() }.is_err()
-    }
-
     pub(super) fn pid(&self) -> Option<i32> {
         unsafe { self.ui.CurrentProcessId() }.ok()
-    }
-
-    pub(super) fn frame(&self) -> Option<Rect> {
-        unsafe { self.ui.CurrentBoundingRectangle() }.ok().and_then(|r| {
-            let rect = Rect { x: r.left as f64, y: r.top as f64, w: (r.right - r.left) as f64, h: (r.bottom - r.top) as f64 };
-            (rect.w > 0.0 || rect.h > 0.0).then_some(rect)
-        })
     }
 
     pub(super) fn property(&self, id: UIA_PROPERTY_ID) -> Option<Var> {
@@ -264,26 +252,6 @@ impl El {
 
     pub(super) fn pattern<T: Interface>(&self, id: UIA_PATTERN_ID) -> Option<T> {
         unsafe { self.ui.GetCurrentPatternAs::<T>(id) }.ok()
-    }
-
-    pub(super) fn secure(&self) -> bool {
-        self.property(UIA_IsPasswordPropertyId).and_then(|v| v.flag()).unwrap_or(false)
-    }
-
-    pub(super) fn role(&self) -> String {
-        self.fresh().map(|ui| identity(&ui).0).unwrap_or_else(|| "AXUnknown".into())
-    }
-
-    pub(super) fn parent(&self) -> Option<El> {
-        let uia = uia().ok()?;
-        unsafe { uia.walker.GetParentElementBuildCache(&self.ui, &uia.request) }.ok().map(El::new)
-    }
-
-    pub(super) fn children(&self) -> Vec<El> {
-        let Ok(uia) = uia() else { return vec![] };
-        let Ok(found) = (unsafe { self.ui.FindAllBuildCache(TreeScope_Children, &uia.view, &uia.request) }) else { return vec![] };
-        let count = unsafe { found.Length() }.unwrap_or(0);
-        (0..count).filter_map(|i| unsafe { found.GetElement(i) }.ok()).map(El::new).collect()
     }
 
     pub(super) fn focus(&self) -> Result<(), Failure> {
@@ -295,59 +263,22 @@ impl El {
     }
 
     pub(super) fn value(&self) -> Option<String> {
-        if self.secure() {
-            return None;
-        }
+        (!self.secure()).then(|| self.text()).flatten()
+    }
+
+    fn text(&self) -> Option<String> {
         if let Some(value) = self.pattern::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
             return unsafe { value.CurrentValue() }.ok().map(|v| v.to_string());
         }
         let text = self.pattern::<IUIAutomationTextPattern>(UIA_TextPatternId)?;
-        unsafe { text.DocumentRange().and_then(|r| r.GetText(MAX_VALUE)) }.ok().map(|v| v.to_string())
-    }
-
-    pub(super) fn held(&self) -> Option<text::Held> {
-        if self.secure() {
-            return None;
-        }
-        if let Some(state) = self.property(UIA_ToggleToggleStatePropertyId).and_then(|v| v.int()) {
-            return Some(if state == ToggleState_Indeterminate.0 {
-                text::Held::Number(f64::from(state))
-            } else {
-                text::Held::Flag(state == ToggleState_On.0)
-            });
-        }
-        if let Some(value) = self.writable() {
-            return unsafe { value.CurrentValue() }.ok().map(|v| text::Held::Text(v.to_string()));
-        }
-        if let Some(range) = self.pattern::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId) {
-            return unsafe { range.CurrentValue() }.ok().map(text::Held::Number);
-        }
-        self.value().map(text::Held::Text)
-    }
-
-    pub(super) fn selected_text(&self) -> Option<String> {
-        if self.secure() {
-            return None;
-        }
-        let pattern = self.pattern::<IUIAutomationTextPattern>(UIA_TextPatternId)?;
-        let ranges = unsafe { pattern.GetSelection() }.ok()?;
-        let first = unsafe { ranges.GetElement(0) }.ok()?;
-        let text = unsafe { first.GetText(MAX_VALUE) }.ok()?.to_string();
-        (!text.is_empty()).then_some(text)
-    }
-
-    pub(super) fn name(&self) -> Option<String> {
-        self.property(UIA_NamePropertyId).and_then(|v| v.string()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+        unsafe { text.DocumentRange().and_then(|r| r.GetText(-1)) }.ok().map(|v| v.to_string())
     }
 
     pub(super) fn selection(&self) -> Option<(usize, usize)> {
-        if self.secure() {
-            return None;
-        }
         let pattern = self.pattern::<IUIAutomationTextPattern>(UIA_TextPatternId)?;
         let selected = unsafe { pattern.GetSelection().ok()?.GetElement(0).ok()? };
         let start = offset(&pattern, &selected, TextPatternRangeEndpoint_Start)?;
-        let length = unsafe { selected.GetText(MAX_VALUE) }.ok()?.to_string().encode_utf16().count();
+        let length = unsafe { selected.GetText(-1) }.ok()?.to_string().encode_utf16().count();
         Some((start, length))
     }
 
@@ -417,15 +348,25 @@ impl El {
             .map_err(|e| fail(ErrorCode::ActionFailed, format!("setting the scroll position failed ({})", e.message())))
     }
 
-    pub(super) fn select_range(&self, start: isize, length: isize) -> Result<(), Failure> {
+    pub(super) fn select_range(&self, value: &str, range: [isize; 2]) -> Result<(), Failure> {
         let unsupported = || fail(ErrorCode::ActionFailed, "The element does not support setting its text selection");
         let pattern = self.pattern::<IUIAutomationTextPattern>(UIA_TextPatternId).ok_or_else(unsupported)?;
-        let range = span(&pattern, [start, length]).ok_or_else(unsupported)?;
-        unsafe { range.Select() }.map_err(|e| fail(ErrorCode::ActionFailed, format!("setting the selection failed ({})", e.message())))
-    }
-
-    pub(super) fn actions(&self) -> Vec<String> {
-        self.fresh().map(|ui| actions(&ui)).unwrap_or_default()
+        let units: Vec<u16> = value.encode_utf16().collect();
+        let (start, end) = (range[0].max(0) as usize, (range[0] + range[1]).max(0) as usize);
+        let (Some(before), Some(wanted)) = (units.get(..start), units.get(start..end)) else { return Err(unsupported()) };
+        let (before, wanted) = (String::from_utf16_lossy(before), String::from_utf16_lossy(wanted));
+        let scalars = [before.chars().count() as isize, wanted.chars().count() as isize];
+        for candidate in [range, scalars] {
+            let Some(span) = span(&pattern, candidate) else { continue };
+            if unsafe { span.GetText(-1) }.is_ok_and(|text| text == wanted) {
+                return unsafe { span.Select() }
+                    .map_err(|e| fail(ErrorCode::ActionFailed, format!("setting the selection failed ({})", e.message())));
+            }
+        }
+        Err(fail(
+            ErrorCode::ActionFailed,
+            "The app's text positions do not line up with its text, so desk cannot select it exactly; select it with clicks or keys instead",
+        ))
     }
 
     pub(super) fn settable(&self) -> bool {
@@ -483,6 +424,87 @@ impl El {
     }
 }
 
+impl drive::Element for El {
+    const SELECTS: &'static [&'static str] = &["AXRow"];
+
+    fn role(&self) -> String {
+        self.fresh().map(|ui| identity(&ui).0).unwrap_or_else(|| "AXUnknown".into())
+    }
+
+    fn parent(&self) -> Option<El> {
+        let uia = uia().ok()?;
+        unsafe { uia.walker.GetParentElementBuildCache(&self.ui, &uia.request) }.ok().map(El::new)
+    }
+
+    fn children(&self) -> Vec<El> {
+        let Ok(uia) = uia() else { return vec![] };
+        let Ok(found) = (unsafe { self.ui.FindAllBuildCache(TreeScope_Children, &uia.view, &uia.request) }) else { return vec![] };
+        let count = unsafe { found.Length() }.unwrap_or(0);
+        (0..count).filter_map(|i| unsafe { found.GetElement(i) }.ok()).map(El::new).collect()
+    }
+
+    fn actions(&self) -> Vec<String> {
+        self.fresh().map(|ui| actions(&ui)).unwrap_or_default()
+    }
+
+    fn frame(&self) -> Option<Rect> {
+        unsafe { self.ui.CurrentBoundingRectangle() }.ok().and_then(|r| {
+            let rect = Rect { x: r.left as f64, y: r.top as f64, w: (r.right - r.left) as f64, h: (r.bottom - r.top) as f64 };
+            (rect.w > 0.0 || rect.h > 0.0).then_some(rect)
+        })
+    }
+
+    fn label(&self) -> Option<String> {
+        self.property(UIA_NamePropertyId).and_then(|v| v.string()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    }
+
+    fn dead(&self) -> bool {
+        unsafe { self.ui.CurrentProcessId() }.is_err()
+    }
+
+    fn secure(&self) -> bool {
+        self.property(UIA_IsPasswordPropertyId).and_then(|v| v.flag()).unwrap_or(false)
+    }
+
+    fn held(&self) -> Option<text::Held> {
+        if self.secure() {
+            return None;
+        }
+        if let Some(state) = self.property(UIA_ToggleToggleStatePropertyId).and_then(|v| v.int()) {
+            return Some(if state == ToggleState_Indeterminate.0 {
+                text::Held::Number(f64::from(state))
+            } else {
+                text::Held::Flag(state == ToggleState_On.0)
+            });
+        }
+        if let Some(value) = self.writable() {
+            return unsafe { value.CurrentValue() }.ok().map(|v| text::Held::Text(v.to_string()));
+        }
+        if let Some(range) = self.pattern::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId) {
+            return unsafe { range.CurrentValue() }.ok().map(text::Held::Number);
+        }
+        self.text().map(text::Held::Text)
+    }
+
+    fn selected_text(&self) -> Option<String> {
+        if self.secure() {
+            return None;
+        }
+        let pattern = self.pattern::<IUIAutomationTextPattern>(UIA_TextPatternId)?;
+        let ranges = unsafe { pattern.GetSelection() }.ok()?;
+        let first = unsafe { ranges.GetElement(0) }.ok()?;
+        let text = unsafe { first.GetText(-1) }.ok()?.to_string();
+        (!text.is_empty()).then_some(text)
+    }
+
+    fn current(self) -> El {
+        match self.fresh() {
+            Some(ui) => El { ui, id: self.id, stamp: generation() },
+            None => self,
+        }
+    }
+}
+
 pub(super) fn focused() -> Option<El> {
     let uia = uia().ok()?;
     unsafe { uia.auto.GetFocusedElementBuildCache(&uia.request) }.ok().map(El::new)
@@ -515,6 +537,9 @@ fn identity(ui: &IUIAutomationElement) -> (String, Option<String>) {
     let editable = flag(ui, UIA_IsValuePatternAvailablePropertyId) == Some(true) && flag(ui, UIA_ValueIsReadOnlyPropertyId) != Some(true);
     if flag(ui, UIA_IsPasswordPropertyId) == Some(true) {
         return ("AXTextField".into(), Some("AXSecureTextField".into()));
+    }
+    if hwnd != 0 && HWND(hwnd as isize as *mut _) == unsafe { GetDesktopWindow() } {
+        return ("AXApplication".into(), None);
     }
     if heading.is_some() {
         return ("AXHeading".into(), None);
@@ -673,7 +698,7 @@ fn offset(pattern: &IUIAutomationTextPattern, at: &IUIAutomationTextRange, endpo
     unsafe {
         let head = pattern.DocumentRange().ok()?;
         head.MoveEndpointByRange(TextPatternRangeEndpoint_End, at, endpoint).ok()?;
-        Some(head.GetText(MAX_VALUE).ok()?.to_string().encode_utf16().count())
+        usize::try_from(-head.MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, -i32::MAX).ok()?).ok()
     }
 }
 
@@ -720,7 +745,7 @@ fn runs(pattern: &IUIAutomationTextPattern, range: [isize; 2], expected: &str) -
             if cursor.CompareEndpoints(TextPatternRangeEndpoint_End, &whole, TextPatternRangeEndpoint_End).ok()? > 0 {
                 cursor.MoveEndpointByRange(TextPatternRangeEndpoint_End, &whole, TextPatternRangeEndpoint_End).ok()?;
             }
-            let text = cursor.GetText(MAX_VALUE).ok()?.to_string();
+            let text = cursor.GetText(-1).ok()?.to_string();
             let length = text.encode_utf16().count();
             if length == 0 {
                 return None;
@@ -768,7 +793,7 @@ pub(super) fn complete(e: &El, mut n: Node) -> Node {
     n
 }
 
-pub(super) struct Source;
+pub struct Source;
 
 impl walk::Source for Source {
     type El = El;
@@ -790,13 +815,14 @@ impl walk::Source for Source {
             return None;
         }
         let pattern = e.pattern::<IUIAutomationTextPattern>(UIA_TextPatternId)?;
-        let raw = unsafe { pattern.DocumentRange().and_then(|r| r.GetText(MAX_VALUE)) }.ok()?.to_string();
+        let document = unsafe { pattern.DocumentRange() }.ok()?;
+        let raw = unsafe { document.GetText(tree::MAX_TEXT as i32 + 1) }.ok()?.to_string();
         let length = raw.encode_utf16().count();
         if length == 0 {
             return None;
         }
         if length > tree::MAX_TEXT {
-            return Some(walk::Marker::Omitted(length));
+            return Some(walk::Marker::Omitted(offset(&pattern, &document, TextPatternRangeEndpoint_End).unwrap_or(length)));
         }
         let rendered = text::render_visible(&raw, None, tree::MAX_TEXT, |range, expected| runs(&pattern, range, expected));
         Some(walk::Marker::Text { range: e.clone(), raw, rendered })

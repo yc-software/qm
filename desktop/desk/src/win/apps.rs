@@ -1,23 +1,30 @@
 use super::*;
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use windows::core::{PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, LPARAM, RECT};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::Security::{
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+};
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+use windows::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
-use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, SHGetKnownFolderItem, ShellExecuteExW, KF_FLAG_DEFAULT,
     SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-pub(super) struct App {
-    pub(super) name: String,
-    pub(super) bundle: Option<String>,
-    pub(super) pid: i32,
-    pub(super) active: bool,
-    pub(super) path: Option<PathBuf>,
+thread_local! {
+    static DESCRIPTIONS: RefCell<HashMap<PathBuf, Option<String>>> = RefCell::new(HashMap::new());
 }
 
 pub(super) fn wide(s: &str) -> Vec<u16> {
@@ -39,7 +46,11 @@ pub(super) fn class(hwnd: HWND) -> String {
 }
 
 pub(super) fn title(hwnd: HWND) -> String {
-    let mut buffer = vec![0u16; 1024];
+    let length = unsafe { GetWindowTextLengthW(hwnd) };
+    if length <= 0 {
+        return String::new();
+    }
+    let mut buffer = vec![0u16; length as usize + 1];
     let n = unsafe { GetWindowTextW(hwnd, &mut buffer) };
     String::from_utf16_lossy(&buffer[..n.max(0) as usize])
 }
@@ -137,14 +148,56 @@ pub(super) fn root(hwnd: HWND) -> HWND {
     }
 }
 
-fn image(pid: i32) -> Option<PathBuf> {
+fn image(process: HANDLE) -> Option<PathBuf> {
+    let mut buffer = vec![0u16; 32768];
+    let mut size = buffer.len() as u32;
+    unsafe { QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut size) }.ok()?;
+    Some(PathBuf::from(String::from_utf16_lossy(&buffer[..size as usize])))
+}
+
+fn started(process: HANDLE) -> Option<f64> {
+    let (mut created, mut exited, mut kernel, mut user) =
+        (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+    unsafe { GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) }.ok()?;
+    Some(((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)) as f64)
+}
+
+fn integrity(process: HANDLE) -> Option<u32> {
     unsafe {
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid as u32).ok()?;
-        let mut buffer = vec![0u16; 32768];
-        let mut size = buffer.len() as u32;
-        let path = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut size).ok();
-        let _ = CloseHandle(process);
-        path.map(|_| PathBuf::from(String::from_utf16_lossy(&buffer[..size as usize])))
+        let mut token = HANDLE::default();
+        OpenProcessToken(process, TOKEN_QUERY, &mut token).ok()?;
+        let mut size = 0u32;
+        let _ = GetTokenInformation(token, TokenIntegrityLevel, None, 0, &mut size);
+        let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
+        let read = GetTokenInformation(token, TokenIntegrityLevel, Some(buffer.as_mut_ptr() as *mut _), size, &mut size);
+        let _ = CloseHandle(token);
+        read.ok()?;
+        let sid = (*(buffer.as_ptr() as *const TOKEN_MANDATORY_LABEL)).Label.Sid;
+        let count = u32::from(*GetSidSubAuthorityCount(sid));
+        count.checked_sub(1).map(|last| *GetSidSubAuthority(sid, last))
+    }
+}
+
+fn process<T>(pid: i32, read: impl FnOnce(HANDLE) -> T) -> Option<T> {
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid as u32) }.ok()?;
+    let out = read(process);
+    let _ = unsafe { CloseHandle(process) };
+    Some(out)
+}
+
+fn elevated(app: &App) -> Result<(), Failure> {
+    let theirs = process(app.pid, integrity).flatten();
+    let ours = integrity(unsafe { GetCurrentProcess() });
+    match (theirs, ours) {
+        (Some(theirs), Some(ours)) if theirs > ours => Err(fail(
+            ErrorCode::PermissionMissing,
+            format!(
+                "{0} is running as administrator and desk is not, so Windows does not let desk read or control it. \
+Do this step yourself, or close {0} and reopen it without administrator rights, then try again.",
+                app.name
+            ),
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -174,12 +227,33 @@ fn description(path: &Path) -> Option<String> {
     }
 }
 
+pub(super) fn contain() -> Result<(), String> {
+    let failed = |what: &str, e: windows::core::Error| format!("could not {what}: {}", e.message());
+    unsafe {
+        let job = CreateJobObjectW(None, PCWSTR::null()).map_err(|e| failed("create a job object", e))?;
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            &limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION as *const _,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+        .map_err(|e| failed("limit the job object", e))?;
+        AssignProcessToJobObject(job, GetCurrentProcess()).map_err(|e| failed("join the job object", e))
+    }
+}
+
+fn described(path: &Path) -> Option<String> {
+    DESCRIPTIONS.with(|cache| cache.borrow_mut().entry(path.to_path_buf()).or_insert_with(|| description(path)).clone())
+}
+
 fn app(pid: i32, active: bool) -> App {
-    let path = image(pid);
+    let (path, launched) = process(pid, |p| (image(p), started(p))).unwrap_or((None, None));
     let bundle = path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_lowercase());
     let stem = path.as_ref().and_then(|p| p.file_stem()).map(|n| n.to_string_lossy().to_string());
-    let name = path.as_deref().and_then(description).or(stem).unwrap_or_else(|| format!("PID {pid}"));
-    App { name, bundle, pid, active, path }
+    let name = path.as_deref().and_then(described).or(stem).unwrap_or_else(|| format!("PID {pid}"));
+    App { name, bundle, pid, active, launched, path }
 }
 
 pub(super) fn running() -> Vec<App> {
@@ -195,41 +269,25 @@ pub(super) fn running() -> Vec<App> {
 }
 
 pub(super) fn list() -> Result<Reply, Failure> {
-    let apps = running().into_iter().map(|a| AppInfo { name: a.name, bundle_id: a.bundle, pid: a.pid, active: a.active }).collect();
+    let apps = running().into_iter().map(App::info).collect();
     Ok(Reply::Apps { apps })
 }
 
 pub(super) fn select_app(apps: Vec<App>, query: &str, path: Option<&Path>) -> Result<Option<App>, Failure> {
     let wanted = query.to_lowercase();
-    let exe = if wanted.ends_with(".exe") { wanted.clone() } else { format!("{wanted}.exe") };
-    let mut matches: Vec<_> = apps
-        .into_iter()
-        .filter(|app| match path {
+    let exe = if wanted.ends_with(".exe") { wanted } else { format!("{wanted}.exe") };
+    let by_exe = path.is_none() && apps.iter().any(|app| app.bundle.as_deref() == Some(exe.as_str()));
+    drive::select(
+        apps,
+        query,
+        |app| match path {
             Some(path) => app.path.as_deref().is_some_and(|p| p.to_string_lossy().eq_ignore_ascii_case(&path.to_string_lossy())),
-            None => app.name.eq_ignore_ascii_case(query) || app.bundle.as_deref() == Some(exe.as_str()),
-        })
-        .collect();
-    if matches.len() > 1 {
-        matches.sort_by_key(|app| app.pid);
-        let candidates = matches
-            .iter()
-            .map(|app| {
-                format!(
-                    "{} (PID {}, {}, {})",
-                    app.name,
-                    app.pid,
-                    app.bundle.as_deref().unwrap_or("no executable name"),
-                    app.path.as_ref().map(|path| path.display().to_string()).unwrap_or_else(|| "unknown path".into())
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("; ");
-        return Err(fail(
-            ErrorCode::BadRequest,
-            format!("Ambiguous app {query:?}: {candidates}. Use a unique executable name or full path, or close duplicate instances."),
-        ));
-    }
-    Ok(matches.pop())
+            None if by_exe => app.bundle.as_deref() == Some(exe.as_str()),
+            None => app.name.eq_ignore_ascii_case(query),
+        },
+        "no executable name",
+        "executable name",
+    )
 }
 
 fn registered(exe: &str) -> Option<String> {
@@ -302,34 +360,16 @@ pub(super) fn open(query: &str, path: Option<&Path>) -> bool {
 }
 
 pub(super) fn resolve(query: &str, ready: impl Fn(&App) -> Result<(), Failure>) -> Result<App, Failure> {
-    let path = if Path::new(query).is_absolute() {
-        Some(
-            std::fs::canonicalize(query)
-                .map_err(|error| fail(ErrorCode::AppNotFound, format!("Cannot resolve app path {query}: {error}")))?,
-        )
-    } else {
-        None
-    };
-    let path = path.map(|p| PathBuf::from(p.to_string_lossy().trim_start_matches("\\\\?\\")));
-    let find = || select_app(running(), query, path.as_deref());
-    if find()?.is_none() && !open(query, path.as_deref()) {
-        return Err(fail(ErrorCode::AppNotFound, format!("could not open {query}")));
-    }
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        active()?;
-        let pending = match find()? {
-            Some(app) => match ready(&app) {
-                Ok(()) => return Ok(app),
-                Err(error) => error,
-            },
-            None => fail(ErrorCode::AppNotFound, format!("{query} did not start or exited before becoming ready")),
-        };
-        if Instant::now() >= deadline {
-            return Err(pending);
-        }
-        cancellation::wait(Duration::from_millis(100));
-    }
+    drive::resolve(
+        query,
+        drive::Lookup {
+            find: |path: Option<&Path>| select_app(running(), query, path),
+            open: |path: Option<&Path>| open(query, path),
+            ready: |app: &App| elevated(app).and_then(|_| ready(app)),
+            active,
+            pause: || cancellation::wait(Duration::from_millis(100)),
+        },
+    )
 }
 
 pub(super) fn electron(app: &App) -> bool {

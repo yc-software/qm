@@ -1,10 +1,14 @@
 #[cfg(any(target_os = "macos", windows, test))]
 mod activity;
 mod cancellation;
+#[cfg(any(target_os = "macos", windows))]
+mod drive;
 #[cfg(target_os = "macos")]
 mod focus;
 #[cfg(any(target_os = "macos", test))]
 mod focus_protocol;
+#[cfg(any(target_os = "macos", windows, test))]
+mod geometry;
 #[cfg(target_os = "macos")]
 mod intervention;
 #[cfg(any(target_os = "macos", windows, test))]
@@ -72,6 +76,7 @@ const USAGE: &str = "usage:
   desk observe <app> [--png out.png]
   desk act <app> '<actions json>' [--png out.png]
   desk serve            JSON lines on stdin/stdout (see PROTOCOL.md)
+  desk run -- <program> [arguments]  Windows: run a program that ends when desk ends
   desk microphone       one JSON line whenever the apps using audio input change
   desk whisper <model> <vad model>  transcribe the speech in JSON lines of 16 kHz PCM on stdin to JSON lines of text";
 
@@ -91,6 +96,8 @@ fn run(args: &[String]) -> Result<(), String> {
         Some("serve") => return serve(&mut desk),
         Some("microphone") => return microphone::watch(),
         Some("whisper") => return whisper::serve(&arg(1)?, &arg(2)?),
+        #[cfg(windows)]
+        Some("run") => return platform::run(args.get(2..).filter(|_| args.get(1).is_some_and(|a| a == "--")).ok_or(USAGE)?),
         Some("permissions") => Command::Permissions { prompt: args.iter().any(|a| a == "--prompt") },
         Some("apps") => Command::Apps,
         Some("windows") => Command::Windows { app: arg(1)? },
@@ -193,13 +200,14 @@ struct InputLines(std::sync::mpsc::Receiver<std::io::Result<String>>);
 
 impl InputLines {
     fn new() -> Self {
-        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             for line in std::io::stdin().lock().lines() {
                 if sender.send(line).is_err() {
-                    break;
+                    return;
                 }
             }
+            cancellation::cancel();
         });
         Self(receiver)
     }
@@ -209,14 +217,13 @@ impl Iterator for InputLines {
     type Item = std::io::Result<String>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        while !cancellation::cancelled() {
+        loop {
             match self.0.recv_timeout(std::time::Duration::from_millis(20)) {
                 Ok(line) => return Some(line),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !cancellation::cancelled() => {}
+                Err(_) => return None,
             }
         }
-        None
     }
 }
 
@@ -224,9 +231,6 @@ fn serve(desk: &mut platform::Desk) -> Result<(), String> {
     let mut out = std::io::stdout().lock();
     let mut lines = InputLines::new();
     while let Some(line) = lines.next() {
-        if cancellation::cancelled() {
-            break;
-        }
         let line = line.map_err(|e| e.to_string())?;
         if line.trim().is_empty() {
             continue;

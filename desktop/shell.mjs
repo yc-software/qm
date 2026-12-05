@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { binary } from "./desk.mjs";
 
 const RESULT_TEXT_LIMIT = 100_000;
 const PROFILE = readFileSync(path.join(import.meta.dirname, "shell.sb"), "utf8");
@@ -10,10 +11,7 @@ const running = new Set();
 
 function kill(child) {
   if (process.platform === "win32") {
-    spawn("taskkill", ["/T", "/F", "/PID", String(child.pid)], { stdio: "ignore", windowsHide: true }).on(
-      "error",
-      (error) => console.error("computer.run could not stop its command", error),
-    );
+    child.kill("SIGKILL");
     return;
   }
   try {
@@ -51,8 +49,8 @@ function launch(command, cwd) {
   const stdio = ["ignore", "pipe", "pipe"];
   if (process.platform === "win32")
     return spawn(
-      "powershell.exe",
-      ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", `${POWERSHELL_UTF8}${command}`],
+      binary,
+      ["run", "--", "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", `${POWERSHELL_UTF8}${command}`],
       { cwd: cwd ?? homedir, windowsHide: true, stdio },
     );
   const env = Object.fromEntries(

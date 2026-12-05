@@ -155,36 +155,29 @@ impl crate::pasteboard::Board for Board {
     }
 
     fn snapshot(&self) -> Result<(Self::Saved, isize), Failure> {
-        let before = sequence();
         let exclude = registered(EXCLUDE);
-        let saved = {
-            let _open = self.open()?;
-            let mut present = vec![];
-            let mut format = 0;
-            loop {
-                format = unsafe { EnumClipboardFormats(format) };
-                if format == 0 {
-                    break;
-                }
-                present.push(format);
+        let _open = self.open()?;
+        let before = sequence();
+        let mut present = vec![];
+        let mut format = 0;
+        loop {
+            format = unsafe { EnumClipboardFormats(format) };
+            if format == 0 {
+                break;
             }
-            if present.contains(&exclude) && before != OURS.load(Ordering::Relaxed) {
-                return Err(fail(ErrorCode::ActionFailed, CONCEALED_PASTE));
+            present.push(format);
+        }
+        if present.contains(&exclude) && before != OURS.load(Ordering::Relaxed) {
+            return Err(fail(ErrorCode::ActionFailed, CONCEALED_PASTE));
+        }
+        let mut saved = vec![];
+        for format in present.iter().copied().filter(|f| !synthesized(*f, &present)) {
+            if format == OWNER_DISPLAY || (0x0300..=0x03FF).contains(&format) || format == METAFILE || format == BITMAP || format == PALETTE
+            {
+                return Err(fail(ErrorCode::ActionFailed, UNPRESERVED));
             }
-            let mut saved = vec![];
-            for format in present.iter().copied().filter(|f| !synthesized(*f, &present)) {
-                if format == OWNER_DISPLAY
-                    || (0x0300..=0x03FF).contains(&format)
-                    || format == METAFILE
-                    || format == BITMAP
-                    || format == PALETTE
-                {
-                    return Err(fail(ErrorCode::ActionFailed, UNPRESERVED));
-                }
-                saved.push((format, bytes(format).ok_or_else(|| fail(ErrorCode::ActionFailed, UNPRESERVED))?));
-            }
-            saved
-        };
+            saved.push((format, bytes(format).ok_or_else(|| fail(ErrorCode::ActionFailed, UNPRESERVED))?));
+        }
         if sequence() != before {
             return Err(fail(ErrorCode::PasteConflict, SAVE_CONFLICT));
         }
@@ -200,13 +193,11 @@ impl crate::pasteboard::Board for Board {
             data.push((registered("HTML Format"), html(markup)));
         }
         data.extend(MARKERS.iter().map(|m| (registered(m), 0u32.to_le_bytes().to_vec())));
-        let written = {
-            let _open = self.open()?;
-            if sequence() as isize != expected {
-                return Err(fail(ErrorCode::PasteConflict, CONFLICT));
-            }
-            unsafe { EmptyClipboard() }.is_ok() && data.iter().all(|(format, bytes)| put(*format, bytes))
-        };
+        let _open = self.open()?;
+        if sequence() as isize != expected {
+            return Err(fail(ErrorCode::PasteConflict, CONFLICT));
+        }
+        let written = unsafe { EmptyClipboard() }.is_ok() && data.iter().all(|(format, bytes)| put(*format, bytes));
         let now = sequence();
         OURS.store(now, Ordering::Relaxed);
         Ok((written, now as isize))

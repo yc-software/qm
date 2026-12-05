@@ -25,7 +25,13 @@ fn fail(code: ErrorCode, m: &str) -> Failure {
     Failure::new(code, m)
 }
 
-pub enum Check {
+pub struct Field<E> {
+    pub element: E,
+    pub value: String,
+    pub selection: Option<(usize, usize)>,
+}
+
+enum Check {
     Landed,
     NotYet,
     Unreadable,
@@ -44,14 +50,23 @@ because restoring it now could let the app paste that instead. Observe the field
     )
 }
 
-pub fn paste<B: Board>(
+pub fn paste<B: Board, E: PartialEq>(
     board: &B,
     text: &str,
     format: PasteFormat,
     keystroke: impl FnOnce() -> Result<(), Failure>,
-    check: &mut dyn FnMut() -> Check,
+    field: impl Fn() -> Option<Field<E>>,
     interrupted: &dyn Fn() -> Result<(), Failure>,
 ) -> Result<(), Failure> {
+    let before = field();
+    let pasted = text::expected(text, format);
+    let check = || match (&before, field()) {
+        (Some(b), Some(now)) if now.element == b.element && pasted.iter().any(|p| text::inserted(&b.value, b.selection, &now.value, p)) => {
+            Check::Landed
+        }
+        (Some(_), Some(_)) => Check::NotYet,
+        _ => Check::Unreadable,
+    };
     let (plain, html) = text::payload(text, format);
     let (saved, previous) = board.snapshot()?;
     interrupted()?;
@@ -66,7 +81,7 @@ pub fn paste<B: Board>(
             },
         ));
     }
-    let ours = board.count();
+    let ours = cleared;
     if let Err(e) = keystroke() {
         return Err(uncertain(board, ours, &format!("sending {} failed ({})", B::SHORTCUT, e.message)));
     }

@@ -1,10 +1,21 @@
+use crate::cancellation;
 use crate::protocol::{ErrorCode, Failure};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const QUIET: Duration = Duration::from_secs(5);
 const CAP: Duration = Duration::from_secs(100);
+pub const SETTLE: Duration = Duration::from_millis(1000);
+pub const SETTLE_MIN: Duration = Duration::from_millis(200);
+pub const SETTLE_QUIET: Duration = Duration::from_millis(300);
+pub const SETTLE_MAX: Duration = Duration::from_millis(2000);
+static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+pub fn now_ms() -> i64 {
+    EPOCH.get_or_init(Instant::now).elapsed().as_millis() as i64
+}
 
 #[derive(Default)]
 pub struct Registry {
@@ -71,7 +82,7 @@ impl Registry {
     pub fn wait_for_user(&self, pid: i32, name: &str, observing: bool, check: impl Fn() -> Result<(), Failure>) -> Result<(), Failure> {
         let start = Instant::now();
         loop {
-            if crate::cancellation::cancelled() {
+            if cancellation::cancelled() {
                 return Err(Failure::new(ErrorCode::ActionFailed, "Computer action cancelled"));
             }
             check()?;
@@ -87,7 +98,7 @@ impl Registry {
                         ),
                     ))
                 }
-                Gate::Wait(duration) => crate::cancellation::wait(duration),
+                Gate::Wait(duration) => cancellation::wait(duration),
                 Gate::Changed => {
                     return Err(Failure::new(
                         ErrorCode::ActionFailed,
@@ -96,6 +107,49 @@ impl Registry {
                 }
             }
         }
+    }
+}
+
+pub fn quiet(
+    since: Instant,
+    last: &AtomicI64,
+    mut pump: impl FnMut(),
+    interrupted: impl Fn() -> bool,
+    minimum: Duration,
+    silence: Duration,
+    maximum: Duration,
+) {
+    let start = now_ms() - since.elapsed().as_millis() as i64;
+    loop {
+        pump();
+        let elapsed = since.elapsed();
+        let last = last.load(Ordering::Relaxed).max(start);
+        if interrupted() || elapsed >= maximum {
+            return;
+        }
+        if elapsed >= minimum && now_ms() - last >= silence.as_millis() as i64 {
+            return;
+        }
+    }
+}
+
+pub fn settle(
+    since: Instant,
+    last: Option<&AtomicI64>,
+    pump: impl FnMut(),
+    interrupted: impl Fn() -> bool,
+    mut busy: impl FnMut() -> bool,
+) {
+    if let Some(last) = last {
+        quiet(since, last, pump, interrupted, SETTLE_MIN, SETTLE_QUIET, SETTLE_MAX);
+    } else {
+        cancellation::wait(SETTLE.saturating_sub(since.elapsed()));
+    }
+    for _ in 0..16 {
+        if cancellation::cancelled() || !busy() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(300));
     }
 }
 

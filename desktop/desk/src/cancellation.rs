@@ -13,6 +13,10 @@ pub fn install() -> Result<(), String> {
     Ok(())
 }
 
+pub fn cancel() {
+    CANCELLED.store(true, Ordering::Relaxed);
+}
+
 pub fn cancelled() -> bool {
     CANCELLED.load(Ordering::Relaxed)
 }
