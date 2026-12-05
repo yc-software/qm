@@ -2,7 +2,7 @@ import type { PersonaHandover } from "../personas/persona-handover.ts";
 import type { DriveStore } from "../drive/drive-store.ts";
 import type { BotDrive } from "./app-bot-rooms.ts";
 import type { BotAsk, BotAskTarget, BotConnectionDeps, BotConnectionView } from "./app-bot-connections.ts";
-import type { ConfirmOutcome, ConfirmSheet } from "../bot-connections/confirmations.ts";
+import type { ConfirmBinding, ConfirmOutcome, ConfirmSheet } from "../bot-connections/confirmations.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { PersonaService } from "../personas/persona-service.ts";
 import type { TeamStore } from "../teams/teams.ts";
@@ -489,6 +489,7 @@ export interface App {
     tenant: Tenant,
     principalId: string,
     sessionId: string,
+    earlier?: { connectionId: string; before: number },
   ): Promise<{ owner: boolean; connections: BotConnectionView[] } | null>;
   askConnectedBot(
     tenant: Tenant,
@@ -510,6 +511,7 @@ export interface App {
     principalId: string,
     id: string,
     form: URLSearchParams,
+    binding: ConfirmBinding,
   ): Promise<ConfirmOutcome>;
   advanceBotExchange(tenant: Tenant, exchangeId: string): Promise<void>;
   botRoomsNeedingOwner(

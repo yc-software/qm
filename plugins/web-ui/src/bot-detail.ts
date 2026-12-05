@@ -4,10 +4,9 @@ import { botChat, composeKey, sendToBotChat, standingBotChat } from "./bot-chat"
 import { botDriveTpl, fetchDrive, openDriveFile, type DriveFile } from "./bot-drive";
 import { botWorkersTpl } from "./bot-workers";
 import {
-  askBot,
   botConnectedTpl,
   fetchConnected,
-  mentionedBot,
+  fetchEarlier,
   needsOwner,
   openAskDialog,
   openCodeDialog,
@@ -15,7 +14,6 @@ import {
   withdrawAsk,
   type ConnectedBots,
 } from "./bot-connected";
-import { personasState } from "./shell-state";
 import { contextsState, ensureContexts, personalScopeId } from "./contexts";
 import { fetchSessionChildren, type CoreSession } from "./core-bridge";
 import {
@@ -111,16 +109,6 @@ function botRooms(persona: PersonaDetail): Array<[string, string]> {
   return [...teams, ...(personal ? [[personal, "Just me"] as [string, string]] : [])];
 }
 
-const asksOf = (connection: ConnectedBots["connections"][number]) => ({
-  name: connection.direction === "asks" && connection.state !== "proposed" ? connection.bot : "",
-  to: (): Parameters<typeof askBot>[1] => ({ connectionId: connection.id }),
-});
-
-const sharedOf = (bot: { id: string; name: string }) => ({
-  name: bot.name,
-  to: (scopeId: string): Parameters<typeof askBot>[1] => ({ personaId: bot.id, scopeId }),
-});
-
 const rowsKey = (rows: readonly BotRow[]): string =>
   rows.map((row) => `${row.id}|${row.title}|${row.state}|${row.label}`).join("\n");
 
@@ -181,10 +169,13 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
     const mine = ++request;
     const shown = tab;
     try {
-      const found = await standingBotChat(persona.id, roomScope());
-      const kids = found && shown === "workers" ? await fetchSessionChildren(found.id) : null;
-      const files = found && shown === "drive" ? await fetchDrive(found.id) : { files: [] };
-      const links = found ? await fetchConnected(found.id) : { owner: false, connections: [] };
+      const found =
+        shown === "connected" ? await botChat(persona.id, roomScope()) : await standingBotChat(persona.id, roomScope());
+      const [kids, files, links] = await Promise.all([
+        found && shown === "workers" ? fetchSessionChildren(found.id) : null,
+        found && shown === "drive" ? fetchDrive(found.id) : { files: [] },
+        found ? fetchConnected(found.id) : { owner: false, connections: [] },
+      ]);
       if (mine !== request) return;
       chat = found;
       workers = kids ?? [];
@@ -202,12 +193,6 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
     drive ??= { files: [] };
     connected ??= { owner: false, connections: [] };
     draw();
-  };
-  const ask = async (to: Parameters<typeof askBot>[1], question: string, botName: string): Promise<void> => {
-    const room = chat ?? (await botChat(persona.id, roomScope()));
-    if (!(await askBot(room.id, to, question))) return;
-    flash = `Asked ${botName}. The answer arrives in ${persona.name}'s chat.`;
-    show("connected");
   };
   const show = (next: BotTab, scope = roomScope()): void => {
     tab = next;
@@ -243,10 +228,6 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
     </div>`;
   const panel = (status: BotStatus): TemplateResult => {
     if (tab !== "chat" && chat === undefined) return html`<p class="hint" role="status">Loading…</p>`;
-    if (tab === "connected" && !chat)
-      return html`<div class="bot-chat-empty">
-        ${persona.name} has no chat with this team yet. Send it a message in Chat first.
-      </div>`;
     if (tab === "workers")
       return botWorkersTpl(persona.name, chat ?? null, workers, openDetails, {
         instruct: (worker) => void openSession(worker),
@@ -279,6 +260,20 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
         connect: () => chat && openAskDialog(chat.id, persona.name, null, () => void load()),
         ask: (connection) => chat && openAskDialog(chat.id, persona.name, connection, () => void load()),
         code: () => chat && openCodeDialog(chat.id, persona.name),
+        earlier: (connection) => {
+          const mine = request;
+          void fetchEarlier(chat!.id, connection).then(
+            (older) => {
+              if (mine !== request || !connected) return;
+              connected = {
+                ...connected,
+                connections: connected.connections.map((shown) => (shown.id === older.id ? older : shown)),
+              };
+              draw();
+            },
+            (e: unknown) => failed(e, "Couldn't load earlier questions."),
+          );
+        },
         end: (connection) => openEndDialog(connection, () => void load()),
         withdraw: (exchange) =>
           void withdrawAsk(exchange.id).then(
@@ -301,15 +296,7 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
         placeholder: `Message ${persona.name}`,
         prepareSubmit: () => {
           const scope = roomScope();
-          return async (text) => {
-            const others = personasState.list.filter((bot) => bot.id !== persona.id);
-            const mention = mentionedBot(text, [
-              ...(connected?.connections ?? []).map(asksOf),
-              ...others.map(sharedOf),
-            ]);
-            if (!mention) return sendToBotChat(persona.id, text, [], scope);
-            await ask(mention.bot.to(scope), mention.question, mention.bot.name);
-          };
+          return (text) => sendToBotChat(persona.id, text, [], scope);
         },
       })}
     </div>`;

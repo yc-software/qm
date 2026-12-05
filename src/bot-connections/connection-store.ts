@@ -17,6 +17,7 @@ export interface DrivePin {
 
 export interface ReplySource extends DrivePin {
   pinned: boolean;
+  unread?: true;
 }
 
 export interface BotConnection {
@@ -27,6 +28,7 @@ export interface BotConnection {
   replyRule: ReplyRule;
   pins: DrivePin[];
   stalePins: string[];
+  hasHeld: boolean;
   audienceHash: string;
   version: number;
   requestedBy: string;
@@ -51,16 +53,6 @@ export interface BotExchange {
   deliveredAt?: number;
 }
 
-interface Confirmation {
-  target: string;
-  requester: string;
-  action: ConfirmAction;
-  scopeVersion: number;
-  audienceHash: string;
-  nonceHash: string;
-  expiresAt: number;
-}
-
 type ConnectionPatch = Partial<Pick<BotConnection, "state" | "replyRule" | "pins" | "audienceHash" | "requestedBy">> & {
   approvedBy?: string | null;
 };
@@ -72,12 +64,11 @@ export type ExchangePatch = Partial<
 export interface LockedConnection {
   connection: BotConnection;
   exchange(id: string): Promise<BotExchange | null>;
-  consume(target: string, requester: string, nonceHash: string): Promise<Confirmation | null>;
   update(patch: ConnectionPatch): Promise<BotConnection>;
   settle(id: string, from: readonly ExchangeState[], patch: ExchangePatch): Promise<BotExchange | null>;
   open(exchange: Pick<BotExchange, "id" | "asker" | "question" | "state">): Promise<BotExchange>;
   drop(id: string): Promise<boolean>;
-  cancelOpen(): Promise<void>;
+  end(): Promise<void>;
   changedPins(pins: readonly DrivePin[]): Promise<string[]>;
 }
 
@@ -85,14 +76,13 @@ export interface BotConnectionStore {
   connection(tenant: Tenant, id: string): Promise<BotConnection | null>;
   connectionsOf(tenant: Tenant, rootIds: readonly string[]): Promise<BotConnection[]>;
   exchange(tenant: Tenant, id: string): Promise<BotExchange | null>;
-  exchangesOf(tenant: Tenant, connectionIds: readonly string[], limit: number): Promise<BotExchange[]>;
+  exchangesOf(tenant: Tenant, connectionIds: readonly string[], before?: number): Promise<BotExchange[]>;
+  waitingIn(tenant: Tenant, connectionId: string): Promise<string[]>;
   pair(
     tenant: Tenant,
     seed: Pick<BotConnection, "id" | "sourceRootId" | "targetRootId" | "state" | "audienceHash" | "requestedBy">,
   ): Promise<BotConnection>;
   locked<T>(tenant: Tenant, connectionId: string, work: (held: LockedConnection) => Promise<T>): Promise<T | null>;
-  heldIn(tenant: Tenant, connectionIds: readonly string[]): Promise<Set<string>>;
-  mint(tenant: Tenant, confirmation: Confirmation): Promise<void>;
   mintCode(
     tenant: Tenant,
     code: { codeHash: string; targetRootId: string; createdBy: string; expiresAt: number },
@@ -103,6 +93,8 @@ export interface BotConnectionStore {
 
 type Row = Record<string, unknown>;
 
+export const EXCHANGE_PAGE = 20;
+
 const changedPinsOf = (pins: string): string =>
   `SELECT pin.path FROM jsonb_to_recordset(${pins}) AS pin(path text, seq bigint)
     WHERE (SELECT head.seq FROM drive_revisions head
@@ -111,7 +103,10 @@ const changedPinsOf = (pins: string): string =>
             ORDER BY head.seq DESC LIMIT 1) IS DISTINCT FROM pin.seq`;
 
 const CONNECTION = `id, source_root_id, target_root_id, state, reply_rule, pins, audience_hash, version, requested_by,
-  approved_by, created_at, updated_at, ARRAY(${changedPinsOf("bot_connections.pins")}) AS stale_pins`;
+  approved_by, created_at, updated_at, ARRAY(${changedPinsOf("bot_connections.pins")}) AS stale_pins,
+  EXISTS (SELECT 1 FROM bot_exchanges held
+           WHERE held.tenant_id = bot_connections.tenant_id AND held.connection_id = bot_connections.id
+             AND held.state = 'held') AS has_held`;
 const EXCHANGE =
   "id, connection_id, asker, question, state, hold_reason, draft, sources, reply, released_by, created_at, closed_at, delivered_at";
 
@@ -144,6 +139,7 @@ function toConnection(r: Row): BotConnection {
     replyRule: r.reply_rule as ReplyRule,
     pins: r.pins as DrivePin[],
     stalePins: r.stale_pins as string[],
+    hasHeld: r.has_held === true,
     audienceHash: r.audience_hash as string,
     version: Number(r.version),
     requestedBy: r.requested_by as string,
@@ -189,25 +185,6 @@ function lockedConnection(client: PoolClient, tenant: Tenant, connection: BotCon
       );
       return found.rows[0] ? toExchange(found.rows[0]) : null;
     },
-    async consume(target, requester, nonceHash) {
-      const spent = await client.query<Row>(
-        `DELETE FROM bot_confirmations WHERE tenant_id = $1 AND target = $2 AND requester = $3 AND nonce_hash = $4
-         RETURNING action, scope_version, audience_hash, expires_at`,
-        [tenant.id, target, requester, nonceHash],
-      );
-      const row = spent.rows[0];
-      return row
-        ? {
-            target,
-            requester,
-            nonceHash,
-            action: row.action as ConfirmAction,
-            scopeVersion: Number(row.scope_version),
-            audienceHash: row.audience_hash as string,
-            expiresAt: Number(row.expires_at),
-          }
-        : null;
-    },
     async update(patch) {
       const { sets, values } = assignments(patch, CONNECTION_COLUMNS, 4);
       const updated = await client.query<Row>(
@@ -248,7 +225,8 @@ function lockedConnection(client: PoolClient, tenant: Tenant, connection: BotCon
       );
       return dropped.rowCount === 1;
     },
-    async cancelOpen() {
+    async end() {
+      await held.update({ state: "ended", approvedBy: null, pins: [] });
       const open = [tenant.id, held.connection.id];
       await client.query(
         "DELETE FROM bot_exchanges WHERE tenant_id = $1 AND connection_id = $2 AND state = 'proposed'",
@@ -305,18 +283,30 @@ export function createPostgresBotConnectionStore(connectionString: string): BotC
       return row ? toExchange(row) : null;
     },
 
-    async exchangesOf(tenant, connectionIds, limit) {
+    async exchangesOf(tenant, connectionIds, before) {
       if (!connectionIds.length) return [];
+      const of = "FROM bot_exchanges WHERE tenant_id = $1 AND connection_id = wanted.connection_id AND created_at < $3";
       const rows = await pg.forTenant(tenant).q(
-        `SELECT recent.* FROM unnest($2::text[]) AS wanted(connection_id)
+        `SELECT listed.* FROM unnest($2::text[]) AS wanted(connection_id)
           CROSS JOIN LATERAL (
-            SELECT ${EXCHANGE} FROM bot_exchanges
-             WHERE tenant_id = $1 AND connection_id = wanted.connection_id
-             ORDER BY created_at DESC LIMIT $3
-          ) recent`,
-        [tenant.id, [...connectionIds], limit],
+            (SELECT ${EXCHANGE} ${of} ORDER BY created_at DESC LIMIT ${EXCHANGE_PAGE})
+            UNION
+            (SELECT ${EXCHANGE} ${of} AND state = ANY('{proposed,waiting,held}'::text[]))
+          ) listed
+          ORDER BY listed.created_at DESC`,
+        [tenant.id, [...connectionIds], before ?? Number.MAX_SAFE_INTEGER],
       );
       return rows.map(toExchange);
+    },
+
+    async waitingIn(tenant, connectionId) {
+      const rows = await pg
+        .forTenant(tenant)
+        .q("SELECT id FROM bot_exchanges WHERE tenant_id = $1 AND connection_id = $2 AND state = 'waiting'", [
+          tenant.id,
+          connectionId,
+        ]);
+      return rows.map((row) => row.id as string);
     },
 
     async pair(tenant, seed) {
@@ -351,16 +341,6 @@ export function createPostgresBotConnectionStore(connectionString: string): BotC
       });
     },
 
-    async heldIn(tenant, connectionIds) {
-      if (!connectionIds.length) return new Set();
-      const rows = await pg.forTenant(tenant).q(
-        `SELECT DISTINCT connection_id FROM bot_exchanges
-          WHERE tenant_id = $1 AND connection_id = ANY($2::text[]) AND state = 'held'`,
-        [tenant.id, [...connectionIds]],
-      );
-      return new Set(rows.map((row) => row.connection_id as string));
-    },
-
     async mintCode(tenant, code) {
       await pg.forTenant(tenant).transaction(async (client) => {
         await client.query("DELETE FROM bot_connect_codes WHERE tenant_id = $1 AND expires_at < $2", [
@@ -382,32 +362,6 @@ export function createPostgresBotConnectionStore(connectionString: string): BotC
         [tenant.id, codeHash, Date.now()],
       );
       return row ? { targetRootId: row.target_root_id as string, createdBy: row.created_by as string } : null;
-    },
-
-    async mint(tenant, confirmation) {
-      await pg.forTenant(tenant).transaction(async (client) => {
-        await client.query("DELETE FROM bot_confirmations WHERE tenant_id = $1 AND expires_at < $2", [
-          tenant.id,
-          Date.now(),
-        ]);
-        await client.query(
-          `INSERT INTO bot_confirmations (tenant_id, target, requester, action, scope_version, audience_hash, nonce_hash, expires_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-           ON CONFLICT (tenant_id, target, requester) DO UPDATE
-             SET action = EXCLUDED.action, scope_version = EXCLUDED.scope_version, audience_hash = EXCLUDED.audience_hash,
-                 nonce_hash = EXCLUDED.nonce_hash, expires_at = EXCLUDED.expires_at`,
-          [
-            tenant.id,
-            confirmation.target,
-            confirmation.requester,
-            confirmation.action,
-            confirmation.scopeVersion,
-            confirmation.audienceHash,
-            confirmation.nonceHash,
-            confirmation.expiresAt,
-          ],
-        );
-      });
     },
 
     claimUnsettled: () => claimRows(pg, "claim_bot_exchanges"),

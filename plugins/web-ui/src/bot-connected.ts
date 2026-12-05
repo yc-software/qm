@@ -3,7 +3,7 @@ import { X } from "lucide";
 import { api } from "./core-bridge";
 import { icon } from "./icons";
 import { listRowsTpl } from "./list-page";
-import { relTime } from "./ui";
+import { copyText, relTime } from "./ui";
 import { errMessage } from "../../chassis/src/errors";
 
 type ConnectionState = "proposed" | "requested" | "active" | "paused" | "ended";
@@ -27,6 +27,8 @@ interface Connection {
   team: string | null;
   owner: string | null;
   state: ConnectionState;
+  direct: boolean;
+  earlier: number | null;
   replyRule?: "ask" | "auto";
   pins?: Array<{ path: string; seq: number }>;
   stalePins?: string[];
@@ -41,37 +43,35 @@ export interface ConnectedBots {
   connections: Connection[];
 }
 
-export type AskTarget = { connectionId: string } | { personaId: string; scopeId: string } | { code: string };
+type AskTarget = { connectionId: string } | { code: string };
 
 const connectionsUrl = (chatId: string): string => `/api/sessions/${encodeURIComponent(chatId)}/bot-connections`;
 
 export const fetchConnected = (chatId: string): Promise<ConnectedBots> => api(connectionsUrl(chatId));
+
+export async function fetchEarlier(chatId: string, connection: Connection): Promise<Connection> {
+  const query = new URLSearchParams({ connection: connection.id, before: String(connection.earlier) });
+  const [older] = (await api<ConnectedBots>(`${connectionsUrl(chatId)}?${query}`)).connections;
+  const shown = new Set(connection.exchanges.map((exchange) => exchange.id));
+  return {
+    ...connection,
+    earlier: older?.earlier ?? null,
+    exchanges: [...connection.exchanges, ...(older?.exchanges ?? []).filter((exchange) => !shown.has(exchange.id))],
+  };
+}
 
 export const needsOwner = (view: ConnectedBots | null): boolean =>
   view?.connections.some(
     (connection) => connection.review || connection.exchanges.some((exchange) => exchange.review),
   ) ?? false;
 
-export async function askBot(chatId: string, to: AskTarget, question: string): Promise<boolean> {
+async function askBot(chatId: string, to: AskTarget, question: string): Promise<boolean> {
   const { review } = await api<{ review: string | null }>(connectionsUrl(chatId), {
     method: "POST",
     body: JSON.stringify({ to, question }),
   });
   if (review) location.assign(review);
   return review === null;
-}
-
-export function mentionedBot<B extends { name: string }>(
-  text: string,
-  bots: readonly B[],
-): { bot: B; question: string } | null {
-  if (!text.startsWith("@")) return null;
-  const lowered = text.slice(1).toLowerCase();
-  const bot = bots
-    .filter((candidate) => candidate.name && lowered.startsWith(candidate.name.toLowerCase()))
-    .sort((a, b) => b.name.length - a.name.length)[0];
-  const question = bot ? text.slice(1 + bot.name.length).trim() : "";
-  return bot && question ? { bot, question } : null;
 }
 
 function connectionLabel(connection: Connection): string {
@@ -85,6 +85,7 @@ function connectionLabel(connection: Connection): string {
   if (connection.state === "requested")
     return connection.direction === "answers" ? "Waiting for the owner's approval" : `Waiting for ${owner}`;
   if (connection.direction === "asks") return "Connected";
+  if (connection.direct) return "Same people on both sides, so it answers without asking you";
   if (connection.stalePins?.length) return `File updated: ${connection.stalePins.join(", ")} needs re-approval`;
   return connection.replyRule === "auto"
     ? `Auto-reply from chosen files only · ${connection.pins?.length ?? 0} pinned`
@@ -109,6 +110,7 @@ export interface ConnectedActions {
   code: () => void;
   end: (connection: Connection) => void;
   withdraw: (exchange: Exchange) => void;
+  earlier: (connection: Connection) => void;
 }
 
 function exchangeTpl(exchange: Exchange, connection: Connection, actions: ConnectedActions): TemplateResult {
@@ -166,6 +168,13 @@ function connectionTpl(botName: string, connection: Connection, actions: Connect
       </span>
     </div>
     ${connection.exchanges.map((exchange) => exchangeTpl(exchange, connection, actions))}
+    ${
+      connection.earlier === null
+        ? nothing
+        : html`<button class="btn bot-connected-earlier" type="button" @click=${() => actions.earlier(connection)}>
+            Show earlier questions
+          </button>`
+    }
   </div>`;
 }
 
@@ -183,15 +192,19 @@ export function botConnectedTpl(
       </p>
       <span class="bot-worker-actions">
         ${view.owner ? html`<button class="btn" type="button" @click=${actions.code}>Get a connect code</button>` : nothing}
-        <button class="btn" type="button" @click=${actions.connect}>Connect a bot</button>
+        ${view.owner ? html`<button class="btn" type="button" @click=${actions.connect}>Connect a bot</button>` : nothing}
       </span>
     </div>
     ${
       view.connections.length
         ? listRowsTpl(view.connections.map((connection) => connectionTpl(botName, connection, actions)))
         : html`<div class="bot-chat-empty">
-            No bots connected yet. Type @ and a Bot's name in Chat to ask a Bot your team shares, or connect another
-            team's Bot with a code from its owner.
+            No bots connected yet.
+            ${
+              view.owner
+                ? "Connect a bot with a code from its owner, then ask it a question."
+                : `${botName}'s owner connects other Bots here.`
+            }
           </div>`
     }
   </div>`;
@@ -200,9 +213,12 @@ export function botConnectedTpl(
 function dialogOf(heading: string, body: (close: () => void, redraw: () => void) => TemplateResult): void {
   const opener = document.activeElement as HTMLElement | null;
   const dialog = document.createElement("dialog");
-  dialog.className = "project-dialog";
+  dialog.className = "project-dialog bot-connected-dialog";
   dialog.setAttribute("aria-labelledby", "bot-connected-heading");
   const close = () => dialog.close();
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog) close();
+  });
   dialog.addEventListener("close", () => {
     render(nothing, dialog);
     dialog.remove();
@@ -226,7 +242,7 @@ function dialogOf(heading: string, body: (close: () => void, redraw: () => void)
 export function openAskDialog(
   chatId: string,
   botName: string,
-  known: Pick<Connection, "id" | "bot" | "state"> | null,
+  known: Pick<Connection, "id" | "bot" | "state" | "direct"> | null,
   done: () => void,
 ): void {
   let code = "";
@@ -254,8 +270,7 @@ export function openAskDialog(
           known
             ? nothing
             : html`<p class="hint">
-                  Ask the other Bot's owner for a connect code (they get one under Connected bots). A Bot your own team
-                  shares needs no code: type @ and its name in Chat.
+                  Ask the other Bot's owner for a connect code. They get one under Connected bots on their Bot.
                 </p>
                 <label
                   >Connect code<input
@@ -275,10 +290,14 @@ export function openAskDialog(
             }}
           ></textarea>
         </label>
-        <p class="bot-connected-warning">
-          The question leaves ${botName}'s team: the other Bot's owner and team will read it. You confirm the exact text
-          on the next page before anything is sent.
-        </p>
+        ${
+          known?.direct
+            ? nothing
+            : html`<p class="bot-connected-warning">
+                If the other Bot belongs to another team, its owner and team will read this question. You confirm the
+                exact text on the next page before anything leaves ${botName}'s team.
+              </p>`
+        }
         ${error ? html`<p class="form-error" role="alert">${error}</p>` : nothing}
       </div>
       <div class="project-dialog-actions actions">
@@ -289,7 +308,7 @@ export function openAskDialog(
           ?disabled=${busy || !question || (!known && !code)}
           @click=${() => void send()}
         >
-          Review & send
+          ${known?.direct ? "Send" : "Review & send"}
         </button>
       </div>`;
   });
@@ -315,17 +334,27 @@ export function openCodeDialog(chatId: string, botName: string): void {
       );
     return html`<div class="resource-form">
         <p class="hint">
-          Give this code to the owner of the Bot that wants to ask ${botName}. It works once, for one day. They still
+          Give this code to the owner of the Bot that wants to ask ${botName}. It works once, within 7 days. They still
           cannot get an answer until you approve the connection.
         </p>
-        ${code ? html`<label>Code<input readonly .value=${code} @focus=${(e: Event) => (e.target as HTMLInputElement).select()} /></label>` : nothing}
+        ${
+          code
+            ? html`<div class="copyrow">
+                <code class="mono">${code}</code>
+                <button
+                  class="btn"
+                  type="button"
+                  @click=${(e: Event) => void copyText(code, e.currentTarget as HTMLButtonElement)}
+                >
+                  <span>Copy</span>
+                </button>
+              </div>`
+            : nothing
+        }
         ${error ? html`<p class="form-error" role="alert">${error}</p>` : nothing}
         ${!code && !error ? html`<p class="hint" role="status">Making a code…</p>` : nothing}
       </div>
       <div class="project-dialog-actions actions">
-        <button class="btn" type="button" ?disabled=${!code} @click=${() => void navigator.clipboard.writeText(code)}>
-          Copy
-        </button>
         <button class="btn primary" type="button" @click=${close}>Done</button>
       </div>`;
   });

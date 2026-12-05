@@ -602,6 +602,8 @@ async function handleSecretDrop(
   return void res.end(bodyText);
 }
 
+const CONFIRM_FORM_BYTES = 900_000;
+
 const navigatedHere = (req: IncomingMessage): boolean =>
   req.headers["sec-fetch-dest"] === "document" && req.headers["sec-fetch-mode"] === "navigate";
 
@@ -613,7 +615,7 @@ async function handleConfirm(
   const isPost = o.method === "POST";
   const sealed = { "cross-origin-opener-policy": "same-origin", "cache-control": "no-store" };
   try {
-    const body = isPost ? JSON.stringify({ form: await readBody(req, 64 * 1024) }) : "";
+    const body = isPost ? JSON.stringify({ form: await readBody(req, CONFIRM_FORM_BYTES) }) : "";
     const path = withSourceAuthNonce(`/v1/bot-confirmations/${o.id}`, CORE_SIGNING_SECRET);
     const r = await fetch(`${CORE}${path}`, {
       method: o.method,
@@ -638,7 +640,14 @@ async function handleConfirm(
     return void res.end(await r.text());
   } catch (error) {
     if (error instanceof PayloadTooLargeError)
-      return sendHtml(res, 413, connectPage({ title: "Reply too long", body: "Go back and shorten the reply." }));
+      return sendHtml(
+        res,
+        413,
+        connectPage({
+          title: "Reply too long",
+          body: `Go back and shorten it. A reply can be up to ${CONFIRM_FORM_BYTES / 1000} KB.`,
+        }),
+      );
     console.warn(`[portal] confirmation ${isPost ? "commit" : "sheet"} failed: ${errMessage(error)}`);
     return sendHtml(res, 502, connectPage({ title: "Service unavailable", body: "Open the link again in a moment." }));
   }

@@ -1,6 +1,7 @@
 import { sendJson } from "../http.ts";
 import { errMessage, swallowAs } from "../../util/errors.ts";
 import { audit, isObj, isOrgAdmin, orgScope, principalOf, requirePersonAuthority } from "./shared.ts";
+import { withBotDecisions } from "./bot-connections.ts";
 import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
 import { KeychainError } from "../../credentials/keychain.ts";
 import type { PersonaResult } from "../../personas/persona-service.ts";
@@ -307,11 +308,12 @@ async function standingSession(ctx: ApiCtx, from: "query" | "body", scope: unkno
     respond(ctx, { status: "disabled" }, null);
     return undefined;
   }
-  return ctx.app.standingBotSession(tenantOf(ctx), principalId, {
+  const session = await ctx.app.standingBotSession(tenantOf(ctx), principalId, {
     ...(typeof scope === "string" && scope ? { scopeId: scope as ScopeId } : {}),
     personaId: ctx.params.id!,
     ...(from === "query" ? { existing: true } : {}),
   });
+  return session && (await withBotDecisions(ctx, principalId, [session]))[0]!;
 }
 
 async function openStandingSession(ctx: ApiCtx): Promise<void> {

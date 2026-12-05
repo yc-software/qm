@@ -5,7 +5,13 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildApp } from "./support/build-app.ts";
+import type { AddressInfo } from "node:net";
+import { signedHeaders } from "../plugins/chassis/src/core-client.ts";
+import { createServer } from "../src/api/server.ts";
+import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
+import { mintSignedPayload } from "../src/auth/signed-token.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { testConfig } from "./support/test-config.ts";
 import { scopeId, type ScopeId } from "../src/types.ts";
@@ -76,9 +82,9 @@ async function teams() {
   const confirm = async (who: string, id: string, fields: Record<string, string | string[]>) => {
     const sheet = await app.botConfirmSheet(tenant, who, id);
     assert.ok(sheet && sheet.action !== "moved", `${who} has a sheet for ${id}`);
-    const form = new URLSearchParams({ nonce: sheet.nonce });
+    const form = new URLSearchParams();
     for (const [name, value] of Object.entries(fields)) for (const one of [value].flat()) form.append(name, one);
-    return { sheet, form, outcome: await app.commitBotConfirmation(tenant, who, id, form) };
+    return { sheet, form, outcome: await app.commitBotConfirmation(tenant, who, id, form, sheet.binding) };
   };
   const view = async (who: string, room: { id: string }): Promise<BotConnectionView> =>
     (await app.botConnections(tenant, who, room.id))!.connections[0]!;
@@ -110,24 +116,11 @@ async function teams() {
     assert.equal(approved.outcome.status, "done");
     return { connectionId: id, first };
   };
-  return { app, tenant, sales, finance, save, confirm, view, ask, settled, connected, composed, during, faqSeq };
+  return { built, app, tenant, sales, finance, save, confirm, view, ask, settled, connected, composed, during, faqSeq };
 }
 
 test("two owners connect their Bots, and an approved reply is the only thing that crosses", async () => {
   const t = await teams();
-  assert.equal(
-    (
-      await t.app.askConnectedBot(
-        t.tenant,
-        MAYA,
-        t.sales.room.id,
-        { personaId: t.finance.botId, scopeId: t.finance.scope },
-        "hi",
-      )
-    ).ok,
-    false,
-    "a room the asker cannot open is not askable by name",
-  );
   assert.equal((await t.app.askConnectedBot(t.tenant, SAM, t.sales.room.id, { code: "nope" }, "hi")).ok, false);
   const { connectionId, first } = await t.connected("ask");
   await t.settled(first, "held");
@@ -150,7 +143,7 @@ test("two owners connect their Bots, and an approved reply is the only thing tha
   const released = await t.confirm(DEVON, first, { decision: "release", reply: "Two business days, usually." });
   assert.equal(released.outcome.status, "done");
   assert.equal(
-    (await t.app.commitBotConfirmation(t.tenant, DEVON, first, released.form)).status,
+    (await t.app.commitBotConfirmation(t.tenant, DEVON, first, released.form, released.sheet.binding)).status,
     "expired",
     "a confirmation works once",
   );
@@ -180,7 +173,7 @@ test("auto-reply answers only from the pinned version and holds everything else 
     { path: BUDGET, seq: sheet.sources[1]!.seq, pinned: false },
   ]);
   assert.match(
-    confirmSheetHtml(sheet),
+    confirmSheetHtml({ ...sheet, seal: "" }),
     /budget\/q4\.md[^<]*which only your team can open.*WILL be shared with Sales \(2 people\)/s,
   );
   await t.save(FAQ, "expense review\nFive business days.");
@@ -232,8 +225,8 @@ test("a new person in the asking team pauses the connection before anything more
   const stopped = await t.settled(racing, "held");
   assert.equal(stopped.reply, undefined, "the answer written while she joined is not delivered");
   assert.equal((await t.view(DEVON, t.finance.room)).state, "paused");
-  const stale = new URLSearchParams({ nonce: sheet.nonce, decision: "release", reply: "$120,000" });
-  assert.equal((await t.app.commitBotConfirmation(t.tenant, DEVON, early, stale)).status, "changed");
+  const stale = new URLSearchParams({ decision: "release", reply: "$120,000" });
+  assert.equal((await t.app.commitBotConfirmation(t.tenant, DEVON, early, stale, sheet.binding)).status, "changed");
   assert.deepEqual(await t.app.botConfirmSheet(t.tenant, DEVON, racing), {
     action: "moved",
     to: `/confirm/${connectionId}`,
@@ -252,8 +245,8 @@ test("disconnecting discards an open draft, and asking again waits for the owner
   assert.ok(open && open.action === "release");
   assert.equal(await t.app.endBotConnection(t.tenant, SAM, connectionId), false, "only an owner disconnects");
   assert.equal(await t.app.endBotConnection(t.tenant, MAYA, connectionId), true);
-  const form = new URLSearchParams({ nonce: open.nonce, decision: "release", reply: "Two business days." });
-  assert.notEqual((await t.app.commitBotConfirmation(t.tenant, DEVON, first, form)).status, "done");
+  const form = new URLSearchParams({ decision: "release", reply: "Two business days." });
+  assert.notEqual((await t.app.commitBotConfirmation(t.tenant, DEVON, first, form, open.binding)).status, "done");
   assert.equal(await t.app.botConfirmSheet(t.tenant, DEVON, first), null, "the draft card is gone on every surface");
   const ended = await t.view(MAYA, t.sales.room);
   assert.deepEqual(
@@ -277,14 +270,15 @@ test("declining one reply keeps the connection, and auto-reply needs files the o
   assert.deepEqual([kept.state, kept.exchanges[0]!.state], ["active", "declined"]);
   const manage = await t.app.botConfirmSheet(t.tenant, DEVON, connectionId);
   assert.ok(manage && manage.action === "connect");
-  const html = confirmSheetHtml(manage);
+  const html = confirmSheetHtml({ ...manage, seal: "" });
   assert.equal(html.split('type="checkbox"').length - 1, 2, "both Drive files are offered");
   assert.equal(html.split("checked").length - 1, 1, "only Ask me before replying starts selected");
   const bare = await t.app.commitBotConfirmation(
     t.tenant,
     DEVON,
     connectionId,
-    new URLSearchParams({ nonce: manage.nonce, decision: "connect", rule: "auto" }),
+    new URLSearchParams({ decision: "connect", rule: "auto" }),
+    manage.binding,
   );
   assert.equal(bare.status, "invalid");
   assert.equal((await t.view(DEVON, t.finance.room)).replyRule, "ask", "nothing changed");
@@ -306,14 +300,17 @@ test("Bots with the same people talk without setup until their audiences differ"
       ...team.map((grantee) => ({ scopeId: grantee, role: "read" as const })),
     ]);
   await share([t.sales.scope]);
-  await t.app.standingBotSession(t.tenant, MAYA, { scopeId: t.sales.scope, personaId: qaId });
-  const to = { personaId: qaId, scopeId: t.sales.scope };
-  const asked = await t.app.askConnectedBot(t.tenant, SAM, t.sales.room.id, to, "ready?");
-  assert.deepEqual([asked.ok, asked.ok && asked.review], [true, null], "no confirmation for the same audience");
-  const answered = await t.settled((asked as { exchangeId: string }).exchangeId, "released");
+  const qaRoom = (await t.app.standingBotSession(t.tenant, MAYA, { scopeId: t.sales.scope, personaId: qaId }))!;
+  const { code } = (await t.app.mintBotConnectCode(t.tenant, MAYA, qaRoom.id))!;
+  const started = await t.app.askConnectedBot(t.tenant, MAYA, t.sales.room.id, { code }, "ready?");
+  assert.deepEqual([started.ok, started.ok && started.review], [true, null], "no confirmation for the same audience");
+  const answered = await t.settled((started as { exchangeId: string }).exchangeId, "released");
   assert.ok(answered.reply);
+  const { id, direct } = await t.view(MAYA, t.sales.room);
+  assert.equal(direct, true);
+  const member = await t.app.askConnectedBot(t.tenant, SAM, t.sales.room.id, { connectionId: id }, "and now?");
+  assert.equal(member.ok && member.review, null, "a member asks with no confirmation either");
   await share([]);
-  const { id } = await t.view(MAYA, t.sales.room);
   const later = await t.ask(MAYA, "still ready?", { connectionId: id });
   await t.confirm(MAYA, later, { decision: "send" });
   await t.app.advanceBotExchange(t.tenant, later);
@@ -322,4 +319,64 @@ test("Bots with the same people talk without setup until their audiences differ"
     [paused.state, paused.exchanges.find((exchange) => exchange.id === later)!.state],
     ["paused", "waiting"],
   );
+});
+
+test("only the seal printed on a person's own confirmation page commits it, and only once", async () => {
+  const t = await teams();
+  const secret = "shared-source-auth-secret-for-tests-0001";
+  const identity = "portal-only-identity-secret-for-tests-01";
+  const server = createServer(t.app, {
+    ...testCore(t.built),
+    replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
+    signingSecret: secret,
+    capabilitySecret: "core-only-capability-secret-for-tests-01",
+    portalIdentitySecret: identity,
+    production: true,
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const hit = async (who: string, id: string, form?: Record<string, string>) => {
+    const path = `/v1/bot-confirmations/${id}?nonce=${crypto.randomUUID()}`;
+    const body = form ? JSON.stringify({ form: new URLSearchParams(form).toString() }) : "";
+    const response = await fetch(`${base}${path}`, {
+      method: form ? "POST" : "GET",
+      headers: {
+        ...signedHeaders(secret, form ? "POST" : "GET", path, body),
+        "x-portal-identity": await mintSignedPayload({ p: who, exp: Date.now() + 60_000 }, identity),
+        ...(form ? { "content-type": "application/json" } : {}),
+      },
+      ...(form ? { body } : {}),
+    });
+    const page = await response.text();
+    return { status: response.status, seal: page.split('name="seal" value="')[1]?.split('"')[0] ?? "" };
+  };
+  try {
+    const first = await t.ask(MAYA, "expense review");
+    const other = await t.ask(MAYA, "runway", { connectionId: (await t.view(MAYA, t.sales.room)).id });
+    const { seal } = await hit(MAYA, first);
+    const binding = (await t.app.botConfirmSheet(t.tenant, MAYA, first)) as { binding: object };
+    const refused = [
+      await hit(MAYA, first, { decision: "send" }),
+      await hit(MAYA, first, { decision: "send", seal: `${seal}x` }),
+      await hit(MAYA, first, { decision: "send", seal: await mintSignedPayload(binding.binding, secret) }),
+      await hit(MAYA, other, { decision: "send", seal }),
+      await hit(SAM, first, { decision: "send", seal }),
+    ];
+    assert.deepEqual(
+      refused.map((answer) => answer.status),
+      [409, 409, 409, 409, 409],
+      "no seal, a forged seal, a token signed for another purpose, another question and another person",
+    );
+    assert.equal((await t.view(MAYA, t.sales.room)).exchanges.find((asked) => asked.id === first)!.state, "proposed");
+    assert.equal((await hit(MAYA, first, { decision: "send", seal })).status, 200);
+    assert.equal((await hit(MAYA, first, { decision: "send", seal })).status, 409, "the same seal does not work twice");
+    const { id } = await t.view(DEVON, t.finance.room);
+    const owner = await hit(DEVON, id);
+    assert.equal((await hit(DEVON, id, { decision: "connect", rule: "ask", seal: owner.seal })).status, 200);
+    const replayed = await hit(DEVON, id, { decision: "decline", seal: owner.seal });
+    assert.equal(replayed.status, 409, "a used approval page cannot disconnect later");
+    assert.equal((await t.view(DEVON, t.finance.room)).state, "active");
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

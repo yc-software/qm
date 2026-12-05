@@ -53,6 +53,7 @@ import {
 } from "../../surfaces/ui-state.ts";
 import { redactWebhook } from "./webhooks.ts";
 import { selfSpend } from "./admin/spend.ts";
+import { withBotDecisions } from "./bot-connections.ts";
 import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
 import { actionApproved, routeSignOff } from "../action-approval.ts";
 import { signOffForget } from "../../tools/sign-off.ts";
@@ -496,17 +497,6 @@ async function deleteAgentConversation(ctx: ApiCtx): Promise<void> {
 
 const DEFAULT_SESSION_PAGE = 50;
 
-async function withBotDecisions<S extends Pick<Session, "id" | "botRootId">>(
-  ctx: ApiCtx,
-  principalId: string,
-  sessions: readonly S[],
-): Promise<readonly S[]> {
-  const owed = await ctx.app.botRoomsNeedingOwner(tenantOf(ctx), principalId, sessions);
-  return owed.size
-    ? sessions.map((session) => (owed.has(session.id) ? { ...session, needsYou: true } : session))
-    : sessions;
-}
-
 async function listSessions(ctx: ApiCtx): Promise<void> {
   const { res, app, url } = ctx;
   const principalId = url.searchParams.get("principalId");
@@ -527,9 +517,10 @@ async function listSessions(ctx: ApiCtx): Promise<void> {
     ...(url.searchParams.get("scope") ? { scopeId: url.searchParams.get("scope")! } : {}),
     ...(url.searchParams.get("q")?.trim() ? { titleQuery: url.searchParams.get("q")!.trim() } : {}),
   });
+  const listed = await withBotDecisions(ctx, principalId, [...page.sessions, ...(page.pinned ?? [])]);
   return sendJson(res, 200, {
-    sessions: await withBotDecisions(ctx, principalId, page.sessions),
-    ...(page.pinned ? { pinned: page.pinned } : {}),
+    sessions: listed.slice(0, page.sessions.length),
+    ...(page.pinned ? { pinned: listed.slice(page.sessions.length) } : {}),
     ...(page.hasArchived !== undefined ? { hasArchived: page.hasArchived } : {}),
     nextCursor: page.next ? `${page.next.activity}.${page.next.id}` : null,
   });

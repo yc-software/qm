@@ -268,7 +268,7 @@ async function userCanvasContent(ctx: ApiCtx): Promise<void> {
 async function userCanvasScript(ctx: ApiCtx): Promise<void> {
   const { req, res, url, params } = ctx;
   const site = req.headers["sec-fetch-site"];
-  if (req.headers["service-worker"] !== undefined || (site !== undefined && site !== "same-origin"))
+  if (site !== undefined && site !== "same-origin")
     return sendJson(res, 403, { error: "forbidden", message: "cross-origin request refused" });
   const canvas = await userCanvasOf(ctx);
   if (!canvas) return;

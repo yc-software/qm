@@ -1,14 +1,20 @@
 import { escapeHtml } from "../../plugins/chassis/src/http.ts";
-import type { ConfirmOutcome, ConfirmSheet } from "./confirmations.ts";
+import { sheetPath, type ConfirmOutcome, type ConfirmSheet } from "./confirmations.ts";
 import { peopleCount } from "./rooms.ts";
 
-type Sheet = Exclude<ConfirmSheet, { action: "moved" }>;
+type Sheet = Exclude<ConfirmSheet, { action: "moved" }> & { seal: string };
 
-const STYLE = `<style>
+const LINK_ICON =
+  '<path d="M10 13a5 5 0 0 0 7.07 0l3-3a5 5 0 0 0-7.07-7.07l-1.5 1.5"/><path d="M14 11a5 5 0 0 0-7.07 0l-3 3a5 5 0 0 0 7.07 7.07l1.5-1.5"/>';
+
+export const CONFIRM_PAGE = {
+  icon: LINK_ICON,
+  css: `  :root{--warning:#a66700}
+  @media(prefers-color-scheme:dark){:root{--warning:#d29922}}
   .card{max-width:560px}
   .fact{margin:16px 0;background:var(--secondary);border:1px solid var(--border);border-radius:10px;padding:12px 14px;color:var(--text);white-space:pre-wrap}
   .fact small{display:block;color:var(--muted);font-size:12px;margin-bottom:4px;white-space:normal}
-  .warn{margin:16px 0;border:1px solid #b45309;background:color-mix(in srgb,#f59e0b 16%,var(--surface));color:var(--text);border-radius:10px;padding:12px 14px}
+  .warn{margin:16px 0;border:1px solid color-mix(in srgb,var(--warning) 45%,transparent);background:color-mix(in srgb,var(--warning) 12%,transparent);color:var(--text);border-radius:10px;padding:12px 14px}
   fieldset{border:0;margin:0;padding:0;display:grid;gap:10px;min-width:0}
   legend{font-size:12.5px;font-weight:600;color:var(--muted);padding:0;margin-bottom:6px}
   .pick{display:flex;gap:10px;align-items:flex-start;font-size:14px;font-weight:400;color:var(--text)}
@@ -17,8 +23,16 @@ const STYLE = `<style>
   textarea{width:100%;min-height:160px;padding:12px 14px;font:inherit;font-size:16px;color:var(--text);background:var(--bg);border:1px solid var(--input);border-radius:8px}
   button.quiet{background:transparent;color:var(--text);border-color:var(--border)}
   button.quiet:hover{background:var(--secondary);border-color:var(--border)}
-  a{color:inherit}
-</style>`;
+  textarea:focus-visible{outline:2px solid var(--muted);outline-offset:2px}
+  a{color:inherit}`,
+};
+
+const sizeOf = new Intl.NumberFormat("en", {
+  notation: "compact",
+  style: "unit",
+  unit: "byte",
+  unitDisplay: "narrow",
+});
 
 const team = (sheet: Sheet): string =>
   sheet.sourceTeam
@@ -29,8 +43,8 @@ const fact = (label: string, value: string): string =>
   `<div class="fact"><small>${escapeHtml(label)}</small>${escapeHtml(value)}</div>`;
 
 const form = (sheet: Sheet, fields: string, primary: [string, string], quiet: [string, string]): string =>
-  `<form method="post" action="/confirm/${encodeURIComponent(sheet.id)}">
-<input type="hidden" name="nonce" value="${escapeHtml(sheet.nonce)}">
+  `<form method="post" action="${sheetPath(sheet.id)}">
+<input type="hidden" name="seal" value="${escapeHtml(sheet.seal)}">
 ${fields}
 <button type="submit" name="decision" value="${primary[0]}">${escapeHtml(primary[1])}</button>
 <button type="submit" name="decision" value="${quiet[0]}" class="quiet" formnovalidate>${escapeHtml(quiet[1])}</button>
@@ -65,7 +79,7 @@ function connectSheet(sheet: Extract<Sheet, { action: "connect" }>): string {
       const shared = { current: " · shared now", changed: " · changed since you shared it", none: "" }[
         file.shared ?? "none"
       ];
-      return `<label class="pick"><input type="checkbox" name="pin" value="${file.seq}:${escapeHtml(file.path)}"><span>${escapeHtml(file.path)}<small>Version ${file.seq} · ${file.size} bytes${shared}</small></span></label>`;
+      return `<label class="pick"><input type="checkbox" name="pin" value="${file.seq}:${escapeHtml(file.path)}"><span>${escapeHtml(file.path)}<small>Version ${file.seq} · ${sizeOf.format(file.size)}${shared}</small></span></label>`;
     })
     .join("\n");
   return `<h1 id="title">${headings[sheet.state]}</h1>
@@ -76,12 +90,11 @@ ${form(
   sheet,
   `<fieldset><legend>How should ${target} reply?</legend>
 <label class="pick"><input type="radio" name="rule" value="ask" checked><span>Ask me before replying<small>${target} drafts each answer and you approve the exact text.</small></span></label>
-<label class="pick"><input type="radio" name="rule" value="auto"><span>Auto-reply from chosen files only<small>Answers come only from the files you tick below, at the version shown. Anything else waits for you.</small></span></label>
+<label class="pick"><input type="radio" name="rule" value="auto"${files ? "" : " disabled"}><span>Auto-reply from chosen files only<small>Answers come only from the files you tick below, at the version shown. Anything else waits for you.</small></span></label>
 </fieldset>
 <fieldset><legend>Files safe to share with ${team(sheet)}</legend>
 <p class="warn">Text from every file you tick WILL be shared with ${team(sheet)} without asking you again. They cannot open the files themselves. If a file changes later, auto-reply stops using it until you approve the new version.</p>
-${files || "<p>This Bot's Drive has no files yet, so only Ask me before replying is available.</p>"}
-${sheet.moreFiles ? `<p>Only the first ${sheet.files.length} files are listed.</p>` : ""}
+${files || `<p>${target}'s Drive has no files yet. Add a file there to offer Auto-reply.</p>`}
 </fieldset>`,
   ["connect", sheet.state === "active" ? "Save" : "Connect"],
   ["decline", sheet.state === "requested" ? "Decline" : "Disconnect"],
@@ -90,7 +103,8 @@ ${sheet.moreFiles ? `<p>Only the first ${sheet.files.length} files are listed.</
 
 function releaseSheet(sheet: Extract<Sheet, { action: "release" }>): string {
   const source = escapeHtml(sheet.sourceBot);
-  const closed = sheet.sources.filter((file) => !file.pinned);
+  const closed = sheet.sources.filter((file) => !file.pinned && !file.unread);
+  const unread = sheet.sources.filter((file) => file.unread);
   const reasons: Record<NonNullable<typeof sheet.holdReason>, string> = {
     owner_review: "",
     not_covered: "The files you approved for auto-reply did not cover this question.",
@@ -105,6 +119,11 @@ ${
     ? `<p class="warn">This draft was written from ${closed.map((file) => `${escapeHtml(file.path)} (version ${file.seq})`).join(", ")}, which only your team can open. ${team(sheet)} cannot open ${closed.length === 1 ? "that file" : "those files"}, but anything from ${closed.length === 1 ? "it" : "them"} in the text below WILL be shared with ${team(sheet)} if you send.</p>`
     : ""
 }
+${
+  unread.length
+    ? `<p class="warn">The draft was written without ${unread.map((file) => escapeHtml(file.path)).join(", ")}: ${unread.length === 1 ? "that file is" : "those files are"} not text, or did not fit in one draft. Check the reply against ${unread.length === 1 ? "it" : "them"} before you send.</p>`
+    : ""
+}
 ${form(
   sheet,
   `<div class="field"><label for="reply">Reply, exactly as it will be sent</label>
@@ -116,19 +135,19 @@ ${form(
 }
 
 export function confirmSheetHtml(sheet: Sheet): string {
-  if (sheet.action === "send") return STYLE + sendSheet(sheet);
-  return STYLE + (sheet.action === "connect" ? connectSheet(sheet) : releaseSheet(sheet));
+  if (sheet.action === "send") return sendSheet(sheet);
+  return sheet.action === "connect" ? connectSheet(sheet) : releaseSheet(sheet);
 }
 
 export function confirmOutcomeHtml(outcome: ConfirmOutcome): string {
   const back =
     "back" in outcome && outcome.back ? `<p><a href="${escapeHtml(outcome.back)}">Review it again</a></p>` : "";
-  return `${STYLE}<h1 id="title">${outcome.status === "done" ? "Done" : "Nothing was changed"}</h1>
+  return `<h1 id="title">${outcome.status === "done" ? "Done" : "Nothing was changed"}</h1>
 <p>${escapeHtml(outcome.message)}</p>
 ${back}
 <p class="help"><a href="/bots">Back to Bots</a></p>`;
 }
 
-export const CONFIRM_UNAVAILABLE_HTML = `${STYLE}<h1 id="title">Nothing to confirm here</h1>
+export const CONFIRM_UNAVAILABLE_HTML = `<h1 id="title">Nothing to confirm here</h1>
 <p>This request is not open for you. It may have been answered, withdrawn or meant for someone else.</p>
 <p class="help"><a href="/bots">Back to Bots</a></p>`;

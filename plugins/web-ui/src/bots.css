@@ -711,10 +711,16 @@ button.bot-head-description:focus-visible svg {
 .bot-drive-head .bot-worker-actions {
   flex: none;
 }
-.resource-tabs .bot-chat-dot {
-  display: inline-block;
-  margin-inline-start: 6px;
-  vertical-align: middle;
+.resource-tabs :is(button, a) .bot-chat-dot {
+  padding: 0;
+  border-radius: 50%;
+  background: var(--awaiting-dot, var(--warning));
+}
+.bot-connected-dialog .resource-form {
+  margin-top: 16px;
+}
+.bot-connected-earlier {
+  align-self: flex-start;
 }
 .bot-connected-row {
   gap: 10px;

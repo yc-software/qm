@@ -1,10 +1,11 @@
-import { createHash, randomBytes } from "node:crypto";
 import { samePerson } from "../directory/person.ts";
-import { isDrivePath, type DriveStore } from "../drive/drive-store.ts";
+import { isDrivePath, type DriveRevision, type DriveStore } from "../drive/drive-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { Session } from "../types.ts";
 import type {
+  BotConnection,
   BotConnectionStore,
+  BotExchange,
   ConfirmAction,
   ConnectionState,
   DrivePin,
@@ -13,17 +14,22 @@ import type {
   ReplyRule,
   ReplySource,
 } from "./connection-store.ts";
-import { audienceCleared } from "./exchange-runner.ts";
+import { answersDirectly, audienceCleared } from "./exchange-runner.ts";
 import { audienceLabel, ownsRoom, type BotRoom, type BotRooms } from "./rooms.ts";
 
-const SHEET_TTL_MS = 10 * 60_000;
-const SHEET_FILES = 200;
+const DRIVE_PAGE = 200;
 
-export const sha256Hex = (value: string): string => createHash("sha256").update(value).digest("hex");
+export interface ConfirmBinding {
+  target: string;
+  requester: string;
+  action: ConfirmAction;
+  version: number;
+  audienceHash: string;
+}
 
 interface SheetBase {
   id: string;
-  nonce: string;
+  binding: ConfirmBinding;
   sourceBot: string;
   targetBot: string;
   sourceTeam: string | null;
@@ -39,7 +45,6 @@ export type ConfirmSheet =
       replyRule: ReplyRule;
       question: string | null;
       files: Array<DrivePin & { size: number; shared: "current" | "changed" | null }>;
-      moreFiles: boolean;
     })
   | (SheetBase & {
       action: "release";
@@ -52,8 +57,22 @@ export type ConfirmSheet =
   | { action: "moved"; to: string };
 
 export type ConfirmOutcome =
-  | { status: "done"; action: ConfirmAction; decision: string; message: string; advance: boolean }
+  | {
+      status: "done";
+      action: ConfirmAction;
+      decision: string;
+      message: string;
+      advance: boolean;
+      asksOwner?: true;
+    }
   | { status: "expired" | "changed" | "invalid"; message: string; back?: string };
+
+export interface Located {
+  exchange: BotExchange | null;
+  connection: BotConnection;
+  source: BotRoom;
+  target: BotRoom;
+}
 
 export interface ConfirmationDeps {
   store: BotConnectionStore;
@@ -63,12 +82,28 @@ export interface ConfirmationDeps {
   nameOf(principalId: string): Promise<string>;
 }
 
-const EXPIRED: ConfirmOutcome = {
+export const EXPIRED: ConfirmOutcome = {
   status: "expired",
   message: "This request was already used or is no longer open. Open it again from Connected bots.",
 };
 
-const sheetPath = (id: string): string => `/confirm/${encodeURIComponent(id)}`;
+export const sheetPath = (id: string): string => `/confirm/${encodeURIComponent(id)}`;
+
+const ACTIONS: readonly string[] = ["send", "connect", "release"] satisfies ConfirmAction[];
+
+export function bindingOf(sealed: unknown): ConfirmBinding | null {
+  const { target, requester, action, version, audienceHash } = (sealed ?? {}) as Record<string, unknown>;
+  return typeof target === "string" &&
+    typeof requester === "string" &&
+    typeof action === "string" &&
+    ACTIONS.includes(action) &&
+    typeof version === "number" &&
+    typeof audienceHash === "string"
+    ? { target, requester, action: action as ConfirmAction, version, audienceHash }
+    : null;
+}
+
+export const startsConnection = (state: ConnectionState): boolean => state === "proposed" || state === "ended";
 
 function pinOf(value: string): DrivePin[] {
   const cut = value.indexOf(":");
@@ -80,15 +115,25 @@ function pinOf(value: string): DrivePin[] {
 export function createConfirmations(deps: ConfirmationDeps) {
   const { store, rooms } = deps;
 
-  async function located(tenant: Tenant, id: string) {
-    const exchange = id.startsWith("bx_") ? await store.exchange(tenant, id) : null;
+  async function located(tenant: Tenant, id: string): Promise<Located | null> {
+    const exchange = await store.exchange(tenant, id);
     const connection = await store.connection(tenant, exchange?.connectionId ?? id);
-    if (!connection || (!exchange && connection.id !== id)) return null;
+    if (!connection) return null;
     const [source, target] = await Promise.all([rooms.of(connection.sourceRootId), rooms.of(connection.targetRootId)]);
     return source && target ? { exchange, connection, source, target } : null;
   }
 
-  const startsConnection = (state: ConnectionState): boolean => state === "proposed" || state === "ended";
+  async function heads(tenant: Tenant, rootId: string): Promise<DriveRevision[]> {
+    const files: DriveRevision[] = [];
+    for (let after: string | undefined; deps.drive;) {
+      const page = await deps.drive.list(tenant, rootId, { ...(after ? { after } : {}), limit: DRIVE_PAGE });
+      files.push(...page);
+      if (page.length < DRIVE_PAGE) break;
+      after = page.at(-1)!.path;
+    }
+    return files;
+  }
+
   const openToOwner = (state: ConnectionState): boolean =>
     state === "requested" || state === "paused" || state === "active";
 
@@ -117,6 +162,7 @@ export function createConfirmations(deps: ConfirmationDeps) {
       ...done,
       decision: "send",
       advance: true,
+      ...(starts ? { asksOwner: true as const } : {}),
       message:
         locked.connection.state === "active"
           ? `Sent to ${target.botName}. The answer appears in ${source.botName}'s chat.`
@@ -134,8 +180,7 @@ export function createConfirmations(deps: ConfirmationDeps) {
     if (!ownsRoom(target, principalId) || !openToOwner(locked.connection.state)) return EXPIRED;
     const done = { status: "done", action: "connect" } as const;
     if (form.get("decision") !== "connect") {
-      await locked.update({ state: "ended", approvedBy: null, pins: [] });
-      await locked.cancelOpen();
+      await locked.end();
       return {
         ...done,
         decision: "decline",
@@ -198,7 +243,8 @@ export function createConfirmations(deps: ConfirmationDeps) {
     }
     const reply = (form.get("reply") ?? "").trim();
     if (!reply) return { status: "invalid", back: sheetPath(id), message: "Write the reply first. Nothing was sent." };
-    if (locked.connection.state !== "active" || !audienceCleared(locked.connection, source, target, false)) {
+    const approved = !answersDirectly(locked.connection) && audienceCleared(locked.connection, source, target);
+    if (locked.connection.state !== "active" || !approved) {
       if (locked.connection.state === "active") await locked.update({ state: "paused" });
       return {
         status: "changed",
@@ -220,7 +266,8 @@ export function createConfirmations(deps: ConfirmationDeps) {
       const found = await located(tenant, id);
       if (!found) return null;
       const { exchange, connection, source, target } = found;
-      const cleared = connection.state === "active" && audienceCleared(connection, source, target, false);
+      const cleared =
+        connection.state === "active" && !answersDirectly(connection) && audienceCleared(connection, source, target);
       let action: ConfirmAction | null = null;
       if (exchange?.state === "proposed" && samePerson(exchange.asker, principalId)) {
         const allowed = !startsConnection(connection.state) || ownsRoom(source, principalId);
@@ -230,19 +277,15 @@ export function createConfirmations(deps: ConfirmationDeps) {
         action = "release";
       } else if (!exchange && ownsRoom(target, principalId) && openToOwner(connection.state)) action = "connect";
       if (!action) return null;
-      const nonce = randomBytes(32).toString("base64url");
-      await store.mint(tenant, {
-        target: id,
-        requester: principalId,
-        action,
-        scopeVersion: connection.version,
-        audienceHash: source.audienceHash,
-        nonceHash: sha256Hex(nonce),
-        expiresAt: Date.now() + SHEET_TTL_MS,
-      });
       const base: SheetBase = {
         id,
-        nonce,
+        binding: {
+          target: id,
+          requester: principalId,
+          action,
+          version: connection.version,
+          audienceHash: source.audienceHash,
+        },
         sourceBot: source.botName,
         targetBot: target.botName,
         sourceTeam: source.teamName,
@@ -266,52 +309,56 @@ export function createConfirmations(deps: ConfirmationDeps) {
           sources: exchange!.sources,
           holdReason: exchange!.holdReason ?? null,
         };
-      const heads = (await deps.drive?.list(tenant, target.root.id, { limit: SHEET_FILES + 1 })) ?? [];
+      const [files, asked, requester] = await Promise.all([
+        heads(tenant, target.root.id),
+        store.exchangesOf(tenant, [connection.id]),
+        deps.nameOf(connection.requestedBy),
+      ]);
       const pinned = new Map(connection.pins.map((pin) => [pin.path, pin.seq]));
-      const waiting = (await store.exchangesOf(tenant, [connection.id], SHEET_FILES)).filter(
-        (asked) => asked.state === "waiting",
-      );
       return {
         ...base,
         action,
-        requester: await deps.nameOf(connection.requestedBy),
+        requester,
         state: connection.state,
         replyRule: connection.replyRule,
-        question: waiting.at(-1)?.question ?? null,
-        files: heads.slice(0, SHEET_FILES).map((head) => {
+        question: asked.findLast((one) => one.state === "waiting")?.question ?? null,
+        files: files.map((head) => {
           const shared = pinned.get(head.path);
           let status: "current" | "changed" | null = null;
           if (shared !== undefined) status = shared === head.seq ? "current" : "changed";
           return { path: head.path, seq: head.seq, size: head.size, shared: status };
         }),
-        moreFiles: heads.length > SHEET_FILES,
       };
     },
 
-    async commit(tenant: Tenant, principalId: string, id: string, form: URLSearchParams): Promise<ConfirmOutcome> {
+    async commit(
+      tenant: Tenant,
+      principalId: string,
+      id: string,
+      form: URLSearchParams,
+      binding: ConfirmBinding,
+    ): Promise<{ outcome: ConfirmOutcome; found: Located | null }> {
       const found = await located(tenant, id);
-      const nonce = form.get("nonce") ?? "";
-      if (!found || !nonce) return EXPIRED;
+      if (!found || binding.target !== id || !samePerson(binding.requester, principalId))
+        return { outcome: EXPIRED, found: null };
       const outcome = await store.locked(tenant, found.connection.id, async (locked) => {
-        const spent = await locked.consume(id, principalId, sha256Hex(nonce));
-        if (!spent || spent.expiresAt < Date.now()) return EXPIRED;
         const [source, target] = await Promise.all([
           rooms.of(locked.connection.sourceRootId),
           rooms.of(locked.connection.targetRootId),
         ]);
         if (!source || !target) return EXPIRED;
-        if (spent.scopeVersion !== locked.connection.version || spent.audienceHash !== source.audienceHash)
+        if (binding.version !== locked.connection.version || binding.audienceHash !== source.audienceHash)
           return {
             status: "changed",
             back: sheetPath(id),
             message:
               "Something about this connection changed after the page loaded. Nothing was done; review it again.",
           } satisfies ConfirmOutcome;
-        if (spent.action === "send") return send(locked, id, principalId, form, source, target);
-        if (spent.action === "connect") return connect(locked, principalId, form, source, target);
+        if (binding.action === "send") return send(locked, id, principalId, form, source, target);
+        if (binding.action === "connect") return connect(locked, principalId, form, source, target);
         return release(locked, id, principalId, form, source, target);
       });
-      return outcome ?? EXPIRED;
+      return { outcome: outcome ?? EXPIRED, found };
     },
   };
 }

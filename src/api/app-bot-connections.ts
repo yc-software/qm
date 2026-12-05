@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import {
+  EXCHANGE_PAGE,
   type BotConnection,
   type BotConnectionStore,
   type BotExchange,
@@ -9,21 +10,26 @@ import {
   type HoldReason,
   type ReplyRule,
 } from "../bot-connections/connection-store.ts";
-import { createConfirmations, sha256Hex } from "../bot-connections/confirmations.ts";
-import { createExchangeRunner, type RoomWake } from "../bot-connections/exchange-runner.ts";
+import { createConfirmations, sheetPath, startsConnection } from "../bot-connections/confirmations.ts";
+import {
+  answersDirectly,
+  audienceCleared,
+  createExchangeRunner,
+  type RoomWake,
+} from "../bot-connections/exchange-runner.ts";
 import type { ComposeModel } from "../bot-connections/reply-composer.ts";
 import { createBotRooms, ownsRoom, peopleCount, type BotRoom } from "../bot-connections/rooms.ts";
+import { SECRET_DROP_TTL_MS } from "../credentials/secret-drop.ts";
 import { samePerson } from "../directory/person.ts";
 import { principalDestination } from "../reach/reach.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { TriggerOutcome } from "../triggers/run-trigger.ts";
-import type { ScopeId } from "../types.ts";
+import { hashId } from "../util/crypto.ts";
 import { reportFailureAs } from "../util/errors.ts";
 import type { AppHelpers } from "./app-helpers.ts";
 import type { App, AppDeps } from "./app-types.ts";
 
-const CONNECT_CODE_TTL_MS = 24 * 60 * 60_000;
-const RECENT_EXCHANGES = 20;
+const codeHashOf = (code: string): string => hashId([code.trim()], 64);
 
 export interface BotConnectionDeps {
   store: BotConnectionStore;
@@ -50,6 +56,8 @@ export interface BotConnectionView {
   team: string | null;
   owner: string | null;
   state: ConnectionState;
+  direct: boolean;
+  earlier: number | null;
   replyRule?: ReplyRule;
   pins?: DrivePin[];
   stalePins?: string[];
@@ -59,7 +67,7 @@ export interface BotConnectionView {
   exchanges: BotExchangeView[];
 }
 
-export type BotAskTarget = { connectionId: string } | { personaId: string; scopeId: ScopeId } | { code: string };
+export type BotAskTarget = { connectionId: string } | { code: string };
 
 export type BotAsk =
   | { ok: true; exchangeId: string; review: string | null }
@@ -78,7 +86,6 @@ type Methods = Pick<
   | "botRoomsNeedingOwner"
 >;
 
-const sheetPath = (id: string): string => `/confirm/${id}`;
 const UNAVAILABLE: BotAsk = {
   ok: false,
   reason: "unavailable",
@@ -149,22 +156,18 @@ export function createBotConnectionMethods(deps: AppDeps, app: App, helpers: App
     return session?.botRootId ? rooms.of(session.botRootId) : null;
   }
 
-  async function needsOwner(tenant: Tenant, found: readonly BotConnection[]): Promise<Set<string>> {
-    const held = await connections!.store.heldIn(
-      tenant,
-      found.map((connection) => connection.id),
-    );
-    return new Set(
-      found
-        .filter(
-          (connection) =>
-            connection.state === "requested" ||
-            connection.state === "paused" ||
-            (connection.state === "active" && (held.has(connection.id) || connection.stalePins.length > 0)),
-        )
-        .map((connection) => connection.id),
-    );
+  const needsOwner = (connection: BotConnection): boolean =>
+    connection.state === "requested" ||
+    connection.state === "paused" ||
+    (connection.state === "active" && (connection.hasHeld || connection.stalePins.length > 0));
+
+  async function roomsOf(rootIds: readonly string[]): Promise<Map<string, BotRoom>> {
+    const ids = [...new Set(rootIds)];
+    const found = await Promise.all(ids.map((id) => rooms.of(id)));
+    return new Map(found.flatMap((room, i) => (room ? [[ids[i]!, room] as const] : [])));
   }
+
+  const ownerOf = (room: BotRoom): string[] => (room.ownerId ? [room.ownerId] : []);
 
   function exchangeView(
     exchange: BotExchange,
@@ -190,60 +193,71 @@ export function createBotConnectionMethods(deps: AppDeps, app: App, helpers: App
   }
 
   return {
-    async botConnections(tenant, principalId, sessionId) {
+    async botConnections(tenant, principalId, sessionId, earlier) {
       const room = connections ? await roomSeenBy(principalId, sessionId) : null;
       if (!connections || !room) return null;
       const owner = ownsRoom(room, principalId);
-      const found = (await connections.store.connectionsOf(tenant, [room.root.id])).filter((connection) =>
-        connection.state === "proposed"
-          ? connection.sourceRootId === room.root.id && samePerson(connection.requestedBy, principalId)
-          : owner || connection.state === "active" || connection.state === "paused",
+      const found = (await connections.store.connectionsOf(tenant, [room.root.id])).filter(
+        (connection) =>
+          (!earlier || connection.id === earlier.connectionId) &&
+          (connection.state === "proposed"
+            ? connection.sourceRootId === room.root.id && samePerson(connection.requestedBy, principalId)
+            : owner || connection.state === "active" || connection.state === "paused"),
       );
-      const [exchanges, needing] = await Promise.all([
+      const answers = (connection: BotConnection): boolean => connection.targetRootId === room.root.id;
+      const [exchanges, others] = await Promise.all([
         connections.store.exchangesOf(
           tenant,
           found.map((connection) => connection.id),
-          RECENT_EXCHANGES,
+          earlier?.before,
         ),
-        needsOwner(tenant, found),
+        roomsOf(found.map((connection) => (answers(connection) ? connection.sourceRootId : connection.targetRootId))),
       ]);
-      const names = await app.directoryMembersFor([...new Set(exchanges.map((exchange) => exchange.asker))]);
-      const views: BotConnectionView[] = [];
-      for (const connection of found) {
-        const answers = connection.targetRootId === room.root.id;
-        const other = await rooms.of(answers ? connection.sourceRootId : connection.targetRootId);
-        if (!other) continue;
-        const cleared = connection.state === "active" && connection.approvedBy !== undefined;
-        views.push({
-          id: connection.id,
-          direction: answers ? "answers" : "asks",
-          bot: other.botName,
-          team: answers && other.teamName ? `${other.teamName} · ${peopleCount(other.readers.length)}` : null,
-          owner: other.ownerId ? await nameOf(other.ownerId) : null,
-          state: connection.state,
-          ...(answers
-            ? { replyRule: connection.replyRule, pins: connection.pins, stalePins: connection.stalePins }
-            : {}),
-          review: answers && owner && needing.has(connection.id) ? sheetPath(connection.id) : null,
-          manage: answers && owner && connection.state === "active" ? sheetPath(connection.id) : null,
-          canEnd: owner && connection.state !== "ended" && connection.state !== "proposed",
-          exchanges: exchanges
-            .filter(
-              (exchange) =>
-                exchange.connectionId === connection.id &&
-                (exchange.state !== "proposed" || samePerson(exchange.asker, principalId)),
-            )
-            .map((exchange) =>
-              exchangeView(exchange, names.get(exchange.asker)?.displayName ?? "Someone", {
-                principalId,
-                answers,
-                owner,
-                cleared,
-                connectionId: connection.id,
-              }),
-            ),
-        });
-      }
+      const names = await app.directoryMembersFor([
+        ...new Set([...exchanges.map((exchange) => exchange.asker), ...[...others.values()].flatMap(ownerOf)]),
+      ]);
+      const nameIn = (principal: string): string => names.get(principal)?.displayName ?? "Someone";
+      const views = found.flatMap((connection): BotConnectionView[] => {
+        const answering = answers(connection);
+        const other = others.get(answering ? connection.sourceRootId : connection.targetRootId);
+        if (!other) return [];
+        const direct = answersDirectly(connection);
+        const cleared =
+          connection.state === "active" &&
+          !direct &&
+          audienceCleared(connection, answering ? other : room, answering ? room : other);
+        const mine = answering && owner;
+        const asked = exchanges.filter((exchange) => exchange.connectionId === connection.id);
+        return [
+          {
+            id: connection.id,
+            direction: answering ? "answers" : "asks",
+            bot: other.botName,
+            team: answering && other.teamName ? `${other.teamName} · ${peopleCount(other.readers.length)}` : null,
+            owner: other.ownerId ? nameIn(other.ownerId) : null,
+            state: connection.state,
+            direct,
+            earlier: asked[EXCHANGE_PAGE - 1]?.createdAt ?? null,
+            ...(answering
+              ? { replyRule: connection.replyRule, pins: connection.pins, stalePins: connection.stalePins }
+              : {}),
+            review: mine && needsOwner(connection) ? sheetPath(connection.id) : null,
+            manage: mine && connection.state === "active" && !direct ? sheetPath(connection.id) : null,
+            canEnd: owner && !startsConnection(connection.state),
+            exchanges: asked
+              .filter((exchange) => exchange.state !== "proposed" || samePerson(exchange.asker, principalId))
+              .map((exchange) =>
+                exchangeView(exchange, nameIn(exchange.asker), {
+                  principalId,
+                  answers: answering,
+                  owner,
+                  cleared,
+                  connectionId: connection.id,
+                }),
+              ),
+          },
+        ];
+      });
       return { owner, connections: views };
     },
 
@@ -262,18 +276,19 @@ export function createBotConnectionMethods(deps: AppDeps, app: App, helpers: App
         targetRootId = mine.find(
           (connection) => connection.id === to.connectionId && connection.sourceRootId === source.root.id,
         )?.targetRootId;
-      else if ("code" in to) {
-        const code = await connections.store.redeemCode(tenant, sha256Hex(to.code.trim()));
+      else {
+        const code = await connections.store.redeemCode(tenant, codeHashOf(to.code));
         const offered = code ? await rooms.of(code.targetRootId) : null;
         targetRootId = offered && ownsRoom(offered, code!.createdBy) ? offered.root.id : null;
-      } else targetRootId = (await app.standingBotSession(tenant, principalId, { ...to, existing: true }))?.id;
+      }
       const target = targetRootId && targetRootId !== source.root.id ? await rooms.of(targetRootId) : null;
       if (!target) return UNAVAILABLE;
       const known = mine.find(
         (connection) => connection.sourceRootId === source.root.id && connection.targetRootId === target.root.id,
       );
-      const direct = source.audienceHash === target.audienceHash && (!known || known.state === "active");
-      const starts = !known || known.state === "proposed" || known.state === "ended";
+      const direct =
+        source.audienceHash === target.audienceHash && (!known || (known.state === "active" && answersDirectly(known)));
+      const starts = !known || startsConnection(known.state);
       if (!direct && starts && !ownsRoom(source, principalId)) return ownerOnly();
       const connection = await connections.store.pair(tenant, {
         id: `bc_${randomUUID()}`,
@@ -285,12 +300,7 @@ export function createBotConnectionMethods(deps: AppDeps, app: App, helpers: App
       });
       const exchangeId = `bx_${randomUUID()}`;
       const sent = await connections.store.locked(tenant, connection.id, async (locked) => {
-        const [asking, answering] = await Promise.all([rooms.of(source.root.id), rooms.of(target.root.id)]);
-        const now =
-          direct &&
-          locked.connection.state === "active" &&
-          asking !== null &&
-          asking.audienceHash === answering?.audienceHash;
+        const now = direct && locked.connection.state === "active" && answersDirectly(locked.connection);
         await locked.open({ id: exchangeId, asker: principalId, question, state: now ? "waiting" : "proposed" });
         return now;
       });
@@ -302,9 +312,9 @@ export function createBotConnectionMethods(deps: AppDeps, app: App, helpers: App
       const room = connections ? await roomSeenBy(principalId, sessionId) : null;
       if (!connections || !room || !ownsRoom(room, principalId)) return null;
       const code = randomBytes(18).toString("base64url");
-      const expiresAt = Date.now() + CONNECT_CODE_TTL_MS;
+      const expiresAt = Date.now() + SECRET_DROP_TTL_MS;
       await connections.store.mintCode(tenant, {
-        codeHash: sha256Hex(code),
+        codeHash: codeHashOf(code),
         targetRootId: room.root.id,
         createdBy: principalId,
         expiresAt,
@@ -318,10 +328,7 @@ export function createBotConnectionMethods(deps: AppDeps, app: App, helpers: App
         ? await Promise.all([rooms.of(connection.sourceRootId), rooms.of(connection.targetRootId)])
         : [];
       if (!connections || !sides.some((room) => room && ownsRoom(room, principalId))) return false;
-      await connections.store.locked(tenant, connectionId, async (locked) => {
-        await locked.update({ state: "ended", approvedBy: null, pins: [] });
-        await locked.cancelOpen();
-      });
+      await connections.store.locked(tenant, connectionId, (locked) => locked.end());
       deps.auditLog.record(tenant, {
         at: Date.now(),
         principalId,
@@ -349,41 +356,27 @@ export function createBotConnectionMethods(deps: AppDeps, app: App, helpers: App
       return (await confirmations?.sheet(tenant, principalId, id)) ?? null;
     },
 
-    async commitBotConfirmation(tenant, principalId, id, form) {
+    async commitBotConfirmation(tenant, principalId, id, form, binding) {
       if (!connections || !confirmations)
         return { status: "expired", message: "Connected bots are not available here." };
-      const outcome = await confirmations.commit(tenant, principalId, id, form);
-      if (outcome.status !== "done") return outcome;
-      const exchange = id.startsWith("bx_") ? await connections.store.exchange(tenant, id) : null;
-      const connection = await connections.store.connection(tenant, exchange?.connectionId ?? id);
-      if (!connection) return outcome;
-      const target = await rooms.of(connection.targetRootId);
+      const { outcome, found } = await confirmations.commit(tenant, principalId, id, form, binding);
+      if (outcome.status !== "done" || !found) return outcome;
       deps.auditLog.record(tenant, {
         at: Date.now(),
         principalId,
         action: `bot_connection.${outcome.action}.${outcome.decision}`,
         resource: id,
-        scopeLabel: target?.root.scopeId ?? (`personal:${principalId}` as ScopeId),
+        scopeLabel: (outcome.action === "send" ? found.source : found.target).root.scopeId,
       });
-      if (!outcome.advance) return outcome;
-      if (outcome.action === "send" && connection.state === "requested" && target) {
-        const source = await rooms.of(connection.sourceRootId);
+      if (outcome.asksOwner)
         tellOwner(
-          target,
-          `requested:${connection.id}:${connection.version}`,
-          `${source?.botName ?? "Another Bot"} wants to connect to ${target.botName} and has a question waiting.`,
-          connection.id,
+          found.target,
+          `requested:${id}`,
+          `${found.source.botName} wants to connect to ${found.target.botName} and has a question waiting.`,
+          found.connection.id,
         );
-      }
-      const waiting = exchange
-        ? [exchange]
-        : (await connections.store.exchangesOf(tenant, [connection.id], RECENT_EXCHANGES)).filter(
-            (asked) => asked.state === "waiting",
-          );
-      advanceLater(
-        tenant,
-        waiting.map((asked) => asked.id),
-      );
+      if (outcome.advance)
+        advanceLater(tenant, found.exchange ? [id] : await connections.store.waitingIn(tenant, found.connection.id));
       return outcome;
     },
 
@@ -392,21 +385,13 @@ export function createBotConnectionMethods(deps: AppDeps, app: App, helpers: App
     },
 
     async botRoomsNeedingOwner(tenant, principalId, roots) {
-      const standing = roots.filter((root) => root.botRootId === root.id);
-      if (!connections || !standing.length) return new Set();
-      const answered = (
-        await connections.store.connectionsOf(
-          tenant,
-          standing.map((root) => root.id),
-        )
-      ).filter((connection) => standing.some((root) => root.id === connection.targetRootId));
-      const needing = answered.length ? await needsOwner(tenant, answered) : new Set<string>();
-      const owned = new Set<string>();
-      for (const rootId of new Set(answered.filter(({ id }) => needing.has(id)).map((c) => c.targetRootId))) {
-        const room = await rooms.of(rootId);
-        if (room && ownsRoom(room, principalId)) owned.add(rootId);
-      }
-      return owned;
+      const standing = new Set(roots.filter((root) => root.botRootId === root.id).map((root) => root.id));
+      if (!connections || !standing.size) return new Set();
+      const owed = (await connections.store.connectionsOf(tenant, [...standing]))
+        .filter((connection) => standing.has(connection.targetRootId) && needsOwner(connection))
+        .map((connection) => connection.targetRootId);
+      const answering = await roomsOf(owed);
+      return new Set([...answering].filter(([, room]) => ownsRoom(room, principalId)).map(([rootId]) => rootId));
     },
   };
 }

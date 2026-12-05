@@ -17,7 +17,7 @@ export interface BotRoom {
 
 export interface BotRoomDeps {
   sessions: Pick<SessionStore, "get">;
-  personas?: Pick<PersonaService, "get" | "access">;
+  personas?: Pick<PersonaService, "get" | "role">;
   projects: Pick<ProjectStore, "get" | "members">;
   readers(principalIds: readonly string[], root: Session): Promise<string[]>;
   isActive(principalId: string): boolean;
@@ -35,22 +35,25 @@ export function createBotRooms(deps: BotRoomDeps) {
     const { kind, ref } = parseScopeId(root.scopeId);
     if (kind === "personal") return { members: deps.isActive(ref) ? [ref] : [], holder: ref, teamName: null };
     const projectId = kind === "group" ? projectIdFromGroupRef(ref) : null;
-    const project = projectId ? await deps.projects.get(projectId) : null;
-    const members = project ? await deps.projects.members(ref) : undefined;
+    const [project, members] = projectId
+      ? await Promise.all([deps.projects.get(projectId), deps.projects.members(ref)])
+      : [];
     return project && members ? { members, holder: project.ownerId, teamName: project.name } : null;
   }
 
   return {
     async of(rootId: string): Promise<BotRoom | null> {
       const root = await deps.sessions.get(rootId);
-      const bot = root?.botRootId === rootId && root.personaId ? await deps.personas?.get(root.personaId) : null;
-      const room = root && bot ? await people(root) : null;
+      const standing = root?.botRootId === rootId && root.personaId ? root : null;
+      const [bot, room] = standing
+        ? await Promise.all([deps.personas?.get(standing.personaId!), people(standing)])
+        : [];
       if (!root || !bot || !room) return null;
-      const readers = await deps.readers(room.members, root);
-      const owns = (await deps.personas!.access(bot.id)).some((grant) => {
-        const held = parseScopeId(grant.scopeId);
-        return grant.role === "owner" && held.kind === "personal" && samePerson(held.ref, room.holder);
-      });
+      const [readers, held] = await Promise.all([
+        deps.readers(room.members, root),
+        deps.personas!.role(room.holder, bot.id),
+      ]);
+      const owns = held === "owner";
       return {
         root,
         botId: bot.id,

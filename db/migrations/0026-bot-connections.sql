@@ -52,31 +52,13 @@ CREATE TABLE IF NOT EXISTS public.bot_exchanges (
 );
 
 CREATE INDEX IF NOT EXISTS bot_exchanges_by_connection ON public.bot_exchanges USING btree (tenant_id, connection_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS bot_exchanges_held ON public.bot_exchanges USING btree (tenant_id, connection_id) WHERE (state = 'held'::text);
 CREATE INDEX IF NOT EXISTS bot_exchanges_unsettled ON public.bot_exchanges USING btree (created_at) WHERE ((state = 'waiting'::text) OR ((state = 'released'::text) AND (delivered_at IS NULL)));
 
 ALTER TABLE public.bot_exchanges ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS tenant_isolation ON public.bot_exchanges;
 CREATE POLICY tenant_isolation ON public.bot_exchanges USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
-
-CREATE TABLE IF NOT EXISTS public.bot_confirmations (
-    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
-    target text NOT NULL,
-    requester text NOT NULL,
-    action text NOT NULL,
-    scope_version integer NOT NULL,
-    audience_hash text NOT NULL,
-    nonce_hash text NOT NULL,
-    expires_at bigint NOT NULL,
-    CONSTRAINT bot_confirmations_pkey PRIMARY KEY (tenant_id, target, requester),
-    CONSTRAINT bot_confirmations_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id),
-    CONSTRAINT bot_confirmations_action_check CHECK ((action = ANY (ARRAY['send'::text, 'connect'::text, 'release'::text])))
-);
-
-ALTER TABLE public.bot_confirmations ENABLE ROW LEVEL SECURITY;
-
-DROP POLICY IF EXISTS tenant_isolation ON public.bot_confirmations;
-CREATE POLICY tenant_isolation ON public.bot_confirmations USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE TABLE IF NOT EXISTS public.bot_connect_codes (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,

@@ -89,7 +89,7 @@ test("a confirmation sheet is served only to a real page navigation and commits 
     "POST",
     "/confirm/bx_1",
     { ...NAVIGATION, origin: "http://portal.test", "sec-fetch-site": "same-origin" },
-    "nonce=n&decision=send",
+    "seal=s&decision=send",
   );
   assert.equal(sent.status, 200);
   assert.deepEqual(seen, [
@@ -98,7 +98,7 @@ test("a confirmation sheet is served only to a real page navigation and commits 
       method: "POST",
       path: "/v1/bot-confirmations/bx_1",
       person: "devon@acme",
-      body: JSON.stringify({ form: "nonce=n&decision=send" }),
+      body: JSON.stringify({ form: "seal=s&decision=send" }),
     },
   ]);
 });

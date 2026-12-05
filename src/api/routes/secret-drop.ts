@@ -53,7 +53,9 @@ interface BrainDestination {
   scopes: string[];
 }
 
-export function dropPage(title: string, content: string): string {
+const LOCK_ICON = '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>';
+
+export function dropPage(title: string, content: string, page: { css?: string; icon?: string } = {}): string {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -88,10 +90,11 @@ export function dropPage(title: string, content: string): string {
   #done:not(:empty){margin-top:20px;padding:12px 14px;border:1px solid var(--border);border-radius:10px;background:var(--secondary);color:var(--text)}
   .help{font-size:12.5px;margin-top:22px;padding-top:20px;border-top:1px solid var(--border)}
   @media(max-width:380px){.card{padding:28px 20px}}
+${page.css ?? ""}
 </style>
 </head>
 <body><main><section class="card" aria-labelledby="title">
-<div class="icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></div>
+<div class="icon" aria-hidden="true"><svg viewBox="0 0 24 24">${page.icon ?? LOCK_ICON}</svg></div>
 ${content}
 </section></main></body>
 </html>`;

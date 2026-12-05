@@ -2099,18 +2099,6 @@ CREATE TABLE public.blobs (
     CONSTRAINT blobs_storage_key_check CHECK ((storage_key <> ''::text))
 );
 
-CREATE TABLE public.bot_confirmations (
-    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
-    target text NOT NULL,
-    requester text NOT NULL,
-    action text NOT NULL,
-    scope_version integer NOT NULL,
-    audience_hash text NOT NULL,
-    nonce_hash text NOT NULL,
-    expires_at bigint NOT NULL,
-    CONSTRAINT bot_confirmations_action_check CHECK ((action = ANY (ARRAY['send'::text, 'connect'::text, 'release'::text])))
-);
-
 CREATE TABLE public.bot_connect_codes (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     code_hash text NOT NULL,
@@ -3625,9 +3613,6 @@ ALTER TABLE ONLY public.base_model_configs
 ALTER TABLE ONLY public.blobs
     ADD CONSTRAINT blobs_pkey PRIMARY KEY (tenant_id, sha256);
 
-ALTER TABLE ONLY public.bot_confirmations
-    ADD CONSTRAINT bot_confirmations_pkey PRIMARY KEY (tenant_id, target, requester);
-
 ALTER TABLE ONLY public.bot_connect_codes
     ADD CONSTRAINT bot_connect_codes_pkey PRIMARY KEY (tenant_id, code_hash);
 
@@ -4162,6 +4147,8 @@ CREATE INDEX bot_connections_by_target ON public.bot_connections USING btree (te
 
 CREATE INDEX bot_exchanges_by_connection ON public.bot_exchanges USING btree (tenant_id, connection_id, created_at DESC);
 
+CREATE INDEX bot_exchanges_held ON public.bot_exchanges USING btree (tenant_id, connection_id) WHERE (state = 'held'::text);
+
 CREATE INDEX bot_exchanges_unsettled ON public.bot_exchanges USING btree (created_at) WHERE ((state = 'waiting'::text) OR ((state = 'released'::text) AND (delivered_at IS NULL)));
 
 CREATE INDEX budget_spend_by_principal_at ON public.budget_spend USING btree (principal_id, at);
@@ -4551,9 +4538,6 @@ ALTER TABLE ONLY public.base_model_configs
 
 ALTER TABLE ONLY public.blobs
     ADD CONSTRAINT blobs_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
-
-ALTER TABLE ONLY public.bot_confirmations
-    ADD CONSTRAINT bot_confirmations_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.bot_connect_codes
     ADD CONSTRAINT bot_connect_codes_target_root_id_fkey FOREIGN KEY (tenant_id, target_root_id) REFERENCES public.sessions(tenant_id, id) ON DELETE CASCADE;
@@ -5091,8 +5075,6 @@ ALTER TABLE public.base_model_configs ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.blobs ENABLE ROW LEVEL SECURITY;
 
-ALTER TABLE public.bot_confirmations ENABLE ROW LEVEL SECURITY;
-
 ALTER TABLE public.bot_connect_codes ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.bot_connections ENABLE ROW LEVEL SECURITY;
@@ -5398,8 +5380,6 @@ CREATE POLICY tenant_isolation ON public.aws_sandbox_bodies USING ((tenant_id = 
 CREATE POLICY tenant_isolation ON public.base_model_configs USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.blobs USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
-
-CREATE POLICY tenant_isolation ON public.bot_confirmations USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.bot_connect_codes USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
@@ -5731,4 +5711,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0022-d
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0023-bot-rooms-and-drive', 'c5f3d823b38d55d8ce54fa40b669966139192765de0204ad3b00ab4a2edbfe49');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0024-sessions-standing-bot-root-index', '6b48d54a1f3076edb5e64f6333db78a5b09b3b03a87fdcc9ad3e1f6bdd831318');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0025-sessions-bot-root-members-index', '4dc8482f5479bea097c9b7182acbe24f27f036c32fef48261d7e932bf1122301');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0026-bot-connections', '8aeaef3ef304419873e0f80607f2b16005740721af1eeb6689599cf968e326b1');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0026-bot-connections', '1af57828e844ae0781d739584fa32369ba300a21008d96fe8659b358e195752f');

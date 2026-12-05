@@ -1,7 +1,14 @@
 import type { ServerResponse } from "node:http";
 import type { BotAskTarget } from "../app-bot-connections.ts";
-import { CONFIRM_UNAVAILABLE_HTML, confirmOutcomeHtml, confirmSheetHtml } from "../../bot-connections/confirm-sheet.ts";
-import type { ScopeId } from "../../types.ts";
+import { mintSignedPayload, verifySignedPayload } from "../../auth/signed-token.ts";
+import {
+  CONFIRM_PAGE,
+  CONFIRM_UNAVAILABLE_HTML,
+  confirmOutcomeHtml,
+  confirmSheetHtml,
+} from "../../bot-connections/confirm-sheet.ts";
+import { bindingOf, EXPIRED } from "../../bot-connections/confirmations.ts";
+import type { Session } from "../../types.ts";
 import { sendJson } from "../http.ts";
 import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
 import { dropPage } from "./secret-drop.ts";
@@ -9,6 +16,7 @@ import { isObj, principalOf } from "./shared.ts";
 
 const SHEET_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+const SEAL_USE = "bot-confirmation";
 
 function sendSheet(res: ServerResponse, status: number, title: string, content: string): void {
   res.writeHead(status, {
@@ -18,32 +26,57 @@ function sendSheet(res: ServerResponse, status: number, title: string, content: 
     "x-content-type-options": "nosniff",
     "cache-control": "no-store",
   });
-  res.end(dropPage(title, content));
+  res.end(dropPage(title, content, CONFIRM_PAGE));
 }
 
 async function confirmSheet(ctx: ApiCtx): Promise<void> {
   const person = ctx.actor?.p;
-  const sheet = person ? await ctx.app.botConfirmSheet(tenantOf(ctx), person, ctx.params.id!) : null;
+  const secret = ctx.deps.signingSecret;
+  const sheet = person && secret ? await ctx.app.botConfirmSheet(tenantOf(ctx), person, ctx.params.id!) : null;
   if (!sheet) return sendSheet(ctx.res, 404, "Nothing to confirm", CONFIRM_UNAVAILABLE_HTML);
   if (sheet.action === "moved") {
     ctx.res.writeHead(303, { location: sheet.to, "cache-control": "no-store" });
     return void ctx.res.end();
   }
-  sendSheet(ctx.res, 200, "Confirm", confirmSheetHtml(sheet));
+  const seal = await mintSignedPayload({ ...sheet.binding, use: SEAL_USE }, secret!);
+  sendSheet(ctx.res, 200, "Confirm", confirmSheetHtml({ ...sheet, seal }));
 }
 
 async function commitConfirmation(ctx: ApiCtx): Promise<void> {
   const person = ctx.actor?.p;
-  const form = isObj(ctx.body) && typeof ctx.body.form === "string" ? ctx.body.form : null;
-  if (!person || form === null) return sendSheet(ctx.res, 404, "Nothing to confirm", CONFIRM_UNAVAILABLE_HTML);
-  const outcome = await ctx.app.commitBotConfirmation(tenantOf(ctx), person, ctx.params.id!, new URLSearchParams(form));
+  const secret = ctx.deps.signingSecret;
+  if (!person || !secret) return sendSheet(ctx.res, 404, "Nothing to confirm", CONFIRM_UNAVAILABLE_HTML);
+  const form = new URLSearchParams(isObj(ctx.body) && typeof ctx.body.form === "string" ? ctx.body.form : "");
+  const sealed = await verifySignedPayload(form.get("seal") ?? "", secret);
+  const binding = isObj(sealed) && sealed.use === SEAL_USE ? bindingOf(sealed) : null;
+  const outcome = binding
+    ? await ctx.app.commitBotConfirmation(tenantOf(ctx), person, ctx.params.id!, form, binding)
+    : EXPIRED;
   sendSheet(ctx.res, outcome.status === "done" ? 200 : 409, "Confirm", confirmOutcomeHtml(outcome));
+}
+
+export async function withBotDecisions<S extends Pick<Session, "id" | "botRootId">>(
+  ctx: ApiCtx,
+  principalId: string,
+  sessions: readonly S[],
+): Promise<readonly S[]> {
+  const owed = await ctx.app.botRoomsNeedingOwner(tenantOf(ctx), principalId, sessions);
+  return owed.size
+    ? sessions.map((session) => (owed.has(session.id) ? { ...session, needsYou: true } : session))
+    : sessions;
 }
 
 async function listConnections(ctx: ApiCtx): Promise<void> {
   const principalId = principalOf(ctx, "query");
   if (!principalId) return;
-  const view = await ctx.app.botConnections(tenantOf(ctx), principalId, ctx.params.id!);
+  const connectionId = ctx.url.searchParams.get("connection");
+  const before = Number(ctx.url.searchParams.get("before") ?? Number.NaN);
+  const view = await ctx.app.botConnections(
+    tenantOf(ctx),
+    principalId,
+    ctx.params.id!,
+    connectionId && Number.isFinite(before) ? { connectionId, before } : undefined,
+  );
   if (!view) return sendJson(ctx.res, 404, { error: "not_found" });
   sendJson(ctx.res, 200, view);
 }
@@ -51,10 +84,7 @@ async function listConnections(ctx: ApiCtx): Promise<void> {
 function targetOf(raw: unknown): BotAskTarget | null {
   if (!isObj(raw)) return null;
   if (typeof raw.connectionId === "string") return { connectionId: raw.connectionId };
-  if (typeof raw.code === "string" && raw.code.trim()) return { code: raw.code };
-  if (typeof raw.personaId === "string" && typeof raw.scopeId === "string")
-    return { personaId: raw.personaId, scopeId: raw.scopeId as ScopeId };
-  return null;
+  return typeof raw.code === "string" && raw.code.trim() ? { code: raw.code } : null;
 }
 
 async function ask(ctx: ApiCtx): Promise<void> {
