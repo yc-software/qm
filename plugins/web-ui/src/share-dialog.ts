@@ -74,6 +74,7 @@ export interface ShareSource {
   owner: string;
   link: string;
   roles?: Record<Role, { label: string; description?: string }>;
+  offers?: Partial<Offers>;
   load(): Promise<ShareView & { offers: Offers }>;
   send(change: ShareChange): Promise<ShareView>;
   note?(level: GeneralAccess): string;
@@ -222,7 +223,7 @@ export async function openShareDialog(
   let grantees: Grant[] = [];
   let publicAccess = false;
   let externalSharing = true;
-  let offers: Offers = { org: false, manage: false, email: false, public: false };
+  let offers: Offers = { org: false, manage: false, email: false, public: false, ...source.offers };
   let link = source.link;
   let linkShown = false;
   let copied = false;
@@ -795,7 +796,7 @@ export async function openShareDialog(
                     }}
                     @blur=${() => {
                       dropdown = false;
-                      queueMicrotask(draw);
+                      draw();
                     }}
                   />${
                     !loading && offers.manage && !current?.email

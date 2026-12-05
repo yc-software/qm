@@ -11,6 +11,7 @@ interface ShareState {
 export function openSessionShare(id: string, title: string): Promise<void> {
   const endpoint = `/api/sessions/${encodeURIComponent(id)}/share`;
   let audience: ShareAudience = "internal";
+  const offers = { org: true, public: true, restricted: false, people: false, manage: false, email: false };
   const view = (): ShareView => ({
     public: audience === "external",
     grantees: audience === "internal" ? [{ scope: "org", permission: "read" }] : [],
@@ -20,10 +21,8 @@ export function openSessionShare(id: string, title: string): Promise<void> {
     title,
     owner: appState.me?.personalScope ?? "",
     link: "",
-    load: async () => ({
-      ...view(),
-      offers: { org: true, public: true, restricted: false, people: false, manage: false, email: false },
-    }),
+    offers,
+    load: async () => ({ ...view(), offers }),
     send: async (change) => {
       audience = change.public ? "external" : "internal";
       return view();
