@@ -66,7 +66,7 @@ export function stopPeekLoad(): void {
 }
 
 export function takePeekedPage(id: string): Promise<TranscriptPage | null> | undefined {
-  if (load?.id !== id) return undefined;
+  if (load?.id !== id || load.status !== "loading") return undefined;
   const { settled } = load;
   load = null;
   return settled.then(() => cachedTranscript(id) ?? null);

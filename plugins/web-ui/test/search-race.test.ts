@@ -391,3 +391,19 @@ test("clicking a row whose peek is still loading opens it from that one read", a
   await fire();
   assert.deepEqual(shown(), [["first"], "/s/first", true]);
 });
+
+test("clicking a row whose peek already loaded reads it again", async () => {
+  close();
+  const { appState } = await env.vite.ssrLoadModule("/src/shell.ts");
+  const { renderList } = await env.vite.ssrLoadModule("/src/sessions.ts");
+  appState.listEl = document.querySelector("#app");
+  renderList();
+  const row = document.querySelector<HTMLElement>('[data-session-id="second"] .session')!;
+  row.dispatchEvent(new PointerEvent("pointermove", { pointerType: "mouse", bubbles: true }));
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  await fire();
+  row.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  row.click();
+  await fire();
+  assert.deepEqual(shown(), [["second", "second"], "/s/second", true]);
+});
