@@ -76,22 +76,17 @@ const MEMBERS_PAGE_LIMIT = 200;
 export const ROSTER_FETCH_CONCURRENCY = 4;
 const ROOM_GATE_TTL_MS = 5_000;
 
-async function checkAllInternalRoomUncached(
-  directory: Pick<Directory, "getChannelInfo" | "allInternalRosters">,
+async function internalRoomMembersUncached(
+  getChannelInfo: Directory["getChannelInfo"],
+  fetchMembers: (client: any, channel: string, info: ChannelMeta, authz: string) => Promise<string[] | null>,
   client: any,
   channel: string,
   opts: RoomGateOptions = {},
-): Promise<boolean> {
-  const info = opts.info ?? (await directory.getChannelInfo(client, channel));
+): Promise<string[] | null> {
+  const info = opts.info ?? (await getChannelInfo(client, channel));
   if (!info) throw new Error("Slack mirror room lookup unavailable");
-  if (isExternallyShared(info)) return false;
-  const rosters = await directory.allInternalRosters(client, [{ id: channel, info }], {
-    plural: "rooms",
-    authz: opts.authz ?? "room-access",
-    item: "room",
-    requireComplete: true,
-  });
-  return rosters.has(channel);
+  if (isExternallyShared(info)) return null;
+  return fetchMembers(client, channel, info, opts.authz ?? "room-access");
 }
 
 export async function isAllInternalRoom(
@@ -101,7 +96,22 @@ export async function isAllInternalRoom(
   opts: RoomGateOptions = {},
 ): Promise<boolean> {
   if (directory.isAllInternalRoom) return directory.isAllInternalRoom(client, channel, opts);
-  return checkAllInternalRoomUncached(directory, client, channel, opts);
+  const members = await internalRoomMembersUncached(
+    directory.getChannelInfo,
+    async (c, ch, info, authz) =>
+      (
+        await directory.allInternalRosters(c, [{ id: ch, info }], {
+          plural: "rooms",
+          authz,
+          item: "room",
+          requireComplete: true,
+        })
+      ).get(ch) ?? null,
+    client,
+    channel,
+    opts,
+  );
+  return members !== null;
 }
 
 export interface Directory {
@@ -635,26 +645,6 @@ export function createDirectory(deps: {
   const roomGateInFlight = new Map<string, Promise<string[] | null>>();
   let roomGateVersion = 0;
 
-  async function checkInternalChannelMembersUncached(
-    client: any,
-    channel: string,
-    opts: RoomGateOptions = {},
-  ): Promise<string[] | null> {
-    const info = opts.info ?? (await getChannelInfo(client, channel));
-    if (!info) throw new Error("Slack mirror room lookup unavailable");
-    if (isExternallyShared(info)) return null;
-    const classified = await allClassifiedRosters(client, [{ id: channel, info }], {
-      plural: "rooms",
-      authz: opts.authz ?? "room-access",
-      item: "room",
-      requireComplete: true,
-      stopOnExternal: true,
-    });
-    const roster = classified.get(channel);
-    if (!roster || !allInternalChannelMembers(roster.actors, roster.complete, info)) return null;
-    return roster.memberIds;
-  }
-
   async function checkInternalChannelMembers(
     client: any,
     channel: string,
@@ -671,7 +661,24 @@ export function createDirectory(deps: {
     const inflight = roomGateInFlight.get(channel);
     if (inflight) return inflight;
     const version = roomGateVersion;
-    const promise = checkInternalChannelMembersUncached(client, channel, opts)
+    const promise = internalRoomMembersUncached(
+      getChannelInfo,
+      async (c, ch, info, authz) => {
+        const classified = await allClassifiedRosters(c, [{ id: ch, info }], {
+          plural: "rooms",
+          authz,
+          item: "room",
+          requireComplete: true,
+          stopOnExternal: true,
+        });
+        const roster = classified.get(ch);
+        if (!roster || !allInternalChannelMembers(roster.actors, roster.complete, info)) return null;
+        return roster.memberIds;
+      },
+      client,
+      channel,
+      opts,
+    )
       .then((memberIds) => {
         if (roomGateVersion === version) roomGateCache.set(channel, { memberIds, at: Date.now() });
         return memberIds;

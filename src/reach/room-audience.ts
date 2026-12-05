@@ -1,9 +1,9 @@
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
-import type { DirectoryChannel, DirectoryMember } from "../directory/directory-store.ts";
-import { canonicalPerson, foldPrincipalId } from "../directory/person.ts";
-import { isSystemActor, scopeId, type Destination, type Principal, type ScopeId } from "../types.ts";
+import type { ChannelMembershipFacts, DirectoryChannel, DirectoryMember } from "../directory/directory-store.ts";
+import { directorySlackId, personKey, personKeys } from "../directory/person.ts";
 import type { Tenant } from "../tenants/context.ts";
+import { isSystemActor, scopeId, type Destination, type Principal, type ScopeId } from "../types.ts";
 import { swallow } from "../util/errors.ts";
 
 export interface SurfaceSearchRoom {
@@ -34,14 +34,8 @@ export interface RoomAudienceApp {
     capability: CapabilityClaims,
   ): Promise<{ internalRoom: boolean; members: Principal[]; publicRoom?: boolean }>;
   directoryMembersFor(ids: string[]): Promise<Map<string, DirectoryMember>>;
-  directoryChannelsFor(principalId: string): Promise<DirectoryChannel[]>;
+  channelMemberships(channelIds: readonly string[], principalId: string): Promise<Map<string, ChannelMembershipFacts>>;
   channelRosters(tenant: Tenant, channelIds: readonly string[]): Promise<Map<string, string[]>>;
-}
-
-export function directorySlackId(member: { principalId: string; slackId?: string } | undefined): string | undefined {
-  if (member?.slackId) return member.slackId;
-  if (member && !member.principalId.includes("@")) return member.principalId;
-  return undefined;
 }
 
 function slackChannelOf(destination: Destination | undefined): string | undefined {
@@ -122,7 +116,7 @@ export async function resolveRoomAudience(
 }
 
 export async function checkChannelsForRoom(
-  app: Pick<RoomAudienceApp, "directoryChannelsFor" | "channelRosters">,
+  app: Pick<RoomAudienceApp, "channelMemberships" | "channelRosters">,
   tenant: Tenant,
   actorId: string,
   audience: RoomAudienceResult,
@@ -130,15 +124,24 @@ export async function checkChannelsForRoom(
   preloadedActorChannels?: readonly DirectoryChannel[],
 ): Promise<Array<{ channel: DirectoryChannel; verdict: ChannelForRoomVerdict }>> {
   if (!candidates.length) return [];
-  const actorChannels = preloadedActorChannels ?? (await app.directoryChannelsFor(actorId));
-  const actorVisible = new Set(actorChannels.map((c) => c.channelId));
+  const preloadedIds = preloadedActorChannels ? new Set(preloadedActorChannels.map((c) => c.channelId)) : undefined;
+  const needActorMembership = preloadedIds
+    ? []
+    : candidates.filter((c) => c.isPrivate !== false).map((c) => c.channelId);
+  const memberships = needActorMembership.length
+    ? await app.channelMemberships(needActorMembership, actorId)
+    : new Map<string, ChannelMembershipFacts>();
+  const actorCanSee = (c: DirectoryChannel) =>
+    preloadedIds
+      ? preloadedIds.has(c.channelId)
+      : c.isPrivate === false || memberships.get(c.channelId)?.member === true;
   const humanMembers = audience.members.filter((m) => !isSystemActor(m.id));
   const privateIds =
     !audience.inOwnPrivate && !audience.publicRoom && humanMembers.length
       ? candidates
           .filter(
             (c) =>
-              actorVisible.has(c.channelId) &&
+              actorCanSee(c) &&
               !c.isExternal &&
               c.isPrivate !== false &&
               scopeId("channel", c.channelId) !== audience.roomScope,
@@ -147,7 +150,7 @@ export async function checkChannelsForRoom(
       : [];
   const rosters = privateIds.length ? await app.channelRosters(tenant, privateIds) : new Map<string, string[]>();
   return candidates.map((channel) => {
-    if (!actorVisible.has(channel.channelId)) return { channel, verdict: "not_visible" as const };
+    if (!actorCanSee(channel)) return { channel, verdict: "not_visible" as const };
     if (channel.isExternal) return { channel, verdict: "external" as const };
     if (
       audience.inOwnPrivate ||
@@ -158,19 +161,12 @@ export async function checkChannelsForRoom(
     if (audience.publicRoom || !humanMembers.length) return { channel, verdict: "room_not_visible" as const };
     const roster = rosters.get(channel.channelId);
     if (!roster?.length) return { channel, verdict: "room_not_visible" as const };
-    const allowed = new Set<string>();
-    for (const id of roster) {
-      allowed.add(id);
-      allowed.add(foldPrincipalId(canonicalPerson(id)));
-    }
+    const allowed = new Set(roster.map(personKey).filter(Boolean));
     const covered = humanMembers.every((member) => {
-      const dir = audience.directoryByPrincipal.get(member.id);
-      return (
-        allowed.has(member.id) ||
-        allowed.has(foldPrincipalId(canonicalPerson(member.id))) ||
-        (dir?.slackId !== undefined && allowed.has(dir.slackId)) ||
-        (dir?.principalId !== undefined && allowed.has(foldPrincipalId(canonicalPerson(dir.principalId))))
-      );
+      for (const key of personKeys(audience.directoryByPrincipal.get(member.id), member.id)) {
+        if (allowed.has(key)) return true;
+      }
+      return false;
     });
     return { channel, verdict: covered ? ("ok" as const) : ("room_not_visible" as const) };
   });

@@ -47,7 +47,7 @@ export function createSurfaceContextFulfiller(deps: {
   const { core, directory, serializer, botToken, trustedFileHost, userToken, clientOptions } = deps;
 
   const managed = deps.historyRateLimitOptions?.managed === true;
-  const searchFloor = createSearchFloor({ directory, externalParticipantsEnabled: deps.externalParticipantsEnabled });
+  const searchFloor = createSearchFloor({ directory });
 
   async function fulfillLiveSearch(
     client: any,
@@ -85,6 +85,7 @@ export function createSurfaceContextFulfiller(deps: {
       });
       const matches = await searchFloor.filterSearchMatches(
         client,
+        userClient,
         res.messages?.matches ?? [],
         floor,
         callerChannel,

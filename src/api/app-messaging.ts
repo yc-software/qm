@@ -123,6 +123,7 @@ export function createMessagingMethods(
   | "setDirectoryWorkspace"
   | "directoryMeta"
   | "channelMember"
+  | "channelMemberships"
   | "channelRosters"
   | "channelVisibleTo"
   | "resolveRecipient"
@@ -521,6 +522,9 @@ export function createMessagingMethods(
     },
     channelMember(channelId, principalId) {
       return deps.directory.channelMember(channelId, principalId);
+    },
+    channelMemberships(channelIds, principalId) {
+      return deps.directory.channelMemberships(channelIds, principalId);
     },
     channelRosters(tenant, channelIds) {
       return deps.directory.channelRosters

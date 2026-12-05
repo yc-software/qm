@@ -94,6 +94,23 @@ test("live search enforces room visibility floor across public, private, group D
       res.end(JSON.stringify({ ok: true, ...authIdentity }));
       return;
     }
+    if (req.url?.includes("conversations.info")) {
+      let body = "";
+      req.on("data", (chunk) => {
+        body += chunk;
+      });
+      req.on("end", () => {
+        const channel = new URLSearchParams(body).get("channel");
+        if (channel === "CPRIV_NOBOT") {
+          res.end(
+            JSON.stringify({ ok: true, channel: { id: "CPRIV_NOBOT", is_private: true, context_team_id: "T1" } }),
+          );
+        } else {
+          res.end(JSON.stringify({ ok: false, error: "channel_not_found" }));
+        }
+      });
+      return;
+    }
     searchCalls++;
     res.end(JSON.stringify({ ok: true, messages: { matches } }));
   });

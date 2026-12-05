@@ -1812,7 +1812,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           session,
           scopeId,
           internalAudience: internalAudience && audienceScopeId !== undefined,
-          ...(inInternalRoom ? { inInternalRoom } : {}),
           ...(roomAudience ? { roomAudience } : {}),
           strictReadOnly,
           defaultDestination,

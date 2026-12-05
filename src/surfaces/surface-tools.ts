@@ -124,7 +124,6 @@ export interface SurfaceToolsContext {
   session: Session;
   scopeId: ScopeId;
   internalAudience?: boolean;
-  inInternalRoom?: () => Promise<boolean>;
   roomAudience?: () => Promise<ResolvedRoomAudience>;
   strictReadOnly: boolean;
   defaultDestination: Destination | undefined;
@@ -587,18 +586,8 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
             message:
               "live search runs as a person's own Slack login, so a Slack bot's turn cannot use it; search the mirror",
           };
-        if (!internalAudience)
-          return {
-            ok: false,
-            message: "live search across Slack requires an all-internal conversation; search this conversation instead",
-          };
-        if (!ctx.roomAudience)
-          return {
-            ok: false,
-            message: "live search across Slack requires an all-internal conversation; search this conversation instead",
-          };
-        const liveAudience = await ctx.roomAudience();
-        if (!liveAudience.internalRoom)
+        const liveAudience = internalAudience && ctx.roomAudience ? await ctx.roomAudience() : undefined;
+        if (!liveAudience?.internalRoom)
           return {
             ok: false,
             message: "live search across Slack requires an all-internal conversation; search this conversation instead",

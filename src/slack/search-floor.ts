@@ -14,7 +14,7 @@ function dmPeerOf(ch: ChannelMeta | undefined): string | undefined {
   return ch?.is_im ? ch.user || ch.name || undefined : undefined;
 }
 
-export function createSearchFloor(deps: { directory: Directory; externalParticipantsEnabled(): Promise<boolean> }) {
+export function createSearchFloor(deps: { directory: Directory }) {
   const { directory } = deps;
   const ownTeamId = () => directory.ownTeamId || undefined;
 
@@ -149,6 +149,7 @@ export function createSearchFloor(deps: { directory: Directory; externalParticip
 
   async function filterSearchMatches<T extends { channel?: unknown }>(
     client: any,
+    userClient: WebClient,
     matches: readonly T[],
     floor: Exclude<LiveSearchFloor, { kind: "unconnected" }>,
     callerChannel: string,
@@ -163,24 +164,33 @@ export function createSearchFloor(deps: { directory: Directory; externalParticip
         ...new Set(
           matches.flatMap((m) => {
             const ch = m?.channel as ChannelMeta | undefined;
-            return ch && !isExternallyShared(ch) && !dmPeerOf(ch) && ch.id ? [ch.id] : [];
+            return ch && isSameWorkspaceChannel(ch, teamId) && !dmPeerOf(ch) && ch.id ? [ch.id] : [];
           }),
         ),
       ];
       await forEachConcurrent(channelQueue, ROSTER_FETCH_CONCURRENCY, async (id) => {
-        if (externalAllowed) {
-          const info = await directory
-            .getChannelInfo(client, id)
-            .catch(swallowAs("slack: live search dm channel info", undefined));
-          allowedChannels.set(id, !info || isSameWorkspaceChannel(info, teamId));
-        } else {
-          allowedChannels.set(
-            id,
-            await isAllInternalRoom(directory, client, id, { authz: "surface-context" }).catch(
-              swallowAs("slack: live search match room gate", false),
-            ),
-          );
+        let info = await directory
+          .getChannelInfo(client, id)
+          .catch(swallowAs("slack: live search dm channel info", undefined));
+        if (!info) {
+          info = await userClient.conversations
+            .info({ channel: id })
+            .then(
+              (r: any) => r.channel as ChannelMeta | undefined,
+              swallowAs("slack: live search dm viewer channel info", undefined),
+            );
         }
+        if (!isSameWorkspaceChannel(info, teamId)) {
+          allowedChannels.set(id, false);
+          return;
+        }
+        allowedChannels.set(
+          id,
+          externalAllowed ||
+            (await isAllInternalRoom(directory, client, id, { info, authz: "surface-context" }).catch(
+              swallowAs("slack: live search match room gate", false),
+            )),
+        );
       });
       if (!externalAllowed) {
         const dmUserQueue = [

@@ -147,11 +147,9 @@ export const CRON_FIRE_NOTE_MAX_CHARS = 400;
 export type ControlOk<T> = { ok: true } & T;
 export type ControlErr<C extends string> = { ok: false; code: C; message: string };
 
-export type ControlRoomAudience = ResolvedRoomAudience;
-
 export interface ControlService {
   inInternalRoom(claims: CapabilityClaims): Promise<boolean>;
-  roomAudience(claims: CapabilityClaims): Promise<ControlRoomAudience>;
+  roomAudience(claims: CapabilityClaims): Promise<ResolvedRoomAudience>;
   createCron(req: CronCreateRequest, claims: CapabilityClaims): Promise<CronCreateResult>;
   listCrons(claims: CapabilityClaims, tenant: Tenant): Promise<{ crons: Cron[]; visible: VisibleCron[] }>;
   getCron(
@@ -443,7 +441,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
   const inInternalRoom = async (capability: CapabilityClaims) =>
     (await app.authorizesCapabilityScope(scopeAuthorizationClaims(capability))) &&
     (await app.roomAudience(capability)).internalRoom;
-  const roomAudience = async (capability: CapabilityClaims): Promise<ControlRoomAudience> => {
+  const roomAudience = async (capability: CapabilityClaims): Promise<ResolvedRoomAudience> => {
     if (!(await app.authorizesCapabilityScope(scopeAuthorizationClaims(capability)))) {
       return { internalRoom: false, inOwnPrivate: false, publicRoom: true, members: [] };
     }
