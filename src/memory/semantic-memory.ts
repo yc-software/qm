@@ -27,11 +27,7 @@ export function createSemanticMemory(opts: {
   const memory = createSemanticMemoryService(
     opts.notebook,
     async () => (await resolve())?.embedder,
-    {
-      search: (input) => store!.search(input),
-      searchRoomNotes: (input) => store!.searchRoomNotes(input),
-      fallbackRoomNotes: (input) => vectors().fallbackRoomNotes(input),
-    },
+    { search: (input) => store!.search(input) },
     { onError: (error) => reportFailure("memory semantic recall; using recent facts", error) },
   );
   const indexer = createMemoryVectorIndexer({

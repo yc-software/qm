@@ -157,9 +157,9 @@ function effectiveMemberIds(project: Pick<Project, "memberIds" | "channelMemberI
   return [...byKey.values()];
 }
 
-export function activeMemberIds(
+function activeMemberIds(
   project: Pick<Project, "ownerId" | "memberIds" | "channelMemberIds">,
-  isActiveMember: (principalId: string) => boolean = () => true,
+  isActiveMember: (principalId: string) => boolean,
 ): string[] {
   return isActiveMember(project.ownerId) ? effectiveMemberIds(project).filter(isActiveMember) : [];
 }

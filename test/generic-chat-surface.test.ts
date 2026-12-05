@@ -332,10 +332,8 @@ test("a guest joining a previously internal group invalidates directory_groups a
           await built.directory.groupMembership(CONTAINER, ada),
           (await built.app.roomAudience(cap)).internalRoom,
           await built.app.authorizesCapabilityScope({ actorId: ada, scopeId: scope }),
-          (await withTenant(TEST_TENANT, (tenant) => built.directory.memberRecallRooms?.(tenant, ada)))?.has(scope) ??
-            false,
         ],
-        Array(5).fill(want),
+        Array(4).fill(want),
       );
     const t = Math.floor(Date.now() / 1000) - 10;
     await deliver(event({ eventId: "ev-i0", messageId: "1400" }), t);

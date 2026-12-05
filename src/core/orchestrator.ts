@@ -7,7 +7,6 @@ import {
   isUserItem,
   type Item,
   type NewItem,
-  ROOM_SOURCES_FIELD,
   stepMessage,
 } from "../sessions/items.ts";
 import type { ItemKind } from "../sessions/items-schema.ts";
@@ -980,7 +979,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         audience: conversation.audience,
         publishMembers: conversation.publishMembers,
         teams: deps.teams,
-        sessionParticipantIds: input.sessionParticipantIds,
         acl: deps.acl,
         personAuthority: personAuthorityTurn,
         targetScope: scopeId,
@@ -1004,7 +1002,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         auditLog: deps.auditLog,
         directory: deps.directory,
         projects: deps.projects,
-        surfaceCache: deps.surfaceCache,
       });
       const { memoryScopeId, notebookScopeId, baseRecallScopes, memoryAccess } = context;
       resolution.grantedHandles = context.listFiles();
@@ -1295,7 +1292,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         );
 
       const contextWindow = deps.sessions.getContextWindow(session.id);
-      const snapshot = context.memorySnapshot(session.id);
+      const snapshot = context.memorySnapshot();
       void contextWindow.catch(() => undefined);
       const recallOutcomes: MemoryProviderOutcome[] = [];
       const loadedFacts = snapshot.then((view) => view.loaded);
@@ -1311,7 +1308,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             memberText,
             session.id,
             startedAt,
-            { history, message: input.text },
           ),
           context.recallCards(memberText, personAuthorityTurn, history, startedAt),
         ]);
@@ -2330,13 +2326,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const turnStart = Date.now();
         let dispatchTrace: DispatchTrace | undefined;
         const emittedEntries: Item[] = [];
-        const persistedRoomSources = new Set<ScopeId>();
-        if (isRetry && input.runId) {
-          for (const source of await deps.sessions.turnRoomSources(tenant, session.id, input.runId)) {
-            context.shownRoomSources.add(source);
-            persistedRoomSources.add(source);
-          }
-        }
         let turnRuntime: TurnRuntime | undefined;
         const syntheticPrompt = syntheticInput || partial || approvalReplay || !!releasedToolOutput;
         failureUserItem =
@@ -2510,7 +2499,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               if (rewrites && replacesReply(entry)) Object.assign(body, supersedeMarker(rewrites, emittedEntries));
               return { ...entry, body };
             };
-            const baseStored = ((): NewItem => {
+            const stored = ((): NewItem => {
               if (
                 isAgentReply(entry) ||
                 entry.kind === "Elicitation" ||
@@ -2552,22 +2541,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 ...((syntheticPrompt || continuation) && !steered ? { hidden: true } : {}),
               };
             })();
-            const carriesRoomSources =
-              baseStored.kind === "ToolResult" ||
-              (baseStored.kind === "UserMessage" && baseStored.body?.overheard !== true);
-            const freshRoomSources = carriesRoomSources
-              ? [...context.shownRoomSources].filter((source) => !persistedRoomSources.has(source))
-              : [];
-            let stored = baseStored;
-            if (freshRoomSources.length || (baseStored.body && ROOM_SOURCES_FIELD in baseStored.body)) {
-              const { [ROOM_SOURCES_FIELD]: _untrusted, ...body } = baseStored.body ?? {};
-              if (freshRoomSources.length) body[ROOM_SOURCES_FIELD] = freshRoomSources;
-              stored = { ...baseStored, body };
-            }
             const appended = await tracePhase("step.persist", () =>
               withManagedRosterVersion(() => deps.sessions.append(writer, stored)),
             );
-            for (const source of freshRoomSources) persistedRoomSources.add(source);
             emittedEntries.push(appended);
             if (!continuation && appended.body.environment !== undefined) {
               if (mailbox) await mailbox.settle();
@@ -2923,7 +2899,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           scopeId,
           memoryScopeId: notebookScopeId,
           audienceScopeId,
-          shownRoomSources: context.shownRoomSources,
           memoryPolicy,
           pendingCaptures,
           onTurnEnd,
