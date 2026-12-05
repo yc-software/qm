@@ -13,7 +13,7 @@ export const SHARE_CSS = `
 export const SHARE_BUTTON = '<button type="button" class="access-btn" id="access" hidden></button>';
 
 export const shareMarkup = (name: string): string =>
-  `<dialog id="share-dialog" tabindex="-1" aria-label="Share ${name}"><iframe id="share" title="Share ${name}" allowtransparency="true"></iframe></dialog>`;
+  `<dialog id="share-dialog" tabindex="-1" aria-label="Share ${name}"><iframe id="share" title="Share ${name}" allow="clipboard-write" allowtransparency="true"></iframe></dialog>`;
 
 export const SHARE_JS = String.raw`
   const accessBtn = document.getElementById("access");

@@ -6542,7 +6542,6 @@ a.file-card:hover {
   height: 36px;
   font-size: 12px;
 }
-.permission-person > .inbox-avatar,
 .permission-row > .inbox-avatar {
   width: 28px;
   height: 28px;
@@ -11825,43 +11824,132 @@ body.app-edit-embed .main {
 }
 
 .share-dialog {
-  width: min(440px, calc(100vw - 32px));
-  padding: 24px;
+  --share-top: max(var(--dialog-pad-top), min(14vh, 112px));
+  width: min(480px, calc(100vw - 32px));
+  max-height: calc(100vh - var(--share-top) - var(--dialog-pad-bottom));
+  max-height: calc(100dvh - var(--share-top) - var(--dialog-pad-bottom));
+  margin-top: var(--share-top);
+  padding: 22px 24px 24px;
+  border-radius: var(--radius-lg);
+  box-shadow:
+    0 28px 70px -18px rgb(0 0 0 / 0.5),
+    0 2px 8px rgb(0 0 0 / 0.14);
+}
+.dark .share-dialog {
+  box-shadow:
+    0 28px 70px -18px rgb(0 0 0 / 0.7),
+    0 2px 8px rgb(0 0 0 / 0.3),
+    inset 0 1px 0 rgb(255 255 255 / 0.05);
+}
+.share-dialog[open] {
+  animation: share-dialog-in 0.2s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+.share-dialog[open]::backdrop {
+  animation: share-fade-in 0.2s ease-out;
+}
+.share-dialog::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--cta-hover), transparent) no-repeat;
+  background-size: 50% 100%;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+.share-dialog[aria-busy="true"]::before {
+  opacity: 1;
+  transition-delay: 0.18s;
+  animation: share-saving 0.9s linear infinite;
+}
+@keyframes share-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+}
+@keyframes share-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes share-saving {
+  from {
+    background-position: -100% 0;
+  }
+  to {
+    background-position: 200% 0;
+  }
 }
 .share-dialog .project-dialog-head {
-  margin-bottom: 20px;
+  margin-bottom: 16px;
 }
 .share-dialog .project-dialog-head h2 {
+  margin: 0;
   font-size: var(--font-17);
+  letter-spacing: -0.01em;
 }
 .share-dialog .project-dialog-head p {
-  margin: 4px 0 0;
+  margin: 2px 0 0;
+  overflow: hidden;
   color: var(--muted-foreground);
   font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.permission-search {
-  margin-bottom: 24px;
+.share-dialog .project-dialog-head .chip-x {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  margin: -4px -6px 0 0;
+  border-radius: var(--radius-sm);
 }
-.permission-search .project-member-results:not(:has(button)) {
-  display: none;
+.share-search {
+  height: 44px;
+  padding: 0 4px 0 12px;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--secondary) 45%, var(--background));
+  transition:
+    background 0.12s ease,
+    border-color 0.12s ease,
+    box-shadow 0.12s ease;
 }
-.permission-general-label {
+.share-search:focus-within {
+  background: var(--background);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--foreground) 9%, transparent);
+}
+.share-search > svg {
+  flex: none;
+}
+.share-search input::placeholder {
+  color: color-mix(in srgb, var(--muted-foreground) 72%, transparent);
+}
+.share-search .permission-control {
+  margin-left: 4px;
+  padding-left: 4px;
+  border-left: 1px solid var(--border);
+}
+.share-pane {
+  min-height: var(--share-pane-height, 0);
   margin-top: 20px;
+  align-content: start;
+  animation: share-fade-in 0.12s ease-out;
 }
 .permission-section-label {
-  font-size: 11px;
-  font-weight: 500;
+  margin-bottom: 2px;
   color: var(--muted-foreground);
-  margin-bottom: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
 }
-.permission-row,
-.permission-person {
+.permission-general-label {
+  margin: 14px 0 10px;
+}
+.permission-row {
   display: flex;
   align-items: center;
   gap: 10px;
   min-width: 0;
-}
-.permission-row {
   min-height: 48px;
 }
 .permission-person-label {
@@ -11899,11 +11987,6 @@ body.app-edit-embed .main {
   left: auto;
   right: 0;
 }
-.general-access-control .menu-button {
-  margin-left: -8px;
-  font-size: var(--font-13);
-  font-weight: 500;
-}
 .menu-option[aria-disabled="true"] {
   opacity: 0.45;
   cursor: not-allowed;
@@ -11914,29 +11997,240 @@ body.app-edit-embed .main {
 .permission-control .menu-option {
   font-size: 12px;
 }
-.permission-invite {
-  display: grid;
-  grid-template-columns: 1fr auto;
+.share-row {
   gap: 12px;
-  padding: 12px;
-  border: 1px solid var(--border);
+  max-height: 120px;
+  margin: 0 -8px;
+  padding: 6px 8px;
+  box-sizing: border-box;
+  border: 0;
   border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  text-align: left;
+  transition:
+    opacity 0.16s ease,
+    max-height 0.22s ease,
+    min-height 0.22s ease,
+    padding 0.22s ease;
 }
-.permission-invite-actions {
-  grid-column: 1 / -1;
+.share-row > .inbox-avatar,
+.share-row > .project-member-avatar {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  border-radius: 8px;
+  font-size: 11px;
+}
+.share-row .permission-person-label {
+  font-weight: 500;
+  line-height: 1.35;
+}
+.share-row .permission-person-label small {
+  margin-top: 1px;
+  font-size: 11.5px;
+  font-weight: 400;
+}
+.share-row > .permission-control {
+  margin-right: -8px;
+}
+.share-row > .permission-owner {
+  padding-right: 3px;
+}
+.share-you {
+  color: var(--muted-foreground);
+  font-weight: 400;
+}
+.share-row mark {
+  background: none;
+  color: inherit;
+  font-weight: 700;
+}
+.share-row.is-fresh {
+  animation:
+    share-row-in 0.26s cubic-bezier(0.2, 0.9, 0.3, 1),
+    share-row-glow 2.4s ease-out;
+}
+.share-row.is-leaving {
+  max-height: 0;
+  min-height: 0;
+  padding-block: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+@keyframes share-row-in {
+  from {
+    max-height: 0;
+    min-height: 0;
+    padding-block: 0;
+    opacity: 0;
+  }
+}
+@keyframes share-row-glow {
+  0%,
+  40% {
+    background: color-mix(in srgb, var(--cta-hover) 36%, transparent);
+  }
+}
+.share-skeleton .project-member-avatar,
+.share-skeleton i {
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  animation: share-pulse 1s ease-in-out infinite alternate;
+}
+.share-skeleton i {
+  display: block;
+  width: 36%;
+  height: 9px;
+  border-radius: 5px;
+}
+.share-skeleton i + i {
+  width: 54%;
+  margin-top: 7px;
+}
+@keyframes share-pulse {
+  to {
+    opacity: 0.4;
+  }
+}
+.share-result {
+  cursor: pointer;
+}
+.share-result.active {
+  background: color-mix(in srgb, var(--foreground) 7%, transparent);
+}
+.share-result:disabled {
+  cursor: default;
+}
+.share-result:disabled > :not(.permission-owner) {
+  opacity: 0.5;
+}
+.share-enter {
+  display: inline-flex;
+  padding: 3px 5px;
+  border: 1px solid color-mix(in srgb, var(--foreground) 18%, transparent);
+  border-radius: 6px;
+  color: var(--muted-foreground);
+  opacity: 0;
+}
+.share-result.active .share-enter {
+  opacity: 1;
+}
+.share-empty {
+  margin: 0;
+  padding: 30px 12px;
+  color: var(--muted-foreground);
+  font-size: var(--font-13);
+  line-height: 1.5;
+  text-align: center;
+  text-wrap: balance;
+}
+.share-general {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  gap: 0;
+  padding: 3px;
+}
+.share-general::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 3px auto 3px 3px;
+  width: calc((100% - 6px) / var(--share-choices));
+  border-radius: var(--radius-sm);
+  background: var(--background);
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.14),
+    0 0 0 1px color-mix(in srgb, var(--foreground) 7%, transparent);
+  transform: translateX(calc(var(--share-choice) * 100%));
+  transition:
+    transform 0.26s cubic-bezier(0.3, 0.8, 0.25, 1),
+    box-shadow 0.2s ease;
+}
+.dark .share-general::before {
+  background: color-mix(in srgb, var(--foreground) 17%, var(--secondary));
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.3),
+    inset 0 1px 0 rgb(255 255 255 / 0.07);
+}
+.share-general[data-level="public"]::before {
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.14),
+    0 0 0 1px color-mix(in srgb, var(--warning) 60%, transparent);
+}
+.share-general .settings-choice-option {
+  min-width: 0;
+  flex: 1 1 0;
+  justify-content: center;
+  padding: 6px 8px;
+}
+.share-general .settings-choice-option.selected {
+  background: transparent;
+  font-weight: 500;
+}
+.share-general[data-level="public"] .settings-choice-option.selected {
+  color: var(--warning);
+}
+.share-general .settings-choice-option[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.share-general .settings-choice-option > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.share-general-note {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-}
-.permission-note {
-  font-size: 12px;
+  gap: 8px;
+  min-height: 30px;
+  margin-top: 6px;
   color: var(--muted-foreground);
-  margin: 10px 0 0;
+  font-size: 12px;
+}
+.share-general-note > svg {
+  flex: none;
+}
+.share-general-note > span {
+  min-width: 0;
+  flex: 1;
+}
+.share-general-note > .permission-control {
+  margin-right: -8px;
+}
+.share-general-note.is-public {
+  color: var(--warning);
+}
+.share-link {
+  margin-top: 14px;
+}
+.share-link input {
+  height: 36px;
+  font-size: 12px;
 }
 .share-dialog .project-dialog-actions {
-  margin-top: 20px;
+  justify-content: space-between;
+  margin-top: 18px;
+}
+.share-copy {
+  min-width: 104px;
 }
 
+.share-dialog .permission-control .menu-button {
+  border-radius: 7px;
+  color: var(--muted-foreground);
+  transition:
+    background 0.12s ease,
+    color 0.12s ease;
+}
+.share-dialog .permission-control .menu-button:hover:not(:disabled),
+.share-dialog .permission-control .menu-button[aria-expanded="true"] {
+  background: var(--secondary);
+  color: var(--foreground);
+}
 .share-dialog .permission-control .menu-popover {
   position: absolute !important;
   inset: calc(100% + 6px) 0 auto auto !important;
@@ -11955,16 +12249,41 @@ body.app-edit-embed .main {
   min-height: 34px;
   padding: 6px 10px;
 }
-.share-dialog .permission-invite .menu-popover {
-  inset: calc(100% + 6px) auto auto 0 !important;
+.share-dialog .permission-control.removable .menu-option:last-child {
+  position: relative;
+  margin-top: 9px;
+  color: var(--destructive);
 }
-.share-dialog .general-access-control .menu-popover {
-  inset: calc(100% + 6px) auto auto -8px !important;
-  width: 220px !important;
+.share-dialog .permission-control.removable .menu-option:last-child::before {
+  content: "";
+  position: absolute;
+  inset: -5px 0 auto;
+  border-top: 1px solid var(--border);
 }
 .share-dialog .permission-control .menu-popover.drop-up {
   top: auto !important;
   bottom: calc(100% + 6px) !important;
+}
+@media (max-width: 520px) {
+  .share-dialog {
+    --share-top: var(--dialog-pad-top);
+    padding: 18px 16px 16px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .share-dialog[open],
+  .share-dialog[open]::backdrop,
+  .share-dialog[aria-busy="true"]::before,
+  .share-pane,
+  .share-row.is-fresh,
+  .share-skeleton .project-member-avatar,
+  .share-skeleton i {
+    animation: none;
+  }
+  .share-row,
+  .share-general::before {
+    transition: none;
+  }
 }
 
 .app-access-line + .app-detail-section {

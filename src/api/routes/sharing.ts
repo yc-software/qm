@@ -3,7 +3,7 @@ import { DeployAccessError, type DeployAccessErrorCode } from "../../deploy/depl
 import { errMessage } from "../../util/errors.ts";
 import { sendJson } from "../http.ts";
 import { isObj, requirePersonAuthority } from "./shared.ts";
-import { scopeId } from "../../types.ts";
+import { parseScopeId, scopeId } from "../../types.ts";
 import { viewerScopeLabels } from "./directory.ts";
 import type { CapabilityClaims } from "../../auth/capability-token.ts";
 import { isArtifactType, type ArtifactType } from "../artifact-share.ts";
@@ -48,15 +48,38 @@ function claimsOf(ctx: ApiCtx): CapabilityClaims | null {
     : null;
 }
 
+async function sharePeople(
+  ctx: ApiCtx,
+  scopes: string[],
+): Promise<Record<string, { name: string; avatarUrl?: string }>> {
+  const people = scopes.filter((scope) => parseScopeId(scope).kind === "personal");
+  const members = await ctx.app.directoryMembersFor(people.map((scope) => parseScopeId(scope).ref));
+  return Object.fromEntries(
+    people.flatMap((scope) => {
+      const member = members.get(parseScopeId(scope).ref);
+      if (!member) return [];
+      const avatarUrl = member.avatarUrl?.startsWith("https://") ? member.avatarUrl : undefined;
+      return [[scope, { name: member.displayName, ...(avatarUrl ? { avatarUrl } : {}) }]];
+    }),
+  );
+}
+
 async function shareView(ctx: ApiCtx, type: ArtifactType, id: string, claims: CapabilityClaims) {
   const r = await ctx.deps.control.shareAccess(type, id, claims, tenantOf(ctx));
   if (!r.ok) return r;
   const scopes = [r.owner, ...r.access.map((g) => g.scope)];
-  const labels = await viewerScopeLabels(ctx, claims.actorId, scopes);
-  const view = { ok: true as const, owner: r.owner, offers: r.offers, grantees: r.access, labels };
+  const [labels, people] = await Promise.all([
+    viewerScopeLabels(ctx, claims.actorId, scopes),
+    sharePeople(ctx, scopes),
+  ]);
+  const view = { ok: true as const, owner: r.owner, offers: r.offers, grantees: r.access, labels, people };
   if (type !== "deploy") return view;
-  const externalSharing = await externalAppSharingAllowed(ctx.deps.featureFlags, r.owner);
-  return { ...view, public: (await ctx.app.getApp(r.id))?.public === true && externalSharing, externalSharing };
+  const [externalSharing, published] = await Promise.all([
+    externalAppSharingAllowed(ctx.deps.featureFlags, r.owner),
+    ctx.app.getApp(r.id),
+  ]);
+  const url = published ? ctx.app.appUrl(published) : undefined;
+  return { ...view, public: published?.public === true && externalSharing, externalSharing, ...(url ? { url } : {}) };
 }
 
 function sendView(ctx: ApiCtx, view: Awaited<ReturnType<typeof shareView>>, extra: object = {}): void {
