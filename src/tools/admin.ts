@@ -183,7 +183,11 @@ export const adminOperations = {
     ),
   }),
   model_providers: operation("Read model-provider metadata.", "GET", "/model-providers"),
-  custom_providers: operation("Read custom model-provider metadata.", "GET", "/custom-providers"),
+  custom_providers: operation(
+    "Read custom model providers (picker models); changes are portal-only.",
+    "GET",
+    "/custom-providers",
+  ),
   mcp_servers: operation("Read MCP-server metadata.", "GET", "/mcp-servers"),
   model_registry: operation("Read model definitions.", "GET", "/model-registry"),
   model_lookup: operation("Look up a provider's model definition.", "POST", "/model-registry/lookup", {
