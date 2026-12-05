@@ -198,6 +198,12 @@
 .project-row.project-create-row > * {
   pointer-events: auto;
 }
+.project-row.project-create-row {
+  align-items: start;
+}
+.project-create-roll {
+  margin-top: -4px;
+}
 .project-create-roll {
   position: relative;
   display: inline-flex;
