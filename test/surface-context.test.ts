@@ -100,6 +100,7 @@ describe("surface-context pulls", async () => {
         { channelId: "C-ENG", name: "eng" },
         { channelId: "CPUBLIC01", name: "general" },
         { channelId: "C-SECRET", name: "warroom", isPrivate: true },
+        { channelId: "C-PRIV-SUB", name: "private-room", isPrivate: true },
         { channelId: "C0EXTPUB1", name: "partner-pub", isExternal: true },
         { channelId: "C0EXTPRV1", name: "partner-prv", isPrivate: true, isExternal: true },
       ],
@@ -107,6 +108,7 @@ describe("surface-context pulls", async () => {
         { channelId: "C9", principalId: "U1" },
         { channelId: "C9", principalId: "U-member" },
         { channelId: "C-SECRET", principalId: "U-member" },
+        { channelId: "C-PRIV-SUB", principalId: "U-member" },
         { channelId: "C0EXTPRV1", principalId: "U-member" },
       ],
     );
@@ -233,31 +235,68 @@ describe("surface-context pulls", async () => {
     assert.equal(((await res.json()) as any).error, "identity_unverified");
   });
 
-  it("reads a private channel for an actor who IS a member", async () => {
-    const asking = post(
+  it("reads a private channel in a DM or superset private room, and refuses it in a public or wider room", async () => {
+    const denied = await post(
       "/v1/surface-context",
       { channel: "warroom" },
       { "x-agent-capability": await cap({ actorId: "U-member" }) },
     );
+    assert.equal(denied.status, 403);
+    assert.equal(((await denied.json()) as any).error, "not_visible");
+    assert.deepEqual(((await (await signedGet(pendingPath())).json()) as any).requests, []);
+
+    const dmCap = await cap({
+      actorId: "U-member",
+      scopeId: scopeId("personal", "U-member"),
+      audienceScopeId: scopeId("personal", "U-member"),
+      destination: undefined,
+    });
+    const asking = post("/v1/surface-context", { channel: "warroom" }, { "x-agent-capability": dmCap });
     const query = await fulfillNext(() => ({ messages: [{ ts: "1699.9", author: "Bob", text: "in the warroom" }] }));
     assert.equal(query.channelId, "C-SECRET");
     assert.equal(query.channelName, "warroom");
     const res = await asking;
     assert.equal(res.status, 200);
     assert.equal(((await res.json()) as any).messages[0].text, "in the warroom");
+
+    const privCap = await cap({
+      actorId: "U-member",
+      scopeId: scopeId("channel", "C-PRIV-SUB"),
+      audienceScopeId: scopeId("channel", "C-PRIV-SUB"),
+      destination: { type: "slack", target: "C-PRIV-SUB:1.1", audienceScopeId: scopeId("channel", "C-PRIV-SUB") },
+      members: [{ id: "U-member", type: "internal" }],
+    });
+    const privAsking = post("/v1/surface-context", { channel: "warroom" }, { "x-agent-capability": privCap });
+    const privQuery = await fulfillNext(() => ({ messages: [] }));
+    assert.equal(privQuery.channelId, "C-SECRET");
+    assert.equal(privQuery.searchRoom?.kind, "private");
+    assert.equal((await privAsking).status, 200);
   });
 
-  it("refuses a raw private-channel id the asking actor isn't a member of", async () => {
+  it("refuses a raw private-channel id the asking actor or room can't see, and allows it in the actor's own DM", async () => {
     const res = await post("/v1/surface-context", { channel: "C-SECRET" }, { "x-agent-capability": await cap() });
-    assert.equal(res.status, 403, "the raw-id branch is gated on the asker's visibility too");
+    assert.equal(res.status, 403);
     assert.equal(((await res.json()) as any).error, "not_visible");
-  });
 
-  it("reads a raw private-channel id for an actor who IS a member", async () => {
-    const asking = post(
+    const roomDenied = await post(
       "/v1/surface-context",
       { channel: "C-SECRET" },
       { "x-agent-capability": await cap({ actorId: "U-member" }) },
+    );
+    assert.equal(roomDenied.status, 403);
+    assert.equal(((await roomDenied.json()) as any).error, "not_visible");
+
+    const asking = post(
+      "/v1/surface-context",
+      { channel: "C-SECRET" },
+      {
+        "x-agent-capability": await cap({
+          actorId: "U-member",
+          scopeId: scopeId("personal", "U-member"),
+          audienceScopeId: scopeId("personal", "U-member"),
+          destination: undefined,
+        }),
+      },
     );
     const query = await fulfillNext(() => ({ messages: [] }));
     assert.equal(query.channelId, "C-SECRET");
@@ -360,10 +399,25 @@ describe("surface-context pulls", async () => {
     assert.equal(((await refused.json()) as any).error, "not_visible");
     assert.deepEqual(((await (await signedGet(pendingPath())).json()) as any).requests, [], "nothing was parked");
 
-    const asking = post(
+    const roomRefused = await post(
       "/v1/surface-file",
       { channel: "warroom", ts: "1.0" },
       { "x-agent-capability": await cap({ actorId: "U-member" }) },
+    );
+    assert.equal(roomRefused.status, 403);
+    assert.equal(((await roomRefused.json()) as any).error, "not_visible");
+
+    const asking = post(
+      "/v1/surface-file",
+      { channel: "warroom", ts: "1.0" },
+      {
+        "x-agent-capability": await cap({
+          actorId: "U-member",
+          scopeId: scopeId("personal", "U-member"),
+          audienceScopeId: scopeId("personal", "U-member"),
+          destination: undefined,
+        }),
+      },
     );
     const query = await fulfillNext(() => ({ attachments: [{ blobId: "b3", name: "secret.pdf", sizeBytes: 1 }] }));
     assert.equal(query.channelId, "C-SECRET");

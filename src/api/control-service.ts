@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import type { Destination } from "../types.ts";
+import type { Destination, Principal } from "../types.ts";
 import type { Cron, CronFireLogEntry, CronSchedule, CronScript, Webhook } from "../triggers/types.ts";
 import { cronScriptFrom, scriptTrialRefusal } from "../cron/script.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
@@ -24,7 +24,13 @@ import { DEFAULT_CRON_TIMEZONE } from "../cron/schedule.ts";
 import { personaOwner } from "../personas/persona-owner.ts";
 import { canAdministerLoop } from "./loop-administration.ts";
 import { resolveCapabilityDestination } from "./capability-destination.ts";
-import { withSlackUnfurlOption, principalDestination } from "../reach/reach.ts";
+import {
+  directorySlackId,
+  resolveSurfaceSearchRoom,
+  withSlackUnfurlOption,
+  principalDestination,
+  type SurfaceSearchRoom,
+} from "../reach/reach.ts";
 import { notifyOwnerOfCronEdit, type CronEditDetail } from "../triggers/edit-notice.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
 import { SoulUpdateDeniedError, SoulVersionConflictError, type SessionViewer } from "./app-types.ts";
@@ -146,8 +152,18 @@ export const CRON_FIRE_NOTE_MAX_CHARS = 400;
 export type ControlOk<T> = { ok: true } & T;
 export type ControlErr<C extends string> = { ok: false; code: C; message: string };
 
+interface ControlRoomAudience {
+  internalRoom: boolean;
+  inOwnPrivate: boolean;
+  publicRoom: boolean;
+  members: Principal[];
+  viewerSlackId?: string;
+  searchRoom?: SurfaceSearchRoom;
+}
+
 export interface ControlService {
   inInternalRoom(claims: CapabilityClaims): Promise<boolean>;
+  roomAudience(claims: CapabilityClaims): Promise<ControlRoomAudience>;
   createCron(req: CronCreateRequest, claims: CapabilityClaims): Promise<CronCreateResult>;
   listCrons(claims: CapabilityClaims, tenant: Tenant): Promise<{ crons: Cron[]; visible: VisibleCron[] }>;
   getCron(
@@ -439,6 +455,36 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
   const inInternalRoom = async (capability: CapabilityClaims) =>
     (await app.authorizesCapabilityScope(scopeAuthorizationClaims(capability))) &&
     (await app.roomAudience(capability)).internalRoom;
+  const roomAudience = async (capability: CapabilityClaims): Promise<ControlRoomAudience> => {
+    const denied: ControlRoomAudience = { internalRoom: false, inOwnPrivate: false, publicRoom: false, members: [] };
+    if (!(await app.authorizesCapabilityScope(scopeAuthorizationClaims(capability)))) return denied;
+    const { inOwnPrivate, roomScope } = selfReadAudience(capability, capability.actorId);
+    const { internalRoom, members } = await app.roomAudience(capability);
+    if (!internalRoom) return denied;
+    const publicRoom = !inOwnPrivate && (roomScope === undefined || !(await app.membershipControlsScope(roomScope)));
+    const callerChannelId =
+      capability.destination?.type === "slack" && capability.destination.target
+        ? capability.destination.target.split(":")[0]
+        : undefined;
+    const { searchRoom, directoryByPrincipal } = await resolveSurfaceSearchRoom({
+      inOwnPrivate,
+      publicRoom,
+      ...(callerChannelId ? { callerChannelId } : {}),
+      members,
+      extraIds: [capability.actorId],
+      lookupDirectory: (ids) => app.directoryMembersFor(ids),
+      logContext: "control: room audience directory lookup",
+    });
+    const viewerSlackId = directorySlackId(directoryByPrincipal.get(capability.actorId));
+    return {
+      internalRoom: true,
+      inOwnPrivate,
+      publicRoom,
+      members,
+      ...(viewerSlackId ? { viewerSlackId } : {}),
+      searchRoom,
+    };
+  };
   async function authorizedCron(
     id: string,
     capability: CapabilityClaims,
@@ -466,6 +512,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
   }
   return {
     inInternalRoom,
+    roomAudience,
     async createCron(req, capability): Promise<CronCreateResult> {
       if (!(await inInternalRoom(capability)))
         return { ok: false, code: "forbidden", message: "creating a cron requires an all-internal conversation" };

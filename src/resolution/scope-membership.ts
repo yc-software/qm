@@ -21,7 +21,7 @@ export interface ManagedGroupDirectory {
 }
 
 export interface ScopeMembershipDeps {
-  managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "membership" | "members">;
+  managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "membership" | "members" | "slackChannel">;
   directory?: {
     channelMember(channelId: string, principalId: string): Promise<boolean>;
     groupMember(groupId: string, principalId: string): Promise<boolean>;
@@ -244,7 +244,18 @@ export type CanManageScope = (principalId: string, scope: ScopeId) => Promise<bo
 export function createMembershipControlsScope(deps: ScopeMembershipDeps) {
   return async function membershipControlsScope(scope: ScopeId): Promise<boolean> {
     const { kind, ref } = parseScopeId(scope);
-    if (kind === "group") return true;
+    if (kind === "group") {
+      if (deps.managedGroups?.recognizes(ref) && deps.managedGroups.slackChannel) {
+        let linked: { channelId: string; channelName: string } | undefined;
+        try {
+          linked = await deps.managedGroups.slackChannel(ref);
+        } catch (err) {
+          return swallowAs("scope membership: project slack channel", false)(err);
+        }
+        if (linked) return (await channelPrivacy(deps, linked.channelId)) === true;
+      }
+      return true;
+    }
     return kind === "channel" && (await channelPrivacy(deps, ref)) === true;
   };
 }

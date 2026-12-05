@@ -451,6 +451,7 @@ export function createGenericChatInbound(deps: {
   }
 
   async function answerContext(query: SurfaceContextQuery): Promise<SurfaceContextResult> {
+    if (typeof query.searchAll === "string" && query.searchAll) return { messages: [], liveSearch: "unconfigured" };
     const ref = query.conversationTarget ? parseGenericChatRef(query.conversationTarget) : null;
     if (!ref) return { messages: [], note: "this conversation can't be read" };
     const container = chatContainer(ref);

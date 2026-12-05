@@ -1,10 +1,17 @@
 import type { Delivery, DeliveryProvenance, Destination, IncomingAttachment, OutgoingAttachment } from "../types.ts";
-import { scopeId as makeScopeId } from "../types.ts";
+import { isSystemActor, scopeId as makeScopeId } from "../types.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { ChannelResolution, GroupResolution, RecipientResolution } from "../directory/directory-store.ts";
 import { isVisible } from "../directory/visibility.ts";
 import { swallow } from "../util/errors.ts";
+
+export interface SurfaceSearchRoom {
+  kind: "dm" | "public" | "private";
+  callerChannelId?: string;
+  requiredSlackIds?: string[];
+  unmappedMembers?: boolean;
+}
 
 export interface SurfaceContextQuery {
   rateLimitRecipient?: { target: string; user: string };
@@ -18,10 +25,75 @@ export interface SurfaceContextQuery {
   live?: boolean;
   searchAll?: string;
   viewerToken?: string;
+  viewerSlackId?: string;
+  searchRoom?: SurfaceSearchRoom;
   file?: { ts: string; threadTs?: string; name?: string };
   fileIds?: string[];
   openGroup?: { participants: string[] };
   syncDirectory?: boolean;
+}
+
+export function directorySlackId(member: { principalId: string; slackId?: string } | undefined): string | undefined {
+  if (member?.slackId) return member.slackId;
+  if (member && !member.principalId.includes("@")) return member.principalId;
+  return undefined;
+}
+
+export async function resolveSurfaceSearchRoom(opts: {
+  inOwnPrivate: boolean;
+  publicRoom: boolean;
+  callerChannelId?: string;
+  members: ReadonlyArray<{ id: string }>;
+  extraIds?: readonly string[];
+  lookupDirectory?: (ids: string[]) => Promise<ReadonlyMap<string, { principalId: string; slackId?: string }>>;
+  logContext: string;
+}): Promise<{
+  searchRoom: SurfaceSearchRoom;
+  directoryByPrincipal: ReadonlyMap<string, { principalId: string; slackId?: string }>;
+}> {
+  const needsMembers = !opts.inOwnPrivate && !opts.publicRoom;
+  const ids = [
+    ...new Set(
+      [...(opts.extraIds ?? []), ...(needsMembers ? opts.members.map((m) => m.id) : [])].filter(
+        (id) => !isSystemActor(id),
+      ),
+    ),
+  ];
+  let directoryByPrincipal: ReadonlyMap<string, { principalId: string; slackId?: string }> = new Map();
+  let lookupFailed = false;
+  if (ids.length) {
+    if (opts.lookupDirectory) {
+      try {
+        directoryByPrincipal = await opts.lookupDirectory(ids);
+      } catch (err) {
+        swallow(opts.logContext, err);
+        lookupFailed = true;
+      }
+    } else {
+      lookupFailed = true;
+    }
+  }
+  if (opts.inOwnPrivate) return { searchRoom: { kind: "dm" }, directoryByPrincipal };
+  const caller = opts.callerChannelId ? { callerChannelId: opts.callerChannelId } : {};
+  if (opts.publicRoom) return { searchRoom: { kind: "public", ...caller }, directoryByPrincipal };
+  if (lookupFailed) return { searchRoom: { kind: "private", ...caller, unmappedMembers: true }, directoryByPrincipal };
+  const required = new Set<string>();
+  let unmappedMembers = false;
+  for (const member of opts.members) {
+    if (isSystemActor(member.id)) continue;
+    const slackId = directorySlackId(directoryByPrincipal.get(member.id));
+    if (slackId) required.add(slackId);
+    else unmappedMembers = true;
+  }
+  return {
+    searchRoom: {
+      kind: "private",
+      ...caller,
+      ...(required.size ? { requiredSlackIds: [...required] } : {}),
+      ...(unmappedMembers ? { unmappedMembers: true } : {}),
+    },
+    directoryByPrincipal,
+  };
 }
 
 export interface SurfaceContextResult {

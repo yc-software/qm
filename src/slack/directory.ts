@@ -104,11 +104,14 @@ export async function isAllInternalRoom(
 }
 
 export interface Directory {
+  readonly ownTeamId?: string;
+  readonly botUserId?: string;
   getUserSnapshot(client: any): Promise<{ byId: Map<string, CachedUser>; fetchedAt: number } | undefined>;
   forceDirectorySync(client: any, invalidateChannelId?: string, invalidatePrincipalId?: string): Promise<void>;
   classifyUserCached(client: any, userId: string | undefined): Promise<CachedUser & { ok: boolean }>;
   classifyActor(client: any, userId: string): Promise<ActorAssertion>;
   getChannelInfo(client: any, channel: string): Promise<ChannelMeta | undefined>;
+  channelMemberIds?(client: any, channel: string): Promise<string[]>;
   channelMembership(
     client: any,
     channel: string,
@@ -805,11 +808,18 @@ export function createDirectory(deps: {
   }
 
   return {
+    get ownTeamId() {
+      return ids.ownTeamId;
+    },
+    get botUserId() {
+      return ids.botUserId;
+    },
     getUserSnapshot,
     forceDirectorySync,
     classifyUserCached,
     classifyActor,
     getChannelInfo,
+    channelMemberIds: fetchChannelMemberIds,
     channelMembership,
     allInternalRosters,
     isAllInternalRoom: checkAllInternalRoom,
