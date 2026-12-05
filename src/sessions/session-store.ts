@@ -443,6 +443,7 @@ export interface SessionStore {
   setRuntime(sessionId: string, runtime: NonNullable<Session["runtime"]>): Promise<void>;
   setPersona(sessionId: string, personaId: string | null): Promise<boolean>;
   standingBotRoot(tenant: Tenant, scopeId: ScopeId, personaId: string): Promise<Session | null>;
+  standingBotRoots(tenant: Tenant, scopeId: ScopeId): Promise<Session[]>;
   claimBotRoot(tenant: Tenant, sessionId: string, personaId: string): Promise<void>;
   personasOfThreads(threadRefs: readonly string[]): Promise<Map<string, Set<string>>>;
   endedInFailure(sessionIds: readonly string[]): Promise<Set<string>>;

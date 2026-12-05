@@ -288,6 +288,16 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       return rows[0] ? rowToSession(rows[0]) : null;
     },
 
+    async standingBotRoots(tenant, scope): Promise<Session[]> {
+      const rows = await db
+        .forTenant(tenant)
+        .q("SELECT * FROM sessions WHERE tenant_id = $1 AND scope_id = $2 AND bot_root_id = id ORDER BY title, id", [
+          tenant.id,
+          scope,
+        ]);
+      return rows.map(rowToSession);
+    },
+
     async claimBotRoot(tenant, sessionId, personaId): Promise<void> {
       await db
         .forTenant(tenant)

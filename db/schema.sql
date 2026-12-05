@@ -2121,7 +2121,7 @@ CREATE TABLE public.bot_connections (
     approved_by text,
     created_at bigint NOT NULL,
     updated_at bigint NOT NULL,
-    CONSTRAINT bot_connections_reply_rule_check CHECK ((reply_rule = ANY (ARRAY['ask'::text, 'auto'::text]))),
+    CONSTRAINT bot_connections_reply_rule_check CHECK ((reply_rule = ANY (ARRAY['ask'::text, 'auto'::text, 'direct'::text]))),
     CONSTRAINT bot_connections_state_check CHECK ((state = ANY (ARRAY['proposed'::text, 'requested'::text, 'active'::text, 'paused'::text, 'ended'::text]))),
     CONSTRAINT bot_connections_two_rooms CHECK ((source_root_id <> target_root_id))
 );
@@ -2141,7 +2141,7 @@ CREATE TABLE public.bot_exchanges (
     created_at bigint NOT NULL,
     closed_at bigint,
     delivered_at bigint,
-    CONSTRAINT bot_exchanges_hold_reason_check CHECK ((hold_reason = ANY (ARRAY['owner_review'::text, 'not_covered'::text, 'file_changed'::text]))),
+    CONSTRAINT bot_exchanges_hold_reason_check CHECK ((hold_reason = ANY (ARRAY['owner_review'::text, 'not_covered'::text, 'file_changed'::text, 'file_unread'::text]))),
     CONSTRAINT bot_exchanges_state_check CHECK ((state = ANY (ARRAY['proposed'::text, 'waiting'::text, 'held'::text, 'released'::text, 'declined'::text, 'cancelled'::text])))
 );
 
@@ -4147,7 +4147,7 @@ CREATE INDEX bot_connections_by_target ON public.bot_connections USING btree (te
 
 CREATE INDEX bot_exchanges_by_connection ON public.bot_exchanges USING btree (tenant_id, connection_id, created_at DESC);
 
-CREATE INDEX bot_exchanges_held ON public.bot_exchanges USING btree (tenant_id, connection_id) WHERE (state = 'held'::text);
+CREATE INDEX bot_exchanges_open ON public.bot_exchanges USING btree (tenant_id, connection_id) WHERE (state = ANY (ARRAY['proposed'::text, 'waiting'::text, 'held'::text]));
 
 CREATE INDEX bot_exchanges_unsettled ON public.bot_exchanges USING btree (created_at) WHERE ((state = 'waiting'::text) OR ((state = 'released'::text) AND (delivered_at IS NULL)));
 
@@ -5711,4 +5711,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0022-d
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0023-bot-rooms-and-drive', 'c5f3d823b38d55d8ce54fa40b669966139192765de0204ad3b00ab4a2edbfe49');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0024-sessions-standing-bot-root-index', '6b48d54a1f3076edb5e64f6333db78a5b09b3b03a87fdcc9ad3e1f6bdd831318');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0025-sessions-bot-root-members-index', '4dc8482f5479bea097c9b7182acbe24f27f036c32fef48261d7e932bf1122301');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0026-bot-connections', '1af57828e844ae0781d739584fa32369ba300a21008d96fe8659b358e195752f');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0026-bot-connections', 'da707b542f5cd50807b2ca8ff121a1cd7e37b614c09934409d8fdddb47321946');

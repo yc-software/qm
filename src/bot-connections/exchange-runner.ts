@@ -20,6 +20,7 @@ import { composeReply, type ComposeModel, type SourceFile } from "./reply-compos
 import type { BotRoom, BotRooms } from "./rooms.ts";
 
 const DRIVE_PAGE = 200;
+const UTF8_BYTES_PER_CHAR = 3;
 
 const sourceOf = ({ path, seq, pinned }: SourceFile): ReplySource => ({ path, seq, pinned });
 
@@ -48,10 +49,10 @@ export interface ExchangeRunnerDeps {
   onHeld(tenant: Tenant, connection: BotConnection, exchange: BotExchange, target: BotRoom): Promise<void>;
 }
 
-type Approval = Pick<BotConnection, "audienceHash" | "approvedBy">;
+type Approval = Pick<BotConnection, "state" | "replyRule" | "audienceHash" | "approvedBy">;
 
-export const answersDirectly = (connection: Pick<BotConnection, "approvedBy">): boolean =>
-  connection.approvedBy === undefined;
+export const answersDirectly = (connection: Pick<BotConnection, "state" | "replyRule">): boolean =>
+  connection.state === "active" && connection.replyRule === "direct";
 
 export function audienceCleared(connection: Approval, source: BotRoom, target: BotRoom): boolean {
   return answersDirectly(connection)
@@ -83,12 +84,16 @@ export function createExchangeRunner(deps: ExchangeRunnerDeps) {
     let room = MAX_DOCUMENT_TEXT_CHARS - found.files.reduce((used, file) => used + file.text.length, 0);
     const read = async (path: string, seq: number, size?: number): Promise<void> => {
       const pinned = fresh.get(path) === seq;
+      const mayFit = (bytes: number): boolean => bytes <= room * UTF8_BYTES_PER_CHAR;
       const opened =
-        size === undefined || size <= room ? await drive.open(tenant, connection.targetRootId, path, seq) : null;
-      const fits = opened && opened.revision.size <= room;
-      if (opened && !fits) opened.stream.destroy();
-      const text = fits ? tryDecodeUtf8((await collectBytes(opened.stream)).data) : null;
-      if (text === null) return void found.unread.push({ path, seq, pinned, unread: true });
+        size === undefined || mayFit(size) ? await drive.open(tenant, connection.targetRootId, path, seq) : null;
+      if (opened && !mayFit(opened.revision.size)) opened.stream.destroy();
+      const text =
+        opened && mayFit(opened.revision.size) ? tryDecodeUtf8((await collectBytes(opened.stream)).data) : null;
+      if (text === null || text.length > room) {
+        const unread = opened && text === null && mayFit(opened.revision.size) ? "not_text" : "too_large";
+        return void found.unread.push({ path, seq, pinned, unread });
+      }
       room -= text.length;
       found.files.push({ path, seq, pinned, text });
     };
@@ -217,7 +222,10 @@ export function createExchangeRunner(deps: ExchangeRunnerDeps) {
     if (all.files.length > pinned.files.length || (!auto && all.files.length))
       draft = (await composeReply(compose, exchange.question, all.files)).answer;
     let holdReason: ExchangePatch["holdReason"] = "owner_review";
-    if (connection.replyRule === "auto") holdReason = stale ? "file_changed" : "not_covered";
+    if (connection.replyRule === "auto") {
+      const missed = pinned.unread.length ? "file_unread" : "not_covered";
+      holdReason = stale ? "file_changed" : missed;
+    }
     await hold(
       tenant,
       connection.id,

@@ -84,6 +84,7 @@ async function listConnections(ctx: ApiCtx): Promise<void> {
 function targetOf(raw: unknown): BotAskTarget | null {
   if (!isObj(raw)) return null;
   if (typeof raw.connectionId === "string") return { connectionId: raw.connectionId };
+  if (typeof raw.roomId === "string") return { roomId: raw.roomId };
   return typeof raw.code === "string" && raw.code.trim() ? { code: raw.code } : null;
 }
 

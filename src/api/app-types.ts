@@ -490,7 +490,11 @@ export interface App {
     principalId: string,
     sessionId: string,
     earlier?: { connectionId: string; before: number },
-  ): Promise<{ owner: boolean; connections: BotConnectionView[] } | null>;
+  ): Promise<{
+    owner: boolean;
+    askable: Array<{ roomId: string; bot: string }>;
+    connections: BotConnectionView[];
+  } | null>;
   askConnectedBot(
     tenant: Tenant,
     principalId: string,

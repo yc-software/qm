@@ -29,7 +29,7 @@ interface Connection {
   state: ConnectionState;
   direct: boolean;
   earlier: number | null;
-  replyRule?: "ask" | "auto";
+  replyRule?: "ask" | "auto" | "direct";
   pins?: Array<{ path: string; seq: number }>;
   stalePins?: string[];
   review: string | null;
@@ -40,10 +40,11 @@ interface Connection {
 
 export interface ConnectedBots {
   owner: boolean;
+  askable: Array<{ roomId: string; bot: string }>;
   connections: Connection[];
 }
 
-type AskTarget = { connectionId: string } | { code: string };
+type AskTarget = { connectionId: string } | { roomId: string } | { code: string };
 
 const connectionsUrl = (chatId: string): string => `/api/sessions/${encodeURIComponent(chatId)}/bot-connections`;
 
@@ -80,7 +81,7 @@ function connectionLabel(connection: Connection): string {
   if (connection.state === "ended") return "Disconnected";
   if (connection.state === "paused")
     return connection.direction === "answers"
-      ? "Paused: someone new joined their team"
+      ? "Paused: who can read their chat, or who owns this Bot, changed"
       : `Paused until ${owner} reviews it`;
   if (connection.state === "requested")
     return connection.direction === "answers" ? "Waiting for the owner's approval" : `Waiting for ${owner}`;
@@ -99,7 +100,7 @@ function exchangeLabel(exchange: Exchange, connection: Connection): string {
     held: connection.direction === "answers" ? "Draft waiting for the owner" : "Waiting for reply",
     released: "Answered",
     declined: `${connection.direction === "asks" ? connection.bot : "This Bot"} did not answer`,
-    cancelled: "Not sent: the connection ended or the question was withdrawn",
+    cancelled: "Closed without an answer: the connection ended or the question was withdrawn",
   };
   return labels[exchange.state];
 }
@@ -200,11 +201,7 @@ export function botConnectedTpl(
         ? listRowsTpl(view.connections.map((connection) => connectionTpl(botName, connection, actions)))
         : html`<div class="bot-chat-empty">
             No bots connected yet.
-            ${
-              view.owner
-                ? "Connect a bot with a code from its owner, then ask it a question."
-                : `${botName}'s owner connects other Bots here.`
-            }
+            ${view.owner ? "Connect a bot, then ask it a question." : `${botName}'s owner connects other Bots here.`}
           </div>`
     }
   </div>`;
@@ -243,9 +240,11 @@ export function openAskDialog(
   chatId: string,
   botName: string,
   known: Pick<Connection, "id" | "bot" | "state" | "direct"> | null,
+  askable: ConnectedBots["askable"],
   done: () => void,
 ): void {
   let code = "";
+  let roomId = known ? "" : (askable[0]?.roomId ?? "");
   let question = "";
   let error = "";
   let busy = false;
@@ -255,7 +254,8 @@ export function openAskDialog(
       error = "";
       redraw();
       try {
-        if (await askBot(chatId, known ? { connectionId: known.id } : { code }, question)) {
+        const fresh: AskTarget = roomId ? { roomId } : { code };
+        if (await askBot(chatId, known ? { connectionId: known.id } : fresh, question)) {
           done();
           close();
         }
@@ -267,7 +267,24 @@ export function openAskDialog(
     };
     return html`<div class="resource-form">
         ${
-          known
+          known || !askable.length
+            ? nothing
+            : html`<label
+                >Bot<select
+                  @change=${(e: Event) => {
+                    roomId = (e.target as HTMLSelectElement).value;
+                    redraw();
+                  }}
+                >
+                  ${askable.map(
+                    (bot) => html`<option value=${bot.roomId} ?selected=${bot.roomId === roomId}>${bot.bot}</option>`,
+                  )}
+                  <option value="" ?selected=${!roomId}>Another team's Bot (connect code)</option>
+                </select></label
+              >`
+        }
+        ${
+          known || roomId
             ? nothing
             : html`<p class="hint">
                   Ask the other Bot's owner for a connect code. They get one under Connected bots on their Bot.
@@ -305,7 +322,7 @@ export function openAskDialog(
         <button
           class="btn primary"
           type="button"
-          ?disabled=${busy || !question || (!known && !code)}
+          ?disabled=${busy || !question || (!known && !roomId && !code)}
           @click=${() => void send()}
         >
           ${known?.direct ? "Send" : "Review & send"}

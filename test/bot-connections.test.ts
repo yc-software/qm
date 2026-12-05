@@ -72,8 +72,8 @@ async function teams() {
   const sales = await team(MAYA, "Sales", [SAM]);
   const finance = await team(DEVON, "Finance", [], CANARY);
   const drive = (await app.botDrive(tenant, DEVON, finance.room.id))!;
-  const save = async (path: string, text: string) => {
-    const saved = await drive.commit({ opId: `${path}:${text}`, path, content: Buffer.from(text) });
+  const save = async (path: string, text: string | Uint8Array) => {
+    const saved = await drive.commit({ opId: `${path}:${text.length}:${text}`, path, content: Buffer.from(text) });
     assert.ok(saved.ok);
     return saved.revision.seq;
   };
@@ -257,7 +257,11 @@ test("disconnecting discards an open draft, and asking again waits for the owner
   await t.confirm(MAYA, again, { decision: "send" });
   await t.app.advanceBotExchange(t.tenant, again);
   const requested = await t.view(MAYA, t.sales.room);
-  assert.equal(requested.state, "requested", "asking again does not reconnect by itself");
+  assert.deepEqual(
+    [requested.state, requested.direct],
+    ["requested", false],
+    "asking again does not reconnect by itself, and a connection waiting for approval is not a same-people one",
+  );
   assert.equal(requested.exchanges.find((exchange) => exchange.id === again)!.state, "waiting");
 });
 
@@ -288,6 +292,24 @@ test("declining one reply keeps the connection, and auto-reply needs files the o
     pin: `${t.faqSeq + 9}:${FAQ}`,
   });
   assert.equal(old.outcome.status, "changed", "a version that is not the current one cannot be pinned");
+  const logo = await t.save("logo.bin", Uint8Array.of(0xff, 0xfe, 0xfd));
+  const pin = [`${logo}:logo.bin`, `${t.faqSeq}:${FAQ}`];
+  assert.equal(
+    (await t.confirm(DEVON, connectionId, { decision: "connect", rule: "auto", pin })).outcome.status,
+    "done",
+  );
+  const partial = await t.ask(MAYA, "expense review", { connectionId });
+  await t.confirm(MAYA, partial, { decision: "send" });
+  await t.settled(partial, "held");
+  const unread = await t.app.botConfirmSheet(t.tenant, DEVON, partial);
+  assert.ok(
+    unread?.action === "release" && unread.holdReason === "file_unread",
+    "no auto-reply from part of the files",
+  );
+  assert.deepEqual(
+    unread.sources.find((file) => file.path === "logo.bin"),
+    { path: "logo.bin", seq: logo, pinned: true, unread: "not_text" },
+  );
 });
 
 test("Bots with the same people talk without setup until their audiences differ", async () => {
@@ -301,8 +323,16 @@ test("Bots with the same people talk without setup until their audiences differ"
     ]);
   await share([t.sales.scope]);
   const qaRoom = (await t.app.standingBotSession(t.tenant, MAYA, { scopeId: t.sales.scope, personaId: qaId }))!;
-  const { code } = (await t.app.mintBotConnectCode(t.tenant, MAYA, qaRoom.id))!;
-  const started = await t.app.askConnectedBot(t.tenant, MAYA, t.sales.room.id, { code }, "ready?");
+  const offered = async (who: string) => (await t.app.botConnections(t.tenant, who, t.sales.room.id))!.askable;
+  assert.deepEqual(
+    await offered(MAYA),
+    [{ roomId: qaRoom.id, bot: "QA Bot" }],
+    "only Bots of the same team are listed",
+  );
+  assert.deepEqual(await offered(SAM), [], "and only to the owner");
+  const elsewhere = await t.app.askConnectedBot(t.tenant, MAYA, t.sales.room.id, { roomId: t.finance.room.id }, "hi");
+  assert.equal(elsewhere.ok, false, "another team's Bot cannot be picked by id");
+  const started = await t.app.askConnectedBot(t.tenant, MAYA, t.sales.room.id, { roomId: qaRoom.id }, "ready?");
   assert.deepEqual([started.ok, started.ok && started.review], [true, null], "no confirmation for the same audience");
   const answered = await t.settled((started as { exchangeId: string }).exchangeId, "released");
   assert.ok(answered.reply);

@@ -5,9 +5,9 @@ import { claimRows, type ClaimedRow } from "../tenants/claim.ts";
 import type { Tenant } from "../tenants/context.ts";
 
 export type ConnectionState = "proposed" | "requested" | "active" | "paused" | "ended";
-export type ReplyRule = "ask" | "auto";
+export type ReplyRule = "ask" | "auto" | "direct";
 export type ExchangeState = "proposed" | "waiting" | "held" | "released" | "declined" | "cancelled";
-export type HoldReason = "owner_review" | "not_covered" | "file_changed";
+export type HoldReason = "owner_review" | "not_covered" | "file_changed" | "file_unread";
 export type ConfirmAction = "send" | "connect" | "release";
 
 export interface DrivePin {
@@ -17,7 +17,7 @@ export interface DrivePin {
 
 export interface ReplySource extends DrivePin {
   pinned: boolean;
-  unread?: true;
+  unread?: "not_text" | "too_large";
 }
 
 export interface BotConnection {
@@ -80,7 +80,10 @@ export interface BotConnectionStore {
   waitingIn(tenant: Tenant, connectionId: string): Promise<string[]>;
   pair(
     tenant: Tenant,
-    seed: Pick<BotConnection, "id" | "sourceRootId" | "targetRootId" | "state" | "audienceHash" | "requestedBy">,
+    seed: Pick<
+      BotConnection,
+      "id" | "sourceRootId" | "targetRootId" | "state" | "replyRule" | "audienceHash" | "requestedBy"
+    >,
   ): Promise<BotConnection>;
   locked<T>(tenant: Tenant, connectionId: string, work: (held: LockedConnection) => Promise<T>): Promise<T | null>;
   mintCode(
@@ -226,7 +229,7 @@ function lockedConnection(client: PoolClient, tenant: Tenant, connection: BotCon
       return dropped.rowCount === 1;
     },
     async end() {
-      await held.update({ state: "ended", approvedBy: null, pins: [] });
+      await held.update({ state: "ended", replyRule: "ask", approvedBy: null, pins: [] });
       const open = [tenant.id, held.connection.id];
       await client.query(
         "DELETE FROM bot_exchanges WHERE tenant_id = $1 AND connection_id = $2 AND state = 'proposed'",
@@ -291,7 +294,7 @@ export function createPostgresBotConnectionStore(connectionString: string): BotC
           CROSS JOIN LATERAL (
             (SELECT ${EXCHANGE} ${of} ORDER BY created_at DESC LIMIT ${EXCHANGE_PAGE})
             UNION
-            (SELECT ${EXCHANGE} ${of} AND state = ANY('{proposed,waiting,held}'::text[]))
+            (SELECT ${EXCHANGE} ${of} AND state = ANY (ARRAY['proposed', 'waiting', 'held']))
           ) listed
           ORDER BY listed.created_at DESC`,
         [tenant.id, [...connectionIds], before ?? Number.MAX_SAFE_INTEGER],
@@ -314,7 +317,7 @@ export function createPostgresBotConnectionStore(connectionString: string): BotC
       const [row] = await pg.forTenant(tenant).q(
         `INSERT INTO bot_connections
            (tenant_id, id, source_root_id, target_root_id, state, reply_rule, audience_hash, requested_by, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, 'ask', $6, $7, $8, $8)
+         VALUES ($1, $2, $3, $4, $5, $9, $6, $7, $8, $8)
          ON CONFLICT (tenant_id, source_root_id, target_root_id) DO UPDATE SET updated_at = bot_connections.updated_at
          RETURNING ${CONNECTION}`,
         [
@@ -326,6 +329,7 @@ export function createPostgresBotConnectionStore(connectionString: string): BotC
           seed.audienceHash,
           seed.requestedBy,
           now,
+          seed.replyRule,
         ],
       );
       return toConnection(row!);

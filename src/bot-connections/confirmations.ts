@@ -177,7 +177,8 @@ export function createConfirmations(deps: ConfirmationDeps) {
     source: BotRoom,
     target: BotRoom,
   ): Promise<ConfirmOutcome> {
-    if (!ownsRoom(target, principalId) || !openToOwner(locked.connection.state)) return EXPIRED;
+    const open = openToOwner(locked.connection.state) && !answersDirectly(locked.connection);
+    if (!ownsRoom(target, principalId) || !open) return EXPIRED;
     const done = { status: "done", action: "connect" } as const;
     if (form.get("decision") !== "connect") {
       await locked.end();
@@ -275,7 +276,13 @@ export function createConfirmations(deps: ConfirmationDeps) {
       } else if (exchange?.state === "held" && ownsRoom(target, principalId)) {
         if (!cleared) return { action: "moved", to: sheetPath(connection.id) };
         action = "release";
-      } else if (!exchange && ownsRoom(target, principalId) && openToOwner(connection.state)) action = "connect";
+      } else if (
+        !exchange &&
+        ownsRoom(target, principalId) &&
+        openToOwner(connection.state) &&
+        !answersDirectly(connection)
+      )
+        action = "connect";
       if (!action) return null;
       const base: SheetBase = {
         id,
@@ -319,7 +326,7 @@ export function createConfirmations(deps: ConfirmationDeps) {
         ...base,
         action,
         requester,
-        state: connection.state,
+        state: connection.state === "active" && !cleared ? "paused" : connection.state,
         replyRule: connection.replyRule,
         question: asked.findLast((one) => one.state === "waiting")?.question ?? null,
         files: files.map((head) => {

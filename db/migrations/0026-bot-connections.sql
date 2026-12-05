@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS public.bot_connections (
     CONSTRAINT bot_connections_target_root_id_fkey FOREIGN KEY (tenant_id, target_root_id) REFERENCES public.sessions(tenant_id, id) ON DELETE CASCADE,
     CONSTRAINT bot_connections_two_rooms CHECK ((source_root_id <> target_root_id)),
     CONSTRAINT bot_connections_state_check CHECK ((state = ANY (ARRAY['proposed'::text, 'requested'::text, 'active'::text, 'paused'::text, 'ended'::text]))),
-    CONSTRAINT bot_connections_reply_rule_check CHECK ((reply_rule = ANY (ARRAY['ask'::text, 'auto'::text])))
+    CONSTRAINT bot_connections_reply_rule_check CHECK ((reply_rule = ANY (ARRAY['ask'::text, 'auto'::text, 'direct'::text])))
 );
 
 CREATE INDEX IF NOT EXISTS bot_connections_by_target ON public.bot_connections USING btree (tenant_id, target_root_id);
@@ -48,11 +48,11 @@ CREATE TABLE IF NOT EXISTS public.bot_exchanges (
     CONSTRAINT bot_exchanges_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id),
     CONSTRAINT bot_exchanges_connection_id_fkey FOREIGN KEY (tenant_id, connection_id) REFERENCES public.bot_connections(tenant_id, id) ON DELETE CASCADE,
     CONSTRAINT bot_exchanges_state_check CHECK ((state = ANY (ARRAY['proposed'::text, 'waiting'::text, 'held'::text, 'released'::text, 'declined'::text, 'cancelled'::text]))),
-    CONSTRAINT bot_exchanges_hold_reason_check CHECK ((hold_reason = ANY (ARRAY['owner_review'::text, 'not_covered'::text, 'file_changed'::text])))
+    CONSTRAINT bot_exchanges_hold_reason_check CHECK ((hold_reason = ANY (ARRAY['owner_review'::text, 'not_covered'::text, 'file_changed'::text, 'file_unread'::text])))
 );
 
 CREATE INDEX IF NOT EXISTS bot_exchanges_by_connection ON public.bot_exchanges USING btree (tenant_id, connection_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS bot_exchanges_held ON public.bot_exchanges USING btree (tenant_id, connection_id) WHERE (state = 'held'::text);
+CREATE INDEX IF NOT EXISTS bot_exchanges_open ON public.bot_exchanges USING btree (tenant_id, connection_id) WHERE (state = ANY (ARRAY['proposed'::text, 'waiting'::text, 'held'::text]));
 CREATE INDEX IF NOT EXISTS bot_exchanges_unsettled ON public.bot_exchanges USING btree (created_at) WHERE ((state = 'waiting'::text) OR ((state = 'released'::text) AND (delivered_at IS NULL)));
 
 ALTER TABLE public.bot_exchanges ENABLE ROW LEVEL SECURITY;

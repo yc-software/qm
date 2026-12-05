@@ -174,7 +174,7 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
       const [kids, files, links] = await Promise.all([
         found && shown === "workers" ? fetchSessionChildren(found.id) : null,
         found && shown === "drive" ? fetchDrive(found.id) : { files: [] },
-        found ? fetchConnected(found.id) : { owner: false, connections: [] },
+        found ? fetchConnected(found.id) : { owner: false, askable: [], connections: [] },
       ]);
       if (mine !== request) return;
       chat = found;
@@ -191,7 +191,7 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
     deps.reportError(errMessage(e, fallback));
     chat ??= null;
     drive ??= { files: [] };
-    connected ??= { owner: false, connections: [] };
+    connected ??= { owner: false, askable: [], connections: [] };
     draw();
   };
   const show = (next: BotTab, scope = roomScope()): void => {
@@ -257,8 +257,8 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
       });
     if (tab === "connected")
       return botConnectedTpl(persona.name, connected, {
-        connect: () => chat && openAskDialog(chat.id, persona.name, null, () => void load()),
-        ask: (connection) => chat && openAskDialog(chat.id, persona.name, connection, () => void load()),
+        connect: () => chat && openAskDialog(chat.id, persona.name, null, connected?.askable ?? [], () => void load()),
+        ask: (connection) => chat && openAskDialog(chat.id, persona.name, connection, [], () => void load()),
         code: () => chat && openCodeDialog(chat.id, persona.name),
         earlier: (connection) => {
           const mine = request;

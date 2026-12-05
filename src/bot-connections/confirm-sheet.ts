@@ -24,6 +24,8 @@ export const CONFIRM_PAGE = {
   button.quiet{background:transparent;color:var(--text);border-color:var(--border)}
   button.quiet:hover{background:var(--secondary);border-color:var(--border)}
   textarea:focus-visible{outline:2px solid var(--muted);outline-offset:2px}
+  .card form{margin-top:16px}
+  fieldset .warn{margin:0}
   a{color:inherit}`,
 };
 
@@ -109,6 +111,7 @@ function releaseSheet(sheet: Extract<Sheet, { action: "release" }>): string {
     owner_review: "",
     not_covered: "The files you approved for auto-reply did not cover this question.",
     file_changed: "A file you approved for auto-reply changed, so it was not used automatically.",
+    file_unread: "A file you approved for auto-reply could not be read, so nothing was answered automatically.",
   };
   const reason = sheet.holdReason ? reasons[sheet.holdReason] : "";
   return `<h1 id="title">Send this reply to ${source}?</h1>
@@ -121,7 +124,7 @@ ${
 }
 ${
   unread.length
-    ? `<p class="warn">The draft was written without ${unread.map((file) => escapeHtml(file.path)).join(", ")}: ${unread.length === 1 ? "that file is" : "those files are"} not text, or did not fit in one draft. Check the reply against ${unread.length === 1 ? "it" : "them"} before you send.</p>`
+    ? `<p class="warn">The draft was written without ${unread.map((file) => `${escapeHtml(file.path)} (${file.unread === "not_text" ? "not a text file" : "too large to fit in one draft"})`).join(", ")}. Check the reply against ${unread.length === 1 ? "it" : "them"} before you send.</p>`
     : ""
 }
 ${form(

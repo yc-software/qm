@@ -67,7 +67,7 @@ export interface BotConnectionView {
   exchanges: BotExchangeView[];
 }
 
-export type BotAskTarget = { connectionId: string } | { code: string };
+export type BotAskTarget = { connectionId: string } | { roomId: string } | { code: string };
 
 export type BotAsk =
   | { ok: true; exchangeId: string; review: string | null }
@@ -151,6 +151,14 @@ export function createBotConnectionMethods(deps: AppDeps, app: App, helpers: App
       void app.advanceBotExchange(tenant, id).catch(reportFailureAs("bot connection: advance", undefined, id));
   };
 
+  async function sameScopeRooms(tenant: Tenant, principalId: string, source: BotRoom) {
+    const standing = await deps.sessions.standingBotRoots(tenant, source.root.scopeId);
+    return helpers.botAccess.readable(
+      [principalId],
+      standing.filter((root) => root.id !== source.root.id && root.personaId),
+    );
+  }
+
   async function roomSeenBy(principalId: string, sessionId: string): Promise<BotRoom | null> {
     const session = await helpers.sessionForViewer(sessionId, principalId);
     return session?.botRootId ? rooms.of(session.botRootId) : null;
@@ -217,6 +225,15 @@ export function createBotConnectionMethods(deps: AppDeps, app: App, helpers: App
         ...new Set([...exchanges.map((exchange) => exchange.asker), ...[...others.values()].flatMap(ownerOf)]),
       ]);
       const nameIn = (principal: string): string => names.get(principal)?.displayName ?? "Someone";
+      const linked = new Set(found.flatMap((connection) => [connection.sourceRootId, connection.targetRootId]));
+      const [nearby, bots] =
+        owner && !earlier
+          ? await Promise.all([
+              sameScopeRooms(tenant, principalId, room),
+              deps.personas!.summaries(tenant, principalId, room.root.scopeId),
+            ])
+          : [[], []];
+      const botNames = new Map(bots.map((bot) => [bot.id, bot.name]));
       const views = found.flatMap((connection): BotConnectionView[] => {
         const answering = answers(connection);
         const other = others.get(answering ? connection.sourceRootId : connection.targetRootId);
@@ -258,7 +275,13 @@ export function createBotConnectionMethods(deps: AppDeps, app: App, helpers: App
           },
         ];
       });
-      return { owner, connections: views };
+      return {
+        owner,
+        askable: nearby
+          .filter((root) => !linked.has(root.id))
+          .map((root) => ({ roomId: root.id, bot: botNames.get(root.personaId!) ?? root.title ?? "Bot" })),
+        connections: views,
+      };
     },
 
     async askConnectedBot(tenant, principalId, sessionId, to, question) {
@@ -269,25 +292,27 @@ export function createBotConnectionMethods(deps: AppDeps, app: App, helpers: App
         reason: "owner_only",
         message: `Only ${source.ownerId ? await nameOf(source.ownerId) : "the owner"} can connect ${source.botName} to another team's Bot.`,
       });
-      if ("code" in to && !ownsRoom(source, principalId)) return ownerOnly();
+      if (!("connectionId" in to) && !ownsRoom(source, principalId)) return ownerOnly();
       const mine = await connections.store.connectionsOf(tenant, [source.root.id]);
-      let targetRootId: string | null | undefined;
-      if ("connectionId" in to)
-        targetRootId = mine.find(
+      let target: BotRoom | null = null;
+      if ("connectionId" in to) {
+        const chosen = mine.find(
           (connection) => connection.id === to.connectionId && connection.sourceRootId === source.root.id,
-        )?.targetRootId;
-      else {
+        );
+        target = chosen ? await rooms.of(chosen.targetRootId) : null;
+      } else if ("roomId" in to) {
+        const nearby = (await sameScopeRooms(tenant, principalId, source)).some((root) => root.id === to.roomId);
+        target = nearby ? await rooms.of(to.roomId) : null;
+      } else {
         const code = await connections.store.redeemCode(tenant, codeHashOf(to.code));
         const offered = code ? await rooms.of(code.targetRootId) : null;
-        targetRootId = offered && ownsRoom(offered, code!.createdBy) ? offered.root.id : null;
+        target = offered && ownsRoom(offered, code!.createdBy) && offered.root.id !== source.root.id ? offered : null;
       }
-      const target = targetRootId && targetRootId !== source.root.id ? await rooms.of(targetRootId) : null;
       if (!target) return UNAVAILABLE;
       const known = mine.find(
         (connection) => connection.sourceRootId === source.root.id && connection.targetRootId === target.root.id,
       );
-      const direct =
-        source.audienceHash === target.audienceHash && (!known || (known.state === "active" && answersDirectly(known)));
+      const direct = source.audienceHash === target.audienceHash && (!known || answersDirectly(known));
       const starts = !known || startsConnection(known.state);
       if (!direct && starts && !ownsRoom(source, principalId)) return ownerOnly();
       const connection = await connections.store.pair(tenant, {
@@ -295,12 +320,13 @@ export function createBotConnectionMethods(deps: AppDeps, app: App, helpers: App
         sourceRootId: source.root.id,
         targetRootId: target.root.id,
         state: direct ? "active" : "proposed",
+        replyRule: direct ? "direct" : "ask",
         audienceHash: source.audienceHash,
         requestedBy: principalId,
       });
       const exchangeId = `bx_${randomUUID()}`;
       const sent = await connections.store.locked(tenant, connection.id, async (locked) => {
-        const now = direct && locked.connection.state === "active" && answersDirectly(locked.connection);
+        const now = direct && answersDirectly(locked.connection);
         await locked.open({ id: exchangeId, asker: principalId, question, state: now ? "waiting" : "proposed" });
         return now;
       });
