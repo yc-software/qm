@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { harness, runtimeConfig, SESSION, stubMotion } from "./deep-link-boot-fixture.ts";
+import { harness, runtimeConfig, SESSION, settle, stubMotion } from "./deep-link-boot-fixture.ts";
 import { welcomeActivities } from "../src/welcome-ideas.ts";
 
 const idea = (id: string, icon: string, title: string) => ({ id, icon, title, prompt: title });
 
-test("a new person sees their company's seeded activities, only apps they connected themselves add theirs, and a click fills the composer unsent", async () => {
+test("a new person sees their company's seeded activities, only apps they connected themselves add theirs, and a click sends it as their first message", async () => {
   const welcome = {
     activities: [
       { ...idea("crm", "📇", "Build a tracker for the harbor pilots we are courting"), source: "from your goals" },
@@ -30,6 +30,7 @@ test("a new person sees their company's seeded activities, only apps they connec
     api: (path) => {
       if (path === "/me")
         return Response.json({ user: "tester", personalScope: "personal:tester", org: "test", permissions: [], ...me });
+      if (path === "/api/turn") return Response.json({ status: "queued" });
       return path.startsWith("/api/runtime-config") ? Response.json(runtimeConfig) : undefined;
     },
   });
@@ -46,6 +47,8 @@ test("a new person sees their company's seeded activities, only apps they connec
     for (let i = 0; i < 100 && !rows()[0]?.includes("Gmail"); i++)
       await new Promise((resolve) => setTimeout(resolve, 10));
     assert.match(h.mainText(), /Hi Maya!\s*Welcome to QM/);
+    assert.ok(document.querySelector("qm-onboarding-welcome .welcome-start > .welcome-composer .composer-input"));
+    assert.equal(document.querySelector(".chat-bottom-dock .composer-input"), null);
     assert.deepEqual(
       rows().map((row) => row.replace(/^\S+ /, "")),
       [
@@ -53,13 +56,6 @@ test("a new person sees their company's seeded activities, only apps they connec
         "Build a tracker for the harbor pilots we are courting from your goals",
       ],
     );
-    document.querySelector<HTMLButtonElement>("qm-onboarding-welcome .suggested-activity")!.click();
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    assert.equal(
-      document.querySelector<HTMLTextAreaElement>(".composer-input")!.value,
-      "Find the pilot replies I still owe",
-    );
-    assert.ok(!h.requests.includes("/api/turn"));
     assert.match(h.mainText(), /Connect your accounts/);
     assert.doesNotMatch(h.mainText(), /Connect your apps/);
     const link = (label: string) =>
@@ -80,6 +76,12 @@ test("a new person sees their company's seeded activities, only apps they connec
     await new Promise((resolve) => setTimeout(resolve, 30));
     assert.equal(document.querySelector("qm-welcome-about"), null);
     assert.equal(rows().length, 2);
+    document.querySelector<HTMLButtonElement>("qm-onboarding-welcome .suggested-activity")!.click();
+    await settle(() => h.requests.includes("/api/turn") && !document.querySelector("qm-onboarding-welcome"));
+    assert.ok(h.requests.includes("/api/turn"));
+    assert.equal(document.querySelector("qm-onboarding-welcome"), null);
+    assert.match(h.mainText(), /Find the pilot replies I still owe/);
+    assert.equal(document.querySelector<HTMLTextAreaElement>(".chat-bottom-dock .composer-input")!.value, "");
   } finally {
     await h.close();
     restoreMotion();
