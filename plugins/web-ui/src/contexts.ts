@@ -1,4 +1,5 @@
 import { reportHandledError } from "./browser-errors";
+import { isSharedChatScope } from "../../chassis/src/shared-chat-scope";
 import { previewFile } from "./file-open.ts";
 import { memberRowTpl, peopleResults, searchInternalPeople, type DirectoryMatch } from "./people-results";
 import { html, nothing, render, type TemplateResult } from "lit";
@@ -277,7 +278,7 @@ export function scopeTitle(scopeId: string | null, fallbackName?: string | null)
 }
 
 export function contextScope(session: Pick<CoreSession, "scopeId">): string | null {
-  return session.scopeId.startsWith("group:web:") ? null : session.scopeId;
+  return isSharedChatScope(session.scopeId) ? null : session.scopeId;
 }
 
 export function scopeCrumb(scopeId: string | null, fallbackName?: string | null): string | null {

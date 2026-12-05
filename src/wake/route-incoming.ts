@@ -1,8 +1,6 @@
 import { samePerson } from "../directory/person.ts";
 import type { Run } from "../runs/run-store.ts";
-import { conversationScope } from "../resolution/resolution-service.ts";
-import { sharedChatScope } from "../sessions/shared-chat.ts";
-import type { ScopeId, TurnOrigin } from "../types.ts";
+import type { TurnOrigin } from "../types.ts";
 
 export function isHalt(text: string, selfHandle = ""): boolean {
   const trimmed = text.trim();
@@ -19,7 +17,6 @@ export interface Incoming {
   selfHandle?: string;
   hasFiles: boolean;
   actorId: string;
-  scopeId: ScopeId;
   modelAccount?: string;
   dedupKey?: string;
   routed: boolean;
@@ -31,8 +28,6 @@ export type LiveTurn =
       kind: "run";
       origin: TurnOrigin["kind"];
       actorId: string;
-      threadRef: string;
-      scopeId: ScopeId;
       modelAccount?: string;
       dedupKey?: string | null;
       handlesThisMessage: boolean;
@@ -49,7 +44,6 @@ type TurnReason =
   | "nothing-live"
   | "only-subagents-live"
   | "duplicate"
-  | "other-context"
   | "account"
   | "automation-live"
   | "unprompted-live"
@@ -76,8 +70,6 @@ export function liveTurnOf(run: Run, handlesThisMessage = false): LiveTurn {
     kind: "run",
     origin: run.request.origin.kind,
     actorId: run.request.actor.id,
-    threadRef: run.sessionId,
-    scopeId: conversationScope(run.request.conversation, run.request.actor.id),
     ...(run.request.modelAccount ? { modelAccount: run.request.modelAccount } : {}),
     dedupKey: run.dedupKey ?? null,
     handlesThisMessage,
@@ -100,8 +92,6 @@ export function routeIncoming(message: Incoming, live: LiveTurn | null, prefs: I
     )
   )
     return { kind: "abort" };
-  if (live.kind === "run" && message.scopeId === sharedChatScope(live.threadRef) && live.scopeId !== message.scopeId)
-    return { kind: "turn", reason: "other-context" };
   if (live.kind === "descendants") return { kind: "turn", reason: "only-subagents-live" };
   if (!message.text.trim() && !message.hasFiles) return { kind: "drop", reason: "empty" };
   if (live.bot && message.person && !message.bot && !live.handlesThisMessage)

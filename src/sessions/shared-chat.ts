@@ -1,7 +1,9 @@
+import { isSharedChatScope } from "../../plugins/chassis/src/shared-chat-scope.ts";
 import type { AclStore } from "../acl/acl-store.ts";
 import type { FileArtifactStore } from "../files/file-artifact-store.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { ManagedGroupDirectory } from "../resolution/scope-membership.ts";
+import type { RunStore } from "../runs/run-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { parseScopeId, scopeId, type Principal, type ScopeId, type Session, type SpawnMeta } from "../types.ts";
 import { hashId } from "../util/crypto.ts";
@@ -24,10 +26,7 @@ export function isSharedChat(session: Pick<Session, "type" | "scopeId" | "thread
   );
 }
 
-export function isSharedChatScope(scope: ScopeId): boolean {
-  const { kind, ref } = parseScopeId(scope);
-  return kind === "group" && isWebThread(ref);
-}
+export { isSharedChatScope };
 
 export function managedGroupsOf(...directories: ManagedGroups[]): ManagedGroups {
   const of = (ref: string) => directories.find((directory) => directory.recognizes(ref));
@@ -73,6 +72,7 @@ export interface SharedChatDeps {
   >;
   files: Pick<FileArtifactStore, "resolveByIds">;
   acl: Pick<AclStore, "grant">;
+  runs: Pick<RunStore, "rehomeInFlight">;
   advisoryLock: AdvisoryLock;
   member(principalId: string): Principal | null;
 }
@@ -134,30 +134,52 @@ export function createSharedChats(deps: SharedChatDeps) {
     directory,
     rosterLock,
     chatTree,
-    share(tenant: Tenant, chat: Session, memberIds: readonly string[]): Promise<void> {
-      return deps.advisoryLock.withLock("session-tree-admission", async () => {
-        const root = (await deps.sessions.get(chat.id)) ?? chat;
-        const moving = !isSharedChat(root);
+    async share(tenant: Tenant, chat: Session, memberIds: readonly string[]): Promise<void> {
+      const root = (await deps.sessions.get(chat.id)) ?? chat;
+      const moving = !isSharedChat(root);
+      if (moving) await shareFiles(tenant, root);
+      await deps.advisoryLock.withLock("session-tree-admission", async () => {
         const tree = await chatTree(root);
         const ref = root.threadRef;
         const present = (await deps.sessions.participantsOfMany([root.id])).get(root.id) ?? [];
         const next = rosterOf([...present, ...memberIds]);
         const audience = next.members.flatMap((id) => deps.member(id) ?? []);
+        const metas = new Map(
+          tree.flatMap((session) =>
+            moving && session.spawnMeta
+              ? [[session.id, sharedSpawnMeta(session.spawnMeta, ref, audience, next.version)] as const]
+              : [],
+          ),
+        );
         await deps.sessions.shareChat(
           tenant,
           moving ? root.id : null,
           tree.map((session) => session.id),
           memberIds,
           sharedChatScope(ref),
+          metas,
+        );
+        if (!moving) return;
+        await deps.runs.rehomeInFlight(
+          tenant,
           new Map(
-            tree.flatMap((session) =>
-              moving && session.spawnMeta
-                ? [[session.id, sharedSpawnMeta(session.spawnMeta, ref, audience, next.version)] as const]
-                : [],
-            ),
+            tree.map((session) => [
+              session.threadRef,
+              {
+                conversation: {
+                  ...(session.id === root.id ? {} : metas.get(session.id)?.conversation),
+                  kind: "group" as const,
+                  channelRef: ref,
+                  threadRef: session.threadRef,
+                  audience,
+                  publishMembers: audience,
+                },
+                sessionParticipantIds: next.members,
+                scopeVersion: next.version,
+              },
+            ]),
           ),
         );
-        if (moving) await shareFiles(tenant, root);
       });
     },
   };

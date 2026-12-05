@@ -1751,7 +1751,7 @@ export async function pollRun(
       consecutiveFailures = 0;
     } catch (e) {
       if (signal?.aborted) return abortStream(stream, partial);
-      if (e instanceof ApiError && e.status === 404) return finish(stream, partial, st, "");
+      if (e instanceof ApiError && e.status === 404) return finish(stream, partial, st, st.acc);
       if (e instanceof ApiError && e.status >= 400 && e.status < 500) return fail(stream, partial, e.message);
       consecutiveFailures++;
       if (now() - st.lastProgressAt > RUN_IDLE_MS) return failIdle();

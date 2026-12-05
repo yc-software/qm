@@ -156,6 +156,9 @@ test("a colleague added while the agent replies reads at once and their message 
       "ok",
     );
     assert.equal((await current()).scopeId, sharedChatScope(threadRef));
+    const live = (await built.runs.activeForThread(threadRef))!;
+    assert.equal(live.request.conversation.kind, "group");
+    assert.equal((await built.app.getRun(live.id, "member"))?.status, "running");
     const view = await built.app.getSessionForViewer(session.id, { actorId: "member" });
     assert.match(JSON.stringify(view?.items), /a long private question/);
 

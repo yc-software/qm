@@ -1878,6 +1878,7 @@ export function buildApp(
     sessions,
     files,
     acl,
+    runs,
     advisoryLock,
     member: (principalId) => {
       const principal = identity.classify(principalId);
