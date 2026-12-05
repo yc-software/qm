@@ -1,5 +1,5 @@
 import { previewFile } from "./file-open.ts";
-import { peopleResults, type DirectoryMatch } from "./people-results";
+import type { ShareSource, ShareView } from "./share-dialog";
 import { html, nothing, render, type TemplateResult } from "lit";
 import {
   ArrowLeft,
@@ -26,7 +26,7 @@ import {
   fileContentUrl,
   type ProjectIcon,
 } from "./core-bridge";
-import { UI_BASE } from "./deep-link";
+import { deepLinkPath, UI_BASE } from "./deep-link";
 import { errMessage, swallowAs } from "../../chassis/src/errors";
 import { actionSnippet, avatarTpl, fieldSelect, formatBytes, menuSelect, relTime } from "./ui";
 import { chatSurfaceMark } from "./surface-mark";
@@ -90,13 +90,8 @@ export const contextsState = {
   createName: "",
   createSaving: false,
   createError: "",
-  memberProjectId: null as string | null,
-  memberQuery: "",
-  memberMatches: [] as DirectoryMatch[],
-  memberSearching: false,
   memberBusy: false,
   memberError: "",
-  memberSearchedQuery: "",
   slackEditing: false,
   slackValue: "",
   slackBusy: false,
@@ -105,16 +100,6 @@ export const contextsState = {
 
 let contextsLoading = false;
 let contextsNotice = "";
-let memberSearchSeq = 0;
-const MEMBER_SEARCH_DEBOUNCE_MS = 300;
-let memberSearchTimer: ReturnType<typeof setTimeout> | undefined;
-
-function cancelMemberSearchTimer(): void {
-  if (memberSearchTimer !== undefined) {
-    clearTimeout(memberSearchTimer);
-    memberSearchTimer = undefined;
-  }
-}
 let createProjectOpener: HTMLElement | null = null;
 let createProjectSeq = 0;
 let contextsResetSeq = 0;
@@ -149,20 +134,13 @@ export function resetContextsState(): void {
   contextsState.createName = "";
   contextsState.createSaving = false;
   contextsState.createError = "";
-  contextsState.memberProjectId = null;
-  contextsState.memberQuery = "";
-  contextsState.memberMatches = [];
-  contextsState.memberSearching = false;
   contextsState.memberBusy = false;
   contextsState.memberError = "";
-  contextsState.memberSearchedQuery = "";
   contextsState.slackEditing = false;
   contextsState.slackValue = "";
   contextsState.slackBusy = false;
   contextsState.slackError = "";
-  cancelMemberSearchTimer();
   contextsNotice = "";
-  memberSearchSeq++;
   contextsFetchSeq++;
   createProjectSeq++;
   contextsResetSeq++;
@@ -460,7 +438,11 @@ function detailTpl(c: CoreContext): TemplateResult {
         <div class="context-detail-actions">
           ${
             c.project
-              ? html`<button class="btn context-add-member" type="button" @click=${() => toggleMemberPicker(c)}>
+              ? html`<button
+                  class="btn context-add-member"
+                  type="button"
+                  @click=${() => void import("./share-dialog").then(({ openShareDialog }) => openShareDialog(projectShare(c)))}
+                >
                   ${icon(UserPlus, 15)}<span>Add people</span>
                 </button>`
               : nothing
@@ -713,7 +695,6 @@ function projectSlackSection(context: CoreContext): TemplateResult {
 
 function projectMembersSection(context: CoreContext): TemplateResult {
   const project = context.project!;
-  const pickerOpen = contextsState.memberProjectId === project.id;
   return html`
     <section class="context-panel project-members" aria-labelledby="project-people-title">
       <div class="context-panel-heading">
@@ -744,7 +725,7 @@ function projectMembersSection(context: CoreContext): TemplateResult {
                       type="button"
                       aria-label=${`Remove ${label}`}
                       ${tip(`Remove ${label}`)}
-                      ?disabled=${contextsState.memberSearching || contextsState.memberBusy}
+                      ?disabled=${contextsState.memberBusy}
                       @click=${() => void removeProjectMember(context, principalId)}
                     >
                       ${icon(X, 15)}
@@ -755,68 +736,8 @@ function projectMembersSection(context: CoreContext): TemplateResult {
           `;
         })}
       </div>
-      ${pickerOpen ? memberPicker(context) : nothing}
       ${contextsState.memberError ? html`<div class="project-member-status error" aria-live="polite">${contextsState.memberError}</div>` : nothing}
     </section>
-  `;
-}
-
-function memberPicker(context: CoreContext): TemplateResult {
-  const members = new Set(projectPeople(context));
-  const matches = contextsState.memberMatches.filter((match) => !members.has(match.principalId)).slice(0, 8);
-  const idle = !contextsState.memberSearching && !contextsState.memberBusy && !contextsState.memberError;
-  let emptyNote = "";
-  if (idle && contextsState.memberSearchedQuery && matches.length === 0) {
-    emptyNote = contextsState.memberMatches.length
-      ? "Everyone matching is already in this project."
-      : `No matches for “${contextsState.memberSearchedQuery}”.`;
-  }
-  let memberStatus = emptyNote;
-  if (contextsState.memberSearching) memberStatus = "Searching…";
-  else if (contextsState.memberBusy) memberStatus = "Working…";
-  return html`
-    <form class="project-member-picker" @submit=${(event: SubmitEvent) => void searchProjectMembers(event, context)}>
-      <label for="project-member-search">Add people</label>
-      <div class="project-member-search-row">
-        ${icon(Search, 16)}
-        <input
-          id="project-member-search"
-          data-focus-key="project-member-search"
-          name="query"
-          type="search"
-          autocomplete="off"
-          maxlength="80"
-          placeholder="Search by name or handle"
-          .value=${contextsState.memberQuery}
-          ?disabled=${contextsState.memberBusy}
-          @input=${(event: InputEvent) => {
-            contextsState.memberQuery = (event.currentTarget as HTMLInputElement).value;
-            scheduleMemberSearch(context);
-          }}
-        />
-        <button
-          class="project-icon-button"
-          type="submit"
-          aria-label="Search"
-          ${tip("Search")}
-          ?disabled=${contextsState.memberSearching || contextsState.memberBusy}
-        >
-          ${icon(Search, 15)}
-        </button>
-        <button
-          class="project-icon-button"
-          type="button"
-          aria-label="Close"
-          ${tip("Close")}
-          ?disabled=${contextsState.memberBusy}
-          @click=${closeMemberPicker}
-        >
-          ${icon(X, 15)}
-        </button>
-      </div>
-      ${peopleResults(matches, contextsState.memberSearching || contextsState.memberBusy, (match) => void addProjectMember(context, match))}
-      <div class="project-member-status" aria-live="polite">${memberStatus}</div>
-    </form>
   `;
 }
 
@@ -1246,140 +1167,55 @@ async function createProject(event: SubmitEvent): Promise<void> {
   }
 }
 
-function toggleMemberPicker(context: CoreContext): void {
-  memberSearchSeq++;
-  cancelMemberSearchTimer();
-  contextsState.memberProjectId =
-    contextsState.memberProjectId === context.project?.id ? null : (context.project?.id ?? null);
-  contextsState.memberQuery = "";
-  contextsState.memberMatches = [];
-  contextsState.memberSearching = false;
-  contextsState.memberError = "";
-  contextsState.memberSearchedQuery = "";
-  contextsState.slackEditing = false;
-  contextsState.slackValue = "";
-  contextsState.slackBusy = false;
-  contextsState.slackError = "";
-  drawContexts();
-  if (contextsState.memberProjectId)
-    queueMicrotask(() => document.querySelector<HTMLInputElement>("#project-member-search")?.focus());
-}
-
-function closeMemberPicker(): void {
-  memberSearchSeq++;
-  cancelMemberSearchTimer();
-  contextsState.memberProjectId = null;
-  contextsState.memberQuery = "";
-  contextsState.memberMatches = [];
-  contextsState.memberSearching = false;
-  contextsState.memberError = "";
-  contextsState.memberSearchedQuery = "";
-  contextsState.slackEditing = false;
-  contextsState.slackValue = "";
-  contextsState.slackBusy = false;
-  contextsState.slackError = "";
-  drawContexts();
-}
-
-function scheduleMemberSearch(context: CoreContext): void {
-  cancelMemberSearchTimer();
-  memberSearchSeq++;
-  const hadVisibleState =
-    contextsState.memberSearching || contextsState.memberError !== "" || contextsState.memberSearchedQuery !== "";
-  contextsState.memberSearching = false;
-  contextsState.memberError = "";
-  contextsState.memberSearchedQuery = "";
-  contextsState.slackEditing = false;
-  contextsState.slackValue = "";
-  contextsState.slackBusy = false;
-  contextsState.slackError = "";
-  const query = contextsState.memberQuery.trim();
-  if (query.length < 2) {
-    if (hadVisibleState || contextsState.memberMatches.length) {
-      contextsState.memberMatches = [];
+function projectShare(context: CoreContext): ShareSource {
+  let project = context.project!;
+  const personal = (principalId: string): string => `personal:${principalId}`;
+  const view = (): ShareView => ({
+    grantees: project.members
+      .filter((member) => member.principalId !== project.ownerId)
+      .map((member) => ({
+        scope: personal(member.principalId),
+        permission: "read",
+        ...(isProjectOwner(context) ? {} : { fixed: true }),
+        ...(member.viaChannel && project.slackChannel
+          ? { badge: `#${project.slackChannel.channelName}`, fixed: true }
+          : {}),
+      })),
+    people: Object.fromEntries(
+      project.members.map((member) => [
+        personal(member.principalId),
+        { name: member.displayName, ...(member.avatarUrl ? { avatarUrl: member.avatarUrl } : {}) },
+      ]),
+    ),
+  });
+  return {
+    noun: "project",
+    title: project.name,
+    owner: personal(project.ownerId),
+    link: new URL(deepLinkPath(UI_BASE, "contexts", null, context.scopeId), location.origin).href,
+    roles: { view: { label: "Member" }, manage: { label: "Member" } },
+    load: async () => ({
+      ...view(),
+      offers: { org: false, manage: false, email: false, public: false, places: false, external: false },
+    }),
+    send: async ({ scope = "", access, principalId = scope.slice("personal:".length) }) => {
+      project = await changeProjectMember(project.id, principalId, access === "none");
+      upsertProject(project);
       drawContexts();
-    }
-    return;
-  }
-  memberSearchTimer = setTimeout(() => {
-    memberSearchTimer = undefined;
-    void runMemberSearch(context, query);
-  }, MEMBER_SEARCH_DEBOUNCE_MS);
-  if (hadVisibleState) drawContexts();
+      return { ...view(), target: { scope: personal(principalId) } };
+    },
+  };
 }
 
-async function searchProjectMembers(event: SubmitEvent, context: CoreContext): Promise<void> {
-  event.preventDefault();
-  if (!context.project || contextsState.memberBusy) return;
-  cancelMemberSearchTimer();
-  const input = (event.currentTarget as HTMLFormElement).elements.namedItem("query") as HTMLInputElement | null;
-  const query = input?.value.trim() ?? "";
-  contextsState.memberQuery = query;
-  contextsState.memberError = "";
-  if (query.length < 2) {
-    contextsState.memberMatches = [];
-    contextsState.memberSearchedQuery = "";
-    contextsState.memberError = "Enter at least two characters.";
-    drawContexts();
-    return;
-  }
-  await runMemberSearch(context, query);
-}
-
-async function runMemberSearch(context: CoreContext, query: string): Promise<void> {
-  if (!context.project || contextsState.memberBusy) return;
-  if (contextsState.memberProjectId !== context.project.id) return;
-  const projectId = context.project.id;
-  const searchSeq = ++memberSearchSeq;
-  contextsState.memberSearching = true;
-  drawContexts();
-  try {
-    const response = await api<{ matches?: DirectoryMatch[] }>(`/api/directory/resolve?q=${encodeURIComponent(query)}`);
-    if (searchSeq !== memberSearchSeq || contextsState.memberProjectId !== projectId) return;
-    contextsState.memberMatches = (response.matches ?? []).filter((match) => match.type === "internal");
-    contextsState.memberSearchedQuery = query;
-  } catch (error) {
-    if (searchSeq !== memberSearchSeq || contextsState.memberProjectId !== projectId) return;
-    contextsState.memberSearchedQuery = "";
-    contextsState.memberError = errMessage(error, "Couldn't search for people.");
-  } finally {
-    if (searchSeq === memberSearchSeq) {
-      contextsState.memberSearching = false;
-      drawContexts();
-    }
-  }
-}
-
-async function addProjectMember(context: CoreContext, member: DirectoryMatch): Promise<void> {
-  if (!context.project || contextsState.memberBusy) return;
-  const resetSeq = contextsResetSeq;
-  memberSearchSeq++;
-  cancelMemberSearchTimer();
-  contextsState.memberSearching = false;
-  contextsState.memberBusy = true;
-  contextsState.memberError = "";
-  drawContexts();
-  try {
-    const response = await api(`/api/projects/${encodeURIComponent(context.project.id)}/members`, {
-      method: "POST",
-      body: JSON.stringify({ memberId: member.principalId }),
-    });
-    if (resetSeq !== contextsResetSeq) return;
-    const project = projectFromResponse(response);
-    if (!project) throw new Error("Core returned an invalid project");
-    upsertProject(project);
-    contextsState.memberQuery = "";
-    contextsState.memberMatches = [];
-    contextsState.memberSearchedQuery = "";
-  } catch (error) {
-    if (resetSeq !== contextsResetSeq) return;
-    contextsState.memberError = errMessage(error, "Couldn't add that person.");
-  } finally {
-    if (resetSeq === contextsResetSeq) {
-      contextsState.memberBusy = false;
-      drawContexts();
-    }
-  }
+async function changeProjectMember(projectId: string, principalId: string, remove: boolean): Promise<CoreProject> {
+  const members = `/api/projects/${encodeURIComponent(projectId)}/members`;
+  const response = await api(
+    remove ? `${members}/${encodeURIComponent(principalId)}` : members,
+    remove ? { method: "DELETE" } : { method: "POST", body: JSON.stringify({ memberId: principalId }) },
+  );
+  const project = projectFromResponse(response);
+  if (!project) throw new Error("Core returned an invalid project");
+  return project;
 }
 
 async function removeProjectMember(context: CoreContext, principalId: string): Promise<void> {
@@ -1387,20 +1223,12 @@ async function removeProjectMember(context: CoreContext, principalId: string): P
   const label = memberLabel(context, principalId);
   if (!window.confirm(`Remove ${label} from ${context.name || "this project"}?`)) return;
   const resetSeq = contextsResetSeq;
-  memberSearchSeq++;
-  cancelMemberSearchTimer();
-  contextsState.memberSearching = false;
   contextsState.memberBusy = true;
   contextsState.memberError = "";
   drawContexts();
   try {
-    const response = await api(
-      `/api/projects/${encodeURIComponent(context.project.id)}/members/${encodeURIComponent(principalId)}`,
-      { method: "DELETE" },
-    );
+    const project = await changeProjectMember(context.project.id, principalId, true);
     if (resetSeq !== contextsResetSeq) return;
-    const project = projectFromResponse(response);
-    if (!project) throw new Error("Core returned an invalid project");
     upsertProject(project);
   } catch (error) {
     if (resetSeq !== contextsResetSeq) return;
@@ -1459,14 +1287,7 @@ function contextSessionRow(s: CoreSession): TemplateResult {
 }
 
 function selectContext(scopeId: string | null): void {
-  memberSearchSeq++;
-  cancelMemberSearchTimer();
-  contextsState.memberProjectId = null;
-  contextsState.memberQuery = "";
-  contextsState.memberMatches = [];
-  contextsState.memberSearching = false;
   contextsState.memberError = "";
-  contextsState.memberSearchedQuery = "";
   contextsState.slackEditing = false;
   contextsState.slackValue = "";
   contextsState.slackBusy = false;

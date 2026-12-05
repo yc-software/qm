@@ -1,6 +1,6 @@
 import type { TemplateResult } from "lit";
 import type { BotCron } from "./bot-presence";
-import type { ProjectIcon } from "./core-bridge";
+import { api, type ProjectIcon } from "./core-bridge";
 
 export type PersonaRole = "owner" | "write" | "read";
 
@@ -30,6 +30,7 @@ export interface PersonaGrant {
   grantedBy?: string;
   grantedAt?: number | string;
   label?: string;
+  avatarUrl?: string;
   personasEnabled: boolean;
   pinned?: boolean;
 }
@@ -45,6 +46,21 @@ export type ManageField = "description" | "instructions";
 
 export const ROLE_LABELS: Record<PersonaRole, string> = { owner: "Owner", write: "Can edit", read: "Can chat" };
 export const ROLE_ORDER: PersonaRole[] = ["owner", "write", "read"];
+export const ROLE_HINTS: Record<PersonaRole, string> = {
+  owner: "Manage access and credentials",
+  write: "Change instructions and skills",
+  read: "Chat with it",
+};
+export const savePersonaAccess = (
+  id: string,
+  access: ReadonlyArray<Pick<PersonaGrant, "scopeId" | "role" | "pinned">>,
+): Promise<unknown> =>
+  api(`/api/personas/${encodeURIComponent(id)}/access`, {
+    method: "PUT",
+    body: JSON.stringify({
+      access: access.map(({ scopeId, role, pinned }) => ({ scopeId, role, ...(pinned ? { pinned } : {}) })),
+    }),
+  });
 export const canEditPersona = (role: PersonaRole): boolean => role === "owner" || role === "write";
 export const canSharePersona = (role: PersonaRole): boolean => role === "owner";
 export const cronTitle = (cron: BotCron): string =>

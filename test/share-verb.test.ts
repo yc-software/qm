@@ -80,6 +80,7 @@ function fakeApp(state: FakeState): App {
     async channelName() {
       return undefined;
     },
+    directoryMembersFor: async () => new Map(),
     async roomAudience(claims: CapabilityClaims) {
       return { internalRoom: claims.internalAudience === true, members: claims.members ?? [] };
     },

@@ -5,7 +5,7 @@ import { errMessage } from "../../chassis/src/errors";
 import { api } from "./core-bridge";
 import { icon } from "./icons";
 import { appState } from "./shell-state";
-import type { OwnCredential, PersonaDetail } from "./bot-types";
+import { savePersonaAccess, type OwnCredential, type PersonaDetail } from "./bot-types";
 
 export async function openCredentialPicker(persona: PersonaDetail, reload: (flash: string) => void): Promise<void> {
   const opener = document.activeElement as HTMLElement | null;
@@ -179,16 +179,8 @@ export async function openChannelPicker(
     draw();
     try {
       const current = await deps.fetchPersona(persona.id);
-      if (!current.access.some((grant) => grant.scopeId === channel.scopeId)) {
-        await api(`/api/personas/${encodeURIComponent(persona.id)}/access`, {
-          method: "PUT",
-          body: JSON.stringify({
-            access: [...current.access, { scopeId: channel.scopeId, role: "read" as const, pinned: false }].map(
-              ({ scopeId, role, pinned }) => ({ scopeId, role, ...(pinned ? { pinned } : {}) }),
-            ),
-          }),
-        });
-      }
+      if (!current.access.some((grant) => grant.scopeId === channel.scopeId))
+        await savePersonaAccess(persona.id, [...current.access, { scopeId: channel.scopeId, role: "read" }]);
       close();
       await deps.onAdded(persona.id, `Added #${channel.name}.`);
     } catch (cause) {

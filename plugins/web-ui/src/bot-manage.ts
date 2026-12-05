@@ -20,13 +20,14 @@ import {
   canEditPersona,
   canSharePersona,
   cronTitle,
+  ROLE_HINTS,
   ROLE_LABELS,
   ROLE_ORDER,
+  savePersonaAccess,
   type Flash,
   type ManageField,
   type PersonaDetail,
   type PersonaGrant,
-  type PersonaRole,
   type PersonaView,
 } from "./bot-types";
 
@@ -90,12 +91,6 @@ function grantLabel(grant: PersonaGrant): string {
   return grant.label ?? granteeLabel(grant.scopeId);
 }
 
-const ROLE_HINTS: Record<PersonaRole, string> = {
-  owner: "Manage access and credentials",
-  write: "Change instructions and skills",
-  read: "Chat with it",
-};
-
 function accessRowTpl(persona: PersonaDetail, grant: PersonaGrant, lastOwner: boolean): TemplateResult {
   const label = grantLabel(grant);
   const avatarName = isMe(grant) ? appState.me?.displayName || appState.me?.user || label : label;
@@ -104,7 +99,7 @@ function accessRowTpl(persona: PersonaDetail, grant: PersonaGrant, lastOwner: bo
     ${
       grant.scopeId.startsWith("org:")
         ? html`<span class="project-member-avatar" aria-hidden="true">${icon(Building2, 16)}</span>`
-        : avatarTpl({ key: grant.scopeId, name: avatarName })
+        : avatarTpl({ key: grant.scopeId, name: avatarName, avatarUrl: grant.avatarUrl })
     }
     <span class="permission-person-label" dir="auto">${label}</span>
     ${
@@ -309,12 +304,7 @@ async function saveAccess(
   md().redraw();
   try {
     const { access } = await md().fetchPersona(persona.id);
-    await api(`/api/personas/${encodeURIComponent(persona.id)}/access`, {
-      method: "PUT",
-      body: JSON.stringify({
-        access: change(access).map(({ scopeId, role, pinned }) => ({ scopeId, role, ...(pinned ? { pinned } : {}) })),
-      }),
-    });
+    await savePersonaAccess(persona.id, change(access));
     md().setBusyId(null);
     return true;
   } catch (e) {

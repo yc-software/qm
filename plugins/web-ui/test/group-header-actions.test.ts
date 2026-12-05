@@ -144,9 +144,10 @@ for (const action of ["Archive session", "Share conversation"]) {
       assert.equal(group.querySelector(".split-pane-title-text")?.textContent?.trim(), "a");
       group.querySelector<HTMLButtonElement>(`.split-pane-actions [aria-label="${action}"]`)!.click();
       if (action === "Share conversation") {
-        document.querySelector<HTMLButtonElement>(".session-share-dialog .project-dialog-actions button")!.click();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        document.querySelector<HTMLButtonElement>(".share-dialog .share-copy")!.click();
       }
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await new Promise((resolve) => setTimeout(resolve, 20));
       const expected = action === "Archive session" ? "POST /api/sessions/a" : "POST /api/sessions/a/share";
       assert.ok(requests.includes(expected), JSON.stringify(requests));
       assert.ok(!requests.includes("POST /api/sessions/b"));

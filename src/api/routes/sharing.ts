@@ -4,7 +4,7 @@ import { errMessage } from "../../util/errors.ts";
 import { sendJson } from "../http.ts";
 import { isObj, requirePersonAuthority } from "./shared.ts";
 import { scopeId } from "../../types.ts";
-import { viewerScopeLabels } from "./directory.ts";
+import { scopePeople, viewerScopeLabels } from "./directory.ts";
 import type { CapabilityClaims } from "../../auth/capability-token.ts";
 import { isArtifactType, type ArtifactType } from "../artifact-share.ts";
 import { actionApproved, routeSignOff } from "../action-approval.ts";
@@ -55,8 +55,12 @@ async function shareView(ctx: ApiCtx, type: ArtifactType, id: string, claims: Ca
   const labels = await viewerScopeLabels(ctx, claims.actorId, scopes);
   const view = { ok: true as const, owner: r.owner, offers: r.offers, grantees: r.access, labels };
   if (type !== "deploy") return view;
-  const externalSharing = await externalAppSharingAllowed(ctx.deps.featureFlags, r.owner);
-  return { ...view, public: (await ctx.app.getApp(r.id))?.public === true && externalSharing, externalSharing };
+  const [externalSharing, published] = await Promise.all([
+    externalAppSharingAllowed(ctx.deps.featureFlags, r.owner),
+    ctx.app.getApp(r.id),
+  ]);
+  const url = published ? ctx.app.appUrl(published) : undefined;
+  return { ...view, public: published?.public === true && externalSharing, externalSharing, ...(url ? { url } : {}) };
 }
 
 function sendView(ctx: ApiCtx, view: Awaited<ReturnType<typeof shareView>>, extra: object = {}): void {
@@ -70,7 +74,9 @@ export async function readShares(ctx: ApiCtx): Promise<void> {
   const claims = claimsOf(ctx);
   if (!claims) return sendJson(res, 403, { error: "forbidden" });
   if (!isArtifactType(params.type!)) return sendJson(res, 404, { error: "not_found" });
-  return sendView(ctx, await shareView(ctx, params.type, params.id!, claims));
+  const view = await shareView(ctx, params.type, params.id!, claims);
+  if (!view.ok) return sendView(ctx, view);
+  return sendView(ctx, view, { people: await scopePeople(ctx, [view.owner, ...view.grantees.map((g) => g.scope)]) });
 }
 
 export async function changeShares(ctx: ApiCtx): Promise<void> {

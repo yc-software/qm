@@ -1,4 +1,4 @@
-import { isPrincipalType, PRINCIPAL_TYPES, scopeId, scopeLabel, personalScope } from "../../types.ts";
+import { isPrincipalType, parseScopeId, PRINCIPAL_TYPES, scopeId, scopeLabel, personalScope } from "../../types.ts";
 import type { DirectoryMember } from "../../directory/directory-store.ts";
 import { canonicalPerson } from "../../directory/person.ts";
 import { cleanDisplayName } from "../../identity/user-store.ts";
@@ -249,6 +249,24 @@ export async function viewerScopeLabels(
     if (scopes.includes(scope)) labels[scope] = `#${channel.name}`;
   }
   return labels;
+}
+
+export async function scopePeople(
+  ctx: Pick<ApiCtx, "app">,
+  scopes: readonly string[],
+): Promise<Record<string, { name: string; avatarUrl?: string }>> {
+  const people = scopes.filter((scope) => parseScopeId(scope).kind === "personal");
+  const members = await ctx.app
+    .directoryMembersFor(people.map((scope) => parseScopeId(scope).ref))
+    .catch(swallowAs("scope people: directory lookup", new Map<string, DirectoryMember>()));
+  return Object.fromEntries(
+    people.flatMap((scope) => {
+      const member = members.get(parseScopeId(scope).ref);
+      if (!member?.displayName) return [];
+      const avatarUrl = member.avatarUrl?.startsWith("https://") ? member.avatarUrl : undefined;
+      return [[scope, { name: member.displayName, ...(avatarUrl ? { avatarUrl } : {}) }]];
+    }),
+  );
 }
 
 async function scopeLabels(ctx: ApiCtx): Promise<void> {
