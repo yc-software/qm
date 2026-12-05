@@ -128,6 +128,7 @@
       "fast-uri": "3.1.9"
     },
     "brace-expansion": "^5.0.12",
+    "cross-spawn": "7.1.1",
     "fast-json-stringify": {
       "fast-uri": "4.2.3"
     },
