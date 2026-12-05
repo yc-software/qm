@@ -1,14 +1,17 @@
 import { contentId } from "../sandbox/review-gate.ts";
 import type { DeployFile } from "../deploy/deploy-service.ts";
 import { errMessage } from "../util/errors.ts";
+import { tierOf, type Tier } from "./tier.ts";
 import {
   cleared,
+  endingJson,
   findingText,
   parseReview,
   readCheckout,
   repoFacts,
   REVIEWER_PROMPT,
   reviewPrompt,
+  TIER_REVIEWER_PROMPT,
   type ReviewRecord,
   type ReviewSource,
   type ReviewStore,
@@ -48,19 +51,39 @@ export interface AutoPilot {
 const MEMORY_PAGE = 50;
 
 export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
+  async function ask(system: string, prompt: string) {
+    const asked = await turn.ask(system, prompt, turn.signal);
+    if (!asked) throw new Error("no model is available to review with");
+    return asked;
+  }
+
+  async function decide(tier: Tier, change: string): Promise<Tier> {
+    if (tier.label !== "review") return tier;
+    const { label, reason } = endingJson((await ask(TIER_REVIEWER_PROMPT, change)).answer, "label");
+    return {
+      ...tier,
+      decision: label === "low-risk" ? "low-risk" : "needs-human",
+      ...(typeof reason === "string" ? { reason } : {}),
+    };
+  }
+
   async function judge(
     id: string,
     kind: ReviewRecord["kind"],
     source: ReviewSource,
     extra: Pick<ReviewRecord, "repo" | "base">,
+    raw?: string,
   ) {
-    const asked = await turn.ask(REVIEWER_PROMPT, reviewPrompt(source), turn.signal);
-    if (!asked) throw new Error("no model is available to review with");
+    const asked = await ask(REVIEWER_PROMPT, reviewPrompt(source));
+    const review = parseReview(asked.answer);
+    const change = `<document name="${source.change.name}">\n${source.change.body}\n</document>`;
+    const tier = raw !== undefined && review.verdict === "accept" ? await decide(tierOf(raw), change) : undefined;
     const record: ReviewRecord = {
       id,
       kind,
       ...extra,
-      ...parseReview(asked.answer),
+      ...review,
+      ...(tier ? { tier } : {}),
       model: asked.model,
       by: turn.actorId,
       at: Date.now(),
@@ -102,6 +125,7 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
         "commit",
         { ...checkout.source, facts: memory.facts },
         { repo: checkout.repo, base: checkout.base },
+        checkout.raw,
       );
       const count = memory.facts.length + checkout.source.carried.length;
       return { record, repoGuardrails: { count, ...("problem" in memory ? { memoryProblem: memory.problem } : {}) } };
