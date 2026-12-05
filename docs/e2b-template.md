@@ -63,7 +63,7 @@ core builds `<template>-<cpus>cpu-<memory>mb` from it with E2B's Template SDK
 nothing has to be built ahead of time. A dimension left out keeps the shape of the
 deployment's other E2B computers. E2B fixes the shape when the sandbox is created, so a
 computer cannot be resized on restart, and the team's plan caps the shape: E2B refuses
-a build above the cap (8 vCPU and 8 GiB on Pro) and the agent sees that refusal.
+a build above the cap (8 vCPU and 8 GiB for the team this was tested on) and the agent sees that refusal.
 
 ## Layer tools baked into a child template
 
