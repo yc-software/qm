@@ -1,3 +1,5 @@
+import { isObj } from "../util/objects.ts";
+import { autoPilotTools } from "./agent-tools/auto-pilot.ts";
 import type { DocumentInput } from "../core/documents.ts";
 import type { TurnHandoff } from "./runtime-types.ts";
 import { type ToolDefinition } from "@earendil-works/pi-coding-agent";
@@ -163,7 +165,7 @@ export function pauseStampAfterToolCall(
   return async () => (endedOnPurpose(ref) ? { terminate: true } : undefined);
 }
 
-const APP_EDIT_TOOL_NAMES = new Set(["app_files", "apps", "execute", "skills", "files", "history"]);
+const APP_EDIT_TOOL_NAMES = new Set(["app_files", "apps", "auto_pilot", "execute", "skills", "files", "history"]);
 const EPHEMERAL_OMITTED_TOOLS = new Set([
   "apps",
   "app_files",
@@ -194,6 +196,7 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
   const { createGoal, getGoal, updateGoal } = goalTools(kit);
   const { clientTools } = pageClientTools(kit);
   const { attach, finishSilently, context, runtime, withdrawApproval } = turnTools(kit);
+  const autoPilot = autoPilotTools(kit);
 
   const tools = [
     ...(!delegateWork ? [{ ...execute, handlesAbort: true }] : []),
@@ -215,6 +218,15 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
     }),
     ...(ref.current?.appFiles ? [resourceTool("app_files", appFileTools(kit))] : []),
     ...(!delegateWork ? [resourceTool("code", codeTools(kit))] : []),
+    ...(ref.current?.autoPilot
+      ? [
+          {
+            ...resourceTool("auto_pilot", { review: autoPilot.review, waive: autoPilot.waive }),
+            needsApproval: (params: unknown) => isObj(params) && params.action === "waive",
+            approvalReason: "only the person can waive a finding of QM's review",
+          },
+        ]
+      : []),
     memory,
     history,
     ...(!delegateWork ? [background] : []),

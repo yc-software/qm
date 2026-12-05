@@ -141,7 +141,8 @@ for (const failExecution of [false, true]) {
           const parts = [...text.matchAll(/'([0-9a-f-]{36})'/g)].map((m) => m[1]);
           assert.equal(parts.length, 2);
           assert.ok(text.includes("GIT_CONFIG_COUNT='1' GIT_CONFIG_KEY_0='core.hooksPath' GIT_CONFIG_VALUE_0="));
-          expected = `${REVIEW_GATE_ENV.GIT_CONFIG_VALUE_0}\n${parts.join("")}\n`;
+          assert.ok(text.includes("/v1/auto-pilot/reviews/0"));
+          expected = `${REVIEW_GATE_ENV.GIT_CONFIG_VALUE_0}\n404\n${parts.join("")}\n`;
           return "root";
         },
         waitForBotReply: async () => {

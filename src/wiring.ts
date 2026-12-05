@@ -1,3 +1,4 @@
+import type { ReviewRecord } from "./auto-pilot/review.ts";
 import type { LoadSample } from "./sandbox/load-probe.ts";
 import type { PromptSnapshot } from "./core/orchestrator/prompt-snapshot.ts";
 import { onTenantLoad } from "./tenants/cache.ts";
@@ -1353,6 +1354,7 @@ export function buildApp(
   const consentLinks: ConsentLinkStore = createConsentLinkStore(artifactMap<ConsentLinkRecord>("consent_links"));
   const oauthFlows: OAuthFlowStore = createOAuthFlowStore(artifactMap<OAuthState>("oauth_flows"));
   const secretDrops: SecretDropStore = createSecretDropStore(artifactMap("secret_drops"));
+  const autoPilotReviews = artifactMap<ReviewRecord>("auto_pilot_reviews");
 
   const sessions: SessionStore = createPostgresSessionStore(databaseUrl);
   memorySessions.store = sessions;
@@ -1507,6 +1509,18 @@ export function buildApp(
     companyModelId: (id: string) => companyModelId(id, directProviderAvailability),
     resolveFallbackRuntime: () => configStore.getPurposeRuntime("fallback"),
   });
+  const autoPilot = {
+    store: autoPilotReviews,
+    ask: async (system: string, prompt: string, signal?: AbortSignal) => {
+      const route = await modelRoutes.route(modelRoutes.baseModelId());
+      const answer = await oneShot("auto-pilot-review", route.model, route.keys, system, prompt, {
+        ...(route.gateway ? { modelGateway: route.gateway } : {}),
+        purpose: "judge",
+        ...(signal ? { signal } : {}),
+      });
+      return answer === undefined ? undefined : { answer, model: route.modelId };
+    },
+  };
   const baseAgent =
     overrides.agent ??
     createAgent({
@@ -2193,6 +2207,7 @@ export function buildApp(
     sessions,
     files,
     toolOutput,
+    autoPilot,
     sandbox,
     sandboxResources,
     swarms,
@@ -3216,6 +3231,7 @@ export function buildApp(
     consentLinks,
     oauthFlows,
     secretDrops,
+    autoPilotReviews,
     modelGatewayTransport: gatewayTransport,
     modelRoutes,
     budget,

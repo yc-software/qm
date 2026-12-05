@@ -1,0 +1,134 @@
+import { contentId } from "../sandbox/review-gate.ts";
+import type { DeployFile } from "../deploy/deploy-service.ts";
+import { errMessage } from "../util/errors.ts";
+import {
+  cleared,
+  findingText,
+  parseReview,
+  readCheckout,
+  repoFacts,
+  REVIEWER_PROMPT,
+  reviewPrompt,
+  type ReviewRecord,
+  type ReviewSource,
+  type ReviewStore,
+  type Run,
+} from "./review.ts";
+
+type AskReviewer = (
+  system: string,
+  prompt: string,
+  signal?: AbortSignal,
+) => Promise<{ answer: string; model: string } | undefined>;
+
+export interface AutoPilotTurn {
+  store: ReviewStore;
+  ask: AskReviewer;
+  actorId: string;
+  run(sandboxId?: string): Promise<Run>;
+  collect(dir: string, sandboxId?: string): Promise<DeployFile[]>;
+  ownNotebook(): Promise<string>;
+  searchMemory(query: string, limit: number): Promise<string[]>;
+  signal?: AbortSignal;
+}
+
+type ReviewRequest = { dir: string; base: string; sandboxId?: string } | { publishDir: string; sandboxId?: string };
+
+export interface ReviewOutcome {
+  record: ReviewRecord;
+  repoGuardrails?: { count: number; memoryProblem?: string };
+}
+
+export interface AutoPilot {
+  review(request: ReviewRequest): Promise<ReviewOutcome>;
+  waive(id: string, waivers: ReadonlyArray<{ finding: string; reason: string }>): Promise<ReviewRecord>;
+  contentReviewed(files: readonly DeployFile[]): Promise<{ id: string; reviewed: boolean }>;
+}
+
+const MEMORY_PAGE = 50;
+
+export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
+  async function judge(
+    id: string,
+    kind: ReviewRecord["kind"],
+    source: ReviewSource,
+    extra: Pick<ReviewRecord, "repo" | "base">,
+  ) {
+    const asked = await turn.ask(REVIEWER_PROMPT, reviewPrompt(source), turn.signal);
+    if (!asked) throw new Error("no model is available to review with");
+    const record: ReviewRecord = {
+      id,
+      kind,
+      ...extra,
+      ...parseReview(asked.answer),
+      model: asked.model,
+      by: turn.actorId,
+      at: Date.now(),
+    };
+    await turn.store.put(id, record);
+    return record;
+  }
+
+  async function guardrailFacts(repo: string): Promise<string[]> {
+    const own = repoFacts((await turn.ownNotebook()).split("\n"), repo);
+    for (let limit = MEMORY_PAGE; ; limit *= 2) {
+      const found = repoFacts(await turn.searchMemory(`Auto-pilot guardrail ${repo}`, limit), repo);
+      if (found.length < limit) return [...new Set([...own, ...found])];
+    }
+  }
+
+  return {
+    async review(request) {
+      if ("publishDir" in request) {
+        const files = await turn.collect(request.publishDir, request.sandboxId);
+        const source: ReviewSource = {
+          change: {
+            name: `app published from ${request.publishDir}`,
+            body: `Every file below ships as it is: ${files.map((f) => f.path).join(", ")}`,
+          },
+          files: files.map((f) => ({ name: `app: ${f.path}`, body: Buffer.from(f.data).toString("utf8") })),
+          carried: [],
+          facts: [],
+        };
+        return { record: await judge(contentId(files), "content", source, {}) };
+      }
+      const checkout = await readCheckout(await turn.run(request.sandboxId), request.dir, request.base);
+      const memory = await guardrailFacts(checkout.repo).then(
+        (facts) => ({ facts }),
+        (error: unknown) => ({ facts: [], problem: errMessage(error) }),
+      );
+      const record = await judge(
+        checkout.sha,
+        "commit",
+        { ...checkout.source, facts: memory.facts },
+        { repo: checkout.repo, base: checkout.base },
+      );
+      const count = memory.facts.length + checkout.source.carried.length;
+      return { record, repoGuardrails: { count, ...("problem" in memory ? { memoryProblem: memory.problem } : {}) } };
+    },
+
+    async waive(id, waivers) {
+      if (waivers.some((w) => !w.reason.trim())) throw new Error("every waiver needs a reason");
+      const now = Date.now();
+      const updated = await turn.store.update(id, (record) => {
+        const open = new Set(record.findings.map(findingText));
+        const unknown = waivers.find((w) => !open.has(w.finding));
+        if (unknown) throw new Error(`no finding of review ${id} reads exactly: ${unknown.finding}`);
+        return {
+          ...record,
+          waivers: [
+            ...(record.waivers ?? []),
+            ...waivers.map((w) => ({ finding: w.finding, reason: w.reason.trim(), by: turn.actorId, at: now })),
+          ],
+        };
+      });
+      if (!updated) throw new Error(`no review is recorded for ${id}`);
+      return updated;
+    },
+
+    async contentReviewed(files) {
+      const id = contentId(files);
+      return { id, reviewed: cleared(await turn.store.get(id)) };
+    },
+  };
+}
