@@ -22,7 +22,7 @@ export function renderStep(step: Step, index: number, outputChars = SHOWN_OUTPUT
   return lines.join("\n\n");
 }
 
-export function counts(run: RunResult): { calls: number; recorded: number; simulated: number; errors: number } {
+function counts(run: RunResult): { calls: number; recorded: number; simulated: number; errors: number } {
   const calls = run.steps.flatMap((step) => step.calls);
   return {
     calls: calls.length,

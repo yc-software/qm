@@ -22,7 +22,7 @@ export interface WorldOptions {
   simulatedBefore?: readonly RecordedCall[];
 }
 
-export const SIMULATOR_PROMPT = `You play the outside world for an AI agent that is being tested. The agent called one tool. Reply with exactly what that tool would return.
+const SIMULATOR_PROMPT = `You play the outside world for an AI agent that is being tested. The agent called one tool. Reply with exactly what that tool would return.
 
 Rules:
 1. Reply with the raw tool output only. No commentary, no explanation, no code fences unless the tool itself prints them.

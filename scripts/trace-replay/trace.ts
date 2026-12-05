@@ -1,7 +1,12 @@
 import { readFileSync } from "node:fs";
 import type { Message } from "@earendil-works/pi-ai";
 import type { Item } from "../../src/sessions/items.ts";
-import { OMITTED_IMAGE_TEXT, reconstructMessagesFromHistory, recordedToolArguments } from "../../src/agent/replay.ts";
+import {
+  OMITTED_IMAGE_TEXT,
+  reconstructMessagesFromHistory,
+  recordedToolArguments,
+  type PiReplayMessage,
+} from "../../src/agent/replay.ts";
 
 export interface TraceTool {
   name: string;
@@ -45,7 +50,7 @@ export function splitTurn(trace: Trace): TurnSplit {
   return { startMessages: reconstructMessagesFromHistory(before).map(withoutImages), originalTurn };
 }
 
-function withoutImages(message: Message): Message {
+function withoutImages(message: PiReplayMessage): Message {
   if (message.role === "assistant" || typeof message.content === "string") return message;
   const content = message.content.map((block) =>
     block.type === "image" ? { type: "text" as const, text: OMITTED_IMAGE_TEXT } : block,

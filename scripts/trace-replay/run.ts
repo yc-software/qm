@@ -11,7 +11,7 @@ import {
 import type { TraceTool } from "./trace.ts";
 import type { AnswerSource, World } from "./world.ts";
 
-export interface StepToolCall {
+interface StepToolCall {
   tool: string;
   args: Record<string, unknown>;
   output: string;
