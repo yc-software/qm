@@ -47,8 +47,12 @@ test("AI access", async (t) => {
     if (name === "account") account = body.provider ?? body.account;
     if (name === "account") return Response.json(status());
     if (name === "api-key") connections.push({ provider: body.provider, kind: "apikey" });
-    if (name === "disconnect") connections = connections.filter((c) => c.provider !== body.provider);
-    if (name === "api-key" || name === "disconnect") return Response.json({ ok: true });
+    if (name === "api-key") return Response.json({ ok: true });
+    if (name === "disconnect") {
+      connections = connections.filter((c) => c.provider !== body.provider);
+      if (account === body.provider) account = "company";
+      return Response.json(status());
+    }
     if (name === "chatgpt/poll") return Response.json({ status: "pending" });
     if (name === "claude/start")
       return Response.json({ authorizeUrl: "https://example.test/claude", verifier: "test-verifier" });
@@ -123,7 +127,7 @@ test("AI access", async (t) => {
     assert.match(doc.querySelector('[role="alert"]')!.textContent!, /Status unavailable/);
     fetcher = server;
     await press("Retry");
-    assert.equal(pick("company").getAttribute("aria-pressed"), "true");
+    assert.equal(pick("company").getAttribute("aria-checked"), "true");
   });
 
   await t.test("connecting with an API key makes that account the active one", async () => {
@@ -142,10 +146,27 @@ test("AI access", async (t) => {
       { name: "api-key", body: { provider: "openai", apiKey: "test-only-key" } },
       { name: "account", body: { account: "personal", provider: "openai" } },
     ]);
-    assert.equal(pick("openai").getAttribute("aria-pressed"), "true");
-    assert.equal(pick("company").getAttribute("aria-pressed"), "false");
+    assert.equal(pick("openai").getAttribute("aria-checked"), "true");
+    assert.equal(pick("company").getAttribute("aria-checked"), "false");
     assert.equal(appState.me.modelAuthConnected, true);
     assert.equal(changed, 1);
+  });
+
+  await t.test("leaving Settings while a key is saving still makes it the active account", async () => {
+    const el = await mount({});
+    let release!: () => void;
+    const saved = new Promise<void>((resolve) => (release = resolve));
+    fetcher = async (path, init) => {
+      if (path.endsWith("/api-key")) await saved;
+      return server(path, init);
+    };
+    await paste(await keyField("openai"), "sk-ant-test-only");
+    assert.equal(writes.at(-1)?.name, "chatgpt/start");
+    await paste(doc.querySelector<HTMLInputElement>(".mc-field input")!, "sk-test-only");
+    el.remove();
+    release();
+    await tick();
+    assert.equal(account, "openai");
   });
 
   await t.test("an approval that lands after switching to an API key is ignored", async () => {
@@ -178,7 +199,7 @@ test("AI access", async (t) => {
     pick("openai").click();
     pick("company").click();
     await tick();
-    assert.equal(pick("openai").getAttribute("aria-pressed"), "true");
+    assert.equal(pick("openai").getAttribute("aria-checked"), "true");
     assert.equal(pick("company").disabled, true);
     release();
     await tick();
@@ -193,7 +214,7 @@ test("AI access", async (t) => {
     await press("Yes, disconnect");
     assert.equal(connections.length, 0);
     assert.equal(account, "company");
-    assert.equal(pick("company").getAttribute("aria-pressed"), "true");
+    assert.equal(pick("company").getAttribute("aria-checked"), "true");
     assert.equal(pick("anthropic").getAttribute("aria-expanded"), "false");
   });
 

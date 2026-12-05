@@ -3,6 +3,7 @@ import { keyed } from "lit/directives/keyed.js";
 import { ArrowUpRight, Building2, Check } from "lucide";
 import "./model-connect.css";
 import { api, ApiError } from "./core-bridge";
+import { reportHandledError } from "./browser-errors";
 import { errMessage } from "../../chassis/src/errors";
 import { burstConfetti } from "./effort-confetti";
 import { icon, modelMark } from "./icons";
@@ -72,7 +73,10 @@ const API_ERROR_COPY: Record<string, string> = {
 
 function friendly(e: unknown): string {
   const code = e instanceof ApiError ? (e.body as { error?: unknown } | null)?.error : undefined;
-  return (typeof code === "string" && API_ERROR_COPY[code]) || errMessage(e);
+  const copy = typeof code === "string" ? API_ERROR_COPY[code] : undefined;
+  if (!copy) return errMessage(e);
+  reportHandledError("model-connect", e);
+  return copy;
 }
 
 function connected(status: Status): boolean {
@@ -135,7 +139,8 @@ class ModelConnect extends LitElement {
   disconnectedCallback(): void {
     super.disconnectedCallback();
     document.removeEventListener("visibilitychange", this.pollOnReturn);
-    this.close();
+    this.draft = "";
+    if (!this.working) this.close();
     this.controller.abort();
   }
 
@@ -145,14 +150,12 @@ class ModelConnect extends LitElement {
 
   private begin(): () => boolean {
     const epoch = ++this.epoch;
-    return () => epoch === this.epoch && this.isConnected;
+    return () => epoch === this.epoch;
   }
 
   private call<T>(path: string, body?: unknown): Promise<T> {
-    return api<T>(`/api/user-model-auth/${path}`, {
-      ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
-      signal: this.controller.signal,
-    });
+    if (body === undefined) return api<T>(`/api/user-model-auth/${path}`, { signal: this.controller.signal });
+    return api<T>(`/api/user-model-auth/${path}`, { method: "POST", body: JSON.stringify(body) });
   }
 
   private apply(status: Status): void {
@@ -216,6 +219,7 @@ class ModelConnect extends LitElement {
       return;
     }
     if (this.status?.account !== id) void this.use(id);
+    else if (this.gate) void this.settle(id);
   }
 
   private async use(id: Source): Promise<void> {
@@ -291,7 +295,7 @@ class ModelConnect extends LitElement {
       return;
     }
     this.pollingEpoch = epoch;
-    const live = () => epoch === this.epoch && this.isConnected;
+    const live = () => epoch === this.epoch;
     try {
       const result = await this.call<{ status: string }>("chatgpt/poll", {
         deviceAuthId: device.deviceAuthId,
@@ -358,17 +362,12 @@ class ModelConnect extends LitElement {
       this.armed = id;
       return;
     }
-    const wasActive = this.isActive(id);
     this.close();
     const live = this.begin();
     this.working = "disconnect";
     this.target = id;
     try {
-      await this.call("disconnect", { provider: id });
-      let status = await this.call<Status>("status");
-      const fallback: Source | undefined = status.required ? status.connections[0]?.provider : "company";
-      if (wasActive && fallback && status.individualModelAuth && !connected(status))
-        status = await this.call<Status>("account", accountBody(fallback));
+      const status = await this.call<Status>("disconnect", { provider: id });
       if (live()) this.commit(status);
     } catch (e) {
       if (live()) this.fail(id, friendly(e));
@@ -382,7 +381,8 @@ class ModelConnect extends LitElement {
     try {
       await navigator.clipboard.writeText(code);
       this.copied = true;
-    } catch {
+    } catch (e) {
+      reportHandledError("model-connect.copy", e);
       this.fail("openai", "Couldn't copy the code. Type it into ChatGPT instead.");
     }
   }
@@ -515,7 +515,7 @@ class ModelConnect extends LitElement {
         ${this.field({
           placeholder: `${p.keyPrefix}…`,
           secret: true,
-          complete: (text) => text.startsWith(p.keyPrefix) && !text.includes(" "),
+          complete: (text) => PROVIDERS.find((o) => text.startsWith(o.keyPrefix)) === p && !text.includes(" "),
         })}`;
     else if (p.id === "anthropic") body = this.claudeSteps(flow.kind === "claude" ? flow : null);
     else body = this.chatgptSteps(flow.kind === "chatgpt" ? flow : null);
@@ -563,8 +563,9 @@ class ModelConnect extends LitElement {
         <button
           class="mc-pick"
           type="button"
+          role=${selectable ? "radio" : nothing}
           aria-label=${selectable ? nothing : `Connect ${provider.name}`}
-          aria-pressed=${selectable ? String(active) : nothing}
+          aria-checked=${selectable ? String(active) : nothing}
           aria-expanded=${selectable ? nothing : String(open)}
           ?disabled=${this.working !== null}
           @click=${() => this.pick(id)}
@@ -575,13 +576,15 @@ class ModelConnect extends LitElement {
         ${
           provider && kind
             ? html`<button
-                class="settings-theme-link mc-disconnect ${armed ? "armed" : ""}"
+                class="kc-text-action danger mc-disconnect ${armed ? "armed" : ""}"
                 type="button"
                 ?disabled=${this.working !== null}
                 @blur=${() => {
                   this.armed = null;
                 }}
-                @click=${() => void this.disconnect(provider.id)}
+                @click=${(e: MouseEvent) => {
+                  if (e.detail <= 1) void this.disconnect(provider.id);
+                }}
               >
                 ${armed ? "Yes, disconnect" : "Disconnect"}
               </button>`
@@ -592,7 +595,9 @@ class ModelConnect extends LitElement {
             ? html`<span class="mc-radio ${active ? "on" : ""}" aria-hidden="true"
                 >${active ? icon(Check, 12) : nothing}</span
               >`
-            : html`<span class="btn mc-action" aria-hidden="true">${open ? "Cancel" : "Connect"}</span>`
+            : html`<span class="btn ${open ? "" : "primary"} mc-action" aria-hidden="true"
+                >${open ? "Cancel" : "Connect"}</span
+              >`
         }
       </div>
       ${open && provider ? this.panel(provider, error) : error}
@@ -633,7 +638,7 @@ class ModelConnect extends LitElement {
       return html`<div class="mc-list" aria-busy="true">
         ${[0, 1, 2].map(() => html`<div class="mc-skeleton"><span></span><span></span></div>`)}
       </div>`;
-    return html`<div class="mc-list ${this.working ? "busy" : ""}" role="group" aria-labelledby="mc-title">
+    return html`<div class="mc-list ${this.working ? "busy" : ""}" role="radiogroup" aria-labelledby="mc-title">
       ${this.status.required ? nothing : this.source("company")} ${PROVIDERS.map((p) => this.source(p.id))}
     </div>`;
   }

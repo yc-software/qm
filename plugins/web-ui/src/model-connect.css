@@ -34,14 +34,7 @@ qm-model-connect {
   font-weight: 500;
 }
 .mc .btn {
-  gap: 6px;
-  padding: 7px 13px;
-  border-radius: var(--radius-sm);
-  font-size: var(--font-13);
   text-decoration: none;
-}
-.mc .btn:active:not(:disabled) {
-  transform: translateY(1px);
 }
 .mc .btn:is(:disabled, [aria-disabled="true"]) {
   border-color: var(--border);
@@ -180,26 +173,9 @@ qm-model-connect {
   position: relative;
   z-index: 1;
   flex: none;
-  padding: 4px 6px;
-  border-radius: 4px;
-  opacity: 0;
-  transition:
-    opacity 120ms ease,
-    color 120ms ease;
 }
-.mc-row:hover > .mc-disconnect,
-.mc-disconnect:focus-visible,
-.mc-disconnect.armed {
-  opacity: 1;
-}
-.mc-disconnect:hover,
 .mc-disconnect.armed {
   color: var(--destructive);
-}
-@media (hover: none) {
-  .mc-disconnect {
-    opacity: 1;
-  }
 }
 .mc-error,
 .mc-load-error {
