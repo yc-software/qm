@@ -83,8 +83,7 @@
   max-width: 960px;
   margin: 38px auto 0;
 }
-.files-facets + .files-shelf,
-.list-page-head + .files-shelf {
+section.files-shelf:first-of-type {
   margin-top: 24px;
 }
 .files-shelf > h2 {
@@ -137,7 +136,7 @@
   position: absolute;
   inset: auto 0 0;
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
   height: 30px;
@@ -160,17 +159,19 @@
   background: linear-gradient(to top, var(--files-paper) 18%, transparent);
   pointer-events: none;
 }
-.file-tile-lip > * {
-  line-height: 28px;
-}
 .file-tile-lip > b {
-  padding: 2px 5px;
+  padding: 0 5px;
+  line-height: 16px;
   border-radius: 5px;
   background: color-mix(in srgb, var(--look) 17%, transparent);
   color: color-mix(in srgb, var(--look) 70%, var(--foreground));
   font-size: 9.5px;
   font-weight: 700;
   letter-spacing: 0.04em;
+}
+.dark .file-tile-lip > b {
+  background: color-mix(in srgb, var(--look) 26%, transparent);
+  color: color-mix(in srgb, var(--look) 48%, var(--foreground));
 }
 .file-tile-length {
   position: absolute;
@@ -344,6 +345,7 @@ a.file-tile:hover .file-sheet {
   padding: 4px 7px;
   border-right: 1px solid var(--files-hair);
   border-bottom: 1px solid var(--files-hair);
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 .file-peek-table > .head {
@@ -360,10 +362,10 @@ a.file-tile:hover .file-sheet {
   display: -webkit-box;
   overflow: hidden;
   color: var(--foreground);
-  font-size: 24px;
+  font-size: 21px;
   font-weight: 650;
-  line-height: 1.16;
-  letter-spacing: -0.02em;
+  line-height: 1.18;
+  letter-spacing: -0.015em;
   overflow-wrap: anywhere;
   text-wrap: balance;
   -webkit-box-orient: vertical;
@@ -692,10 +694,18 @@ a.file-tile:hover .file-sheet {
   }
   .files-facets {
     flex-wrap: nowrap;
-    margin-inline: -16px;
-    padding-inline: 16px;
     overflow-x: auto;
     scrollbar-width: none;
+    mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+  }
+  .files-facets::after {
+    content: "";
+    flex: none;
+    width: 20px;
+  }
+  .files-facet {
+    height: 34px;
+    padding: 0 13px;
   }
   .files-page {
     --peek: 0.5;

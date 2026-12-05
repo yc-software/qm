@@ -77,7 +77,7 @@ function wave(seed: string): TemplateResult {
 }
 
 function unbroken(title: string): string {
-  return title.replace(/(\d)-(?=\d)/g, "$1\u2011");
+  return title.replace(/(\w)-(?=\w)/g, "$1\u2011").replace(/ ([—–-]) /g, "\u00A0$1 ");
 }
 
 function cover(name: string, look: FileLook): TemplateResult {
