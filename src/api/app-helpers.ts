@@ -403,6 +403,47 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return [];
   }
 
+  function hasAttestedInternalActor(
+    claims: Pick<ScopeAuthorizationClaims, "actorId" | "botActor" | "members">,
+  ): boolean {
+    return (
+      claims.botActor === true &&
+      claims.members?.some((member) => member.id === claims.actorId && member.type === "internal") === true
+    );
+  }
+
+  async function authorizesInternalRoom(claims: ScopeAuthorizationClaims): Promise<boolean> {
+    const { kind, ref } = parseScopeId(claims.scopeId);
+    if (
+      (kind !== "channel" && kind !== "group") ||
+      !ref ||
+      claims.internalAudience !== true ||
+      claims.members?.some((member) => member.type !== "internal")
+    )
+      return false;
+    try {
+      if (!(await authorizesCapabilityScope(claims))) return false;
+      if (!(await currentCompleteMembers(claims.scopeId))?.length) return false;
+      if (kind === "group" && deps.projects?.recognizes(ref)) {
+        const linked = await deps.projects.slackChannel?.(ref);
+        if (linked) {
+          const channelMembers = await currentCompleteMembers(scopeId("channel", linked.channelId));
+          if (!channelMembers?.length) return false;
+          const project = await deps.projects.get(projectIdFromGroupRef(ref)!);
+          if (
+            !project ||
+            (!project.memberIds.some((id) => samePerson(id, claims.actorId)) &&
+              !channelMembers.some((member) => samePerson(member.id, claims.actorId)))
+          )
+            return false;
+        }
+      }
+      return true;
+    } catch (error) {
+      return reportFailureAs("resolve room audience", false)(error);
+    }
+  }
+
   async function roomAudience(capability: CapabilityClaims) {
     const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(capability, capability.actorId);
     const denied = { internalRoom: false, members: [], audienceSets: async () => [] };
@@ -787,9 +828,8 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       : undefined;
     const attestedBot =
       privateChannel &&
-      claims.botActor === true &&
+      hasAttestedInternalActor(claims) &&
       claims.internalAudience === true &&
-      claims.members?.some((member) => member.id === claims.actorId && member.type === "internal") === true &&
       capabilityMembership !== true &&
       (await deps.users?.resolve([claims.actorId]))?.get(claims.actorId)?.kind === "app";
     if (
@@ -1261,6 +1301,8 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     managedProjectMembership,
     managedProjectMemberships,
     authorizesAudienceScope,
+    authorizesInternalRoom,
+    hasAttestedInternalActor,
     isPrivateWebRoomSession,
     roomAudience,
     roomAudienceSets,

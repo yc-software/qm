@@ -1243,7 +1243,7 @@ async function serveAppGit(ctx: BaseCtx): Promise<void> {
       return sendJson(ctx.res, 403, { error: "forbidden", message: "app git token is read-only" });
     if (
       access.principalId &&
-      !(await ctx.app.authorizesAppGitAccess(parts.id, access.principalId, access.permission))
+      !(await ctx.app.authorizesAppGitAccess(parts.id, access.principalId, access.permission, access))
     ) {
       return sendJson(ctx.res, 403, { error: "forbidden", message: "app git access has been revoked" });
     }
@@ -1264,25 +1264,58 @@ async function serveAppGit(ctx: BaseCtx): Promise<void> {
         contentType: typeof ctx.req.headers["content-type"] === "string" ? ctx.req.headers["content-type"] : undefined,
         body,
       });
-    const result = isPush
-      ? await ctx.app.runAppGitPush(parts.id, access?.principalId, async () => {
-          if (access?.principalId && !(await ctx.app.authorizesAppGitAccess(parts.id, access.principalId, "write"))) {
-            const body = Buffer.from(
-              JSON.stringify({ error: "forbidden", message: "app git write access has been revoked" }),
-            );
-            return {
-              result: {
-                status: 403,
-                headers: { "content-type": "application/json", "content-length": String(body.length) },
-                body,
-              },
-              ok: false,
-            };
-          }
+    const expiredResponse = () => {
+      const body = Buffer.from(JSON.stringify({ error: "unauthorized", message: "app git token expired" }));
+      return {
+        status: 401,
+        headers: {
+          "www-authenticate": 'Basic realm="qm app git"',
+          "content-type": "application/json",
+          "content-length": String(body.length),
+        },
+        body,
+      };
+    };
+    const recheckAccess = async (permission: "read" | "write") => {
+      if (!access) return null;
+      if (Date.now() >= access.exp) return expiredResponse();
+      if (
+        access.principalId &&
+        !(await ctx.app.authorizesAppGitAccess(parts.id, access.principalId, permission, access))
+      ) {
+        const message =
+          permission === "write" ? "app git write access has been revoked" : "app git access has been revoked";
+        const body = Buffer.from(JSON.stringify({ error: "forbidden", message }));
+        return {
+          status: 403,
+          headers: { "content-type": "application/json", "content-length": String(body.length) },
+          body,
+        };
+      }
+      return Date.now() >= access.exp ? expiredResponse() : null;
+    };
+    const isPushPost = parts.tail === "git-receive-pack";
+    let result: Awaited<ReturnType<typeof runBackend>> | null;
+    if (isPushPost) {
+      result = await ctx.app.runAppGitPush(
+        parts.id,
+        access?.principalId,
+        async () => {
+          const denied = await recheckAccess("write");
+          if (denied) return { result: denied, ok: false };
           const r = await runBackend();
           return { result: r, ok: r.status >= 200 && r.status < 300 };
-        })
-      : await runBackend();
+        },
+        access ?? undefined,
+      );
+    } else {
+      let denied: Awaited<ReturnType<typeof runBackend>> | null = null;
+      if (ctx.method === "POST") denied = await recheckAccess(access?.permission ?? "read");
+      else if (access && Date.now() >= access.exp) denied = expiredResponse();
+      result = denied ?? (await runBackend());
+    }
+    if (!result)
+      return sendJson(ctx.res, 403, { error: "forbidden", message: "app git write access has been revoked" });
     ctx.res.writeHead(result.status, result.headers);
     ctx.res.end(result.body);
   } catch (e) {
@@ -1339,8 +1372,11 @@ async function listApps(ctx: ApiCtx): Promise<void> {
   const principalId = capability?.actorId ?? actor?.p ?? url.searchParams.get("principalId");
   if (!principalId) return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
   const viewer = capability ?? { actorId: principalId };
-  const visible = await app.listAppsForViewer(tenantOf(ctx), viewer);
-  const baseUrl = gitUrlBase(ctx);
+  const visible = await app.listAppsForViewer(
+    tenantOf(ctx),
+    viewer,
+    secret ? { secret, baseUrl: gitUrlBase(ctx) } : undefined,
+  );
   const ownerOf = (d: { ownerScopeId?: string }) => {
     const { kind, ref } = parseScopeId(d.ownerScopeId ?? "");
     return kind === "personal" ? ref : undefined;
@@ -1358,16 +1394,13 @@ async function listApps(ctx: ApiCtx): Promise<void> {
     visible.map(async (d) => {
       const owner = ownerOf(d);
       const canShare = !!d.ownerScopeId && (await canShareFor(d.ownerScopeId, d.createdBy));
-      const named = {
+      return {
         ...d,
         canShare,
         ...(owner ? { ownerName: names.get(owner)! } : {}),
         ...(d.createdBy ? { createdByName: names.get(d.createdBy)! } : {}),
         ...(d.createdBy && d.ownerScopeId === personalScope(d.createdBy) ? { ownedByCreator: true } : {}),
       };
-      if (!secret) return named;
-      const git = await app.appGitUrlFor(d.id, viewer, { secret, baseUrl });
-      return git ? { ...named, gitUrl: git.url } : named;
     }),
   );
   return sendJson(res, 200, { apps: publishedApps });
