@@ -23,23 +23,32 @@ const RENDERABLE_IMAGE_TYPES = new Set([
   "image/x-ms-bmp",
 ]);
 
+export function baseMime(mimetype = ""): string {
+  return mimetype.split(";", 1)[0]!.trim().toLowerCase();
+}
+
+export function fileExtension(name: string): string {
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
+}
+
 export function dataUrl(content: string, mimeType = "application/octet-stream"): string {
   return content.startsWith("data:") ? content : `data:${mimeType};base64,${content}`;
 }
 
 export function browserRenderableImage(mimeType?: string): boolean {
-  return RENDERABLE_IMAGE_TYPES.has((mimeType ?? "").split(";")[0]!.trim().toLowerCase());
+  return RENDERABLE_IMAGE_TYPES.has(baseMime(mimeType));
 }
 
 const VIDEO_EXTENSIONS = new Set(["mp4", "m4v", "mov", "webm", "ogv"]);
 const AUDIO_EXTENSIONS = new Set(["mp3", "m4a", "aac", "wav", "oga", "ogg", "opus", "flac"]);
 
 function playableKind(name = "", mimetype = ""): "video" | "audio" | null {
-  const mime = mimetype.split(";", 1)[0]!.trim().toLowerCase();
+  const mime = baseMime(mimetype);
   if (mime.startsWith("video/")) return "video";
   if (mime.startsWith("audio/")) return "audio";
   if (mime && mime !== "application/octet-stream") return null;
-  const extension = name.slice(name.lastIndexOf(".") + 1).toLowerCase();
+  const extension = fileExtension(name);
   if (VIDEO_EXTENSIONS.has(extension)) return "video";
   if (AUDIO_EXTENSIONS.has(extension)) return "audio";
   return null;

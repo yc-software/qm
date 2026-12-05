@@ -3,7 +3,6 @@ import { live } from "lit/directives/live.js";
 import { ArrowLeft, Plus, Search } from "lucide";
 import { icon } from "./icons";
 import { scopeFilterControl } from "./contexts";
-import { fieldSelect } from "./ui";
 
 export function listBackLink(label: string, onBack: () => void): TemplateResult {
   return html`<button class="context-back" type="button" @click=${onBack}>
@@ -58,7 +57,12 @@ function listBodyTpl(o: ListPageOpts): TemplateResult {
   return o.rows.length ? listRowsTpl(o.rows) : html`<div class="empty compact">${o.empty}</div>`;
 }
 
-export function listPageTpl(o: ListPageOpts): TemplateResult {
+export type ListPageHeadOpts = Pick<
+  ListPageOpts,
+  "title" | "subtitle" | "scope" | "onScope" | "action" | "controls" | "search"
+>;
+
+export function listPageHeadTpl(o: ListPageHeadOpts): TemplateResult {
   return html`
     <div class="list-page-head">
       <div>
@@ -90,22 +94,9 @@ export function listPageTpl(o: ListPageOpts): TemplateResult {
           : nothing
       }
     </div>
-    ${o.filters ?? nothing} ${listBodyTpl(o)}
   `;
 }
 
-export function listSelect(
-  label: string,
-  value: string,
-  options: Array<[string, string]>,
-  onChange: (value: string) => void,
-): TemplateResult {
-  return html`<label class="list-select"
-    ><span>${label}</span>${fieldSelect({
-      compact: true,
-      value,
-      onChange,
-      options: options.map(([v, text]) => html`<option value=${v} ?selected=${v === value}>${text}</option>`),
-    })}</label
-  >`;
+export function listPageTpl(o: ListPageOpts): TemplateResult {
+  return html`${listPageHeadTpl(o)} ${o.filters ?? nothing} ${listBodyTpl(o)}`;
 }

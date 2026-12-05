@@ -1,3 +1,5 @@
+import { errMessage } from "../../chassis/src/errors.ts";
+
 export interface DropEntryLike {
   isFile: boolean;
   isDirectory: boolean;
@@ -103,4 +105,21 @@ export async function folderToZipFile(root: DropEntryLike, caps: FolderCaps = DE
 
 export function isFolderReadError(err: unknown): boolean {
   return typeof DOMException !== "undefined" && err instanceof DOMException && err.name === "NotFoundError";
+}
+
+export function carriesFiles(data: DataTransfer | null | undefined): boolean {
+  return Array.from(data?.types ?? []).includes("Files");
+}
+
+export function dropContents(data: DataTransfer | null | undefined): DropSplit {
+  const split = splitDropItems(Array.from(data?.items ?? []));
+  if (!split.files.length && !split.folders.length) split.files.push(...Array.from(data?.files ?? []));
+  return split;
+}
+
+export function folderDropMessage(err: unknown, fallback: string): string {
+  if (err instanceof FolderDropError) return err.message;
+  if (isFolderReadError(err))
+    return "That drop included a folder this browser can't read. Zip it and drop the archive instead.";
+  return errMessage(err, fallback);
 }
