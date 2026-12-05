@@ -81,7 +81,7 @@ import {
   workingMark,
   backgroundIcons,
 } from "./sessions";
-import { conversationBackground, rowIndicators, type RowIndicators } from "./session-list";
+import { conversationBackground, type RowIndicators } from "./session-list";
 import { onPaneHeaderExtrasChange, paneHeaderExtra, paneHeaderExtraKey } from "./pane-header-extras";
 import { scopeToolCount, setScopedSession, type SessionTool } from "./session-scope";
 import {
@@ -841,7 +841,7 @@ function computeHeaderSignature(): string {
       const parent = session?.parentSessionId
         ? sessionsState.list.find((row) => row.id === session.parentSessionId)
         : undefined;
-      return `${p.id}|${session?.id ?? ""}|${paneCrumb(p) ?? ""}|${paneTitle(p)}|${paneIsWorking(p)}|${paneAwaitsInput(p)}|${paneBackground(p)?.label ?? ""}|${paneKindBadge(p)}|${session?.parentSessionId ?? ""}|${parent?.title ?? ""}|${session?.personaId ? personaName(session.personaId) : ""}|${session?.fireAndForget ? "fire" : ""}|${paneHeaderExtraKey(session?.id)}`;
+      return `${p.id}|${session?.id ?? ""}|${paneCrumb(p) ?? ""}|${paneTitle(p)}|${paneIsWorking(p)}|${paneBackground(p)?.label ?? ""}|${paneKindBadge(p)}|${session?.parentSessionId ?? ""}|${parent?.title ?? ""}|${session?.personaId ? personaName(session.personaId) : ""}|${session?.fireAndForget ? "fire" : ""}|${paneHeaderExtraKey(session?.id)}`;
     })
     .join("~");
 }
@@ -938,11 +938,6 @@ function paneIsWorking(panel: IDockviewPanel): boolean {
   const agent = conv?.state.agent;
   if (agent?.state.isStreaming || (conv && conv.state.pendingSend !== null)) return true;
   return Boolean(paneSession(panel)?.working);
-}
-
-function paneAwaitsInput(panel: IDockviewPanel): boolean {
-  const session = paneSession(panel);
-  return session ? rowIndicators(session, null).awaiting : false;
 }
 
 function paneBackground(panel: IDockviewPanel): RowIndicators["background"] {
@@ -1248,14 +1243,12 @@ class PaneTab implements ITabRenderer {
     const title = paneTitle(panel);
     const crumb = paneCrumb(panel);
     const working = paneIsWorking(panel);
-    const awaiting = paneAwaitsInput(panel);
     const background = paneBackground(panel);
     const sessionId = panelParams(panel).sessionId ?? paneSession(panel)?.id;
     const parent = sessionId ? sessionParent(sessionId) : undefined;
     render(
       html`
         ${working ? workingMark() : nothing}
-        ${awaiting ? html`<span class="awaiting-dot" aria-label="Waiting for your reply"></span>` : nothing}
         ${
           crumb
             ? html`<span class="split-pane-crumb">${crumb}</span><span class="split-pane-crumb-sep">/</span>`
