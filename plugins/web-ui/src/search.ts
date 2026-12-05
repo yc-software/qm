@@ -503,16 +503,12 @@ function listTpl(): TemplateResult {
     group = next;
     parts.push(rowTpl(row, i));
   });
-  const settled = !searchState.loading && !searchState.resourcesLoading;
-  let empty: TemplateResult | string = "";
-  if (settled && !searchState.failed && rows.every((row) => row.kind === "ask")) {
-    if (q.length >= MIN_SERVER_QUERY) empty = html`No results match “${q}”.`;
-    else if (!q && !sidebarSessions(sessionsState.list).some((s) => s.id)) empty = "No chats yet.";
-  }
+  const settled = !searchState.loading && !searchState.resourcesLoading && !searchState.failed;
+  const empty = settled && q.length >= MIN_SERVER_QUERY && rows.every((row) => row.kind === "ask");
   return html`
     ${parts} ${searchState.loading ? html`<div class="chat-search-empty">Searching messages…</div>` : nothing}
     ${searchState.failed ? html`<div class="chat-search-empty chat-search-failed">Search failed. Try again.</div>` : nothing}
-    ${empty ? html`<div class="chat-search-empty">${empty}</div>` : nothing}
+    ${empty ? html`<div class="chat-search-empty">No results match “${q}”.</div>` : nothing}
     ${searchState.resourceFailures.length ? html`<div class="chat-search-empty chat-search-failed">Could not search: ${searchState.resourceFailures.join(", ")}. Try searching again.</div>` : nothing}
     ${searchState.resourcesLimited || resourceHits().length < allResourceHits().length ? html`<div class="chat-search-empty">Refine your search to see more resource matches.</div>` : nothing}
   `;
