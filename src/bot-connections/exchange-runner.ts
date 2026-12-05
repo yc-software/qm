@@ -164,7 +164,12 @@ export function createExchangeRunner(deps: ExchangeRunnerDeps) {
 
   async function answer(tenant: Tenant, connection: BotConnection, exchange: BotExchange): Promise<void> {
     const [source, target] = await Promise.all([rooms.of(connection.sourceRootId), rooms.of(connection.targetRootId)]);
-    if (!source || !target) return;
+    if (!source || !target) {
+      await store.locked(tenant, connection.id, (locked) =>
+        locked.settle(exchange.id, ["waiting"], { state: "cancelled", closedAt: Date.now() }),
+      );
+      return;
+    }
     if (!audienceCleared(connection, source, target)) {
       await store.locked(tenant, connection.id, async (locked) => {
         if (locked.connection.state === "active") await pausedNow(locked, source, target);
@@ -185,7 +190,7 @@ export function createExchangeRunner(deps: ExchangeRunnerDeps) {
         actor: exchange.asker,
         fireKey: `bot-ask:${exchange.id}`,
         displayText: `${source.botName} asked a question`,
-        screen: exchange.question,
+        screen: [source.botName, exchange.question].join("\n"),
         input: buildEventWakeEnvelope({
           reason: "connected-bot-question",
           surface: "bot-connection",
@@ -251,14 +256,19 @@ export function createExchangeRunner(deps: ExchangeRunnerDeps) {
 
   async function deliver(tenant: Tenant, connection: BotConnection, exchange: BotExchange): Promise<void> {
     const [source, target] = await Promise.all([rooms.of(connection.sourceRootId), rooms.of(connection.targetRootId)]);
-    if (!source || !target) return;
+    if (!source || !target) {
+      await store.locked(tenant, connection.id, (locked) =>
+        locked.settle(exchange.id, ["released"], { failedReason: "a connected Bot no longer exists" }),
+      );
+      return;
+    }
     const asker = await deps.nameOf(exchange.asker);
     const actor = source.readers.some((reader) => samePerson(reader, exchange.asker)) ? exchange.asker : source.ownerId;
     const outcome = actor
       ? await deps.wake({
           room: source,
           actor,
-          screen: exchange.reply ?? "",
+          screen: [target.botName, exchange.question, exchange.reply ?? ""].join("\n"),
           fireKey: `bot-reply:${exchange.id}`,
           displayText: `${target.botName} replied`,
           input: buildEventWakeEnvelope({
@@ -279,7 +289,7 @@ export function createExchangeRunner(deps: ExchangeRunnerDeps) {
     if (outcome?.inFlight) return;
     let failedReason: string | null = null;
     if (!outcome) failedReason = "nobody in the asking chat can run its Bot";
-    else if (outcome.authzFailed || outcome.status === "failed" || outcome.status === "refused")
+    else if (outcome.authzFailed || (outcome.ran && outcome.status !== "ok"))
       failedReason = outcome.note ?? outcome.errorCode ?? outcome.status ?? "the asking Bot could not be woken";
     if (failedReason !== null)
       reportFailure("bot connection: reply not announced in the asking chat", new Error(failedReason), exchange.id);

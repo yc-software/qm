@@ -249,10 +249,9 @@ export function createBotConnectionMethods(deps: AppDeps, app: App, helpers: App
           !stored &&
           audienceCleared(connection, answering ? other : room, answering ? room : other);
         const mine = answering && owner;
-        const asked = exchanges.filter(
-          (exchange) => exchange.connectionId === connection.id && !(unseen && exchange.state === "waiting"),
-        );
-        const last = asked[EXCHANGE_PAGE - 1];
+        const page = exchanges.filter((exchange) => exchange.connectionId === connection.id);
+        const asked = unseen ? page.filter((exchange) => exchange.state === "released") : page;
+        const last = page[EXCHANGE_PAGE - 1];
         return [
           {
             id: connection.id,
@@ -345,6 +344,7 @@ export function createBotConnectionMethods(deps: AppDeps, app: App, helpers: App
         direct && readers.get(source.root.id)?.audienceHash === readers.get(target.root.id)?.audienceHash;
       const exchangeId = `bx_${randomUUID()}`;
       const opened = await connections.store.locked(tenant, connection.id, async (locked) => {
+        if (startsConnection(locked.connection.state) && !ownsRoom(source, principalId)) return null;
         if (stillSame && startsConnection(locked.connection.state))
           await locked.update({
             state: "active",

@@ -147,7 +147,7 @@ export function createConfirmations(deps: ConfirmationDeps) {
   ): Promise<ConfirmOutcome> {
     const exchange = await locked.exchange(id);
     const mine = exchange?.state === "proposed" && samePerson(exchange.asker, principalId);
-    if (!mine || !(await deps.mayWrite(principalId, source.root))) return EXPIRED;
+    if (!mine) return EXPIRED;
     const done = { status: "done", action: "send" } as const;
     if (form.get("decision") !== "send") {
       await locked.drop(id);
@@ -349,6 +349,8 @@ export function createConfirmations(deps: ConfirmationDeps) {
       if (!found || binding.target !== id || !samePerson(binding.requester, principalId))
         return { outcome: EXPIRED, found: null };
       const { source, target } = found;
+      if (binding.action === "send" && !(await deps.mayWrite(principalId, source.root)))
+        return { outcome: EXPIRED, found: null };
       const outcome = await store.locked(tenant, found.connection.id, async (locked) => {
         if (binding.version !== locked.connection.version || binding.audienceHash !== source.audienceHash)
           return {

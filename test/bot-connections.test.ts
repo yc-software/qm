@@ -417,6 +417,30 @@ test("Bots with the same people talk without setup until their audiences differ"
   );
 });
 
+test("a question withdrawn after same-people Bots pause stays hidden from members outside the asking chat", async () => {
+  const t = await teams();
+  const qa = await t.app.personas!.create(MAYA, { name: "QA Bot" });
+  const qaId = (qa as { value: { id: string } }).value.id;
+  await t.app.personas!.setAccess(MAYA, qaId, [
+    { scopeId: scopeId("personal", MAYA), role: "owner" },
+    { scopeId: t.sales.scope, role: "read" },
+  ]);
+  const qaRoom = (await t.app.standingBotSession(t.tenant, MAYA, { scopeId: t.sales.scope, personaId: qaId }))!;
+  const started = await t.app.askConnectedBot(t.tenant, MAYA, t.sales.room.id, { roomId: qaRoom.id }, "ready?");
+  assert.ok(started.ok);
+  await t.settled(started.exchangeId, "released");
+  const { id } = await t.view(MAYA, t.sales.room);
+  await t.app.personas!.setAccess(MAYA, t.sales.botId, [{ scopeId: scopeId("personal", MAYA), role: "owner" }]);
+  const unseen = await t.ask(MAYA, "for my eyes only", { connectionId: id });
+  await t.confirm(MAYA, unseen, { decision: "send" });
+  await t.paused(unseen);
+  assert.equal(await t.app.withdrawBotAsk(t.tenant, MAYA, unseen), true);
+  assert.deepEqual(
+    (await t.view(SAM, qaRoom)).exchanges.map((exchange) => exchange.state),
+    ["released"],
+  );
+});
+
 test("only the seal printed on a person's own confirmation page commits it, and only once", async () => {
   const t = await teams();
   const secret = "shared-source-auth-secret-for-tests-0001";

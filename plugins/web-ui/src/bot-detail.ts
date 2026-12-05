@@ -35,7 +35,7 @@ import { activityOf } from "./session-list";
 import { openSession, sessionTitle } from "./sessions";
 import { botDropHandlers } from "./bot-drop";
 import { isTouch } from "./viewport";
-import { errMessage } from "../../chassis/src/errors";
+import { errMessage, swallowAs } from "../../chassis/src/errors";
 import { tip } from "./tooltip";
 import { relTime, workingWave } from "./ui";
 import type { Flash, ManageField, PersonaDetail, PersonaView } from "./bot-types";
@@ -171,10 +171,12 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
     try {
       const found =
         shown === "connected" ? await botChat(persona.id, roomScope()) : await standingBotChat(persona.id, roomScope());
+      const none = { owner: false, askable: [], connections: [] };
+      const asked = found ? fetchConnected(found.id) : Promise.resolve(none);
       const [kids, files, links] = await Promise.all([
         found && shown === "workers" ? fetchSessionChildren(found.id) : null,
         found && shown === "drive" ? fetchDrive(found.id) : { files: [] },
-        found ? fetchConnected(found.id) : { owner: false, askable: [], connections: [] },
+        shown === "connected" ? asked : asked.catch(swallowAs("web-ui: load connected bots", none)),
       ]);
       if (mine !== request) return;
       chat = found;
