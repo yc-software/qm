@@ -333,6 +333,7 @@ export function createDirectorySync(deps: {
 
     async upsertGroup(groupId, principalIds, surface, observedAt) {
       const ids = new Set(principalIds?.filter(Boolean));
+      const known = principalIds !== undefined;
       if (!groupId || (observedAt === undefined && !ids.size)) return false;
       return withPgTransaction(await pool(), async (client) => {
         await client.query("SELECT pg_advisory_xact_lock(hashtext('directory'), hashtext($1))", [orgId]);
@@ -343,23 +344,24 @@ export function createDirectorySync(deps: {
           [orgId, groupId],
         );
         const prior = roster.rows[0];
+        const previous = roster.rows.flatMap((r) => (r.principal_id ? [String(r.principal_id)] : []));
+        const sameRoster =
+          prior?.roster_known === known && ids.size === previous.length && previous.every((id) => ids.has(id));
         if (
           prior?.observed_at != null &&
           (observedAt === undefined ||
             Number(prior.observed_at) > observedAt ||
-            (Number(prior.observed_at) === observedAt && !prior.roster_known))
+            (Number(prior.observed_at) === observedAt && !prior.roster_known && known))
         )
-          return false;
-        if (!prior && observedAt !== undefined) {
+          return sameRoster;
+        if (!prior && surface === SLACK && observedAt !== undefined) {
           const newer = await client.query(
             "SELECT 1 FROM directory_sync WHERE org_id = $1 AND groups_synced_at >= $2",
             [orgId, observedAt],
           );
           if (newer.rowCount) return false;
         }
-        const known = principalIds !== undefined;
-        const previous = roster.rows.flatMap((r) => (r.principal_id ? [String(r.principal_id)] : []));
-        if (prior?.roster_known === known && ids.size === previous.length && previous.every((id) => ids.has(id))) {
+        if (sameRoster) {
           if (observedAt !== undefined)
             await client.query("UPDATE directory_groups SET observed_at = $3 WHERE org_id = $1 AND group_id = $2", [
               orgId,
@@ -379,10 +381,11 @@ export function createDirectorySync(deps: {
            SELECT $1, $2, * FROM unnest($3::text[])`,
           [orgId, groupId, [...ids]],
         );
-        await client.query(
-          "UPDATE directory_sync SET groups_hash = '', updated_at = $2 WHERE org_id = $1 AND groups_hash IS NOT NULL",
-          [orgId, Date.now()],
-        );
+        if (surface === SLACK)
+          await client.query(
+            "UPDATE directory_sync SET groups_hash = '', updated_at = $2 WHERE org_id = $1 AND groups_hash IS NOT NULL",
+            [orgId, Date.now()],
+          );
         return true;
       });
     },

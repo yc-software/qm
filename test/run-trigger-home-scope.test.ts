@@ -154,6 +154,15 @@ describe("runTrigger home-scope gate for group homes", () => {
     assert.match(out.note ?? "", /no longer a member/);
   });
 
+  it("an invalidated group skips even when currentScopeMembers is wired and session history exists", async () => {
+    let ranTurn = false;
+    const dir = { ...unknownChannelDirectory(), groupMembership: async (): Promise<boolean | undefined> => false };
+    const sessions = { participantScopes: async (): Promise<readonly { scopeId: ScopeId }[]> => [{ scopeId: GSCOPE }] };
+    const out = await runTrigger(deps(dir, { sessions, onRun: () => (ranTurn = true) }), groupSpec("invalidated"));
+    assert.equal(ranTurn, false);
+    assert.match(out.note ?? "", /no longer a member/);
+  });
+
   it("without currentScopeMembers wired, an affirmative tri-state non-membership wins over session history", async () => {
     let ranTurn = false;
     const dir = {
