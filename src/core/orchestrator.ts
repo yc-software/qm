@@ -2330,6 +2330,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const turnStart = Date.now();
         let dispatchTrace: DispatchTrace | undefined;
         const emittedEntries: Item[] = [];
+        const earlierAttempts = isRetry
+          ? (recorded?.items ?? rawEntries).filter((item) => item.turnId === input.runId)
+          : [];
         const persistedRoomSources = new Set<ScopeId>();
         if (isRetry && input.runId) {
           for (const source of await deps.sessions.turnRoomSources(tenant, session.id, input.runId)) {
@@ -2507,7 +2510,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               if (typeof body.workStartedAt !== "number") body.workStartedAt = input.runStartedAt ?? coreReceivedAt;
               if (typeof body.workFinishedAt !== "number") body.workFinishedAt = Date.now();
               if (wornPersona && isAgentReply(entry)) body.personaId = wornPersona.id;
-              if (rewrites && replacesReply(entry)) Object.assign(body, supersedeMarker(rewrites, emittedEntries));
+              if (rewrites && replacesReply(entry))
+                Object.assign(body, supersedeMarker(rewrites, [...earlierAttempts, ...emittedEntries]));
               return { ...entry, body };
             };
             const baseStored = ((): NewItem => {
