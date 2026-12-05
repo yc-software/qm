@@ -21,7 +21,7 @@ import {
   type CredentialPathSpec,
 } from "../credentials/resident-paths.ts";
 import { runAbortable } from "./exec-kill.ts";
-import { visibleNotInstalled, visibleTools, type ComputerSize } from "./sandbox.ts";
+import { sizeMb, visibleNotInstalled, visibleTools, type ComputerSize } from "./sandbox.ts";
 import { sandboxScopeName } from "./exec-sandbox-base.ts";
 import {
   E2bCommandLostError,
@@ -29,7 +29,6 @@ import {
   type E2bClient,
   type E2bSandboxInfo,
   type E2bSession,
-  type E2bSize,
   runE2bScript,
 } from "./e2b-client.ts";
 import {
@@ -117,8 +116,6 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
   const sessionByName = new Map<string, E2bSession>();
   const pauseFailed = new Set<string>();
   const scopeByName = new Map<string, string>();
-  const e2bSize = (size: ComputerSize | undefined): E2bSize | undefined =>
-    size && { ...(size.cpus ? { cpus: size.cpus } : {}), ...(size.memoryGb ? { memoryMb: size.memoryGb * 1024 } : {}) };
   const scratchKeyByName = new Map<string, string>();
   const activeScratch = new Map<string, number>();
 
@@ -193,7 +190,8 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
         }
       }
 
-      const size = e2bSize(sizeByScope.get(scope));
+      const sized = sizeByScope.get(scope);
+      const size = sized && sizeMb(sized);
       if (stored?.nativePause) {
         if (!stored.recoverySnapshotId)
           throw new Error("e2b sandbox is gone; explicitly import a recovery snapshot before replacing its home");
@@ -497,7 +495,7 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
 
     async resizeComputer(scopeId: string, size: ComputerSize): Promise<void> {
       const name = sandboxScopeName(prefix, scopeId);
-      const wanted = e2bSize(size)!;
+      const wanted = sizeMb(size);
       await provisionQueue(scopeId, async () => {
         const stored = await store.get(scopeId);
         if (!stored) return;
@@ -510,6 +508,7 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
           throw err;
         }
         sessionByName.set(name, session);
+        sizeByScope.set(scopeId, size);
         await store.merge(scopeId, { preservationState: "running", preservationError: undefined });
         const info = await client.info?.(stored.sandboxId);
         if (

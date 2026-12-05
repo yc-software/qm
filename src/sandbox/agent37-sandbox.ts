@@ -22,7 +22,7 @@ import { DROPPED_PROXY_ENV, forceThroughProxyEnv } from "./sandbox-env.ts";
 import type { BlobTransferStore } from "../persistence/blob-transfer.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { runAbortable } from "./exec-kill.ts";
-import { visibleNotInstalled, visibleTools } from "./sandbox.ts";
+import { smallestFit, visibleNotInstalled, visibleTools } from "./sandbox.ts";
 import { sandboxScopeName } from "./exec-sandbox-base.ts";
 import type {
   AgentComputerProfile,
@@ -57,10 +57,10 @@ const DEFAULT_CPUS = 2;
 const DEFAULT_MEMORY_GB = 4;
 const DEFAULT_DISK_GB = 8;
 const SHAPES = [
-  { cpu: 2, memory: 4 },
-  { cpu: 4, memory: 8 },
-  { cpu: 4, memory: 16 },
-  { cpu: 4, memory: 32 },
+  { name: "2 vCPU/4 GB", cpus: 2, memoryGb: 4 },
+  { name: "4 vCPU/8 GB", cpus: 4, memoryGb: 8 },
+  { name: "4 vCPU/16 GB", cpus: 4, memoryGb: 16 },
+  { name: "4 vCPU/32 GB", cpus: 4, memoryGb: 32 },
 ];
 const STARTABLE_STATES = new Set(["stopped", "sleeping"]);
 const GONE_STATES = new Set(["deleting", "deleted"]);
@@ -107,12 +107,8 @@ interface InstanceInfo {
 }
 
 const shapeOf = (size: ComputerSize): { cpu: number; memory: number } => {
-  const fit = SHAPES.find((s) => s.cpu >= (size.cpus ?? 0) && s.memory >= (size.memoryGb ?? 0));
-  if (!fit)
-    throw new Error(
-      `agent37 has no shape with ${size.cpus ?? "any"} vCPU and ${size.memoryGb ?? "any"} GiB; its shapes are ${SHAPES.map((s) => `${s.cpu} vCPU/${s.memory} GiB`).join(", ")}`,
-    );
-  return fit;
+  const fit = smallestFit("agent37", "shape", SHAPES, size);
+  return { cpu: fit.cpus, memory: fit.memoryGb };
 };
 
 interface InstanceExecResponse {

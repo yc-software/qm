@@ -22,7 +22,7 @@ import {
   type CredentialPathSpec,
 } from "../credentials/resident-paths.ts";
 import { runAbortable } from "./exec-kill.ts";
-import { hasParentPathSegment, visibleNotInstalled, visibleTools } from "./sandbox.ts";
+import { hasParentPathSegment, smallestFit, visibleNotInstalled, visibleTools } from "./sandbox.ts";
 import { sandboxScopeName } from "./exec-sandbox-base.ts";
 import {
   ManagedAgentsCommandLostError,
@@ -123,22 +123,15 @@ export interface ManagedAgentsSandboxOptions extends BlobStagingOptions {
 }
 
 const SIZES = [
-  { slug: "mars-1vcpu-1gb", cpus: 1, memoryGb: 1 },
-  { slug: "mars-2vcpu-2gb", cpus: 2, memoryGb: 2 },
-  { slug: "mars-2vcpu-4gb", cpus: 2, memoryGb: 4 },
-  { slug: "mars-4vcpu-8gb", cpus: 4, memoryGb: 8 },
-  { slug: "mars-16vcpu-32gb", cpus: 16, memoryGb: 32 },
+  { name: "mars-1vcpu-1gb", cpus: 1, memoryGb: 1 },
+  { name: "mars-2vcpu-2gb", cpus: 2, memoryGb: 2 },
+  { name: "mars-2vcpu-4gb", cpus: 2, memoryGb: 4 },
+  { name: "mars-4vcpu-8gb", cpus: 4, memoryGb: 8 },
+  { name: "mars-16vcpu-32gb", cpus: 16, memoryGb: 32 },
 ];
 
-const sizeSlugFor = (size: ComputerSize | undefined): { sizeSlug?: string } => {
-  if (!size?.cpus && !size?.memoryGb) return {};
-  const fit = SIZES.find((s) => s.cpus >= (size.cpus ?? 0) && s.memoryGb >= (size.memoryGb ?? 0));
-  if (!fit)
-    throw new Error(
-      `do-managed-agents has no size with ${size.cpus ?? "any"} vCPU and ${size.memoryGb ?? "any"} GiB; its sizes are ${SIZES.map((s) => s.slug).join(", ")}`,
-    );
-  return { sizeSlug: fit.slug };
-};
+const sizeSlugFor = (size: ComputerSize | undefined): { sizeSlug?: string } =>
+  size?.cpus || size?.memoryGb ? { sizeSlug: smallestFit("do-managed-agents", "size", SIZES, size).name } : {};
 
 export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): Sandbox {
   const client = opts.client;

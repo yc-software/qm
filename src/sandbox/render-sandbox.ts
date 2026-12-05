@@ -29,6 +29,7 @@ import {
   type Sandbox,
   type ComputerSize,
   type SandboxHandle,
+  smallestFit,
 } from "./sandbox.ts";
 import type {
   RenderClient,
@@ -40,21 +41,14 @@ import type {
 import type { RenderBase } from "./render-base.ts";
 
 const PLANS = [
-  { plan: "1c-2g", cpus: 1, memoryGb: 2 },
-  { plan: "2c-4g", cpus: 2, memoryGb: 4 },
-  { plan: "4c-8g", cpus: 4, memoryGb: 8 },
-  { plan: "8c-16g", cpus: 8, memoryGb: 16 },
+  { name: "1c-2g", cpus: 1, memoryGb: 2 },
+  { name: "2c-4g", cpus: 2, memoryGb: 4 },
+  { name: "4c-8g", cpus: 4, memoryGb: 8 },
+  { name: "8c-16g", cpus: 8, memoryGb: 16 },
 ];
 
-const planFor = (size: ComputerSize | undefined): { plan?: string } => {
-  if (!size?.cpus && !size?.memoryGb) return {};
-  const fit = PLANS.find((p) => p.cpus >= (size.cpus ?? 0) && p.memoryGb >= (size.memoryGb ?? 0));
-  if (!fit)
-    throw new Error(
-      `Render has no plan with ${size.cpus ?? "any"} vCPU and ${size.memoryGb ?? "any"} GiB; its plans are ${PLANS.map((p) => p.plan).join(", ")}`,
-    );
-  return { plan: fit.plan };
-};
+const planFor = (size: ComputerSize | undefined): { plan?: string } =>
+  size?.cpus || size?.memoryGb ? { plan: smallestFit("Render", "plan", PLANS, size).name } : {};
 import {
   RENDER_IDLE_STOP_MS,
   RENDER_BASE_TOOLS,

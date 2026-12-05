@@ -12,7 +12,7 @@ import {
   type BlobStagingOptions,
 } from "./exec-file-ops.ts";
 import { ephemeralCredLinkPaths, type CredentialPathSpec } from "../credentials/resident-paths.ts";
-import { visibleNotInstalled, visibleTools } from "./sandbox.ts";
+import { sizeMb, visibleNotInstalled, visibleTools } from "./sandbox.ts";
 import { createExecSandboxBase, sandboxScopeName } from "./exec-sandbox-base.ts";
 import { createLayerToolInstaller } from "./layer-tool-install.ts";
 import {
@@ -189,8 +189,7 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
     ephemeral: boolean,
     scope?: string,
   ): Promise<{ info: MachineInfo; created: boolean }> {
-    const { memoryGb, cpus } = (!ephemeral && sizeByName.get(name)) || {};
-    const sized = { ...resources, ...(cpus ? { cpus } : {}), ...(memoryGb ? { memoryMb: memoryGb * 1024 } : {}) };
+    const sized = { ...resources, ...sizeMb((!ephemeral && sizeByName.get(name)) || {}) };
     const res = await api("POST", "/v1/machines", {
       name,
       source: { type: "image", reference: (scope && (await opts.imageFor?.(scope))) || image },
@@ -619,10 +618,7 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
 
     async resizeComputer(scopeId: string, size: ComputerSize): Promise<void> {
       const name = sandboxScopeName(prefix, scopeId);
-      const wanted = {
-        ...(size.cpus ? { cpus: size.cpus } : {}),
-        ...(size.memoryGb ? { memoryMb: size.memoryGb * 1024 } : {}),
-      };
+      const wanted = sizeMb(size);
       await base.provisionQueue(scopeId, () =>
         advisoryLock.withLock(lifecycleKey(scopeId), async () => {
           const machine = await findMachine(name);
