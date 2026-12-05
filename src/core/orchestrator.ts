@@ -31,6 +31,7 @@ import { externalTools, GUEST_CHAT_DENIAL } from "./orchestrator/external-tools.
 import { RECALL_CHECKED } from "../memory/cross-scope.ts";
 import type { MemoryProviderOutcome } from "../memory/memory-service.ts";
 import { memoryRecallQuery } from "../memory/semantic-recall.ts";
+import { draftRecallCheck } from "./orchestrator/draft-recall.ts";
 import {
   requiresDelegation,
   delegatedAuthorization,
@@ -2434,7 +2435,15 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             cancel: turnAbort.signal,
           },
         }).catch(swallowAs("orchestrator: reply check setup", undefined));
-        const checkReply = replyCheck?.enforce ? replyCheck.check : undefined;
+        const draftCheck =
+          automatedTurn && !input.cronScript && !appEdit
+            ? draftRecallCheck({
+                recall: (query) => context.recallMemory(query, loadedFacts, undefined, query, session.id, Date.now()),
+                shown: recalled,
+                labels: context.memoryLabels,
+              })
+            : undefined;
+        const checkReply = replyCheck?.enforce ? replyCheck.check : draftCheck;
         const runAgentSegment = async (
           agentInput: string,
           extras: {
