@@ -123,6 +123,7 @@ export function createMessagingMethods(
   | "setDirectoryWorkspace"
   | "directoryMeta"
   | "channelMember"
+  | "channelRosters"
   | "channelVisibleTo"
   | "resolveRecipient"
   | "resolveChannel"
@@ -520,6 +521,11 @@ export function createMessagingMethods(
     },
     channelMember(channelId, principalId) {
       return deps.directory.channelMember(channelId, principalId);
+    },
+    channelRosters(tenant, channelIds) {
+      return deps.directory.channelRosters
+        ? deps.directory.channelRosters(tenant, channelIds)
+        : Promise.resolve(new Map());
     },
     channelVisibleTo(actorId, channelId, isPrivate) {
       return isVisible(deps.directory, actorId, {

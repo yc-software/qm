@@ -108,14 +108,6 @@ test("scope membership predicates agree with the directory, sessions, teams and 
   assert.deepEqual(await table(), EXPECTED);
   const manages = createManagesArtifactHome(deps, createCanManageScope(deps));
   assert.equal(await manages(scopeId("personal", "bob@x.com"), "alice@x.com", "alice@x.com"), false);
-  const linked = (channelId: string) =>
-    createMembershipControlsScope({
-      ...deps,
-      managedGroups: { ...deps.managedGroups, slackChannel: async () => ({ channelId, channelName: channelId }) },
-    })(scopeId("group", "project-1"));
-  assert.equal(await linked("pub"), false);
-  assert.equal(await linked("priv"), true);
-  assert.equal(await linked("unknown"), false);
 });
 
 const EXPECTED = [

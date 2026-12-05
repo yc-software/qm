@@ -454,9 +454,21 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     }
   }
 
+  async function isPublicLinkedProject(roomScope: ScopeId): Promise<boolean> {
+    const { kind, ref } = parseScopeId(roomScope);
+    if (kind !== "group" || !ref || !deps.projects?.recognizes(ref) || !deps.projects.slackChannel) return false;
+    try {
+      const link = await deps.projects.slackChannel(ref);
+      if (!link) return false;
+      return (await deps.directory.channelPrivacy(link.channelId)) !== true;
+    } catch (error) {
+      return reportFailureAs("resolve linked project channel privacy", true)(error);
+    }
+  }
+
   async function roomAudience(capability: CapabilityClaims) {
     const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(capability, capability.actorId);
-    const denied = { internalRoom: false, members: [], audienceSets: async () => [] };
+    const denied = { internalRoom: false, publicRoom: true, members: [], audienceSets: async () => [] };
     if (!inOwnPrivate && !internalRoom) return denied;
     try {
       const liveMembers = roomScope ? await liveInternalMembers(roomScope) : [];
@@ -468,10 +480,16 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       const includeActor = !signedAndLive.has(personKey(actor.id));
       if (includeActor && !isSystemActor(actor.id)) signedAndLive.set(personKey(actor.id), actor);
       const audience = [...signedAndLive.values()];
+      const publicRoom =
+        !inOwnPrivate &&
+        (roomScope === undefined ||
+          !(await membershipControlsScope(roomScope)) ||
+          (await isPublicLinkedProject(roomScope)));
       const entitle = entitledScopes(isOwnScopeBotWork(capability));
       const orgScope = scopeId("org", orgIdOf());
       return {
         internalRoom: true,
+        publicRoom,
         members: includeActor && isSystemActor(actor.id) ? [...audience, actor] : audience,
         audienceSets: async () =>
           roomScope && liveMembers.length && capability.members?.length && (await membershipControlsScope(roomScope))

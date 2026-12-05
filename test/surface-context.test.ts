@@ -9,6 +9,7 @@ import { type Core } from "../src/wiring.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer } from "../src/api/server.ts";
 import { scopeId } from "../src/types.ts";
+import { projectGroupRef, projectScopeId } from "../src/projects/project-store.ts";
 import { mintCapabilityToken, verifyCapabilityToken, CAPABILITY_TTL_MS } from "../src/auth/capability-token.ts";
 import { signedRequestHeaders } from "../plugins/chassis/src/source-auth-sign.ts";
 import { testConfig } from "./support/test-config.ts";
@@ -515,5 +516,61 @@ describe("surface-context pulls", async () => {
     const ownAfter = post("/v1/surface-context", {}, { "x-agent-capability": stale });
     assert.equal((await fulfillNext(() => ({ messages: [] }))).conversationTarget, "C9:1700.0001");
     assert.equal((await ownAfter).status, 200);
+  });
+
+  it("treats a project linked to a public Slack channel as public for reads without weakening membershipControlsScope", async () => {
+    await built.app.upsertChannels(
+      [{ channelId: "C-ENG", name: "eng" }],
+      [{ channelId: "C-ENG", principalId: "U-member" }],
+      Date.now(),
+      ["C-ENG"],
+      [],
+      true,
+    );
+    const pubProj = await built.projects.create({ name: "PubLinked", ownerId: "U-member" });
+    await built.projects.setSlackChannel(pubProj.id, "U-member", { channelId: "C-ENG", channelName: "eng" });
+    const privProj = await built.projects.create({ name: "PrivLinked", ownerId: "U-member" });
+    await built.projects.setSlackChannel(privProj.id, "U-member", { channelId: "C-SECRET", channelName: "warroom" });
+    const pubRef = projectGroupRef(pubProj.id);
+    const privRef = projectGroupRef(privProj.id);
+    const pubScope = projectScopeId(pubProj.id);
+    const privScope = projectScopeId(privProj.id);
+    assert.equal(await built.app.membershipControlsScope(pubScope), true);
+    assert.equal(await built.app.membershipControlsScope(privScope), true);
+    const blocked = await post(
+      "/v1/surface-context",
+      { channel: "warroom" },
+      {
+        "x-agent-capability": await cap({
+          ...liveRunBinding("U-member"),
+          actorId: "U-member",
+          scopeId: pubScope,
+          audienceScopeId: pubScope,
+          scopeVersion: await built.projects.version(pubRef),
+          members: [{ id: "U-member", type: "internal" }],
+          destination: { type: "slack", target: "C-ENG:1.0", audienceScopeId: pubScope },
+        }),
+      },
+    );
+    assert.deepEqual([blocked.status, ((await blocked.json()) as any).error], [403, "not_visible"]);
+    const allowed = post(
+      "/v1/surface-context",
+      { channel: "warroom" },
+      {
+        "x-agent-capability": await cap({
+          ...liveRunBinding("U-member"),
+          actorId: "U-member",
+          scopeId: privScope,
+          audienceScopeId: privScope,
+          scopeVersion: await built.projects.version(privRef),
+          members: [{ id: "U-member", type: "internal" }],
+          destination: { type: "slack", target: "C-SECRET:1.0", audienceScopeId: privScope },
+        }),
+      },
+    );
+    const query = await fulfillNext(() => ({ messages: [{ ts: "1.0", text: "ok" }] }));
+    assert.equal(query.channelId, "C-SECRET");
+    assert.equal(query.searchRoom?.kind, "private");
+    assert.equal((await allowed).status, 200);
   });
 });

@@ -12,18 +12,16 @@ import type {
 } from "../types.ts";
 import { slackAppOf, wornOn } from "../types.ts";
 import {
-  directorySlackId,
   openGroupViaSurface,
   reachEnqueue,
-  resolveSurfaceSearchRoom,
   throughItsPoster,
   resolveReachTarget,
   withReact,
   withEdit,
   withDelete,
   type ReachResolution,
-  type SurfaceSearchRoom,
 } from "../reach/reach.ts";
+import type { ResolvedRoomAudience } from "../reach/room-audience.ts";
 import { type SandboxHandle } from "../sandbox/sandbox.ts";
 import type {
   SurfaceToolDeps,
@@ -127,14 +125,7 @@ export interface SurfaceToolsContext {
   scopeId: ScopeId;
   internalAudience?: boolean;
   inInternalRoom?: () => Promise<boolean>;
-  roomAudience?: () => Promise<{
-    internalRoom: boolean;
-    inOwnPrivate: boolean;
-    publicRoom: boolean;
-    members: Principal[];
-    viewerSlackId?: string;
-    searchRoom?: SurfaceSearchRoom;
-  }>;
+  roomAudience?: () => Promise<ResolvedRoomAudience>;
   strictReadOnly: boolean;
   defaultDestination: Destination | undefined;
   blobTransfer: BlobTransferStore;
@@ -601,44 +592,24 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
             ok: false,
             message: "live search across Slack requires an all-internal conversation; search this conversation instead",
           };
-        let searchRoom: SurfaceSearchRoom;
-        let viewerSlackId: string | undefined;
+        if (!ctx.roomAudience)
+          return {
+            ok: false,
+            message: "live search across Slack requires an all-internal conversation; search this conversation instead",
+          };
+        const liveAudience = await ctx.roomAudience();
+        if (!liveAudience.internalRoom)
+          return {
+            ok: false,
+            message: "live search across Slack requires an all-internal conversation; search this conversation instead",
+          };
         const ownDm =
           conversation.kind === "dm" && ownPrivateConversation(actor.id, scopeId, currentDestination.audienceScopeId);
-        if (ctx.roomAudience) {
-          const liveAudience = await ctx.roomAudience();
-          if (!liveAudience.internalRoom)
-            return {
-              ok: false,
-              message:
-                "live search across Slack requires an all-internal conversation; search this conversation instead",
-            };
-          viewerSlackId = liveAudience.viewerSlackId;
-          searchRoom =
-            liveAudience.searchRoom && (liveAudience.searchRoom.kind !== "dm" || ownDm)
-              ? liveAudience.searchRoom
-              : { kind: "public" };
-        } else {
-          if (ctx.inInternalRoom && !(await ctx.inInternalRoom()))
-            return {
-              ok: false,
-              message:
-                "live search across Slack requires an all-internal conversation; search this conversation instead",
-            };
-          const publicRoom = !ownDm && conversation.kind !== "group" && conversation.isPrivate !== true;
-          const callerChannelId = dest.target ? dest.target.split(":")[0] : undefined;
-          const resolvedRoom = await resolveSurfaceSearchRoom({
-            inOwnPrivate: ownDm,
-            publicRoom,
-            ...(callerChannelId ? { callerChannelId } : {}),
-            members: [actor, ...conversation.audience],
-            extraIds: [actor.id],
-            ...(deps.directory ? { lookupDirectory: (ids) => deps.directory.getMany(ids) } : {}),
-            logContext: "surface-tools: live search directory lookup",
-          });
-          viewerSlackId = directorySlackId(resolvedRoom.directoryByPrincipal.get(actor.id));
-          searchRoom = resolvedRoom.searchRoom;
-        }
+        const viewerSlackId = liveAudience.viewerSlackId;
+        const searchRoom =
+          liveAudience.searchRoom && (liveAudience.searchRoom.kind !== "dm" || ownDm)
+            ? liveAudience.searchRoom
+            : { kind: "public" as const };
         if (!surfaceContext?.searchLive) return { ok: false, message: "live search isn't available from this turn" };
         if (!dest.target) return { ok: false, message: "this conversation has nothing to search" };
         const result = await surfaceContext.searchLive(input.surface ?? "unknown", {

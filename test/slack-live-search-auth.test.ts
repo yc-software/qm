@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { createDirectory } from "../src/slack/directory.ts";
 import { createSurfaceContextFulfiller } from "../src/slack/surface-context.ts";
 
 async function searchWith(error: string, viewerToken?: string): Promise<unknown> {
@@ -149,6 +150,10 @@ test("live search enforces room visibility floor across public, private, group D
         channelMemberIds: async (_c: unknown, id: string) => {
           if (id === failMembers || !members[id]) throw new Error("not_in_channel");
           return members[id]!;
+        },
+        internalChannelMembers: async (_c: unknown, id: string) => {
+          if (id === failMembers || !members[id]) throw new Error("not_in_channel");
+          return internalSet.has(id) ? members[id]! : null;
         },
         allInternalRosters: async (_c: unknown, refs: Array<{ id: string }>) =>
           new Map(refs.filter((r) => internalSet.has(r.id)).map((r) => [r.id, members[r.id] ?? ["U1"]])),
@@ -333,4 +338,43 @@ test("live search enforces room visibility floor across public, private, group D
   } finally {
     server.close();
   }
+});
+
+test("directory internalChannelMembers reuses one conversations.members fetch for guest and audience checks", async () => {
+  let memberPages = 0;
+  const dir = createDirectory({
+    core: {} as never,
+    ids: {
+      ownTeamId: "T1",
+      botUserId: "UBOT",
+      ownBotId: "B1",
+      botHandle: "qm",
+      ownWorkspaceUrl: "https://t1.slack.com",
+      identityMode: "slack-id",
+    },
+  });
+  const client = {
+    users: {
+      info: async ({ user }: { user: string }) => ({ user: { id: user, team_id: "T1", name: user } }),
+    },
+    paginate: async function* (method: string) {
+      if (method === "users.list") {
+        yield {
+          members: [
+            { id: "U1", team_id: "T1" },
+            { id: "U2", team_id: "T1" },
+          ],
+        };
+        return;
+      }
+      if (method === "conversations.members") {
+        memberPages++;
+        yield { members: ["U1", "U2", "UBOT"] };
+      }
+    },
+  };
+  const info = { is_channel: true, is_private: true, context_team_id: "T1" };
+  assert.deepEqual(await dir.internalChannelMembers(client, "CPRIV", { info }), ["U1", "U2"]);
+  assert.equal(await dir.isAllInternalRoom!(client, "CPRIV", { info }), true);
+  assert.equal(memberPages, 1);
 });

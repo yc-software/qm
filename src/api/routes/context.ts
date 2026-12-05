@@ -1,19 +1,12 @@
-import {
-  resolveSurfaceSearchRoom,
-  type SurfaceContextQuery,
-  type SurfaceContextResult,
-  type SurfaceSearchRoom,
-} from "../../reach/reach.ts";
+import type { SurfaceContextQuery, SurfaceContextResult } from "../../reach/reach.ts";
+import { checkChannelsForRoom, resolveRoomAudience, type ChannelForRoomVerdict } from "../../reach/room-audience.ts";
 import { BLOB_TRANSFER_AUD, mintCapabilityToken, scopeAuthorizationClaims } from "../../auth/capability-token.ts";
-import { selfReadAudience } from "../../auth/self-read-audience.ts";
 import type { DirectoryChannel } from "../../directory/directory-store.ts";
-import { canonicalPerson, foldPrincipalId } from "../../directory/person.ts";
-import { isSystemActor, scopeId } from "../../types.ts";
 import { CAPABILITY_HEADER } from "../contract.ts";
 import { carriesPersonAuthority } from "../artifact-share.ts";
 import { sendJson } from "../http.ts";
 import { isObj } from "./shared.ts";
-import { type ApiCtx, type Route } from "./route.ts";
+import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 import { sleep } from "../../util/async.ts";
 
 import { awaitContextOutcome, SURFACE_FILE_WAIT_MS } from "../surface-context-puller.ts";
@@ -58,46 +51,14 @@ async function resolveSurfaceTarget(
     return null;
   }
   if (typeof b.channel === "string" && b.channel.trim()) {
-    const audience = await app.roomAudience(cap);
+    const audience = await resolveRoomAudience(app, cap, "surface-context: room audience directory lookup");
     if (!audience.internalRoom)
       return rejectExternalAudience(
         res,
         "reading another channel requires an all-internal conversation — omit channel to read this conversation",
       );
-    const { inOwnPrivate, roomScope } = selfReadAudience(cap, cap.actorId);
-    const publicRoom = !inOwnPrivate && (roomScope === undefined || !(await app.membershipControlsScope(roomScope)));
-    const checkChannelForRoom = async (
-      channel: DirectoryChannel,
-    ): Promise<"ok" | "not_visible" | "room_not_visible" | "external"> => {
-      if (!(await app.channelVisibleTo(cap.actorId, channel.channelId, channel.isPrivate !== false)))
-        return "not_visible";
-      if (channel.isExternal) return "external";
-      if (inOwnPrivate || scopeId("channel", channel.channelId) === roomScope || channel.isPrivate === false)
-        return "ok";
-      if (publicRoom) return "room_not_visible";
-      const humanMembers = audience.members.filter((m) => !isSystemActor(m.id));
-      if (!humanMembers.length) return "room_not_visible";
-      const targetMembers = await app.currentScopeMembers(scopeId("channel", channel.channelId));
-      if (!targetMembers?.length) return "room_not_visible";
-      const allowed = new Set(targetMembers.map((m) => foldPrincipalId(canonicalPerson(m.id))));
-      return humanMembers.every((m) => allowed.has(foldPrincipalId(canonicalPerson(m.id)))) ? "ok" : "room_not_visible";
-    };
-    const searchRoomForRead = async (): Promise<SurfaceSearchRoom | undefined> => {
-      if (inOwnPrivate) return undefined;
-      const callerChannelId =
-        cap.destination?.type === "slack" && cap.destination.target ? cap.destination.target.split(":")[0] : undefined;
-      return (
-        await resolveSurfaceSearchRoom({
-          inOwnPrivate: false,
-          publicRoom,
-          ...(callerChannelId ? { callerChannelId } : {}),
-          members: audience.members,
-          lookupDirectory: (ids) => app.directoryMembersFor(ids),
-          logContext: "surface-context: room audience directory lookup",
-        })
-      ).searchRoom;
-    };
-    const rejectChannel = async (verdict: "not_visible" | "room_not_visible" | "external", label: string) => {
+    const searchRoom = audience.inOwnPrivate ? undefined : audience.searchRoom;
+    const rejectChannel = async (verdict: Exclude<ChannelForRoomVerdict, "ok">, label: string) => {
       if (verdict === "external") return rejectExternalChannel(res);
       if (verdict === "room_not_visible") {
         sendJson(res, 403, {
@@ -111,14 +72,16 @@ async function resolveSurfaceTarget(
     };
     const ref = b.channel.trim().replace(/^#/, "");
     if (/^[CG][A-Z0-9]{6,}$/.test(ref)) {
-      const channel = (await app.directoryChannelsFor(cap.actorId)).find((c) => c.channelId === ref);
+      const actorChannels = await app.directoryChannelsFor(cap.actorId);
+      const channel = actorChannels.find((c) => c.channelId === ref);
       if (!channel) {
         await notVisible(ctx, cap.actorId, b.channel);
         return null;
       }
-      const verdict = await checkChannelForRoom(channel);
+      const verdict = (
+        await checkChannelsForRoom(app, tenantOf(ctx), cap.actorId, audience, [channel], actorChannels)
+      )[0]!.verdict;
       if (verdict !== "ok") return rejectChannel(verdict, b.channel);
-      const searchRoom = await searchRoomForRead();
       return { source: "slack", target: { channelId: ref, ...(searchRoom ? { searchRoom } : {}) } };
     }
     const r = await app.resolveChannel(ref);
@@ -128,9 +91,7 @@ async function resolveSurfaceTarget(
     }
     let chosen: DirectoryChannel;
     if (r.kind === "ambiguous") {
-      const checked = await Promise.all(
-        r.candidates.map(async (c) => ({ channel: c, verdict: await checkChannelForRoom(c) })),
-      );
+      const checked = await checkChannelsForRoom(app, tenantOf(ctx), cap.actorId, audience, r.candidates);
       const visible = checked.filter((entry) => entry.verdict === "ok").map((entry) => entry.channel);
       if (!visible.length) {
         const firstFailure = checked[0]?.verdict ?? "not_visible";
@@ -146,11 +107,10 @@ async function resolveSurfaceTarget(
       }
       chosen = visible[0]!;
     } else {
-      const verdict = await checkChannelForRoom(r.channel);
+      const verdict = (await checkChannelsForRoom(app, tenantOf(ctx), cap.actorId, audience, [r.channel]))[0]!.verdict;
       if (verdict !== "ok") return rejectChannel(verdict, `#${r.channel.name}`);
       chosen = r.channel;
     }
-    const searchRoom = await searchRoomForRead();
     return {
       source: "slack",
       target: { channelId: chosen.channelId, channelName: chosen.name, ...(searchRoom ? { searchRoom } : {}) },
