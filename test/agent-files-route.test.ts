@@ -258,6 +258,14 @@ describe("agent files self-API", async () => {
       { id: "G1", type: "guest" },
     ];
     const dest = { type: "slack", target: "C-AUD", audienceScopeId: room };
+    const roomCronTo = (audienceScopeId: string, destination: Record<string, unknown>) => ({
+      ...rb,
+      audienceScopeId,
+      members: roster2,
+      origin: "cron",
+      destination: { ...destination, audienceScopeId },
+    });
+    const u3 = scopeId("personal", "U3");
     const cases: Array<[string, Record<string, unknown>, string[]]> = [
       ["internal-room", rb, [owned, granted, orgGranted, orgId]],
       ["internal-roster", { ...rb, members: roster2 }, [owned, granted, orgGranted, memberGranted, orgId]],
@@ -267,6 +275,13 @@ describe("agent files self-API", async () => {
       ["guest-member", { ...rb, members: guest }, [owned, granted]],
       ["cross-scope", { audienceScopeId: undefined, origin: "cron", destination: dest }, [owned, granted]],
       ["unattested", { audienceScopeId: undefined, internalAudience: false }, []],
+      [
+        "room-cron-member-dm",
+        roomCronTo(u1, { type: "principal", target: "U1" }),
+        [owned, granted, orgGranted, memberGranted, orgId],
+      ],
+      ["room-cron-outsider-dm", roomCronTo(u3, { type: "principal", target: "U3" }), []],
+      ["room-cron-other-room", roomCronTo(other, { type: "slack", target: "C-OTHER" }), [otherId]],
     ];
     for (const [label, extra, allowed] of cases) {
       const tok = await capFor("U1", extra);
