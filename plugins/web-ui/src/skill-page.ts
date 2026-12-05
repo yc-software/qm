@@ -527,6 +527,7 @@ export function skillPageTpl(deps: SkillPageDeps): TemplateResult | typeof nothi
     }
     <div class="skill-doc-grid">
       ${headTpl(p, shown, deps)} ${p.draft ? nothing : actionsTpl(p, shown, deps)}
+      <hr class="skill-doc-rule" />
       <section class="skill-doc-main" aria-label="Instructions">
         ${sheetTpl(p, deps)} ${p.draft ? saveBarTpl(p, deps) : nothing}
       </section>

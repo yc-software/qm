@@ -358,7 +358,16 @@ function indexTpl(loading: boolean): TemplateResult {
         heading: shelfHeading(group),
         rows: group.skills.map(rowTpl),
       }));
-  if (foundArchived.length) groups.push({ label: "Archived", rows: foundArchived.map(rowTpl) });
+  if (foundArchived.length)
+    groups.push({
+      label: "Archived",
+      heading: html`<span class="skill-shelf-head" style="--skill-sat:0">
+        <span class="skill-dot" aria-hidden="true"></span>Archived<span class="skill-shelf-count"
+          >${foundArchived.length}</span
+        >
+      </span>`,
+      rows: foundArchived.map(rowTpl),
+    });
   const shown = found.reduce((count, group) => count + group.skills.length, 0) + foundArchived.length;
   let state = skillEmptyState(visible.length, shown, loading);
   if (state === "filtered" && !query.trim()) state = "empty";
@@ -482,6 +491,7 @@ function closeArchiveDialog(): void {
 }
 
 function archiveDialog(skill: SkillItem): TemplateResult {
+  const audience = audienceLabel(skill);
   return html`<div
     class="project-dialog-backdrop"
     @click=${(event: MouseEvent) => event.target === event.currentTarget && closeArchiveDialog()}
@@ -500,8 +510,9 @@ function archiveDialog(skill: SkillItem): TemplateResult {
         </div>
       </div>
       <p id="skill-archive-impact">
-        ${audienceLabel(skill)} will stop getting this version. If a broader <bdi>/${skill.name}</bdi> exists, QM uses
-        that one instead. Its history and files are kept, and you can restore it later.
+        ${audience === "Only you" ? "You" : audience} will stop getting this version. If a broader
+        <bdi>/${skill.name}</bdi> exists, QM uses that one instead. Its history and files are kept, and you can restore
+        it later.
       </p>
       <div class="project-dialog-actions actions">
         <button class="btn" type="button" data-dialog-cancel @click=${closeArchiveDialog}>Cancel</button
@@ -599,7 +610,7 @@ export async function renderSkills(): Promise<void> {
   pendingSkillId = null;
   notice = "";
   closeSkillPage();
-  draw(true);
+  if (!wanted) draw(true);
   syncSkillUrl(wanted);
   if (!(await load())) return;
   const skill = wanted ? skillRows.find((candidate) => candidate.id === wanted) : undefined;
