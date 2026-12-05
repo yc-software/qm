@@ -122,17 +122,6 @@ function sanitizedTurnRequest(body: TurnRequest): { request: TurnRequest } | { e
     return { error: "midTurn must be steer or queue" };
   if (rest.desktopClientId !== undefined && !z.uuid().safeParse(rest.desktopClientId).success)
     return { error: "desktopClientId must be a UUID" };
-  if (
-    rest.desktopName !== undefined &&
-    !z
-      .string()
-      .trim()
-      .min(1)
-      .max(64)
-      .regex(/^\P{Cc}+$/u)
-      .safeParse(rest.desktopName).success
-  )
-    return { error: "desktopName must be 1 to 64 characters on one line" };
   if (rest.clientSurface !== undefined && !isClientSurface(rest.clientSurface))
     return { error: "clientSurface must be browser, desktop or ios" };
   let clientTools: ClientToolDeclaration[] | undefined;

@@ -14,3 +14,7 @@ export function clientSurfaceOf(headers: Record<string, string | string[] | unde
   if (/\bCFNetwork\//.test(ua) && /\bDarwin\//.test(ua)) return "ios";
   return "browser";
 }
+
+export function desktopNameOf(raw: unknown): string | undefined {
+  return typeof raw === "string" ? raw.replace(/[\p{Cc}\s]+/gu, " ").trim() || undefined : undefined;
+}

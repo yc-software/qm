@@ -190,9 +190,9 @@ export function shownPlace(surface: string | undefined, ctx: GatewayContext | un
 }
 
 const CLIENT_LINES: Record<ClientSurface, string> = {
-  desktop: "Sent from the QM desktop app.",
-  browser: "Sent from a web browser.",
-  ios: "Sent from the QM iOS app.",
+  desktop: "Sent from the QM desktop app",
+  browser: "Sent from a web browser",
+  ios: "Sent from the QM iOS app",
 };
 
 interface ClientSurfaceSnapshot {
@@ -203,9 +203,8 @@ interface ClientSurfaceSnapshot {
 }
 
 function clientLine(snapshot: ClientSurfaceSnapshot): string {
-  return snapshot.client === "desktop" && snapshot.desktopName
-    ? `Sent from the QM desktop app on ${snapshot.desktopName}.`
-    : CLIENT_LINES[snapshot.client];
+  const machine = snapshot.client === "desktop" && snapshot.desktopName ? ` on ${snapshot.desktopName}` : "";
+  return `${CLIENT_LINES[snapshot.client]}${machine}.`;
 }
 
 export function clientSurfaceEvent(
@@ -252,7 +251,7 @@ export function renderGatewayContext(
   surface: string | undefined,
   ctx?: GatewayContext,
   dmWith?: string,
-  webLabel?: string,
+  label?: string,
 ): string {
   const gateway = (surface ?? "").trim();
   const { location } = shownPlace(surface, ctx, dmWith !== undefined);
@@ -261,7 +260,7 @@ export function renderGatewayContext(
   if (!gateway && !location && details.length === 0 && !instructions) return "";
 
   const lines = ["## Where you are"];
-  const named = gateway.toLowerCase() === "web" && webLabel ? webLabel : gateway;
+  const named = label ?? gateway;
   const place = named ? `${named.charAt(0).toUpperCase()}${named.slice(1)}` : "";
   if (place && dmWith) lines.push(`${place} DM with ${dmWith}.`);
   else if (place && location) lines.push(`${place}, in ${location}.`);
