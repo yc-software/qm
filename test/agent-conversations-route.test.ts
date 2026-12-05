@@ -109,28 +109,6 @@ describe("agent conversations self-API", async () => {
     assert.ok(listed.some((s) => s.id === out.session.id));
   });
 
-  it("new sessions and forks seeded by a person's turn keep that person's origin and provenance", async () => {
-    const source = await built.runs.list({ threadRef: "web:U1:c1", limit: 1 }).then(([run]) => run);
-    const provenance = {
-      origin: { kind: "human" as const, messageTs: "1700000000.000100" },
-      sessionSenderId: mineId,
-      ...(source ? { delegatingRunId: source.id } : {}),
-    };
-    for (const extra of [{}, { forkOf: mineId }]) {
-      const out = await startSession(built.app, built.sessions, "U1", {
-        scopeId: scopeId("personal", "U1"),
-        text: "follow up on the launch",
-        ...extra,
-        ...provenance,
-      });
-      assert.ok("session" in out);
-      const [run] = await built.runs.inFlightForThread(out.session.threadRef);
-      assert.deepEqual(run?.request.origin, { kind: "human" });
-      assert.equal(run?.request.sessionSenderId, mineId);
-      assert.equal(run?.request.delegatingRunId, source?.id);
-    }
-  });
-
   it("a blank fork starts no turn", async () => {
     const out = await startSession(built.app, built.sessions, "U1", {
       scopeId: scopeId("personal", "U1"),
@@ -845,4 +823,25 @@ test("native session tools enforce live room audience, person-key matching, meta
   const autoKidsAfter = await autoSyscalls.read({});
   assert.equal((await autoSyscalls.read({ target: autoOpen.sessionId })).ok, false);
   assert.ok(autoKidsAfter.ok && autoKidsAfter.mode === "children" && autoKidsAfter.children.length === 0);
+});
+
+test("sessions a turn starts or forks keep its provenance and accept messages once their first message runs", async () => {
+  const mock = createMockAgent();
+  const turnTools = new Map<string, ToolContext>();
+  const built = buildApp(testConfig({ signingSecret: SECRET, workers: 1 }), {
+    agent: { ...mock, runTurn: (turn) => (turnTools.set(turn.session.threadRef, turn.tools), mock.runTurn(turn)) },
+  });
+  built.runtime.start();
+  const turn = { ...dm("U1", "plan", "web:U1:starter"), surface: "web", origin: { kind: "human" as const } };
+  const { sessionId } = await built.app.turn(turn);
+  const tool = turnTools.get("web:U1:starter")!.sessionSyscalls!;
+  for (const fork of [false, true]) {
+    const started = await tool.start!({ text: "draft the launch post", fork });
+    assert.ok(started.ok);
+    const [run] = await built.runs.inFlightForThread((await built.sessions.get(started.sessionId))!.threadRef);
+    assert.deepEqual([run!.request.origin, run!.request.sessionSenderId], [{ kind: "human" }, sessionId]);
+    assert.ok(run!.request.delegatingRunId);
+    await built.runs.waitFor(run!.id, 30_000);
+    assert.equal((await tool.write({ target: started.sessionId, text: "status?" })).ok, true);
+  }
 });
