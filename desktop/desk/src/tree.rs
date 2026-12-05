@@ -204,7 +204,8 @@ impl Props {
                 s += &format!(" = \"{}\"", clip(v, n));
             }
             if let Some(v) = &self.visible_text {
-                s += &format!(" [visible UTF-16 range {}..{} of {}", v.start, v.end, v.total);
+                let least = if v.more { "at least " } else { "" };
+                s += &format!(" [visible UTF-16 range {}..{} of {least}{}", v.start, v.end, v.total);
                 if v.shown_end < v.end {
                     s += &format!("; shown {}..{}, truncated", v.start, v.shown_end);
                 }

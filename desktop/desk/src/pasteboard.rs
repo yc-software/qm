@@ -8,7 +8,6 @@ pub const PASSWORD_PASTE: &str =
     "The focused field is a password field. paste never reads password fields, so it cannot confirm the paste; click the field and use typeText instead";
 pub const CONCEALED_PASTE: &str = "The clipboard holds a concealed item, such as a password, so desk did not paste. Use typeText instead.";
 pub const UNPRESERVED: &str = "Could not preserve the current clipboard; paste was not attempted.";
-pub const SAVE_CONFLICT: &str = "The clipboard changed while being saved; paste was not attempted.";
 pub const CONFLICT: &str = "The clipboard changed during the paste, probably because the user copied something. \
 The app may have pasted that instead of your text. Observe the app and check what was pasted before continuing.";
 
@@ -17,7 +16,7 @@ pub trait Board {
     const SHORTCUT: &'static str;
     fn count(&self) -> isize;
     fn snapshot(&self) -> Result<(Self::Saved, isize), Failure>;
-    fn write(&self, plain: &str, html: Option<&str>, expected: isize) -> Result<(bool, isize), Failure>;
+    fn write(&self, plain: &str, html: Option<&str>, expected: isize) -> Result<(Result<(), String>, isize), Failure>;
     fn restore(&self, saved: &Self::Saved, expected: isize) -> bool;
 }
 
@@ -54,6 +53,7 @@ pub fn paste<B: Board, E: PartialEq>(
     board: &B,
     text: &str,
     format: PasteFormat,
+    ready: impl FnOnce() -> Result<(), Failure>,
     keystroke: impl FnOnce() -> Result<(), Failure>,
     field: impl Fn() -> Option<Field<E>>,
     interrupted: &dyn Fn() -> Result<(), Failure>,
@@ -71,17 +71,17 @@ pub fn paste<B: Board, E: PartialEq>(
     let (saved, previous) = board.snapshot()?;
     interrupted()?;
     let (written, cleared) = board.write(&plain, html.as_deref(), previous)?;
-    if !written {
-        return Err(fail(
-            ErrorCode::ActionFailed,
-            if board.restore(&saved, cleared) {
-                "Could not put the text on the clipboard."
-            } else {
-                "Could not put the text on the clipboard, and the previous clipboard could not be restored."
-            },
-        ));
+    if let Err(detail) = written {
+        let unrestored = if board.restore(&saved, cleared) { "" } else { ", and the previous clipboard could not be restored" };
+        return Err(fail(ErrorCode::ActionFailed, &format!("Could not put the text on the clipboard{detail}{unrestored}.")));
     }
     let ours = cleared;
+    if let Err(mut e) = ready() {
+        if !board.restore(&saved, ours) {
+            e.message = format!("{}; the previous clipboard could not be restored", e.message);
+        }
+        return Err(e);
+    }
     if let Err(e) = keystroke() {
         return Err(uncertain(board, ours, &format!("sending {} failed ({})", B::SHORTCUT, e.message)));
     }

@@ -93,7 +93,7 @@ test("documentation can be recovered without resetting existing app objects", as
 
 test("a Windows host gets PC docs and notes keyed by executable name", async () => {
   const window = runtime(undefined, "win32");
-  assert.match(window.__docs, /powershell\.exe/);
+  assert.match(window.__docs, /Windows PowerShell/);
   assert.doesNotMatch(window.__docs, /\bMac\b|sandbox-exec/);
   await window.computer.getApp("chrome.exe");
   assert.match(window.__drain().text, /App usage notes \(chrome\.exe\): Ctrl\+L/);

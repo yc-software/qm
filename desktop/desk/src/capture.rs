@@ -233,15 +233,10 @@ fn associated(target: Rect, candidates: &[(u32, Rect)], related: &[u32]) -> (Vec
     for (id, frame) in candidates {
         if related.contains(id) && !ids.contains(id) {
             ids.push(*id);
-            area = union(area, *frame);
+            area = crate::geometry::union(area, *frame);
         }
     }
     (ids, area)
-}
-
-fn union(a: Rect, b: Rect) -> Rect {
-    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
-    Rect { x, y, w: (a.x + a.w).max(b.x + b.w) - x, h: (a.y + a.h).max(b.y + b.h) - y }
 }
 
 fn rect(r: objc2_core_foundation::CGRect) -> Rect {

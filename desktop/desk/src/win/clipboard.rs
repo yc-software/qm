@@ -1,5 +1,5 @@
 use super::*;
-use crate::pasteboard::{CONCEALED_PASTE, CONFLICT, SAVE_CONFLICT, UNPRESERVED};
+use crate::pasteboard::{CONCEALED_PASTE, CONFLICT, UNPRESERVED};
 use std::sync::atomic::{AtomicU32, Ordering};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HANDLE, HGLOBAL};
@@ -19,6 +19,7 @@ const ENHANCED: u32 = 14;
 const LOCALE: u32 = 16;
 const DIBV5: u32 = 17;
 const OWNER_DISPLAY: u32 = 0x80;
+const OPEN_WAIT: Duration = Duration::from_millis(500);
 const EXCLUDE: &str = "ExcludeClipboardContentFromMonitorProcessing";
 const MARKERS: &[&str] = &[EXCLUDE, "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"];
 
@@ -50,13 +51,24 @@ impl Board {
     }
 
     fn open(&self) -> Result<Open, Failure> {
-        for _ in 0..25 {
-            if unsafe { OpenClipboard(Some(self.0)) }.is_ok() {
-                return Ok(Open);
+        let start = Instant::now();
+        loop {
+            let error = match unsafe { OpenClipboard(Some(self.0)) } {
+                Ok(()) => return Ok(Open),
+                Err(e) => e,
+            };
+            if start.elapsed() >= OPEN_WAIT {
+                return Err(fail(
+                    ErrorCode::ActionFailed,
+                    format!(
+                        "Another app held the clipboard open for {} ms ({}); paste was not attempted.",
+                        start.elapsed().as_millis(),
+                        error.message()
+                    ),
+                ));
             }
             cancellation::wait(Duration::from_millis(20));
         }
-        Err(fail(ErrorCode::ActionFailed, "Another app is holding the clipboard open; paste was not attempted."))
     }
 }
 
@@ -83,41 +95,53 @@ fn sequence() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
 }
 
-fn bytes(format: u32) -> Option<Vec<u8>> {
+fn last() -> String {
+    windows::core::Error::from_thread().message()
+}
+
+fn bytes(format: u32) -> Result<Vec<u8>, String> {
     unsafe {
-        let handle = GetClipboardData(format).ok()?;
+        let handle = GetClipboardData(format).map_err(|e| e.message())?;
         if format == ENHANCED {
             let metafile = HENHMETAFILE(handle.0);
             let size = GetEnhMetaFileBits(metafile, None);
             let mut out = vec![0u8; size as usize];
-            return (size > 0 && GetEnhMetaFileBits(metafile, Some(&mut out)) == size).then_some(out);
+            if size == 0 || GetEnhMetaFileBits(metafile, Some(&mut out)) != size {
+                return Err(last());
+            }
+            return Ok(out);
         }
         let global = HGLOBAL(handle.0);
         let size = GlobalSize(global);
         let pointer = GlobalLock(global) as *const u8;
         if pointer.is_null() {
-            return None;
+            return Err(last());
         }
         let out = std::slice::from_raw_parts(pointer, size).to_vec();
         let _ = GlobalUnlock(global);
-        Some(out)
+        Ok(out)
     }
 }
 
-fn put(format: u32, data: &[u8]) -> bool {
+fn put(format: u32, data: &[u8]) -> Result<(), String> {
     unsafe {
-        if format == ENHANCED {
+        let handle = if format == ENHANCED {
             let metafile = SetEnhMetaFileBits(data);
-            return !metafile.is_invalid() && SetClipboardData(format, Some(HANDLE(metafile.0))).is_ok();
-        }
-        let Ok(global) = GlobalAlloc(GMEM_MOVEABLE, data.len().max(1)) else { return false };
-        let pointer = GlobalLock(global) as *mut u8;
-        if pointer.is_null() {
-            return false;
-        }
-        std::ptr::copy_nonoverlapping(data.as_ptr(), pointer, data.len());
-        let _ = GlobalUnlock(global);
-        SetClipboardData(format, Some(HANDLE(global.0))).is_ok()
+            if metafile.is_invalid() {
+                return Err(last());
+            }
+            HANDLE(metafile.0)
+        } else {
+            let global = GlobalAlloc(GMEM_MOVEABLE, data.len().max(1)).map_err(|e| e.message())?;
+            let pointer = GlobalLock(global) as *mut u8;
+            if pointer.is_null() {
+                return Err(last());
+            }
+            std::ptr::copy_nonoverlapping(data.as_ptr(), pointer, data.len());
+            let _ = GlobalUnlock(global);
+            HANDLE(global.0)
+        };
+        SetClipboardData(format, Some(handle)).map(drop).map_err(|e| e.message())
     }
 }
 
@@ -157,7 +181,7 @@ impl crate::pasteboard::Board for Board {
     fn snapshot(&self) -> Result<(Self::Saved, isize), Failure> {
         let exclude = registered(EXCLUDE);
         let _open = self.open()?;
-        let before = sequence();
+        let opened = sequence();
         let mut present = vec![];
         let mut format = 0;
         loop {
@@ -167,7 +191,7 @@ impl crate::pasteboard::Board for Board {
             }
             present.push(format);
         }
-        if present.contains(&exclude) && before != OURS.load(Ordering::Relaxed) {
+        if present.contains(&exclude) && opened != OURS.load(Ordering::Relaxed) {
             return Err(fail(ErrorCode::ActionFailed, CONCEALED_PASTE));
         }
         let mut saved = vec![];
@@ -176,15 +200,13 @@ impl crate::pasteboard::Board for Board {
             {
                 return Err(fail(ErrorCode::ActionFailed, UNPRESERVED));
             }
-            saved.push((format, bytes(format).ok_or_else(|| fail(ErrorCode::ActionFailed, UNPRESERVED))?));
+            let data = bytes(format).map_err(|e| fail(ErrorCode::ActionFailed, format!("{UNPRESERVED} Clipboard format {format}: {e}")))?;
+            saved.push((format, data));
         }
-        if sequence() != before {
-            return Err(fail(ErrorCode::PasteConflict, SAVE_CONFLICT));
-        }
-        Ok((saved, before as isize))
+        Ok((saved, sequence() as isize))
     }
 
-    fn write(&self, plain: &str, markup: Option<&str>, expected: isize) -> Result<(bool, isize), Failure> {
+    fn write(&self, plain: &str, markup: Option<&str>, expected: isize) -> Result<(Result<(), String>, isize), Failure> {
         if sequence() as isize != expected {
             return Err(fail(ErrorCode::PasteConflict, CONFLICT));
         }
@@ -197,10 +219,10 @@ impl crate::pasteboard::Board for Board {
         if sequence() as isize != expected {
             return Err(fail(ErrorCode::PasteConflict, CONFLICT));
         }
-        let written = unsafe { EmptyClipboard() }.is_ok() && data.iter().all(|(format, bytes)| put(*format, bytes));
+        let written = unsafe { EmptyClipboard() }.map_err(|e| e.message()).and_then(|_| data.iter().try_for_each(|(f, b)| put(*f, b)));
         let now = sequence();
         OURS.store(now, Ordering::Relaxed);
-        Ok((written, now as isize))
+        Ok((written.map_err(|e| format!(" ({e})")), now as isize))
     }
 
     fn restore(&self, saved: &Self::Saved, expected: isize) -> bool {
@@ -211,6 +233,6 @@ impl crate::pasteboard::Board for Board {
         if sequence() as isize != expected {
             return false;
         }
-        unsafe { EmptyClipboard() }.is_ok() && saved.iter().all(|(format, bytes)| put(*format, bytes))
+        unsafe { EmptyClipboard() }.is_ok() && saved.iter().all(|(format, bytes)| put(*format, bytes).is_ok())
     }
 }

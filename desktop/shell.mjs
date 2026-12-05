@@ -7,12 +7,12 @@ import { binary } from "./desk.mjs";
 const RESULT_TEXT_LIMIT = 100_000;
 const PROFILE = readFileSync(path.join(import.meta.dirname, "shell.sb"), "utf8");
 const POWERSHELL_UTF8 = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; ";
-const APP_VARIABLES = ["QM_", "ELECTRON_", "CHROME_", "NODE_OPTIONS"];
 const running = new Set();
 
 function kill(child) {
   if (process.platform === "win32") {
-    child.kill("SIGKILL");
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    else for (const stream of [child.stdout, child.stderr]) stream.destroy();
     return;
   }
   try {
@@ -63,11 +63,6 @@ function launch(command, cwd) {
       ],
       {
         cwd: cwd ?? homedir,
-        env: Object.fromEntries(
-          Object.entries(process.env).filter(
-            ([name]) => !APP_VARIABLES.some((app) => name.toUpperCase().startsWith(app)),
-          ),
-        ),
         windowsHide: true,
         stdio,
       },

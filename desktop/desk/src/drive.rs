@@ -31,6 +31,9 @@ pub trait Element: Clone + PartialEq {
     fn label(&self) -> Option<String>;
     fn dead(&self) -> bool;
     fn secure(&self) -> bool;
+    fn settable(&self) -> bool;
+    fn selectable(&self) -> bool;
+    fn contents(&self) -> Option<String>;
     fn held(&self) -> Option<text::Held>;
     fn selected_text(&self) -> Option<String>;
     fn current(self) -> Self {
@@ -38,20 +41,20 @@ pub trait Element: Clone + PartialEq {
     }
 }
 
-pub fn ancestors<E: Element>(e: &E, mut visit: impl FnMut(&E) -> Option<bool>) -> bool {
+pub fn ancestors<E: Element, T>(e: &E, mut visit: impl FnMut(&E) -> Option<T>) -> Option<T> {
     let mut current = Some(e.clone());
     for _ in 0..MAX_DEPTH {
-        let Some(c) = current else { return false };
+        let c = current?;
         if let Some(answer) = visit(&c) {
-            return answer;
+            return Some(answer);
         }
         current = c.parent();
     }
-    false
+    None
 }
 
 pub fn within<E: Element>(hit: &E, target: &E) -> bool {
-    ancestors(hit, |c| (c == target).then_some(true))
+    ancestors(hit, |c| (c == target).then_some(())).is_some()
 }
 
 fn in_web<E: Element>(e: &E) -> bool {
@@ -59,7 +62,27 @@ fn in_web<E: Element>(e: &E) -> bool {
         "AXWebArea" => Some(true),
         "AXWindow" | "AXApplication" => Some(false),
         _ => None,
+    }) == Some(true)
+}
+
+pub fn scroll_area<E: Element>(e: &E, scrolls: impl Fn(&E, &str) -> bool) -> Option<E> {
+    ancestors(e, |c| {
+        let role = c.role();
+        if scrolls(c, &role) {
+            Some(Some(c.clone()))
+        } else {
+            matches!(role.as_str(), "AXWindow" | "AXApplication").then_some(None)
+        }
     })
+    .flatten()
+}
+
+fn indexed(a: &Action) -> Option<u32> {
+    match a {
+        Action::Click { target: Target::Index(i), .. } | Action::Scroll { target: Some(Target::Index(i)), .. } => Some(*i),
+        Action::Perform { index, .. } | Action::SetValue { index, .. } | Action::SelectText { index, .. } => Some(*index),
+        _ => None,
+    }
 }
 
 pub fn is_menu_item<E: Element>(e: &E) -> bool {
@@ -113,6 +136,27 @@ pub fn visible_rect<E: Element>(e: &E, f: Rect, window: Rect) -> Option<Rect> {
 fn center(f: Option<Rect>) -> Point {
     let f = f.unwrap_or(NOWHERE);
     Point { x: f.x + f.w / 2.0, y: f.y + f.h / 2.0 }
+}
+
+pub struct Aim<E> {
+    element: Option<E>,
+    pressed: bool,
+    at: Option<Point>,
+}
+
+fn pressed<E: Element>(a: &Action, known: Option<&E>) -> Result<bool, Failure> {
+    let (Action::Click { target: Target::Index(_), button: Button::Left, count: 1, modifiers, hold_ms: 0 }, Some(e)) = (a, known) else {
+        return Ok(false);
+    };
+    if !modifiers.is_empty() {
+        return Ok(false);
+    }
+    let can_press = e.actions().iter().any(|a| a == "AXPress");
+    let menu_item = is_menu_item(e);
+    if menu_item && !can_press {
+        return Err(fail(ErrorCode::ActionFailed, "Menu item no longer supports AXPress; observe again"));
+    }
+    Ok(can_press && (menu_item || !simulate(e) || e.frame().is_none()))
 }
 
 pub struct App {
@@ -258,6 +302,11 @@ pub trait Platform {
     fn scroller(&self, e: &Self::El) -> Option<Self::El>;
     fn scroll_pages(&self, w: &Self::Window, area: &Self::El, direction: Direction, pages: f64) -> Result<bool, Failure>;
     fn wheel(&self, pid: i32, w: &Self::Window, p: Point, direction: Direction, pixels: i32) -> Result<(), Failure>;
+    fn click(&self, w: &Self::Window, p: Point, button: Button, count: u8, modifiers: &[Modifier], hold: u32) -> Result<(), Failure>;
+    fn focus(&self, pid: i32, w: &Self::Window, e: &Self::El, index: u32) -> Result<(), Failure>;
+    fn select(&self, w: &Self::Window, e: &Self::El, value: &str, range: [isize; 2]) -> Result<(), Failure>;
+    fn write(&self, pid: i32, w: &Self::Window, e: &Self::El, index: u32, value: &str) -> Result<text::Held, Failure>;
+    fn submit(&self, pid: i32, w: &Self::Window, guard: Option<&Self::Guard>, e: &Self::El, index: u32) -> Result<(), Failure>;
 
     fn begin(&self, app: &App, window: u32, actions: &[Action]) -> Result<Option<Self::Guard>, Failure>;
     fn pause(&self, pid: i32, previous: Instant);
@@ -452,17 +501,20 @@ pub trait Platform {
                 .and_then(|_| self.wait_for_user(&app, false))
                 .and_then(|_| self.check(guard.as_ref()))
                 .and_then(|_| self.validate_window(&app))
-                .and_then(|_| self.check_menu(app.pid, &w, a))
-                .and_then(|_| self.press_target(app.pid, a))
-                .and_then(|pressed| {
-                    self.front(&w, guard.as_ref(), a, pressed.is_some())?;
+                .and_then(|_| indexed(a).map(|index| self.element(app.pid, index)).transpose())
+                .and_then(|element| {
+                    self.check_menu(app.pid, &w, a, element.as_ref())?;
+                    let pressed = pressed(a, element.as_ref())?;
+                    self.front(&w, guard.as_ref(), a, pressed)?;
+                    let mut aim = Aim { element, pressed, at: None };
                     if let Some(p) = pace.as_mut() {
-                        if let Some(at) = self.aim(app.pid, &w, a, pressed.is_some())? {
+                        aim.at = self.aim(app.pid, &w, a, &aim)?;
+                        if let Some(at) = aim.at {
                             p(i as u32, at)?;
                         }
                     }
                     self.validate_window(&app)?;
-                    self.dispatch(&app, &w, guard.as_ref(), a, pressed)
+                    self.dispatch(&app, &w, guard.as_ref(), a, &aim)
                 });
             if let Err(mut e) = result {
                 e.action = Some(i as u32);
@@ -544,6 +596,10 @@ pub trait Platform {
         Ok(())
     }
 
+    fn resolved(&self, pid: i32, index: u32, known: Option<&Self::El>) -> Result<Self::El, Failure> {
+        known.cloned().map_or_else(|| self.element(pid, index), Ok)
+    }
+
     fn element(&self, pid: i32, index: u32) -> Result<Self::El, Failure> {
         let s = self.core().cache.get(&pid).ok_or_else(|| fail(ErrorCode::BadIndex, "observe first"))?;
         s.element(
@@ -556,14 +612,14 @@ pub trait Platform {
         .map(Element::current)
     }
 
-    fn point(&self, pid: i32, w: &Self::Window, t: Target) -> Result<Point, Failure> {
+    fn point(&self, pid: i32, w: &Self::Window, t: Target, known: Option<&Self::El>) -> Result<Point, Failure> {
         match t {
             Target::Point(p) => {
                 let o = self.core().cache.get(&pid).map(|s| (s.frame.x, s.frame.y)).unwrap_or((0.0, 0.0));
                 Ok(Point { x: o.0 + p.x, y: o.1 + p.y })
             }
             Target::Index(i) => {
-                let e = self.element(pid, i)?;
+                let e = self.resolved(pid, i, known)?;
                 let window = self.core().cache.get(&pid).and_then(|s| s.window_element.frame());
                 let visible = || {
                     let f = e.frame().ok_or_else(|| fail(ErrorCode::BadIndex, format!("element {i} has no frame")))?;
@@ -590,11 +646,11 @@ pub trait Platform {
         }
     }
 
-    fn check_menu(&self, pid: i32, w: &Self::Window, action: &Action) -> Result<(), Failure> {
+    fn check_menu(&self, pid: i32, w: &Self::Window, action: &Action, known: Option<&Self::El>) -> Result<(), Failure> {
         crate::menu::check_action(
             action,
             |index| {
-                let element = self.element(pid, index)?;
+                let element = self.resolved(pid, index, known)?;
                 Ok(is_menu_item(&element) && element.actions().iter().any(|a| a == "AXPress"))
             },
             || {
@@ -604,51 +660,32 @@ pub trait Platform {
         )
     }
 
-    fn pressed(&self, pid: i32, index: u32) -> Result<Option<Self::El>, Failure> {
-        let e = self.element(pid, index)?;
-        let can_press = e.actions().iter().any(|a| a == "AXPress");
-        let menu_item = is_menu_item(&e);
-        if menu_item && !can_press {
-            return Err(fail(ErrorCode::ActionFailed, "Menu item no longer supports AXPress; observe again"));
-        }
-        Ok((can_press && (menu_item || !simulate(&e) || e.frame().is_none())).then_some(e))
-    }
-
-    fn press_target(&self, pid: i32, a: &Action) -> Result<Option<Self::El>, Failure> {
+    fn aim(&self, pid: i32, w: &Self::Window, a: &Action, aim: &Aim<Self::El>) -> Result<Option<Point>, Failure> {
         match a {
-            Action::Click { target: Target::Index(i), button: Button::Left, count: 1, modifiers, hold_ms: 0 } if modifiers.is_empty() => {
-                self.pressed(pid, *i)
+            Action::Click { .. } if aim.pressed => Ok(None),
+            Action::Click { target, .. } | Action::Scroll { target: Some(target), .. } => {
+                self.point(pid, w, *target, aim.element.as_ref()).map(Some)
             }
-            _ => Ok(None),
-        }
-    }
-
-    fn aim(&self, pid: i32, w: &Self::Window, a: &Action, pressed: bool) -> Result<Option<Point>, Failure> {
-        match a {
-            Action::Click { .. } if pressed => Ok(None),
-            Action::Click { target, .. } | Action::Scroll { target: Some(target), .. } => self.point(pid, w, *target).map(Some),
             Action::Scroll { target: None, .. } => Ok(Some(center(self.bounds(w)))),
-            Action::Drag { from, .. } => self.point(pid, w, Target::Point(*from)).map(Some),
+            Action::Drag { from, .. } => self.point(pid, w, Target::Point(*from), None).map(Some),
             _ => Ok(None),
         }
     }
 
-    fn dispatch(
-        &self,
-        app: &App,
-        w: &Self::Window,
-        guard: Option<&Self::Guard>,
-        a: &Action,
-        pressed: Option<Self::El>,
-    ) -> Result<(), Failure> {
+    fn dispatch(&self, app: &App, w: &Self::Window, guard: Option<&Self::Guard>, a: &Action, aim: &Aim<Self::El>) -> Result<(), Failure> {
         let pid = app.pid;
-        if let Some(e) = pressed {
-            return self.perform(w, &e, "AXPress");
+        let known = aim.element.as_ref();
+        if let Some(e) = known.filter(|_| aim.pressed) {
+            return self.perform(w, e, "AXPress");
         }
         match a {
+            Action::Click { target, button, count, modifiers, hold_ms } => {
+                let p = aim.at.map_or_else(|| self.point(pid, w, *target, known), Ok)?;
+                self.click(w, p, *button, *count, modifiers, *hold_ms)
+            }
             Action::Perform { index, action } => {
                 let name = if action.starts_with("AX") { action.clone() } else { format!("AX{action}") };
-                let element = self.element(pid, *index)?;
+                let element = self.resolved(pid, *index, known)?;
                 let listed = element.actions();
                 if !listed.contains(&name) {
                     return Err(fail(
@@ -661,7 +698,48 @@ pub trait Platform {
             Action::SelectText { index, .. } if self.core().cache.get(&pid).is_some_and(|s| s.markers.contains_key(index)) => {
                 Err(fail(ErrorCode::ActionFailed, walk::MARKER_SELECTION))
             }
-            Action::Scroll { target, direction, amount } => self.scroll(pid, w, *target, *direction, *amount),
+            Action::SelectText { index, text: wanted, prefix, suffix, selection } => {
+                let e = self.resolved(pid, *index, known)?;
+                if e.secure() {
+                    return Err(fail(
+                        ErrorCode::ActionFailed,
+                        "The element is a password field; its text is never read, so selectText is unavailable",
+                    ));
+                }
+                if !e.selectable() {
+                    return Err(fail(ErrorCode::ActionFailed, "The element does not support setting its text selection"));
+                }
+                let value = e.contents().ok_or_else(|| fail(ErrorCode::ActionFailed, "The element's text value could not be read"))?;
+                let observed = self.core().cache.get(&pid).and_then(|s| s.text.get(index));
+                let range = text::observed_selection_range(&value, observed, wanted, prefix, suffix, *selection)
+                    .map_err(|message| fail(ErrorCode::ActionFailed, message))?;
+                self.focus_unchanged(pid, w, &e, *index, &value)?;
+                self.active()?;
+                self.select(w, &e, &value, range)
+            }
+            Action::SetValue { index, value, submit } => {
+                let e = self.resolved(pid, *index, known)?;
+                if e.secure() {
+                    return Err(fail(
+                        ErrorCode::ActionFailed,
+                        format!("element {index} is a password field; setValue never reads password fields, so it cannot verify them. Click it and use typeText"),
+                    ));
+                }
+                if !e.settable() {
+                    return Err(fail(
+                        ErrorCode::ActionFailed,
+                        format!("element {index}'s value cannot be set; click it and use typeText or paste, or use its controls"),
+                    ));
+                }
+                let old = e.held();
+                let want = self.write(pid, w, &e, *index, value)?;
+                outcome::confirm(*index, value, &want, old.as_ref(), TEXT_ROLES.contains(&e.role().as_str()), || e.held())?;
+                if *submit == Some(true) {
+                    self.submit(pid, w, guard, &e, *index)?;
+                }
+                Ok(())
+            }
+            Action::Scroll { target, direction, amount } => self.scroll(pid, w, *target, *direction, *amount, aim),
             Action::Wait { ms } => {
                 cancellation::wait(Duration::from_millis((*ms).min(10_000) as u64));
                 Ok(())
@@ -670,13 +748,31 @@ pub trait Platform {
         }
     }
 
-    fn scroll(&self, pid: i32, w: &Self::Window, target: Option<Target>, direction: Direction, amount: Amount) -> Result<(), Failure> {
+    fn focus_unchanged(&self, pid: i32, w: &Self::Window, e: &Self::El, index: u32, value: &str) -> Result<(), Failure> {
+        self.focus(pid, w, e, index)?;
+        if e.contents().as_deref() != Some(value) {
+            return Err(fail(ErrorCode::ActionFailed, "The element's text changed while focusing it; observe it again before selecting"));
+        }
+        Ok(())
+    }
+
+    fn scroll(
+        &self,
+        pid: i32,
+        w: &Self::Window,
+        target: Option<Target>,
+        direction: Direction,
+        amount: Amount,
+        aim: &Aim<Self::El>,
+    ) -> Result<(), Failure> {
+        let known = aim.element.as_ref();
         let window = self.bounds(w);
+        let point = |t| aim.at.map_or_else(|| self.point(pid, w, t, known), Ok);
         let mut viewport = None;
         if let Amount::Pages(n) = amount {
             let area = match target {
-                Some(Target::Index(i)) => self.scroller(&self.element(pid, i)?),
-                Some(t) => self.hit(w, self.point(pid, w, t)?).and_then(|e| self.scroller(&e)),
+                Some(Target::Index(i)) => self.scroller(&self.resolved(pid, i, known)?),
+                Some(t) => self.hit(w, point(t)?).and_then(|e| self.scroller(&e)),
                 None => self.hit(w, center(window)).and_then(|e| self.scroller(&e)),
             };
             if let Some(area) = area {
@@ -687,11 +783,11 @@ pub trait Platform {
             }
         }
         let p = match target {
-            Some(t) => self.point(pid, w, t)?,
+            Some(t) => point(t)?,
             None => center(window),
         };
         let view = match target {
-            Some(Target::Index(i)) => self.element(pid, i)?.frame(),
+            Some(Target::Index(i)) => self.resolved(pid, i, known)?.frame(),
             _ => window,
         }
         .unwrap_or(Rect { x: 0.0, y: 0.0, w: 600.0, h: 600.0 });

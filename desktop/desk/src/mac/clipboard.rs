@@ -1,5 +1,7 @@
 use super::*;
-use crate::pasteboard::{CONCEALED_PASTE, CONFLICT, SAVE_CONFLICT, UNPRESERVED};
+use crate::pasteboard::{CONCEALED_PASTE, CONFLICT, UNPRESERVED};
+
+const SAVE_CONFLICT: &str = "The clipboard changed while being saved; paste was not attempted.";
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardTypeHTML, NSPasteboardTypeString, NSPasteboardWriting};
@@ -54,7 +56,7 @@ impl crate::pasteboard::Board for Board {
         Ok((saved, before))
     }
 
-    fn write(&self, plain: &str, html: Option<&str>, expected: isize) -> Result<(bool, isize), Failure> {
+    fn write(&self, plain: &str, html: Option<&str>, expected: isize) -> Result<(Result<(), String>, isize), Failure> {
         let mut data = vec![(unsafe { NSPasteboardTypeString }.to_string(), plain.as_bytes().to_vec())];
         if let Some(html) = html {
             data.push((unsafe { NSPasteboardTypeHTML }.to_string(), html.as_bytes().to_vec()));
@@ -66,7 +68,7 @@ impl crate::pasteboard::Board for Board {
                 return Err(fail(ErrorCode::ActionFailed, "Could not put the text on the clipboard."));
             }
         }
-        write(&self.0, vec![item], expected)
+        write(&self.0, vec![item], expected).map(|(written, cleared)| (if written { Ok(()) } else { Err(String::new()) }, cleared))
     }
 
     fn restore(&self, saved: &Saved, expected: isize) -> bool {
@@ -107,7 +109,7 @@ mod tests {
         ];
         assert!(write(board, original, board.changeCount()).unwrap().0);
         let (saved, previous) = unique.snapshot().unwrap();
-        assert!(unique.write("temporary", None, previous).unwrap().0);
+        assert!(unique.write("temporary", None, previous).unwrap().0.is_ok());
         assert!(unique.restore(&saved, board.changeCount()));
         let items = board.pasteboardItems().unwrap();
         assert_eq!(items.len(), 2);

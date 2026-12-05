@@ -430,19 +430,18 @@
         modifiers: " Modifiers are ctrl, shift, alt and win (the Windows key); cmd is refused, so shortcuts use ctrl.",
         apps: `computer.getApp(nameOrExeNameOrFullPath) -> App. Opens an installed app in the background if needed and emits its UI tree.
 bundle_id is the app's executable file name, such as "chrome.exe"; a name matches the app's name or its executable,
-  with or without .exe. All apps are available except ones running as administrator: Windows keeps them from apps
-  without administrator rights, so observe and control them only if QM itself runs as administrator, otherwise ask the person.`,
+  with or without .exe. Apps running as administrator are out of reach unless QM also runs as administrator; ask the person
+  to handle them.`,
         run: `computer.run(command, {cwd, timeoutMs}) -> {exitCode, signal, timedOut, stdout, stderr} runs a Windows PowerShell command
-  (powershell.exe -NoProfile -NonInteractive -Command; cwd defaults to the person's home folder) without opening a
-  window, and emits its output. Prefer it over driving a terminal to inspect the PC: Get-ChildItem, Get-Content,
+  (cwd defaults to the person's home folder) without opening a window, and emits its output. Prefer it over driving a terminal to inspect the PC: Get-ChildItem, Get-Content,
   Get-Process, Get-ItemProperty, Get-CimInstance, git status. It is not sandboxed: it runs with the person's own
   non-administrator rights, so it can change or delete their files and settings, start apps, use the clipboard and
   reach the network. Run what the task needs, prefer commands that only read, and ask the person before changing or
-  deleting anything they did not ask you to. It cannot answer prompts or elevate. It and every process it started are
-  killed after timeoutMs, or just before this call's deadline if that comes first, and it returns timedOut: true with
-  the output so far. Without timeoutMs it can use the rest of the call, leaving later commands no time, so set
+  deleting anything they did not ask you to. It cannot answer prompts or elevate. After timeoutMs, or just before this call's deadline if
+  that comes first, it and every process it started are stopped and it returns timedOut: true with the output so far;
+  a reset stops them too. Processes it started that are still running when it ends normally keep running. Without timeoutMs it can use the rest of the call, leaving later commands no time, so set
   timeoutMs when more work follows.`,
-        foreground: `  Real clicks (pixel targets, drag, and ids in web content, rows and cells) and keyboard input (pressKey, typeText, paste)
+        foreground: `  Real clicks (pixel targets, drag, and ids in web content and rows) and keyboard input (pressKey, typeText, paste)
   bring the target window in front of the person's work, because Windows delivers input only to the foreground window;
   keyboard input goes to the focused control of that window, which may not be the element you targeted.`,
       }

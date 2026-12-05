@@ -12,15 +12,26 @@ use crate::drive::{self, App, Element, Platform, Shown};
 use crate::protocol::*;
 use crate::text;
 use crate::tree::{self, Props};
-use crate::walk::{self, MAX_DEPTH};
+use crate::walk;
+pub(crate) use apps::executable;
 use events::{Events, Notices};
 use input::Foreground;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
+use std::os::windows::ffi::OsStringExt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uia::El;
-use windows::Win32::Foundation::{HWND, POINT, RPC_E_CHANGED_MODE};
+use windows::core::{Owned, PCWSTR};
+use windows::Win32::Foundation::{HANDLE, HWND, POINT, RPC_E_CHANGED_MODE};
+use windows::Win32::Security::{TOKEN_DUPLICATE, TOKEN_IMPERSONATE, TOKEN_QUERY};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
+use windows::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+};
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::WindowsAndMessaging::WindowFromPoint;
 
@@ -113,24 +124,93 @@ fn focused(pid: i32) -> Option<El> {
 
 fn field(pid: i32) -> Option<crate::pasteboard::Field<El>> {
     let element = focused(pid)?;
-    let value = element.value()?;
+    let value = element.contents()?;
     let selection = element.selection();
     Some(crate::pasteboard::Field { element, value, selection })
 }
 
 fn paste(pid: i32, s: &str, format: PasteFormat) -> Result<(), Failure> {
-    if focused(pid).is_some_and(|e| e.secure()) {
+    let target = focused(pid);
+    if target.as_ref().is_some_and(|e| e.secure()) {
         return Err(fail(ErrorCode::ActionFailed, crate::pasteboard::PASSWORD_PASTE));
     }
+    let (window, since) = (apps::foreground(), activity::now_ms());
+    let ready = || {
+        if apps::foreground() != window || focused(pid) != target || events::human_since(since) {
+            return Err(fail(
+                ErrorCode::ActionFailed,
+                "The focused window or field changed, or the person typed or clicked, before desk could paste, so desk did not paste; observe again before continuing",
+            ));
+        }
+        keyboard(pid)
+    };
     let board = clipboard::Board::new()?;
-    crate::pasteboard::paste(&board, s, format, input::ctrl_v, || field(pid), &active)
+    crate::pasteboard::paste(&board, s, format, ready, input::ctrl_v, || field(pid), &active)
+}
+
+fn failed(what: &str, e: windows::core::Error) -> String {
+    format!("could not {what}: {}", e.message())
+}
+
+fn environment() -> Result<Vec<(OsString, OsString)>, String> {
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_IMPERSONATE, &mut token)
+            .map_err(|e| failed("open desk's access token", e))?;
+        let token = Owned::new(token);
+        let mut block = std::ptr::null_mut();
+        CreateEnvironmentBlock(&mut block, Some(*token), false).map_err(|e| failed("build the person's environment", e))?;
+        let mut pairs = Vec::new();
+        let mut at = block as *const u16;
+        loop {
+            let length = (0..).take_while(|i| *at.add(*i) != 0).count();
+            if length == 0 {
+                break;
+            }
+            let entry = std::slice::from_raw_parts(at, length);
+            if let Some(split) = entry.iter().skip(1).position(|u| *u == u16::from(b'=')).map(|i| i + 1) {
+                pairs.push((OsString::from_wide(&entry[..split]), OsString::from_wide(&entry[split + 1..])));
+            }
+            at = at.add(length + 1);
+        }
+        DestroyEnvironmentBlock(block).map_err(|e| failed("free the person's environment", e))?;
+        Ok(pairs)
+    }
+}
+
+fn limit(job: HANDLE, flags: JOB_OBJECT_LIMIT) -> windows::core::Result<()> {
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = flags;
+    unsafe {
+        SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            &limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION as *const _,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+    }
+}
+
+fn contain() -> Result<HANDLE, String> {
+    unsafe {
+        let job = CreateJobObjectW(None, PCWSTR::null()).map_err(|e| failed("create a job object", e))?;
+        limit(job, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE).map_err(|e| failed("limit the job object", e))?;
+        AssignProcessToJobObject(job, GetCurrentProcess()).map_err(|e| failed("join the job object", e))?;
+        Ok(job)
+    }
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let (program, rest) = args.split_first().ok_or("usage: desk run -- <program> [arguments]")?;
-    let job = apps::contain()?;
-    let status = std::process::Command::new(program).args(rest).status().map_err(|e| format!("could not start {program}: {e}"))?;
-    if let Err(e) = apps::release(job) {
+    let environment = environment()?;
+    let job = contain()?;
+    let status = std::process::Command::new(program)
+        .args(rest)
+        .env_clear()
+        .envs(environment)
+        .status()
+        .map_err(|e| format!("could not start {program}: {e}"))?;
+    if let Err(e) = limit(job, JOB_OBJECT_LIMIT(0)) {
         eprintln!("desk could not let processes {program} started outlive it: {}", e.message());
     }
     std::process::exit(status.code().unwrap_or(1))
@@ -175,50 +255,6 @@ impl Desk {
 
     fn notices(&self, pid: i32) -> Arc<Notices> {
         self.events.as_ref().map(|events| events.notices(pid)).unwrap_or_default()
-    }
-
-    fn set_value(
-        &self,
-        pid: i32,
-        hwnd: HWND,
-        foreground: Option<&Foreground>,
-        index: u32,
-        value: &str,
-        submit: Option<bool>,
-    ) -> Result<(), Failure> {
-        let e = self.element(pid, index)?;
-        if e.secure() {
-            return Err(fail(
-                ErrorCode::ActionFailed,
-                format!("element {index} is a password field; setValue never reads password fields, so it cannot verify them. Click it and use typeText"),
-            ));
-        }
-        if !e.settable() {
-            return Err(fail(
-                ErrorCode::ActionFailed,
-                format!("element {index}'s value cannot be set; click it and use typeText or paste, or use its controls"),
-            ));
-        }
-        let old = e.held();
-        let texty = drive::TEXT_ROLES.contains(&e.role().as_str());
-        active()?;
-        let want = e.write(value, index)?;
-        crate::outcome::confirm(index, value, &want, old.as_ref(), texty, || e.held())?;
-        if submit == Some(true) {
-            if let Some(f) = foreground {
-                f.bring(hwnd, false)?;
-            }
-            e.focus()?;
-            keyboard(pid)?;
-            if !e.focused() {
-                return Err(fail(
-                    ErrorCode::ActionFailed,
-                    format!("element {index} does not have keyboard focus; observe it before continuing"),
-                ));
-            }
-            input::press_key("return", 0)?;
-        }
-        Ok(())
     }
 }
 
@@ -324,7 +360,7 @@ impl Platform for Desk {
     }
 
     fn scroller(&self, e: &El) -> Option<El> {
-        e.scroller()
+        drive::scroll_area(e, |c, _| c.scrolls())
     }
 
     fn scroll_pages(&self, _hwnd: &HWND, area: &El, direction: Direction, pages: f64) -> Result<bool, Failure> {
@@ -334,6 +370,39 @@ impl Platform for Desk {
     fn wheel(&self, pid: i32, _hwnd: &HWND, p: Point, direction: Direction, pixels: i32) -> Result<(), Failure> {
         reach(pid, p)?;
         input::scroll(p, direction, pixels)
+    }
+
+    fn click(&self, hwnd: &HWND, p: Point, button: Button, count: u8, modifiers: &[Modifier], hold: u32) -> Result<(), Failure> {
+        reach(apps::owner_pid(*hwnd), p)?;
+        input::click(p, button, count, modifiers, hold)
+    }
+
+    fn focus(&self, _pid: i32, _hwnd: &HWND, e: &El, _index: u32) -> Result<(), Failure> {
+        e.focus()
+    }
+
+    fn select(&self, _hwnd: &HWND, e: &El, value: &str, range: [isize; 2]) -> Result<(), Failure> {
+        e.select_range(value, range)
+    }
+
+    fn write(&self, _pid: i32, _hwnd: &HWND, e: &El, index: u32, value: &str) -> Result<text::Held, Failure> {
+        active()?;
+        e.write(value, index)
+    }
+
+    fn submit(&self, pid: i32, hwnd: &HWND, guard: Option<&Foreground>, e: &El, index: u32) -> Result<(), Failure> {
+        if let Some(f) = guard {
+            f.bring(*hwnd, false)?;
+        }
+        e.focus()?;
+        keyboard(pid)?;
+        if !e.focused() {
+            return Err(fail(
+                ErrorCode::ActionFailed,
+                format!("element {index} does not have keyboard focus; observe it before continuing"),
+            ));
+        }
+        input::press_key("return", 0)
     }
 
     fn begin(&self, _app: &App, _window: u32, actions: &[Action]) -> Result<Option<Foreground>, Failure> {
@@ -370,41 +439,20 @@ impl Platform for Desk {
     fn step(&self, app: &App, hwnd: &HWND, guard: Option<&Foreground>, a: &Action) -> Result<(), Failure> {
         let pid = app.pid;
         match a {
-            Action::Click { target, button, count, modifiers, hold_ms } => {
-                let p = self.point(pid, hwnd, *target)?;
-                reach(pid, p)?;
-                input::click(p, *button, *count, modifiers, *hold_ms)
-            }
             Action::TypeText { text } => input::type_text(pid, text),
             Action::Paste { text, format } => {
                 keyboard(pid)?;
                 paste(pid, text, *format)
-            }
-            Action::SelectText { index, text: wanted, prefix, suffix, selection } => {
-                let e = self.element(pid, *index)?;
-                if e.secure() {
-                    return Err(fail(
-                        ErrorCode::ActionFailed,
-                        "The element is a password field; its text is never read, so selectText is unavailable",
-                    ));
-                }
-                let value = e.value().ok_or_else(|| fail(ErrorCode::ActionFailed, "The element's text value could not be read"))?;
-                let observed = self.core.cache.get(&pid).and_then(|s| s.text.get(index));
-                let range = text::observed_selection_range(&value, observed, wanted, prefix, suffix, *selection)
-                    .map_err(|message| fail(ErrorCode::ActionFailed, message))?;
-                active()?;
-                e.select_range(&value, range)
             }
             Action::PressKey { key, hold_ms } => {
                 keyboard(pid)?;
                 input::press_key(key, *hold_ms)
             }
             Action::Drag { from, to } => {
-                let (a, b) = (self.point(pid, hwnd, Target::Point(*from))?, self.point(pid, hwnd, Target::Point(*to))?);
+                let (a, b) = (self.point(pid, hwnd, Target::Point(*from), None)?, self.point(pid, hwnd, Target::Point(*to), None)?);
                 reach(pid, a)?;
                 input::drag(a, b)
             }
-            Action::SetValue { index, value, submit } => self.set_value(pid, *hwnd, guard, *index, value, *submit),
             Action::Raise => match guard {
                 Some(f) => {
                     f.raise();
@@ -412,7 +460,12 @@ impl Platform for Desk {
                 }
                 None => Ok(()),
             },
-            Action::Perform { .. } | Action::Scroll { .. } | Action::Wait { .. } => Ok(()),
+            Action::Click { .. }
+            | Action::SelectText { .. }
+            | Action::SetValue { .. }
+            | Action::Perform { .. }
+            | Action::Scroll { .. }
+            | Action::Wait { .. } => Ok(()),
         }
     }
 

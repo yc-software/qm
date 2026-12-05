@@ -5,7 +5,6 @@ use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-const PRESS_MS: u64 = 50;
 const EXTENDED: &[u16] = &[0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0x5B, 0x5C, 0x6F, 0x90, 0xA3, 0xA5];
 const MAC_KEYS: &[(u16, u16)] = &[
     (0, 0x41),
@@ -186,11 +185,14 @@ fn vk(code: u16) -> Option<u16> {
     MAC_KEYS.iter().find(|(mac, _)| *mac == code).map(|(_, vk)| *vk)
 }
 
-fn keyboard() -> HashMap<char, text::Stroke> {
+fn keyboard(caps: bool) -> HashMap<char, text::Stroke> {
     let hkl = layout();
     text::layout(|code, shift, option| {
         let key = vk(code)?;
         let mut state = [0u8; 256];
+        if caps {
+            state[0x14] = 0x01;
+        }
         if shift {
             state[0x10] = 0x80;
         }
@@ -226,7 +228,8 @@ fn released(inputs: &[INPUT]) -> Vec<INPUT> {
 
 pub(super) fn type_text(pid: i32, s: &str) -> Result<(), Failure> {
     let since = activity::now_ms();
-    for key in text::plan(s, &keyboard()) {
+    let caps = unsafe { GetKeyState(0x14) } & 1 != 0;
+    for key in text::plan(s, &keyboard(caps)) {
         let inputs = match key {
             text::Key::Return => chord_inputs(0x0D, false, false),
             text::Key::Tab => chord_inputs(0x09, false, false),
@@ -259,37 +262,19 @@ pub(super) fn type_text(pid: i32, s: &str) -> Result<(), Failure> {
 }
 
 fn send_events(steps: Vec<keys::Event>, main: Option<(u16, u16)>, extended: bool, hold: u32) -> Result<(), Failure> {
-    let mut failure = None;
-    let mut releasing = false;
-    let mut pressed = keys::Pressed::default();
-    for step in steps {
-        if step.release && !releasing {
-            cancellation::wait(Duration::from_millis(hold.min(10_000) as u64));
-            releasing = true;
-        }
-        if !step.release && failure.is_none() {
-            failure = active().err();
-        }
-        if !step.release && failure.is_some() {
-            continue;
-        }
+    let inputs = steps.into_iter().filter_map(|step| {
         let code = match main {
             Some((code, key)) if code == step.code => Some(key),
             _ => vk(step.code),
-        };
-        let Some(code) = code else { continue };
-        if pressed.record(step) {
-            if let Err(error) = inject(&[key_input(code, step.release, extended && code == 0x0D)]) {
-                failure.get_or_insert(error);
-            }
-        }
-    }
-    failure.map_or(Ok(()), Err)
+        }?;
+        Some((step, key_input(code, step.release, extended && code == 0x0D)))
+    });
+    keys::send(inputs, hold, active, |input| inject(&[input]))
 }
 
 pub(super) fn press_key(k: &str, hold: u32) -> Result<(), Failure> {
     let mut chord = keys::parse(k).ok_or_else(|| fail(ErrorCode::UnknownKey, format!("unknown key {k}")))?;
-    if let Some(stroke) = chord.character.and_then(|c| keyboard().get(&c).copied()) {
+    if let Some(stroke) = chord.character.and_then(|c| keyboard(false).get(&c).copied()) {
         chord.remap(stroke);
         if stroke.option {
             chord.flags |= CONTROL;
@@ -328,14 +313,12 @@ pub(super) fn click(p: Point, button: Button, count: u8, mods: &[Modifier], hold
     move_to(p)?;
     cancellation::wait(Duration::from_millis(30));
     send(&held.iter().map(|m| key_input(*m, false, false)).collect::<Vec<_>>())?;
+    let hold = if hold == 0 { crate::geometry::PRESS_MS } else { hold.min(10_000) as u64 };
     let clicked = (|| {
-        for i in 0..count.max(1) {
+        for _ in 0..count.max(1) {
             send(&[mouse_input(down, 0, Some(p))])?;
-            cancellation::wait(Duration::from_millis(if hold > 0 && i + 1 == count.max(1) { hold.min(10_000) as u64 } else { PRESS_MS }));
+            cancellation::wait(Duration::from_millis(hold));
             inject(&[mouse_input(up, 0, Some(p))])?;
-            if i + 1 < count.max(1) {
-                cancellation::wait(Duration::from_millis(PRESS_MS));
-            }
         }
         Ok(())
     })();
@@ -364,18 +347,7 @@ pub(super) fn scroll(p: Point, direction: Direction, pixels: i32) -> Result<(), 
 pub(super) fn drag(a: Point, b: Point) -> Result<(), Failure> {
     move_to(a)?;
     send(&[mouse_input(MOUSEEVENTF_LEFTDOWN, 0, Some(a))])?;
-    let mut last = a;
-    let dragged = (|| {
-        cancellation::wait(Duration::from_millis(PRESS_MS));
-        for s in 1..=12 {
-            let t = s as f64 / 12.0;
-            let point = Point { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
-            send(&[mouse_input(MOUSE_EVENT_FLAGS(0), 0, Some(point))])?;
-            last = point;
-            cancellation::wait(Duration::from_millis(12));
-        }
-        Ok(())
-    })();
+    let (last, dragged) = crate::geometry::drag(a, b, |p| send(&[mouse_input(MOUSE_EVENT_FLAGS(0), 0, Some(p))]));
     let released = inject(&[mouse_input(MOUSEEVENTF_LEFTUP, 0, Some(last))]);
     dragged.and(released)
 }
@@ -383,16 +355,34 @@ pub(super) fn drag(a: Point, b: Point) -> Result<(), Failure> {
 pub struct Foreground {
     previous: HWND,
     cursor: Option<POINT>,
+    since: i64,
+    target: Cell<Option<HWND>>,
     raised: Cell<bool>,
     brought: Cell<bool>,
     pointed: Cell<bool>,
+}
+
+fn front(hwnd: HWND) -> bool {
+    apps::root(apps::foreground()) == apps::root(hwnd)
+}
+
+fn tap(vk: u16) -> Result<(), Failure> {
+    inject(&[key_input(vk, false, false), key_input(vk, true, false)])
 }
 
 impl Foreground {
     pub(super) fn begin() -> Foreground {
         let mut cursor = POINT::default();
         let cursor = unsafe { GetCursorPos(&mut cursor) }.ok().map(|_| cursor);
-        Foreground { previous: apps::foreground(), cursor, raised: Cell::new(false), brought: Cell::new(false), pointed: Cell::new(false) }
+        Foreground {
+            previous: apps::foreground(),
+            cursor,
+            since: activity::now_ms(),
+            target: Cell::new(None),
+            raised: Cell::new(false),
+            brought: Cell::new(false),
+            pointed: Cell::new(false),
+        }
     }
 
     pub(super) fn raise(&self) {
@@ -401,31 +391,38 @@ impl Foreground {
 
     pub(super) fn bring(&self, hwnd: HWND, pointer: bool) -> Result<(), Failure> {
         self.pointed.set(self.pointed.get() || pointer);
-        if apps::root(apps::foreground()) == apps::root(hwnd) {
+        self.target.set(Some(hwnd));
+        if front(hwnd) {
             return Ok(());
         }
         self.brought.set(true);
         activate(hwnd);
-        if apps::root(apps::foreground()) != apps::root(hwnd) {
+        if !front(hwnd) {
             active()?;
+            let menu = menu_mode(apps::foreground());
             let pressed = inject(&[key_input(0xA4, false, false)]);
             activate(hwnd);
             let released = inject(&[key_input(0xA4, true, false)]);
-            pressed.and(released)?;
+            let escaped = if !front(hwnd) && !menu && menu_mode(apps::foreground()) { tap(0x1B) } else { Ok(()) };
+            pressed.and(released).and(escaped)?;
         }
-        if apps::root(apps::foreground()) == apps::root(hwnd) {
+        if front(hwnd) {
             cancellation::wait(Duration::from_millis(60));
             Ok(())
         } else {
-            Err(fail(ErrorCode::ActionFailed, "Windows did not let desk bring the window to the front; click it once and retry"))
+            Err(fail(
+                ErrorCode::ActionFailed,
+                "Windows did not let desk bring the window to the front; ask the person to click that window once, then retry",
+            ))
         }
     }
 
     pub(super) fn finish(self) {
-        if self.brought.get() && !self.raised.get() && !self.previous.is_invalid() && apps::foreground() != self.previous {
+        let owns = self.target.get().is_some_and(front);
+        if self.brought.get() && !self.raised.get() && !self.previous.is_invalid() && owns {
             activate(self.previous);
         }
-        if let Some(p) = self.cursor.filter(|_| self.pointed.get()) {
+        if let Some(p) = self.cursor.filter(|_| self.pointed.get() && !events::pointer_since(self.since)) {
             let _ = unsafe { SetCursorPos(p.x, p.y) };
         }
     }

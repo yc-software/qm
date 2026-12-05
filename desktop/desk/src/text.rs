@@ -166,6 +166,7 @@ pub struct VisibleText {
     pub end: usize,
     pub shown_end: usize,
     pub total: usize,
+    pub more: bool,
 }
 
 pub fn visible_text(value: &str, range: [isize; 2], limit: usize) -> Option<VisibleText> {
@@ -187,7 +188,7 @@ pub fn visible_text(value: &str, range: [isize; 2], limit: usize) -> Option<Visi
     }
     let text: String = value[start_byte?..end_byte?].chars().take(limit).collect();
     let shown_end = start + text.encode_utf16().count();
-    Some(VisibleText { text, start, end, shown_end, total: offset })
+    Some(VisibleText { text, start, end, shown_end, total: offset, more: false })
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

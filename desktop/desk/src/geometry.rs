@@ -1,7 +1,38 @@
 use crate::protocol::{Amount, Direction, ErrorCode, Failure, Point, Rect};
+use std::time::Duration;
 
 pub const MAX_EDGE: f64 = 32_768.0;
 pub const MAX_PIXELS: f64 = 64_000_000.0;
+pub const PRESS_MS: u64 = 50;
+
+pub fn union(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    Rect { x, y, w: (a.x + a.w).max(b.x + b.w) - x, h: (a.y + a.h).max(b.y + b.h) - y }
+}
+
+pub fn drag(a: Point, b: Point, mut moved: impl FnMut(Point) -> Result<(), Failure>) -> (Point, Result<(), Failure>) {
+    let mut last = a;
+    let dragged = (|| {
+        crate::cancellation::wait(Duration::from_millis(PRESS_MS));
+        for s in 1..=12 {
+            let t = s as f64 / 12.0;
+            let point = Point { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+            moved(point)?;
+            last = point;
+            crate::cancellation::wait(Duration::from_millis(12));
+        }
+        Ok(())
+    })();
+    (last, dragged)
+}
+
+pub fn page_target(now: f64, direction: Direction, pages: f64, shown: f64, full: f64) -> Option<f64> {
+    if !(shown > 0.0 && shown < 1.0) {
+        return None;
+    }
+    let sign = if matches!(direction, Direction::Up | Direction::Left) { -1.0 } else { 1.0 };
+    Some((now + sign * pages.min(20.0) * 0.85 * shown / (1.0 - shown) * full).clamp(0.0, full))
+}
 
 pub fn clickable_point<T>(
     visible: Rect,

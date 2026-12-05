@@ -3,6 +3,8 @@ use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::Accessibility::{UIA_AcceleratorKeyPropertyId, UIA_IsEnabledPropertyId, UIA_ToggleToggleStatePropertyId};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+const SETTLE: Duration = Duration::from_secs(1);
+
 #[derive(Clone)]
 enum Entry {
     Win32 { menu: HMENU, position: u32 },
@@ -49,9 +51,23 @@ fn read_win32(menu: HMENU, position: u32) -> Result<(MenuItem, Vec<Entry>, u32),
     Ok((item, submenu, info.wID))
 }
 
-fn expanded_children(e: &El, pid: i32, main: HWND) -> Vec<El> {
+fn expanded_children(e: &El, pid: i32, main: HWND) -> Result<Vec<El>, Failure> {
+    active()?;
     let _ = e.perform("AXExpand");
-    cancellation::wait(Duration::from_millis(200));
+    let start = Instant::now();
+    let mut last = listed(e, pid, main);
+    loop {
+        active()?;
+        cancellation::wait(Duration::from_millis(50));
+        let now = listed(e, pid, main);
+        if (!now.is_empty() && now == last) || start.elapsed() >= SETTLE {
+            return Ok(now);
+        }
+        last = now;
+    }
+}
+
+fn listed(e: &El, pid: i32, main: HWND) -> Vec<El> {
     let mut kids: Vec<El> = vec![];
     for child in e.children() {
         if child.role() == "AXMenu" {
@@ -126,16 +142,20 @@ pub(super) fn press(query: &str, path: &[String]) -> Result<Reply, Failure> {
             Entry::Uia(e) => Ok(read_uia(e, true)),
         },
         |menu, submenu| match (menu, context.get()) {
-            (Entry::Uia(e), Some((pid, main))) => Ok(expanded_children(e, pid, main).into_iter().map(Entry::Uia).collect()),
+            (Entry::Uia(e), Some((pid, main))) => Ok(expanded_children(e, pid, main)?.into_iter().map(Entry::Uia).collect()),
             _ => Ok(submenu),
         },
         |main, target| match target {
             Entry::Win32 { menu, position } => {
                 let (_, _, command) = read_win32(*menu, *position)?;
+                active()?;
                 unsafe { PostMessageW(Some(*main), WM_COMMAND, WPARAM(command as usize & 0xffff), LPARAM(0)) }
                     .map_err(|e| fail(ErrorCode::ActionFailed, format!("pressing the menu item failed ({})", e.message())))
             }
-            Entry::Uia(e) => e.perform("AXPress"),
+            Entry::Uia(e) => {
+                active()?;
+                e.perform("AXPress")
+            }
         },
     )
 }
