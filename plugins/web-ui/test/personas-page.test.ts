@@ -47,6 +47,7 @@ const defaultAccess = (): Grant[] => [
 let calls: Call[] = [];
 let disabled = false;
 let accessError = false;
+let driveDown = false;
 let access = defaultAccess();
 let personaGate: Promise<unknown> = Promise.resolve();
 
@@ -85,6 +86,7 @@ const { vite, dom, close } = await browserEnv({
         slackIconWarning: "Slack app icon not set.",
       });
     if (path.includes("/credentials")) return json({ credential: { grantId: "g-2" } });
+    if (path.includes("/session?scopeId=")) return driveDown ? json({ error: "down" }, 500) : json({ session: null });
     if (path.startsWith("/api/personas/") && path.endsWith("/session") && method === "POST")
       return json({
         session: {
@@ -499,6 +501,21 @@ test("New cron and Ask QM open the bot's chat with the request started", async (
     [["POST", "/api/personas/p-ada/session", {}]],
   );
   assert.equal(storedDraft("web:tester:new"), "half a thought\n\nLet's add a new cron to the Bot Ada");
+});
+
+test("a Drive that fails to load says so instead of waiting", async () => {
+  const { main } = await mountPage();
+  openBot(main, "Cy");
+  await settle();
+  driveDown = true;
+  try {
+    [...main.querySelectorAll<HTMLElement>('[role="tab"]')].find((tab) => tab.textContent?.trim() === "Drive")!.click();
+    await settle();
+    assert.match(main.querySelector(".persona-action-error")?.textContent ?? "", /\S/);
+    assert.equal(main.querySelector('.bot-feed [role="status"]'), null);
+  } finally {
+    driveDown = false;
+  }
 });
 
 test("an editor saves name, description and instructions inline with PATCH", async () => {

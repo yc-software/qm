@@ -166,8 +166,14 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
       drive = files;
     } catch (e) {
       if (mine !== request) return;
-      deps.reportError(errMessage(e, `Couldn't load ${persona.name}'s ${shown === "workers" ? "Workers" : "Drive"}.`));
+      return failed(e, `Couldn't load ${persona.name}'s ${shown === "workers" ? "Workers" : "Drive"}.`);
     }
+    draw();
+  };
+  const failed = (e: unknown, fallback: string): void => {
+    deps.reportError(errMessage(e, fallback));
+    chat ??= null;
+    drive ??= { files: [] };
     draw();
   };
   const show = (next: BotTab, scope = roomScope()): void => {
@@ -212,7 +218,7 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
         open: (file) =>
           void (async () =>
             openDriveFile((chat ?? (await botChat(persona.id, roomScope()))).id, file, () => void load()))().catch(
-            (e: unknown) => deps.reportError(errMessage(e, `Couldn't open ${persona.name}'s Drive.`)),
+            (e: unknown) => failed(e, `Couldn't open ${persona.name}'s Drive.`),
           ),
         more: () => {
           const mine = request;
@@ -222,7 +228,7 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
               drive = { files: [...(drive?.files ?? []), ...page.files], ...(page.next ? { next: page.next } : {}) };
               draw();
             },
-            (e: unknown) => deps.reportError(errMessage(e, `Couldn't load more of ${persona.name}'s Drive.`)),
+            (e: unknown) => failed(e, `Couldn't load more of ${persona.name}'s Drive.`),
           );
         },
       });
