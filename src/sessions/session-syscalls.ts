@@ -27,6 +27,7 @@ import type {
 import { isSystemActor } from "../types.ts";
 import { childIsolation } from "./child-isolation.ts";
 import { sessionVisibleTo, SUBAGENT_THREAD_PREFIX } from "./session-rows.ts";
+import { filterSessionsByParticipants } from "./session-participants.ts";
 import { openRuntime, parentRuntime } from "./subagent-runtime.ts";
 import type { RuntimeChoice } from "../agent/agent.ts";
 import type { OrchestratorInput } from "../core/orchestrator/types.ts";
@@ -818,10 +819,11 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
         sessions: readonly T[],
         members: readonly Principal[],
       ): Promise<T[]> {
-        if (!sessions.length || !members.length) return [];
-        const memberIds = members.map((person) => person.id);
-        const bySession = await deps.sessions.participantsOfMany(sessions.map((session) => session.id));
-        return sessions.filter((session) => hasAllPeople(bySession.get(session.id) ?? [], memberIds));
+        return filterSessionsByParticipants(
+          deps.sessions,
+          sessions,
+          members.map((person) => person.id),
+        );
       }
 
       async function sameTree(
@@ -1076,13 +1078,16 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                 await deps.sessions.setParentSession(child.id, binding.session.id);
                 await deps.sessions.setSpawnMeta(child.id, meta);
               }
-              await deps.sessions.addParticipants(child.id, [
-                binding.request.actor.id,
-                ...(binding.request.sessionParticipantIds ?? [
-                  ...binding.request.conversation.audience.map((p) => p.id),
-                  ...(binding.request.conversation.publishMembers ?? []).map((p) => p.id),
-                ]),
-              ]);
+              await deps.sessions.addParticipants(
+                [child.id],
+                [
+                  binding.request.actor.id,
+                  ...(binding.request.sessionParticipantIds ?? [
+                    ...binding.request.conversation.audience.map((p) => p.id),
+                    ...(binding.request.conversation.publishMembers ?? []).map((p) => p.id),
+                  ]),
+                ],
+              );
               await deps.sessions.updateTitle(child.id, title);
               const text = renderSubagentTask({ title, parentTitle: callerTitle, task });
               const request = {

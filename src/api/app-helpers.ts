@@ -43,6 +43,7 @@ import {
 } from "../auth/capability-token.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
 import { isSharedRoomSession, sessionVisibleTo } from "../sessions/session-rows.ts";
+import { filterSessionsByParticipants } from "../sessions/session-participants.ts";
 import type { SessionSearchRoom } from "../sessions/session-store.ts";
 import { UNLISTED_SESSION_SURFACES } from "../../plugins/chassis/src/session-surfaces.ts";
 import {
@@ -539,14 +540,11 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   ): Promise<Session[]> {
     if (audience.inOwnPrivate || !sessions.length) return [...sessions];
     if (audience.onlySessionId) return sessions.filter((session) => session.id === audience.onlySessionId);
-    const memberIds = audience.members?.map((member) => member.id) ?? [];
-    if (!memberIds.length) return [];
-    const ownSessionId = audience.room?.sessionId;
-    const others = sessions.filter((session) => session.id !== ownSessionId);
-    if (!others.length) return [...sessions];
-    const bySession = await deps.sessions.participantsOfMany(others.map((session) => session.id));
-    return sessions.filter(
-      (session) => session.id === ownSessionId || hasAllPeople(bySession.get(session.id) ?? [], memberIds),
+    return filterSessionsByParticipants(
+      deps.sessions,
+      sessions,
+      audience.members?.map((member) => member.id) ?? [],
+      audience.room?.sessionId,
     );
   }
 
@@ -1132,30 +1130,15 @@ export function createAppHelpers(deps: AppDeps, app: App) {
         const prev = previous?.channelMemberIds ?? [];
         const manualKeys = manualMemberKeys(p);
         const prevKeys = new Set(prev.map(personKey));
-        for (const m of derived) {
-          const key = personKey(m);
-          if (prevKeys.has(key) || manualKeys.has(key)) continue;
-          recordAudit({
-            at: Date.now(),
-            principalId: actorId,
-            action: "project.member.add",
-            resource: m,
-            scopeLabel: projectScopeId(p.id),
-          });
-          await reconcileProjectMember(p, m, true);
-        }
-        for (const m of prev) {
-          const key = personKey(m);
-          if (nextKeys.has(key) || manualKeys.has(key)) continue;
-          recordAudit({
-            at: Date.now(),
-            principalId: actorId,
-            action: "project.member.remove",
-            resource: m,
-            scopeLabel: projectScopeId(p.id),
-          });
-          await reconcileProjectMember(p, m, false);
-        }
+        const added = derived.filter((m) => !prevKeys.has(personKey(m)) && !manualKeys.has(personKey(m)));
+        const removed = prev.filter((m) => !nextKeys.has(personKey(m)) && !manualKeys.has(personKey(m)));
+        const at = Date.now();
+        const scopeLabel = projectScopeId(p.id);
+        for (const m of added)
+          recordAudit({ at, principalId: actorId, action: "project.member.add", resource: m, scopeLabel });
+        for (const m of removed)
+          recordAudit({ at, principalId: actorId, action: "project.member.remove", resource: m, scopeLabel });
+        await reconcileProjectMembers(p, { added, removed });
       },
       link.channelId,
     );
@@ -1171,12 +1154,17 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     }
   }
 
-  async function reconcileProjectMember(project: Project, memberId: string, add: boolean): Promise<void> {
-    const sessions = await deps.sessions.listByScope(projectScopeId(project.id));
-    for (const session of sessions) {
-      if (add) await deps.sessions.addParticipant(session.id, memberId);
-      else await deps.sessions.removeParticipant(session.id, memberId);
-    }
+  async function reconcileProjectMembers(
+    project: Project,
+    changes: { added?: readonly string[]; removed?: readonly string[] },
+  ): Promise<void> {
+    const added = changes.added ?? [];
+    const removed = changes.removed ?? [];
+    if (!added.length && !removed.length) return;
+    const sessionIds = (await deps.sessions.listByScope(projectScopeId(project.id))).map((session) => session.id);
+    if (!sessionIds.length) return;
+    if (added.length) await deps.sessions.addParticipants(sessionIds, added);
+    if (removed.length) await deps.sessions.removeParticipants(sessionIds, removed);
   }
 
   async function ownedSignalRun(
@@ -1433,7 +1421,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     belongsToScopes,
     appPermissions,
     refreshSurfaceDirectory,
-    reconcileProjectMember,
+    reconcileProjectMembers,
     syncProjectChannelRoster,
     syncLinkedProjectRosters,
     ownedSignalRun,

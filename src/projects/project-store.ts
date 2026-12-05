@@ -3,7 +3,7 @@ import { orgId as configOrgId } from "../config.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { scopeId, type ScopeId } from "../types.ts";
-import { samePerson } from "../directory/person.ts";
+import { personKey, samePerson } from "../directory/person.ts";
 import { createKeyedQueue } from "../util/async.ts";
 
 export const PROJECT_GROUP_PREFIX = "web-project-";
@@ -149,7 +149,12 @@ function visible(project: Project): Project {
 }
 
 function effectiveMemberIds(project: Pick<Project, "memberIds" | "channelMemberIds">): string[] {
-  return [...new Set([...project.memberIds, ...(project.channelMemberIds ?? [])])];
+  const byKey = new Map<string, string>();
+  for (const id of [...project.memberIds, ...(project.channelMemberIds ?? [])]) {
+    const key = personKey(id);
+    if (!byKey.has(key)) byKey.set(key, id);
+  }
+  return [...byKey.values()];
 }
 
 export function activeMemberIds(
@@ -389,6 +394,9 @@ export function createProjectStore(
           previous = visible(project);
           const current = [...(project.channelMemberIds ?? [])].sort();
           const sameMembers = current.length === next.length && current.every((m, i) => m === next[i]);
+          const currentKeys = new Set(current.map(personKey));
+          const nextKeys = new Set(next.map(personKey));
+          const samePeople = currentKeys.size === nextKeys.size && [...currentKeys].every((k) => nextKeys.has(k));
           const nextName = channelName ?? project.slackChannel.channelName;
           const sameName = nextName === project.slackChannel.channelName;
           if (sameMembers && sameName) return project;
@@ -397,7 +405,7 @@ export function createProjectStore(
             ...project,
             channelMemberIds: next,
             slackChannel: { ...project.slackChannel, channelName: nextName },
-            ...(sameMembers ? {} : { updatedAt: Math.max(now(), project.updatedAt + 1) }),
+            ...(samePeople ? {} : { updatedAt: Math.max(now(), project.updatedAt + 1) }),
           };
         });
         if (!updated) return { status: "not_found" };

@@ -728,18 +728,18 @@ test("Project routes use ordinary group sessions with the durable roster as auth
   assert.equal((await built.app.addProjectMember(project.id, "member", "outsider")).status, "forbidden");
   await built.identity.reactivate("owner");
 
-  const addParticipant = built.sessions.addParticipant.bind(built.sessions);
+  const addParticipants = built.sessions.addParticipants.bind(built.sessions);
   let failReconcile = true;
-  built.sessions.addParticipant = async (sessionId, principalId, title) => {
-    if (principalId === "outsider" && failReconcile) {
+  built.sessions.addParticipants = async (sessionIds, principalIds) => {
+    if (principalIds.includes("outsider") && failReconcile) {
       failReconcile = false;
       throw new Error("injected participant failure");
     }
-    return addParticipant(sessionId, principalId, title);
+    return addParticipants(sessionIds, principalIds);
   };
   await assert.rejects(built.app.addProjectMember(project.id, "owner", "outsider"), /injected participant failure/);
   assert.ok((await built.projects.get(project.id))?.memberIds.includes("outsider"));
-  built.sessions.addParticipant = addParticipant;
+  built.sessions.addParticipants = addParticipants;
   const healed = await built.app.addProjectMember(project.id, "owner", "outsider");
   assert.equal(healed.status, "ok");
   assert.equal(healed.status === "ok" && healed.changed, false);

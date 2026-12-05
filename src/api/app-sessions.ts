@@ -165,7 +165,7 @@ export function createSessionMethods(
     contextsFor,
     projectsForViewer,
     projectView,
-    reconcileProjectMember,
+    reconcileProjectMembers,
     syncProjectChannelRoster,
     approvalRecordIsCurrent,
     principalCanAccessCurrentScope,
@@ -181,6 +181,12 @@ export function createSessionMethods(
   } = h;
   const transcripts = createTranscriptSource(deps.sessions);
   const fireOrigins: ReadonlySet<SessionOrigin> = new Set(["cron", "webhook", "monitor", "loop"]);
+  const allowedInRoomAudience = async (
+    session: Session,
+    audience: NonNullable<Awaited<ReturnType<typeof sessionAudienceFor>>>,
+  ): Promise<boolean> =>
+    Boolean(session.origin && fireOrigins.has(session.origin)) ||
+    (await filterRoomAudienceSessions([session], audience)).length > 0;
   const fileArtifactForViewer = async (
     tenant: Tenant,
     id: string,
@@ -556,11 +562,7 @@ export function createSessionMethods(
         participantSession ?? (fireScope ? await accessibleFireSession(sessionId, principalId, fireScope) : null);
       if (!found || !sessionVisibleTo(viewer, found) || isPrivateWebRoomSession(found, audience)) return null;
       if (!audience.inOwnPrivate && found.scopeId !== audience.roomScope) return null;
-      if (
-        !(found.origin && fireOrigins.has(found.origin)) &&
-        !(await filterRoomAudienceSessions([found], audience)).length
-      )
-        return null;
+      if (!(await allowedInRoomAudience(found, audience))) return null;
       const readTranscript = (opts: { limit?: number; beforeSeq?: number; sinceSeq?: number }) =>
         participantSession
           ? transcripts.forViewer(sessionId, principalId, opts)
@@ -1019,7 +1021,7 @@ export function createSessionMethods(
             resource: memberId,
             scopeLabel: projectScopeId(project.id),
           });
-        await reconcileProjectMember(project, memberId, true);
+        await reconcileProjectMembers(project, { added: [memberId] });
       });
       if (result.status === "ok") {
         return { ...result, project: await projectView(result.project) };
@@ -1042,7 +1044,7 @@ export function createSessionMethods(
             scopeLabel: projectScopeId(project.id),
           });
         if (!project.channelMemberIds?.some((m) => samePerson(m, memberId)))
-          await reconcileProjectMember(project, memberId, false);
+          await reconcileProjectMembers(project, { removed: [memberId] });
       });
       if (result.status === "ok") {
         return { ...result, project: await projectView(result.project) };
@@ -1093,17 +1095,12 @@ export function createSessionMethods(
             !link || (previous?.slackChannel !== undefined && previous.slackChannel.channelId !== link.channelId);
           if (changed && droppedChannel) {
             const manualKeys = h.manualMemberKeys(project);
-            for (const m of previous?.channelMemberIds ?? []) {
-              if (manualKeys.has(personKey(m))) continue;
-              h.recordAudit({
-                at: Date.now(),
-                principalId,
-                action: "project.member.remove",
-                resource: m,
-                scopeLabel: projectScopeId(project.id),
-              });
-              await reconcileProjectMember(project, m, false);
-            }
+            const removed = (previous?.channelMemberIds ?? []).filter((m) => !manualKeys.has(personKey(m)));
+            const at = Date.now();
+            const scopeLabel = projectScopeId(project.id);
+            for (const m of removed)
+              h.recordAudit({ at, principalId, action: "project.member.remove", resource: m, scopeLabel });
+            await reconcileProjectMembers(project, { removed });
           }
         },
       );
@@ -1255,11 +1252,7 @@ export function createSessionMethods(
       const session = await sessionForViewer(sessionId, principalId);
       if (!session || !sessionVisibleTo(viewer, session) || isPrivateWebRoomSession(session, audience)) return null;
       if (!audience.inOwnPrivate && session.scopeId !== audience.roomScope) return null;
-      if (
-        !(session.origin && fireOrigins.has(session.origin)) &&
-        !(await filterRoomAudienceSessions([session], audience)).length
-      )
-        return null;
+      if (!(await allowedInRoomAudience(session, audience))) return null;
       await deps.sessions.updateParticipantView(sessionId, principalId, patch);
       const updated = await sessionForViewer(sessionId, principalId);
       return (
